@@ -1,10 +1,5 @@
 import { entitySchema } from "@cubby/schemas/entity";
-import {
-  gapWorkClass,
-  kernelGapKind,
-  type KernelGap,
-  type KernelGapAction,
-} from "@cubby/schemas/kernel/stage";
+import type { KernelGap, KernelGapAction } from "@cubby/schemas/kernel/stage";
 /** Owed and settled Ask gaps, including the batch authorization for a paid retry. */
 import { sql } from "drizzle-orm";
 
@@ -21,7 +16,7 @@ import {
 } from "~/server/kernel/ask-rejection";
 import { isoText } from "~/server/kernel/sql-time";
 
-import { includedAskRoutes, isIncludedAskRoute } from "./define";
+import { isIncludedAskRoute } from "./define";
 import { hashCanonical } from "./keys";
 import type { KernelRegistry } from "./registry";
 import { ASK, RECORD_WAITER } from "./vocab";
@@ -208,13 +203,25 @@ export async function unknownAskRetry(db: Database, inputHash: string) {
   return isIncludedAskRoute(row.includedRoute) ? "included" : "priced_batch";
 }
 
-const unmetered = sql`a."cancelledAt" IS NOT NULL OR coalesce(a."includedRoute" = ANY(${textArrayParam(includedAskRoutes)}), false)`;
-
-function askRetryRowsSql(
+/** The active Asks behind each quoted batch. No request or payment is sent on read. */
+export async function readAskRetryWork(
+  db: Database,
+  registry: KernelRegistry,
   memberPartyId: string | null | undefined,
-  mode: "all" | "metered" | "unmetered",
 ) {
-  return sql`
+  const rows = await repositoryQueries(db).execute<{
+    feature: string;
+    inputHash: string;
+    input: unknown;
+    includedRoute: string | null;
+    since: string;
+    entity: string;
+    abandoned: boolean;
+    shortcode: string;
+    entityId: string;
+    billingOwner: string | null;
+    automaticallyRetried: boolean;
+  }>(sql`
     SELECT a.feature, a."inputHash", a.input->'input' AS input, a."includedRoute",
       ${isoText(sql`coalesce(a."sentAt", a."createdAt")`)} AS since,
       target.kind AS entity, target.shortcode, target.id AS "entityId",
@@ -259,47 +266,7 @@ function askRetryRowsSql(
     ) target
     WHERE (${askStuckSql(sql`a`)} OR (a.state = ${ASK.unknown} AND a."cancelledAt" IS NOT NULL))
       AND NOT coalesce(a."claimDeadline" > now(), false)
-    ${mode === "unmetered" ? sql`AND ${unmetered}` : mode === "metered" ? sql`AND NOT (${unmetered})` : sql``}`;
-}
-
-/** Unknown outcomes on included routes and given-up sends have no price decision. */
-export function unmeteredAskGapsSql(
-  registry: KernelRegistry,
-  memberPartyId: string | null | undefined,
-) {
-  const labels = Object.fromEntries(
-    [...registry.asks].map(([feature, ask]) => [feature, ask.label]),
-  );
-  const label = sql`coalesce(${JSON.stringify(labels)}::jsonb->>retry.feature, retry.feature)`;
-  return sql`SELECT retry.entity, retry.shortcode, retry."entityId" AS id,
-    retry.feature AS reconciler, retry.since, ${gapWorkClass.enum.agent_work}::text AS "workClass",
-    ${kernelGapKind.enum.answer}::text AS "gapKind",
-    ${label} || CASE WHEN retry.abandoned THEN ', which was given up'
-      ELSE ': the request was sent and its outcome is unknown' END AS "firstGap"
-    FROM (${askRetryRowsSql(memberPartyId, "unmetered")}) retry`;
-}
-
-/** The active Asks behind each quoted batch. No request or payment is sent on read. */
-export async function readAskRetryWork(
-  db: Database,
-  registry: KernelRegistry,
-  memberPartyId: string | null | undefined,
-  includeUnmetered = true,
-) {
-  const rows = await repositoryQueries(db).execute<{
-    feature: string;
-    inputHash: string;
-    input: unknown;
-    includedRoute: string | null;
-    since: string;
-    entity: string;
-    abandoned: boolean;
-    shortcode: string;
-    entityId: string;
-    billingOwner: string | null;
-    automaticallyRetried: boolean;
-  }>(sql`${askRetryRowsSql(memberPartyId, includeUnmetered ? "all" : "metered")}
-    ORDER BY since, "inputHash"`);
+    ORDER BY since, a."inputHash"`);
   const candidates = rows.rows.map((row) => {
     const declaration = registry.asks.get(row.feature);
     const included = isIncludedAskRoute(row.includedRoute);

@@ -18,16 +18,6 @@ import { getDb } from "~/server/db/helpers/core";
  * queue.
  */
 export interface WorkScope {
-  /** Household totals require record identity, membership and dates only. */
-  readonly summaryProjection?: boolean;
-  readonly recordRowsOnly?: boolean;
-  /** Possible Problem members outside the current gap window cannot fill it. */
-  readonly problemWindow?: (position: {
-    amount?: SQL;
-    date?: SQL;
-    entity: ShortcodeEntity;
-    key: SQL;
-  }) => SQL;
   readonly memberPartyId?: string | null;
   readonly view?: WorkQueueInput["view"];
   /** The record a detail strip reads; a source with another entity skips. */
@@ -55,7 +45,6 @@ export interface WorkReason {
 
 /** A shared CTE a source's candidates read, deduplicated by name. */
 export interface WorkCte {
-  readonly inline?: boolean;
   readonly name: string;
   readonly sql: SQL;
 }
@@ -69,11 +58,9 @@ export interface WorkCandidates {
   readonly missingInputs?: SQLWrapper;
   /** Known and missing-input candidates in a single relation with input_incomplete. */
   readonly queryWithMissingInputs?: SQLWrapper;
-  /** Global coverage warning when this source supplies only part of its population. */
-  readonly inputCoverage?: { executor: WorkExecutor; message: string };
+  /** Global non-count coverage warnings; the relation returns a message column. */
+  readonly inputCoverage?: SQLWrapper;
   readonly ctes?: readonly WorkCte[];
-  /** Membership may depend on the ordinary gap candidates' page boundary. */
-  readonly problemCtes?: readonly WorkCte[];
 }
 
 /**

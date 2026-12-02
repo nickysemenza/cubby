@@ -7,17 +7,12 @@
 import { dataCheck, dataCheckPresentation } from "@cubby/schemas/data-quality";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
-import type { LedgerPartyId, UserId } from "@cubby/schemas/identifiers";
+import type { LedgerPartyId } from "@cubby/schemas/identifiers";
 import type { RecordGapsPage } from "@cubby/schemas/kernel/work";
 import { workQueueInput } from "@cubby/schemas/work-queue";
-import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
 import { readOwedFieldAsks } from "~/server/domains/work/repo/record-gap-asks";
-import { workRead } from "~/server/generic/work-queue/repo/work-read";
-import { currentParty } from "~/server/http/request-context";
-import { jsonCursor } from "~/server/lib/json-cursor";
-import { sha256Text } from "~/server/lib/sha256-text";
 
 import { readWorkQueue } from "./work-queue-read";
 
@@ -25,8 +20,8 @@ type RecordGapsInput = {
   entity?: readonly ShortcodeEntity[];
   order: "valuable" | "oldest";
   workClass?: "agent_work" | "evidence_wait";
-  cursor?: string;
-  limit: number;
+  pageIndex: number;
+  pageSize: number;
 };
 
 const ORDER = {
@@ -48,122 +43,59 @@ const fieldLabel = (entity: ShortcodeEntity, field: string) =>
   entityFieldModels[entity].fields.find((model) => model.key === field)
     ?.label ?? field;
 
-const retryPrefix = "gap-retry1.";
-const retryCursor = jsonCursor(
-  z.object({
-    scope: z.string(),
-    after: z.string().startsWith("gaps1.").nullable(),
-    size: z.union([z.literal(25), z.literal(5), z.literal(1)]),
-  }),
-  { prefix: retryPrefix, invalid: "Invalid gap retry cursor" },
-);
-
-/** A rolled-back slice delivered no keys. Retry its original position at decreasing scan sizes. */
-export function readRecordGaps(
-  db: Database,
-  viewer: UserId,
-  input: RecordGapsInput,
-) {
-  const retry = input.cursor?.startsWith(retryPrefix)
-    ? retryCursor.decode(input.cursor)
-    : null;
-  const scope = sha256Text(
-    JSON.stringify([
-      viewer,
-      [...new Set(input.entity ?? [])].sort(),
-      input.order,
-      input.workClass,
-    ]),
-  );
-  if (retry && retry.scope !== scope)
-    throw new Error("Gap continuation belongs to another selection");
-  const after = retry ? (retry.after ?? undefined) : input.cursor;
-  const size = retry?.size ?? Math.max(25, Math.min(input.limit, 100));
-  let admitted = false;
-  return workRead<RecordGapsPage>(
-    db,
-    async (tx) => {
-      const party = await currentParty(tx, viewer);
-      admitted = true;
-      const page = await readGapSlice(
-        tx,
-        party?.id ?? null,
-        { ...input, cursor: after },
-        size,
-      );
-      if (retry && page.nextCursor)
-        page.nextCursor = retryCursor.encode({
-          ...retry,
-          after: page.nextCursor,
-        });
-      return page;
-    },
-    () => {
-      if (!admitted || size === 1) return;
-      return {
-        items: [],
-        coverage: {},
-        knownCount: 0,
-        partialReason: "time_budget",
-        nextCursor: retryCursor.encode({
-          scope,
-          after: after ?? null,
-          size: size > 25 ? 25 : size > 5 ? 5 : 1,
-        }),
-      };
-    },
-  );
-}
-
-async function readGapSlice(
+export async function readRecordGaps(
   db: Database,
   memberPartyId: LedgerPartyId | null,
   input: RecordGapsInput,
-  scanSize: number,
 ): Promise<RecordGapsPage> {
   const queue = await readWorkQueue(db, {
     input: workQueueInput.parse({
       view: input.workClass === "evidence_wait" ? "external" : "agent",
       sort: ORDER[input.order],
-      pageSize: input.limit,
+      pageIndex: input.pageIndex,
+      pageSize: input.pageSize,
       ...(input.entity ? { entity: [...input.entity] } : {}),
     }),
     memberPartyId,
     memberOnly: true,
-    gapPage: { order: input.order, cursor: input.cursor, scanSize },
   });
-  const rows = queue.items.map((row) => {
-    if (!row.entity || !row.id)
-      throw new Error("Admitted Work gap has no live record");
-    return { ...row, entity: row.entity, id: row.id };
+  const listed = queue.items.flatMap((row) =>
+    row.entity && row.id ? [{ ...row, entity: row.entity, id: row.id }] : [],
+  );
+  // Quality gaps read the last bulk publication; the page re-evaluates its
+  // records live, so a write that closed a gap drops it now.
+  const { liveFailingChecks } =
+    await import("~/server/generic/data-quality/repo/stored");
+  const live = await liveFailingChecks(
+    db,
+    listed.map((row) => ({ entity: row.entity, shortcode: row.id })),
+  );
+  const rows = listed.flatMap((row) => {
+    const failing = live.get(row.id);
+    if (!failing) return [row];
+    const gaps = row.gaps.filter(
+      (gap) =>
+        !dataCheck.safeParse(gap.check).success || failing.has(gap.check),
+    );
+    return gaps.length || !row.gaps.length ? [{ ...row, gaps }] : [];
   });
   const owed = await readOwedFieldAsks(
     db,
     rows.map((row) => row.id),
   );
-  const byRecord = new Map<string, Map<string, "queued" | "unknown">>();
-  for (const ask of owed) {
-    const fields =
-      byRecord.get(ask.shortcode) ?? new Map<string, "queued" | "unknown">();
-    fields.set(ask.field, ask.state);
-    byRecord.set(ask.shortcode, fields);
-  }
   return {
-    nextCursor: queue.meta.nextCursor ?? null,
-    ...(queue.meta.partialReason
-      ? {
-          knownCount: queue.meta.totalCount,
-          partialReason: queue.meta.partialReason,
-        }
-      : { totalCount: queue.meta.totalCount }),
+    totalCount: queue.meta.totalCount,
     coverage: {
       incompleteProjectIds: queue.meta.incompleteProjectIds,
       incompleteDiagnosticSources: queue.meta.incompleteDiagnosticSources,
       incompleteSources: queue.meta.incompleteSources,
     },
     items: rows.map((row) => {
-      const asks =
-        byRecord.get(row.id) ?? new Map<string, "queued" | "unknown">();
+      const asks = new Map(
+        owed
+          .filter((ask) => ask.shortcode === row.id)
+          .map((ask) => [ask.field, ask.state]),
+      );
       const checks = row.gaps.map((gap) => {
         const field = placedField(gap.check);
         return {

@@ -8,20 +8,16 @@ import { scrubCredentialValues } from "@cubby/worker-tracing/scrub-error-message
 import { z } from "zod";
 
 import { getPurchaseImportRunAgentNamespace } from "~/server/cf-env";
-import { findOwnedMailDiscovery } from "~/server/domains/purchase-import/repo/gmail/discovery-run-read";
 import {
   controlRun,
   loadRunScopeByShortcode,
   recordRunControlEvent,
 } from "~/server/domains/run/repo/run-control";
-import { workRead } from "~/server/generic/work-queue/repo/work-read";
 import { delegatedRunHolds } from "~/server/http/authenticate";
-import { currentParty } from "~/server/http/request-context";
 import type {
   AuthenticatedRequestContext,
   CurrentParty,
 } from "~/server/http/request-context";
-import { jsonCursor } from "~/server/lib/json-cursor";
 
 const ACTIVE_STATUSES = new Set<string>(ACTIVE_RUN_STATUSES);
 
@@ -45,71 +41,26 @@ async function loadMemberAgentRunScope(input: {
     : null;
 }
 
-const position = z.object({
-  messages: z.number().int().nonnegative(),
-  settlements: z.number().int().nonnegative(),
-});
-const transcriptCursor = jsonCursor(
-  position.extend({ run: z.string(), viewer: z.string() }),
-  { prefix: "transcript1.", invalid: "Invalid transcript cursor" },
-);
-
 /** Inspect retained evidence without prompting, waking or controlling the Run. */
 export async function readPurchaseAgentConversation(input: {
   publicId: string;
   context: AuthenticatedRequestContext;
-  limit: number;
-  cursor?: string;
+  party: CurrentParty;
 }) {
-  const agent = await workRead(input.context.db, async (db) => {
-    const userId = input.context.auth.userId;
-    const party = await currentParty(db, userId);
-    if (!party)
-      throw new Error("This login is not linked to a member ledger party yet.");
-    if (
-      await findOwnedMailDiscovery(db, input.publicId, {
-        userId,
-        ledgerPartyId: party.id,
-      })
-    )
-      return null;
-    const scope = await loadMemberAgentRunScope({
-      ...input,
-      context: { ...input.context, db },
-      party,
-    });
-    if (!scope) throw new Error(FOREIGN_RUN);
-    return scope.public.agentId;
-  });
-  if (agent === null)
-    return {
-      status: "absent" as const,
-      messages: [],
-      settlements: [],
-      nextCursor: null,
-    };
+  const scope = await loadMemberAgentRunScope(input);
+  if (!scope) throw new Error(FOREIGN_RUN);
   const agents = getPurchaseImportRunAgentNamespace();
   if (!agents)
     throw new Error("Purchase Agent conversation service is unavailable");
-  const after = input.cursor ? transcriptCursor.decode(input.cursor) : null;
-  const viewer = input.context.auth.userId;
-  if (after && (after.viewer !== viewer || after.run !== input.publicId))
-    throw new Error("Transcript cursor belongs to a different Run or member");
-  const url = new URL("https://purchase-agent.internal/transcript");
-  url.searchParams.set("limit", String(input.limit));
-  url.searchParams.set("messages", String(after?.messages ?? 0));
-  url.searchParams.set("settlements", String(after?.settlements ?? 0));
-  const response = await agents.getByName(agent).fetch(new Request(url));
+  const response = await agents.getByName(scope.public.agentId).fetch(
+    new Request("https://purchase-agent.internal/transcript", {
+      method: "GET",
+    }),
+  );
   if (!response.ok) throw new Error(await response.text());
-  const { next, ...conversation } = agentConversationSchema
-    .extend({ next: position.nullable().optional() })
-    .parse(redactAgentValue(z.json().parse(await response.json())));
-  return {
-    ...conversation,
-    nextCursor: next
-      ? transcriptCursor.encode({ ...next, run: input.publicId, viewer })
-      : null,
-  };
+  return agentConversationSchema.parse(
+    redactAgentValue(z.json().parse(await response.json())),
+  );
 }
 
 export function purchaseAgentRequestIsWritable(input: {

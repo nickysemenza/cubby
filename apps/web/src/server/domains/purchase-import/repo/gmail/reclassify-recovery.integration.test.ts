@@ -105,7 +105,7 @@ describe("durable member reclassification recovery", () => {
       return callMcpTool(
         createMcpServer(),
         "run_read",
-        { action: "work_snapshot", runId, section: "reclassification" },
+        { action: "work_snapshot", runId },
         mcpContext,
       );
     }

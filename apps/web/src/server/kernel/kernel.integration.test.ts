@@ -155,7 +155,7 @@ import {
   type FixtureHooks,
 } from "./testing/kernel.fixtures";
 import { ASK } from "./vocab";
-import { loadRunPasses, runAskProgress } from "./work";
+import { loadRunPasses } from "./work";
 
 it("archives superseded proposals and keeps independent gaps and dirty work", async () => {
   await withMigrationDatabase(async (client) => {
@@ -1071,7 +1071,7 @@ describe("evidence-facts kernel", () => {
         return new Map(keys.map((key) => [key, key]));
       },
       reconcile(key, c) {
-        // A timer and an independently answerable member decision share a scope.
+        // A timer before the member action: this scope reads Waiting.
         if (key === timerScope.key)
           c.gap.time("a synthetic timer", new Date("2999-01-01T00:00:00Z"));
         expect(c.reference("vendor", seller.shortcode)).toBe(seller.id);
@@ -1153,16 +1153,17 @@ describe("evidence-facts kernel", () => {
       (await kernel.listRows(ctx.db, capability, [seller.id])).get(seller.id),
     ).toMatchObject({ stage: "needs_you" });
     expect((await kernel.needsYou(ctx.db)).items).toHaveLength(1);
-    // All three surfaces keep the answerable decision visible beside the timer.
+    // Member scopes tie on priority: every reader takes the first by (kind,
+    // key), here the timer scope that sorts before the record's own scope.
     await kernel.reconcileNow(ctx.db, [timerScope]);
     const tied = await kernel.machinery(ctx.db, ctx.actor, {
       entity: "vendor",
       id: seller.id,
     });
-    expect(tied).toMatchObject({ stage: "needs_you", nextActor: "you" });
+    expect(tied).toMatchObject({ stage: "waiting", nextActor: "time" });
     expect(
       (await kernel.listRows(ctx.db, capability, [seller.id])).get(seller.id),
-    ).toMatchObject({ stage: "needs_you", nextActor: "you" });
+    ).toMatchObject({ stage: "waiting", nextActor: "time" });
     expect(
       (
         await repositoryQueries(ctx.db).execute<{
@@ -1173,7 +1174,7 @@ describe("evidence-facts kernel", () => {
             ${machineryActorSql(capability, sql`${seller.id}::uuid`)} AS actor`,
         )
       ).rows,
-    ).toEqual([{ stage: "needs_you", actor: "you" }]);
+    ).toEqual([{ stage: "waiting", actor: "time" }]);
 
     const otherSeller = await insertWithShortcode(ctx.db, "vendor", {
       name: "Synthetic queue seller",
@@ -1200,12 +1201,7 @@ describe("evidence-facts kernel", () => {
       [otherSeller.shortcode, "Synthetic queue gap"],
     ]);
     expect(
-      await kernel.needsYou(ctx.db, {
-        additional,
-        limit: 1,
-        cursor: (await kernel.needsYou(ctx.db, { additional, limit: 1 }))
-          .nextCursor!,
-      }),
+      await kernel.needsYou(ctx.db, { additional, limit: 1, offset: 1 }),
     ).toEqual({ count: 2, clusterCount: 2, items: combined.items.slice(1) });
     const summary = await kernel.needsYou(ctx.db, {
       additional,
@@ -1213,8 +1209,7 @@ describe("evidence-facts kernel", () => {
     });
     expect(summary).toMatchObject({
       count: 2,
-      clusterCount: 2,
-      recordCount: 2,
+      clusterCount: 0,
       items: [],
       groups: expect.arrayContaining([
         expect.objectContaining({
@@ -3484,23 +3479,6 @@ describe("evidence-facts kernel", () => {
       expect.arrayContaining([expect.objectContaining({ state: "answered" })]),
     );
     expect(calls).toBe(1);
-
-    await repositoryQueries(ctx.db).execute(sql`
-      WITH added AS (
-        INSERT INTO "Ask" ("inputHash",feature,producer,"promptVersion",input,state)
-        SELECT 'synthetic-page-' || lpad(n::text, 2, '0'), 'synthetic.page', ${"model"}, '1', '{}',
-          CASE WHEN n=26 THEN ${"queued"} ELSE ${"answered"} END
-        FROM generate_series(1,26) n RETURNING id
-      ) INSERT INTO "AskScope" ("askId","scopeKind","scopeKey","runId")
-      SELECT id, ${"run"}, ${first}::text, ${first}::uuid FROM added`);
-    expect((await kernel.runWork(ctx.db, first)).asks).toHaveLength(25);
-    expect(await runAskProgress(ctx.db, first)).toEqual({
-      total: 27,
-      completed: 26,
-      failed: 0,
-      skipped: 0,
-      pending: 1,
-    });
   });
 
   it("replays a completed response after Answer publication fails without another producer call", async () => {

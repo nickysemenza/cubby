@@ -32,7 +32,6 @@ import {
 } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db";
 import { user } from "~/server/db/auth.schema";
-import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { decision } from "~/server/db/kernel-schema";
@@ -392,78 +391,85 @@ export async function purchaserQuestionActions(
 ): Promise<Map<string, KernelGapAction[]>> {
   if (!shortcodes.length) return new Map();
   const database = getDb(db);
-  const emails = await database
-    .select({
-      id: email.id,
-      shortcode: email.shortcode,
-      checksum: email.checksum,
-      hasOriginal: sql<boolean>`${orderMail.id} IS NOT NULL`,
-    })
-    .from(email)
-    .leftJoin(
-      orderMail,
-      and(retainedMailJoin, eq(orderMail.rawChecksum, email.checksum)),
-    )
-    .where(and(inArray(email.shortcode, [...shortcodes]), notDeleted(email)));
-  const members = await database
-    .select({
-      id: ledgerParty.id,
-      name: ledgerParty.name,
-      shortcode: ledgerParty.shortcode,
-    })
-    .from(ledgerParty)
-    .innerJoin(user, eq(user.id, ledgerParty.userId))
-    .where(and(eq(ledgerParty.kind, "member"), notDeleted(ledgerParty)))
-    .orderBy(ledgerParty.name, ledgerParty.id);
-  const questions = new Map<string, KernelGapAction[]>();
-  const outcomes = await currentPurchaserQuestions(
-    db,
-    emails.map((row) => row.id),
-  );
-  for (const row of emails) {
-    if (!row.checksum) continue;
-    const outcome = outcomes.get(row.id);
-    const question = outcome?.checksum === row.checksum ? outcome : undefined;
-    const group =
-      question && row.hasOriginal
-        ? await checkedPurchaserGroup(db, row.id, question)
-        : null;
-    const standing = group ? await standingAccount(db, group) : null;
-    if (standing && question && standing.updatedAt > question.completedAt) {
-      questions.set(row.shortcode, []);
-      continue;
-    }
-    questions.set(
-      row.shortcode,
-      members.flatMap((member): KernelGapAction[] => {
-        const exact: KernelGapAction = {
-          channel: decisionChannel.enum.assignment,
-          kind: "set",
-          subject: recordSubject("email", row.id),
-          field: PURCHASER_DECISION_FIELD,
-          value: { partyId: member.id, checksum: row.checksum },
-          label: `Bought by ${member.name}`,
-        };
-        return question && group && !standing && member.id === group.partyId
-          ? [
-              {
-                ...exact,
-                field: GROUP_ANSWER_FIELD,
-                value: groupAnswerFor(
-                  "vendorAccount",
-                  purchaserKey(group.partyId, group.vendorId),
-                  member.shortcode,
-                  question.id,
-                ),
-                label: `Use ${member.name} for this seller's own mail`,
+  const [emails, members] = await Promise.all([
+    database
+      .select({
+        id: email.id,
+        shortcode: email.shortcode,
+        checksum: email.checksum,
+      })
+      .from(email)
+      .where(and(inArray(email.shortcode, [...shortcodes]), notDeleted(email))),
+    database
+      .select({
+        id: ledgerParty.id,
+        name: ledgerParty.name,
+        shortcode: ledgerParty.shortcode,
+      })
+      .from(ledgerParty)
+      .innerJoin(user, eq(user.id, ledgerParty.userId))
+      .where(and(eq(ledgerParty.kind, "member"), notDeleted(ledgerParty)))
+      .orderBy(ledgerParty.name, ledgerParty.id),
+  ]);
+  const questions = await Promise.all(
+    emails.flatMap((row) =>
+      row.checksum
+        ? [
+            currentPurchaserQuestion(db, row.id, row.checksum).then(
+              async (
+                question,
+              ): Promise<readonly [string, KernelGapAction[]]> => {
+                const group = question
+                  ? await checkedPurchaserGroup(db, row.id, question)
+                  : null;
+                const standing = group
+                  ? await standingAccount(db, group)
+                  : null;
+                if (
+                  standing &&
+                  question &&
+                  standing.updatedAt > question.completedAt
+                )
+                  return [row.shortcode, []];
+                return [
+                  row.shortcode,
+                  members.flatMap((member): KernelGapAction[] => {
+                    const exact: KernelGapAction = {
+                      channel: decisionChannel.enum.assignment,
+                      kind: "set",
+                      subject: recordSubject("email", row.id),
+                      field: PURCHASER_DECISION_FIELD,
+                      value: { partyId: member.id, checksum: row.checksum },
+                      label: `Bought by ${member.name}`,
+                    };
+                    return question &&
+                      group &&
+                      !standing &&
+                      member.id === group.partyId
+                      ? [
+                          {
+                            ...exact,
+                            field: GROUP_ANSWER_FIELD,
+                            value: groupAnswerFor(
+                              "vendorAccount",
+                              purchaserKey(group.partyId, group.vendorId),
+                              member.shortcode,
+                              question.id,
+                            ),
+                            label: `Use ${member.name} for this seller's own mail`,
+                          },
+                          exact,
+                        ]
+                      : [exact];
+                  }),
+                ];
               },
-              exact,
-            ]
-          : [exact];
-      }),
-    );
-  }
-  return questions;
+            ),
+          ]
+        : [],
+    ),
+  );
+  return new Map(questions);
 }
 
 /** The retained original, its direct recipient and its proven seller define the group. */
@@ -542,28 +548,8 @@ async function currentPurchaserQuestion(
   emailId: EmailId,
   checksum: string,
 ) {
-  const question = (await currentPurchaserQuestions(db, [emailId])).get(
-    emailId,
-  );
-  return question?.checksum === checksum ? question : undefined;
-}
-
-async function currentPurchaserQuestions(
-  db: Database,
-  emailIds: readonly EmailId[],
-): Promise<
-  Map<
-    string,
-    z.infer<typeof recordedPurchaserQuestion>["mailOutcome"] & {
-      completedAt: Date;
-    }
-  >
-> {
-  if (!emailIds.length) return new Map();
-  const target = sql<string>`${runOperation.result} #>> '{target,entityId}'`;
-  const rows = await getDb(db)
-    .selectDistinctOn([target], {
-      target,
+  const [row] = await getDb(db)
+    .select({
       result: runOperation.result,
       completedAt: runOperation.completedAt,
     })
@@ -571,17 +557,14 @@ async function currentPurchaserQuestions(
     .where(sql`${runOperation.kind} = ${"target_outcome"}
       AND ${runOperation.state} = ${"completed"}
       AND ${runOperation.result}->'mailOutcome' IS NOT NULL
-      AND (${target}) = ANY(${textArrayParam(emailIds)})`)
-    .orderBy(target, desc(runOperation.completedAt), desc(runOperation.id));
-  return new Map(
-    rows.flatMap((row) => {
-      const outcome = recordedPurchaserQuestion.safeParse(row.result).data
-        ?.mailOutcome;
-      return outcome && row.completedAt
-        ? [[row.target, { ...outcome, completedAt: row.completedAt }] as const]
-        : [];
-    }),
-  );
+      AND ${runOperation.result} #>> '{target,entityId}' = ${emailId}`)
+    .orderBy(desc(runOperation.completedAt), desc(runOperation.id))
+    .limit(1);
+  const outcome = recordedPurchaserQuestion.safeParse(row?.result).data
+    ?.mailOutcome;
+  return outcome?.checksum === checksum && row?.completedAt
+    ? { ...outcome, completedAt: row.completedAt }
+    : undefined;
 }
 
 async function checkedPurchaserGroup(

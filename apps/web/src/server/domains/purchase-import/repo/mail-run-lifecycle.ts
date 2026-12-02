@@ -4,10 +4,10 @@ import {
   importRunAgentManifest,
 } from "@cubby/schemas/import-run-agent";
 import { agentFailureCode } from "@cubby/schemas/purchase-agent-services";
-import { importSourceKind } from "@cubby/schemas/purchase-import";
 import { mailResearchRunInput, runCause } from "@cubby/schemas/run-fields";
+import { parseShortcodeFor } from "@cubby/shared";
 import { sha256Hex } from "@cubby/shared/sha256";
-import { eq, sql } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 
 import type { DrizzleClient, DrizzleTransaction } from "~/server/db";
 import { run as runTable } from "~/server/db/schema";
@@ -17,17 +17,17 @@ import {
   holdCancelledMailRunSources,
   importAttemptsExhausted,
   readMailRunRoster,
-  mailTargetFacts,
+  readMailSourceTransfers,
   releaseUnsettledMailRunSources,
   transferMailRunSources,
 } from "~/server/domains/purchase-import/repo/mail-run-membership";
 import { dispatchStartedRun } from "~/server/domains/run/repo/coordinator-dispatch";
-import type { RunTargetPage } from "~/server/domains/run/repo/purpose-lifecycle";
 import type {
   RunPurposeLifecycle,
   RunTargetRow,
 } from "~/server/domains/run/repo/purpose-lifecycle";
 import { publishRunFinding } from "~/server/domains/run/repo/run-finding";
+import { listRunTargetOutcomes } from "~/server/domains/run/repo/run-target";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
 /**
@@ -38,19 +38,102 @@ import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-u
 async function mailRunTargets(
   client: DrizzleClient | DrizzleTransaction,
   runId: RunId,
-  page?: RunTargetPage,
 ): Promise<RunTargetRow[]> {
-  const result = await client.execute<
-    Omit<RunTargetRow, "completedAt"> & { completedAt: string | null }
-  >(sql`
-    SELECT facts.*, jsonb_build_array(position::text, id::text) AS seek, ${importSourceKind.enum.mail_message}::text AS "sourceKind", "workKey" AS "sourceExternalKey",
-      NULL AS "vendorAccountId", NULL AS "vendorAccountCode", NULL AS "vendorAccountLabel", NULL AS diff
-    FROM (${mailTargetFacts(sql`${runId}::uuid`)}) facts ${page?.after ? sql`WHERE position > ${page.after[0]}::int` : sql``} ORDER BY position
-    ${page ? sql`LIMIT ${page.size}` : sql``}`);
-  return result.rows.map((row) => ({
-    ...row,
-    completedAt: row.completedAt ? new Date(row.completedAt + "Z") : null,
-  }));
+  const mail = (await readMailRunRoster(client, runId)) ?? [];
+  const receipts = await listRunTargetOutcomes(client, [runId]);
+  const transfers = await readMailSourceTransfers(client, runId);
+  // A checksum-matched transfer receipt ends this Run's responsibility; its
+  // destination is where the source went, whatever the Email reads now.
+  const transferOf = (
+    orderMailId: string,
+    checksum: string,
+    owned: boolean,
+  ) => {
+    const transfer = transfers.get(orderMailId);
+    return !owned && transfer?.checksum === checksum ? transfer : undefined;
+  };
+  const ownerIds = [
+    ...new Set(
+      mail.flatMap(({ email, orderMailId, checksum, owned }) => [
+        ...(!owned && email.runId ? [email.runId] : []),
+        ...(transferOf(orderMailId, checksum, owned)
+          ? [transferOf(orderMailId, checksum, owned)!.toRunId]
+          : []),
+      ]),
+    ),
+  ];
+  const owners = ownerIds.length
+    ? await client
+        .select({ id: runTable.id, shortcode: runTable.shortcode })
+        .from(runTable)
+        .where(inArray(runTable.id, ownerIds))
+    : [];
+  const shortcodeOf = (id: string) =>
+    owners.find((owner) => owner.id === id)?.shortcode;
+  return mail.map(({ email, orderMailId, checksum, position, owned }) => {
+    const transfer = transferOf(orderMailId, checksum, owned);
+    const outcome = receipts
+      .filter(
+        (item) =>
+          item.workKey === orderMailId &&
+          (item.targetFingerprint === checksum ||
+            // Migrated hashes include a retired research version. Their
+            // original Run/source identity binds them to this frozen roster.
+            (item.operationId.startsWith("migrated-target:") &&
+              item.entityKind === "run" &&
+              item.entityId === runId &&
+              item.sourceKind === "mail_message" &&
+              item.sourceExternalKey === orderMailId)),
+      )
+      .sort((a, b) =>
+        (b.completedAt ?? "").localeCompare(a.completedAt ?? ""),
+      )[0];
+    return {
+      id: email.id,
+      entityId: email.id,
+      entityKind: "email" as const,
+      workKey: orderMailId,
+      position,
+      vendorAccountId: null,
+      vendorAccountCode: null,
+      vendorAccountLabel: null,
+      sourceKind: "mail_message",
+      sourceExternalKey: orderMailId,
+      targetFingerprint: checksum,
+      entityCode: parseShortcodeFor("email", email.shortcode),
+      // The historical outcome stays; the state no longer asks this Run.
+      state: transfer
+        ? ("skipped" as const)
+        : (outcome?.state ??
+          (owned && email.status === "completed"
+            ? ("completed" as const)
+            : owned && email.status === "researching"
+              ? ("pending" as const)
+              : ("unresolved" as const))),
+      outcome: outcome
+        ? outcome.outcome
+        : owned && email.status === "completed"
+          ? ("verified" as const)
+          : null,
+      warning: transfer
+        ? `Imported by ${shortcodeOf(transfer.toRunId) ?? "another Run"}.`
+        : outcome
+          ? outcome.warning
+          : !owned
+            ? email.runId
+              ? `Moved to ${shortcodeOf(email.runId) ?? "another Run"}.`
+              : "Returned to Mail discovery after this Run ended."
+            : email.classificationReason,
+      diff: null,
+      completedAt: outcome
+        ? outcome.completedAt
+          ? new Date(outcome.completedAt)
+          : null
+        : owned && email.status === "completed"
+          ? email.updatedAt
+          : null,
+    };
+  });
 }
 
 /**

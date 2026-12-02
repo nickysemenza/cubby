@@ -30,7 +30,6 @@ import {
   withMemberFreshness,
   memberWriteCookie,
 } from "~/server/db/freshness/member-marker";
-import { withWorkReadClock } from "~/server/db/work-read-budget";
 import {
   reportServerError,
   withErrorReporting,
@@ -144,36 +143,6 @@ async function invokeApplication(
   return module.default.fetch(request);
 }
 
-const workOperations = new Set([
-  "machinery.gaps",
-  "machinery.needsYou",
-  "machinery.backgroundWork",
-  "machinery.runWork",
-  "run.history",
-  "run.transcript",
-  "run.workSnapshot",
-  "suggestions.list",
-  "suggestions.counts",
-  "suggestions.automaticDecisions",
-  "entity.list",
-  "today.needsYou",
-  "workQueue.diagnostics",
-  "workQueue.status",
-  "workQueue.queue",
-  "workQueue.forRecord",
-]);
-
-/** The operation URL carries only operation names. Mixed batches keep their owning write policy. */
-function isWorkReadPath(path: string) {
-  const prefix = "/api/operations/";
-  if (!path.startsWith(prefix)) return false;
-  const names = path
-    .slice(prefix.length)
-    .replace(/^batch~/u, "")
-    .split(",");
-  return names.every((name) => workOperations.has(name));
-}
-
 async function dispatchHttp(
   request: Request,
   env: Env,
@@ -205,26 +174,23 @@ async function dispatchHttp(
     });
   return withRequestDb(
     {
+      mcp: classifyHttpWorkload(url.pathname) === "mcp",
       strong: env.HYPERDRIVE.connectionString,
       boundedStale: env.HYPERDRIVE_CACHED.connectionString,
-      mcp: classifyHttpWorkload(url.pathname, request.headers) === "mcp",
-      singleConnectionPerRole: isWorkReadPath(url.pathname),
       poolIdleTimeoutMs: testDurationOverrideMs(
         env.CUBBY_TEST_POOL_IDLE_TIMEOUT_MS,
       ),
     },
     () =>
-      withWorkReadClock(() =>
-        withMemberFreshness(() =>
-          withRequestMemo(async () => {
-            const response = await invokeApplication(request, url);
-            const cookie = await memberWriteCookie();
-            if (!cookie || response.status === 101) return response;
-            const marked = new Response(response.body, response);
-            marked.headers.append("set-cookie", cookie);
-            return marked;
-          }),
-        ),
+      withMemberFreshness(() =>
+        withRequestMemo(async () => {
+          const response = await invokeApplication(request, url);
+          const cookie = await memberWriteCookie();
+          if (!cookie || response.status === 101) return response;
+          const marked = new Response(response.body, response);
+          marked.headers.append("set-cookie", cookie);
+          return marked;
+        }),
       ),
   );
 }

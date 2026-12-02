@@ -34,7 +34,6 @@ import {
   vendor,
   vendorAccount,
 } from "~/server/db/schema";
-import type { RunTargetPage } from "~/server/domains/run/repo/purpose-lifecycle";
 import {
   resolveLiveShortcode,
   resolveOrThrow,
@@ -65,29 +64,11 @@ function runSummaryQuery(
   db: Database,
   ledgerPartyId: EntityId<"ledgerParty">,
   where: SQL | undefined,
-  page?: { size: number; after?: { at: string; id: string } },
 ) {
-  const eligible = and(
-    eq(runTable.ledgerPartyId, ledgerPartyId),
-    notDeleted(runTable),
-    where,
-    page?.after
-      ? sql`(${runTable.startedAt},${runTable.id}) < (${page.after.at}::timestamp,${page.after.id}::uuid)`
-      : undefined,
-  );
-  const order = [desc(runTable.startedAt), desc(runTable.id)];
-  const selected = getDb(db)
-    .select({ id: runTable.id })
-    .from(runTable)
-    .where(eligible)
-    .orderBy(...order)
-    .limit(page?.size ?? 20);
-  const bounded = page || !where;
   const query = getDb(db)
     .select({
       id: runTable.id,
       publicId: runTable.shortcode,
-      seekAt: sql<string>`${runTable.startedAt}::text`,
       vendorAccountLabel: sql<string | null>`${vendorAccountLabelSql}`,
       vendorName: vendor.name,
       trigger: runTable.trigger,
@@ -115,39 +96,33 @@ function runSummaryQuery(
       and(eq(vendor.id, vendorAccount.vendorId), notDeleted(vendor)),
     )
     .leftJoin(aiUsage, and(eq(aiUsage.runId, runTable.id)))
-    .where(bounded ? inArray(runTable.id, selected) : eligible)
+    .where(and(eq(runTable.ledgerPartyId, ledgerPartyId), where))
     .groupBy(runTable.id, vendorAccount.id, vendor.name)
-    .orderBy(...order);
+    .orderBy(desc(runTable.startedAt));
 
-  return query;
+  return where ? query : query.limit(20);
 }
 
 export type RunTargetOutcome = Pick<
   typeof runOperation.$inferSelect,
   "id" | "runId" | "operationId"
 > &
-  RunTargetOutcomeReceipt["target"] & { seek?: [string, string] };
+  RunTargetOutcomeReceipt["target"];
 
 /** Immutable migrated outcomes retain no-op attribution after targets retire. */
 export async function listRunTargetOutcomes(
   db: Database | DrizzleClient | DrizzleTransaction,
   runIds: readonly RunId[],
   subject?: EntityRef,
-  page?: RunTargetPage,
 ): Promise<RunTargetOutcome[]> {
   if (!runIds.length) return [];
   const client = "select" in db ? db : unwrapDb(db);
-  const query = client
+  const receipts = await client
     .select({
       id: runOperation.id,
       runId: runOperation.runId,
       operationId: runOperation.operationId,
       result: runOperation.result,
-      ...(page && {
-        seek: sql<
-          [string, string]
-        >`jsonb_build_array(${runOperation.startedAt}::text,${runOperation.id}::text)`,
-      }),
     })
     .from(runOperation)
     .where(
@@ -155,16 +130,12 @@ export async function listRunTargetOutcomes(
         inArray(runOperation.runId, [...runIds]),
         eq(runOperation.kind, "target_outcome"),
         eq(runOperation.state, "completed"),
-        page?.after
-          ? sql`(${runOperation.startedAt},${runOperation.id}) > (${page.after[0]}::timestamp,${page.after[1]}::uuid)`
-          : undefined,
         subject
           ? sql`${runOperation.result}->${"target"}->>'entityKind' = ${subject.entity} AND ${runOperation.result}->${"target"}->>'entityId' = ${subject.id}`
           : undefined,
       ),
     )
     .orderBy(asc(runOperation.startedAt), asc(runOperation.id));
-  const receipts = await (page ? query.limit(page.size) : query);
   return receipts.map(({ result, ...receipt }) => ({
     ...receipt,
     ...runTargetOutcomeReceipt.parse(result).target,
@@ -192,20 +163,6 @@ const runSubjectHistory = (subject: EntityRef<"purchase" | "product">) =>
       AND (${runOperation.result} #>> '{target,entityId}') = ${subject.id}
       AND (${runOperation.result} #>> '{target,entityKind}') = ${subject.entity}
   )`;
-
-export function pagedRunHistory(
-  db: Database,
-  party: EntityId<"ledgerParty">,
-  subject: Parameters<typeof runSubjectHistory>[0] | undefined,
-  page: NonNullable<Parameters<typeof runSummaryQuery>[3]>,
-) {
-  return runSummaryQuery(
-    db,
-    party,
-    subject && runSubjectHistory(subject),
-    page,
-  );
-}
 
 /** List write provenance and targeted no-op validation runs for a Purchase. */
 export function listRuns(
@@ -287,28 +244,28 @@ export async function reportRunTargetDeviceWork(
   });
 }
 
-type OutcomeDb = Database | DrizzleClient | DrizzleTransaction;
-const outcomeClient = (db: OutcomeDb) => ("select" in db ? db : unwrapDb(db));
+const mailOutcomeRow = z.object({
+  runId: z.string(),
+  emailId: z.string(),
+  judgment: mailImportOutcome,
+});
 
-function newestMailOutcomes(
-  db: OutcomeDb,
+/** Each admitted Email's newest outcome in each of these Mail import Runs. */
+async function readNewestMailOutcomes(
+  db: Database | DrizzleClient | DrizzleTransaction,
   runIds: readonly string[],
-  emails?: readonly string[],
 ) {
-  const target = sql<string>`${runOperation.result}#>>'{target,entityId}'`;
-  return outcomeClient(db)
-    .selectDistinctOn([runOperation.runId, target], {
-      runId: runOperation.runId,
-      emailId: target.as("email_id"),
-      kind: sql<string>`${runOperation.result}#>>'{mailOutcome,judgment,kind}'`.as(
-        "kind",
-      ),
-      category: sql<
-        string | null
-      >`${runOperation.result}#>>'{mailOutcome,judgment,category}'`.as(
-        "category",
-      ),
-    })
+  if (!runIds.length) return [];
+  const client = "select" in db ? db : unwrapDb(db);
+  const rows = await client
+    .selectDistinctOn(
+      [runOperation.runId, sql`${runOperation.result} #>> '{target,entityId}'`],
+      {
+        runId: runOperation.runId,
+        emailId: sql<string>`${runOperation.result} #>> '{target,entityId}'`,
+        judgment: sql<unknown>`${runOperation.result} #> '{mailOutcome,judgment}'`,
+      },
+    )
     .from(runOperation)
     .where(
       and(
@@ -316,7 +273,6 @@ function newestMailOutcomes(
           runOperation.runId,
           runIds.map((id) => runEntityId.parse(id)),
         ),
-        emails ? inArray(target, [...emails]) : undefined,
         eq(runOperation.kind, "target_outcome"),
         eq(runOperation.state, "completed"),
         sql`(${runOperation.result}->'mailOutcome') IS NOT NULL`,
@@ -324,11 +280,11 @@ function newestMailOutcomes(
     )
     .orderBy(
       runOperation.runId,
-      target,
+      sql`${runOperation.result} #>> '{target,entityId}'`,
       desc(runOperation.completedAt),
       desc(runOperation.id),
-    )
-    .as("outcomes");
+    );
+  return z.array(mailOutcomeRow).parse(rows);
 }
 
 export const emptyMailRunOutcomeCounts = (): MailRunOutcomeCounts => ({
@@ -355,32 +311,15 @@ export async function readMailRunOutcomeCounts(
   runIds: readonly string[],
 ): Promise<Map<string, MailRunOutcomeCounts>> {
   const counts = new Map<string, MailRunOutcomeCounts>();
-  if (!runIds.length) return counts;
-  const outcomes = newestMailOutcomes(db, runIds);
-  const rows = await outcomeClient(db)
-    .select({
-      runId: outcomes.runId,
-      kind: outcomes.kind,
-      category: outcomes.category,
-      count: sql<number>`count(*)::int`,
-    })
-    .from(outcomes)
-    .groupBy(outcomes.runId, outcomes.kind, outcomes.category);
-  const kinds = z.enum(
-    mailImportOutcome.options.map((option) => option.shape.kind.value),
-  );
-  for (const { runId, kind, category, count } of rows) {
+  for (const { runId, judgment } of await readNewestMailOutcomes(db, runIds)) {
     const current = counts.get(runId) ?? emptyMailRunOutcomeCounts();
-    const outcome = kinds.parse(kind);
     const key =
-      outcome === "unresolved"
+      judgment.kind === "unresolved"
         ? UNRESOLVED_COUNT[
-            MAIL_IMPORT_GAP_OUTCOME[
-              MAIL_IMPORT_GAP_EXECUTOR[mailImportGapCategory.parse(category)]
-            ]
+            MAIL_IMPORT_GAP_OUTCOME[MAIL_IMPORT_GAP_EXECUTOR[judgment.category]]
           ]
-        : outcome;
-    current[key] += count;
+        : judgment.kind;
+    current[key] += 1;
     counts.set(runId, current);
   }
   return counts;
@@ -388,16 +327,15 @@ export async function readMailRunOutcomeCounts(
 
 /** The gap category of each Email a Mail import Run left unresolved, by Email id. */
 export async function readMailRunGapCategories(
-  db: OutcomeDb,
-  runId: string,
-  emails?: readonly string[],
+  db: Database | DrizzleClient | DrizzleTransaction,
+  runId: RunId,
 ): Promise<Map<string, z.infer<typeof mailImportGapCategory>>> {
-  const outcomes = newestMailOutcomes(db, [runId], emails);
-  const rows = await outcomeClient(db)
-    .select({ emailId: outcomes.emailId, category: outcomes.category })
-    .from(outcomes)
-    .where(eq(outcomes.kind, "unresolved"));
   return new Map(
-    rows.map((row) => [row.emailId, mailImportGapCategory.parse(row.category)]),
+    (await readNewestMailOutcomes(db, [runId])).flatMap(
+      ({ emailId, judgment }) =>
+        judgment.kind === "unresolved"
+          ? [[emailId, judgment.category] as const]
+          : [],
+    ),
   );
 }

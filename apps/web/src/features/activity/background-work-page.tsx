@@ -1,10 +1,9 @@
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import type { BackgroundWork } from "@cubby/schemas/kernel/background-work";
 import { countLabel } from "@cubby/shared/pluralize";
-import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
-import { z } from "zod";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { Page } from "~/entity/page/page";
@@ -84,13 +83,12 @@ function GroupItems({
   onRun: (id: string) => void;
   running: boolean;
 }) {
-  const [cursors, setCursors] = useState<string[]>([]);
-  const offset = cursors.length * PAGE_SIZE;
+  const [offset, setOffset] = useState(0);
   const query = useQuery({
     ...machinery.backgroundWork.queryOptions({
       groupKey: group.id,
       limit: PAGE_SIZE,
-      cursor: cursors.at(-1),
+      offset,
     }),
     staleTime: Infinity,
     refetchOnMount: "always",
@@ -126,13 +124,7 @@ function GroupItems({
       header: "Target",
       cellClassName: `${CELL} max-md:flex max-md:items-center`,
       cell: (item) => {
-        const records = [
-          ...new Map(
-            [item, ...item.targets]
-              .flatMap(targetRecords)
-              .map((record) => [record.id, record]),
-          ).values(),
-        ];
+        const records = targetRecords(item);
         return records.length ? (
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             {records.map((record) => (
@@ -248,18 +240,17 @@ function GroupItems({
               variant="outline"
               size="sm"
               disabled={offset === 0 || query.isFetching}
-              onClick={() => setCursors(cursors.slice(0, -1))}
+              onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
             >
               Previous
             </Button>
             <Button
               variant="outline"
               size="sm"
-              disabled={!query.data.nextCursor || query.isFetching}
-              onClick={() =>
-                query.data.nextCursor &&
-                setCursors([...cursors, query.data.nextCursor])
+              disabled={
+                offset + PAGE_SIZE >= query.data.count || query.isFetching
               }
+              onClick={() => setOffset(offset + PAGE_SIZE)}
             >
               Next
             </Button>
@@ -333,15 +324,8 @@ function GroupTargets({
 export function BackgroundWorkPage() {
   const [filter, setFilter] = useState<BackgroundWorkFilter | null>(null);
   const [expandedGroups, setExpandedGroups] = useState<string[]>([]);
-  const demand = { limit: PAGE_SIZE, groupLimit: PAGE_SIZE, groupsOnly: true };
-  const query = useInfiniteQuery({
-    ...machinery.backgroundWork.infiniteQueryOptions(demand, {
-      pageParamSchema: z.string().nullable(),
-      initialPageParam: null,
-      page: (input, groupCursor) =>
-        groupCursor ? { ...input, groupCursor } : input,
-      getNextPageParam: (page) => page.nextGroupCursor ?? undefined,
-    }),
+  const query = useQuery({
+    ...machinery.backgroundWork.queryOptions({ limit: PAGE_SIZE }),
     staleTime: Infinity,
     refetchInterval: false,
     refetchOnWindowFocus: false,
@@ -362,11 +346,9 @@ export function BackgroundWorkPage() {
     }),
   );
   const now = useDisplayNow();
-  const data = query.data?.pages[0];
-  const loadedGroups = query.data?.pages.flatMap((page) => page.groups) ?? [];
-  const groups = loadedGroups.filter((group) =>
-    workGroupMatchesFilter(group, filter),
-  );
+  const data = query.data;
+  const groups =
+    data?.groups.filter((group) => workGroupMatchesFilter(group, filter)) ?? [];
   const matchingCount = groups.reduce((count, group) => count + group.count, 0);
   const age =
     data && now
@@ -519,20 +501,11 @@ export function BackgroundWorkPage() {
             ) : (
               <>
                 <BackgroundWorkSummary
-                  groups={loadedGroups}
+                  groups={data.groups}
                   total={data.count}
                   filter={filter}
                   onFilterChange={setFilter}
                 />
-                {query.hasNextPage ? (
-                  <Button
-                    variant="outline"
-                    disabled={query.isFetchingNextPage}
-                    onClick={() => void query.fetchNextPage()}
-                  >
-                    Load more groups
-                  </Button>
-                ) : null}
                 {filter ? (
                   <p className="text-muted-foreground">
                     {matchingCount.toLocaleString()} matching items in{" "}

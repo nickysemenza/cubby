@@ -66,6 +66,7 @@ import {
 import { emailReviewsRead as emailReview } from "~/server/domains/email/repo/email-decision-sql";
 import { publishEmailLinkDecision } from "~/server/domains/email/repo/email-link-write";
 import { updateEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
+import { emailWorkSources } from "~/server/domains/email/repo/work-sources";
 import { seedBankTransaction } from "~/server/domains/financial-transaction/repo/bank.fixtures";
 import {
   createPurchaseEventRecord,
@@ -98,11 +99,11 @@ import {
   readMemberSession,
   startMemberSession,
 } from "~/server/domains/run/repo/member-session";
+import { readRecordWorkQueue } from "~/server/domains/work/service/work-queue-read";
 import {
-  readRecordWorkQueue,
-  readMemberAgentEmailRecords,
-  readMemberWorkRecords,
-} from "~/server/domains/work/service/work-queue-read";
+  readMemberAgentEmailRecordsWith,
+  readMemberWorkRecordsWith,
+} from "~/server/generic/work-queue/repo/work-queue";
 import { decide, recordSubject } from "~/server/kernel/api";
 import { HouseholdWriteBusyError } from "~/server/kernel/gate";
 import { activeEmailPurchaseDecision as orderMailCandidateDecision } from "~/server/testing/email-link.fixtures";
@@ -1814,9 +1815,13 @@ describe("public mail tool", () => {
       const question = work.items.find(
         (row) => row.key === `email:import-gap:${identity.shortcode}`,
       );
-      const global = (await readMemberWorkRecords(ctx.db, party.id)).find(
-        (row) => row.id === identity.shortcode,
-      );
+      const global = (
+        await readMemberWorkRecordsWith(
+          ctx.db,
+          { sources: emailWorkSources, deferrals: [] },
+          party.id,
+        )
+      ).find((row) => row.id === identity.shortcode);
       expect(question?.memberDecision).toBeUndefined();
       expect(global).toBeUndefined();
       expect(question?.reason).toBe("Unresolved mail import");
@@ -2079,10 +2084,13 @@ describe("public mail tool", () => {
           (row) => row.key === `email:import-gap:${identity.shortcode}`,
         )?.memberDecision?.actions,
       ).toEqual(actions.get(identity.shortcode));
+      const composition = { sources: emailWorkSources, deferrals: [] };
       expect(
-        await readMemberAgentEmailRecords(ctx.db, party.id),
+        await readMemberAgentEmailRecordsWith(ctx.db, composition, party.id),
       ).not.toContainEqual(expect.objectContaining({ id: identity.shortcode }));
-      expect(await readMemberWorkRecords(ctx.db, party.id)).toContainEqual(
+      expect(
+        await readMemberWorkRecordsWith(ctx.db, composition, party.id),
+      ).toContainEqual(
         expect.objectContaining({
           id: parseShortcodeFor("email", identity.shortcode),
           reason: "Which Purchase did this order confirm, or is it distinct?",
@@ -2245,11 +2253,11 @@ describe("public mail tool", () => {
           checksum: source.rawChecksum,
         }),
       ).resolves.toBeUndefined();
-      expect(await readMemberWorkRecords(ctx.db, party.id)).not.toContainEqual(
-        expect.objectContaining({ id: identity.shortcode }),
-      );
       expect(
-        await readMemberAgentEmailRecords(ctx.db, party.id),
+        await readMemberWorkRecordsWith(ctx.db, composition, party.id),
+      ).not.toContainEqual(expect.objectContaining({ id: identity.shortcode }));
+      expect(
+        await readMemberAgentEmailRecordsWith(ctx.db, composition, party.id),
       ).toContainEqual(expect.objectContaining({ id: identity.shortcode }));
       const changeActions = await purchaseLinkQuestionActions(ctx.db, [
         identity.shortcode,

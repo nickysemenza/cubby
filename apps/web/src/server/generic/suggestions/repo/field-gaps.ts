@@ -40,7 +40,6 @@ const row = z.object({
 });
 type FieldScope = {
   ids?: readonly string[];
-  fieldPlans?: ReadonlySet<string>;
   runId?: string;
   entity?: string;
   records?: readonly { entity: string; id: string }[];
@@ -53,10 +52,10 @@ const subjectKey = (record: { entity: string; id: string }) =>
 
 const entityPart = (key: SQL) => sql`split_part(${key}, ':', 1)`;
 const entityIdPart = (key: SQL) => sql`CASE
-  WHEN pg_input_is_valid(split_part(${key}, ':', 2), pg_typeof(NULL::uuid)::text)
+  WHEN split_part(${key}, ':', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
   THEN split_part(${key}, ':', 2)::uuid END`;
 
-const collectSupportedFields = () =>
+const supportedFields = () =>
   shortcodeEntities.flatMap((entity) =>
     entityFieldModels[entity].fields.flatMap(({ key }) => {
       const plan = fieldReviewPlan(entity, key);
@@ -64,28 +63,14 @@ const collectSupportedFields = () =>
     }),
   );
 
-let fields: ReturnType<typeof collectSupportedFields>;
-const supportedFields = () => (fields ??= collectSupportedFields());
-
 function fieldMembership(entity: SQL, field: SQL) {
   return sql`(${entity} || '.' || (${field})) = ANY(${textArrayParam(
     supportedFields().map(({ entity, key }) => `${entity}.${key}`),
   )})`;
 }
 
-function currentValue(
-  entity: SQL,
-  field: SQL,
-  id: SQL,
-  fieldPlans?: ReadonlySet<string>,
-) {
-  const fields = supportedFields();
-  const byEntity = groupBy(
-    fieldPlans
-      ? fields.filter(({ entity, key }) => fieldPlans.has(`${entity}.${key}`))
-      : fields,
-    ({ entity }) => entity,
-  );
+function currentValue(entity: SQL, field: SQL, id: SQL) {
+  const byEntity = groupBy(supportedFields(), ({ entity }) => entity);
   const branches = Object.entries(byEntity).flatMap(([kind, fields]) => {
     const table = fields[0]?.plan.entity.table;
     if (!table) return [];
@@ -100,19 +85,13 @@ function currentValue(
     )`,
     ];
   });
-  return branches.length
-    ? sql`CASE ${sql.join(branches, sql` `)} END`
-    : sql`NULL::jsonb`;
+  return sql`CASE ${sql.join(branches, sql` `)} END`;
 }
 
 const formattedTime = (value: SQL) =>
   sql`to_char(${value}::timestamp, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
 
-function pendingFieldCandidates(
-  scope: FieldScope,
-  withCurrent: boolean,
-  facts?: ReadonlySet<string>,
-) {
+function pendingFieldCandidates(scope: FieldScope, withCurrent: boolean) {
   const entity = entityPart(sql`s."scopeKey"`);
   const field = sql`k.input->${"input"}->>${"field"}`;
   const proposal = sql`a.output->'proposal'`;
@@ -128,7 +107,6 @@ function pendingFieldCandidates(
     CROSS JOIN LATERAL jsonb_array_elements(s.inputs) used
     JOIN "Answer" a ON a."inputHash"=used->>'inputHash'
     JOIN "Ask" k ON k.id=a."askId"
-      AND s."scopeKey" = (k.input->${"input"}->>'entity') || ':' || (k.input->${"input"}->>'recordId')
   `;
   const endpointKeys = scope.endpoints?.map(subjectKey);
   const targetMatches =
@@ -154,10 +132,10 @@ function pendingFieldCandidates(
       })`
     : sql``;
   return sql`
-    SELECT DISTINCT ON (k.id) k.id, ${entity} AS entity,
-      ${facts ? sql`` : sql`a."inputHash", e.id AS "recordId", e.shortcode AS code, a.model,`}
-      ${field} AS field, a."createdAt", ${!facts || facts.has("confidence") ? proposal : sql`NULL::jsonb`} AS proposal,
-      ${withCurrent ? currentValue(entity, field, sql`e.id`, scope.fieldPlans) : sql`NULL::jsonb`} AS "currentValue"
+    SELECT DISTINCT k.id, a."inputHash", ${entity} AS entity,
+      e.id AS "recordId", e.shortcode AS code,
+      ${field} AS field, a.model, a."createdAt", ${proposal} AS proposal,
+      ${withCurrent ? currentValue(entity, field, sql`e.id`) : sql`NULL::jsonb`} AS "currentValue"
     FROM (
       SELECT s."scopeKey", s.inputs, gap.value AS gap
       FROM "ScopeState" s
@@ -168,7 +146,7 @@ function pendingFieldCandidates(
         ${scope.entity ? sql`AND ${entity} = ${scope.entity}` : sql``}
         ${scopes ? sql`AND s."scopeKey" = ANY(${textArrayParam(scopes)})` : sql``}
     ) s
-    JOIN "Entity" e ON e.id = ${entityIdPart(sql`s."scopeKey"`)} AND s."scopeKey" = e.kind || ':' || e.id::text
+    JOIN "Entity" e ON e.id = ${entityIdPart(sql`s."scopeKey"`)}
     CROSS JOIN LATERAL jsonb_array_elements(s.gap->'actions') action
     ${askJoin}
     WHERE a.feature = ANY(${textArrayParam(FIELD_ANSWER_FEATURES)})
@@ -204,7 +182,7 @@ function fieldDecisionCandidates(
     JOIN "Entity" e ON e.id=${entityIdPart(sql`d.subject`)}
       AND d.subject=e.kind || ':' || e.id::text
     WHERE ${status === "rejected" ? sql`d.channel=${VETO}` : status === "applied" ? sql`d.channel=${ASSIGNMENT}` : sql`d.channel IN (${ASSIGNMENT}, ${VETO})`}
-      AND d.kind <> ${RELEASE} AND ${fieldMembership(entityPart(sql`d.subject`), sql`d.field`)}
+      AND d.kind <> ${RELEASE} AND ${fieldMembership(sql`e.kind`, sql`d.field`)}
       ${scope.ids ? sql`AND d.id=ANY(${uuidArrayParam(scope.ids)})` : sql``}
       ${sources ? sql`AND d.subject=ANY(${textArrayParam(sources)})` : sql``}
       ${scope.entity ? sql`AND e.kind=${scope.entity}` : sql``}`;
@@ -218,7 +196,7 @@ export function fieldFacts(
   const pending = status === "pending";
   if (!pending && status !== "applied" && status !== "rejected") return null;
   return {
-    from: sql`(${pending ? pendingFieldCandidates(scope, needs.has("kind"), needs) : fieldDecisionCandidates(scope, status)}) s`,
+    from: sql`(${pending ? pendingFieldCandidates(scope, needs.has("kind")) : fieldDecisionCandidates(scope, status)}) s`,
     where: sql`true`,
     columns: {
       entity: sql`s.entity`,

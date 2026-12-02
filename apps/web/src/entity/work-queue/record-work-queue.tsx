@@ -3,12 +3,7 @@ import {
   workExecutorOptions,
   type WorkQueueRow,
 } from "@cubby/schemas/work-queue";
-import {
-  useMutation,
-  useInfiniteQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
-import { z } from "zod";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { MemberSessionAction } from "~/entity/machinery/member-session-action";
 import { ripple } from "~/integrations/tanstack-query/cache-tags";
@@ -89,28 +84,12 @@ function MemberDecisionActions({ row }: { row: WorkQueueRow }) {
 export function useRecordWorkQueue(id: string, enabled = true) {
   const hydrated = useHydrated();
   const input = workQueueRecordInput.safeParse({ id });
-  const result = useInfiniteQuery({
-    ...workQueue.forRecord.infiniteQueryOptions(input.data ?? { id }, {
-      initialPageParam: null,
-      pageParamSchema: z.string().nullable(),
-      page: (request, cursor) => (cursor ? { ...request, cursor } : request),
-      getNextPageParam: (page) => page.meta.nextCursor ?? undefined,
-    }),
+  const result = useQuery({
+    ...workQueue.forRecord.queryOptions(input.data ?? { id }),
     enabled: enabled && hydrated && input.success,
   });
   return {
-    rows: result.data
-      ? [
-          ...new Map(
-            result.data.pages
-              .flatMap((page) => page.items)
-              .map((row) => [row.key, row]),
-          ).values(),
-        ]
-      : EMPTY_ROWS,
-    hasNextPage: result.hasNextPage,
-    loadMore: result.fetchNextPage,
-    loading: result.isFetchingNextPage,
+    rows: result.data?.items ?? EMPTY_ROWS,
     error: result.isError ? result.error : null,
   };
 }
