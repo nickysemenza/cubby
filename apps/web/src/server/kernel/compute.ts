@@ -1024,6 +1024,7 @@ function createPure(
       inputHash?: string | null;
       holdKind?: KernelGap["holdKind"];
       cohort?: string;
+      relatedSubjects?: readonly string[];
     } = {},
   ) =>
     gaps.push({
@@ -1031,6 +1032,9 @@ function createPure(
       input,
       actor,
       ...(options.cohort && { cohort: options.cohort }),
+      ...(options.relatedSubjects && {
+        relatedSubjects: [...options.relatedSubjects],
+      }),
       ...(options.holdKind
         ? { workClass: "member_hold" as const, holdKind: options.holdKind }
         : {}),

@@ -34,7 +34,7 @@ import { resolveAllOrThrow } from "~/server/generic/shortcode/repo/shortcode-res
  * to the cent and share its sign. It is enforced in this module rather than by a
  * constraint because a row-level CHECK cannot see sibling rows, and because
  * `drizzle-kit push` cannot diff a CHECK edit anyway.
- * `findFinancialTransactionAllocationDefects` is the after-the-fact audit.
+ * The bank reconciler publishes a Work gap for a stored split with a defect.
  */
 
 export type AllocationInput = {

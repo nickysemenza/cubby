@@ -3,13 +3,21 @@ import {
   financialTransactionCreateInput,
   financialTransactionUpdateData,
 } from "@cubby/schemas/financial-transaction";
-import type { FinancialTransactionShortcode } from "@cubby/schemas/identifiers";
+import type {
+  FinancialTransactionShortcode,
+  LedgerPartyId,
+} from "@cubby/schemas/identifiers";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { eq, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
+import { expectStatementBudget } from "tooling/statement-budget";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
+import { getDb } from "~/server/db/helpers/core";
+import { withKernelApply } from "~/server/db/kernel-apply-context";
+import { financialTransactionAllocation } from "~/server/db/schema";
 import {
   deletePurchases,
   mergePurchases,
@@ -19,9 +27,14 @@ import {
   findOrCreateVendor,
   readVendorById,
 } from "~/server/domains/vendor/repo/vendor";
-import { findFinancialTransactionAllocationDefects } from "~/server/generic/problems/repo/detectors-financial";
+import {
+  readRecordWorkQueue,
+  readWorkCauses,
+} from "~/server/domains/work/service/work-queue-read";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { raiseKeys, reconcileNow, rowKey } from "~/server/kernel/api";
 
+import { allocationIntegrityDefectSql } from "./financial-allocation-integrity";
 import {
   financialTransactionScaffold,
   updateFinancialTransaction,
@@ -43,10 +56,11 @@ type TransactionUpdateInput = z.input<typeof financialTransactionUpdateData>;
 describe("settlement allocations — write path", () => {
   const ctx = withTestDb();
 
-  const mkAccount = async (name = "Visa") =>
+  const mkAccount = async (name = "Visa", ledgerPartyId?: string) =>
     (
       await createRepoEntity(ctx, "financialAccount", {
         name,
+        ledgerPartyId,
         identity: {
           kind: "credit_card",
 
@@ -100,6 +114,15 @@ describe("settlement allocations — write path", () => {
       id,
       financialTransactionUpdateData.parse(data),
       ctx.actor,
+    );
+
+  const defects = () =>
+    getDb(ctx.db).execute(
+      sql`
+    SELECT ft.id FROM "FinancialTransaction" ft
+    WHERE ft."deletedAt" IS NULL AND ${allocationIntegrityDefectSql("ft")}
+  `,
+      "objects",
     );
 
   const allocationsOf = async (id: FinancialTransactionShortcode) => {
@@ -252,7 +275,7 @@ describe("settlement allocations — write path", () => {
     // The mirror is NULL because there is no single purchase — that is truthful,
     // not "unsettled".
     expect((await allocationsOf(txn.id))?.purchaseId).toBeNull();
-    expect(await findFinancialTransactionAllocationDefects(ctx.db)).toEqual([]);
+    expect(await defects()).toEqual([]);
   });
 
   it("finds a split transaction from BOTH purchases, which the mirror alone cannot", async () => {
@@ -311,7 +334,7 @@ describe("settlement allocations — write path", () => {
       amount: -10,
     });
     await update(single.id, { amount: -12 });
-    expect(await findFinancialTransactionAllocationDefects(ctx.db)).toEqual([]);
+    expect(await defects()).toEqual([]);
 
     const split = await mkTransaction(account.id);
     await update(split.id, {
@@ -330,7 +353,15 @@ describe("settlement allocations — write path", () => {
     // The regression this test exists for: copying the images/product-links
     // `onConflictDoNothing` onto this edge would silently drop one slice, losing
     // money-shaped evidence and breaking the sum invariant.
-    const account = await mkAccount();
+    const owner = await createRepoEntity(ctx, "ledgerParty", {
+      kind: "member",
+      name: "Synthetic private owner",
+    });
+    const other = await createRepoEntity(ctx, "ledgerParty", {
+      kind: "member",
+      name: "Synthetic other member",
+    });
+    const account = await mkAccount("Synthetic private card", owner.output.id);
     // Sequential: concurrent findOrCreateVendor calls can create two vendors.
     const a = await mkPurchase();
     const b = await mkPurchase();
@@ -349,7 +380,75 @@ describe("settlement allocations — write path", () => {
     // column could never have produced.
     const after = await allocationsOf(txn.id);
     expect(after?.purchaseId).toBe(b.id);
-    expect(await findFinancialTransactionAllocationDefects(ctx.db)).toEqual([]);
+    expect(await defects()).toEqual([]);
+    const transactionId = await resolveOrThrow(
+      ctx.db,
+      "financialTransaction",
+      txn.id,
+    );
+    // A legacy split can predate the guarded writer.
+    await withKernelApply(null, async () => {
+      await getDb(ctx.db)
+        .update(financialTransactionAllocation)
+        .set({ amountMinor: -1000n })
+        .where(eq(financialTransactionAllocation.transactionId, transactionId));
+    });
+    await raiseKeys(
+      ctx.db,
+      [rowKey("FinancialTransaction", transactionId)],
+      "synthetic legacy split",
+    );
+    const scope = {
+      kind: "bankEvent",
+      key: `work:financialTransaction:${transactionId}`,
+    };
+    await reconcileNow(ctx.db, [scope]);
+    const work = async (partyId: LedgerPartyId) =>
+      (
+        await readRecordWorkQueue(ctx.db, {
+          id: txn.id,
+          memberPartyId: partyId,
+          memberOnly: true,
+        })
+      ).items.filter(
+        (row) => row.key === `financialTransactionAllocationDefects:${txn.id}`,
+      );
+    expect(await work(owner.entityId)).toHaveLength(1);
+    const cause =
+      "financialTransactionAllocationDefects/bankEvent/decision/agent_work";
+    const causeRead = {
+      input: {
+        view: "agent",
+        order: "oldest",
+        reason: ["financialTransactionAllocationDefects"],
+        limit: 25,
+      },
+      memberPartyId: owner.entityId,
+      memberOnly: true,
+      recordsOnly: true,
+    } satisfies Parameters<typeof readWorkCauses>[1];
+    const budget = { statements: 6, parameters: 100 };
+    const summary = await expectStatementBudget(
+      () => readWorkCauses(ctx.db, causeRead),
+      budget,
+    );
+    expect(summary.causes.find((item) => item.key === cause)?.count).toBe(1);
+    const causePage = await expectStatementBudget(
+      () =>
+        readWorkCauses(ctx.db, {
+          ...causeRead,
+          input: { ...causeRead.input, cause },
+        }),
+      budget,
+    );
+    expect(causePage.items.map((row) => row.id)).toEqual([txn.id]);
+    expect(await work(other.entityId)).toEqual([]);
+    expect((await allocationsOf(txn.id))?.amount).toBe(txn.amount);
+    await update(txn.id, {
+      allocations: [{ purchaseId: b.id, amount: -16.76 }],
+    });
+    await reconcileNow(ctx.db, [scope]);
+    expect(await work(owner.entityId)).toEqual([]);
   });
 
   it("moves a non-colliding slice onto the survivor", async () => {
@@ -365,7 +464,7 @@ describe("settlement allocations — write path", () => {
     await mergePurchases(ctx.db, { keepId: b.id, mergeIds: [a.id] }, ctx.actor);
 
     expect((await allocationsOf(txn.id))?.purchaseId).toBe(b.id);
-    expect(await findFinancialTransactionAllocationDefects(ctx.db)).toEqual([]);
+    expect(await defects()).toEqual([]);
   });
 
   it("drops every slice of an affected transaction when one of its purchases is deleted", async () => {
@@ -395,6 +494,6 @@ describe("settlement allocations — write path", () => {
       pagination: page,
     });
     expect(items.map((row) => row.id)).not.toContain(txn.id);
-    expect(await findFinancialTransactionAllocationDefects(ctx.db)).toEqual([]);
+    expect(await defects()).toEqual([]);
   });
 });

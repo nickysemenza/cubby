@@ -131,6 +131,12 @@ export async function markDirty(
       key: scope.key,
     })),
   );
+  const fromOutputs = kinds.flatMap((reconciler) => {
+    const from = reconciler.discover?.(input.keys);
+    return from
+      ? [sql`UNION SELECT ${reconciler.scope}, found.key FROM (${from}) found`]
+      : [];
+  });
   const result = await q.execute<{
     count: string | number;
     routine: boolean;
@@ -142,6 +148,7 @@ export async function markDirty(
       WHERE ${input.keys.length ? sql`dep.key = ANY(${textArrayParam(input.keys)})` : sql`false`}
       UNION
       SELECT found.kind, found.key FROM jsonb_to_recordset(${discovered}::jsonb) AS found(kind text, key text)
+      ${sql.join(fromOutputs, sql` `)}
     ), upserted AS (
       INSERT INTO "ScopeDirty" ("scopeKind", "scopeKey", lane, seq, reason, "availableAt", "admittedAt")
       SELECT targets.kind, targets.key, lanes.lane, 1, ${input.reason}, now(), CASE WHEN ${routine} THEN NULL ELSE now() END

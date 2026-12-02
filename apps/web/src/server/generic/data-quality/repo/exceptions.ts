@@ -17,7 +17,10 @@ import { parseShortcode } from "@cubby/shared";
 import { and, eq, inArray, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
-import { withTransaction } from "~/server/db/helpers/core";
+import {
+  databaseForTransaction,
+  withTransaction,
+} from "~/server/db/helpers/core";
 import { dataExceptionRecord, email } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 import {
@@ -28,6 +31,8 @@ import { recordChange } from "~/server/generic/changes/repo/change";
 import { exceptionReasonsFor } from "~/server/generic/data-quality/repo/exception-reasons";
 import { liveQualityRow } from "~/server/generic/data-quality/repo/registry";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { reconcileNow } from "~/server/kernel/api";
+import { enterHouseholdGate } from "~/server/kernel/gate";
 
 import { storedEntryFor } from "./entry";
 import { loadDataQualities } from "./hydrate";
@@ -73,8 +78,13 @@ const mutateException = async (
   }
   const id = await resolveOrThrow(db, entityKind, input.entityId);
   const table = storedEntryFor(entityKind).table;
+  const moneyCheck =
+    entityKind === "purchase" &&
+    (input.check === "paperwork_mismatch" ||
+      input.check === "settlement_mismatch");
 
   await withTransaction(db, async (tx) => {
+    if (moneyCheck) await enterHouseholdGate(tx);
     // Lock the record so concurrent waiver edits serialize on it.
     const locked = await tx.execute(
       sql`SELECT 1 FROM ${table} WHERE ${table.id} = ${id} AND ${liveQualityRow(table)} FOR UPDATE`,
@@ -173,6 +183,10 @@ const mutateException = async (
       sql`UPDATE ${table} SET "updatedAt" = ${now} WHERE ${table.id} = ${id}`,
     );
     await recordChange(tx, { kind: "source", categories: [entityKind] });
+    if (moneyCheck)
+      await reconcileNow(databaseForTransaction(tx), [
+        { kind: "purchaseEvent", key: `work:purchase:${id}` },
+      ]);
     const changes = computeChanges(
       { dataExceptions: current },
       { dataExceptions: next },

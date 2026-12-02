@@ -178,7 +178,7 @@ export const repositoryOwners = [
   "src/server/generic/suggestions/repo/suggestion.ts",
   "src/server/domains/purchase-import/repo/email-review-intent.ts",
   "src/server/domains/purchase-import/repo/email-evidence-write-scope.ts",
-  "src/server/generic/problems/repo/detectors-purchase.ts",
+  "src/server/domains/financial-transaction/repo/duplicate-spend.ts",
   "src/server/generic/problems/repo/reparse.ts",
   "src/server/entity-kernel/repo/entity-identity.ts",
   "src/server/entity-kernel/repo/debug.ts",

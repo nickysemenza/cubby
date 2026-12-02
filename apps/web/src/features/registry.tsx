@@ -475,12 +475,6 @@ const duplicateVendorMergeAction = lazy(() =>
     "DuplicateVendorMergeAction",
   ),
 );
-const duplicateTransactionRefAction = lazy(() =>
-  named(
-    import("~/features/finance/duplicate-claim-actions"),
-    "DuplicateTransactionRefAction",
-  ),
-);
 const duplicateAccountAliasAction = lazy(() =>
   named(
     import("~/features/finance/duplicate-claim-actions"),
@@ -539,9 +533,6 @@ const workActions: WorkActionTable = {
     duplicateProductIdentities: { merge: duplicateProductMergeAction },
     orphanedProducts: { delete: orphanedProductDeleteAction },
     duplicateVendors: { merge: duplicateVendorMergeAction },
-    duplicateFinancialTransactionSourceRefs: {
-      "choose-keeper": duplicateTransactionRefAction,
-    },
     duplicateFinancialAccountSourceAliases: {
       "choose-keeper": duplicateAccountAliasAction,
     },

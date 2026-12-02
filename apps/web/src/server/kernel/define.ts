@@ -446,6 +446,7 @@ export type DecisionInForce = {
 
 export type GapOptions = {
   cohort?: string;
+  relatedSubjects?: readonly string[];
   since?: Date | null;
   actions?: readonly KernelGapAction[];
 };
@@ -653,6 +654,8 @@ export type Reconciler<In = unknown> = {
   readonly rules: string;
   /** What Cubby may decide about this reconciler's Drift without a member. */
   readonly drift?: DriftPolicy;
+  /** Find new scopes from committed output keys, including when no prior scope read them. */
+  discover?(keys: readonly Key[]): SQL | null;
   load(reads: Reads, keys: readonly string[]): Promise<Map<string, In>>;
   reconcile(input: In, c: Pure): Desired;
 };
@@ -714,6 +717,7 @@ export function defineReconciler<In>(spec: {
   identityKinds?: readonly ShortcodeEntity[];
   asks?: readonly AskKind[];
   drift?: DriftPolicy;
+  discover?: Reconciler<In>["discover"];
   load(reads: Reads, keys: readonly string[]): Promise<Map<string, In>>;
   reconcile(input: In, c: Pure): Desired;
 }): Reconciler<In> {

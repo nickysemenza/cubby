@@ -7,8 +7,19 @@ import {
   shortcodeSchema,
   type FinancialTransactionId,
 } from "@cubby/schemas/identifiers";
-import { and, asc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  or,
+  sql,
+  type SQL,
+} from "drizzle-orm";
 import { uniq, uniqBy } from "es-toolkit";
+import { z } from "zod";
 
 import { sourceOccurrenceHasUnresolvedHistory } from "~/server/db/computed/source-occurrence-history-sql";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -36,6 +47,11 @@ import { createAppError } from "~/server/errors/app-error";
 import { findPgError } from "~/server/errors/db-errors";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
+
+export const refPrefix = "work:transaction-ref:";
+export const observedReferencePrefix = "observed-transaction-reference:";
+export const observedReferenceKey = (source: string, value: string) =>
+  observedReferencePrefix + JSON.stringify([source, value]);
 
 type SourceRef = FinancialTransactionSourceRef;
 const refKey = (ref: SourceRef) => JSON.stringify([ref.source, ref.externalId]);
@@ -312,6 +328,7 @@ export async function assertFinancialSourceRefsAvailableFor(
 }
 
 type AcceptedSourceChanges = {
+  aliasIds: string[];
   before: (typeof sourceOccurrence.$inferSelect)[];
   after: (typeof sourceOccurrence.$inferSelect)[];
 };
@@ -326,7 +343,7 @@ export async function replaceFinancialSourceRefsFor(
   tx: RepositoryQueryTransaction,
   entries: readonly { transactionId: string; refs: readonly SourceRef[] }[],
 ): Promise<AcceptedSourceChanges> {
-  if (!entries.length) return { before: [], after: [] };
+  if (!entries.length) return { before: [], after: [], aliasIds: [] };
   const query = repositoryQueries(tx);
   const ids = entries.map((entry) =>
     parseEntityId("financialTransaction", entry.transactionId),
@@ -480,6 +497,7 @@ export async function replaceFinancialSourceRefsFor(
       "Accepted source ownership changed while applying the review; refresh and retry.",
     );
   const added: { ref: SourceRef; id: (typeof ids)[number] }[] = [];
+  const retiredAliases: string[] = [];
   let refsDropped = false;
   for (const [index, entry] of entries.entries()) {
     const id = ids[index]!;
@@ -488,8 +506,8 @@ export async function replaceFinancialSourceRefsFor(
     const have = new Set(current.map(refKey));
     for (const removed of current.filter(
       (ref) => !wanted.has(refKey(ref)) && !occurrenceCode(ref).success,
-    ))
-      await query
+    )) {
+      const retired = await query
         .update(financialEvidenceAlias)
         .set({ deletedAt: new Date() })
         .where(
@@ -499,13 +517,18 @@ export async function replaceFinancialSourceRefsFor(
             eq(financialEvidenceAlias.value, removed.externalId),
             notDeleted(financialEvidenceAlias),
           ),
-        );
+        )
+        .returning({ id: financialEvidenceAlias.id });
+      retiredAliases.push(...retired.map(({ id }) => id));
+    }
     for (const ref of entry.refs)
       if (!have.has(refKey(ref)) && !occurrenceCode(ref).success)
         added.push({ ref, id });
     if (current.some((ref) => !wanted.has(refKey(ref)))) refsDropped = true;
   }
-  if (added.length) await insertTransactionRefAliases(tx, added);
+  const inserted = added.length
+    ? await insertTransactionRefAliases(tx, added)
+    : [];
   if (added.length || removedOwners.length || addedOwners.length || refsDropped)
     await recordChange(tx, {
       kind: "source",
@@ -514,6 +537,7 @@ export async function replaceFinancialSourceRefsFor(
   return {
     before: [...removedOwners, ...addedOwners],
     after: [...released, ...admitted],
+    aliasIds: [...retiredAliases, ...inserted],
   };
 }
 
@@ -527,7 +551,7 @@ async function insertTransactionRefAliases(
     added.map(({ ref }) => ref.source),
   );
   try {
-    await repositoryQueries(tx)
+    const inserted = await repositoryQueries(tx)
       .insert(financialEvidenceAlias)
       .values(
         added.map(({ ref, id }) => ({
@@ -539,7 +563,9 @@ async function insertTransactionRefAliases(
           provenance: { kind: "explicit_transaction_reference" },
           scopeEvidence: {},
         })),
-      );
+      )
+      .returning({ id: financialEvidenceAlias.id });
+    return inserted.map(({ id }) => id);
   } catch (error) {
     if (
       findPgError(error)?.constraint ===
@@ -774,11 +800,72 @@ export async function acceptFreshFinancialSources(
       refKey,
     ).map((ref) => ({ ref, id: transactionId })),
   );
-  if (aliases.length) await insertTransactionRefAliases(tx, aliases);
+  const aliasIds = aliases.length
+    ? await insertTransactionRefAliases(tx, aliases)
+    : [];
   if (accepting.length || aliases.length)
     await recordChange(tx, {
       kind: "source",
       categories: ["financialTransaction"],
     });
-  return { before: accepting.map(({ owner }) => owner), after: admitted };
+  return {
+    before: accepting.map(({ owner }) => owner),
+    after: admitted,
+    aliasIds,
+  };
+}
+
+const refGroup = z.object({ source: z.string(), value: z.string() });
+export const transactionRefKeeper = refGroup.extend({
+  claimantIds: z.array(z.uuid()).min(2),
+  keeperId: z.uuid(),
+});
+
+export const transactionRefScope = (source: SQL, value: SQL) =>
+  sql`${refPrefix} || encode(convert_to(jsonb_build_array(${source}, ${value})::text, 'UTF8'), 'hex')`;
+
+/** Observation aliases are retained evidence, including tombstones. */
+export const transactionRefClaimants = (source: SQL, value: SQL) => sql`
+    SELECT DISTINCT ft.id, ft.shortcode
+    FROM "FinancialEvidenceAlias" a
+    JOIN "FinancialTransaction" ft ON ft.id = a."historicalTransactionId" AND ${notDeleted("ft")}
+    WHERE a.source = ${source} AND a.value = ${value} AND a.kind = 'transaction_ref'
+      AND ${notDeleted("a")}
+      -- includes-deleted: retained observation aliases remain evidence.
+      AND NOT EXISTS (
+        SELECT 1 FROM "FinancialEvidenceAlias" o
+        WHERE o.source = a.source AND o.value = a.value AND o."observationId" IS NOT NULL
+      )`;
+
+export function loadTransactionRefKeeper(
+  tx: RepositoryQueryInput,
+  answer: z.output<typeof transactionRefKeeper>,
+  memberPartyId: string | null,
+) {
+  return repositoryQueries(tx).execute<{
+    id: string;
+    accessible: boolean;
+    key: string;
+  }>(sql`
+      SELECT c.id, account."ledgerPartyId" = ${memberPartyId}::uuid AS accessible,
+        ${transactionRefScope(sql`(${answer.source}::text)`, sql`(${answer.value}::text)`)} AS key
+      FROM (${transactionRefClaimants(sql`${answer.source}`, sql`${answer.value}`)}) c
+      JOIN "FinancialTransaction" ft ON ft.id = c.id
+      LEFT JOIN "FinancialAccount" account ON account.id = ft."accountId" AND ${notDeleted("account")}
+      ORDER BY c.id`);
+}
+
+export async function retireTransactionRefClaims(
+  tx: RepositoryQueryInput,
+  answer: z.output<typeof transactionRefKeeper>,
+) {
+  await repositoryQueries(tx).execute(sql`
+      UPDATE "FinancialEvidenceAlias" a SET "deletedAt" = now()
+      WHERE a.source = ${answer.source} AND a.value = ${answer.value} AND a.kind = 'transaction_ref'
+        AND a."historicalTransactionId" = ANY(${uuidArrayParam(answer.claimantIds)})
+        AND a."historicalTransactionId" <> ${answer.keeperId}::uuid AND ${notDeleted("a")}`);
+  await recordChange(tx, {
+    kind: "source",
+    categories: ["financialTransaction"],
+  });
 }

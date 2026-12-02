@@ -37,8 +37,6 @@ const loadLabelDetectors = () =>
   import("~/server/generic/problems/repo/detectors-label-variants");
 const loadProductDetectors = () =>
   import("~/server/generic/problems/repo/detectors-product");
-const loadPurchaseDetectors = () =>
-  import("~/server/generic/problems/repo/detectors-purchase");
 const loadImageRepo = () => import("~/server/domains/image/repo/image");
 const loadTitleSize = () => import("~/server/lib/title-unit-size");
 
@@ -358,33 +356,6 @@ export const diagnosticAdapters = {
     sample: async (db, _options, limit) =>
       healthySample(runTitleSizeProposals(db), limit),
     count: async (db) => healthyCount((await runTitleSizeProposals(db)).length),
-  },
-  "duplicate-spend-candidates": {
-    sample: async (db, _options, limit) => {
-      const { findDuplicateSpendCandidates } = await loadPurchaseDetectors();
-      return healthySample(findDuplicateSpendCandidates(db), limit);
-    },
-    count: async (db) => {
-      const { findDuplicateSpendCandidates } = await loadPurchaseDetectors();
-      return healthyCount((await findDuplicateSpendCandidates(db)).length);
-    },
-  },
-  "duplicate-financial-transaction-source-refs": {
-    sample: async (db, _options, limit) => {
-      const { findDuplicateFinancialTransactionSourceRefs } =
-        await loadFinancialDetectors();
-      return healthySample(
-        findDuplicateFinancialTransactionSourceRefs(db),
-        limit,
-      );
-    },
-    count: async (db) => {
-      const { findDuplicateFinancialTransactionSourceRefs } =
-        await loadFinancialDetectors();
-      return healthyCount(
-        (await findDuplicateFinancialTransactionSourceRefs(db)).length,
-      );
-    },
   },
   "duplicate-financial-account-source-aliases": {
     sample: async (db, _options, limit) => {

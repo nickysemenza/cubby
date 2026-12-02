@@ -9,6 +9,7 @@ import {
   sourceActor,
   type KernelGapAction,
 } from "@cubby/schemas/kernel/stage";
+import { RECONCILIATION_TOLERANCE } from "@cubby/schemas/purchase";
 import {
   statementMerchantIdentityInput,
   statementMerchantKey,
@@ -16,8 +17,9 @@ import {
   statementMerchantSupportInput,
   statementEscrowInput,
 } from "@cubby/schemas/statement-answers";
-import { minorToMoney } from "@cubby/shared";
+import { cents, minorToMoney } from "@cubby/shared";
 import { sql } from "drizzle-orm";
+import type { SQL } from "drizzle-orm";
 
 import {
   householdLocalDate,
@@ -27,6 +29,7 @@ import {
 import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { decision, recordKey } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
@@ -37,6 +40,7 @@ import {
   financialTransactionAllocation,
   ledgerParty,
   purchase,
+  product,
   purchasePaymentEvidence,
   entityAttachment,
   entityExternalId,
@@ -65,6 +69,11 @@ import {
   descriptionAlias,
   externalAlias,
 } from "~/server/domains/financial-transaction/policy/statement-account";
+import {
+  DUPLICATE_SPEND_DAY_WINDOW,
+  duplicateSpendCandidatesSql,
+  type DuplicateSpendRow,
+} from "~/server/domains/financial-transaction/repo/duplicate-spend";
 import { manualTransactionEvidence } from "~/server/domains/financial-transaction/repo/manual-evidence";
 import { reconcileOrderPurchase } from "~/server/domains/financial-transaction/repo/order-purchase-event";
 import type { Input } from "~/server/domains/financial-transaction/repo/purchase-event-input";
@@ -87,11 +96,18 @@ import {
   paymentMatching,
   type PaymentMatchInput,
 } from "~/server/domains/purchase-import/repo/payment-match";
+import {
+  postingGraceEndSql,
+  purchasePostingStartSql,
+} from "~/server/domains/purchase/repo/settlement-grace";
 import { statementProviderAccountId } from "~/server/domains/transaction-import/policy/source-transaction-record-identity";
 import {
   bookingVendorCreations,
   bookingVendorSelection,
 } from "~/server/domains/vendor/policy/booking-vendor";
+import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
+import { evaluateLiveQuality } from "~/server/generic/data-quality/repo/stored";
+import type { Reads } from "~/server/kernel/api";
 import {
   bindingWrites,
   defineReconciler,
@@ -102,6 +118,7 @@ import {
   type Pure,
   type ScopeReads,
 } from "~/server/kernel/api";
+import { rowKey } from "~/server/kernel/keys";
 import {
   decisionKey,
   groupAnswerFor,
@@ -110,6 +127,10 @@ import {
 
 import type { purchaseAsks } from "../service/purchase-asks";
 import {
+  purchaseFinancialMismatch,
+  vendorExpenseAggregate,
+} from "./financial-reconciliation";
+import {
   chargeSettlementRule,
   keyedChargeSettlement,
 } from "./keyed-charge-settlement";
@@ -117,6 +138,7 @@ import {
   acceptedOccurrences,
   transactionAllocations,
   purchaseAllocations,
+  idsFor,
   purchaseExpenses,
   bookingAttachments,
   bookingExternalIds,
@@ -142,6 +164,11 @@ import {
 import { loadOrderPurchaseInput } from "./order-purchase-input";
 import { provenOrderSettlement } from "./proven-order-settlement";
 import { purchaseMoneyFacts } from "./purchase-money-facts";
+import {
+  duplicateSpendCohort,
+  paperworkCohort,
+  settlementCohort,
+} from "./work-facts";
 
 const PURCHASE_CANDIDATE_DAYS = 14;
 
@@ -175,6 +202,7 @@ const targets = [
   bookingVendors,
 ];
 const tableReads = [
+  source.table(product, ["name", "deletedAt"]),
   source.table(email, ["receivedAt", "mailboxId", "messageId", "checksum"]),
   source.table(
     financialTransaction,
@@ -836,6 +864,194 @@ function rankedPurchaseResearch(
 }
 
 /** One economic purchase event; a source charge is an event until an identity decision joins it. */
+const purchasePrefix = "work:purchase:";
+const expensePrefix = "work:expense:";
+
+function isPurchaseProblemScope(key: string) {
+  return key.startsWith(purchasePrefix) || key.startsWith(expensePrefix);
+}
+
+function discoverPurchaseProblems(keys: readonly string[]) {
+  const purchases = [
+    ...new Set([
+      ...idsFor(keys, "row:Purchase:"),
+      ...idsFor(keys, `index:${purchaseExpenses.name}:`),
+      ...idsFor(keys, `index:${purchaseAllocations.name}:`),
+    ]),
+  ];
+  const expenses = idsFor(keys, "row:Expense:");
+  const transactions = idsFor(keys, "row:FinancialTransaction:");
+  const products = idsFor(keys, "row:Product:");
+  if (
+    !purchases.length &&
+    !expenses.length &&
+    !transactions.length &&
+    !products.length
+  )
+    return null;
+
+  const changedPurchases: SQL[] = [];
+  if (purchases.length)
+    changedPurchases.push(
+      sql`SELECT unnest(${uuidArrayParam(purchases)}) AS id`,
+    );
+  if (expenses.length)
+    changedPurchases.push(
+      sql`SELECT "purchaseId" AS id FROM "Expense" WHERE id = ANY(${uuidArrayParam(expenses)}) AND "purchaseId" IS NOT NULL`,
+    );
+  if (transactions.length)
+    changedPurchases.push(
+      sql`SELECT "purchaseId" AS id FROM "FinancialTransactionAllocation" a WHERE a."transactionId" = ANY(${uuidArrayParam(transactions)}) AND ${notDeleted("a")}`,
+    );
+  if (products.length)
+    changedPurchases.push(
+      sql`SELECT "purchaseId" AS id FROM "Expense" e WHERE e."productId" = ANY(${uuidArrayParam(products)}) AND e."purchaseId" IS NOT NULL AND ${notDeleted("e")}`,
+    );
+
+  return sql`
+    WITH affected AS MATERIALIZED (${sql.join(changedPurchases, sql` UNION `)})
+    SELECT ${purchasePrefix} || affected.id::text AS key FROM affected
+    LEFT JOIN "Purchase" p ON p.id = affected.id AND ${notDeleted("p")}
+    WHERE EXISTS (SELECT 1 FROM "ScopeState" state WHERE state."scopeKind" = 'purchaseEvent'
+        AND state."scopeKey" = ${purchasePrefix} || affected.id::text AND state.gaps <> '[]'::jsonb)
+      OR (p.id IS NOT NULL AND (
+        ${purchaseFinancialMismatch(sql`p.id`)}
+        OR (p."statedTotalMinor" IS NOT NULL AND EXISTS (
+          SELECT 1 FROM (${vendorExpenseAggregate(sql`p.id`)}) vendor_lines
+          WHERE vendor_lines."expenseCount" > 0
+            AND abs(floor(vendor_lines.total * 100 + 0.5) - p."statedTotalMinor") > ${cents(RECONCILIATION_TOLERANCE)}
+        ))
+      ))
+    UNION
+    SELECT ${expensePrefix} || e.id::text FROM "Expense" e
+    WHERE (e."purchaseId" IS NULL AND ${notDeleted("e")} AND NOT e.future
+        AND e."costMinor" IS NOT NULL AND e."costMinor" <> 0
+        AND (${expenses.length ? sql`e.id = ANY(${uuidArrayParam(expenses)}) OR` : sql``}
+          EXISTS (SELECT 1 FROM affected JOIN "Purchase" p USING (id)
+            WHERE ${notDeleted("p")} AND e.date BETWEEN p.date - ${DUPLICATE_SPEND_DAY_WINDOW}::integer AND p.date + ${DUPLICATE_SPEND_DAY_WINDOW}::integer)))
+      ${
+        expenses.length
+          ? sql`OR (e.id = ANY(${uuidArrayParam(expenses)}) AND EXISTS (
+        SELECT 1 FROM "ScopeState" state WHERE state."scopeKind" = 'purchaseEvent'
+          AND state."scopeKey" = ${expensePrefix} || e.id::text AND state.gaps <> '[]'::jsonb))`
+          : sql``
+      }
+    UNION
+    SELECT s."scopeKey" FROM affected
+    JOIN "ScopeState" s ON s."scopeKind" = 'purchaseEvent'
+      AND s.gaps @> jsonb_build_array(jsonb_build_object('cohort', ${duplicateSpendCohort}::text,
+        'relatedSubjects', jsonb_build_array('purchase:' || affected.id::text)))`;
+}
+
+type PurchaseProblem = {
+  moneyProblem: true;
+  paperwork?: boolean;
+  settlement?: boolean;
+  postingUntil?: string | null;
+  duplicate?: DuplicateSpendRow;
+};
+
+async function loadPurchaseProblemScopes(
+  reads: Reads,
+  keys: readonly string[],
+) {
+  const purchaseKeys = keys.filter((key) => key.startsWith(purchasePrefix));
+  const expenseKeys = keys.filter((key) => key.startsWith(expensePrefix));
+  const purchases = purchaseKeys.map((key) => key.slice(purchasePrefix.length));
+  const expenses = expenseKeys.map((key) => key.slice(expensePrefix.length));
+  const [grace, quality, duplicates] = await Promise.all([
+    purchaseKeys.length
+      ? reads.prepareEach<{
+          key: string;
+          postingUntil: string | null;
+        }>(
+          new Map(
+            purchaseKeys.map((key, i) => [
+              key,
+              [rowKey("Purchase", purchases[i]!)],
+            ]),
+          ),
+          sql`SELECT ${purchasePrefix} || p.id::text AS key,
+        ${postingGraceEndSql(purchasePostingStartSql("p"))} AS "postingUntil"
+      FROM "Purchase" p
+      WHERE p.id = ANY(${uuidArrayParam(purchases)}) AND ${notDeleted("p")}`,
+        )
+      : [],
+    purchases.length
+      ? reads
+          .for(purchaseKeys)
+          .prepare([], (db) =>
+            evaluateLiveQuality(db, storedEntryFor("purchase"), purchases),
+          )
+      : [],
+    expenseKeys.length
+      ? reads.prepareEach<DuplicateSpendRow>(
+          new Map(
+            expenseKeys.map((key, i) => [
+              key,
+              [rowKey("Expense", expenses[i]!)],
+            ]),
+          ),
+          duplicateSpendCandidatesSql(expenses),
+        )
+      : [],
+  ]);
+  const problems = new Map<string, PurchaseProblem>(
+    keys.map((key) => [key, { moneyProblem: true }]),
+  );
+  const awaiting = new Map(
+    grace.map(({ key, postingUntil }) => [key, postingUntil]),
+  );
+  for (const { id, checks } of quality) {
+    const key = `${purchasePrefix}${id}`;
+    problems.set(key, {
+      moneyProblem: true,
+      paperwork: checks.paperwork_mismatch === "gap",
+      settlement: checks.settlement_mismatch === "gap",
+      postingUntil: awaiting.get(key) ?? null,
+    });
+  }
+  for (const duplicate of duplicates)
+    problems.set(`${expensePrefix}${duplicate.expenseId}`, {
+      moneyProblem: true,
+      duplicate,
+    });
+  return problems;
+}
+
+function declarePurchaseProblem(problem: PurchaseProblem, c: Pure) {
+  if (problem.paperwork)
+    c.gap.agent(
+      "Review the difference between stated order total and Expense lines.",
+      { cohort: paperworkCohort },
+    );
+  if (problem.settlement) {
+    const options = { cohort: settlementCohort };
+    if (problem.postingUntil)
+      c.gap.time(
+        "the posted statement for the Purchase settlement amounts",
+        new Date(problem.postingUntil),
+        options,
+      );
+    else
+      c.gap.agent(
+        "Review why recorded settlement amounts differ from incurred Expenses.",
+        options,
+      );
+  }
+  if (problem.duplicate) {
+    const match = problem.duplicate;
+    c.gap.agent(
+      `Possible duplicate expense and Purchase ${match.purchaseId}, ${match.dayDelta} days apart.`,
+      {
+        cohort: duplicateSpendCohort,
+        relatedSubjects: [recordSubject("purchase", match.purchaseEntityId)],
+      },
+    );
+  }
+  return c.done();
+}
+
 export const FUNDED_STATEMENT_SPENDING = "Funded statement spending evidence";
 
 export function createPurchaseEvent({
@@ -2866,10 +3082,13 @@ export function createPurchaseEvent({
 
   // One scope kind owns every evidence binding and money record. Payment keys
   // plan bindings; bank and order keys publish the resulting purchase graph.
-  return defineReconciler<ChargeRoutingInput | PaymentMatchInput>({
+  return defineReconciler<
+    ChargeRoutingInput | PaymentMatchInput | PurchaseProblem
+  >({
     scope: purchaseEvent.scope,
     lane: purchaseEvent.lane,
     version: 25,
+    discover: discoverPurchaseProblems,
     drift: {
       keyedMatch: keyedChargeSettlement,
       provesInsert: provenOrderSettlement,
@@ -2893,21 +3112,25 @@ export function createPurchaseEvent({
     asks: purchaseEvent.asks,
     async load(reads, keys) {
       const paymentKeys = keys.filter((key) => key.startsWith("payment:"));
-      const bookingKeys = keys.filter((key) => !key.startsWith("payment:"));
-      const [payments, bookings] = await Promise.all([
+      const bookingKeys = keys.filter(
+        (key) => !key.startsWith("payment:") && !isPurchaseProblemScope(key),
+      );
+      const [payments, bookings, problems] = await Promise.all([
         paymentKeys.length
           ? paymentMatching.load(reads, paymentKeys)
           : new Map<string, PaymentMatchInput>(),
         bookingKeys.length
           ? purchaseEvent.load(reads, bookingKeys)
           : new Map<string, ChargeRoutingInput>(),
+        loadPurchaseProblemScopes(reads, keys.filter(isPurchaseProblemScope)),
       ]);
-      return new Map<string, ChargeRoutingInput | PaymentMatchInput>([
-        ...payments,
-        ...bookings,
-      ]);
+      return new Map<
+        string,
+        ChargeRoutingInput | PaymentMatchInput | PurchaseProblem
+      >([...payments, ...bookings, ...problems]);
     },
     reconcile(input, c) {
+      if ("moneyProblem" in input) return declarePurchaseProblem(input, c);
       return "totals" in input
         ? paymentMatching.reconcile(input, c)
         : purchaseEvent.reconcile(input, c);

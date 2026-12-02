@@ -5,17 +5,7 @@
  * and must survive.
  */
 
-type SourceRef = { source: string; externalId: string };
 type SourceAlias = { source: string; externalAccountId: string | null };
-
-export const withoutSourceRef = <T extends SourceRef>(
-  refs: readonly T[],
-  claim: SourceRef,
-): T[] =>
-  refs.filter(
-    (ref) =>
-      !(ref.source === claim.source && ref.externalId === claim.externalId),
-  );
 
 export const withoutSourceAlias = <T extends SourceAlias>(
   aliases: readonly T[],

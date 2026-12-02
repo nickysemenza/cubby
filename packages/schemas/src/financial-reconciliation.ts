@@ -16,7 +16,7 @@ const financialReconciliationStatus = z.enum([
  * rows and used to hand-copy them, silently dropping every `.finite()` guard
  * below. Sharing the map is what keeps that from happening again.
  */
-export const financialReconciliationFields = {
+const financialReconciliationFields = {
   transactionCount: z.number().int().nonnegative(),
   postedTransactionCount: z.number().int().nonnegative(),
   outstandingTransactionCount: z.number().int().nonnegative(),

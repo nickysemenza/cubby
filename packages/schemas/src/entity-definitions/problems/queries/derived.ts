@@ -312,54 +312,6 @@ export const derivedProblemQueries = [
     },
   }),
   defineProblem({
-    key: "duplicateSpendCandidates",
-    problemClass: PROBLEM_CLASS.duplicateSpendCandidates,
-    executionLane: "fast",
-    continuation: {
-      kind: "none",
-      reason: "Each result is a candidate pair, not one expense.",
-    },
-    freshness: { kind: "live" },
-    title: "Possible duplicate spend",
-    description:
-      "Expense pairs whose date, amount, and context suggest a manual review.",
-    emptyMessage: "No unlinked expense looks like a purchase already recorded.",
-    source: {
-      kind: "derived",
-      diagnostic: "duplicate-spend-candidates",
-      grain: "pair",
-      inputs: [{ entity: "expense", filters: [] }],
-      operations: [
-        { label: "Compare compatible expense pairs" },
-        { label: "Rank likely duplicates" },
-      ],
-    },
-  }),
-  defineProblem({
-    key: "duplicateFinancialTransactionSourceRefs",
-    problemClass: PROBLEM_CLASS.duplicateFinancialTransactionSourceRefs,
-    executionLane: "fast",
-    continuation: {
-      kind: "none",
-      reason: "Each result is a duplicate source-reference group.",
-    },
-    freshness: { kind: "live" },
-    title: "Duplicate financial transaction source references",
-    description:
-      "One bank or card reference claimed by several transactions — the same charge imported twice, which double-counts it against a purchase.",
-    emptyMessage: "Each provider reference belongs to one transaction.",
-    source: {
-      kind: "derived",
-      diagnostic: "duplicate-financial-transaction-source-refs",
-      grain: "group",
-      inputs: [{ entity: "financialTransaction", filters: [] }],
-      operations: [
-        { label: "Normalize transaction source references" },
-        { label: "Group repeated references" },
-      ],
-    },
-  }),
-  defineProblem({
     key: "duplicateFinancialAccountSourceAliases",
     problemClass: PROBLEM_CLASS.duplicateFinancialAccountSourceAliases,
     executionLane: "fast",

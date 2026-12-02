@@ -32,10 +32,8 @@ const excludedDiagnostics = new Set([
   "incomplete-transaction-imports",
 ]);
 const privateDiagnosticKeys = new Set([
-  "duplicateFinancialTransactionSourceRefs",
   "duplicateFinancialAccountSourceAliases",
   "invalidFinancialJson",
-  "duplicateSpendCandidates",
 ]);
 const privateProblemEntry = (
   key: ProblemKey,
@@ -45,23 +43,6 @@ const privateProblemEntry = (
   fingerprintPayload: string;
 } => {
   switch (key) {
-    case "duplicateFinancialTransactionSourceRefs": {
-      const parsed =
-        problemDetectors.duplicateFinancialTransactionSourceRefs.item.parse(
-          item,
-        );
-      return {
-        refs: parsed.transactionIds.map((shortcode) => ({
-          type: "financialTransaction",
-          shortcode,
-        })),
-        fingerprintPayload: JSON.stringify({
-          ...parsed,
-          transactionIds: [...parsed.transactionIds].sort(),
-        }),
-        reason: `Repeated settlement reference from ${parsed.source}: ${parsed.externalId}.`,
-      };
-    }
     case "duplicateFinancialAccountSourceAliases": {
       const parsed =
         problemDetectors.duplicateFinancialAccountSourceAliases.item.parse(
@@ -88,17 +69,6 @@ const privateProblemEntry = (
             : [{ type: parsed.entity, shortcode: parsed.id }],
         fingerprintPayload: JSON.stringify(parsed),
         reason: `${parsed.field}: ${parsed.message}`,
-      };
-    }
-    case "duplicateSpendCandidates": {
-      const parsed = problemDetectors.duplicateSpendCandidates.item.parse(item);
-      return {
-        refs: [
-          { type: "expense", shortcode: parsed.id },
-          { type: "purchase", shortcode: parsed.purchaseId },
-        ],
-        fingerprintPayload: JSON.stringify(parsed),
-        reason: `Possible duplicate expense ${parsed.id} and purchase ${parsed.purchaseId} (${parsed.matchedOn}).`,
       };
     }
     default:

@@ -1,4 +1,3 @@
-import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { ProblemItem } from "@cubby/schemas/problems";
 import { countLabel } from "@cubby/shared/pluralize";
 import { useQueries } from "@tanstack/react-query";
@@ -13,13 +12,12 @@ import {
   ProblemItems,
   ProblemItemsAction,
 } from "~/features/work-queue/problem-items-action";
-import { formatCurrency } from "~/lib/number-format";
 import { Stack } from "~/ui/layout/stack";
 import { Overlay } from "~/ui/overlays/overlay";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/text/description";
 
-import { withoutSourceAlias, withoutSourceRef } from "./duplicate-claims";
+import { withoutSourceAlias } from "./duplicate-claims";
 
 type Claimant = { id: string; label: string; detail: string };
 
@@ -70,67 +68,6 @@ function ClaimKeeperFix({
         {pending ? "Removing…" : `Keep on ${keeper?.label ?? "…"}`}
       </Button>
     </Stack>
-  );
-}
-
-/**
- * Two transactions claim one provider reference: keep it on the chosen
- * transaction and drop it from the rest. The transactions stay; reconciling
- * which one is the real charge is the household's call, not this button's.
- */
-export function DuplicateTransactionRefFix({
-  variant,
-  close,
-}: {
-  variant: ProblemItem<"duplicateFinancialTransactionSourceRefs">;
-  close: () => void;
-}) {
-  const detail = entityDetailFor("financialTransaction");
-  const transactions = useQueries({
-    queries: variant.transactionIds.map((id) => detail.queryOptions(id)),
-  }).map((query) => query.data);
-  const update = useEntityActionMutation({
-    mutationFn: entityMutationOptionsFactory("financialTransaction", "update"),
-    entity: "financialTransaction",
-    operation: "update",
-    intent: "full",
-    error: "Couldn't remove the reference",
-  });
-  const loaded = transactions.flatMap((row) => (row ? [row] : []));
-  if (loaded.length < variant.transactionIds.length)
-    return <Description size="xs">Loading…</Description>;
-
-  return (
-    <ClaimKeeperFix
-      claim={`${variant.source} reference ${variant.externalId}`}
-      pending={update.isPending}
-      claimants={loaded.map((row) => ({
-        id: row.id,
-        label: row.displayName,
-        detail:
-          `${formatCurrency(row.amount)} ${row.postedDate ?? row.transactionDate ?? ""}`.trim(),
-      }))}
-      onConfirm={async (keepId) => {
-        try {
-          for (const row of loaded) {
-            if (row.id === keepId) continue;
-            await update.mutateAsync({
-              id: row.id,
-              data: {
-                sourceRefs: withoutSourceRef(
-                  fieldValueOf(row.fields.sourceRefs) ?? [],
-                  variant,
-                ),
-              },
-            });
-          }
-          toast.success("Reference removed from the other transactions");
-          close();
-        } catch {
-          // SILENT: the mutation's onError already showed the error toast.
-        }
-      }}
-    />
   );
 }
 
@@ -190,20 +127,6 @@ export function DuplicateAccountAliasFix({
   );
 }
 
-/** `duplicateFinancialTransactionSourceRefs:choose-keeper`. */
-export function DuplicateTransactionRefAction(props: WorkActionProps<"item">) {
-  return (
-    <ProblemItemsAction
-      {...props}
-      problemKey="duplicateFinancialTransactionSourceRefs"
-    >
-      {(item, close) => (
-        <DuplicateTransactionRefFix variant={item} close={close} />
-      )}
-    </ProblemItemsAction>
-  );
-}
-
 /** `duplicateFinancialAccountSourceAliases:choose-keeper`. */
 export function DuplicateAccountAliasAction(props: WorkActionProps<"item">) {
   return (
@@ -219,15 +142,12 @@ export function DuplicateAccountAliasAction(props: WorkActionProps<"item">) {
 }
 
 /**
- * The same keeper choice outside a queue row: the detector's current claims
- * for a Financial Account (aliases) or a Financial Transaction (source refs).
+ * Choose the account that retains an alias from outside a queue row.
  */
 export function DuplicateClaimDialog({
-  entity,
   open,
   onOpenChange,
 }: {
-  entity: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
@@ -241,7 +161,7 @@ export function DuplicateClaimDialog({
       size="lg"
       cancelLabel="Done"
     >
-      {entity === "financialAccount" ? (
+      {
         <ProblemItems
           problemKey="duplicateFinancialAccountSourceAliases"
           recordId={null}
@@ -251,17 +171,7 @@ export function DuplicateClaimDialog({
             <DuplicateAccountAliasFix variant={item} close={done} />
           )}
         </ProblemItems>
-      ) : (
-        <ProblemItems
-          problemKey="duplicateFinancialTransactionSourceRefs"
-          recordId={null}
-          close={close}
-        >
-          {(item, done) => (
-            <DuplicateTransactionRefFix variant={item} close={done} />
-          )}
-        </ProblemItems>
-      )}
+      }
     </Overlay>
   );
 }

@@ -349,7 +349,7 @@ const syncPurchaseImages = async (
  * The verdict `reconcilePurchase` gives, in its order. The verdicts are
  * disjoint, so the CASE matches what each verdict's own condition would.
  * Mismatch is the `paperwork_mismatch` gap, not a restated predicate: the
- * `purchasesNotReconciling` Problem must honour a recorded
+ * The mismatch filter must honour a recorded
  * `expected_mismatch` exception, which only the gap condition applies, so an
  * excepted mismatch has no verdict.
  */

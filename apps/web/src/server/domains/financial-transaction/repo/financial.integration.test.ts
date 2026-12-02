@@ -3,7 +3,7 @@ import { financialTransactionImportPreviewInput } from "@cubby/schemas/financial
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
 import { testShortcode } from "@cubby/schemas/testing";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { buildEntity } from "tooling/factories/build";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test-setup";
@@ -15,6 +15,7 @@ import {
   financialAccountScaffold,
   updateFinancialAccount,
 } from "~/server/domains/financial-account/repo/financial-account";
+import { allocationIntegrityDefectSql } from "~/server/domains/financial-transaction/repo/financial-allocation-integrity";
 import { createLedgerParty } from "~/server/domains/ledger-party/repo/ledger-party";
 import {
   deletePurchases,
@@ -32,7 +33,6 @@ import {
   findOrCreateVendor,
   readVendorById,
 } from "~/server/domains/vendor/repo/vendor";
-import { findFinancialTransactionAllocationDefects } from "~/server/generic/problems/repo/detectors-financial";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { deleteThroughKernel } from "~/server/testing/entity-kernel";
 
@@ -962,12 +962,19 @@ describe("financial repositories — critical invariants", () => {
   });
 
   it("blocks account deletion, retains ambiguous aliases, and preserves purchase-only updates", async () => {
+    const member = await createRepoEntity(ctx, "ledgerParty", {
+      kind: "member",
+      name: "Synthetic claim owner",
+    });
     const a = (
       await createFinancialAccount(
         ctx.db,
-        account("Visa", [
-          { source: "statement", alias: "Visa", externalAccountId: "acct-1" },
-        ]),
+        {
+          ...account("Visa", [
+            { source: "statement", alias: "Visa", externalAccountId: "acct-1" },
+          ]),
+          ledgerPartyId: member.output.id,
+        },
         ctx.actor,
       )
     ).output;
@@ -1033,6 +1040,97 @@ describe("financial repositories — critical invariants", () => {
       ctx.actor,
     );
     expect(updated.output.purchaseId).toBeNull();
+
+    // A retained predecessor alias can conflict even though new duplicate references are refused.
+    const { financialEvidenceAlias } = await import("~/server/db/schema");
+    const { resolveOrThrow } =
+      await import("~/server/generic/shortcode/repo/shortcode-resolver");
+    const { needsYou, raiseKeys, reconcileNow, rowKey } =
+      await import("~/server/kernel/api");
+    const { keepTransactionReference } =
+      await import("~/server/domains/financial-transaction/service/source-ref-keeper");
+    const secondMember = await createRepoEntity(ctx, "ledgerParty", {
+      kind: "member",
+      name: "Synthetic second owner",
+    });
+    const secondAccount = await createRepoEntity(ctx, "financialAccount", {
+      name: "Synthetic private cash",
+      identity: { kind: "cash" },
+      ledgerPartyId: secondMember.output.id,
+    });
+    const other = await createRepoEntity(ctx, "financialTransaction", {
+      accountId: secondAccount.output.id,
+      kind: "purchase",
+      status: "pending",
+      amount: 10,
+    });
+    const [alias] = await getDb(ctx.db)
+      .insert(financialEvidenceAlias)
+      .values({
+        source: "statement",
+        value: "tx-1",
+        kind: "transaction_ref",
+        historicalTransactionId: other.entityId,
+        provenanceKey: "legacy:synthetic-claim",
+        provenance: { kind: "legacy_reference" },
+        scopeEvidence: {},
+      })
+      .returning();
+    await raiseKeys(
+      ctx.db,
+      [rowKey("FinancialEvidenceAlias", alias!.id)],
+      "synthetic retained reference",
+    );
+    const scopes = await getDb(ctx.db).execute<{
+      kind: string;
+      key: string;
+    }>(sql`
+      SELECT "scopeKind" AS kind, "scopeKey" AS key FROM "ScopeDirty"
+      WHERE "scopeKind" = 'bankEvent' AND "scopeKey" LIKE 'work:transaction-ref:%'`);
+    await reconcileNow(ctx.db, scopes.rows);
+    const visible = async (memberPartyId = member.entityId) =>
+      (
+        await needsYou(ctx.db, {
+          memberPartyId,
+          entities: ["financialTransaction"],
+        })
+      ).items.filter((item) =>
+        item.actions.some(
+          (answer) => answer.field === "transactionReferenceKeeper",
+        ),
+      );
+    expect(await visible()).toEqual([]);
+    expect(await visible(secondMember.entityId)).toEqual([]);
+    await updateFinancialAccount(
+      ctx.db,
+      secondAccount.output.id,
+      { ledgerPartyId: member.output.id },
+      ctx.actor,
+    );
+    const [question] = await visible();
+    expect(question?.actions).toHaveLength(2);
+    const keepId = await resolveOrThrow(ctx.db, "financialTransaction", tx.id);
+    const actionValue = question?.actions.find(
+      (action) => action.subject === `financialTransaction:${keepId}`,
+    )?.value;
+    await expect(
+      keepTransactionReference(ctx.db, ctx.actor, null, actionValue, keepId),
+    ).rejects.toMatchObject({
+      reason: "MACHINERY_DECISION_NOT_OFFERED",
+    });
+    await keepTransactionReference(
+      ctx.db,
+      ctx.actor,
+      member.entityId,
+      actionValue,
+      keepId,
+    );
+    expect(await visible()).toEqual([]);
+    const [retiredAlias] = await getDb(ctx.db)
+      .select()
+      .from(financialEvidenceAlias)
+      .where(eq(financialEvidenceAlias.id, alias!.id));
+    expect(retiredAlias?.deletedAt).toBeInstanceOf(Date);
 
     for (const filters of [
       { accountId: testShortcode("financialAccount", "FAC-2222") },
@@ -1436,10 +1534,12 @@ describe("financial repositories — critical invariants", () => {
         sql`UPDATE "FinancialTransaction" SET "amountMinor" = 14022 WHERE "shortcode" = ${payout.id}`,
       ),
     ).rejects.toMatchObject({ cause: { name: "OwnedColumnWriteError" } });
-    const defects = await findFinancialTransactionAllocationDefects(ctx.db);
-    expect(
-      defects.find((defect) => defect.id === payout.id)?.reasons ?? [],
-    ).not.toContain("kind-sign-violation");
+    const defects = await getDb(ctx.db).execute(
+      sql`SELECT ft.id FROM "FinancialTransaction" ft
+      WHERE ft.shortcode = ${payout.id} AND ${allocationIntegrityDefectSql("ft")}`,
+      "objects",
+    );
+    expect(defects).toEqual([]);
   });
 
   // Provider and owner filter accounts without collapsing distinct balances.

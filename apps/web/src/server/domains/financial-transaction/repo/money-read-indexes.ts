@@ -395,3 +395,8 @@ export const vendorMerchants = defineReadIndex(vendor, {
       : null,
   where: vendorNamesLike,
 });
+
+export const idsFor = (keys: readonly string[], prefix: string) =>
+  keys
+    .filter((key) => key.startsWith(prefix))
+    .map((key) => key.slice(prefix.length));

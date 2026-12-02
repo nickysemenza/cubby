@@ -4,6 +4,7 @@ import {
   type FinancialTransactionCreateInput,
 } from "@cubby/schemas/financial-transaction";
 import { GROUP_ANSWER_FIELD } from "@cubby/schemas/kernel/stage";
+import type { KernelGapAction } from "@cubby/schemas/kernel/stage";
 import { statementMerchantKey } from "@cubby/schemas/statement-answers";
 import { STATEMENT_HISTORY_PASS } from "@cubby/schemas/statement-decision";
 import { minorToMoney, moneyToMinor } from "@cubby/shared";
@@ -14,6 +15,7 @@ import { shiftPlainDate } from "~/lib/household-date";
 import { sourceOccurrenceHasUnresolvedHistory } from "~/server/db/computed/source-occurrence-history-sql";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { decision, manualEntry, recordKey } from "~/server/db/kernel-schema";
 import {
   financialAccount,
@@ -36,6 +38,13 @@ import {
   matchStatementAccount,
 } from "~/server/domains/financial-transaction/policy/statement-account";
 import { mergeBankEvents } from "~/server/domains/financial-transaction/repo/bank-merge";
+import { allocationIntegrityDefectSql } from "~/server/domains/financial-transaction/repo/financial-allocation-integrity";
+import {
+  refPrefix,
+  observedReferencePrefix,
+  transactionRefClaimants,
+  transactionRefScope,
+} from "~/server/domains/financial-transaction/repo/financial-source-evidence";
 import { isTransferPairKind } from "~/server/domains/ledger-transfer/policy/transfer-kind";
 import { paymentAmountKey } from "~/server/domains/purchase-import/policy/payment-keys";
 import { statementProviderAccountId } from "~/server/domains/transaction-import/policy/source-transaction-record-identity";
@@ -55,6 +64,7 @@ import {
   occurrenceEvidence,
   statementEvidence,
 } from "~/server/domains/transaction-import/repo/statement-evidence";
+import type { Reads } from "~/server/kernel/api";
 import {
   defineReconciler,
   defineReadIndex,
@@ -66,6 +76,7 @@ import {
   writes,
 } from "~/server/kernel/api";
 import type { Pure } from "~/server/kernel/api";
+import { rowKey } from "~/server/kernel/keys";
 import {
   decisionKey,
   groupAnswerFor,
@@ -76,6 +87,8 @@ import {
 import { manualTransactionEvidence } from "./manual-evidence";
 import {
   accountAliases,
+  idsFor,
+  transactionAllocations,
   accountCore,
   accountCoreColumns,
   amountDayValue,
@@ -83,6 +96,151 @@ import {
   acceptedOccurrences,
   merchantNameCandidatesSql,
 } from "./money-read-indexes";
+import {
+  allocationCohort,
+  refCohort,
+  transactionRefKeeperField,
+} from "./work-facts";
+
+const allocationPrefix = "work:financialTransaction:";
+const isBankProblemScope = (key: string) =>
+  key.startsWith(allocationPrefix) || key.startsWith(refPrefix);
+
+function discoverBankProblems(keys: readonly string[]) {
+  const transactions = idsFor(keys, "row:FinancialTransaction:");
+  const aliases = idsFor(keys, "row:FinancialEvidenceAlias:");
+  const ids = [
+    ...new Set([
+      ...transactions,
+      ...idsFor(keys, `index:${transactionAllocations.name}:`),
+    ]),
+  ];
+  const observed = idsFor(keys, observedReferencePrefix);
+  if (!ids.length && !aliases.length && !observed.length) return null;
+  return sql`
+    SELECT ${allocationPrefix} || ids.id::text AS key FROM unnest(${uuidArrayParam(ids)}) ids(id)
+    LEFT JOIN "FinancialTransaction" ft ON ft.id = ids.id AND ${notDeleted("ft")}
+    WHERE (ft.id IS NOT NULL AND ${allocationIntegrityDefectSql("ft")})
+      OR EXISTS (SELECT 1 FROM "ScopeState" s WHERE s."scopeKind" = 'bankEvent'
+        AND s."scopeKey" = ${allocationPrefix} || ids.id::text AND s.gaps <> '[]'::jsonb)
+    UNION
+    SELECT ${transactionRefScope(sql`a.source`, sql`a.value`)} AS key
+    FROM "FinancialEvidenceAlias" a
+    WHERE (a."historicalTransactionId" = ANY(${uuidArrayParam(transactions)}) OR a.id = ANY(${uuidArrayParam(aliases)}))
+      -- includes-deleted: alias removal wakes the prior publication.
+      AND EXISTS (SELECT 1 FROM "FinancialEvidenceAlias" candidate
+        WHERE candidate.source = a.source AND candidate.value = a.value AND candidate.kind = 'transaction_ref')
+    ${
+      observed.length
+        ? sql`UNION
+      SELECT ${transactionRefScope(sql`a.source`, sql`a.value`)} AS key
+      FROM unnest(${textArrayParam(observed)}) keys(pair)
+      JOIN "FinancialEvidenceAlias" a ON a.source = keys.pair::jsonb->>0 AND a.value = keys.pair::jsonb->>1
+        AND a.kind = 'transaction_ref' AND ${notDeleted("a")}`
+        : sql``
+    }`;
+}
+
+type RefProblem = {
+  source: string;
+  value: string;
+  claims: { id: string; shortcode: string }[];
+};
+type BankProblem = {
+  bankProblem: true;
+  allocationDefect?: string;
+  ref?: RefProblem;
+};
+
+async function loadBankProblemScopes(
+  reads: Reads,
+  keys: readonly string[],
+): Promise<Map<string, BankProblem>> {
+  if (!keys.length) return new Map();
+  const allocationKeys = keys.filter((key) => key.startsWith(allocationPrefix));
+  const refKeys = keys.filter((key) => key.startsWith(refPrefix));
+  const ids = allocationKeys.map((key) => key.slice(allocationPrefix.length));
+  const [defects, refs] = await Promise.all([
+    allocationKeys.length
+      ? reads.prepareEach<{ key: string; detail: string }>(
+          new Map(
+            allocationKeys.map((key, i) => [
+              key,
+              [rowKey("FinancialTransaction", ids[i]!)],
+            ]),
+          ),
+          sql`SELECT ${allocationPrefix} || ft.id::text AS key,
+       'Review the settlement split. The ' || ft.kind || ' is for ' ||
+       (ft."amountMinor" / 100.0)::numeric(30,2) || ', and its ' || split.count ||
+       ' allocations add up to ' || (split.total / 100.0)::numeric(30,2) || '.' AS detail
+      FROM "FinancialTransaction" ft
+      CROSS JOIN LATERAL (
+        SELECT count(*) AS count, sum(a."amountMinor") AS total
+        FROM "FinancialTransactionAllocation" a
+        WHERE a."transactionId" = ft.id AND ${notDeleted("a")}
+      ) split
+      WHERE ft.id = ANY(${uuidArrayParam(ids)}) AND ${notDeleted("ft")}
+        AND ${allocationIntegrityDefectSql("ft")}`,
+        )
+      : [],
+    refKeys.length
+      ? reads.prepareEach<RefProblem & { key: string }>(
+          new Map(refKeys.map((key) => [key, []])),
+          sql`WITH wanted AS MATERIALIZED (
+        SELECT key, convert_from(decode(substr(key, ${refPrefix.length + 1}), 'hex'), 'UTF8')::jsonb AS pair
+        FROM unnest(${textArrayParam(refKeys)}) wanted(key)
+      ) SELECT w.key, w.pair->>0 AS source, w.pair->>1 AS value,
+          jsonb_agg(to_jsonb(c) ORDER BY c.id) AS claims
+        FROM wanted w CROSS JOIN LATERAL (${transactionRefClaimants(sql`(w.pair->>0)`, sql`(w.pair->>1)`)}) c
+        GROUP BY w.key, w.pair HAVING count(*) > 1`,
+        )
+      : [],
+  ]);
+  const problems = new Map<string, BankProblem>(
+    keys.map((key) => [key, { bankProblem: true }]),
+  );
+  for (const { key, detail } of defects)
+    problems.set(key, { bankProblem: true, allocationDefect: detail });
+  for (const { key, ...ref } of refs)
+    problems.set(key, { bankProblem: true, ref });
+  return problems;
+}
+
+function declareBankProblem(problem: BankProblem, c: Pure) {
+  if (problem.allocationDefect)
+    c.gap.agent(problem.allocationDefect, { cohort: allocationCohort });
+  if (problem.ref) {
+    const { claims, source, value } = problem.ref;
+    const [first, ...rest] = claims.map<KernelGapAction>(
+      ({ id, shortcode }) => ({
+        channel: "assignment",
+        kind: "set",
+        subject: recordSubject("financialTransaction", id),
+        field: transactionRefKeeperField,
+        value: {
+          source,
+          value,
+          claimantIds: claims.map((claim) => claim.id),
+          keeperId: id,
+        },
+        label: `Keep on ${shortcode}`,
+      }),
+    );
+    if (first)
+      c.gap.hold(
+        `Which of ${claims.length} transactions should keep this ${source} reference?`,
+        {
+          cohort: `${refCohort}:${JSON.stringify([source, value])}`,
+          relatedSubjects: claims.map(({ id }) =>
+            recordSubject("financialTransaction", id),
+          ),
+          holdKind: "identity_ambiguity",
+          actions: [first, ...rest],
+        },
+      );
+  }
+  return c.done();
+}
 
 export const STALE_STATEMENT_ACCOUNT =
   "Waiting for fresh acceptance of the current statement account";
@@ -657,10 +815,11 @@ export function createBankEvent({
     return values;
   }
 
-  const bankEvent = defineReconciler<BankInput>({
+  const bankEvent = defineReconciler<BankInput | BankProblem>({
     scope: "bankEvent",
     lane: "money",
     version: 11,
+    discover: discoverBankProblems,
     reads: [
       source.evidence(occurrenceEvidence),
       source.evidence(statementEvidence),
@@ -709,7 +868,13 @@ export function createBankEvent({
     ],
     writes: [bankTransactionWrites],
     asks: [statementKindAsk, counterpartyAsk, historyAsk],
-    async load(reads, keys) {
+    async load(reads, scopeKeys) {
+      const keys = scopeKeys.filter((key) => !isBankProblemScope(key));
+      const problems = await loadBankProblemScopes(
+        reads,
+        scopeKeys.filter(isBankProblemScope),
+      );
+      if (!keys.length) return problems;
       const loadedSubjects = keys.map((key) => `bank:${key}`);
       const [choices, owned, selections] = await Promise.all([
         // Choice labels are presentation. The answer handler rechecks live targets.
@@ -1111,10 +1276,11 @@ export function createBankEvent({
             });
         }
       }
-      return new Map(loaded);
+      return new Map<string, BankInput | BankProblem>([...loaded, ...problems]);
     },
     // oxlint-disable-next-line complexity -- bank identity, evidence and assignment refusals form one atomic money plan.
     reconcile(input, c) {
+      if ("bankProblem" in input) return declareBankProblem(input, c);
       const owner = input.occurrence;
       const subject = `bank:${input.key}`;
       const [ownedKey] = c.existing(bankTransactionWrites);

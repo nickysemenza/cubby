@@ -27,6 +27,7 @@ import {
   type RepositoryQueryClient,
 } from "~/server/db/repository-access.boundary";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { transactionRefGroupVisible } from "~/server/domains/financial-transaction/repo/work-facts";
 import { askRejectedSql } from "~/server/kernel/ask-rejection";
 import { isoText } from "~/server/kernel/sql-time";
 
@@ -208,10 +209,12 @@ export function scopeGapRecordsSql(
       CROSS JOIN LATERAL jsonb_array_elements(s.gaps) stored(gap)
       CROSS JOIN LATERAL (${classifiedGapSql(sql`stored.gap`, sql`s."scopeKind"`, sql`s."scopeKey"`, sql`p.difference`)}) detail
       WHERE ${openScopeWorkWhere(sql`s.gaps`, sql`s."mergedIntoKey"`)}
+        ${options.memberPartyId === undefined ? sql`` : sql`AND ${transactionRefGroupVisible(sql`detail.gap`, sql`${options.memberPartyId}::uuid`)}`}
         ${options.selectedCause?.reconciler ? sql`AND s."scopeKind" = ${options.selectedCause.reconciler}` : sql``}
         ${options.selectedCause?.gapKind ? sql`AND detail.gap->>'kind' = ${options.selectedCause.gapKind}` : sql``}
         ${options.selectedCause?.workClass ? sql`AND detail.gap->>'workClass' = ${options.selectedCause.workClass}` : sql``}
         ${options.excludePublishedQuality ? sql`AND NOT (s."scopeKind" = 'quality' AND s.rules IS NOT DISTINCT FROM 'derived-work')` : sql``}
+        ${options.workClass === "member_hold" ? sql`` : sql`AND NOT (s."scopeKind" IN ('bankEvent', 'purchaseEvent') AND starts_with(s."scopeKey", 'work:'))`}
         AND ${
           options.workClass
             ? sql`detail.gap->>'workClass' = ${options.workClass}`

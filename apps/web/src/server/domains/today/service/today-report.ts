@@ -37,9 +37,7 @@ const WORK_KINDS = {
   settlement_mismatch: "statement_match",
   settlement_party_conflict: "statement_match",
   settlement_tender_conflict: "statement_match",
-  purchasesNotReconciling: "statement_match",
   // Private diagnostics, routed to the member who owns every referenced record.
-  duplicateFinancialTransactionSourceRefs: "duplicate_claim",
   duplicateFinancialAccountSourceAliases: "duplicate_claim",
 } as const satisfies Record<string, TodayKind>;
 type WorkKind = (typeof WORK_KINDS)[keyof typeof WORK_KINDS];

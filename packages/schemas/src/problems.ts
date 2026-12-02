@@ -10,14 +10,6 @@ import {
   cookbookFieldEnvelopeFields,
   cookbookPublicReadFields,
 } from "./generated/entity-field-envelope-fields.cookbook.gen";
-import {
-  purchaseFieldEnvelopeFields,
-  purchasePublicReadFields,
-} from "./generated/entity-field-envelope-fields.purchase.gen";
-import {
-  expenseFieldEnvelopeFields,
-  expensePublicReadFields,
-} from "./generated/entity-field-envelope-fields.expense.gen";
 import { z } from "zod";
 import { locationRefOut } from "./location-fields";
 import { amount, baseKind, dateTime } from "./codec";
@@ -27,13 +19,8 @@ import { shortcodeEntities } from "./generated/entity-roster.gen";
 import { entityConnectionItem } from "./entity-connections";
 import { referentialLivenessViolationSchema } from "./entity-integrity";
 import {
-  financialReconciliationSummary,
-  financialReconciliationFields,
-} from "./financial-reconciliation";
-import {
   anyShortcodeSchema,
   cookbookShortcode,
-  expenseShortcode,
   financialAccountShortcode,
   financialTransactionShortcode,
   imageShortcode,
@@ -398,136 +385,6 @@ const productWithBetterUpcDataSchema = withFieldEnvelopes(
 );
 
 /**
- * A purchase whose live expenses don't add up to its stated paperwork total.
- *
- * **Advisory, not a defect** — hence its non-defect `PROBLEM_CLASS`. `Purchase.
- * statedTotal` is what the paperwork claimed and is never summed into spend
- * (spend is `SUM(expense.cost)` = `expenseTotal` below). Differences exactly
- * explained by posted refunds are classified `refund_adjusted` and excluded;
- * the remaining disagreement is a cue to look, not a mechanically fixable fault.
- *
- * `statedTotal` is non-nullable here: a purchase with none recorded reconciles as
- * `"unknown"` and can't mismatch, so it never becomes a row. The delta is
- * deliberately NOT a field — `reconciliationDelta` already derives it from these
- * two numbers for the list column and the detail cue.
- */
-const rawPurchaseNotReconcilingSchema = z.object({
-  id: purchaseShortcode,
-  /** Through the join; null only if the vendor was soft-deleted. */
-  vendorName: z.string().nullable(),
-  vendorId: vendorShortcode.nullable(),
-  orderId: z.string().nullable(),
-  orderUrl: z.url().nullable(),
-  date: plainDate.nullable(),
-  /** What the paperwork claimed. Never spend. */
-  statedTotal: money,
-  /** `SUM(cost)` over the purchase's live expenses — its real spend. */
-  expenseTotal: money,
-  expenseCount: z.number().int(),
-  unpricedExpenseCount: z.number().int(),
-  /**
-   * Posted refund evidence used to distinguish explained differences. Taken
-   * from the canonical field map rather than hand-restated, so it keeps that
-   * schema's `.finite()` guard.
-   */
-  postedRefundTotal: financialReconciliationFields.postedRefundTotal,
-});
-
-const purchaseNotReconcilingSchema = withFieldEnvelopes(
-  rawPurchaseNotReconcilingSchema.extend({
-    observation: rawPurchaseNotReconcilingSchema.pick({
-      vendorId: true,
-      expenseTotal: true,
-      expenseCount: true,
-    }),
-  }),
-  {
-    vendorId: purchaseFieldEnvelopeFields.vendorId,
-    expenseTotal: purchaseFieldEnvelopeFields.expenseTotal,
-    expenseCount: purchaseFieldEnvelopeFields.expenseCount,
-  },
-  purchasePublicReadFields,
-);
-
-const rawPurchaseFinancialSettlementMismatchSchema = z.object({
-  id: purchaseShortcode,
-  vendorName: z.string().nullable(),
-  vendorId: vendorShortcode.nullable(),
-  expenseTotal: money,
-  // Spreads the canonical field map rather than hand-restating it, so the
-  // `.finite()` guards cannot be dropped again. Two fields genuinely narrow
-  // here, because this detector only ever emits the "mismatch" case: `delta`
-  // is null exactly when the summary is not comparable, and that is exactly
-  // when `status` is "unknown" (see `calculateFinancialReconciliation`) — so a
-  // mismatch always carries a delta, and callers should not have to handle a
-  // null that cannot occur.
-  financialReconciliation: z.object({
-    status: z.literal("mismatch"),
-    ...financialReconciliationFields,
-    delta: money.finite(),
-  }),
-});
-
-const purchaseFinancialSettlementMismatchSchema = withFieldEnvelopes(
-  rawPurchaseFinancialSettlementMismatchSchema.extend({
-    financialReconciliation: financialReconciliationSummary,
-    observation: rawPurchaseFinancialSettlementMismatchSchema.pick({
-      vendorId: true,
-      expenseTotal: true,
-      financialReconciliation: true,
-    }),
-  }),
-  {
-    vendorId: purchaseFieldEnvelopeFields.vendorId,
-    expenseTotal: purchaseFieldEnvelopeFields.expenseTotal,
-    financialReconciliation:
-      purchaseFieldEnvelopeFields.financialReconciliation,
-  },
-  purchasePublicReadFields,
-);
-
-export const duplicateSpendMatch = z.enum(["expense_total", "stated_total"]);
-
-const rawDuplicateSpendCandidateSchema = z.object({
-  id: expenseShortcode,
-  expenseName: z.string(),
-  cost: money,
-  expenseDate: plainDate.nullable(),
-  purchaseId: purchaseShortcode,
-  /** Through the join; null only if the vendor was soft-deleted. */
-  vendorName: z.string().nullable(),
-  vendorId: vendorShortcode.nullable(),
-  purchaseDate: plainDate.nullable(),
-  /** `SUM(cost)` over the purchase's live expenses. */
-  purchaseExpenseTotal: money,
-  /** What the paperwork claimed. Never spend. Null if none recorded. */
-  purchaseStatedTotal: moneyNullable,
-  purchaseExpenseCount: z.number().int(),
-  matchedOn: duplicateSpendMatch,
-  dayDelta: z.number().int(),
-  nameSimilarity: z.number(),
-  alternateMatchCount: z.number().int(),
-});
-
-const duplicateSpendCandidateSchema = withFieldEnvelopes(
-  rawDuplicateSpendCandidateSchema.extend({
-    observation: rawDuplicateSpendCandidateSchema.pick({ purchaseId: true }),
-  }),
-  { purchaseId: expenseFieldEnvelopeFields.purchaseId },
-  expensePublicReadFields,
-);
-
-export const DUPLICATE_SPEND_NAME_SIMILARITY = 0.15;
-
-export const DUPLICATE_SPEND_DAY_WINDOW = 7;
-
-const duplicateFinancialTransactionSourceRefSchema = z.object({
-  source: z.string(),
-  externalId: z.string(),
-  transactionIds: z.array(financialTransactionShortcode),
-});
-
-/**
  * A provider export whose stored rows fall short of the count the client
  * declared — a chunked ingest that stopped partway.
  *
@@ -559,37 +416,6 @@ const productIdentifierOutsideIssuerSchema = z.object({
   issuer: z.string().nullable(),
   identifierCount: z.number().int(),
   kinds: z.array(z.string()),
-});
-
-/**
- * A broken `FinancialTransactionAllocation` invariant. Every reason has a
- * mechanical cause and a definite right answer, so this is a `defect`, not a
- * judgment call like `purchaseFinancialSettlementMismatches`.
- */
-const financialTransactionAllocationDefectReason = z.enum([
-  /** Allocations exist but do not sum to the transaction's own amount. */
-  "sum-mismatch",
-  "non-settlement-kind",
-  /** The transaction's amount has the wrong sign for its kind. Replaces the DB CHECK, which passes vacuously once the mirror is NULL. */
-  "kind-sign-violation",
-  "allocation-sign-mismatch",
-]);
-
-const financialTransactionAllocationDefectSchema = z.object({
-  id: financialTransactionShortcode,
-  /**
-   * How the transaction identifies itself to a person — merchant, else its raw
-   * bank descriptor. Null only when the row carries neither, which is why the
-   * card falls back to the shortcode rather than assuming a name exists.
-   */
-  name: z.string().nullable(),
-  postedDate: plainDate.nullable(),
-  reasons: z.array(financialTransactionAllocationDefectReason).min(1),
-  kind: z.string(),
-  amount: money,
-  allocationCount: z.number().int(),
-  allocatedTotal: money,
-  purchaseIds: z.array(purchaseShortcode),
 });
 
 const invalidFinancialJsonSchema = z.discriminatedUnion("entity", [
@@ -795,38 +621,9 @@ export const rawProblemDetectors = {
   // split across both — and it converges to zero: `mergeVendors` folds the pair
   // and the pair never comes back (the live roster sits at 0 across 114 vendors).
   // Not `coverage`: there is no backlog being worked through and no denominator,
-  // and unlike `purchasesNotReconciling` a reported row is never legitimately
+  // and a reported row is never legitimately
   // correct as it stands.
   duplicateVendors: detector("fast", "defect", duplicateVendorSchema),
-  // Advisory, not backlog (see the note above): a purchase whose expenses disagree
-  // with its stated total is often correct as-is, and the only mechanical "fix"
-  // would be back-computing a cost from `statedTotal` — which nothing may do. So
-  // it is reported, never counted, and never red.
-  purchasesNotReconciling: detector(
-    "fast",
-    "coverage",
-    rawPurchaseNotReconcilingSchema,
-  ),
-  purchaseFinancialSettlementMismatches: detector(
-    "fast",
-    "coverage",
-    rawPurchaseFinancialSettlementMismatchSchema,
-  ),
-  // Advisory for a different reason than the two above: the match itself is a
-  // heuristic. Amount + date is what finds these at all, and two unrelated things
-  // legitimately cost the same on the same day, so a row here is a cue to look
-  // rather than a fault. It is also the one detector whose "fix" destroys data
-  // (delete the duplicate), which must never be mechanical or red.
-  duplicateSpendCandidates: detector(
-    "fast",
-    "coverage",
-    rawDuplicateSpendCandidateSchema,
-  ),
-  duplicateFinancialTransactionSourceRefs: detector(
-    "fast",
-    "defect",
-    duplicateFinancialTransactionSourceRefSchema,
-  ),
   duplicateFinancialAccountSourceAliases: detector(
     "fast",
     "defect",
@@ -838,11 +635,6 @@ export const rawProblemDetectors = {
     "fast",
     "defect",
     productIdentifierOutsideIssuerSchema,
-  ),
-  financialTransactionAllocationDefects: detector(
-    "fast",
-    "defect",
-    financialTransactionAllocationDefectSchema,
   ),
   invalidFinancialJson: detector("fast", "defect", invalidFinancialJsonSchema),
   // A live row still pointing at a soft-deleted target — see
@@ -1021,18 +813,6 @@ export const problemDetectors = {
     ...rawProblemDetectors.partiallyImportedCookbooks,
     item: partiallyImportedCookbookSchema,
   },
-  purchasesNotReconciling: {
-    ...rawProblemDetectors.purchasesNotReconciling,
-    item: purchaseNotReconcilingSchema,
-  },
-  purchaseFinancialSettlementMismatches: {
-    ...rawProblemDetectors.purchaseFinancialSettlementMismatches,
-    item: purchaseFinancialSettlementMismatchSchema,
-  },
-  duplicateSpendCandidates: {
-    ...rawProblemDetectors.duplicateSpendCandidates,
-    item: duplicateSpendCandidateSchema,
-  },
 };
 
 /** Live entity projections are explicit; Run proposal evidence is never traversed. */
@@ -1066,18 +846,6 @@ export const problemLiveReadProjections = {
   partiallyImportedCookbooks: {
     entity: "cookbook",
     schema: partiallyImportedCookbookSchema,
-  },
-  purchasesNotReconciling: {
-    entity: "purchase",
-    schema: purchaseNotReconcilingSchema,
-  },
-  purchaseFinancialSettlementMismatches: {
-    entity: "purchase",
-    schema: purchaseFinancialSettlementMismatchSchema,
-  },
-  duplicateSpendCandidates: {
-    entity: "expense",
-    schema: duplicateSpendCandidateSchema,
   },
 } as const;
 
@@ -1232,13 +1000,8 @@ export const PROBLEM_DECISION = {
   inventoryWithoutPricePath: null,
   weightSoldProducts: null,
   duplicateVendors: "merge",
-  purchasesNotReconciling: "money",
-  purchaseFinancialSettlementMismatches: "money",
-  duplicateSpendCandidates: "delete",
-  duplicateFinancialTransactionSourceRefs: "merge",
   duplicateFinancialAccountSourceAliases: "merge",
   productIdentifiersOutsideIssuer: null,
-  financialTransactionAllocationDefects: "money",
   invalidFinancialJson: null,
   referentialLivenessViolations: null,
   dependencyCycles: "contradiction",

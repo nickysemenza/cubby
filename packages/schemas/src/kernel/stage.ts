@@ -113,6 +113,8 @@ export const kernelGap = z.object({
   workClass: gapWorkClass.optional(),
   holdKind: memberHoldKind.nullish(),
   cohort: z.string().optional(),
+  /** Related records whose current authority is required to show this gap. */
+  relatedSubjects: z.array(z.string()).optional(),
   actor: kernelActor,
   since: z.iso.datetime().nullable(),
   /** A `time` gap's instant; null otherwise. */

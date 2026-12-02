@@ -19,6 +19,7 @@ import {
   transactionImportRecord,
   financialEvidenceAlias,
 } from "~/server/db/schema";
+import { observedReferenceKey } from "~/server/domains/financial-transaction/repo/financial-source-evidence";
 import type {
   Identity,
   ObservationRef,
@@ -177,14 +178,19 @@ async function appendIntake(
     typeof sourceTransactionRecord.$inferInsert,
     "shortcode"
   >[],
+  changedKeys: readonly string[],
 ) {
   const query = unwrapDb(tx);
   const facts =
     occurrences.length || observations.length
-      ? await append(databaseForTransaction(tx), [
-          ...occurrences.map((row) => evidenceRow(occurrenceEvidence, row)),
-          ...observations.map((row) => evidenceRow(statementEvidence, row)),
-        ])
+      ? await append(
+          databaseForTransaction(tx),
+          [
+            ...occurrences.map((row) => evidenceRow(occurrenceEvidence, row)),
+            ...observations.map((row) => evidenceRow(statementEvidence, row)),
+          ],
+          { changedKeys },
+        )
       : [];
   const idsOf = (kind: string) =>
     facts.filter((fact) => fact.kind === kind).map((fact) => fact.id);
@@ -482,8 +488,9 @@ export async function applySourceIntake(
   >();
   const flush = async (
     observations: Parameters<typeof appendIntake>[2] = [],
+    changedKeys: readonly string[] = [],
   ) => {
-    const appended = await appendIntake(tx, staged, observations);
+    const appended = await appendIntake(tx, staged, observations, changedKeys);
     staged = [];
     for (const minted of appended.occurrences)
       mintedOwners.set(identityKey(storedIdentity(minted)), minted);
@@ -537,8 +544,13 @@ export async function applySourceIntake(
             batchId: requireBatch(),
             occurrenceId: ownerId(ref),
           })),
+          write.rows.flatMap(({ values, aliases }) =>
+            [aliases.externalId, aliases.legacyExternalId].map((value) =>
+              observedReferenceKey(values.source, value),
+            ),
+          ),
         );
-        if (createdObservations.length)
+        if (createdObservations.length) {
           await query.insert(financialEvidenceAlias).values(
             createdObservations.flatMap((observation) => {
               const planned = write.rows.find(
@@ -563,6 +575,7 @@ export async function applySourceIntake(
               }));
             }),
           );
+        }
         break;
       }
       case "update_heads": {
