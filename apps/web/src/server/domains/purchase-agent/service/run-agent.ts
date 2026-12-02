@@ -949,6 +949,9 @@ export class PurchaseImportRunAgent
         (api, context) => this.toolGeneration(api, context),
         runId,
         readCode,
+        purpose === "agent_work"
+          ? ["run", "machinery", "suggestions", "suggestions_read"]
+          : undefined,
       ),
     );
     this.registry.install(createToolSearchExtension());

@@ -348,12 +348,17 @@ describe("Member session assignments", () => {
         .from(run)
         .where(and(eq(run.purpose, "agent_work"), eq(run.status, "running")));
       const { readCohortBrief } = await import("./member-session");
-      expect(await readCohortBrief(ctx.db, continued!.id)).toMatchObject({
+      const brief = await readCohortBrief(ctx.db, continued!.id);
+      expect(brief).toMatchObject({
         work: [
           {
             record: file.shortcode,
             action: "run.commit_prepared",
-            prepareOperationId: prep.operationId,
+            input: {
+              prepareOperationId: prep.operationId,
+              runId: file.shortcode,
+              resolutions: [],
+            },
           },
         ],
       });
@@ -409,12 +414,7 @@ describe("Member session assignments", () => {
       const committed = await call(
         "run",
         "commit_prepared",
-        {
-          runId: file.shortcode,
-          prepareOperationId: prep.operationId,
-          resolutions: [],
-          operationId: "commit:synthetic",
-        },
+        z.looseObject({}).parse(brief?.work[0]?.input),
         "delegated-commit",
       );
       expect(committed.structuredContent ?? committed.content).toMatchObject({

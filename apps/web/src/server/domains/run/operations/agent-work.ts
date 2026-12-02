@@ -49,7 +49,12 @@ type Offer = {
   gap: string;
   action: "machinery.decide" | "suggestions.research" | "run.commit_prepared";
   fields?: string[];
-  prepareOperationId?: string;
+  input?: {
+    runId: string;
+    prepareOperationId: string;
+    resolutions: never[];
+    operationId: string;
+  };
   basis?: Pick<NeedsYouPage["items"][number], "since" | "actions"> & {
     input: string;
   };
@@ -96,7 +101,12 @@ async function cohortOffers(
           entity: row.entity,
           gap: row.reason,
           action: "run.commit_prepared",
-          prepareOperationId: receipt.operation,
+          input: {
+            runId: row.shortcode,
+            prepareOperationId: receipt.operation,
+            resolutions: [],
+            operationId: `cohort-commit:${await sha256Hex(receipt.operation)}`,
+          },
         });
     }
     return offered;
