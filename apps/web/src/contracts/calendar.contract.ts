@@ -64,7 +64,10 @@ export const calendarContract = defineContract(
       description:
         "Clear the uncertain-write marker for a calendar feed so delivery can proceed. Inspect the feed first; clearing the marker does not replay the write.",
       input: clearCalendarUncertainWriteInput,
-      output: z.object({ cleared: z.boolean() }),
+      output: z.discriminatedUnion("cleared", [
+        z.object({ cleared: z.literal(true) }),
+        z.object({ cleared: z.literal(false), waitingFor: z.string() }),
+      ]),
       invalidates: ["calendarFeed"],
     }),
     rotateFeed: mutation({

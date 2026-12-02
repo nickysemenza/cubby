@@ -3,6 +3,7 @@ import type { LedgerPartyId } from "@cubby/schemas/identifiers";
 import type { RunId } from "@cubby/schemas/identifiers";
 import { runFindingEntity } from "@cubby/schemas/purchase-import";
 import { storedImportFix } from "@cubby/schemas/purchase-import";
+import { sha256Hex } from "@cubby/shared/sha256";
 import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -12,6 +13,8 @@ import { databaseForTransaction, getDb } from "~/server/db/helpers/core";
 import { entityIdentity, runFinding } from "~/server/db/schema";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { canonicalJson } from "~/server/lib/canonical-json";
+
+import { readOperation, setOperationResult } from "./run-operation";
 
 const status = suggestionStatus.enum;
 
@@ -230,6 +233,45 @@ export async function publishRunFinding(
     await notifyFindings(database, [existing.entityKind]);
   }
   return { id: existing.id, created: false, open };
+}
+
+/** A recurring cause owns the finding. Each cohort retains its own evidence revision. */
+export async function publishCohortWait(
+  db: Database,
+  runId: RunId,
+  party: LedgerPartyId,
+  summary: string,
+  reason: string,
+) {
+  const key = { runId, operationId: "cohort" };
+  const cohort = await readOperation(getDb(db), key);
+  const { cause, findingId } = z
+    .object({ cause: z.string(), findingId: z.uuid().optional() })
+    .parse(cohort?.result);
+  if (reason === "unsupported" && findingId) {
+    const [prior] = await getDb(db)
+      .select({
+        id: runFinding.id,
+        open: sql<boolean>`${runFindingStatusSql} = ${runFindingStatus.enum.open}`,
+      })
+      .from(runFinding)
+      .where(
+        and(eq(runFinding.id, findingId), eq(runFinding.ledgerPartyId, party)),
+      );
+    if (prior) return { ...prior, created: false };
+  }
+  const finding = await publishRunFinding(db, {
+    runId,
+    ledgerPartyId: party,
+    entityKind: "ledgerParty",
+    entityId: party,
+    kind: "unresolved_targets",
+    summary,
+    proposedFix: null,
+    evidenceFingerprint: await sha256Hex(JSON.stringify([cause, reason])),
+  });
+  await setOperationResult(getDb(db), key, { cause, findingId: finding.id });
+  return finding;
 }
 
 /** Change what the current finding reads; `judgment` keeps the original. */

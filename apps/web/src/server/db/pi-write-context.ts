@@ -29,3 +29,6 @@ export class PiEvidenceHold extends Error {
     super(reason);
   }
 }
+
+/** A cohort cannot verify the retained evidence required by a proposed write. */
+export class PiCohortEvidenceWait extends Error {}

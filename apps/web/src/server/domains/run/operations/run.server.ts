@@ -270,6 +270,16 @@ export const runHandlers = implementOperationDomain(runContract, {
           memberPartyId: party.id,
           memberOnly: true,
         });
+        const entity = parseShortcode(id)?.type;
+        if (context.actorContext.runId && entity) {
+          const { needsYou } = await import("~/server/kernel/api");
+          const gaps = await needsYou(tx, {
+            actor: "agent",
+            memberPartyId: party.id,
+            selected: [{ entity, shortcode: id }],
+          });
+          if (gaps.items.some((item) => item.shortcode === id)) return true;
+        }
         return Boolean(
           work.meta.incompleteSources?.length ||
           work.meta.incompleteDiagnosticSources?.length ||
@@ -486,7 +496,8 @@ export const runHandlers = implementOperationDomain(runContract, {
     let families: SweepFamilyScope[];
     try {
       await memberParty(context);
-      requireMemberControl(context.actorContext);
+      if (!context.actorContext.runId)
+        requireMemberControl(context.actorContext);
       families = sweepScopes(input);
     } catch (error) {
       if (appErrorFromUnknown(error)?.reason === "DATABASE_CONNECTION_TIMEOUT")
@@ -500,7 +511,8 @@ export const runHandlers = implementOperationDomain(runContract, {
     const { startSweep } = await import("../service/sweep");
     return withTransactionDatabase(context.db, async (database) => {
       const runId = await startSweep(database, context.actorContext, {
-        trigger: "manual",
+        trigger: context.actorContext.runId ? "scheduled" : "manual",
+        parentRunId: context.actorContext.runId ?? undefined,
         families,
       });
       const [row] = await getDb(database)

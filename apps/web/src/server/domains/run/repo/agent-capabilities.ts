@@ -11,7 +11,6 @@ const memberControls = new Set<string>([
   "ai_funding.set_budget",
   "ai_funding.reset_funding_refusal",
   "ai.resume_automatic_work",
-  "run.sweep",
   "run.retry_step",
   "run.discover_mail",
   "run.promote_mail_discovery",
@@ -30,7 +29,6 @@ const memberControls = new Set<string>([
   "run.approve_groups",
   "run.commit_group",
   "run.save_groups",
-  "run.commit_prepared",
   "run.resolve_concern",
   "run.reject_candidate",
   "run.discard_group",
@@ -38,7 +36,6 @@ const memberControls = new Set<string>([
   "image.cull_pending_images",
   "maintenance.prune_orphaned_clients",
   "nutrition.delete_cookbook",
-  "maintenance.clear_uncertain_write",
   "nutrition.remove_food",
   "nutrition.remove_recipe",
   "maintenance.run",
@@ -65,6 +62,15 @@ function memberControlRequired() {
 
 const disposesOriginal = z.object({ kind: z.literal("unrelated") });
 
+const identityAnswer = z.tuple([
+  z.object({
+    channel: z.literal("identity"),
+    kind: z.enum(["distinct", "same"]),
+    subject: z.string(),
+    field: z.string(),
+  }),
+]);
+
 const fieldAnswers = z
   .array(
     z.object({
@@ -81,7 +87,12 @@ export function assertPiControl(action: string, args: AgentToolArguments) {
     (action === "purchase_import.mail_resolve" &&
       disposesOriginal.safeParse(args.disposition).success) ||
     (action === "machinery.decide" &&
-      !fieldAnswers.safeParse(args.decisions).success) ||
+      !fieldAnswers.safeParse(args.decisions).success &&
+      !(
+        args.entity === "financialTransaction" &&
+        args.basis &&
+        identityAnswer.safeParse(args.decisions).success
+      )) ||
     (action === "entity.merge" && args.entity === "ingredient") ||
     (action === "run.lifecycle" && args.controlAction !== "cancel") ||
     Object.hasOwn(args, "paidAllowed") ||

@@ -1,0 +1,38 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "a067dcd0-eba3-41f8-8544-894d430d313d",
+  "prevIds": [
+    "bfbfc65c-2fe7-4d22-9b68-2a6eabd77026"
+  ],
+  "footprints": [
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "Run"
+      ],
+      "writes": [
+        "s|ck|public.Run.Run_purpose_check"
+      ],
+      "reads": [
+        "n|tbl|public.Run",
+        "n|sch|public",
+        "n|col|public.Run.purpose",
+        "e|col|public.Run.purpose"
+      ],
+      "sqlHash": "a9ea8430122487d6"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"Run\",\"Run_purpose_check\"]",
+      "set": {
+        "value": "\"purpose\" IN ('account_sync', 'mail_import', 'purchase_validation', 'product_enrichment', 'agent_work', 'member_session', 'photo_inventory', 'ai_suggest', 'ai_refresh', 'background', 'file_import', 'mail_search', 'mail_discovery', 'mail_reclassify', 'connection_discovery', 'maintenance', 'derived_refresh', 'sweep')"
+      }
+    }
+  ]
+}

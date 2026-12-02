@@ -2,6 +2,7 @@ import { createLogger } from "@cubby/worker-tracing";
 
 import {
   definePass,
+  startPass,
   withPassPageTransaction,
   type PassPageTransaction,
 } from "~/server/kernel/api";
@@ -12,6 +13,25 @@ import { reconcileRunPasses } from "./runs/reconcile-pass";
 const log = createLogger("catch-up");
 const PURCHASE_CENSUS_RESTART_FLOOR_MS = 15 * 60_000;
 
+export const agentAdmissionPass = definePass({
+  name: "agent-work.admission",
+  activeStart: "restart",
+  async run(db) {
+    const { admitAgentWork } =
+      await import("~/server/domains/run/operations/agent-work");
+    const at = await admitAgentWork(db);
+    return at
+      ? {
+          cursor: {
+            waitingFor: "Complete Agent work cause counts and record pages",
+          },
+          done: false,
+          availableAt: at,
+        }
+      : { cursor: null, done: true };
+  },
+});
+
 /** One bounded admission page; domain repositories retain eligibility and evidence. */
 export const purchaseDiscoveryPass = definePass({
   name: "purchase.discovery",
@@ -19,7 +39,9 @@ export const purchaseDiscoveryPass = definePass({
   restartFloorMs: PURCHASE_CENSUS_RESTART_FLOOR_MS,
   async run(db, raw, claim) {
     await recoverMissedWork(db);
-    return discoverPurchases(db, raw, claim);
+    const page = await discoverPurchases(db, raw, claim);
+    if (page.done) await startPass(db, agentAdmissionPass);
+    return page;
   },
 });
 

@@ -485,7 +485,8 @@ export const delegatedRunHolds = (
   actorUserId: string,
   party: { id: string } | null | undefined,
 ) =>
-  (scope.public.purpose === "mail_import" ||
+  (scope.public.purpose === "agent_work" ||
+    scope.public.purpose === "mail_import" ||
     scope.public.purpose === "photo_inventory") &&
   scope.actorUserId === actorUserId &&
   !!party &&

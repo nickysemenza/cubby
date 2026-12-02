@@ -7,6 +7,7 @@ import {
   calendarFeedOrigin,
   calendarFeedStateFor,
 } from "~/server/domains/calendar/repo/client";
+import { createAppError } from "~/server/errors/app-error";
 import { readPublicEntityRows } from "~/server/generic/derived/service/public-read";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
@@ -46,10 +47,55 @@ export const calendarHandlers = implementOperationDomain(calendarContract, {
     ),
   inspectFeed: async (context) => (await calendarClient(context)).inspect(),
   clearUncertainWrite: async (context, input) => {
-    await (
-      await calendarClient(context)
-    ).clearUncertainWrite(input.collection, input.filename);
-    return { cleared: true };
+    const actor = context.actorContext;
+    if (actor.runId) {
+      const { assertPiRecordLeases } =
+        await import("~/server/domains/run/repo/member-session");
+      const refusal =
+        "Waiting for the matching CalDAV commit receipt. Calendar publication rechecks it when the feed refreshes.";
+      if (!input.record)
+        throw createAppError(
+          "RUN_CONTROL_REFUSED",
+          "Select the calendar record held by this Run.",
+        );
+      await assertPiRecordLeases(context.db, actor.runId, actor.userId, [
+        {
+          entity: input.collection === "meals" ? "meal" : "task",
+          id: input.record,
+        },
+      ]);
+      const unavailable =
+        "Waiting to read the CalDAV uncertain-write marker. Calendar feed availability reopens verification.";
+      const feed = await calendarClient(context).catch(() => null);
+      const inspection = await feed?.inspect().catch(() => null);
+      if (!feed || !inspection?.caldav?.ready)
+        return { cleared: false as const, waitingFor: unavailable };
+      const marker = inspection.caldav.uncertainWrites.find(
+        (row) =>
+          row.collection === input.collection &&
+          row.filename === input.filename,
+      );
+      if (!marker || (marker.shortcode && marker.shortcode !== input.record))
+        throw createAppError(
+          "RUN_CONTROL_REFUSED",
+          "The calendar marker does not match the leased record.",
+        );
+      if (!marker.shortcode)
+        return { cleared: false as const, waitingFor: refusal };
+      const verified = await feed
+        .verifyUncertainWrite(
+          input.collection,
+          input.filename,
+          marker.shortcode,
+          marker.startedAt,
+        )
+        .catch(() => false);
+      if (!verified) return { cleared: false as const, waitingFor: refusal };
+    } else
+      await (
+        await calendarClient(context)
+      ).clearUncertainWrite(input.collection, input.filename);
+    return { cleared: true as const };
   },
   rotateFeed: async (context) => ({
     token: await (await calendarClient(context)).rotate(),

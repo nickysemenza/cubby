@@ -430,6 +430,21 @@ describe("CalendarFeedDurableObject in workerd", () => {
       });
     });
 
+    const marker = (await stub.inspect(ORIGIN)).caldav?.uncertainWrites[0];
+    if (!marker?.shortcode)
+      throw new Error("Expected the retained synthetic write");
+    expect(
+      await stub.verifyUncertainWrite(
+        "tasks",
+        resource.filename,
+        marker.shortcode,
+        marker.startedAt,
+        ORIGIN,
+      ),
+    ).toBe(false);
+    expect((await stub.inspect(ORIGIN)).caldav?.uncertainWrites).toHaveLength(
+      1,
+    );
     await stub.clearUncertainWrite("tasks", resource.filename);
     expect((await stub.inspect(ORIGIN)).caldav?.uncertainWrites).toEqual([]);
     await expectStatus(stub.fetch(request(target, {}, authorization)), 200);

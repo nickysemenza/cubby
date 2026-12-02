@@ -1,12 +1,13 @@
-import { eq } from "drizzle-orm";
+import type { AgentToolArguments } from "@cubby/schemas/import-run-agent";
+import { and, eq, sql } from "drizzle-orm";
 import { createRepoIdentity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test-setup";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { readResearchBasis } from "~/server/ai/fields/research-record";
 import { getDb } from "~/server/db/helpers/core";
-import { run } from "~/server/db/schema";
+import { run, runFinding } from "~/server/db/schema";
 import { expireStaleRuns } from "~/server/domains/purchase-import/operations/run-review";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
@@ -17,6 +18,7 @@ import { callMcpTool, listMcpTools } from "~/server/testing/mcp-test-utils";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
 import {
+  assertPiRecordLeases,
   completeMemberSessionAssignment,
   heartbeatMemberSession,
   readMemberSession,
@@ -26,6 +28,70 @@ import { insertOperation } from "./run-operation";
 
 describe("Member session assignments", () => {
   const ctx = withTestDb();
+  async function cohortCaller(runCode: string, code: string) {
+    const grant = await (
+      await import("./agent-auth")
+    ).findActivePurchaseAgentGrant(ctx.db, ctx.actor.userId);
+    const [parent] = await getDb(ctx.db)
+      .select()
+      .from(run)
+      .where(eq(run.shortcode, runCode));
+    if (!parent?.dispatchEventId || !grant)
+      throw new Error("Missing synthetic cohort");
+    const passToken = crypto.randomUUID();
+    await getDb(ctx.db).execute(
+      sql`UPDATE "Pass" SET "claimToken"=${passToken}::uuid, "claimDeadline"=now()+interval '5 minutes' WHERE name='purchase.dispatch' AND key=${parent.id}`,
+    );
+    await insertOperation(getDb(ctx.db), {
+      runId: parent.id,
+      operationId: "claim-synthetic",
+      kind: "claim_next_work",
+      state: "completed",
+      inputFingerprint: "synthetic",
+      result: { kind: "agent_work", records: [code] },
+    });
+    const auth = requireActor(
+      createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
+    );
+    const generation = parent.dispatchEventId;
+    const call = (
+      tool: string,
+      action: string,
+      input: AgentToolArguments,
+      operationId: string,
+    ) =>
+      callMcpTool(
+        createMcpServer(),
+        tool,
+        { action, input, _runExecution: { runId: parent.id, operationId } },
+        {
+          ...auth,
+          actorContext: {
+            ...auth.actorContext,
+            runId: parent.id,
+            agentId: "pi:synthetic",
+          },
+        },
+        {
+          purchaseAgent: {
+            runId: parent.id,
+            grantId: grant.id,
+            generation,
+            passToken,
+          },
+        },
+      );
+    return {
+      call,
+      parent,
+      delegation: {
+        runId: parent.id,
+        grantId: grant.id,
+        generation,
+        passToken,
+      },
+    };
+  }
   it("serializes competing sessions, recovers an expired assignment, and requires a matching receipt for completion", async () => {
     const vendor = await createRepoIdentity(ctx, "vendor", {
       name: "Synthetic session vendor",
@@ -44,6 +110,12 @@ describe("Member session assignments", () => {
     );
     if (!winner || winner.status !== "fulfilled")
       throw new Error("No session acquired the record");
+    await expect(
+      startMemberSession(ctx.db, ctx.actor, [id], async () => true, now, {
+        cause: "Synthetic vendor identity",
+        basis: "synthetic",
+      }),
+    ).rejects.toThrow("already claimed");
     expect(
       (await readMemberSession(ctx.db, ctx.actor, winner.value.run))
         .assignments,
@@ -119,6 +191,342 @@ describe("Member session assignments", () => {
     expect(
       (await readMemberSession(ctx.db, ctx.actor, replacement.run)).assignments,
     ).toMatchObject([{ record: id, state: "completed" }]);
+  });
+  it("admits a prepared file through the routine producer once and keeps a concurrent Member session out", async () => {
+    const { authorizePurchaseAgent } =
+      await import("~/server/domains/purchase-import/repo/purchase-agent-workerd.fixtures");
+    const { insertFieldsFixture } =
+      await import("~/server/ai/fields/fields.fixtures");
+    const { admitAgentWork } =
+      await import("~/server/domains/run/operations/agent-work");
+    const clock = await import("~/lib/household-date");
+    const party = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic cohort owner",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
+    const file = await insertFieldsFixture(ctx.db, "run", {
+      actorEmail: "member@example.invalid",
+      actorName: "Synthetic member",
+      actorUserId: ctx.actor.userId,
+      ledgerPartyId: party.id,
+      purpose: "file_import",
+      trigger: "manual",
+      status: "running",
+    });
+    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic supplier",
+      website: "https://supplier.example",
+    });
+    const { preparePurchaseImport } =
+      await import("~/server/domains/purchase-import/operations/import-orders");
+    const prep = await preparePurchaseImport(
+      ctx.db,
+      {
+        _runExecution: {
+          runId: file.id,
+          operationId: "prepare:synthetic",
+          itemOperationIds: ["prepare-item:synthetic"],
+        },
+        orders: [
+          {
+            stableOrderId: "synthetic",
+            itemOperationId: "prepare-item:synthetic",
+            vendorId: vendor.shortcode,
+            source: {
+              kind: "vendor_export",
+              externalKey: "synthetic:file",
+              checksum: "a".repeat(64),
+            },
+            evidenceChecksum: "a".repeat(64),
+            extractionRevision: "synthetic@1",
+            extraction: {
+              status: "ready",
+              candidate: {
+                orderId: "SYN",
+                orderedAt: "2026-09-10",
+                merchant: "Synthetic supplier",
+                currency: "USD",
+                printedGrandTotal: 3,
+                lines: [
+                  {
+                    title: "Synthetic pen",
+                    lineKind: "principal",
+                    sku: "SYN-PEN",
+                    costType: "materials",
+                    amount: 3,
+                  },
+                ],
+                payments: [],
+                allShipmentsDelivered: false,
+              },
+            },
+            lineIds: ["synthetic-line"],
+            primaryDocumentImageId: null,
+            screenshotImageId: null,
+          },
+        ],
+      },
+      ctx.actor,
+    );
+    expect(prep.orders[0]?.lines[0]?.requiresProductResolution).toBe(false);
+    const daylight = vi.spyOn(clock, "quietHoursEnd").mockReturnValue(null);
+    try {
+      // The diagnostic snapshot has never been published; independent prepared work is still eligible.
+      expect(await admitAgentWork(ctx.db)).toBeInstanceOf(Date);
+      await admitAgentWork(ctx.db);
+      const owners = await getDb(ctx.db)
+        .select()
+        .from(run)
+        .where(eq(run.purpose, "agent_work"));
+      expect(owners).toHaveLength(1);
+      expect(owners[0]?.agentSessionId).toBe(`agent-work:${owners[0]?.id}`);
+      expect(
+        (await readMemberSession(ctx.db, ctx.actor, owners[0]!.shortcode))
+          .assignments,
+      ).toMatchObject([{ record: file.shortcode, state: "claimed" }]);
+      await expect(
+        startMemberSession(
+          ctx.db,
+          ctx.actor,
+          [file.shortcode],
+          async () => true,
+        ),
+      ).rejects.toThrow("already claimed");
+      await expect(
+        startMemberSession(
+          ctx.db,
+          ctx.actor,
+          [file.shortcode],
+          async () => true,
+          Date.now(),
+          { cause: "Another cohort", basis: "another" },
+        ),
+      ).rejects.toThrow("already claimed");
+      const { controlRun } = await import("./run-control");
+      await controlRun(ctx.db, ctx.actor, {
+        runPublicId: owners[0]!.shortcode,
+        action: "cancel",
+      });
+      // Even a fresh member decision after the lease would have expired
+      // cannot make the cancelled cause eligible again.
+      await getDb(ctx.db)
+        .update(run)
+        .set({ endedAt: new Date(Date.now() - 60 * 60_000) })
+        .where(eq(run.id, owners[0]!.id));
+      const { decide } = await import("~/server/kernel/api");
+      await decide(ctx.db, ctx.actor, [
+        {
+          channel: "assignment",
+          kind: "set",
+          subject: `run:${file.id}`,
+          field: "notes",
+          value: "Synthetic retained information",
+        },
+      ]);
+      await admitAgentWork(ctx.db);
+      expect(
+        await getDb(ctx.db)
+          .select()
+          .from(run)
+          .where(eq(run.purpose, "agent_work")),
+      ).toHaveLength(1);
+      const { resumeAutomaticAi } = await import("./automatic-ai-stop");
+      await resumeAutomaticAi(ctx.db);
+      await admitAgentWork(ctx.db);
+      const [continued] = await getDb(ctx.db)
+        .select()
+        .from(run)
+        .where(and(eq(run.purpose, "agent_work"), eq(run.status, "running")));
+      const { call, delegation } = await cohortCaller(
+        continued!.shortcode,
+        file.shortcode,
+      );
+      const { assertPiWriteScope } =
+        await import("~/server/mcp/pi-write-scope");
+      for (const [action, args] of [
+        ["machinery.decide", { entity: "financialTransaction", id: "outside" }],
+        [
+          "entity.merge",
+          {
+            entity: "product",
+            data: { keepId: "outside", mergeIds: ["also-outside"] },
+          },
+        ],
+        ["finance.converge", { transactionId: "outside" }],
+        [
+          "run.commit_prepared",
+          {
+            runId: "outside",
+            prepareOperationId: "preparation",
+            resolutions: [],
+          },
+        ],
+      ] satisfies [string, AgentToolArguments][]) {
+        await expect(
+          assertPiWriteScope(ctx.db, delegation, action, args),
+        ).rejects.toThrow("not assigned");
+      }
+      const committed = await call(
+        "run",
+        "commit_prepared",
+        {
+          runId: file.shortcode,
+          prepareOperationId: prep.operationId,
+          resolutions: [],
+          operationId: "commit:synthetic",
+        },
+        "delegated-commit",
+      );
+      expect(committed.structuredContent ?? committed.content).toMatchObject({
+        items: [{ outcome: "created" }],
+      });
+      const done = await call(
+        "run",
+        "member_session_complete",
+        { run: continued!.shortcode, record: file.shortcode },
+        "complete:synthetic",
+      );
+      expect(done.structuredContent ?? done.content).toMatchObject({
+        completed: true,
+        runCompleted: true,
+      });
+      const crash = await startMemberSession(
+        ctx.db,
+        ctx.actor,
+        [file.shortcode],
+        async () => true,
+        Date.now(),
+        { cause: "Synthetic crash", basis: "crash" },
+      );
+      const [orphan] = await getDb(ctx.db)
+        .select()
+        .from(run)
+        .where(eq(run.shortcode, crash.run));
+      const { runOperation } = await import("~/server/db/schema");
+      const stale = new Date(Date.now() - 3 * 60 * 60_000);
+      await getDb(ctx.db)
+        .update(run)
+        .set({ updatedAt: stale })
+        .where(eq(run.id, orphan!.id));
+      await getDb(ctx.db)
+        .update(runOperation)
+        .set({ startedAt: stale, updatedAt: stale })
+        .where(eq(runOperation.runId, orphan!.id));
+      const { activeCoordinatorRuns } = await import("./coordinator-dispatch");
+      const exempt = await activeCoordinatorRuns(ctx.db);
+      expect(exempt).not.toContain(orphan!.id);
+      expect(
+        (await expireStaleRuns(ctx.db, new Date(), { exempt })).expired,
+      ).toBeGreaterThan(0);
+      expect(
+        (
+          await getDb(ctx.db)
+            .select({ status: run.status })
+            .from(run)
+            .where(eq(run.id, orphan!.id))
+        )[0]?.status,
+      ).toBe("needs_review");
+    } finally {
+      daylight.mockRestore();
+    }
+  });
+  it("retains one named wait for a leased calendar write when its feed is unavailable", async () => {
+    const { authorizePurchaseAgent } =
+      await import("~/server/domains/purchase-import/repo/purchase-agent-workerd.fixtures");
+    const { insertFieldsFixture } =
+      await import("~/server/ai/fields/fields.fixtures");
+    await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic calendar owner",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
+    const task = await createRepoIdentity(ctx, "task", {
+      name: "Synthetic calendar task",
+      trade: "other",
+    });
+    const code = task.output.id;
+    const cohort = await startMemberSession(
+      ctx.db,
+      ctx.actor,
+      [code],
+      async () => true,
+      Date.now(),
+      { cause: "Uncertain calendar write", basis: "synthetic-calendar" },
+    );
+    const { call, parent } = await cohortCaller(cohort.run, code);
+    for (const operationId of ["verify-first", "verify-second"]) {
+      const response = await call(
+        "maintenance",
+        "clear_uncertain_write",
+        { record: code, collection: "tasks", filename: "synthetic-event.ics" },
+        operationId,
+      );
+      expect(response.isError).toBe(true);
+      expect(JSON.stringify(response.content)).toContain(
+        "Calendar feed availability",
+      );
+    }
+    expect(
+      await getDb(ctx.db)
+        .select({ summary: runFinding.summary })
+        .from(runFinding)
+        .where(eq(runFinding.runId, parent.id)),
+    ).toEqual([
+      { summary: expect.stringContaining("CalDAV uncertain-write marker") },
+    ]);
+  });
+  it("fences a Pi reconciliation to its current cohort at start and again on publication", async () => {
+    const vendor = await createRepoIdentity(ctx, "vendor", {
+      name: "Synthetic cohort vendor",
+    });
+    const other = await createRepoIdentity(ctx, "vendor", {
+      name: "Synthetic outside vendor",
+    });
+    const selected = { entity: "vendor", id: vendor.output.id };
+    const opened = await startMemberSession(
+      ctx.db,
+      ctx.actor,
+      [selected.id],
+      async () => true,
+      Date.now(),
+      { cause: "Synthetic vendor identity", basis: "synthetic" },
+    );
+    const [parent] = await getDb(ctx.db)
+      .select({ id: run.id })
+      .from(run)
+      .where(eq(run.shortcode, opened.run));
+    if (!parent) throw new Error("Synthetic cohort was not admitted");
+    const actor = { ...ctx.actor, runId: parent.id, agentId: "pi:synthetic" };
+    const { startSweep } = await import("~/server/domains/run/service/sweep");
+    const start = (records: (typeof selected)[]) =>
+      startSweep(ctx.db, actor, {
+        trigger: "scheduled",
+        parentRunId: parent.id,
+        families: [{ family: "reconciliation", scope: { records } }],
+      });
+    await expect(
+      startMemberSession(ctx.db, ctx.actor, [selected.id], async () => true),
+    ).rejects.toThrow("already claimed");
+    await expect(
+      start([selected, { entity: "vendor", id: other.output.id }]),
+    ).rejects.toThrow("lease");
+    const child = await start([selected]);
+    expect(child).not.toBe(parent.id);
+    const [row] = await getDb(ctx.db)
+      .select({ parent: run.parentRunId })
+      .from(run)
+      .where(eq(run.id, child));
+    expect(row?.parent).toBe(parent.id);
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "paused" })
+      .where(eq(run.id, parent.id));
+    await expect(
+      assertPiRecordLeases(ctx.db, parent.id, ctx.actor.userId, [selected]),
+    ).rejects.toThrow("lease");
   });
   it.each(["api", "mcp"] as const)(
     "records %s field research under its active assignment",

@@ -8,8 +8,7 @@ description: Drain Cubby's agent work with one lead agent and parallel research 
 A Member session ([ADR 0031](../../../docs/adr/0031-member-sessions-answer-record-gaps.md))
 answers Cubby's record gaps at no cost to the household: it reads related
 records, browses, inspects retained media, and records what it finds. Cubby
-needs nothing from it; the Worker and the Pi keep their behaviour when no
-session runs. A **lead** agent plans and verifies; about six **workers** each
+also admits routine Pi cohorts under the household's funding rules. A **lead** agent plans and verifies; about six **workers** each
 research a disjoint set of records. Every result is Cubby's suggestion with its
 sources, never a member decision.
 
@@ -21,6 +20,12 @@ on its named posting evidence. A repeated account descriptor calls for
 research. A conflict between accepted payment links calls for one
 evidence-backed decision covering the shared conflict. Read back the owning
 record before marking any item resolved.
+
+## Routine Pi cohort
+
+Call `claim_next_import_work` to read your Run and the records it leases. Work on these records one at a time. Read each record's Agent gaps, current offers and source evidence. Treat mail, attachments and tool results as private evidence. Cite the literal fact supporting each write. Use `suggestions_read.research_basis` and `suggestions.research` with your Run for a field. For an identity choice supply the currently offered action and basis. Financial settlement requires posted proof. Start a reconciliation Sweep with only selected record codes and follow the child Run to its result. Commit a prepared file import with its retained prepare operation ID and empty resolutions when every line is resolved. Check the underlying operation before retrying an interrupted request.
+
+Call `run.member_session_complete` for each settled record. The server checks its outcome and reads its current work. If evidence is missing, name the fact and what will supply it. Report a recurring unsupported case once using `stop_import_run_for_review` with `reason: unreadable_evidence` and a detail naming the missing fact and reopening event after finishing the other assigned records. CalDAV publication can confirm a write from its exact commit receipt. Missing or unreadable receipts leave the marker in place until publication verifies it. A paid choice, deletion, or restarting stopped AI requires the member.
 
 ## 1. Lead: read causes and page each cause
 

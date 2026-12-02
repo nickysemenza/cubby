@@ -37,6 +37,12 @@ export type {
 export const UID_DOMAIN = "cubby.nickysemenza.com";
 
 export interface CalendarCredentialState {
+  verifyUncertainWrite(
+    collection: CalDavCollection,
+    filename: string,
+    shortcode: string,
+    startedAt: string,
+  ): Promise<boolean>;
   clearUncertainWrite(
     collection: CalDavCollection,
     filename: string,

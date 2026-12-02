@@ -304,7 +304,13 @@ export async function recordFieldResearch(
         registry,
         fieldResearchAsk,
         claim,
-        { output, model: research.model, costMicros: 0 },
+        {
+          output,
+          model: actor.agentId?.startsWith("pi:")
+            ? actor.agentId.slice(3)
+            : research.model,
+          costMicros: 0,
+        },
         {
           validate: async (inner) => {
             const latest = await readRow(inner, plan, recordId);

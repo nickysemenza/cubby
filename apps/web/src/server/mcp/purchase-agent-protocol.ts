@@ -7,8 +7,11 @@ import { z } from "zod";
 
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
-import { PiEvidenceHold } from "~/server/db/pi-write-context";
-import { run as runTable } from "~/server/db/schema";
+import {
+  PiCohortEvidenceWait,
+  PiEvidenceHold,
+} from "~/server/db/pi-write-context";
+import { run as runTable, entityIdentity } from "~/server/db/schema";
 import {
   completeOperation,
   failOperation,
@@ -88,6 +91,8 @@ export async function executePurchaseAgentMutation<T>(input: {
     .select({
       id: runTable.id,
       actorUserId: runTable.actorUserId,
+      purpose: runTable.purpose,
+      party: runTable.ledgerPartyId,
       status: runTable.status,
     })
     .from(runTable)
@@ -158,9 +163,124 @@ export async function executePurchaseAgentMutation<T>(input: {
     });
     try {
       const result = await input.run(transactional);
+      if (run.purpose === "agent_work") {
+        const calendar = input.toolName === "maintenance.clear_uncertain_write";
+        if (calendar) {
+          const wait = z
+            .object({ cleared: z.literal(false), waitingFor: z.string() })
+            .safeParse(result);
+          if (wait.success)
+            throw new PiCohortEvidenceWait(wait.data.waitingFor);
+        }
+        const decision =
+          input.toolName === "machinery.decide" &&
+          z
+            .union([
+              z.object({
+                decisions: z.array(z.object({ id: z.string() })).min(1),
+              }),
+              z.object({ notice: z.literal("Group answer saved.") }),
+            ])
+            .safeParse(result).success;
+        const imported =
+          input.toolName === "run.commit_prepared" &&
+          z
+            .object({
+              items: z
+                .array(
+                  z.object({
+                    outcome: z.enum(["created", "updated", "replayed"]),
+                  }),
+                )
+                .min(1),
+            })
+            .safeParse(result).success;
+        const settlement =
+          (input.toolName === "finance.converge" &&
+            z.object({ status: z.literal("applied") }).safeParse(result)
+              .success) ||
+          (input.toolName === "finance.allocate_settlement" &&
+            z
+              .object({ allocations: z.array(z.unknown()).length(1) })
+              .safeParse(result).success);
+        const target =
+          calendar &&
+          z.object({ cleared: z.literal(true) }).safeParse(result).success
+            ? z.object({ record: z.string() }).parse(input.args).record
+            : settlement
+              ? z.object({ transactionId: z.string() }).parse(input.args)
+                  .transactionId
+              : decision
+                ? z.object({ id: z.string() }).parse(input.args).id
+                : imported
+                  ? z.object({ runId: z.string() }).parse(input.args).runId
+                  : null;
+        const merge =
+          input.toolName === "entity.merge" &&
+          z
+            .object({
+              keepId: z.string(),
+              deletedIds: z.array(z.string()).length(1),
+              merged: z.literal(1),
+            })
+            .safeParse(result);
+        const targets =
+          merge && merge.success
+            ? [merge.data.keepId, ...merge.data.deletedIds]
+            : target
+              ? [target]
+              : [];
+        for (const code of targets) {
+          const [record] = await database
+            .select({ id: entityIdentity.id, entity: entityIdentity.kind })
+            .from(entityIdentity)
+            .where(eq(entityIdentity.shortcode, code))
+            .limit(1);
+          if (!record)
+            throw new Error(
+              "The assigned record changed while publishing its outcome",
+            );
+          await insertOperation(
+            database,
+            {
+              runId: run.id,
+              operationId: `outcome:${argsFingerprint}:${record.id}`,
+              kind: "member_session_evidence",
+              inputFingerprint: argsFingerprint,
+              state: "completed",
+              result: {
+                operationId: operationKey.operationId,
+                target: {
+                  entityId: record.id,
+                  entityKind: record.entity,
+                  state: "completed",
+                },
+              },
+            },
+            { ifAbsent: true },
+          );
+        }
+      }
       await completeOperation(database, operationKey, result);
       return { value: result };
     } catch (error) {
+      if (
+        error instanceof PiCohortEvidenceWait &&
+        run.purpose === "agent_work" &&
+        run.party
+      ) {
+        const { publishCohortWait } =
+          await import("~/server/domains/run/repo/run-finding");
+        await publishCohortWait(
+          transactionDb,
+          run.id,
+          run.party,
+          error.message,
+          error.message,
+        );
+        await failOperation(database, operationKey, error.message);
+        return { refusal: error.message };
+      }
       if (!(error instanceof PiEvidenceHold)) throw error;
       // The admission check raised this before a domain write. The Email and
       // its claim are still locked. Commit the member hold with the refusal.

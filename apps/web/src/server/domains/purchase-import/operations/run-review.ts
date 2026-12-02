@@ -64,6 +64,7 @@ import {
 } from "~/server/domains/run/repo/run-control";
 import { preparedImportWaitingSql } from "~/server/domains/run/repo/run-execution";
 import {
+  publishCohortWait,
   publishRunFinding,
   updateRunFinding,
 } from "~/server/domains/run/repo/run-finding";
@@ -337,7 +338,8 @@ async function reconcileSettledRunOnce(
   await stopRunForReview(db, {
     runId: input.runId,
     operationId: input.operationId,
-    kind: "other",
+    kind:
+      scope.public.purpose === "agent_work" ? "unresolved_targets" : "other",
     dispatchEventId: input.generation,
     summary: input.detail ?? "Coordinator ended without finishing the run",
     staleBefore: input.staleBefore,
@@ -688,7 +690,8 @@ async function stopRunForReviewOnce(
     !ACTIVE_RUN_STATUSES.some((status) => status === scope.public.status)
   )
     throw new Error(`Import run is fenced in status ${scope.public.status}`);
-  const fingerprint = await sha256Hex(`${kind}:${summary}`);
+  const cohort =
+    scope.public.purpose === "agent_work" && kind === "unresolved_targets";
   // Audit before stopping when possible; a successor inspects matching
   // unaudited predecessor writes if this required audit fails.
   if (scope.public.purpose === "account_sync")
@@ -727,16 +730,24 @@ async function stopRunForReviewOnce(
       !(await staleRunStillEligible(tx, runId, input.staleBefore))
     )
       return { findingId: null };
-    const finding = await publishRunFinding(tx, {
-      runId: runId,
-      ledgerPartyId: scope.ledgerPartyId,
-      entityKind: "run",
-      entityId: runId,
-      kind,
-      summary,
-      proposedFix: null,
-      evidenceFingerprint: fingerprint,
-    });
+    const finding = cohort
+      ? await publishCohortWait(
+          databaseForTransaction(tx),
+          runId,
+          scope.ledgerPartyId,
+          summary,
+          "unsupported",
+        )
+      : await publishRunFinding(tx, {
+          runId: runId,
+          ledgerPartyId: scope.ledgerPartyId,
+          entityKind: "run",
+          entityId: runId,
+          kind,
+          summary,
+          proposedFix: null,
+          evidenceFingerprint: await sha256Hex(`${kind}:${summary}`),
+        });
     await tx
       .update(photoRunImage)
       .set({ state: "unresolved", outcome: null, updatedAt: new Date() })
@@ -784,6 +795,13 @@ async function stopRunForReviewOnce(
         tx,
         (await releaseUnsettledMailRunSources(tx, runId)).map((row) => row.id),
       );
+    if (cohort && stopped && finding.created) {
+      const { agentAdmissionPass } =
+        await import("~/server/workflows/purchase-discovery-pass");
+      await (
+        await import("~/server/kernel/api")
+      ).startPass(databaseForTransaction(tx), agentAdmissionPass);
+    }
     return { findingId: finding.open ? finding.id : null };
   });
 }

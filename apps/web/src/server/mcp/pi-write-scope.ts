@@ -22,7 +22,10 @@ import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
 import { getDb } from "~/server/db/helpers/core";
-import { PiEvidenceHold } from "~/server/db/pi-write-context";
+import {
+  PiCohortEvidenceWait,
+  PiEvidenceHold,
+} from "~/server/db/pi-write-context";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   auditLog,
@@ -55,9 +58,13 @@ import { previewMergeProducts } from "~/server/domains/product/repo/merge";
 import { lookupProductIdentifierSources } from "~/server/domains/product/repo/product-identifier-source";
 import { loadProductIdentifierClaims } from "~/server/domains/product/repo/product-identity-claims";
 import { normalizeOrderKey } from "~/server/domains/purchase-import/policy/order-identity";
-import { provenEmailSettlement } from "~/server/domains/purchase-import/repo/settlement-proof";
+import {
+  provenEmailSettlement,
+  provenPurchasePosting,
+} from "~/server/domains/purchase-import/repo/settlement-proof";
 import { lineIdentifierRequests } from "~/server/domains/purchase-import/repo/writer-decisions";
 import { findActivePurchaseAgentGrant } from "~/server/domains/run/repo/agent-auth";
+import { preparedImportWaitingSql } from "~/server/domains/run/repo/run-execution";
 import { trackingIdentityNumber } from "~/server/domains/shipment/repo/carrier-recognition";
 import { createAppError } from "~/server/errors/app-error";
 import {
@@ -152,6 +159,7 @@ export async function assertPiWriteScope(
     throw notAssigned();
   // The shared action validates retained evidence and the target under the gate.
   if (
+    owner.purpose !== "agent_work" &&
     action === "machinery.decide" &&
     standingAnswerRequest.safeParse(args).success
   )
@@ -179,6 +187,26 @@ export async function assertPiWriteScope(
     .limit(1);
   async function unchanged(records: string[]) {
     if (!latest?.completedAt || !records.length) throw notAssigned();
+    if (owner?.purpose === "agent_work") {
+      const [other] = await q
+        .select({ id: runOperation.id })
+        .from(runOperation)
+        .innerJoin(run, eq(run.id, runOperation.runId))
+        .where(
+          and(
+            sql`${run.id} <> ${id}`,
+            eq(run.status, "running"),
+            isNull(run.retiredAt),
+            isNull(run.deletedAt),
+            eq(runOperation.kind, "member_session_assignment"),
+            eq(runOperation.state, "started"),
+            sql`${runOperation.updatedAt} + interval '30 minutes' > clock_timestamp()`,
+            inArray(sql<string>`${runOperation.result}->>'entityId'`, records),
+          ),
+        )
+        .limit(1);
+      requireAssigned(!other);
+    }
     const [outside] = await q
       .select({ id: auditLog.id })
       .from(auditLog)
@@ -192,6 +220,16 @@ export async function assertPiWriteScope(
       .limit(1);
     requireAssigned(!outside);
   }
+  if (owner.purpose === "agent_work")
+    return checkCohortScope(
+      db,
+      id,
+      { shortcode: owner.shortcode, userId: owner.userId },
+      latest?.result,
+      action,
+      args,
+      unchanged,
+    );
   if (owner.purpose === "photo_inventory") {
     if (!latest || !photoClaim.safeParse(latest.result).success)
       throw notAssigned();
@@ -206,7 +244,24 @@ export async function assertPiWriteScope(
       unchanged,
     );
   }
-  const claim = mailClaim.safeParse(latest?.result).data;
+  return checkMailScope(db, id, owner, latest?.result, action, args, unchanged);
+}
+
+async function checkMailScope(
+  db: Database,
+  id: RunId,
+  owner: {
+    shortcode: string;
+    party: typeof run.$inferSelect.ledgerPartyId;
+    purpose: string;
+  },
+  result: unknown,
+  action: string,
+  args: AgentToolArguments,
+  unchanged: (records: string[]) => Promise<void>,
+) {
+  const q = getDb(db);
+  const claim = mailClaim.safeParse(result).data;
   const claimed = claim?.email;
   if (owner.purpose !== "mail_import" || !owner.party || !claimed)
     throw notAssigned();
@@ -264,7 +319,7 @@ export async function assertPiWriteScope(
         .nullable()
         .optional(),
     })
-    .parse(latest?.result).known;
+    .parse(result).known;
   const candidateProducts = new Set(
     known?.products?.candidates.map((row) => row.productId),
   );
@@ -399,6 +454,212 @@ export async function assertPiWriteScope(
   throw notAssigned();
 }
 
+async function checkCohortScope(
+  db: Database,
+  id: RunId,
+  owner: {
+    shortcode: string;
+    userId: NonNullable<typeof run.$inferSelect.actorUserId>;
+  },
+  result: unknown,
+  action: string,
+  args: AgentToolArguments,
+  unchanged: (records: string[]) => Promise<void>,
+) {
+  const q = getDb(db);
+  const claim = z
+    .object({
+      kind: z.literal("agent_work"),
+      records: z.array(z.string()).min(1).max(20),
+    })
+    .safeParse(result);
+  if (!claim.success) throw notAssigned();
+  if (action === "maintenance.clear_uncertain_write") return; // The calendar owner resolves the retained marker and checks its record lease.
+  const selected = new Set(claim.data.records);
+  const { assertPiRecordLeases } =
+    await import("~/server/domains/run/repo/member-session");
+  async function assigned(records: { entity: string; id: string }[]) {
+    requireAssigned(records.every((row) => selected.has(row.id)));
+    await assertPiRecordLeases(db, id, owner.userId, records);
+  }
+  if (
+    action === "run.member_session_heartbeat" ||
+    action === "run.member_session_complete"
+  ) {
+    requireAssigned(
+      args.run === owner.shortcode &&
+        (action === "run.member_session_heartbeat" ||
+          selected.has(String(args.record))),
+    );
+    return;
+  }
+  if (action === "entity.merge") {
+    requireProof(args.entity === "product");
+    const { keepId, mergeIds } = z
+      .object({ keepId: z.string(), mergeIds: z.array(z.string()).length(1) })
+      .parse(args.data);
+    const codes = [keepId, ...mergeIds];
+    await assigned(codes.map((code) => ({ entity: "product", id: code })));
+    const products = await q
+      .select({ product: product.id, productCode: product.shortcode })
+      .from(product)
+      .where(and(inArray(product.shortcode, codes), isNull(product.deletedAt)));
+    return checkProductMerge(
+      db,
+      null,
+      products.map((row) => ({ ...row, id: row.productCode })),
+      args,
+      unchanged,
+    );
+  }
+  if (
+    action === "finance.converge" ||
+    action === "finance.allocate_settlement"
+  ) {
+    const { transactionId } = z
+      .object({ transactionId: z.string() })
+      .parse(args);
+    await assigned([{ entity: "financialTransaction", id: transactionId }]);
+    const posting = await resolveOrThrow(
+      db,
+      "financialTransaction",
+      transactionId,
+    );
+    let destination: string | null = null;
+    if (action === "finance.converge") {
+      requireProof(!args.advice);
+      const { emailId } = z.object({ emailId: z.string() }).parse(args);
+      const source = await resolveOrThrow(db, "email", emailId);
+      const proven = await provenEmailSettlement(db, source, posting);
+      destination = proven?.purchaseId ?? null;
+      await unchanged([source]);
+    } else {
+      const input = financialSettlementAllocationInput.parse(args);
+      const [allocation] = input.allocations;
+      requireProof(
+        !input.acknowledgeConflicts &&
+          !input.priorAllocations.length &&
+          input.allocations.length === 1,
+      );
+      if (!allocation || allocation.confirmsMerchant) throw noProof();
+      const purchaseId = await resolveOrThrow(
+        db,
+        "purchase",
+        allocation.purchaseId,
+      );
+      const [row] = await q
+        .select({ amount: financialTransaction.amount })
+        .from(financialTransaction)
+        .where(eq(financialTransaction.id, posting));
+      if (
+        row?.amount === BigInt(Math.round(allocation.amount * 100)) &&
+        (await provenPurchasePosting(db, purchaseId, posting))
+      )
+        destination = allocation.purchaseId;
+    }
+    if (!destination)
+      throw new PiCohortEvidenceWait(
+        "Waiting for a unique posted payment and accepted order. New bank or order evidence reopens settlement.",
+      );
+    const purchaseId = await resolveOrThrow(db, "purchase", destination);
+    const lines = await q
+      .select({ id: expense.id })
+      .from(expense)
+      .where(
+        and(eq(expense.purchaseId, purchaseId), isNull(expense.deletedAt)),
+      );
+    await unchanged([posting, purchaseId, ...lines.map((row) => row.id)]);
+    return;
+  }
+  if (action === "run.sweep") {
+    const families = z
+      .tuple([
+        z.object({
+          family: z.literal("reconciliation"),
+          records: z
+            .array(z.object({ entity: z.string(), id: z.string() }))
+            .min(1)
+            .max(20),
+        }),
+      ])
+      .parse(args.families);
+    return assigned(families[0].records);
+  }
+  if (action === "run.commit_prepared") {
+    const input = z
+      .object({
+        runId: z.string(),
+        prepareOperationId: z.string(),
+        resolutions: z.array(z.never()).max(0),
+      })
+      .parse(args);
+    requireAssigned(!args.defaultProjectId && !args.defaultTrade);
+    await assigned([{ entity: "run", id: input.runId }]);
+    const [prep] = await q
+      .select({
+        result: runOperation.result,
+        id: run.id,
+        operation: runOperation.operationId,
+      })
+      .from(runOperation)
+      .innerJoin(run, eq(run.id, runOperation.runId))
+      .where(
+        and(
+          eq(run.shortcode, input.runId),
+          eq(run.actorUserId, owner.userId),
+          eq(run.purpose, "file_import"),
+          eq(run.status, "running"),
+          isNull(run.deletedAt),
+          isNull(run.retiredAt),
+          eq(runOperation.kind, "prepare_purchase_import"),
+          preparedImportWaitingSql({
+            id: sql`${run.id}`,
+            purpose: sql`${run.purpose}`,
+            status: sql`${run.status}`,
+          }),
+          eq(runOperation.state, "completed"),
+        ),
+      )
+      .orderBy(sql`${runOperation.completedAt} DESC, ${runOperation.id} DESC`)
+      .limit(1);
+    requireAssigned(prep?.operation === input.prepareOperationId);
+    const { preparePurchaseImportOut } =
+      await import("@cubby/schemas/purchase-import");
+    const preparation = preparePurchaseImportOut.safeParse(prep?.result);
+    if (!prep || !preparation.success) throw noProof();
+    if (
+      !preparation.data.orders.length ||
+      preparation.data.orders.some((order) =>
+        order.lines.some((line) => line.requiresProductResolution),
+      )
+    )
+      throw new PiCohortEvidenceWait(
+        "Waiting for a prepared Product identity. A new preparation with resolved lines reopens the import.",
+      );
+    await unchanged([prep.id]);
+    return;
+  }
+  if (action === "machinery.decide" || action === "suggestions.research") {
+    const target = z.object({ entity: z.string(), id: z.string() }).parse(args);
+    await assigned([target]);
+    const resolved = await (
+      await import("~/server/kernel/api")
+    ).resolveForRead(db, target.id);
+    if (
+      !resolved ||
+      resolved.entity !== target.entity ||
+      resolved.shortcode !== target.id
+    )
+      throw notAssigned();
+    await unchanged([resolved.id]);
+    if (action === "suggestions.research")
+      requireAssigned(args.run === owner.shortcode);
+    else requireProof(!!args.basis);
+    return;
+  }
+  throw notAssigned();
+}
+
 async function checkPhotoScope(
   db: Database,
   id: RunId,
@@ -484,7 +745,7 @@ async function checkPhotoScope(
 
 async function checkProductMerge(
   db: Database,
-  sourceId: EmailId,
+  sourceId: EmailId | null,
   lines: {
     id: string;
     product: ProductId | null;
@@ -492,7 +753,7 @@ async function checkProductMerge(
   }[],
   args: AgentToolArguments,
   unchanged: (ids: string[]) => Promise<void>,
-  claimed: z.output<typeof mailClaim>["email"],
+  claimed?: z.output<typeof mailClaim>["email"],
 ) {
   const q = getDb(db);
   requireProof(args.entity === "product");
@@ -528,12 +789,14 @@ async function checkProductMerge(
       ),
   );
   const otherExpenses = await q
-    .select({ code: expense.shortcode })
+    .select({ code: expense.shortcode, id: expense.id })
     .from(expense)
     .where(eq(expense.productId, retire));
-  requireAssigned(
-    otherExpenses.every((row) => lines.some((line) => line.id === row.code)),
-  );
+  if (sourceId)
+    requireAssigned(
+      otherExpenses.every((row) => lines.some((line) => line.id === row.code)),
+    );
+  if (otherExpenses.length) await unchanged(otherExpenses.map((row) => row.id));
   const claims = await loadProductIdentifierClaims(db, retire);
   const keys = await q
     .select()
@@ -544,7 +807,17 @@ async function checkProductMerge(
         isNull(entityExternalId.deletedAt),
       ),
     );
-  const acceptedOrders = await readEmailAcceptedSourceOrders(db, sourceId);
+  const acceptedOrders = sourceId
+    ? await readEmailAcceptedSourceOrders(db, sourceId)
+    : null;
+  const exact = claims.filter((claim) => claim.exactVariant);
+  const covers = (sourceOrderId: string) =>
+    acceptedOrders
+      ? acceptedOrders.some(
+          (order) =>
+            !order.purchaseDeleted && order.sourceOrderId === sourceOrderId,
+        )
+      : exact.some((claim) => claim.sourceOrderId === sourceOrderId);
   const originals = await q
     .select({ observation: importSourceOrder.acceptedObservationId })
     .from(importSourceProduct)
@@ -554,27 +827,32 @@ async function checkProductMerge(
     )
     .where(eq(importSourceProduct.productId, retire));
   requireAssigned(
-    originals.every((original) =>
-      acceptedOrders.some(
-        (order) => order.sourceOrderId === original.observation,
-      ),
+    originals.every(
+      (original) =>
+        !!original.observation &&
+        (acceptedOrders
+          ? acceptedOrders.some(
+              (order) => order.sourceOrderId === original.observation,
+            )
+          : covers(original.observation)),
     ),
   );
-  const matched = claims.some(
-    (claim) =>
-      claim.exactVariant &&
-      acceptedOrders.some(
-        (order) =>
-          !order.purchaseDeleted && order.sourceOrderId === claim.sourceOrderId,
-      ) &&
-      keys.some(
-        (key) =>
-          key.source === claim.source &&
-          key.kind === claim.kind &&
-          key.externalId === claim.value,
-      ),
-  );
-  if (!matched)
+  const keyMatches = (claim: (typeof exact)[number]) =>
+    covers(claim.sourceOrderId) &&
+    keys.some(
+      (key) =>
+        key.source === claim.source &&
+        key.kind === claim.kind &&
+        key.externalId === claim.value,
+    );
+  const matched =
+    exact.length > 0 &&
+    (sourceId ? exact.some(keyMatches) : exact.every(keyMatches));
+  if (!matched && !claimed)
+    throw new PiCohortEvidenceWait(
+      "Waiting for a shared exact Product variant identifier. A new accepted source line reopens the merge.",
+    );
+  if (!matched && claimed)
     throw new PiEvidenceHold(
       claimed,
       "identity_ambiguity",
@@ -588,7 +866,8 @@ async function checkProductMerge(
       sql`${decision.actorKind} = ${decisionActorKind.enum.member} AND (${decision.subject} = ${subject} OR ${decision.other} = ${subject})`,
     )
     .limit(1);
-  if (choice)
+  if (choice && !claimed) throw noProof();
+  if (choice && claimed)
     throw new PiEvidenceHold(
       claimed,
       "identity_ambiguity",

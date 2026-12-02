@@ -398,15 +398,40 @@ export function runServicesFor(
             kind: "claim_next_work",
             payload: { runId, ...ref },
           },
-          async () =>
-            scope.public.purpose === "mail_import"
-              ? (await import("./mail-import-claim")).claimMailImportWork(
-                  db,
-                  runId,
-                )
-              : (
+          async () => {
+            const purpose = agentImportRunPurpose.parse(scope.public.purpose);
+            switch (purpose) {
+              case "mail_import":
+                return (
+                  await import("./mail-import-claim")
+                ).claimMailImportWork(db, runId);
+              case "photo_inventory":
+                return (
                   await import("~/server/domains/photo-import/repo/run/photo-run")
-                ).claimPhotoInventoryWork(db, runId),
+                ).claimPhotoInventoryWork(db, runId);
+              case "agent_work": {
+                const { readMemberSession, heartbeatMemberSession } =
+                  await import("~/server/domains/run/repo/member-session");
+                const { buildActorContext } =
+                  await import("@cubby/schemas/context");
+                const actor = buildActorContext(scope.actorUserId, "system", {
+                  runId,
+                  agentId: `pi:${scope.public.coordinatorModel}`,
+                });
+                const session = await readMemberSession(
+                  db,
+                  actor,
+                  scope.public.shortcode,
+                );
+                const records = session.assignments
+                  .filter((row) => row.state === "claimed")
+                  .map((row) => row.record);
+                if (!records.length) return { kind: "done" };
+                await heartbeatMemberSession(db, actor, session.run);
+                return { kind: "agent_work", run: session.run, records };
+              }
+            }
+          },
         );
       });
     },
@@ -443,7 +468,7 @@ export function runServicesFor(
 
     stopForReview: (input) => {
       const payload = { runId, ...stopForReviewInput.parse(input) };
-      return withAgentDatabase((db, _service, operation) =>
+      return withAgentDatabase((db, service, operation) =>
         operation.executeLeasedOperation(
           db,
           { ...payload, kind: "stop_for_review", payload },
@@ -452,9 +477,14 @@ export function runServicesFor(
               runId,
               operationId: payload.operationId,
               kind:
-                payload.reason === "navigation_ambiguity"
-                  ? "expected_order_not_found"
-                  : "other",
+                payload.reason === "unreadable_evidence" &&
+                payload.detail &&
+                (await service.loadRunScope(db, runId)).public.purpose ===
+                  "agent_work"
+                  ? "unresolved_targets"
+                  : payload.reason === "navigation_ambiguity"
+                    ? "expected_order_not_found"
+                    : "other",
               summary: payload.detail ?? payload.reason.replaceAll("_", " "),
             }),
         ),

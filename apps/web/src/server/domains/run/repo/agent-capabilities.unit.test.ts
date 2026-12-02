@@ -17,7 +17,15 @@ it.each([
   ["activity.delete_unused", {}],
   ["image.cull_pending_images", {}],
   ["nutrition.delete_cookbook", {}],
-  ["maintenance.clear_uncertain_write", {}],
+  ["entity.delete", {}],
+  ["entity.bulk_discard", {}],
+  [
+    "machinery.decide",
+    {
+      entity: "financialTransaction",
+      decisions: [{ channel: "identity", kind: "same" }],
+    },
+  ],
 ] satisfies Array<[string, AgentToolArguments]>)(
   "requires the member for %s",
   (action, input) => {

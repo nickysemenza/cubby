@@ -4,6 +4,7 @@ import {
 } from "@cubby/schemas/agent-conversation";
 import { coordinatorModelsSchema } from "@cubby/schemas/coordinator-models";
 import {
+  importRunAgentIdentity,
   importRunAgentManifest,
   importRunIdFromAgentIdentity,
 } from "@cubby/schemas/import-run-agent";
@@ -51,6 +52,7 @@ import {
   maintenanceResponse,
 } from "~/server/http/maintenance";
 import { withScopeWorkClass } from "~/server/kernel/context";
+import { refusedBeforeSending } from "~/server/kernel/produce-ledger";
 import { withInvocationTrace } from "~/server/observability/tracing";
 import { workerSentryOptions } from "~/server/observability/worker-sentry";
 import { testDurationOverrideMs } from "~/server/testing/test-duration-override";
@@ -63,6 +65,7 @@ import {
   fenceDispatch,
   agentModelTurn,
 } from "./agent-services";
+class QuietTurn extends Error {}
 type HostContext = { waitUntil(promise: Promise<unknown>): void };
 const retirementLog = createLogger("purchase-agent.retirement");
 
@@ -76,6 +79,8 @@ function purchaseAgentEnvironment(
   runId: string,
   fence: () => Promise<void>,
   claimToken: () => string | undefined,
+  beforeTurn: () => Promise<void>,
+  cohort: boolean,
 ): PurchaseAgentEnvironment {
   // SAFETY: the workerd harness adds this service binding to the Worker; it
   // is deliberately absent from cloudflare.config.ts, so production never has it.
@@ -91,8 +96,27 @@ function purchaseAgentEnvironment(
     CUBBY_PURCHASE_AGENT_READ_CODE?: string;
   };
   return {
-    modelTurn: (request, send) =>
-      agentModelTurn(env, ctx, runId, request, send, fence),
+    modelTurn: async (request, send) => {
+      for (;;) {
+        await beforeTurn();
+        try {
+          return await agentModelTurn(
+            env,
+            ctx,
+            runId,
+            request,
+            async () => {
+              if (cohort && quietHoursEnd())
+                throw refusedBeforeSending(new QuietTurn());
+              return send();
+            },
+            fence,
+          );
+        } catch (error) {
+          if (!(error instanceof QuietTurn)) throw error;
+        }
+      }
+    },
     // Every transport the coordinator sends through records itself in the
     // model turn's produce ledger, so a refusal proves the turn unsent.
     chatGptInference: (body, options) =>
@@ -197,6 +221,20 @@ class PurchaseImportRunAgentHost
   private liveUntil = 0;
   private readonly admitted = new Set<Promise<unknown>>();
   private claimToken: string | undefined;
+  // The Pass owns the durable morning deadline. A warm Pi continues its pending
+  // request only under the replacement claim; a cold Pi recovers its submission.
+  private daylightTurn?: () => void;
+  private isCohort() {
+    return (
+      this.ctx.id.name === importRunAgentIdentity(this.runId(), "agent_work")
+    );
+  }
+  private async beforeTurn() {
+    if (this.isCohort() && quietHoursEnd())
+      await new Promise<void>((resume) => {
+        this.daylightTurn = resume;
+      });
+  }
 
   private async executionFence(): Promise<void> {
     if (!this.claimToken) throw new Error("Coordinator has no Pass claim");
@@ -274,6 +312,8 @@ class PurchaseImportRunAgentHost
             this.runId(),
             () => this.executionFence(),
             () => this.claimToken,
+            () => this.beforeTurn(),
+            this.isCohort(),
           ),
         );
       })
@@ -448,9 +488,11 @@ class PurchaseImportRunAgentHost
     const deferred = quietHoursEnd();
     if (
       deferred &&
-      !(await this.ctx.storage.get("cubby_admitted")) &&
-      !(await this.ctx.storage.get(ABORT_PENDING)) &&
-      !(await this.ctx.storage.list({ prefix: PROMPT_PREFIX, limit: 1 })).size
+      (this.isCohort() ||
+        (!(await this.ctx.storage.get("cubby_admitted")) &&
+          !(await this.ctx.storage.get(ABORT_PENDING)) &&
+          !(await this.ctx.storage.list({ prefix: PROMPT_PREFIX, limit: 1 }))
+            .size))
     ) {
       await this.ctx.storage.setAlarm(deferred);
       return;
@@ -478,11 +520,18 @@ class PurchaseImportRunAgentHost
     );
   }
 
-  async work(claim: PurchaseCoordinatorClaim): Promise<boolean> {
+  async work(
+    claim: PurchaseCoordinatorClaim,
+  ): Promise<boolean | "quiet_hours"> {
     assertNotInMaintenance(this.env);
     return this.runUnderClaim(
       claim,
       async () => {
+        if (this.daylightTurn) {
+          if (quietHoursEnd()) return "quiet_hours" as const;
+          this.daylightTurn();
+          this.daylightTurn = undefined;
+        }
         const agent = await this.loaded();
         await agent.__unsafe_ensureInitialized();
         if (await this.ctx.storage.get(ABORT_PENDING)) {
