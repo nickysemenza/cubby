@@ -362,7 +362,18 @@ describe("semantic search background tasks", () => {
 
     const first = await refreshOne(ctx.db, ref, port);
     expect(first.artifactState).toBe("selected");
-    // Duplicate or out-of-order delivery: the stored hash gates the provider.
+    // Legacy automatic admissions had no verification flag and can retire locally.
+    await markEmbeddingFixture(ctx.db, [ref]);
+    await getDb(ctx.db).execute(sql`
+      UPDATE "Pass" SET cursor = cursor - 'verifySelected'
+      WHERE name='vectorize.sync' AND cursor->>'entityId'=${ref.entityId}
+    `);
+    const getByIds = vi.spyOn(port.vectorStore, "getByIds");
+    await advanceEmbeddingFixture(ctx.db, port);
+    expect(await embeddingWorkFor(ctx.db, [ref.entityId])).toHaveLength(0);
+    expect(getByIds).not.toHaveBeenCalled();
+    getByIds.mockRestore();
+    // A member's explicit refresh can still check remote visibility.
     const duplicate = await refreshOne(ctx.db, ref, port);
     expect(duplicate.id).toBe(first.id);
     expect(calls).toHaveLength(1);

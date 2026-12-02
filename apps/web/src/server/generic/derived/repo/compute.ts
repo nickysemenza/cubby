@@ -67,8 +67,8 @@ export type DerivedCompute = {
 /**
  * An adapter whose output lives in its own table (search documents, recipe
  * totals, conversion coverage) rather than `DerivedValue`. `prepare` runs
- * outside the publication transaction; `publish` writes only the ids whose
- * marks are still current and returns those whose output changed.
+ * outside the publication transaction; `publish` writes the selected ids
+ * and reports how many follow-up Passes it started.
  */
 export interface DerivedSink<Prepared = unknown> {
   readonly kind: "sink";
@@ -79,7 +79,8 @@ export interface DerivedSink<Prepared = unknown> {
     tx: Database,
     ids: readonly string[],
     prepared: Prepared,
-  ): Promise<void>;
+    followUpLimit?: number,
+  ): Promise<number | void>;
 }
 
 export type DerivedAdapter = DerivedCompute | DerivedSink;
@@ -93,7 +94,8 @@ export const derivedSink = <Prepared>(
     preparationBatchSize: sink.preparationBatchSize,
     prepare: sink.prepare,
     // SAFETY: publish receives this sink's own preparation result for the same page.
-    publish: (tx, ids, prepared) => sink.publish(tx, ids, prepared as Prepared),
+    publish: (tx, ids, prepared, followUpLimit) =>
+      sink.publish(tx, ids, prepared as Prepared, followUpLimit),
   };
 };
 
