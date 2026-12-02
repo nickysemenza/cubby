@@ -1,0 +1,4 @@
+interface:
+  display_name: "Work record gaps"
+  short_description: "Settle leased records from one cause"
+  default_prompt: "Use $record-work to read the current cause and settle the assigned records."

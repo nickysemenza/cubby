@@ -299,9 +299,9 @@ A finished Run retires its unanswered turns
 services fence on its claim token. The Durable Object retains Pi's transcript,
 alarms and durable prompts, and an alarm requests a Pass before loading Pi
 ([budget](../../../../../../../docs/infrastructure.md#background-connection-budget)).
-The Pass reports how its Run is scheduled on every work call. Outside a work
-window, a routine Run's alarm moves to the next window's start without opening
-the database; a member's Run and a pending member prompt or abort wake at once.
+The coordinator checks [quiet-hour admission](../../../../../../../docs/adr/0030-bounded-windows-for-routine-background-work.md)
+before opening the database for routine work. A cohort with a pending prompt
+still waits until morning to start its next provider turn.
 
 Memoized claims publish host-owned progress, heartbeat and work samples.
 Progress publication is best-effort: a telemetry failure never turns a

@@ -17,6 +17,7 @@ the repository.
   work (Ask, Producer, Pi, Member session).
 - [Inventory audit](inventory-audit.md), [Garden](garden.md), and [Photos library
   deduplication](photo-library-dedup.md) explain household workflows.
+- [Operations](agents/operations.md) routes queue investigation, record work and release observation.
 - [CI](ci.md), [Infrastructure](infrastructure.md), and the operational
   runbooks cover operations. Check the relevant code and deployed
   state before following an operational procedure.

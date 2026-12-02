@@ -17,13 +17,13 @@ Member session.
 _Avoid_: Executor, runner
 
 **Pi**:
-Cubby's in-app agent. It works imports and record gaps on Cubby's own funding and may take any action a member could, leaving a receipt for each.
+Cubby's in-app agent. It works imports and record gaps on household funding under the [delegated authority contract](docs/adr/0031-member-sessions-answer-record-gaps.md).
 _Avoid_: Pi agent, Luna
 
 **Member session**:
 A Claude or Codex session a member runs on their own subscription that picks up
 queued background work, researches it, and answers it at no cost to the household.
-It may take any action the Pi may.
+It uses the same catalog as the Pi.
 _Avoid_: Local agent, local producer, burn-down session
 
 **Stranded Ask**:

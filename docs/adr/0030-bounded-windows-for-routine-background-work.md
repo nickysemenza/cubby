@@ -3,7 +3,7 @@
 ## Decision
 
 Cubby defers new automatic work between 23:00 and 07:00 in America/Los_Angeles.
-The Worker and Apple background task check the household wall clock before connecting.
+The Worker and Apple background task check the household wall clock before connecting. Routine work alone must not wake the database overnight. A Pi cohort finishes its active provider turn and parks before the next send.
 A daytime check at 07:00 or 19:00 Pacific admits mail planning and catches up missed work.
 The morning check also starts daily maintenance.
 
@@ -24,7 +24,5 @@ with the Run that received them.
 
 ## Rationale
 
-Brief work windows interrupted admitted imports and accumulated unrelated work at
-the same opening. The household needs Neon to suspend on an idle night and ongoing
-work to finish. Fixed civil hours express those requirements across both daylight
-saving transitions without a schedule to maintain.
+The household needs Neon to suspend on an idle night and ongoing work to finish.
+Pacific civil time keeps admission consistent across daylight saving transitions.

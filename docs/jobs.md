@@ -56,7 +56,7 @@ record shows the provider's reason with an action to ask again. A sent Ask
 whose claim lapses is `unknown` with a lapse error that replaces any earlier
 attempt's error. An Ask given up while still
 `queued` with no spent attempt sent nothing: it is not a member gap, and a
-scope that still needs it re-queues it for its next window. Any other given-up
+scope that still needs it re-queues it for its next eligible start. Any other given-up
 Ask is a member's decision: the record shows it with an action to ask again,
 and it is neither a gap nor a Needs you entry. Only its in-line host produces a hosted Ask, so a
 hosted Ask left `queued` after a failed try retires its waiters and no longer
@@ -105,14 +105,21 @@ stop settles the partial page successfully and the next claim resumes at the
 saved mailbox, admission stage and sources. The next clean page clears the
 Pass error.
 
-Model, embedding and image calls are Asks. External image/device producers and a Member session's `field-research` Answers use `queueAsk`, `claimExternalAsk`, `renewExternalAsk`, `releaseExternalAsk`, `cancelExternalAsk` and `settleExternalAsk`; accepted results become retained Answers. An external claim reserves the Ask. The producer marks the transport handoff
-after preparation and admission, with the token still held. Inline model
-calls use `withAsk` with their Run and Pass requester. Hosted agent Asks retain each turn's answer while the coordinator owns its transcript and tools.
+A model, embedding or image request is an Ask. Inline model calls use
+`withAsk` with their Run and Pass requester. The generic Ask runner owns
+cloud image processing; a capable device can claim its supported image work
+through the external claim protocol. Hosted agent Asks retain each turn's
+Answer while the coordinator owns the transcript and tools.
+
+The search-vector Pass follows the record and source hash. It verifies a
+retained remote vector against its payload hash before reusing it. If the
+vector service is unconfigured the Pass completes without registering a
+shared configuration wait. A configured Pass uses the embedding Ask and
+fences publication against the current document.
 
 `statement.accept-history` continues a member's retained statement selection.
 `statement.classify-history` runs for each accepted occurrence, shares one
-household slot and hosts its funded classification Ask. Both use routine
-windows. The bank scope reads the Answer and owns the ledger write.
+household slot and hosts its funded classification Ask. Both follow routine quiet-hour admission. The bank scope reads the Answer and owns the ledger write.
 
 ## Waits and limits
 
@@ -157,12 +164,22 @@ A field
 Sweep's evaluate step links its Run's Pass to the Run's unsettled Asks: an
 Answer or a member's decision brings the Pass forward. The Pass waits
 `in_flight`, and an Answer wakes such a Pass no sooner than five seconds after
-its last page, so Answers that settle together share one page. A 15-minute
-deadline recovers an Ask that spent its attempts or became unknown and Asks
-filed after the step last linked them. An AI-work Run settles one Email a page
+its last page, so Answers that settle together share one page. Settlement, claim expiry and an unknown send wake
+linked Passes. When all remaining Asks are held, park until one can move;
+a funding or Evidence wait with no deadline waits for its writer. Unchanged
+pages with runnable dependencies back off outside quiet hours. Run
+reconciliation can release an existing parked Pass whose dependencies have
+settled or become unknown. An AI-work Run settles one Email a page
 and its next page is due at once.
 
-A Run page that needs an Ask of unknown outcome pauses the Run with `ask_outcome` and checkpoints the Pass without a deadline or an attempt spend. Background Work names the provider result or member decision that can resume the Run. The Run's machinery shows the Ask's retry and abandon decisions. A Run that had already failed on the Ask shows the same decisions; settling the Ask there leaves that Run failed until a member retries the Run. A member retry accepts a possible repeat charge. Settlement, including a late Answer, wakes the Pass to replay the retained page. A discovery pause frees its mailbox slot and announces the vacancy after commit. A parked automatic discovery page keeps ownership of its query cursor or the mailbox history cursor. Other automatic discovery scopes can use the vacancy. The woken discovery Pass goes through mailbox admission before it resumes. Abandoning mailbox triage leaves an uncertain verdict for relevance or the member to decide. Abandoning relevance preserves the uncertain verdict. Both allow the page to advance coverage.
+A sent Ask with an uncertain outcome can replay within its attempt limit
+only when the saved route and the actual retry transport both guarantee zero
+marginal cost. Prepaid credit is metered. For a priced uncertain-send retry,
+Cubby authorizes a batch below $1 once under household funding. A batch of
+$1 or more presents one priced member question. Missing price, unavailable
+funding or another unknown after automatic authorization produces an Evidence
+wait naming what is missing. Initial sends follow the ordinary funding policy.
+A late Answer settles the same question once and wakes its consumers. A discovery pause frees its mailbox slot and announces the vacancy after commit. A parked automatic discovery page keeps ownership of its query cursor or the mailbox history cursor. Other automatic discovery scopes can use the vacancy. The woken discovery Pass goes through mailbox admission before it resumes. Abandoning mailbox triage leaves an uncertain verdict for relevance or the member to decide. Abandoning relevance preserves the uncertain verdict. Both allow the page to advance coverage.
 
 A mailbox-discovery Run that finds no free slot pauses as `mail_discovery_queued` and retains its frozen page, generation and FIFO demand. Its stored denial distinguishes capacity, a busy search cursor and a cursor parked on an unknown outcome. A vacancy releases the next Run. A capacity denial retries with jitter after five minutes; repeated unchanged denials back off to 15, 30 and then 60 minutes. A changed denial, successful admission, explicit member launch or new member promotion resets recovery. The Pass waits on a plain deadline, so Background Work reports the Run's queue reason, never provider capacity. A routine discovery page that meets database backpressure, such as a lock wait timing out, queues its Run again and frees the mailbox slot under the admission lock; a member-requested Run retries in place.
 

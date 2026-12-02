@@ -1,6 +1,6 @@
 # Duplicate bookkeeping
 
-A member's interactive import or Burn-down session may resolve an obvious
+A Member session working an import may resolve an obvious
 duplicate without another confirmation. This permission covers source-proven
 duplicates, not financial guesses. Pi and other agent Runs keep their approval
 and audit restrictions; use public writers and honor their refusals.

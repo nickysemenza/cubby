@@ -126,37 +126,13 @@ load or resume a Workflow. Discovery has no coordinator conversation, so its own
 `run.lifecycle` runs every Run control
 (cancel, retry, restart, approve, reject and the rest). File-import cancellation
 does not require an agent session and retains already committed imports.
-Abandoned non-agent imports fail under the existing inactivity policy; live
-activity prevents expiry and late writes cannot revive terminal Runs. Review and spending
-decisions are reachable on MCP too
-(`run.set_mail_import`, `run.discover_mail`, `run.commit_prepared`,
-`ai_funding.set_budget`, `ai_funding.reset_funding_refusal`,
-`activity.resolve_run_finding`, `run.approve_groups`,
-suggestion review (product merges included): `suggestions.review`, or with
-`items` for per-item results). An agent calls one only
-on the member's explicit instruction. An exact-checksum member-selected Email
-import using the declared coordinator models or its member-controlled retry is
-foreground work outside the AI budget. Explicit member selections of Vendor
-order Emails use the same policy within the existing selection limit. Other
-frontier chat-model calls draw from the household AI budget, a stopgap safety
-net ([import journey](../guide/import-journey.md)).
-The Pi and authenticated Member sessions use the generated household catalog. A Pi mutation must fit the current Run claim under its signed generation. The dispatcher reserves funding changes, resuming stopped work, member hold answers, data deletion and irreversible external effects for the member. A verified browser cookie or signed native session bearer identifies the human member. API-key and OAuth session Decisions record the session as their agent. Scheduled Worker operations record the system as their actor. A coordinator Decision records the Pi model.
-
-Burn-down works the Research queue (`research-queue` saved views) with the
-caller's own browser; research is retained in ordinary `notes` inside entity
-mutation `data`, with no separate citation input. Read and resolve retained
-Email with `purchase_import_read.mail_read` and `purchase_import.mail_resolve`; recover a missing original
-with `purchase_import.mail_search`. The retained read's `acceptedSourceOrders` provides owned
-source-order handles, exact source identities and deleted-target status for
-reviewed reconciliation. Lifecycle-only links supply no accepted-order handle;
-reading one neither promotes an unknown original nor authorizes its repair.
-A member's search queues normal classification with each new retained original,
-excluding Spam and Trash. Pending results remain uncertain; the classifier Run
-owns model usage, funding pauses and resume. Search in an import Run uses its
-classifier directly. The automatic import switch gates unattended import, not
-classification. Use `purchase_import.mail_resolve` for a source-backed review. Change identifier slots with `entity.update` collection
-patches on `externalIds` (`{op: "add"|"replace"|"remove", key, value?, expect?}`).
-Record "searched, not available" with `data_exception.set_exception`.
+The Pi uses the same generated catalog as a Member session. A Pi mutation
+must fit its signed Run generation, active claim and the owning action's
+proof at write time. A verified browser cookie or native session bearer
+identifies the human; API-key and OAuth Decisions record the session actor.
+Scheduled operations record the system and coordinator Decisions record the
+Pi model. See [delegated authority](../adr/0031-member-sessions-answer-record-gaps.md)
+for member-only choices and [operations](operations.md) for queue reads and receipts.
 
 Photo MCP identifiers follow the same entity boundary: `runId`, `productId`
 and photo `id` values are canonical shortcodes. The one
@@ -189,21 +165,10 @@ text, including a shared Zod schema a tool imports, runs
 `mcp-contract` project before push: the budget and uuid-boundary checks live
 there, not in typecheck. When a change exceeds the catalog size budget,
 reduce repeated schema text without dropping validation or raising the budget.
-A retained historical original with a matching printed order ID and total can
-disagree with recorded Expenses. An exact-line association refusal can return a
-finding ID. The member can keep the recorded lines or select Expense bindings
-and preview a replacement from the Purchase's Work row. Reading or keeping the
-proposal preserves the accepted ledger and original. Approval rechecks the
-source bytes, association, Expenses and settlement before promoting the
-preparation and applying the reviewed replacement in one transaction.
-Independent originals with matching line discrepancies share the decision.
-Keeping recorded lines survives changes to classifications and allocations.
-Refreshing Purchase findings rechecks each retained preparation and retires
-resolved discrepancies.
-
-Ordinary source-order reconciliation preparation belongs to the mutating `purchase_import`
-tool because it persists the reviewed fingerprint and may promote a validated
-historical observation; it changes no ledger or stock.
+A preparation that records a reviewed fingerprint or promotes an observation
+belongs to the mutating import tool even when it leaves money and stock alone.
+[Evidence convergence](../import-evidence-convergence.md#prepared-orders-and-source-correspondence)
+owns the acceptance and replay rules.
 
 Every action runs through the shared operation runner
 (`executeOperation`), like a browser or native call: an operation action is
