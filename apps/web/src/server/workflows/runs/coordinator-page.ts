@@ -1,6 +1,7 @@
 import { runEntityId } from "@cubby/schemas/identifiers";
 import { importRunAgentIdentity } from "@cubby/schemas/import-run-agent";
 import { purchaseAgentEvent } from "@cubby/schemas/purchase-import";
+import { runStatusEnded } from "@cubby/schemas/run-work-progress";
 import { z } from "zod";
 
 import { quietHoursEnd } from "~/lib/household-date";
@@ -59,8 +60,10 @@ export async function runCoordinatorPage(
     events: [],
     ...(drainAdmitted && { drainAdmitted }),
   };
-  const fundingWait = async (): Promise<PassResult | undefined> => {
+  const stopOrPark = async (): Promise<PassResult | undefined> => {
     const current = await readRun(db, runId);
+    if (current && runStatusEnded(current.status))
+      return { cursor: { ...cursor, events: [] }, done: true };
     if (
       current?.status !== "paused_auth" ||
       current.failureCode !== "execution_limit"
@@ -80,14 +83,14 @@ export async function runCoordinatorPage(
       waitCause: "funding",
     };
   };
-  const parked = await fundingWait();
+  const parked = await stopOrPark();
   if (parked) {
     await Promise.all(pending);
     return parked;
   }
   const outcome = await coordinator.work(host.claim);
   await Promise.all(pending);
-  const paused = await fundingWait();
+  const paused = await stopOrPark();
   if (paused) return paused;
   if (outcome.state === "daylight")
     return {

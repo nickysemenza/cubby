@@ -591,7 +591,7 @@ class PurchaseImportRunAgentHost
             await agent.harness.dispose();
             return { state: "checkpoint" };
           }
-          await this.clearAdmission(claim.token);
+          await this.clearAdmission(claim.token, wake.at);
           if (wake.at !== undefined) return { state: "waiting", at: wake.at };
           return { state: "idle" };
         } finally {
@@ -604,11 +604,18 @@ class PurchaseImportRunAgentHost
     );
   }
 
-  private async clearAdmission(token: string) {
+  private async clearAdmission(token: string, resumeAt?: number) {
     await this.ctx.storage.transaction(async (tx) => {
-      if ((await tx.get("cubby_admitted")) === token)
-        await tx.delete("cubby_admitted");
+      if ((await tx.get("cubby_admitted")) !== token) return;
+      await tx.delete("cubby_admitted");
+      // The Pass publishes the named wake. Its outstanding claim also keeps
+      // recovery due if the Worker dies before settlement.
+      if (resumeAt !== undefined) await tx.deleteAlarm();
     });
+    if (this.claimToken === token) {
+      this.claimToken = undefined;
+      this.drainAdmitted = undefined;
+    }
   }
 
   async dispatch(
