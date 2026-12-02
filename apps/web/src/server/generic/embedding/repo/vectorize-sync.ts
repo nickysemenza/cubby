@@ -1,10 +1,11 @@
 import { embeddingArtifactState } from "@cubby/schemas/derived-refresh";
 import { askState } from "@cubby/schemas/kernel/machinery";
-import { and, eq, isNotNull, sql } from "drizzle-orm";
+import { and, eq, isNotNull, sql, type SQL } from "drizzle-orm";
 
 import { normalizeSearchTextSql } from "~/server/db/computed/search-normalization";
 import type { Database } from "~/server/db/database";
 import { vectorCleanupPendingSql } from "~/server/db/entity-embedding-predicates";
+import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { entityEmbedding, searchDocument } from "~/server/db/retained-tables";
@@ -12,6 +13,15 @@ import { entityEmbedding, searchDocument } from "~/server/db/retained-tables";
 type Document = typeof searchDocument.$inferSelect;
 type Artifact = typeof entityEmbedding.$inferSelect;
 type Config = Pick<Artifact, "provider" | "model" | "dimensions">;
+
+export function vectorDocumentForIdentity(sourceHash?: SQL) {
+  return and(
+    eq(searchDocument.entityId, entityIdentity.id),
+    eq(searchDocument.entityKind, entityIdentity.kind),
+    sourceHash && eq(searchDocument.sourceHash, sourceHash),
+    notDeleted(searchDocument),
+  )!;
+}
 
 export function matchingSelectedVector(config: Config) {
   return and(
@@ -48,15 +58,13 @@ export async function loadVectorDocument(
         vectorHash: entityEmbedding.vectorHash,
       },
     })
-    .from(searchDocument)
+    .from(entityIdentity)
+    .innerJoin(
+      searchDocument,
+      vectorDocumentForIdentity(sql`${cursor.sourceHash}`),
+    )
     .leftJoin(entityEmbedding, matchingSelectedVector(config))
-    .where(
-      and(
-        eq(searchDocument.entityId, cursor.entityId),
-        eq(searchDocument.sourceHash, cursor.sourceHash),
-        notDeleted(searchDocument),
-      ),
-    );
+    .where(eq(entityIdentity.id, cursor.entityId));
   return current;
 }
 export async function retainedVectorArtifact(
