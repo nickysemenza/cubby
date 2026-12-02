@@ -67,11 +67,7 @@ export type Kernel = {
   readonly registry: KernelRegistry;
   machineryCapability(entity: string): MachineryCapability | null;
   needsYou(db: Database, options?: NeedsYouOptions): Promise<NeedsYouPage>;
-  runWork(
-    db: Database,
-    runId: Parameters<typeof readRunWork>[2],
-    page?: Parameters<typeof readRunWork>[3],
-  ): Promise<RunWork>;
+  runWork(db: Database, runId: string): Promise<RunWork>;
   append(
     db: Database,
     rows: readonly EvidenceRow[],
@@ -223,7 +219,7 @@ export function createKernel(modules: readonly DomainModule[]): Kernel {
     registry: bound,
     machineryCapability: (entity) => bound.machinery.get(entity) ?? null,
     needsYou: (db, options) => readNeedsYou(db, bound, options),
-    runWork: (db, runId, page) => readRunWork(db, bound, runId, page),
+    runWork: (db, runId) => readRunWork(db, bound, runId),
     append: (db, rows, options) => append(db, bound, rows, options),
     async decide(db, actor, decisions, writers) {
       const moneyEntities = new Set(

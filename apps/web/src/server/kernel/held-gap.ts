@@ -1,4 +1,3 @@
-import { GROUP_ANSWER_FIELD, kernelGap } from "@cubby/schemas/kernel/stage";
 import {
   gapWorkClass,
   kernelGapKind,
@@ -91,16 +90,6 @@ export function classifiedGapSql(
     ) AS gap
     FROM LATERAL (SELECT (${holdKind}) AS hold OFFSET 0) classification`;
 }
-
-/** Classified, outstanding gaps for one live scope. Paid Ask retries have their own owner. */
-export const openScopeGapsSql = (state: SQL, difference: SQL) => sql`
-  SELECT detail.gap FROM jsonb_array_elements(${state}.gaps) stored(gap)
-  CROSS JOIN LATERAL (${classifiedGapSql(sql`stored.gap`, sql`${state}."scopeKind"`, sql`${state}."scopeKey"`, difference)}) detail
-  WHERE ${state}."mergedIntoKey" IS NULL AND detail.gap->>'askState' IS DISTINCT FROM ${kernelGap.shape.askState.unwrap().unwrap().enum.abandoned}::text
-    AND detail.gap->>'inputHash' IS NULL
-    AND NOT (detail.gap->'actions' @> ${JSON.stringify([{ field: GROUP_ANSWER_FIELD }])}::jsonb
-      AND EXISTS (SELECT 1 FROM "ScopeDirty" dirty WHERE dirty."scopeKind"=${state}."scopeKind"
-        AND dirty."scopeKey"=${state}."scopeKey"))`;
 
 export const gapSinceSql = (gap: SQL, driftCreatedAt: SQL, fallback: SQL) =>
   sql`coalesce((${gap})->>'since',

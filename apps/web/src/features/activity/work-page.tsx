@@ -1,11 +1,10 @@
 import { MACHINERY_UNKNOWN_CALL_NOTE } from "@cubby/schemas/field-envelope-presentation";
 import type { WorkStatus } from "@cubby/schemas/work-status";
-import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { NeedsYou } from "~/entity/machinery/needs-you";
-import { cursorQueryOptions } from "~/integrations/tanstack-query/cursor-query-options";
 import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
 import { copyTextWithToast } from "~/lib/clipboard";
@@ -30,20 +29,7 @@ import { Skeleton } from "~/ui/primitives/skeleton";
 import { RecordPillHost } from "~/ui/records/record-pill";
 import { DateDisplay } from "~/ui/values/date-display";
 
-const useDiagnostics = () => {
-  const read = useInfiniteQuery(cursorQueryOptions(workQueue.diagnostics, {}));
-  const pages = read.data?.pages;
-  return {
-    ...read,
-    data: pages?.length
-      ? {
-          ...pages[0]!,
-          groups: pages.flatMap((page) => page.groups),
-          failures: pages.flatMap((page) => page.failures),
-        }
-      : undefined,
-  };
-};
+const useDiagnostics = () => useQuery(workQueue.diagnostics.queryOptions({}));
 type DiagnosticsRead = ReturnType<typeof useDiagnostics>;
 type Diagnostics = NonNullable<DiagnosticsRead["data"]>;
 type DiagnosticsGroup = Diagnostics["groups"][number];
@@ -179,7 +165,7 @@ interface StuckKind {
 }
 
 /**
- * Counts come from the per-kind groups; items from the loaded failure pages.
+ * Counts come from the per-kind groups; items from the 100 oldest failures.
  * An Ask failure names no kind, so several stuck Ask kinds share one line.
  */
 function stuckKinds(data: Diagnostics): StuckKind[] {
@@ -553,16 +539,6 @@ export function WorkPage({ fromRetiredJobs }: { fromRetiredJobs: boolean }) {
       <NeedsYou />
       <StuckWork read={diagnostics} now={now} />
       <QueueByKind read={diagnostics} />
-      {diagnostics.hasNextPage ? (
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={diagnostics.isFetchingNextPage}
-          onClick={() => void diagnostics.fetchNextPage()}
-        >
-          Load more diagnostics
-        </Button>
-      ) : null}
     </Stack>
   );
 }

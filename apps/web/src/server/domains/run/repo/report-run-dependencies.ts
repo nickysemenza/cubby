@@ -291,14 +291,10 @@ export const RUN_REPORTS = {
   "run.diagnostics": runSlot(async (execution) => {
     const { purpose } = await execution.read(runBase);
     if (!isExecutedRunPurpose(purpose)) return { blocks: [] };
-    const work = await runWork(
-      execution.request.db,
-      await execution.read(runId),
-      { cursor: execution.request.cursor },
-    );
     return {
-      blocks: runDiagnosticsBlocks(work),
-      nextCursor: work.nextCursor ?? undefined,
+      blocks: runDiagnosticsBlocks(
+        await runWork(execution.request.db, await execution.read(runId)),
+      ),
     };
   }),
   "run.suggestions": runSlot(async (execution) => ({

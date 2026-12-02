@@ -177,10 +177,7 @@ export const gapPublicationRead = ({
   return {
     filters: otherFilters,
     publication,
-    match: and(
-      eq(publication.entityId, storedEntryFor(entity).table.id),
-      eq(publication.rulesVersion, storedEntryFor(entity).rulesVersion),
-    ),
+    match: eq(publication.entityId, storedEntryFor(entity).table.id),
     columns,
     /** Whether the row fails one check, for per-row executor routing. */
     failed,
@@ -401,25 +398,6 @@ export const entityProblemSources = (
           notDeleted(getTableName(read.table)),
         ),
       );
-    const matchName = baseName + "_membership";
-    const membership = getDb(db)
-      .select({
-        code: sql`${read.table.shortcode}`.as("code"),
-        ...Object.fromEntries(
-          Object.entries(columns).map(([key, value]) => [
-            key,
-            sql`(${value}) IS TRUE`.as(key),
-          ]),
-        ),
-      })
-      .from(read.table)
-      .innerJoin(
-        sql`${sql.identifier(factName)}`,
-        sql`${sql.identifier(factName)}.code = ${read.table.shortcode}`,
-      );
-    const membershipFlags = Object.keys(columns).map(
-      (key) => sql`${sql.identifier(matchName)}.${sql.identifier(key)}`,
-    );
     const root = getDb(db)
       .select({
         code: sql`${read.table.shortcode}`.as("code"),
@@ -438,21 +416,23 @@ export const entityProblemSources = (
           ]),
         ),
         ...Object.fromEntries(
-          Object.keys(columns).map((key) => [
+          Object.entries(columns).map(([key, value]) => [
             key,
-            sql`${sql.identifier(matchName)}.${sql.identifier(key)}`.as(key),
+            sql`(${value}) IS TRUE`.as(key),
           ]),
         ),
       })
       .from(read.table)
       .innerJoin(
-        sql`${sql.identifier(matchName)}`,
-        sql`${sql.identifier(matchName)}.code = ${read.table.shortcode}`,
+        sql`${sql.identifier(factName)}`,
+        sql`${sql.identifier(factName)}.code = ${read.table.shortcode}`,
       )
+      // Only possible candidates need labels and routing. Keep unresolved
+      // matches so missing publications still contribute coverage warnings.
       .where(
         and(
           recordScope(scope, sql`${read.table.shortcode}`),
-          or(...membershipFlags),
+          or(...Object.values(columns)),
         ),
       );
     return {
@@ -461,12 +441,11 @@ export const entityProblemSources = (
       ctes: [
         ...(read.ctes ?? []),
         { name: factName, sql: sql`${factRows}` },
-        { name: matchName, sql: sql`${membership}` },
-        { name: baseName, sql: sql`${root}`, inline: true },
+        { name: baseName, sql: sql`${root}` },
       ],
     };
   };
-  const sources: WorkSource[] = definitions.map(({ definition }) => {
+  const sources: WorkSource[] = definitions.map(({ definition }, index) => {
     const source: WorkSource = {
       id: definition.key,
       family: "problem",
@@ -500,80 +479,69 @@ export const entityProblemSources = (
           prepared.set(scope, pending);
         }
         const { admitted, routes, ctes } = await pending;
-        const dynamic = typeof read.columns === "function";
-        const keys = Object.keys(
-          typeof read.columns === "function"
-            ? read.columns(source)
-            : read.columns,
-        );
-        const columns = Object.fromEntries(
-          keys.map((key) => [
-            key,
-            dynamic
-              ? sql`reason.${sql.identifier(key)}`
-              : sql`base.${sql.identifier(key)}`,
-          ]),
-        );
-        const reasons = admitted.map(({ definition, source, index }) => {
-          const values = [
-            sql`${source.id}::text`,
-            sql`${definition.title}::text`,
-            sql`${source.executor}::text`,
-            sql`base.${sql.identifier(`match_${index}`)}`,
-            sql`base.${sql.identifier(`missing_${index}`)}`,
-          ];
-          if (dynamic)
-            for (const key of keys) {
-              const route = routes.get(`${index}:${key}`);
-              if (!route)
-                throw new Error(`Unrouted ${entity} Problem column ${key}`);
-              values.push(sql`base.${sql.identifier(route)}`);
-            }
-          return sql`(${sql.join(values, sql`, `)})`;
-        });
-        const fields = [
-          "source_id",
-          "label",
-          "declared_executor",
-          "matched",
-          "missing",
-          ...(dynamic ? keys : []),
-        ];
-        const candidates = (withMissing: boolean) =>
-          selectWorkCandidates(
-            db,
-            source,
-            {
+        if (typeof read.columns !== "function") {
+          const columns = Object.fromEntries(
+            Object.keys(read.columns).map((key) => [
+              key,
+              sql`base.${sql.identifier(key)}`,
+            ]),
+          );
+          const reasons = admitted.map(
+            ({ definition, source, index }) =>
+              sql`(${source.id}::text, ${definition.title}::text, ${source.executor}::text, base.${sql.identifier(`match_${index}`)}, (base.${sql.identifier(`missing_${index}`)} AND NOT base.${sql.identifier(`match_${index}`)}))`,
+          );
+          const candidates = (missing: boolean) =>
+            selectWorkCandidates(db, source, {
               entity,
               id: sql`base.code`,
               name: sql`base.name`,
               owners: sql`base.owners`,
-              executor: sql`reason.declared_executor`,
-              source: sql`reason.source_id`,
-              key: sql`reason.source_id || ':' || base.code`,
-              reason: sql`reason.label`,
-              reasonKeys: sql`ARRAY[reason.source_id]`,
               ...columns,
-            },
-            withMissing ? sql<boolean>`NOT reason.matched` : undefined,
-          )
+              executor: sql`reason.executor`,
+              source: sql`reason.source`,
+              key: sql`reason.source || ':' || base.code`,
+              reason: sql`reason.label`,
+              reasonKeys: sql`ARRAY[reason.source]`,
+            })
+              .from(sql`${sql.identifier(baseName)} base`)
+              .innerJoin(
+                sql`LATERAL (VALUES ${sql.join(reasons, sql`, `)}) reason(source, label, executor, matched, missing)`,
+                sql`true`,
+              )
+              .where(missing ? sql`reason.missing` : sql`reason.matched`);
+          return {
+            query: candidates(false),
+            missingInputs: candidates(true),
+            relationKey: baseName,
+            ctes,
+          };
+        }
+        const sourceKeys = Object.keys(read.columns(source));
+        const routed = (key: string) => {
+          const name = routes.get(`${index}:${key}`);
+          if (!name)
+            throw new Error(`Unrouted ${entity} Problem column ${key}`);
+          return sql`base.${sql.identifier(name)}`;
+        };
+        const candidates = (unresolved: boolean) =>
+          selectWorkCandidates(db, source, {
+            entity,
+            id: sql`base.code`,
+            reason: definition.title,
+            reasonKeys: [definition.key],
+            name: routed("name"),
+            owners: routed("owners"),
+            ...Object.fromEntries(sourceKeys.map((key) => [key, routed(key)])),
+          })
             .from(sql`${sql.identifier(baseName)} base`)
-            .innerJoin(
-              sql`LATERAL (VALUES ${sql.join(reasons, sql`, `)}) reason(${sql.join(
-                fields.map((field) => sql.identifier(field)),
-                sql`, `,
-              )})`,
-              sql`true`,
-            )
             .where(
-              withMissing
-                ? sql`reason.matched OR reason.missing`
-                : sql`reason.matched`,
+              unresolved
+                ? sql`base.${sql.identifier(`missing_${index}`)} AND NOT base.${sql.identifier(`match_${index}`)}`
+                : sql`base.${sql.identifier(`match_${index}`)}`,
             );
         return {
           query: candidates(false),
-          queryWithMissingInputs: candidates(true),
-          relationKey: baseName,
+          missingInputs: candidates(true),
           ctes,
         };
       },

@@ -41,8 +41,7 @@ import type { MachineryListRow } from "./projection";
 import type { OwnedReferenceRepoint } from "./repoint";
 import type { KernelRun } from "./runner";
 import { wakeAfterCommit } from "./wake";
-import type { NeedsYouOptions, RunWorkSource } from "./work";
-export { runAskProgress } from "./work";
+import type { NeedsYouOptions } from "./work";
 
 export {
   defineAsk,
@@ -463,12 +462,8 @@ export async function needsYou(
 }
 
 /** The scopes, asks and Pass instances carrying a Run, from one snapshot. */
-export async function runWork(
-  db: Database,
-  runId: RunWorkSource,
-  page?: { limit?: number; cursor?: string; viewer?: string },
-): Promise<RunWork> {
-  return (await productionKernel()).runWork(db, runId, page);
+export async function runWork(db: Database, runId: string): Promise<RunWork> {
+  return (await productionKernel()).runWork(db, runId);
 }
 
 export {

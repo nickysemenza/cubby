@@ -72,38 +72,16 @@ export async function ensureRunSteps(
 }
 
 export async function listRunSteps(db: Database, runId: RunId) {
-  return unwrapDb(db)
-    .select()
-    .from(runStep)
-    .where(eq(runStep.runId, runId))
-    .orderBy(asc(runStep.position));
+  return listRunStepsForRuns(db, [runId]);
 }
 
-/** Summary readers need only progress counters, timings and the frozen denominator mode. */
-export async function listProgressSteps(
+export async function listRunStepsForRuns(
   db: Database | DrizzleTransaction,
   runIds: RunId[],
 ) {
   if (!runIds.length) return [];
   return unwrapDb(db)
-    .select({
-      runId: runStep.runId,
-      key: runStep.key,
-      label: runStep.label,
-      state: runStep.state,
-      position: runStep.position,
-      found: runStep.found,
-      done: runStep.done,
-      skipped: runStep.skipped,
-      failed: runStep.failed,
-      startedAt: runStep.startedAt,
-      updatedAt: runStep.updatedAt,
-      meta: sql<{
-        work?: RunStepMeta["work"];
-        input?: { mode: string };
-      } | null>`CASE WHEN ${runStep.meta} IS NOT NULL THEN jsonb_build_object(
-      'work',${runStep.meta}->'work','input',CASE WHEN ${runStep.meta}->'input' IS NOT NULL THEN jsonb_build_object('mode',${runStep.meta}#>>'{input,mode}') END) END`,
-    })
+    .select()
     .from(runStep)
     .where(inArray(runStep.runId, runIds))
     .orderBy(asc(runStep.position));

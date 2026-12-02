@@ -99,27 +99,6 @@ export function safeToJsonSchema(
       override: ({ jsonSchema }) => {
         // `format: date` is not consistently accepted by MCP client validators;
         // retain the date-only string shape without advertising the format.
-        // A producer may add a new variant of a tagged output. Keep its declared common fields
-        // in the cached contract, including when the union sits in a referenced definition.
-        const envelope = jsonSchema.extensibleEnvelope;
-        if (envelope) {
-          delete jsonSchema.extensibleEnvelope;
-          if (io === "output") {
-            delete jsonSchema.oneOf;
-            delete jsonSchema.anyOf;
-            Object.assign(jsonSchema, envelope, { type: "object" });
-          }
-        }
-        if (jsonSchema.extensibleOutput === true) {
-          delete jsonSchema.extensibleOutput;
-          if (io === "output") {
-            const choices = jsonSchema.enum ?? [jsonSchema.const];
-            jsonSchema.examples = choices;
-            jsonSchema.type = "string";
-            delete jsonSchema.enum;
-            delete jsonSchema.const;
-          }
-        }
         if (jsonSchema.format === "date") delete jsonSchema.format;
         // An exact-entity or token filter states its whole public contract as
         // `type` and `pattern` beside the union. The branches only repeat it

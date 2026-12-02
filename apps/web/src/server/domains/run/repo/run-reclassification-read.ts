@@ -27,7 +27,6 @@ export async function loadMailReclassificationRead(
   db: Database,
   publicId: string,
   owner: { userId: UserId; ledgerPartyId: LedgerPartyId } | null,
-  page?: { start: number; size: number },
 ) {
   const database = getDb(db);
   const [row] = await database
@@ -56,59 +55,55 @@ export async function loadMailReclassificationRead(
   )
     throw new Error("Reclassification Run does not belong to this member");
   const input = parsed.data;
-  const targets = page
-    ? input.emails.slice(page.start, page.start + page.size)
-    : input.emails;
-  const ids = targets.map((item) => item.emailId);
-  const identities =
-    await // includes-deleted: a retained receipt still refers to its original Email identity.
+  const [identities, observations] = await Promise.all([
+    // includes-deleted: a retained receipt still refers to its original Email identity.
     database
       .select({ id: email.id, shortcode: email.shortcode })
       .from(email)
       .where(
         and(
-          inArray(email.id, ids),
+          inArray(
+            email.id,
+            input.emails.map((item) => item.emailId),
+          ),
           eq(email.ledgerPartyId, owner.ledgerPartyId),
         ),
-      );
-  const observations = await database
-    .select({
-      emailId: emailClassificationObservation.emailId,
-      checksum: emailClassificationObservation.checksum,
-      classification: emailClassificationObservation.classification,
-      stage: emailClassificationObservation.stage,
-      reason: emailClassificationObservation.reason,
-      classificationVersion:
-        emailClassificationObservation.classificationVersion,
-      model: emailClassificationObservation.model,
-      promptVersion: emailClassificationObservation.promptVersion,
-      operation: emailClassificationObservation.operation,
-      provenance: emailClassificationObservation.provenance,
-      conflict: emailClassificationObservation.conflict,
-      createdAt: emailClassificationObservation.createdAt,
-    })
-    .from(emailClassificationObservation)
-    .where(
-      and(
-        eq(emailClassificationObservation.runId, row.id),
-        inArray(emailClassificationObservation.emailId, ids),
       ),
-    )
-    .orderBy(
-      asc(emailClassificationObservation.createdAt),
-      asc(emailClassificationObservation.id),
-    );
+    database
+      .select({
+        emailId: emailClassificationObservation.emailId,
+        checksum: emailClassificationObservation.checksum,
+        classification: emailClassificationObservation.classification,
+        stage: emailClassificationObservation.stage,
+        reason: emailClassificationObservation.reason,
+        classificationVersion:
+          emailClassificationObservation.classificationVersion,
+        model: emailClassificationObservation.model,
+        promptVersion: emailClassificationObservation.promptVersion,
+        operation: emailClassificationObservation.operation,
+        provenance: emailClassificationObservation.provenance,
+        conflict: emailClassificationObservation.conflict,
+        createdAt: emailClassificationObservation.createdAt,
+      })
+      .from(emailClassificationObservation)
+      .where(eq(emailClassificationObservation.runId, row.id))
+      .orderBy(
+        asc(emailClassificationObservation.createdAt),
+        asc(emailClassificationObservation.id),
+      ),
+  ]);
   const codes = new Map(identities.map((item) => [item.id, item.shortcode]));
-  const selectedCodes = new Set(codes.values());
   const checkpoint = mailReclassificationCheckpoint.safeParse(row.progress);
   const durable = await database
     .select()
     .from(mailHandlingReceipt)
     .where(eq(mailHandlingReceipt.runId, row.id));
-  const byKey = new Map(durable.map((receipt) => [receipt.key, receipt]));
   const results = input.emails.flatMap((target) => {
-    const saved = byKey.get(
-      `${row.id}:reclassification:${target.emailId}:${target.checksum}`,
+    const saved = durable.find(
+      (receipt) =>
+        receipt.emailId === target.emailId &&
+        receipt.key ===
+          `${row.id}:reclassification:${target.emailId}:${target.checksum}`,
     );
     const parsed = z
       .object({ result: emailReclassifyResult })
@@ -140,19 +135,11 @@ export async function loadMailReclassificationRead(
     )
     .orderBy(asc(run.createdAt), asc(run.id));
   return mailReclassificationRead.parse({
-    selectedEmails: targets.map((item) => ({
+    selectedEmails: input.emails.map((item) => ({
       id: codes.get(item.emailId) ?? null,
       checksum: item.checksum,
     })),
-    receipts:
-      page && receipts
-        ? {
-            ...receipts,
-            results: receipts.results.filter((result) =>
-              selectedCodes.has(result.id),
-            ),
-          }
-        : receipts,
+    receipts,
     continuationRuns: continuations.map((item) => item.shortcode),
     notes: row.notes,
     classificationObservations: observations.map(

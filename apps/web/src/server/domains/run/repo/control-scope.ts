@@ -17,20 +17,6 @@ export function workflowRunControlledBy(
   return sql<boolean>`(${actorUserId} IN (${systemActor().userId}, ${viewerId}) OR ${memberUserId} = ${viewerId})`;
 }
 
-const runControllerPredicate = (userId: ActorContext["userId"]) =>
-  and(
-    eq(ledgerParty.userId, userId),
-    eq(ledgerParty.kind, "member"),
-    notDeleted(ledgerParty),
-  );
-
-export const runControllerExists = (db: Database, actor: ActorContext) =>
-  sql`EXISTS (${getDb(db)
-    .select({ id: ledgerParty.id })
-    .from(ledgerParty)
-    .innerJoin(user, eq(user.id, ledgerParty.userId))
-    .where(runControllerPredicate(actor.userId))})`;
-
 export async function loadRunController(db: Database, actor: ActorContext) {
   const [controller] = await getDb(db)
     .select({
@@ -44,7 +30,13 @@ export async function loadRunController(db: Database, actor: ActorContext) {
     })
     .from(ledgerParty)
     .innerJoin(user, eq(user.id, ledgerParty.userId))
-    .where(runControllerPredicate(actor.userId))
+    .where(
+      and(
+        eq(ledgerParty.userId, actor.userId),
+        eq(ledgerParty.kind, "member"),
+        notDeleted(ledgerParty),
+      ),
+    )
     .limit(1);
   return controller;
 }

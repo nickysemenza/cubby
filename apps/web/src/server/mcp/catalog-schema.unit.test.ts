@@ -534,85 +534,6 @@ describe("MCP catalog schemas", () => {
     ).toEqual([]);
   });
 
-  it("accepts new Background Work kinds and actors through a cached machinery catalog", () => {
-    const tool = catalog.tools.find(
-      (candidate) => candidate.name === "machinery_read",
-    );
-    if (!tool?.outputSchema) throw new Error("Missing machinery_read schema");
-    const ajv = new Ajv({ strict: false, validateFormats: false });
-    const validate = ajv.compile(tool.outputSchema);
-    const item = {
-      id: "sample",
-      kind: "future_job",
-      actor: "future_worker",
-      workClass: "routine",
-      state: "waiting",
-      label: "Synthetic job",
-      reason: "Awaiting synthetic input",
-      eligibleAt: null,
-      record: null,
-      run: null,
-      targets: [],
-      canRunNow: false,
-      futureDetail: { revision: 1 },
-    };
-    const at = "2026-01-01T00:00:00.000Z";
-    const sample = {
-      observedAt: at,
-      schedule: {
-        timeZone: "America/Los_Angeles",
-        current: null,
-        next: { start: at, end: at },
-        version: 1,
-        windows: [],
-      },
-      items: [item],
-      groups: [],
-      nextRelevantAt: null,
-      count: 1,
-      pausedImageLanes: [],
-      nextCursor: null,
-      nextGroupCursor: null,
-      pageSize: 25,
-      futureSection: [],
-    };
-    expect(validate(sample)).toBe(true);
-    // Frozen first open wire shape. Validate this independently of today's generated catalog.
-    const prior = ajv.compile({
-      type: "object",
-      required: ["items", "count", "observedAt"],
-      properties: {
-        items: { type: "array", items: { $ref: "#/definitions/job" } },
-        count: { type: "integer" },
-        observedAt: { type: "string" },
-      },
-      definitions: {
-        job: {
-          type: "object",
-          required: ["id", "kind", "label", "reason"],
-          properties: {
-            id: { type: "string" },
-            kind: { type: "string" },
-            actor: { type: ["string", "null"] },
-            label: { type: "string" },
-            reason: { type: "string" },
-          },
-        },
-      },
-    });
-    expect(prior(sample)).toBe(true);
-    expect(prior({ ...sample, items: [{ ...item, label: 42 }] })).toBe(false);
-    const cachedItem = z.looseObject({
-      id: z.string(),
-      kind: z.string(),
-      actor: z.string().nullable(),
-      label: z.string(),
-      reason: z.string(),
-    });
-    expect(cachedItem.parse(item).label).toBe("Synthetic job");
-    expect(cachedItem.safeParse({ ...item, label: 42 }).success).toBe(false);
-  });
-
   // Regression: #2741 added compact-read fields (preheader, images,
   // structured data, paging) and every member session's Email read failed
   // client-side output validation with "must NOT have additional properties".
@@ -817,8 +738,6 @@ describe("MCP catalog schemas", () => {
       "run.commit_prepared.resolutions[].stableOrderId",
       "run.commit_prepared.resolutions[].stableLineId",
       "run.commit_prepared.operationId",
-      // Background Work identifies a physical queue item by its opaque key.
-      "machinery_read.background_work.targetItemId",
       "run.discover_mail.mailboxId",
       "run.controlled_mail_import.mailboxId",
       "run_read.mail_match_preview.mailboxId",

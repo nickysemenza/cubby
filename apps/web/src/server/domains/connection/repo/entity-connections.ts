@@ -252,23 +252,7 @@ export async function readStoredConnectionProposals(
       }),
     );
   }
-  return includeLabels
-    ? labelConnectionProposals(db, proposals, refs)
-    : proposals;
-}
-
-export async function labelConnectionProposals(
-  db: Database,
-  proposals: ConnectionProposal[],
-  resolved?: Awaited<ReturnType<typeof resolveShortcodes>>,
-) {
-  if (!proposals.length) return [];
-  const refs =
-    resolved ??
-    (await resolveShortcodes(
-      db,
-      proposals.flatMap((p) => [p.source.entityId, p.target.entityId]),
-    ));
+  if (!includeLabels || !proposals.length) return proposals;
   const liveRefs = proposals.flatMap(({ source, target }) =>
     [refs.get(source.entityId), refs.get(target.entityId)].flatMap((ref) =>
       ref ? [ref] : [],

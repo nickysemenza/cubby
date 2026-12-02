@@ -23,7 +23,4 @@ export const runSummary = z.object({
 });
 export type RunSummary = z.infer<typeof runSummary>;
 
-export const runHistoryOut = z.object({
-  runs: z.array(runSummary),
-  nextCursor: z.string().nullable().optional(),
-});
+export const runHistoryOut = z.object({ runs: z.array(runSummary) });

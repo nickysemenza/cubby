@@ -16,7 +16,6 @@ import { z } from "zod";
 import type { Database } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { uuidArrayParam } from "~/server/db/helpers/query";
-import { workReadPageSize } from "~/server/db/work-read-budget";
 import {
   mailAutomaticDecisionBranches,
   mailDecisionPresentation,
@@ -31,29 +30,16 @@ import {
 } from "~/server/generic/suggestions/repo/suggestion-reference-resolution";
 import { touchingSuggestionIds } from "~/server/generic/suggestions/repo/suggestion-touching";
 import { automaticSuggestionEligibility } from "~/server/generic/suggestions/repo/suggestion-work-tokens";
-import { jsonCursor } from "~/server/lib/json-cursor";
-import { sha256Text } from "~/server/lib/sha256-text";
 
 /**
  * Automatic history includes old pending projections, superseded decisions, and
  * subsequent Wrong grades. Mail decisions read from their domain owners.
  */
-const ledgerKey = z.object({ at: z.string(), id: z.string() });
-const historyCursor = jsonCursor(
-  z.object({ scope: z.string(), after: ledgerKey, through: ledgerKey }),
-  { prefix: "automatic1.", invalid: "Invalid automatic decisions cursor" },
-);
-
 export async function listAutomaticDecisions(
   db: Database,
   raw: z.input<typeof automaticDecisionListInput>,
 ) {
   const input = automaticDecisionListInput.parse(raw);
-  const { cursor, limit: requested, ...filters } = input;
-  const scope = sha256Text(JSON.stringify(filters));
-  const position = cursor ? historyCursor.decode(cursor) : null;
-  if (position && position.scope !== scope)
-    throw new Error("Automatic history cursor belongs to another selection");
   const resolved = input.recordIds
     ? await resolveShortcodes(db, input.recordIds)
     : null;
@@ -83,7 +69,7 @@ export async function listAutomaticDecisions(
         : input.reviewStatus === "reviewed"
           ? sql`AND latest.id IS NOT NULL`
           : sql``;
-  const branches: SQL[] = [];
+  const branches: { page: SQL; count: SQL }[] = [];
   if (includesSuggestions && touching?.size !== 0) {
     // Record-scoped discovery has already proved automatic admission. Repeating
     // it here validates the same correction receipts for the count and page.
@@ -97,11 +83,14 @@ export async function listAutomaticDecisions(
         WHERE f.authority = ${feedbackAuthority.enum.member} AND f."operationId" <> ${"decision"}
           AND f.metadata->>${"kind"} IS DISTINCT FROM ${correctionAuthorityReceiptKinds.enum.assessment_application}
         ORDER BY f."createdAt" DESC, f.id DESC LIMIT 1) latest ON true`;
-    branches.push(sql`SELECT s.id, s.family::text AS family, s.judgment, s."createdAt", s.fingerprint,
+    branches.push({
+      page: sql`SELECT s.id, s.family::text AS family, s.judgment, s."createdAt", s.fingerprint,
         ${rule} AS "automaticRule", true AS "applicationVerified", latest.verdict,
         (latest."createdAt"::timestamptz AT TIME ZONE 'UTC') AS "reviewedAt", s.active, s.status,
         s."createdAt" AS "sortAt", NULL::jsonb AS refs
-        ${from} WHERE s.family NOT IN (${"field"}, ${"recommendation"}) AND ${admission} ${reviewFilter}`);
+        ${from} WHERE s.family NOT IN (${"field"}, ${"recommendation"}) AND ${admission} ${reviewFilter}`,
+      count: sql`SELECT count(*)::int AS count ${from} WHERE s.family NOT IN (${"field"}, ${"recommendation"}) AND ${admission} ${reviewFilter}`,
+    });
   }
   if (mailFamily || !input.family)
     for (const branch of mailAutomaticDecisionBranches({
@@ -109,22 +98,21 @@ export async function listAutomaticDecisions(
       records,
       reviewFilter,
     }))
-      branches.push(branch);
+      branches.push({
+        page: branch,
+        count: sql`SELECT count(*)::int AS count FROM (${branch}) mail_decisions`,
+      });
   if (!branches.length)
     return automaticDecisionListOut.parse({
       items: [],
       totalCount: 0,
-      nextCursor: null,
+      nextOffset: null,
     });
-  const relation = sql.join(
-    branches.map((branch) => sql`(${branch})`),
-    sql` UNION ALL `,
+  const totals = await Promise.all(
+    branches.map(({ count }) => unwrapDb(db).execute<{ count: number }>(count)),
   );
-  const population = sql`SELECT * FROM (${relation}) decisions ${position ? sql`WHERE ("sortAt",id) <= (${position.through.at}::timestamp,${position.through.id})` : sql``}`;
-  const limit = workReadPageSize(requested);
-  type HistoryRow = {
+  const rows = await unwrapDb(db).execute<{
     id: string;
-    seekAt: string;
     family: unknown;
     judgment: unknown;
     createdAt: Date | string;
@@ -136,23 +124,15 @@ export async function listAutomaticDecisions(
     status: string;
     applicationVerified: boolean;
     refs: unknown;
-  };
-  const [result] = await unwrapDb(db).execute<{
-    total: number;
-    items: HistoryRow[];
   }>(
-    sql`WITH eligible AS MATERIALIZED (${population}), page AS (
-      SELECT *, "sortAt"::text AS "seekAt" FROM eligible
-      ${position ? sql`WHERE ("sortAt",id)<(${position.after.at}::timestamp,${position.after.id})` : sql``}
-      ORDER BY "sortAt" DESC, id DESC LIMIT ${limit + 1}
-    ) SELECT (SELECT count(*)::int FROM eligible) AS total,
-      coalesce(jsonb_agg(to_jsonb(page) || jsonb_build_object('createdAt', "createdAt" AT TIME ZONE 'UTC', 'reviewedAt', "reviewedAt" AT TIME ZONE 'UTC') ORDER BY "sortAt" DESC, id DESC), '[]'::jsonb) AS items FROM page`,
+    sql`
+    SELECT * FROM (${sql.join(
+      branches.map(({ page }) => sql`(${page})`),
+      sql` UNION ALL `,
+    )}) decisions
+    ORDER BY "sortAt" DESC, id DESC LIMIT ${input.limit} OFFSET ${input.offset}`,
     "objects",
   );
-  const totalCount = result?.total ?? 0;
-  const rows = result?.items ?? [];
-  const more = rows.length > limit;
-  if (more) rows.pop();
   const suggestionIds = rows
     .filter((row) => row.refs === null)
     .map((row) => row.id);
@@ -204,19 +184,16 @@ export async function listAutomaticDecisions(
           : null,
     });
   });
-  const last = rows.at(-1),
-    first = rows[0];
+  const totalCount = totals.reduce(
+    (sum, total) => sum + (total.rows[0]?.count ?? 0),
+    0,
+  );
   return automaticDecisionListOut.parse({
-    ...(more && requested > limit && { partialReason: "time_budget" }),
     items,
     totalCount,
-    nextCursor:
-      more && first && last
-        ? historyCursor.encode({
-            scope,
-            after: { at: last.seekAt, id: last.id },
-            through: position?.through ?? { at: first.seekAt, id: first.id },
-          })
+    nextOffset:
+      input.offset + items.length < totalCount
+        ? input.offset + items.length
         : null,
   });
 }
