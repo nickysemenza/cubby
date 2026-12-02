@@ -54,7 +54,8 @@ export type NeedsYouPage = z.infer<typeof needsYouPage>;
  * unknown.
  */
 export const recordGapsPage = z.object({
-  partialReason: z.literal("time_budget").optional(),
+  partialReason: z.enum(["time_budget", "incomplete_sources"]).optional(),
+  meta: z.object({ hasNextPage: z.boolean() }).optional(),
   items: z.array(
     z.object({
       entity: entitySchema,
@@ -76,11 +77,11 @@ export const recordGapsPage = z.object({
       amount: z.number().nullable(),
     }),
   ),
-  totalCount: z.number().int().nonnegative(),
+  /** Present when every source answered. */
+  totalCount: z.number().int().nonnegative().optional(),
   /**
-   * Work sources whose inputs were incomplete for this read: the page and
-   * total cover known work only, so the worklist is not exhausted while any
-   * is present.
+   * Sources with incomplete inputs. The rows cover available work and the
+   * total is omitted while any source is incomplete.
    */
   coverage: workQueueOutSchema.shape.meta.pick({
     incompleteProjectIds: true,

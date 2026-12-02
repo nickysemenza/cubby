@@ -151,6 +151,7 @@ export async function scopeGapRecords(
   const { scopeGapRecordsSql } = await import("./work");
   const { registry } = await productionKernel();
   return scopeGapRecordsSql(registry, {
+    excludePublishedQuality: true,
     supplementalAsks: (
       await (
         await import("./ask-gap")

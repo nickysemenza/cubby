@@ -1,5 +1,7 @@
 /** Persistence seam for the catalog-wide conversion projection. */
+import { productCoverageProblemQueries } from "@cubby/schemas/entity-definitions/problems/queries/product-coverage";
 import { parseEntityId, type ProductId } from "@cubby/schemas/identifiers";
+import type { KernelGap } from "@cubby/schemas/kernel/stage";
 import type { ProductConversionCoverageFreshness } from "@cubby/schemas/problems";
 import { and, asc, eq, gt, inArray, lte, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -7,13 +9,17 @@ import { z } from "zod";
 import { type Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { type RepositoryQueryTransaction as DrizzleTransaction } from "~/server/db/repository-access.boundary";
-import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";
+import {
+  repositoryQueries as getDb,
+  repositoryTransactionDatabase,
+} from "~/server/db/repository-access.boundary";
 import {
   product,
   productConversionCoverage,
 } from "~/server/db/retained-tables";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { recordChange } from "~/server/generic/changes/repo/change";
+import { publishDerivedWorkGaps } from "~/server/generic/data-quality/repo/work-gaps";
 
 const PRODUCT_CONVERSION_COVERAGE_ENGINE_VERSION = "conversion-coverage-v1";
 const productConversionCoverageStatusSchema = z.enum(["ready", "unavailable"]);
@@ -140,11 +146,64 @@ export const loadProductConversionCoverageProjection = async (
   );
 };
 
+async function publishConversionWork(
+  db: Database,
+  rows: readonly ProductConversionCoverageProjection[],
+  publishedAt: Date,
+) {
+  const [partialCoverage, islandedMappings] = productCoverageProblemQueries;
+  const productIds = rows.map((row) => row.productId);
+  const until = new Date(
+    publishedAt.getTime() + PRODUCT_CONVERSION_COVERAGE_MAX_AGE_MS,
+  ).toISOString();
+  await publishDerivedWorkGaps(
+    getDb(db),
+    "productConversion",
+    productIds,
+    rows.map((row) => {
+      const gaps: KernelGap[] =
+        row.status === "ready"
+          ? [
+              {
+                definition: partialCoverage,
+                open: row.coverageTier === "partial",
+              },
+              { definition: islandedMappings, open: row.islandCount >= 2 },
+            ].flatMap(({ definition, open }) =>
+              open
+                ? [
+                    {
+                      kind: "decision",
+                      actor: "agent",
+                      workClass: "agent_work",
+                      cohort: definition.key,
+                      input: definition.title,
+                      since: publishedAt.toISOString(),
+                      until,
+                      inputHash: null,
+                      actions: [],
+                    },
+                  ]
+                : [],
+            )
+          : [];
+      return { key: row.productId, gaps };
+    }),
+  );
+}
+
 export const writeProductConversionCoverageProjection = async (
   db: Database,
   rows: readonly ProductConversionCoverageProjection[],
 ): Promise<void> => {
   if (rows.length === 0) return;
+  await repositoryTransactionDatabase(db, (tx) => writeCoverage(tx, rows));
+};
+
+async function writeCoverage(
+  db: Database,
+  rows: readonly ProductConversionCoverageProjection[],
+): Promise<void> {
   const now = new Date();
   const changed = await getDb(db)
     .insert(productConversionCoverage)
@@ -169,12 +228,19 @@ export const writeProductConversionCoverageProjection = async (
       setWhere: sql`(${productConversionCoverage.coverageTier}, ${productConversionCoverage.coveredKinds}, ${productConversionCoverage.applicableKinds}, ${productConversionCoverage.islandCount}, ${productConversionCoverage.status}, ${productConversionCoverage.engineVersion}) IS DISTINCT FROM (excluded."coverageTier", excluded."coveredKinds", excluded."applicableKinds", excluded."islandCount", excluded."status", excluded."engineVersion") OR ${productConversionCoverage.computedAt} < now() - interval '7 days'`,
     })
     .returning({ id: productConversionCoverage.productId });
-  if (changed.length)
+  if (changed.length) {
+    const changedIds = new Set(changed.map(({ id }) => id));
+    await publishConversionWork(
+      db,
+      rows.filter(({ productId }) => changedIds.has(productId)),
+      now,
+    );
     await recordChange(db, {
       kind: "projection",
       categories: ["product", "problems"],
     });
-};
+  }
+}
 
 /** Kit and ingredient effects converge through the broad conversions pass. */
 export const markProductConversionCoverageInputStale = async (

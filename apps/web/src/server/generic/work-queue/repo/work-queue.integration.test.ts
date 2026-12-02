@@ -456,7 +456,7 @@ describe("composed Work queue engine", () => {
     };
     const composition = { sources: [source], deferrals: [] };
     const household = await read([source]);
-    expect(household.meta.totalCount).toBe(6);
+    expect(household.meta.totalCount).toBeUndefined();
     expect(household.meta.incompleteSources).toEqual([
       {
         source: "owners",
@@ -492,12 +492,9 @@ describe("composed Work queue engine", () => {
       memberPartyId: first.id,
       memberOnly: false,
     });
+    expect(ownSummary.meta.totalCount).toBeUndefined();
+    expect(ownSummary.meta.summary).toBeUndefined();
     expect(ownSummary.meta).toMatchObject({
-      totalCount: 3,
-      summary: {
-        cells: [{ reason: "a", entity: null, count: 3, oldest: null }],
-        types: [{ entity: null, count: 3 }],
-      },
       incompleteSources: own.meta.incompleteSources,
     });
     const noValue = await read([source], {
@@ -511,8 +508,8 @@ describe("composed Work queue engine", () => {
       "shared",
       "unresolved",
     ]);
-    expect(noValue.meta.totalCount).toBe(5);
-    expect(noValue.meta.viewCounts).toMatchObject({ all: 5, human: 5 });
+    expect(noValue.meta.totalCount).toBeUndefined();
+    expect(noValue.meta.viewCounts).toEqual({});
     const anyValue = await read([source], {
       owner: first.shortcode,
       ownerPresence: "has",
@@ -523,8 +520,8 @@ describe("composed Work queue engine", () => {
       "shared",
       "theirs",
     ]);
-    expect(anyValue.meta.totalCount).toBe(4);
-    expect(anyValue.meta.viewCounts).toMatchObject({ all: 4, human: 4 });
+    expect(anyValue.meta.totalCount).toBeUndefined();
+    expect(anyValue.meta.viewCounts).toEqual({});
     expect(
       (
         await read([source], { owner: [first.shortcode, second.shortcode] })
@@ -542,12 +539,9 @@ describe("composed Work queue engine", () => {
       memberPartyId: first.id,
       memberOnly: true,
     });
+    expect(fencedSummary.meta.totalCount).toBeUndefined();
+    expect(fencedSummary.meta.summary).toBeUndefined();
     expect(fencedSummary.meta).toMatchObject({
-      totalCount: 2,
-      summary: {
-        cells: [{ reason: "a", entity: null, count: 2, oldest: null }],
-        types: [{ entity: null, count: 2 }],
-      },
       incompleteSources: fenced.meta.incompleteSources,
     });
     const unlinked = await readWorkQueueWith(ctx.db, composition, {
@@ -867,7 +861,7 @@ describe("composed Work queue engine", () => {
         memberOnly: false,
       });
     const unpublished = await readResearch();
-    expect(unpublished.meta.totalCount).toBe(0);
+    expect(unpublished.meta.totalCount).toBeUndefined();
     expect(unpublished.meta.incompleteSources).toEqual([
       {
         source: "research:product",

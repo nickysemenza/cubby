@@ -24,6 +24,7 @@ import {
   gapPublicationRead,
   recordScope,
   selectWorkGapCandidates,
+  selectPublishedQualityWork,
 } from "~/server/generic/work-queue/repo/work-declarations";
 import {
   selectWorkCandidates,
@@ -89,6 +90,15 @@ export const emailWorkSources: WorkSource[] = [
   {
     ...declaration,
     candidates: async (db, scope) => {
+      if (!scope.record)
+        return selectPublishedQualityWork(db, "email", declaration, email, {
+          entity: "email",
+          id: sql`${email.shortcode}`,
+          name: sql`coalesce("Email".subject, 'Email')`,
+          owners: sql`ARRAY["Email"."ledgerPartyId"]`,
+          exclusiveOwner: sql`"Email"."ledgerPartyId"`,
+          date: householdDaySql(sql`"Email"."receivedAt"`),
+        });
       const readGap = gapPublicationRead({ scope, entity: "email" });
       if (!readGap) return null;
       const baseWhere = await emailScaffold.prepareWhere(

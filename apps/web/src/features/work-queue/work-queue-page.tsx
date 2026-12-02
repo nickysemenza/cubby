@@ -125,7 +125,7 @@ type QueueTablePage = Omit<WorkQueueOut, "items" | "meta"> & {
       | "incompleteProjectIds"
       | "incompleteDiagnosticSources"
     > & {
-      totalCount: number;
+      totalCount?: number;
       /** Each section's declared group actions, by its raw key. */
       groupActions: Readonly<Record<string, readonly WorkAction[]>>;
     };
@@ -199,22 +199,19 @@ const queueQueryPlan: ListQueryOptionsFn<
     meta: options.meta,
     execute: async (signal, consistency) => {
       const result = await workQueue.queue.call(input, { signal, consistency });
-      const grouping = result.meta.groups
-        ? countedGroupPage({
-            groups: result.meta.groups,
-            ids: result.items.map((row) => row.key),
-            offset: result.meta.pageIndex * result.meta.pageSize,
-            totalCount: result.meta.totalCount,
-          })
-        : {};
+      const grouping =
+        result.meta.groups && result.meta.totalCount !== undefined
+          ? countedGroupPage({
+              groups: result.meta.groups,
+              ids: result.items.map((row) => row.key),
+              offset: result.meta.pageIndex * result.meta.pageSize,
+              totalCount: result.meta.totalCount,
+            })
+          : {};
       return {
         ...result,
         meta: {
           ...result.meta,
-          hasNextPage:
-            result.meta.pageSize > 0 &&
-            (result.meta.pageIndex + 1) * result.meta.pageSize <
-              result.meta.totalCount,
           groups: undefined,
           ...grouping,
           groupActions: Object.fromEntries(

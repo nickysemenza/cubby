@@ -52,13 +52,13 @@ export function WorkQueueSummary({
   const [share, setShare] = useState<PivotShare>("count");
   const current = isTransitioning ? undefined : meta;
   const model = useMemo<GroupSummaryModel | undefined>(() => {
-    if (!current?.summary) return undefined;
+    if (!current?.summary || current.totalCount === undefined) return undefined;
+    const totalCount = current.totalCount;
     const totals = new Map<string, number>();
     for (const cell of current.summary.cells)
       totals.set(cell.reason, (totals.get(cell.reason) ?? 0) + cell.count);
     const overlapping =
-      [...totals.values()].reduce((sum, value) => sum + value, 0) >
-      current.totalCount;
+      [...totals.values()].reduce((sum, value) => sum + value, 0) > totalCount;
     const reasonLabel = (key: string) =>
       current.reasons.find((reason) => reason.value === key)?.label ?? key;
     const typeLabel = (key: string | null) =>
@@ -82,7 +82,7 @@ export function WorkQueueSummary({
       groupBy: [{ key: "reason" }, { key: "recordType" }],
       groups: [
         ...[...totals].map(([reason, count]) =>
-          group([reason], reasonLabel(reason), count, current.totalCount),
+          group([reason], reasonLabel(reason), count, totalCount),
         ),
         ...current.summary.cells.map((cell) =>
           group(
@@ -98,7 +98,7 @@ export function WorkQueueSummary({
         path: [type.entity ?? FILTER_NONE],
         count: type.count,
       })),
-      totalCount: current.totalCount,
+      totalCount,
       drillFilters: (path) =>
         path.map((key, depth) => ({
           id: depth === 0 ? "reason" : "entity",
@@ -116,6 +116,12 @@ export function WorkQueueSummary({
     }
     return byReason;
   }, [current]);
+  if (current && current.totalCount === undefined)
+    return (
+      <p className="px-3.5 py-4 text-sm text-muted-foreground md:px-4">
+        Open Records to browse available work while totals are unavailable.
+      </p>
+    );
   if (pivot)
     return (
       <div className="p-3.5 md:p-4">
@@ -139,7 +145,7 @@ export function WorkQueueSummary({
   const rows = (
     model?.groups.filter((group) => group.path.length === 1) ?? []
   ).sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
-  const total = current?.totalCount ?? 0;
+  const total = model?.totalCount ?? 0;
   const reasons = rows.map((row): IndexedSection => {
     const reason = row.path[0] ?? "";
     const since = oldest.get(reason);
@@ -174,10 +180,7 @@ export function WorkQueueSummary({
       {state.status === "loading" ? (
         <ListLoadingSkeleton label="Counting work by reason…" />
       ) : (
-        <Visualization
-          state={state}
-          message="No known work matches these filters."
-        >
+        <Visualization state={state} message="No work matches these filters.">
           <IndexedSections
             groups={[
               {

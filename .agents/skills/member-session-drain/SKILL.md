@@ -25,7 +25,7 @@ record before marking any item resolved.
 ## 1. Lead: page the worklist
 
 Page `machinery_read.gaps` to its end before any worker writes (writes shrink
-the population and shift later pages). Page through the reported totalCount even when a page returns fewer records than pageSize: live checks can remove stale candidates after pagination. Each item names its `entity`,
+the population and shift later pages). When totalCount is absent, retry the incomplete read before declaring the queue drained. Page through a reported totalCount even when a page returns fewer records than pageSize: live checks can remove stale candidates after pagination. Each item names its `entity`,
 `shortcode`, `reason` and `gaps`: the failing check, the `field` it names, and
 `ask`, Cubby's own field Ask (`queued`, `unknown`, or null). The default order
 is most valuable, then oldest; `order: "oldest"` and an `entity` filter narrow
