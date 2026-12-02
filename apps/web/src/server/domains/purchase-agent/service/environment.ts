@@ -85,6 +85,10 @@ export interface RunServices {
   readPublicResearchPage(
     record: string | undefined,
   ): Promise<{ url: string; text: string } | null>;
+  recordResearchWait(
+    record: string,
+    reason: "identity" | "citation" | "page",
+  ): Promise<void>;
   latestWorkClaim(): Promise<string | null>;
   coordinatorRetired(): Promise<boolean>;
   /**

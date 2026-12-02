@@ -204,6 +204,14 @@ export async function assertPiWriteScope(
       "run.sweep",
       "suggestions.research",
     ]);
+    if (
+      owner.purpose === "agent_work" &&
+      (action === "finance.converge" ||
+        action === "finance.allocate_settlement" ||
+        action === "entity.bulkUpdate" ||
+        action === "product_enrichment.verify_images")
+    )
+      bounded.add(action);
     if (!bounded.has(action) || !scriptTargets.size)
       throw createAppError(
         "RUN_CONTROL_REFUSED",
@@ -778,6 +786,27 @@ async function checkCohortScope(
     );
   if (action === "entity.update")
     return checkCohortFieldEdit(db, args, assigned, unchanged);
+  if (action === "entity.bulkUpdate") {
+    const { ids } = z
+      .object({ ids: z.array(z.string()).min(1).max(20) })
+      .parse(args);
+    for (const id of ids)
+      await checkCohortFieldEdit(db, { ...args, id }, assigned, unchanged);
+    return;
+  }
+  if (action === "product_enrichment.verify_images") {
+    // The batch owner invokes this guard separately for each physical write.
+    const { id: code } = z.object({ id: z.string() }).parse(args);
+    await assigned([{ entity: "product", id: code }]);
+    const { getImagesAttachedToEntity } =
+      await import("~/server/domains/image/repo/image");
+    const product = await resolveOrThrow(db, "product", code);
+    const images = await getImagesAttachedToEntity(db, {
+      entity: "product",
+      id: product,
+    });
+    return unchanged([product, ...images.map((image) => image.id)]);
+  }
   if (action === "image.attach_existing") {
     const { imageId, targetId, role } = imageAttachExistingInput.parse(args);
     // A singular cover or logo can detach and retire a third image.

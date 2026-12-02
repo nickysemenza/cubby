@@ -15,7 +15,7 @@ export async function reservePricedCohort(
   db: Database,
   basis: string,
   maximumUsd: number,
-  approved?: { runId: RunId },
+  approved?: { runId?: RunId },
 ) {
   const price = pricedCohort(maximumUsd);
   if (price.kind === "unknown" || (price.kind === "member" && !approved))
@@ -37,7 +37,7 @@ export async function reservePricedCohort(
     .limit(1);
   if (seen) return "consumed" as const;
   const budget = await readAiBudget(db, new Date(), true);
-  const allowanceUsd = approved
+  const allowanceUsd = approved?.runId
     ? ((await (
         await import("./funding")
       ).readPaidAllowance(db, approved.runId)) ?? 0)
@@ -65,6 +65,27 @@ export async function reservePricedCohort(
     },
   });
   return "reserved" as const;
+}
+
+/** Bind each Ask to its share of the exact batch. A member's assent survives a
+ * full window; the first send must reserve the entire approved batch. */
+export async function recordRetryShares(
+  db: Database,
+  batch: {
+    maximumUsd: number;
+    allocations: { hash: string; micros: number }[];
+  },
+  basis: string,
+  member: boolean,
+) {
+  const subject = `priced-cohort:${basis}`;
+  await getDb(db).execute(sql`
+    INSERT INTO "Decision" (channel,subject,slot,kind,other,value,"actorKind",at)
+    SELECT ${"assignment"},'ask:' || a.hash,'pricedRetrySend',${"set"},${subject},
+      jsonb_build_object('micros',a.micros,'basis',${basis}::text,'maximumUsd',${batch.maximumUsd}::numeric,
+        'member',${member}::boolean,'windowStart',d.value->>'windowStart'),${"system"},clock_timestamp()
+    FROM jsonb_to_recordset(${JSON.stringify(batch.allocations)}::jsonb) AS a(hash text,micros bigint)
+    LEFT JOIN "Decision" d ON d.subject=${subject} AND d.channel=${"assignment"} AND d.slot=${field} AND d."actorKind"=${"system"}`);
 }
 
 /** A matching usage row can account for a receipt only once. Absence of a gateway id retains the reservation. */

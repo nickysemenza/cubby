@@ -2945,6 +2945,7 @@ describe("evidence-facts kernel", () => {
       promptVersion: "1",
       input: z.string(),
       output: z.string(),
+      retryMaximumUsd: async () => 1,
       includedRoute: () => "subscriber_credit",
       produce: async () => {
         calls++;
@@ -2954,7 +2955,13 @@ describe("evidence-facts kernel", () => {
     const kernel = createKernel([
       defineModule({ name: "retained-host", asks: [ask] }),
     ]);
-    const options = { initialOutcome: "unknown" as const };
+    const target = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic retained host target",
+    });
+    const options = {
+      initialOutcome: "unknown" as const,
+      record: { entity: "vendor", id: target.id },
+    };
     await expect(
       kernel.withAsk(ctx.db, ask, "synthetic", options),
     ).rejects.toBeInstanceOf(AskUnknownError);
@@ -4362,6 +4369,31 @@ describe("evidence-facts kernel", () => {
         changes: { retryQuote: { to: 0.99 }, requests: { to: 3 } },
       },
     ]);
+
+    // A worker can lose its claim before transmitting an authorized retry.
+    // Its unspent share must fit the window in which it actually sends.
+    const deferredHash = "synthetic-previous-window";
+    await q.execute(sql`
+      WITH filed AS (
+        INSERT INTO "Ask" ("inputHash",feature,producer,"promptVersion",input,state)
+        VALUES (${deferredHash},${metered.feature},${metered.producer},${metered.promptVersion},
+          jsonb_build_object('input','synthetic carried retry','promptVersion','synthetic'),${ASK.queued}) RETURNING id
+      ) INSERT INTO "AskScope" ("askId","scopeKind","scopeKey") SELECT id,${"record"},${`vendor:${vendor.id}`} FROM filed`);
+    await q.execute(sql`INSERT INTO "Decision" (channel,subject,slot,kind,other,value,"actorKind")
+      VALUES (${"assignment"},${"ask:" + deferredHash},'pricedRetrySend',${"set"},'synthetic-original-cohort',
+        jsonb_build_object('micros',330000,'windowStart','2000-01-01T00:00:00.000Z'),${"system"})`);
+    expect((await run(ctx.db, RUN)).exhausted).toBe(false);
+    expect(produce).toHaveBeenCalledTimes(3);
+    const { rows: parked } = await q.execute<{ cause: string }>(
+      sql`SELECT "waitCause" AS cause FROM "Ask" WHERE "inputHash"=${deferredHash}`,
+    );
+    expect(parked[0]?.cause).toBe("funding");
+    await setAiBudget(ctx.db, { paidLimitUsd: 1.5, planLimitUsd: 2 });
+    await q.execute(
+      sql`UPDATE "Ask" SET "waitCause"=NULL,"availableAt"=now() WHERE "inputHash"=${deferredHash}`,
+    );
+    await run(ctx.db, RUN);
+    expect(produce).toHaveBeenCalledTimes(4);
   });
 
   it("fences a shared decision first requested by another scope in an earlier round", async () => {

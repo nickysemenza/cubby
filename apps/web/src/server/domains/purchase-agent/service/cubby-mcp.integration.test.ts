@@ -76,7 +76,7 @@ describe("purchase agent Cubby MCP client", () => {
       if (!tool) throw new Error(`missing agent tool ${name}`);
       return tool.execute(
         args,
-        fromPartial({}),
+        fromPartial({ getTask: async () => undefined }),
         fromPartial({ abortSignal: new AbortController().signal }),
       );
     };

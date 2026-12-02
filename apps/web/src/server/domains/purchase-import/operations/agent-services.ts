@@ -240,7 +240,7 @@ export function runServicesFor(
     const scope = await service.loadRunScope(db, runId);
     if (!agentImportRunPurpose.safeParse(scope.public.purpose).success)
       throw new Error(
-        "This host service is available only to Mail import and photo inventory Runs",
+        "This host service is available only to coordinator Runs",
       );
     return scope;
   };
@@ -294,6 +294,16 @@ export function runServicesFor(
         }),
       ),
     publicResearchSubject: researchSubject,
+    recordResearchWait: (record, reason) =>
+      withDatabase(async (db) =>
+        (await import("../repo/public-research")).recordResearchWait(
+          db,
+          runId,
+          record,
+          reason,
+        ),
+      ),
+
     readPublicResearchPage: async (record) => {
       const subject = await researchSubject(record);
       if (!subject) return null;

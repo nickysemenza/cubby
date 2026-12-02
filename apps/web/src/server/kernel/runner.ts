@@ -10,7 +10,10 @@ import { kernelLane } from "@cubby/schemas/kernel/machinery";
 import { sleep } from "@cubby/shared/retry";
 import { sql } from "drizzle-orm";
 
-import { reservePricedCohort } from "~/server/ai/priced-cohort";
+import {
+  recordRetryShares,
+  reservePricedCohort,
+} from "~/server/ai/priced-cohort";
 import type { Database } from "~/server/db/database";
 import { withKernelApply } from "~/server/db/kernel-apply-context";
 import {
@@ -112,14 +115,7 @@ async function admitAutomaticPaidRetries(
           )) !== "reserved"
         )
           continue;
-        // Each released Ask owns one share of this reservation. Delivery consumes
-        // that share under the same claim fence that marks the Ask sent.
-        await repositoryQueries(tx).execute(sql`
-          INSERT INTO "Decision" (channel,subject,slot,kind,other,value,"actorKind")
-          SELECT ${"assignment"},'ask:' || a.hash,'pricedRetrySend',${"set"},d.subject,
-            jsonb_build_object('micros',a.micros,'windowStart',d.value->>'windowStart'),${"system"}
-          FROM "Decision" d CROSS JOIN jsonb_to_recordset(${JSON.stringify(batch.allocations)}::jsonb) AS a(hash text,micros bigint)
-          WHERE d.subject=${`priced-cohort:${batch.fundingBasis}`} AND d.slot='automaticSpendReservation' AND d."actorKind"=${"system"}`);
+        await recordRetryShares(tx, batch, batch.fundingBasis, false);
         await decide(
           tx,
           registry,

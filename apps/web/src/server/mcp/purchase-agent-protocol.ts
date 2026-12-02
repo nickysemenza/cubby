@@ -1,4 +1,5 @@
 import { runEntityId } from "@cubby/schemas/identifiers";
+import { imageAttachExistingOutput } from "@cubby/schemas/image";
 import type { AgentToolArguments } from "@cubby/schemas/import-run-agent";
 import type { CubbyMcpMutationAction } from "@cubby/schemas/mcp-tools";
 import { purchaseImportRunExecution } from "@cubby/schemas/purchase-import";
@@ -267,12 +268,37 @@ export async function executePurchaseAgentMutation<T>(input: {
               merged: z.literal(1),
             })
             .safeParse(result);
-        const targets =
+        const targets = new Set(
           merge && merge.success
             ? [merge.data.keepId, ...merge.data.deletedIds]
             : target
               ? [target]
-              : [];
+              : [],
+        );
+        if (
+          input.toolName === "entity.update" ||
+          input.toolName === "entity.commands"
+        ) {
+          const updated = z
+            .object({
+              action: z.literal("update"),
+              item: z.object({ id: z.string() }),
+            })
+            .safeParse(result);
+          if (updated.success) targets.add(updated.data.item.id);
+        }
+        if (input.toolName === "entity.bulkUpdate") {
+          const updated = z
+            .object({
+              updatedReferences: z.array(z.object({ id: z.string() })),
+            })
+            .parse(result);
+          for (const row of updated.updatedReferences) targets.add(row.id);
+        }
+        if (input.toolName === "image.attach_existing") {
+          const attached = imageAttachExistingOutput.parse(result);
+          if (!attached.reused) targets.add(attached.targetId);
+        }
         for (const code of targets) {
           const [record] = await database
             .select({ id: entityIdentity.id, entity: entityIdentity.kind })

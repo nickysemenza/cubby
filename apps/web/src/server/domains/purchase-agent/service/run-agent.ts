@@ -1179,17 +1179,25 @@ export class PurchaseImportRunAgent
   /**
    * One web research question to the standard tier with the provider's
    * hosted web search, outside the conversation (`web-research.ts`). Only the
-   * agent's question and stated public facts are sent, never the Email.
+   * server-built public seller identity and barcode are sent.
    */
   private async askWebResearch(
     request: WebResearchRequest,
   ): Promise<{ text: string } | { refused: string }> {
+    const unavailable = async (
+      reason: "identity" | "citation" | "page",
+      refused: string,
+    ) => {
+      if (request.record)
+        await this.services().recordResearchWait(request.record, reason);
+      return { refused };
+    };
     const subject = await this.services().publicResearchSubject(request.record);
     if (!subject)
-      return {
-        refused:
-          "Waiting for a verified public seller website or maker identity. Published identity evidence reopens this lookup.",
-      };
+      return unavailable(
+        "identity",
+        "Waiting for a verified public seller website or maker identity. Published identity evidence reopens this lookup.",
+      );
     const target = cubbyAgentModel(STANDARD_MODEL, this.agentEnv.fixedModel);
     const resolved = this.piModels?.getModel(target.provider, target.modelId);
     if (!resolved)
@@ -1227,10 +1235,10 @@ export class PurchaseImportRunAgent
     const { parseWebResearchAnswer } = await import("./web-research");
     const cited = parseWebResearchAnswer(text);
     if (!cited?.sources.some((source) => source.url === subject.home))
-      return {
-        refused:
-          "Waiting for a citation on the verified seller website. A sourced maker page reopens research.",
-      };
+      return unavailable(
+        "citation",
+        "Waiting for a citation on the verified seller website. A sourced maker page reopens research.",
+      );
     try {
       const page = await this.services().readPublicResearchPage(request.record);
       if (
@@ -1259,10 +1267,10 @@ export class PurchaseImportRunAgent
     } catch {
       // SILENT: access refusal and timeout leave the same named evidence wait below.
     }
-    return {
-      refused:
-        "Waiting for the quoted text on a readable public seller page. A new public source reopens this lookup.",
-    };
+    return unavailable(
+      "page",
+      "Waiting for the quoted text on a readable public seller page. A new public source reopens this lookup.",
+    );
   }
 
   async onRequest(request: Request): Promise<Response> {

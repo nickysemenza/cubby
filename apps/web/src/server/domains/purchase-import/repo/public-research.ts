@@ -172,3 +172,69 @@ export async function publicResearchSubject(
     return null;
   return { home: site.href, gtin: barcode };
 }
+
+/** A host-observed research refusal names a reopening event on the leased record. */
+export async function recordResearchWait(
+  db: Database,
+  id: RunId,
+  record: string,
+  reason: "identity" | "citation" | "page",
+) {
+  const { householdWrite } = await import("~/server/kernel/gate");
+  return householdWrite(db, async (tx) => {
+    const q = getDb(tx);
+    const [owner] = await q
+      .select({ user: run.actorUserId, party: run.ledgerPartyId })
+      .from(run)
+      .where(
+        and(
+          eq(run.id, id),
+          eq(run.purpose, "agent_work"),
+          eq(run.status, "running"),
+          isNull(run.retiredAt),
+          isNull(run.deletedAt),
+        ),
+      );
+    if (!owner?.party) return;
+    const target = await resolveForRead(tx, record);
+    if (!target || target.shortcode !== record) return;
+    await assertPiRecordLeases(tx, id, owner.user, [
+      { entity: target.entity, id: record },
+    ]);
+    const text = {
+      identity:
+        "Waiting for a verified public seller or maker. Published public identity evidence reopens research.",
+      citation:
+        "Waiting for a literal citation on the verified public page. A new public source reopens research.",
+      page: "Waiting for readable text at the verified public destination. A reachable public source reopens research.",
+    }[reason];
+    const { publishCohortWait } =
+      await import("~/server/domains/run/repo/run-finding");
+    const finding = await publishCohortWait(
+      tx,
+      id,
+      owner.party,
+      text,
+      `public-research:${reason}`,
+    );
+    const { insertOperation } =
+      await import("~/server/domains/run/repo/run-operation");
+    await insertOperation(
+      q,
+      {
+        runId: id,
+        kind: "public_research_wait",
+        operationId: `research-wait:${target.id}:${reason}`,
+        inputFingerprint: target.id,
+        state: "failed",
+        error: text,
+        result: {
+          record,
+          findingId: finding.id,
+          createdEvidenceWait: finding.created,
+        },
+      },
+      { ifAbsent: true },
+    );
+  });
+}

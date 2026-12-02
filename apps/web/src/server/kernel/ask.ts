@@ -51,7 +51,12 @@ import {
   WorkRetryableError,
 } from "~/server/kernel/work-errors";
 
-import { ASK_OUTCOME_FIELD, unknownAskRetry, type AskOutcome } from "./ask-gap";
+import {
+  ASK_OUTCOME_FIELD,
+  readAskRetryWork,
+  unknownAskRetry,
+  type AskOutcome,
+} from "./ask-gap";
 import {
   publishOwedAskRetries,
   publishUnknownAsks,
@@ -427,6 +432,22 @@ export async function settleAskOutcome(
       : actor !== "member")
   )
     throw new KernelContractError("A member must authorize the retry charge.");
+  if (outcome === "retry" && paidBatchAuthorized === true) {
+    const selected = new Set(inputHashes);
+    const { paid } = await readAskRetryWork(tx, registry, undefined);
+    const batch = paid.find(
+      (b) =>
+        b.inputHashes.length === selected.size &&
+        b.inputHashes.every((h) => selected.has(h)),
+    );
+    if (!batch)
+      throw new KernelContractError("The priced retry batch changed.");
+    const basis = `member-retry:${crypto.randomUUID()}`;
+    const { reservePricedCohort, recordRetryShares } =
+      await import("~/server/ai/priced-cohort");
+    await reservePricedCohort(tx, basis, batch.maximumUsd, {});
+    await recordRetryShares(tx, batch, basis, true);
+  }
   const canRetryUnknown = Boolean(paidBatchAuthorized) || retry === "included";
   const q = repositoryQueries(tx);
   const updated = await q.execute<{ id: string }>(
@@ -753,15 +774,19 @@ async function markFundedAsksSent(
     hash: string;
     id: string;
     micros: number;
-    start: string;
+    start: string | null;
+    basis: string;
+    maximumUsd: number;
+    member: boolean;
     used: boolean;
   }>(sql`
-    SELECT substring(d.subject from 5) AS hash, d.id, (d.value->>'micros')::integer AS micros,
+    SELECT DISTINCT ON (d.subject) substring(d.subject from 5) AS hash,d.id,(d.value->>'micros')::float8 AS micros,
+      d.value->>'basis' AS basis,(d.value->>'maximumUsd')::float8 AS "maximumUsd",(d.value->>'member')::boolean AS member,
       d.value->>'windowStart' AS start, EXISTS (SELECT FROM "Decision" c WHERE c.other=d.id::text AND c.slot='pricedRetrySent' AND c."actorKind"=${"system"}) AS used
     FROM "Decision" d WHERE d.subject=ANY(${textArrayParam(hashes.map((hash) => "ask:" + hash))})
       AND d.channel=${"assignment"} AND d.slot='pricedRetrySend' AND d."actorKind"=${"system"}
       AND NOT EXISTS (SELECT FROM "Decision" m WHERE m.subject=d.subject AND m.channel=${"assignment"}
-        AND m.slot=${ASK_OUTCOME_FIELD} AND m.at>=d.at AND m."actorKind"=${"member"})`);
+        AND m.slot=${ASK_OUTCOME_FIELD} AND m.at>d.at AND m."actorKind"=${"member"}) ORDER BY d.subject,d.at DESC,d.id DESC`);
   const byHash = new Map(shares.map((s) => [s.hash, s]));
   const quotes = new Map<string, number>();
   const { pricedCohort } = await import("~/server/ai/policy/priced-cohort");
@@ -800,19 +825,31 @@ async function markFundedAsksSent(
       if (!share || !sent.has(ask.id)) continue;
       const cost = quotes.get(ask.inputHash);
       if (!share.used && cost !== undefined && cost <= share.micros) {
+        const { reservePricedCohort } =
+          await import("~/server/ai/priced-cohort");
+        let reservedWindow = share.start;
+        if (!reservedWindow && share.member) {
+          await reservePricedCohort(tx, share.basis, share.maximumUsd, {});
+          const { rows } = await repositoryQueries(tx).execute<{
+            start: string;
+          }>(sql`
+            SELECT value->>'windowStart' AS start FROM "Decision" WHERE subject=${"priced-cohort:" + share.basis}
+              AND slot='automaticSpendReservation' AND "actorKind"=${"system"}`);
+          reservedWindow = rows[0]?.start ?? null;
+        }
         const funded =
-          share.start === window ||
-          (await (
-            await import("~/server/ai/priced-cohort")
-          ).reservePricedCohort(
-            tx,
-            `transfer:${share.id}:${window}`,
-            share.micros / 1_000_000,
-          )) === "reserved";
+          reservedWindow === window ||
+          (reservedWindow !== null &&
+            (await reservePricedCohort(
+              tx,
+              `transfer:${share.id}:${window}`,
+              share.micros / 1_000_000,
+              share.member ? {} : undefined,
+            )) === "reserved");
         if (!funded) {
           await repositoryQueries(tx)
             .execute(sql`UPDATE "Ask" SET state=${ASK.queued},"waitCause"=${kernelWaitCause.enum.funding},
-            "sentAt"=NULL, "availableAt"=${aiBudgetWindow().end},"claimToken"=NULL,"claimDeadline"=NULL WHERE id=${ask.id}::uuid`);
+            "sentAt"=NULL, "availableAt"=${aiBudgetWindow().end.toISOString()}::timestamp,"claimToken"=NULL,"claimDeadline"=NULL WHERE id=${ask.id}::uuid`);
           sent.delete(ask.id);
           continue;
         }

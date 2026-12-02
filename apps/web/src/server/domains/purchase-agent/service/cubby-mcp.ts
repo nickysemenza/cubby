@@ -482,6 +482,23 @@ export async function stampGeneration(
     : claimed.runId === undefined
       ? claimed
       : withoutRun;
+  const payload = nested ?? args;
+  const items = args.action === "commands" ? payload.commands : payload.items;
+  // Batch items have their own replay receipts. Derive their keys from the
+  // host's operation, including the frozen script identity for nested calls.
+  const itemIds =
+    runId &&
+    Array.isArray(items) &&
+    items.length > 0 &&
+    items.length <= 50 &&
+    rest.itemOperationIds === undefined &&
+    typeof rest.operationId === "string"
+      ? await Promise.all(
+          items.map((_, index) =>
+            sha256Hex(JSON.stringify([rest.operationId, index])),
+          ),
+        )
+      : undefined;
   const stamped = await generation();
   if (runId && !stamped)
     throw new Error("Tool call has no issuing Run generation.");
@@ -496,7 +513,11 @@ export async function stampGeneration(
           ),
         }
       : {}),
-    _runExecution: stamped ? { ...rest, generation: stamped } : rest,
+    _runExecution: {
+      ...rest,
+      ...(stamped ? { generation: stamped } : {}),
+      ...(itemIds ? { itemOperationIds: itemIds } : {}),
+    },
   };
 }
 

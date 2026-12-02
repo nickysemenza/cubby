@@ -106,7 +106,7 @@ export async function readAiBudget(
     FROM "Decision" d LEFT JOIN "Decision" response ON response.subject=d.subject AND response.channel=${"assignment"} AND response.slot='pricedResponse' AND response."actorKind"=${"system"} LEFT JOIN LATERAL (
       SELECT sum(coalesce(u."chargedCost",u."standardCost",0)) AS paid FROM "AiUsage" u
       WHERE u."runId"=(response.value->>'runId')::uuid AND u."gatewayLogId"=response.value->>'gatewayLogId'
-        AND u."createdAt" >= ${window.start} AND u.model IN ${[...FRONTIER_MODELS]}
+        AND u."createdAt" >= ${window.start.toISOString()}::timestamp AND u.model IN ${[...FRONTIER_MODELS]}
         AND (u."costEvidence"->>'billingReason') IS DISTINCT FROM 'subscriber_credit'
     ) billed ON true WHERE d.other=${`funding-window:${window.start.toISOString()}`}
       AND d.slot='automaticSpendReservation' AND d."actorKind"=${"system"}),0)`
