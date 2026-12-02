@@ -61,6 +61,7 @@ import {
 import { updateExpense } from "~/server/domains/expense/repo/crud";
 import {
   accountAliasKeeperField,
+  accountAliasPrefix,
   keepAccountAlias,
 } from "~/server/domains/financial-account/repo/account-alias-claims";
 import { updateFinancialAccount } from "~/server/domains/financial-account/repo/financial-account";
@@ -2191,11 +2192,11 @@ describe("statement spending review and re-import", () => {
       }),
     );
     expect(accepted.status).toBe("applied");
-    await reconcileNow(ctx.db, [inputs[0]!]);
     const before = await ledgerRows();
     const readAcceptedScope = () =>
       db.select().from(scopeState).where(eq(scopeState.scopeKey, first.id));
     const acceptedScope = await readAcceptedScope();
+    const pendingSeq = await bankEventSeq(first.id);
     const loser = (await db.query.financialAccount.findFirst({
       where: { shortcode: setup.account.output.id },
     }))!;
@@ -2215,8 +2216,12 @@ describe("statement spending review and re-import", () => {
       after: [winner],
       created: true,
     });
-    const { runProductionKernel } = await import("~/server/kernel/api");
-    await runProductionKernel(ctx.db, { budgetMs: 5000 });
+    const [claim] = await db
+      .select({ kind: scopeDirty.scopeKind, key: scopeDirty.scopeKey })
+      .from(scopeDirty)
+      .where(sql`starts_with(${scopeDirty.scopeKey}, ${accountAliasPrefix})`);
+    if (!claim) throw new Error("Expected the new alias group to be queued");
+    await reconcileNow(ctx.db, [claim]);
     const party = loser.ledgerPartyId!;
     const { items } = await needsYou(ctx.db, {
       memberPartyId: party,
@@ -2235,7 +2240,7 @@ describe("statement spending review and re-import", () => {
         action.subject === `financialAccount:${winner.id}`,
     );
     await keepAccountAlias(ctx.db, ctx.actor, party, choice?.value, winner.id);
-    expect(await bankEventSeq(first.id)).toBe(0);
+    expect(await bankEventSeq(first.id)).toBe(pendingSeq);
     expect(await bankEventSeq(other.id)).toBe(0);
     expect(await ledgerRows()).toEqual(before);
     expect(await readAcceptedScope()).toEqual(acceptedScope);

@@ -1863,12 +1863,28 @@ async function applyBatch(
           (!downstream?.count || downstream.routine) &&
           (!followup?.count || followup.routine),
       });
+    // The first bank write has already used its routing keys. Publish the new
+    // owner without those subscriptions so an alias edit cannot wake it.
+    const acceptedBankScopes = new Set(
+      recordKeys
+        .filter(
+          ({ scopeKind, entity }) =>
+            scopeKind === "bankEvent" && entity === "financialTransaction",
+        )
+        .map(({ scopeKey }) => scopeKey),
+    );
     const metadata = plans.map((plan) => ({
       kind: plan.computed.scope.kind,
       key: plan.computed.scope.key,
       seq: plan.claim.seq,
       token: plan.claim.token,
-      keys: [...plan.computed.keys.keys()],
+      keys: [...plan.computed.keys.keys()].filter(
+        (key) =>
+          plan.computed.scope.kind !== "bankEvent" ||
+          !acceptedBankScopes.has(plan.computed.scope.key) ||
+          (!key.startsWith("index:financialAccount.statementAlias:") &&
+            !key.startsWith("index:financialAccount.transferName:")),
+      ),
       clearDrift: plan.clearDrift,
     }));
     const deadlines = states.map(({ gaps }) =>
