@@ -25,7 +25,14 @@ export function retryAfterMs(
 ): number | null {
   const value = header?.trim();
   if (!value) return null;
-  if (/^\d+$/u.test(value)) return Number(value) * 1_000;
+  if (/^\d+$/u.test(value)) {
+    const ms = Number(value) * 1_000;
+    return Number.isFinite(ms) ? ms : null;
+  }
+  // An HTTP-date starts with a day name. Date.parse reads numeric strings
+  // such as "-40" as calendar years, which would persist decades-long
+  // cooldowns.
+  if (!/^[A-Za-z]/u.test(value)) return null;
   const date = Date.parse(value);
   return Number.isNaN(date) ? null : date - now;
 }

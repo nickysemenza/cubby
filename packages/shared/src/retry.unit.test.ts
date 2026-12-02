@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { retryWithBackoff, sleep } from "./retry";
+import { retryAfterMs, retryWithBackoff, sleep } from "./retry";
 
 describe("retryWithBackoff", () => {
   it("retries until delayFor stops and returns the last success", async () => {
@@ -57,5 +57,17 @@ describe("sleep", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("retryAfterMs", () => {
+  const now = Date.parse("2026-01-01T00:00:00Z");
+
+  it("reads delay-seconds and HTTP-dates and rejects anything else", () => {
+    expect(retryAfterMs("2", now)).toBe(2_000);
+    expect(retryAfterMs("Thu, 01 Jan 2026 00:00:05 GMT", now)).toBe(5_000);
+    expect(retryAfterMs("-40", now)).toBeNull();
+    expect(retryAfterMs("9".repeat(400), now)).toBeNull();
+    expect(retryAfterMs("1.5", now)).toBeNull();
   });
 });
