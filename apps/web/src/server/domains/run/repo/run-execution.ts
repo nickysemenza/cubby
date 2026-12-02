@@ -92,6 +92,7 @@ export const runPassCursor = z.object({
   purpose: z.string(),
   generation: z.number().int().positive(),
   page: z.json().optional(),
+  answerWait: z.object({ pending: z.number(), seconds: z.number() }).optional(),
 });
 export type RunPassCursor = z.infer<typeof runPassCursor>;
 

@@ -90,6 +90,34 @@ describe("fields scope", () => {
     vi.unstubAllGlobals();
   });
 
+  it("pins the outer Ask only when every prepared choice uses Workers AI", () => {
+    const base = {
+      entity: "project",
+      recordId: crypto.randomUUID(),
+      field: "kind",
+      row: {},
+      precedents: [],
+    };
+    const choice = {
+      feature: FIELD_SUGGESTION_FEATURE.feature,
+      promptVersion: "1",
+      model: "@cf/cloudflare/clef",
+      operation: "synthetic",
+      input: {},
+      policy: { outputRevision: "decision-choice.v1" },
+    };
+    expect(fieldAsk.includedRoute?.({ ...base, questions: [choice] })).toBe(
+      "workers_ai",
+    );
+    expect(
+      fieldAsk.includedRoute?.({
+        ...base,
+        questions: [choice, { ...choice, model: "typesafe/jev" }],
+      }),
+    ).toBeNull();
+    expect(fieldAsk.includedRoute?.(base)).toBeNull();
+  });
+
   /** A test kernel whose field Ask answers from `answers` by field. */
   const kernelAnswering = (
     answers: Record<

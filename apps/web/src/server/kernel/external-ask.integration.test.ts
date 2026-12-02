@@ -13,6 +13,7 @@ import {
   evidenceRow,
 } from "./api";
 import {
+  AskUnknownError,
   queueAsk,
   claimExternalAsk,
   renewExternalAsk,
@@ -151,9 +152,27 @@ describe("external Ask lifecycle", () => {
           )
         ).rows,
       ).toEqual([{ state: "queued", sentAt: null, attempts: route ? 1 : 0 }]);
-      const replacement = await claim();
-      expect(replacement?.token).toEqual(expect.any(String));
-      expect(replacement?.token).not.toBe(first.token);
+      const immediate = await claim();
+      expect(immediate === null).toBe(route !== null);
+      await repositoryQueries(ctx.db).execute(
+        sql`UPDATE "Ask" SET "availableAt"=now() WHERE id=${id}::uuid`,
+      );
+      const replacement = immediate ?? (await claim());
+      if (!replacement) throw new Error("Expected replacement claim");
+      expect(replacement.token).not.toBe(first.token);
+      const repriced = await markExternalAskSent(
+        ctx.db,
+        replacement,
+        null,
+      ).then(
+        () => false,
+        (error: unknown) => {
+          if (error instanceof AskUnknownError) return true;
+          throw error;
+        },
+      );
+      expect(repriced).toBe(route !== null);
+      expect(await claim()).toBeNull();
     },
   );
 

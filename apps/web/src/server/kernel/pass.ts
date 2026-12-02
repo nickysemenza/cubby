@@ -343,7 +343,9 @@ export async function runOnePass(
       const claim = passClaim(db, claimed, mode);
       // SAFETY: the cursor column holds the JSON the Pass last returned.
       const cursor = claimed.cursor as Json | null;
-      let wait: { at: string | null; wait: boolean } | undefined;
+      let wait:
+        | { at: string | null; wait: boolean; routine: boolean }
+        | undefined;
       try {
         const result = await withPassPage(
           claim.workClass === "routine",
@@ -397,6 +399,7 @@ export async function runOnePass(
           return repositoryQueries(tx).execute<{
             at: string | null;
             wait: boolean;
+            routine: boolean;
           }>(sql`
         UPDATE "Pass" SET cursor = CASE WHEN "wakeVersion" = ${claimed.wakeVersion} THEN
             CASE WHEN ${keepsPromotion} AND coalesce(cursor ? ${PASS_MEMBER_KEY}, false) AND NOT (${restart})
@@ -406,7 +409,7 @@ export async function runOnePass(
             ELSE cursor END,
           "doneAt" = CASE WHEN "wakeVersion" = ${claimed.wakeVersion} AND ${result.done} AND NOT (${restartPending}) THEN now() ELSE NULL END,
           "availableAt" = CASE WHEN "wakeVersion" = ${claimed.wakeVersion} THEN CASE WHEN ${restart} THEN ${restartAt} ELSE ${nextAt} END ELSE CASE WHEN "waitCause" = ${kernelWaitCause.enum.funding} THEN "availableAt" ELSE least("availableAt", now()) END END,
-          "admittedAt" = CASE WHEN "wakeVersion" = ${claimed.wakeVersion} AND (${result.done} OR ${restart} OR ${result.waitCause === "sweep_turn"}) THEN NULL ELSE "admittedAt" END,
+          "admittedAt" = CASE WHEN ${result.waitCause === "in_flight"} OR "wakeVersion" = ${claimed.wakeVersion} AND (${result.done} OR ${restart} OR ${result.waitCause === "sweep_turn"}) THEN NULL ELSE "admittedAt" END,
           attempts = CASE WHEN ${parked} THEN attempts ELSE 0 END,
           "transientFailures" = 0,
           "claimToken" = NULL, "claimDeadline" = NULL,
@@ -423,7 +426,7 @@ export async function runOnePass(
           }
         WHERE name = ${claimed.name} AND key = ${claimed.key}
         RETURNING ${isoText(sql`"availableAt"`)} AS at, "doneAt" IS NULL AND "availableAt" > now()
-          AND isfinite("availableAt") AS wait`);
+          AND isfinite("availableAt") AS wait, ${result.waitCause === "in_flight" ? passRoutineSql(sql`"Pass"`) : sql`false`} AS routine`);
         };
         const publishPage = result.publish;
         const publish =
@@ -485,7 +488,9 @@ export async function runOnePass(
       }
       // The page's wait is a deadline it set; a delivery's own offer also covers it.
       if (wait?.wait && wait.at) {
-        await wakeAtDeadline(db, new Date(wait.at), "kernel.pass-wait");
+        await wakeAtDeadline(db, new Date(wait.at), "kernel.pass-wait", {
+          routine: wait.routine,
+        });
       }
       return true;
     }),

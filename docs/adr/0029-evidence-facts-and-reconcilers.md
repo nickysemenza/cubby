@@ -712,9 +712,12 @@ keeps completed responses as a replay cache that can be rebuilt from `Answer`.
 The egress and plan objects keep funding admission (ADR 0027).
 
 A lapsed reservation that never reached transport remains queued. A lapsed
-`sent` Ask first recovers any retained Answer. A send pinned to an included
-route for the whole attempt can retry within its attempt budget. An ambiguous
-unpinned send becomes `unknown`.
+`sent` Ask first recovers any retained Answer. A send pinned to Apple device or the Workers AI included allowance
+for the whole attempt retries after exponential backoff within its attempt
+budget, whether the claim expired or transport returned an ambiguous failure.
+Each admitted replay records its route and attempt. An ambiguous
+unpinned send becomes `unknown`. Credit-funded calls require retry pricing.
+A replacement that cannot use its pinned route returns to pricing before transport.
 A receipt that arrives late may settle the unchanged original attempt. Apply
 still checks that its inputs are current.
 
@@ -725,10 +728,15 @@ Settlement makes the Pass due, and a woken discovery Pass must regain
 admission before repeating its page. The discovery pause frees its slot and
 announces the vacancy after commit.
 
-An unknown Ask goes to Agent work when its recorded send was pinned to a
-declared included Apple device, Workers AI or subscriber-credit route for the
-whole attempt, with no paid fallback. A retry that can charge requires a Member hold with one
-estimated price per batch, grouped by Ask producer and usage feature. If Cubby
+While a Run step awaits its Asks, their settlement wakes its Pass. If all pending Asks are held,
+recovery waits for the earliest eligible dependency. Open-ended holds wake on
+settlement. An unchanged runnable population backs off from 15 minutes to six
+hours. Routine answer waits resume outside quiet hours.
+
+Cubby prices metered retries in batches grouped by billing owner, Ask producer
+and usage feature. An eligible batch below $1 receives one automatic
+authorization. A second uncertain outcome waits for provider evidence. A batch
+at or above $1 requires a priced Member hold. If Cubby
 cannot estimate the charge, the gap names the missing price as an Evidence
 wait. An answer to a paid batch rechecks the displayed price and membership,
 and each Decision retains its caller's attribution. The same Ask and

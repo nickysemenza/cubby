@@ -23,8 +23,10 @@ import {
   activateExternalAsk,
   expireAsks,
   markExternalAskSent,
+  settleAskOutcome,
   runQueuedAsks,
 } from "~/server/kernel/ask";
+import { readAskRetryWork } from "~/server/kernel/ask-gap";
 import { claimAsks } from "~/server/kernel/claim";
 import { productionKernel } from "~/server/kernel/kernel";
 
@@ -138,36 +140,83 @@ describe("work admitted by a verified image upload", () => {
     expect(held?.sentAt).toBeNull();
   });
 
-  it("reclaims a lapsed included send and retains one result", async () => {
-    syntheticImageProviders(hash);
-    const id = await upload();
-    const { registry } = await productionKernel();
-    const claims = await claimAsks(ctx.db, [imageProcessAsk], 2);
-    expect(new Set(claims.map((claim) => claim.token)).size).toBe(2);
-    const entry = (await jobs(id)).find((job) => job.kind === "describe_image");
-    const claim = claims.find((candidate) => candidate.id === entry?.askId);
-    if (!claim) throw new Error("Missing description claim");
-    expect(await activateExternalAsk(ctx.db, claim, "kernel")).toBe(true);
-    await markExternalAskSent(ctx.db, claim, "subscriber_credit");
-    await getDb(ctx.db).execute(
-      sql`UPDATE "Ask" SET "claimDeadline" = now() - interval '1 second' WHERE feature = 'image.process'`,
-    );
-    await expireAsks(ctx.db, registry);
-    await drain();
-    await drain();
-    const [settled] = await getDb(ctx.db)
-      .select()
-      .from(ask)
-      .where(eq(ask.id, claim.id));
-    expect(settled).toMatchObject({ state: "answered", attempts: 1 });
-    const analyses = await getDb(ctx.db)
-      .select()
-      .from(aiAnalysis)
-      .where(eq(aiAnalysis.entityId, id));
-    expect(
-      analyses.filter((row) => row.feature === "image-description"),
-    ).toHaveLength(1);
-  });
+  it.each(["apple_device", "subscriber_credit", "openai_credit"] as const)(
+    "requires pricing when a lapsed %s description would spend credit",
+    async (route) => {
+      syntheticImageProviders(hash);
+      const id = await upload();
+      const { registry } = await productionKernel();
+      const claims = await claimAsks(ctx.db, [imageProcessAsk], 2);
+      expect(new Set(claims.map((claim) => claim.token)).size).toBe(2);
+      const entry = (await jobs(id)).find(
+        (job) => job.kind === "describe_image",
+      );
+      const claim = claims.find((candidate) => candidate.id === entry?.askId);
+      if (!claim) throw new Error("Missing description claim");
+      expect(await activateExternalAsk(ctx.db, claim, "kernel")).toBe(true);
+      await markExternalAskSent(ctx.db, claim, route);
+      // Retained sends can carry an old credit pin.
+      await getDb(ctx.db).execute(
+        sql`UPDATE "Ask" SET "includedRoute"=${route} WHERE id=${claim.id}::uuid`,
+      );
+      await getDb(ctx.db).execute(
+        sql`UPDATE "Ask" SET "claimDeadline" = now() - interval '1 second' WHERE feature = 'image.process'`,
+      );
+      await expireAsks(ctx.db, registry);
+      await getDb(ctx.db).execute(
+        sql`UPDATE "Ask" SET "availableAt"=now() WHERE id=${claim.id}::uuid`,
+      );
+      await drain();
+      const [held] = await getDb(ctx.db)
+        .select()
+        .from(ask)
+        .where(eq(ask.id, claim.id));
+      expect(held).toMatchObject({
+        state: "unknown",
+        includedRoute: null,
+        cancelledAt: null,
+        attempts: route === "apple_device" ? 1 : 0,
+      });
+      expect((await jobs(id)).find((job) => job.id === entry?.id)?.state).toBe(
+        "pending",
+      );
+      expect(
+        await getDb(ctx.db)
+          .select()
+          .from(answer)
+          .where(eq(answer.askId, claim.id)),
+      ).toHaveLength(0);
+      const disposition = await readAskRetryWork(ctx.db, registry, undefined);
+      expect(disposition.other).toContainEqual(
+        expect.objectContaining({
+          reconciler: imageProcessAsk.feature,
+          workClass: "evidence_wait",
+          firstGap: expect.stringContaining("retry price"),
+        }),
+      );
+      await settleAskOutcome(
+        ctx.db,
+        registry,
+        held!.inputHash,
+        "retry",
+        "member",
+        true,
+      );
+      await drain();
+      const [settled] = await getDb(ctx.db)
+        .select()
+        .from(ask)
+        .where(eq(ask.id, claim.id));
+      expect(settled).toMatchObject({ state: "answered", attempts: 0 });
+      const analyses = await getDb(ctx.db)
+        .select()
+        .from(aiAnalysis)
+        .where(eq(aiAnalysis.entityId, id));
+      expect(
+        analyses.filter((row) => row.feature === "image-description"),
+      ).toHaveLength(1);
+    },
+  );
   it.skipIf(process.env.CUBBY_IMAGE_THROUGHPUT !== "1")(
     "measures synthetic identification throughput and publication latency",
     async () => {

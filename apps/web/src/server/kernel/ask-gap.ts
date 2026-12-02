@@ -16,10 +16,9 @@ import {
 } from "~/server/kernel/ask-rejection";
 import { isoText } from "~/server/kernel/sql-time";
 
-import { isIncludedAskRoute } from "./define";
 import { hashCanonical } from "./keys";
 import type { KernelRegistry } from "./registry";
-import { ASK, RECORD_WAITER } from "./vocab";
+import { noCostAskRoute, ASK, RECORD_WAITER } from "./vocab";
 
 export const ASK_OUTCOME_FIELD = "outcome";
 export const askOutcomes = ["retry", "abandoned"] as const;
@@ -200,7 +199,9 @@ export async function unknownAskRetry(db: Database, inputHash: string) {
   `);
   const [row] = result.rows;
   if (!row) return null;
-  return isIncludedAskRoute(row.includedRoute) ? "included" : "priced_batch";
+  return noCostAskRoute(row.includedRoute) !== null
+    ? "included"
+    : "priced_batch";
 }
 
 /** The active Asks behind each quoted batch. No request or payment is sent on read. */
@@ -269,7 +270,7 @@ export async function readAskRetryWork(
     ORDER BY since, a."inputHash"`);
   const candidates = rows.rows.map((row) => {
     const declaration = registry.asks.get(row.feature);
-    const included = isIncludedAskRoute(row.includedRoute);
+    const included = noCostAskRoute(row.includedRoute) !== null;
     return {
       ...row,
       label: declaration?.label ?? row.feature,

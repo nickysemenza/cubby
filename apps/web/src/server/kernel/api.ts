@@ -477,7 +477,12 @@ export {
   settleExternalAsk,
   type ExternalAskClaim,
 } from "./ask";
-export { awaitRunAsks, cancelRunAsks, retryRunAsks } from "./requesters";
+export {
+  awaitRunAsks,
+  cancelRunAsks,
+  retryRunAsks,
+  runAnswerRecovery,
+} from "./requesters";
 export { releaseFundingWaits } from "./claim";
 
 export { defineReadIndex } from "./define";

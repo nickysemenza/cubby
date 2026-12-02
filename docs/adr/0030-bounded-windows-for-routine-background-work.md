@@ -12,6 +12,8 @@ directly dirtied scopes and required Asks can finish overnight. A member import 
 its admission through discovery, booking and finalization. Snapshot rebuilds, deriving
 Needs you items, import-completion Sweeps, new history selections and mailbox
 censuses are independent starts. Their first claim waits until morning.
+A routine Run that parks waiting for its Asks releases its admission. Settlement
+or recovery can resume that checkpoint at 07:00 Pacific.
 
 Idle nights need no database wake. Funding resets, provider deadlines and live claims
 have explicit deadlines. A condition only its writer can change parks until that writer

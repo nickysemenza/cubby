@@ -479,9 +479,52 @@ export async function historyDayUsage(db: Database, day: string) {
   return result.rows[0]!.n;
 }
 
-export async function historyTransaction(db: Database, occurrenceId: string) {
-  const result = await repositoryQueries(db).execute<{ id: string }>(sql`
-    SELECT "entityId" AS id FROM "RecordKey" WHERE "scopeKind"='bankEvent' AND "scopeKey"=${occurrenceId}
-    AND entity=${"financialTransaction"} AND minted AND "mergedAt" IS NULL AND "rejectedAt" IS NULL`);
-  return result.rows[0]?.id;
+/** A retained source reservation survives deletion, merge and replay. Only
+ * newly minted transactions can owe spending work to their selection. */
+export async function historyBooking(db: Database, occurrenceId: string) {
+  const result = await repositoryQueries(db).execute<{
+    charge: string | null;
+  }>(sql`
+    SELECT CASE WHEN k.minted AND k."mergedAt" IS NULL AND k."rejectedAt" IS NULL
+      AND (s."scopeKey" IS NULL OR s."firstGap"=${FUNDED_STATEMENT_SPENDING})
+      THEN k."entityId" END AS charge
+    FROM "SourceOccurrence" o LEFT JOIN "RecordKey" k ON k."scopeKind"='bankEvent'
+      AND k."scopeKey"=o.id::text AND k.entity=${"financialTransaction"}
+    LEFT JOIN "ScopeState" s ON s."scopeKind"='purchaseEvent' AND s."scopeKey"=k."entityId"::text
+    WHERE o.id=${occurrenceId}::uuid AND (o."acceptedTransactionId" IS NOT NULL OR k."entityId" IS NOT NULL)`);
+  return result.rows[0];
+}
+
+/** Return an interrupted selection to the exact retained occurrence. Its
+ * earlier forward cursor and unrelated failure receipts remain in force. */
+export async function resumeInterruptedHistory(db: Database) {
+  await repositoryQueries(db).execute(sql`
+    WITH interrupted AS (
+      SELECT p.key, candidate.id, candidate.error
+      FROM "Pass" p CROSS JOIN LATERAL (
+        SELECT f.key AS id, f.value AS error FROM jsonb_each_text(p.cursor->'failed') f
+        JOIN "SourceOccurrence" o ON o.id = CASE WHEN pg_input_is_valid(f.key, ${"uuid"}) THEN f.key::uuid END AND ${notDeleted("o")}
+        JOIN "Ask" a ON a."inputHash" = split_part(f.value, ' ', 5)
+        JOIN "AskScope" s ON s."askId" = a.id AND s."scopeKind" = ${"pass"}
+          AND s."scopeKey" = p.name || ':' || p.key
+        JOIN LATERAL (SELECT d.kind, d.value FROM "Decision" d WHERE d.subject = 'bank:' || f.key
+          AND d.channel = ${"assignment"} AND d.slot = ${"accept"} ORDER BY d.at DESC, d.id DESC LIMIT 1) accepted
+          ON accepted.kind = ${"set"} AND accepted.value->>'selection' = p.key
+          AND accepted.value->>'observationId' = o."currentObservationId"::text
+        WHERE f.value IN ('The ' || a.feature || ' call for ' || a."inputHash" || ' went out and its outcome is unknown.',
+          'The ' || a.feature || ' call for ' || a."inputHash" || ' went out and its outcome is unknown; it is not sent again automatically.')
+          AND o.disposition = ${"open"} AND o."withdrawnAt" IS NULL AND o."supersededByOccurrenceId" IS NULL
+          AND o."replacementObservationId" IS NULL AND o."acceptedTransactionId" IS NULL
+          AND NOT EXISTS (SELECT FROM "RecordKey" k WHERE k."scopeKind"='bankEvent' AND k."scopeKey"=f.key AND k.entity=${"financialTransaction"})
+        ORDER BY f.key LIMIT 1
+      ) candidate
+      WHERE p.name = ${CLASSIFY_HISTORY} AND p.cursor ? ${"failed"} AND p.cursor->>'active' IS NULL
+        AND p."cancelledAt" IS NULL AND p."claimToken" IS NULL
+      FOR UPDATE OF p SKIP LOCKED
+    )
+    UPDATE "Pass" p SET cursor = (CASE WHEN p.cursor->>'stoppedError' = 'Selection stopped after five consecutive row failures: ' || i.error
+        THEN p.cursor - 'stoppedError' ELSE p.cursor END - 'evidenceWait')
+        || jsonb_build_object('active', i.id, 'failed', (p.cursor->'failed') - i.id, 'consecutiveFailures', 0),
+      "doneAt" = NULL, "waitCause" = NULL, "availableAt" = now(), "wakeVersion" = p."wakeVersion" + 1
+    FROM interrupted i WHERE p.name = ${CLASSIFY_HISTORY} AND p.key = i.key`);
 }

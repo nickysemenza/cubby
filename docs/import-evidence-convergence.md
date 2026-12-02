@@ -1261,7 +1261,9 @@ cross-source subset, and `otherSourceBeyond3Days` flags cross-source neighbors
 four to seven days away, including transactions owned by a different source by
 accepted link or live bank record key. The ledger comparison uses its transaction
 date, falling back to its posting date. These flags can overlap. Flagged heads are excluded
-from plain new bookings. A failed reconciliation appears with its occurrence and
+from plain new bookings. An uncertain hosted send keeps the selected occurrence
+active. Its Ask names that occurrence for retry pricing and wakes the selection
+when its outcome settles. A failed reconciliation appears with its occurrence and
 error in Background Work. The selection advances and the member can retry that
 occurrence by repeating the selector. Five consecutive row failures stop the
 selection. Background Work identifies each unprocessed occurrence with the

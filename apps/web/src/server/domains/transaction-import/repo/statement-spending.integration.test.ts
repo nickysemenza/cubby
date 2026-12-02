@@ -89,7 +89,8 @@ import {
   resolveForRead,
 } from "~/server/kernel/api";
 import { append, evidenceRow } from "~/server/kernel/api";
-import { runQueuedAsks } from "~/server/kernel/ask";
+import { expireAsks, runQueuedAsks } from "~/server/kernel/ask";
+import { readAskRetryWork } from "~/server/kernel/ask-gap";
 import { askEnvelope, inputHashOf } from "~/server/kernel/envelope";
 import { productionKernel } from "~/server/kernel/kernel";
 import { runOnePass } from "~/server/kernel/pass";
@@ -97,7 +98,11 @@ import { createReads, KeyLedger } from "~/server/kernel/reads";
 import { updateThroughKernel } from "~/server/testing/entity-kernel";
 
 import { recordSourceTransactionRecords } from "./source-transaction-record";
-import { acceptStatementHistory, CLASSIFY_HISTORY } from "./statement-history";
+import {
+  acceptStatementHistory,
+  CLASSIFY_HISTORY,
+  resumeInterruptedHistory,
+} from "./statement-history";
 
 // Failure modes: a clean accept writes only settlement evidence; a matched
 // charge disappears before its spending is booked; unchanged re-import skips
@@ -820,6 +825,161 @@ describe("statement spending review and re-import", () => {
         model: "synthetic",
       },
     });
+  it("continues the interrupted selection on its late Answer, retaining an unrelated failure and a duplicate decision", async ({
+    onTestFinished,
+  }) => {
+    const history = await retainedHistory("interrupted", 2);
+    const { registry } = await productionKernel();
+    const q = getDb(ctx.db);
+    let release!: () => void;
+    const transport = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const response = {
+      output: {
+        value: { kind: "purchase", counterparty: "business" },
+        model: "synthetic",
+      },
+    };
+    const call = answerHistory().mockImplementationOnce(async () => {
+      await transport;
+      return response;
+    });
+    onTestFinished(() => {
+      release();
+      call.mockRestore();
+    });
+    expect(await history.accept()).toMatchObject({ accepted: 2 });
+    const firstPage = history.page();
+    await vi.waitFor(() => expect(call).toHaveBeenCalledTimes(1));
+    const [sent] = await q
+      .select()
+      .from(ask)
+      .where(eq(ask.feature, statementAsks.historyAsk.feature));
+    const pass = async () =>
+      (
+        await q
+          .select()
+          .from(kernelPass)
+          .where(eq(kernelPass.name, CLASSIFY_HISTORY))
+      )[0]!;
+    const active = (await pass()).cursor;
+    const first = [...history.rows].sort((a, b) =>
+      a.id.localeCompare(b.id),
+    )[0]!;
+    expect(active).toMatchObject({ active: first.id, used: 1 });
+    await q.execute(
+      sql`UPDATE "Ask" SET "claimDeadline"=now() - interval '1 hour' WHERE id=${sent!.id}::uuid`,
+    );
+    await expireAsks(ctx.db, registry);
+    await q.execute(
+      sql`UPDATE "Pass" SET "claimDeadline"=now() - interval '1 hour' WHERE name=${CLASSIFY_HISTORY}`,
+    );
+    expect(await history.page()).toBe(true);
+    expect(await history.page()).toBe(false);
+    expect((await pass()).cursor).toMatchObject({ active: first.id, used: 1 });
+    expect(
+      (
+        await q.execute<{
+          found: number;
+        }>(sql`SELECT 1 AS found FROM "AskScope" WHERE "askId"=${sent!.id}::uuid AND "scopeKind"=${"record"}
+      AND "scopeKey"=${"sourceOccurrence:" + first.id} AND "cancelledAt" IS NULL`)
+      ).rows,
+    ).toHaveLength(1);
+    expect(
+      (await readAskRetryWork(ctx.db, registry, undefined)).other,
+    ).toContainEqual(
+      expect.objectContaining({
+        entity: "sourceOccurrence",
+        shortcode: first.shortcode,
+        workClass: "evidence_wait",
+      }),
+    );
+    // The old host advanced past the uncertain send and finished its selection.
+    const unrelated = crypto.randomUUID();
+    const failed = {
+      [first.id]: `The ${sent!.feature} call for ${sent!.inputHash} went out and its outcome is unknown; it is not sent again automatically.`,
+      [unrelated]: "Synthetic unrelated failure",
+    };
+    await q.execute(sql`UPDATE "Pass" SET "doneAt"=now(), cursor=cursor || jsonb_build_object('active', null,
+      'drained', ${first.id}::text, 'failed', ${JSON.stringify(failed)}::jsonb) WHERE name=${CLASSIFY_HISTORY}`);
+    await resumeInterruptedHistory(ctx.db);
+    expect((await pass()).cursor).toMatchObject({
+      active: first.id,
+      failed: { [unrelated]: failed[unrelated] },
+    });
+    expect(await history.page()).toBe(true);
+    expect(await history.page()).toBe(false);
+    const other = history.rows.find((row) => row.id !== first.id)!;
+    const [observation] = await q
+      .select()
+      .from(sourceTransactionRecord)
+      .where(eq(sourceTransactionRecord.occurrenceId, other.id));
+    await createRepoIdentity(ctx, "financialTransaction", {
+      accountId: history.setup.account.output.id,
+      amount: Math.abs(Number(observation!.providerAmount)) / 100,
+      kind: "purchase",
+      status: "posted",
+      transactionDate: "2026-05-04",
+      postedDate: "2026-05-04",
+      merchant: "Synthetic Orchard",
+    });
+    await decide(ctx.db, ctx.actor, [
+      {
+        channel: "assignment",
+        kind: "set",
+        subject: `bank:${other.id}`,
+        field: "kind",
+        value: "purchase",
+      },
+    ]);
+    release();
+    await firstPage;
+    while (await history.page()) {
+      /* reach the genuine duplicate decision */
+    }
+    expect((await pass()).cursor).toMatchObject({
+      active: null,
+      used: 2,
+      evidenceWait: true,
+      failed: { [unrelated]: failed[unrelated] },
+    });
+    const [duplicate] = await reconcileNow(ctx.db, [
+      { kind: "bankEvent", key: other.id },
+    ]);
+    expect(
+      duplicate!.gaps
+        .flatMap((gap) => gap.actions)
+        .map((action) => action?.kind),
+    ).toContain("same");
+    expect(call).toHaveBeenCalledTimes(1);
+    expect((await ledgerRows()).transactions).toHaveLength(2); // Existing candidate and one new booking.
+  });
+
+  it("keeps a returned ambiguous history call on its active occurrence", async ({
+    onTestFinished,
+  }) => {
+    const history = await retainedHistory("ambiguous");
+    const call = answerHistory().mockRejectedValueOnce(
+      new Error("Synthetic interrupted transport"),
+    );
+    onTestFinished(() => call.mockRestore());
+    await history.accept();
+    while (await history.page()) {
+      /* settle the wake racing the initial return */
+    }
+    const [pass] = await getDb(ctx.db)
+      .select()
+      .from(kernelPass)
+      .where(eq(kernelPass.name, CLASSIFY_HISTORY));
+    expect(pass?.cursor).toMatchObject({
+      active: history.rows[0]!.id,
+      used: 1,
+    });
+    expect(pass?.doneAt).toBeNull();
+    expect(call).toHaveBeenCalledTimes(1);
+    expect((await ledgerRows()).transactions).toHaveLength(0);
+  });
   it("paces new history rows during daylight and stops filing classifications when funding is spent", async () => {
     const history = await retainedHistory("pacing", 2);
     const clock = Symbol.for("cubby.test.admission-clock-offset");
