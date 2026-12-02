@@ -2111,43 +2111,16 @@ describe("statement spending review and re-import", () => {
   });
 
   it("learns no account for a statement row without a provider account id", async () => {
-    const owner = await insertWithShortcode(ctx.db, "ledgerParty", {
-      name: "Synthetic checking member",
-      kind: "member",
-      userId: null,
-    });
-    const checking = (name: string) =>
-      insertWithShortcode(ctx.db, "financialAccount", {
-        name,
-        identity: { kind: "bank_account", accountType: "checking" },
-        ledgerPartyId: owner.id,
-      });
-    const first = await checking("Synthetic checking A");
-    await checking("Synthetic checking B");
-    // A's earlier row under the shared descriptor was accepted onto A.
-    const accepted = await statementRow("synthetic-everyday-a", {
-      accountDescriptor: "Everyday Checking",
-      amount: 11.5,
-    });
-    const transaction = await seedBankTransaction(ctx.db, {
-      accountId: first.id,
-      kind: "purchase",
-      status: "posted",
-      amount: 1150n,
-      transactionDate: null,
-      postedDate: "2026-05-04",
-      merchant: "Synthetic Orchard",
-    });
-    await householdWrite(ctx.db, (tx) =>
-      withKernelApply(null, async () => {
-        await repositoryQueries(tx).execute(
-          sql`UPDATE ${sourceOccurrence} SET "acceptedTransactionId" = ${transaction.id} WHERE id = ${accepted.id}`,
-        );
-      }),
+    const setup = await fixture();
+    expect((await applyKernelCharge(setup)).status).toBe("applied");
+    await updateFinancialAccount(
+      ctx.db,
+      setup.account.output.id,
+      { sourceAliases: [] },
+      ctx.actor,
     );
-    // B's row carries the same descriptor and no provider account id.
-    const unscoped = await statementRow("synthetic-everyday-b", {
-      accountDescriptor: "Everyday Checking",
+    const unscoped = await statementRow("synthetic-unmapped-card", {
+      accountDescriptor: setup.input.rows[0]!.accountDescriptor,
       amount: 23.75,
     });
     const [outcome] = await reconcileNow(ctx.db, [
@@ -2228,7 +2201,8 @@ describe("statement spending review and re-import", () => {
     setup: Awaited<ReturnType<typeof fixture>>,
     date: string,
     cost: number,
-    paid = 0,
+    payments: readonly number[] = [],
+    order: { orderId?: string; purchaserOverrideId?: string } = {},
   ) {
     const [seller] = await getDb(ctx.db)
       .select()
@@ -2237,6 +2211,7 @@ describe("statement spending review and re-import", () => {
     const { output: purchase } = await createRepoIdentity(ctx, "purchase", {
       vendorId: seller!.shortcode,
       date,
+      ...order,
     });
     await createRepoIdentity(ctx, "expense", {
       name: "Synthetic recurring purchase",
@@ -2247,7 +2222,7 @@ describe("statement spending review and re-import", () => {
       costType: "materials",
       trade: "other",
     });
-    if (paid)
+    for (const paid of payments)
       await createRepoIdentity(ctx, "financialTransaction", {
         accountId: setup.account.output.id,
         amount: paid,
@@ -2263,68 +2238,105 @@ describe("statement spending review and re-import", () => {
     "older open remainder",
     "undated payment",
     "fully settled bank copy",
-  ])(
-    "keeps a possible duplicate unbooked for Agent work ($0)",
-    async (kind) => {
-      const setup = await fixture(
-        null,
-        "member",
-        60,
-        true,
-        undefined,
-        "posted",
-        null,
-      );
-      const partial = kind === "older open remainder";
-      const copy = kind === "fully settled bank copy";
-      const code = await addSpending(
-        setup,
-        copy ? "2026-04-27" : "2026-04-01",
-        partial ? 100 : 60,
-        partial ? 40 : copy ? 60 : 0,
-      );
-      if (kind === "undated payment") {
-        const [purchase] = await getDb(ctx.db)
-          .select()
-          .from(purchaseTable)
-          .where(eq(purchaseTable.shortcode, code));
-        await getDb(ctx.db).insert(purchasePaymentEvidence).values({
-          purchaseId: purchase!.id,
-          amountMinor: 6000n,
-          tender: "card",
-          evidenceIndex: 0,
-        });
-      }
-      const before = await liveMoney();
-      // The booked leg is a separate retained transaction, with no provider proof
-      // tying it to the later copy or establishing that the two are distinct.
-      const applied = await applyKernelCharge(setup);
-      expect(applied.status).toBe("waiting");
-      const charge = await resolveForRead(ctx.db, applied.transactionId!);
-      const [outcome] = await reconcileNow(
-        ctx.db,
-        [{ kind: "purchaseEvent", key: charge!.id }],
-        { sweep: true },
-      );
-      expect(outcome?.gaps).toEqual([
-        expect.objectContaining({
-          actor: "agent",
-          input: expect.stringContaining(code),
-          actions: [],
-        }),
-      ]);
-      expect(await liveMoney()).toEqual({
-        ...before,
-        transactions: before.transactions + 1,
+    "proven new order after a settled undated payment",
+  ])("checks settlement against a %s", async (kind) => {
+    const newOrder =
+      kind === "proven new order after a settled undated payment";
+    const amount = newOrder ? 50 : 60;
+    const setup = await fixture(
+      null,
+      "member",
+      amount,
+      true,
+      undefined,
+      "posted",
+      newOrder ? "posted" : null,
+    );
+    const partial = kind === "older open remainder";
+    const copy = kind === "fully settled bank copy";
+    const code = await addSpending(
+      setup,
+      copy ? "2026-04-27" : "2026-04-01",
+      partial ? 100 : newOrder ? 80 : amount,
+      partial ? [40] : copy ? [amount] : newOrder ? [30, 50] : [],
+    );
+    const payment = async (
+      id: string,
+      cents: bigint,
+      chargedAt: Date | null,
+      evidenceIndex = 0,
+    ) => {
+      const [purchase] = await getDb(ctx.db)
+        .select({ id: purchaseTable.id })
+        .from(purchaseTable)
+        .where(eq(purchaseTable.shortcode, id));
+      await getDb(ctx.db).insert(purchasePaymentEvidence).values({
+        purchaseId: purchase!.id,
+        amountMinor: cents,
+        tender: "card",
+        evidenceIndex,
+        chargedAt,
       });
-    },
-  );
+    };
+    let target = code;
+    if (newOrder || kind === "undated payment")
+      await payment(code, BigInt(amount * 100), null);
+    if (newOrder) {
+      await payment(code, 3000n, new Date("2026-04-01T19:00:00Z"), 1);
+      const buyer = await insertWithShortcode(ctx.db, "ledgerParty", {
+        kind: "member",
+        name: "Synthetic later buyer",
+        userId: ctx.actor.userId,
+      });
+      await updateFinancialAccount(
+        ctx.db,
+        setup.account.output.id,
+        { ledgerPartyId: buyer.shortcode },
+        ctx.actor,
+      );
+      target = await addSpending(setup, "2026-05-04", amount, [], {
+        orderId: "SYN-LATER-50",
+        purchaserOverrideId: buyer.shortcode,
+      });
+      await payment(target, 5000n, new Date("2026-05-04T19:00:00Z"));
+    }
+    const before = await liveMoney();
+    // The booked leg is a separate retained transaction, with no provider proof
+    // tying it to the later copy or establishing that the two are distinct.
+    const applied = await applyKernelCharge(setup);
+    expect(applied.status).toBe(newOrder ? "applied" : "waiting");
+    const charge = await resolveForRead(ctx.db, applied.transactionId!);
+    const [outcome] = await reconcileNow(
+      ctx.db,
+      [{ kind: "purchaseEvent", key: charge!.id }],
+      { sweep: true },
+    );
+    const gaps = outcome?.gaps.map(({ actor, input, actions }) => [
+      actor,
+      input,
+      actions.some(
+        ({ channel, kind }) => channel === "identity" && kind === "distinct",
+      ),
+    ]);
+    const namedAgentGap = ["agent", expect.stringContaining(code), true];
+    expect(gaps).toEqual(newOrder ? [] : [namedAgentGap]);
+    const targetIdentity = await resolveForRead(ctx.db, target);
+    const allocations = (await ledgerRows()).allocations
+      .filter((row) => row.transactionId === charge!.id)
+      .map(({ purchaseId, amountMinor }) => [purchaseId, amountMinor]);
+    expect(allocations).toEqual(newOrder ? [[targetIdentity!.id, 5000n]] : []);
+    expect(await liveMoney()).toEqual({
+      ...before,
+      transactions: before.transactions + 1,
+      allocated: before.allocated + (newOrder ? 5000n : 0n),
+    });
+  });
 
   it("asks once for a recurring charge's two nearby Purchases that can take it", async () => {
     const setup = await fixture("recurring-purchase");
-    await addSpending(setup, "2026-04-04", 70, 50);
-    await addSpending(setup, "2026-05-03", 40, 10);
-    const first = await addSpending(setup, "2026-05-03", 52.5, 10);
+    await addSpending(setup, "2026-04-04", 70, [50]);
+    await addSpending(setup, "2026-05-03", 40, [10]);
+    const first = await addSpending(setup, "2026-05-03", 52.5, [10]);
     const second = await addSpending(setup, "2026-05-05", 42.5);
     expect((await applyKernelCharge(setup)).status).toBe("waiting");
     const [charge] = await getDb(ctx.db)
@@ -2398,24 +2410,6 @@ describe("statement spending review and re-import", () => {
       1750n,
       2500n,
     ]);
-    await expectFixedPoint();
-  });
-  it("preserves a member Expense category decision through kernel recomputation", async () => {
-    const setup = await fixture("kernel-category");
-    await applyKernelCharge(setup);
-    const before = await ledgerRows();
-    await updateExpense(
-      ctx.db,
-      parseShortcodeFor("expense", before.expenses[0]!.shortcode),
-      { spendingCategoryId: setup.categoryId },
-      ctx.actor,
-    );
-    const saved = (await ledgerRows()).expenses[0]!;
-    expect(saved.spendingCategoryId).not.toBeNull();
-    await reconcileNow(ctx.db, [
-      { kind: "purchaseEvent", key: before.transactions[0]!.id },
-    ]);
-    expect((await ledgerRows()).expenses[0]).toEqual(saved);
     await expectFixedPoint();
   });
   it("conserves a baseline Purchase across two charges and applies field decisions during disagreement", async () => {

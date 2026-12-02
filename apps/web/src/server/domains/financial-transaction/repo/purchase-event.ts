@@ -2035,6 +2035,26 @@ export function createPurchaseEvent({
       );
       const candidateDecision = (id: string) =>
         c.decision("identity", identitySubject, recordSubject("purchase", id));
+      const withinCopyWindow = (id: string, purchaseDate: string | null) => {
+        const settled = input.transactions.find((row) => row.id === id);
+        const day =
+          settled?.transactionDate ?? settled?.postedDate ?? purchaseDate;
+        return (
+          !day ||
+          Math.abs(plainDateDaysBetween(day, date)) <= PURCHASE_CANDIDATE_DAYS
+        );
+      };
+      const identityActions = (
+        candidate: { id: string; shortcode: string },
+        kinds: readonly ("same" | "distinct")[],
+      ): KernelGapAction[] =>
+        kinds.map((kind) => ({
+          channel: "identity",
+          kind,
+          subject: identitySubject,
+          field: recordSubject("purchase", candidate.id),
+          label: `${kind === "same" ? "Same" : "Distinct"} Purchase: ${candidate.shortcode}`,
+        }));
       const candidates = input.purchases
         .flatMap((row) => {
           if (row.deletedAt || row.id === existingPurchaseId) return [];
@@ -2058,6 +2078,7 @@ export function createPurchaseEvent({
               (leg) =>
                 leg.transactionId !== transaction.id &&
                 leg.transactionAmountMinor === transaction.amount &&
+                withinCopyWindow(leg.transactionId, row.date) &&
                 !distinctBankEvents(
                   input.sourcesByTransaction.get(transaction.id) ?? [],
                   input.sourcesByTransaction.get(leg.transactionId) ?? [],
@@ -2080,7 +2101,8 @@ export function createPurchaseEvent({
               decision,
               remaining,
               fits,
-              hardBlock: uncertainCopy || (undatedPayment && !fits),
+              hardBlock:
+                uncertainCopy || (undatedPayment && !fits && remaining !== 0n),
             },
           ];
         })
@@ -2214,14 +2236,8 @@ export function createPurchaseEvent({
             "whether this charge and the candidate Purchase are the same or distinct",
             {
               holdKind: "duplicate",
-              actions: unresolved.flatMap<KernelGapAction>((candidate) =>
-                (["same", "distinct"] as const).map((kind) => ({
-                  channel: "identity",
-                  kind,
-                  subject: identitySubject,
-                  field: recordSubject("purchase", candidate.id),
-                  label: `${kind === "same" ? "Same" : "Distinct"} Purchase: ${candidate.shortcode}`,
-                })),
+              actions: unresolved.flatMap((candidate) =>
+                identityActions(candidate, ["same", "distinct"]),
               ),
               cohort: JSON.stringify([vendorRow.shortcode, account.shortcode]),
             },
@@ -2237,6 +2253,12 @@ export function createPurchaseEvent({
         } else {
           c.gap.agent(
             `whether this charge duplicates spending on ${purchaseLabel}`,
+            {
+              actions: identityActions(
+                evidence,
+                evidence.fits ? ["same", "distinct"] : ["distinct"],
+              ),
+            },
           );
         }
         retained(c);

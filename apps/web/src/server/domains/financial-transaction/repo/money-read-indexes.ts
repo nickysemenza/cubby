@@ -213,14 +213,45 @@ export const purchasesForCharge = (
   }[],
   window: number,
 ) => sql`
-  SELECT wanted.key, p.id FROM jsonb_to_recordset(${JSON.stringify(requests)}::jsonb)
-    AS wanted(key text,vendor uuid,amount bigint,day date,refund boolean)
+  WITH wanted AS MATERIALIZED (
+    SELECT * FROM jsonb_to_recordset(${JSON.stringify(requests)}::jsonb)
+      AS request(key text,vendor uuid,amount bigint,day date,refund boolean)
+  ), remainders AS MATERIALIZED (
+    SELECT p.id, p."vendorId", ${openRemainder(sql`p.id`)} AS remaining
+    FROM "Purchase" p JOIN (SELECT DISTINCT vendor FROM wanted WHERE amount > 0) sellers
+      ON sellers.vendor=p."vendorId" AND ${notDeleted("p")}
+  )
+  SELECT wanted.key, p.id FROM wanted
   JOIN "Purchase" p ON p."vendorId"=wanted.vendor AND ${notDeleted("p")}
   WHERE p.date BETWEEN wanted.day - ${window}::int AND wanted.day + (CASE WHEN wanted.refund THEN 0 ELSE ${window}::int END)
-     OR (wanted.amount>0 AND ${openRemainder(sql`p.id`)} >= wanted.amount)`;
+  UNION
+  SELECT wanted.key, r.id FROM wanted JOIN remainders r
+    ON r."vendorId"=wanted.vendor AND wanted.amount>0 AND r.remaining>=wanted.amount`;
 
 // One amount band per read; a remainder can admit charges in its band and
 // smaller bands. The prepared query still uses the exact requested amount.
+const remainderColumns = new Map(
+  Object.entries({
+    [getTableName(purchase)]: ["vendorId", "deletedAt"],
+    [getTableName(expense)]: [
+      "purchaseId",
+      "cost",
+      "lineKind",
+      "future",
+      "economicRole",
+      "bookingTransactionCode",
+      "deletedAt",
+    ],
+    [getTableName(financialTransactionAllocation)]: [
+      "purchaseId",
+      "transactionId",
+      "amountMinor",
+      "deletedAt",
+    ],
+    [getTableName(financialTransaction)]: ["kind"],
+  }),
+);
+
 export const purchaseRemainderBands = defineReadIndex(purchase, {
   name: "purchase.openRemainderBand",
   values: () => [],
@@ -233,14 +264,26 @@ export const purchaseRemainderBands = defineReadIndex(purchase, {
       financialTransaction,
     ],
     async load(db, changes) {
-      const parents = changes.flatMap(({ table, id, before, after }) =>
+      const relevant = changes.filter(({ table, before, after }) =>
+        remainderColumns
+          .get(table)
+          ?.some(
+            (column) =>
+              !before ||
+              !after ||
+              !Object.hasOwn(before, column) ||
+              !Object.hasOwn(after, column) ||
+              before[column] !== after[column],
+          ),
+      );
+      const parents = relevant.flatMap(({ table, id, before, after }) =>
         table === getTableName(purchase)
           ? [id]
           : [before?.purchaseId, after?.purchaseId].filter(
               (id): id is string => typeof id === "string",
             ),
       );
-      const transactions = changes
+      const transactions = relevant
         .filter(
           ({ table, before, after }) =>
             table === getTableName(financialTransaction) &&
@@ -250,7 +293,7 @@ export const purchaseRemainderBands = defineReadIndex(purchase, {
         )
         .map(({ id }) => id);
       if (!parents.length && !transactions.length) return [];
-      const vendors = changes.flatMap(({ table, id, before, after }) =>
+      const vendors = relevant.flatMap(({ table, id, before, after }) =>
         table === getTableName(purchase)
           ? [before?.vendorId, after?.vendorId].flatMap((vendor) =>
               typeof vendor === "string" ? [{ id, vendor }] : [],

@@ -107,19 +107,17 @@ aggregate through reconciliation, preserving truthful totals and attribution.
 Neither a second source nor the payment's funding leg books the spending again.
 
 Preserve each source's original dates, names, amounts and identifiers. Posting
-can change transaction observations; the two sides of a transfer can retain
-different dates and descriptions permanently. Prefer provider identity links
-when available. An accepted bank record keeps its financial account, and an
-accepted booking keeps its Vendor. A conflicting standing alias or an explicit
-identity decision can change that outcome.
+can change observations. A transfer's two sides can retain different dates and
+descriptions. Prefer provider identity links when available. Accepted bank
+records keep their accounts and accepted bookings keep their Vendors. A moved
+standing alias asks once per cohort when both accounts are live.
 
 Review considers nearby same-Vendor Purchases within 14 days, exact retained
-payments within three days, exact undated payments, and older partially paid
-Purchases whose priced remainder can cover the charge. The member chooses
-between multiple fitting Purchases. A single plausible Purchase, a manual
-charge without statement evidence, or a fully settled Purchase that may
-carry a copy of the same bank event stays visible as Agent work. A bank
-posting wait requires a statement that explicitly reports a pending charge.
+payments within three days, exact undated payments on open Purchases, and
+older partially paid Purchases whose priced remainder covers the charge. The
+member chooses between multiple fitting Purchases. Single plausible matches,
+manual charges with a candidate, and possible copies of nearby settled charges
+go to Agent work. A posting wait requires explicit pending statement evidence.
 
 Automatically apply uniquely supported matches, booking and itemized
 replacement when identity, attribution and money reconcile under the writer's
