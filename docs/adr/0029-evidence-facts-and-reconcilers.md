@@ -476,7 +476,10 @@ timeout, including for locked fallback runs, so contention is a retryable lock
 wait rather than a terminated session. A nested writer that already holds the
 gate retains the outer transaction's timeouts and does not reset its budget;
 inside a transaction whose first statement took the gate, its entry issues no
-statement.
+statement. An expired write transaction surfaces as a typed retryable timeout.
+A connection lost through the proxy can hide the server's timeout code. The
+write response reports its uncertain outcome and preserves the operation ID
+for the caller's retry.
 
 A locked background fallback tries the gate without waiting before it reads
 inside the transaction. Busy admission is not a conflict. It releases that

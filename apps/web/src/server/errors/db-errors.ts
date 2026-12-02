@@ -13,7 +13,11 @@
 
 import { z } from "zod";
 
-import { type AppError, createAppError } from "./app-error";
+import {
+  type AppError,
+  appErrorFromUnknown,
+  createAppError,
+} from "./app-error";
 
 const unparsedDatabaseErrorSchema = z.unknown();
 const databaseErrorNodeSchema = z
@@ -98,6 +102,32 @@ export function isTransientConnectionError(
   )
     return true;
   return isDroppedConnection(error);
+}
+
+/** Transaction or idle-in-transaction expiry terminates the database session. */
+export function isTransactionTimeout(error: UnparsedDatabaseError): boolean {
+  const code = findPgError(error)?.code;
+  return code === "25P04" || code === "25P03";
+}
+
+/** Proxy connection errors can hide the server's fatal SQLSTATE. */
+export function translateDatabaseWriteFailure(
+  error: UnparsedDatabaseError,
+): AppError | null {
+  if (appErrorFromUnknown(error)) return null;
+  if (isTransactionTimeout(error) || findPgError(error)?.code === "55P03")
+    return createAppError(
+      "DATABASE_WRITE_BUSY",
+      "The database write timed out. Try again in a moment.",
+      error,
+    );
+  if (isTransientConnectionError(error))
+    return createAppError(
+      "DATABASE_WRITE_BUSY",
+      "The database could not confirm the write. Check its outcome before retrying, and reuse the operation ID if supplied.",
+      error,
+    );
+  return null;
 }
 
 /** "EntityExternalId" -> "entity external id" for prose. */

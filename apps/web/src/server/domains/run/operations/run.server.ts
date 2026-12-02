@@ -77,55 +77,30 @@ async function memberParty(context: AuthenticatedRequestContext) {
   return party;
 }
 
-/** Resolve public entity scopes before estimating or creating any Sweep work. */
-async function sweepScopes(
-  context: AuthenticatedRequestContext,
-  input: SweepStartInput,
-): Promise<SweepFamilyScope[]> {
+/** Store the public selection. The Run resolves it in bounded pages. */
+function sweepScopes(input: SweepStartInput): SweepFamilyScope[] {
   if (
     new Set(input.families.map(({ family }) => family)).size !==
     input.families.length
   )
     throw new Error("Select each Sweep family once");
-  return Promise.all(
-    input.families.map(async (entry): Promise<SweepFamilyScope> => {
-      switch (entry.family) {
-        case "reconciliation": {
-          const { machinery, resolveForRead } =
-            await import("~/server/kernel/api");
-          const scopes = new Map<string, { kind: string; key: string }>();
-          // Each machinery read owns a snapshot. Queue records here so a slow
-          // snapshot cannot consume the checkout deadline of its siblings.
-          for (const { entity, id } of entry.records) {
-            const record =
-              parseShortcode(id)?.type === entity
-                ? await resolveForRead(context.db, id)
-                : null;
-            if (record?.entity !== entity)
-              throw new Error(`Record ${id} was not found`);
-            const read = await machinery(context.db, context.actorContext, {
-              entity,
-              id: record.id,
-            });
-            const eligible = read.scopes.filter((scope) => scope.canSweep);
-            if (!eligible.length)
-              throw new Error(`No reconciliation scope is available for ${id}`);
-            for (const { kind, key } of eligible)
-              scopes.set(JSON.stringify([kind, key]), { kind, key });
-          }
-          return {
-            family: "reconciliation",
-            scope: { scopes: [...scopes.values()] },
-          };
-        }
-        case "field":
-          return {
-            family: entry.family,
-            scope: entry.targets?.length ? { targets: entry.targets } : {},
-          };
-      }
-    }),
-  );
+  return input.families.map((entry) => {
+    if (entry.family === "field")
+      return {
+        family: entry.family,
+        scope: entry.targets?.length ? { targets: entry.targets } : {},
+      };
+    const records = new Map(
+      entry.records.map((record) => {
+        if (parseShortcode(record.id)?.type !== record.entity)
+          throw new Error(
+            `Record ${record.id} does not belong to ${record.entity}`,
+          );
+        return [record.id, record];
+      }),
+    );
+    return { family: entry.family, scope: { records: [...records.values()] } };
+  });
 }
 
 async function controlRunOperation(
@@ -512,7 +487,7 @@ export const runHandlers = implementOperationDomain(runContract, {
     try {
       await memberParty(context);
       requireMemberControl(context.actorContext);
-      families = await sweepScopes(context, input);
+      families = sweepScopes(input);
     } catch (error) {
       if (appErrorFromUnknown(error)?.reason === "DATABASE_CONNECTION_TIMEOUT")
         throw createAppError(
@@ -539,10 +514,7 @@ export const runHandlers = implementOperationDomain(runContract, {
     await memberParty(context);
     const { estimateSweep } = await import("../service/sweep");
     return {
-      families: await estimateSweep(
-        context.db,
-        await sweepScopes(context, input),
-      ),
+      families: await estimateSweep(context.db, sweepScopes(input)),
     };
   },
   retryStep: async (context, { runId, stepKey }) => {

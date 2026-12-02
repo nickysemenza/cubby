@@ -145,6 +145,12 @@ New import Products join the newest scheduled category Sweep whose steps are
 all queued, under a lock on its Run and unclaimed Pass, so imports that land
 before it runs share one Sweep. A member's Sweep never waits.
 
+A member Reconciliation Sweep stores up to 50 record shortcodes at admission.
+Its step resolves records and their current scopes in checkpointed pages,
+counts selected records, and independently gates each distinct scope. A record
+without a current eligible scope is reported on the Run. An already-started
+Sweep with a resolved selection finishes that selection.
+
 Retained statement-transaction Sweep steps have no executable driver. They contribute no source work and require no source-level lock.
 
 A field

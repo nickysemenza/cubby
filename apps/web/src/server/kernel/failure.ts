@@ -3,6 +3,7 @@ import type { ExecutionWaitReason } from "@cubby/schemas/execution";
 import type { UnparsedError } from "~/lib/error-utils";
 import {
   findPgError,
+  isTransactionTimeout,
   isTransientConnectionError,
 } from "~/server/errors/db-errors";
 
@@ -54,8 +55,7 @@ const isTargetDataError = (error: UnparsedError) =>
 export function databaseBudgetExpired(error: UnparsedError): boolean {
   const pg = findPgError(error);
   return (
-    pg?.code === "25P04" ||
-    pg?.code === "25P03" ||
+    isTransactionTimeout(error) ||
     (pg?.code === "57014" && !!pg.message?.includes("statement timeout"))
   );
 }

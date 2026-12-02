@@ -59,7 +59,10 @@ import {
 } from "~/server/domains/run/repo/run-execution";
 import { readKernelDiagnostics } from "~/server/domains/work/repo/kernel-diagnostics";
 import { readWorkStatus } from "~/server/domains/work/service/work-status";
-import { findPgError } from "~/server/errors/db-errors";
+import {
+  findPgError,
+  translateDatabaseWriteFailure,
+} from "~/server/errors/db-errors";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
 import { askRejectedSql, askStuckSql } from "~/server/kernel/ask-rejection";
 import {
@@ -2016,6 +2019,16 @@ describe("evidence-facts kernel", () => {
         return limits(tx);
       }),
     ).toEqual({ lock: "500ms", tx: "1500ms" });
+    const timeout = await householdWrite(ctx.db, async (tx) => {
+      const q = repositoryQueries(tx);
+      await q.execute(sql`SET LOCAL transaction_timeout = 0`);
+      await q.execute(sql`SET LOCAL transaction_timeout = '200ms'`);
+      await q.execute(sql`SELECT pg_sleep(0.5)`);
+    }).then(() => null, translateDatabaseWriteFailure);
+    expect(timeout).toMatchObject({
+      reason: "DATABASE_WRITE_BUSY",
+      message: "The database write timed out. Try again in a moment.",
+    });
   });
 
   it("reads every write the gate serialized before a money write", async () => {

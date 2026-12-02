@@ -20,6 +20,7 @@ import {
   runPurpose,
   runWorkLabel,
   sweepRunInput,
+  reconciliationSelection,
   type RunPurpose,
 } from "@cubby/schemas/run-fields";
 import type { RunWorkProgress } from "@cubby/schemas/run-work-progress";
@@ -121,7 +122,13 @@ const sweepTargets = (input: unknown) => {
     (entry) => entry.family === "reconciliation",
   );
   return {
-    reconciliation: reconciliation?.scope.scopes.length ?? 0,
+    reconciliation: reconciliation
+      ? reconciliationSelection(reconciliation.scope).length
+      : 0,
+    reconciliationUnit:
+      reconciliation && "records" in reconciliation.scope
+        ? "reconciliation record"
+        : "reconciliation scope",
     statement:
       statement?.family === "statement_transaction" ? statement.scope : null,
     targets,
@@ -274,7 +281,7 @@ export function runWhatLine(
     const scope = sweepTargets(row.input);
     const parts = [
       ...(scope?.reconciliation
-        ? [`${plural(scope.reconciliation, "reconciliation scope")}`]
+        ? [`${plural(scope.reconciliation, scope.reconciliationUnit)}`]
         : []),
       ...(scope?.statement
         ? [

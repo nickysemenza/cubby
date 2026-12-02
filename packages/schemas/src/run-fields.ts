@@ -451,17 +451,32 @@ export const sweepFieldTargets = z
   )
   .max(50);
 
+export const RECONCILIATION_SWEEP_LIMIT = 50;
+
+const reconciliationScopeRef = z.strictObject({
+  kind: z.string().min(1),
+  key: z.string().min(1),
+});
+
 /** The work families a Sweep can cover, each with its own scope. */
 const sweepFamilyScope = z.discriminatedUnion("family", [
   z.strictObject({
     family: z.literal("reconciliation"),
-    scope: z.strictObject({
-      scopes: z
-        .array(
-          z.strictObject({ kind: z.string().min(1), key: z.string().min(1) }),
-        )
-        .min(1),
-    }),
+    scope: z.union([
+      z.strictObject({
+        records: z
+          .array(
+            z.strictObject({
+              entity: z.string().min(1),
+              id: z.string().min(1),
+            }),
+          )
+          .min(1)
+          .max(RECONCILIATION_SWEEP_LIMIT),
+      }),
+      // An active Run admitted with resolved scopes can finish its selection.
+      z.strictObject({ scopes: z.array(reconciliationScopeRef).min(1) }),
+    ]),
   }),
   z.strictObject({
     family: z.literal("field"),
@@ -474,6 +489,10 @@ const sweepFamilyScope = z.discriminatedUnion("family", [
   }),
 ]);
 export type SweepFamilyScope = z.infer<typeof sweepFamilyScope>;
+export const reconciliationSelection = (
+  scope: Extract<SweepFamilyScope, { family: "reconciliation" }>["scope"],
+) => ("records" in scope ? scope.records : scope.scopes);
+
 export type SweepFamily = SweepFamilyScope["family"];
 /**
  * Retained Sweep families parse and display as history. Their scopes are not

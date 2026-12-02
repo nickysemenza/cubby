@@ -149,7 +149,7 @@ describe("step-ledger Runs", () => {
         postedDate: "2026-05-04",
       });
     const transactions = await getDb(ctx.db)
-      .select({ id: financialTransaction.id })
+      .select({ id: financialTransaction.shortcode })
       .from(financialTransaction);
     const id = await startSweep(ctx.db, ctx.actor, {
       trigger: "manual",
@@ -157,9 +157,9 @@ describe("step-ledger Runs", () => {
         {
           family: "reconciliation",
           scope: {
-            scopes: transactions.map(({ id }) => ({
-              kind: "purchaseEvent",
-              key: id,
+            records: transactions.map(({ id }) => ({
+              entity: "financialTransaction",
+              id,
             })),
           },
         },

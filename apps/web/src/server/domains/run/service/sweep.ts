@@ -4,11 +4,13 @@ import { shortcodeEntities } from "@cubby/schemas/entity-manifest";
 import type { RunId } from "@cubby/schemas/identifiers";
 import {
   sweepRunInput,
+  reconciliationSelection,
   isMemberStartedRun,
   type RunCause,
   type SweepFamily,
   type SweepFamilyScope,
 } from "@cubby/schemas/run-fields";
+import type { RunStepError } from "@cubby/schemas/run-step";
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
@@ -99,7 +101,7 @@ function scopeOf<F extends SweepFamily>(
 const familyInputCount = {
   // Targets come from the Sweep's own input, a closed population.
   field: async (_db, scope) => fieldTargets(scope.targets).length,
-  reconciliation: async (_db, scope) => scope.scopes.length,
+  reconciliation: async (_db, scope) => reconciliationSelection(scope).length,
 } satisfies {
   [F in SweepFamily]: (
     db: Database,
@@ -252,51 +254,95 @@ const reconcileRecords: StepDriversFor<"sweep">["reconcile_records"] = {
       step.state !== "running"
     )
       throw new Error("Reconciliation requires a live member Sweep step");
-    const scopes = scopeOf(run, "reconciliation").scopes;
-    const start = z
-      .number()
-      .int()
-      .nonnegative()
+    const items = reconciliationSelection(scopeOf(run, "reconciliation"));
+    const checkpoint = z
+      .union([
+        z
+          .number()
+          .int()
+          .nonnegative()
+          .transform((index) => ({ index, seen: Array<string>() })),
+        z.object({
+          index: z.number().int().nonnegative(),
+          seen: z.array(z.string()),
+        }),
+      ])
       .parse(step.cursor ?? 0);
     const kernel = await import("~/server/kernel/api");
+    const viewer = buildActorContext(run.actorUserId, run.channel);
     const busy = new Error("The selected scope is already claimed");
     const deadline = performance.now() + 10_000;
-    const limit = Math.min(start + 8, scopes.length);
-    let cursor = start;
+    const limit = Math.min(checkpoint.index + 8, items.length);
+    const seen = new Set(checkpoint.seen);
+    const errors: RunStepError[] = [];
+    let index = checkpoint.index;
     let waitSeconds: number | undefined;
-    // Each scope has its own gate, claim and publication fence. A page only
-    // combines progress writes, and can replay already published scopes.
-    while (cursor < limit) {
-      const scope = scopes[cursor]!;
+    // Resolve and apply inside the step, with a separate gate for each scope.
+    // Checkpoint partial records and shared scopes without applying a scope twice.
+    page: for (; index < limit; index++) {
+      const item = items[index]!;
       try {
-        await kernel.householdWrite(db, async (tx) => {
-          const [result] = await kernel.reconcileNow(tx, [scope], {
-            sweep: true,
-            runId: run.id,
+        const scopes = await (async () => {
+          if ("kind" in item) return [item];
+          const record = await kernel.resolveForRead(db, item.id);
+          if (record?.entity !== item.entity) return [];
+          const read = await kernel.machinery(db, viewer, {
+            entity: item.entity,
+            id: record.id,
           });
-          if (
-            !result ||
-            result.status === "conflict" ||
-            (result.status === "waiting" && !result.gaps.length)
-          )
-            throw busy;
-          if (result.status === "failed") throw result.cause;
-          await assertWorkflowEffect(tx);
-        });
+          return read.scopes.filter((scope) => scope.canSweep);
+        })();
+        if (!scopes.length && "id" in item)
+          errors.push({
+            at: new Date().toISOString(),
+            ref: item.id,
+            message: `No reconciliation scope is available for ${item.id}`,
+          });
+        for (const { kind, key } of scopes) {
+          const id = JSON.stringify([kind, key]);
+          if (seen.has(id)) continue;
+          const applied = seen.size - checkpoint.seen.length;
+          if (applied >= 8 || (applied > 0 && performance.now() >= deadline))
+            break page;
+          await kernel.householdWrite(db, async (tx) => {
+            const [result] = await kernel.reconcileNow(tx, [{ kind, key }], {
+              sweep: true,
+              runId: run.id,
+            });
+            if (
+              !result ||
+              result.status === "conflict" ||
+              (result.status === "waiting" && !result.gaps.length)
+            )
+              throw busy;
+            if (result.status === "failed") throw result.cause;
+            await assertWorkflowEffect(tx);
+          });
+          seen.add(id);
+        }
       } catch (error) {
         if (error === busy) waitSeconds = 2;
-        else if (cursor === start) throw error;
-        // Checkpoint successful scopes before retrying the first unfinished one.
+        else if (
+          index === checkpoint.index &&
+          seen.size === checkpoint.seen.length
+        )
+          throw error;
         break;
       }
-      cursor++;
-      if (performance.now() >= deadline) break;
+      if (performance.now() >= deadline) {
+        index++;
+        break;
+      }
     }
     return {
       kind: "progress",
-      cursor,
-      delta: { done: cursor - start },
-      done: cursor >= scopes.length,
+      cursor: { index, seen: [...seen] },
+      delta: {
+        done: index - checkpoint.index - errors.length,
+        failed: errors.length,
+      },
+      errors,
+      done: index >= items.length,
       ...(waitSeconds && { waitSeconds }),
     };
   },

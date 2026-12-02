@@ -246,7 +246,8 @@ and signed amount. The ownership publication keeps the accepted baseline.
 Duplicate review considers same-Vendor Purchases within 14 days, exact retained
 payments within three days, exact undated payments on Purchases with open or
 unknown capacity, and older partly paid Purchases whose priced remainder fits.
-Multiple fitting candidates with usable statement evidence can ask the member.
+A Member hold shows the number of fitting candidates. It requires at least
+two, and its age follows the offered actions when the wording changes.
 Single plausible matches, manual charges with a candidate, and possible copies
 of nearby settled charges go to Agent work. A possible copy offers an exact
 Distinct Purchase decision. A posting wait requires explicit pending evidence.
