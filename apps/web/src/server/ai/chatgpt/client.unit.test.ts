@@ -7,8 +7,8 @@ import { connectedChatGptInference, inferChatGptPlan } from "./client";
 import { ChatGptInferenceRequests, type ChatGptPlanRpc } from "./rpc";
 import {
   ChatGptSession,
-  type ChatGptConnection,
   type CredentialStore,
+  type StoredPlanValue,
 } from "./session";
 
 afterEach(() => vi.useRealTimers());
@@ -145,7 +145,7 @@ it.each(["invalid_client", "scope removed", "temporary failure"])(
   "routes the discovering refresh request: %s",
   async (failure) => {
     for (const funding of [undefined, "subscription"] as const) {
-      const records = new Map<string, ChatGptConnection | string>([
+      const records = new Map<string, StoredPlanValue>([
         [
           "connection",
           {

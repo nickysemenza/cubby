@@ -2,7 +2,7 @@ import type { GatewayQuery } from "@cubby/shared/ai/gateway-request";
 import { z } from "zod";
 
 import { getChatGptPlanNamespace } from "../../cf-env";
-import type { ChatGptPlanRpc } from "./rpc";
+import type { ChatGptPlanOutcome, ChatGptPlanRpc } from "./rpc";
 import { chatGptInferenceDeadline, chatGptResponseLifetime } from "./rpc";
 
 const inferenceBody = z.looseObject({ model: z.string().min(1) });
@@ -116,10 +116,15 @@ export async function inferChatGptPlan(
   }
 }
 
-/** The household plan's connection; null where this runtime has no plan storage. */
-export async function chatGptPlanConnection() {
+/** The household plan's availability; null where this runtime has no plan storage. */
+export async function chatGptPlanAvailability(nowMs: number) {
   const plan = chatGptPlan();
-  return plan ? plan.status() : null;
+  return plan ? plan.availability(nowMs) : null;
+}
+
+/** Feeds the plan's availability; a runtime without plan storage has none to feed. */
+export async function noteChatGptPlanOutcome(outcome: ChatGptPlanOutcome) {
+  await chatGptPlan()?.noteOutcome(outcome);
 }
 
 export function requireChatGptPlan(): ChatGptPlanRpc {

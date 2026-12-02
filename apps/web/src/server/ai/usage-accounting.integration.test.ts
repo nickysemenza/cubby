@@ -39,7 +39,10 @@ import { answer } from "~/server/db/kernel-schema";
 import { aiUsage, run } from "~/server/db/schema";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { gatewayEgressEnv } from "~/server/testing/ai-gateway-egress";
+import {
+  gatewayEgressEnv,
+  memoryWorkersAiClaims,
+} from "~/server/testing/ai-gateway-egress";
 import {
   createLocationFixture,
   makeLocationInput,
@@ -60,12 +63,14 @@ async function stubDecisionEgress() {
       }),
     });
   });
+  const claimWorkersAiTokens = memoryWorkersAiClaims();
   setCfEnv(
     fromPartial<Env>({
       AI_GATEWAY_EGRESS: {
         getByName: () =>
           fromPartial<ReturnType<Env["AI_GATEWAY_EGRESS"]["getByName"]>>({
             fetch: fetchEgress,
+            claimWorkersAiTokens,
           }),
       },
     }),
@@ -118,11 +123,19 @@ describe("AiUsage accounting", () => {
   }
 
   it.each([
-    { model: "typesafe/jev" as const, provider: "typesafe" },
-    { model: "@cf/cloudflare/clef" as const, provider: "cloudflare" },
+    {
+      model: "typesafe/jev" as const,
+      provider: "typesafe",
+      billingReason: "standard",
+    },
+    {
+      model: "@cf/cloudflare/clef" as const,
+      provider: "cloudflare",
+      billingReason: "included",
+    },
   ])(
     "records exactly one usage row for the selected $model",
-    async ({ model, provider }) => {
+    async ({ model, provider, billingReason }) => {
       vi.stubEnv("AI_GATEWAY_API_KEY", "test-gateway-key");
       vi.resetModules();
       const egress = await stubDecisionEgress();
@@ -168,6 +181,7 @@ describe("AiUsage accounting", () => {
         gatewayLogId: "log-decision",
         cacheStatus: "none",
       });
+      expect(rows[0]?.costEvidence).toMatchObject({ billingReason });
       // The Ask's Answer carries the charged cost of the usage its call wrote.
       const answers = await getDb(ctx.db)
         .select({ costMicros: answer.costMicros })

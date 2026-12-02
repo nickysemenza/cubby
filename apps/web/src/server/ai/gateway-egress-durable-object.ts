@@ -17,7 +17,7 @@ import {
 } from "@cubby/shared/ai/gateway-request";
 import { retryAfterMs } from "@cubby/shared/retry";
 import { scrubCredentialValues } from "@cubby/worker-tracing/scrub-error-message";
-import { count, eq, inArray, lte, max, min, sql } from "drizzle-orm";
+import { count, eq, inArray, lt, lte, max, min, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 
 import { aiBudgetWindow } from "~/server/ai/budget-window";
@@ -37,6 +37,8 @@ import {
   creditRefusals,
   permits,
   starts,
+  workersAiDailyClaims,
+  workersAiDailyUsage,
 } from "./repo/gateway-egress-sql-schema";
 
 const {
@@ -393,6 +395,48 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
         })
         .run();
     }
+  }
+
+  /**
+   * The shared Clef allowance's ledger. No await between reading the day's
+   * total and adding to it, so concurrent claims each see the others.
+   */
+  async claimWorkersAiTokens(day: string, eventId: string, tokens: number) {
+    // oxlint-disable-next-line cubby/no-ad-hoc-calendar-day -- Workers AI's allowance resets at 00:00 UTC
+    const today = new Date().toISOString().slice(0, 10);
+    this.db
+      .delete(workersAiDailyClaims)
+      .where(lt(workersAiDailyClaims.day, today))
+      .run();
+    this.db
+      .delete(workersAiDailyUsage)
+      .where(lt(workersAiDailyUsage.day, today))
+      .run();
+    const claimed = this.db
+      .select({ priorTokens: workersAiDailyClaims.priorTokens })
+      .from(workersAiDailyClaims)
+      .where(eq(workersAiDailyClaims.eventId, eventId))
+      .get();
+    if (claimed) return claimed;
+    const priorTokens =
+      this.db
+        .select({ tokens: workersAiDailyUsage.tokens })
+        .from(workersAiDailyUsage)
+        .where(eq(workersAiDailyUsage.day, day))
+        .get()?.tokens ?? 0;
+    this.db
+      .insert(workersAiDailyUsage)
+      .values({ day, tokens })
+      .onConflictDoUpdate({
+        target: workersAiDailyUsage.day,
+        set: { tokens: sql`${workersAiDailyUsage.tokens} + ${tokens}` },
+      })
+      .run();
+    this.db
+      .insert(workersAiDailyClaims)
+      .values({ eventId, day, priorTokens })
+      .run();
+    return { priorTokens };
   }
 
   async fetch(request: Request): Promise<Response> {

@@ -92,4 +92,14 @@ export interface AiGatewayEgressRpc {
     retryAfter: string | null,
     now?: number,
   ): Promise<void>;
+  /**
+   * Adds one Workers AI Clef call's input tokens to `day`'s (UTC
+   * `YYYY-MM-DD`) total and returns the total claimed before it. Idempotent
+   * on `eventId`.
+   */
+  claimWorkersAiTokens(
+    day: string,
+    eventId: string,
+    tokens: number,
+  ): Promise<{ priorTokens: number }>;
 }

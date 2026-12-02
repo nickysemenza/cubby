@@ -4,6 +4,7 @@ import {
   ChatGptSession,
   type ChatGptConnection,
   type CredentialStore,
+  type StoredPlanValue,
 } from "./session";
 
 const credential = (): ChatGptConnection => ({
@@ -16,7 +17,7 @@ const credential = (): ChatGptConnection => ({
   expiresAt: 0,
 });
 function harness(upstream: typeof fetch, initial = credential()) {
-  const records = new Map<string, ChatGptConnection | string>([
+  const records = new Map<string, StoredPlanValue>([
     ["connection", initial],
     ["hostId", "urn:uuid:example"],
   ]);

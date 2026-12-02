@@ -4,8 +4,8 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   ChatGptSession,
-  type ChatGptConnection,
   type CredentialStore,
+  type StoredPlanValue,
 } from "./session";
 
 // Failure modes: concurrent token rotation, losing the replacement on restart,
@@ -31,7 +31,7 @@ describe("ChatGPT credential ownership", () => {
       .setExpirationTime("5m")
       .sign(privateKey);
     vi.stubGlobal("fetch", async () => Response.json({ keys: [key] }));
-    const records = new Map<string, ChatGptConnection | string>();
+    const records = new Map<string, StoredPlanValue>();
     const store: CredentialStore = {
       get: async (key) => records.get(key),
       put: async (key, value) => {
@@ -132,7 +132,7 @@ describe("ChatGPT credential ownership", () => {
   });
 
   it("refreshes once for concurrent requests and persists the rotated session", async () => {
-    const records = new Map<string, ChatGptConnection | string>();
+    const records = new Map<string, StoredPlanValue>();
     const store: CredentialStore = {
       get: async (key) => records.get(key),
       put: async (key, value) => {
@@ -367,7 +367,7 @@ describe("ChatGPT credential ownership", () => {
   });
 
   it("clears terminally unusable tokens and retains registration for reauthorization", async () => {
-    let saved: ChatGptConnection | string | undefined = {
+    let saved: StoredPlanValue | undefined = {
       connected: true,
       clientId: "oaiapp_example",
       subject: "example-subject",
@@ -405,7 +405,7 @@ describe("ChatGPT credential ownership", () => {
     );
   });
   it("revokes tokens while keeping the issued client registration", async () => {
-    let saved: ChatGptConnection | string | undefined = {
+    let saved: StoredPlanValue | undefined = {
       connected: true,
       clientId: "oaiapp_example",
       subject: "example-subject",
