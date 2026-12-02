@@ -26,6 +26,7 @@ import {
 } from "@cubby/schemas/calendar";
 import type { RawCalendarItem } from "@cubby/schemas/calendar-raw-read";
 import { entityRefKey } from "@cubby/schemas/entity";
+import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import {
   type ExpenseId,
@@ -97,6 +98,7 @@ import { effectiveTaskDueDateSql } from "~/server/domains/task/repo/helpers";
 import { taskScaffold } from "~/server/domains/task/repo/lookup";
 import { resolvePublicEntityDisplayImageLists } from "~/server/entity-kernel/repo/entity-display-image";
 import { publicFieldEnvelopeBatch } from "~/server/generic/derived/repo/public-read";
+import type { PageFieldReadContexts } from "~/server/generic/derived/repo/read-context";
 import type { NestedListScaffold } from "~/server/generic/list/repo/list";
 
 import {
@@ -208,10 +210,10 @@ const loadCalendarMeals = async (
   page?: { limit: number; offset: number },
 ) => {
   if (!calendarSourceMatches("meal", input))
-    return { rows: [], hasMore: false };
+    return { rows: [], hasMore: false, fieldReads: undefined };
   const condition = await calendarSourceWhere(db, input, "meal");
   const query = getDb(db)
-    .select({ id: meal.id })
+    .select({ code: meal.shortcode })
     .from(meal)
     .where(
       and(
@@ -221,17 +223,18 @@ const loadCalendarMeals = async (
       ),
     )
     .orderBy(asc(meal.date), asc(meal.id));
-  const ids = await (page
+  const codes = await (page
     ? query.limit(page.limit).offset(page.offset)
     : query);
-  const read = await mealScaffold.getByIds(
+  const read = await mealScaffold.get(
     db,
-    ids.map((row) => row.id),
+    codes.map((row) => row.code),
     Object.keys(calendarMealRead.shape),
   );
   return {
     rows: read.data.map((row) => calendarMealRead.parse(row)),
-    hasMore: page !== undefined && ids.length === page.limit,
+    hasMore: page !== undefined && codes.length === page.limit,
+    fieldReads: read.fieldReads,
   };
 };
 
@@ -242,10 +245,10 @@ const loadCalendarTasks = async (
   page?: { limit: number; offset: number },
 ) => {
   if (!calendarSourceMatches("task", input))
-    return { rows: [], hasMore: false };
+    return { rows: [], hasMore: false, fieldReads: undefined };
   const condition = await calendarSourceWhere(db, input, "task");
   const query = getDb(db)
-    .select({ id: task.id })
+    .select({ code: task.shortcode })
     .from(task)
     .where(
       and(
@@ -256,17 +259,18 @@ const loadCalendarTasks = async (
       ),
     )
     .orderBy(asc(task.dueDate), asc(task.name), asc(task.id));
-  const ids = await (page
+  const codes = await (page
     ? query.limit(page.limit).offset(page.offset)
     : query);
-  const read = await taskScaffold.getByIds(
+  const read = await taskScaffold.get(
     db,
-    ids.map((row) => row.id),
+    codes.map((row) => row.code),
     Object.keys(calendarTaskRead.shape),
   );
   return {
     rows: read.data.map((row) => calendarTaskRead.parse(row)),
-    hasMore: page !== undefined && ids.length === page.limit,
+    hasMore: page !== undefined && codes.length === page.limit,
+    fieldReads: read.fieldReads,
   };
 };
 
@@ -275,10 +279,11 @@ const loadCalendarExpenses = async (
   input: CalendarRangeInput,
   endInclusive: string,
 ) => {
-  if (!calendarSourceMatches("spending", input)) return [];
+  if (!calendarSourceMatches("spending", input))
+    return { rows: [], fieldReads: undefined };
   const condition = await calendarSourceWhere(db, input, "spending");
-  const ids = await getDb(db)
-    .select({ id: expense.id })
+  const codes = await getDb(db)
+    .select({ code: expense.shortcode })
     .from(expense)
     .where(
       and(
@@ -291,12 +296,15 @@ const loadCalendarExpenses = async (
       ),
     )
     .orderBy(asc(expense.date), asc(expense.name));
-  const read = await expenseScaffold.getByIds(
+  const read = await expenseScaffold.get(
     db,
-    ids.map((row) => row.id),
+    codes.map((row) => row.code),
     Object.keys(calendarExpenseRead.shape),
   );
-  return read.data.map((row) => calendarExpenseRead.parse(row));
+  return {
+    rows: read.data.map((row) => calendarExpenseRead.parse(row)),
+    fieldReads: read.fieldReads,
+  };
 };
 
 const loadCalendarPurchaseItems = async (
@@ -422,7 +430,7 @@ const mapTaskItems = (
   });
 
 const mapExpenseItems = (
-  values: Awaited<ReturnType<typeof loadCalendarExpenses>>,
+  values: Awaited<ReturnType<typeof loadCalendarExpenses>>["rows"],
 ): RawCalendarItem[] =>
   values.flatMap((value) =>
     value.date
@@ -496,7 +504,9 @@ const sortCalendarItems = (items: CalendarItem[]) =>
       a.startDate.localeCompare(b.startDate) ||
       itemOrder[a.kind] - itemOrder[b.kind] ||
       mealSlotDelta(a, b) ||
-      a.title.localeCompare(b.title),
+      a.title.localeCompare(b.title) ||
+      // Source reads return rows in storage order; keep ties stable.
+      calendarItemKey(a).localeCompare(calendarItemKey(b)),
   );
 
 const summarizeCalendarDays = (
@@ -565,7 +575,7 @@ async function getCalendarItems(
   const [
     mealPage,
     taskPage,
-    expenseRows,
+    expensePage,
     purchaseItems,
     projectRows,
     plantingRows,
@@ -593,7 +603,7 @@ async function getCalendarItems(
   const [mealItems, taskItems, expenseItems, projectItems] = await Promise.all([
     mapMealItems(mealPage.rows),
     mapTaskItems(taskPage.rows),
-    mapExpenseItems(expenseRows),
+    mapExpenseItems(expensePage.rows),
     mapProjectItems(projectRows, projectDates, input),
   ]);
   const items = [
@@ -698,8 +708,19 @@ async function getCalendarItems(
     project: calendarProjectSource,
     planting: calendarPlantingSource,
   };
+  // The source reads above already loaded these rows' field facts.
+  const contexts = new Map<ShortcodeEntity, PageFieldReadContexts>(
+    (
+      [
+        ["meal", mealPage.fieldReads],
+        ["task", taskPage.fieldReads],
+        ["expense", expensePage.fieldReads],
+      ] as const
+    ).flatMap(([kind, reads]) => (reads ? [[kind, reads] as const] : [])),
+  );
   const sources = await publicFieldEnvelopeBatch({
     db,
+    contexts,
     reads: [
       ...items.map((item) => ({
         entity: item.kind,
