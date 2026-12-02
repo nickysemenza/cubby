@@ -211,8 +211,11 @@ root route's server session guard and use `useSuspenseQuery` /
 `useSuspenseInfiniteQuery` inside independent `QuerySection` boundaries. Home
 starts its shared reads concurrently in its loader without awaiting the
 dashboard. Needs you, What changed, Meals, the key-number strip, detail summary
-cells and the first declared relation stream their real data; do not add
-client-session or hydration gates to them. Later sections use `VisibleContent`
+cells, the first declared relation and the calendar period stream their real
+data; do not add client-session or hydration gates to them. A section whose
+read changes scope in place (a calendar period or filter) is keyed by the
+read's query key, so the new scope shows its own placeholder, never the
+previous scope's records. Later sections use `VisibleContent`
 for one-shot viewport admission and stay mounted afterwards. Declared Work slots
 and retained record suggestions mount with the record so review actions and deep
 links work before scrolling. Handwritten generic list routes use the same
