@@ -1,3 +1,4 @@
+import type { AgentToolArguments } from "@cubby/schemas/import-run-agent";
 import { eq, sql } from "drizzle-orm";
 import { createRepoIdentity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test-setup";
@@ -27,6 +28,61 @@ import { insertOperation } from "./run-operation";
 
 describe("Member session assignments", () => {
   const ctx = withTestDb();
+  async function cohortCaller(runCode: string, code: string) {
+    const grant = await (
+      await import("./agent-auth")
+    ).findActivePurchaseAgentGrant(ctx.db, ctx.actor.userId);
+    const [parent] = await getDb(ctx.db)
+      .select()
+      .from(run)
+      .where(eq(run.shortcode, runCode));
+    if (!parent?.dispatchEventId || !grant)
+      throw new Error("Missing synthetic cohort");
+    const passToken = crypto.randomUUID();
+    await getDb(ctx.db).execute(
+      sql`UPDATE "Pass" SET "claimToken"=${passToken}::uuid, "claimDeadline"=now()+interval '5 minutes' WHERE name='purchase.dispatch' AND key=${parent.id}`,
+    );
+    await insertOperation(getDb(ctx.db), {
+      runId: parent.id,
+      operationId: "claim-synthetic",
+      kind: "claim_next_work",
+      state: "completed",
+      inputFingerprint: "synthetic",
+      result: { kind: "agent_work", records: [code] },
+    });
+    const auth = requireActor(
+      createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
+    );
+    const generation = parent.dispatchEventId;
+    const call = (
+      tool: string,
+      action: string,
+      input: AgentToolArguments,
+      operationId: string,
+    ) =>
+      callMcpTool(
+        createMcpServer(),
+        tool,
+        { action, input, _runExecution: { runId: parent.id, operationId } },
+        {
+          ...auth,
+          actorContext: {
+            ...auth.actorContext,
+            runId: parent.id,
+            agentId: "pi:synthetic",
+          },
+        },
+        {
+          purchaseAgent: {
+            runId: parent.id,
+            grantId: grant.id,
+            generation,
+            passToken,
+          },
+        },
+      );
+    return { call, parent };
+  }
   it("serializes competing sessions, recovers an expired assignment, and requires a matching receipt for completion", async () => {
     const vendor = await createRepoIdentity(ctx, "vendor", {
       name: "Synthetic session vendor",
@@ -150,13 +206,62 @@ describe("Member session assignments", () => {
       trigger: "manual",
       status: "running",
     });
-    await insertOperation(getDb(ctx.db), {
-      runId: file.id,
-      operationId: "synthetic-prepare",
-      kind: "prepare_purchase_import",
-      state: "completed",
-      inputFingerprint: "synthetic-file",
+    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic supplier",
+      website: "https://supplier.example",
     });
+    const { preparePurchaseImport } =
+      await import("~/server/domains/purchase-import/operations/import-orders");
+    const prep = await preparePurchaseImport(
+      ctx.db,
+      {
+        _runExecution: {
+          runId: file.id,
+          operationId: "prepare:synthetic",
+          itemOperationIds: ["prepare-item:synthetic"],
+        },
+        orders: [
+          {
+            stableOrderId: "synthetic",
+            itemOperationId: "prepare-item:synthetic",
+            vendorId: vendor.shortcode,
+            source: {
+              kind: "vendor_export",
+              externalKey: "synthetic:file",
+              checksum: "a".repeat(64),
+            },
+            evidenceChecksum: "a".repeat(64),
+            extractionRevision: "synthetic@1",
+            extraction: {
+              status: "ready",
+              candidate: {
+                orderId: "SYN",
+                orderedAt: "2026-09-10",
+                merchant: "Synthetic supplier",
+                currency: "USD",
+                printedGrandTotal: 3,
+                lines: [
+                  {
+                    title: "Synthetic pen",
+                    lineKind: "principal",
+                    sku: "SYN-PEN",
+                    costType: "materials",
+                    amount: 3,
+                  },
+                ],
+                payments: [],
+                allShipmentsDelivered: false,
+              },
+            },
+            lineIds: ["synthetic-line"],
+            primaryDocumentImageId: null,
+            screenshotImageId: null,
+          },
+        ],
+      },
+      ctx.actor,
+    );
+    expect(prep.orders[0]?.lines[0]?.requiresProductResolution).toBe(false);
     const daylight = vi.spyOn(clock, "quietHoursEnd").mockReturnValue(null);
     try {
       // The diagnostic snapshot has never been published; independent prepared work is still eligible.
@@ -182,6 +287,31 @@ describe("Member session assignments", () => {
           async () => true,
         ),
       ).rejects.toThrow("already claimed");
+      const { call } = await cohortCaller(owners[0]!.shortcode, file.shortcode);
+      const committed = await call(
+        "run",
+        "commit_prepared",
+        {
+          runId: file.shortcode,
+          prepareOperationId: prep.operationId,
+          resolutions: [],
+          operationId: "commit:synthetic",
+        },
+        "delegated-commit",
+      );
+      expect(committed.structuredContent ?? committed.content).toMatchObject({
+        items: [{ outcome: "created" }],
+      });
+      const done = await call(
+        "run",
+        "member_session_complete",
+        { run: owners[0]!.shortcode, record: file.shortcode },
+        "complete:synthetic",
+      );
+      expect(done.structuredContent ?? done.content).toMatchObject({
+        completed: true,
+        runCompleted: true,
+      });
     } finally {
       daylight.mockRestore();
     }
@@ -197,9 +327,6 @@ describe("Member session assignments", () => {
       userId: ctx.actor.userId,
     });
     await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
-    const grant = await (
-      await import("./agent-auth")
-    ).findActivePurchaseAgentGrant(ctx.db, ctx.actor.userId);
     const task = await createRepoIdentity(ctx, "task", {
       name: "Synthetic calendar task",
       trade: "other",
@@ -213,56 +340,13 @@ describe("Member session assignments", () => {
       Date.now(),
       { cause: "Uncertain calendar write", basis: "synthetic-calendar" },
     );
-    const [parent] = await getDb(ctx.db)
-      .select()
-      .from(run)
-      .where(eq(run.shortcode, cohort.run));
-    if (!parent?.dispatchEventId || !grant)
-      throw new Error("Missing synthetic cohort");
-    const passToken = crypto.randomUUID();
-    await getDb(ctx.db).execute(
-      sql`UPDATE "Pass" SET "claimToken"=${passToken}::uuid, "claimDeadline"=now()+interval '5 minutes' WHERE name='purchase.dispatch' AND key=${parent.id}`,
-    );
-    await insertOperation(getDb(ctx.db), {
-      runId: parent.id,
-      operationId: "claim-synthetic",
-      kind: "claim_next_work",
-      state: "completed",
-      inputFingerprint: "synthetic",
-      result: { kind: "agent_work", records: [code] },
-    });
-    const auth = requireActor(
-      createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
-    );
+    const { call, parent } = await cohortCaller(cohort.run, code);
     for (const operationId of ["verify-first", "verify-second"]) {
-      const response = await callMcpTool(
-        createMcpServer(),
+      const response = await call(
         "maintenance",
-        {
-          action: "clear_uncertain_write",
-          input: {
-            record: code,
-            collection: "tasks",
-            filename: "synthetic-event.ics",
-          },
-          _runExecution: { runId: parent.id, operationId },
-        },
-        {
-          ...auth,
-          actorContext: {
-            ...auth.actorContext,
-            runId: parent.id,
-            agentId: "pi:synthetic",
-          },
-        },
-        {
-          purchaseAgent: {
-            runId: parent.id,
-            grantId: grant.id,
-            generation: parent.dispatchEventId,
-            passToken,
-          },
-        },
+        "clear_uncertain_write",
+        { record: code, collection: "tasks", filename: "synthetic-event.ics" },
+        operationId,
       );
       expect(response.isError).toBe(true);
       expect(JSON.stringify(response.content)).toContain(
