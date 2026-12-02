@@ -270,7 +270,7 @@ hydration.
 
 Admission (`mail-import-run.ts`) freezes up to 50 Emails' checksums into one
 `mail_import` Run with a RunTarget per Email, assigns ownership through
-`Email.runId`, and dispatches `start_or_resume` to the `purchase.dispatch` Pass in
+`Email.runId`, and dispatches `start_or_resume` to the `run.execute` Pass in
 the admission transaction (`dispatch.ts`). Each paid call checks the Run is
 still executable and draws from the household AI budget
 (`execution-transport.ts`, `server/ai/budget.ts`).
@@ -291,7 +291,7 @@ Foreground, retired, reviewed and excluded work stays held.
 
 ### Coordinator turns
 
-A routine Agent work Run claims up to twenty records of one cause through the same lease as a Member session. The purchase dispatch Pass carries its generation and uses the shared agent-turn slots. Its coordinator reads the assigned records, verifies evidence at each write and completes each assignment against its own outcome receipt and the current work read.
+A routine Agent work Run claims up to twenty records of one cause through the same lease as a Member session. The Run Pass carries its dispatch intent and generation. Its coordinator reads the assigned records, verifies evidence at each write and completes each assignment against its own outcome receipt and the current work read.
 
 Pi (`agent-host.ts`, `server/domains/purchase-agent/`) runs on the generic agent
 tools (`claim_next_import_work`, `stop_import_run_for_review`) plus the MCP
@@ -299,15 +299,14 @@ household actions published to every Member session, called
 in process through the MCP handler with a run-bound delegation
 (`agent-services.ts` `mcpFetch`). Instructions:
 `.agents/skills/purchase-import/references/mail-import.md` via
-`server/domains/purchase-agent/service/import-run-workflows.ts`. The host runs agent work under the Run's `purchase.dispatch` kernel Pass.
-Its six-slot `household.agent-turns` partition bounds the household's live
-coordinators. Every model turn uses a hosted `withAsk` with Run and Pass
+`server/domains/purchase-agent/service/import-run-workflows.ts`. The host runs agent work under the Run's `run.execute` kernel Pass.
+The six-slot `household.agent-turns` partition bounds the household's
+in-flight model Asks. Every model turn uses a hosted `withAsk` with Run and Pass
 identity; each funding rung's request is its own Ask. A rung refused before
 sending or rejected by its provider leaves its Ask without waiters while the
 ladder moves on, and a local funding refusal is recorded as a funding wait.
 A finished Run retires its unanswered turns
-([Durable Jobs](../../../../../../../docs/jobs.md#waits-and-limits)). The Pass holds its slot through tools and lifecycle work; host
-services fence on its claim token. The Durable Object retains Pi's transcript,
+([Durable Jobs](../../../../../../../docs/jobs.md#waits-and-limits)). The Pass releases its claim when Pi parks. Host services fence on the live claim token. The Durable Object retains Pi's transcript,
 alarms and durable prompts, and an alarm requests a Pass before loading Pi
 ([budget](../../../../../../../docs/infrastructure.md#background-connection-budget)).
 The coordinator checks [quiet-hour admission](../../../../../../../docs/adr/0030-bounded-windows-for-routine-background-work.md)
@@ -591,7 +590,7 @@ cache. Bindings, the OAuth client and deploy constraints are in
   `photo-inventory:<Run.id>` per Run (`importRunAgentIdentity`). pi keeps the
   transcript, inbox and tasks in the object's SQLite, and lifecycle jobs wake it
   through its alarm after eviction.
-- The `purchase.dispatch` Pass is admitted in the Run transaction and fences
+- The `run.execute` Pass is admitted in the Run transaction and fences
   duplicate and late starts with the Run's dispatch generation and
   `coordinatorStartedAt`. Stable operation IDs survive lost replies. Its cursor
   retains pending events, and its live claim spans active coordinator work.

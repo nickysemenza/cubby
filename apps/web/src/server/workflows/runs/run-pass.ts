@@ -58,6 +58,7 @@ import {
   WorkSupersededError,
 } from "~/server/kernel/work-errors";
 
+import { runCoordinatorPage } from "./coordinator-page";
 import { withWorkflowExecution } from "./execution";
 import {
   announceMailDiscoveryVacancy,
@@ -370,21 +371,36 @@ async function asWait(
   return waitResult(cursor, wait.until, wait.reason);
 }
 
+function renewRunClaim(claim: Claim) {
+  const heartbeat = setInterval(() => {
+    void claim.renew().catch(() => {
+      // SILENT: the next fence or pre-provider check reports lost ownership.
+    });
+  }, HEARTBEAT_MS);
+  return () => clearInterval(heartbeat);
+}
+
 export const runExecutePass = definePass({
   name: RUN_EXECUTE_PASS,
+  separateFromDrain: { cursorFlag: "coordinator" },
   async afterFailure(tx, raw) {
     const cursor = runPassCursor.safeParse(raw).data;
     if (cursor?.purpose === "sweep")
       await wakeNextScheduledSweep(tx, runEntityId.parse(cursor.runId));
   },
   async run(db, raw, claim) {
+    if (
+      raw &&
+      typeof raw === "object" &&
+      "coordinator" in raw &&
+      raw.coordinator === true
+    ) {
+      const stopRenewing = renewRunClaim(claim);
+      return runCoordinatorPage(db, raw, claim).finally(stopRenewing);
+    }
     const cursor = runPassCursor.parse(raw);
     const runId = runEntityId.parse(cursor.runId);
-    const heartbeat = setInterval(() => {
-      void claim.renew().catch(() => {
-        // SILENT: the next fence or pre-provider check reports lost ownership.
-      });
-    }, HEARTBEAT_MS);
+    const stopRenewing = renewRunClaim(claim);
     const handoff = (result: PassResult) => {
       if (
         cursor.purpose === "sweep" &&
@@ -469,7 +485,7 @@ export const runExecutePass = definePass({
       await reconcileIfLastAttempt(db, runId, failure.kind);
       throw error;
     } finally {
-      clearInterval(heartbeat);
+      stopRenewing();
     }
   },
 });

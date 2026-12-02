@@ -22,6 +22,7 @@ import { passRoutineSql } from "~/server/kernel/pass-timing";
 import { wakeAfterCommit } from "~/server/kernel/wake";
 
 import { runPurposeLifecycle } from "./purpose-lifecycle";
+import { RUN_EXECUTE_PASS } from "./run-execution";
 import { failOperationsForRun } from "./run-operation";
 
 const EVENT_QUEUE = "events";
@@ -38,8 +39,8 @@ async function dispatchRunEvent(
   const started = await repositoryQueries(db).execute<{
     automatic: boolean;
   }>(sql`INSERT INTO "Pass" (name, key, "runId", "admittedAt", cursor)
-    VALUES ('purchase.dispatch', ${event.runId}, ${event.runId}::uuid, CASE WHEN ${memberRequested || event.type !== "start_or_resume"} THEN now() END,
-      ${promote(sql`${JSON.stringify({ runId: event.runId, events: [event] })}::jsonb`)})
+    VALUES (${RUN_EXECUTE_PASS}, ${event.runId}, ${event.runId}::uuid, CASE WHEN ${memberRequested || event.type !== "start_or_resume"} THEN now() END,
+      ${promote(sql`${JSON.stringify({ coordinator: true, runId: event.runId, events: [event] })}::jsonb`)})
     ON CONFLICT (name, key) DO UPDATE SET
       "admittedAt" = coalesce(excluded."admittedAt", CASE WHEN "Pass"."doneAt" IS NULL AND "Pass"."cancelledAt" IS NULL THEN "Pass"."admittedAt" END),
       cursor = ${promote(sql`coalesce("Pass".cursor, '{}'::jsonb)`)} || jsonb_build_object('runId', excluded.key, ${EVENT_QUEUE}::text,
@@ -77,7 +78,7 @@ export async function dispatchStartedRun(
 }
 
 /** Only the current unstarted generation can inherit terminal Pass diagnostics. */
-const failedUnstartedDispatch = sql`j.name='purchase.dispatch' AND j.attempts >= j."maxAttempts" AND j."runId"=r.id
+const failedUnstartedDispatch = sql`j.name=${RUN_EXECUTE_PASS} AND j.cursor ? ${"coordinator"} AND j.attempts >= j."maxAttempts" AND j."runId"=r.id
       AND EXISTS (SELECT 1 FROM jsonb_array_elements(j.cursor->${EVENT_QUEUE}::text) event WHERE event->>'type'='start_or_resume' AND event->>'eventId'=r."dispatchEventId"::text)
       AND r.status=${runStatus.enum.running} AND r."coordinatorStartedAt" IS NULL AND r."retiredAt" IS NULL AND ${notDeleted("r")}`;
 
@@ -129,7 +130,7 @@ export async function reconcileCoordinatorDispatches(db: Database) {
 /** Runs with owed or claimed coordinator work are alive even before their first progress write. */
 export async function activeCoordinatorRuns(db: Database): Promise<string[]> {
   const result = await repositoryQueries(db).execute<{ runId: string }>(
-    sql`SELECT "runId" FROM "Pass" WHERE name = 'purchase.dispatch' AND "doneAt" IS NULL AND "cancelledAt" IS NULL AND attempts < "maxAttempts" AND "runId" IS NOT NULL
+    sql`SELECT "runId" FROM "Pass" WHERE name = ${RUN_EXECUTE_PASS} AND cursor ? ${"coordinator"} AND "doneAt" IS NULL AND "cancelledAt" IS NULL AND attempts < "maxAttempts" AND "runId" IS NOT NULL
       AND (NOT EXISTS (SELECT 1 FROM "Run" r WHERE r.id="Pass"."runId" AND ${notDeleted("r")} AND r.purpose=${runPurpose.enum.agent_work})
         OR "claimDeadline" > now() OR "availableAt" > now()
         OR EXISTS (SELECT 1 FROM "RunOperation" a WHERE a."runId"="Pass"."runId"

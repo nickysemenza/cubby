@@ -126,7 +126,7 @@ export async function assertPiWriteScope(
   if (!delegation.passToken) throw notAssigned();
   await fenceClaim(
     repositoryQueries(db),
-    { table: "Pass", name: "purchase.dispatch", key: id },
+    { table: "Pass", name: "run.execute", key: id },
     delegation.passToken,
   );
   const [owner] = await q

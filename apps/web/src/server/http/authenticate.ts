@@ -533,7 +533,7 @@ export const authenticate = createAuthenticator({
     try {
       await fenceClaim(
         repositoryQueries(context.db),
-        { table: "Pass", name: "purchase.dispatch", key: delegation.runId },
+        { table: "Pass", name: "run.execute", key: delegation.runId },
         delegation.passToken,
       );
       return true;

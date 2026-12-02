@@ -789,7 +789,9 @@ describe("scheduled Gmail discovery", () => {
       await getDb(ctx.db)
         .select()
         .from(kernelPass)
-        .where(eq(kernelPass.name, "purchase.dispatch")),
+        .where(
+          sql`${kernelPass.name} = ${"run.execute"} AND ${kernelPass.cursor} ? ${"coordinator"}`,
+        ),
     ).toHaveLength(1);
   });
   it.each(["advanced", "pruned"])(
@@ -1566,7 +1568,9 @@ describe("scheduled Gmail discovery", () => {
       await getDb(ctx.db)
         .select()
         .from(kernelPass)
-        .where(eq(kernelPass.name, "purchase.dispatch")),
+        .where(
+          sql`${kernelPass.name} = ${"run.execute"} AND ${kernelPass.cursor} ? ${"coordinator"}`,
+        ),
     ).toHaveLength(1);
     const search = async () =>
       (await getDb(ctx.db).select().from(mailboxCursor))[0]?.coverage
@@ -1584,7 +1588,9 @@ describe("scheduled Gmail discovery", () => {
       await getDb(ctx.db)
         .select()
         .from(kernelPass)
-        .where(eq(kernelPass.name, "purchase.dispatch")),
+        .where(
+          sql`${kernelPass.name} = ${"run.execute"} AND ${kernelPass.cursor} ? ${"coordinator"}`,
+        ),
     ).toHaveLength(1);
     expect((await search())?.emailCount).toBe(1);
   });

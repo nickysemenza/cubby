@@ -132,12 +132,11 @@ export function wakeWaitingDispatch(
 ): Promise<void> {
   return withHostDatabase(env, ctx, async (db) => {
     const { startPass } = await import("~/server/kernel/api");
-    const { purchaseDispatchPass } =
-      await import("~/server/workflows/purchase-dispatch-pass");
-    await startPass(db, purchaseDispatchPass, {
+    const { runExecutePass } = await import("~/server/workflows/runs/run-pass");
+    await startPass(db, runExecutePass, {
       key: rawRunId,
       runId: rawRunId,
-      cursor: { runId: rawRunId, events: [] },
+      cursor: { coordinator: true, runId: rawRunId, events: [] },
       memberRequested: options.memberRequested,
     });
   });
@@ -158,7 +157,7 @@ export function fenceDispatch(
     const q = repositoryQueries(db);
     await fenceClaim(
       q,
-      { table: "Pass", name: "purchase.dispatch", key: runId },
+      { table: "Pass", name: "run.execute", key: runId },
       token,
     );
   });

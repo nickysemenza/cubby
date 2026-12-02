@@ -55,7 +55,7 @@ import {
 import { fromIso, isoText } from "~/server/kernel/sql-time";
 import { WorkSupersededError } from "~/server/kernel/work-errors";
 
-import { touchDrainWork, touchedDrainWork } from "./context";
+import { inExplicitDrain, touchDrainWork, touchedDrainWork } from "./context";
 import type { AskKind, ClaimLimit, Pass, Reconciler } from "./define";
 import type { KernelRegistry } from "./registry";
 import { ASK, UNREGISTERED_ASK_KIND } from "./vocab";
@@ -403,9 +403,24 @@ export const askHasLiveWaiter = (a: SQL): SQL =>
   sql`EXISTS (SELECT 1 FROM "AskScope" s WHERE s."askId" = ${a}.id AND s."cancelledAt" IS NULL)`;
 
 /** Unfinished Passes of these names with attempts left; exhausted ones wait for a member retry. */
-const runnerPass = (p: SQL, names: readonly string[]): SQL =>
-  sql`${p}."doneAt" IS NULL AND ${p}."cancelledAt" IS NULL AND ${p}.attempts < ${p}."maxAttempts"
-    AND ${p}.name = ANY(${textArrayParam(names)})`;
+const runnerPass = (p: SQL, passes: readonly Pass[]): SQL => {
+  const withinDrain = inExplicitDrain();
+  const eligible = withinDrain
+    ? passes.filter((pass) => pass.separateFromDrain !== true)
+    : passes;
+  const allowed = eligible.map(({ name }) => name);
+  const exclusions = withinDrain
+    ? eligible.flatMap(({ name, separateFromDrain }) =>
+        typeof separateFromDrain === "object"
+          ? [
+              sql`AND (${p}.name <> ${name} OR NOT coalesce(${p}.cursor ? ${separateFromDrain.cursorFlag}, false))`,
+            ]
+          : [],
+      )
+    : [];
+  return sql`${p}."doneAt" IS NULL AND ${p}."cancelledAt" IS NULL AND ${p}.attempts < ${p}."maxAttempts"
+    AND ${p}.name = ANY(${textArrayParam(allowed)}) ${sql.join(exclusions, sql` `)}`;
+};
 
 /** The Ask kinds the background runner produces. */
 export const runnerAskKinds = (registry: KernelRegistry): AskKind[] =>
@@ -901,7 +916,7 @@ export async function claimPass(
   }>(sql`SELECT name, bool_or(${memberRunForPassSql(sql`"Pass"`)}) AS member FROM "Pass"
     WHERE ${runnerPass(
       sql`"Pass"`,
-      passes.map((pass) => pass.name),
+      passes,
     )} AND ${passFreeAt(sql`"Pass"`)} <= now() AND ${firstStartAllowed(passRoutineSql(sql`"Pass"`))}
     GROUP BY name`);
   const priority = new Set(
@@ -929,7 +944,6 @@ async function claimPassGroup(
     pass.claimLimit,
     null,
     async (q) => {
-      const names = [pass.name];
       const token = crypto.randomUUID();
       const result = await q.execute<{
         wakeVersion: number;
@@ -947,7 +961,7 @@ async function claimPassGroup(
         "claimToken" IS NOT NULL AS lapsed, "maxAttempts",
         ${passRoutineSql(sql`"Pass"`)} AS routine
       FROM "Pass"
-      WHERE ${runnerPass(sql`"Pass"`, names)} AND ${passFreeAt(sql`"Pass"`)} <= now() AND ${firstStartAllowed(passRoutineSql(sql`"Pass"`))}
+      WHERE ${runnerPass(sql`"Pass"`, [pass])} AND ${passFreeAt(sql`"Pass"`)} <= now() AND ${firstStartAllowed(passRoutineSql(sql`"Pass"`))}
       ORDER BY ${passOrder()} LIMIT 1
       FOR UPDATE SKIP LOCKED
     )
@@ -1020,7 +1034,7 @@ export const nextWakeSql = async (
         ? sql`AND NOT ${routine}`
         : sql``;
   const passTerm = sql`(SELECT min(${passEligibleAt(sql`"Pass"`)}) FROM "Pass"
-      WHERE ${runnerPass(sql`"Pass"`, [...registry.passes.keys()])}
+      WHERE ${runnerPass(sql`"Pass"`, [...registry.passes.values()])}
         ${ofClass(passRoutineSql(sql`"Pass"`))})`;
   const askTerm = sql`(SELECT min(${askEligibleAt(sql`"Ask"`)}) FROM "Ask"
       WHERE ${runnerAsk(
@@ -1158,9 +1172,7 @@ export async function drainWorkState(
   registry: KernelRegistry,
   cap: boolean,
 ) {
-  const names = [...registry.passes.values()]
-    .filter((pass) => !pass.separateFromDrain)
-    .map(({ name }) => name);
+  const passes = [...registry.passes.values()];
   const features = runnerAskKinds(registry).map(({ feature }) => feature);
   const scopes = scopeClaimOrder(registry).map(({ scope }) => scope);
   const touched = touchedDrainWork();
@@ -1178,7 +1190,7 @@ export async function drainWorkState(
       AS t(kind text,name text,key text)),
     work AS (
       SELECT ${passFreeAt(sql`p`)} AS at, ${"pass"}::text AS kind, p.name, p.key FROM "Pass" p
-      WHERE ${runnerPass(sql`p`, names)} AND ${match("pass", sql`p.name`, sql`p.key`)}
+      WHERE ${runnerPass(sql`p`, passes)} AND ${match("pass", sql`p.name`, sql`p.key`)}
       UNION ALL
       SELECT ${coalesceAskAvailability(sql`a`)} , ${"ask"}::text, '', a.id::text FROM "Ask" a
       WHERE ${runnerAsk(sql`a`, features)} AND ${match("ask", sql`''::text`, sql`a.id::text`)}

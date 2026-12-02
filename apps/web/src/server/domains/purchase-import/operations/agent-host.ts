@@ -38,6 +38,7 @@ import {
 import type {
   DispatchInput,
   PurchaseAgentEnvironment,
+  CoordinatorPage,
   PurchaseCoordinatorClaim,
   PurchaseImportRunAgentRpc,
 } from "~/server/domains/purchase-agent/service/environment";
@@ -224,6 +225,7 @@ class PurchaseImportRunAgentHost
   // The Pass owns the durable morning deadline. A warm Pi continues its pending
   // request only under the replacement claim; a cold Pi recovers its submission.
   private daylightTurn?: () => void;
+  private yieldedForDaylight?: AbortController;
   private isCohort() {
     return (
       this.ctx.id.name === importRunAgentIdentity(this.runId(), "agent_work")
@@ -236,6 +238,7 @@ class PurchaseImportRunAgentHost
     if (this.quietTurn())
       await new Promise<void>((resume) => {
         this.daylightTurn = resume;
+        this.yieldedForDaylight?.abort();
       });
   }
 
@@ -501,7 +504,7 @@ class PurchaseImportRunAgentHost
       return;
     }
     if (await this.fenced()) return;
-    // Lifecycle alarms remain durable; loading or resuming Pi requires a Pass slot.
+    // Lifecycle alarms remain durable; loading or resuming Pi requires a Run Pass claim.
     await wakeWaitingDispatch(this.env, this.ctx, this.runId());
   }
 
@@ -527,15 +530,13 @@ class PurchaseImportRunAgentHost
     );
   }
 
-  async work(
-    claim: PurchaseCoordinatorClaim,
-  ): ReturnType<PurchaseImportRunAgentRpc["work"]> {
+  async work(claim: PurchaseCoordinatorClaim): Promise<CoordinatorPage> {
     assertNotInMaintenance(this.env);
-    return this.runUnderClaim(
+    return this.runUnderClaim<CoordinatorPage>(
       claim,
       async () => {
         if (this.daylightTurn) {
-          if (this.quietTurn()) return "quiet_hours" as const;
+          if (this.quietTurn()) return { state: "daylight" };
           this.daylightTurn();
           this.daylightTurn = undefined;
         }
@@ -572,16 +573,34 @@ class PurchaseImportRunAgentHost
             );
           await this.ctx.storage.delete(key);
         }
-        await agent.alarm();
-        const wake = await agent.wake();
-        if (wake.active) return true;
-        await this.clearAdmission(claim.token);
-        this.claimToken = undefined;
-        // The dispatch Pass owns this deadline, including recovery after claim expiry.
-        if (wake.at !== undefined) await this.ctx.storage.deleteAlarm();
-        return wake.at === undefined ? false : { availableAt: wake.at };
+        const daylight = new AbortController();
+        this.yieldedForDaylight = daylight;
+        // Leave room before the Queue limit. A suspended SDK reopens its durable
+        // state under the next Run claim, and sent Asks retain their receipts.
+        const slice = new AbortController();
+        const timeout = setTimeout(() => slice.abort(), 11 * 60_000);
+        const signal = AbortSignal.any([daylight.signal, slice.signal]);
+        try {
+          await agent.alarm();
+          if (this.daylightTurn && this.quietTurn())
+            return { state: "daylight" };
+          const wake = await agent.waitUntilParked(signal);
+          if (daylight.signal.aborted) return { state: "daylight" };
+          if (!wake) {
+            await fenceDispatch(this.env, this.ctx, this.runId(), claim.token);
+            await agent.harness.dispose();
+            return { state: "checkpoint" };
+          }
+          await this.clearAdmission(claim.token);
+          if (wake.at !== undefined) return { state: "waiting", at: wake.at };
+          return { state: "idle" };
+        } finally {
+          clearTimeout(timeout);
+          if (this.yieldedForDaylight === daylight)
+            this.yieldedForDaylight = undefined;
+        }
       },
-      false,
+      { state: "idle" },
     );
   }
 

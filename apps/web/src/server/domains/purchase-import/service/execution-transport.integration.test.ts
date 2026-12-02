@@ -22,7 +22,7 @@ import { aiUsage, run, runControlEvent } from "~/server/db/schema";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { readRunPass } from "~/server/domains/run/repo/run-execution";
 import { startPass } from "~/server/kernel/api";
-import { purchaseDispatchPass } from "~/server/workflows/purchase-dispatch-pass";
+import { runExecutePass } from "~/server/workflows/runs/run-pass";
 
 import { planRunPreflight, paidRunPreflight } from "./execution-transport";
 
@@ -116,10 +116,10 @@ describe("household AI funding at the paid transport boundary", () => {
       ...(parentRunId && { parentRunId }),
     });
     if (purpose === "mail_import")
-      await startPass(ctx.db, purchaseDispatchPass, {
+      await startPass(ctx.db, runExecutePass, {
         key: id,
         runId: id,
-        cursor: { runId: id, events: [] },
+        cursor: { coordinator: true, runId: id, events: [] },
       });
     return id;
   }
@@ -483,7 +483,7 @@ describe("household AI funding at the paid transport boundary", () => {
     const legacyJobs = [{ kind: "purchase.dispatch", input: { runId } }];
     await getDb(ctx.db)
       .update(kernelPass)
-      .set({ cursor: { runId, events: [], legacyJobs } })
+      .set({ cursor: { coordinator: true, runId, events: [], legacyJobs } })
       .where(eq(kernelPass.key, runId));
     await spend(runId, AI_BUDGET_LIMIT_USD);
     await expect(
@@ -546,7 +546,7 @@ describe("household AI funding at the paid transport boundary", () => {
       await getDb(ctx.db)
         .select()
         .from(kernelPass)
-        .where(eq(kernelPass.name, "purchase.dispatch")),
+        .where(eq(kernelPass.name, "run.execute")),
     ).toHaveLength(1);
   });
 

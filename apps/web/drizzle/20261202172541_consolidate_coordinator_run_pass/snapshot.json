@@ -1,0 +1,68 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "aa87b333-b61a-484c-b3b4-dbd1840d9890",
+  "prevIds": [
+    "0d426183-684f-4860-a303-b7a7e4b3e30b"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "AskScope"
+      ],
+      "writes": [
+        "s|ck|public.AskScope.AskScope_retired_pass_check",
+        "n|ck|public.AskScope.AskScope_retired_pass_check",
+        "e|ck|public.AskScope.AskScope_retired_pass_check",
+        "n|con|public.AskScope.AskScope_retired_pass_check"
+      ],
+      "reads": [
+        "n|tbl|public.AskScope",
+        "n|sch|public",
+        "n|col|public.AskScope.scopeKind",
+        "n|col|public.AskScope.scopeKey"
+      ]
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "Pass"
+      ],
+      "writes": [
+        "s|ck|public.Pass.Pass_retired_name_check"
+      ],
+      "reads": [
+        "n|tbl|public.Pass",
+        "n|sch|public",
+        "n|col|public.Pass.name",
+        "e|col|public.Pass.name"
+      ],
+      "sqlHash": "35a1b04352182b1b"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "AskScope",
+        "name": "AskScope_retired_pass_check",
+        "value": "\"scopeKind\" <> 'pass' OR NOT starts_with(\"scopeKey\", 'purchase.dispatch:')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"Pass\",\"Pass_retired_name_check\"]",
+      "set": {
+        "value": "\"name\" NOT IN ('version.sweep', 'drift.reclassify', 'purchase.dispatch')"
+      }
+    }
+  ]
+}

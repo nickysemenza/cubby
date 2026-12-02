@@ -1,6 +1,6 @@
 {
   "maxBatchSize": 8,
   "maxBatchTimeout": 0,
-  "maxConcurrency": 8,
+  "maxConcurrency": 6,
   "maxRetries": 3
 }

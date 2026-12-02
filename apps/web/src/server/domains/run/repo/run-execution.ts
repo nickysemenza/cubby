@@ -54,7 +54,7 @@ export const preparedImportWaitingSql = (owner: {
     AND NOT EXISTS (SELECT 1 FROM "RunOperation" o WHERE o."runId" = ${owner.id} AND o.kind = 'commit_purchase_import'))`;
 
 export const RUN_EXECUTE_PASS = "run.execute";
-export const RUN_PASSES = [RUN_EXECUTE_PASS, "purchase.dispatch"] as const;
+export const RUN_PASSES = [RUN_EXECUTE_PASS] as const;
 
 /** Executed kinds the `run.execute` Pass runs: the step ledger and AI work. */
 export type PassRunPurpose = ExecutedRunPurpose;

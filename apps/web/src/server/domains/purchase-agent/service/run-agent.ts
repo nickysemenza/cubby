@@ -296,6 +296,27 @@ export class PurchaseImportRunAgent
     return (await this.harness.pi()).wake();
   }
 
+  private wakeChanged = Promise.withResolvers<void>();
+
+  /** Wait for the SDK to park or finish, driven by its scheduler notification. */
+  async waitUntilParked(signal: AbortSignal) {
+    const pi = await this.harness.pi();
+    const interrupted = Promise.withResolvers<void>();
+    const stop = () => interrupted.resolve();
+    signal.addEventListener("abort", stop, { once: true });
+    try {
+      while (!signal.aborted) {
+        const changed = this.wakeChanged.promise;
+        const wake = pi.wake();
+        if (!wake.active) return wake;
+        await Promise.race([changed, interrupted.promise]);
+      }
+      return null;
+    } finally {
+      signal.removeEventListener("abort", stop);
+    }
+  }
+
   /** External retirement waits for the terminating tool; cold disposal must not reopen pi. */
   async abortForRetirement(): Promise<void> {
     if (this.identity()) await this.harness.abort();
@@ -433,7 +454,11 @@ export class PurchaseImportRunAgent
         onReport: (error) => this.report(error),
         // agents ≥0.32 / pi-durable ≥1.4: pass onWake so sleeps hibernate the DO
         // instead of retaining in-memory timers.
-        onWake,
+        onWake: (wake) => {
+          this.wakeChanged.resolve();
+          this.wakeChanged = Promise.withResolvers<void>();
+          onWake(wake);
+        },
       },
       open,
     );

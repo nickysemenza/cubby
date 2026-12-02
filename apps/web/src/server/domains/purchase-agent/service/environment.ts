@@ -57,6 +57,10 @@ export type PurchaseCoordinatorClaim = {
   drainAdmitted?: true;
 };
 
+export type CoordinatorPage =
+  | { state: "idle" | "daylight" | "checkpoint" }
+  | { state: "waiting"; at: number };
+
 /** The coordinator Durable Object's RPC surface. */
 export interface PurchaseImportRunAgentRpc {
   dispatch(
@@ -68,9 +72,7 @@ export interface PurchaseImportRunAgentRpc {
    * `workClass` is how the Run is scheduled, which the coordinator keeps for
    * the alarms it handles without a database.
    */
-  work(
-    claim: PurchaseCoordinatorClaim,
-  ): Promise<boolean | "quiet_hours" | { availableAt: number }>;
+  work(claim: PurchaseCoordinatorClaim): Promise<CoordinatorPage>;
   /** Destroy a settled Run's transcript; never enters a model turn. */
   retire(): Promise<{ disposed: boolean }>;
 }

@@ -252,9 +252,9 @@ unresolved decision reaches Needs you through the owning action that can
 settle it.
 
 A mail check or purchase discovery request starts Agent admission independently
-of the purchase census. During the day, a dispatch that releases its slot on completion, a funding wait
-or a settled failure also triggers admission. Admission ranks causes with known counts
-and selects up to five records with a supported action from one cause. It can use returned
+of the purchase census. An explicit drain also checks cohort admission.
+Admission ranks causes with known counts and selects up to five records with
+a supported action from one cause. It can use returned
 records while another source is incomplete. If no cohort can be formed and a
 source is incomplete, its Pass retries outside quiet hours. Two consecutive cohorts that used a model turn and settled zero records stop admission until the next Pacific calendar day or an explicit member resume. Cancelled cohorts and cohorts that never ran do not count. The admission Pass
 cursor keeps the latest result across restarts. Read `agentAdmissionReason` with

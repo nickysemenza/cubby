@@ -17,6 +17,7 @@ export const agentTurnAsk = defineAsk({
   feature: "purchase.agent-turn",
   producer: "model",
   hosted: true,
+  claimLimit: { partition: "household.agent-turns", slots: 6 },
   promptVersion: "1",
   input: z.object({
     runId: z.uuid(),
@@ -115,7 +116,7 @@ export async function runAgentTurn(
       { runId, generation, request },
       {
         runId,
-        pass: { name: "purchase.dispatch", key: runId },
+        pass: { name: "run.execute", key: runId },
         initialOutcome: input.recovery,
       },
     );

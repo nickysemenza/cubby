@@ -16,7 +16,7 @@ dependency.
 | Concern                       | Provider                           | Production resource                                                                      |
 | ----------------------------- | ---------------------------------- | ---------------------------------------------------------------------------------------- |
 | Web application and APIs      | Cloudflare Workers                 | Worker `cubby`, custom domain `cubby.nickysemenza.com`                                   |
-| Purchase-import orchestration | Agents SDK + pi-durable            | Worker `cubby`: `purchase.dispatch` Pass, Durable Object `PurchaseImportRunAgent`        |
+| Purchase-import orchestration | Agents SDK + pi-durable            | Worker `cubby`: `run.execute` Pass, Durable Object `PurchaseImportRunAgent`              |
 | PostgreSQL                    | Neon through Cloudflare Hyperdrive | One Neon origin, three Hyperdrive configurations                                         |
 | Images and documents          | Cloudflare R2                      | Bucket `foo`, public origin `https://media.nickysemenza.com`                             |
 | Product lookup                | Main Worker + PostgreSQL           | `UpcLookupCache` table, upcitemdb fallback (no key)                                      |
@@ -112,7 +112,7 @@ latency is mostly outside this profile: production traces carry
 The purchase agent coordinates import Runs inside Worker `cubby`. Its
 checked-in configuration in `apps/web/cloudflare.config.ts` is the SQLite
 Durable Object class `PurchaseImportRunAgent` (binding `PURCHASE_IMPORT_RUN`,
-one instance per Run) and the `purchase.dispatch` kernel Pass. Runtime
+one instance per Run) and the `run.execute` kernel Pass. Runtime
 behavior, model context, observation and the agent's **trust boundary** (no
 `env`, Run-bound services, delegated MCP, the `cubby/purchase-agent-boundary`
 lint rule) are in the
@@ -238,23 +238,18 @@ a second one. The invariant is
 `2 × (background max_concurrency + telemetry max_concurrency + cron + live Durable Object requests) ≤ 32` (the background origin cap)
 
 The queue consumers' `max_concurrency` bounds permit and telemetry
-invocations: 8 background (`packages/shared/src/background-queue-consumer.json`)
-and 1 telemetry (`apps/web/cloudflare.config.ts`), so at most 18 sockets. The
-cron runs its backstop and the daily pass one after the other, so 2 more. That
-leaves 12 sockets for Durable Object requests.
+invocations: six background (`packages/shared/src/background-queue-consumer.json`)
+and one telemetry (`apps/web/cloudflare.config.ts`). With one cron invocation
+and up to six coordinator RPCs, this accounts for 28 sockets and leaves four
+for other Durable Object requests. These are pool budgets, with origin-slot
+timeouts handled as transient contention.
 
-Purchase coordinators (one `PurchaseImportRunAgent` per import Run) share
-six live `purchase.dispatch` Pass claims in the kernel partition
-`household.agent-turns`. Each Pass holds its slot while Pi works, including
-its model Asks and tools, and renews its 90-second claim every 30 seconds.
-This bounds coordinators to about 12 sockets, the whole remainder: a
-CalendarFeed rebuild or another Durable Object request waits for a slot while
-all six are live. Full partitions wait 15 seconds
-with `provider_capacity`; cancellation or expiry frees a slot. Agent services
-fence every database/model turn on the Pass token. Alarms and durable member
-prompts request a Pass; observation reads do not load Pi. Stale-Run expiry
-exempts Runs with owed dispatch Passes. Admission uses a short Postgres claim
-transaction, then releases the lock before network work.
+A purchase coordinator (one `PurchaseImportRunAgent` per import Run) executes
+under the Run's `run.execute` claim. It yields on Pi scheduler notifications
+and releases the claim when parked. Its hosted model Asks acquire and release
+one of six `household.agent-turns` slots around the provider call. Agent effects
+still fence on the Run's claim. Lifecycle alarms and durable member prompts
+bring forward the Run Pass.
 
 Past the budget, Hyperdrive queues for an origin slot and then fails the query
 with SQLSTATE 58000 "Timed out while waiting for an open slot in the pool".
@@ -269,10 +264,8 @@ Watch for the margin running out:
 - Long `db.acquire` spans on queue, cron and Durable Object traces.
 - The background configuration's origin connection count in the Hyperdrive
   dashboard approaching 32.
-- Coordinator capacity waits: `Pass.name = 'purchase.dispatch'` with
-  `waitCause = 'provider_capacity'`, alongside its claim deadline, attempts and
-  raw error in the Run's machinery panel. Live `claimPartition` rows across
-  Pass and Ask show slot occupancy.
+- Live `purchase.agent-turn` Ask claims in `household.agent-turns` show slot
+  occupancy. Check coordinator deadlines and transport diagnostics for retries.
 
 Raise `max_concurrency` only with the origin cap, and only after measuring pool
 waits.
