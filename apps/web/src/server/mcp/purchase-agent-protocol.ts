@@ -303,6 +303,10 @@ export async function executePurchaseAgentMutation<T>(input: {
           targets.add(
             z.object({ purchaseId: z.string() }).parse(input.args).purchaseId,
           );
+        if (input.toolName === "shipments.associate")
+          targets.add(
+            z.object({ shipmentId: z.string() }).parse(result).shipmentId,
+          );
         if (input.toolName === "image.attach_existing") {
           const attached = imageAttachExistingOutput.parse(result);
           if (!attached.reused) targets.add(attached.targetId);

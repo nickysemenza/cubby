@@ -209,6 +209,8 @@ export async function assertPiWriteScope(
       (action === "finance.converge" ||
         action === "finance.allocate_settlement" ||
         action === "entity.bulkUpdate" ||
+        action === "shipments.associate" ||
+        action === "nutrition.recompute_one" ||
         action === "entity_graph.discover" ||
         action === "activity.resolve_arrived_findings" ||
         action === "run.member_session_heartbeat" ||
@@ -753,6 +755,46 @@ async function checkCohortFieldEdit(
   return unchanged(dependencies);
 }
 
+/** These operations have a single caller-selected record. The publication
+ * boundary checks any further records the domain is actually about to affect. */
+function publicationRoot(action: string, args: AgentToolArguments) {
+  switch (action) {
+    case "shipments.associate":
+      return {
+        entity: "shipment",
+        id: z
+          .object({ shipmentId: z.string(), purchaseId: z.string() })
+          .parse(args).shipmentId,
+      } as const;
+    case "nutrition.recompute_one":
+      return { entity: "recipe", id: z.string().parse(args.id) } as const;
+    case "entity_graph.discover":
+      return {
+        entity: z.enum(["email", "purchase"]).parse(args.entityKind),
+        id: z.string().parse(args.entityId),
+      };
+    case "activity.resolve_arrived_findings":
+      return {
+        entity: "purchase",
+        id: z.string().parse(args.purchaseId),
+      } as const;
+    case "maintenance.clear_uncertain_write": {
+      const { collection, record } = z
+        .object({
+          collection: z.enum(["meals", "tasks", "completed-tasks"]),
+          record: z.string(),
+        })
+        .parse(args);
+      return {
+        entity: collection === "meals" ? "meal" : "task",
+        id: record,
+      } as const;
+    }
+    default:
+      return null;
+  }
+}
+
 async function checkCohortScope(
   db: Database,
   id: RunId,
@@ -801,32 +843,10 @@ async function checkCohortScope(
       assigned,
       unchanged,
     );
-  if (action === "entity_graph.discover") {
-    const { entityKind, entityId } = z
-      .object({
-        entityKind: z.enum(["email", "purchase"]),
-        entityId: z.string(),
-      })
-      .parse(args);
-    await assigned([{ entity: entityKind, id: entityId }]);
-    return unchanged([await resolveOrThrow(db, entityKind, entityId)]);
-  }
-  if (action === "activity.resolve_arrived_findings") {
-    const { purchaseId } = z.object({ purchaseId: z.string() }).parse(args);
-    await assigned([{ entity: "purchase", id: purchaseId }]);
-    return unchanged([await resolveOrThrow(db, "purchase", purchaseId)]);
-  }
-  if (action === "maintenance.clear_uncertain_write") {
-    const { collection, record } = z
-      .object({
-        collection: z.enum(["meals", "tasks", "completed-tasks"]),
-        record: z.string(),
-      })
-      .parse(args);
-    const entity = collection === "meals" ? "meal" : "task";
-    await assigned([{ entity, id: record }]);
-    // The calendar writer verifies the external marker for this record before clearing it.
-    return unchanged([await resolveOrThrow(db, entity, record)]);
+  const root = publicationRoot(action, args);
+  if (root) {
+    await assigned([root]);
+    return unchanged([await resolveOrThrow(db, root.entity, root.id)]);
   }
   if (action === "ai.apply_finance_category_suggestion") {
     const { entity, entityId, spendingCategoryId } = z

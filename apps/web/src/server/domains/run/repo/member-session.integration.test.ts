@@ -8,7 +8,7 @@ import { z } from "zod";
 
 import { readResearchBasis } from "~/server/ai/fields/research-record";
 import { getDb } from "~/server/db/helpers/core";
-import { run, runFinding } from "~/server/db/schema";
+import { email, run, runFinding, vendorAccount } from "~/server/db/schema";
 import { expireStaleRuns } from "~/server/domains/purchase-import/operations/run-review";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
@@ -45,7 +45,7 @@ describe("Member session assignments", () => {
     );
     await insertOperation(getDb(ctx.db), {
       runId: parent.id,
-      operationId: "claim-synthetic",
+      operationId: `claim-synthetic:${passToken}`,
       kind: "claim_next_work",
       state: "completed",
       inputFingerprint: "synthetic",
@@ -208,6 +208,77 @@ describe("Member session assignments", () => {
       (await readMemberSession(ctx.db, ctx.actor, replacement.run)).assignments,
     ).toMatchObject([{ record: id, state: "completed" }]);
   });
+  it("requires the seller and a current purchaser answer before a leased Email can create a Vendor Account", async () => {
+    const { memberImportWorld, retainedMailFixture } =
+      await import("~/server/domains/purchase-import/operations/order-import.fixtures");
+    const { authorizePurchaseAgent } =
+      await import("~/server/domains/purchase-import/repo/purchase-agent-workerd.fixtures");
+    const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor);
+    await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
+    const message = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      checksum: "a".repeat(64),
+      messageId: "synthetic-account",
+      bodyText: "Order for Synthetic import member.",
+    });
+    const [source] = await getDb(ctx.db)
+      .select()
+      .from(email)
+      .where(eq(email.orderMailId, message.id));
+    if (!source) throw new Error("Expected retained Email");
+    const session = await startMemberSession(
+      ctx.db,
+      ctx.actor,
+      [source.shortcode],
+      async () => true,
+      Date.now(),
+      { cause: "Synthetic seller account", basis: "synthetic-account" },
+    );
+    const { call } = await cohortCaller(session.run, source.shortcode);
+    const create = (key: string) =>
+      call(
+        "entity",
+        "create",
+        {
+          entity: "vendorAccount",
+          data: { vendorId: vendor.shortcode, ledgerPartyId: party.shortcode },
+        },
+        key,
+      );
+    const denied = await create("custody-only");
+    expect(JSON.stringify(denied)).toContain("MACHINERY_DECISION_NOT_OFFERED");
+    expect(await getDb(ctx.db).select().from(vendorAccount)).toHaveLength(0);
+    const { decide } = await import("~/server/kernel/api");
+    await decide(ctx.db, ctx.actor, [
+      {
+        channel: "assignment",
+        kind: "set",
+        subject: `email:${source.id}`,
+        field: "purchaser",
+        value: { partyId: party.id, checksum: message.rawChecksum },
+      },
+    ]);
+    // A new claim captures the member's new evidence.
+    const refreshed = await cohortCaller(session.run, source.shortcode);
+    const accepted = await refreshed.call(
+      "entity",
+      "create",
+      {
+        entity: "vendorAccount",
+        data: { vendorId: vendor.shortcode, ledgerPartyId: party.shortcode },
+      },
+      "supported-account",
+    );
+    expect(accepted.isError).not.toBe(true);
+    expect(await getDb(ctx.db).select().from(vendorAccount)).toMatchObject([
+      {
+        vendorId: vendor.id,
+        ledgerPartyId: party.id,
+        standingMailPurchaser: false,
+      },
+    ]);
+  });
+
   it("admits a prepared file through the routine producer once and keeps a concurrent Member session out", async () => {
     const { authorizePurchaseAgent } =
       await import("~/server/domains/purchase-import/repo/purchase-agent-workerd.fixtures");
@@ -429,21 +500,6 @@ describe("Member session assignments", () => {
         "outside:rebuild",
       );
       expect(denied.isError).toBe(true);
-      const accountWithoutProof = await assertPiWriteScope(
-        ctx.db,
-        delegation,
-        "entity.create",
-        {
-          entity: "vendorAccount",
-          data: {
-            vendorId: "synthetic-vendor",
-            ledgerPartyId: "synthetic-member",
-          },
-        },
-      ).catch((error: unknown) => error);
-      expect(accountWithoutProof).toMatchObject({
-        reason: "MACHINERY_DECISION_NOT_OFFERED",
-      });
       const committed = await call(
         "run",
         "commit_prepared",

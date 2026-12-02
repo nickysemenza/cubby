@@ -28,6 +28,10 @@ import {
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
+  piPublicationCheck,
+  PiCohortEvidenceWait,
+} from "~/server/db/pi-write-context";
+import {
   shipment,
   shipmentObservation,
   shipmentSourceCapture,
@@ -38,6 +42,7 @@ import {
   purchase,
   vendor,
 } from "~/server/db/schema";
+import { readEmailAcceptedSourceOrders } from "~/server/domains/email/repo/email-purchase-associations";
 import { readRetainedMail } from "~/server/domains/mail/repo/retained-mail";
 import { readEmailMailKeys } from "~/server/domains/purchase-import/repo/mail-rule-evidence";
 import { matchingOrderIdSql } from "~/server/domains/purchase-import/repo/order-identity-sql";
@@ -483,19 +488,72 @@ export async function associateShipment(
   raw: unknown,
   actor: ActorContext,
 ) {
-  if (actor.runId)
-    return constraintViolation(
-      "Shipment reassignment requires an interactive member decision.",
-    );
+  const check = piPublicationCheck();
+  if (actor.runId && !check)
+    return constraintViolation("The Run has no approved Shipment assignment.");
   const input = associateShipmentInput.parse(raw);
   return withTransactionDatabase(db, async (tdb) => {
     await lockShipmentWrites(tdb);
     const row = await canonicalShipment(tdb, input.shipmentId);
     const purchaseId = await purchaseReference(tdb, input.purchaseId);
+    if (actor.runId && check) {
+      if (
+        row.purchaseAssociationReviewed ||
+        row.purchaseId ||
+        !input.purchaseId ||
+        !purchaseId
+      )
+        return constraintViolation(
+          "A Run can only fill an unreviewed empty Shipment association.",
+        );
+      const sources = await getDb(tdb)
+        .selectDistinct({
+          id: shipmentSourceCapture.emailId,
+          checksum: shipmentSourceCapture.checksum,
+          currentChecksum: email.checksum,
+        })
+        .from(shipmentObservation)
+        .innerJoin(
+          shipmentSourceCapture,
+          eq(shipmentSourceCapture.id, shipmentObservation.sourceCaptureId),
+        )
+        .leftJoin(
+          email,
+          and(eq(email.id, shipmentSourceCapture.emailId), notDeleted(email)),
+        )
+        .where(eq(shipmentObservation.shipmentId, row.id))
+        .limit(21);
+      const verified = [];
+      for (const source of sources) {
+        if (
+          !source.id ||
+          source.checksum !== source.currentChecksum ||
+          sources.length > 20
+        )
+          break;
+        const orders = await readEmailAcceptedSourceOrders(tdb, source.id);
+        if (
+          !orders.length ||
+          orders.some(
+            (order) =>
+              order.purchaseDeleted ||
+              order.purchaseId !== input.purchaseId ||
+              order.source.checksum !== source.checksum,
+          )
+        )
+          break;
+        verified.push(source.id);
+      }
+      if (!sources.length || verified.length !== sources.length)
+        throw new PiCohortEvidenceWait(
+          "Waiting for all Shipment source messages to identify the same accepted Purchase. New order or tracking evidence reopens the association.",
+        );
+      await check([row.id, purchaseId, ...verified]);
+    }
     await assertShipmentAssociation(tdb, row.id, purchaseId);
     await updateShipmentWhere(
       tdb,
-      { purchaseId, purchaseAssociationReviewed: true },
+      { purchaseId, purchaseAssociationReviewed: !actor.runId },
       eq(shipment.id, row.id),
       actor,
     );
