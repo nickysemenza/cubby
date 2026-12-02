@@ -1,40 +1,33 @@
-import { entityRefKey } from "@cubby/schemas/entity";
-import { parseEntityRef, runShortcode } from "@cubby/schemas/identifiers";
+import { runShortcode } from "@cubby/schemas/identifiers";
 import type {
   MailImportStatus,
   SetMailImportInput,
 } from "@cubby/schemas/mail-import-settings";
-import { mailReclassifyRunInput } from "@cubby/schemas/run-fields";
 import {
   runPurpose,
   runStatus,
   isExecutedRunPurpose,
-  runInputsErased,
-  mailResearchRunInput,
 } from "@cubby/schemas/run-fields";
 import type { SweepFamilyScope } from "@cubby/schemas/run-fields";
 import type { SweepStartInput } from "@cubby/schemas/sweep";
 import { parseShortcode } from "@cubby/shared";
-import { and, asc, eq, gt, isNull, sql } from "drizzle-orm";
-import { z } from "zod";
+import { and, eq, isNull } from "drizzle-orm";
+import type { z } from "zod";
 
 import { runContract } from "~/contracts/run.contract";
 import { listAiUsageForRun } from "~/server/ai/repo/ai-usage";
-import type { Database } from "~/server/db";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
-import {
-  oauthRefreshToken,
-  runStep,
-  run as runTable,
-} from "~/server/db/schema";
-import { remainingWorkReadMs } from "~/server/db/work-read-budget";
+import { oauthRefreshToken, run as runTable } from "~/server/db/schema";
 import {
   startControlledMailImport,
   previewControlledMailMatches,
 } from "~/server/domains/purchase-import/operations/gmail/controlled-import";
 import { startMailDiscovery } from "~/server/domains/purchase-import/operations/gmail/discovery";
 import { commitPurchaseImport } from "~/server/domains/purchase-import/operations/import-orders";
-import { loadMailDiscoveryRead } from "~/server/domains/purchase-import/repo/gmail/discovery-run-read";
+import {
+  findOwnedMailDiscovery,
+  loadMailDiscoveryRead,
+} from "~/server/domains/purchase-import/repo/gmail/discovery-run-read";
 import { readMailCoverage } from "~/server/domains/purchase-import/repo/gmail/mail-coverage";
 import { withMailSearchProgress } from "~/server/domains/purchase-import/repo/gmail/search-progress";
 import { listMemberMailboxes } from "~/server/domains/purchase-import/repo/gmail/targets";
@@ -55,208 +48,26 @@ import {
   pauseAuthorizedRuns,
 } from "~/server/domains/run/repo/run-control";
 import {
-  readSnapshotOperations,
-  snapshotOperationCount,
-  readRunProgressTargets,
   loadRunDetail,
   loadRunLog,
 } from "~/server/domains/run/repo/run-detail";
-import { loadRunFindings } from "~/server/domains/run/repo/run-finding";
 import { loadMailReclassificationRead } from "~/server/domains/run/repo/run-reclassification-read";
 import { readRunRollups } from "~/server/domains/run/repo/run-rollup";
+import { readRunSteps } from "~/server/domains/run/repo/run-step";
 import {
-  readMailRunGapCategories,
-  pagedRunHistory,
+  listRuns,
+  listProductRuns,
   reportRunTargetDeviceWork,
   resolveProductImportTarget,
   resolvePurchaseImportTarget,
 } from "~/server/domains/run/repo/run-target";
-import { visibleWorkRun } from "~/server/domains/run/repo/work-owners";
-import {
-  workProgressColumns,
-  progressFromOwner,
-} from "~/server/domains/run/repo/work-progress";
+import { getRunWorkProgress } from "~/server/domains/run/repo/work-progress";
 import { assertPaidOverride } from "~/server/domains/run/service/paid-override";
 import { resolveVendorNames } from "~/server/domains/vendor/repo/vendor";
 import { appErrorFromUnknown, createAppError } from "~/server/errors/app-error";
-import {
-  lookupEntityLabels,
-  resolveOrThrow,
-} from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { workReadTransaction } from "~/server/generic/work-queue/repo/work-read-transaction";
-import { currentParty } from "~/server/http/request-context";
+import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import type { AuthenticatedRequestContext } from "~/server/http/request-context";
-import { jsonCursor } from "~/server/lib/json-cursor";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
-
-const historyCursor = jsonCursor(
-  z.object({
-    viewer: z.string(),
-    subject: z.string().nullable(),
-    at: z.string(),
-    id: z.uuid(),
-  }),
-  { prefix: "runhistory1.", invalid: "Invalid Run history cursor" },
-);
-const snapshotCursor = jsonCursor(
-  z.object({
-    run: runShortcode,
-    section: runContract.ops.workSnapshot.input.shape.section,
-    viewer: z.string(),
-    receipt: z.string().optional(),
-    retrySize: z.number().int().positive().max(25).optional(),
-    after: z.tuple([z.string(), z.string()]).optional(),
-    position: z.number().int().nonnegative().max(2_147_483_620),
-    end: z.number().int().nonnegative().optional(),
-  }),
-  { prefix: "run1.", invalid: "Invalid Run section cursor" },
-);
-
-type SnapshotSection = z.output<
-  typeof runContract.ops.workSnapshot.input
->["section"];
-type SnapshotCursor = ReturnType<typeof snapshotCursor.decode>;
-
-async function snapshotHeader(
-  db: Database,
-  runId: z.infer<typeof runShortcode>,
-  viewer: string,
-  section: SnapshotSection,
-  start: number,
-  size: number,
-) {
-  const database = getDb(db);
-  const id = sql`"Run".id`;
-  const history = runTable.progressHistory;
-  const [row] = await database
-    .select({
-      ...workProgressColumns(),
-      retirementReason: runTable.retirementReason,
-      coordinatorModel: runTable.coordinatorModel,
-      actorUserId: runTable.actorUserId,
-      reclassificationCount: sql<number>`coalesce(jsonb_array_length(${runTable.input}->'emails'),0)`,
-      ledgerPartyId: runTable.ledgerPartyId,
-      failureCode: runTable.failureCode,
-      dispatchError: runTable.dispatchError,
-      relevance: sql<boolean>`${runTable.input}->>'kind' = 'mail_reclassify' AND ${runTable.input}->>'mode' = ${mailReclassifyRunInput.shape.mode.enum.relevance}::text`,
-      agentModelMs: sql<number>`(SELECT coalesce(sum("durationMs"), 0)::float8 FROM "AiUsage" WHERE "runId"=${id} AND feature='purchase_import_agent')`,
-      progressCount: sql<number>`coalesce(jsonb_array_length(${history}), 0)`,
-      operationCount: snapshotOperationCount(id),
-      findingCount: sql<number>`(SELECT count(*)::int FROM "RunFinding" WHERE "runId"=${id} AND kind <> 'product_unresolved')`,
-      failedSteps: sql<number>`(SELECT count(*)::int FROM "RunStep" WHERE "runId"=${id} AND failed>0)`,
-      historyPage:
-        section === "progress"
-          ? sql<unknown>`coalesce((SELECT jsonb_agg(${history}->n ORDER BY n)
-          FROM generate_series(${start}::int, least(jsonb_array_length(${history})-1,${start + size - 1}::int)) n), '[]'::jsonb)`
-          : sql<unknown>`'[]'::jsonb`,
-      queries:
-        section === "queries"
-          ? sql<unknown>`coalesce((SELECT jsonb_agg(${runTable.input}->'scopedQueries'->n ORDER BY n)
-          FROM generate_series(${start}::int, least(jsonb_array_length(${runTable.input}->'scopedQueries')-1,${start + size - 1}::int)) n), '[]'::jsonb)`
-          : sql<unknown>`'[]'::jsonb`,
-    })
-    .from(runTable)
-    .where(visibleWorkRun(runId, viewer));
-  return row;
-}
-
-async function snapshotRows(
-  db: Database,
-  row: NonNullable<Awaited<ReturnType<typeof snapshotHeader>>>,
-  section: SnapshotSection,
-  size: number,
-  after: [string, string] | undefined,
-  deferred: boolean,
-) {
-  const findings =
-    !deferred && (section === "summary" || section === "findings")
-      ? await loadRunFindings(db, row.id, {
-          after: section === "findings" ? after : undefined,
-          size: section === "findings" ? size : 3,
-        })
-      : [];
-  const operations = deferred
-    ? []
-    : section === "operations"
-      ? await readSnapshotOperations(db, row.id, {
-          size,
-          after,
-        })
-      : section === "summary"
-        ? await readSnapshotOperations(db, row.id, { size: 3 }, true)
-        : [];
-  const stepFailures =
-    !deferred && section === "stepFailures"
-      ? await getDb(db)
-          .select({
-            key: runStep.key,
-            label: runStep.label,
-            failed: runStep.failed,
-            errors: runStep.errors,
-            seek: sql<
-              [string, string]
-            >`jsonb_build_array(${runStep.position}::text,${runStep.key})`,
-          })
-          .from(runStep)
-          .where(
-            and(
-              eq(runStep.runId, row.id),
-              gt(runStep.failed, 0),
-              after
-                ? sql`(${runStep.position},${runStep.key}) > (${after[0]}::int,${after[1]}::text)`
-                : undefined,
-            ),
-          )
-          .orderBy(asc(runStep.position), asc(runStep.key))
-          .limit(size)
-      : [];
-  const targets =
-    !deferred && section === "targets"
-      ? await readRunProgressTargets(db, row, {
-          size,
-          after,
-        })
-      : [];
-  return { findings, operations, stepFailures, targets };
-}
-
-function nextSnapshotPage(
-  run: z.infer<typeof runShortcode>,
-  viewer: string,
-  section: SnapshotSection,
-  start: number,
-  size: number,
-  end: number,
-  cursor: SnapshotCursor | null,
-  deferred: boolean,
-  receipt: string | null | undefined,
-  rows: Partial<
-    Record<SnapshotSection, readonly { seek?: [string, string] }[]>
-  >,
-) {
-  return deferred
-    ? snapshotCursor.encode({
-        run,
-        viewer,
-        section,
-        position: start,
-        end: cursor?.end,
-        after: cursor?.after,
-        receipt: cursor?.receipt,
-        retrySize: Math.max(1, Math.floor(size / 2)),
-      })
-    : (section === "emails" ? !!receipt : start + size < end)
-      ? snapshotCursor.encode({
-          receipt: receipt ?? undefined,
-          after: rows[section]?.at(-1)?.seek,
-          run,
-          section,
-          viewer,
-          position: start + size,
-          end,
-        })
-      : null;
-}
 
 /** Import runs belong to a household member's ledger party. */
 async function memberParty(context: AuthenticatedRequestContext) {
@@ -560,234 +371,121 @@ export const runHandlers = implementOperationDomain(runContract, {
       failureCode: promoted.failureCode,
     };
   },
-  transcript: (context, input) =>
-    readPurchaseAgentConversation({
+  transcript: async (context, input) => {
+    const party = await memberParty(context);
+    const discovery = await findOwnedMailDiscovery(context.db, input.runId, {
+      userId: context.auth.userId,
+      ledgerPartyId: party.id,
+    });
+    if (discovery)
+      return runContract.ops.transcript.output.parse({
+        status: "absent",
+        messages: [],
+        settlements: [],
+        nextCursor: null,
+      });
+    const conversation = await readPurchaseAgentConversation({
       publicId: input.runId,
       context,
-      limit: input.limit,
-      cursor: input.cursor,
-    }),
+      party,
+    });
+    const end = input.cursor + input.limit;
+    return {
+      status: conversation.status,
+      messages: conversation.messages.slice(input.cursor, end),
+      settlements: conversation.settlements.slice(input.cursor, end),
+      nextCursor:
+        end <
+        Math.max(conversation.messages.length, conversation.settlements.length)
+          ? end
+          : null,
+    };
+  },
   workSnapshot: async (context, input) => {
-    const { section } = input;
-    const cursor = input.sectionCursor
-      ? snapshotCursor.decode(input.sectionCursor)
-      : null;
-    if (
-      cursor &&
-      (cursor.run !== input.runId ||
-        cursor.section !== section ||
-        cursor.viewer !== context.auth.userId)
-    )
-      throw new Error(
-        "The snapshot cursor belongs to another Run, member or section",
-      );
-    const start = cursor?.position ?? 0;
-    const size = Math.min(
-      input.sectionSize,
-      cursor?.retrySize ?? input.sectionSize,
+    const party = await context.currentParty();
+    const mailDiscovery = await loadMailDiscoveryRead(
+      context.db,
+      input.runId,
+      party ? { userId: context.auth.userId, ledgerPartyId: party.id } : null,
+      { cursor: input.emailCursor, limit: input.emailLimit },
     );
-    return workReadTransaction(context.db, async (db) => {
-      const party = await currentParty(db, context.auth.userId);
-      const owner = party
-        ? { userId: context.auth.userId, ledgerPartyId: party.id }
-        : null;
-      const row = await snapshotHeader(
-        db,
-        input.runId,
-        context.auth.userId,
-        section,
-        start,
-        size,
-      );
-      if (!row)
-        throw new Error("Run was not found or does not belong to this member");
-      if (
-        row.purpose === "mail_import" &&
-        !row.hasInput &&
-        !runInputsErased(row.retirementReason)
-      )
-        mailResearchRunInput.parse(null);
-      if (
-        (row.purpose === "mail_discovery" || row.relevance) &&
-        (!owner ||
-          owner.ledgerPartyId !== row.ledgerPartyId ||
-          owner.userId !== row.actorUserId)
-      )
-        throw new Error("Run does not belong to this member");
-      const workProgress = await progressFromOwner(db, row);
-      const deferred =
-        (remainingWorkReadMs() ?? Infinity) < 1500 &&
-        section !== "progress" &&
-        section !== "queries";
-      if (deferred && cursor?.retrySize === 1)
-        throw new Error(
-          "Run section unavailable within the read budget. Retry this cursor.",
-        );
-      const [rollup] = deferred ? [] : await readRunRollups(db, [row.id]);
-      const mailDiscovery =
-        !deferred && row.purpose === "mail_discovery"
-          ? await loadMailDiscoveryRead(db, row, owner, {
-              cursor: section === "emails" ? cursor?.receipt : undefined,
-              limit: !deferred && section === "emails" ? size : 0,
-            })
-          : null;
-      const mailReclassification =
-        !deferred && row.relevance && section === "reclassification"
-          ? await loadMailReclassificationRead(db, input.runId, owner, {
-              start,
-              size,
-            })
-          : null;
-      const { findings, operations, stepFailures, targets } =
-        await snapshotRows(db, row, section, size, cursor?.after, deferred);
-      const targetCounts = z
-        .object({ total: z.number(), settled: z.number() })
-        .parse(row.purpose === "photo_inventory" ? row.photos : row.targets);
-      const labels = await lookupEntityLabels(
-        db,
-        targets.map((t) => parseEntityRef(t.entityKind, t.entityId)),
-      );
-      const categories =
-        row.purpose === "mail_import" && targets.length
-          ? await readMailRunGapCategories(
-              getDb(db),
-              row.id,
-              targets.map((t) => t.entityId),
-            )
-          : null;
-      const targetsTotal = targetCounts.total;
-      const sectionCounts = {
-        progress: row.progressCount,
-        operations: row.operationCount,
-        findings: row.findingCount,
-        stepFailures: row.failedSteps,
-      };
-      const counts = {
-        ...sectionCounts,
-        targets: targetsTotal,
-        emails: mailDiscovery?.emails.total ?? 0,
-        queries: mailDiscovery?.scope.scopedQueries?.total ?? 0,
-        reclassification: row.relevance ? row.reclassificationCount : 0,
-        summary: 0,
-      };
-      const end = Math.min(cursor?.end ?? counts[section], counts[section]);
-      return {
-        runId: input.runId,
-        purpose: runPurpose.parse(row.purpose),
-        status: runStatus.parse(row.status),
-        startedAt: row.startedAt.toISOString(),
-        endedAt: row.endedAt?.toISOString() ?? null,
-        retirementReason:
-          runContract.ops.workSnapshot.output.shape.retirementReason.parse(
-            row.retirementReason,
-          ),
-        coordinatorModel: row.coordinatorModel,
-        agentModelMs: row.agentModelMs,
-        ordersSeen: row.ordersSeen,
-        imported: row.imported,
-        updated: row.updated,
-        skipped: row.skipped,
-        sectionCounts,
-        ...(deferred && { partialReason: "time_budget" as const }),
-        nextSectionCursor: nextSnapshotPage(
-          input.runId,
-          context.auth.userId,
-          section,
-          start,
-          size,
-          end,
-          cursor,
-          deferred,
-          mailDiscovery?.emails.nextCursor,
-          { findings, operations, stepFailures, targets },
-        ),
-        findings,
-        operations,
-        stepFailures: stepFailures.map((step) => ({
-          ...step,
+    const mailReclassification = await loadMailReclassificationRead(
+      context.db,
+      input.runId,
+      party ? { userId: context.auth.userId, ledgerPartyId: party.id } : null,
+    );
+    const run = await loadRunDetail(context.db, input.runId);
+    const runId = await resolveOrThrow(context.db, "run", input.runId);
+    const workProgress = await getRunWorkProgress(context.db, input.runId);
+    const steps = await readRunSteps(context.db, runId);
+    const [rollup] = await readRunRollups(context.db, [runId]);
+    if (!workProgress) throw new Error("Run progress was not found");
+    return {
+      runId: input.runId,
+      purpose: runPurpose.parse(run.purpose),
+      status: runStatus.parse(run.status),
+      startedAt: run.startedAt,
+      endedAt: run.endedAt,
+      retirementReason: run.retirementReason,
+      coordinatorModel: run.coordinatorModel,
+      agentModelMs: run.agentModelMs,
+      ordersSeen: run.ordersSeen,
+      imported: run.imported,
+      updated: run.updated,
+      skipped: run.skipped,
+      findings: run.findings,
+      targetsTotal: run.targets.length,
+      targetsCompleted: run.targets.filter(
+        (target) => target.state === "completed" || target.state === "skipped",
+      ).length,
+      workProgress,
+      waitingOn: rollup?.waitingOn ?? null,
+      targets: run.targets.map((target) => ({
+        targetType: target.targetType,
+        targetShortcode: target.targetShortcode,
+        targetName: target.targetName,
+        state: target.state,
+        outcome: target.outcome,
+        warning: target.warning,
+        category: target.category ?? null,
+        completedAt: target.completedAt,
+      })),
+      progress: run.progress,
+      operations: run.operations,
+      stepFailures: steps
+        .filter((step) => step.failed > 0)
+        .map((step) => ({
+          key: step.key,
+          label: step.label,
+          failed: step.failed,
           errors: step.errors ?? [],
         })),
-        workProgress,
-        waitingOn: rollup?.waitingOn ?? null,
-        targetsTotal,
-        targetsCompleted: targetCounts.settled,
-        targets: targets.map((t) => ({
-          targetType: t.entityKind,
-          targetShortcode: t.entityCode,
-          targetName:
-            labels.get(entityRefKey(t.entityKind, t.entityId)) ?? null,
-          state: t.state,
-          outcome: t.outcome,
-          warning: t.warning,
-          category: categories?.get(t.entityId) ?? null,
-          completedAt: t.completedAt?.toISOString() ?? null,
-        })),
-        progress: runContract.ops.workSnapshot.output.shape.progress.parse(
-          row.historyPage,
-        ),
-        scopedQueries:
-          row.purpose === "mail_discovery"
-            ? runContract.ops.workSnapshot.output.shape.scopedQueries.parse(
-                row.queries,
-              )
-            : [],
-        mailDiscovery,
-        mailReclassification,
-      };
-    });
+      mailDiscovery,
+      mailReclassification,
+    };
   },
-  history: (context, input) =>
-    workReadTransaction(context.db, async (db) => {
-      const viewer = context.auth.userId;
-      const party = await currentParty(db, viewer);
-      if (!party)
-        throw new Error(
-          "This login is not linked to a member ledger party yet.",
-        );
-      const subject = input.purchaseId ?? input.productId ?? null;
-      const cursor = input.cursor
-        ? historyCursor.decode(input.cursor)
-        : undefined;
-      if (cursor && (cursor.viewer !== viewer || cursor.subject !== subject))
-        throw new Error("Run history cursor belongs to another selection");
-      const purchase = input.purchaseId
-        ? await resolvePurchaseImportTarget(db, input.purchaseId)
-        : undefined;
-      if (purchase === null) throw new Error("Purchase was not found");
-      const product = input.productId
-        ? await resolveProductImportTarget(db, input.productId)
-        : undefined;
-      if (product === null) throw new Error("Product was not found");
-      const selected = await pagedRunHistory(
-        db,
-        party.id,
-        purchase
-          ? { entity: "purchase", id: purchase }
-          : product
-            ? { entity: "product", id: product }
-            : undefined,
-        { size: input.limit + 1, after: cursor },
-      );
-      const page = selected.slice(0, input.limit),
-        last = page.at(-1);
-      return {
-        runs: page.map(({ seekAt: _seek, id: _id, ...run }) => ({
-          ...run,
-          purpose: runPurpose.parse(run.purpose),
-          startedAt: run.startedAt.toISOString(),
-          endedAt: run.endedAt?.toISOString() ?? null,
-        })),
-        nextCursor:
-          last && selected.length > page.length
-            ? historyCursor.encode({
-                viewer,
-                subject,
-                at: last.seekAt,
-                id: last.id,
-              })
-            : null,
-      };
-    }),
+  history: async (context, input) => {
+    const party = await memberParty(context);
+    const purchaseId = input.purchaseId
+      ? await resolvePurchaseImportTarget(context.db, input.purchaseId)
+      : undefined;
+    if (purchaseId === null) throw new Error("Purchase was not found");
+    const productId = input.productId
+      ? await resolveProductImportTarget(context.db, input.productId)
+      : undefined;
+    if (productId === null) throw new Error("Product was not found");
+    const runs = productId
+      ? await listProductRuns(context.db, party.id, productId)
+      : await listRuns(context.db, party.id, purchaseId);
+    return {
+      runs: runs.map((run) => ({
+        ...run,
+        purpose: runPurpose.parse(run.purpose),
+        startedAt: run.startedAt.toISOString(),
+        endedAt: run.endedAt?.toISOString() ?? null,
+      })),
+    };
+  },
   work: async (context, input) => {
     await memberParty(context);
     return loadRunDetail(context.db, input.runId);

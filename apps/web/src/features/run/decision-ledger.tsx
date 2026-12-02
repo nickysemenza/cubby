@@ -1,5 +1,5 @@
 import type { SuggestionListRow } from "@cubby/schemas/suggestion-list";
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import {
   functionalUpdate,
   type ColumnFiltersState,
@@ -12,7 +12,6 @@ import { SuggestionActions } from "~/entity/suggestions/queue/suggestion-actions
 import { SuggestionEvidence } from "~/entity/suggestions/queue/suggestion-evidence";
 import { SuggestionReviewProvider } from "~/entity/suggestions/queue/suggestion-review-context";
 import RTable from "~/entity/table/table";
-import { cursorQueryOptions } from "~/integrations/tanstack-query/cursor-query-options";
 import { suggestions } from "~/integrations/tanstack-query/generated/domains/suggestions.gen";
 import { formatCount } from "~/lib/number-format";
 import { Picker } from "~/ui/combobox/picker";
@@ -26,6 +25,7 @@ import { EmptyState } from "~/ui/feedback/empty-state";
 import { useHydratedLoading } from "~/ui/hooks/use-hydrated";
 import { SidePanel, useTableRowStep } from "~/ui/overlays/side-panel";
 import { Button } from "~/ui/primitives/button";
+import { Description } from "~/ui/text/description";
 import { StatusText } from "~/ui/text/status-text";
 
 import type { DecisionPresenter } from "./decision-presenters";
@@ -303,12 +303,8 @@ function RunDecisionQueue({
   poll,
   ...props
 }: LedgerProps & { runId: RunOut["id"]; poll: () => number | false }) {
-  const query = useInfiniteQuery({
-    ...cursorQueryOptions(
-      suggestions.list,
-      { runId, limit: 50 },
-      (page) => page.next,
-    ),
+  const query = useQuery({
+    ...suggestions.list.queryOptions({ runId, limit: 200 }),
     refetchInterval: poll,
   });
   const loading = useHydratedLoading(query.isPending);
@@ -327,21 +323,15 @@ function RunDecisionQueue({
           </Button>
         </div>
       ) : null}
-      {query.hasNextPage ? (
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={query.isFetchingNextPage}
-          onClick={() => void query.fetchNextPage()}
-        >
-          Load more review actions
-        </Button>
+      {query.data?.next ? (
+        <Description size="xs" className="pb-2">
+          Review actions are available for the first 200 queued suggestions.
+          Other decisions retain their source links and evidence.
+        </Description>
       ) : null}
       <DecisionLedgerBody
         {...props}
-        actionableRows={
-          query.data?.pages.flatMap((page) => page.items) ?? EMPTY_ACTIONS
-        }
+        actionableRows={query.data?.items ?? EMPTY_ACTIONS}
       />
     </SuggestionReviewProvider>
   );

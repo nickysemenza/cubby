@@ -9,33 +9,20 @@ const target = z.object({
 });
 const workSummary = z.object({
   id: z.string(),
-  kind: z
-    .enum(["scope", "ask", "pass", "run"])
-    .meta({ extensibleOutput: true }),
+  kind: z.enum(["scope", "ask", "pass", "run"]),
   workClass: z.enum(["routine", "immediate"]),
   label: z.string(),
-  actor: z
-    .literal("agent")
-    .meta({ extensibleOutput: true })
-    .nullable()
-    .default(null),
+  actor: z.literal("agent").nullable().default(null),
   state: z.enum(["active", "eligible", "waiting"]),
   reason: z.string(),
 });
 
 /** A bounded observation of work, with public identities and no frozen inputs. */
 export const backgroundWork = z.object({
-  partialReason: z.literal("time_budget").optional(),
-  targetPage: z
-    .object({ items: z.array(target), nextCursor: z.string().nullable() })
-    .optional(),
-  nextCursor: z.string().nullable().default(null),
-  nextGroupCursor: z.string().nullable().default(null),
   observedAt: z.iso.datetime(),
   items: z.array(
     workSummary.extend({
       ...target.shape,
-      targets: z.array(target).max(3).default([]),
       eligibleAt: z.iso.datetime().nullable(),
       canRunNow: z.boolean(),
     }),

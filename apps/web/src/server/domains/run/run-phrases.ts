@@ -160,9 +160,7 @@ export function runTitle(row: RunPhraseRow, context: RunPhraseContext): string {
     return `Import ${emails}${context.vendorName ? ` from ${context.vendorName}` : ""}`;
   }
   if (purpose === "mail_discovery") {
-    const input = mailboxDiscoveryInput
-      .pick({ mailboxId: true, executionPolicy: true })
-      .safeParse(row.input);
+    const input = mailboxDiscoveryInput.safeParse(row.input);
     const mailbox = input.success ? input.data.mailboxId : null;
     const scoped = z
       .object({ discoveryScope: z.object({ kind: z.literal("query") }) })
@@ -264,9 +262,7 @@ export function runWhatLine(
   if (sources !== null)
     return `${plural(sources, "retained Email")} checked for purchases${context.vendorName ? ` from ${context.vendorName}` : ""}`;
   if (purpose === "mail_discovery") {
-    const input = mailboxDiscoveryInput
-      .pick({ mailboxId: true, executionPolicy: true })
-      .safeParse(row.input);
+    const input = mailboxDiscoveryInput.safeParse(row.input);
     if (!input.success) return RUN_KINDS.mail_discovery.description;
     const policy =
       input.data.executionPolicy === "import"

@@ -172,18 +172,23 @@ it("retains reused discovery decisions without consuming queued reclassification
   await reconcileNow(ctx.db, [{ kind: "emailState", key: frozen.id }]);
   for (const owner of owners) {
     const ownerRef = { userId: ctx.actor.userId, ledgerPartyId: party.id };
-    const read = await loadMailDiscoveryRead(ctx.db, owner, ownerRef, {
-      limit: 1,
-    });
+    const read = await loadMailDiscoveryRead(
+      ctx.db,
+      owner.shortcode,
+      ownerRef,
+      { cursor: 0, limit: 1 },
+    );
     expect(read?.emails).toMatchObject({
       coverage: "complete",
       total: 2,
-      nextCursor: expect.any(String),
+      nextCursor: 1,
     });
-    const next = await loadMailDiscoveryRead(ctx.db, owner, ownerRef, {
-      cursor: read.emails.nextCursor!,
-      limit: 1,
-    });
+    const next = await loadMailDiscoveryRead(
+      ctx.db,
+      owner.shortcode,
+      ownerRef,
+      { cursor: 1, limit: 1 },
+    );
     expect(next?.emails.nextCursor).toBeNull();
     const items = [...read!.emails.items, ...next!.emails.items];
     expect(items).toEqual(
@@ -233,14 +238,14 @@ it("retains reused discovery decisions without consuming queued reclassification
     .where(eq(run.id, historicalId));
   expect(
     (
-      await loadMailDiscoveryRead(ctx.db, historical!, {
+      await loadMailDiscoveryRead(ctx.db, historical!.shortcode, {
         userId: ctx.actor.userId,
         ledgerPartyId: party.id,
       })
     )?.emails,
   ).toMatchObject({ coverage: "complete", total: 0, items: [] });
   await expect(
-    loadMailDiscoveryRead(ctx.db, owners[0]!, {
+    loadMailDiscoveryRead(ctx.db, owners[0]!.shortcode, {
       userId: userId.parse("synthetic-foreign"),
       ledgerPartyId: party.id,
     }),
@@ -311,7 +316,7 @@ it("records exact deleted history handling without inventing an Email, and prese
   expect(rows).toHaveLength(2);
   expect(rows.find((row) => row.id === current.id)?.status).toBe("deleted");
   expect(rows.find((row) => row.id === frozen.id)?.status).toBe("pending");
-  const read = await loadMailDiscoveryRead(ctx.db, owner, {
+  const read = await loadMailDiscoveryRead(ctx.db, owner.shortcode, {
     userId: ctx.actor.userId,
     ledgerPartyId: party.id,
   });

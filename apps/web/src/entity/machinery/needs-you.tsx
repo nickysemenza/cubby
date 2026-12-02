@@ -2,7 +2,7 @@ import { type Entity, entitySchema } from "@cubby/schemas/entity";
 import { kernelStageLabel } from "@cubby/schemas/field-envelope-presentation";
 import { GROUP_ANSWER_FIELD } from "@cubby/schemas/kernel/stage";
 import type { NeedsYouPage } from "@cubby/schemas/kernel/work";
-import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 
@@ -13,7 +13,6 @@ import {
   useMachineryActions,
 } from "~/entity/machinery/record-machinery";
 import { Picker } from "~/entity/picker/picker";
-import { cursorQueryOptions } from "~/integrations/tanstack-query/cursor-query-options";
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { formatCount } from "~/lib/number-format";
 import {
@@ -226,14 +225,12 @@ function NeedsYouCluster({
 }
 
 export function ClusterRecords({ cluster }: { cluster: string }) {
-  const [pages, setPages] = useState<string[]>([]);
-  const offset = pages.length * PAGE_SIZE;
-  const cursor = pages.at(-1);
+  const [offset, setOffset] = useState(0);
   const [selected, setSelected] = useState<NeedsYouItem[]>([]);
   const [choice, setChoice] = useState("");
   const bulk = useMutation(machinery.decideCluster.mutationOptions());
   const read = useQuery(
-    machinery.needsYou.queryOptions({ cluster, limit: PAGE_SIZE, cursor }),
+    machinery.needsYou.queryOptions({ cluster, limit: PAGE_SIZE, offset }),
   );
   if (read.isPending)
     return <Skeleton aria-label="Loading records" className="h-7 w-full" />;
@@ -257,7 +254,7 @@ export function ClusterRecords({ cluster }: { cluster: string }) {
             onClick={() => {
               setSelected([]);
               setChoice("");
-              setPages([]);
+              setOffset(0);
             }}
           >
             First page
@@ -456,7 +453,7 @@ export function ClusterRecords({ cluster }: { cluster: string }) {
             onClick={() => {
               setSelected([]);
               setChoice("");
-              setPages(pages.slice(0, -1));
+              setOffset(Math.max(0, offset - PAGE_SIZE));
             }}
           >
             Previous
@@ -464,12 +461,11 @@ export function ClusterRecords({ cluster }: { cluster: string }) {
           <Button
             size="xs"
             variant="outline"
-            disabled={!read.data.nextCursor}
+            disabled={offset + read.data.items.length >= read.data.count}
             onClick={() => {
               setSelected([]);
               setChoice("");
-              if (read.data.nextCursor)
-                setPages([...pages, read.data.nextCursor]);
+              setOffset(offset + PAGE_SIZE);
             }}
           >
             Next
@@ -481,14 +477,12 @@ export function ClusterRecords({ cluster }: { cluster: string }) {
 }
 
 function GapRecords({ group, entity }: { group: GapGroup; entity?: Entity }) {
-  const [pages, setPages] = useState<string[]>([]);
-  const offset = pages.length * PAGE_SIZE;
-  const cursor = pages.at(-1);
+  const [offset, setOffset] = useState(0);
   const read = useQuery(
     machinery.needsYou.queryOptions({
       group: { key: group.key },
       limit: PAGE_SIZE,
-      cursor,
+      offset,
     }),
   );
 
@@ -539,18 +533,15 @@ function GapRecords({ group, entity }: { group: GapGroup; entity?: Entity }) {
             size="xs"
             variant="outline"
             disabled={offset === 0}
-            onClick={() => setPages(pages.slice(0, -1))}
+            onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
           >
             Previous
           </Button>
           <Button
             size="xs"
             variant="outline"
-            disabled={!read.data.nextCursor}
-            onClick={() =>
-              read.data?.nextCursor &&
-              setPages([...pages, read.data.nextCursor])
-            }
+            disabled={offset + items.length >= count}
+            onClick={() => setOffset(offset + PAGE_SIZE)}
           >
             Next
           </Button>
@@ -584,19 +575,12 @@ function GapLine({ group }: { group: GapGroup }) {
 }
 
 export function NeedsYou() {
-  const read = useInfiniteQuery(
-    cursorQueryOptions(
-      machinery.needsYou,
-      { summary: true },
-      (page) => page.nextCursor ?? undefined,
-    ),
-  );
-  const first = read.data?.pages[0];
+  const read = useQuery(machinery.needsYou.queryOptions({ summary: true }));
   return (
     <Section
       headingAs="h2"
       title="Needs you"
-      count={first ? formatCount(first.recordCount ?? first.count) : undefined}
+      count={read.data ? formatCount(read.data.count) : undefined}
     >
       {read.isPending ? (
         <Stack gap="xs" aria-busy="true" aria-label="Loading Needs you">
@@ -610,27 +594,14 @@ export function NeedsYou() {
           title="Needs you"
           onRetry={() => void read.refetch()}
         />
-      ) : first?.count === 0 ? (
+      ) : read.data.count === 0 ? (
         <EmptyState size="inline">Nothing needs you.</EmptyState>
       ) : (
-        <>
-          <ul>
-            {read.data.pages
-              .flatMap((page) => page.groups ?? [])
-              .map((group) => (
-                <GapLine key={group.key} group={group} />
-              ))}
-          </ul>
-          {read.hasNextPage && (
-            <Button
-              variant="outline"
-              disabled={read.isFetchingNextPage}
-              onClick={() => void read.fetchNextPage()}
-            >
-              Load more groups
-            </Button>
-          )}
-        </>
+        <ul>
+          {read.data.groups?.map((group) => (
+            <GapLine key={group.key} group={group} />
+          ))}
+        </ul>
       )}
     </Section>
   );

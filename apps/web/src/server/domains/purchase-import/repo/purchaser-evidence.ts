@@ -391,67 +391,85 @@ export async function purchaserQuestionActions(
 ): Promise<Map<string, KernelGapAction[]>> {
   if (!shortcodes.length) return new Map();
   const database = getDb(db);
-  const emails = await database
-    .select({
-      id: email.id,
-      shortcode: email.shortcode,
-      checksum: email.checksum,
-    })
-    .from(email)
-    .where(and(inArray(email.shortcode, [...shortcodes]), notDeleted(email)));
-  const members = await database
-    .select({
-      id: ledgerParty.id,
-      name: ledgerParty.name,
-      shortcode: ledgerParty.shortcode,
-    })
-    .from(ledgerParty)
-    .innerJoin(user, eq(user.id, ledgerParty.userId))
-    .where(and(eq(ledgerParty.kind, "member"), notDeleted(ledgerParty)))
-    .orderBy(ledgerParty.name, ledgerParty.id);
-  const questions = new Map<string, KernelGapAction[]>();
-  for (const row of emails) {
-    if (!row.checksum) continue;
-    const question = await currentPurchaserQuestion(db, row.id, row.checksum);
-    const group = question
-      ? await checkedPurchaserGroup(db, row.id, question)
-      : null;
-    const standing = group ? await standingAccount(db, group) : null;
-    if (standing && question && standing.updatedAt > question.completedAt) {
-      questions.set(row.shortcode, []);
-      continue;
-    }
-    questions.set(
-      row.shortcode,
-      members.flatMap((member): KernelGapAction[] => {
-        const exact: KernelGapAction = {
-          channel: decisionChannel.enum.assignment,
-          kind: "set",
-          subject: recordSubject("email", row.id),
-          field: PURCHASER_DECISION_FIELD,
-          value: { partyId: member.id, checksum: row.checksum },
-          label: `Bought by ${member.name}`,
-        };
-        return question && group && !standing && member.id === group.partyId
-          ? [
-              {
-                ...exact,
-                field: GROUP_ANSWER_FIELD,
-                value: groupAnswerFor(
-                  "vendorAccount",
-                  purchaserKey(group.partyId, group.vendorId),
-                  member.shortcode,
-                  question.id,
-                ),
-                label: `Use ${member.name} for this seller's own mail`,
+  const [emails, members] = await Promise.all([
+    database
+      .select({
+        id: email.id,
+        shortcode: email.shortcode,
+        checksum: email.checksum,
+      })
+      .from(email)
+      .where(and(inArray(email.shortcode, [...shortcodes]), notDeleted(email))),
+    database
+      .select({
+        id: ledgerParty.id,
+        name: ledgerParty.name,
+        shortcode: ledgerParty.shortcode,
+      })
+      .from(ledgerParty)
+      .innerJoin(user, eq(user.id, ledgerParty.userId))
+      .where(and(eq(ledgerParty.kind, "member"), notDeleted(ledgerParty)))
+      .orderBy(ledgerParty.name, ledgerParty.id),
+  ]);
+  const questions = await Promise.all(
+    emails.flatMap((row) =>
+      row.checksum
+        ? [
+            currentPurchaserQuestion(db, row.id, row.checksum).then(
+              async (
+                question,
+              ): Promise<readonly [string, KernelGapAction[]]> => {
+                const group = question
+                  ? await checkedPurchaserGroup(db, row.id, question)
+                  : null;
+                const standing = group
+                  ? await standingAccount(db, group)
+                  : null;
+                if (
+                  standing &&
+                  question &&
+                  standing.updatedAt > question.completedAt
+                )
+                  return [row.shortcode, []];
+                return [
+                  row.shortcode,
+                  members.flatMap((member): KernelGapAction[] => {
+                    const exact: KernelGapAction = {
+                      channel: decisionChannel.enum.assignment,
+                      kind: "set",
+                      subject: recordSubject("email", row.id),
+                      field: PURCHASER_DECISION_FIELD,
+                      value: { partyId: member.id, checksum: row.checksum },
+                      label: `Bought by ${member.name}`,
+                    };
+                    return question &&
+                      group &&
+                      !standing &&
+                      member.id === group.partyId
+                      ? [
+                          {
+                            ...exact,
+                            field: GROUP_ANSWER_FIELD,
+                            value: groupAnswerFor(
+                              "vendorAccount",
+                              purchaserKey(group.partyId, group.vendorId),
+                              member.shortcode,
+                              question.id,
+                            ),
+                            label: `Use ${member.name} for this seller's own mail`,
+                          },
+                          exact,
+                        ]
+                      : [exact];
+                  }),
+                ];
               },
-              exact,
-            ]
-          : [exact];
-      }),
-    );
-  }
-  return questions;
+            ),
+          ]
+        : [],
+    ),
+  );
+  return new Map(questions);
 }
 
 /** The retained original, its direct recipient and its proven seller define the group. */

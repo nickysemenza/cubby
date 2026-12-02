@@ -30,7 +30,6 @@ export const workRetryTarget = z.discriminatedUnion("type", [
   z.object({ type: z.literal("pass"), kind: z.string(), key: z.string() }),
 ]);
 export const workDiagnostics = z.object({
-  nextCursor: z.string().nullable().optional(),
   lastFinishedAt: z.iso.datetime().nullable(),
   groups: z.array(
     z.object({

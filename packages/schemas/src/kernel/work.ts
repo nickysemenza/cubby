@@ -16,8 +16,6 @@ export const needsYouGroup = z.object({
  * `groups` counts records by reason and record type instead.
  */
 export const needsYouPage = z.object({
-  partialReason: z.literal("time_budget").optional(),
-  nextCursor: z.string().nullable().optional(),
   items: z.array(
     gapCause.extend({
       entity: z.string(),
@@ -37,8 +35,6 @@ export const needsYouPage = z.object({
   ),
   count: z.number().int().nonnegative(),
   clusterCount: z.number().int().nonnegative(),
-  /** Distinct visible live records across all summary groups. */
-  recordCount: z.number().int().nonnegative().optional(),
   groups: z
     .array(
       gapCause.extend({
@@ -58,11 +54,6 @@ export type NeedsYouPage = z.infer<typeof needsYouPage>;
  * unknown.
  */
 export const recordGapsPage = z.object({
-  partialReason: z
-    .enum(["time_budget", "validation_window"])
-    .meta({ extensibleOutput: true })
-    .optional(),
-  knownCount: z.number().int().nonnegative().optional(),
   items: z.array(
     z.object({
       entity: entitySchema,
@@ -84,8 +75,7 @@ export const recordGapsPage = z.object({
       amount: z.number().nullable(),
     }),
   ),
-  nextCursor: z.string().nullable(),
-  totalCount: z.number().int().nonnegative().optional(),
+  totalCount: z.number().int().nonnegative(),
   /**
    * Work sources whose inputs were incomplete for this read: the page and
    * total cover known work only, so the worklist is not exhausted while any
@@ -100,8 +90,6 @@ export const recordGapsPage = z.object({
 export type RecordGapsPage = z.infer<typeof recordGapsPage>;
 
 export const runWork = z.object({
-  partialReason: z.literal("time_budget").optional(),
-  nextCursor: z.string().nullable().optional(),
   scopes: z.array(
     z.object({
       kind: z.string(),

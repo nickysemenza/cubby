@@ -1,14 +1,4 @@
-import { entitySchema } from "@cubby/schemas/entity";
-import { kernelGapKind } from "@cubby/schemas/kernel/stage";
-import { sql } from "drizzle-orm";
-
 import type { Database } from "~/server/db/database";
-import {
-  emailImportWorkSql,
-  RESEARCH_REASON,
-  PURCHASE_LINK_QUESTION_REASON,
-  PURCHASER_QUESTION_REASON,
-} from "~/server/domains/email/repo/import-work";
 
 import { readMemberWorkRecords } from "./work-queue-read";
 
@@ -19,9 +9,16 @@ import { readMemberWorkRecords } from "./work-queue-read";
 export async function memberNeedsYouAdditional(
   db: Database,
   memberPartyId: Parameters<typeof readMemberWorkRecords>[1],
-  selection?: Parameters<typeof readMemberWorkRecords>[2],
+  offersActionsFor: (
+    row: Awaited<ReturnType<typeof readMemberWorkRecords>>[number],
+  ) => boolean = () => true,
 ) {
-  const actionable = await readMemberWorkRecords(db, memberPartyId, selection);
+  const records = await readMemberWorkRecords(db, memberPartyId);
+  const actionable = records.filter(offersActionsFor);
+  const { PURCHASER_QUESTION_REASON } =
+    await import("~/server/domains/email/repo/work-sources");
+  const { PURCHASE_LINK_QUESTION_REASON } =
+    await import("~/server/domains/email/repo/work-sources");
   const { purchaserQuestionActions } =
     await import("~/server/domains/purchase-import/repo/purchaser-evidence");
   const { purchaseLinkQuestionActions } =
@@ -65,22 +62,4 @@ export async function memberNeedsYouAdditional(
         ]
       : [];
   });
-}
-
-/** Source rows join the kernel census before ranking. Purchase-link decisions use their current, evidence-fenced action owner. */
-export async function emailNeedsYouSources(
-  db: Database,
-  party: Parameters<typeof readMemberWorkRecords>[1],
-  actor: "you" | "agent" | "evidence" = "you",
-) {
-  if (actor === "evidence") return {};
-  if (actor === "you")
-    return { additional: await memberNeedsYouAdditional(db, party) };
-  return {
-    supplementRows: sql`SELECT jsonb_build_object('entity',${entitySchema.enum.email}::text,'shortcode',mail.shortcode,
-    'firstGap',mail.reason,'since',mail.since,'reconciler','email:import-gap','gapKind',${kernelGapKind.enum.decision}::text,
-    'workClass',mail.class,'holdKind',NULL,'actions','[]'::jsonb) AS item
-    FROM (${emailImportWorkSql()}) mail
-    WHERE mail.party=${party}::uuid AND mail.reason=${RESEARCH_REASON}`,
-  };
 }

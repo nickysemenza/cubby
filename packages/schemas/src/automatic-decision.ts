@@ -22,8 +22,8 @@ const automaticDecisionFilters = z.object({
     .default("all"),
 });
 export const automaticDecisionListInput = automaticDecisionFilters.extend({
-  cursor: z.string().optional(),
-  limit: z.number().int().min(1).max(100).default(25),
+  offset: z.number().int().min(0).default(0),
+  limit: z.number().int().min(1).max(200).default(50),
 });
 export const automaticDecisionRow = z.object({
   id: suggestionChildHandle,
@@ -50,8 +50,7 @@ export const automaticDecisionRow = z.object({
     .nullable(),
 });
 export const automaticDecisionListOut = z.object({
-  partialReason: z.literal("time_budget").optional(),
   items: z.array(automaticDecisionRow),
   totalCount: z.number().int().nonnegative(),
-  nextCursor: z.string().nullable(),
+  nextOffset: z.number().int().nullable(),
 });

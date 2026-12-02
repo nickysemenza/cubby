@@ -30,7 +30,6 @@ export const repositoryOwners = [
   "src/server/domains/image-processing/repo/waiting-classifier.ts",
   "src/server/generic/embedding/repo/vectorize-sync.ts",
   "src/server/lib/sha256-text.ts",
-  "src/server/lib/json-cursor.ts",
   "src/server/domains/transaction-import/repo/statement-policy-wire.ts",
   "src/server/domains/financial-transaction/policy/spending-category.ts",
   "src/server/domains/purchase-import/policy/replacement-lines.ts",

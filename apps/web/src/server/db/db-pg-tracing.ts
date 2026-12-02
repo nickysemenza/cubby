@@ -17,7 +17,6 @@ import {
 } from "./db-observability";
 import { databaseClientOrdinal } from "./db-pg-client";
 import { guardOwnedWrites } from "./owned-columns";
-import { acquireWithinReadBudget } from "./work-read-budget";
 
 const log = createLogger("db-acquire");
 
@@ -269,26 +268,15 @@ const traceQuery = (
         const finishQuery = beginDatabaseQuery(undefined, parameterCount);
         try {
           const response = await run(...args);
-          // pg returns one result per command for a simple-query message containing SET LOCAL and a read.
-          const results: QueryResponse[] = Array.isArray(response)
-            ? response
-            : [response];
           span.setAttribute(
             "db.response.returned_rows",
-            results.reduce(
-              (sum, result) => sum + (result.rowCount ?? result.rows.length),
-              0,
-            ),
+            response.rowCount ?? response.rows.length,
           );
           if (span.isRecording && Math.random() < RESULT_SIZE_SAMPLE_RATE) {
             // Measure the decoded rows before ORM mapping. Export only their size.
             span.setAttribute(
               "cubby.db.response.sampled_json_bytes",
-              sampledJsonBytes(
-                results.length === 1
-                  ? (results[0]?.rows ?? [])
-                  : results.flatMap((result) => result.rows),
-              ),
+              sampledJsonBytes(response.rows),
             );
           }
           return response;
@@ -426,24 +414,22 @@ export const tracePool = (pool: pg.Pool, role: RequestDbRole): pg.Pool => {
       const startedAt = performance.now();
       const finishAcquire = beginDatabaseAcquire(startedAt);
       try {
-        const client = await acquireWithinReadBudget(() => rawConnect()).catch(
-          (error: unknown) => {
-            if (
-              error instanceof Error &&
-              [
-                "timeout exceeded when trying to connect",
-                "Connection terminated due to connection timeout",
-              ].includes(error.message)
-            ) {
-              throw createAppError(
-                "DATABASE_CONNECTION_TIMEOUT",
-                "Timed out acquiring a database connection. Nothing was written by this checkout. Retry using the same operation ID.",
-                error,
-              );
-            }
-            throw error;
-          },
-        );
+        const client = await rawConnect().catch((error: unknown) => {
+          if (
+            error instanceof Error &&
+            [
+              "timeout exceeded when trying to connect",
+              "Connection terminated due to connection timeout",
+            ].includes(error.message)
+          ) {
+            throw createAppError(
+              "DATABASE_CONNECTION_TIMEOUT",
+              "Timed out acquiring a database connection. Nothing was written by this checkout. Retry using the same operation ID.",
+              error,
+            );
+          }
+          throw error;
+        });
         span.setAttribute("db.client.ordinal", databaseClientOrdinal(client));
         span.setAttribute(
           "db.acquire.client_reused",

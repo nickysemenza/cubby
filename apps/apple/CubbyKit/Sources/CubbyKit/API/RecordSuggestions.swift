@@ -57,7 +57,7 @@ extension CubbyClient {
             let page = try await native_suggestions_list(
                 body: SuggestionListInput(
                     family: .field, recordEntity: .init(rawValue: entity.rawValue), recordIds: [id],
-                    status: .pending, cursor: cursor, limit: 50))
+                    status: .pending, cursor: cursor, limit: 200))
             for row in page.items {
                 if case .field(let field) = row { items.append(PendingFieldSuggestion(field)) }
             }

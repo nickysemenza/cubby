@@ -37,7 +37,6 @@ import { formatCount, formatCurrency } from "~/lib/number-format";
 import { SparkBars } from "~/ui/charts/spark-bars";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { useHydrated } from "~/ui/hooks/use-hydrated";
-import { Button } from "~/ui/primitives/button";
 import {
   Popover,
   PopoverContent,
@@ -145,7 +144,6 @@ function useNeedsYou<E extends GenericDetailEntity>(
     items,
     itemsFailed,
     rows,
-    queue,
     suggestions: pending,
     quality,
     count: items.length + rows.length + (pending > 0 ? 1 : 0) + quality.length,
@@ -591,8 +589,7 @@ export function RecordNeedsBar<E extends GenericDetailEntity>({
 }) {
   const needs = useNeedsYou(entity, record);
   const assessment = useQualityAssessment();
-  if (needs.count === 0 && !needs.error && !needs.queue.hasNextPage)
-    return null;
+  if (needs.count === 0 && !needs.error) return null;
   const placed = new Set(assessment?.checks ?? []);
   // A check this surface places nowhere keeps its result here, at its anchor.
   const anchorOf = (check: (typeof needs.quality)[number]) =>
@@ -696,16 +693,6 @@ export function RecordNeedsBar<E extends GenericDetailEntity>({
             </NeedsItem>
           ))}
         </ol>
-        {needs.queue.hasNextPage ? (
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={needs.queue.loading}
-            onClick={() => void needs.queue.loadMore()}
-          >
-            More work
-          </Button>
-        ) : null}
       </div>
       {needs.suggestions > 0 ? (
         <div
