@@ -1,4 +1,5 @@
 import type { AgentToolArguments } from "@cubby/schemas/import-run-agent";
+import { scriptOperationId } from "@cubby/schemas/import-run-agent";
 import { and, eq, sql } from "drizzle-orm";
 import { createRepoIdentity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test-setup";
@@ -24,7 +25,7 @@ import {
   readMemberSession,
   startMemberSession,
 } from "./member-session";
-import { insertOperation } from "./run-operation";
+import { insertOperation, latestWorkClaim } from "./run-operation";
 
 describe("Member session assignments", () => {
   const ctx = withTestDb();
@@ -59,11 +60,26 @@ describe("Member session assignments", () => {
       action: string,
       input: AgentToolArguments,
       operationId: string,
+      script?: { invocation: string; claim: string; deadline: number },
     ) =>
       callMcpTool(
         createMcpServer(),
         tool,
-        { action, input, _runExecution: { runId: parent.id, operationId } },
+        {
+          action,
+          ...(tool === "entity" ? input : { input }),
+          _runExecution: {
+            runId: parent.id,
+            operationId: script
+              ? scriptOperationId(
+                  script.invocation,
+                  script.claim,
+                  script.deadline,
+                  "b".repeat(64),
+                )
+              : operationId,
+          },
+        },
         {
           ...auth,
           actorContext: {
@@ -373,6 +389,38 @@ describe("Member session assignments", () => {
         await expect(
           assertPiWriteScope(ctx.db, delegation, action, args),
         ).rejects.toThrow("not assigned");
+      }
+      const claim = await latestWorkClaim(getDb(ctx.db), delegation.runId);
+      if (!claim) throw new Error("Expected a claimed cohort");
+      const script = {
+        invocation: "a".repeat(64),
+        claim: claim.id,
+        deadline: Date.now() + 20_000,
+      };
+      // These are real catalog invocations with the envelope sent by QuickJS.
+      for (const [tool, action, input] of [
+        ["ai", "resume_automatic_work", {}],
+        ["ai_funding", "set_budget", { paidLimitUsd: 50, planLimitUsd: 50 }],
+        ["entity", "delete", { entity: "vendor", ids: [vendor.shortcode] }],
+        [
+          "entity",
+          "update",
+          {
+            entity: "vendor",
+            id: vendor.shortcode,
+            data: { name: "Synthetic change" },
+          },
+        ],
+      ] satisfies [string, string, AgentToolArguments][]) {
+        const refusal = await call(
+          tool,
+          action,
+          input,
+          `script-refusal:${action}`,
+          script,
+        );
+        expect(refusal.isError).toBe(true);
+        expect(JSON.stringify(refusal)).toMatch(/RUN_CONTROL_REFUSED/);
       }
       const denied = await call(
         "maintenance",

@@ -1,5 +1,6 @@
 import { runEntityId } from "@cubby/schemas/identifiers";
 import type { AgentToolArguments } from "@cubby/schemas/import-run-agent";
+import { scriptOperationScope } from "@cubby/schemas/import-run-agent";
 import { purchaseImportRunExecution } from "@cubby/schemas/purchase-import";
 import {
   type McpServer,
@@ -1020,7 +1021,7 @@ function registerCompiledTool(
               delegation,
               item?.action ?? action.name,
               item?.args ?? raw,
-              execution?.script,
+              execution && scriptOperationScope(execution.operationId),
             );
           }
         };

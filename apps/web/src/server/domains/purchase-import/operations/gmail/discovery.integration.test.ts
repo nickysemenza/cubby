@@ -801,8 +801,18 @@ describe("scheduled Gmail discovery", () => {
         classifier === "triage"
           ? MAILBOX_TRIAGE_FEATURE
           : MAILBOX_RELEVANCE_FEATURE;
+      let retryCeiling: number | null = null;
+      const declaration = modelAskFor(feature);
+      const { productionKernel } = await import("~/server/kernel/kernel");
+      const canonical = (await productionKernel()).registry.asks.get(
+        declaration.feature,
+      )!;
+      vi.spyOn(canonical, "retryMaximumUsd").mockImplementation(
+        async () => retryCeiling,
+      );
       const ask = {
-        ...modelAskFor(feature),
+        ...declaration,
+        retryMaximumUsd: async () => retryCeiling,
         admit: undefined,
         produce,
       };
@@ -1008,10 +1018,7 @@ describe("scheduled Gmail discovery", () => {
           actions: failedGap.actions,
         };
         const pricedOffer = async () => {
-          await repositoryQueries(ctx.db).execute(sql`
-            INSERT INTO "AiUsage" (feature, provider, model, operation, "standardCost", "durationMs")
-            VALUES (${feature.feature}, 'fixture', 'synthetic', 'test', 1.00, 1)
-          `);
+          retryCeiling = 1;
           const { publishOwedAskRetries } =
             await import("~/server/kernel/ask-retry-publication");
           await publishOwedAskRetries(ctx.db, kernel.registry);
@@ -1024,7 +1031,7 @@ describe("scheduled Gmail discovery", () => {
             (item) =>
               item.holdKind === "paid_spend" &&
               item.actions.some(
-                (action) => action.label === "Retry batch (estimated $1.00)",
+                (action) => action.label === "Retry batch (up to $1.00)",
               ),
           );
           if (!batch)

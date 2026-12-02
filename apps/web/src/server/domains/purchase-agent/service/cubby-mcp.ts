@@ -1,3 +1,4 @@
+import { scriptOperationId } from "@cubby/schemas/import-run-agent";
 import {
   MAIL_READ_RESPONSE_MAX_BYTES,
   mailAttachmentOriginal,
@@ -365,10 +366,14 @@ export function cubbyMcpExtension(
             args = {
               ...raw,
               _runExecution: {
-                operationId: `script:${await sha256Hex(String(api.taskId))}`,
-                ...(script.claim && {
-                  script: { claim: script.claim, deadline: script.deadline },
-                }),
+                operationId: script.claim
+                  ? scriptOperationId(
+                      await sha256Hex(String(task!.owner)),
+                      script.claim,
+                      script.deadline,
+                      await sha256Hex(String(api.taskId)),
+                    )
+                  : `read:${await sha256Hex(String(api.taskId))}`,
               },
             };
           }

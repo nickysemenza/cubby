@@ -22,39 +22,6 @@ const limits = {
   agent_work: { calls: 32, writes: 4, targets: 20, wallMs: 30_000 },
 } as const;
 
-/** A script reserves every target before calling the writer. Indirect or unbounded footprint needs a preview. */
-function scriptTargets(action: string, raw: unknown): string[] | undefined {
-  const args = z.record(z.string(), z.unknown()).parse(raw);
-  const fields = (names: string[]) =>
-    names.flatMap((key) =>
-      typeof args[key] === "string" ? [String(args[key])] : [],
-    );
-  switch (action) {
-    case "image.attach_existing":
-      return fields(["targetId", "imageId"]);
-    case "entity.update":
-    case "suggestions.research":
-      return fields(["id"]);
-    case "run.member_session_complete":
-      return fields(["record", "run"]);
-    case "image.confirm_description":
-      return fields(["imageId"]);
-    case "run.sweep": {
-      const parsed = z
-        .tuple([
-          z.object({
-            family: z.literal("reconciliation"),
-            records: z.array(z.object({ id: z.string() })),
-          }),
-        ])
-        .safeParse(args.families);
-      return parsed.data?.[0].records.map((r) => r.id);
-    }
-    default:
-      return undefined;
-  }
-}
-
 const codeInput = z.object({ code: z.string().min(1).max(32_000) });
 const nestedCalls = z.object({
   calls: z.array(
@@ -177,9 +144,6 @@ function boundedReadCodeTool(
                 return fail("script_tool_refused");
               const action = `${name.slice(CUBBY_MCP_TOOL_PREFIX.length)}.${args.action}`;
               const write = catalogWrites.has(action);
-              const targets = write
-                ? scriptTargets(action, args.input ?? args)
-                : [];
               const fingerprint = await sha256Hex(JSON.stringify([name, args]));
               const refusal = await api.commit(async (tx) => {
                 const state = await tx.doc(ScriptAdmission, api.taskId);
@@ -192,23 +156,12 @@ function boundedReadCodeTool(
                     : "script_replay_conflict";
                 if (Object.keys(state.calls).length >= budget.calls)
                   return (state.stopped = "script_call_limit");
-                if (
-                  write &&
-                  (!state.claim ||
-                    !targets?.length ||
-                    new Set([...state.targets, ...targets]).size >
-                      budget.targets)
-                )
-                  return (state.stopped = "script_target_limit");
+                if (write && !state.claim)
+                  return (state.stopped = "script_claim_required");
                 if (write && state.writes >= budget.writes)
                   return (state.stopped = "script_write_limit");
                 state.calls[key] = fingerprint;
-                if (write) {
-                  state.writes++;
-                  state.targets = [
-                    ...new Set([...state.targets, ...(targets ?? [])]),
-                  ];
-                }
+                if (write) state.writes++;
                 return "";
               }, ctx);
               if (refusal) return fail(refusal);

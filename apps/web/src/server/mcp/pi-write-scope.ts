@@ -123,7 +123,7 @@ export async function assertPiWriteScope(
   delegation: RunDelegation,
   action: string,
   args: AgentToolArguments,
-  script?: { claim: string; deadline: number },
+  script?: { invocation: string; claim: string; deadline: number },
 ) {
   const q = getDb(db);
   const id = runEntityId.parse(delegation.runId);
@@ -169,25 +169,75 @@ export async function assertPiWriteScope(
     requireAssigned(
       latest?.id === script.claim && Date.now() < script.deadline,
     );
+  const dependencies = new Set<string>();
+  const scriptTargets = new Set<string>();
+  const checkScript = async () => {
+    if (!script) return;
+    // Count the footprint resolved by the writer under the household gate.
+    // An operation without a bounded preview cannot start inside a script.
+    if (action === "entity.create" || action === "entity.resolve")
+      scriptTargets.add(
+        `new:${await (await import("@cubby/shared/sha256")).sha256Hex(JSON.stringify(args))}`,
+      );
+    if (action === "run.member_session_complete" || action === "run.lifecycle")
+      scriptTargets.add(id);
+    if (action === "run.member_session_complete")
+      scriptTargets.add(String(args.record));
+    if (action === "run.sweep") {
+      const { families } = z
+        .object({
+          families: z.tuple([
+            z.object({ records: z.array(z.object({ id: z.string() })) }),
+          ]),
+        })
+        .parse(args);
+      families[0].records.forEach((r) => scriptTargets.add(r.id));
+    }
+    const bounded = new Set([
+      "entity.update",
+      "entity.create",
+      "entity.resolve",
+      "entity.merge",
+      "image.attach_existing",
+      "run.lifecycle",
+      "run.member_session_complete",
+      "run.sweep",
+      "suggestions.research",
+    ]);
+    if (!bounded.has(action) || !scriptTargets.size)
+      throw createAppError(
+        "RUN_CONTROL_REFUSED",
+        "Script target limit: this action has no bounded record preview.",
+      );
+    await (
+      await import("~/server/domains/run/repo/run-operation")
+    ).reserveScriptTargets(
+      db,
+      id,
+      script,
+      scriptTargets,
+      owner.purpose === "agent_work" ? 20 : 8,
+    );
+  };
   // The shared action validates retained evidence and the target under the gate.
   if (
     owner.purpose !== "agent_work" &&
     action === "machinery.decide" &&
     standingAnswerRequest.safeParse(args).success
   )
-    return;
+    return checkScript();
   if (action === "ai.stop_automatic_work") {
     // A record cohort cannot change automatic admission for the whole household.
     requireAssigned(owner.purpose !== "agent_work");
-    return;
+    return checkScript();
   }
   if (action === "run.lifecycle" && args.controlAction === "cancel") {
     requireAssigned(args.runId === owner.shortcode);
-    return;
+    return checkScript();
   }
-  const dependencies = new Set<string>();
   async function unchanged(records: string[]) {
     if (!latest?.completedAt || !records.length) throw notAssigned();
+    if (script) records.forEach((record) => scriptTargets.add(record));
     if (owner?.purpose === "agent_work")
       for (const record of records) dependencies.add(record);
     const [outside] = await q
@@ -218,12 +268,12 @@ export async function assertPiWriteScope(
         await import("~/server/domains/run/repo/member-session");
       await claimWriteDependencies(db, id, [...dependencies]);
     }
-    return;
+    return checkScript();
   }
   if (owner.purpose === "photo_inventory") {
     if (!latest || !photoClaim.safeParse(latest.result).success)
       throw notAssigned();
-    return checkPhotoScope(
+    await checkPhotoScope(
       db,
       id,
       owner.shortcode,
@@ -233,8 +283,10 @@ export async function assertPiWriteScope(
       args,
       unchanged,
     );
+    return checkScript();
   }
-  return checkMailScope(db, id, owner, latest?.result, action, args, unchanged);
+  await checkMailScope(db, id, owner, latest?.result, action, args, unchanged);
+  return checkScript();
 }
 
 async function checkMailScope(
@@ -620,6 +672,61 @@ async function checkCohortCreation(
   throw notAssigned();
 }
 
+async function checkCohortFieldEdit(
+  db: Database,
+  args: AgentToolArguments,
+  assigned: (records: { entity: string; id: string }[]) => Promise<void>,
+  unchanged: (ids: string[]) => Promise<void>,
+) {
+  // Generic CRUD records a field assignment. Only issue it for a supported
+  // first fill that the current fields reconciler itself would write.
+  const {
+    entity,
+    id: code,
+    data,
+  } = z
+    .object({
+      entity: z.string(),
+      id: z.string(),
+      data: z.record(
+        z.string(),
+        z.union([z.string(), z.number(), z.boolean()]),
+      ),
+    })
+    .parse(args);
+  await assigned([{ entity, id: code }]);
+  const { fieldsPlanOf } = await import("~/server/ai/fields/repo/plan");
+  const plan = fieldsPlanOf(entity);
+  if (!plan || !Object.keys(data).length) throw noProof();
+  const target = await resolveOrThrow(db, plan.entity, code);
+  const { inspectScopes } = await import("~/server/kernel/api");
+  const { FIELDS_SCOPE, recordScopeKey } =
+    await import("@cubby/schemas/kernel/capability");
+  const [scope] = await inspectScopes(db, FIELDS_SCOPE, [
+    recordScopeKey(plan.entity, target),
+  ]);
+  const dependencies = [String(target)];
+  for (const [key, value] of Object.entries(data)) {
+    const field = plan.fields.find(
+      (f) => f.key === key && f.apply === "auto" && f.mode === "fill",
+    );
+    if (!field) throw noProof();
+    const stored = field.reference
+      ? await resolveOrThrow(db, field.reference, String(value))
+      : value;
+    const matches = scope?.desired.patches.some(
+      (patch) =>
+        patch.id === target &&
+        patch.target.entity === entity &&
+        patch.provenance[key] === "supported-field-fill" &&
+        patch.values[key] === stored,
+    );
+    requireProof(Boolean(matches));
+    if (field.reference) dependencies.push(String(stored));
+  }
+  return unchanged(dependencies);
+}
+
 async function checkCohortScope(
   db: Database,
   id: RunId,
@@ -669,6 +776,8 @@ async function checkCohortScope(
       assigned,
       unchanged,
     );
+  if (action === "entity.update")
+    return checkCohortFieldEdit(db, args, assigned, unchanged);
   if (action === "image.attach_existing") {
     const { imageId, targetId, role } = imageAttachExistingInput.parse(args);
     // A singular cover or logo can detach and retire a third image.

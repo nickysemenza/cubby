@@ -20,7 +20,6 @@ type ScriptState = {
   claim: string;
   calls: Record<string, string>;
   writes: number;
-  targets: string[];
   resultSizes: Record<string, number>;
   returnedBytes: number;
   stopped: string;
@@ -36,7 +35,6 @@ export const ScriptAdmission = defineDoc({
     claim: "",
     calls: {},
     writes: 0,
-    targets: [],
     resultSizes: {},
     returnedBytes: 0,
     stopped: "",

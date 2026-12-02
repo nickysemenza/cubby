@@ -2,7 +2,7 @@ import { backgroundWork } from "@cubby/schemas/kernel/background-work";
 import { needsYouPage } from "@cubby/schemas/kernel/work";
 import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
-import { beforeEach, afterEach, describe, expect, it } from "vitest";
+import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { fieldAsk } from "~/server/ai/fields/ask";
@@ -326,9 +326,7 @@ describe("MCP write connection budget", () => {
       INSERT INTO "AskScope" ("askId","scopeKind","scopeKey")
       SELECT id,${RECORD_WAITER},${"vendor:" + vendor} FROM added
     ) SELECT id, "inputHash" AS hash FROM added`);
-    await getDb(ctx.db).execute(
-      sql`INSERT INTO "AiUsage" (feature,provider,model,operation,"standardCost","durationMs") VALUES (${fieldAsk.feature},'fixture','synthetic','test',0.50,1)`,
-    );
+    vi.spyOn(fieldAsk, "retryMaximumUsd").mockResolvedValue(0.5);
     const [batch] = await askRetryBatches(ctx.db, party.id);
     if (!batch) throw new Error("Missing paid retry batch");
     expect(batch.inputHashes).toHaveLength(3);

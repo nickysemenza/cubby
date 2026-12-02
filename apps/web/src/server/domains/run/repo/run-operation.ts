@@ -13,10 +13,12 @@ import { type RunId, runEntityId } from "@cubby/schemas/identifiers";
 import type { purchaseImportDebugEvent } from "@cubby/schemas/purchase-import-debug";
 import { scrubErrorMessage } from "@cubby/worker-tracing/scrub-error-message";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
-import type { z } from "zod";
+import { z } from "zod";
 
-import type { DrizzleClient, DrizzleTransaction } from "~/server/db";
+import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
+import { getDb } from "~/server/db/helpers/core";
 import { run, runOperation } from "~/server/db/schema";
+import { createAppError } from "~/server/errors/app-error";
 
 type Client = DrizzleClient | DrizzleTransaction;
 
@@ -26,6 +28,41 @@ type OperationState = "started" | "completed" | "failed";
 
 /** The JSON a caller replays; its shape is owned by the writing site. */
 type OperationResult = typeof runOperation.$inferInsert.result;
+
+/** Called under the household gate after the scoped writer resolves its targets.
+ * A failed domain mutation rolls back this reservation in its transaction. */
+export async function reserveScriptTargets(
+  db: Database,
+  runId: RunId,
+  script: { invocation: string; claim: string; deadline: number },
+  targets: ReadonlySet<string>,
+  maximum: number,
+) {
+  const q = getDb(db);
+  const key = { runId, operationId: `script-targets:${script.invocation}` };
+  const prior = await readOperation(q, key, { forUpdate: true });
+  if (
+    prior &&
+    (prior.inputFingerprint !== script.claim || prior.kind !== "script_targets")
+  )
+    throw new Error("Script claim changed.");
+  const previous = prior ? z.array(z.string()).parse(prior.result) : [];
+  const result = [...new Set([...previous, ...targets])];
+  if (Date.now() >= script.deadline || result.length > maximum)
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      "Script target or time limit reached.",
+    );
+  if (prior) await setOperationResult(q, key, result);
+  else
+    await insertOperation(q, {
+      ...key,
+      kind: "script_targets",
+      state: "completed",
+      inputFingerprint: script.claim,
+      result,
+    });
+}
 
 export async function latestWorkClaim(client: Client, runId: RunId) {
   const [claim] = await client

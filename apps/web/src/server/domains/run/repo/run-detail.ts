@@ -136,6 +136,7 @@ export function readRunProgressTargets(
  * never shown as Run evidence.
  */
 const PRIVATE_OPERATION_KINDS = [
+  "script_targets",
   "mail_extraction_attempt",
   "research_mail_scope",
   "research_mail_choice",
