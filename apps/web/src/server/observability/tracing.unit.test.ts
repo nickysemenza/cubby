@@ -1,3 +1,4 @@
+import { sleep } from "@cubby/shared/retry";
 import { describe, expect, it } from "vitest";
 
 import { traceAllBounded } from "./tracing";
@@ -44,5 +45,35 @@ describe("traceAllBounded", () => {
       five: 5,
     });
     expect(maxActive).toBe(4);
+  });
+
+  it("starts no task after one fails and settles started ones first", async () => {
+    const started: string[] = [];
+    const finished: string[] = [];
+    const task =
+      (name: string, fail = false) =>
+      async () => {
+        started.push(name);
+        if (fail) throw new Error("synthetic failure");
+        await sleep(10);
+        finished.push(name);
+        return name;
+      };
+
+    await expect(
+      traceAllBounded(
+        {
+          one: task("one", true),
+          two: task("two"),
+          three: task("three"),
+          four: task("four"),
+        },
+        2,
+      ),
+    ).rejects.toThrow("synthetic failure");
+    const finishedBeforeRejection = [...finished];
+    await sleep(20);
+    expect(started).toEqual(["one", "two"]);
+    expect(finishedBeforeRejection).toEqual(["two"]);
   });
 });
