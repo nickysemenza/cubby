@@ -64,6 +64,7 @@ import {
   translateDatabaseWriteFailure,
 } from "~/server/errors/db-errors";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
+import { startPass } from "~/server/kernel/api";
 import * as askRetryQuote from "~/server/kernel/ask-gap";
 import { askRejectedSql, askStuckSql } from "~/server/kernel/ask-rejection";
 import { publishOwedAskRetries } from "~/server/kernel/ask-retry-publication";
@@ -2901,20 +2902,20 @@ describe("evidence-facts kernel", () => {
     ]);
     const q = repositoryQueries(ctx.db);
     const target = { table: "Pass", name: pass.name } as const;
-    await kernel.startPass(ctx.db, pass, {
+    await startPass(ctx.db, pass, {
       key: "first",
       cursor: { coordinator: true },
       memberRequested: true,
     });
     const occupying = await claimPass(ctx.db, [pass]);
     expect(occupying?.key).toBe("first");
-    await kernel.startPass(ctx.db, pass, {
+    await startPass(ctx.db, pass, {
       key: "second",
       cursor: { coordinator: true },
       memberRequested: true,
     });
     expect(await claimPass(ctx.db, [pass])).toBeNull();
-    await kernel.startPass(ctx.db, pass, {
+    await startPass(ctx.db, pass, {
       key: "ordinary",
       memberRequested: true,
     });
