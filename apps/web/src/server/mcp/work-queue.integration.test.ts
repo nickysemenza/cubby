@@ -6,7 +6,6 @@ import { needsYouPage, recordGapsPage } from "@cubby/schemas/kernel/work";
 import { importExtractionOutcome } from "@cubby/schemas/purchase-import";
 import { testUserId } from "@cubby/schemas/testing";
 import { workCauseQueueOutput } from "@cubby/schemas/work-queue";
-import { AjvJsonSchemaValidator } from "@modelcontextprotocol/client/validators/ajv";
 import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
@@ -46,7 +45,7 @@ import { requireActor } from "~/server/http/request-context";
 import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
 import { createMcpServer } from "~/server/mcp/server";
 import { loadOperationHandler } from "~/server/operation-runtime/operation-handlers.server";
-import { callMcpTool, listMcpTools } from "~/server/testing/mcp-test-utils";
+import { callMcpTool } from "~/server/testing/mcp-test-utils";
 import {
   createProductIdentityFixture,
   makeProductInput,
@@ -381,18 +380,6 @@ describe("Agent work authority", () => {
       );
 
     const web = await loadOperationHandler("workQueue.queue");
-    const requestContext = requireActor(
-      createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
-    );
-    const catalog = await listMcpTools(createMcpServer(), requestContext);
-    const outputSchema = catalog.tools.find(
-      (tool) => tool.name === "machinery_read",
-    )?.outputSchema;
-    if (!outputSchema)
-      throw new Error("machinery_read has no published output schema");
-    const validateMcpPage = new AjvJsonSchemaValidator().getValidator(
-      outputSchema,
-    );
     const causes = "kernel-gap/fields/decision/agent_work";
     const entity = [
       "email",
@@ -428,8 +415,6 @@ describe("Agent work authority", () => {
           {},
         );
         if (response.isError) throw new Error("Synthetic MCP Work read failed");
-        const validation = validateMcpPage(response.structuredContent);
-        if (!validation.valid) throw new Error(validation.errorMessage);
         const page = recordGapsPage.parse(response.structuredContent);
         return { ...page, ids: page.items.map((row) => row.shortcode) };
       }

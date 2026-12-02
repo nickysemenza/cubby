@@ -30,7 +30,7 @@ import {
   type DecisionKind,
   type KernelGap,
 } from "@cubby/schemas/kernel/stage";
-import { getTableColumns, inArray, sql } from "drizzle-orm";
+import { getTableColumns, inArray, sql, type SQL } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
 import {
@@ -50,12 +50,7 @@ import {
 } from "./ask-gap";
 import { MAX_SCOPE_ATTEMPTS } from "./claim";
 import { computeBatch } from "./compute";
-import {
-  evidenceVisibleTo,
-  type ColumnValues,
-  type Json,
-  type ScopeRef,
-} from "./define";
+import { evidenceVisibleTo, type Json, type ScopeRef } from "./define";
 import { machineryErrorText as rawText } from "./error-presentation";
 import { classifiedGapSql, gapSinceSql } from "./held-gap";
 import { resolveForRead } from "./identity";
@@ -67,6 +62,29 @@ import { noCostAskRoute, ASK, RECORD_WAITER } from "./vocab";
 import { loadRunPasses } from "./work";
 
 type Q = Pick<RepositoryQueryClient, "execute" | "select">;
+
+function rowsToJson<Row>(query: SQL): SQL<Row[]> {
+  return sql`coalesce((SELECT jsonb_agg(to_jsonb(item)) FROM (${query}) item), '[]'::jsonb)`;
+}
+
+async function readSnapshot<const Queries extends Record<string, SQL>>(
+  q: Q,
+  queries: Queries,
+) {
+  type Snapshot = {
+    [Key in keyof Queries]: Queries[Key] extends SQL<infer Row> ? Row : never;
+  };
+  const columns = Object.entries(queries).map(
+    ([name, query]) => sql`${query} AS ${sql.identifier(name)}`,
+  );
+  const [row] = (
+    await q.execute<{ snapshot: Snapshot }>(sql`
+      SELECT to_jsonb(snapshot_row) AS snapshot
+      FROM (SELECT ${sql.join(columns, sql`, `)}) snapshot_row`)
+  ).rows;
+  if (!row) throw new KernelContractError("Machinery snapshot is missing");
+  return row.snapshot;
+}
 
 /** Observations below this count give no ETA. */
 const MIN_ETA_OBSERVATIONS = 5;
@@ -122,14 +140,15 @@ async function recordScopes(
   return { scopes, rejected: owned.rows.some((row) => row.rejected) };
 }
 
-async function claimRanks(
-  q: Q,
-  registry: KernelRegistry,
-  scopes: readonly ScopeRef[],
-) {
+function claimRanks(registry: KernelRegistry, scopes: readonly ScopeRef[]) {
   const kinds = [...registry.reconcilers.values()];
   if (!kinds.length || !scopes.length)
-    return new Map<string, { position: number; of: number }>();
+    return rowsToJson<{
+      kind: string;
+      key: string;
+      position: number;
+      of: number;
+    }>(sql`SELECT NULL::text AS kind WHERE false`);
   const ranks = sql.join(
     kinds.map(
       (reconciler) =>
@@ -138,7 +157,7 @@ async function claimRanks(
     sql`, `,
   );
   // Queue position is the order the runner claims: lane, upstream rank, availableAt, seq.
-  const result = await q.execute<{
+  return rowsToJson<{
     kind: string;
     key: string;
     position: number;
@@ -154,12 +173,6 @@ async function claimRanks(
     )
     SELECT queue.* FROM queue JOIN ${scopeValues(scopes)} wanted
       ON wanted.kind = queue.kind AND wanted.key = queue.key`);
-  return new Map(
-    result.rows.map((row) => [
-      `${row.kind}\u0000${row.key}`,
-      { position: row.position, of: row.of },
-    ]),
-  );
 }
 
 export async function machinery(
@@ -207,20 +220,21 @@ export async function machinery(
         }
       `;
 
-      const [states, dirty, asks, drifts, ranks] = await Promise.all([
-        q.execute<{
-          kind: string;
-          key: string;
-          version: number;
-          gaps: KernelGap[];
-          inputs: ScopeInputRef[];
-          stage: string;
-          errorClass: string | null;
-          error: string | null;
-          durationMs: number | null;
-          reconciledAt: string | null;
-          inputsChangedAt: string | null;
-        }>(sql`
+      const { states, dirty, asks, drifts, ranks, scopeMedians, askMedians } =
+        await readSnapshot(q, {
+          states: rowsToJson<{
+            kind: string;
+            key: string;
+            version: number;
+            gaps: KernelGap[];
+            inputs: ScopeInputRef[];
+            stage: string;
+            errorClass: string | null;
+            error: string | null;
+            durationMs: number | null;
+            reconciledAt: string | null;
+            inputsChangedAt: string | null;
+          }>(sql`
           SELECT s."scopeKind" AS kind, s."scopeKey" AS key, s.version,
             (SELECT coalesce(jsonb_agg(detail.gap || jsonb_build_object('since',
               ${gapSinceSql(sql`detail.gap`, sql`p."createdAt"`, sql`coalesce(s."inputsChangedAt", s."reconciledAt", d0."updatedAt", e."createdAt")`)})
@@ -234,41 +248,41 @@ export async function machinery(
           LEFT JOIN "Drift" p USING ("scopeKind", "scopeKey")
           LEFT JOIN "ScopeDirty" d0 USING ("scopeKind", "scopeKey")
           LEFT JOIN "Entity" e ON e.id = ${ref.id}::uuid AND e.kind = ${ref.entity}`),
-        q.execute<{
-          kind: string;
-          key: string;
-          attempts: number;
-          live: boolean;
-          availableAt: string;
-          updatedAt: string;
-          lastError: string | null;
-        }>(sql`
+          dirty: rowsToJson<{
+            kind: string;
+            key: string;
+            attempts: number;
+            live: boolean;
+            availableAt: string;
+            updatedAt: string;
+            lastError: string | null;
+          }>(sql`
           SELECT d."scopeKind" AS kind, d."scopeKey" AS key, d.attempts,
             (d."claimToken" IS NOT NULL AND d."claimDeadline" > now()) AS live,
             ${isoText(sql`d."availableAt"`)} AS "availableAt", ${isoText(sql`d."updatedAt"`)} AS "updatedAt",
             d."lastError"
           FROM "ScopeDirty" d JOIN ${wanted} w ON w.kind = d."scopeKind" AND w.key = d."scopeKey"`),
-        q.execute<{
-          kind: string;
-          key: string;
-          askId: string;
-          inputHash: string;
-          sentAt: string | null;
-          answeredAt: string | null;
-          feature: string;
-          includedRoute: string | null;
-          state: string;
-          attempts: number;
-          maxAttempts: number;
-          live: boolean;
-          cancelled: boolean;
-          hosted: boolean;
-          availableAt: string;
-          createdAt: string;
-          lastError: string | null;
-          position: number | null;
-          of: number | null;
-        }>(sql`
+          asks: rowsToJson<{
+            kind: string;
+            key: string;
+            askId: string;
+            inputHash: string;
+            sentAt: string | null;
+            answeredAt: string | null;
+            feature: string;
+            includedRoute: string | null;
+            state: string;
+            attempts: number;
+            maxAttempts: number;
+            live: boolean;
+            cancelled: boolean;
+            hosted: boolean;
+            availableAt: string;
+            createdAt: string;
+            lastError: string | null;
+            position: number | null;
+            of: number | null;
+          }>(sql`
           WITH queue AS (
             SELECT id, row_number() OVER (ORDER BY "availableAt", "createdAt")::int AS position,
               count(*) OVER ()::int AS of
@@ -282,57 +296,50 @@ export async function machinery(
             a."lastError", ${isoText(sql`a."sentAt"`)} AS "sentAt", ${isoText(sql`a."answeredAt"`)} AS "answeredAt", queue.position, queue.of
           FROM (${askLinks}) s JOIN "Ask" a ON a.id = s."askId"
           LEFT JOIN queue ON queue.id = a.id`),
-        q.execute<{
-          kind: string;
-          key: string;
-          proposalHash: string;
-          inputsHash: string;
-          difference: unknown;
-          askCount: number;
-          estimatedCostMicros: string | number | null;
-        }>(sql`
+          drifts: rowsToJson<{
+            kind: string;
+            key: string;
+            proposalHash: string;
+            inputsHash: string;
+            difference: unknown;
+            askCount: number;
+            estimatedCostMicros: string | number | null;
+          }>(sql`
           SELECT p."scopeKind" AS kind, p."scopeKey" AS key, p."proposalHash", p."inputsHash", p.difference, p."askCount", p."estimatedCostMicros"
           FROM "Drift" p JOIN ${wanted} w ON w.kind = p."scopeKind" AND w.key = p."scopeKey" LIMIT 1`),
-        claimRanks(q, registry, scopes),
-      ]);
-
-      const scopeKinds = [...new Set(scopes.map((scope) => scope.kind))];
-      const askFeatures = [...new Set(asks.rows.map((row) => row.feature))];
-      const [scopeMedians, askMedians] = await Promise.all([
-        scopeKinds.length
-          ? q.execute<{ kind: string; median: number | null; n: number }>(sql`
-              SELECT "scopeKind" AS kind,
-                percentile_cont(0.5) WITHIN GROUP (ORDER BY "durationMs")::float8 AS median,
-                count(*)::int AS n
-              FROM "ScopeState" WHERE "durationMs" IS NOT NULL
-                AND "scopeKind" IN (SELECT value FROM jsonb_array_elements_text(${JSON.stringify(scopeKinds)}::jsonb))
-              GROUP BY "scopeKind"`)
-          : { rows: [] },
-        askFeatures.length
-          ? q.execute<{
-              feature: string;
-              median: number | null;
-              n: number;
-            }>(sql`
-              SELECT feature,
-                percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM "answeredAt" - "sentAt") * 1000)::float8 AS median,
-                count(*)::int AS n
-              FROM "Ask" WHERE state = ${ASK.answered} AND "sentAt" IS NOT NULL
-                AND feature IN (SELECT value FROM jsonb_array_elements_text(${JSON.stringify(askFeatures)}::jsonb))
-              GROUP BY feature`)
-          : { rows: [] },
-      ]);
+          ranks: claimRanks(registry, scopes),
+          scopeMedians: rowsToJson<{
+            kind: string;
+            median: number | null;
+            n: number;
+          }>(sql`
+          SELECT state."scopeKind" AS kind,
+            percentile_cont(0.5) WITHIN GROUP (ORDER BY state."durationMs")::float8 AS median,
+            count(*)::int AS n
+          FROM "ScopeState" state
+          JOIN (SELECT DISTINCT kind FROM ${wanted}) kinds ON kinds.kind = state."scopeKind"
+          WHERE state."durationMs" IS NOT NULL
+          GROUP BY state."scopeKind"`),
+          askMedians: rowsToJson<{
+            feature: string;
+            median: number | null;
+            n: number;
+          }>(sql`
+          SELECT history.feature,
+            percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM history."answeredAt" - history."sentAt") * 1000)::float8 AS median,
+            count(*)::int AS n
+          FROM "Ask" history
+          JOIN (SELECT DISTINCT a.feature FROM (${askLinks}) s JOIN "Ask" a ON a.id = s."askId") features USING (feature)
+          WHERE history.state = ${ASK.answered} AND history."sentAt" IS NOT NULL
+          GROUP BY history.feature`),
+        });
       const median = (row: { median: number | null; n: number } | undefined) =>
         row && row.n >= MIN_ETA_OBSERVATIONS ? row.median : null;
 
       const stateOf = (scope: ScopeRef) =>
-        states.rows.find(
-          (row) => row.kind === scope.kind && row.key === scope.key,
-        );
+        states.find((row) => row.kind === scope.kind && row.key === scope.key);
       const dirtyOf = (scope: ScopeRef) =>
-        dirty.rows.find(
-          (row) => row.kind === scope.kind && row.key === scope.key,
-        );
+        dirty.find((row) => row.kind === scope.kind && row.key === scope.key);
 
       // Inputs, expanded with the viewer's access applied.
       const refs = [
@@ -356,45 +363,47 @@ export async function machinery(
             ...(evidenceIds.get(input.fact.kind) ?? []),
             input.fact.id,
           ]);
-      const evidenceRows = new Map<string, ColumnValues>();
-      const evidenceVisibility = new Map<string, boolean>();
-      await Promise.all(
-        [...evidenceIds].map(async ([kind, ids]) => {
-          const evidence = registry.evidence.get(kind);
-          if (!evidence) return;
-          const rows: ColumnValues[] = await q
-            .select({
-              ...getTableColumns(evidence.table),
-              visibleToViewer: evidenceVisibleTo(
-                evidence.ownership,
-                viewer.userId,
-              ),
-            })
-            .from(evidence.table)
-            .where(inArray(idColumn(evidence.table), ids));
-          for (const row of rows) {
-            const key = `${kind}:${String(row.id)}`;
-            evidenceRows.set(key, row);
-            evidenceVisibility.set(key, row.visibleToViewer === true);
-          }
-        }),
-      );
+      const evidenceQueries = [...evidenceIds].flatMap(([kind, ids]) => {
+        const evidence = registry.evidence.get(kind);
+        if (!evidence) return [];
+        const columns = getTableColumns(evidence.table);
+        return [
+          sql`
+          SELECT ${kind}::text AS kind, ${idColumn(evidence.table)}::text AS id,
+            ${columns.shortcode ?? sql`NULL::text`} AS shortcode,
+            ${columns.createdAt ? isoText(sql`${columns.createdAt}`) : sql`NULL::text`} AS at,
+            ${evidenceVisibleTo(evidence.ownership, viewer.userId)} AS visible
+          FROM ${evidence.table}
+          WHERE ${inArray(idColumn(evidence.table), ids)}`,
+        ];
+      });
       const decisionIds = refs.flatMap((input) =>
         input.kind === "decision" ? [input.id] : [],
       );
       const answerHashes = refs.flatMap((input) =>
         input.kind === "answer" ? [input.inputHash] : [],
       );
-      const [decisions, answers, askStates] = await Promise.all([
-        decisionIds.length
-          ? q.execute<{
-              id: string;
-              channel: DecisionChannel;
-              kind: DecisionKind;
-              actorKind: string;
-              at: string;
-              supersededBy: string | null;
-            }>(sql`
+      const { evidence, decisions, answers, askStates } = await readSnapshot(
+        q,
+        {
+          evidence: evidenceQueries.length
+            ? rowsToJson<{
+                kind: string;
+                id: string;
+                shortcode: string | null;
+                at: string | null;
+                visible: boolean;
+              }>(sql.join(evidenceQueries, sql` UNION ALL `))
+            : sql<[]>`'[]'::jsonb`,
+          decisions: decisionIds.length
+            ? rowsToJson<{
+                id: string;
+                channel: DecisionChannel;
+                kind: DecisionKind;
+                actorKind: string;
+                at: string;
+                supersededBy: string | null;
+              }>(sql`
               SELECT d.id, d.channel, d.kind, d."actorKind", ${isoText(sql`d.at`)} AS at,
                 (SELECT newer.id FROM "Decision" newer
                   WHERE newer.subject = d.subject AND newer.channel = d.channel AND newer.slot = d.slot
@@ -402,61 +411,54 @@ export async function machinery(
                   ORDER BY newer.at, newer.id LIMIT 1) AS "supersededBy"
               FROM "Decision" d
               WHERE d.id IN (SELECT value::uuid FROM jsonb_array_elements_text(${JSON.stringify(decisionIds)}::jsonb))`)
-          : { rows: [] },
-        answerHashes.length
-          ? q.execute<{
-              inputHash: string;
-              model: string | null;
-              tier: string | null;
-              costMicros: string | number | null;
-              createdAt: string;
-            }>(sql`
+            : sql<[]>`'[]'::jsonb`,
+          answers: answerHashes.length
+            ? rowsToJson<{
+                inputHash: string;
+                model: string | null;
+                tier: string | null;
+                costMicros: string | number | null;
+                createdAt: string;
+              }>(sql`
               SELECT "inputHash", model, tier, "costMicros", ${isoText(sql`"createdAt"`)} AS "createdAt"
               FROM "Answer"
               WHERE "inputHash" IN (SELECT value FROM jsonb_array_elements_text(${JSON.stringify(answerHashes)}::jsonb))`)
-          : { rows: [] },
-        answerHashes.length
-          ? q.execute<{
-              inputHash: string;
-              state: string;
-              attempts: number;
-              maxAttempts: number;
-              lastError: string | null;
-            }>(sql`
+            : sql<[]>`'[]'::jsonb`,
+          askStates: answerHashes.length
+            ? rowsToJson<{
+                inputHash: string;
+                state: string;
+                attempts: number;
+                maxAttempts: number;
+                lastError: string | null;
+              }>(sql`
               SELECT "inputHash", state, attempts, "maxAttempts", "lastError" FROM "Ask"
               WHERE "inputHash" IN (SELECT value FROM jsonb_array_elements_text(${JSON.stringify(answerHashes)}::jsonb))`)
-          : { rows: [] },
-      ]);
+            : sql<[]>`'[]'::jsonb`,
+        },
+      );
 
       let hidden = false;
       const inputs: MachineryInput[] = refs.map((input): MachineryInput => {
         if (input.kind === "evidence") {
-          const row = evidenceRows.get(`${input.fact.kind}:${input.fact.id}`);
-          const evidence = registry.evidence.get(input.fact.kind);
-          const visible =
-            evidenceVisibility.get(`${input.fact.kind}:${input.fact.id}`) ??
-            false;
-          if (!visible) hidden = true;
-          const shortcode =
-            row && "shortcode" in getTableColumns(evidence!.table)
-              ? row.shortcode
-              : null;
-          const createdAt =
-            row?.createdAt instanceof Date ? row.createdAt.toISOString() : null;
+          const row = evidence.find(
+            (candidate) =>
+              candidate.kind === input.fact.kind &&
+              candidate.id === input.fact.id,
+          );
+          if (!row?.visible) hidden = true;
           return {
             kind: "evidence",
             status: row ? "decided" : "skipped",
-            source: visible && typeof shortcode === "string" ? shortcode : null,
-            at: visible ? createdAt : null,
+            source: row?.visible ? row.shortcode : null,
+            at: row?.visible ? row.at : null,
             by: null,
             answer: null,
             decision: null,
           };
         }
         if (input.kind === "decision") {
-          const row = decisions.rows.find(
-            (candidate) => candidate.id === input.id,
-          );
+          const row = decisions.find((candidate) => candidate.id === input.id);
           return {
             kind: "decision",
             status: row?.supersededBy ? "skipped" : "decided",
@@ -473,10 +475,10 @@ export async function machinery(
               : null,
           };
         }
-        const row = answers.rows.find(
+        const row = answers.find(
           (candidate) => candidate.inputHash === input.inputHash,
         );
-        const ask = askStates.rows.find(
+        const ask = askStates.find(
           (candidate) => candidate.inputHash === input.inputHash,
         );
         const blocked =
@@ -506,7 +508,7 @@ export async function machinery(
       // A settled Ask shows its reason and any available action without
       // setting the record's stage.
       const settled = new Map<string, { scope: ScopeRef; gap: KernelGap }>();
-      for (const row of asks.rows) {
+      for (const row of asks) {
         if (row.state === "answered" || settled.has(row.inputHash)) continue;
         const gap = askSettledGap(
           row,
@@ -524,7 +526,7 @@ export async function machinery(
         !gap.inputHash || !settled.has(gap.inputHash);
       const currentAskGap = (gap: KernelGap) => {
         const ask = gap.inputHash
-          ? asks.rows.find((row) => row.inputHash === gap.inputHash)
+          ? asks.find((row) => row.inputHash === gap.inputHash)
           : undefined;
         return (
           (ask &&
@@ -537,7 +539,7 @@ export async function machinery(
           gap
         );
       };
-      const recordAsks = asks.rows.filter(
+      const recordAsks = asks.filter(
         (row) => row.kind === recordWaiter.kind && row.key === recordWaiter.key,
       );
       const askGaps: { scope: ScopeRef; gap: KernelGap }[] = recordAsks.flatMap(
@@ -575,21 +577,21 @@ export async function machinery(
         ...askGaps,
       ];
       const gaps: MachineryGap[] = [...openGaps, ...settled.values()].map(
-        ({ scope, gap }): MachineryGap => {
+        ({ scope, gap }, index): MachineryGap => {
           const ask = gap.inputHash
-            ? asks.rows.find((row) => row.inputHash === gap.inputHash)
+            ? asks.find((row) => row.inputHash === gap.inputHash)
             : undefined;
           const scopeDirty = dirtyOf(scope);
-          const rank = ranks.get(`${scope.kind}\u0000${scope.key}`);
+          const rank = ranks.find(
+            (entry) => entry.kind === scope.kind && entry.key === scope.key,
+          );
           const queue =
             gap.kind === "time" && gap.until
               ? { position: 1, of: 1, eta: gap.until, basis: "timer" as const }
               : ask?.position && ask.of
                 ? (() => {
                     const ms = median(
-                      askMedians.rows.find(
-                        (row) => row.feature === ask.feature,
-                      ),
+                      askMedians.find((row) => row.feature === ask.feature),
                     );
                     return {
                       position: ask.position,
@@ -604,9 +606,7 @@ export async function machinery(
                 : rank && gap.actor !== "you"
                   ? (() => {
                       const ms = median(
-                        scopeMedians.rows.find(
-                          (row) => row.kind === scope.kind,
-                        ),
+                        scopeMedians.find((row) => row.kind === scope.kind),
                       );
                       return {
                         position: rank.position,
@@ -622,6 +622,12 @@ export async function machinery(
           const state = stateOf(scope);
           return {
             ...gap,
+            ...(index < openGaps.length && {
+              declaredBy: {
+                scopeKind: scope.kind,
+                version: state?.version ?? null,
+              },
+            }),
             askState: ask ? askGapState(ask) : null,
             queue,
             attempts: ask
@@ -664,13 +670,13 @@ export async function machinery(
           ? await loadRunPasses(q, ref.id)
           : [];
       const stuck =
-        dirty.rows.some((row) => row.attempts >= MAX_SCOPE_ATTEMPTS) ||
-        states.rows.some((row) => row.stage === "stuck") ||
-        asks.rows.some(askIsStuck) ||
+        dirty.some((row) => row.attempts >= MAX_SCOPE_ATTEMPTS) ||
+        states.some((row) => row.stage === "stuck") ||
+        asks.some(askIsStuck) ||
         passes.some((row) => row.stage === "stuck");
       const working =
-        dirty.rows.some((row) => row.live) ||
-        asks.rows.some((row) => row.live) ||
+        dirty.some((row) => row.live) ||
+        asks.some((row) => row.live) ||
         passes.some((row) => row.stage === "working");
       const resolved = resolveStage({
         ended,
@@ -680,7 +686,7 @@ export async function machinery(
       });
       const stage =
         resolved === "done" &&
-        (dirty.rows.length > 0 || passes.some((row) => row.stage === "waiting"))
+        (dirty.length > 0 || passes.some((row) => row.stage === "waiting"))
           ? "waiting"
           : resolved;
       const times = (values: readonly (string | null | undefined)[]) =>
@@ -688,28 +694,28 @@ export async function machinery(
           .filter((value): value is string => !!value)
           .sort()
           .at(-1) ?? null;
-      const proposal = drifts.rows[0];
+      const proposal = drifts[0];
       const result: Machinery = {
         stage,
         nextActor: nextActor(openGapsOnly),
-        computedAt: times(states.rows.map((row) => row.reconciledAt)),
+        computedAt: times(states.map((row) => row.reconciledAt)),
         inputsChangedAt: times([
-          ...states.rows.map((row) => row.inputsChangedAt),
-          ...dirty.rows.map((row) => row.updatedAt),
+          ...states.map((row) => row.inputsChangedAt),
+          ...dirty.map((row) => row.updatedAt),
         ]),
         // One entry per Ask: an Ask linked to several of the record's scopes
         // has one row per link.
-        asks: [
-          ...new Map(asks.rows.map((ask) => [ask.askId, ask])).values(),
-        ].map((ask) => ({
-          feature: ask.feature,
-          inputHash: ask.inputHash,
-          attempts: ask.attempts,
-          nextAt: ask.availableAt,
-          sentAt: ask.sentAt,
-          answeredAt: ask.answeredAt,
-          lastError: hidden ? null : rawText(ask.lastError),
-        })),
+        asks: [...new Map(asks.map((ask) => [ask.askId, ask])).values()].map(
+          (ask) => ({
+            feature: ask.feature,
+            inputHash: ask.inputHash,
+            attempts: ask.attempts,
+            nextAt: ask.availableAt,
+            sentAt: ask.sentAt,
+            answeredAt: ask.answeredAt,
+            lastError: hidden ? null : rawText(ask.lastError),
+          }),
+        ),
         scopes: scopes.map((scope) => {
           const state = stateOf(scope);
           return {
@@ -754,7 +760,7 @@ export async function machinery(
             }
           : null,
         passes,
-        totalCostMicros: answers.rows.reduce(
+        totalCostMicros: answers.reduce(
           (sum, row) =>
             sum + (row.costMicros == null ? 0 : Number(row.costMicros)),
           0,

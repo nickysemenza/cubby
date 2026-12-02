@@ -1,6 +1,6 @@
 import { decisionChannel } from "@cubby/schemas/kernel/stage";
 import { applyFieldAnswerFixture } from "~/server/ai/fields/fields.fixtures";
-import { decision } from "~/server/db/kernel-schema";
+import { decision, scopeState } from "~/server/db/kernel-schema";
 import { seedProductPrerequisite } from "./fixtures/catalog";
 import { seedFieldSuggestion } from "tooling/shared-suggestion-fixtures";
 
@@ -334,6 +334,39 @@ test("shows kernel diagnostics on Image and Location and follows a field Sweep R
     name: uniqueName(testInfo, "Synthetic workshop"),
     type: "room",
   });
+  const locationId = await resolveOrThrow(db, "location", location.id);
+  await getDb(db)
+    .insert(scopeState)
+    .values({
+      scopeKind: "fields",
+      scopeKey: `location:${locationId}`,
+      version: 1,
+      rules: "synthetic",
+      stage: "waiting",
+      nextActor: "source:the synthetic survey",
+      firstGap: "the signed room survey",
+      gaps: [
+        {
+          kind: "evidence",
+          workClass: "evidence_wait",
+          input: "the signed room survey",
+          actor: "source:the synthetic survey",
+          since: "2026-01-10T00:00:00.000Z",
+          until: null,
+          inputHash: null,
+          actions: [],
+        },
+      ],
+    })
+    .onConflictDoUpdate({
+      target: [scopeState.scopeKind, scopeState.scopeKey],
+      set: {
+        gaps: sql`excluded.gaps`,
+        stage: sql`excluded.stage`,
+        nextActor: sql`excluded."nextActor"`,
+        firstGap: sql`excluded."firstGap"`,
+      },
+    });
   for (const path of [`/images/${image.id}`, `/locations/${location.id}`]) {
     await gotoAuthenticatedPage(page, path);
     await expect(
@@ -347,6 +380,24 @@ test("shows kernel diagnostics on Image and Location and follows a field Sweep R
       ),
       fullPage: true,
     });
+  }
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 950 });
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme });
+      await gotoAuthenticatedPage(page, `/locations/${location.id}`);
+      const panel = page.getByRole("region", {
+        name: "Machinery",
+        exact: true,
+      });
+      await expect(panel).toContainText("the signed room survey");
+      await expect(panel).toContainText("Held by the synthetic survey");
+      await expect(panel).toContainText("Declared by");
+      await expect(panel).toContainText("Rechecks when");
+      await panel.screenshot({
+        path: testInfo.outputPath(`machinery-${width}-${colorScheme}.png`),
+      });
+    }
   }
   // An empty selected population exercises the Run without owing any model call.
   const runId = await startSweep(db, actor, {

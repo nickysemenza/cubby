@@ -681,7 +681,10 @@ Asks, Decisions and Cost counts. Pending work without a computed gap shows its
 stage and counts; the no-gap completion sentence appears only when the stage
 is Done. The panel (`MachineryPanel`) closes the column, open, and holds
 everything: every gap with its actions, queue position and ETA (or ETA
-unknown), attempts and next try; then every input in the order the reconciler
+unknown), attempts and next try. An open gap shows who holds it, the rule's
+recorded reason, the declaring scope and version when available, and the
+event it is waiting for. Purchase decision gaps show the stored candidate
+information and say when individual proof is unavailable. Then come inputs in the order the reconciler
 used it, evidence linked by shortcode, answers with model, tier, cost, input
 hash and raw error printed in place with Copy, decisions with channel,
 kind and what superseded them; then drift with its exact difference, ask

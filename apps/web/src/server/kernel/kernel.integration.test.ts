@@ -1133,6 +1133,10 @@ describe("evidence-facts kernel", () => {
       id: seller.id,
     });
     expect(read).toMatchObject({ stage: "needs_you", nextActor: "you" });
+    expect(read.gaps.items[0]).toMatchObject({
+      input: "a reviewed identity",
+      declaredBy: { scopeKind: consumer.scope, version: consumer.version },
+    });
     expect(read.scopes.map((scope) => scope.kind)).toEqual([consumer.scope]);
     expect(
       (await kernel.listRows(ctx.db, capability, [seller.id])).get(seller.id),
