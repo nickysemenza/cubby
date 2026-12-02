@@ -57,6 +57,15 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
   );
   expect(recipe.status(), await recipe.text()).toBe(200);
   const recipeId = createdIdentity.parse(recipe.parsedBody).item.id;
+  const task = await api.create(
+    "task",
+    buildEntity("task", {
+      name: `Synthetic overdue task ${suffix}`,
+      trade: "other",
+      due: { start: "2000-01-01", end: null },
+    }),
+  );
+  expect(task.status(), await task.text()).toBe(200);
   const storedRecipe = async () =>
     (await api.get("recipe", recipeId)).parsedBody;
 
@@ -82,6 +91,15 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
     fullPage: true,
   });
 
+  // The household summary discloses unpublished sources. Use a live Problem
+  // to exercise a complete count, its Records, and the matching Pivot cell.
+  await workPages.getByRole("link", { name: "Queue" }).click();
+  await expect(
+    page.getByText(
+      "Open Records to browse available work while totals are unavailable.",
+    ),
+  ).toBeVisible();
+
   // Overview counts open the same full population in Records, then the
   // shared pivot narrows it by Type without dropping the Reason predicate.
   // Every reason's band reads its records in place as the Summary loads.
@@ -97,7 +115,7 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
       reasonReads.push(response);
   };
   page.on("response", collectReasonRead);
-  await workPages.getByRole("link", { name: "Queue" }).click();
+  await gotoAuthenticatedPage(page, "/work/queue?reason=overdueTasks");
   const summary = page
     .locator('[data-detail-section][id^="work-reason-"]')
     .first();
@@ -276,7 +294,10 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
     path: testInfo.outputPath("work-phone.png"),
     fullPage: true,
   });
-  await gotoAuthenticatedPage(page, "/work/queue?layout=pivot");
+  await gotoAuthenticatedPage(
+    page,
+    "/work/queue?layout=pivot&reason=overdueTasks",
+  );
   await expect(page.locator("[data-pivot-cell]").first()).toBeVisible();
   expect(
     await page.evaluate(
