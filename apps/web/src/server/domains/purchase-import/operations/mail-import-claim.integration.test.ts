@@ -1051,6 +1051,9 @@ describe("Mail import claim", () => {
         reason: "Synthetic package or refund needs evidence review.",
         waitingOn: { kind: "order", orderId: "SYN-2001", vendorId: null },
       });
+      const settled =
+        work.email.messageId === ruleShipped.messageId ? ruleShipped : refund;
+      expect((await emailOf(settled)).status).toBe("unsettled");
     }
     expect(claimed).toEqual([ruleShipped.messageId, refund.messageId]);
     expect(await linkRows(ruleShipped)).toMatchObject({
@@ -1462,7 +1465,7 @@ describe("Mail import claim", () => {
     expect(
       (await loadEmailImportOutcomes(ctx.db, [row])).get(row.id),
     ).toMatchObject({ outcome: "failed", category: null, reason: null });
-    expect((await agentWork()).items.map((item) => item.id)).not.toContain(
+    expect((await agentWork()).items.map((item) => item.id)).toContain(
       row.shortcode,
     );
   });

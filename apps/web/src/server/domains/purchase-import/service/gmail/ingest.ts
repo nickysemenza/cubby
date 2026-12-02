@@ -189,10 +189,15 @@ async function unchangedClassification(
   if (
     !prior ||
     prior.classification === null ||
-    prior.classificationVersion !== MAILBOX_RESEARCH_VERSION ||
     prior.status === "excluded" ||
     prior.status === "deleted"
   )
+    return false;
+  const terminal =
+    prior.classification !== "uncertain" &&
+    (prior.status === "completed" ||
+      prior.classificationStage === "resolution");
+  if (!terminal && prior.classificationVersion !== MAILBOX_RESEARCH_VERSION)
     return false;
   return (
     prior.checksum === checksum ||
@@ -592,8 +597,8 @@ async function discardPreparedGmailKeys(
 function unchangedRetainedOutcome(
   prior: PriorMessage,
 ): GmailAcquisitionOutcome | null {
+  if (prior?.status === "completed") return { kind: "skipped" };
   if (!prior?.orderMailId) return null;
-  if (prior.status === "completed") return { kind: "skipped" };
   return prior.status === "researching"
     ? { kind: "saved", orderMailId: prior.orderMailId }
     : null;
@@ -826,6 +831,15 @@ async function acquireEligible(
               reason: "Awaiting classification",
             })
           : async () =>
+              (!input.reclassify && !input.refreshStage
+                ? await input.classifyUncertain?.({
+                    ledgerPartyId: input.ledgerPartyId,
+                    mailboxId: input.mailboxId,
+                    checksum,
+                    message,
+                    normalized,
+                  })
+                : null) ??
               (
                 await routeGmailMessage(
                   message,
@@ -839,7 +853,10 @@ async function acquireEligible(
                     }),
                 )
               ).decision,
-        input.searchActor
+        input.searchActor ||
+          (unchanged &&
+            !input.refreshStage &&
+            prior?.classificationStage === "model")
           ? null
           : () =>
               interpretMailRelevance(
@@ -1126,6 +1143,14 @@ export async function ingestGmailMessages(
     mailboxId: string;
     messageIds: readonly string[];
     triage?: MailTriage;
+    /** Routine residue after retained decisions; null leaves the classifier unchanged. */
+    classifyUncertain?: (input: {
+      ledgerPartyId: string;
+      mailboxId: string;
+      checksum: string;
+      message: GmailMessage;
+      normalized: GmailNormalizedMessage;
+    }) => Promise<MailboxClassificationDecision | null>;
     relevance?: MailRelevance;
     candidateChoice?: EmailCandidateChoice;
     onCandidatePreview?: (

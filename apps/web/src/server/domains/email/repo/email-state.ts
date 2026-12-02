@@ -15,6 +15,7 @@ import {
 } from "@cubby/schemas/kernel/stage";
 import { sourceActor } from "@cubby/schemas/kernel/stage";
 import { mailOutcomeSnapshot } from "@cubby/schemas/mail-import-outcome";
+import { runStatusEnded } from "@cubby/schemas/run-work-progress";
 import { mailImportOutcome } from "@cubby/schemas/suggestion";
 import { sql } from "drizzle-orm";
 import { isEqual } from "es-toolkit";
@@ -281,10 +282,8 @@ function outcomeFor(
     (run) =>
       run.id === row.runId && !run.deletedAt && run.purpose === "mail_import",
   );
-  const held = holder && !operation;
-  const active =
-    holder &&
-    ["pending", "running", "queued", "paused_offline"].includes(holder.status);
+  const held = holder && operation?.operation.runId !== holder.id;
+  const active = holder && !holder.retiredAt && !runStatusEnded(holder.status);
   const outcomeKind = accepted
     ? "imported"
     : classification === "unrelated" && choices.has("classification")
@@ -305,12 +304,43 @@ function outcomeFor(
                   : "not_imported"));
   const unresolved =
     judgment?.kind === "unresolved" && !accepted && !linked ? judgment : null;
-  const waiting = unresolved?.waitingOn;
+  const waitingOn = resolveWaitingTarget(unresolved?.waitingOn ?? null, c);
+  const missingTarget =
+    outcomeKind === "waiting" &&
+    unresolved?.category === "missing_evidence" &&
+    !waitingOn;
+  return emailImportOutcomeDetail.parse({
+    outcome: missingTarget ? "needs_research" : outcomeKind,
+    category: unresolved?.category ?? null,
+    executor: missingTarget
+      ? "agent"
+      : unresolved
+        ? MAIL_IMPORT_GAP_EXECUTOR[unresolved.category]
+        : null,
+    reason:
+      unresolved?.reason ??
+      (judgment?.kind === "unrelated" ? judgment.reason : null),
+    waitingOn,
+    runId:
+      holder?.shortcode ??
+      (operation
+        ? c.reference("run", operation.operation.runId, { format: "shortcode" })
+        : null),
+  });
+}
+
+function resolveWaitingTarget(
+  waiting: Extract<
+    z.infer<typeof mailImportOutcome>,
+    { kind: "unresolved" }
+  >["waitingOn"],
+  c: Pure,
+) {
   const code = (
     entity: "email" | "vendor" | "purchase" | "financialAccount",
     id: string | null,
   ) => (id ? c.reference(entity, id, { format: "shortcode" }) : null);
-  const waitingOn = !waiting
+  return !waiting
     ? null
     : waiting.kind === "email"
       ? (() => {
@@ -330,25 +360,117 @@ function outcomeFor(
               accountId: code("financialAccount", waiting.accountId),
             }
           : waiting.kind === "purchase"
-            ? {
-                kind: "purchase",
-                purchaseId: code("purchase", waiting.purchaseId),
-              }
+            ? (() => {
+                const id = code("purchase", waiting.purchaseId);
+                return id ? { kind: "purchase", purchaseId: id } : null;
+              })()
             : { ...waiting, vendorId: code("vendor", waiting.vendorId) };
-  return emailImportOutcomeDetail.parse({
-    outcome: outcomeKind,
-    category: unresolved?.category ?? null,
-    executor: unresolved ? MAIL_IMPORT_GAP_EXECUTOR[unresolved.category] : null,
-    reason:
-      unresolved?.reason ??
-      (judgment?.kind === "unrelated" ? judgment.reason : null),
-    waitingOn,
-    runId:
-      holder?.shortcode ??
-      (operation
-        ? c.reference("run", operation.operation.runId, { format: "shortcode" })
-        : null),
-  });
+}
+
+function waitingEvidence(
+  waiting: NonNullable<ReturnType<typeof outcomeFor>["waitingOn"]>,
+): string {
+  switch (waiting.kind) {
+    case "email":
+      return `Email ${waiting.emailId} to be imported or linked`;
+    case "order":
+      return `an accepted source for order ${waiting.orderId}`;
+    case "payment":
+      return `a posted ${waiting.currency} payment of ${waiting.amountMinor} minor units near ${waiting.on}${waiting.accountId ? ` on ${waiting.accountId}` : ""}`;
+    case "purchase":
+      return `a new accepted source or allocation for Purchase ${waiting.purchaseId}`;
+    case "receipt":
+      return `an accepted receipt of ${waiting.totalMinor} minor units dated ${waiting.on}${waiting.vendorId ? ` for Vendor ${waiting.vendorId}` : ""}`;
+  }
+}
+
+function publishImportGap(
+  input: Input,
+  row: NonNullable<Input["row"]>,
+  outcome: ReturnType<typeof outcomeFor>,
+  classification: NonNullable<Input["row"]>["classification"],
+  currentPurchaseEvidence: boolean,
+  c: Pure,
+) {
+  if (row.status === "excluded" || row.status === "deleted") return;
+  const since = input.snapshot?.relationshipFactsComputedAt ?? row.createdAt;
+  const options = { since, cohort: "email:import-gap" };
+  const owner = input.runs.find(({ shortcode }) => shortcode === outcome.runId);
+  const live =
+    owner &&
+    !owner.retiredAt &&
+    !owner.deletedAt &&
+    !runStatusEnded(owner.status);
+  if (outcome.outcome === "waiting") {
+    if (
+      live &&
+      (outcome.category === "source_held" ||
+        outcome.category === "transient_failure")
+    ) {
+      c.gap.evidence(
+        `Mail import Run ${owner.shortcode} to end`,
+        sourceActor("the Email"),
+        { since },
+      );
+    } else if (outcome.waitingOn && outcome.category !== "transient_failure") {
+      c.gap.evidence(
+        waitingEvidence(outcome.waitingOn),
+        sourceActor("the Email"),
+        { since },
+      );
+    } else if (outcome.category === "transient_failure") {
+      const eligibleAt = owner?.endedAt ?? since;
+      c.gap.evidence(
+        `the next mail admission retry, eligible since ${eligibleAt.toISOString()}`,
+        sourceActor("the Email"),
+        { since },
+      );
+    } else if (outcome.category === "source_held") {
+      c.gap.evidence(
+        "the next admission of this Email after its import Run ends",
+        sourceActor("the Email"),
+        { since },
+      );
+    }
+    return;
+  }
+  if (outcome.outcome === "failed") {
+    c.gap.agent(
+      "Recover the mail import that ended without an Email outcome",
+      options,
+    );
+  } else if (
+    (outcome.outcome === "needs_research" ||
+      outcome.outcome === "needs_member") &&
+    !input.importQuestion
+  ) {
+    c.gap.agent("Unresolved mail import", options);
+  } else if (
+    outcome.outcome === "not_imported" &&
+    classification === "related"
+  ) {
+    if (
+      row.executionPolicy === "import" &&
+      row.orderMailId &&
+      !row.runId &&
+      !row.importAttempts
+    ) {
+      c.gap.evidence(
+        "the next import admission for this retained Email",
+        sourceActor("the Email"),
+        { since },
+      );
+    } else {
+      c.gap.agent("Find the import evidence for this related Email", options);
+    }
+  } else if (
+    classification === "uncertain" &&
+    !currentPurchaseEvidence &&
+    !input.importQuestion &&
+    outcome.outcome === "not_imported"
+  ) {
+    c.gap.evidence("whether this Email is relevant", "agent", { since });
+  }
 }
 
 function publishImportQuestion(
@@ -424,6 +546,8 @@ export const emailState = defineReconciler<Input>({
       "ledgerPartyId",
       "orderMailId",
       "runId",
+      "executionPolicy",
+      "importAttempts",
       "deletedAt",
     ]),
     source.table(
@@ -478,7 +602,14 @@ export const emailState = defineReconciler<Input>({
       ["kind", "result", "completedAt", "state"],
       [emailOutcomes],
     ),
-    source.table(run, ["status", "purpose", "deletedAt"]),
+    source.table(run, [
+      "status",
+      "purpose",
+      "deletedAt",
+      "retiredAt",
+      "endedAt",
+      "shortcode",
+    ]),
     source.table(emailReadSnapshot, [
       "relationshipFacts",
       "relationshipFactsComputedAt",
@@ -514,6 +645,14 @@ export const emailState = defineReconciler<Input>({
           scoped.rows(ledgerParty, row ? [row.ledgerPartyId] : []),
         ]);
       }),
+    );
+    const outcomeRuns = await Promise.all(
+      keys.map((key, index) =>
+        reads.for(key).rows(
+          run,
+          [...own[index]![4].values()].map((operation) => operation.runId),
+        ),
+      ),
     );
     await Promise.all(
       keys.map((key, index) => {
@@ -838,7 +977,7 @@ export const emailState = defineReconciler<Input>({
             importQuestion: importQuestions.get(key),
             at,
             operations,
-            runs: [...runs.values()],
+            runs: [...new Map([...outcomeRuns[index]!, ...runs]).values()],
           },
         ];
       }),
@@ -1039,20 +1178,14 @@ export const emailState = defineReconciler<Input>({
       (fact) =>
         !fact.changed && (fact.kind === "accepted" || fact.kind === "linked"),
     );
-    if (
-      projected.classification === "uncertain" &&
-      !currentPurchaseEvidence &&
-      outcome.outcome !== "importing"
-    )
-      c.gap.evidence("whether this Email is relevant", "agent");
-    else if (
-      projected.classification === "related" &&
-      !links.some((value) => value.state === "linked")
-    )
-      c.gap.evidence(
-        "accepted order details or a reviewed Purchase link",
-        sourceActor("the Email"),
-      );
+    publishImportGap(
+      input,
+      row,
+      outcome,
+      projected.classification,
+      currentPurchaseEvidence,
+      c,
+    );
     publishImportQuestion(input, row, outcome.outcome, c);
     const value = emailRelationshipResult.parse({
       facts,

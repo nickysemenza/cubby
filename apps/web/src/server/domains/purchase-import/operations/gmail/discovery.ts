@@ -23,6 +23,7 @@ import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { UnparsedError } from "~/lib/error-utils";
+import { senderAddress } from "~/lib/vendor/domains";
 import { grantPaid } from "~/server/ai/funding-wait";
 import type { Database } from "~/server/db";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
@@ -772,14 +773,6 @@ export async function saveMailDiscoveryBatch(
               )
           ).flatMap((row) => (row.id ? [row.id] : []))
         : ingested.orderMailIds;
-    const importMailIds = [
-      ...new Set([
-        ...pageImportMailIds,
-        ...(claimed.input.controlled && index === 0
-          ? await retainedControlledMailIds(db, claimed.row.id)
-          : []),
-      ]),
-    ];
     const retained = [
       ...new Set([...(page.retainedOrderMailIds ?? []), ...pageImportMailIds]),
     ];
@@ -795,11 +788,26 @@ export async function saveMailDiscoveryBatch(
         .returning({ id: runTable.id });
       if (!saved) return { kind: "stopped" };
     }
-    const importing =
-      claimed.input.executionPolicy === "import" && importMailIds.length > 0;
-    if (importing) {
+    const importing = claimed.input.executionPolicy === "import";
+    const importMailIds =
+      importing && !more
+        ? [
+            ...new Set([
+              ...retained,
+              ...(claimed.input.controlled && index === 0
+                ? await retainedControlledMailIds(db, claimed.row.id)
+                : []),
+            ]),
+          ]
+        : [];
+    // Admission must be durable before provider coverage can pass this page.
+    if (importMailIds.length) {
       const memberRequested = await runPassMemberRequested(db, claimed.row.id);
-      for (let offset = 0; offset < importMailIds.length; offset += 50) {
+      for (const messageIds of await mailAdmissionBatches(
+        db,
+        claimed,
+        importMailIds,
+      )) {
         if (!(await discoveryStillClaimed(db, params)))
           return { kind: "stopped" };
         // Admission commits durable child dispatch intent. An existing child's
@@ -814,7 +822,7 @@ export async function saveMailDiscoveryBatch(
           automatic: true,
           memberRequested,
           mailboxId: claimed.input.mailboxId,
-          messageIds: importMailIds.slice(offset, offset + 50),
+          messageIds,
         });
       }
     }
@@ -923,6 +931,40 @@ export async function saveMailDiscoveryBatch(
     if (await pauseAuthorization(db, params, error)) return { kind: "stopped" };
     throw error;
   }
+}
+
+async function mailAdmissionBatches(
+  db: Database,
+  claimed: ClaimedDiscovery,
+  ids: string[],
+) {
+  const rows = await getDb(db)
+    .select({ id: emailTable.orderMailId, sender: emailTable.sender })
+    .from(emailTable)
+    .where(
+      and(
+        eq(emailTable.ledgerPartyId, claimed.ledgerPartyId),
+        eq(emailTable.mailboxId, claimed.input.mailboxId),
+        inArray(emailTable.orderMailId, ids),
+        ne(emailTable.status, "completed"),
+        notDeleted(emailTable),
+      ),
+    );
+  const order = new Map(ids.map((id, index) => [id, index]));
+  const packed = rows
+    .flatMap(({ id, sender }) =>
+      id ? [{ id, sender: senderAddress(sender ?? "") ?? "" }] : [],
+    )
+    .sort(
+      (a, b) =>
+        a.sender.localeCompare(b.sender) ||
+        (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0),
+    )
+    .map(({ id }) => id);
+  // Pack the mailbox first so a page of distinct senders cannot split its roster.
+  return Array.from({ length: Math.ceil(packed.length / 50) }, (_, index) =>
+    packed.slice(index * 50, index * 50 + 50),
+  );
 }
 
 export async function finishMailDiscovery(

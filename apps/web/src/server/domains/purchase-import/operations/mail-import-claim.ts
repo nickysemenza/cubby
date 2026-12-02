@@ -50,7 +50,10 @@ import {
 import { readEmailPurchaseAssociations } from "~/server/domains/email/repo/email-purchase-associations";
 import { readRetainedMail } from "~/server/domains/mail/repo/retained-mail";
 import { readMailAttemptRecovery } from "~/server/domains/purchase-import/repo/mail-attempts";
-import { readMailRunSources } from "~/server/domains/purchase-import/repo/mail-run-membership";
+import {
+  readMailRunSources,
+  researchingMailSource,
+} from "~/server/domains/purchase-import/repo/mail-run-membership";
 import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
 import { AppError } from "~/server/errors/app-error";
 
@@ -821,8 +824,7 @@ export async function claimMailImportWork(db: Database, runId: string) {
     runId: id,
   });
   const pending = (await readMailRunSources(getDb(db), id)).filter(
-    (source) =>
-      source.owned && source.unchanged && source.email.status === "researching",
+    researchingMailSource,
   );
   for (const [index, source] of pending.entries()) {
     const ruled = await settleByRule(

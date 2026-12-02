@@ -54,6 +54,14 @@ uncertain relevance reaches the relevance fallback. Related originals become
 checkpointed with a compare-and-swap in the same transaction as the page's
 events (`gmail/persistence.ts`).
 
+Unattended acquisition reuses a terminal verdict for the same bytes.
+An unchanged relevance-model verdict stays in force until its input changes
+or a refresh is requested. Discovery coalesces retained sources across its
+pages in the owner's mailbox, grouping by exact sender address and keeping
+each import roster at fifty sources or fewer. The admission writer checks
+current ownership and skips completed sources with the frozen checksum.
+Claim reads exclude outcomes already recorded for the same Run and checksum.
+
 Jev and Clef own their decisions: bounded-view incompleteness is sent to the
 model and reported in previews, but does not replace a definite choice with
 uncertain. Negative decisions still require high model confidence. Missing or
@@ -190,6 +198,9 @@ diagnostics remain in workflow logs; cancellation and lease loss still stop
 that invocation instead of creating new demand.
 
 Mailbox coverage advances only after every batch and history event is handled.
+Each provider page commits its child dispatch intents before its coverage
+checkpoint. Admission packs the mailbox into batches of up to 50, with mail
+from the same sender kept adjacent.
 
 - A retained automatic history page can settle against a newer completed
   history cursor under the same baseline when its numeric ID covers the entire

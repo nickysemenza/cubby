@@ -1,16 +1,14 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import type { mailImportGapCategory } from "@cubby/schemas/email-fields";
-import {
-  emailId as emailEntityId,
-  runEntityId,
-  type RunId,
-} from "@cubby/schemas/identifiers";
+import { runEntityId, type RunId } from "@cubby/schemas/identifiers";
 import { runPurpose } from "@cubby/schemas/purchase-import";
-import { runTargetOutcomeReceipt } from "@cubby/schemas/run-fields";
+import {
+  mailResearchRunInput,
+  runTargetOutcomeReceipt,
+} from "@cubby/schemas/run-fields";
 import { mailImportOutcome } from "@cubby/schemas/suggestion";
 import { countLabel } from "@cubby/shared/pluralize";
 import { sha256Hex } from "@cubby/shared/sha256";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -20,7 +18,6 @@ import {
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
-  email as emailTable,
   ledgerParty,
   run as runTable,
   runFinding,
@@ -28,9 +25,11 @@ import {
 } from "~/server/db/schema";
 import { emitEmailRunAssignment } from "~/server/domains/purchase-import/repo/mail-run-kernel";
 import {
-  importAttemptsExhaustedSql,
   readMailRunSources,
   readMailSourceTransfers,
+  releaseRetryableMailRunWaits,
+  releaseUnsettledMailRunSources,
+  researchingMailSource,
 } from "~/server/domains/purchase-import/repo/mail-run-membership";
 import {
   publishRunFinding,
@@ -38,8 +37,6 @@ import {
   updateRunFinding,
 } from "~/server/domains/run/repo/run-finding";
 import { recordChange } from "~/server/generic/changes/repo/change";
-
-type MailImportGapCategory = z.infer<typeof mailImportGapCategory>;
 
 /** Admitted Email outcomes a settled Mail import accepts as final. */
 const SETTLED_MAIL_STATUSES = new Set(["completed", "excluded", "unsettled"]);
@@ -53,7 +50,7 @@ async function unresolvedMailOutcomes(
   runId: RunId,
   emails: readonly { id: string; checksum: string }[],
 ) {
-  const outcomes = new Map<string, MailImportGapCategory>();
+  const outcomes = new Set<string>();
   if (!emails.length) return outcomes;
   const rows = await tx
     .select({ result: runOperation.result })
@@ -77,44 +74,9 @@ async function unresolvedMailOutcomes(
       checksums.get(parsed.data.target.entityId) ===
         parsed.data.target.targetFingerprint
     )
-      outcomes.set(
-        parsed.data.target.entityId,
-        parsed.data.mailOutcome.judgment.category,
-      );
+      outcomes.add(parsed.data.target.entityId);
   }
   return outcomes;
-}
-
-/**
- * A transient failure retries automatically: the completed Run releases the
- * Email to ordinary admission, which the per-checksum attempt bound limits.
- * Its outcome stays retained, so the Email reads waiting until re-admitted.
- */
-async function retryTransientMailGaps(
-  tx: DrizzleTransaction,
-  runId: RunId,
-  outcomes: ReadonlyMap<string, MailImportGapCategory>,
-) {
-  const transient = [...outcomes]
-    .filter(([, category]) => category === "transient_failure")
-    .map(([emailId]) => emailEntityId.parse(emailId));
-  if (!transient.length) return;
-  const released = await tx
-    .update(emailTable)
-    .set({ runId: null, status: "pending", updatedAt: new Date() })
-    .where(
-      and(
-        eq(emailTable.runId, runEntityId.parse(runId)),
-        eq(emailTable.status, "unsettled"),
-        inArray(emailTable.id, transient),
-        sql`NOT ${importAttemptsExhaustedSql}`,
-      ),
-    )
-    .returning({ id: emailTable.id });
-  await emitEmailRunAssignment(
-    tx,
-    released.map((row) => row.id),
-  );
 }
 
 /**
@@ -169,14 +131,99 @@ export async function readMailRunSettlement(
     .where(
       and(eq(runFinding.runId, runId), eq(runFindingColumns.status, "open")),
     );
-  return { unresolved, findings, outcomes };
+  return { unresolved, findings };
+}
+
+/** Fence an undispatched generation before it can start a coordinator for an empty roster. */
+export async function finishEmptyMailRun(
+  db: Database,
+  runId: RunId,
+  eventId: string,
+) {
+  const { repositoryQueries } =
+    await import("~/server/db/repository-access.boundary");
+  const peek = await readMailRunSources(repositoryQueries(db), runId, true);
+  if (peek.some(researchingMailSource)) return;
+  const { enterHouseholdGate, emitWrites } =
+    await import("~/server/kernel/api");
+  await withTransaction(db, async (tx) => {
+    const database = databaseForTransaction(tx);
+    await enterHouseholdGate(database);
+    const [locked] = await tx
+      .select({ party: runTable.ledgerPartyId, input: runTable.input })
+      .from(runTable)
+      .where(
+        and(
+          eq(runTable.id, runId),
+          eq(runTable.purpose, "mail_import"),
+          eq(runTable.dispatchEventId, eventId),
+          eq(runTable.status, "running"),
+          isNull(runTable.coordinatorStartedAt),
+          notDeleted(runTable),
+        ),
+      )
+      .for("no key update");
+    const frozen = mailResearchRunInput.safeParse(locked?.input);
+    if (!locked || !frozen.success) return;
+    const sources = await readMailRunSources(tx, runId, true);
+    if (sources.some(researchingMailSource)) return;
+    const { loadPurchaseAuditBatch } =
+      await import("~/server/domains/purchase-import/repo/audit-batch");
+    if ((await loadPurchaseAuditBatch(database, runId)).length) return;
+    const settlement =
+      sources.length === frozen.data.sources.length
+        ? await readMailRunSettlement(tx, runId)
+        : null;
+    if (
+      settlement &&
+      !settlement.unresolved.length &&
+      !settlement.findings.length
+    ) {
+      await completeSettledMailRun(tx, runId);
+      return;
+    }
+    const now = new Date();
+    await tx
+      .update(runTable)
+      .set({
+        status: "needs_review",
+        endedAt: now,
+        updatedAt: now,
+        auditedAt: now,
+      })
+      .where(eq(runTable.id, runId));
+    await emitEmailRunAssignment(
+      tx,
+      (await releaseUnsettledMailRunSources(tx, runId)).map(({ id }) => id),
+    );
+    await emitWrites(database, {
+      table: runTable,
+      entity: "run",
+      ids: [runId],
+      columns: ["status", "endedAt", "updatedAt"],
+    });
+    const summary = settlement?.unresolved.length
+      ? unresolvedTargetsSummary(settlement.unresolved, settlement.findings)
+      : "No admitted Email can be claimed. Review the retained roster and its outcomes.";
+    if (locked.party && (!settlement || settlement.unresolved.length))
+      await publishRunFinding(tx, {
+        runId,
+        ledgerPartyId: locked.party,
+        entityKind: "run",
+        entityId: runId,
+        kind: "unresolved_targets",
+        summary,
+        proposedFix: null,
+        evidenceFingerprint: await sha256Hex(`unresolved_targets:${summary}`),
+      });
+    await recordChange(tx, { kind: "source", categories: ["run", "email"] });
+  });
 }
 
 /** A stopped Run keeps the end time of its stop; a running one ends now. */
 export async function completeSettledMailRun(
   tx: DrizzleTransaction,
   runId: RunId,
-  outcomes: ReadonlyMap<string, MailImportGapCategory>,
 ) {
   const now = new Date();
   await tx
@@ -196,7 +243,10 @@ export async function completeSettledMailRun(
     ids: [runId],
     columns: ["status", "endedAt", "updatedAt"],
   });
-  await retryTransientMailGaps(tx, runId, outcomes);
+  await emitEmailRunAssignment(
+    tx,
+    (await releaseRetryableMailRunWaits(tx, runId)).map(({ id }) => id),
+  );
   await recordChange(tx, { kind: "source", categories: ["email", "run"] });
 }
 
@@ -311,7 +361,7 @@ export async function settleMailRunInReview(
       evidenceFingerprint: await sha256Hex(`unresolved_targets:${summary}`),
     });
   if (summary || genuine.length) return;
-  await completeSettledMailRun(tx, runId, settlement.outcomes);
+  await completeSettledMailRun(tx, runId);
 }
 
 /**
