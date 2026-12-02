@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+
 import {
   gapWorkClass,
   kernelGapKind,
@@ -29,6 +31,27 @@ type QuotedGap = KernelGap & {
   inputHashes: string[];
   targets: { hash: string; id: string }[];
 };
+
+const retryPublication = new AsyncLocalStorage<{ owed: boolean }>();
+
+/** The outer runner publishes once after settlement; nested drains share the signal. */
+export function collectAskRetryPublications<T>(
+  work: (pending: { owed: boolean }) => Promise<T>,
+): Promise<T> {
+  const enclosing = retryPublication.getStore();
+  if (enclosing) return work(enclosing);
+  const pending = { owed: false };
+  return retryPublication.run(pending, () => work(pending));
+}
+
+export async function requestAskRetryPublication(
+  db: RepositoryQueryInput,
+  registry: KernelRegistry,
+) {
+  const pending = retryPublication.getStore();
+  if (pending) pending.owed = true;
+  else await publishOwedAskRetries(db, registry);
+}
 
 /** The runner publishes the same member-scoped quotes it can offer to the decision writer. */
 export async function publishOwedAskRetries(
@@ -176,5 +199,5 @@ export async function withdrawUnknownAsks(
   `);
   if (!knownUnknown && !rows.length) return;
   const { productionKernel } = await import("~/server/kernel/kernel");
-  await publishOwedAskRetries(db, (await productionKernel()).registry);
+  await requestAskRetryPublication(db, (await productionKernel()).registry);
 }
