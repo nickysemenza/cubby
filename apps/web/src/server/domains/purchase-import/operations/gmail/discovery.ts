@@ -746,6 +746,7 @@ export async function saveMailDiscoveryBatch(
       mailboxId: claimed.input.mailboxId,
       messageIds: messageIds.filter((id) => !removed.has(id)),
       runId: claimed.row.id,
+      isolatedDiscovery: true,
       triage: ports.triage,
       relevance: ports.relevance,
       settleClassifiedLink: (

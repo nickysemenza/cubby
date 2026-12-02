@@ -1247,6 +1247,7 @@ export async function ingestGmailMessages(
     mailboxId: string;
     messageIds: readonly string[];
     triage?: MailTriage;
+    isolatedDiscovery?: true;
     /** Routine residue after retained decisions; null leaves the classifier unchanged. */
     classifyUncertain?: (input: {
       ledgerPartyId: string;
@@ -1447,6 +1448,7 @@ export async function ingestGmailMessages(
   };
   const ids = [...new Set(input.messageIds)];
   if (
+    !input.isolatedDiscovery ||
     !input.runId ||
     input.searchActor ||
     input.reclassify ||
