@@ -153,6 +153,9 @@ describe("work admitted by a verified image upload", () => {
       sql`UPDATE "Ask" SET "claimDeadline" = now() - interval '1 second' WHERE feature = 'image.process'`,
     );
     await expireAsks(ctx.db, registry);
+    await getDb(ctx.db).execute(
+      sql`UPDATE "Ask" SET "availableAt"=now() WHERE id=${claim.id}::uuid`,
+    );
     await drain();
     await drain();
     const [settled] = await getDb(ctx.db)

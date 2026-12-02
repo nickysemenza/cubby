@@ -20,7 +20,7 @@ import {
   MACHINERY_RESPONSE_BYTES,
 } from "@cubby/schemas/kernel/machinery";
 import type { DecisionActorKind } from "@cubby/schemas/kernel/stage";
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import type { UnparsedError } from "~/lib/error-utils";
@@ -40,7 +40,10 @@ import {
   askStuckSql,
   storedContentRejection,
 } from "~/server/kernel/ask-rejection";
-import { PASS_ANSWER_WAKE_FLOOR_MS } from "~/server/kernel/pass-timing";
+import {
+  backoffInterval,
+  PASS_ANSWER_WAKE_FLOOR_MS,
+} from "~/server/kernel/pass-timing";
 import { isoText } from "~/server/kernel/sql-time";
 import {
   WorkDeferredError,
@@ -64,6 +67,7 @@ import {
   type ClaimedAsk,
 } from "./claim";
 import { routineGate } from "./context";
+import { isIncludedAskRoute } from "./define";
 import type {
   AskKind,
   IncludedAskRoute,
@@ -90,8 +94,9 @@ export class AskUnknownError extends Error {
   constructor(
     message: string,
     readonly inputHash: string,
+    options?: ErrorOptions,
   ) {
-    super(message);
+    super(message, options);
   }
 }
 /** A member gave up on this answer; it is not produced unless they ask again. */
@@ -180,6 +185,8 @@ type AskRow = {
 };
 
 export type AskWaiters = {
+  /** An inline host may keep its current item until its uncertain send settles. */
+  waitForUnknown?: boolean;
   /** A retained host request may have transmitted before kernel ownership existed. */
   initialOutcome?: "unknown";
   scopes?: readonly ScopeRef[];
@@ -308,15 +315,22 @@ async function retireHostedWaiters(
 }
 
 /**
- * Link a Run page and its record to the unknown Ask. Lock the Ask through
+ * Link a Pass and its record to the unknown Ask. Lock the Ask through
  * commit so a settlement either precedes the check or sees both waiters.
  */
 export async function registerUnknownAskWait(
   tx: Database,
   inputHash: string,
-  runId: string,
-  pass: { name: string; key: string },
-  pause: () => Promise<boolean>,
+  {
+    runId,
+    record,
+    pass,
+  }: {
+    runId?: string;
+    record: { entity: string; id: string };
+    pass: { name: string; key: string };
+  },
+  pause?: () => Promise<boolean>,
 ): Promise<"settled" | "stopped" | "waiting"> {
   const q = repositoryQueries(tx);
   const locked = await q.execute<{ id: string }>(sql`
@@ -324,7 +338,7 @@ export async function registerUnknownAskWait(
       AND state = ${ASK.unknown} AND "cancelledAt" IS NULL FOR UPDATE`);
   const ask = locked.rows[0];
   if (!ask) return "settled";
-  if (!(await pause())) return "stopped";
+  if (pause && !(await pause())) return "stopped";
   const passKey = `${pass.name}:${pass.key}`;
   // A retained page may meet a second unknown Ask after the first settles.
   // Keep the old record link, but only the current dependency wakes the Pass.
@@ -334,8 +348,8 @@ export async function registerUnknownAskWait(
       AND "askId" <> ${ask.id}::uuid AND "cancelledAt" IS NULL`);
   await q.execute(sql`
     INSERT INTO "AskScope" ("askId", "scopeKind", "scopeKey", "runId")
-    VALUES (${ask.id}::uuid, ${PASS_WAITER}, ${passKey}, ${runId}::uuid),
-      (${ask.id}::uuid, ${RECORD_WAITER}, ${recordScopeKey("run", runId)}, ${runId}::uuid)
+    VALUES (${ask.id}::uuid, ${PASS_WAITER}, ${passKey}, ${runId ?? null}::uuid),
+      (${ask.id}::uuid, ${RECORD_WAITER}, ${recordScopeKey(record.entity, record.id)}, ${runId ?? null}::uuid)
     ON CONFLICT ("askId", "scopeKind", "scopeKey") DO UPDATE
       SET "cancelledAt" = NULL WHERE "AskScope"."cancelledAt" IS NOT NULL`);
   return "waiting";
@@ -404,7 +418,7 @@ export async function settleAskOutcome(
   const q = repositoryQueries(tx);
   const updated = await q.execute<{ id: string }>(
     outcome === "retry"
-      ? sql`UPDATE "Ask" SET state = ${ASK.queued}, attempts = 0, "cancelledAt" = NULL, "sentAt" = NULL, "includedRoute" = NULL,
+      ? sql`UPDATE "Ask" SET state = ${ASK.queued}, attempts = 0, "cancelledAt" = NULL, "sentAt" = NULL, "includedRoute" = CASE WHEN ${!paidBatchAuthorized} THEN "includedRoute" END,
             "claimToken" = NULL, "claimDeadline" = NULL, "waitCause" = NULL, "availableAt" = now()
           WHERE "inputHash" = ANY(${textArrayParam(inputHashes)})
             AND ((state = ${ASK.unknown} AND ("cancelledAt" IS NULL OR ${retry === "included"}) AND ${canRetryUnknown}) OR (state = ${ASK.queued}
@@ -458,7 +472,7 @@ async function commitAnswer(
   runId: string | null,
   mode: WriteMode,
   holder?: string,
-): Promise<boolean> {
+): Promise<{ output: Json } | null> {
   return repositoryTransactionDatabase(db, async (tx) => {
     try {
       await enterHouseholdGate(tx, mode);
@@ -475,8 +489,9 @@ async function commitAnswer(
       const held = await q.execute<{ held: number }>(sql`
         SELECT 1 AS held FROM "Ask" WHERE id = ${ask.id}::uuid AND "claimToken" = ${holder}::uuid
           AND "claimDeadline" > now() AND "cancelledAt" IS NULL FOR UPDATE`);
-      if (!held.rows.length) return false;
+      if (!held.rows.length) return null;
     }
+    const output = kernelJson.parse(produced.output);
     const inserted = await q
       .insert(answer)
       .values({
@@ -484,7 +499,7 @@ async function commitAnswer(
         feature: kind.feature,
         producer: kind.producer,
         promptVersion: kind.promptVersion,
-        output: kernelJson.parse(produced.output),
+        output,
         model: produced.model ?? null,
         tier: produced.tier ?? null,
         costMicros: produced.costMicros ?? null,
@@ -510,7 +525,12 @@ async function commitAnswer(
       }));
     const passes = await wakeWaitingPasses(q, ask.id);
     if ((dirtied && dirtied.count) || passes) await wakeAfterCommit(tx);
-    return true;
+    const committed = inserted.length
+      ? output
+      : await readAnswerOutput(q, ask.inputHash);
+    if (committed === undefined)
+      throw new KernelContractError("Committed Answer is missing");
+    return { output: committed };
   });
 }
 
@@ -541,7 +561,7 @@ async function publishAnswer(
   produced: Produced<unknown>,
   runId: string | null,
   mode: WriteMode,
-): Promise<void> {
+): Promise<Json> {
   const deadline = Date.now() + HOSTED_PUBLISH_BUDGET_MS;
   let refused: unknown;
   for (let delay = 250; ; delay = Math.min(delay * 2, 4_000)) {
@@ -558,7 +578,7 @@ async function publishAnswer(
         mode,
         refused === undefined ? undefined : ask.token,
       );
-      if (published) return;
+      if (published) return published.output;
       throw refused;
     } catch (error) {
       if (refused !== undefined && error === refused) throw error;
@@ -600,7 +620,8 @@ async function publishAnswer(
  * waiters to report it, except on a hosted Ask, whose host's ladder decides
  * whether another rung retries. Anything else, including a malformed
  * response, a timeout or a provider error that may have been billed, cannot
- * prove that the provider did no paid work and becomes `unknown`.
+ * prove that the provider did no paid work. A pinned included send retries
+ * within budget. An unpinned send becomes `unknown`.
  */
 async function settleSent(
   db: Database,
@@ -615,7 +636,7 @@ async function settleSent(
     const q = repositoryQueries(tx);
     if (unsent || rejected) {
       const requeued = await q.execute<{ id: string }>(sql`
-        UPDATE "Ask" SET state = ${ASK.queued}, "sentAt" = NULL, "includedRoute" = NULL
+        UPDATE "Ask" SET state = ${ASK.queued}, "sentAt" = NULL, "includedRoute" = CASE WHEN attempts > 0 THEN "includedRoute" END
         WHERE id = ${ask.id}::uuid AND state = ${ASK.sent} AND "claimToken" = ${ask.token}::uuid
         RETURNING id`);
       if (!requeued.rows.length) return;
@@ -651,29 +672,18 @@ async function settleSent(
         await wakeAfterCommit(tx);
       return;
     }
-    const changed = await q.execute<{ id: string }>(sql`
-      UPDATE "Ask" SET state = ${ASK.unknown}, "claimToken" = NULL, "claimDeadline" = NULL,
-        "lastError" = ${rawError(error)}
-      WHERE id = ${ask.id}::uuid AND state = ${ASK.sent} AND "claimToken" = ${ask.token}::uuid
-      RETURNING id`);
-    if (!changed.rows.length) return;
-    if (
-      (
-        await markDirty(q, registry, {
-          keys: [answerKey(ask.inputHash)],
-          discovers: await waitingScopes(q, ask.id),
-          reason: "ask-unknown",
-          routine: false,
-        })
-      ).count
-    )
-      await wakeAfterCommit(tx);
+    await settleUncertainSends(
+      tx,
+      registry,
+      sql`a.state = ${ASK.sent} AND a.id = ${ask.id}::uuid AND a."claimToken" = ${ask.token}::uuid`,
+      rawError(error),
+    );
   });
 }
 
 type AskResult<O> =
   | { status: "answered"; output: O }
-  | { status: "failed"; error: UnparsedError };
+  | { status: "failed"; error: UnparsedError; uncertain?: boolean };
 
 type ClaimedEntry = {
   kind: AskKind;
@@ -762,7 +772,7 @@ async function executeClaimedCalls(
       const claim = await askResponseClaims.claim(entry.ask.inputHash);
       if (claim.kind === "hit") {
         const replay = storedProduced.parse(JSON.parse(claim.value));
-        await publishAnswer(
+        const output = await publishAnswer(
           db,
           registry,
           entry.kind,
@@ -773,7 +783,7 @@ async function executeClaimedCalls(
         );
         results[index] = {
           status: "answered",
-          output: entry.kind.output.parse(replay.output),
+          output: entry.kind.output.parse(output),
         };
         continue;
       }
@@ -807,6 +817,7 @@ async function executeClaimedCalls(
     )}::jsonb) AS r(id uuid, token uuid, route text)
     WHERE a.id = r.id AND a."claimToken" = r.token AND a.state = ${ASK.queued}
       AND a."claimDeadline" > now() AND a."cancelledAt" IS NULL
+      AND (a."includedRoute" IS NULL OR a."includedRoute" = r.route)
     RETURNING a.id`);
   const sent = new Set(marked.rows.map((row) => row.id));
   await Promise.all(
@@ -815,6 +826,36 @@ async function executeClaimedCalls(
       const { ask, kind } = entry;
       if (!sent.has(ask.id)) {
         await askResponseClaims.release(ask.inputHash, cacheToken);
+        // A declaration can change while an included replay is in backoff.
+        // Return its original uncertain send to pricing before any transport.
+        const repriced = await repositoryTransactionDatabase(db, async (tx) => {
+          const result = await repositoryQueries(tx).execute<{
+            id: string;
+          }>(sql`
+            UPDATE "Ask" SET "includedRoute" = NULL
+            WHERE id = ${ask.id}::uuid AND state = ${ASK.queued} AND "claimToken" = ${ask.token}::uuid
+              AND "cancelledAt" IS NULL AND "includedRoute" IS NOT NULL AND "includedRoute" IS DISTINCT FROM ${includedRouteOf(entry)}
+            RETURNING id`);
+          return (
+            result.rows.length > 0 &&
+            settleUncertainSends(
+              tx,
+              registry,
+              sql`a.id = ${ask.id}::uuid AND a."claimToken" = ${ask.token}::uuid`,
+              rawError(new Error("The included retry route is unavailable")),
+            )
+          );
+        });
+        if (repriced) {
+          results[index] = {
+            status: "failed",
+            error: new AskUnknownError(
+              "The included retry route is unavailable",
+              ask.inputHash,
+            ),
+          };
+          return;
+        }
         results[index] = {
           status: "failed",
           error: inFlight("The ask's claim lapsed before it was sent."),
@@ -889,6 +930,10 @@ async function executeClaimedCalls(
                   { cause: error },
                 )
               : error,
+          uncertain: !(
+            outcome.status === "failed" &&
+            (outcome.unsent || outcome.rejected)
+          ),
         };
         return;
       }
@@ -898,7 +943,7 @@ async function executeClaimedCalls(
         .publish(ask.inputHash, cacheToken, JSON.stringify(produced))
         .catch(() => false);
       try {
-        await publishAnswer(
+        const output = await publishAnswer(
           db,
           registry,
           kind,
@@ -907,21 +952,35 @@ async function executeClaimedCalls(
           requesters.get(ask.id) ?? null,
           background || routineGate() ? "background" : "member",
         );
-        results[index] = { status: "answered", output: produced.output };
+        results[index] = { status: "answered", output };
       } catch (error) {
-        await q.execute(sql`
-          UPDATE "Ask" SET state = ${cached ? ASK.queued : ASK.unknown},
-            "sentAt" = CASE WHEN ${cached} THEN NULL ELSE "sentAt" END,
+        if (!cached) {
+          await settleSent(
+            db,
+            registry,
+            ask,
+            error,
+            { unsent: null, rejected: null },
+            kind.hosted ?? false,
+          );
+        } else {
+          await q.execute(sql`
+          UPDATE "Ask" SET state = ${ASK.queued},
+            "sentAt" = NULL,
             "claimToken" = NULL, "claimDeadline" = NULL,
             "availableAt" = now() + interval '1 second', "lastError" = ${rawError(error)}
           WHERE id = ${ask.id}::uuid AND "claimToken" = ${ask.token}::uuid`);
-        if (cached)
           await wakeAtDeadline(
             db,
             new Date(Date.now() + 1_000),
             "kernel.ask-requeue",
           );
-        results[index] = { status: "failed", error };
+        }
+        results[index] = {
+          status: "failed",
+          error,
+          uncertain: !cached,
+        };
       } finally {
         clearInterval(heartbeat);
       }
@@ -1043,6 +1102,12 @@ export async function withAsk<I, O>(
     options.runId ?? null,
   );
   if (result!.status === "answered") return kind.output.parse(result!.output);
+  if (options.waitForUnknown && result!.uncertain)
+    throw new AskUnknownError(
+      `The ${kind.feature} call for ${inputHash} went out and its outcome is unknown.`,
+      inputHash,
+      { cause: result!.error },
+    );
   throw result!.error;
 }
 
@@ -1208,6 +1273,71 @@ const LAPSED_SEND_ERROR = rawError(
   ),
 );
 
+/** A returned ambiguous result and an expired transport claim spend the same
+ * attempt. Its recorded route fences the next send until a priced decision
+ * explicitly releases it. The winning transition records each admitted retry. */
+async function settleUncertainSends(
+  tx: Database,
+  registry: KernelRegistry,
+  eligible: SQL,
+  error: string,
+): Promise<boolean> {
+  const q = repositoryQueries(tx);
+  const candidates = await q.execute<{
+    id: string;
+    includedRoute: string | null;
+  }>(sql`
+    SELECT a.id, a."includedRoute" FROM "Ask" a WHERE a."cancelledAt" IS NULL AND ${eligible}
+    ORDER BY a.id FOR UPDATE`);
+  if (!candidates.rows.length) return false;
+  const ids = candidates.rows.map((row) => row.id);
+  const includedIds = candidates.rows
+    .filter((row) => isIncludedAskRoute(row.includedRoute))
+    .map((row) => row.id);
+  const result = await q.execute<{
+    id: string;
+    inputHash: string;
+    feature: string;
+    exhausted: boolean;
+  }>(sql`
+    WITH candidates AS (
+      SELECT a.id, a.id = ANY(${uuidArrayParam(includedIds)}) AS included,
+        EXISTS (SELECT FROM "Answer" ans WHERE ans."inputHash" = a."inputHash") AS answered
+      FROM "Ask" a WHERE a.id = ANY(${uuidArrayParam(ids)})
+    ), settled AS (
+      UPDATE "Ask" a SET
+        state = CASE WHEN c.answered THEN ${ASK.answered} WHEN c.included THEN ${ASK.queued} ELSE ${ASK.unknown} END,
+        "includedRoute" = CASE WHEN c.included THEN a."includedRoute" END,
+        "sentAt" = CASE WHEN NOT c.included OR c.answered THEN a."sentAt" END,
+        "lastError" = CASE WHEN NOT c.answered THEN coalesce(CASE WHEN a.state = ${ASK.unknown} THEN a."lastError" END, ${error}) END,
+        attempts = a.attempts + (c.included AND NOT c.answered)::int,
+        "availableAt" = CASE WHEN c.included AND NOT c.answered THEN now() + ${backoffInterval(sql`a.attempts + 1`)} ELSE a."availableAt" END,
+        "claimToken" = CASE WHEN NOT c.answered AND a.executor <> ${RUNNER_ASK_EXECUTOR} THEN a."claimToken" END,
+        executor = nullif(a.executor, ${RUNNER_ASK_EXECUTOR}), "claimDeadline" = NULL
+      FROM candidates c WHERE a.id = c.id
+      RETURNING a.id, a."inputHash", a.feature, a.state, a.attempts, a."maxAttempts", a."includedRoute"
+    ), receipts AS (
+      INSERT INTO "Decision" (channel, subject, slot, kind, value, "actorKind")
+      SELECT ${"assignment"}::text, 'ask:' || "inputHash", 'includedRetry', ${"set"}::text,
+        jsonb_build_object('route', "includedRoute", 'attempt', attempts), ${"system"}::text
+      FROM settled WHERE state = ${ASK.queued} AND attempts < "maxAttempts"
+    )
+    SELECT id, "inputHash", feature, state = ${ASK.queued} AND attempts >= "maxAttempts" AS exhausted
+    FROM settled`);
+  for (const row of result.rows)
+    if (row.exhausted)
+      await registry.asks.get(row.feature)?.exhausted?.(tx, row.id);
+  await wakeWaitingPasses(q, ids);
+  await markDirty(q, registry, {
+    keys: result.rows.map((row) => answerKey(row.inputHash)),
+    discovers: await waitingScopes(q, ids),
+    reason: "ask-uncertain",
+    routine: false,
+  });
+  await wakeAfterCommit(tx);
+  return true;
+}
+
 /**
  * Claim expiry for asks: a `sent` ask whose claim lapsed becomes `answered`
  * when its Answer committed, retries a pinned included route, or becomes
@@ -1253,50 +1383,16 @@ export async function expireAsks(
     else if (cached.kind === "claimed")
       await askResponseClaims.release(row.inputHash, cached.token);
   }
-  const expired = await repositoryTransactionDatabase(db, async (tx) => {
-    const q = repositoryQueries(tx);
-    const result = await q.execute<{
-      kind: string;
-      key: string;
-      id: string;
-      inputHash: string;
-      feature: string;
-      exhausted: boolean;
-    }>(sql`
-      WITH lapsed AS (
-        UPDATE "Ask" a SET
-          state = CASE WHEN EXISTS (SELECT 1 FROM "Answer" WHERE "inputHash" = a."inputHash")
-            THEN ${ASK.answered} WHEN a."includedRoute" IS NOT NULL THEN ${ASK.queued} ELSE ${ASK.unknown} END,
-          "sentAt" = CASE WHEN a."includedRoute" IS NULL THEN a."sentAt" END,
-          "lastError" = CASE WHEN EXISTS (SELECT 1 FROM "Answer" WHERE "inputHash" = a."inputHash")
-            THEN a."lastError" WHEN a."includedRoute" IS NOT NULL THEN ${rawError(new ClaimLapsedError())} ELSE ${LAPSED_SEND_ERROR} END,
-          attempts = a.attempts + (a."includedRoute" IS NOT NULL)::int,
-          "claimToken" = CASE WHEN a.executor IS NOT NULL AND a.executor <> ${RUNNER_ASK_EXECUTOR} THEN a."claimToken" END,
-          executor = CASE WHEN a.executor = ${RUNNER_ASK_EXECUTOR} THEN NULL ELSE a.executor END,
-          "claimDeadline" = NULL, "includedRoute" = NULL
-        WHERE a.state = ${ASK.sent} AND a."claimDeadline" <= now() AND a."cancelledAt" IS NULL
-        RETURNING a.id, a."inputHash", a.feature, (a.attempts >= a."maxAttempts" AND a.state = ${ASK.queued}) AS exhausted
-      )
-      SELECT lapsed.*, s."scopeKind" AS kind, s."scopeKey" AS key
-      FROM lapsed LEFT JOIN "AskScope" s ON s."askId" = lapsed.id AND s."scopeKind" <> ${RUN_WAITER}`);
-    for (const row of new Map(result.rows.map((row) => [row.id, row])).values())
-      if (row.exhausted)
-        await registry.asks.get(row.feature)?.exhausted?.(tx, row.id);
-    const scopes = result.rows.filter((row) => row.kind !== null);
-    if (
-      scopes.length &&
-      (
-        await markDirty(q, registry, {
-          keys: [...new Set(scopes.map((scope) => answerKey(scope.inputHash)))],
-          discovers: scopes.map((row) => ({ kind: row.kind, key: row.key })),
-          reason: "ask-expired",
-          routine: false,
-        })
-      ).count
-    )
-      await wakeAfterCommit(tx);
-    return result.rows.length > 0;
-  });
+  const expired = await repositoryTransactionDatabase(db, (tx) =>
+    settleUncertainSends(
+      tx,
+      registry,
+      sql`(a.state = ${ASK.sent} AND a."claimDeadline" <= now()
+        OR a.state = ${ASK.unknown} AND a."includedRoute" IS NOT NULL
+          AND NOT coalesce(a."claimDeadline" > now(), false))`,
+      LAPSED_SEND_ERROR,
+    ),
+  );
   return expired || work?.retryCandidates === true;
 }
 
@@ -1394,11 +1490,12 @@ export async function markExternalAskSent(
 ): Promise<void> {
   const result = await repositoryQueries(db).execute<{ id: string }>(sql`
     UPDATE "Ask" SET state=${ASK.sent}, "sentAt"=coalesce("sentAt",now()),
-      "includedRoute"=CASE WHEN "sentAt" IS NULL THEN ${includedRoute}
+      "includedRoute"=CASE WHEN "sentAt" IS NULL OR (attempts > 0 AND "includedRoute" IS NOT NULL) THEN ${includedRoute}
         WHEN "includedRoute"=${includedRoute} THEN "includedRoute" END
     WHERE id=${claim.id}::uuid AND "claimToken"=${claim.token}::uuid
       AND executor IS NOT NULL AND "claimDeadline">clock_timestamp()
       AND "cancelledAt" IS NULL AND state IN (${ASK.queued},${ASK.sent})
+      AND (attempts = 0 OR "includedRoute" IS NULL OR ${includedRoute}::text IS NOT NULL)
     RETURNING id`);
   if (!result.rows.length) throw new ClaimLapsedError();
 }
@@ -1434,7 +1531,7 @@ export async function releaseExternalAsk(
   } = {},
 ): Promise<boolean> {
   const result = await repositoryQueries(db).execute<{ id: string }>(sql`
-    UPDATE "Ask" SET state=${ASK.queued}, "sentAt"=NULL, "includedRoute"=NULL, "claimToken"=NULL, "claimDeadline"=NULL,
+    UPDATE "Ask" SET state=${ASK.queued}, "sentAt"=NULL, "includedRoute"=CASE WHEN attempts > 0 THEN "includedRoute" END, "claimToken"=NULL, "claimDeadline"=NULL,
       executor=CASE WHEN ${options.runnerOwned ?? false} THEN NULL ELSE executor END,
       attempts=attempts+${options.spendAttempt ? 1 : 0},
       "waitCause"=${options.waitCause ?? null},

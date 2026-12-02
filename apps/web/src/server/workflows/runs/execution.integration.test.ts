@@ -1,4 +1,4 @@
-import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
+import { askState, kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import { mailReclassifyRunInput } from "@cubby/schemas/run-fields";
 import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
@@ -21,12 +21,15 @@ import {
   defineModule,
   queueAsk,
 } from "~/server/kernel/api";
+import { expireAsks } from "~/server/kernel/ask";
+import { claimPass } from "~/server/kernel/claim";
 import { PASS_WAITER } from "~/server/kernel/vocab";
 import { WorkSupersededError } from "~/server/kernel/work-errors";
 
 import { assertWorkflowEffect, isWorkflowInterrupted } from "./execution";
 import { advanceRunPass, runPassFixture } from "./pass.fixtures";
-import { startRunPass } from "./run-pass";
+import { reconcileRunPasses } from "./reconcile-pass";
+import { startRunPass, runExecutePass } from "./run-pass";
 
 describe("Workflow effect admission", () => {
   const ctx = withTestDb();
@@ -157,7 +160,10 @@ describe("Workflow effect admission", () => {
       promptVersion: "1",
       input: z.string(),
       output: z.literal("ok"),
-      produce: async () => ({ output: "ok" as const }),
+      produce: async (input) => {
+        if (input === "second") throw new Error("Synthetic unknown");
+        return { output: "ok" as const };
+      },
     });
     const kernel = createKernel([
       defineModule({ name: "synthetic.run-answer-wake", asks: [ask] }),
@@ -180,10 +186,34 @@ describe("Workflow effect admission", () => {
     expect(floored!.availableAt!.getTime() - Date.now()).toBeLessThan(6_000);
 
     await waitSince("10 seconds");
-    await kernel.withAsk(ctx.db, ask, "second", { runId });
+    const park = () =>
+      getDb(ctx.db).execute(sql`UPDATE "Pass" SET "availableAt"='infinity',
+      "waitCause"=${kernelWaitCause.enum.in_flight} WHERE key=${runId}`);
+    await park();
+    await reconcileRunPasses(ctx.db);
+    expect((await readRunPass(ctx.db, runId))?.state).toBe("waiting");
+    await expect(
+      kernel.withAsk(ctx.db, ask, "second", { runId }),
+    ).rejects.toThrow("Synthetic unknown");
+    expect((await readRunPass(ctx.db, runId))?.state).toBe("due");
+    const expired = await queueAsk(ctx.db, ask, "synthetic-expiry", { runId });
+    await awaitRunAsks(ctx.db, runId, pass);
+    await park();
+    await getDb(ctx.db).execute(
+      sql`UPDATE "Ask" SET state=${askState.enum.sent}, "claimDeadline"=now() WHERE id=${expired}::uuid`,
+    );
+    await expireAsks(ctx.db, kernel.registry);
+    expect((await readRunPass(ctx.db, runId))?.state).toBe("due");
+    await park();
+    await reconcileRunPasses(ctx.db);
     expect(await readRunPass(ctx.db, runId)).toMatchObject({
       state: "due",
       waitCause: null,
     });
+    const claims = await Promise.all([
+      claimPass(ctx.db, [runExecutePass]),
+      claimPass(ctx.db, [runExecutePass]),
+    ]);
+    expect(claims.filter(Boolean)).toHaveLength(1);
   });
 });

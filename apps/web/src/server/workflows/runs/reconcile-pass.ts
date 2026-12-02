@@ -10,6 +10,7 @@
  * it forward.
  */
 import { runEntityId, type RunId } from "@cubby/schemas/identifiers";
+import { askState, kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
@@ -132,6 +133,23 @@ export async function reconcileRunPasses(
 ): Promise<number> {
   const runTransaction: PassPageTransaction =
     transaction ?? ((work) => work(db));
+  const { resumeInterruptedHistory } =
+    await import("~/server/domains/transaction-import/repo/statement-history");
+  await runTransaction(resumeInterruptedHistory);
+  // Older answer waits have no recovery deadline. Once the Run has no
+  // outstanding producer, revisit its step under the ordinary Pass claim.
+  await runTransaction(async (tx) => {
+    await repositoryQueries(tx).execute(sql`
+    UPDATE "Pass" p SET "availableAt" = now(), "waitCause" = NULL,
+      "wakeVersion" = p."wakeVersion" + 1
+    WHERE p.name = ${RUN_EXECUTE_PASS} AND p."waitCause" = ${kernelWaitCause.enum.in_flight}
+      AND p."availableAt" = 'infinity' AND p."claimToken" IS NULL
+      AND p."doneAt" IS NULL AND p."cancelledAt" IS NULL
+      AND NOT EXISTS (SELECT 1 FROM "AskScope" s JOIN "Ask" a ON a.id = s."askId"
+        WHERE s."runId" = p."runId" AND s."cancelledAt" IS NULL
+          AND a."cancelledAt" IS NULL AND a.state IN (${askState.enum.queued}, ${askState.enum.sent})
+          AND a.attempts < a."maxAttempts")`);
+  });
   const changed =
     (await runTransaction(reconcileCoordinatorDispatches)) +
     (await runTransaction((tx) => reconcileStuckRunPasses(tx, transaction)));

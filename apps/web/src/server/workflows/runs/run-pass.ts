@@ -94,8 +94,11 @@ function waitForAskOutcome(
       const outcome = await registerUnknownAskWait(
         tx,
         error.inputHash,
-        runId,
-        passTarget(runId),
+        {
+          runId,
+          pass: passTarget(runId),
+          record: { entity: "run", id: runId },
+        },
         () =>
           writeRunningAttemptProgress(tx, runId, cursor.generation, {
             status: "paused",
@@ -278,9 +281,12 @@ async function advanceSteps(
     const until = new Date(Date.now() + seconds * 1000);
     // The kernel holds an Answer's wake to this wait's page floor. A step's
     // own pacing between pages is a deadline, not a provider wait.
-    return next.awaitsAnswers
-      ? { cursor, done: false, availableAt: null, waitCause: "in_flight" }
-      : { cursor, done: false, availableAt: until };
+    return {
+      cursor,
+      done: false,
+      availableAt: until,
+      ...(next.awaitsAnswers && { waitCause: "in_flight" as const }),
+    };
   }
   return { cursor, done: false };
 }

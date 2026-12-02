@@ -1,4 +1,8 @@
 /** A saved field question includes its stored basis, precedents and fully prepared model questions. */
+import {
+  providerFor,
+  supportedDecisionModelSchema,
+} from "@cubby/shared/ai/models";
 import { z } from "zod";
 
 import { preparedQuestion } from "~/server/ai/evaluation-inputs";
@@ -26,6 +30,21 @@ export const fieldAsk = defineAsk({
   output: fieldAnswer,
   policy: { tier: FIELD_SUGGESTION_FEATURE.tier },
   label: "Cubby's answer",
+  // captureAiInput checks each actual question against this saved set before
+  // transport. A mixed set, or a legacy input without questions, cannot pin it.
+  includedRoute: ({ questions }) =>
+    questions?.length &&
+    questions.every((question) => {
+      const model = supportedDecisionModelSchema.safeParse(question.model);
+      return (
+        question.feature === FIELD_SUGGESTION_FEATURE.feature &&
+        question.policy?.outputRevision === "decision-choice.v1" &&
+        model.success &&
+        providerFor(model.data) === "cloudflare"
+      );
+    })
+      ? "workers_ai"
+      : null,
   admit: async (db, context) =>
     (await import("~/server/ai/model-asks")).admitModel(
       db,

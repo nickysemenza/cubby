@@ -96,6 +96,7 @@ import {
 import { applyComputed, runClaimedScopes } from "./apply";
 import {
   AskUnknownError,
+  expireAsks,
   claimExternalAsk,
   queueAsk,
   runQueuedAsks,
@@ -3722,6 +3723,7 @@ describe("evidence-facts kernel", () => {
       });
       const kind = {
         ...fixture.categorize,
+        includedRoute: () => null,
         output: z.object({
           category: z
             .string()
@@ -3881,7 +3883,7 @@ describe("evidence-facts kernel", () => {
     );
   });
 
-  it("lets an agent explicitly retry an unknown Ask on its included route", async () => {
+  it("backs off an ambiguous included send and records a single free replay", async () => {
     let calls = 0;
     const { kernel, fixture } = kernelWith({
       categorize: async () => {
@@ -3903,52 +3905,34 @@ describe("evidence-facts kernel", () => {
       ),
     ).rejects.toThrow("synthetic provider timeout");
 
-    await expect(
-      kernel.withAsk(
-        ctx.db,
-        fixture.categorize,
-        { merchant: "Synthetic Unknown Market" },
-        waiting,
-      ),
-    ).rejects.toBeInstanceOf(AskUnknownError);
+    const q = repositoryQueries(ctx.db);
     expect(await runQueuedAsks(ctx.db, kernel.registry, 10)).toBe(0);
-    const [ask] = (
-      await repositoryQueries(ctx.db).execute<{
-        state: string;
-        inputHash: string;
-        includedRoute: string;
-      }>(sql`SELECT state, "inputHash", "includedRoute" FROM "Ask"`)
-    ).rows;
-    expect(ask).toMatchObject({
-      state: "unknown",
-      includedRoute: "workers_ai",
-    });
-    expect(calls).toBe(1);
-    const decision = {
-      channel: "assignment" as const,
-      kind: "set" as const,
-      subject: `ask:${ask!.inputHash}`,
-      field: "outcome",
-      value: "retry",
-    };
-    await kernel.decide(ctx.db, ctx.actor, [
-      { ...decision, value: "abandoned" },
-    ]);
-    expect(await runQueuedAsks(ctx.db, kernel.registry, 10)).toBe(0);
-    const agentId = "member-session:synthetic-agent";
-    await kernel.decide(ctx.db, { ...ctx.actor, channel: "mcp", agentId }, [
-      decision,
+    expect(
+      (
+        await q.execute<{
+          state: string;
+          attempts: number;
+          includedRoute: string;
+          delayed: boolean;
+        }>(sql`SELECT state, attempts, "includedRoute",
+      "availableAt" > now() AS delayed FROM "Ask"`)
+      ).rows,
+    ).toEqual([
+      {
+        state: "queued",
+        attempts: 1,
+        includedRoute: "workers_ai",
+        delayed: true,
+      },
     ]);
     expect(
       (
-        await repositoryQueries(ctx.db).execute<{
-          actorKind: string;
-          actorId: string;
-        }>(sql`
-          SELECT "actorKind", "actorId" FROM "Decision"
-          WHERE subject = ${decision.subject} AND value = '"retry"'::jsonb`)
+        await q.execute<{ value: unknown }>(
+          sql`SELECT value FROM "Decision" WHERE slot='includedRetry' AND "actorKind"=${"system"}`,
+        )
       ).rows,
-    ).toEqual([{ actorKind: "agent", actorId: agentId }]);
+    ).toEqual([{ value: { route: "workers_ai", attempt: 1 } }]);
+    await q.execute(sql`UPDATE "Ask" SET "availableAt"=now()`);
     expect(await runQueuedAsks(ctx.db, kernel.registry, 10)).toBe(1);
     expect(
       await kernel.withAsk(
@@ -3959,6 +3943,102 @@ describe("evidence-facts kernel", () => {
       ),
     ).toEqual({ category: "Groceries" });
     expect(calls).toBe(2);
+  });
+
+  it("stops uncertain included sends at the retained attempt limit", async () => {
+    const timeout = vi.fn().mockRejectedValue(new Error("Synthetic timeout"));
+    const { kernel, fixture } = kernelWith({ categorize: timeout });
+    const input = { merchant: "Synthetic capped replay" };
+    const kind = { ...fixture.categorize, maxAttempts: 2 };
+    const q = repositoryQueries(ctx.db);
+    for (let attempt = 0; attempt < kind.maxAttempts; attempt++) {
+      await expect(kernel.withAsk(ctx.db, kind, input)).rejects.toThrow(
+        "Synthetic timeout",
+      );
+      await q.execute(sql`UPDATE "Ask" SET "availableAt" = now()`);
+    }
+    await expect(kernel.withAsk(ctx.db, kind, input)).rejects.toThrow(
+      "spent its 2 attempts",
+    );
+    expect(timeout).toHaveBeenCalledTimes(2);
+    expect(
+      (
+        await q.execute<{ n: number }>(
+          sql`SELECT count(*)::int AS n FROM "Decision" WHERE slot='includedRetry'`,
+        )
+      ).rows,
+    ).toEqual([{ n: 1 }]);
+  });
+
+  it("returns an included replay to pricing if its producer loses the pin", async () => {
+    const { kernel, fixture } = kernelWith({
+      categorize: vi.fn().mockRejectedValue(new Error("Synthetic timeout")),
+    });
+    const input = { merchant: "Synthetic route change" };
+    await expect(
+      kernel.withAsk(ctx.db, fixture.categorize, input),
+    ).rejects.toThrow("Synthetic timeout");
+    const q = repositoryQueries(ctx.db);
+    await q.execute(sql`UPDATE "Ask" SET "availableAt"=now()`);
+    const metered = {
+      ...fixture.categorize,
+      includedRoute: () => null,
+      produce: vi.fn(),
+    };
+    await expect(kernel.withAsk(ctx.db, metered, input)).rejects.toBeInstanceOf(
+      AskUnknownError,
+    );
+    expect(metered.produce).not.toHaveBeenCalled();
+    expect(
+      (
+        await q.execute<{ state: string; includedRoute: string | null }>(
+          sql`SELECT state, "includedRoute" FROM "Ask"`,
+        )
+      ).rows,
+    ).toEqual([{ state: "unknown", includedRoute: null }]);
+  });
+
+  it("adopts the first committed Answer when a lapsed included call returns after its replay", async ({
+    onTestFinished,
+  }) => {
+    const started = Promise.withResolvers<void>();
+    const late = Promise.withResolvers<string>();
+    const categorize = vi
+      .fn(async () => "New answer")
+      .mockImplementationOnce(async () => {
+        started.resolve();
+        return late.promise;
+      });
+    const { kernel, fixture } = kernelWith({ categorize });
+    const input = { merchant: "Synthetic delayed reply" };
+    const options = {
+      scopes: [{ kind: CATEGORY_SCOPE, key: "synthetic-late" }],
+    };
+    const original = kernel.withAsk(ctx.db, fixture.categorize, input, options);
+    onTestFinished(() => {
+      late.resolve("Late answer");
+    });
+    await started.promise;
+    const q = repositoryQueries(ctx.db);
+    await q.execute(
+      sql`UPDATE "Ask" SET "claimDeadline"=now()-interval '1 second'`,
+    );
+    await expireAsks(ctx.db, kernel.registry);
+    await q.execute(sql`UPDATE "Ask" SET "availableAt"=now()`);
+    // Advance only the local response-cache lease. The database owns the Ask claim.
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now + 100_000);
+    try {
+      expect(
+        await kernel.withAsk(ctx.db, fixture.categorize, input, options),
+      ).toEqual({ category: "New answer" });
+      late.resolve("Late answer");
+      expect(await original).toEqual({ category: "New answer" });
+    } finally {
+      clock.mockRestore();
+    }
+    expect(await q.select().from(answer)).toHaveLength(1);
+    expect(categorize).toHaveBeenCalledTimes(2);
   });
 
   it("settles an Ask the provider rejected for its content without Stuck or a member gap", async () => {
@@ -4011,7 +4091,7 @@ describe("evidence-facts kernel", () => {
           SELECT "nextActor", gaps FROM "ScopeState"
           WHERE "scopeKind" = ${PURCHASE_SCOPE} AND "scopeKey" = 'ORD-GIVEN-UP'`)
       ).rows[0];
-    expect(await state()).toMatchObject({ nextActor: "agent" });
+    expect(await state()).toMatchObject({ nextActor: "cubby" });
     const [ask] = (
       await q.execute<{ inputHash: string }>(
         sql`SELECT "inputHash" FROM "Ask" WHERE feature = 'fixture.categorize'`,
@@ -4116,7 +4196,11 @@ describe("evidence-facts kernel", () => {
   });
 
   it("records one 99 cent batch of three exhausted retries when funding and automatic work allow it", async () => {
-    const produce = vi.fn(async () => ({ output: "synthetic answer" }));
+    const produce = vi.fn(async (input: string) => {
+      if (input === "synthetic claim 2")
+        throw new Error("Synthetic ambiguous replay");
+      return { output: "synthetic answer" };
+    });
     const metered = defineAsk({
       feature: "fixture.paid-recovery",
       producer: "model",
@@ -4168,6 +4252,15 @@ describe("evidence-facts kernel", () => {
     expect(registry.asks.get(metered.feature)).toBeDefined();
     expect(produce).toHaveBeenCalledTimes(3);
     await run(ctx.db, RUN);
+    expect(produce).toHaveBeenCalledTimes(3);
+    expect(
+      (await needsYou(ctx.db, { actor: "evidence", memberPartyId: null }))
+        .items,
+    ).toContainEqual(
+      expect.objectContaining({
+        firstGap: "A provider outcome after the automatic paid retry",
+      }),
+    );
     expect(
       await q.select().from(auditLog).where(eq(auditLog.entityId, vendor.id)),
     ).toMatchObject([

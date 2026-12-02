@@ -22,7 +22,13 @@ import {
   expireAsks,
   markExternalAskSent,
 } from "./ask";
-import { nextWakeSql, claimAsk, claimPass, releaseClaim } from "./claim";
+import {
+  ClaimLapsedError,
+  nextWakeSql,
+  claimAsk,
+  claimPass,
+  releaseClaim,
+} from "./claim";
 import {
   fixtureModule,
   chargeEvidence,
@@ -151,9 +157,23 @@ describe("external Ask lifecycle", () => {
           )
         ).rows,
       ).toEqual([{ state: "queued", sentAt: null, attempts: route ? 1 : 0 }]);
-      const replacement = await claim();
-      expect(replacement?.token).toEqual(expect.any(String));
-      expect(replacement?.token).not.toBe(first.token);
+      const immediate = await claim();
+      expect(immediate === null).toBe(route !== null);
+      await repositoryQueries(ctx.db).execute(
+        sql`UPDATE "Ask" SET "availableAt"=now() WHERE id=${id}::uuid`,
+      );
+      const replacement = immediate ?? (await claim());
+      if (!replacement) throw new Error("Expected replacement claim");
+      expect(replacement.token).not.toBe(first.token);
+      const metered = await markExternalAskSent(ctx.db, replacement, null).then(
+        () => true,
+        (error) => {
+          if (error instanceof ClaimLapsedError) return false;
+          throw error;
+        },
+      );
+      expect(metered).toBe(route === null);
+      if (route) await markExternalAskSent(ctx.db, replacement, route);
     },
   );
 

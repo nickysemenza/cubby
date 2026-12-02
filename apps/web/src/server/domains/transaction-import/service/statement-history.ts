@@ -19,7 +19,7 @@ import {
   historyCursor,
   acceptPage,
   nextHistoryOccurrence,
-  historyTransaction,
+  historyBooking,
   historyDayUsage,
   remainingHistoryWork,
 } from "~/server/domains/transaction-import/repo/statement-history";
@@ -30,6 +30,9 @@ import {
   reconcileNow,
   rethrowPassPageControl,
   withAsk,
+  AskUnknownError,
+  registerUnknownAskWait,
+  type PassResult,
   type Claim,
   type ScopeRef,
 } from "~/server/kernel/api";
@@ -41,6 +44,7 @@ async function settleScope(
   scope: ScopeRef,
   claim: Claim,
   selection: string,
+  occurrenceId: string,
 ) {
   for (;;) {
     const [result] = await inspectScopes(db, scope.kind, [scope.key]);
@@ -49,22 +53,29 @@ async function settleScope(
     );
     if (!call) {
       // The active cursor is the continuation of this row's accepted selection.
-      const [outcome] = await claim.fenced((tx) =>
-        reconcileNow(tx, [scope], { followUp: true }),
-      );
-      if (outcome?.status === "failed") {
-        throw new Error(outcome.error ?? "Statement reconciliation failed", {
-          cause: outcome.cause,
-        });
-      }
-      return (
-        !!outcome && (outcome.status !== "waiting" || outcome.gaps.length > 0)
-      );
+      return claim.fenced(async (tx) => {
+        // Another owner may book the charge while its hosted call is in flight.
+        if (
+          scope.kind === "bankEvent" &&
+          (await historyBooking(tx, occurrenceId))
+        )
+          return true;
+        const [outcome] = await reconcileNow(tx, [scope], { followUp: true });
+        if (outcome?.status === "failed")
+          throw new Error(outcome.error ?? "Statement reconciliation failed", {
+            cause: outcome.cause,
+          });
+        return (
+          !!outcome && (outcome.status !== "waiting" || outcome.gaps.length > 0)
+        );
+      });
     }
     if (!(await claim.renew())) return false;
     await admitModel(db, "fast", undefined, true);
     await withAsk(db, call.kind, call.input, {
+      waitForUnknown: true,
       pass: { name: CLASSIFY_HISTORY, key: selection },
+      record: { entity: "sourceOccurrence", id: occurrenceId },
     });
   }
 }
@@ -77,7 +88,8 @@ export const historyPasses = [
     run(db, cursor, claim) {
       return runClaimedPages(claim, cursor, async (raw) => {
         const cursor = historyCursor.parse(raw);
-        if (cursor.stoppedError) return { done: true, cursor };
+        if (cursor.stoppedError && !cursor.active)
+          return { done: true, cursor };
         if (cursor.after) {
           return claim.fenced(async (tx) => {
             const { after, accepted, alreadyBooked, skipped } =
@@ -129,22 +141,47 @@ export const historyPasses = [
         }
         let settled = false;
         try {
-          settled = await settleScope(
-            db,
-            { kind: "bankEvent", key: id },
-            claim,
-            cursor.selection,
-          );
-          const charge = settled && (await historyTransaction(db, id));
+          let booking = await historyBooking(db, id);
+          settled =
+            !!booking ||
+            (await settleScope(
+              db,
+              { kind: "bankEvent", key: id },
+              claim,
+              cursor.selection,
+              id,
+            ));
+          if (settled && !booking) booking = await historyBooking(db, id);
+          const charge = booking?.charge;
           if (charge)
             settled = await settleScope(
               db,
               { kind: "purchaseEvent", key: charge },
               claim,
               cursor.selection,
+              id,
             );
           if (settled) cursor.consecutiveFailures = 0;
         } catch (error) {
+          if (error instanceof AskUnknownError) {
+            const wait: PassResult = {
+              cursor,
+              done: false,
+              availableAt: null,
+              async publish(tx) {
+                // The waiter was attached before transport. A settlement
+                // either precedes this check or advances the Pass wake version.
+                if (
+                  (await registerUnknownAskWait(tx, error.inputHash, {
+                    pass: { name: CLASSIFY_HISTORY, key: cursor.selection },
+                    record: { entity: "sourceOccurrence", id },
+                  })) === "settled"
+                )
+                  delete wait.availableAt;
+              },
+            };
+            return wait;
+          }
           rethrowPassPageControl(error);
           cursor.failed = {
             ...cursor.failed,
