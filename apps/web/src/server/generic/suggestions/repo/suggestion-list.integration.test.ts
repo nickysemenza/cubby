@@ -75,11 +75,5 @@ describe("cross-family Suggestion list", () => {
     }
   });
 
-  // Failure mode: the uniform row recomputes clean and drifts from the
-  // statement judgment, letting a sibling charge into bulk accept.
-
-  // Failure mode: bulk accept trusts the ids a client listed, so a charge
-  // republished as no longer clean between list and accept is applied.
-
   // A retained predecessor and later collection must reach the same current charge proposal.
 });

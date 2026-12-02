@@ -1,4 +1,7 @@
-import { auditEntitySchema, auditLogActionSchema } from "@cubby/schemas/audit";
+import {
+  auditChangeSubjects,
+  auditLogActionSchema,
+} from "@cubby/schemas/audit";
 import type { ReportBlock } from "@cubby/schemas/entity-report";
 import { parseEntityRef, type RunId } from "@cubby/schemas/identifiers";
 import { suggestionListFamily } from "@cubby/schemas/suggestion-list";
@@ -44,7 +47,7 @@ export async function runResultsBlocks(
     .where(
       and(
         eq(auditLog.runId, runId),
-        inArray(auditLog.entityKind, auditEntitySchema.options),
+        inArray(auditLog.entityKind, auditChangeSubjects),
       ),
     )
     .groupBy(auditLog.entityKind, auditLog.entityId)

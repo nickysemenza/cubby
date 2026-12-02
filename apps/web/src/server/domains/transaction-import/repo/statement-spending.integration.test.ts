@@ -45,6 +45,7 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   expense,
   aiUsage,
+  auditLog,
   financialTransaction,
   financialAccount,
   financialTransactionAllocation,
@@ -63,6 +64,7 @@ import {
   updateFinancialTransaction,
 } from "~/server/domains/financial-transaction/repo/financial-transaction";
 import { manualTransactionEvidence } from "~/server/domains/financial-transaction/repo/manual-evidence";
+import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { expenseRecords } from "~/server/domains/financial-transaction/repo/purchase-event-records";
 import {
   purchaseAsks,
@@ -2821,6 +2823,190 @@ describe("statement spending review and re-import", () => {
       );
     return observation!;
   };
+  it("settles an installed recurring-order cohort to a fixed point and preserves its ambiguous residue", async () => {
+    const buyer = await insertWithShortcode(ctx.db, "ledgerParty", {
+      kind: "member",
+      name: "Synthetic recurring buyer",
+      userId: ctx.actor.userId,
+    });
+    const seller = await createRepoIdentity(ctx, "vendor", {
+      name: "Synthetic Orchard",
+      itemizationExpectation: "required",
+    });
+    const card = await insertWithShortcode(ctx.db, "financialAccount", {
+      name: "Synthetic recurring card",
+      identity: { kind: "credit_card", network: "visa" },
+      ledgerPartyId: buyer.id,
+    });
+    const order = async (
+      orderId: string,
+      date: string,
+      cost = 4_500n,
+      proven = true,
+    ) => {
+      const purchase = await createPurchaseEventRecord(ctx.db, "purchase", {
+        vendorId: seller.entityId,
+        purchaserOverrideId: proven ? buyer.id : null,
+        orderId,
+        date,
+      });
+      await createPurchaseEventRecord(ctx.db, "expense", {
+        purchaseId: purchase.id,
+        name: "Synthetic subscription",
+        date,
+        cost,
+        lineKind: "principal",
+        lineBasis: "item_line",
+        costType: "materials",
+        economicRole: "vendor",
+        trade: "other",
+      });
+      return purchase;
+    };
+    const april = await order("SYN-APR-1", "2026-04-04");
+    const next = await order("SYN-APR-2", "2026-04-06");
+    await order("SYN-MAY-1", "2026-05-05");
+    await order("SYN-MAY-2", "2026-05-05");
+    await order("SYN-JUN-CENT", "2026-06-05", 4_499n);
+    await order("SYN-JUL-OWNER", "2026-07-05", 4_500n, false);
+    const dates = [
+      "2026-04-04",
+      "2026-04-07",
+      "2026-05-05",
+      "2026-06-05",
+      "2026-07-05",
+    ];
+    const sourceIds = dates.map((_, index) => `synthetic-series-${index}`);
+    await recordSourceTransactionRecords(
+      ctx.db,
+      recordSourceTransactionRecordsInput.parse({
+        import: {
+          source: "monarch",
+          label: "Synthetic recurring payments",
+          fingerprint: "synthetic-recurring-2026",
+          dateKind: "posted",
+          rowCountDeclared: null,
+          notes: null,
+        },
+        rows: dates.map((date, index) => ({
+          accountDescriptor: "Synthetic recurring card",
+          providerTransactionId: sourceIds[index],
+          providerAmount: -45,
+          statementDate: date,
+          merchant: "Synthetic Orchard",
+          rawDescription: "Synthetic Orchard",
+          providerStatus: "posted",
+          rowPosition: index + 1,
+        })),
+      }),
+      ctx.actor,
+    );
+    const owners = await getDb(ctx.db)
+      .select()
+      .from(sourceOccurrence)
+      .where(inArray(sourceOccurrence.providerIdentity, sourceIds));
+    // Install the accepted statement heads and predecessor charge scopes.
+    const movements = [];
+    for (const [index, date] of dates.entries()) {
+      const charge = await seedBankTransaction(ctx.db, {
+        accountId: card.id,
+        amount: 4_500n,
+        postedDate: date,
+        status: "posted",
+        kind: "purchase",
+        rawDescription: "Synthetic Orchard",
+        merchant: "Synthetic Orchard",
+      });
+      const owner = owners.find(
+        (row) => row.providerIdentity === sourceIds[index],
+      )!;
+      await householdWrite(ctx.db, (tx) =>
+        withKernelApply(null, async () => {
+          await repositoryQueries(tx).execute(sql`
+            UPDATE "SourceOccurrence" SET "acceptedTransactionId" = ${charge.id}::uuid,
+              "accountId" = ${card.id}::uuid WHERE id = ${owner.id}::uuid
+          `);
+          await repositoryQueries(tx)
+            .insert(evidenceBinding)
+            .values({
+              scopeKind: "purchaseEvent",
+              scopeKey: charge.id,
+              eventKey: `baseline:empty:purchaseEvent:${charge.id}`,
+              basis: "baseline",
+              factKind: "manualEntry",
+              factId: crypto.randomUUID(),
+            });
+        }),
+      );
+      movements.push(charge);
+    }
+    const before = await liveMoney();
+    const scopes = movements.map((row) => ({
+      kind: "purchaseEvent",
+      key: row.id,
+    }));
+    await reconcileNow(ctx.db, scopes, { followUp: true });
+    const nextWave = await getDb(ctx.db)
+      .select()
+      .from(scopeDirty)
+      .where(eq(scopeDirty.scopeKey, movements[1]!.id));
+    expect(nextWave).toContainEqual(
+      expect.objectContaining({
+        scopeKind: "purchaseEvent",
+        reason: "follow-up",
+      }),
+    );
+    await (await productionKernel()).run(ctx.db, { budgetMs: 20_000 });
+    expect(await liveMoney()).toMatchObject({
+      cost: before.cost,
+      purchases: before.purchases,
+      allocated: 9_000n,
+    });
+    const settlements = await getDb(ctx.db)
+      .select()
+      .from(financialTransactionAllocation)
+      .where(sql`${financialTransactionAllocation.deletedAt} IS NULL`);
+    expect(
+      settlements.map((row) => [row.transactionId, row.purchaseId]).sort(),
+    ).toEqual(
+      [
+        [movements[0]!.id, april.id],
+        [movements[1]!.id, next.id],
+      ].sort(),
+    );
+    const readReceipts = async () =>
+      (
+        await getDb(ctx.db)
+          .select()
+          .from(auditLog)
+          .where(
+            sql`${auditLog.provenance}->>'rule' = 'unique-charge-settlement'`,
+          )
+      )
+        .map((row) => row.entityId)
+        .sort();
+    expect(await readReceipts()).toEqual(
+      movements
+        .slice(0, 2)
+        .map((row) => row.id)
+        .sort(),
+    );
+    await reconcileNow(ctx.db, scopes);
+    expect(await readReceipts()).toHaveLength(2);
+    await updateFinancialTransaction(
+      ctx.db,
+      parseShortcodeFor("financialTransaction", movements[0]!.shortcode),
+      { allocations: [] },
+      ctx.actor,
+    );
+    await reconcileNow(ctx.db, [scopes[0]!]);
+    expect(await liveMoney()).toMatchObject({
+      cost: before.cost,
+      allocated: 4_500n,
+    });
+    expect(await readReceipts()).toHaveLength(2);
+  });
+
   it("links a charge to an existing Purchase only where its lines leave room", async () => {
     const setup = await fixture("capacity-link", "member", 43.5);
     const [seller] = await getDb(ctx.db)

@@ -52,7 +52,6 @@ export const fieldFamily: SuggestionFamilyDeclaration<"field"> = {
             status: row.status,
             fingerprint: row.id,
             strength: "weak",
-            clean: false,
             impact: [],
             createdAt: new Date(row.createdAt),
             columns: {
@@ -91,7 +90,6 @@ export const fieldFamily: SuggestionFamilyDeclaration<"field"> = {
       fields,
     };
   },
-  acceptAsIs: () => null,
   ...declareAffectedRecords({
     roles: ["subject"],
     forward: () => sql`'[]'::jsonb`,

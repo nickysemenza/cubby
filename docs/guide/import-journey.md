@@ -78,9 +78,11 @@ message. Record the source identity and checksum; a search result alone does
 not prove a purchase. Contextual reading and authority to mutate remain
 separate, even when both can proceed automatically.
 
-A standing purchaser fact lives on the mailbox owner's Vendor Account. It
-covers direct mail from that Vendor to that member. An order-specific purchaser
-answer remains attached to the original Email and checksum.
+A standing purchaser fact lives on the mailbox owner's Vendor Account. Needs
+you groups verified direct originals by Vendor and mailbox owner and shows how
+many open records the answer covers. The same answer applies when another
+direct original from that Vendor reaches that owner's mailbox. An
+order-specific purchaser answer stays with the original Email and checksum.
 A forwarded receipt alone does not establish the recipient's purchase or
 VendorAccount: its import refuses until purchaser evidence exists, and linking
 it to an existing Purchase binds nothing. Retaining a separate forwarded Email is not

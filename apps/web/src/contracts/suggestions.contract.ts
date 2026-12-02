@@ -3,15 +3,13 @@ import {
   automaticDecisionListOut,
 } from "@cubby/schemas/automatic-decision";
 import {
-  acceptCleanSuggestionsInput,
-  acceptCleanSuggestionsOut,
   suggestionCountsInput,
   suggestionCountsOut,
   suggestionListInput,
   suggestionListOut,
 } from "@cubby/schemas/suggestion-list";
 
-import { defineContract, mutation, query } from "~/contracts/define";
+import { defineContract, query } from "~/contracts/define";
 
 /** Pending Suggestions of every family; review goes through `suggestion.review(Batch)`. */
 export const suggestionsContract = defineContract(
@@ -26,7 +24,7 @@ export const suggestionsContract = defineContract(
     }),
     list: query({
       description:
-        "The shared proposal queue: field and connection gaps, statement transactions and tag additions, Product pairs, image descriptions, and transfer pairs. Non-actionable candidates and already-applied automatic decisions are excluded. Scope by family, recordEntity, recordIds (subject records), runId and column filters including account and vendor. Declared filters accept include values, <column>Exclude values, <column>Presence and range <column>From/<column>To bounds; every supplied predicate must hold. Exclude keeps rows with no matching value, including null or absent values. Rows declare evidence, Strength, clean, actions, merge confirmation data and suppression. Review through suggestions.review (items, one or many), preserving expectedFingerprint and the declared application. Product merges require survivor choice and impact review; only clean rows qualify for bulk acceptance. Confidence never authorizes apply.",
+        "The shared proposal queue: field and connection gaps, statement transactions and tag additions, Product pairs, image descriptions, and transfer pairs. Non-actionable candidates and already-applied automatic decisions are excluded. Scope by family, recordEntity, recordIds (subject records), runId and column filters including account and vendor. Declared filters accept include values, <column>Exclude values, <column>Presence and range <column>From/<column>To bounds; every supplied predicate must hold. Exclude keeps rows with no matching value, including null or absent values. Rows declare evidence, Strength, actions, merge confirmation data and suppression. Review through suggestions.review (items, one or many), preserving expectedFingerprint and the declared application. Product merges require survivor choice and impact review. Confidence never authorizes apply.",
       input: suggestionListInput,
       output: suggestionListOut,
       cache: {
@@ -41,26 +39,6 @@ export const suggestionsContract = defineContract(
       cache: {
         tags: [["suggestions"], ["sourceTransactionRecord"], ["connections"]],
       },
-    }),
-    acceptClean: mutation({
-      exposure: "view",
-      note: "Agents accept each clean row through suggestions.review",
-      command: { label: "Accept clean suggestions", confirmation: null },
-      input: acceptCleanSuggestionsInput,
-      output: acceptCleanSuggestionsOut,
-      invalidates: [
-        "suggestions",
-        "product",
-        "expense",
-        "purchase",
-        "vendor",
-        "task",
-        "project",
-        "inventory",
-        "cookbook",
-        "sourceTransactionRecord",
-        "financialTransaction",
-      ],
     }),
   },
   { exposure: "capability" },

@@ -15,16 +15,19 @@ import { imageUrlSummary } from "./image-summary";
 import { oneOrMany } from "./pagination";
 
 /**
- * Audit log schemas and types.
- * Auditable entities are a subset of all entities (excludes usda-food and run)
- * — the set is the source-of-truth `auditableEntities` projection of the
- * entity manifest (kept in sync by entity-manifest.unit.test.ts).
+ * Audit log subjects come from the entity manifest, plus evidence-only and
+ * retry receipts on their original records.
  *
  * `image` is not auditable in its own right, but it is the audit subject of
  * its `ImageSighting` children (which are not entities): a sighting event is
  * recorded on the parent Image as `changes.sightings[<sighting id>]`.
  */
-const auditSubjectEntities = [...auditableEntities, "image"] as const;
+export const paidRetryAuditSubjects = ["email", "imageJob", "run"] as const;
+export const auditChangeSubjects = [...auditableEntities, "image"] as const;
+const auditSubjectEntities = [
+  ...auditChangeSubjects,
+  ...paidRetryAuditSubjects,
+] as const;
 export const auditEntitySchema = entitySchema.extract(auditSubjectEntities);
 export type AuditEntityKind = z.infer<typeof auditEntitySchema>;
 

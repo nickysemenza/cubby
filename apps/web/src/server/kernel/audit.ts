@@ -22,6 +22,7 @@ import {
   type AuditEntryInput,
 } from "~/server/generic/audit-log/repo/audit-log";
 
+import type { KeyedMatch } from "./define";
 import type { Difference } from "./diff";
 import type { ColumnValues } from "./row";
 
@@ -71,8 +72,12 @@ function changesOf(
 export async function auditApply(
   tx: Database,
   diff: Difference,
+  receipts: readonly NonNullable<KeyedMatch["receipt"]>[],
 ): Promise<void> {
-  const entries: AuditEntryInput[] = [];
+  const entries: AuditEntryInput[] = receipts.map((row) => ({
+    ...row,
+    action: "update",
+  }));
   for (const insert of diff.inserts) {
     const entity = auditableEntity(insert.target.entity);
     if (!entity) continue;

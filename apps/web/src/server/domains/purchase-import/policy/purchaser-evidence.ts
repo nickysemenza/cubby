@@ -6,7 +6,10 @@
  * holder never prove it on their own. Card holders decide funding
  * (settlement), never the Vendor relationship.
  */
-import type { LedgerPartyId } from "@cubby/schemas/identifiers";
+import type {
+  LedgerPartyId,
+  VendorAccountId,
+} from "@cubby/schemas/identifiers";
 
 import type { mailAttributionChoices } from "~/server/ai/policy/prompts/mail";
 import type { RetainedMail } from "~/server/domains/mail/repo/retained-mail";
@@ -31,6 +34,11 @@ type PurchaserAbsence = "household_forward" | "ambiguous";
 
 export type PurchaserProof =
   | { partyId: LedgerPartyId; basis: PurchaserBasis }
+  | {
+      partyId: LedgerPartyId;
+      basis: "standing_vendor_account";
+      accountId: VendorAccountId;
+    }
   | { absent: PurchaserAbsence };
 
 export type PurchaserEvidenceInput = {
@@ -70,6 +78,7 @@ function addressesOtherMember(
   const recipients = new Set([
     ...headerAddresses(headers.to),
     ...headerAddresses(headers.cc),
+    ...headerAddresses(headers.bcc),
   ]);
   const others = addressSet(members);
   return [...recipients].some((address) => others.has(address));

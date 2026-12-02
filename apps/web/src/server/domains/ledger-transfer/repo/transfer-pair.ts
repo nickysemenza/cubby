@@ -5,6 +5,7 @@ import { z } from "zod";
 import { plainDateDaysBetween, shiftPlainDate } from "~/lib/household-date";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { textArrayParam } from "~/server/db/helpers/array-param";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { canonicalUuids } from "~/server/db/helpers/query";
 import { decision, manualEntry, recordKey } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -35,6 +36,7 @@ import {
   writes,
   recordSubject,
   type Pure,
+  type DriftPolicy,
 } from "~/server/kernel/api";
 
 const transferRecords = writes(
@@ -72,7 +74,9 @@ const keep = (c: Pure) => {
   return c.done();
 };
 
-/** Equal minor units and a bounded date window only retrieve a pair; identity is a decision. */
+const transferRule = "unique-own-account-transfer";
+
+/** Equal minor units and a bounded date window retrieve possible legs. */
 function transferPairCandidates(
   rows: Input["transactions"],
   anchor: Input["transactions"][number],
@@ -90,6 +94,133 @@ function transferPairCandidates(
       ["observed", "pending", "posted"].includes(row.status)
     );
   });
+}
+
+const keyedTransfer: NonNullable<DriftPolicy["keyedMatch"]> = async (
+  tx,
+  computed,
+  diff,
+) => {
+  const [insert] = diff.inserts;
+  if (
+    !insert ||
+    !computed.desired?.records.some(
+      (row) => row.id === insert.id && row.provenance.amount === transferRule,
+    )
+  )
+    return null;
+  if (
+    diff.inserts.length !== 1 ||
+    insert.target !== transferRecords ||
+    diff.removals.length ||
+    diff.merges.length ||
+    diff.rejections.length ||
+    diff.bindingsAdd.length ||
+    diff.bindingsRemove.length ||
+    computed.missing.length ||
+    diff.updates.length !== 2 ||
+    diff.updates.some(
+      ({ target, seen, set }) =>
+        target !== transferLegs ||
+        Object.keys(set).length !== 1 ||
+        seen.ledgerTransferId !== null ||
+        set.ledgerTransferId !== insert.id,
+    )
+  )
+    throw new Error(
+      "The transfer rule can only add the transfer and link its two legs",
+    );
+  const ids = diff.updates.map((row) => row.id);
+  const movements = (transferId: string | null) =>
+    repositoryQueries(tx).execute<{ amount: string; charge: string }>(sql`
+      SELECT charge."amountMinor"::text AS amount,
+        (to_jsonb(charge) - 'ledgerTransferId' - 'updatedAt')::text AS charge
+      FROM "FinancialTransaction" charge
+      WHERE charge.id = ANY(${textArrayParam(ids)}::uuid[])
+        AND charge."ledgerTransferId" IS NOT DISTINCT FROM ${transferId}::uuid
+        AND ${notDeleted("charge")}
+        AND NOT EXISTS (
+          SELECT FROM "Expense" line WHERE line."bookingTransactionCode" = charge.shortcode
+            AND ${notDeleted("line")}
+        ) AND NOT EXISTS (
+          SELECT FROM "FinancialTransactionAllocation" allocation
+          WHERE allocation."transactionId" = charge.id AND ${notDeleted("allocation")}
+        )
+      ORDER BY charge.id`);
+  const before = (await movements(null)).rows;
+  if (
+    before.length !== 2 ||
+    BigInt(before[0]!.amount) + BigInt(before[1]!.amount) !== 0n ||
+    !before.some((row) => BigInt(row.amount) === insert.values.amount)
+  )
+    throw new Error("The transfer legs do not conserve an unused movement");
+  return {
+    rule: transferRule,
+    async verify() {
+      const after = (await movements(insert.id)).rows;
+      if (JSON.stringify(before) !== JSON.stringify(after))
+        throw new Error(
+          "Pairing the transfer changed the bank movements or spending",
+        );
+    },
+  };
+};
+
+function automaticLegs(
+  input: Input,
+  c: Pure,
+  anchor: Input["transactions"][number],
+) {
+  const account = (id: string) =>
+    input.accounts.find((row) => row.id === id && live(row));
+  const available = (row: Input["transactions"][number]) =>
+    !row.ledgerTransferId &&
+    !input.allocations.some(
+      (allocation) => live(allocation) && allocation.transactionId === row.id,
+    ) &&
+    !input.expenses.some(
+      (line) => live(line) && line.bookingTransactionCode === row.shortcode,
+    );
+  const candidates = (leg: Input["transactions"][number]) =>
+    transferPairCandidates(input.transactions, leg).filter((other) => {
+      const from = account(leg.accountId);
+      const to = account(other.accountId);
+      const outflow = leg.amount > 0n ? leg : other;
+      const inflow = leg.amount < 0n ? leg : other;
+      return (
+        from &&
+        to &&
+        from.ledgerPartyId === to.ledgerPartyId &&
+        input.parties.some(
+          (party) =>
+            party.id === from.ledgerPartyId &&
+            live(party) &&
+            party.kind === "member" &&
+            party.userId,
+        ) &&
+        other.kind === leg.kind &&
+        available(other) &&
+        c.decision(
+          "identity",
+          `transferPair:${outflow.id}`,
+          recordSubject("financialTransaction", inflow.id),
+        )?.kind !== "distinct" &&
+        (leg.kind === "account_transfer"
+          ? [from, to].every((row) =>
+              ["bank_account", "stored_value"].includes(row.identity.kind),
+            )
+          : leg.kind === "credit_card_payment" &&
+            ["bank_account", "stored_value"].includes(
+              account(outflow.accountId)?.identity.kind ?? "",
+            ) &&
+            account(inflow.accountId)?.identity.kind === "credit_card")
+      );
+    });
+  if (!available(anchor) || anchor.status !== "posted") return null;
+  const [other, ...rest] = candidates(anchor);
+  if (!other || rest.length || other.status !== "posted") return null;
+  const [reverse, ...others] = candidates(other);
+  return reverse?.id === anchor.id && !others.length ? [anchor, other] : null;
 }
 
 const transferPair = defineReconciler<Input>({
@@ -123,10 +254,10 @@ const transferPair = defineReconciler<Input>({
     ),
     source.table(
       financialAccount,
-      ["ledgerPartyId", "deletedAt"],
+      ["ledgerPartyId", "identity", "deletedAt"],
       [accountCore],
     ),
-    source.table(ledgerParty, ["deletedAt"]),
+    source.table(ledgerParty, ["kind", "userId", "deletedAt"]),
     source.table(
       expense,
       ["bookingTransactionCode", "deletedAt"],
@@ -141,6 +272,7 @@ const transferPair = defineReconciler<Input>({
     source.table(entityIdentity, ["shortcode"]),
   ],
   writes: targets,
+  drift: { keyedMatch: keyedTransfer },
   async load(reads, keys) {
     // Every scope reads its own anchor, manual entry, decided legs, candidates
     // and their rows through its own scope, so a batchmate's charge never
@@ -250,6 +382,33 @@ const transferPair = defineReconciler<Input>({
         });
       }),
     );
+    const reverse = await Promise.all(
+      scopes.map(({ key, scoped }, index) => {
+        const anchor = anchors[index]!.get(key);
+        const windows = anchor
+          ? transferPairCandidates(legs[index]!, anchor).flatMap((row) => {
+              const date = row.transactionDate ?? row.postedDate;
+              return date
+                ? Array.from({ length: 11 }, (_, offset) =>
+                    amountDayValue(
+                      row.amount,
+                      shiftPlainDate(date, offset - 5),
+                    ),
+                  )
+                : [];
+            })
+          : [];
+        return scoped.lookup(financialTransaction, transactionCandidates, [
+          ...new Set(windows),
+        ]);
+      }),
+    );
+    for (const [index, rows] of reverse.entries())
+      legs[index] = [
+        ...new Map(
+          [...legs[index]!, ...rows].map((row) => [row.id, row]),
+        ).values(),
+      ];
     const related = await Promise.all(
       scopes.map(({ scoped }, index) => {
         const transactions = legs[index]!;
@@ -336,6 +495,7 @@ const transferPair = defineReconciler<Input>({
       }),
     );
   },
+  // oxlint-disable-next-line complexity -- the leg, movement and endpoint checks protect one transfer publication.
   reconcile(input, c) {
     const subject = `transferPair:${input.key}`;
     if (c.decision("rejection", subject)?.kind === "reject") return keep(c);
@@ -362,58 +522,75 @@ const transferPair = defineReconciler<Input>({
           ),
         )
         .filter((row) => row !== undefined) ?? [];
+    let automatic = false;
     if (!manual && !chosenIds) {
       const anchor = input.transactions.find(
         (row) => row.id === input.key && live(row),
       );
       if (!anchor || !isTransferPairKind(anchor.kind)) return keep(c);
       if (anchor.amount < 0n) {
-        for (const row of transferPairCandidates(input.transactions, anchor))
-          c.emit({ kind: "transferPair", key: row.id });
+        if (!anchor.ledgerTransferId)
+          for (const row of transferPairCandidates(input.transactions, anchor))
+            c.emit({ kind: "transferPair", key: row.id }, { when: "changed" });
         return keep(c);
       }
-      const candidates = transferPairCandidates(
-        input.transactions,
-        anchor,
-      ).filter(
-        (row) =>
-          c.decision(
-            "identity",
-            subject,
-            recordSubject("financialTransaction", row.id),
-          )?.kind !== "distinct",
-      );
-      const accepted = candidates.filter(
-        (row) =>
-          c.decision(
-            "identity",
-            subject,
-            recordSubject("financialTransaction", row.id),
-          )?.kind === "same",
-      );
-      if (accepted.length !== 1) {
-        c.gap.choose("which opposite bank event is the same transfer", {
-          holdKind: "settlement_conflict",
-          actions: candidates.flatMap((row) => [
-            {
-              channel: "identity" as const,
-              kind: "same" as const,
+      if (anchor.ledgerTransferId && !existing) return keep(c);
+      if (existing && anchor.ledgerTransferId === id) {
+        legs = input.transactions.filter(
+          (row) => row.ledgerTransferId === id && live(row),
+        );
+      } else {
+        const candidates = transferPairCandidates(
+          input.transactions,
+          anchor,
+        ).filter(
+          (row) =>
+            c.decision(
+              "identity",
               subject,
-              field: recordSubject("financialTransaction", row.id),
-              label: "Same transfer",
-            },
-            {
-              channel: "identity" as const,
-              kind: "distinct" as const,
+              recordSubject("financialTransaction", row.id),
+            )?.kind !== "distinct",
+        );
+        const accepted = candidates.filter(
+          (row) =>
+            c.decision(
+              "identity",
               subject,
-              field: recordSubject("financialTransaction", row.id),
-              label: "Different transfer",
-            },
-          ]),
-        });
-        return keep(c);
+              recordSubject("financialTransaction", row.id),
+            )?.kind === "same",
+        );
+        const proven = accepted.length ? null : automaticLegs(input, c, anchor);
+        if (proven) {
+          legs = proven;
+          automatic = true;
+        } else if (accepted.length === 1) {
+          legs = [anchor, accepted[0]!];
+        } else if (!candidates.length) {
+          c.gap.evidence("the opposite transfer leg", "cubby");
+          return keep(c);
+        } else {
+          c.gap.choose("which opposite bank event is the same transfer", {
+            holdKind: "identity_ambiguity",
+            actions: candidates.flatMap((row) => [
+              {
+                channel: "identity" as const,
+                kind: "same" as const,
+                subject,
+                field: recordSubject("financialTransaction", row.id),
+                label: "Same transfer",
+              },
+              {
+                channel: "identity" as const,
+                kind: "distinct" as const,
+                subject,
+                field: recordSubject("financialTransaction", row.id),
+                label: "Different transfer",
+              },
+            ]),
+          });
+          return keep(c);
+        }
       }
-      legs = [anchor, accepted[0]!];
     }
     if ((chosenIds && legs.length !== chosenIds.length) || legs.length > 2) {
       c.disagree("transfer evidence must name live bank events");
@@ -505,9 +682,12 @@ const transferPair = defineReconciler<Input>({
     }
     c.record(transferRecords, naturalKey, values, {
       authored: !!manual,
-      provenance: Object.fromEntries(
-        [...overrides].map(([field, choice]) => [field, choice.id]),
-      ),
+      provenance: {
+        ...(automatic && { amount: transferRule }),
+        ...Object.fromEntries(
+          [...overrides].map(([field, choice]) => [field, choice.id]),
+        ),
+      },
     });
     for (const row of input.transactions.filter(
       (row) =>

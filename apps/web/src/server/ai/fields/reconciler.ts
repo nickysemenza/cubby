@@ -807,6 +807,7 @@ export function fieldsReconciler(
       analysisAsk("run"),
     ],
     load: (reads, keys) => load(reads, keys, ask === fieldAsk),
+    // oxlint-disable-next-line complexity -- the value, current authority and evidence share a single field decision.
     reconcile(input, c) {
       const plan = fieldsPlans().get(input.entity)!;
       // Fields patch an authored identity; imported legacy keys remain accepted
@@ -842,6 +843,7 @@ export function fieldsReconciler(
           (prune || currentUndecided || ruledOut || !field.fillOnly) &&
           field.basis.some((key) => !blank(row[key]));
         let proposal = null;
+        let sourced = false;
         if (asked) {
           const askInput: FieldAskInput = {
             entity: input.entity,
@@ -891,7 +893,10 @@ export function fieldsReconciler(
                   )
                 ? c.answer(ask, askInput, options)
                 : null;
-          if (answer?.status === "answered") proposal = answer.output.proposal;
+          if (answer?.status === "answered") {
+            proposal = answer.output.proposal;
+            sourced = research?.status === "answered";
+          }
         }
         // A person's decision on a column this scope owns is applied here;
         // the entity's writer applies only authored columns (decide).
@@ -926,7 +931,21 @@ export function fieldsReconciler(
             );
             continue;
           }
-          c.patch(target, input.id, { [field.key]: verdict.value });
+          const supportedFill =
+            sourced &&
+            currentUndecided &&
+            !assignment &&
+            proposal?.runnerUp === null &&
+            valueKey(proposal.value) === valueKey(verdict.value);
+          c.patch(
+            target,
+            input.id,
+            { [field.key]: verdict.value },
+            supportedFill
+              ? { provenance: { [field.key]: "supported-field-fill" } }
+              : undefined,
+          );
+
           changedFields.add(field.key);
         } else if (verdict.kind === "review")
           c.gap.agent(

@@ -955,7 +955,6 @@ function buildProductSuggestions() {
         { kind: "record", ref: { entity: "vendor", id: "VEN-8MKD" } },
       ],
       strength: "strong",
-      clean: true,
       impact: [{ kind: "quality_check", label: "Closes the brand check" }],
       matchedRules: [],
       automaticRule: null,
@@ -986,7 +985,7 @@ function buildProductSuggestions() {
   });
   return suggestionListOut.parse({
     items: [row],
-    meta: { pageIndex: 1, pageSize: 50, totalCount: 1, cleanCount: 1 },
+    meta: { pageIndex: 1, pageSize: 50, totalCount: 1 },
     next: null,
   });
 }

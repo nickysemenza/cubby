@@ -23,6 +23,8 @@ export const needsYouPage = z.object({
       stage: kernelStage,
       firstGap: z.string(),
       actions: kernelGap.shape.actions,
+      /** Current records covered by one standing answer, including the row shown. */
+      descendantCount: z.number().int().positive().nullable(),
       cluster: z.object({
         key: z.string(),
         count: z.number().int().positive(),

@@ -1,3 +1,5 @@
+import { auditEntitySchema } from "@cubby/schemas/audit";
+import { systemActor } from "@cubby/schemas/context";
 /**
  * The kernel runner (ADR 0029 section 7): drains dirty scopes in batches,
  * kinds taking turns in claim order; runs queued asks; runs due passes; and
@@ -8,14 +10,19 @@ import { kernelLane } from "@cubby/schemas/kernel/machinery";
 import { sleep } from "@cubby/shared/retry";
 import { sql } from "drizzle-orm";
 
+import { readAiBudget } from "~/server/ai/budget";
 import type { Database } from "~/server/db/database";
+import { withKernelApply } from "~/server/db/kernel-apply-context";
 import {
   repositoryParentDatabase,
   repositoryQueries,
 } from "~/server/db/repository-access.boundary";
+import { readAutomaticAiStop } from "~/server/domains/run/repo/automatic-ai-stop";
+import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
 
 import { runClaimedScopes } from "./apply";
 import { expireAsks, runQueuedAsks } from "./ask";
+import { ASK_OUTCOME_FIELD, askSubject, readAskRetryWork } from "./ask-gap";
 import {
   claimScopeBatch,
   claimScopes,
@@ -24,6 +31,8 @@ import {
   type ClaimedScope,
 } from "./claim";
 import { withWorkContext } from "./context";
+import { decide } from "./decide";
+import { householdWrite } from "./gate";
 
 export { nextWakeSql as kernelNextSql } from "./claim";
 import type { Outcome, ScopeRef } from "./define";
@@ -73,6 +82,72 @@ async function runScopeBatch(
  */
 export type KernelRun = { ran: number; exhausted: boolean };
 
+/** Exact batch admission leaves the Ask runner's stop and transport checks intact. */
+async function admitAutomaticPaidRetries(
+  db: Database,
+  registry: KernelRegistry,
+) {
+  const { automatic } = await readAskRetryWork(db, registry, undefined);
+  if (!automatic.length) return 0;
+  return householdWrite(
+    db,
+    async (tx) => {
+      const [current, stopped, budget] = await Promise.all([
+        readAskRetryWork(tx, registry, undefined),
+        readAutomaticAiStop(tx),
+        readAiBudget(tx),
+      ]);
+      if (stopped) return 0;
+      const offered = new Set(automatic.map((batch) => batch.basis));
+      let remaining = budget.paid.limitUsd - budget.paid.spentUsd;
+      let admitted = 0;
+      for (const batch of current.automatic) {
+        if (!offered.has(batch.basis) || batch.cents / 100 > remaining)
+          continue;
+        const entity = auditEntitySchema.safeParse(batch.item.entity);
+        if (!entity.success) continue;
+        await decide(
+          tx,
+          registry,
+          systemActor(),
+          batch.inputHashes.map((hash) => ({
+            channel: "assignment",
+            kind: "set",
+            subject: askSubject(hash),
+            field: ASK_OUTCOME_FIELD,
+            value: "retry",
+          })),
+          { paidAskBatchAuthorized: "automatic" },
+        );
+        await withKernelApply(
+          {
+            scope: { kind: "ask-retry", key: batch.basis },
+            version: 0,
+            inputs: batch.inputHashes,
+            rule: "paid-retry-under-one-dollar",
+          },
+          () =>
+            logAuditEntries(tx, systemActor(), [
+              {
+                entityKind: entity.data,
+                entityId: batch.entityId,
+                action: "update",
+                changes: {
+                  retryQuote: { from: null, to: batch.cents / 100 },
+                  requests: { from: null, to: batch.inputHashes.length },
+                },
+              },
+            ]),
+        );
+        remaining -= batch.cents / 100;
+        admitted += 1;
+      }
+      return admitted;
+    },
+    { mode: "background" },
+  );
+}
+
 /** Run kernel work until a round finds nothing to claim or the budget is spent. */
 export async function runKernel(
   db: Database,
@@ -82,8 +157,10 @@ export async function runKernel(
   return withWorkContext(async () => {
     const deadline = Date.now() + options.budgetMs;
     await stopUnregisteredWork(db, registry);
-    await expireAsks(db, registry);
-    let ran = 0;
+    const retryCandidates = await expireAsks(db, registry);
+    let ran = retryCandidates
+      ? await admitAutomaticPaidRetries(db, registry)
+      : 0;
     while (Date.now() < deadline) {
       const scopes = await runScopeBatch(db, registry);
       const asks = await runQueuedAsks(db, registry, ASK_BATCH);

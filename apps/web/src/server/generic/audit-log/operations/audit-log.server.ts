@@ -1,5 +1,9 @@
 import type { AuditLogListOut, auditLogListInput } from "@cubby/schemas/audit";
-import { deviceId, runEntityId } from "@cubby/schemas/identifiers";
+import {
+  deviceId,
+  runEntityId,
+  type LedgerPartyId,
+} from "@cubby/schemas/identifiers";
 import type { z } from "zod";
 
 import { auditLogContract } from "~/contracts/audit-log.contract";
@@ -14,6 +18,7 @@ type AuditInput = z.output<typeof auditLogListInput>;
 export async function listAuditLog(
   db: Database,
   input: AuditInput,
+  memberPartyId?: LedgerPartyId | null,
 ): Promise<AuditLogListOut> {
   const entity = input.entityId
     ? await resolveShortcode(db, input.entityId)
@@ -31,6 +36,7 @@ export async function listAuditLog(
   return getAuditLog(db, {
     entityKind: input.entityKind,
     entityId: entity?.id,
+    memberPartyId,
     channel: input.channel,
     action: input.action,
     oauthClientId: input.oauthClient,
@@ -44,5 +50,6 @@ export async function listAuditLog(
 }
 
 export const auditLogHandlers = implementOperationDomain(auditLogContract, {
-  list: (context, input) => listAuditLog(context.db, input),
+  list: async (context, input) =>
+    listAuditLog(context.db, input, (await context.currentParty())?.id ?? null),
 });

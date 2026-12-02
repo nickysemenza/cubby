@@ -1,5 +1,6 @@
 import {
   auditEntitySchema,
+  paidRetryAuditSubjects,
   type AuditEntityKind,
   type AuditJsonValue,
   type AuditLogListOut,
@@ -14,6 +15,7 @@ import {
 } from "@cubby/schemas/entity-manifest";
 import {
   type DeviceId,
+  type LedgerPartyId,
   type RunId,
   parseEntityRef,
   parseShortcodeFor,
@@ -27,6 +29,7 @@ import {
   lt,
   lte,
   or,
+  sql,
   type SQL,
 } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
@@ -35,7 +38,9 @@ import { z } from "zod";
 import type { Database } from "~/server/db";
 import { oauthClient } from "~/server/db/auth.schema";
 import { EDGE_KEY_TARGET_ENTITY } from "~/server/db/entity-incoming-edges";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { unwrapDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { eqAny } from "~/server/db/helpers/query";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { auditLog } from "~/server/db/schema";
@@ -169,6 +174,8 @@ export async function getAuditLog(
      * on the browser/MCP audit input, whose subject is a single shortcode.
      */
     entityIds?: readonly string[];
+    /** Mail and owned Run receipts follow the source record's member. */
+    memberPartyId?: LedgerPartyId | null;
     channel?: AuditChannel | AuditChannel[];
     action?: AuditLogAction | AuditLogAction[];
     oauthClientId?: string;
@@ -182,10 +189,23 @@ export async function getAuditLog(
     cursor?: string; // Opaque composite cursor from `encodeAuditCursor`
   },
 ): Promise<AuditLogListOut> {
-  // Migration 0007 kept each Run's retired dispatch counter as a `run` row.
-  // Run is not an audit subject, so reads expose only auditable kinds.
+  // Retry receipts are the only visible audit rows on these work subjects.
   const conditions: SQL[] = [
     inArray(auditLog.entityKind, auditEntitySchema.options),
+    sql`(${auditLog.entityKind} <> ALL(${textArrayParam(paidRetryAuditSubjects)})
+      OR (${auditLog.provenance}->>'rule' = 'paid-retry-under-one-dollar' AND (
+        ${auditLog.entityKind} = ${"imageJob"}
+        OR (${auditLog.entityKind} = ${"email"} AND EXISTS (
+          SELECT FROM "Email" mail WHERE mail.id = ${auditLog.entityId}
+            AND mail."ledgerPartyId" = ${params.memberPartyId ?? null}::uuid
+            AND ${notDeleted("mail")}
+        ))
+        OR (${auditLog.entityKind} = ${"run"} AND EXISTS (
+          SELECT FROM "Run" owner WHERE owner.id = ${auditLog.entityId}
+            AND (owner."ledgerPartyId" IS NULL OR owner."ledgerPartyId" = ${params.memberPartyId ?? null}::uuid)
+            AND ${notDeleted("owner")}
+        ))
+      )))`,
   ];
 
   if (params.entityKind) {

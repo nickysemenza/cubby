@@ -153,6 +153,7 @@ const importGap: WorkSource = {
                 WHERE account."ledgerPartyId" = "Email"."ledgerPartyId"
                   AND account."ledgerPartyId"::text = op.result #>> '{mailOutcome,purchaserGroup,partyId}'
                   AND account."vendorId"::text = op.result #>> '{mailOutcome,purchaserGroup,vendorId}'
+                  AND account."updatedAt" > op."completedAt"
                   AND account."standingMailPurchaser" AND ${notDeleted("account")}
               )
               AND NOT EXISTS (

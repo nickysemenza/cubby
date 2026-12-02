@@ -7,11 +7,7 @@ import { transferPairJudgment } from "./transfer-pair-suggestion";
 
 import { suggestionReviewRowSchema, suggestionStatus } from "./ai";
 import { suggestionChildHandle } from "./suggestion-reference";
-import {
-  suggestionReviewBatchOut,
-  suggestionReviewInput,
-  suggestionSuppression,
-} from "./suggestion";
+import { suggestionReviewInput, suggestionSuppression } from "./suggestion";
 import { dataCheck } from "./data-quality";
 import { connectionProposal } from "./entity-connections";
 import { shortcodeEntities } from "./generated/entity-roster.gen";
@@ -125,8 +121,6 @@ const rowBase = {
     .optional(),
   summary: z.array(suggestionSummaryPart),
   strength: suggestionStrength,
-  /** Bulk-acceptable as is through `suggestions.acceptClean`. */
-  clean: z.boolean(),
   impact: z.array(suggestionImpact),
   /** Automatic rule stamps (`<ruleKey>@<revision>[@<model>]`) matched at publication. */
   matchedRules: z.array(z.string()),
@@ -225,7 +219,6 @@ export const suggestionListOut = z.object({
     pageIndex: z.number().int(),
     pageSize: z.number().int(),
     totalCount: z.number().int(),
-    cleanCount: z.number().int().nonnegative(),
   }),
   /** Keyset cursor for the next page; null on the last. */
   next: z.string().nullable(),
@@ -248,14 +241,13 @@ export const suggestionCountsInput = suggestionDeclaredFilters
   .and(suggestionCountScope);
 const count = z.number().int().nonnegative();
 /**
- * Pending, clean and per-Strength counts follow every filter. Reviewed
+ * Pending and per-Strength counts follow every filter. Reviewed
  * outcomes follow family, entity and runId; `fields` is the field family's
  * per-field breakdown.
  */
 const suggestionFamilyCount = z.object({
   family: suggestionListFamily,
   pending: count,
-  clean: count,
   strong: count,
   medium: count,
   weak: count,
@@ -269,30 +261,3 @@ export const suggestionCountsOut = z.object({
   families: z.array(suggestionFamilyCount),
 });
 export type SuggestionCountsOut = z.infer<typeof suggestionCountsOut>;
-
-export const SUGGESTION_ACCEPT_CLEAN_MAX = 100;
-/** Failed ids one bulk accept may carry forward as `skip`. */
-export const SUGGESTION_ACCEPT_SKIP_MAX = 5000;
-export const acceptCleanSuggestionsInput = z.object({
-  filters: suggestionCountsInput.default({}),
-  limit: z.number().int().min(1).max(SUGGESTION_ACCEPT_CLEAN_MAX).default(100),
-  /** Already attempted ids; a failed accept stays pending and clean. */
-  skip: z
-    .array(suggestionChildHandle)
-    .max(SUGGESTION_ACCEPT_SKIP_MAX)
-    .default([]),
-});
-
-/** An overlapping suggestion is settled by the pair accepted in this batch, without a second review. */
-export const acceptCleanSuggestionsOut = z.array(
-  z.union([
-    suggestionReviewBatchOut.element,
-    z.object({
-      suggestionId: suggestionChildHandle,
-      ok: z.literal(true),
-      applied: z.literal(false),
-      status: z.literal("settled_by_pair"),
-      reason: z.string(),
-    }),
-  ]),
-);

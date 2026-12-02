@@ -671,6 +671,7 @@ type Plan = {
   computed: Computed;
   claim: ClaimedScope;
   diff: Difference;
+  match?: import("./define").KeyedMatch;
   heldBaseline: boolean;
   /** The publication settles the scope's Drift proposal. */
   clearDrift: boolean;
@@ -1143,11 +1144,22 @@ async function planScope(
   const proposed = options.approval?.diff ?? difference(item.computed, options);
   const desired = item.computed.desired!;
   const wasHeld = drifted.has(scopeId(item.computed.scope));
+  const match =
+    !options.approval &&
+    !options.releaseBaseline &&
+    !desired.disagreements.length
+      ? await item.computed.reconciler.drift?.keyedMatch?.(
+          tx,
+          item.computed,
+          proposed,
+        )
+      : null;
   const heldBaseline =
-    holdsBaseline(item.computed, proposed, options, drifted) ||
-    ((wasHeld || options.sweep === true) &&
-      !!hidden?.desired &&
-      !noChangeDrift(item.computed, hidden));
+    !match &&
+    (holdsBaseline(item.computed, proposed, options, drifted) ||
+      ((wasHeld || options.sweep === true) &&
+        !!hidden?.desired &&
+        !noChangeDrift(item.computed, hidden)));
   const diff = heldBaseline
     ? decisionUpdates(item.computed, proposed)
     : proposed;
@@ -1197,6 +1209,7 @@ async function planScope(
     plan: {
       ...item,
       diff,
+      ...(match && { match }),
       heldBaseline: heldBaseline && !clear,
       clearDrift: !heldBaseline || clear === true,
       gaps: [...gaps.values()],
@@ -1400,22 +1413,37 @@ async function applyBatch(
   }
   combined.inserts = [...uniqueInserts.values()];
   const provenance = new Map<string, KernelAuditProvenance>();
-  for (const { computed } of plans) {
+  for (const { computed, match } of plans) {
     const source = {
       scope: computed.scope,
       version: computed.reconciler.version,
       inputs: usedInputs(computed),
+      ...(match && { rule: match.rule }),
     };
+    if (match?.receipt)
+      provenance.set(
+        `${match.receipt.entityKind}:${match.receipt.entityId}`,
+        source,
+      );
     for (const target of [
+      ...computed.desired!.patches,
       ...computed.owned.map((row) => ({
         target: row.target,
         id: row.entityId,
       })),
       ...computed.desired!.records,
-      ...computed.desired!.patches,
     ])
       if (!provenance.has(`${recordEntity(target.target)}:${target.id}`))
-        provenance.set(`${recordEntity(target.target)}:${target.id}`, source);
+        provenance.set(
+          `${recordEntity(target.target)}:${target.id}`,
+          "provenance" in target &&
+            computed.scope.kind === "fields" &&
+            Object.values(target.provenance).some(
+              (ref) => ref === "supported-field-fill",
+            )
+            ? { ...source, rule: "supported-field-fill" }
+            : source,
+        );
   }
   const changed = new Set<Key>(
     recordKeys
@@ -1526,7 +1554,11 @@ async function applyBatch(
           touch(entry.target, { ...entry.row, ...entry.seen });
           touch(entry.target, entry.row);
         }
-        await auditApply(tx, combined);
+        await auditApply(
+          tx,
+          combined,
+          plans.flatMap(({ match }) => (match?.receipt ? [match.receipt] : [])),
+        );
         const removals = new Map(
           combined.removals.map((entry) => [
             `${entry.target.name}:${entry.id}`,
@@ -1680,6 +1712,7 @@ async function applyBatch(
     );
   for (const key of relatedKeys) changed.add(key);
   for (const check of checks) await check();
+  for (const plan of plans) await plan.match?.verify();
   await withDatabaseOperationPhase("dependencies", async () => {
     await fileBatchAsks(q, plans);
     const asks = await batchAsks(q, plans);

@@ -126,6 +126,12 @@ member choices and an existing Purchase's overrides and inherited
 receipt/order/member evidence remain authoritative. Funding attribution remains
 its own dated contract.
 
+An own-mail purchaser can also come from the live Vendor Account marked as
+standing for that mailbox owner and seller. The current retained original must
+name the owner directly, prove the seller, and support one order. Explicit
+purchaser evidence takes priority. Forwards, shared copies and conflicting
+ownership still require their own evidence or an exact answer.
+
 ### Loan effective movement
 
 `statementEffectiveMovement` is the one projection from a row's provider
@@ -937,6 +943,18 @@ recording the full credit twice. Corrections can move an unchanged aggregate
 reimbursement to its original Purchase or retire an unchanged aggregate and
 attach its bank evidence to a reviewed transfer. Edited, itemized or
 source-claimed lines require individual review.
+
+## Exact charge settlements
+
+A posted purchase charge can settle an existing Purchase when retained source
+evidence names the same seller and proven purchaser. The charge must exactly
+cover the priced, unsettled amount in cents. Both directions must have a
+unique closest candidate within three calendar days. Equally supported
+candidates must differ in date distance by at least two days. Retained dated
+payment evidence takes priority over the Purchase date. The transaction adds
+only the settlement allocation and checks the movement, existing Expenses and
+attribution at apply. Ambiguous charge questions group by Vendor and account
+while each payment keeps its own exact answer.
 
 ## Settlement aging
 

@@ -4,7 +4,7 @@ import {
   type LedgerPartyId,
 } from "@cubby/schemas/identifiers";
 import { moneyToMinor } from "@cubby/shared";
-import { eq, isNotNull, isNull } from "drizzle-orm";
+import { eq, isNotNull, isNull, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
@@ -355,6 +355,64 @@ describe("acceptFinancialTransferPair", () => {
     expect(mover!.position - (moverBefore?.position ?? 0)).toBe(30);
     expect(after.checks.transferNet).toBe(before.checks.transferNet);
     expect(after.checks.positionNet - before.checks.positionNet).toBe(0);
+  });
+
+  it("pairs uniquely proven own-account legs once and leaves reverse ties and different owners alone", async () => {
+    const owner = await insertWithShortcode(ctx.db, "ledgerParty", {
+      kind: "member",
+      name: "Synthetic transfer owner",
+      userId: ctx.actor.userId,
+    });
+    const other = await party("Synthetic other owner", "member");
+    const bank = (name: string, id: LedgerPartyId) =>
+      insertWithShortcode(ctx.db, "financialAccount", {
+        name,
+        ledgerPartyId: id,
+        identity: { kind: "bank_account", accountType: "checking" },
+      });
+    const left = await bank("Synthetic transfer checking", owner.id);
+    const right = await bank("Synthetic transfer savings", owner.id);
+    const elsewhere = await bank("Synthetic other checking", other.id);
+    const leg = (
+      accountId: EntityId<"financialAccount">,
+      amount: bigint,
+      date: string,
+    ) =>
+      seedBankTransaction(ctx.db, {
+        accountId,
+        amount,
+        kind: "account_transfer",
+        status: "posted",
+        transactionDate: date,
+      });
+    const tied = await leg(left.id, 2_500n, "2026-04-07");
+    await leg(left.id, 2_500n, "2026-04-08");
+    const reverse = await leg(right.id, -2_500n, "2026-04-09");
+    const different = await leg(left.id, 2_700n, "2026-04-10");
+    await leg(elsewhere.id, -2_700n, "2026-04-11");
+    const first = await leg(left.id, 3_000n, "2026-05-09");
+    const second = await leg(right.id, -3_000n, "2026-05-10");
+    await leg(right.id, -2_999n, "2026-05-10");
+    const keys = [tied.id, reverse.id, different.id, first.id, second.id].map(
+      (key) => ({ kind: "transferPair", key }),
+    );
+    await reconcileNow(ctx.db, keys);
+    await reconcileNow(ctx.db, keys);
+    const linked = await unwrapDb(ctx.db)
+      .select()
+      .from(financialTransaction)
+      .where(sql`${financialTransaction.ledgerTransferId} IS NOT NULL`);
+    expect(linked.map((row) => row.id).sort()).toEqual(
+      [first.id, second.id].sort(),
+    );
+    expect(linked.reduce((sum, row) => sum + row.amount, 0n)).toBe(0n);
+    const receipt = await unwrapDb(ctx.db)
+      .select()
+      .from(auditLog)
+      .where(eq(auditLog.entityId, linked[0]!.ledgerTransferId!));
+    expect(receipt).toMatchObject([
+      { provenance: { rule: "unique-own-account-transfer" } },
+    ]);
   });
 
   it("dirties only the transfer pair whose own window gains a candidate", async () => {

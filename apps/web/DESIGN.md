@@ -678,8 +678,7 @@ used it, evidence linked by shortcode, answers with model, tier, cost, input
 hash and raw error printed in place with Copy, decisions with channel,
 kind and what superseded them; then drift with its exact difference, ask
 count, estimated cost, Approve and Approve every change like this. A capped
-collection says "Showing 50 of 120". An unknown paid call says Cubby will not
-send it again on its own and offers the gap's actions. Row status is a word
+collection says "Showing 50 of 120". A paid retry shows its quote and asks for approval starting at $1. Row status is a word
 (Used, Skipped, Gap, Blocked, Failed) beside the SourceStack mark; the mark
 never carries meaning alone. Empty, the panel says Cubby has recorded no work
 on this yet; a failed read keeps the raw error and Retry.
@@ -720,8 +719,8 @@ empty state. Citron is never a warning: the sidebar Work row and collapsed rail
 use a static warning glyph or dot only for stuck or stale work, and healthy work
 shows nothing.
 
-Changes by Cubby reads audit provenance and offers entity-kind filtering alongside
-record scoping. A current automatic field value offers Keep and Wrong, clear it;
+Changes by Cubby groups audit receipts by the rule that applied each change
+and offers entity-kind filtering alongside record scoping. A current automatic field value offers Keep and Wrong, clear it;
 these append independent Decisions and refuse a value changed since the displayed
 audit entry. The machinery column's Diagnostics on Run, Image and Location list the
 existing scope, Ask and Pass facts, with unknown durations stated explicitly.

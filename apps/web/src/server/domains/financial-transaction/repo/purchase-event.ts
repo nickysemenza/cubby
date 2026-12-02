@@ -1,3 +1,4 @@
+import { cardLastFoursOn } from "@cubby/schemas/financial-account";
 import {
   financialSpendingAdvice,
   financialSpendingCostType,
@@ -18,9 +19,14 @@ import {
 import { minorToMoney } from "@cubby/shared";
 import { sql } from "drizzle-orm";
 
-import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
+import {
+  householdLocalDate,
+  plainDateDaysBetween,
+  shiftPlainDate,
+} from "~/lib/household-date";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { textArrayParam } from "~/server/db/helpers/array-param";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { decision, recordKey } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
@@ -41,6 +47,7 @@ import {
   sourceTransactionRecord,
   spendingCategory,
   vendor,
+  vendorAccount,
   email,
 } from "~/server/db/schema";
 import { financialAccountPurchaser } from "~/server/domains/financial-account/policy/purchaser";
@@ -108,6 +115,10 @@ import {
 
 import type { purchaseAsks } from "../service/purchase-asks";
 import {
+  chargeSettlementRule,
+  keyedChargeSettlement,
+} from "./keyed-charge-settlement";
+import {
   acceptedOccurrences,
   transactionAllocations,
   purchaseAllocations,
@@ -122,6 +133,9 @@ import {
   accountAliases,
   accountCore,
   accountCoreColumns,
+  amountDayValue,
+  bookingExpenses,
+  transactionCandidates,
   amountPayments,
   purchasePayments,
   orderPayments,
@@ -134,6 +148,10 @@ import { partlyPaidPurchases } from "./purchase-candidate-index";
 import { purchaseMoneyFacts } from "./purchase-money-facts";
 
 type ChargeRoutingInput = Input & {
+  vendorAccounts: readonly (typeof vendorAccount.$inferSelect)[];
+  peerCharges: readonly (typeof financialTransaction.$inferSelect)[];
+  peerAllocations: readonly (typeof financialTransactionAllocation.$inferSelect)[];
+  bookedExpenses: readonly (typeof expense.$inferSelect)[];
   statementHeads: readonly (typeof sourceTransactionRecord.$inferSelect)[];
   statementOwners: readonly (typeof sourceOccurrence.$inferSelect)[];
 };
@@ -155,18 +173,22 @@ const targets = [
 ];
 const tableReads = [
   source.table(email, ["receivedAt", "mailboxId", "messageId", "checksum"]),
-  source.table(financialTransaction, [
-    "accountId",
-    "kind",
-    "status",
-    "amount",
-    "transactionDate",
-    "postedDate",
-    "merchant",
-    "rawDescription",
-    "itemizationExpectation",
-    "deletedAt",
-  ]),
+  source.table(
+    financialTransaction,
+    [
+      "accountId",
+      "kind",
+      "status",
+      "amount",
+      "transactionDate",
+      "postedDate",
+      "merchant",
+      "rawDescription",
+      "itemizationExpectation",
+      "deletedAt",
+    ],
+    [transactionCandidates],
+  ),
   source.table(
     financialAccount,
     [...accountCoreColumns, "sourceAliases"],
@@ -183,6 +205,7 @@ const tableReads = [
     "deletedAt",
   ]),
   source.table(ledgerParty, ["kind", "userId", "deletedAt"]),
+  source.table(vendorAccount, ["vendorId", "ledgerPartyId", "deletedAt"]),
   // SAFETY: the target declares columns of this exact table.
   source.table(
     purchase,
@@ -193,7 +216,7 @@ const tableReads = [
   source.table(
     expense,
     expenseRecords.columns as (keyof typeof expense.$inferSelect)[],
-    [purchaseExpenses, unlinkedProductExpenses],
+    [purchaseExpenses, unlinkedProductExpenses, bookingExpenses],
   ),
   source.table(
     financialTransactionAllocation,
@@ -235,7 +258,7 @@ const tableReads = [
   source.table(shipment, ["purchaseId", "deletedAt"], [purchaseShipments]),
   source.table(
     purchasePaymentEvidence,
-    ["purchaseId", "amountMinor", "chargedAt"],
+    ["purchaseId", "amountMinor", "chargedAt", "tender", "cardLastFour"],
     [amountPayments, purchasePayments, orderPayments],
   ),
   source.table(
@@ -408,12 +431,192 @@ function graph(
             deleted: !!transaction.deletedAt,
             accountDeleted: !account || !!account.deletedAt,
             status: transaction.status,
-            ledgerTransferId: null,
+            ledgerTransferId: transaction.ledgerTransferId,
             kind: transaction.kind,
           },
         ];
       }),
   };
+}
+
+/** The same amount/date edges drive discovery in both directions. */
+function keyedPurchase(
+  input: ChargeRoutingInput,
+  c: Pure,
+  charge: ChargeRoutingInput["transactions"][number],
+  vendorId: string,
+  purchaser: string,
+) {
+  const vendor = input.vendors.find(
+    (row) => row.id === vendorId && !row.deletedAt,
+  );
+  const date = charge.transactionDate ?? charge.postedDate;
+  if (
+    !date ||
+    !vendor ||
+    charge.kind !== "purchase" ||
+    charge.status !== "posted" ||
+    charge.amount <= 0n ||
+    input.bookedExpenses.length
+  )
+    return null;
+  const liveHeads = input.statementOwners.filter(
+    (owner) =>
+      !owner.deletedAt &&
+      !owner.withdrawnAt &&
+      !owner.supersededByOccurrenceId &&
+      !owner.replacementObservationId &&
+      owner.disposition !== "ignored",
+  );
+  if (
+    !liveHeads.length ||
+    !liveHeads.every(
+      (owner) =>
+        owner.reviewState === "ready" &&
+        owner.disposition === "open" &&
+        (owner.accountId === null || owner.accountId === charge.accountId) &&
+        input.statementHeads.some(
+          (head) =>
+            head.id === owner.currentObservationId &&
+            head.providerStatus === "posted" &&
+            !head.deletedAt &&
+            head.amount === charge.amount &&
+            (head.statementDate === charge.transactionDate ||
+              head.statementDate === charge.postedDate),
+        ),
+    )
+  )
+    return null;
+  const sameSeller = (row: typeof charge) =>
+    statementSellerKey(row.rawDescription ?? row.merchant) &&
+    [vendor.name, ...vendor.aliases].some(
+      (name) =>
+        statementMerchantKey(name) ===
+        statementSellerKey(row.rawDescription ?? row.merchant),
+    );
+  if (!sameSeller(charge)) return null;
+  const unused = (peer: typeof charge) =>
+    !peer.deletedAt &&
+    !peer.ledgerTransferId &&
+    peer.kind === "purchase" &&
+    peer.amount === charge.amount &&
+    ["observed", "pending", "posted"].includes(peer.status) &&
+    !input.peerAllocations.some(
+      (row) => !row.deletedAt && row.transactionId === peer.id,
+    );
+  const accountOf = (peer: typeof charge) =>
+    input.accounts.find((row) => row.id === peer.accountId && !row.deletedAt);
+  const orders = input.purchases.flatMap((row) => {
+    if (row.deletedAt || row.vendorId !== vendorId || !row.orderId) return [];
+    const account = input.vendorAccounts.find(
+      (account) =>
+        account.id === row.vendorAccountId &&
+        account.vendorId === vendorId &&
+        !account.deletedAt,
+    );
+    if ((row.purchaserOverrideId ?? account?.ledgerPartyId) !== purchaser)
+      return [];
+    const capacity = graph(input, row.id);
+    if (
+      availableSpendingMinor(capacity, charge.amount) !== charge.amount ||
+      capacity.lines.some(
+        (line) => line.bookingTransactionCode || line.economicRole !== "vendor",
+      )
+    )
+      return [];
+    const payments = input.payments.filter(
+      (payment) => payment.purchaseId === row.id,
+    );
+    const [payment] = payments;
+    if (
+      payment &&
+      (payments.length !== 1 ||
+        payment.amountMinor !== charge.amount ||
+        !payment.chargedAt)
+    )
+      return [];
+    const day = payment?.chargedAt
+      ? householdLocalDate(payment.chargedAt)
+      : row.date;
+    return day ? [{ row, day, payment }] : [];
+  });
+  const eligible = (order: (typeof orders)[number], peer: typeof charge) => {
+    const day = peer.transactionDate ?? peer.postedDate;
+    if (
+      !day ||
+      Math.abs(plainDateDaysBetween(order.day, day)) > 3 ||
+      c.decision(
+        "identity",
+        recordSubject("financialTransaction", peer.id),
+        recordSubject("purchase", order.row.id),
+      )?.kind === "distinct"
+    )
+      return false;
+    const account = accountOf(peer);
+    if (
+      account?.ledgerPartyId !== purchaser ||
+      (account.primaryCardholderId &&
+        account.primaryCardholderId !== purchaser) ||
+      [...account.authorizedUsers, ...account.fundingPeriods].some(
+        (period) =>
+          period.ledgerPartyId !== purchaser &&
+          (!period.validFrom || period.validFrom <= day) &&
+          (!period.validTo || period.validTo >= day),
+      )
+    )
+      return false;
+    if (
+      order.payment?.tender === "stored_value" &&
+      account.identity.kind !== "stored_value"
+    )
+      return false;
+    if (
+      order.payment?.tender === "card" &&
+      account.identity.kind !== "credit_card"
+    )
+      return false;
+    return (
+      !order.payment?.cardLastFour ||
+      cardLastFoursOn(account.cardNumbers, day).includes(
+        order.payment.cardLastFour,
+      )
+    );
+  };
+  const distance = (order: (typeof orders)[number], peer: typeof charge) =>
+    Math.abs(
+      plainDateDaysBetween(
+        order.day,
+        (peer.transactionDate ?? peer.postedDate)!,
+      ),
+    );
+  const unique = <T>(choices: readonly T[], rank: (choice: T) => number) => {
+    const [first, second] = [...choices].sort((a, b) => rank(a) - rank(b));
+    return first && (!second || rank(second) - rank(first) >= 2) ? first : null;
+  };
+  const candidate = unique(
+    orders.filter(
+      (order) =>
+        eligible(order, charge) &&
+        !input.peerAllocations.some(
+          (row) =>
+            row.deletedAt &&
+            row.transactionId === charge.id &&
+            row.purchaseId === order.row.id,
+        ),
+    ),
+    (order) => distance(order, charge) + (order.payment ? 0 : 6),
+  );
+  if (!candidate) return null;
+  const peer = unique(
+    [
+      charge,
+      ...input.peerCharges.filter((peer) => peer.id !== charge.id),
+    ].filter(
+      (peer) => unused(peer) && sameSeller(peer) && eligible(candidate, peer),
+    ),
+    (peer) => distance(candidate, peer),
+  );
+  return peer?.id === charge.id ? candidate.row : null;
 }
 
 /** One economic purchase event; a source charge is an event until an identity decision joins it. */
@@ -1020,11 +1223,39 @@ export function createPurchaseEvent({
                 row.currentObservationId ? [row.currentObservationId] : [],
               ),
             );
-            const [accounts] = await Promise.all([
+            const charge = input.transactions.find((row) => row.id === key);
+            const date = charge?.transactionDate ?? charge?.postedDate;
+            const peerCharges =
+              charge?.kind === "purchase" &&
+              date &&
+              input.purchases.some((row) => !row.deletedAt && row.orderId) &&
+              !input.allocations.some(
+                (row) => !row.deletedAt && row.transactionId === key,
+              )
+                ? await scoped.lookup(
+                    financialTransaction,
+                    transactionCandidates,
+                    Array.from({ length: 13 }, (_, offset) =>
+                      amountDayValue(
+                        charge.amount,
+                        shiftPlainDate(date, offset - 6),
+                      ),
+                    ),
+                  )
+                : [];
+            const [
+              accounts,
+              ,
+              vendorAccounts,
+              peerAllocations,
+              bookedExpenses,
+            ] = await Promise.all([
               scoped.lookup(
                 financialAccount,
                 accountCore,
-                input.transactions.map((row) => row.accountId),
+                [...input.transactions, ...peerCharges].map(
+                  (row) => row.accountId,
+                ),
               ),
               scoped.lookup(
                 financialAccount,
@@ -1040,6 +1271,22 @@ export function createPurchaseEvent({
                     : descriptionAlias(head.source, head.accountDescriptor);
                 }),
               ),
+              scoped.rows(
+                vendorAccount,
+                input.purchases.flatMap((row) =>
+                  row.vendorAccountId ? [row.vendorAccountId] : [],
+                ),
+              ),
+              scoped.lookup(
+                financialTransactionAllocation,
+                transactionAllocations,
+                peerCharges.map((row) => row.id),
+              ),
+              scoped.lookup(
+                expense,
+                bookingExpenses,
+                charge && peerCharges.length ? [charge.shortcode] : [],
+              ),
             ]);
             const parties = await scoped.rows(ledgerParty, [
               ...referenceIdsOf(key, "ledgerParty"),
@@ -1052,6 +1299,23 @@ export function createPurchaseEvent({
                 row.ledgerPartyId ? [row.ledgerPartyId] : [],
               ),
             ]);
+            const account = accounts.find(
+              (row) => row.id === charge?.accountId,
+            );
+            const party = account?.ledgerPartyId
+              ? parties.get(account.ledgerPartyId)
+              : null;
+            const purchaserChoices =
+              charge && account && (!party || party.kind === "guest")
+                ? await scoped.prepare([ledgerParty], async (database) =>
+                    repositoryQueries(database)
+                      .select()
+                      .from(ledgerParty)
+                      .where(
+                        sql`${notDeleted(ledgerParty)} AND ${ledgerParty.kind} = ${"member"} AND ${ledgerParty.userId} IS NOT NULL`,
+                      ),
+                  )
+                : [];
             return [
               key,
               {
@@ -1060,7 +1324,7 @@ export function createPurchaseEvent({
                   {
                     ...input,
                     accounts,
-                    parties: [...parties.values()],
+                    parties: unique([...parties.values(), ...purchaserChoices]),
                     occurrences: canonical,
                     settlementOccurrences: [
                       ...ownersOf(settlingOf.get(key)!).flatMap((owner) => {
@@ -1085,6 +1349,10 @@ export function createPurchaseEvent({
                   referenceIdsOf(key, "product"),
                   orderBindings,
                 )),
+                vendorAccounts: [...vendorAccounts.values()],
+                peerCharges,
+                peerAllocations,
+                bookedExpenses: bookedExpenses.filter((row) => !row.deletedAt),
                 statementHeads: [...statementHeads.values()],
                 statementOwners,
               },
@@ -1619,6 +1887,26 @@ export function createPurchaseEvent({
           !selected && checked.some((result) => result.candidates.length > 0),
       });
       if (blocker) {
+        if (blocker.purchaserRequired) {
+          c.gap.choose(blocker.reason, {
+            holdKind: "identity_ambiguity",
+            actions: input.parties
+              .filter(
+                (party) =>
+                  !party.deletedAt && party.kind === "member" && party.userId,
+              )
+              .map((party) => ({
+                channel: "assignment",
+                kind: "set",
+                subject,
+                field: "purchaserId",
+                value: party.shortcode,
+                label: `Bought by ${party.name}`,
+              })),
+          });
+          retained(c);
+          return c.done();
+        }
         if (
           blocker.actor === "agent" &&
           (!sellerKey || !input.vendors.some((row) => !row.deletedAt))
@@ -1868,6 +2156,65 @@ export function createPurchaseEvent({
         retained(c);
         return c.done();
       }
+      // A charge with an accepted allocation keeps that settlement when another
+      // plausible order arrives. An exact member choice still takes precedence.
+      if (
+        recorded.length === 1 &&
+        !existingPurchase &&
+        value("purchaseId") === undefined &&
+        !same.length &&
+        c.decision(
+          "identity",
+          identitySubject,
+          recordSubject("purchase", recorded[0]!.purchaseId),
+        )?.kind !== "distinct"
+      ) {
+        retained(c);
+        return c.done();
+      }
+      const automatic =
+        !recorded.length &&
+        !existingPurchase &&
+        !same.length &&
+        value("purchaseId") === undefined &&
+        !!purchaserChoice &&
+        accountParty?.id === purchaserChoice &&
+        accountParty.kind === "member" &&
+        !accountParty.deletedAt &&
+        accountParty.userId &&
+        rawResolved
+          ? keyedPurchase(input, c, transaction, vendorRow.id, purchaserChoice)
+          : null;
+      if (automatic) {
+        record(
+          c,
+          allocationRecords,
+          "allocation",
+          {
+            transactionId: transaction.id,
+            purchaseId: automatic.id,
+            amountMinor: transaction.amount,
+            confirmsMerchant: true,
+          },
+          { amountMinor: chargeSettlementRule },
+        );
+        for (const target of targets)
+          if (target !== allocationRecords)
+            for (const key of c.existing(target)) keep(c, target, key);
+        for (const peer of input.peerCharges)
+          if (
+            peer.id !== transaction.id &&
+            peer.kind === "purchase" &&
+            peer.amount === transaction.amount &&
+            statementSellerKey(peer.rawDescription ?? peer.merchant) ===
+              sellerKey
+          )
+            c.emit(
+              { kind: "purchaseEvent", key: peer.id },
+              { when: "changed" },
+            );
+        return c.done();
+      }
       const targetPurchase =
         explicitPurchase ?? (same.length === 1 ? same[0]!.id : null);
       if (
@@ -1964,7 +2311,11 @@ export function createPurchaseEvent({
         } else {
           c.gap.choose(
             "whether this charge and the candidate Purchase are the same or distinct",
-            { holdKind: "duplicate", actions },
+            {
+              holdKind: "duplicate",
+              actions,
+              cohort: JSON.stringify([vendorRow.shortcode, account.shortcode]),
+            },
           );
         }
         retained(c);
@@ -2340,6 +2691,7 @@ export function createPurchaseEvent({
     lane: purchaseEvent.lane,
     version: 25,
     drift: {
+      keyedMatch: keyedChargeSettlement,
       provesInsert: provenOrderSettlement,
       async provesCorrections(tx, corrections) {
         if (corrections.some(({ fact }) => fact.kind !== orderEvidence.kind))

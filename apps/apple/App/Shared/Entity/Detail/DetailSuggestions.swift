@@ -2,7 +2,7 @@ import CubbyKit
 import SwiftUI
 
 /// The record's pending field Suggestions for its detail screen. Reads `suggestions.list` and
-/// reviews through `suggestion.review(Batch)`; the server owns every outcome (ADR 0025).
+/// reviews through `suggestion.review`; the server owns every outcome (ADR 0025).
 @MainActor
 @Observable
 final class DetailSuggestionsModel {
@@ -46,8 +46,6 @@ final class DetailSuggestionsModel {
         items.first { $0.field == field.key || $0.field == field.readKey }
     }
 
-    var cleanItems: [PendingFieldSuggestion] { items.filter { $0.clean && $0.canAccept } }
-
     func review(_ suggestion: PendingFieldSuggestion, accept: Bool) async {
         guard busy.insert(suggestion.id).inserted else { return }
         defer { busy.remove(suggestion.id) }
@@ -57,21 +55,6 @@ final class DetailSuggestionsModel {
         } catch {
             self.error = error.userMessage
             Diagnostics.report(error, context: "detail.suggestion.review")
-        }
-        await settle()
-    }
-
-    func acceptClean() async {
-        let clean = cleanItems
-        guard !clean.isEmpty, busy.isEmpty else { return }
-        busy = Set(clean.map(\.id))
-        defer { busy = [] }
-        do {
-            let refusals = try await client.accept(clean)
-            error = refusals.isEmpty ? nil : refusals.joined(separator: "\n")
-        } catch {
-            self.error = error.userMessage
-            Diagnostics.report(error, context: "detail.suggestion.reviewBatch")
         }
         await settle()
     }

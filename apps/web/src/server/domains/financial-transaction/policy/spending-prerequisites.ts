@@ -16,7 +16,11 @@ export type SpendingPrerequisiteFacts = {
   account: NonNullable<Parameters<typeof liveHouseholdLoan>[0]>;
   purchaser: { shortcode: string } | null;
 };
-type SpendingBlocker = { reason: string; actor: "agent" | "you" };
+type SpendingBlocker = {
+  reason: string;
+  actor: "agent" | "you";
+  purchaserRequired?: true;
+};
 const memberDecision = (reason: string): SpendingBlocker => ({
   reason,
   actor: "you",
@@ -66,9 +70,12 @@ export function spendingBlocker(input: {
     !escrow &&
     !escrowRefund
   )
-    return memberDecision(
-      "A confirmed member-owned account or household card, bank or stored-value account is required before booking spending.",
-    );
+    return {
+      ...memberDecision(
+        "A confirmed member must be named before booking spending on this account.",
+      ),
+      purchaserRequired: true,
+    };
   if (
     !(facts.source.transactionDate ?? facts.source.postedDate) ||
     !facts.source.sourceRefs.length

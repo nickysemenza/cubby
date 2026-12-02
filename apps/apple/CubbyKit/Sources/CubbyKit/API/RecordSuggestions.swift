@@ -1,7 +1,7 @@
 import Foundation
 
 /// One pending field Suggestion on a record, as `suggestions.list` reports it. Accepting and
-/// dismissing go through `suggestion.review(Batch)`; the server applies, verifies and records the
+/// dismissing go through `suggestion.review`; the server applies, verifies and records the
 /// outcome (ADR 0025), so nothing here decides whether a suggestion is right.
 public struct PendingFieldSuggestion: Sendable, Hashable, Identifiable {
     public let id: String
@@ -10,21 +10,18 @@ public struct PendingFieldSuggestion: Sendable, Hashable, Identifiable {
     public let suggestedValue: JSONValue
     /// The listed version a review names as `expectedFingerprint`.
     public let fingerprint: String
-    /// Bulk-acceptable as is (`clean`); only clean rows join Accept all.
-    public let clean: Bool
     public let canAccept: Bool
     public let canDismiss: Bool
 
     public init(
         id: String, suggestionID: String, field: String, suggestedValue: JSONValue,
-        fingerprint: String, clean: Bool = false, canAccept: Bool = true, canDismiss: Bool = true
+        fingerprint: String, canAccept: Bool = true, canDismiss: Bool = true
     ) {
         self.id = id
         self.suggestionID = suggestionID
         self.field = field
         self.suggestedValue = suggestedValue
         self.fingerprint = fingerprint
-        self.clean = clean
         self.canAccept = canAccept
         self.canDismiss = canDismiss
     }
@@ -33,7 +30,7 @@ public struct PendingFieldSuggestion: Sendable, Hashable, Identifiable {
         let verbs = Set(row.actions.map(\.verb))
         self.init(
             id: row.id, suggestionID: row.suggestionId, field: row.evidence.field,
-            suggestedValue: row.evidence.suggestedValue, fingerprint: row.fingerprint, clean: row.clean,
+            suggestedValue: row.evidence.suggestedValue, fingerprint: row.fingerprint,
             canAccept: verbs.contains(.accept),
             canDismiss: verbs.contains(.dismiss) || verbs.contains(.reject))
     }
@@ -72,15 +69,5 @@ extension CubbyClient {
     /// Accepts or dismisses one Suggestion.
     public func review(_ suggestion: PendingFieldSuggestion, accept: Bool) async throws {
         _ = try await reviewSuggestion(suggestion.review(accept: accept))
-    }
-
-    /// Accepts several Suggestions in one batch; returns the per-item refusals the server gave.
-    public func accept(_ suggestions: [PendingFieldSuggestion]) async throws -> [String] {
-        let results = try await reviewSuggestions(
-            SuggestionReviewBatchInput(items: suggestions.map { $0.review(accept: true) }))
-        return results.compactMap { result in
-            if case .value2(let refusal) = result { return refusal.error }
-            return nil
-        }
     }
 }

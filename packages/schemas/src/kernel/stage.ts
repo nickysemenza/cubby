@@ -112,6 +112,7 @@ export const kernelGap = z.object({
   input: z.string(),
   workClass: gapWorkClass.optional(),
   holdKind: memberHoldKind.nullish(),
+  cohort: z.string().optional(),
   actor: kernelActor,
   since: z.iso.datetime().nullable(),
   /** A `time` gap's instant; null otherwise. */

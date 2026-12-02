@@ -11,7 +11,11 @@ the same source account, merchant, or mailbox owner and Vendor. Expand it to
 inspect the records. The answer saves a source alias, Vendor alias, or standing
 purchaser on a Vendor Account. Edit that fact from the owning record to correct
 the group. Exact bulk answers apply to the records selected on the page.
-A paid retry appears as one batch with its price and its own retry action.
+A paid retry batch estimated below $1 is admitted automatically within the
+household budget while automatic AI work is running. A batch quoted at $1 or
+more appears with its price and a retry action. A repeat failure after an
+automatic retry waits for the provider outcome. Ambiguous charge matches appear
+together by Vendor and account, with exact answers for each charge.
 Home, Work, sidebar and MCP read the same population.
 Approving a change to
 accepted records is per record and applies the exact proposal shown.
@@ -29,7 +33,7 @@ Run; record machinery holds the complete execution and evidence details.
 The hub's other tabs are Background (`/work/background`), Queue (`/work/queue`
 with its executor, family, owner and reason facets, its Agent view of
 `executor: agent` work, newest first, and its Missing facts view of research
-work), Changes by Cubby (`/work/suggestions`: Suggestions Cubby applied) and
+work), Changes by Cubby (`/work/suggestions`: applied Suggestions and receipts grouped by rule) and
 History (`/work/history`: Run outcomes and recorded changes). Pending review is
 Today's Needs you: `/work/queue?view=human` and a `/work/suggestions` link that
 carries a review scope there with that scope. An explicit field or recommendation

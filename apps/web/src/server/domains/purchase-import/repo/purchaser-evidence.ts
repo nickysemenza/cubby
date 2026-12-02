@@ -129,6 +129,7 @@ export async function readPurchaserProof(
     vendorId: VendorId;
     session: { partyId: LedgerPartyId; url: string; quote: string } | null;
     email: { emailId: EmailId; checksum: string } | null;
+    allowStanding?: boolean;
   },
 ): Promise<PurchaserProof> {
   const { senderProofVendor } =
@@ -136,14 +137,14 @@ export async function readPurchaserProof(
   const [seller] = await getDb(tx)
     .select({ website: vendor.website })
     .from(vendor)
-    .where(eq(vendor.id, input.vendorId))
+    .where(and(eq(vendor.id, input.vendorId), notDeleted(vendor)))
     .limit(1);
   const address = senderAddress(input.mail?.sender ?? null);
   const site = vendorWebsiteDomain(seller?.website ?? null);
   const sessionSite = input.session
     ? vendorWebsiteDomain(input.session.url)
     : null;
-  return purchaserProof({
+  const direct = purchaserProof({
     ...input,
     session: input.session
       ? {
@@ -164,6 +165,46 @@ export async function readPurchaserProof(
           input.vendorId),
     decision: input.email ? await readPurchaserDecision(tx, input.email) : null,
   });
+  if (
+    !input.allowStanding ||
+    !input.email ||
+    input.judgment === "third_party" ||
+    ("basis" in direct && direct.basis !== "direct_mail") ||
+    ("absent" in direct &&
+      (direct.absent === "household_forward" || input.owner?.evidence))
+  )
+    return direct;
+  const current = await readPurchaserGroup(
+    tx,
+    input.email.emailId,
+    input.email.checksum,
+    input.htmlText,
+  );
+  if (
+    current?.vendorId !== input.vendorId ||
+    current.partyId !== input.sourcePartyId
+  )
+    return direct;
+  const [account] = await getDb(tx)
+    .select({ id: vendorAccount.id })
+    .from(vendorAccount)
+    .where(
+      and(
+        eq(vendorAccount.vendorId, input.vendorId),
+        eq(vendorAccount.ledgerPartyId, input.sourcePartyId),
+        eq(vendorAccount.standingMailPurchaser, true),
+        notDeleted(vendorAccount),
+      ),
+    )
+    .for("share")
+    .limit(1);
+  return account
+    ? {
+        basis: "standing_vendor_account",
+        partyId: current.partyId,
+        accountId: account.id,
+      }
+    : direct;
 }
 
 /**
@@ -218,23 +259,27 @@ export async function assertPurchaserBinding(
     );
   // An absorbed Vendor refuses: the binding belongs to its survivor.
   await resolveForWrite(tx, "vendor", input.vendorId);
-  if (input.accountId) {
+  const accountId =
+    input.accountId ??
+    (proof.basis === "standing_vendor_account" ? proof.accountId : null);
+  if (accountId) {
     const [account] = await database
       .select({
         id: vendorAccount.id,
         ledgerPartyId: vendorAccount.ledgerPartyId,
         vendorId: vendorAccount.vendorId,
+        standingMailPurchaser: vendorAccount.standingMailPurchaser,
       })
       .from(vendorAccount)
-      .where(
-        and(eq(vendorAccount.id, input.accountId), notDeleted(vendorAccount)),
-      )
+      .where(and(eq(vendorAccount.id, accountId), notDeleted(vendorAccount)))
       .for("share")
       .limit(1);
     if (
       !account ||
       account.ledgerPartyId !== party.id ||
-      account.vendorId !== input.vendorId
+      account.vendorId !== input.vendorId ||
+      (proof.basis === "standing_vendor_account" &&
+        (account.id !== proof.accountId || !account.standingMailPurchaser))
     )
       throw purchaserEvidenceRequired(
         "ambiguous",
@@ -336,8 +381,9 @@ export async function runVendorAccountFor(
 /**
  * Needs you's answers to a purchaser question: one per live household member
  * with a user, each recording that member's purchaser decision for the Email
- * at its current checksum. Two members make two actions, so a cluster of one
- * sender's Emails takes one answer.
+ * at its current checksum. A verified seller and direct recipient can also
+ * establish the standing answer from the original, regardless of when the
+ * question was recorded.
  */
 export async function purchaserQuestionActions(
   db: Database,
@@ -370,8 +416,21 @@ export async function purchaserQuestionActions(
       row.checksum
         ? [
             currentPurchaserQuestion(db, row.id, row.checksum).then(
-              (question) => {
-                const group = question?.purchaserGroup;
+              async (
+                question,
+              ): Promise<readonly [string, KernelGapAction[]]> => {
+                const group = question
+                  ? await checkedPurchaserGroup(db, row.id, question)
+                  : null;
+                const standing = group
+                  ? await standingAccount(db, group)
+                  : null;
+                if (
+                  standing &&
+                  question &&
+                  standing.updatedAt > question.completedAt
+                )
+                  return [row.shortcode, []];
                 return [
                   row.shortcode,
                   members.flatMap((member): KernelGapAction[] => {
@@ -383,7 +442,10 @@ export async function purchaserQuestionActions(
                       value: { partyId: member.id, checksum: row.checksum },
                       label: `Bought by ${member.name}`,
                     };
-                    return group && member.id === group.partyId
+                    return question &&
+                      group &&
+                      !standing &&
+                      member.id === group.partyId
                       ? [
                           {
                             ...exact,
@@ -400,7 +462,7 @@ export async function purchaserQuestionActions(
                         ]
                       : [exact];
                   }),
-                ] as const;
+                ];
               },
             ),
           ]
@@ -415,6 +477,7 @@ export async function readPurchaserGroup(
   db: Database,
   emailId: EmailId,
   checksum: string,
+  htmlText?: string | null,
 ): Promise<{ partyId: LedgerPartyId; vendorId: VendorId } | undefined> {
   const q = getDb(db);
   const [mail] = await q
@@ -436,12 +499,13 @@ export async function readPurchaserGroup(
       partyId: ledgerParty.id,
       name: ledgerParty.name,
       address: user.email,
+      addressVerified: user.emailVerified,
     })
     .from(ledgerParty)
     .innerJoin(user, eq(user.id, ledgerParty.userId))
     .where(and(eq(ledgerParty.kind, "member"), notDeleted(ledgerParty)));
   const owner = members.find((row) => row.partyId === mail.ledgerPartyId);
-  if (!owner) return;
+  if (!owner?.addressVerified) return;
   const others = members
     .filter((row) => row.partyId !== owner.partyId)
     .map((row) => ({ ...row, addresses: [row.address], mailImport: false }));
@@ -452,7 +516,7 @@ export async function readPurchaserGroup(
   const proof = purchaserProof({
     sourcePartyId: owner.partyId,
     mail,
-    htmlText: mail.content.bodyHtml ?? null,
+    htmlText: htmlText ?? mail.content.bodyHtml ?? null,
     owner: {
       evidence: {
         owner: { ...owner, addresses: [owner.address] },
@@ -485,14 +549,73 @@ async function currentPurchaserQuestion(
   checksum: string,
 ) {
   const [row] = await getDb(db)
-    .select({ result: runOperation.result })
+    .select({
+      result: runOperation.result,
+      completedAt: runOperation.completedAt,
+    })
     .from(runOperation)
     .where(sql`${runOperation.kind} = ${"target_outcome"}
-      AND ${runOperation.result} #>> '{target,entityId}' = ${emailId}
-      AND ${runOperation.result} #>> '{mailOutcome,checksum}' = ${checksum}`)
+      AND ${runOperation.state} = ${"completed"}
+      AND ${runOperation.result}->'mailOutcome' IS NOT NULL
+      AND ${runOperation.result} #>> '{target,entityId}' = ${emailId}`)
     .orderBy(desc(runOperation.completedAt), desc(runOperation.id))
     .limit(1);
-  return recordedPurchaserQuestion.safeParse(row?.result).data?.mailOutcome;
+  const outcome = recordedPurchaserQuestion.safeParse(row?.result).data
+    ?.mailOutcome;
+  return outcome?.checksum === checksum && row?.completedAt
+    ? { ...outcome, completedAt: row.completedAt }
+    : undefined;
+}
+
+async function checkedPurchaserGroup(
+  db: Database,
+  id: EmailId,
+  question: z.infer<typeof recordedPurchaserQuestion>["mailOutcome"],
+) {
+  const current = await readPurchaserGroup(db, id, question.checksum);
+  if (
+    current &&
+    (!question.purchaserGroup ||
+      (current.partyId === question.purchaserGroup.partyId &&
+        current.vendorId === question.purchaserGroup.vendorId))
+  )
+    return current;
+}
+
+async function standingAccount(
+  db: Database,
+  group: NonNullable<Awaited<ReturnType<typeof readPurchaserGroup>>>,
+) {
+  const [account] = await getDb(db)
+    .select({
+      updatedAt: vendorAccount.updatedAt,
+      evidence: sql<string>`'standing-purchaser:' || ${vendorAccount.id}::text || ':' || ${vendorAccount.updatedAt}::text`,
+    })
+    .from(vendorAccount)
+    .where(
+      and(
+        eq(vendorAccount.ledgerPartyId, group.partyId),
+        eq(vendorAccount.vendorId, group.vendorId),
+        eq(vendorAccount.standingMailPurchaser, true),
+        notDeleted(vendorAccount),
+      ),
+    )
+    .limit(1);
+  return account;
+}
+
+/** Reopen a held original using the same current proof that offered its group. */
+export async function readStandingPurchaserRecheck(
+  db: Database,
+  id: EmailId,
+  checksum: string,
+  outcomeId: string,
+) {
+  const question = await currentPurchaserQuestion(db, id, checksum);
+  if (question?.id !== outcomeId) return;
+  const group = await checkedPurchaserGroup(db, id, question);
+  const account = group ? await standingAccount(db, group) : null;
+  if (account && account.updatedAt > question.completedAt) return account;
 }
 
 export async function answerStandingPurchaser(
@@ -511,7 +634,7 @@ export async function answerStandingPurchaser(
     ? await currentPurchaserQuestion(db, id, message.checksum)
     : null;
   const current = question
-    ? await readPurchaserGroup(db, id, question.checksum)
+    ? await checkedPurchaserGroup(db, id, question)
     : null;
   const [party] = current
     ? await getDb(db)
@@ -526,14 +649,13 @@ export async function answerStandingPurchaser(
     !current ||
     !question ||
     !party ||
-    current.partyId !== question.purchaserGroup?.partyId ||
-    current.vendorId !== question.purchaserGroup.vendorId ||
-    groupAnswerFor(
-      "vendorAccount",
-      purchaserKey(current.partyId, current.vendorId),
-      party.shortcode,
-      question.id,
-    ).revision !== value.revision
+    value.revision !==
+      groupAnswerFor(
+        "vendorAccount",
+        purchaserKey(current.partyId, current.vendorId),
+        party.shortcode,
+        question.id,
+      ).revision
   )
     throw createAppError(
       "MACHINERY_DECISION_NOT_OFFERED",

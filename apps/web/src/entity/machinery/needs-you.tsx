@@ -97,7 +97,12 @@ function NeedsYouCluster({
         {!individual ? (
           <EntityRefLink entity={entity} id={item.shortcode} />
         ) : null}
-        {!individual && item.cluster.count > 1 ? (
+        {!individual && item.descendantCount !== null ? (
+          <span className="text-xs text-muted-foreground tabular-nums">
+            Covers {formatCount(item.descendantCount)}{" "}
+            {item.descendantCount === 1 ? "record" : "records"}
+          </span>
+        ) : !individual && item.cluster.count > 1 ? (
           <span className="text-xs text-muted-foreground tabular-nums">
             and {formatCount(item.cluster.count - 1)} more
           </span>

@@ -635,7 +635,7 @@ describe("caller-driven purchase import", () => {
       });
       expect(detail.findings).toContainEqual(
         expect.objectContaining({
-          summary: question,
+          summary: expect.stringContaining(question),
           target: { entity: "purchase", id: purchaseId },
         }),
       );
@@ -1198,8 +1198,13 @@ describe("caller-driven purchase import", () => {
   // order id, both prepared before either commits, book it twice.
   // Exact verification of an accepted source writes no binding, so it needs
   // no fresh purchaser proof: the sender that proved it may no longer.
-  it("verifies an accepted mail source against its live Purchase without fresh purchaser proof", async () => {
+  it("uses the standing Vendor Account on own mail and replays its accepted Purchase once", async () => {
     const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor);
+    const account = await insertWithShortcode(ctx.db, "vendorAccount", {
+      vendorId: vendor.id,
+      ledgerPartyId: party.id,
+      standingMailPurchaser: true,
+    });
     const mail = await retainedMail(
       party.id,
       "verified-receipt",
@@ -1235,6 +1240,22 @@ describe("caller-driven purchase import", () => {
       orders: [order],
       defaultTrade: "other",
     });
+    const [saved] = await getDb(ctx.db)
+      .select()
+      .from(purchase)
+      .where(eq(purchase.shortcode, first.committed.items[0]!.purchaseId!));
+    expect(saved?.vendorAccountId).toBe(account.id);
+    const receipts = () =>
+      getDb(ctx.db)
+        .select()
+        .from(auditLog)
+        .where(
+          and(
+            eq(auditLog.entityId, saved!.id),
+            sql`${auditLog.provenance}->>'rule' = 'standing-vendor-purchaser'`,
+          ),
+        );
+    expect(await receipts()).toHaveLength(1);
     const { householdWrite } = await import("~/server/kernel/api");
     const { withKernelApply } =
       await import("~/server/db/kernel-apply-context");
@@ -1254,6 +1275,7 @@ describe("caller-driven purchase import", () => {
       outcome: "replayed",
       purchaseId: first.committed.items[0]?.purchaseId,
     });
+    expect(await receipts()).toHaveLength(1);
   });
 
   it("refuses a second commit of an id-less receipt another Email already booked", async () => {

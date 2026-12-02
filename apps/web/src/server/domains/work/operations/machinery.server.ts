@@ -168,15 +168,15 @@ async function decideForRecord(
   input: DecideInput,
   memberPartyId?: Parameters<typeof readMemberWorkRecords>[1],
 ) {
-  if (!(await machineryCapabilityOf(input.entity)))
-    throw createAppError(
-      "MACHINERY_DECISION_NOT_OFFERED",
-      `${input.entity} records have no machinery to decide on`,
-    );
   const group = input.decisions.filter(
     (decision) => decision.field === GROUP_ANSWER_FIELD,
   );
   if (group.length) {
+    if (input.entity === "email" && !memberPartyId)
+      throw createAppError(
+        "HOUSEHOLD_MEMBER_REQUIRED",
+        "A household member must answer this purchaser group.",
+      );
     const selected = group[0];
     if (
       input.decisions.length !== 1 ||
@@ -229,6 +229,11 @@ async function decideForRecord(
     });
     return { decisions: [], notice: "Group answer saved." };
   }
+  if (!(await machineryCapabilityOf(input.entity)))
+    throw createAppError(
+      "MACHINERY_DECISION_NOT_OFFERED",
+      `${input.entity} records have no machinery to decide on`,
+    );
   const { decide, machinery, recordSubject, householdWrite } =
     await import("~/server/kernel/api");
   const record = await recordOf(db, input.entity, input.id);

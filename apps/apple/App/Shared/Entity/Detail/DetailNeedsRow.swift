@@ -151,14 +151,6 @@ struct DetailNeedsRow: View {
                     }
                 }
             }
-            if suggestions.cleanItems.count > 1 {
-                Button("Accept \(suggestions.cleanItems.count) clean suggestions") {
-                    Task { await suggestions.acceptClean() }
-                }
-                .disabled(!suggestions.busy.isEmpty)
-                .frame(minHeight: FieldGuideTokens.touchTarget)
-                .accessibilityIdentifier("detail.suggestions.acceptClean")
-            }
         }
         ForEach(failing) { check in
             VStack(alignment: .leading, spacing: 2) {
@@ -208,7 +200,7 @@ struct DetailNeedsRow: View {
                 items: fields.map {
                     PendingFieldSuggestion(
                         id: "SUG-\($0.key)", suggestionID: "SUG-\($0.key)", field: $0.key,
-                        suggestedValue: "Synthetic value", fingerprint: "fp-\($0.key)", clean: true)
+                        suggestedValue: "Synthetic value", fingerprint: "fp-\($0.key)")
                 }),
             quality: DetailQualityModel(
                 subject: subject, client: app.client,
