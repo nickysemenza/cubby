@@ -64,13 +64,11 @@ import {
 } from "~/server/domains/run/repo/run-control";
 import { preparedImportWaitingSql } from "~/server/domains/run/repo/run-execution";
 import {
+  publishCohortWait,
   publishRunFinding,
   updateRunFinding,
 } from "~/server/domains/run/repo/run-finding";
-import {
-  failOperationsForRun,
-  readOperation,
-} from "~/server/domains/run/repo/run-operation";
+import { failOperationsForRun } from "~/server/domains/run/repo/run-operation";
 import { recordChange } from "~/server/generic/changes/repo/change";
 
 import {
@@ -692,11 +690,7 @@ async function stopRunForReviewOnce(
   )
     throw new Error(`Import run is fenced in status ${scope.public.status}`);
   const cohort =
-    scope.public.purpose === "agent_work" && kind !== "other"
-      ? await readOperation(getDb(db), { runId, operationId: "cohort" })
-      : null;
-  const fingerprint =
-    cohort?.inputFingerprint ?? (await sha256Hex(`${kind}:${summary}`));
+    scope.public.purpose === "agent_work" && kind === "unresolved_targets";
   // Audit before stopping when possible; a successor inspects matching
   // unaudited predecessor writes if this required audit fails.
   if (scope.public.purpose === "account_sync")
@@ -735,16 +729,24 @@ async function stopRunForReviewOnce(
       !(await staleRunStillEligible(tx, runId, input.staleBefore))
     )
       return { findingId: null };
-    const finding = await publishRunFinding(tx, {
-      runId: runId,
-      ledgerPartyId: scope.ledgerPartyId,
-      entityKind: cohort ? "ledgerParty" : "run",
-      entityId: cohort ? scope.ledgerPartyId : runId,
-      kind: cohort ? "unresolved_targets" : kind,
-      summary,
-      proposedFix: null,
-      evidenceFingerprint: fingerprint,
-    });
+    const finding = cohort
+      ? await publishCohortWait(
+          databaseForTransaction(tx),
+          runId,
+          scope.ledgerPartyId,
+          summary,
+          "unsupported",
+        )
+      : await publishRunFinding(tx, {
+          runId: runId,
+          ledgerPartyId: scope.ledgerPartyId,
+          entityKind: "run",
+          entityId: runId,
+          kind,
+          summary,
+          proposedFix: null,
+          evidenceFingerprint: await sha256Hex(`${kind}:${summary}`),
+        });
     await tx
       .update(photoRunImage)
       .set({ state: "unresolved", outcome: null, updatedAt: new Date() })

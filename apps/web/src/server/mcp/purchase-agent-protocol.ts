@@ -269,23 +269,15 @@ export async function executePurchaseAgentMutation<T>(input: {
         run.purpose === "agent_work" &&
         run.party
       ) {
-        const cohort = await readOperation(database, {
-          runId: run.id,
-          operationId: "cohort",
-        });
-        if (!cohort) throw error;
-        const { publishRunFinding } =
+        const { publishCohortWait } =
           await import("~/server/domains/run/repo/run-finding");
-        await publishRunFinding(transactionDb, {
-          runId: run.id,
-          entityKind: "ledgerParty",
-          entityId: run.party,
-          ledgerPartyId: run.party,
-          evidenceFingerprint: cohort.inputFingerprint,
-          kind: "unresolved_targets",
-          summary: error.message,
-          proposedFix: null,
-        });
+        await publishCohortWait(
+          transactionDb,
+          run.id,
+          run.party,
+          error.message,
+          error.message,
+        );
         await failOperation(database, operationKey, error.message);
         return { refusal: error.message };
       }

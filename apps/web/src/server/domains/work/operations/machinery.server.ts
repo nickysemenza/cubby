@@ -200,14 +200,22 @@ async function decideForRecord(
           : await Promise.all([
               readMachinery(tx, viewer, input),
               needsYou(tx, {
-                ...(viewer.agentId?.startsWith("pi:") && {actor:"agent" as const}), cluster: answer.groupKey,
+                ...(viewer.agentId?.startsWith("pi:") && {
+                  actor: "agent" as const,
+                }),
+                cluster: answer.groupKey,
                 selected: [{ entity: input.entity, shortcode: input.id }],
                 limit: 1,
                 memberPartyId,
               }),
             ]).then(([record, page]) => [
               ...page.items.flatMap((item) => item.actions),
-              ...(record?.gaps.items.filter(gap => !viewer.agentId?.startsWith("pi:") || gap.actor === "agent").flatMap((gap) => gap.actions) ?? []),
+              ...(record?.gaps.items
+                .filter(
+                  (gap) =>
+                    !viewer.agentId?.startsWith("pi:") || gap.actor === "agent",
+                )
+                .flatMap((gap) => gap.actions) ?? []),
             ]);
       if (
         !offered.some(

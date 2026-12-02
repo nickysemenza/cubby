@@ -193,13 +193,14 @@ async function selectCohort(db: Database, scope: ReadScope) {
     );
   const held = new Set(leases.map((row) => row.code));
   const known = await getDb(db)
-    .select({ basis: runFinding.evidenceFingerprint })
-    .from(runFinding)
+    .select({ basis: runOperation.inputFingerprint })
+    .from(runOperation)
+    .innerJoin(run, eq(run.id, runOperation.runId))
     .where(
       and(
-        eq(runFinding.ledgerPartyId, scope.id),
-        eq(runFinding.entityKind, "ledgerParty"),
-        eq(runFinding.kind, "unresolved_targets"),
+        eq(run.ledgerPartyId, scope.id),
+        eq(runOperation.kind, "agent_work_cohort"),
+        sql`${runOperation.result} ? 'findingId'`,
       ),
     );
   const reported = new Set(known.map((row) => row.basis));
@@ -222,7 +223,21 @@ async function selectCohort(db: Database, scope: ReadScope) {
     }
     if (!available.size) continue;
     const cohort = [...available].slice(0, 20);
-    const basis = await sha256Hex(JSON.stringify([group.cause, cohort]));
+    const [change] = await getDb(db)
+      .select({ id: auditLog.id })
+      .from(entityIdentity)
+      .innerJoin(auditLog, eq(auditLog.entityId, entityIdentity.id))
+      .where(
+        inArray(
+          entityIdentity.shortcode,
+          cohort.map(([code]) => code),
+        ),
+      )
+      .orderBy(desc(auditLog.createdAt), desc(auditLog.id))
+      .limit(1);
+    const basis = await sha256Hex(
+      JSON.stringify([group.cause, cohort, change?.id]),
+    );
     if (reported.has(basis)) continue;
     const count = held.size ? available.size : group.count;
     if (!best || count > best.count)
