@@ -526,6 +526,59 @@ describe("semantic search background tasks", () => {
     ).toBeUndefined();
   });
 
+  it("retires unavailable syncs, waits for visibility, and repairs a missing selected vector", async () => {
+    const product = await createProduct(
+      ctx.db,
+      makeProductInput({ name: "Synthetic vector recovery" }),
+      ctx.actor,
+    );
+    const ref = { entityKind: "product" as const, entityId: product.entityId };
+    const remote = fakeVectorStore();
+    const port = fakeEmbeddingPort([], remote);
+    await markEmbeddingFixture(ctx.db, [ref]);
+    await advanceEmbeddingFixture(ctx.db, { ...port, configured: () => false });
+    expect(await embeddingWorkFor(ctx.db, [ref.entityId])).toHaveLength(0);
+
+    let visible = false;
+    const delayed: VectorStorePort = {
+      ...remote,
+      getByIds: async (ids) => (visible ? remote.getByIds(ids) : []),
+    };
+    await markEmbeddingFixture(ctx.db, [ref]);
+    await advanceEmbeddingFixture(ctx.db, { ...port, vectorStore: delayed });
+    const [waiting] = await embeddingWorkFor(ctx.db, [ref.entityId]);
+    expect(new Date(waiting?.readyAt ?? 0).getTime()).toBeGreaterThan(
+      Date.now(),
+    );
+    visible = true;
+    await advanceEmbeddingFixture(ctx.db, { ...port, vectorStore: delayed });
+    expect(await embeddingWorkFor(ctx.db, [ref.entityId])).toHaveLength(0);
+
+    remote.vectors.clear();
+    await markEmbeddingFixture(ctx.db, [ref]);
+    await advanceEmbeddingFixture(ctx.db, port);
+    expect(remote.vectors.size).toBe(1);
+    expect(await embeddingWorkFor(ctx.db, [ref.entityId])).toHaveLength(0);
+
+    const other = await createProduct(
+      ctx.db,
+      makeProductInput({ name: "Synthetic invisible vector" }),
+      ctx.actor,
+    );
+    const otherRef = {
+      entityKind: "product" as const,
+      entityId: other.entityId,
+    };
+    visible = false;
+    await markEmbeddingFixture(ctx.db, [otherRef]);
+    for (let check = 0; check < 13; check++)
+      await advanceEmbeddingFixture(ctx.db, { ...port, vectorStore: delayed });
+    const [failed] = await embeddingWorkFor(ctx.db, [otherRef.entityId]);
+    expect(failed?.lastError).toContain(
+      "did not become visible after 12 checks",
+    );
+  });
+
   it("coalesces duplicate source admissions into one refresh item each", async () => {
     const refs: SearchableEntityRef[] = [];
     for (let index = 0; index < 10; index++) {

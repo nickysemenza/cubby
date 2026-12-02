@@ -2501,11 +2501,14 @@ A manual request joins an active cycle without resetting its cursor. A duplicate
 for the shared claim.
 Pass errors schedule a retry without blocking purchase dispatch reconciliation. Search
 publication uses a sorted upsert, retires missing documents in the same transaction, and re-marks
-a revision-keyed `vectorize.sync` Pass only for changed embeddable documents. Each revision
-uses an embedding Ask, so repeated admission reuses its Answer. `EntityEmbedding` keeps source
+a revision-keyed `vectorize.sync` Pass for an embeddable document when its selected artifact does
+not match its semantic text and current provider, model and dimensions. Missing bindings skip
+automatic admission, while explicit indexing can request a refresh. Each revision uses an embedding
+Ask, so repeated admission reuses its Answer. `EntityEmbedding` keeps source
 text, vector identity and upload, visibility and deletion receipts; the kernel owns scheduling,
 claims and retry state. Selection checks the current source revision and visible payload before
-semantic search or Related records can use the vector.
+semantic search or Related records can use the vector. Submitted uploads receive bounded timed
+visibility checks; a missing selected vector is uploaded again.
 Recipe invalidation only marks totals stale; USDA release activation, selected image descriptions,
 explicit search repair and image-search backfill converge through the same pass (backfill reports
 zero publications until the pass writes output).
