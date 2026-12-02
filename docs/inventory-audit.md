@@ -95,7 +95,7 @@ labelled separately from finishing the bin.
 
 Implementation and focused coverage live in the inventory service/repository
 and `tests/e2e/native-fieldwork-api.spec.ts`; the
-[journey coverage map](agents/core-journey-e2e.md) owns remaining client gaps.
+[journey coverage map](agents/validation-tests.md#local-input-first-journey-checks) owns remaining client gaps.
 
 ## 4. Web scope
 
