@@ -600,29 +600,31 @@ export function UnifiedCalendar({
               ]}
             />
           )}
-          <Row align="center" gap="xs" wrap className="ml-auto">
+          <Row align="center" gap="xs" className="ml-auto">
             {filterBar}
             <PeriodActions render={periodActions} range={activePeriod} />
-            <Picker
-              mode="choose"
-              label="Calendar period"
-              options={
-                lockedKinds
-                  ? GRID_PERIOD_OPTIONS
-                  : isMobile
-                    ? PERIOD_OPTIONS.filter(
-                        (option) => !isLongCalendarPeriod(option.value),
-                      )
-                    : PERIOD_OPTIONS
-              }
-              value={period}
-              onValueChange={(v) => {
-                const next = PERIOD_OPTIONS.find(
-                  (option) => option.value === v,
-                );
-                if (next) onPeriodChange(next.value);
-              }}
-            />
+            <div className="w-28 shrink-0">
+              <Picker
+                mode="choose"
+                label="Calendar period"
+                options={
+                  lockedKinds
+                    ? GRID_PERIOD_OPTIONS
+                    : isMobile
+                      ? PERIOD_OPTIONS.filter(
+                          (option) => !isLongCalendarPeriod(option.value),
+                        )
+                      : PERIOD_OPTIONS
+                }
+                value={period}
+                onValueChange={(v) => {
+                  const next = PERIOD_OPTIONS.find(
+                    (option) => option.value === v,
+                  );
+                  if (next) onPeriodChange(next.value);
+                }}
+              />
+            </div>
           </Row>
         </Row>
 

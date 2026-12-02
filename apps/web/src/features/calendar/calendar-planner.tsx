@@ -35,7 +35,7 @@ const COMPACT_RAILS = 3;
 // The fixed columns (rails, weekday, day, bar, amount and their gaps) and the
 // width of an average 11px name character.
 const FIXED_COLUMNS_PX = 178;
-const NAME_CHAR_PX = 6.1;
+const NAME_CHAR_PX = 5.7;
 /** Below this a column drops its names and keeps the figures. */
 const COMPACT_COLUMN_PX = 220;
 
@@ -219,9 +219,11 @@ function plannerLayout({
 function fitNames(items: readonly CalendarItem[], budget: number) {
   const names: string[] = [];
   let used = 0;
-  for (const item of items) {
+  for (const [index, item] of items.entries()) {
     const name = isPlanned(item) ? `${item.title}, planned` : item.title;
-    if (names.length && used + name.length + 3 > budget) break;
+    // Room for the " +N" that follows when names remain after this one.
+    const suffix = index < items.length - 1 ? 4 : 0;
+    if (names.length && used + name.length + suffix > budget) break;
     names.push(name);
     used += name.length + 3;
   }
@@ -284,7 +286,6 @@ export function CalendarPlanner({
   const triggerPrefix = useId();
   const triggerId = (key: string) => `${triggerPrefix}${key}`;
   const buttons = useRef(new Map<string, HTMLElement>());
-  const inspecting = useRef(false);
   const [focusedDay, setFocusedDay] = useState<string>();
   const firstDay = layout.dayKeys[0] ?? start;
   const lastDay = layout.dayKeys.at(-1) ?? start;
@@ -419,10 +420,7 @@ export function CalendarPlanner({
                 tabIndex={day.key === tabDay ? 0 : -1}
                 onFocus={() => setFocusedDay(day.key)}
                 onKeyDown={(event) => move(day.key, event, row)}
-                onClick={() => {
-                  inspecting.current = false;
-                  onDayChange(day.key);
-                }}
+                onClick={() => onDayChange(day.key)}
                 aria-label={`${label}, ${day.count} events`}
                 aria-current={day.key === today ? "date" : undefined}
                 className={cn(
@@ -481,11 +479,14 @@ export function CalendarPlanner({
                   )}
                 </span>
                 {!compact && (
-                  <span className="min-w-0 truncate">
-                    {names.join(" · ")}
+                  <span className="flex min-w-0 gap-1">
+                    {/* Only the first name can be clipped; the count stays. */}
+                    <span className="min-w-0 truncate">
+                      {names.join(" · ")}
+                    </span>
                     {rest > 0 && (
-                      <span className="text-muted-foreground">
-                        {names.length ? " " : ""}+{rest}
+                      <span className="shrink-0 text-muted-foreground">
+                        +{rest}
                       </span>
                     )}
                   </span>
@@ -499,8 +500,14 @@ export function CalendarPlanner({
         handle={dayPopover}
         open={Boolean(openDay)}
         triggerId={openDay ? triggerId(openDay) : null}
-        onOpenChange={(open) => {
-          if (!open) onDayChange(undefined);
+        onOpenChange={(open, details) => {
+          if (open) return;
+          const key = openDay;
+          onDayChange(undefined);
+          // The content unmounts with the selection, so Escape hands focus
+          // back to the day itself; other closes leave focus where it went.
+          if (key && details.reason === "escape-key")
+            buttons.current.get(key)?.focus();
         }}
       >
         {openDay && (
@@ -508,11 +515,7 @@ export function CalendarPlanner({
             align="start"
             side="right"
             className="max-h-[min(28rem,80dvh)] w-96 overflow-y-auto"
-            finalFocus={() =>
-              inspecting.current
-                ? false
-                : (buttons.current.get(openDay) ?? false)
-            }
+            finalFocus={false}
           >
             <PopoverHeader>
               <PopoverTitle>
@@ -541,7 +544,6 @@ export function CalendarPlanner({
                   type="button"
                   className={calendarDayLineClassName}
                   onClick={() => {
-                    inspecting.current = true;
                     onDayChange(undefined);
                     onInspect(item);
                   }}
