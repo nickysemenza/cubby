@@ -61,9 +61,7 @@ test("wardrobe lists only the owner's entries and follows explicit ownership edi
   await page
     .getByRole("button", { name: "Let Cubby decide", exact: true })
     .click();
-  await page
-    .getByRole("button", { name: "How owner is determined", exact: true })
-    .click();
+  // The fact row stays mounted, so the explanation stays open on its result.
   await expect(
     page.getByText("Cubby decides this", { exact: true }),
   ).toBeVisible();
