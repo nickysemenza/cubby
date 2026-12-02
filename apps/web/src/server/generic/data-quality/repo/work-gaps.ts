@@ -7,7 +7,7 @@ import { sql } from "drizzle-orm";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import type { RepositoryQueryClient } from "~/server/db/repository-access.boundary";
 
-type WorkQualityKind = "email" | "product";
+type WorkQualityKind = "email" | "product" | "expense";
 
 export const qualityWorkGaps = (
   kind: WorkQualityKind,
@@ -15,7 +15,7 @@ export const qualityWorkGaps = (
 ): KernelGap[] => {
   const view = workQueueGapViews.find((view) => view.entity === kind)!;
   const agent =
-    kind === "product" ||
+    kind !== "email" ||
     checks.email_relevance_undecided === "gap" ||
     checks.email_original_missing === "gap";
   return workQueueGapChecks(view).flatMap((check) =>

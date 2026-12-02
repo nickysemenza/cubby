@@ -58,7 +58,7 @@ export async function readRecordGaps(
   const listed = queue.items.flatMap((row) =>
     row.entity && row.id ? [{ ...row, entity: row.entity, id: row.id }] : [],
   );
-  // Email and Product gaps come from their owners. Recheck other scored
+  // Published quality gaps come from their owners. Recheck other scored
   // records against current evidence before offering their checks.
   const { liveFailingChecks } =
     await import("~/server/generic/data-quality/repo/stored");
@@ -69,6 +69,7 @@ export async function readRecordGaps(
         (row) =>
           row.entity !== "email" &&
           row.entity !== "product" &&
+          row.entity !== "expense" &&
           row.gaps.length > 0,
       )
       .map((row) => ({ entity: row.entity, shortcode: row.id })),

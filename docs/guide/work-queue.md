@@ -48,7 +48,9 @@ The browser `/work/queue` opens on Summary. Each cause counts its own visible
 records. A cause is a source or reconciler, gap kind and work class. The
 overlapping total sums cause counts, so one record can contribute to several
 causes. Load more causes continues the summary. Coverage notices identify
-causes whose counts are unavailable or whose inputs remain unpublished.
+causes whose counts are unavailable or whose inputs remain unpublished. Both
+MCP and web admit shared kernel work and kernel work owned solely by the
+signed-in member before counting or paging the cause.
 Partial reads omit the overlapping total.
 
 Pivot compares Cause × Type using counts. Select a cause or pivot cell to

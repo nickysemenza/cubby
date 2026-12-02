@@ -1,7 +1,8 @@
-import type { Entity } from "@cubby/schemas/entity";
+import { entitySchema, type Entity } from "@cubby/schemas/entity";
 import { gapWorkClass } from "@cubby/schemas/kernel/stage";
+import { ledgerPartyKind } from "@cubby/schemas/ledger-party";
 import { workExecutor } from "@cubby/schemas/work-queue";
-import { sql, type SQL } from "drizzle-orm";
+import { and, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import type { Database } from "~/server/db/database";
@@ -15,10 +16,11 @@ import {
   run,
 } from "~/server/db/schema";
 import { financialTransactionWorkFacts } from "~/server/domains/financial-transaction/repo/work-facts";
-import { workAcceptedOrderOwners } from "~/server/domains/purchase/repo/work-owners";
+import { workAcceptedOrderOwnersFor } from "~/server/domains/purchase/repo/work-owners";
 import { workRecordAuthority } from "~/server/domains/work/repo/record-owners";
 import {
   selectWorkCandidates,
+  type WorkCte,
   type WorkScope,
   type WorkSource,
 } from "~/server/generic/work-queue/repo/work-source";
@@ -115,8 +117,32 @@ export const kernelGapWorkSource = (
     const workClass = sql`kernel_gap.gap->>'workClass'`;
     const gapIsWaiting = sql`(${workClass}) = ${gapWorkClass.enum.evidence_wait}`;
     const facts = workRecordFacts(entity, id);
+    const kernelRecords: WorkCte = {
+      name: "kernel_work_records",
+      sql: records,
+    };
+    const party = sql`${scope.memberPartyId ?? null}::uuid`;
+    const { owners, shared } = workRecordAuthority(entity, id);
+    // Admit the canonical subject before it can affect the count or cursor.
+    // Every visible private record then has the same sole owner.
+    const visible = sql`CASE WHEN ${shared} THEN true
+      WHEN NOT EXISTS (
+        SELECT FROM "LedgerParty" member
+        WHERE member.id = ${party} AND member.kind = ${ledgerPartyKind.enum.member}
+          AND ${notDeleted("member")}
+      ) THEN false
+      ELSE ${party} = ANY(authority.owners) AND NOT EXISTS (
+        SELECT FROM unnest(authority.owners) owner WHERE owner IS DISTINCT FROM ${party}
+      ) END`;
+    const acceptedOwners = workAcceptedOrderOwnersFor(sql`
+      SELECT k.id FROM kernel_work_records k WHERE k.entity = ${entitySchema.enum.purchase}
+      UNION ALL
+      SELECT e."purchaseId" FROM kernel_work_records k
+      JOIN "Expense" e ON e.id = k.id AND ${notDeleted("e")}
+      WHERE k.entity = ${entitySchema.enum.expense}
+    `);
     return {
-      ctes: [workAcceptedOrderOwners],
+      ctes: [kernelRecords, acceptedOwners],
       query: selectWorkCandidates(
         db,
         { id: "kernel-gap", family: "reconciliation", executor: "dynamic" },
@@ -128,7 +154,8 @@ export const kernelGapWorkSource = (
           reason: sql`kernel_gap."firstGap"`,
           reasonKeys: sql`ARRAY[CASE WHEN ${gapIsWaiting} THEN ${waiting} ELSE ${agent} END]`,
           executor: sql`CASE WHEN ${gapIsWaiting} THEN ${workExecutor.enum.external} ELSE ${workExecutor.enum.agent} END`,
-          ...workRecordAuthority(entity, id),
+          owners: sql`CASE WHEN ${shared} THEN ARRAY[]::uuid[] ELSE ARRAY[${party}] END`,
+          shared,
           ...facts,
           date: sql`coalesce(${facts.date}, ${householdDaySql(sql`kernel_gap.since::timestamp`)})`,
           cause: sql`jsonb_build_object(
@@ -136,9 +163,19 @@ export const kernelGapWorkSource = (
           'workClass', ${workClass}, 'holdKind', NULL, 'since', kernel_gap.since
         )`,
         },
-      ).from(sql`(${records}) kernel_gap`)
-        .where(sql`NOT (kernel_gap."scopeKind" = 'emailState'
-          AND kernel_gap.gap->>'cohort' IS NOT DISTINCT FROM 'email:import-gap')`),
+      )
+        .from(sql`kernel_work_records kernel_gap`)
+        .crossJoinLateral(sql`(
+          SELECT CASE WHEN ${shared} THEN ARRAY[]::uuid[] ELSE ${owners} END AS owners
+          OFFSET 0
+        ) authority`)
+        .where(
+          and(
+            visible,
+            sql`NOT (kernel_gap."scopeKind" = 'emailState'
+          AND kernel_gap.gap->>'cohort' IS NOT DISTINCT FROM 'email:import-gap')`,
+          ),
+        ),
     };
   },
 });

@@ -1,7 +1,9 @@
 import { buildActorContext, systemActor } from "@cubby/schemas/context";
 import { backgroundWork } from "@cubby/schemas/kernel/background-work";
-import { needsYouPage } from "@cubby/schemas/kernel/work";
+import { needsYouPage, recordGapsPage } from "@cubby/schemas/kernel/work";
 import { testUserId } from "@cubby/schemas/testing";
+import { workCauseQueueOutput } from "@cubby/schemas/work-queue";
+import { AjvJsonSchemaValidator } from "@modelcontextprotocol/client/validators/ajv";
 import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
@@ -21,10 +23,12 @@ import {
 import { run } from "~/server/db/schema";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";
+import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
 import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
 import { createMcpServer } from "~/server/mcp/server";
-import { callMcpTool } from "~/server/testing/mcp-test-utils";
+import { loadOperationHandler } from "~/server/operation-runtime/operation-handlers.server";
+import { callMcpTool, listMcpTools } from "~/server/testing/mcp-test-utils";
 import {
   createProductIdentityFixture,
   makeProductInput,
@@ -156,6 +160,184 @@ describe("machinery.needsYou MCP read", () => {
       },
     );
     expect(result.isError ? result.content : null).toBeNull();
+  });
+});
+
+describe("Agent work authority", () => {
+  const ctx = withTestDb("mcp");
+
+  it("counts and seeks only visible kernel work through MCP and web", async () => {
+    const otherUserId = testUserId("synthetic-agent-other-member");
+    await getDb(ctx.db).insert(user).values({
+      id: otherUserId,
+      name: "Synthetic second member",
+      email: "agent-work-other@example.test",
+      emailVerified: true,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic first member",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const other = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic private mailbox owner",
+      kind: "member",
+      userId: otherUserId,
+    });
+    const privateMail = await insertFieldsFixture(ctx.db, "email", {
+      ledgerPartyId: other.id,
+      mailboxId: "synthetic-agent-private-mail",
+      messageId: "synthetic-agent-private-message",
+      checksum: "synthetic-agent-private-checksum",
+      status: "excluded",
+      classification: "unrelated",
+      classificationVersion: "synthetic",
+    });
+    const shared = [];
+    for (const name of ["First", "Second", "Third", "Fourth"]) {
+      shared.push(
+        await createProductIdentityFixture(
+          ctx.db,
+          makeProductInput({ name: `Synthetic ${name} shared work` }),
+          ctx.actor,
+        ),
+      );
+    }
+    const scopes = [
+      ...shared.map(({ entityId }, index) => ({
+        key: `product:${entityId}`,
+        since: `2026-01-0${index * 2 + 1}T00:00:00.000Z`,
+      })),
+      { key: `email:${privateMail.id}`, since: "2026-01-06T00:00:00.000Z" },
+    ];
+    await getDb(ctx.db)
+      .insert(scopeState)
+      .values(
+        scopes.map(({ key, since }) => ({
+          scopeKind: "fields",
+          scopeKey: key,
+          version: 1,
+          rules: "synthetic-agent-gap",
+          stage: "waiting" as const,
+          gaps: [
+            {
+              kind: "decision" as const,
+              input: "Synthetic Agent work",
+              actor: "agent" as const,
+              workClass: "agent_work" as const,
+              since,
+              until: null,
+              inputHash: null,
+              actions: [],
+            },
+          ],
+        })),
+      );
+
+    const web = await loadOperationHandler("workQueue.queue");
+    const requestContext = requireActor(
+      createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
+    );
+    const catalog = await listMcpTools(createMcpServer(), requestContext);
+    const outputSchema = catalog.tools.find(
+      (tool) => tool.name === "machinery_read",
+    )?.outputSchema;
+    if (!outputSchema)
+      throw new Error("machinery_read has no published output schema");
+    const validateMcpPage = new AjvJsonSchemaValidator().getValidator(
+      outputSchema,
+    );
+    const causes = "kernel-gap/fields/decision/agent_work";
+    const entity = ["email", "product"] as const;
+    type Viewer = typeof otherUserId;
+    async function read(
+      viewer: Viewer,
+      via: "mcp" | "web",
+      cause?: string,
+      cursor?: string,
+    ) {
+      const request = requireActor(
+        createTestRequestContext(ctx.db, { auth: { userId: viewer } }),
+      );
+      if (via === "mcp") {
+        const response = await callMcpTool(
+          createMcpServer(),
+          "machinery_read",
+          {
+            action: "gaps",
+            entity,
+            order: "oldest",
+            pageSize: 1,
+            cause,
+            cursor,
+            resultDetail: "full",
+          },
+          request,
+          {},
+        );
+        if (response.isError) throw new Error("Synthetic MCP Work read failed");
+        const validation = validateMcpPage(response.structuredContent);
+        if (!validation.valid) throw new Error(validation.errorMessage);
+        const page = recordGapsPage.parse(response.structuredContent);
+        return { ...page, ids: page.items.map((row) => row.shortcode) };
+      }
+      const result = await web({
+        data: {
+          view: "agent",
+          entity,
+          order: "oldest",
+          limit: 1,
+          cause,
+          cursor,
+        },
+        request: {
+          principal: {
+            ...systemPrincipal(request),
+            channel: "browser",
+            credential: "cookie",
+          },
+          headers: new Headers(),
+          signal: new AbortController().signal,
+        },
+      });
+      if (!result.ok) throw new Error("Synthetic web Work read failed");
+      const page = workCauseQueueOutput.parse(result.data);
+      return { ...page, ids: page.items.map((row) => row.id) };
+    }
+
+    for (const via of ["mcp", "web"] as const) {
+      for (const [viewer, expected] of [
+        [ctx.actor.userId, shared.map((record) => record.id)],
+        [
+          otherUserId,
+          [
+            ...shared.slice(0, 3).map((record) => record.id),
+            privateMail.shortcode,
+            shared[3]?.id,
+          ],
+        ],
+      ] as const) {
+        let summaryCursor: string | undefined;
+        let count: number | null | undefined;
+        do {
+          const summary = await read(viewer, via, undefined, summaryCursor);
+          count ??= summary.causes.find((cause) => cause.key === causes)?.count;
+          summaryCursor = summary.nextCursor ?? undefined;
+        } while (summaryCursor);
+        expect(count).toBe(expected.length);
+
+        let cursor: string | undefined;
+        for (const id of expected) {
+          const page = await read(viewer, via, causes, cursor);
+          expect(page.partialReason).toBeUndefined();
+          expect(page.ids).toEqual([id]);
+          cursor = page.nextCursor ?? undefined;
+        }
+        expect(cursor).toBeUndefined();
+      }
+    }
   });
 });
 

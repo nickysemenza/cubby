@@ -68,18 +68,44 @@ export function rebuildDeclarations(): readonly EntityStoredDerivedDeclaration[]
   return ordered;
 }
 
+const workInputUnpublished = (
+  declaration: EntityStoredDerivedDeclaration,
+): SQL => {
+  switch (declaration.compute) {
+    case "product.price":
+      return sql`NOT EXISTS (
+        SELECT FROM "ProductReadSnapshot" p WHERE p."entityId" = source.id AND p."priceComputedAt" IS NOT NULL
+      )`;
+    case "product.conversionCoverage":
+      return sql`NOT EXISTS (
+        SELECT FROM "ProductConversionCoverage" p WHERE p."productId" = source.id
+      )`;
+    default:
+      return sql`NOT EXISTS (
+        SELECT FROM "QualitySnapshot" q WHERE q."entityId" = source.id AND q.kind = ${declaration.entity}
+      )`;
+  }
+};
+
 /** Enumerate one bounded page; the Pass owns attempts and position. */
 export async function enumerateSnapshotPage(
   db: Database,
   declaration: EntityStoredDerivedDeclaration,
   afterId: string | null,
   limit: number,
+  unpublishedSince?: string,
 ): Promise<string[]> {
   const result = await getDb(db).execute<{
     id: string;
   }>(sql`SELECT source.id FROM ${sql.identifier(declaration.table)} source
     JOIN "Entity" identity ON identity.id = source.id AND identity.kind = ${declaration.entity}
     WHERE ${notDeleted("identity")} ${afterId ? sql`AND source.id > ${afterId}::uuid` : sql``}
+    ${
+      unpublishedSince
+        ? sql`AND identity."createdAt" >= ${unpublishedSince}::timestamptz
+          AND identity."mergedIntoId" IS NULL AND ${workInputUnpublished(declaration)}`
+        : sql``
+    }
     ORDER BY source.id LIMIT ${limit}`);
   return result.rows.map((row) => row.id);
 }

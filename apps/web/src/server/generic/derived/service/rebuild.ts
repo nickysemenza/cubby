@@ -19,6 +19,7 @@ import {
 } from "~/server/generic/derived/repo/rebuild";
 import {
   snapshotCursor,
+  workInputPublishers,
   type SnapshotCursor,
 } from "~/server/generic/derived/repo/snapshot-state";
 import type { Claim, PassResult } from "~/server/kernel/api";
@@ -44,12 +45,24 @@ export async function rebuildSnapshotPage(
     (entry) => entry.target === cursor.target,
   );
   const index = Math.max(0, knownIndex);
-  const declaration = declarations[index];
-  if (!declaration) return { cursor, done: true };
+  const normal = declarations[index];
+  if (!normal) return { cursor, done: true };
+  // Search can span many claims. Publish inputs for records that arrived
+  // behind the facts and quality cursors before resuming search.
+  const catchUp =
+    normal.rebuildPhase === "search"
+      ? cursor.workInputCatchUp === undefined
+        ? { publisher: workInputPublishers[0], afterId: null }
+        : cursor.workInputCatchUp
+      : null;
+  const missingWorkInputs =
+    catchUp &&
+    declarations.find((entry) => entry.compute === catchUp.publisher);
+  const declaration = missingWorkInputs || normal;
   const attempted: SnapshotCursor = {
     ...cursor,
     afterId: knownIndex < 0 ? null : cursor.afterId,
-    target: declaration.target,
+    target: normal.target,
     cursorAttempts: cursor.cursorAttempts + 1,
     startedAt: cursor.startedAt ?? new Date().toISOString(),
     finishedAt: null,
@@ -80,19 +93,30 @@ export async function rebuildSnapshotPage(
   const ids = await enumerateSnapshotPage(
     db,
     declaration,
-    attempted.afterId,
+    missingWorkInputs ? (catchUp?.afterId ?? null) : attempted.afterId,
     limit,
+    missingWorkInputs ? (attempted.startedAt ?? undefined) : undefined,
   ).catch(async (error: unknown) => {
     if (databaseBudgetExpired(error)) await restorePreparationAttempt();
     throw error;
   });
   const last = ids.at(-1);
   const following = declarations[index + 1];
-  const next =
-    ids.length === limit && last
+  const next = missingWorkInputs
+    ? { target: normal.target, afterId: attempted.afterId }
+    : ids.length === limit && last
       ? { target: declaration.target, afterId: last }
       : following
         ? { target: following.target, afterId: null }
+        : null;
+  const nextPublisher = catchUp
+    ? workInputPublishers[workInputPublishers.indexOf(catchUp.publisher) + 1]
+    : undefined;
+  const nextWorkInput =
+    missingWorkInputs && catchUp && ids.length === limit && last
+      ? { ...catchUp, afterId: last }
+      : nextPublisher
+        ? { publisher: nextPublisher, afterId: null }
         : null;
   const advanced = (problem?: string): SnapshotCursor => {
     const now = new Date().toISOString();
@@ -101,6 +125,7 @@ export async function rebuildSnapshotPage(
       ...attempted,
       target: next?.target ?? null,
       afterId: next?.afterId ?? null,
+      ...(catchUp ? { workInputCatchUp: nextWorkInput } : {}),
       cursorAttempts: 0,
       pages: attempted.pages + 1,
       processedRecords: attempted.processedRecords + ids.length,

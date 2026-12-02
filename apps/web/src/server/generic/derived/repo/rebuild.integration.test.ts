@@ -1,3 +1,4 @@
+import { entitySchema } from "@cubby/schemas/entity";
 import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
@@ -225,6 +226,52 @@ describe("hourly deterministic snapshot Pass", () => {
       (await storedQuality(ctx.db, row.entityId))?.checks.product_brand,
     ).toBe("waived");
     expect((await readSnapshotState(ctx.db)).history).toHaveLength(2);
+  });
+
+  it("publishes missing Work inputs before continuing a paused search phase", async () => {
+    const [newProduct, alreadyPublished] = await products([
+      "Synthetic Product that arrived during the pass",
+      "Synthetic already assessed Product",
+    ]);
+    if (!newProduct || !alreadyPublished)
+      throw new Error("Missing synthetic Products");
+    await getDb(ctx.db).execute(sql`
+      INSERT INTO "QualitySnapshot" ("entityId", kind, "rulesVersion", checks, "computedAt")
+      VALUES (${alreadyPublished.entityId}, ${entitySchema.enum.product}, 1, '{"product_brand":"waived"}', '2026-09-02')
+    `);
+    const search = rebuildDeclarations().find(
+      (entry) => entry.rebuildPhase === "search",
+    );
+    if (!search) throw new Error("Missing search declaration");
+    const position = crypto.randomUUID();
+    await getDb(ctx.db)
+      .update(kernelPass)
+      .set({
+        cursor: {
+          target: search.target,
+          afterId: position,
+          startedAt: "2026-09-02T00:00:00.000Z",
+        },
+      })
+      .where(eq(kernelPass.name, DERIVED_SNAPSHOT_PASS));
+    const computes = {
+      ...stubbed(),
+      "quality.product": derivedComputes["quality.product"]!,
+    };
+    // Each claim covers one bounded catch-up page. The search cursor stays put.
+    for (let page = 0; page < 4; page++)
+      expect(await runSnapshotPage(ctx.db, computes)).toBe(true);
+    expect(await cursor()).toMatchObject({
+      target: search.target,
+      afterId: position,
+      workInputCatchUp: null,
+    });
+    expect(await storedQuality(ctx.db, newProduct.entityId)).toMatchObject({
+      checks: { product_brand: "gap" },
+    });
+    expect(
+      await storedQuality(ctx.db, alreadyPublished.entityId),
+    ).toMatchObject({ checks: { product_brand: "waived" } });
   });
 
   it("retries a dropped connection on the same cursor without counting a failure", async () => {
