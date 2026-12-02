@@ -2653,6 +2653,37 @@ describe("statement spending review and re-import", () => {
     expect(await sameActions()).toEqual([]);
     expect(await liveMoney()).toEqual(unbooked);
 
+    // The cohort's member-scoped reader must offer the split charge under its
+    // own cause even while other sources have incomplete coverage.
+    const { readRecordGaps } =
+      await import("~/server/domains/work/service/record-gaps");
+    const [bankAccount] = await getDb(ctx.db)
+      .select({ party: financialAccount.ledgerPartyId })
+      .from(financialAccount)
+      .where(eq(financialAccount.id, setup.account.entityId));
+    const read = (cause?: string, cursor?: string) =>
+      readRecordGaps(ctx.db, bankAccount!.party, {
+        entity: ["financialTransaction"],
+        order: "valuable",
+        limit: 1,
+        cause,
+        cursor,
+      });
+    let page = await read();
+    let cause = page.causes.find(
+      (item) => item.reconciler === "purchaseEvent" && item.count,
+    );
+    while (!cause && page.nextCursor) {
+      page = await read(undefined, page.nextCursor);
+      cause = page.causes.find(
+        (item) => item.reconciler === "purchaseEvent" && item.count,
+      );
+    }
+    expect(cause?.count).toBe(1);
+    expect((await read(cause!.key)).items).toMatchObject([
+      { shortcode: charge!.shortcode, reason: split!.gaps[0]!.input },
+    ]);
+
     const conflicting = split!.gaps[0]!.actions.filter(
       (action) => action.kind === "same",
     ).slice(0, 2);

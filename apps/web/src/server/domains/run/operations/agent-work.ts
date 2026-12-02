@@ -1,8 +1,8 @@
 import { buildActorContext } from "@cubby/schemas/context";
 import { entitySchema } from "@cubby/schemas/entity";
 import type { LedgerPartyId, UserId } from "@cubby/schemas/identifiers";
+import type { RecordGapsPage } from "@cubby/schemas/kernel/work";
 import { runStatus } from "@cubby/schemas/run-fields";
-import { workQueueInput, type WorkQueueInput } from "@cubby/schemas/work-queue";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { and, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 
@@ -17,20 +17,25 @@ import {
   runOperation,
   runFinding,
 } from "~/server/db/schema";
+import { withWorkStatementLimit } from "~/server/db/work-read-budget";
 import { findActivePurchaseAgentGrant } from "~/server/domains/run/repo/agent-auth";
 import { readAutomaticAiStop } from "~/server/domains/run/repo/automatic-ai-stop";
 import { startMemberSession } from "~/server/domains/run/repo/member-session";
 import { preparedImportWaitingSql } from "~/server/domains/run/repo/run-execution";
-import { readWorkQueue } from "~/server/domains/work/service/work-queue-read";
+import { readRecordGaps } from "~/server/domains/work/service/record-gaps";
 import { workRead } from "~/server/generic/work-queue/repo/work-read";
-import { householdWrite, needsYou } from "~/server/kernel/api";
+import { householdWrite } from "~/server/kernel/api";
 import { WorkDeferredError } from "~/server/kernel/work-errors";
 
 type ReadScope = { id: LedgerPartyId; userId: UserId };
 type Group = {
   cause: string;
   count: number;
-  records: (offset: number) => Promise<{ id: string; basis: string | null }[]>;
+  page: (cursor?: string) => Promise<{
+    records: { id: string; basis: string | null }[];
+    nextCursor: string | null;
+    partial?: boolean;
+  }>;
 };
 const waitingImport = preparedImportWaitingSql({
   id: sql`"Run".id`,
@@ -43,17 +48,6 @@ function retrySelection(): never {
     "Agent work selection needs a complete work read",
     quietHoursEnd(retry) ?? retry,
     "provider_capacity",
-  );
-}
-function partialRead(meta: {
-  incompleteSources?: readonly unknown[];
-  incompleteDiagnosticSources?: readonly unknown[];
-  incompleteProjectIds?: readonly unknown[];
-}) {
-  return Boolean(
-    meta.incompleteSources?.length ||
-    meta.incompleteProjectIds?.length ||
-    meta.incompleteDiagnosticSources?.length,
   );
 }
 async function lastCohort(db: Database, scope: ReadScope) {
@@ -85,31 +79,57 @@ async function lastCohort(db: Database, scope: ReadScope) {
 }
 async function selectCohort(db: Database, scope: ReadScope) {
   let incomplete = false;
-  const queue = async (input: WorkQueueInput) => {
-    const page = await workRead(
-      db,
-      (database) =>
-        readWorkQueue(database, {
-          input: workQueueInput.parse(input),
-          memberOnly: true,
-          memberPartyId: scope.id,
+  const page = (cause?: string, cursor?: string) =>
+    withWorkStatementLimit(6, () =>
+      workRead<RecordGapsPage>(
+        db,
+        (database) =>
+          readRecordGaps(database, scope.id, {
+            workClass: "agent_work",
+            order: "valuable",
+            limit: 100,
+            cause,
+            cursor,
+          }),
+        () => ({
+          causes: [],
+          items: [],
+          coverage: {},
+          nextCursor: null,
+          partialReason: "time_budget",
         }),
-      retrySelection,
+        !cause,
+      ),
     );
-    incomplete ||= partialRead(page.meta);
-    return page;
-  };
-  const summary = await queue({ view: "agent", pageSize: 0 });
-  const gaps = await workRead(
-    db,
-    (database) =>
-      needsYou(database, {
-        actor: "agent",
-        memberPartyId: scope.id,
-        summary: true,
-      }),
-    retrySelection,
-  );
+  const groups: Group[] = [];
+  let cursor: string | null = null;
+  do {
+    const summary: RecordGapsPage = await page(undefined, cursor ?? undefined);
+    incomplete ||= Boolean(summary.partialReason);
+    for (const cause of summary.causes) {
+      if (cause.count === null) {
+        incomplete = true;
+        continue;
+      }
+      if (cause.count > 0)
+        groups.push({
+          cause: cause.key,
+          count: cause.count,
+          page: async (after) => {
+            const result = await page(cause.key, after);
+            return {
+              records: result.items.map((row) => ({
+                id: row.shortcode,
+                basis: row.cause?.since ?? row.reason,
+              })),
+              nextCursor: result.nextCursor,
+              partial: Boolean(result.partialReason),
+            };
+          },
+        });
+    }
+    cursor = summary.nextCursor;
+  } while (cursor);
   const prepared = await getDb(db)
     .select({ id: run.shortcode, updated: run.updatedAt })
     .from(run)
@@ -123,58 +143,17 @@ async function selectCohort(db: Database, scope: ReadScope) {
       ),
     )
     .orderBy(run.startedAt, run.id);
-  const groups: Group[] = (summary.meta.summary?.cells ?? []).flatMap((cell) =>
-    cell.entity
-      ? [
-          {
-            cause: JSON.stringify([cell.entity, cell.reason]),
-            count: cell.count,
-            records: async (offset: number) =>
-              (
-                await queue({
-                  view: "agent",
-                  reason: [cell.reason],
-                  entity: cell.entity ? [cell.entity] : [],
-                  pageSize: 100,
-                  pageIndex: offset / 100,
-                })
-              ).items.flatMap((row) =>
-                row.id
-                  ? [{ id: row.id, basis: row.cause?.since ?? row.reason }]
-                  : [],
-              ),
-          },
-        ]
-      : [],
-  );
-  for (const group of gaps.groups ?? [])
-    groups.push({
-      cause: group.key,
-      count: group.count,
-      records: async (offset) =>
-        (
-          await workRead(
-            db,
-            (database) =>
-              needsYou(database, {
-                actor: "agent",
-                memberPartyId: scope.id,
-                cluster: group.key,
-                limit: 100,
-                offset,
-              }),
-            retrySelection,
-          )
-        ).items.map((item) => ({ id: item.shortcode, basis: item.since })),
-    });
   if (prepared.length)
     groups.push({
       cause: "Prepared file import",
       count: prepared.length,
-      records: async (offset) =>
-        prepared
-          .slice(offset, offset + 100)
-          .map((row) => ({ id: row.id, basis: row.updated.toISOString() })),
+      page: async () => ({
+        records: prepared.map((row) => ({
+          id: row.id,
+          basis: row.updated.toISOString(),
+        })),
+        nextCursor: null,
+      }),
     });
   // Claims are household-wide. The scheduler sees no other member's Run details.
   const leases = await getDb(db)
@@ -215,12 +194,19 @@ async function selectCohort(db: Database, scope: ReadScope) {
   )) {
     if (best && best.count >= group.count) break;
     const available = new Map<string, string | null>();
-    for (let offset = 0; offset < group.count; offset += 100) {
-      const rows = await group.records(offset);
-      for (const row of rows)
+    let after: string | null = null;
+    do {
+      const batch = await group.page(after ?? undefined);
+      if (batch.partial) {
+        incomplete = true;
+        available.clear();
+        break;
+      }
+      for (const row of batch.records)
         if (!held.has(row.id)) available.set(row.id, row.basis);
+      after = batch.nextCursor;
       if (!held.size && available.size >= 20) break;
-    }
+    } while (after);
     if (!available.size) continue;
     const cohort = [...available].slice(0, 20);
     const [change] = await getDb(db)
@@ -239,7 +225,7 @@ async function selectCohort(db: Database, scope: ReadScope) {
       JSON.stringify([group.cause, cohort, change?.id]),
     );
     if (reported.has(basis)) continue;
-    const count = held.size ? available.size : group.count;
+    const count = after ? group.count : available.size;
     if (!best || count > best.count)
       best = {
         records: cohort.map(([id]) => id),

@@ -311,7 +311,8 @@ async function decideForRecord(
       );
       const choice = input.decisions[0];
       if (pi && choice?.channel === "identity" && matches) {
-        const unique =
+        const ruledOut =
+          choice.kind === "distinct" &&
           matches.actions.filter(
             (action) =>
               action.channel === "identity" && action.field === choice.field,
@@ -320,7 +321,7 @@ async function decideForRecord(
           choice.field ?? "",
         )?.[1];
         if (
-          !unique &&
+          !ruledOut &&
           !(
             choice.kind === "same" &&
             purchase &&
