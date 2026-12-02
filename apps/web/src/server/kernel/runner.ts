@@ -157,8 +157,10 @@ export async function runKernel(
   return withWorkContext(async () => {
     const deadline = Date.now() + options.budgetMs;
     await stopUnregisteredWork(db, registry);
-    await expireAsks(db, registry);
-    let ran = await admitAutomaticPaidRetries(db, registry);
+    const retryCandidates = await expireAsks(db, registry);
+    let ran = retryCandidates
+      ? await admitAutomaticPaidRetries(db, registry)
+      : 0;
     while (Date.now() < deadline) {
       const scopes = await runScopeBatch(db, registry);
       const asks = await runQueuedAsks(db, registry, ASK_BATCH);

@@ -36,7 +36,10 @@ import {
   type RepositoryQueryClient,
 } from "~/server/db/repository-access.boundary";
 import { findPgError } from "~/server/errors/db-errors";
-import { storedContentRejection } from "~/server/kernel/ask-rejection";
+import {
+  askStuckSql,
+  storedContentRejection,
+} from "~/server/kernel/ask-rejection";
 import { PASS_ANSWER_WAKE_FLOOR_MS } from "~/server/kernel/pass-timing";
 import { isoText } from "~/server/kernel/sql-time";
 import {
@@ -81,7 +84,7 @@ import { wakeAfterCommit, wakeAtDeadline, wakeClaimRecovery } from "./wake";
 
 type Q = Pick<RepositoryQueryClient, "execute" | "insert" | "select">;
 
-/** The ask's call went out and its outcome is unknown; a member settles it. */
+/** The Ask's call went out and its outcome is unknown. */
 export class AskUnknownError extends Error {
   override name = "AskUnknownError";
   constructor(
@@ -95,7 +98,7 @@ export class AskUnknownError extends Error {
 export class AskAbandonedError extends Error {
   override name = "AskAbandonedError";
 }
-/** The ask spent its attempts; it stays queued and Stuck until a member retries it. */
+/** The Ask spent its attempts and now needs retry admission. */
 export class AskExhaustedError extends Error {
   override name = "AskExhaustedError";
 }
@@ -969,7 +972,7 @@ export async function withAsk<I, O>(
     }
     if (row.state === "unknown" || (row.state === "sent" && row.lapsed))
       throw new AskUnknownError(
-        `The ${kind.feature} call for ${inputHash} went out and its outcome is unknown; it is not sent again automatically.`,
+        `The ${kind.feature} call for ${inputHash} went out and its outcome is unknown.`,
         inputHash,
       );
     if (row.state === "sent")
@@ -1208,21 +1211,32 @@ const LAPSED_SEND_ERROR = rawError(
 /**
  * Claim expiry for asks: a `sent` ask whose claim lapsed becomes `answered`
  * when its Answer committed, retries a pinned included route, or becomes
- * `unknown`. Its waiting scopes rerun.
+ * `unknown`. Its waiting scopes rerun. The existing expiry scan also tells
+ * the runner whether it should attempt to price a retry batch.
  */
 export async function expireAsks(
   db: Database,
   registry: KernelRegistry,
-): Promise<number> {
-  const lapsed = await repositoryQueries(db).execute<{
-    id: string;
-    inputHash: string;
-    feature: string;
-    promptVersion: string;
-  }>(sql`
-    SELECT id, "inputHash", feature, "promptVersion" FROM "Ask"
-    WHERE state = ${ASK.sent} AND "claimDeadline" <= now() AND "cancelledAt" IS NULL`);
-  for (const row of lapsed.rows) {
+): Promise<boolean> {
+  const [work] = (
+    await repositoryQueries(db).execute<{
+      lapsed: {
+        id: string;
+        inputHash: string;
+        feature: string;
+        promptVersion: string;
+      }[];
+      retryCandidates: boolean;
+    }>(sql`
+    SELECT coalesce((SELECT jsonb_agg(to_jsonb(lapsed)) FROM (
+      SELECT id, "inputHash", feature, "promptVersion" FROM "Ask"
+      WHERE state = ${ASK.sent} AND "claimDeadline" <= now() AND "cancelledAt" IS NULL
+    ) lapsed), '[]'::jsonb) AS lapsed,
+    EXISTS (SELECT FROM "Ask" a WHERE (${askStuckSql(sql`a`)})
+      AND a."includedRoute" IS NULL
+      AND NOT coalesce(a."claimDeadline" > now(), false)) AS "retryCandidates"`)
+  ).rows;
+  for (const row of work?.lapsed ?? []) {
     const kind = registry.asks.get(row.feature);
     if (!kind || kind.executeClaim) continue;
     const cached = await askResponseClaims.claim(row.inputHash);
@@ -1239,7 +1253,7 @@ export async function expireAsks(
     else if (cached.kind === "claimed")
       await askResponseClaims.release(row.inputHash, cached.token);
   }
-  return repositoryTransactionDatabase(db, async (tx) => {
+  const expired = await repositoryTransactionDatabase(db, async (tx) => {
     const q = repositoryQueries(tx);
     const result = await q.execute<{
       kind: string;
@@ -1281,8 +1295,9 @@ export async function expireAsks(
       ).count
     )
       await wakeAfterCommit(tx);
-    return new Set(result.rows.map((row) => row.id)).size;
+    return result.rows.length > 0;
   });
+  return expired || work?.retryCandidates === true;
 }
 
 /**
