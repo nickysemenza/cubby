@@ -423,14 +423,25 @@ export async function settleAskOutcome(
   const q = repositoryQueries(tx);
   const updated = await q.execute<{ id: string }>(
     outcome === "retry"
-      ? sql`UPDATE "Ask" SET state = ${ASK.queued}, attempts = 0, "cancelledAt" = NULL, "sentAt" = NULL, "includedRoute" = CASE WHEN ${!paidBatchAuthorized} THEN "includedRoute" END,
-            "claimToken" = NULL, "claimDeadline" = NULL, "waitCause" = NULL, "availableAt" = now(),
-            executor = CASE WHEN feature <> ALL(${textArrayParam(runnerAskKinds(registry).map((kind) => kind.feature))}) THEN executor END
+      ? sql`WITH previous AS MATERIALIZED (
+          SELECT id, "cancelledAt" FROM "Ask"
           WHERE "inputHash" = ANY(${textArrayParam(inputHashes)})
-            AND ((state = ${ASK.unknown} AND ("cancelledAt" IS NULL OR ${retry === "included"}) AND ${canRetryUnknown}) OR (state = ${ASK.queued}
-              AND ("cancelledAt" IS NOT NULL OR attempts >= "maxAttempts")))
+          FOR UPDATE
+        ), retried AS (
+          UPDATE "Ask" a SET state = ${ASK.queued}, attempts = 0, "cancelledAt" = NULL, "sentAt" = NULL,
+            "includedRoute" = CASE WHEN ${!paidBatchAuthorized} THEN a."includedRoute" END,
+            "claimToken" = NULL, "claimDeadline" = NULL, "waitCause" = NULL, "availableAt" = now(),
+            executor = CASE WHEN a.feature <> ALL(${textArrayParam(runnerAskKinds(registry).map((kind) => kind.feature))}) THEN a.executor END
+          FROM previous p WHERE a.id = p.id
+            AND ((state = ${ASK.unknown} AND (p."cancelledAt" IS NULL OR ${retry === "included"}) AND ${canRetryUnknown}) OR (state = ${ASK.queued}
+              AND (p."cancelledAt" IS NOT NULL OR attempts >= "maxAttempts")))
             AND NOT coalesce("claimDeadline" > now(), false)
-          RETURNING id`
+          RETURNING a.id, p."cancelledAt"
+        ), restored AS (
+          UPDATE "AskScope" s SET "cancelledAt" = NULL
+          FROM retried a WHERE s."askId" = a.id AND s."cancelledAt" = a."cancelledAt"
+        )
+        SELECT id FROM retried`
       : sql`UPDATE "Ask" SET "cancelledAt" = coalesce("cancelledAt", now()),
             "claimToken" = NULL, "claimDeadline" = NULL
           WHERE "inputHash" = ANY(${textArrayParam(inputHashes)}) AND state IN (${ASK.queued}, ${ASK.unknown})
@@ -450,6 +461,13 @@ export async function settleAskOutcome(
     reason: `ask:${outcome}`,
     routine: actor === "system",
   });
+  if (outcome === "abandoned") {
+    // Copy the Ask's timestamp so an explicit retry restores its waiters.
+    await q.execute(sql`
+      UPDATE "AskScope" s SET "cancelledAt" = a."cancelledAt"
+      FROM "Ask" a WHERE s."askId" = a.id AND s."cancelledAt" IS NULL
+        AND a.id = ANY(${uuidArrayParam(askIds)})`);
+  }
   if (passes || dirtied.count || outcome === "retry") await wakeAfterCommit(tx);
 }
 

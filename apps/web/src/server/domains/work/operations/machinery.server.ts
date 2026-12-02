@@ -30,6 +30,7 @@ import {
 } from "~/server/domains/work/service/work-queue-read";
 import { createAppError } from "~/server/errors/app-error";
 import { authoredFieldWriter } from "~/server/generic/machinery/repo/field-decisions";
+import { workRead } from "~/server/generic/work-queue/repo/work-read";
 import { buildCrudServices } from "~/server/http/request-context";
 import { ASK_BATCH_FIELD } from "~/server/kernel/ask-gap";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
@@ -593,45 +594,63 @@ async function decideCluster(
 
 export const machineryHandlers = implementOperationDomain(machineryContract, {
   backgroundWork: (context, input) =>
-    readBackgroundWork(context.db, context.actorContext, input),
+    workRead(context.db, (db) =>
+      readBackgroundWork(db, context.actorContext, input),
+    ),
   runNow: (context, input) =>
     runBackgroundWorkNow(context.db, context.actorContext, input.itemId),
-  needsYou: async (context, input) => {
-    const kernel = await import("~/server/kernel/api");
-    const memberPartyId = (await context.currentParty())?.id ?? null;
-    return kernel.needsYou(context.db, {
-      ...input,
-      memberPartyId,
-      additional:
-        input.actor === "agent"
-          ? (
-              await readMemberAgentEmailRecords(context.db, memberPartyId)
-            ).flatMap(({ entity, id, reason, since }) =>
-              since
-                ? [
-                    {
-                      entity,
-                      shortcode: id,
-                      firstGap: reason,
-                      since,
-                      reconciler: "email:import-gap",
-                      gapKind: "decision" as const,
-                      workClass: "agent_work" as const,
-                      holdKind: null,
-                    },
-                  ]
-                : [],
-            )
-          : input.actor === "evidence"
-            ? []
-            : await memberNeedsYouAdditional(context.db, memberPartyId),
-    });
-  },
-  gaps: async (context, input) =>
-    readRecordGaps(
+  needsYou: (context, input) =>
+    workRead(context.db, async () => {
+      const kernel = await import("~/server/kernel/api");
+      const memberPartyId = (await context.currentParty())?.id ?? null;
+      return kernel.needsYou(context.db, {
+        ...input,
+        memberPartyId,
+        additional:
+          input.actor === "agent"
+            ? (
+                await readMemberAgentEmailRecords(context.db, memberPartyId)
+              ).flatMap(({ entity, id, reason, since }) =>
+                since
+                  ? [
+                      {
+                        entity,
+                        shortcode: id,
+                        firstGap: reason,
+                        since,
+                        reconciler: "email:import-gap",
+                        gapKind: "decision" as const,
+                        workClass: "agent_work" as const,
+                        holdKind: null,
+                      },
+                    ]
+                  : [],
+              )
+            : input.actor === "evidence"
+              ? []
+              : await memberNeedsYouAdditional(context.db, memberPartyId),
+      });
+    }),
+  gaps: (context, input) =>
+    workRead<Awaited<ReturnType<typeof readRecordGaps>>>(
       context.db,
-      (await context.currentParty())?.id ?? null,
-      input,
+      async (db) =>
+        readRecordGaps(db, (await context.currentParty())?.id ?? null, input),
+      () => ({
+        totalCount: 0,
+        items: [],
+        coverage: {
+          incompleteSources: [
+            {
+              source: "work-read",
+              label: "Work",
+              count: null,
+              message: "The Work read timed out. Retry this page.",
+            },
+          ],
+        },
+        partialReason: "time_budget" as const,
+      }),
     ),
   runWork: async (context, input) => {
     const record = await recordOf(context.db, "run", input.runId);

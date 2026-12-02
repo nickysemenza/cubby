@@ -199,6 +199,9 @@ export const answer = pgTable(
   ],
 );
 
+export const openAskWorkWhere = (state: SQL, cancelledAt: SQL) => sql`
+  ${cancelledAt} IS NULL AND ${state} IN (${sqlEnumConstant(askState, "queued")}, ${sqlEnumConstant(askState, "sent")}, ${sqlEnumConstant(askState, "unknown")})`;
+
 /** One owed producer call per `inputHash`. */
 export const ask = pgTable(
   "Ask",
@@ -227,6 +230,9 @@ export const ask = pgTable(
     updatedAt: updatedAt(),
   },
   (table) => [
+    index("Ask_work_open_idx")
+      .on(table.state, table.availableAt, table.id)
+      .where(openAskWorkWhere(sql`${table.state}`, sql`${table.cancelledAt}`)),
     index("Ask_claim_idx").on(table.state, table.availableAt),
     index("Ask_sent_deadline_idx")
       .on(table.claimDeadline)
@@ -374,6 +380,9 @@ export const scopeDep = pgTable(
   ],
 );
 
+export const openScopeWorkWhere = (gaps: SQL, mergedIntoKey: SQL) =>
+  sql`${mergedIntoKey} IS NULL AND ${gaps} <> '[]'::jsonb`;
+
 /** The last outcome per scope; `stage` and `nextActor` are list-projection caches. */
 export const scopeState = pgTable(
   "ScopeState",
@@ -412,6 +421,11 @@ export const scopeState = pgTable(
       name: "ScopeState_pkey",
       columns: [table.scopeKind, table.scopeKey],
     }),
+    index("ScopeState_work_open_idx")
+      .on(table.scopeKind, table.scopeKey)
+      .where(
+        openScopeWorkWhere(sql`${table.gaps}`, sql`${table.mergedIntoKey}`),
+      ),
     index("ScopeState_stage_idx").on(table.stage, table.nextActor),
     // List rows probe gap containment per record (`memberActionScopes`); a
     // pending list would be rescanned by every probe.

@@ -2,6 +2,11 @@ import { fromPartial } from "@total-typescript/shoehorn";
 import type pg from "pg";
 import { describe, expect, it, vi } from "vitest";
 
+import {
+  acquireWithinReadBudget,
+  withWorkReadBudget,
+} from "~/server/db/work-read-budget";
+
 import * as tracing from "../observability/tracing";
 import { withDatabaseOperationMetrics } from "./db-observability";
 import {
@@ -45,6 +50,32 @@ describe("node-postgres tracing adapters", () => {
       reason: "DATABASE_CONNECTION_TIMEOUT",
     });
     expect(query).not.toHaveBeenCalled();
+  });
+
+  it("releases a database checkout delivered after the deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      const client = { release: vi.fn() };
+      const delayed = Promise.withResolvers<typeof client>();
+      await withWorkReadBudget(async () => {
+        const outcome = acquireWithinReadBudget(() => delayed.promise).catch(
+          (error: unknown) => error,
+        );
+
+        await vi.advanceTimersByTimeAsync(5600);
+        expect(await outcome).toEqual(
+          expect.objectContaining({
+            reason: "DATABASE_CONNECTION_TIMEOUT",
+            code: "SERVICE_UNAVAILABLE",
+          }),
+        );
+        delayed.resolve(client);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(client.release).toHaveBeenCalledOnce();
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("attributes queued queries to isolated callers through enrichment spans", async () => {

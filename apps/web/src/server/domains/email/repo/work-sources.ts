@@ -1,8 +1,5 @@
 import { emailFiltersSchema } from "@cubby/schemas/email";
-import {
-  emailLinkEvidenceKind,
-  emailImportOutcome,
-} from "@cubby/schemas/email-fields";
+import { emailLinkEvidenceKind } from "@cubby/schemas/email-fields";
 import {
   decisionActorKind,
   decisionChannel,
@@ -11,16 +8,20 @@ import {
   kernelGapKind,
   memberHoldKind,
 } from "@cubby/schemas/kernel/stage";
+import { emailStatus } from "@cubby/schemas/mailbox-research";
 import { runStatus } from "@cubby/schemas/run-fields";
 import { workExecutor } from "@cubby/schemas/work-queue";
-import { and, eq, sql } from "drizzle-orm";
+import { and, sql } from "drizzle-orm";
 
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { householdDaySql } from "~/server/db/helpers/query";
-import { emailReadSnapshot } from "~/server/db/read-snapshot-schema";
+import {
+  emailImportGapWhere,
+  emailReadSnapshot,
+} from "~/server/db/read-snapshot-schema";
 import { email } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { emailScaffold } from "~/server/domains/email/repo/email";
-import { emailSnapshotOutcomeSql } from "~/server/domains/email/repo/import-outcome";
 import {
   gapDeclaration,
   gapPublicationRead,
@@ -85,8 +86,8 @@ const unansweredPurchaseLinkQuestion = sql`(
       )
       AND NOT EXISTS (
         SELECT 1 FROM "RunOperation" newer
-        WHERE newer.kind = question.kind
-          AND newer.state = question.state
+        WHERE newer.kind = 'target_outcome' AND newer.state = ${sqlEnumConstant(runStatus, "completed")}
+          AND left(newer.result #>> '{target,entityId}',64) = "Email".id::text
           AND newer.result #>> '{target,entityId}' = "Email".id::text
           AND newer."completedAt" > question."completedAt"
       )
@@ -116,14 +117,14 @@ const unansweredPurchaseLinkQuestion = sql`(
       )
       AND NOT EXISTS (
         SELECT 1 FROM "RunOperation" newer
-        WHERE newer.kind = 'target_outcome'
+        WHERE newer.kind = 'target_outcome' AND newer.state = ${sqlEnumConstant(runStatus, "completed")}
+          AND left(newer.result #>> '{target,entityId}',64) = "Email".id::text
           AND newer.result #>> '{target,entityId}' = "Email".id::text
           AND newer."completedAt" > explicit_question.at
       )
   )
 )`;
 const { human, agent, automatic } = workExecutor.enum;
-const OUTCOME = emailImportOutcome.enum;
 
 /** A typed purchaser or Purchase-link question offers an identity decision. */
 const importGap: WorkSource = {
@@ -135,7 +136,6 @@ const importGap: WorkSource = {
   link: { kind: "record" },
   reasons: [{ key: "email:import-gap", label: "Unresolved mail import" }],
   candidates: async (db, scope) => {
-    const outcome = emailSnapshotOutcomeSql;
     const questionReason = sql`CASE
           WHEN ${currentDistinctChoice} AND NOT ${currentPurchaserChoice}
             THEN ${importGap.reasons[0]!.label}
@@ -166,7 +166,8 @@ const importGap: WorkSource = {
                   AND purchaser.at >= op."completedAt"
               )
               AND NOT EXISTS (SELECT 1 FROM "RunOperation" newer
-                WHERE newer.kind = op.kind
+                WHERE newer.kind = 'target_outcome' AND newer.state = ${sqlEnumConstant(runStatus, "completed")}
+                  AND left(newer.result #>> '{target,entityId}',64) = "Email".id::text
                   AND newer.result #>> '{target,entityId}' = "Email".id::text
                   AND newer."completedAt" > op."completedAt")
           ) THEN ${PURCHASER_QUESTION_REASON} || coalesce(lower(substring("Email".sender from '@([^>[:space:]]+)')), 'an unknown sender')
@@ -191,20 +192,24 @@ const importGap: WorkSource = {
         )`,
         reasonKeys: [importGap.id],
       })
-        .from(email)
-        .innerJoin(emailReadSnapshot, eq(emailReadSnapshot.entityId, email.id))
+        .from(sql`(
+          SELECT "entityId", "relationshipFactsComputedAt" FROM ${emailReadSnapshot}
+          WHERE ${emailImportGapWhere(sql`${emailReadSnapshot.relationshipFacts}`)} OFFSET 0
+        ) "EmailReadSnapshot"`)
+        .innerJoin(
+          sql`LATERAL (
+          SELECT id, shortcode, subject, checksum, sender, "ledgerPartyId", "receivedAt", "createdAt"
+          FROM ${email} WHERE ${email.id} = ${emailReadSnapshot.entityId}
+            AND ${email.status} = ${sqlEnumConstant(emailStatus, "unsettled")} AND ${notDeleted(email)}
+
+          OFFSET 0
+        ) "Email"`,
+          sql`true`,
+        )
         .crossJoinLateral(
           sql`(SELECT (${questionReason})::text AS reason OFFSET 0) mail_gap`,
         )
-        .where(
-          and(
-            // An unresolved outcome settles its Email `unsettled`.
-            eq(email.status, "unsettled"),
-            notDeleted(email),
-            sql`${outcome} IN (${OUTCOME.needs_research}, ${OUTCOME.needs_member})`,
-            recordScope(scope, sql`${email.shortcode}`),
-          ),
-        ),
+        .where(and(recordScope(scope, sql`${email.shortcode}`))),
     };
   },
 };
