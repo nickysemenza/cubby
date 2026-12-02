@@ -249,8 +249,9 @@ unknown capacity, and older partly paid Purchases whose priced remainder fits.
 A Member hold requires at least two exact remaining balances and relevant
 statement evidence, or conflicting authored matches. It preserves its age when the offered choices are unchanged.
 A single exact match without settlement proof goes to Agent work naming the
-missing proof. An otherwise proven exact match can wait for a posted statement
-or dated payment evidence. Possible split matches go to Agent work with the
+missing proof. An otherwise proven exact match can wait for a pending statement to post or
+for the order's payment date when retained evidence shows the Vendor supplies
+dated payments. Possible split matches go to Agent work with the
 Purchases ordered by date distance for research. Research ordering has no
 effect on the settlement proof. A possible copy of a nearby settled charge
 offers an exact Distinct Purchase decision.

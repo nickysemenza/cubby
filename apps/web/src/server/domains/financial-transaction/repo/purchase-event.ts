@@ -497,8 +497,12 @@ function statementHeadProof(
       : undefined,
   );
   if (heads.some((head) => !head)) return "conflicting";
-  return heads.every((head) => head?.providerStatus === "posted")
-    ? "posted"
+  if (heads.every((head) => head?.providerStatus === "posted")) return "posted";
+  return heads.every(
+    (head) =>
+      head?.providerStatus === "posted" || head?.providerStatus === "pending",
+  )
+    ? "pending"
     : "missing";
 }
 
@@ -704,14 +708,27 @@ function exactPurchaseEvidenceWait(
     keyedPurchase(input, c, charge, vendorId, purchaser, preview)?.id ===
     candidate.id;
   if (
-    statementHeadProof(input, charge) === "missing" &&
+    statementHeadProof(input, charge) === "pending" &&
     completesProof({ fact: "posted statement" })
   )
     return {
       input: "a posted bank statement confirming the charge",
       actor: sourceActor("the bank"),
     };
+  // Use retained evidence already in this candidate read, without scanning Vendor history.
+  const datedEvidenceFromVendor = input.payments.some(
+    (payment) =>
+      payment.chargedAt &&
+      input.purchases.some(
+        (purchase) =>
+          purchase.id === payment.purchaseId &&
+          purchase.id !== candidate.id &&
+          !purchase.deletedAt &&
+          purchase.vendorId === vendorId,
+      ),
+  );
   if (
+    datedEvidenceFromVendor &&
     input.payments.some(
       (payment) => payment.purchaseId === candidate.id && !payment.chargedAt,
     ) &&
@@ -784,7 +801,11 @@ function missingExactPurchaseProof(
         !account ||
         !paymentFitsAccount(payment, account, date)))
   )
-    missing.push("verified order and payment evidence");
+    missing.push(
+      payment && !payment.chargedAt
+        ? "the payment date"
+        : "the order and payment evidence",
+    );
   return (
     missing.join(", ") ||
     "the unique charge-to-Purchase match and its payment evidence"

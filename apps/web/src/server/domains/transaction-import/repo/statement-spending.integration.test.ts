@@ -2401,6 +2401,9 @@ describe("statement spending review and re-import", () => {
     "proven new order after a settled undated payment",
     "single exact Purchase missing a posted statement",
     "single exact Purchase missing a payment date",
+    "single exact Purchase at a Vendor without dated payments",
+    "manual charge with one exact Purchase",
+    "statusless CSV charge with one exact Purchase",
   ])("checks settlement against a %s", async (kind) => {
     const newOrder =
       kind === "proven new order after a settled undated payment";
@@ -2408,7 +2411,17 @@ describe("statement spending review and re-import", () => {
       kind === "single exact Purchase missing a posted statement";
     const missingPayment =
       kind === "single exact Purchase missing a payment date";
-    const proveOrder = newOrder || missingStatement || missingPayment;
+    const undatedVendor =
+      kind === "single exact Purchase at a Vendor without dated payments";
+    const manual = kind === "manual charge with one exact Purchase";
+    const csv = kind === "statusless CSV charge with one exact Purchase";
+    const proveOrder =
+      newOrder ||
+      missingStatement ||
+      missingPayment ||
+      undatedVendor ||
+      manual ||
+      csv;
     const amount = proveOrder ? 50 : 60;
     const setup = await fixture(
       null,
@@ -2417,14 +2430,14 @@ describe("statement spending review and re-import", () => {
       true,
       undefined,
       "posted",
-      missingStatement ? "pending" : proveOrder ? "posted" : null,
+      missingStatement ? "pending" : proveOrder && !csv ? "posted" : null,
     );
     const partial = kind === "older open remainder";
     const copy = kind === "fully settled bank copy";
     const code = await addSpending(
       setup,
-      copy ? "2026-04-27" : "2026-04-01",
-      partial ? 100 : newOrder ? 80 : amount,
+      copy ? "2026-04-27" : missingPayment ? "2026-04-30" : "2026-04-01",
+      partial ? 100 : newOrder ? 80 : missingPayment ? 25 : amount,
       partial ? [40] : copy ? [amount] : newOrder ? [30, 50] : [],
     );
     const payment = async (
@@ -2448,6 +2461,8 @@ describe("statement spending review and re-import", () => {
     let target = code;
     if (newOrder || kind === "undated payment")
       await payment(code, BigInt(amount * 100), null);
+    if (missingPayment)
+      await payment(code, 2500n, new Date("2026-04-30T19:00:00Z"));
     if (proveOrder) {
       if (newOrder)
         await payment(code, 3000n, new Date("2026-04-01T19:00:00Z"), 1);
@@ -2469,15 +2484,28 @@ describe("statement spending review and re-import", () => {
       await payment(
         target,
         5000n,
-        missingPayment ? null : new Date("2026-05-04T19:00:00Z"),
+        missingPayment || undatedVendor
+          ? null
+          : new Date("2026-05-04T19:00:00Z"),
       );
     }
     const before = await liveMoney();
     // The booked leg is a separate retained transaction, with no provider proof
     // tying it to the later copy or establishing that the two are distinct.
-    const applied = await applyKernelCharge(setup);
-    expect(applied.status).toBe(newOrder ? "applied" : "waiting");
-    const charge = await resolveForRead(ctx.db, applied.transactionId!);
+    const applied = manual ? null : await applyKernelCharge(setup);
+    expect(applied?.status ?? "manual").toBe(
+      manual ? "manual" : newOrder ? "applied" : "waiting",
+    );
+    const charge = manual
+      ? await seedBankTransaction(ctx.db, {
+          accountId: setup.account.entityId,
+          amount: 5000n,
+          postedDate: "2026-05-04",
+          status: "posted",
+          kind: "purchase",
+          merchant: "Synthetic Orchard",
+        })
+      : await resolveForRead(ctx.db, applied!.transactionId!);
     const [outcome] = await reconcileNow(
       ctx.db,
       [{ kind: "purchaseEvent", key: charge!.id }],
@@ -2485,7 +2513,13 @@ describe("statement spending review and re-import", () => {
     );
     const agentGap = expect.objectContaining({
       actor: "agent",
-      input: expect.stringContaining(code),
+      input: expect.stringContaining(
+        manual || csv
+          ? `matches Purchase ${target}; verify a matching posted statement head`
+          : undatedVendor
+            ? `matches Purchase ${target}; verify the payment date`
+            : code,
+      ),
       actions: expect.arrayContaining([
         expect.objectContaining({ channel: "identity", kind: "distinct" }),
       ]),
