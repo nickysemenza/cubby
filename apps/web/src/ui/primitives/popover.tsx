@@ -6,6 +6,7 @@ import { Popover as PopoverPrimitive } from "@base-ui/react/popover"
 import { cn } from "cn"
 import { popoverElevationClassName } from "~/ui/overlays/popover-elevation"
 import { CellSurfaceProvider } from "~/ui/data-table/cell-surface"
+import { Unfolded } from "~/ui/layout/disclosure";
 
 function Popover<Payload = unknown>({
   ...props
@@ -35,6 +36,7 @@ function PopoverContent({
   >) {
   return (
     <CellSurfaceProvider value="inline">
+    <Unfolded value={false}>
     <PopoverPrimitive.Portal keepMounted={keepMounted}>
       <PopoverPrimitive.Positioner
         anchor={anchor}
@@ -55,6 +57,7 @@ function PopoverContent({
         />
       </PopoverPrimitive.Positioner>
     </PopoverPrimitive.Portal>
+    </Unfolded>
     </CellSurfaceProvider>
   )
 }

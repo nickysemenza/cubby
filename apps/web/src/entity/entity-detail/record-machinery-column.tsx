@@ -23,6 +23,7 @@ import { auditLog } from "~/integrations/tanstack-query/generated/domains/auditL
 import { formatInstant, formatRelative } from "~/lib/date-format";
 import { useDisplayNow } from "~/ui/hooks/use-display-now";
 import { useHydrated } from "~/ui/hooks/use-hydrated";
+import { Unfolded } from "~/ui/layout/disclosure";
 import { type Fact, Facts, FactsDensityProvider } from "~/ui/records/facts";
 import { StateBadge } from "~/ui/records/state-badge";
 import { DateDisplay } from "~/ui/values/date-display";
@@ -256,35 +257,37 @@ export function RecordMachineryColumn<E extends GenericDetailEntity>({
     entityMetadata(queryClient, entity).descriptor.auditable ||
     detail.activityRelations.length > 0;
   return (
-    <div
-      data-machinery-column
-      className="grid min-w-0 divide-y divide-hairline-soft [&>*]:py-2.5 [&>*:first-child]:pt-0 [&>*:last-child]:pb-0"
-    >
-      <RecordMachinery
-        entity={entity}
-        id={record.id}
-        fallback={<DeclaredState entity={entity} record={record} />}
-        panel={false}
-      />
-      <RecordQualityChecks />
-      <RecordProvenance entity={entity} record={record} />
-      {timeline ? (
-        // A reserved band anchor: links, native handoffs and the Changed row
-        // open `#activity`, and the workspace's hash focus lands here.
-        <section
-          id="activity"
-          tabIndex={-1}
-          aria-labelledby={activityHeading}
-          className="grid min-w-0 gap-1.5 outline-none"
-        >
-          <h3 id={activityHeading} className={heading}>
-            Activity
-          </h3>
-          <DetailActivity entity={entity} id={record.id} />
-        </section>
-      ) : null}
-      <RecordMachineryPanel entity={entity} id={record.id} />
-    </div>
+    <Unfolded>
+      <div
+        data-machinery-column
+        className="grid min-w-0 divide-y divide-hairline-soft [&>*]:py-2.5 [&>*:first-child]:pt-0 [&>*:last-child]:pb-0"
+      >
+        <RecordMachinery
+          entity={entity}
+          id={record.id}
+          fallback={<DeclaredState entity={entity} record={record} />}
+          panel={false}
+        />
+        <RecordQualityChecks />
+        <RecordProvenance entity={entity} record={record} />
+        {timeline ? (
+          // A reserved band anchor: links, native handoffs and the Changed row
+          // open `#activity`, and the workspace's hash focus lands here.
+          <section
+            id="activity"
+            tabIndex={-1}
+            aria-labelledby={activityHeading}
+            className="grid min-w-0 gap-1.5 outline-none"
+          >
+            <h3 id={activityHeading} className={heading}>
+              Activity
+            </h3>
+            <DetailActivity entity={entity} id={record.id} />
+          </section>
+        ) : null}
+        <RecordMachineryPanel entity={entity} id={record.id} />
+      </div>
+    </Unfolded>
   );
 }
 

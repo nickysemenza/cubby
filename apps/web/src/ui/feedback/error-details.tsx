@@ -126,7 +126,7 @@ export function ErrorDetailsBody({ error }: { error: unknown }) {
 export function ErrorDetails({ error }: { error: unknown }) {
   if (!hasErrorDetails(error)) return null;
   return (
-    <Disclosure summary="Technical details" className="w-full text-xs">
+    <Disclosure trace summary="Technical details" className="w-full text-xs">
       <div className="max-h-[60dvh] overflow-y-auto border border-border bg-muted/50 p-3">
         <ErrorDetailsBody error={error} />
       </div>

@@ -204,9 +204,6 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
   await expect(
     page.getByRole("heading", { name: "Daily maintenance", exact: true }),
   ).toBeVisible();
-  await page
-    .getByRole("button", { name: "The maintenance pass, step by step" })
-    .click();
   await expect(
     page.getByText("Email original disposal", { exact: true }),
   ).toBeVisible();

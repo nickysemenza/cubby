@@ -908,7 +908,7 @@ export function RunPhotoBatch({ record }: { record: RunOut }) {
             </Section>
           ) : null}
           <Panel tone="default">
-            <Disclosure summary="Durable transcript">
+            <Disclosure trace summary="Durable transcript">
               <div className="pt-2">
                 <EntityReportSlot
                   slot="run.import-timeline"

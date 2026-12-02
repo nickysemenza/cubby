@@ -3231,8 +3231,10 @@ references. Distinct records with equal labels show their shortcodes; identity, 
 equality, controls deduplication. Named routes compose any number of logical steps; physical joins
 stay in `compileTraversal`, which checks liveness on intermediate records. Graph roots follow their
 manifest soft-delete capability (Emails and Runs have no deleted-at column). Graph edges and trails
-carry the shared relationship witness (key, label, named source, physical provenance); Via labels
-expand to the actual linked records. Retained tracking captures connect Shipments and Emails
+carry the shared relationship witness (key, label, named source, physical provenance); a path
+prints its actual linked records. A relation table prints a route every row shares once in its
+band's gutter ("via Purchases"), a direct link prints none, and only routes that differ by row
+take the "Connected through" column. Retained tracking captures connect Shipments and Emails
 independently of Email review or import status, without duplicate rows. Product purchase-project
 context follows `expenses → project`, so a sibling product on the same order cannot lend its project;
 multiple projects are reported together.
