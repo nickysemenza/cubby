@@ -5,7 +5,16 @@ import {
 } from "@cubby/shared/client-constants";
 import { sql, type SQL } from "drizzle-orm";
 
-import { admissionClockOffset } from "~/lib/household-date";
+import { admissionClockOffset, quietHoursEnd } from "~/lib/household-date";
+import { inExplicitDrain } from "~/server/kernel/context";
+
+/** Only a claimed explicit drain may admit fresh routine work at night. */
+export const workAdmissionQuietHoursEnd = () =>
+  inExplicitDrain() ? null : quietHoursEnd();
+
+/** Overnight claims within a drain must not promote retries into standing work. */
+export const drainAdmitsOvernight = () =>
+  inExplicitDrain() && quietHoursEnd() !== null;
 
 /** Kernel timestamps store UTC civil time. Use the statement clock even in a long transaction. */
 export function firstStartAtSql(free: SQL, automatic: SQL): SQL {

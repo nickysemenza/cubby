@@ -647,17 +647,29 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
       context.db,
       (db) =>
         withWorkStatementLimit(6, async () => {
+          const drain =
+            !input.groupKey && !context.actorContext.agentId?.startsWith("pi:")
+              ? await (
+                  await import("~/server/workflows/drain-pass")
+                ).readDrainProgress(db)
+              : undefined;
           try {
-            return await readBackgroundWork(db, context.actorContext, {
-              ...input,
-              summary: !input.groupKey,
-            });
+            const snapshot = await readBackgroundWork(
+              db,
+              context.actorContext,
+              {
+                ...input,
+                summary: !input.groupKey,
+              },
+            );
+            return drain === undefined ? snapshot : { ...snapshot, drain };
           } catch (error) {
             const partialReason =
               error instanceof Error ? workReadFailure(error) : null;
             if (!partialReason) throw error;
             return {
               observedAt: new Date().toISOString(),
+              ...(drain === undefined ? {} : { drain }),
               items: [],
               groups: [],
               nextRelevantAt: null,
@@ -670,6 +682,11 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
       undefined,
       true,
     ),
+  drainNow: async (context) => {
+    requireMemberControl(context.actorContext);
+    const { requestDrainNow } = await import("~/server/workflows/drain-pass");
+    return requestDrainNow(context.db);
+  },
   runNow: (context, input) =>
     runBackgroundWorkNow(context.db, context.actorContext, input.itemId),
   needsYou: (context, input) =>

@@ -27,6 +27,7 @@ import { startMemberSession } from "~/server/domains/run/repo/member-session";
 import { readRecordGaps } from "~/server/domains/work/service/record-gaps";
 import { workRead } from "~/server/generic/work-queue/repo/work-read";
 import { householdWrite } from "~/server/kernel/api";
+import { workAdmissionQuietHoursEnd } from "~/server/kernel/quiet-hours";
 
 type ReadScope = { id: LedgerPartyId; userId: UserId };
 type Group = {
@@ -241,7 +242,7 @@ async function selectCohort(
 }
 /** Return a daytime deadline only when admission still owes a read. */
 export async function admitAgentWork(db: Database) {
-  const morning = quietHoursEnd();
+  const morning = workAdmissionQuietHoursEnd();
   if (morning) return { reason: "Quiet hours", at: morning };
   if (await readAutomaticAiStop(db))
     return { reason: "Automatic AI work was stopped", at: null };
@@ -298,7 +299,7 @@ export async function admitAgentWork(db: Database) {
       const current = await lastCohort(tx, scope);
       if (
         current?.id !== previous?.id ||
-        quietHoursEnd() ||
+        workAdmissionQuietHoursEnd() ||
         (await readAutomaticAiStop(tx, true)) ||
         !(await findActivePurchaseAgentGrant(tx, scope.userId))
       )

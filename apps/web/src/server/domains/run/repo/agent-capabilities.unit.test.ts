@@ -10,6 +10,7 @@ it.each([
   ["ai.resume_automatic_work", {}],
   ["run.lifecycle", { controlAction: "run_now_paid" }],
   ["machinery.decide_cluster", { remember: true }],
+  ["machinery.drain_now", {}],
   ["machinery.decide", {}],
   ["purchase_import.mail_resolve", { disposition: { kind: "unrelated" } }],
   ["entity.merge", { entity: "ingredient" }],

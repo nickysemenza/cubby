@@ -21,7 +21,6 @@ import { sql, type SQL } from "drizzle-orm";
 
 import { describeErrorCauses } from "~/lib/error-diagnostics";
 import type { UnparsedError } from "~/lib/error-utils";
-import { quietHoursEnd } from "~/lib/household-date";
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import {
@@ -48,10 +47,15 @@ import {
   passRoutineSql,
   passRecoveryAt,
 } from "~/server/kernel/pass-timing";
-import { firstStartAtSql } from "~/server/kernel/quiet-hours";
+import {
+  drainAdmitsOvernight,
+  firstStartAtSql,
+  workAdmissionQuietHoursEnd,
+} from "~/server/kernel/quiet-hours";
 import { fromIso, isoText } from "~/server/kernel/sql-time";
 import { WorkSupersededError } from "~/server/kernel/work-errors";
 
+import { touchDrainWork, touchedDrainWork } from "./context";
 import type { AskKind, ClaimLimit, Pass, Reconciler } from "./define";
 import type { KernelRegistry } from "./registry";
 import { ASK, UNREGISTERED_ASK_KIND } from "./vocab";
@@ -380,7 +384,7 @@ const scopeEligibleAt = (d: SQL): SQL =>
   );
 
 const firstStartAllowed = (automatic: SQL) =>
-  quietHoursEnd() ? sql`NOT (${automatic})` : sql`true`;
+  workAdmissionQuietHoursEnd() ? sql`NOT (${automatic})` : sql`true`;
 
 /**
  * Asks of these features the background runner claims once free: queued,
@@ -456,8 +460,8 @@ export async function claimScopeBatch(
     conflicts: number;
     updatedAt: string;
     deadline: string;
-    routine: boolean;
     reason: string;
+    routine: boolean;
   }>(sql`
     WITH kinds (kind, lane, position) AS (VALUES ${order}),
     classes (routine) AS (VALUES (false), (true)),
@@ -488,12 +492,16 @@ export async function claimScopeBatch(
       SELECT * FROM picked_batch UNION ALL SELECT * FROM picked_retry
     )
     UPDATE "ScopeDirty" d SET "claimToken" = ${token}::uuid,
-      "admittedAt" = coalesce(d."admittedAt", now()),
+      "admittedAt" = CASE WHEN ${drainAdmitsOvernight()} THEN d."admittedAt"
+        ELSE coalesce(d."admittedAt", now()) END,
       "claimDeadline" = now() + ${leaseInterval(CLAIM_LEASE_MS)},
       "claimedSeq" = d.seq
     FROM picked WHERE d."scopeKind" = picked."scopeKind" AND d."scopeKey" = picked."scopeKey"
     RETURNING d."scopeKind", d."scopeKey", d.seq, d.attempts, d.conflicts, d.reason,
+      d."admittedAt" IS NULL AS routine,
       ${isoText(sql`d."updatedAt"`)} AS "updatedAt", ${isoText(sql`d."claimDeadline"`)} AS deadline`);
+  for (const row of result.rows)
+    touchDrainWork("scope", row.scopeKind, row.scopeKey);
   return result.rows.map((row) => ({
     kind: row.scopeKind,
     key: row.scopeKey,
@@ -504,7 +512,7 @@ export async function claimScopeBatch(
     dirtiedAt: fromIso(row.updatedAt) ?? new Date(),
     deadline: new Date(row.deadline),
     token,
-    routine: false,
+    routine: row.routine,
   }));
 }
 
@@ -561,7 +569,8 @@ async function parkPartition(
   limit?: ClaimLimit,
 ): Promise<boolean> {
   const result = await q.execute<{
-    parked: number;
+    name: string;
+    key: string;
   }>(sql`UPDATE ${sql.raw(`"${table}"`)} SET "claimPartition" = ${limit?.partition ?? null},
     "waitCause" = ${kernelWaitCause.enum.provider_capacity}, "availableAt" = now() + ${contentionBackoff(sql`${sql.identifier(table)}`)}, "updatedAt" = now()
     WHERE ${match} AND "cancelledAt" IS NULL AND "availableAt" <= now()
@@ -571,7 +580,9 @@ async function parkPartition(
         table === "Ask"
           ? sql`state = ${ASK.queued} AND ("claimToken" IS NULL OR "claimDeadline" <= now())`
           : sql`"doneAt" IS NULL AND ${passFreeAt(sql`"Pass"`)} <= now()`
-      } RETURNING 1 AS parked`);
+      } RETURNING ${table === "Ask" ? sql`''::text AS name, id::text AS key` : sql`name, key`}`);
+  for (const row of result.rows)
+    touchDrainWork(table === "Ask" ? "ask" : "pass", row.name, row.key);
   return result.rows.length > 0;
 }
 
@@ -728,6 +739,7 @@ export async function claimAsks(
       group.limit,
     );
     if (page[0]) await wakeClaimRecovery(page[0].deadline, db);
+    for (const row of page) touchDrainWork("ask", "", row.id);
     claimed.push(...page);
   }
   return claimed;
@@ -761,7 +773,8 @@ async function claimAskGroup(
       ORDER BY "availableAt", "createdAt" LIMIT ${limit}
       FOR UPDATE SKIP LOCKED
     )
-    UPDATE "Ask" a SET "admittedAt" = coalesce(a."admittedAt", now()), "claimToken" = gen_random_uuid(), "claimPartition" = ${partition?.partition ?? null},
+    UPDATE "Ask" a SET "admittedAt" = CASE WHEN ${drainAdmitsOvernight()} THEN a."admittedAt"
+      ELSE coalesce(a."admittedAt", now()) END, "claimToken" = gen_random_uuid(), "claimPartition" = ${partition?.partition ?? null},
       "claimDeadline" = now() + ${leaseInterval(CLAIM_LEASE_MS)}
     FROM picked WHERE a.id = picked.id
     RETURNING a.id, a."wakeVersion", a."inputHash", a.feature, a.input, a.attempts, a."claimToken" AS token, ${isoText(sql`a."claimDeadline"`)} AS deadline`);
@@ -941,7 +954,8 @@ async function claimPassGroup(
     UPDATE "Pass" p SET attempts = picked.spent,
       "transientFailures" = CASE WHEN picked.lapsed THEN 0 ELSE p."transientFailures" END,
       "lastError" = CASE WHEN picked.lapsed THEN ${rawError(new ClaimLapsedError())} ELSE p."lastError" END,
-      "admittedAt" = coalesce(p."admittedAt", now()),
+      "admittedAt" = CASE WHEN picked.routine AND ${drainAdmitsOvernight()} THEN p."admittedAt"
+        ELSE coalesce(p."admittedAt", now()) END,
       "claimToken" = CASE WHEN picked.spent < picked."maxAttempts" THEN ${token}::uuid END,
       "claimPartition" = ${pass.claimLimit?.partition ?? null},
       "claimDeadline" = CASE WHEN picked.spent < picked."maxAttempts" THEN now() + ${leaseInterval(CLAIM_LEASE_MS)} END
@@ -1136,4 +1150,48 @@ export async function releaseParkedProbes(
     admitted ||= result.rows.some((row) => row.admitted);
   }
   if (released) await wakeAfterCommit(db, { routine: !admitted });
+}
+
+/** Short waits on work visited by this drain. Routine work keeps its class. */
+export async function drainWorkState(
+  db: Database,
+  registry: KernelRegistry,
+  cap: boolean,
+) {
+  const names = [...registry.passes.values()]
+    .filter((pass) => !pass.separateFromDrain)
+    .map(({ name }) => name);
+  const features = runnerAskKinds(registry).map(({ feature }) => feature);
+  const scopes = scopeClaimOrder(registry).map(({ scope }) => scope);
+  const touched = touchedDrainWork();
+  const match = (kind: string, name: SQL, key: SQL) =>
+    cap
+      ? sql`true`
+      : sql`EXISTS (SELECT FROM touched t WHERE t.kind=${kind}
+      AND t.name=${name} AND t.key=${key})`;
+  const { rows } = await repositoryQueries(db).execute<{
+    at: string | null;
+    runnable: number;
+    pending: ReturnType<typeof touchedDrainWork>;
+  }>(sql`
+    WITH touched AS (SELECT * FROM jsonb_to_recordset(${JSON.stringify(touched)}::jsonb)
+      AS t(kind text,name text,key text)),
+    work AS (
+      SELECT ${passFreeAt(sql`p`)} AS at, ${"pass"}::text AS kind, p.name, p.key FROM "Pass" p
+      WHERE ${runnerPass(sql`p`, names)} AND ${match("pass", sql`p.name`, sql`p.key`)}
+      UNION ALL
+      SELECT ${coalesceAskAvailability(sql`a`)} , ${"ask"}::text, '', a.id::text FROM "Ask" a
+      WHERE ${runnerAsk(sql`a`, features)} AND ${match("ask", sql`''::text`, sql`a.id::text`)}
+      UNION ALL
+      SELECT ${freeAt(sql`d`)} , ${"scope"}::text, d."scopeKind", d."scopeKey" FROM "ScopeDirty" d
+      WHERE d.attempts < ${MAX_SCOPE_ATTEMPTS} AND d."scopeKind" = ANY(${textArrayParam(scopes)})
+        AND NOT ${allocationWaitsForSettlement(sql`d`, sql``)}
+        AND ${match("scope", sql`d."scopeKind"`, sql`d."scopeKey"`)}
+    )
+    SELECT ${isoText(sql`min(at) FILTER (WHERE at > now() AND at <= now() + interval '60 seconds')`)} AS at,
+      count(*) FILTER (WHERE at <= now())::int AS runnable,
+      coalesce(jsonb_agg(jsonb_build_object('kind', kind, 'name', name, 'key', key))
+        FILTER (WHERE at > now() AND at <= now() + interval '60 seconds'), '[]'::jsonb) AS pending
+    FROM work`);
+  return rows[0] ?? { at: null, runnable: 0, pending: [] };
 }

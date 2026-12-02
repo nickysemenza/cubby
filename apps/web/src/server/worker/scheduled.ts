@@ -1,6 +1,4 @@
-import { systemActor } from "@cubby/schemas/context";
 import { createLogger } from "@cubby/worker-tracing";
-import * as Sentry from "@sentry/cloudflare";
 
 import {
   householdDateTime,
@@ -11,7 +9,7 @@ import { TELEMETRY_SCHEMA_VERSION } from "~/lib/http-cache";
 import { withCfEnv } from "~/server/cf-env";
 import { db, withInvocationDb } from "~/server/db";
 import { isMaintenanceMode } from "~/server/http/maintenance";
-import { withInvocationTrace, withTrace } from "~/server/observability/tracing";
+import { withInvocationTrace } from "~/server/observability/tracing";
 import { CRON_SCHEDULES } from "~/server/worker-identity";
 
 import { forwardToPlaced } from "./placed";
@@ -75,66 +73,13 @@ async function runScheduledInvocation(
           }))
         )
           return;
-        await withInvocationDb(
+        const { waitingForEarlierPass } = await withInvocationDb(
           env.HYPERDRIVE_BACKGROUND.connectionString,
           async () => {
             const { startMailCheck } = await import("./mail-check");
-            await startMailCheck(db, key);
+            return startMailCheck(db, { day, scheduledKey: key });
           },
         );
-        let waitingForEarlierPass = false;
-        const daily = async () => {
-          // The cron only launches the pass; its steps drain each backlog
-          // page by page through the run.execute Pass, one active pass at a time.
-          await withInvocationDb(
-            env.HYPERDRIVE_BACKGROUND.connectionString,
-            async () => {
-              const [{ launchMaintenanceRun }, { recoverMissedWork }] =
-                await Promise.all([
-                  import("~/server/domains/maintenance/service/maintenance.service"),
-                  import("~/server/workflows/catch-up"),
-                ]);
-              const jobs = await Promise.allSettled([
-                withTrace(
-                  "cf.scheduled.job",
-                  async (span) => {
-                    const launched = await launchMaintenanceRun(
-                      db,
-                      systemActor(),
-                      { householdDate: day },
-                    );
-                    waitingForEarlierPass =
-                      launched.waitingForEarlierPass === true;
-                    span.setAttributes({
-                      "cubby.maintenance.run": launched.runId,
-                      "cubby.maintenance.existing": launched.existing,
-                    });
-                  },
-                  { "cubby.scheduled.job": "maintenance-run" },
-                ),
-                withTrace("cf.scheduled.job", () => recoverMissedWork(db), {
-                  "cubby.scheduled.job": "recover-missed-work",
-                }),
-              ]);
-              const failures = jobs.filter((job) => job.status === "rejected");
-              for (const job of failures) Sentry.captureException(job.reason);
-              if (failures.length)
-                throw new AggregateError(
-                  failures.map((job) => job.reason),
-                  "Daily maintenance failed",
-                );
-            },
-          );
-        };
-        // Catch up a missed morning at the evening mail check.
-        if (hour === 7 || !(await owner.lastMailCheck())?.startsWith(day))
-          await Sentry.withMonitor("daily-maintenance", daily, {
-            schedule: { type: "interval", value: 1, unit: "day" },
-            checkinMargin: 25 * 60,
-            maxRuntime: 30,
-            failureIssueThreshold: 1,
-            recoveryThreshold: 1,
-          });
         if (!waitingForEarlierPass) await owner.acknowledgeMailCheck(key);
       },
       {
