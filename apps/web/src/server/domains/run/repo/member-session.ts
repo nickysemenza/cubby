@@ -7,6 +7,7 @@ import { z } from "zod";
 
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
+import { piPublicationCheck } from "~/server/db/pi-write-context";
 import { entityIdentity, run, runOperation, runStep } from "~/server/db/schema";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import {
@@ -328,6 +329,12 @@ export async function heartbeatMemberSession(
         "MACHINERY_DECISION_NOT_OFFERED",
         "This session's assignments expired. Start a new session for current work.",
       );
+    await piPublicationCheck()?.(
+      [],
+      assignments.map(
+        (item) => z.object({ entityId: z.uuid() }).parse(item.result).entityId,
+      ),
+    );
     for (const item of assignments)
       await setOperationResult(
         q,

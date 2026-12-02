@@ -42,6 +42,7 @@ import { isEqual } from "es-toolkit";
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { piPublicationCheck } from "~/server/db/pi-write-context";
 import {
   expense,
   auditLog,
@@ -825,14 +826,24 @@ export async function resolveArrivedFindingsForPurchase(
     if (!everyLineReceived) return { resolved: 0 };
 
     const ids = openFindings.map((finding) => finding.id);
-    // Receiving is the member's act; each prompt records that member as its
-    // resolver and closes as the consequence.
+    await piPublicationCheck()?.(
+      [],
+      ids.map((id) => `finding:${id}`),
+    );
+    const automatic = actor.agentId?.startsWith("pi:") && actor.runId;
     for (const id of ids)
       await resolveRunFindingRow(tx, id, {
         verdict: "correct",
         intent: "apply",
-        actorUserId: actor.userId,
-        metadata: { kind: "arrival_received" },
+        actorUserId: automatic ? null : actor.userId,
+        ...(automatic && { authority: "automatic" as const }),
+        metadata: automatic
+          ? {
+              kind: "arrival_received",
+              runId: automatic,
+              agentId: actor.agentId!,
+            }
+          : { kind: "arrival_received" },
         status: "applied",
       });
     return { resolved: ids.length };

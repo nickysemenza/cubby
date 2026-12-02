@@ -209,6 +209,9 @@ export async function assertPiWriteScope(
       (action === "finance.converge" ||
         action === "finance.allocate_settlement" ||
         action === "entity.bulkUpdate" ||
+        action === "entity_graph.discover" ||
+        action === "activity.resolve_arrived_findings" ||
+        action === "run.member_session_heartbeat" ||
         action === "product_enrichment.propose_product_match" ||
         action === "ai.apply_finance_category_suggestion" ||
         action === "maintenance.clear_uncertain_write" ||
@@ -216,6 +219,9 @@ export async function assertPiWriteScope(
         action === "product_enrichment.verify_images")
     )
       bounded.add(action);
+    // The heartbeat writer counts the exact active assignments before renewing them.
+    if (action === "run.member_session_heartbeat" && !scriptTargets.size)
+      return;
     if (!bounded.has(action) || !scriptTargets.size)
       throw createAppError(
         "RUN_CONTROL_REFUSED",
@@ -275,12 +281,20 @@ export async function assertPiWriteScope(
       args,
       unchanged,
     );
-    if (dependencies.size) {
-      const { claimWriteDependencies } =
-        await import("~/server/domains/run/repo/member-session");
-      await claimWriteDependencies(db, id, [...dependencies]);
-    }
-    return checkScript();
+    const reserveFootprint = async () => {
+      if (dependencies.size) {
+        const { claimWriteDependencies } =
+          await import("~/server/domains/run/repo/member-session");
+        await claimWriteDependencies(db, id, [...dependencies]);
+      }
+      await checkScript();
+    };
+    await reserveFootprint();
+    return async (records: string[], children: string[] = []) => {
+      if (records.length) await unchanged(records);
+      if (script) for (const child of children) scriptTargets.add(child);
+      await reserveFootprint();
+    };
   }
   if (owner.purpose === "photo_inventory") {
     if (!latest || !photoClaim.safeParse(latest.result).success)
@@ -787,6 +801,21 @@ async function checkCohortScope(
       assigned,
       unchanged,
     );
+  if (action === "entity_graph.discover") {
+    const { entityKind, entityId } = z
+      .object({
+        entityKind: z.enum(["email", "purchase"]),
+        entityId: z.string(),
+      })
+      .parse(args);
+    await assigned([{ entity: entityKind, id: entityId }]);
+    return unchanged([await resolveOrThrow(db, entityKind, entityId)]);
+  }
+  if (action === "activity.resolve_arrived_findings") {
+    const { purchaseId } = z.object({ purchaseId: z.string() }).parse(args);
+    await assigned([{ entity: "purchase", id: purchaseId }]);
+    return unchanged([await resolveOrThrow(db, "purchase", purchaseId)]);
+  }
   if (action === "maintenance.clear_uncertain_write") {
     const { collection, record } = z
       .object({

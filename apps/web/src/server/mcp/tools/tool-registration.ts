@@ -19,7 +19,10 @@ import {
 } from "~/lib/operation-result";
 import { roundTo } from "~/lib/round-to";
 import { getDb } from "~/server/db/helpers/core";
-import { withPiWriteScope } from "~/server/db/pi-write-context";
+import {
+  withPiPublicationCheck,
+  withPiWriteScope,
+} from "~/server/db/pi-write-context";
 import { run as runTable } from "~/server/db/schema";
 import { assertPiControl } from "~/server/domains/run/repo/agent-capabilities";
 import {
@@ -1016,7 +1019,7 @@ function registerCompiledTool(
           if (delegation && mutation) {
             const { assertPiWriteScope } =
               await import("~/server/mcp/pi-write-scope");
-            await assertPiWriteScope(
+            return assertPiWriteScope(
               db,
               delegation,
               item?.action ?? action.name,
@@ -1063,7 +1066,9 @@ function registerCompiledTool(
               action.invoke(input, unit, action.name, execution, raw);
             if (!delegation || !mutation) return run();
             // The domain writer rechecks after replay and immediately before publication.
-            return withPiWriteScope(checkScope, run);
+            return withPiWriteScope(async (db, item) => {
+              await checkScope(db, item);
+            }, run);
           }
           if (!execution) {
             stage = "input";
@@ -1079,13 +1084,15 @@ function registerCompiledTool(
             args: input,
             execution,
             run: async (inTransaction) => {
-              await checkScope(inTransaction.context.db);
-              return action.invoke(
-                input,
-                { ...unit, principal: inTransaction },
-                action.name,
-                execution,
-                raw,
+              const publication = await checkScope(inTransaction.context.db);
+              return withPiPublicationCheck(publication, () =>
+                action.invoke(
+                  input,
+                  { ...unit, principal: inTransaction },
+                  action.name,
+                  execution,
+                  raw,
+                ),
               );
             },
           });

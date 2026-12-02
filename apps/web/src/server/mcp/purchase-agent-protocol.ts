@@ -295,6 +295,14 @@ export async function executePurchaseAgentMutation<T>(input: {
             .parse(result);
           for (const row of updated.updatedReferences) targets.add(row.id);
         }
+        if (
+          input.toolName === "activity.resolve_arrived_findings" &&
+          z.object({ resolved: z.number().positive() }).safeParse(result)
+            .success
+        )
+          targets.add(
+            z.object({ purchaseId: z.string() }).parse(input.args).purchaseId,
+          );
         if (input.toolName === "image.attach_existing") {
           const attached = imageAttachExistingOutput.parse(result);
           if (!attached.reused) targets.add(attached.targetId);

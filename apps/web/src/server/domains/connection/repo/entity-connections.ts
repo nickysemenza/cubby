@@ -15,6 +15,7 @@ import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { requested } from "~/server/db/helpers/requested";
+import { piPublicationCheck } from "~/server/db/pi-write-context";
 import { connectionCandidateEvidence } from "~/server/db/retained-tables";
 import {
   lookupEntityLabels,
@@ -112,6 +113,19 @@ export async function publishPreparedEntityConnections(
 ): Promise<ConnectionProposal[]> {
   // The gate before the rows the basis capture locks; each append takes it.
   return householdWrite(db, async (tx) => {
+    await piPublicationCheck()?.([
+      ...new Set(
+        prepared.flatMap((row) => {
+          const { source, target } = z
+            .object({
+              source: z.object({ id: z.uuid() }),
+              target: z.object({ id: z.uuid() }),
+            })
+            .parse(row.basis);
+          return [source.id, target.id];
+        }),
+      ),
+    ]);
     const { append, evidenceRow, reconcileNow } =
       await import("~/server/kernel/api");
     const scopes = [];

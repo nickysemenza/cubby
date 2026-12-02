@@ -4,6 +4,7 @@ import { paidSendOfferPrefix } from "@cubby/schemas/mail-import-settings";
 import { and, desc, eq, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
+import { quietHoursEnd } from "~/lib/household-date";
 import { formatCurrency } from "~/lib/number-format";
 import { pricedCohort } from "~/server/ai/policy/priced-cohort";
 import type { Database } from "~/server/db/database";
@@ -117,6 +118,14 @@ export async function reserveAgentPaidSend(
       )
         throw new Error("The coordinator grant is no longer active.");
     }
+    // A nested paid tool can reach admission after its model turn began at 22:59.
+    // Leave the Run executable so its ordinary daytime dispatch can continue.
+    if (
+      !session &&
+      (owner.trigger === "scheduled" || owner.trigger === "discovery") &&
+      quietHoursEnd()
+    )
+      return "Routine paid requests wait until 07:00 Pacific.";
     const park = (message: string) =>
       q
         .update(run)

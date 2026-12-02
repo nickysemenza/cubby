@@ -8,6 +8,7 @@ import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { decision, scopeState } from "~/server/db/kernel-schema";
+import { piPublicationCheck } from "~/server/db/pi-write-context";
 import { connectionCandidateEvidence } from "~/server/db/retained-tables";
 import {
   connectionEvidence,
@@ -120,6 +121,9 @@ export async function publishCurrentEmailLinkClosures(
 ) {
   if (!plans.length) return;
   await householdWrite(db, async (tx) => {
+    await piPublicationCheck()?.([
+      ...new Set(plans.flatMap((row) => [row.sourceId, row.targetId])),
+    ]);
     const scopes = [];
     const appendRows = [];
     for (const plan of plans) {

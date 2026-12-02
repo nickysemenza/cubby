@@ -113,6 +113,29 @@ describe("fresh paid grant lineage reads", () => {
     const actor = { ...ctx.actor, agentId: "member-session:synthetic-race" };
     const runId = await sessionReceiptRun(ctx.db, actor);
     await setAiBudget(ctx.db, { paidLimitUsd: 1, planLimitUsd: 1 });
+    const routine = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "mail_import",
+      trigger: "discovery",
+      execution: false,
+    });
+    const { authorizePurchaseAgent } =
+      await import("~/server/domains/purchase-import/repo/purchase-agent-workerd.fixtures");
+    await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
+    const clock = Symbol.for("cubby.test.admission-clock-offset");
+    vi.stubGlobal(clock, Date.parse("2026-01-16T08:30:00Z") - Date.now());
+    try {
+      await expect(
+        reserveAgentPaidSend(
+          ctx.db,
+          routine,
+          "synthetic-late-call",
+          { model: "synthetic", maxCostUsd: 0.99 },
+          reservePricedCohort,
+        ),
+      ).rejects.toThrow("07:00 Pacific");
+    } finally {
+      vi.unstubAllGlobals();
+    }
     const retry = () =>
       householdWrite(ctx.db, (tx) =>
         reservePricedCohort(tx, "synthetic-retry-cohort", 0.6),
