@@ -498,11 +498,11 @@ it("fits populated declared money, count, date and identifier columns", async ()
     return header?.getBoundingClientRect().width ?? Infinity;
   };
   await waitFor(() => {
-    expect(width("expenseCount")).toBeLessThanOrEqual(40);
-    expect(width("cost")).toBeLessThanOrEqual(80);
+    expect(width("expenseCount")).toBeLessThanOrEqual(48);
+    expect(width("cost")).toBeLessThanOrEqual(88);
     // One line at 24px rows: "Sep 3 · ’25 · 1y ago".
-    expect(width("purchaseDate")).toBeLessThanOrEqual(120);
-    expect(width("primaryGtin")).toBeLessThanOrEqual(88);
+    expect(width("purchaseDate")).toBeLessThanOrEqual(128);
+    expect(width("primaryGtin")).toBeLessThanOrEqual(96);
   });
   const dateLines = row?.querySelectorAll(
     '[data-cell-col="purchaseDate"] [data-stacked-line]',

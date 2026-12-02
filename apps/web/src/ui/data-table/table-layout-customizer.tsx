@@ -41,8 +41,8 @@ import {
   useColumnLayoutDndProps,
 } from "./column-layout";
 import { ColumnEntityMark, columnTypeLabel } from "./column-presentation";
-import { useColumnVisibility } from "./column-visibility-context";
 import { columnLabel } from "./data-table-view-options";
+import { useColumnCue } from "./table-column-cue";
 import type {
   CubbyColumn as Column,
   CubbyTable as Table,
@@ -64,9 +64,9 @@ function SortableColumn<TData extends RowData>({
   regionColumns: Column<TData>[];
   table: Table<TData>;
 }) {
-  const visibility = useColumnVisibility();
+  const visibility = useColumnCue(table);
   const automatic =
-    column.getIsVisible() && visibility.emptyColumns.includes(column.id);
+    column.getIsVisible() && visibility.empty.includes(column.id);
   const shown = column.getIsVisible() && !automatic;
   const toggle = (visible: boolean) => {
     column.toggleVisibility(visible);
@@ -238,9 +238,9 @@ function Zone<TData extends RowData>({
   columns: Column<TData>[];
   table: Table<TData>;
 }) {
-  const visibility = useColumnVisibility();
+  const visibility = useColumnCue(table);
   const isShown = (column: Column<TData>) =>
-    column.getIsVisible() && !visibility.emptyColumns.includes(column.id);
+    column.getIsVisible() && !visibility.empty.includes(column.id);
   const movable = columns.filter((column) => !isLockedColumn(column));
   const bands = columnBands(columns);
   const { setNodeRef, isOver } = useDroppable({
@@ -368,7 +368,7 @@ export default function TableLayoutCustomizer<TData extends RowData>({
 }: {
   table: Table<TData>;
 }) {
-  const visibility = useColumnVisibility();
+  const visibility = useColumnCue(table);
   const [search, setSearch] = useState("");
   const columns = columnsByRegion(table);
   const dndProps = useColumnLayoutDndProps("layout position");

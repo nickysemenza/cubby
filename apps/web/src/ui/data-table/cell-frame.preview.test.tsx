@@ -103,6 +103,6 @@ describe("cell frame layout", () => {
       );
       return Math.round(rect(dash ?? null).left - rect(cell).left);
     });
-    expect(offsets).toEqual([4, 4, 4]);
+    expect(offsets).toEqual([8, 8, 8]);
   });
 });

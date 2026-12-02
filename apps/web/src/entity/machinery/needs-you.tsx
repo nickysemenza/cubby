@@ -9,7 +9,7 @@ import { useState } from "react";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { entityLabel, entityPluralLabel } from "~/entity/entities";
 import {
-  RecordMachineryHeader,
+  RecordMachinery,
   useMachineryActions,
 } from "~/entity/machinery/record-machinery";
 import { Picker } from "~/entity/picker/picker";
@@ -412,7 +412,9 @@ export function ClusterRecords({ cluster }: { cluster: string }) {
               cellClassName: "whitespace-normal",
               cell: (item) => (
                 <Disclosure summary="Inspect evidence and effects">
-                  <RecordMachineryHeader entity={entity} id={item.shortcode} />
+                  <div className="grid min-w-0 gap-2 text-xs">
+                    <RecordMachinery entity={entity} id={item.shortcode} />
+                  </div>
                 </Disclosure>
               ),
             },

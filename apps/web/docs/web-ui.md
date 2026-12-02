@@ -57,10 +57,11 @@ heading for the surface you are changing.
   level answers one question and a fact appears only at the highest level whose
   question it answers. A list row says the stage, who acts next and the first
   gap in six words or fewer, with an ETA only when the actor is a queue or
-  time. The detail header says why and what to do in three lines: the stage
-  line, the first gap as one sentence with its single action, and a count line
-  ("3 inputs · 2 asks · 1 decision · $0.004") that opens the machinery panel.
-  The panel (`ui/derived/machinery-panel.tsx`, read through
+  time. The machinery column (`record-machinery-column.tsx`) says why and what
+  to do at its top: the stage, the first gap as one sentence with its single
+  action, and the Inputs, Asks, Decisions and Cost counts; the narrow pane's
+  strip repeats the stage and the count line ("3 inputs · 2 asks · 1 decision ·
+  $0.004"). The panel, open below them, (`ui/derived/machinery-panel.tsx`, read through
   `entity/machinery/record-machinery.tsx`) lists every gap, then every input
   in the order the reconciler used it, then drift; raw model, tier, cost,
   input hash, error and payload sit inside each row with Copy. Cubby's routine
@@ -296,7 +297,9 @@ there, not in a second list implementation. `cubby/no-raw-table` rejects raw
   navigation or inspection to it.
 - **`Table` primitives** (`~/ui/primitives/table`) are styling over a native
   table for embedded static data: they own borders, padding, hover and header
-  type, and pass `rowSpan`/`colSpan` through. `Table` is `table-fixed` and
+  type at `RTable`'s geometry (the row height as a minimum, 8px side padding,
+  hairline row rules, a strong rule above the footer), and pass
+  `rowSpan`/`colSpan` through. `Table` is `table-fixed` and
   `TableCell` `whitespace-nowrap`; pass `table-auto` or `whitespace-normal` for
   content-sized or prose cells, `border-b-0` to drop a divider.
 - **Raw `<table>`** is for matrices and cross-tabs (`CrossTabTable`,
@@ -335,6 +338,9 @@ two-line mode with a 22px header; on coarse pointers and hosted native
 workspaces 32px single and 54px double. Embedded tables are always single. The
 virtualizer places rows at that height, so a taller painted row makes scrolling
 jump; section headers match it. `DesktopDataRow` clips every cell to the height.
+Cells and headers have 8px side padding. Rows divide with 1px hairlines: no
+zebra striping and no resting vertical rules (a header shows its resize guide
+on hover).
 
 - Two-line mode (`rows=2` in URL search state, offered when the entity has
   subtitle-slot fields) draws the title and kind tag over the subtitle fields
@@ -353,6 +359,11 @@ jump; section headers match it. `DesktopDataRow` clips every cell to the height.
   filled pill. The choice reads the declared role and tone, never the spelling.
   An entity with `presentation.state` draws its state field with `StateBadge`
   instead, and one with `presentation.progress` draws it with `ProgressMeter`.
+- A record chip in a cell rests flat, its mark and name only; its outline
+  returns on the hovered or focused row (`table.css`, keyed off
+  `data-entity-pill`).
+- Money, counts and quantities sit right-aligned in tabular mono, with their
+  header and total on the same edge.
 - Inventory relation cells keep location and quantity in the two-line dense
   budget; supplemental stock context moves to hover and accessible text. A third
   line never overlaps the next row.
@@ -366,7 +377,7 @@ jump; section headers match it. `DesktopDataRow` clips every cell to the height.
   holds saved views and Find suggestions.
 - `TableFooterBar` is always visible on a page list, one row tall. It prints the
   record count ("20+ products" while uncounted), declared totals, unresolved
-  membership, suggestion status and "+N empty". Column sums print only when the
+  membership and suggestion status. Column sums print only when the
   list declares no totals, marked "(loaded)" while pages remain. Prior values
   stay dimmed during transitions; "Unavailable" means a failed read or a missing
   total.
@@ -380,6 +391,13 @@ jump; section headers match it. `DesktopDataRow` clips every cell to the height.
 - Generic lists hide Created and Updated unless sorted by them. Custom list
   projections return both audit timestamps; tree child rows use their own
   entity's timestamps.
+- A record's embedded table closes with a ruled totals row once it has two
+  rows: the row count under the identity and, under each money column, the
+  sum. A column whose field is derived from the row's own relations (a
+  Product's lifetime expense total) prints no sum there, because its values
+  also count records outside the host (`additiveForRecord` in
+  `ui/data-table/bulk/table-money.ts`); a host heading that totals a record
+  table applies the same rule.
 - An opt-in `printable` table renders its loaded filtered rows and open details
   through `StaticTable` outside the virtualized pane; it never fetches unloaded
   pages.
@@ -399,17 +417,15 @@ jump; section headers match it. `DesktopDataRow` clips every cell to the height.
 - Widths belong to the column kind (`COLUMN_KIND_WIDTHS` in
   `ui/data-table/column-kind-widths.ts`: a full width and a narrow one), never
   the entity. The record identity has no kind: it fits its title and takes
-  pane slack first; slack left over that is at most half the painted columns'
-  width justifies the unpinned columns, and more than that stays empty. State, progress and text kinds cap their
+  pane slack first; what is left is a trailing gutter, so row rules reach the
+  pane's edge and no column stretches. State, progress and text kinds cap their
   content at the kind width and end in an ellipsis; dates, ages and money fit
   their whole value. A table pane of 1100px or wider draws the full width class; a
-  narrower one steps each kind to its narrow width and optional columns leave
-  the default visible set; at any width default columns leave from the
-  trailing end while the rest overflow. `display.priority` (`essential`,
-  `default`, `optional`; undeclared: title, state and progress fields
-  essential, the rest default) decides which columns drop; essential never
-  drop, and a column the member shows in the session wins. Priority is not
-  persisted.
+  narrower one steps each kind to its narrow width.
+- No column leaves for width. A table wider than its pane scrolls sideways
+  inside it with the identity pinned: the pane (`data-slot="table-pane"`) has
+  inline-size containment, so its columns never widen a parent track or paint
+  past its card.
 - An undeclared width comes from the cell kind (`defaultColumnSize`).
   Read-only enum, boolean, date and timestamp fields carry their own kind so
   they size like editable twins. A field declares `display.width` only when its
@@ -418,13 +434,22 @@ jump; section headers match it. `DesktopDataRow` clips every cell to the height.
   painted body rows in one offscreen batch, skipping skeletons and `aria-busy`
   placeholders. Fits grow within a query scope and reset with it; unchanged cells
   keep their measurement, editors keep the previous fit and manual sizes win.
-  Fits stop at the kind's cap (`columnFitMax`); spare pane width goes only to
-  the identity column, up to 240px.
+  Fits stop at the kind's cap (`columnFitMax`: a column of links to one entity
+  at 168px); spare pane width goes only to the identity column, up to 240px.
 - Header labels (`HeaderLabel`) hold one line and paint their short form
   (`display.columnLabel`, or the entity icon for a count; `entity/column-header.ts`),
   keeping the full label as accessible name and tooltip.
-- Empty columns leave the painted grid (`emptyColumnIds`) until the footer's
-  "+N empty" brings them back; cell selection skips them.
+- Columns empty in every loaded row leave the painted grid (`emptyColumnIds`)
+  in page lists and record tables alike; a stored null the cell paints as its
+  field's effective value is not empty. Cell selection skips them.
+- `TableColumnCue({ table })` (`ui/data-table/table-column-cue.tsx`) draws
+  "+N empty", a menu that names and restores those columns, and "+N columns ›",
+  which counts the unpinned columns past the pane's end or under the cue and
+  scrolls the pane. The table publishes both to a store keyed by its instance.
+  The pane draws the cue at the end of its header row, and the trailing gutter
+  is never narrower than it (`--table-cue-width`), so the last column scrolls
+  out from under it; a host that places `TableColumnCue` in its own heading
+  takes over, and the header-row cue steps aside while it is mounted.
 - Clipped values spill over neighbours instead of widening; see
   [clipped names](#clipped-names).
 - Select (32px), Image and the identity are structural leading columns, kept
@@ -437,7 +462,8 @@ One overlay (`useCellSpill`, mounted by the root route) lifts a clipped value
 over its neighbours on hover or focus. A container opts in with
 `data-spill-root`, naming its spill cells as a selector, or empty when it is the
 one cell: table panes (`TABLE_SPILL_CELLS`), picker option rows, selected chips
-and the closed choose field, and ref-link lists outside tables. A table cell's
+and the closed choose field, ref-link lists outside tables, document viewer file
+names, sidebar and navigator entries, and the shell's page title. A table cell's
 spill forwards presses to its source cell and copies rail controls; elsewhere
 the pointer passes through it. `data-cell-spill-off` exempts a control, and
 `data-cell-spill` or `data-cell-spill-text` mark a source that truncation
@@ -546,62 +572,58 @@ never call `PageWrapper` directly. Detail bodies use `DetailSections`
 (`~/entity/table/detail-page`) as children.
 
 - A record page passes `workspace` to `Page`: its identity (breadcrumb with the
-  previous and next step, cover, title, code, `KindTag`, `StateBadge` or the
-  machinery lines, commands, the context line and the AI summary) draws as the
+  previous and next step, cover, title, code, `KindTag` or the hero chip,
+  commands, the context line and the AI summary) draws as the
   record's identity row (`RecordTitleBar`) instead of a header block. A detail
   page whose body is one form omits `workspace` and keeps the header.
 - `DetailSections` renders `RecordWorkspace`, the record sheet: the identity
-  row, the `glance` strip, the `needs` bar, then the lead and the bands beside
-  the `properties` rail. `buildDetailSections` is the one pure placement: the
-  lead is the first declared section not known to be empty (else the first);
-  of the rest a relation joins Relations, a `standalone` section stays open
-  under the lead, every other section is a closed line in Evidence, and the
-  section with the Activity id is the last band. Sections in `attention`
-  (those holding a quality gap) start open. `GenericEntityDetail` supplies the
-  parts: `RecordGlance`, `RecordNeedsBar`, `RecordProperties`, `RecordNotes`,
-  and `RecordRelations` for every relation but the lead. Open and closed
-  choices persist per entity under `recordSectionsStorageKey`
-  (`useSectionOpenState`). On a fine-pointer desktop page a closed Evidence
-  line keeps its body mounted and hidden (`EagerContentContext` admits its
-  `VisibleContent` at once) so it can report its count and digest; phones and
-  the inspector mount it only once opened. A fragment for a band
-  (`#relations`, `#evidence`, `#activity`), a section or a field opens what
-  holds it before focusing it. [DESIGN.md](../DESIGN.md#layout) owns the
-  widths and keys.
-- Properties edit in place: `EntityRecordFields` gives a scalar its
+  row, then one band column beside the machinery column. The bands are, in
+  reading order, the `glance` figures, the `needs` bar, the fact bands
+  (`factBands`: each declared `fields` section, then recorded prose), the
+  connection map (`connectionMapBand`, `#relations`), every other declared
+  section in declared order, then Similar, Images and Documents. J/K order is that
+  order. `SectionBands` draws them as flat keyed siblings on a 12-track grid;
+  `bandSpans` decides each band's span (`full`, `half` for a small band
+  paired with its small neighbour in reading order, `ghost` for a known-empty
+  band) from the counts the bands report, so a band never remounts when its
+  span changes. `GenericEntityDetail` supplies the parts: `RecordGlance`,
+  `RecordNeedsBar`, the fact bands, the map, the declared bands,
+  `RecordMachineryColumn` and the narrow pane's `RecordMachineryStrip`.
+- A band's gutter reads what its body reports: `useSectionCount`,
+  `useSectionEmpty` and `useSectionTotal` (a relation table's money total);
+  `useBand()` gives the body its ghost state and the gutter's column cue
+  slot (`data-band-cue`), where a band's table portals its column cue. A
+  relation the batched graph count proved empty is a ghost that never mounts
+  its table; a band still waiting on that count is a pending ghost. Every
+  other band mounts with the page. A fragment for a band, a field or a
+  reserved anchor scrolls to and focuses its target: `#relations` is the
+  map, `#activity` the machinery column's Activity, and `#evidence` the first
+  band whose declared `group` is `card` (`IndexedSection.anchor`).
+  [DESIGN.md](../DESIGN.md#layout) owns the widths, breakpoints and keys.
+- Facts edit in place: `EntityRecordFields` gives a scalar its
   `EditableCell` and a structured field a `RowEditor`, which opens the
   one-field `detailEditRequest` form in a popover anchored to the row
   (`EntityEditDialog` with `anchor`). The whole-record form is "Edit all" in
   the overflow, and what Edit opens on a phone.
-- A record's Activity is `AuditLogList` with `record`: change history merged
-  with the dated records `DetailActivity` passes as `extra`, behind the
-  People, Cubby and Records chips.
-- A ledger line's digest is the section's own words: `IndexedSection.digest`
-  when the page knows it, else what its mounted body reports through
-  `useSectionDigest` (relation tables: money total and first names; custom
-  slots: their state; report slots: the report's server-composed `digest`,
-  which `withDigest` in `server/generic/entity-report/repo/digest.ts` fills
-  from the first block that reads well in one line). Settings
-  sections report their current setting the same way.
-- Pages outside a record use the same parts rather than their own: the Work
-  queue's Summary is a `LedgerCard` under `RecordSectionControlsContext` with
-  `useSectionOpenState(…, eager: false)`, so a reason's embedded records table
-  mounts (and reads) only while its line is open; Today wraps each section in
-  a `HomeCard` (`record-card`) and draws one-line lists with `HomeLedgerLine`
-  (`.record-ledger-line`). The record page's H/L and J/K keys belong to
-  `RecordWorkspace`; these pages keep their own keys, and their ledger lines
-  open with Enter or a click.
-- A fact appears once: the context line's fields, state, kind, the AI summary,
-  the needs field and the prose fields Notes draws leave Properties, and an
-  embedded table omits the parent-reference column.
-- A Properties group folds absent values into one "+ N not recorded"
-  `<details>` line (`FoldedFacts`) whose body keeps the Add controls; fields
-  a declared quality check is placed on, or with required validation, stay
-  visible. The split reads only the record and declarations, never a later
-  read, so a fact never moves under its open editor. Headings and disclosure follow
-  [shared headings](../DESIGN.md#shared-headings-and-actions). An empty portaled
-  table toolbar leaves no border or spacing. Run detail owns the shared agent
-  controls, transcript and progress presentation.
+- A record's Activity is `AuditLogList` with `record` at the foot of the
+  machinery column: change history merged with the dated records
+  `DetailActivity` passes as `extra`, behind the People, Cubby and Records
+  chips.
+- Pages outside a record use the same parts rather than their own: Settings,
+  the Work queue's Summary and the analytical pages draw `IndexedSections`
+  groups of bands; Today wraps each section in a `HomeCard` (`record-card`)
+  and draws one-line lists with `HomeLedgerLine` (`.record-ledger-line`). The
+  record page's J/K keys belong to `RecordWorkspace`; these pages keep their
+  own keys.
+- A fact appears once: the context line's fields, state, kind, the AI
+  summary, the needs field and the prose fields the notes band draws leave
+  the fact bands, and an embedded table omits the parent-reference column.
+- A fact band lists every field it names; an unrecorded one keeps its row
+  with a quiet Add, so the same facts sit in the same place on every record
+  of the type. Headings follow
+  [shared headings](../DESIGN.md#shared-headings-and-actions). An empty
+  portaled table toolbar leaves no border or spacing. Run detail owns the
+  shared agent controls, transcript and progress presentation.
 
 ### Hubs
 

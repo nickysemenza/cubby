@@ -6,7 +6,6 @@ import {
   expectViewportBounded,
   gotoAuthenticatedPage,
   readExpense,
-  showAllFacts,
 } from "./e2e-helpers";
 import { expect, test } from "./e2e-test";
 
@@ -30,9 +29,8 @@ export function inheritanceContract() {
     await gotoAuthenticatedPage(
       page,
       `/finance/expenses/${fixture.expense.id}`,
-      page.getByRole("region", { name: "Properties", exact: true }),
+      page.locator("[data-record-facts]").first(),
     );
-    await showAllFacts(page);
     await page
       .getByRole("button", { name: "How project is determined", exact: true })
       .click();

@@ -21,10 +21,7 @@ import { entityReport } from "~/integrations/tanstack-query/generated/domains/en
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { savedSentryEventId, sentryEventUrl } from "~/lib/error-diagnostics";
 import { formatCurrency } from "~/lib/number-format";
-import {
-  useSectionDigest,
-  useSectionEmpty,
-} from "~/ui/data-table/detail-section-state";
+import { useSectionEmpty } from "~/ui/data-table/detail-section-state";
 import {
   StaticTable,
   type StaticTableColumn,
@@ -36,7 +33,6 @@ import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
 import { buttonVariants } from "~/ui/primitives/button";
 import { Button } from "~/ui/primitives/button";
-import { Skeleton } from "~/ui/primitives/skeleton";
 import { KeyNumbers } from "~/ui/records/key-numbers";
 import { Description } from "~/ui/text/description";
 import { EnumPill } from "~/ui/text/enum-pill";
@@ -49,10 +45,19 @@ import { ReportVerb, ReportRefLink } from "./records-ledger";
 
 type RecordReportInput = Omit<EntityReportInput, "scope"> & { id: string };
 
+/** A report on its way: one quiet line in its band, never a grey box. */
+function ReportPending() {
+  return (
+    <output className="flex h-(--table-row-height) items-center text-xs text-muted-foreground">
+      Loading…
+    </output>
+  );
+}
+
 /** Collection reports use the same blocks and cursor protocol as record reports. */
 export function CollectionReportSlot(input: EntityReportInput) {
   const query = useInfiniteQuery(cursorQueryOptions(entityReport.get, input));
-  if (query.isPending) return <Skeleton className="h-16 w-full" />;
+  if (query.isPending) return <ReportPending />;
   if (query.isError)
     return (
       <ErrorDisplay
@@ -245,10 +250,9 @@ function TableCellValue({
           ))}
         </Row>
         {presentation.note ? (
-          <details className="text-xs text-muted-foreground">
-            <summary className="cursor-pointer">Selection criteria</summary>
-            <p className="mt-1 max-w-prose">{presentation.note}</p>
-          </details>
+          <p className="max-w-prose text-xs text-muted-foreground">
+            Selection criteria: {presentation.note}
+          </p>
         ) : null}
       </Stack>
     );
@@ -559,13 +563,6 @@ function useReportBlocks(
       ),
   );
   // The server's one line stands for the report while its section is closed.
-  useSectionDigest(
-    nested
-      ? undefined
-      : batched
-        ? report?.digest
-        : paged.data?.pages[0]?.digest,
-  );
   const state = batched ? batch : paged;
   return {
     isPending: state.isPending,
@@ -620,7 +617,7 @@ export function EntityReportSlot({
           ))
         : null}
       {query.isPending ? (
-        <Skeleton className="h-16 w-full" />
+        <ReportPending />
       ) : query.isError ? (
         <ErrorDisplay
           error={query.error}

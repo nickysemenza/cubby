@@ -18,7 +18,6 @@ import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolv
 
 import {
   gotoAuthenticatedPage,
-  showDetailSection,
   uniqueName,
   waitForAppHydration,
 } from "./support/e2e-helpers";
@@ -318,7 +317,7 @@ test("prunes real Product tags and retains the assignment Decision", async ({
   expect(events).toContainEqual({ value: ["ecosystem", "mount"] });
 });
 
-// Record diagnostics stay beside their evidence; a field Sweep remains a deliberate Run.
+// Record diagnostics read in the machinery column; a field Sweep remains a deliberate Run.
 test("shows kernel diagnostics on Image and Location and follows a field Sweep Run", async ({
   page,
   e2eRuntime,
@@ -335,16 +334,11 @@ test("shows kernel diagnostics on Image and Location and follows a field Sweep R
     name: uniqueName(testInfo, "Synthetic workshop"),
     type: "room",
   });
-  for (const [path, section] of [
-    [`/images/${image.id}`, "associations"],
-    [`/locations/${location.id}`, "ai-description"],
-  ] as const) {
+  for (const path of [`/images/${image.id}`, `/locations/${location.id}`]) {
     await gotoAuthenticatedPage(page, path);
-    await (
-      await showDetailSection(page, section)
-    )
-      .getByText("Worker diagnostics", { exact: true })
-      .click();
+    await expect(
+      page.getByRole("complementary", { name: "Machinery", exact: true }),
+    ).toBeVisible();
     await page.screenshot({
       path: testInfo.outputPath(
         path.startsWith("/images")

@@ -518,9 +518,8 @@ export function WorkQueuePage({
 const PROBLEMS_VIEW = "problems";
 
 /**
- * The queue, or (`scope`) one reason's records opened in place from the
- * Summary ledger: the same query and canonical actions, as a bare table whose
- * rows inspect in a sheet.
+ * The queue, or (`scope`) one reason's records in its Summary band: the same
+ * query and canonical actions, as a bare table whose rows inspect in a sheet.
  */
 function WorkQueue({
   scope: fixedScope,

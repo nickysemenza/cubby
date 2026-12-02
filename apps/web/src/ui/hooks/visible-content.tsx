@@ -1,17 +1,4 @@
-import {
-  createContext,
-  type ReactNode,
-  useContext,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
-
-/**
- * Inside a closed ledger row the body has no box, so it can never scroll into
- * view: the row mounts it at once instead, so its count and digest report.
- */
-export const EagerContentContext = createContext(false);
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 /** Admit a lower section once, then keep editors mounted when it scrolls away. */
 export function VisibleContent({
@@ -21,9 +8,8 @@ export function VisibleContent({
   children: ReactNode;
   fallback: ReactNode;
 }) {
-  const eager = useContext(EagerContentContext);
   const host = useRef<HTMLDivElement>(null);
-  const [visible, setVisible] = useState(eager);
+  const [visible, setVisible] = useState(false);
   useEffect(() => {
     const element = host.current;
     if (!element || visible) return;
@@ -42,5 +28,5 @@ export function VisibleContent({
     observer.observe(element);
     return () => observer.disconnect();
   }, [visible]);
-  return <div ref={host}>{visible || eager ? children : fallback}</div>;
+  return <div ref={host}>{visible ? children : fallback}</div>;
 }

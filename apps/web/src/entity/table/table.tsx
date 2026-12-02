@@ -16,11 +16,15 @@ import { usePageIdentity, usePageWorkbenchTarget } from "~/entity/page/page";
 import type { QueryTiming } from "~/lib/query-timing";
 import { CellEditorRetentionContext } from "~/ui/data-table/cell-editor-retention";
 import { ColumnMarkContext } from "~/ui/data-table/column-presentation";
-import { ColumnVisibilityContext } from "~/ui/data-table/column-visibility-context";
 import {
   StaticTable,
   type StaticTableColumn,
 } from "~/ui/data-table/static-table";
+import {
+  HeaderRowCue,
+  RecordTableCue,
+  TableColumnCue,
+} from "~/ui/data-table/table-column-cue";
 import { TABLE_SPILL_CELLS } from "~/ui/data-table/use-cell-spill";
 import { ValueChangeScope } from "~/ui/derived/value-change";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
@@ -43,7 +47,10 @@ import {
 import { CurrencyValue } from "~/ui/values/currency-value";
 
 import type { BulkActionPreview } from "../../ui/data-table/bulk-actions.types";
-import { tableMoneyTotals } from "../../ui/data-table/bulk/table-money";
+import {
+  additiveForRecord,
+  tableMoneyTotals,
+} from "../../ui/data-table/bulk/table-money";
 import { CellSelectionContext } from "../../ui/data-table/cell-selection-context";
 import { isNarrowTable } from "../../ui/data-table/column-kind-widths";
 import {
@@ -568,27 +575,23 @@ function PresentationToggleMenuItem({
 }
 
 /**
- * Keeps footer geometry in the same coordinate system as the pinned headers.
- * A loaded currency projection admits the footer. Existing server aggregates
- * retain their full-set totals; other money columns sum the loaded rows.
+ * An embedded table's ruled totals row, in the pinned headers' coordinate
+ * system: the row count under the identity and a sum under each money column
+ * additive for the record the table sits on. Server aggregates keep their
+ * full-set totals; other money columns sum the loaded rows. A single row
+ * needs no footer.
  */
 function PinnedTableFooter<TItem extends RowData>({
   table,
-  hasRows,
   unpaintedColumns,
 }: {
   table: ITable<TItem>;
-  hasRows: boolean;
   unpaintedColumns: ReadonlySet<string>;
 }) {
-  if (
-    !hasRows ||
-    tableMoneyTotals(
-      table.getVisibleLeafColumns(),
-      table.getFilteredRowModel().rows,
-    ).length === 0
-  )
-    return null;
+  const count =
+    table.options.meta?.serverTotals?.totalCount ??
+    table.getFilteredRowModel().rows.length;
+  if (count < 2) return null;
   const startGroups = table.getStartFooterGroups();
   const centerGroups = table.getCenterFooterGroups();
   const endGroups = table.getEndFooterGroups();
@@ -672,9 +675,13 @@ function PinnedFooterCell<TItem extends RowData>({
           }
         : {};
   const loaded = table.getFilteredRowModel().rows;
-  const money = tableMoneyTotals([header.column], loaded)[0];
-  const serverTotal =
-    table.options.meta?.serverTotals?.sums?.[header.column.id];
+  const additive = additiveForRecord(header.column);
+  const money = additive
+    ? tableMoneyTotals([header.column], loaded)[0]
+    : undefined;
+  const serverTotal = additive
+    ? table.options.meta?.serverTotals?.sums?.[header.column.id]
+    : undefined;
   const total = serverTotal ?? money?.value;
   const identity =
     header.column.columnDef.meta?.entityColumnRole === "identity";
@@ -695,8 +702,10 @@ function PinnedFooterCell<TItem extends RowData>({
       data-column-id={header.column.id}
       colSpan={header.colSpan}
       className={cn(
-        "h-(--table-row-height) border-t border-hairline-strong px-1 py-0",
+        "h-(--table-row-height) border-t border-hairline-strong px-2 py-0",
         header.column.columnDef.meta?.className,
+        // Totals end on their figures' edge.
+        (header.column.columnDef.meta?.numeric || money) && "text-right",
         pinned && "sticky z-20 bg-card",
         boundaryClass,
       )}
@@ -1039,9 +1048,6 @@ function DesktopTableView<TItem extends RowData>({
 }) {
   const {
     cellSelectionContainerProps,
-    emptyColumns,
-    revealEmptyColumns,
-    resetRevealedEmpty,
     unpaintedColumns,
     columnSizeVars,
     isDebugEnabled,
@@ -1066,8 +1072,7 @@ function DesktopTableView<TItem extends RowData>({
   const showPager = !infiniteScroll && showPagination;
   // A page list always carries its footer; an embedded table only when it has
   // something to say, so a short relation table spends no row on chrome.
-  const showFooter =
-    !embedded || showPager || showCellSelectionStats || emptyColumns.length > 0;
+  const showFooter = !embedded || showPager || showCellSelectionStats;
   const noun =
     entity && isBrowserRoutedEntity(entity)
       ? {
@@ -1081,13 +1086,7 @@ function DesktopTableView<TItem extends RowData>({
     );
 
   return (
-    <ColumnVisibilityContext
-      value={{
-        emptyColumns,
-        reveal: revealEmptyColumns,
-        reset: resetRevealedEmpty,
-      }}
-    >
+    <>
       {externalToolbar && desktopToolbar ? (
         <div className="hidden shrink-0 border-b border-hairline-soft bg-card md:block [&:empty]:hidden">
           {desktopToolbar}
@@ -1098,7 +1097,9 @@ function DesktopTableView<TItem extends RowData>({
           ref={paneWrapperRef}
           data-slot="table-pane"
           className={cn(
-            "relative hidden flex-col md:flex",
+            // Inline-size containment: however wide its columns, the table
+            // scrolls inside this pane and never widens a parent track.
+            "relative hidden flex-col [contain:inline-size] md:flex",
             !embedded && "border-r border-b border-[var(--border)]",
             // The inspector hook only docks a panel where the presentation is
             // "dock"; the pane reserves its width whenever one is present.
@@ -1134,6 +1135,13 @@ function DesktopTableView<TItem extends RowData>({
               cellSelectionContainerProps.onKeyDown?.(event);
             }}
           >
+            <HeaderRowCue>
+              {embedded ? (
+                <RecordTableCue table={table} />
+              ) : (
+                <TableColumnCue table={table} />
+              )}
+            </HeaderRowCue>
             <Table
               aria-label={ariaLabel}
               aria-busy={isTransitioning || isLoading}
@@ -1176,7 +1184,6 @@ function DesktopTableView<TItem extends RowData>({
               {embedded && (
                 <PinnedTableFooter
                   table={table}
-                  hasRows={rows.length > 0}
                   unpaintedColumns={unpaintedColumns}
                 />
               )}
@@ -1197,8 +1204,6 @@ function DesktopTableView<TItem extends RowData>({
               loading={Boolean(isLoading)}
               failed={Boolean(error)}
               declaresTotals={declaresTotals}
-              emptyColumns={emptyColumns}
-              onRevealEmpty={revealEmptyColumns}
               pagination={
                 showPager || showCellSelectionStats ? (
                   <DataTablePagination
@@ -1225,7 +1230,7 @@ function DesktopTableView<TItem extends RowData>({
           ) : null}
         </div>
       </CellSelectionContext.Provider>
-    </ColumnVisibilityContext>
+    </>
   );
 }
 
@@ -1334,9 +1339,7 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
   const controller = useDataTableController({
     retainedItemKey: retainedRow?.key ?? null,
     table,
-    // A record's own tables can print meaning for a null bucket ("Unassigned",
-    // "No purchase/vendor") and edit in place, which hiding the column would erase.
-    foldColumns: !embedded,
+    embedded,
     infiniteScroll,
     groupConfig,
     detailRowIds: rowDetail?.openIds,

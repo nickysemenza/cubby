@@ -4,7 +4,6 @@ import {
   workRecordTypeOptions,
   type WorkQueueOut,
 } from "@cubby/schemas/work-queue";
-import { TrayIcon } from "@phosphor-icons/react/dist/csr/Tray";
 import { type ReactNode, useMemo, useState } from "react";
 
 import type { GroupSummaryModel } from "~/entity/entity-list/group-drill-down";
@@ -14,9 +13,7 @@ import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount, formatPercent } from "~/lib/number-format";
 import {
   type IndexedSection,
-  LedgerCard,
-  RecordSectionControlsContext,
-  useSectionOpenState,
+  IndexedSections,
 } from "~/ui/data-table/indexed-sections";
 import { ListLoadingSkeleton } from "~/ui/feedback/loading-skeletons";
 import { Button } from "~/ui/primitives/button";
@@ -25,17 +22,10 @@ import {
   visualizationState,
 } from "~/ui/visualizations/visualization";
 
-import "./work-queue-summary.css";
-
-const NO_FOLDED: IndexedSection[] = [];
-const closedByDefault = () => false;
-const ignoreUnfold = () => undefined;
-
 /**
  * Queue counts adapt to the same full-population model as entity-list pivots.
- * Summary is one card of ledger rows, one per reason: its share and oldest
- * record day as the digest, its count as the figure, and its records in place
- * once opened.
+ * Summary is one sheet of bands, one per reason: its count, share and oldest
+ * record day in the gutter, and its records beside them.
  */
 export function WorkQueueSummary({
   meta,
@@ -56,12 +46,10 @@ export function WorkQueueSummary({
   error: unknown;
   onRetry: () => void;
   onDrill: (path: readonly string[]) => void;
-  /** One reason's records, mounted only while its row is open. */
+  /** One reason's records, in its band. */
   renderRecords: (reason: string) => ReactNode;
 }) {
   const [share, setShare] = useState<PivotShare>("count");
-  // Rows mount their records only once opened, and unmount when closed.
-  const { controls } = useSectionOpenState(null, closedByDefault, false);
   const current = isTransitioning ? undefined : meta;
   const model = useMemo<GroupSummaryModel | undefined>(() => {
     if (!current?.summary) return undefined;
@@ -152,16 +140,15 @@ export function WorkQueueSummary({
     model?.groups.filter((group) => group.path.length === 1) ?? []
   ).sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
   const total = current?.totalCount ?? 0;
-  const sections = rows.map((row): IndexedSection => {
+  const reasons = rows.map((row): IndexedSection => {
     const reason = row.path[0] ?? "";
     const since = oldest.get(reason);
     return {
       id: `work-reason-${reason.replaceAll(/[^\w-]/gu, "-")}`,
       title: row.label,
-      icon: TrayIcon,
       count: row.count,
       share: row.count / (total || 1),
-      digest: [
+      path: [
         `${formatPercent(row.count / (total || 1))} of work`,
         since ? `oldest ${formatCalendarDay(since, "dateShort")}` : null,
       ]
@@ -183,7 +170,7 @@ export function WorkQueueSummary({
     onRetry,
   });
   return (
-    <div className="work-queue-ledger record-cards @container/record p-3.5 md:p-4">
+    <div className="p-3.5 md:p-4">
       {state.status === "loading" ? (
         <ListLoadingSkeleton label="Counting work by reason…" />
       ) : (
@@ -191,27 +178,34 @@ export function WorkQueueSummary({
           state={state}
           message="No known work matches these filters."
         >
-          <RecordSectionControlsContext.Provider value={controls}>
-            <LedgerCard
-              title="Work by reason"
-              caption={
-                <>
-                  <span className="font-mono font-semibold text-foreground-strong tabular-nums">
-                    {formatCount(total)}
-                  </span>{" "}
-                  work {total === 1 ? "item" : "items"}. One record may have
-                  several.{" "}
-                  {model?.groups.some((group) => group.overlapping) &&
-                    "An item can appear under several reasons; the total counts it once."}{" "}
-                  Open a reason to see its records.
-                </>
-              }
-              sections={sections}
-              folded={NO_FOLDED}
-              pending={0}
-              onUnfold={ignoreUnfold}
-            />
-          </RecordSectionControlsContext.Provider>
+          <IndexedSections
+            groups={[
+              {
+                id: "work-by-reason",
+                title: "Work by reason",
+                sections: [
+                  {
+                    id: "work-total",
+                    title: "Work total",
+                    bare: true,
+                    content: (
+                      <p className="text-xs text-muted-foreground">
+                        <span className="font-mono font-semibold text-foreground-strong tabular-nums">
+                          {formatCount(total)}
+                        </span>{" "}
+                        work {total === 1 ? "item" : "items"}. One record may
+                        have several.
+                        {model?.groups.some((group) => group.overlapping)
+                          ? " An item can appear under several reasons; the total counts it once."
+                          : null}
+                      </p>
+                    ),
+                  },
+                  ...reasons,
+                ],
+              },
+            ]}
+          />
         </Visualization>
       )}
     </div>

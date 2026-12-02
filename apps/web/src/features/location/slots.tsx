@@ -4,9 +4,7 @@ import type { FunctionComponent } from "react";
 import type { CollectionActionProps } from "~/entity/entity-detail/collection-actions";
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
 import { EntityReportSlot } from "~/entity/entity-detail/report-slot";
-import { RecordWorkerFacts } from "~/entity/machinery/record-machinery";
 import { AiDescriptionSection } from "~/features/location/ai-description-section";
-import { Stack } from "~/ui/layout/stack";
 
 /**
  * Rolled-up total (direct + descendants, from the persisted
@@ -21,14 +19,11 @@ export const LocationContentsValuation: DetailSlotComponent<"location"> = ({
 export const LocationAiDescription: DetailSlotComponent<"location"> = ({
   record: location,
 }) => (
-  <Stack gap="sm">
-    <RecordWorkerFacts entity="location" id={location.id} />
-    <EntityReportSlot
-      slot="location.ai-description"
-      id={location.id}
-      record={location}
-    />
-  </Stack>
+  <EntityReportSlot
+    slot="location.ai-description"
+    id={location.id}
+    record={location}
+  />
 );
 
 /** Analyze action of the AI description report: the photo analysis and its proposal review. */

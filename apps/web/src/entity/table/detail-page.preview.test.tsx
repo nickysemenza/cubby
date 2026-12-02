@@ -1,4 +1,3 @@
-import { CircleIcon } from "@phosphor-icons/react/dist/csr/Circle";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { page } from "vitest/browser";
@@ -15,9 +14,8 @@ afterEach(() => {
   harness.dispose();
 });
 
-// The lead is open; the rest are Evidence lines a link opens in place. A
-// jump never costs a draft.
-it("opens an Evidence line through its fragment and keeps drafts", async () => {
+// Every band is on the page; a fragment focuses one without costing a draft.
+it("focuses a band through its fragment and keeps drafts", async () => {
   await page.viewport(1280, 900);
   render(
     <DetailSections
@@ -26,15 +24,11 @@ it("opens an Evidence line through its fragment and keeps drafts", async () => {
         {
           id: "facts",
           title: "Facts",
-          icon: CircleIcon,
-          group: "card",
           content: <input aria-label="Review draft" />,
         },
         {
           id: "source",
           title: "Source evidence",
-          icon: CircleIcon,
-          group: "card",
           content: <p>Source evidence body</p>,
         },
       ]}
@@ -44,38 +38,12 @@ it("opens an Evidence line through its fragment and keeps drafts", async () => {
   fireEvent.change(screen.getByRole("textbox", { name: "Review draft" }), {
     target: { value: "Unsaved review" },
   });
-  expect(screen.getByText("Source evidence body")).not.toBeVisible();
+  expect(screen.getByText("Source evidence body")).toBeVisible();
   await harness.router.navigate({ to: "/", hash: "source" });
   await waitFor(() =>
     expect(document.activeElement).toBe(document.getElementById("source")),
   );
-  expect(screen.getByText("Source evidence body")).toBeVisible();
   expect(screen.getByRole("textbox", { name: "Review draft" })).toHaveValue(
     "Unsaved review",
-  );
-});
-
-it("opens folded execution evidence through its fragment", async () => {
-  await page.viewport(1280, 900);
-  render(
-    <DetailSections
-      rawData={{}}
-      sections={[
-        {
-          id: "execution-log",
-          group: "card",
-          title: "Execution log",
-          icon: CircleIcon,
-          collapsed: true,
-          content: <p>Recorded execution evidence</p>,
-        },
-      ]}
-    />,
-    { wrapper: harness.wrapper },
-  );
-  expect(screen.queryByText("Recorded execution evidence")).toBeNull();
-  await harness.router.navigate({ to: "/", hash: "execution-log" });
-  await waitFor(() =>
-    expect(screen.getByText("Recorded execution evidence")).toBeVisible(),
   );
 });

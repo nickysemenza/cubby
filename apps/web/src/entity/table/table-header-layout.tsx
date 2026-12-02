@@ -462,10 +462,10 @@ function SortableHeader<TData extends RowData>({
       colSpan={header.colSpan}
       aria-sort={ariaSort(sortDirection)}
       data-sorted={sortDirection || undefined}
+      data-pinned={pinned || undefined}
       className={cn(
         "group/th relative has-[[data-popup-open]]:bg-muted",
         styles.header,
-        "px-1",
         numeric && "text-right",
         header.column.columnDef.meta?.className,
         // meta.className styles the column's cells (e.g. mono for codes);

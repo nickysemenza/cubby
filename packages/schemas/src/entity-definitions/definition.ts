@@ -295,14 +295,10 @@ export const listViewId = (view: EntityListView): string =>
 // inline `z.enum([...])` lists as stored values, so these stay named tuples.
 const columnWidths = ["xs", "sm", "md", "lg", "xl"] as const;
 /**
- * Whether a list column survives a narrow table: `essential` never drops,
- * `optional` leaves the default visible set below the narrow breakpoint, and
- * `default` columns leave from the trailing end while the rest overflow.
- * Unset derives it: the title and the `presentation.state` and `progress`
- * fields are essential, every other column is default.
+ * The native list's column budget: an `optional` column leaves its default
+ * set. Web tables never drop a column for width; they scroll sideways.
  */
 const COLUMN_PRIORITIES = ["essential", "default", "optional"] as const;
-export type ColumnPriority = (typeof COLUMN_PRIORITIES)[number];
 /**
  * Where a state option leaves its record: waiting on a member (`needs`),
  * under way (`active`) or over (`finished`). An option without `phase` is
@@ -590,7 +586,7 @@ const buildMetadataSchemas = () => {
        * Mac table to a width range. `xl` is for long prose such as notes.
        */
       width: orNull(z.enum(columnWidths)),
-      /** List column priority at narrow widths; see `COLUMN_PRIORITIES`. */
+      /** Native list column budget; see `COLUMN_PRIORITIES`. */
       priority: orNull(z.enum(COLUMN_PRIORITIES)),
       /**
        * Where a field with no flat read key (`readKey: null`) is read
@@ -1549,9 +1545,10 @@ const buildMetadataSchemas = () => {
     .string()
     .regex(/^[a-z][a-z0-9-]*$/u, { error: "must be a kebab-case id" });
   /**
-   * The detail band a section renders in. A `standalone` section renders open,
-   * in declared order, between the lead and Relations; a `card` slot joins
-   * the closed Evidence band. Fields and relation sections are placed by kind.
+   * The native apps' detail band for a section: a `standalone` section renders
+   * open between Properties and Relations, a `card` slot joins the closed
+   * Evidence band. Web draws every section as a band in declared order; its
+   * first `card` slot or timeline answers the `#evidence` anchor.
    */
   const sectionGroup = z
     .enum(["card", "standalone"])
