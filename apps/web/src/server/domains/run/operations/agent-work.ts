@@ -8,7 +8,11 @@ import { runStatus } from "@cubby/schemas/run-fields";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { and, desc, eq, gt, inArray, isNull, sql, type SQL } from "drizzle-orm";
 
-import { quietHoursEnd } from "~/lib/household-date";
+import {
+  householdDateTime,
+  householdLocalDate,
+  quietHoursEnd,
+} from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -52,6 +56,27 @@ function latestInput(id: SQL, subject: SQL, previous: SQL) {
     (select max(obs."createdAt") from "SourceOccurrence" o join "SourceTransactionRecord" obs on obs.id=o."currentObservationId"
       where ${notDeleted("o")} and ${notDeleted("obs")} and o."acceptedTransactionId"=${id}::uuid)
   )`;
+}
+const dailyStopReason = "Two consecutive cohorts settled no records today";
+
+async function dailyStop(db: Database) {
+  const recent = await getDb(db)
+    .select({
+      settled: sql<boolean>`exists (select 1 from "RunOperation" a
+      where a."runId"=${run.id} and a.kind='member_session_assignment'
+        and a.state=${runStatus.enum.completed})`,
+    })
+    .from(run)
+    .where(
+      and(
+        eq(run.purpose, "agent_work"),
+        sql`${run.endedAt} >= ${householdDateTime(householdLocalDate()).toISOString()}::timestamptz`,
+        isNull(run.deletedAt),
+      ),
+    )
+    .orderBy(desc(run.endedAt), desc(run.id))
+    .limit(2);
+  return recent.length === 2 && recent.every((row) => !row.settled);
 }
 async function lastCohort(db: Database, scope: ReadScope) {
   const [last] = await getDb(db)
@@ -245,6 +270,7 @@ export async function admitAgentWork(db: Database) {
   if (morning) return { reason: "Quiet hours", at: morning };
   if (await readAutomaticAiStop(db))
     return { reason: "Automatic AI work was stopped", at: null };
+  if (await dailyStop(db)) return { reason: dailyStopReason, at: null };
   const reasons = new Set<string>();
   let partial = false;
   const members = await getDb(db)
@@ -295,6 +321,7 @@ export async function admitAgentWork(db: Database) {
     }
     const actor = buildActorContext(scope.userId, "system");
     const admitted = await householdWrite(db, async (tx) => {
+      if (await dailyStop(tx)) return "daily_stop";
       const current = await lastCohort(tx, scope);
       if (
         current?.id !== previous?.id ||
@@ -334,6 +361,7 @@ export async function admitAgentWork(db: Database) {
       );
       return true;
     });
+    if (admitted === "daily_stop") return { reason: dailyStopReason, at: null };
     if (admitted) return { reason: "Admitted a cohort", at: null };
     reasons.add("The selection or admission authority changed before leasing");
     partial = true;
