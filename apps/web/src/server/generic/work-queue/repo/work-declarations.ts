@@ -322,22 +322,7 @@ export const entityProblemSources = (
     });
     const routes = new Map<string, string>();
     const columns: Record<string, SQL> = {};
-    const facts: Record<string, SQL> = {};
-    const expressions = new Map<string, string>();
     const dialect = new PgDialect();
-    const factName = `${baseName}_facts`;
-    // Bind values are part of identity: prepared contexts can differ by Problem.
-    const project = (value: SQL): SQL => {
-      const compiled = dialect.sqlToQuery(value);
-      const key = bindIdentity(compiled);
-      let name = expressions.get(key);
-      if (!name) {
-        name = `fact_${expressions.size}`;
-        expressions.set(key, name);
-        facts[name] = value;
-      }
-      return sql`${sql.identifier(factName)}.${sql.identifier(name)}`;
-    };
     for (const { index, filters: problemFilters } of admitted) {
       const filters = read.parseFilters(
         compileProblemFilters(entity, problemFilters),
@@ -352,13 +337,11 @@ export const entityProblemSources = (
         read.scaffold.plan(filters, {
           context,
           membership: "certain",
-          project,
         }).where ?? sql`true`;
       columns[`missing_${index}`] = read.scaffold.hasResultFilters(filters)
         ? (read.scaffold.plan(filters, {
             context,
             membership: "possible",
-            project,
           }).where ?? sql`true`)
         : sql`false`;
     }
@@ -385,23 +368,25 @@ export const entityProblemSources = (
           routes.set(`${index}:${key}`, name);
         }
       }
-    // Materialize facts before testing membership so PostgreSQL cannot inline
-    // their expressions into both the filter and the projected columns.
-    const factRows = getDb(db)
-      .select({
-        code: sql`${read.table.shortcode}`.as("code"),
-        ...Object.fromEntries(
-          Object.entries(facts).map(([key, value]) => [key, value.as(key)]),
-        ),
-      })
-      .from(read.table)
-      .where(
-        and(
-          recordScope(scope, sql`${read.table.shortcode}`),
-          notDeleted(getTableName(read.table)),
-        ),
-      );
     const matchName = baseName + "_membership";
+    const window = scope.problemWindow;
+    const possible = window
+      ? // oxlint-disable-next-line cubby/no-record-set-query-expansion -- These are declared Problem sort expressions, independent of the record population.
+        or(
+          ...admitted.map(({ source }) => {
+            const { amount, date } =
+              typeof read.columns === "function"
+                ? read.columns(source)
+                : read.columns;
+            return window({
+              amount,
+              date,
+              entity,
+              key: sql`${source.id + ":"} || ${read.table.shortcode}`,
+            });
+          }),
+        )
+      : undefined;
     const membership = getDb(db)
       .select({
         code: sql`${read.table.shortcode}`.as("code"),
@@ -413,9 +398,12 @@ export const entityProblemSources = (
         ),
       })
       .from(read.table)
-      .innerJoin(
-        sql`${sql.identifier(factName)}`,
-        sql`${sql.identifier(factName)}.code = ${read.table.shortcode}`,
+      .where(
+        and(
+          recordScope(scope, sql`${read.table.shortcode}`),
+          notDeleted(getTableName(read.table)),
+          possible,
+        ),
       );
     const membershipFlags = Object.keys(columns).map(
       (key) => sql`${sql.identifier(matchName)}.${sql.identifier(key)}`,
@@ -459,8 +447,6 @@ export const entityProblemSources = (
       admitted,
       routes,
       ctes: [
-        ...(read.ctes ?? []),
-        { name: factName, sql: sql`${factRows}` },
         { name: matchName, sql: sql`${membership}` },
         { name: baseName, sql: sql`${root}`, inline: true },
       ],
@@ -574,7 +560,10 @@ export const entityProblemSources = (
           query: candidates(false),
           queryWithMissingInputs: candidates(true),
           relationKey: baseName,
-          ctes,
+          ctes: scope.problemWindow
+            ? read.ctes
+            : [...(read.ctes ?? []), ...ctes],
+          problemCtes: scope.problemWindow ? ctes : undefined,
         };
       },
     };

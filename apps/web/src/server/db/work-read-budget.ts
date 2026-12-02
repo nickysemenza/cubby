@@ -1,37 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
-import type { DrizzleClient, DrizzleTransaction } from "~/server/db";
 import { createAppError } from "~/server/errors/app-error";
-
-const workOperations = new Set([
-  "machinery.gaps",
-  "machinery.needsYou",
-  "machinery.backgroundWork",
-  "machinery.runWork",
-  "run.history",
-  "run.transcript",
-  "run.workSnapshot",
-  "suggestions.list",
-  "suggestions.counts",
-  "suggestions.automaticDecisions",
-  "entity.list",
-  "today.needsYou",
-  "workQueue.diagnostics",
-  "workQueue.status",
-  "workQueue.queue",
-  "workQueue.forRecord",
-]);
-
-/** The operation URL carries only operation names. Mixed batches keep their owning write policy. */
-export function isWorkReadPath(path: string) {
-  const prefix = "/api/operations/";
-  if (!path.startsWith(prefix)) return false;
-  const names = path
-    .slice(prefix.length)
-    .replace(/^batch~/u, "")
-    .split(",");
-  return names.every((name) => workOperations.has(name));
-}
 
 /** The request clock includes authentication, checkout and SQL. Reserve the final 500 ms for the response. */
 const requestStart = new AsyncLocalStorage<number>();
@@ -39,17 +8,19 @@ export const withWorkReadClock = <T>(work: () => Promise<T>) =>
   requestStart.run(performance.now(), work);
 
 const deadlines = new AsyncLocalStorage<number>();
-export const withWorkReadBudget = <T>(work: () => Promise<T>) =>
+const boundedStatements = new AsyncLocalStorage<boolean>();
+export const useWorkStatementBudget = () =>
+  boundedStatements.getStore() === true;
+export const withWorkReadBudget = <T>(
+  work: () => Promise<T>,
+  statementLimit = false,
+) =>
   deadlines.run(
     deadlines.getStore() ??
       (requestStart.getStore() ?? performance.now()) + 5500,
-    work,
+    () =>
+      boundedStatements.run(statementLimit || useWorkStatementBudget(), work),
   );
-
-export const withinWorkReadSlice = <T>(
-  deadline: number,
-  work: () => Promise<T>,
-) => deadlines.run(Math.min(deadlines.getStore() ?? Infinity, deadline), work);
 
 export const remainingWorkReadMs = () => {
   const deadline = deadlines.getStore();
@@ -111,12 +82,3 @@ export async function acquireWithinReadBudget<T extends { release(): void }>(
     clearTimeout(timer);
   }
 }
-
-// Quality hydration can reuse a transaction whose entire lifetime is already bounded.
-const workReadTransactions = new WeakSet<DrizzleClient | DrizzleTransaction>();
-export const markWorkReadTransaction = (
-  client: DrizzleClient | DrizzleTransaction,
-) => workReadTransactions.add(client);
-export const isWorkReadTransaction = (
-  client: DrizzleClient | DrizzleTransaction,
-) => workReadTransactions.has(client);

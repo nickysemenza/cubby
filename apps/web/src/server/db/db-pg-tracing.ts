@@ -2,6 +2,12 @@ import { createLogger } from "@cubby/worker-tracing";
 import pg from "pg";
 
 import { databaseStatementForTrace } from "~/server/db/db-query-telemetry";
+import {
+  acquireWithinReadBudget,
+  remainingWorkReadMs,
+  useWorkStatementBudget,
+  WorkReadSliceExpired,
+} from "~/server/db/work-read-budget";
 import { createAppError } from "~/server/errors/app-error";
 
 import {
@@ -17,7 +23,6 @@ import {
 } from "./db-observability";
 import { databaseClientOrdinal } from "./db-pg-client";
 import { guardOwnedWrites } from "./owned-columns";
-import { acquireWithinReadBudget } from "./work-read-budget";
 
 const log = createLogger("db-acquire");
 
@@ -353,7 +358,7 @@ export const createTracedQuery = (
 
 export interface AcquiredPgQueryClient {
   query(...args: PromiseQueryArguments): Promise<QueryResponse>;
-  release(): void;
+  release(error?: Error): void;
 }
 
 export const createPoolQueryAdapter =
@@ -365,10 +370,32 @@ export const createPoolQueryAdapter =
     if (isCallbackQuery(args)) return rawQuery(...args);
     if (isStreamQuery(args)) return rawQuery(...args);
     return acquire(false).then(async (client) => {
+      let discardConnection: Error | undefined;
       try {
-        return await client.query(...args);
+        const remaining = useWorkStatementBudget()
+          ? remainingWorkReadMs()
+          : undefined;
+        if (remaining === undefined) return await client.query(...args);
+        if (remaining < 1) throw new WorkReadSliceExpired();
+        // Keep binds on the read and keep SET LOCAL on its own origin lease.
+        try {
+          await client.query(
+            `BEGIN READ ONLY; SET LOCAL statement_timeout = ${Math.min(3000, remaining)}`,
+          );
+          const response = await client.query(...args);
+          await client.query("COMMIT");
+          return response;
+        } catch (error) {
+          try {
+            await client.query("ROLLBACK");
+          } catch {
+            // SILENT: discard the unusable lease and return the original statement error.
+            discardConnection = new Error("Work read rollback failed");
+          }
+          throw error;
+        }
       } finally {
-        client.release();
+        client.release(discardConnection);
       }
     });
   };
@@ -475,7 +502,7 @@ export const tracePool = (pool: pg.Pool, role: RequestDbRole): pg.Pool => {
       const client = await acquire(inTransaction);
       return {
         query: queryBridge(client.query.bind(client)),
-        release: () => client.release(),
+        release: (error) => client.release(error),
       };
     },
   );

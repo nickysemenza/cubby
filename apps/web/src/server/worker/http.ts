@@ -30,10 +30,7 @@ import {
   withMemberFreshness,
   memberWriteCookie,
 } from "~/server/db/freshness/member-marker";
-import {
-  withWorkReadClock,
-  isWorkReadPath,
-} from "~/server/db/work-read-budget";
+import { withWorkReadClock } from "~/server/db/work-read-budget";
 import {
   reportServerError,
   withErrorReporting,
@@ -145,6 +142,36 @@ async function invokeApplication(
   }
   const module = await getHandler();
   return module.default.fetch(request);
+}
+
+const workOperations = new Set([
+  "machinery.gaps",
+  "machinery.needsYou",
+  "machinery.backgroundWork",
+  "machinery.runWork",
+  "run.history",
+  "run.transcript",
+  "run.workSnapshot",
+  "suggestions.list",
+  "suggestions.counts",
+  "suggestions.automaticDecisions",
+  "entity.list",
+  "today.needsYou",
+  "workQueue.diagnostics",
+  "workQueue.status",
+  "workQueue.queue",
+  "workQueue.forRecord",
+]);
+
+/** The operation URL carries only operation names. Mixed batches keep their owning write policy. */
+function isWorkReadPath(path: string) {
+  const prefix = "/api/operations/";
+  if (!path.startsWith(prefix)) return false;
+  const names = path
+    .slice(prefix.length)
+    .replace(/^batch~/u, "")
+    .split(",");
+  return names.every((name) => workOperations.has(name));
 }
 
 async function dispatchHttp(

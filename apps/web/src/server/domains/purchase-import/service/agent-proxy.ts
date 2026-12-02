@@ -14,7 +14,7 @@ import {
   loadRunScopeByShortcode,
   recordRunControlEvent,
 } from "~/server/domains/run/repo/run-control";
-import { workReadTransaction } from "~/server/generic/work-queue/repo/work-read-transaction";
+import { workRead } from "~/server/generic/work-queue/repo/work-read";
 import { delegatedRunHolds } from "~/server/http/authenticate";
 import { currentParty } from "~/server/http/request-context";
 import type {
@@ -61,7 +61,7 @@ export async function readPurchaseAgentConversation(input: {
   limit: number;
   cursor?: string;
 }) {
-  const agent = await workReadTransaction(input.context.db, async (db) => {
+  const agent = await workRead(input.context.db, async (db) => {
     const userId = input.context.auth.userId;
     const party = await currentParty(db, userId);
     if (!party)

@@ -20,7 +20,7 @@ import type { Database } from "~/server/db";
 import { emailNeedsYouSources } from "~/server/domains/work/service/member-holds";
 import { readWorkQueue } from "~/server/domains/work/service/work-queue-read";
 import { listSuggestionPage } from "~/server/generic/suggestions/repo/suggestion-list";
-import { workReadTransaction } from "~/server/generic/work-queue/repo/work-read-transaction";
+import { workRead } from "~/server/generic/work-queue/repo/work-read";
 import { jsonCursor } from "~/server/lib/json-cursor";
 
 type WorkRow = z.output<typeof workQueueOutSchema>["items"][number];
@@ -297,7 +297,7 @@ type TodayRead = {
 export function readTodayNeedsYou(
   args: TodayRead,
 ): Promise<TodayNeedsYouOutput> {
-  return workReadTransaction(args.db, (db) => readTodayRows({ ...args, db }));
+  return workRead(args.db, (db) => readTodayRows({ ...args, db }));
 }
 
 async function readTodayRows({

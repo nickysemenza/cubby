@@ -20,14 +20,14 @@ import {
   type RepositoryQueryClient,
 } from "~/server/db/repository-access.boundary";
 import { workReadPageSize } from "~/server/db/work-read-budget";
-import { workReadTransaction } from "~/server/generic/work-queue/repo/work-read-transaction";
+import { workRead } from "~/server/generic/work-queue/repo/work-read";
 import { askRejectedSql } from "~/server/kernel/ask-rejection";
 import { memberRunForPassSql } from "~/server/kernel/pass-timing";
 import { isoText } from "~/server/kernel/sql-time";
 import { jsonCursor } from "~/server/lib/json-cursor";
 import { sha256Text } from "~/server/lib/sha256-text";
 
-import { readAskRetryWork } from "./ask-gap";
+import { readAskRetryWork, unmeteredAskGapsSql } from "./ask-gap";
 import { passOrder } from "./claim";
 import { evidenceVisibleTo } from "./define";
 import { machineryErrorText } from "./error-presentation";
@@ -157,6 +157,7 @@ export function scopeGapRecordsSql(
     workClass?: z.output<typeof gapWorkClass>;
     excludeDirty?: boolean;
     supplementalAsks?: readonly NeedsYouSupplement[];
+    unmeteredAsks?: SQL;
     entities?: readonly string[];
     memberPartyId?: string | null;
   } = {},
@@ -255,6 +256,18 @@ export function scopeGapRecordsSql(
     )
     SELECT * FROM scope_records
     ${
+      options.unmeteredAsks
+        ? sql`
+    UNION ALL
+    SELECT candidate.entity, candidate.shortcode, candidate.id, candidate.reconciler,
+      NULL::text, candidate.since, 4,
+      md5(jsonb_build_array(candidate.reconciler, candidate."workClass", candidate."firstGap")::text),
+      candidate."firstGap", jsonb_build_object('kind', candidate."gapKind", 'workClass', candidate."workClass")
+    FROM (${options.unmeteredAsks}) candidate
+    `
+        : sql``
+    }
+    ${
       options.supplementalAsks?.length
         ? sql`
     UNION ALL
@@ -296,6 +309,279 @@ const groupPosition = jsonCursor(groupKey.extend({ scope: z.string() }), {
   prefix: "groups1.",
   invalid: "Invalid Needs you group cursor",
 });
+
+const needsCandidate = needsYouPage.shape.items.element
+  .omit({ cluster: true, descendantCount: true })
+  .extend({
+    since: z.iso.datetime(),
+    clusterKey: z.string(),
+    identity: z.string(),
+    supplement: z.boolean(),
+    standingAnswer: z.boolean(),
+  });
+type NeedsCandidate = z.infer<typeof needsCandidate>;
+
+/** The canonical group identity uses the retained action labels and standing answer. */
+const supplementalNeedsRows = (rows: SQL) => sql`
+    SELECT extra.item->>'entity' AS entity, extra.item->>${"shortcode"} AS shortcode, NULL::uuid AS id,
+      extra.item->>'reconciler' AS "scopeKind", NULL::text AS "scopeKey", extra.item->>'since' AS since,
+      CASE WHEN extra.item->>'workClass' = ${gapWorkClass.enum.member_hold} THEN 3 ELSE 4 END AS severity,
+      ${clusterKeySql(sql`extra.item->>'entity'`, sql`extra.item->>'reconciler'`, sql`detail.gap`)} AS cluster,
+      extra.item->>'firstGap' AS "firstGap", detail.gap, 1::bigint AS ordinal
+    FROM (${rows}) extra
+    CROSS JOIN LATERAL (SELECT jsonb_build_object(
+      'input', extra.item->>'firstGap', 'kind', extra.item->>'gapKind',
+      'workClass', extra.item->>'workClass', 'holdKind', extra.item->>'holdKind',
+      'actions', coalesce(extra.item->'actions', '[]'::jsonb)
+    ) AS gap) detail`;
+
+const compareNeedsText = (left: string, right: string) =>
+  Buffer.compare(Buffer.from(left), Buffer.from(right));
+
+const compareNeedsPosition = (
+  left: {
+    supplement?: boolean;
+    since: string | null;
+    entity: string;
+    shortcode: string;
+    cluster: string;
+  },
+  right: {
+    supplement?: boolean;
+    since: string | null;
+    entity: string;
+    shortcode: string;
+    cluster: string;
+  },
+) =>
+  Number(!!left.supplement) - Number(!!right.supplement) ||
+  compareNeedsText(left.since ?? "infinity", right.since ?? "infinity") ||
+  compareNeedsText(left.entity, right.entity) ||
+  compareNeedsText(left.shortcode, right.shortcode) ||
+  compareNeedsText(left.cluster, right.cluster);
+
+/** Current Email actions and priced Ask batches use application proofs. Merge their
+ * memberships with kernel work using bounded inputs to the SQL classifier. */
+async function readSupplementedNeedsYou(
+  db: Database,
+  native: SQL,
+  supplements: readonly NeedsYouSupplement[],
+  {
+    options,
+    scope,
+    requested,
+    limit,
+    groupAfter,
+    position,
+  }: {
+    options: NeedsYouOptions;
+    scope: string;
+    requested: number;
+    limit: number;
+    groupAfter: ReturnType<typeof groupPosition.decode> | null;
+    position: ReturnType<typeof needsPosition.decode> | null;
+  },
+): Promise<NeedsYouPage> {
+  const read = async (candidates: SQL, withActions: boolean) => {
+    const result = await repositoryQueries(db).execute<NeedsCandidate>(sql`
+      SELECT entity, shortcode, "firstGap", since, "scopeKind" AS reconciler,
+        gap->>'kind' AS "gapKind", gap->>'workClass' AS "workClass", gap->>'holdKind' AS "holdKind",
+        (ordinal > 0) AS supplement, cluster AS "clusterKey",
+        coalesce(gap->'actions','[]'::jsonb) @> jsonb_build_array(jsonb_build_object('field', ${GROUP_ANSWER_FIELD}::text)) AS "standingAnswer",
+        ${withActions ? sql`coalesce(gap->'actions','[]'::jsonb)` : sql`'[]'::jsonb`} AS actions,
+        md5(jsonb_build_array(cluster,entity,"firstGap","scopeKind",gap->>'kind',gap->>'workClass',gap->>'holdKind')::text) AS identity,
+        CASE WHEN gap->>'workClass' = ${gapWorkClass.enum.member_hold} THEN ${STAGE.needsYou}
+          ELSE CASE severity WHEN 0 THEN ${STAGE.ended} WHEN 1 THEN ${STAGE.stuck}
+            WHEN 2 THEN ${STAGE.working} WHEN 3 THEN ${STAGE.needsYou} WHEN 4 THEN ${STAGE.waiting}
+            ELSE ${STAGE.done} END END AS stage
+      FROM (${candidates}) candidate
+      WHERE ${options.cluster ? sql`cluster = ${options.cluster}` : sql`true`}
+        AND ${options.group ? sql`cluster = ${options.group.key}` : sql`true`}`);
+    return needsCandidate.array().parse(result.rows);
+  };
+  const candidates = await read(native, false);
+  const batchSize = 100;
+  for (let offset = 0; offset < supplements.length; offset += batchSize) {
+    const batch = supplements.slice(offset, offset + batchSize);
+    candidates.push(
+      ...(await read(
+        supplementalNeedsRows(sql`
+      SELECT item FROM jsonb_array_elements(${JSON.stringify(batch)}::jsonb) item
+    `),
+        !options.summary,
+      )),
+    );
+  }
+
+  const records = new Set<string>();
+  const clusters = new Map<string, NeedsCandidate[]>();
+  const seen = new Set<string>();
+  const positionOf = (row: NeedsCandidate) => ({
+    ...row,
+    cluster: row.clusterKey,
+  });
+  for (const row of candidates.sort((left, right) =>
+    compareNeedsPosition(positionOf(left), positionOf(right)),
+  )) {
+    const recordKey = `${row.entity}:${row.shortcode}`;
+    const memberKey = `${row.clusterKey}:${recordKey}`;
+    if (seen.has(memberKey)) continue;
+    seen.add(memberKey);
+    records.add(recordKey);
+    let members = clusters.get(row.clusterKey);
+    if (!members) clusters.set(row.clusterKey, (members = []));
+    members.push(row);
+  }
+  const coverage = { count: seen.size, clusterCount: clusters.size };
+  const partial = (more: boolean) =>
+    limit < requested && more ? { partialReason: "time_budget" as const } : {};
+  if (options.summary) {
+    const groups = new Map<
+      string,
+      { row: NeedsCandidate; count: number; since: string }
+    >();
+    for (const members of clusters.values()) {
+      for (const row of members) {
+        const group = groups.get(row.identity);
+        if (group) {
+          group.count++;
+          if (row.since < group.since) group.since = row.since;
+        } else {
+          groups.set(row.identity, { row, count: 1, since: row.since });
+        }
+      }
+    }
+    const compare = (
+      left: { count: number; label: string; identity: string },
+      right: { count: number; label: string; identity: string },
+    ) =>
+      right.count - left.count ||
+      compareNeedsText(left.label, right.label) ||
+      compareNeedsText(left.identity, right.identity);
+    const keys = [...groups.values()]
+      .map((group) => ({
+        ...group,
+        label: group.row.firstGap,
+        identity: group.row.identity,
+      }))
+      .filter((group) => !groupAfter || compare(group, groupAfter) > 0)
+      .sort(compare);
+    const page = keys.slice(0, limit);
+    const last = page.at(-1);
+    const more = keys.length > limit;
+    return {
+      ...coverage,
+      ...partial(more),
+      recordCount: records.size,
+      items: [],
+      groups: page.map(({ row, count, since }) => ({
+        key: row.clusterKey,
+        entity: row.entity,
+        firstGap: row.firstGap,
+        reconciler: row.reconciler,
+        gapKind: row.gapKind,
+        workClass: row.workClass,
+        holdKind: row.holdKind,
+        since,
+        count,
+      })),
+      ...(more &&
+        last && {
+          nextCursor: groupPosition.encode({
+            scope,
+            count: last.count,
+            label: last.label,
+            identity: last.identity,
+          }),
+        }),
+    };
+  }
+  const selected =
+    options.selected &&
+    new Set(options.selected.map((row) => `${row.entity}:${row.shortcode}`));
+  const eligible = [...clusters.values()]
+    .flatMap((rows) => (options.cluster ? rows : rows.slice(0, 1)))
+    .filter(
+      (row) =>
+        (!selected || selected.has(`${row.entity}:${row.shortcode}`)) &&
+        (!position || compareNeedsPosition(positionOf(row), position) > 0),
+    )
+    .sort((left, right) =>
+      compareNeedsPosition(positionOf(left), positionOf(right)),
+    );
+  const page = eligible.slice(0, limit);
+  const last = page.at(-1);
+  const more = eligible.length > limit;
+  const pageKeys = page
+    .filter((row) => !row.supplement)
+    .map(({ entity, shortcode, clusterKey }) => ({
+      entity,
+      shortcode,
+      cluster: clusterKey,
+    }));
+  const actions = pageKeys.length
+    ? await read(
+        sql`
+    SELECT candidates.* FROM (${native}) candidates
+    INNER JOIN jsonb_to_recordset(${JSON.stringify(pageKeys)}::jsonb) wanted(entity text, shortcode text, cluster text)
+      USING (entity, shortcode, cluster)
+    WHERE candidates.ordinal = 0
+  `,
+        true,
+      )
+    : [];
+  const actionByRecord = new Map(
+    actions.map(
+      (row) =>
+        [
+          `${row.clusterKey}:${row.entity}:${row.shortcode}`,
+          row.actions,
+        ] as const,
+    ),
+  );
+  return {
+    ...coverage,
+    ...partial(more),
+    items: page.flatMap(
+      ({
+        identity: _identity,
+        clusterKey,
+        supplement,
+        standingAnswer,
+        ...row
+      }) => {
+        const members = clusters.get(clusterKey) ?? [];
+        const offered = supplement
+          ? row.actions
+          : actionByRecord.get(`${clusterKey}:${row.entity}:${row.shortcode}`);
+        if (!offered) return [];
+        return [
+          {
+            ...row,
+            actions: offered,
+            descendantCount: standingAnswer ? members.length : null,
+            cluster: {
+              key: clusterKey,
+              count: members.length,
+              sample: members.slice(0, 5).map((member) => member.shortcode),
+            },
+          },
+        ];
+      },
+    ),
+    ...(more &&
+      last && {
+        nextCursor: needsPosition.encode({
+          scope,
+          since: last.since,
+          supplement: last.supplement,
+          entity: last.entity,
+          shortcode: last.shortcode,
+          cluster: last.clusterKey,
+        }),
+      }),
+  };
+}
 
 export async function readNeedsYou(
   db: Database,
@@ -339,9 +625,9 @@ export async function readNeedsYou(
         ? "agent_work"
         : "evidence_wait";
   const retryWork =
-    options.memberPartyId === undefined
+    options.memberPartyId === undefined || actor === "agent"
       ? null
-      : await readAskRetryWork(db, registry, options.memberPartyId);
+      : await readAskRetryWork(db, registry, options.memberPartyId, false);
   const additional = [
     ...(options.additional ?? []),
     ...(actor === "you"
@@ -353,34 +639,47 @@ export async function readNeedsYou(
       (!options.entities || options.entities.includes(row.entity)),
   );
   const limit = workReadPageSize(requested);
+  const native = scopeGapRecordsSql(registry, {
+    workClass,
+    ...options,
+    excludeDirty: !!options.cluster,
+  });
+  const supplementalSources = [
+    ...(actor === "agent" && options.memberPartyId !== undefined
+      ? [
+          sql`SELECT to_jsonb(retry) AS item FROM (${unmeteredAskGapsSql(registry, options.memberPartyId)}) retry`,
+        ]
+      : []),
+    ...(options.supplementRows ? [options.supplementRows] : []),
+  ];
+  const candidates = sql`
+    SELECT native.*, 0::bigint AS ordinal FROM (${native}) native
+    ${
+      supplementalSources.length
+        ? sql`UNION ALL ${supplementalNeedsRows(sql`
+      SELECT item FROM (${sql.join(supplementalSources, sql` UNION ALL `)}) supplemental
+      ${options.entities ? sql`WHERE item->>'entity' IN (SELECT jsonb_array_elements_text(${JSON.stringify(options.entities)}::jsonb))` : sql``}
+    `)}`
+        : sql``
+    }
+  `;
+  if (additional.length)
+    return readSupplementedNeedsYou(db, candidates, additional, {
+      options,
+      scope,
+      requested,
+      limit,
+      groupAfter,
+      position,
+    });
   const result = await repositoryQueries(db).execute<{
     items: unknown;
     count: number;
     clusterCount: number;
     groups?: unknown;
   }>(sql`
-    WITH eligible AS MATERIALIZED (
-      ${scopeGapRecordsSql(registry, { workClass, ...options, excludeDirty: !!options.cluster })}
-    ), candidates AS (
-      SELECT *, 0::bigint AS ordinal FROM eligible
-      UNION ALL
-      SELECT extra.item->>'entity', extra.item->>${"shortcode"}, NULL::uuid,
-        extra.item->>'reconciler', NULL::text, extra.item->>'since',
-        ${actor === "you" ? 3 : 4},
-        ${clusterKeySql(sql`extra.item->>'entity'`, sql`extra.item->>'reconciler'`, sql`detail.gap`)},
-        extra.item->>'firstGap', detail.gap, extra.ordinal
-      FROM (SELECT item,1::bigint AS ordinal FROM jsonb_array_elements(${JSON.stringify(additional)}::jsonb) item
-        ${
-          options.supplementRows
-            ? sql`UNION ALL SELECT item,1::bigint FROM (${options.supplementRows}) owned
-        ${options.entities ? sql`WHERE item->>'entity' IN (SELECT jsonb_array_elements_text(${JSON.stringify(options.entities)}::jsonb))` : sql``}`
-            : sql``
-        }) extra
-      CROSS JOIN LATERAL (SELECT jsonb_build_object(
-        'input', extra.item->>'firstGap', 'kind', extra.item->>'gapKind',
-        'workClass', extra.item->>'workClass', 'holdKind', extra.item->>'holdKind',
-        'actions', coalesce(extra.item->'actions', '[]'::jsonb)
-      ) AS gap) detail
+    WITH candidates AS (
+      ${candidates}
     ), combined AS (
       SELECT DISTINCT ON (entity, shortcode, cluster) * FROM candidates
       ORDER BY entity, shortcode, cluster, ordinal, since NULLS LAST
@@ -401,12 +700,12 @@ export async function readNeedsYou(
         md5(jsonb_build_array(cluster,entity,"firstGap","scopeKind",gap->>'kind',gap->>'workClass',gap->>'holdKind')::text) AS identity
       FROM clustered GROUP BY cluster, entity, "firstGap", "scopeKind", gap->>'kind', gap->>'workClass', gap->>'holdKind'
     ), group_page AS (
-      SELECT * FROM grouped ${groupAfter ? sql`WHERE (-count,"firstGap",identity) > (${-groupAfter.count}::int,${groupAfter.label}::text,${groupAfter.identity}::text)` : sql` `}
-      ORDER BY count DESC,"firstGap",identity LIMIT ${limit + 1}
+      SELECT * FROM grouped ${groupAfter ? sql`WHERE (-count,"firstGap" COLLATE "C",identity) > (${-groupAfter.count}::int,${groupAfter.label}::text,${groupAfter.identity}::text)` : sql` `}
+      ORDER BY count DESC,"firstGap" COLLATE "C",identity LIMIT ${limit + 1}
     )
     SELECT count(*)::int AS count, count(DISTINCT cluster)::int AS "clusterCount",
       count(DISTINCT (entity,shortcode))::int AS "recordCount", '[]'::jsonb AS items,
-      coalesce((SELECT jsonb_agg(to_jsonb(g) ORDER BY count DESC,"firstGap",identity) FROM group_page g), '[]'::jsonb) AS groups FROM clustered`
+      coalesce((SELECT jsonb_agg(to_jsonb(g) ORDER BY count DESC,"firstGap" COLLATE "C",identity) FROM group_page g), '[]'::jsonb) AS groups FROM clustered`
         : sql`, samples AS (
       SELECT cluster, jsonb_agg(shortcode ORDER BY cluster_rank) AS sample
       FROM clustered WHERE cluster_rank <= 5 GROUP BY cluster
@@ -554,7 +853,7 @@ export async function readRunWork(
   const cursor = page.cursor ? runWorkPosition.decode(page.cursor) : null;
   if (cursor && cursor.scope !== scope)
     throw new Error("Run work cursor belongs to another Run or viewer");
-  return workReadTransaction(db, async (tx) => {
+  return workRead(db, async (tx) => {
     const limit = workReadPageSize(requested);
     const q = repositoryQueries(tx);
     const visibleRecord = page.viewer

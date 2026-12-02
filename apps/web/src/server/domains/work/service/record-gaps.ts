@@ -14,7 +14,7 @@ import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
 import { readOwedFieldAsks } from "~/server/domains/work/repo/record-gap-asks";
-import { workReadTransaction } from "~/server/generic/work-queue/repo/work-read-transaction";
+import { workRead } from "~/server/generic/work-queue/repo/work-read";
 import { currentParty } from "~/server/http/request-context";
 import { jsonCursor } from "~/server/lib/json-cursor";
 import { sha256Text } from "~/server/lib/sha256-text";
@@ -80,7 +80,7 @@ export function readRecordGaps(
   const after = retry ? (retry.after ?? undefined) : input.cursor;
   const size = retry?.size ?? Math.max(25, Math.min(input.limit, 100));
   let admitted = false;
-  return workReadTransaction<RecordGapsPage>(
+  return workRead<RecordGapsPage>(
     db,
     async (tx) => {
       const party = await currentParty(tx, viewer);

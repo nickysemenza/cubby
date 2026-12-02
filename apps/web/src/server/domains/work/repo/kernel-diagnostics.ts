@@ -17,7 +17,7 @@ import {
   withWorkReadBudget,
   workReadPageSize,
 } from "~/server/db/work-read-budget";
-import { workReadTransaction } from "~/server/generic/work-queue/repo/work-read-transaction";
+import { workRead } from "~/server/generic/work-queue/repo/work-read";
 import { askRejectedSql } from "~/server/kernel/ask-rejection";
 import {
   askHasLiveWaiter,
@@ -91,7 +91,7 @@ export async function readKernelHealth(db: Database, now: Date) {
       rows: z.array(workStatus.omit({ readAt: true, stuckCount: true })),
     });
     if (boundTransaction(db))
-      return workReadTransaction(
+      return workRead(
         db,
         async (tx) =>
           rows.parse(await repositoryQueries(tx).execute(aggregate)).rows[0],

@@ -82,7 +82,11 @@ const agent = "kernel:agent-work";
 const waiting = "kernel:evidence-wait";
 
 export const kernelGapWorkSource = (
-  readRecords: (db: Database, memberPartyId: string | null) => Promise<SQL>,
+  readRecords: (
+    db: Database,
+    memberPartyId: string | null,
+    workClass?: "agent_work" | "evidence_wait",
+  ) => Promise<{ records: SQL; incomplete: boolean }>,
 ): WorkSource => ({
   id: "kernel-gap",
   entity: null,
@@ -97,7 +101,17 @@ export const kernelGapWorkSource = (
     // Record machinery already shows these same gaps.
     if (scope.record || scope.view === "human" || scope.view === "problems")
       return null;
-    const records = await readRecords(db, scope.memberPartyId ?? null);
+    const workClassFilter =
+      scope.view === "agent"
+        ? gapWorkClass.enum.agent_work
+        : scope.view === "external"
+          ? gapWorkClass.enum.evidence_wait
+          : undefined;
+    const { records, incomplete } = await readRecords(
+      db,
+      scope.memberPartyId ?? null,
+      workClassFilter,
+    );
     const entity = sql`kernel_gap.entity`;
     const id = sql`kernel_gap.id`;
     const workClass = sql`kernel_gap.gap->>'workClass'`;
@@ -105,6 +119,13 @@ export const kernelGapWorkSource = (
     const facts = workRecordFacts(entity, id);
     return {
       ctes: [workAcceptedOrderOwners],
+      inputCoverage: incomplete
+        ? {
+            executor: workExecutor.enum.external,
+            message:
+              "The queue includes the first 100 metered Ask waits. Its totals cover the displayed selection.",
+          }
+        : undefined,
       query: selectWorkCandidates(
         db,
         { id: "kernel-gap", family: "reconciliation", executor: "dynamic" },

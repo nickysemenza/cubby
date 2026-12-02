@@ -9,7 +9,7 @@ import {
   readWorkQueue,
 } from "~/server/domains/work/service/work-queue-read";
 import { readWorkStatus } from "~/server/domains/work/service/work-status";
-import { workReadTransaction } from "~/server/generic/work-queue/repo/work-read-transaction";
+import { workRead } from "~/server/generic/work-queue/repo/work-read";
 import { startPass } from "~/server/kernel/api";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 import {
@@ -19,7 +19,7 @@ import {
 
 export const workQueueHandlers = implementOperationDomain(workQueueContract, {
   diagnostics: (context, input) =>
-    workReadTransaction(context.db, (db) =>
+    workRead(context.db, (db) =>
       readKernelDiagnostics(db, context.actorContext, input),
     ),
   retry: (context, input) => {
@@ -39,7 +39,7 @@ export const workQueueHandlers = implementOperationDomain(workQueueContract, {
   status: (context) => readWorkStatus(context.db, new Date()),
   // Browser-only source projection; MCP reads machinery.needsYou.
   queue: (context, input) =>
-    workReadTransaction(context.db, async (db) =>
+    workRead(context.db, async (db) =>
       readWorkQueue(db, {
         input,
         memberPartyId: (await context.currentParty(db))?.id ?? null,
@@ -47,7 +47,7 @@ export const workQueueHandlers = implementOperationDomain(workQueueContract, {
       }),
     ),
   forRecord: (context, input) =>
-    workReadTransaction(context.db, async (db) =>
+    workRead(context.db, async (db) =>
       readRecordWorkQueue(db, {
         ...input,
         limit: input.limit ?? 25,

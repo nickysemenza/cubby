@@ -10,7 +10,7 @@ import {
   entityActionReadFields,
   withEntityActionStates,
 } from "~/server/generic/actions/entity-action-states";
-import { workReadTransaction } from "~/server/generic/work-queue/repo/work-read-transaction";
+import { workRead } from "~/server/generic/work-queue/repo/work-read";
 import { currentParty } from "~/server/http/request-context";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
@@ -65,7 +65,7 @@ export const entityListHandlers = implementOperationDomain(entityListContract, {
         } as z.output<typeof schemas.listOutput>;
       };
       return input.entity === "run"
-        ? workReadTransaction(request.db, (db) =>
+        ? workRead(request.db, (db) =>
             read({
               ...request,
               db,

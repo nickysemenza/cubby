@@ -32,6 +32,7 @@ import {
 } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db";
 import { user } from "~/server/db/auth.schema";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { decision } from "~/server/db/kernel-schema";
@@ -396,8 +397,13 @@ export async function purchaserQuestionActions(
       id: email.id,
       shortcode: email.shortcode,
       checksum: email.checksum,
+      hasOriginal: sql<boolean>`${orderMail.id} IS NOT NULL`,
     })
     .from(email)
+    .leftJoin(
+      orderMail,
+      and(retainedMailJoin, eq(orderMail.rawChecksum, email.checksum)),
+    )
     .where(and(inArray(email.shortcode, [...shortcodes]), notDeleted(email)));
   const members = await database
     .select({
@@ -410,12 +416,18 @@ export async function purchaserQuestionActions(
     .where(and(eq(ledgerParty.kind, "member"), notDeleted(ledgerParty)))
     .orderBy(ledgerParty.name, ledgerParty.id);
   const questions = new Map<string, KernelGapAction[]>();
+  const outcomes = await currentPurchaserQuestions(
+    db,
+    emails.map((row) => row.id),
+  );
   for (const row of emails) {
     if (!row.checksum) continue;
-    const question = await currentPurchaserQuestion(db, row.id, row.checksum);
-    const group = question
-      ? await checkedPurchaserGroup(db, row.id, question)
-      : null;
+    const outcome = outcomes.get(row.id);
+    const question = outcome?.checksum === row.checksum ? outcome : undefined;
+    const group =
+      question && row.hasOriginal
+        ? await checkedPurchaserGroup(db, row.id, question)
+        : null;
     const standing = group ? await standingAccount(db, group) : null;
     if (standing && question && standing.updatedAt > question.completedAt) {
       questions.set(row.shortcode, []);
@@ -530,8 +542,28 @@ async function currentPurchaserQuestion(
   emailId: EmailId,
   checksum: string,
 ) {
-  const [row] = await getDb(db)
-    .select({
+  const question = (await currentPurchaserQuestions(db, [emailId])).get(
+    emailId,
+  );
+  return question?.checksum === checksum ? question : undefined;
+}
+
+async function currentPurchaserQuestions(
+  db: Database,
+  emailIds: readonly EmailId[],
+): Promise<
+  Map<
+    string,
+    z.infer<typeof recordedPurchaserQuestion>["mailOutcome"] & {
+      completedAt: Date;
+    }
+  >
+> {
+  if (!emailIds.length) return new Map();
+  const target = sql<string>`${runOperation.result} #>> '{target,entityId}'`;
+  const rows = await getDb(db)
+    .selectDistinctOn([target], {
+      target,
       result: runOperation.result,
       completedAt: runOperation.completedAt,
     })
@@ -539,14 +571,17 @@ async function currentPurchaserQuestion(
     .where(sql`${runOperation.kind} = ${"target_outcome"}
       AND ${runOperation.state} = ${"completed"}
       AND ${runOperation.result}->'mailOutcome' IS NOT NULL
-      AND ${runOperation.result} #>> '{target,entityId}' = ${emailId}`)
-    .orderBy(desc(runOperation.completedAt), desc(runOperation.id))
-    .limit(1);
-  const outcome = recordedPurchaserQuestion.safeParse(row?.result).data
-    ?.mailOutcome;
-  return outcome?.checksum === checksum && row?.completedAt
-    ? { ...outcome, completedAt: row.completedAt }
-    : undefined;
+      AND (${target}) = ANY(${textArrayParam(emailIds)})`)
+    .orderBy(target, desc(runOperation.completedAt), desc(runOperation.id));
+  return new Map(
+    rows.flatMap((row) => {
+      const outcome = recordedPurchaserQuestion.safeParse(row.result).data
+        ?.mailOutcome;
+      return outcome && row.completedAt
+        ? [[row.target, { ...outcome, completedAt: row.completedAt }] as const]
+        : [];
+    }),
+  );
 }
 
 async function checkedPurchaserGroup(

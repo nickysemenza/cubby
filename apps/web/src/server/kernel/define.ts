@@ -156,7 +156,7 @@ export type AskPolicy = {
 export type ClaimLimit = { readonly partition: string; readonly slots: number };
 
 /** A producer may replay a lapsed send only when its whole attempt is pinned here. */
-const includedAskRoutes = [
+export const includedAskRoutes = [
   "apple_device",
   "workers_ai",
   "subscriber_credit",

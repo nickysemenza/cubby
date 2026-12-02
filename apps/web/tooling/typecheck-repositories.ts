@@ -15,6 +15,8 @@ import { dirname, join, relative, resolve } from "node:path";
 
 export const repositoryOwners = [
   "src/server/generic/push/repo/admission.ts",
+  "src/server/db/work-read-budget.ts",
+  "src/server/generic/work-queue/repo/work-read.ts",
   "src/server/kernel/publication.ts",
   "src/server/kernel/work-errors.ts",
   "src/server/kernel/pass-timing.ts",

@@ -317,9 +317,12 @@ Gap totals count addressable records with outstanding work. Each window checks
 up to 100 candidates. A complete scan returns an exact total. A larger scan
 returns the number verified in the current window and a continuation. Follow
 the continuation even on an empty page. A cancelled slice resumes from its
-prior position with a smaller window. Work reads give each standalone snapshot
-up to three seconds of SQL time and reserve time to return its response.
-Membership and visibility are evaluated again on each request.
+prior position with a smaller window. The database uses the ordered window
+of confirmed candidates to narrow the Problems it evaluates. Work reads give
+each statement up to three seconds and reserve time to return the response.
+Membership and visibility are evaluated as each page is read.
+Evidence waits report incomplete coverage when more than 100 metered Ask
+waits enter a queue read. Their totals count the waits included in the read.
 
 Inspection is passive. Run links open retained progress and transcripts.
 Conversation observations read retained storage without constructing an agent

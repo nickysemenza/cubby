@@ -205,8 +205,12 @@ async function candidateUnion(
     if (candidates) prepared.push({ ...candidates, declaration: source });
   }
   const ctes = new Map<string, WorkCte>();
-  for (const candidates of prepared)
+  const problemCtes = new Map<string, WorkCte>();
+  for (const candidates of prepared) {
     for (const cte of candidates.ctes ?? []) ctes.set(cte.name, cte);
+    for (const cte of candidates.problemCtes ?? [])
+      problemCtes.set(cte.name, cte);
+  }
   const relations = [
     ...new Map(
       prepared.map((candidate) => [
@@ -215,34 +219,51 @@ async function candidateUnion(
       ]),
     ).values(),
   ];
-  const queries: SQLWrapper[] = relations.length
-    ? relations.flatMap((candidates) =>
-        candidates.queryWithMissingInputs
-          ? [sql`${candidates.queryWithMissingInputs}`]
-          : [
-              sql`SELECT candidate.*, false AS input_incomplete FROM (${candidates.query}) candidate`,
-              ...(candidates.missingInputs
-                ? [
-                    sql`SELECT candidate.*, true AS input_incomplete FROM (${candidates.missingInputs}) candidate`,
-                  ]
-                : []),
-            ],
-      )
-    : [
-        sql`SELECT candidate.*, false AS input_incomplete FROM (${emptyWorkCandidates(db)}) candidate`,
-      ];
-  const union = sql.join(
-    queries.map((query) => sql`(${query})`),
-    sql` UNION ALL `,
+  const renderUnion = (selected: typeof relations) => {
+    const queries: SQLWrapper[] = selected.length
+      ? selected.flatMap((candidates) =>
+          candidates.queryWithMissingInputs
+            ? [sql`${candidates.queryWithMissingInputs}`]
+            : [
+                sql`SELECT candidate.*, false AS input_incomplete FROM (${candidates.query}) candidate`,
+                ...(candidates.missingInputs
+                  ? [
+                      sql`SELECT candidate.*, true AS input_incomplete FROM (${candidates.missingInputs}) candidate`,
+                    ]
+                  : []),
+              ],
+        )
+      : [
+          sql`SELECT candidate.*, false AS input_incomplete FROM (${emptyWorkCandidates(db)}) candidate`,
+        ];
+    return sql.join(
+      queries.map((query) => sql`(${query})`),
+      sql` UNION ALL `,
+    );
+  };
+  const renderCtes = (parts: Iterable<WorkCte>) =>
+    sql.join(
+      [...parts].map(
+        (cte) =>
+          sql`${column(cte.name)} AS ${cte.inline ? sql`NOT MATERIALIZED` : sql`MATERIALIZED`} (${cte.sql}),`,
+      ),
+      sql` `,
+    );
+  const ordinary = renderUnion(
+    relations.filter((candidate) => !candidate.problemCtes),
   );
-  const withCtes = sql.join(
-    [...ctes.values()].map(
-      (cte) =>
-        sql`${column(cte.name)} AS ${cte.inline ? sql`NOT MATERIALIZED` : sql`MATERIALIZED`} (${cte.sql}),`,
-    ),
-    sql` `,
-  );
-  return { prepared, withCtes, union };
+  const hasWindowedProblems = problemCtes.size > 0;
+  const union = hasWindowedProblems
+    ? sql`(SELECT * FROM ordinary_work) UNION ALL ${renderUnion(relations.filter((candidate) => candidate.problemCtes))}`
+    : ordinary;
+  return {
+    prepared,
+    withCtes: renderCtes(ctes.values()),
+    problemCtes: renderCtes(problemCtes.values()),
+    ordinary,
+    union,
+    hasWindowedProblems,
+  };
 }
 
 /** Current members; routing and owner filters resolve shortcodes through it. */
@@ -290,12 +311,53 @@ function gapWindow(
   if (after && after.scope !== scope)
     throw new Error("Gap cursor belongs to another filter or member");
   const valuable = page.order === "valuable";
-  const order = sql`(${valuable ? sql`amount IS NULL, coalesce(-amount, 0),` : sql``} date IS NULL, coalesce(date, DATE '1970-01-01'), entity, key)`;
-  const seek =
+  const tuple = ({
+    amount,
+    date,
+    entity,
+    key,
+  }: {
+    amount: SQL;
+    date: SQL;
+    entity: SQL;
+    key: SQL;
+  }) =>
+    sql`(${valuable ? sql`${amount} IS NULL, coalesce(-(${amount}), 0),` : sql``} ${date} IS NULL, coalesce(${date}, DATE '1970-01-01'), ${entity}, ${key})`;
+  const order = tuple({
+    amount: sql`amount`,
+    date: sql`date`,
+    entity: sql`entity`,
+    key: sql`key`,
+  });
+  const position =
     after &&
-    sql`${order} > (${valuable ? sql`${after.amount === null}::boolean, ${-(after.amount ?? 0)}::float8,` : sql``}
+    sql`(${valuable ? sql`${after.amount === null}::boolean, ${-(after.amount ?? 0)}::float8,` : sql``}
     ${after.date === null}::boolean, ${after.date ?? "1970-01-01"}::date, ${after.entity}::text, ${after.key}::text)`;
-  return { scope, after, order, seek, size: page.scanSize ?? 100 };
+  const seek = position && sql`${order} > ${position}`;
+  const problemWindow: NonNullable<WorkScope["problemWindow"]> = (source) => {
+    const rank = tuple({
+      amount: sql`(${source.amount ?? sql`NULL`})::float8`,
+      date: sql`(${source.date ?? sql`NULL`})::date`,
+      entity: sql`${source.entity}::text`,
+      key: source.key,
+    });
+    const cutoff = tuple({
+      amount: sql`edge.amount`,
+      date: sql`edge.date`,
+      entity: sql`edge.entity`,
+      key: sql`edge.key`,
+    });
+    return sql`coalesce((SELECT ${rank} <= ${cutoff} FROM problem_cutoff edge), true)
+      ${after?.partial ? sql`AND ${rank} > ${position}` : sql``}`;
+  };
+  return {
+    scope,
+    after,
+    order,
+    seek,
+    problemWindow,
+    size: page.scanSize ?? 100,
+  };
 }
 
 const queuePosition = jsonCursor(
@@ -564,9 +626,12 @@ async function queueSources(
   composition: WorkQueueComposition,
   read: WorkQueueRead,
   input: z.output<typeof workQueueInput>,
+  gap: ReturnType<typeof gapWindow>,
 ) {
   const scope: WorkScope = {
     summaryProjection: compactSummary(input, read),
+    recordRowsOnly: !!read.gapPage,
+    problemWindow: gap?.problemWindow,
     record: read.record,
     view: input.view,
     memberPartyId: read.memberPartyId,
@@ -609,14 +674,8 @@ async function queueSources(
   const pageMember = routeOwnersEarly
     ? sql`member.shortcode = ANY(page.owner_codes)`
     : sql`page.shared OR (${resolvedOwners} AND member.id = ANY(page.owners))`;
-  const { prepared, withCtes, routed } = await candidateUnion(
-    db,
-    admitted,
-    scope,
-  ).then((live) => ({
-    ...live,
-    routed: sql`WITH work AS NOT MATERIALIZED (${live.union}) ${routeOwnersEarly ? routedWork : sql`SELECT work.* FROM work`}`,
-  }));
+  const candidates = await candidateUnion(db, admitted, scope);
+  const routed = sql`WITH work AS NOT MATERIALIZED (${candidates.union}) ${routeOwnersEarly ? routedWork : sql`SELECT work.* FROM work`}`;
 
   const reasons = [
     ...new Map(
@@ -632,8 +691,7 @@ async function queueSources(
     actionableOnly,
     showsOptionalProblems,
     pageMember,
-    prepared,
-    withCtes,
+    ...candidates,
     routed,
     reasons,
   };
@@ -703,12 +761,62 @@ function queuePopulation(
   return { population, incompletePopulation };
 }
 
+function inputCoverageSql(
+  prepared: Awaited<ReturnType<typeof candidateUnion>>["prepared"],
+  selectedView: SQL | undefined,
+) {
+  const coverage = prepared.flatMap((candidate) =>
+    candidate.inputCoverage
+      ? [
+          sql`
+    SELECT source, NULL::int AS count, message FROM (
+      SELECT ${candidate.declaration.id}::text AS source,
+        ${candidate.declaration.family}::text AS family,
+        ${candidate.inputCoverage.executor}::text AS executor,
+        ${candidate.inputCoverage.message}::text AS message
+    ) work ${selectedView ? sql`WHERE ${selectedView}` : sql``}`,
+        ]
+      : [],
+  );
+  return coverage.length
+    ? sql.join(coverage, sql` UNION ALL `)
+    : sql`SELECT NULL::text AS source, NULL::int AS count, NULL::text AS message WHERE false`;
+}
+
+function problemWindowCtes(
+  gap: ReturnType<typeof gapWindow>,
+  candidates: Pick<
+    Awaited<ReturnType<typeof candidateUnion>>,
+    "ordinary" | "problemCtes" | "hasWindowedProblems"
+  >,
+  population: SQL | undefined,
+  selectedView: SQL | undefined,
+) {
+  if (!gap || !candidates.hasWindowedProblems) return sql``;
+  const cutoff = and(
+    population,
+    selectedView,
+    gap.after?.partial ? (gap.seek ?? undefined) : undefined,
+  );
+  return sql`
+    ordinary_work AS MATERIALIZED (${candidates.ordinary}),
+    problem_cutoff AS MATERIALIZED (
+      SELECT amount, date, entity, key FROM ordinary_work work
+      WHERE NOT input_incomplete AND entity IS NOT NULL AND id IS NOT NULL
+      ${cutoff ? sql`AND (${cutoff})` : sql``}
+      ORDER BY ${gap.order} LIMIT 1 OFFSET ${gap.size}
+    ),
+    ${candidates.problemCtes}
+  `;
+}
+
 async function queryWorkQueue(
   db: Database,
   composition: WorkQueueComposition,
   read: WorkQueueRead,
 ): Promise<WorkQueueOut> {
   const input = workQueueInput.parse(read.input);
+  const gap = gapWindow(read, input);
   const {
     scope,
     actionableOnly,
@@ -716,9 +824,12 @@ async function queryWorkQueue(
     pageMember,
     prepared,
     withCtes,
+    problemCtes,
+    ordinary,
+    hasWindowedProblems,
     routed,
     reasons,
-  } = await queueSources(db, composition, read, input);
+  } = await queueSources(db, composition, read, input, gap);
   const { population, incompletePopulation } = queuePopulation(
     read,
     input,
@@ -737,22 +848,7 @@ async function queryWorkQueue(
     input.view ? viewPredicates[input.view] : undefined,
     showsOptionalProblems ? undefined : actionableOnly,
   );
-  const coverage = prepared.flatMap((candidate) =>
-    candidate.inputCoverage
-      ? [
-          sql`
-    SELECT source, NULL::int AS count, message FROM (
-      SELECT ${candidate.declaration.id}::text AS source,
-        ${candidate.declaration.family}::text AS family,
-        ${candidate.declaration.executor}::text AS executor, observed.message
-      FROM (${candidate.inputCoverage}) observed
-    ) work ${selectedView ? sql`WHERE ${selectedView}` : sql``}`,
-        ]
-      : [],
-  );
-  const coverageUnion = coverage.length
-    ? sql.join(coverage, sql` UNION ALL `)
-    : sql`SELECT NULL::text AS source, NULL::int AS count, NULL::text AS message WHERE false`;
+  const coverageUnion = inputCoverageSql(prepared, selectedView);
 
   const {
     choice,
@@ -779,6 +875,7 @@ async function queryWorkQueue(
     WITH
     ${withCtes}
     ${membersCte},
+    ${problemWindowCtes(gap, { ordinary, problemCtes, hasWindowedProblems }, population, selectedView)}
     routed AS MATERIALIZED (
       SELECT ${routedColumns}, reason_keys[1] AS primary_reason FROM (${routed}) work
     ),
@@ -786,7 +883,6 @@ async function queryWorkQueue(
       SELECT * FROM routed work WHERE NOT input_incomplete
       ${population ? sql`AND (${population})` : sql``}
     )`;
-  const gap = gapWindow(read, input);
   const eligiblePredicate = and(
     selectedView,
     gap
@@ -975,7 +1071,10 @@ async function queryWorkQueue(
       ...(read.gapPage
         ? {
             nextCursor: gapContinuation,
-            ...(partialGap && { partialReason: "validation_window" as const }),
+            ...((partialGap ||
+              row.incompleteSources.some(
+                (source) => source.message !== null,
+              )) && { partialReason: "validation_window" as const }),
           }
         : continuation(hasNext, lastItem?.sortValues)),
       pageIndex: currentPage,

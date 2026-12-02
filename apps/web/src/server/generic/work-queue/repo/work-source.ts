@@ -20,6 +20,14 @@ import { getDb } from "~/server/db/helpers/core";
 export interface WorkScope {
   /** Household totals require record identity, membership and dates only. */
   readonly summaryProjection?: boolean;
+  readonly recordRowsOnly?: boolean;
+  /** Possible Problem members outside the current gap window cannot fill it. */
+  readonly problemWindow?: (position: {
+    amount?: SQL;
+    date?: SQL;
+    entity: ShortcodeEntity;
+    key: SQL;
+  }) => SQL;
   readonly memberPartyId?: string | null;
   readonly view?: WorkQueueInput["view"];
   /** The record a detail strip reads; a source with another entity skips. */
@@ -61,9 +69,11 @@ export interface WorkCandidates {
   readonly missingInputs?: SQLWrapper;
   /** Known and missing-input candidates in a single relation with input_incomplete. */
   readonly queryWithMissingInputs?: SQLWrapper;
-  /** Global non-count coverage warnings; the relation returns a message column. */
-  readonly inputCoverage?: SQLWrapper;
+  /** Global coverage warning when this source supplies only part of its population. */
+  readonly inputCoverage?: { executor: WorkExecutor; message: string };
   readonly ctes?: readonly WorkCte[];
+  /** Membership may depend on the ordinary gap candidates' page boundary. */
+  readonly problemCtes?: readonly WorkCte[];
 }
 
 /**

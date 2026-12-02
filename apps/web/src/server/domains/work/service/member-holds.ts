@@ -26,28 +26,27 @@ export async function memberNeedsYouAdditional(
     await import("~/server/domains/purchase-import/repo/purchaser-evidence");
   const { purchaseLinkQuestionActions } =
     await import("~/server/domains/purchase-import/repo/email-purchase-decision");
-  const actions = await purchaserQuestionActions(
-    db,
-    actionable
-      .filter(
-        (row) =>
-          row.entity === "email" &&
-          row.reason.startsWith(PURCHASER_QUESTION_REASON),
-      )
-      .map((row) => row.id),
-  );
-  const linkActions = await purchaseLinkQuestionActions(
-    db,
-    actionable
-      .filter(
-        (row) =>
-          row.entity === "email" &&
-          row.reason === PURCHASE_LINK_QUESTION_REASON,
-      )
-      .map((row) => row.id),
-  );
+  const actions: Awaited<ReturnType<typeof purchaserQuestionActions>> =
+    new Map();
+  for (let offset = 0; offset < actionable.length; offset += 100) {
+    const batch = actionable.slice(offset, offset + 100);
+    const purchaser = await purchaserQuestionActions(
+      db,
+      batch
+        .filter(({ reason }) => reason.startsWith(PURCHASER_QUESTION_REASON))
+        .map(({ id }) => id),
+    );
+    const links = await purchaseLinkQuestionActions(
+      db,
+      batch
+        .filter(({ reason }) => reason === PURCHASE_LINK_QUESTION_REASON)
+        .map(({ id }) => id),
+    );
+    for (const [id, offered] of [...purchaser, ...links])
+      actions.set(id, offered);
+  }
   return actionable.flatMap(({ entity, id, reason, since }) => {
-    const offered = linkActions.get(id) ?? actions.get(id);
+    const offered = actions.get(id);
     const [first, ...rest] = offered ?? [];
     return first && since
       ? [

@@ -83,7 +83,7 @@ import {
   lookupEntityLabels,
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { workReadTransaction } from "~/server/generic/work-queue/repo/work-read-transaction";
+import { workRead } from "~/server/generic/work-queue/repo/work-read";
 import { currentParty } from "~/server/http/request-context";
 import type { AuthenticatedRequestContext } from "~/server/http/request-context";
 import { jsonCursor } from "~/server/lib/json-cursor";
@@ -586,7 +586,7 @@ export const runHandlers = implementOperationDomain(runContract, {
       input.sectionSize,
       cursor?.retrySize ?? input.sectionSize,
     );
-    return workReadTransaction(context.db, async (db) => {
+    return workRead(context.db, async (db) => {
       const party = await currentParty(db, context.auth.userId);
       const owner = party
         ? { userId: context.auth.userId, ledgerPartyId: party.id }
@@ -737,7 +737,7 @@ export const runHandlers = implementOperationDomain(runContract, {
     });
   },
   history: (context, input) =>
-    workReadTransaction(context.db, async (db) => {
+    workRead(context.db, async (db) => {
       const viewer = context.auth.userId;
       const party = await currentParty(db, viewer);
       if (!party)

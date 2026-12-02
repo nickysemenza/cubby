@@ -31,7 +31,7 @@ import { readRecordGaps } from "~/server/domains/work/service/record-gaps";
 import { readMemberWorkRecords } from "~/server/domains/work/service/work-queue-read";
 import { createAppError } from "~/server/errors/app-error";
 import { authoredFieldWriter } from "~/server/generic/machinery/repo/field-decisions";
-import { workReadTransaction } from "~/server/generic/work-queue/repo/work-read-transaction";
+import { workRead } from "~/server/generic/work-queue/repo/work-read";
 import { currentParty } from "~/server/http/request-context";
 import { buildCrudServices } from "~/server/http/request-context";
 import { ASK_BATCH_FIELD } from "~/server/kernel/ask-gap";
@@ -589,14 +589,14 @@ async function decideCluster(
 
 export const machineryHandlers = implementOperationDomain(machineryContract, {
   backgroundWork: (context, input) =>
-    workReadTransaction(context.db, (db) =>
+    workRead(context.db, (db) =>
       readBackgroundWork(db, context.actorContext, input),
     ),
   runNow: (context, input) =>
     runBackgroundWorkNow(context.db, context.actorContext, input.itemId),
   needsYou: async (context, input) => {
     const kernel = await import("~/server/kernel/api");
-    return workReadTransaction(context.db, async (db) => {
+    return workRead(context.db, async (db) => {
       const memberPartyId =
         (await currentParty(db, context.auth.userId))?.id ?? null;
       return kernel.needsYou(db, {
