@@ -1,3 +1,4 @@
+import { auditLogListOut } from "@cubby/schemas/audit";
 import { entityGraphRootSchema } from "@cubby/schemas/entity-graph";
 import { PUBLIC_SHORTCODE_PREFIXES } from "@cubby/shared";
 import { Ajv } from "@modelcontextprotocol/client/validators/ajv";
@@ -252,6 +253,50 @@ describe("MCP catalog schemas", () => {
         items: [{ entityId: "PRD-4K7M", url: "https://example.com/item.jpg" }],
       },
     });
+  });
+
+  it("validates Activity receipts for Runs, Emails and image jobs against the published tool", () => {
+    const tool = catalog.tools.find(
+      (candidate) => candidate.name === "activity_read",
+    );
+    if (!tool?.outputSchema) throw new Error("Missing activity_read output");
+    const entries = [
+      { entityKind: "run", entityId: "RUN-4K7M" },
+      { entityKind: "email", entityId: "EML-4K7M" },
+      { entityKind: "imageJob", entityId: "IPR-4K7MN" },
+    ].map((subject, position) => ({
+      ...subject,
+      entryKey: String(position),
+      canonicalEntityId: null,
+      entityName: null,
+      displayImage: null,
+      action: "update",
+      changes: null,
+      references: {},
+      userId: "synthetic-user",
+      channel: "system",
+      oauthClient: null,
+      device: null,
+      runId: "RUN-4K7MN",
+      createdAt: new Date("2026-01-01T10:00:00Z"),
+      user: null,
+    }));
+    const wire = parseJson({
+      ...auditLogListOut.parse({ entries }),
+      pageSize: 25,
+      nextCursor: null,
+      entries: entries.map((entry) => ({
+        ...entry,
+        createdAt: entry.createdAt.toISOString(),
+      })),
+    });
+    const validate = new Ajv({
+      strict: false,
+      validateFormats: true,
+      allErrors: true,
+    }).compile(tool.outputSchema);
+    expect(validate(wire)).toBe(true);
+    expect(validate.errors ?? []).toEqual([]);
   });
 
   it("keeps repeated constrained workflow fields compact without weakening accepted inputs", () => {

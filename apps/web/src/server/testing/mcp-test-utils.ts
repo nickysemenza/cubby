@@ -5,6 +5,7 @@ import type {
   McpToolCallTelemetry,
 } from "@cubby/schemas/telemetry";
 import { Client } from "@modelcontextprotocol/client";
+import { AjvJsonSchemaValidator } from "@modelcontextprotocol/client/validators/ajv";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { fromAny } from "@total-typescript/shoehorn";
@@ -12,7 +13,7 @@ import {
   mcpFixtureRoot,
   withMcpRequestDatabase,
 } from "tooling/mcp-request-database";
-import type { z } from "zod";
+import { z } from "zod";
 
 import { mutation, query } from "~/contracts/define";
 import { isKernelActionRef, type McpActionSpec } from "~/contracts/mcp-define";
@@ -324,7 +325,41 @@ export async function withTestClient<T>(
   }
 }
 
-/** Calls a tool through the production MCP transport with a test-supplied request context. */
+const outputValidator = new AjvJsonSchemaValidator();
+const readOutputValidators = new Map<
+  string,
+  ReturnType<typeof outputValidator.getValidator>
+>();
+let readOutputSchemas:
+  | Promise<
+      ReadonlyMap<string, Parameters<typeof outputValidator.getValidator>[0]>
+    >
+  | undefined;
+
+async function readOutputValidator(toolName: string) {
+  const cached = readOutputValidators.get(toolName);
+  if (cached) return cached;
+  readOutputSchemas ??= import("~/server/mcp/server").then(
+    async ({ listMcpToolCatalog }) => {
+      const { tools } = await listMcpToolCatalog();
+      return new Map(
+        tools.flatMap((tool) =>
+          tool.outputSchema &&
+          (tool.name.endsWith("_read") || tool.annotations?.readOnlyHint)
+            ? [[tool.name, tool.outputSchema] as const]
+            : [],
+        ),
+      );
+    },
+  );
+  const schema = (await readOutputSchemas).get(toolName);
+  if (!schema) return undefined;
+  const validate = outputValidator.getValidator(schema);
+  readOutputValidators.set(toolName, validate);
+  return validate;
+}
+
+/** Calls a tool through the production transport and checks successful read output. */
 export async function callMcpTool(
   server: McpServer,
   toolName: string,
@@ -332,9 +367,25 @@ export async function callMcpTool(
   requestContext: McpTestRequestContext = {},
   extra: ToolCallExtra = {},
 ) {
-  return withTestClient(server, requestContext, extra, (client) =>
+  const result = await withTestClient(server, requestContext, extra, (client) =>
     client.callTool({ name: toolName, arguments: args }),
   );
+  if (!result.isError && Object.hasOwn(MCP_TOOL_BINDINGS, toolName)) {
+    const validate = await readOutputValidator(toolName);
+    // In-memory transport retains Dates; an HTTP MCP client validates JSON.
+    const content = result.structuredContent;
+    const validation = validate?.(
+      content === undefined
+        ? undefined
+        : z.json().parse(JSON.parse(JSON.stringify(content))),
+    );
+    if (validation && !validation.valid) {
+      throw new Error(
+        `${toolName} rejected by its advertised output schema: ${validation.errorMessage}`,
+      );
+    }
+  }
+  return result;
 }
 
 /** `tools/list` as a caller with this context sees it (a purchase agent's is narrowed). */

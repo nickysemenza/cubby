@@ -106,15 +106,18 @@ function GapDetail({
   gap,
   onAction,
   pending,
+  explain,
 }: {
   gap: MachineryGap;
   onAction?: (action: KernelGapAction) => void;
   pending?: boolean;
+  explain: boolean;
 }) {
   return (
     <div className="grid gap-1.5 text-muted-foreground">
       <p>
-        from {kernelActorLabel(gap.actor)}
+        {explain ? "Held by " : "from "}
+        {kernelActorLabel(gap.actor)}
         {gap.since ? (
           <>
             {" "}
@@ -122,6 +125,7 @@ function GapDetail({
           </>
         ) : null}
       </p>
+      {explain && gap.declaredBy ? <GapExplanation gap={gap} /> : null}
       {gap.queue ? (
         <p className="tabular-nums">
           {gap.queue.position} of {gap.queue.of} in line ·{" "}
@@ -147,6 +151,50 @@ function GapDetail({
         />
       ) : null}
     </div>
+  );
+}
+
+function GapExplanation({ gap }: { gap: MachineryGap }) {
+  const by = gap.declaredBy;
+  if (!by) return null;
+  const recheck =
+    unknownCall(gap) || gap.actor === "you"
+      ? "A member records an answer."
+      : gap.kind === "evidence"
+        ? "The named evidence arrives."
+        : gap.kind === "answer"
+          ? "The requested answer settles."
+          : null;
+  return (
+    <dl className="grid gap-1">
+      <div>
+        <dt className="inline font-medium text-foreground">Declared by </dt>
+        <dd className="inline break-words">
+          <code>{by.scopeKind}</code>
+          {by.version === null ? null : ` · version ${by.version}`}
+        </dd>
+      </div>
+      <div>
+        <dt className="inline font-medium text-foreground">Rechecks when </dt>
+        <dd className="inline">
+          {gap.kind === "time" && gap.until ? (
+            <>
+              The wait ends on <DateDisplay timestamp={gap.until} />.
+            </>
+          ) : (
+            (recheck ?? "No specific event was recorded.")
+          )}
+        </dd>
+      </div>
+      {by.scopeKind === "purchaseEvent" && gap.kind === "decision" ? (
+        <div>
+          <dt className="inline font-medium text-foreground">
+            Candidate verdicts{" "}
+          </dt>
+          <dd className="inline">Per-candidate proof was not recorded.</dd>
+        </div>
+      ) : null}
+    </dl>
   );
 }
 
@@ -317,7 +365,12 @@ export function MachineryPanel({
                 statusLabel: machineryRowStatusLabel(status),
                 title: <span className="break-words">{gap.input}</span>,
                 children: (
-                  <GapDetail gap={gap} onAction={onAction} pending={pending} />
+                  <GapDetail
+                    gap={gap}
+                    onAction={onAction}
+                    pending={pending}
+                    explain={scope === "record" && gap.declaredBy !== undefined}
+                  />
                 ),
               };
             })}

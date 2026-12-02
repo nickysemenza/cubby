@@ -94,6 +94,13 @@ const machineryQueue = z.object({
 const machineryError = z.object({ class: z.string(), raw: z.string() });
 
 const machineryGap = kernelGap.extend({
+  /** The saved visit that declared an open gap. Absent for a settled Ask. */
+  declaredBy: z
+    .object({
+      scopeKind: z.string(),
+      version: z.number().int().nonnegative().nullable(),
+    })
+    .optional(),
   queue: machineryQueue.nullable(),
   attempts: z
     .object({

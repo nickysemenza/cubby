@@ -66,9 +66,10 @@ async function readMachinery(
   db: Database,
   viewer: ActorContext,
   input: { entity: Entity; id: string; field?: string },
+  resolved?: Awaited<ReturnType<typeof recordOf>>,
 ): Promise<Machinery | null> {
   if (!(await machineryCapabilityOf(input.entity))) return null;
-  const record = await recordOf(db, input.entity, input.id);
+  const record = resolved ?? (await recordOf(db, input.entity, input.id));
   const { machinery } = await import("~/server/kernel/api");
   const read = await machinery(
     db,
@@ -656,7 +657,12 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
       return { machinery: null, absorbed: null };
     const record = await recordOf(context.db, input.entity, input.id);
     return {
-      machinery: await readMachinery(context.db, context.actorContext, input),
+      machinery: await readMachinery(
+        context.db,
+        context.actorContext,
+        input,
+        record,
+      ),
       absorbed: record.absorbed
         ? { requested: record.absorbed, survivor: record.shortcode }
         : null,
