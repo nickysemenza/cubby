@@ -87,6 +87,7 @@ export type RunPurposeLifecycle = {
   readonly beforeCoordinatorAdmission?: (
     db: Database,
     runId: RunId,
+    eventId: string,
   ) => Promise<void>;
 };
 

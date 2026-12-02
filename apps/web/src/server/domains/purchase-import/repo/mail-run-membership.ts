@@ -22,6 +22,7 @@ import {
 import { z } from "zod";
 
 import { runOperation } from "~/server/db/generated/entity-table-definitions.gen";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam } from "~/server/db/helpers/query";
 import { requested } from "~/server/db/helpers/requested";
 import {
@@ -151,14 +152,24 @@ export async function readMailSourceTransfers(
 export async function readMailRunSources(
   client: DrizzleClient | DrizzleTransaction,
   runId: RunId,
+  omitMissing = false,
 ) {
-  return (await readMailRunRoster(client, runId)) ?? [];
+  return (await readMailRunRoster(client, runId, omitMissing)) ?? [];
 }
+
+export const researchingMailSource = (
+  source: Awaited<ReturnType<typeof readMailRunSources>>[number],
+) =>
+  source.owned &&
+  source.unchanged &&
+  !source.email.deletedAt &&
+  source.email.status === "researching";
 
 /** A Mail import Run's admitted sources (empty once erased); null for any other Run. */
 export async function readMailRunRoster(
   client: DrizzleClient | DrizzleTransaction,
   runId: RunId,
+  omitMissing = false,
 ) {
   const frozen = await frozenMailRunSources(client, runId);
   if (frozen === null) return null;
@@ -174,7 +185,7 @@ export async function readMailRunRoster(
         })),
       ).match({ entity: "orderMail", id: sql`${emailTable.orderMailId}` }),
     );
-  return projectMailRunRoster(frozen, messages, runId);
+  return projectMailRunRoster(frozen, messages, runId, omitMissing);
 }
 
 async function frozenMailRunSources(
@@ -204,21 +215,26 @@ function projectMailRunRoster<
   frozen: readonly { orderMailId: string; checksum: string }[],
   messages: readonly Email[],
   runId: RunId,
+  omitMissing = false,
 ) {
   const byOrderMailId = new Map(
     messages.map((email) => [email.orderMailId, email]),
   );
-  return frozen.map((source, position) => {
+  return frozen.flatMap((source, position) => {
     const email = byOrderMailId.get(source.orderMailId);
-    if (!email)
+    if (!email) {
+      if (omitMissing) return [];
       throw new Error("An admitted Email is missing its durable identity.");
-    return {
-      ...source,
-      position,
-      email,
-      owned: email.runId === runId,
-      unchanged: email.checksum === source.checksum,
-    };
+    }
+    return [
+      {
+        ...source,
+        position,
+        email,
+        owned: email.runId === runId,
+        unchanged: email.checksum === source.checksum,
+      },
+    ];
   });
 }
 
@@ -492,10 +508,74 @@ export async function transferMailRunSources(
  * Emails stay with it as `unsettled`, for its retry or restart, or a new
  * evidence revision.
  */
+/** Release a Run's own targetless hold or transient retry within its admission budget. */
+export async function releaseRetryableMailRunWaits(
+  tx: DrizzleTransaction,
+  runId: RunId,
+) {
+  const judgment = sql`(
+    SELECT receipt.result #> '{mailOutcome,judgment}'
+    FROM "RunOperation" receipt
+    WHERE receipt."runId" = ${runId}::uuid AND receipt.kind = ${"target_outcome"}
+      AND receipt.state = ${"completed"}
+      AND receipt.result #>> '{target,entityId}' = ${emailTable.id}::text
+      AND receipt.result #>> '{mailOutcome,checksum}' = ${emailTable.checksum}
+    ORDER BY receipt."completedAt" DESC NULLS LAST, receipt.id DESC LIMIT 1
+  )`;
+  const released = await tx
+    .update(emailTable)
+    .set({ runId: null, status: "pending", updatedAt: new Date() })
+    .where(
+      and(
+        eq(emailTable.runId, runId),
+        eq(emailTable.status, "unsettled"),
+        notDeleted(emailTable),
+        sql`NOT ${importAttemptsExhaustedSql}`,
+        sql`EXISTS (SELECT 1 FROM (SELECT ${judgment} AS value) latest
+        WHERE latest.value->>'category' = ${"transient_failure"}
+          OR (latest.value->>'category' = ${"source_held"}
+            AND latest.value->>'waitingOn' IS NULL))`,
+      ),
+    )
+    .returning({ id: emailTable.id });
+  // A retry of the same roster must not replay the ended Run's admission key.
+  if (released.length)
+    await tx.update(run).set({ clientKey: null }).where(eq(run.id, runId));
+  return released;
+}
+
+/** Restore the status from this Run's exact outcome before releasing its remaining work. */
+async function restoreMailOutcomeStatuses(
+  tx: DrizzleTransaction,
+  runId: RunId,
+) {
+  return (
+    await tx.execute<{ id: typeof emailTable.$inferSelect.id }>(sql`
+    WITH latest AS (
+      SELECT DISTINCT ON (e.id) e.id, outcome.result #>> '{target,state}' AS state
+      FROM "Email" e
+      JOIN "RunOperation" outcome ON outcome."runId" = e."runId"
+        AND outcome.kind = ${"target_outcome"} AND outcome.state = ${"completed"}
+        AND outcome.result #>> '{target,entityKind}' = ${"email"}
+        AND outcome.result #>> '{target,entityId}' = e.id::text
+        AND outcome.result #>> '{mailOutcome,checksum}' = e.checksum
+      WHERE e."runId" = ${runId}::uuid AND e.status = ${"researching"} AND ${notDeleted("e")}
+      ORDER BY e.id, outcome."completedAt" DESC NULLS LAST, outcome.id DESC
+    )
+    UPDATE "Email" e
+    SET status = CASE WHEN latest.state = ${"completed"} THEN ${"completed"}::text ELSE ${"unsettled"}::text END,
+      "updatedAt" = now()
+    FROM latest WHERE e.id = latest.id AND latest.state IN (${"completed"}, ${"unresolved"})
+    RETURNING e.id
+  `)
+  ).rows;
+}
+
 export async function holdCancelledMailRunSources(
   tx: DrizzleTransaction,
   runId: RunId,
 ) {
+  const restored = await restoreMailOutcomeStatuses(tx, runId);
   const held = await tx
     .update(emailTable)
     .set({ status: "unsettled", updatedAt: new Date() })
@@ -503,8 +583,9 @@ export async function holdCancelledMailRunSources(
       and(eq(emailTable.runId, runId), eq(emailTable.status, "researching")),
     )
     .returning({ id: emailTable.id });
-  if (held.length)
+  if (restored.length || held.length)
     await recordChange(tx, { kind: "source", categories: ["email"] });
+  return [...restored, ...held];
 }
 
 /**
@@ -522,10 +603,32 @@ export async function releaseUnsettledMailRunSources(
   tx: DrizzleTransaction,
   runId: RunId,
 ) {
-  const held = (await readMailRunSources(tx, runId)).filter(
+  const restored = await restoreMailOutcomeStatuses(tx, runId);
+  restored.push(...(await releaseRetryableMailRunWaits(tx, runId)));
+  const held = (await readMailRunSources(tx, runId, true)).filter(
     (source) => source.owned && source.email.status === "researching",
   );
-  if (!held.length) return [];
+  // A changed or detached original can no longer join its frozen roster. The
+  // ended Run retains that unresolved Email for inspection instead of working it.
+  const detached = await tx
+    .update(emailTable)
+    .set({ status: "unsettled", updatedAt: new Date() })
+    .where(
+      and(
+        eq(emailTable.runId, runId),
+        eq(emailTable.status, "researching"),
+        notDeleted(emailTable),
+        held.length
+          ? notInArray(
+              emailTable.id,
+              held.map(({ email }) => email.id),
+            )
+          : undefined,
+      ),
+    )
+    .returning({ id: emailTable.id });
+  restored.push(...detached);
+  if (!held.length) return restored;
   const [current] = await tx
     .select({ startedAt: run.startedAt, input: run.input })
     .from(run)
@@ -659,7 +762,7 @@ export async function releaseUnsettledMailRunSources(
   const released = held.filter(
     (source) => !failedBefore.has(source.orderMailId),
   );
-  if (!released.length) return settled;
+  if (!released.length) return [...restored, ...settled];
   // The admission replay key names this Run's source set; readmitting the same
   // released Emails would otherwise replay this ended Run instead of starting one.
   // The revision fence reads `input.evidenceRevision`, which stays.
@@ -678,7 +781,7 @@ export async function releaseUnsettledMailRunSources(
       ),
     )
     .returning({ id: emailTable.id });
-  return [...settled, ...unassigned];
+  return [...restored, ...settled, ...unassigned];
 }
 
 /**

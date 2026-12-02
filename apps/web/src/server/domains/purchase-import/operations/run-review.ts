@@ -320,7 +320,7 @@ async function reconcileSettledRunOnce(
           unresolved: settlement.unresolved,
           findings: settlement.findings,
         };
-      await completeSettledMailRun(tx, scope.public.runId, settlement.outcomes);
+      await completeSettledMailRun(tx, scope.public.runId);
       return { unresolved: [], findings: [] };
     });
     if (settled && !settled.unresolved.length && !settled.findings.length)

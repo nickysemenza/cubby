@@ -114,7 +114,7 @@ export async function acknowledgeRunCoordinator(
 }
 
 /**
- * Read-only consumer fence before agent admission.
+ * Run purpose preflight and generation fence before coordinator admission.
  */
 export async function canDispatchRunCoordinator(
   db: Database,
@@ -123,7 +123,7 @@ export async function canDispatchRunCoordinator(
   const runId = runEntityId.parse(input.runId);
   await (
     await runPurposeLifecycle(await readRunPurpose(db, runId))
-  )?.beforeCoordinatorAdmission?.(db, runId);
+  )?.beforeCoordinatorAdmission?.(db, runId, input.eventId);
   const [run] = await getDb(db)
     .select({ id: runTable.id })
     .from(runTable)
