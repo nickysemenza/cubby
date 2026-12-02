@@ -777,6 +777,8 @@ export type Pass = {
   readonly name: string;
   readonly activeStart?: "restart";
   readonly restartFloorMs?: number;
+  /** Last page result to keep visible while the next cycle waits to start. */
+  readonly resultCursorField?: string;
   /** A child of the current admitted operation, including inline member writes. */
   readonly continuation?: true;
   readonly gate?: "queued";

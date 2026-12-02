@@ -5,12 +5,20 @@ import { z } from "zod";
 
 import { quietHoursEnd } from "~/lib/household-date";
 import { getPurchaseDispatchHostEnv } from "~/server/cf-env";
+import type { Database } from "~/server/db/database";
 import { deliverPurchaseDispatch } from "~/server/domains/purchase-agent/service/dispatch";
 import { purchaseDispatchEnvironment } from "~/server/domains/purchase-import/operations/agent-services";
 import { readRun } from "~/server/domains/run/repo/ai-work-state";
 import { pendingFundingResumeAt } from "~/server/domains/run/repo/execution-context";
-import { definePass } from "~/server/kernel/api";
+import { definePass, startPass } from "~/server/kernel/api";
 import { ClaimLapsedError } from "~/server/kernel/claim";
+
+/** Slot release already has a fenced publication transaction. */
+export async function signalDaytimeAgentAdmission(tx: Database) {
+  if (quietHoursEnd()) return;
+  const { agentAdmissionPass } = await import("./purchase-discovery-pass");
+  await startPass(tx, agentAdmissionPass);
+}
 
 const dispatchCursor = z.object({
   runId: z.uuid(),
@@ -21,6 +29,7 @@ const dispatchCursor = z.object({
 export const purchaseDispatchPass = definePass({
   name: "purchase.dispatch",
   claimLimit: { partition: "household.agent-turns", slots: 6 },
+  afterFailure: signalDaytimeAgentAdmission,
   async run(db, raw, claim) {
     const cursor = dispatchCursor.parse(raw);
     const env = getPurchaseDispatchHostEnv();
@@ -65,13 +74,19 @@ export const purchaseDispatchPass = definePass({
             await (
               await import("~/server/ai/funding-wait")
             ).resumeFundingPausedRuns(db);
-            return { cursor, done: false, availableAt: new Date() };
+            return {
+              cursor,
+              done: false,
+              availableAt: new Date(),
+              publish: signalDaytimeAgentAdmission,
+            };
           }
           return {
             cursor: { runId: cursor.runId, events: [] },
             done: false,
             availableAt: until ?? new Date(Date.now() + 60_000),
             waitCause: "funding",
+            publish: signalDaytimeAgentAdmission,
           };
         }
         const working = await coordinator.work(host.claim);
@@ -94,8 +109,13 @@ export const purchaseDispatchPass = definePass({
               availableAt:
                 (await pendingFundingResumeAt(db, runId)) ?? new Date(),
               waitCause: "funding",
+              publish: signalDaytimeAgentAdmission,
             };
-          return { cursor: { runId: cursor.runId, events: [] }, done: true };
+          return {
+            cursor: { runId: cursor.runId, events: [] },
+            done: true,
+            publish: signalDaytimeAgentAdmission,
+          };
         }
         await new Promise((resolve) => setTimeout(resolve, 5_000));
       }

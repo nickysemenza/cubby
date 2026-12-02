@@ -14,6 +14,7 @@ const PURCHASE_CENSUS_RESTART_FLOOR_MS = 15 * 60_000;
 
 export const agentAdmissionPass = definePass({
   name: "agent-work.admission",
+  resultCursorField: "waitingFor",
   activeStart: "restart",
   restartFloorMs: PURCHASE_CENSUS_RESTART_FLOOR_MS,
   async run(db) {
