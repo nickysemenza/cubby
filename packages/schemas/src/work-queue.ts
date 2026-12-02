@@ -313,6 +313,7 @@ export const workQueueList = defineRelationList({
 });
 
 export const workQueueInput = workQueueList.input.extend({
+  cursor: z.string().min(1).optional(),
   /** Zero requests full-population Reason × Type counts without record hydration. */
   pageSize: z
     .number()
@@ -363,6 +364,11 @@ const workQueueSummarySchema = z.object({
 export const workQueueOutSchema = z.object({
   items: z.array(workQueueRowSchema),
   meta: z.object({
+    nextCursor: z.string().nullable().optional(),
+    partialReason: z
+      .enum(["time_budget", "validation_window"])
+      .meta({ extensibleOutput: true })
+      .optional(),
     pageIndex: count,
     pageSize: count,
     summary: workQueueSummarySchema.optional(),
@@ -395,6 +401,8 @@ export const workQueueOutSchema = z.object({
 
 /** One record's rows of the same projection, for its detail strip. */
 export const workQueueRecordInput = z.object({
+  cursor: z.string().min(1).optional(),
+  limit: z.number().int().min(1).max(100).optional(),
   id: anyShortcodeSchema(nonEmptyTuple([...shortcodeEntities])),
 });
 

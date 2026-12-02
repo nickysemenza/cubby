@@ -1,5 +1,5 @@
 import {
-  fieldSuggestionRow,
+  type SuggestionListRow,
   type SuggestionListFilters,
 } from "@cubby/schemas/suggestion-list";
 import { suggestionReviewFamilies } from "@cubby/schemas/suggestion-review-family";
@@ -21,9 +21,10 @@ const readPage = (
   db: Database,
   ids: readonly string[],
   filters: SuggestionListFilters,
+  fieldPlans: ReadonlySet<string>,
 ) =>
   filters.status === "pending"
-    ? readFieldSuggestions(db, { ids, runId: filters.runId })
+    ? readFieldSuggestions(db, { ids, runId: filters.runId, fieldPlans })
     : readFieldDecisions(db, filters.status, { ids });
 
 /** Read presentation only: field actions are kernel Decisions. */
@@ -40,12 +41,12 @@ export const fieldFamily: SuggestionFamilyDeclaration<"field"> = {
       query.filters.status,
       needs,
     ),
-  pageRows: async (db, ids, filters) => {
-    const rows = await readPage(db, ids, filters);
+  pageRows: async (db, ids, filters, fieldPlans) => {
+    const rows = await readPage(db, ids, filters, fieldPlans);
     return new Map(
       rows.map((row) => [
         row.id,
-        fieldSuggestionRow.parse({
+        {
           ...keyBase({
             family: "field",
             suggestionId: row.id,
@@ -72,7 +73,7 @@ export const fieldFamily: SuggestionFamilyDeclaration<"field"> = {
           ],
           actions: verbs("accept", "correct", "reject"),
           evidence: row,
-        }),
+        } satisfies Extract<SuggestionListRow, { family: "field" }>,
       ]),
     );
   },

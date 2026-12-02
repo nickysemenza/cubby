@@ -38,7 +38,14 @@ const storedEntry = z.custom<EntryRecord>(
 );
 
 /** Committed transcript only; live generation partials stay on the live UI. */
-export function readStoredAgentConversation(sql: SqlStorage) {
+export function readStoredAgentConversation(
+  sql: SqlStorage,
+  page?: {
+    messages: number;
+    settlements: number;
+    limit: number;
+  },
+) {
   const tables = new Set(
     sql
       .exec<{ name: string }>(
@@ -69,13 +76,48 @@ export function readStoredAgentConversation(sql: SqlStorage) {
       messages: [],
       settlements: [],
     });
-  const entries = sql
-    .exec<{ record: string }>(
-      "SELECT record FROM pi_entries WHERE conversation_id = ? ORDER BY id",
+  const sourceRows = page
+    ? sql
+        .exec<{ id: number; record: string }>(
+          "SELECT id, record FROM pi_entries WHERE conversation_id = ? AND id > ? AND json_extract(record, '$.model[0].role') IN ('user','assistant') ORDER BY id LIMIT ?",
+          ROOT_CONVERSATION_ID,
+          page.messages,
+          page.limit + 1,
+        )
+        .toArray()
+    : sql
+        .exec<{ id: number; record: string }>(
+          "SELECT id, record FROM pi_entries WHERE conversation_id = ? ORDER BY id",
+          ROOT_CONVERSATION_ID,
+        )
+        .toArray();
+  const moreMessages = page && sourceRows.length > page.limit;
+  if (moreMessages) sourceRows.pop();
+  const entries = sourceRows.map((row) =>
+    storedEntry.parse(JSON.parse(row.record)),
+  );
+  const calls = entries.flatMap(
+    (entry) =>
+      entry.model?.flatMap((message) =>
+        message.role === "assistant"
+          ? message.content.flatMap((block) =>
+              block.type === "toolCall" ? [block.id] : [],
+            )
+          : [],
+      ) ?? [],
+  );
+  if (page && calls.length) {
+    const results = sql.exec<{ record: string }>(
+      "SELECT record FROM pi_entries WHERE conversation_id = ? AND json_extract(record,'$.model[0].role') = 'toolResult' AND json_extract(record,'$.model[0].toolCallId') IN (SELECT value FROM json_each(?)) ORDER BY id",
       ROOT_CONVERSATION_ID,
-    )
-    .toArray()
-    .map((row) => storedEntry.parse(JSON.parse(row.record)));
+      JSON.stringify(calls),
+    );
+    entries.push(
+      ...results
+        .toArray()
+        .map((row) => storedEntry.parse(JSON.parse(row.record))),
+    );
+  }
   const running =
     sql
       .exec(
@@ -87,7 +129,24 @@ export function readStoredAgentConversation(sql: SqlStorage) {
   if (tables.has("cubby_context_calls")) {
     for (const row of sql
       .exec<{ response_id: string; breakdown: string }>(
-        "SELECT response_id, breakdown FROM cubby_context_calls",
+        "SELECT response_id, breakdown FROM cubby_context_calls" +
+          (page
+            ? " WHERE response_id IN (SELECT value FROM json_each(?))"
+            : ""),
+        ...(page
+          ? [
+              JSON.stringify(
+                entries.flatMap(
+                  (entry) =>
+                    entry.model?.flatMap((message) =>
+                      message.role === "assistant" && message.responseId
+                        ? [message.responseId]
+                        : [],
+                    ) ?? [],
+                ),
+              ),
+            ]
+          : []),
       )
       .toArray()) {
       contextCalls.set(
@@ -96,22 +155,45 @@ export function readStoredAgentConversation(sql: SqlStorage) {
       );
     }
   }
-  const settlements = tables.has("cubby_settlements")
+  const settlementRows = tables.has("cubby_settlements")
     ? sql
-        .exec<{ operation_id: string; outcome: string; reason: string | null }>(
-          "SELECT operation_id, outcome, reason FROM cubby_settlements ORDER BY rowid",
+        .exec<{
+          id: number;
+          operation_id: string;
+          outcome: string;
+          reason: string | null;
+        }>(
+          "SELECT rowid AS id, operation_id, outcome, reason FROM cubby_settlements" +
+            (page
+              ? " WHERE rowid > ? ORDER BY rowid LIMIT ?"
+              : " ORDER BY rowid"),
+          ...(page ? [page.settlements, page.limit + 1] : []),
         )
         .toArray()
-        .map((row) =>
-          agentConversationSettlementSchema.parse({
-            operationId: row.operation_id,
-            outcome: row.outcome,
-            reason: row.reason ?? undefined,
-          }),
-        )
     : [];
-  return agentConversationSchema.parse({
+  const moreSettlements = page && settlementRows.length > page.limit;
+  if (moreSettlements) settlementRows.pop();
+  const settlements = settlementRows.map((row) =>
+    agentConversationSettlementSchema.parse({
+      operationId: row.operation_id,
+      outcome: row.outcome,
+      reason: row.reason ?? undefined,
+    }),
+  );
+  const conversation = agentConversationSchema.parse({
     ...projectConversation({ entries, running, settlements, contextCalls }),
-    modelUsage: readPiModelUsage(sql),
+    ...(!page && { modelUsage: readPiModelUsage(sql) }),
   });
+  return {
+    ...conversation,
+    ...(page && {
+      next:
+        moreMessages || moreSettlements
+          ? {
+              messages: sourceRows.at(-1)?.id ?? page.messages,
+              settlements: settlementRows.at(-1)?.id ?? page.settlements,
+            }
+          : null,
+    }),
+  };
 }

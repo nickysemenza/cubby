@@ -14,7 +14,10 @@ import {
 } from "~/server/generic/suggestions/repo/suggestion-presentation";
 import { declareAffectedRecords } from "~/server/generic/suggestions/repo/suggestion-record-discovery";
 
-import { readStoredConnectionProposals } from "./entity-connections";
+import {
+  readStoredConnectionProposals,
+  labelConnectionProposals,
+} from "./entity-connections";
 
 export const recommendationFamily: SuggestionFamilyDeclaration<"recommendation"> =
   {
@@ -49,6 +52,7 @@ export const recommendationFamily: SuggestionFamilyDeclaration<"recommendation">
                 suggestionId: row.review.suggestionId,
                 status: "pending",
                 fingerprint: row.fingerprint,
+                preparedConnection: row,
                 strength: connectionStrength(row.evidence),
                 impact: connectionImpact[row.relation],
                 createdAt,
@@ -66,14 +70,20 @@ export const recommendationFamily: SuggestionFamilyDeclaration<"recommendation">
       });
     },
     rows: async (db, keys) => {
-      const rows = await readStoredConnectionProposals(db, {
-        ids: keys.map((key) => key.suggestionId),
-      });
+      const rows = await labelConnectionProposals(
+        db,
+        keys.map((key) => {
+          if (!key.preparedConnection)
+            throw new Error(
+              "Connection review key is missing its current proposal",
+            );
+          return key.preparedConnection;
+        }),
+      );
+      const byId = new Map(keys.map((key) => [key.suggestionId, key]));
       return new Map(
         rows.flatMap((row) => {
-          const key = keys.find(
-            (key) => key.suggestionId === row.review.suggestionId,
-          );
+          const key = byId.get(row.review.suggestionId);
           const source = {
               entity: row.source.entityKind,
               id: row.source.entityId,

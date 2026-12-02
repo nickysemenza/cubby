@@ -1,10 +1,10 @@
 import { buildActorContext, systemActor } from "@cubby/schemas/context";
 import { backgroundWork } from "@cubby/schemas/kernel/background-work";
-import { needsYouPage } from "@cubby/schemas/kernel/work";
+import { needsYouPage, recordGapsPage } from "@cubby/schemas/kernel/work";
 import { testUserId } from "@cubby/schemas/testing";
 import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { fieldAsk } from "~/server/ai/fields/ask";
@@ -19,6 +19,7 @@ import {
   repositoryTransactionDatabase,
 } from "~/server/db/repository-access.boundary";
 import { run } from "~/server/db/schema";
+import * as readBudget from "~/server/db/work-read-budget";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";
 import { requireActor } from "~/server/http/request-context";
@@ -124,7 +125,47 @@ describe("machinery.needsYou MCP read", () => {
     expect(second.items.map((item) => item.shortcode)).toEqual([
       products[1]?.id,
     ]);
-    expect((await read(second.nextCursor ?? "")).items).toEqual([]);
+    expect(second.nextCursor).toBeNull();
+    const gapPage = async (cursor?: string) => {
+      const response = await callMcpTool(
+        createMcpServer(),
+        "machinery_read",
+        {
+          action: "gaps",
+          entity: ["product"],
+          pageSize: 1,
+          resultDetail: "full",
+          ...(cursor && { cursor }),
+        },
+        requireActor(
+          createTestRequestContext(ctx.db, {
+            auth: { userId: ctx.actor.userId },
+          }),
+        ),
+        {},
+      );
+      expect(response.isError).not.toBe(true);
+      return recordGapsPage.parse(response.structuredContent);
+    };
+    const expected = await gapPage();
+    const slice = vi
+      .spyOn(readBudget, "checkWorkReadSlice")
+      .mockImplementationOnce(() => {
+        throw new readBudget.WorkReadSliceExpired("Synthetic slice expiry");
+      });
+    try {
+      const partial = await gapPage();
+      expect(partial).toMatchObject({
+        items: [],
+        partialReason: "time_budget",
+        nextCursor: expect.any(String),
+      });
+      const resumed = await gapPage(partial.nextCursor!);
+      expect(resumed.items).toEqual(expected.items);
+      expect(resumed.totalCount).toBe(expected.totalCount);
+    } finally {
+      slice.mockRestore();
+    }
     const shown = first.items[0];
     const action = shown?.actions[0];
     if (!shown || !action)
@@ -283,13 +324,19 @@ describe("machinery.backgroundWork MCP read", () => {
       nextEligibleAt: null,
       samples: [{ record: { entity: "product", id: product.id }, run: null }],
     });
+    const firstTwo = await readBackgroundWork(ctx.db, ctx.actor, {
+      groupKey: exhaustedGroup.id,
+      limit: 2,
+    });
+    expect(firstTwo.nextCursor).toBeTruthy();
     const detail = await readBackgroundWork(ctx.db, ctx.actor, {
       groupKey: exhaustedGroup.id,
       limit: 1,
-      offset: 2,
+      cursor: firstTwo.nextCursor!,
     });
+    expect(detail.nextCursor).toBeNull();
     expect(detail.count).toBe(3);
-    expect(detail.groups.map((group) => group.id)).toEqual([exhaustedGroup.id]);
+    expect(detail.groups).toEqual([]);
     expect(detail.items).toMatchObject([
       { label: "Field refresh", reason: "Attempt limit reached" },
     ]);
@@ -403,6 +450,11 @@ describe("machinery.backgroundWork MCP read", () => {
       makeProductInput({ name: "Synthetic shared target" }),
       ctx.actor,
     );
+    const otherProduct = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Another synthetic shared target" }),
+      ctx.actor,
+    );
     const privateKey = email.id;
     const publicKey = `product:${product.entityId}`;
     await getDb(ctx.db)
@@ -452,6 +504,11 @@ describe("machinery.backgroundWork MCP read", () => {
         { askId: hidden.id, scopeKind: "emailState", scopeKey: privateKey },
         { askId: mixed.id, scopeKind: "emailState", scopeKey: privateKey },
         { askId: mixed.id, scopeKind: "fields", scopeKey: publicKey },
+        {
+          askId: mixed.id,
+          scopeKind: "fields",
+          scopeKey: `product:${otherProduct.entityId}`,
+        },
       ]);
     await getDb(ctx.db)
       .insert(kernelPass)
@@ -510,10 +567,30 @@ describe("machinery.backgroundWork MCP read", () => {
     expect(timezoneRead).toEqual(snapshot);
     const visibleAsks = snapshot.items.filter((item) => item.kind === "ask");
     expect(visibleAsks).toHaveLength(1);
-    expect(visibleAsks[0]?.record).toEqual({
-      entity: "product",
-      id: product.id,
-    });
+    const mixedAsk = visibleAsks[0]!;
+    expect([product.id, otherProduct.id]).toContain(mixedAsk.record?.id);
+    const roster = await readBackgroundWork(
+      ctx.db,
+      ctx.actor,
+      { targetItemId: mixedAsk.id, limit: 1 },
+      observedAt,
+    );
+    const more = roster.targetPage?.nextCursor;
+    if (!more)
+      throw new Error("Missing continuation for the second visible requester");
+    const rest = await readBackgroundWork(
+      ctx.db,
+      ctx.actor,
+      { targetItemId: mixedAsk.id, targetCursor: more, limit: 1 },
+      observedAt,
+    );
+    expect(rest.targetPage?.nextCursor).toBeNull();
+    expect(
+      [
+        roster.targetPage?.items[0]?.record?.id,
+        rest.targetPage?.items[0]?.record?.id,
+      ].sort(),
+    ).toEqual([product.id, otherProduct.id].sort());
     expect(visibleAsks[0]?.reason).toContain("unknown outcome");
     expect(
       snapshot.items.some((item) => item.record?.id === email.shortcode),

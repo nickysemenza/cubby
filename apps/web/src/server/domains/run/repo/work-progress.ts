@@ -16,8 +16,6 @@ import {
 import {
   mailDiscoveryRunProgress,
   runStatus,
-  productResearchRunInput,
-  purchaseValidationResearchRunInput,
   mailReclassifyRunInput,
 } from "@cubby/schemas/run-fields";
 import {
@@ -29,7 +27,7 @@ import {
   type RunWorkSamples,
   type RunWorkProgress,
 } from "@cubby/schemas/run-work-progress";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
@@ -37,12 +35,14 @@ import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam } from "~/server/db/helpers/query";
 import { run } from "~/server/db/schema";
-import type { readRunProgressTargets } from "~/server/domains/run/repo/run-detail";
+import { mailTargetFacts } from "~/server/domains/purchase-import/repo/mail-run-membership";
 
-import { listRunSteps, isTerminalStep, type RunStepRow } from "./run-step";
+import { listProgressSteps, isTerminalStep } from "./run-step";
 
 /** First-phase samples can start after a deployment; the older ledger remains authoritative. */
-export function stepWorkSamples(step: RunStepRow) {
+export function stepWorkSamples(
+  step: Awaited<ReturnType<typeof listProgressSteps>>[number],
+) {
   const work = step.meta?.work;
   // A declared step's samples already carry its frozen count, or none.
   if (step.meta?.input) return work;
@@ -168,55 +168,25 @@ const processedTargetStates = Object.entries(RUN_TARGET_BUCKET).flatMap(
 /** Every purpose declares a useful fallback count source (`RUN_KINDS[*].progress`); unknown populations stay unknown. */
 const countSourceOf = (purpose: RunPurpose) => RUN_KINDS[purpose].progress;
 
-function targetWorkCounts(
-  rows: Awaited<ReturnType<typeof readRunProgressTargets>>,
-) {
-  const latest = [
-    ...new Map(
-      [...rows]
-        .sort(
-          (left, right) =>
-            (left.completedAt?.getTime() ?? 0) -
-            (right.completedAt?.getTime() ?? 0),
-        )
-        .map((target) => [
-          `${target.entityKind}:${target.entityId}:${target.workKey}`,
-          target,
-        ]),
-    ).values(),
-  ];
-  return {
-    total: latest.length,
-    processed: latest.filter(
-      (target) =>
-        target.completedAt !== null ||
-        processedTargetStates.includes(runTargetState.parse(target.state)),
-    ).length,
-    failures: 0,
-    at: latest.at(-1)?.completedAt?.toISOString() ?? null,
-  };
-}
-
-function frozenTargetTotal(
-  purpose: RunPurpose,
-  input: (typeof run.$inferSelect)["input"],
-  observed: number,
-) {
-  switch (purpose) {
-    case "mail_import":
-      return observed;
-    case "product_enrichment":
-      return productResearchRunInput.safeParse(input).data?.products.length;
-    case "purchase_validation":
-      return purchaseValidationResearchRunInput.safeParse(input).data?.purchases
-        .length;
-    default:
-      return undefined;
-  }
+/** Counts use the same frozen Mail roster or latest target receipt as the detail section. */
+function targetOutcomeCountsSql(id: SQL, purpose: SQL) {
+  const counts = (
+    relation: SQL,
+  ) => sql`(SELECT jsonb_build_object('total',count(*),
+    'processed',count(*) FILTER (WHERE "completedAt" IS NOT NULL OR state=ANY(${textArrayParam(processedTargetStates)})),
+    'settled',count(*) FILTER (WHERE state IN (${runTargetState.enum.completed}::text,${runTargetState.enum.skipped}::text)), 'failures',0,'at',max("completedAt")) FROM (${relation}) t)`;
+  return sql<unknown>`CASE WHEN ${purpose}='mail_import' THEN ${counts(mailTargetFacts(id))}
+    ELSE ${counts(sql`SELECT DISTINCT ON (target->>'entityKind',target->>'entityId',target->>'workKey')
+      target->>'state' AS state, target->>'completedAt' AS "completedAt" FROM "RunOperation"
+      CROSS JOIN LATERAL (SELECT result->'target' AS target) detail WHERE "runId"=${id} AND kind='target_outcome' AND state=${runTargetState.enum.completed}::text
+      ORDER BY target->>'entityKind',target->>'entityId',target->>'workKey',target->>'completedAt' DESC NULLS LAST,id DESC`)} END`;
 }
 
 function checkpointWorkItems(
-  owner: Pick<typeof run.$inferSelect, "progress" | "input">,
+  owner: Pick<
+    NonNullable<Awaited<ReturnType<typeof readProgressOwner>>>,
+    "progress" | "reclassification"
+  >,
   purpose: RunPurpose,
   items: RunWorkItems,
   previous: RunWorkSamples | undefined,
@@ -225,10 +195,7 @@ function checkpointWorkItems(
     purpose === "mail_discovery"
       ? mailDiscoveryRunProgress.safeParse(owner.progress).data
       : undefined;
-  const reclassification =
-    purpose === "mail_reclassify"
-      ? mailReclassificationCheckpoint.safeParse(owner.progress).data
-      : undefined;
+  const { reclassification } = owner;
   if (mail) {
     const phase =
       mail.phase === "listing" || mail.phase === "fetching"
@@ -253,20 +220,16 @@ function checkpointWorkItems(
       phase: "reclassify",
       label: "Reclassifying",
       unit: "emails",
-      processed: reclassification.results.length,
-      total:
-        mailReclassifyRunInput.safeParse(owner.input).data?.emails.length ??
-        null,
-      failures: reclassification.results.filter(
-        (result) => result.error !== null,
-      ).length,
+      processed: reclassification.processed,
+      total: reclassification.total,
+      failures: reclassification.failures,
     };
   return items;
 }
 
 /** Step receipts use one calculation in detail snapshots and batched list reads. */
 export function readRunStepWorkProgress(
-  steps: RunStepRow[],
+  steps: Awaited<ReturnType<typeof listProgressSteps>>,
   status: string,
   startedAt: Date,
   now = new Date(),
@@ -329,44 +292,79 @@ export function readRunStepWorkProgress(
 export const usesStepWorkProgress = (purpose: RunPurpose) =>
   countSourceOf(purpose) === "steps";
 
+export function workProgressColumns() {
+  return {
+    id: run.id,
+    purpose: run.purpose,
+    status: run.status,
+    reclassification: sql<{
+      total: number | null;
+      processed: number;
+      failures: number;
+    } | null>`CASE WHEN ${run.purpose}=${runPurpose.enum.mail_reclassify}
+      AND ${run.progress}->>'kind'=${mailReclassificationCheckpoint.shape.kind.value} AND ${run.progress}->>'version'='1'
+      AND jsonb_typeof(${run.progress}->'results')='array' THEN jsonb_build_object(
+        'total', CASE WHEN ${run.input}->>'kind'=${mailReclassifyRunInput.shape.kind.value} AND jsonb_typeof(${run.input}->'emails')='array' THEN jsonb_array_length(${run.input}->'emails') END,
+        'processed', jsonb_array_length(${run.progress}->'results'),
+        'failures', (SELECT count(*) FROM jsonb_array_elements(${run.progress}->'results') result WHERE result->>'error' IS NOT NULL)) END`,
+    hasInput: sql<boolean>`${run.input} IS NOT NULL`,
+    frozenTotal: sql<
+      number | null
+    >`CASE ${run.purpose} WHEN 'product_enrichment' THEN jsonb_array_length(${run.input}->'products')
+        WHEN 'purchase_validation' THEN jsonb_array_length(${run.input}->'purchases') END`,
+    targets: targetOutcomeCountsSql(runOwnerId, sql`${run.purpose}`),
+    progress: sql<
+      typeof run.$inferSelect.progress
+    >`CASE WHEN ${run.purpose} = ${runPurpose.enum.mail_discovery} THEN ${run.progress} - ${mailDiscoveryRunProgress.keyof().enum.page}::text END`,
+    work: sql<unknown>`${run.liveProgress}->'work'`,
+    startedAt: run.startedAt,
+    endedAt: run.endedAt,
+    updatedAt: run.updatedAt,
+    heartbeatAt: run.heartbeatAt,
+    ordersSeen: run.ordersSeen,
+    imported: run.imported,
+    updated: run.updated,
+    skipped: run.skipped,
+    phase: sql<string | null>`${run.liveProgress}->>'phase'`,
+    photos: sql<unknown>`(SELECT jsonb_build_object('total', count(*), 'processed', count(*) FILTER (WHERE p.state = ANY(${textArrayParam(processedTargetStates)}) OR p."deviceWorkState" IN (${deviceState.completed}, ${deviceState.failed})), ${photoCountKey.settled}::text, count(*) FILTER (WHERE p.state = ANY(${textArrayParam(processedTargetStates)})), ${photoCountKey.preparing}::text, count(*) FILTER (WHERE p."deviceWorkState" IN (${deviceState.queued}, ${deviceState.running}, ${deviceState.paused}, ${deviceState.failed})) > 0, 'failures', count(*) FILTER (WHERE p."deviceWorkState" = ${deviceState.failed}), 'at', greatest(max(p."completedAt"), max(p."deviceWorkUpdatedAt"))) FROM "PhotoRunImage" p WHERE p."runId" = ${runOwnerId})`,
+    operations: sql<unknown>`(SELECT jsonb_build_object('total', count(*), 'processed', count(*) FILTER (WHERE o.state IN (${operationState.completed}, ${operationState.failed})), 'failures', count(*) FILTER (WHERE o.state = ${operationState.failed}), 'at', max(o."completedAt")) FROM "RunOperation" o WHERE o."runId" = ${runOwnerId})`,
+    calls: sql<unknown>`(SELECT jsonb_build_object('total', count(*), 'processed', count(*), 'failures', count(*) FILTER (WHERE u.status = ${aiUsageStatus.enum.failed}), 'at', max(u."createdAt")) FROM "AiUsage" u WHERE u."runId" = ${runOwnerId})`,
+  };
+}
+
+async function readProgressOwner(db: Database, shortcode: string) {
+  const [owner] = await getDb(db)
+    .select(workProgressColumns())
+    .from(run)
+    .where(
+      and(eq(run.shortcode, runShortcode.parse(shortcode)), notDeleted(run)),
+    )
+    .limit(1);
+  return owner;
+}
+
 /** The same storage-only projection feeds reports and MCP work snapshots. */
 export async function getRunWorkProgress(
   db: Database,
   shortcode: string,
   now = new Date(),
 ): Promise<RunWorkProgress | null> {
-  const [owner] = await getDb(db)
-    .select({
-      id: run.id,
-      purpose: run.purpose,
-      status: run.status,
-      input: run.input,
-      progress: run.progress,
-      work: sql<unknown>`${run.liveProgress}->'work'`,
-      startedAt: run.startedAt,
-      endedAt: run.endedAt,
-      updatedAt: run.updatedAt,
-      heartbeatAt: run.heartbeatAt,
-      ordersSeen: run.ordersSeen,
-      imported: run.imported,
-      updated: run.updated,
-      skipped: run.skipped,
-      phase: sql<string | null>`${run.liveProgress}->>'phase'`,
-      photos: sql<unknown>`(SELECT jsonb_build_object('total', count(*), 'processed', count(*) FILTER (WHERE p.state = ANY(${textArrayParam(processedTargetStates)}) OR p."deviceWorkState" IN (${deviceState.completed}, ${deviceState.failed})), ${photoCountKey.settled}::text, count(*) FILTER (WHERE p.state = ANY(${textArrayParam(processedTargetStates)})), ${photoCountKey.preparing}::text, count(*) FILTER (WHERE p."deviceWorkState" IN (${deviceState.queued}, ${deviceState.running}, ${deviceState.paused}, ${deviceState.failed})) > 0, 'failures', count(*) FILTER (WHERE p."deviceWorkState" = ${deviceState.failed}), 'at', greatest(max(p."completedAt"), max(p."deviceWorkUpdatedAt"))) FROM "PhotoRunImage" p WHERE p."runId" = ${runOwnerId})`,
-      operations: sql<unknown>`(SELECT jsonb_build_object('total', count(*), 'processed', count(*) FILTER (WHERE o.state IN (${operationState.completed}, ${operationState.failed})), 'failures', count(*) FILTER (WHERE o.state = ${operationState.failed}), 'at', max(o."completedAt")) FROM "RunOperation" o WHERE o."runId" = ${runOwnerId})`,
-      calls: sql<unknown>`(SELECT jsonb_build_object('total', count(*), 'processed', count(*), 'failures', count(*) FILTER (WHERE u.status = ${aiUsageStatus.enum.failed}), 'at', max(u."createdAt")) FROM "AiUsage" u WHERE u."runId" = ${runOwnerId})`,
-    })
-    .from(run)
-    .where(
-      and(eq(run.shortcode, runShortcode.parse(shortcode)), notDeleted(run)),
-    )
-    .limit(1);
-  if (!owner) return null;
+  const owner = await readProgressOwner(db, shortcode);
+  return owner ? progressFromOwner(db, owner, now) : null;
+}
+
+export async function progressFromOwner(
+  db: Database,
+  owner: NonNullable<Awaited<ReturnType<typeof readProgressOwner>>>,
+  now = new Date(),
+): Promise<RunWorkProgress> {
   const status = runStatus.parse(owner.status);
   const purpose = runPurpose.parse(owner.purpose);
   const previous = runWorkSamples.safeParse(owner.work).data;
   const steps =
-    countSourceOf(purpose) === "steps" ? await listRunSteps(db, owner.id) : [];
+    countSourceOf(purpose) === "steps"
+      ? await listProgressSteps(db, [owner.id])
+      : [];
   const stepProgress = readRunStepWorkProgress(
     steps,
     status,
@@ -376,21 +374,16 @@ export async function getRunWorkProgress(
   if (stepProgress) return stepProgress;
   const photos = photoCounts.parse(owner.photos);
   const source = countSourceOf(purpose);
-  const missingMailRoster = purpose === "mail_import" && owner.input === null;
-  const targetRows =
-    source === "targets" && purpose !== "photo_inventory" && !missingMailRoster
-      ? await (
-          await import("~/server/domains/run/repo/run-detail")
-        ).readRunProgressTargets(db, { id: owner.id, purpose })
-      : [];
+  const missingMailRoster = purpose === "mail_import" && !owner.hasInput;
   const targets =
-    purpose === "photo_inventory" ? photos : targetWorkCounts(targetRows);
+    purpose === "photo_inventory" ? photos : outcomeCounts.parse(owner.targets);
   const operations = outcomeCounts.parse(owner.operations);
   const calls = outcomeCounts.parse(owner.calls);
   const useCalls =
     source === "calls" || (purpose === "background" && !operations.total);
   const counts = source === "targets" ? targets : useCalls ? calls : operations;
-  const targetTotal = frozenTargetTotal(purpose, owner.input, targets.total);
+  const targetTotal =
+    purpose === "mail_import" ? targets.total : owner.frozenTotal;
   let items: RunWorkItems = {
     phase: owner.phase ?? purpose,
     label: RUN_PURPOSE_LABEL[purpose],

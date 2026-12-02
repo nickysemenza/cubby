@@ -41,7 +41,10 @@ export const workQueueContract = defineContract(
     diagnostics: query({
       description:
         "Kernel scopes, asks and passes by kind: due, claimed, waiting, oldest waiting and raw failures.",
-      input: z.strictObject({}),
+      input: z.strictObject({
+        cursor: z.string().optional(),
+        pageSize: z.number().int().min(1).max(100).default(25),
+      }),
       output: workDiagnostics,
       cache: { tags: [["workQueue"]], profile: "live-status" },
     }),

@@ -14,6 +14,7 @@ import {
   mailHandlingReceipt,
   run,
 } from "~/server/db/retained-tables";
+import { jsonCursor } from "~/server/lib/json-cursor";
 
 /** A handling receipt shares the durable ledger; a reused verdict does not create a prediction. */
 export async function recordDiscoveryEmailReceipt(
@@ -116,38 +117,74 @@ export async function recordDiscoveryEmailReceipt(
     .onConflictDoNothing();
 }
 
+const auditPosition = z.object({ at: z.iso.datetime(), key: z.uuid() });
+const auditCursor = jsonCursor(
+  z.object({ run: z.string(), after: auditPosition, through: auditPosition }),
+  { prefix: "audit1.", invalid: "Invalid discovery receipt cursor" },
+);
+
 /** Historical observations prove only their own membership; Run/Email processing links prove none. */
 export async function readDiscoveryEmailAudit(
   db: Database,
-  owner: typeof run.$inferSelect,
+  owner: Pick<typeof run.$inferSelect, "id" | "ledgerPartyId">,
   mailboxId: string,
   complete: boolean,
-  page: { cursor: number; limit: number },
+  page: { cursor?: string; limit: number },
 ) {
   const evidence = sql`(
     SELECT id AS key, receipt AS evidence FROM "MailHandlingReceipt" WHERE "runId" = ${owner.id}::uuid
   ) AS audit`;
-  const [counted, selected] = await Promise.all([
-    getDb(db).execute(
-      sql`SELECT count(*)::int AS count, true AS intact FROM ${evidence}`,
-    ),
-    getDb(db).execute(
-      sql`SELECT evidence FROM ${evidence} ORDER BY evidence->>'handledAt', key LIMIT ${page.limit} OFFSET ${page.cursor}`,
-    ),
-  ]);
-  const summary = z
-    .object({
-      rows: z.array(z.object({ count: z.number(), intact: z.boolean() })),
-    })
-    .parse(counted).rows[0];
-  const count = summary?.count ?? 0;
-  const receipts = z
-    .object({ rows: z.array(z.object({ evidence: discoveryEmailReceipt })) })
-    .parse(selected)
-    .rows.map((row) => row.evidence);
+  const position = page.cursor ? auditCursor.decode(page.cursor) : null;
+  if (position && position.run !== owner.id)
+    throw new Error("Receipt cursor belongs to another Run");
+  const key = sql`(evidence->>'handledAt', key)`;
+  const bound = (at: z.infer<typeof auditPosition>) =>
+    sql`(${at.at}::text,${at.key}::uuid)`;
+  const count =
+    (
+      await getDb(db).execute<{
+        count: number;
+      }>(sql`SELECT count(*)::int AS count FROM ${evidence}
+    ${position ? sql`WHERE ${key} <= ${bound(position.through)}` : sql``}`)
+    ).rows[0]?.count ?? 0;
+  const through =
+    position?.through ??
+    (page.limit && count
+      ? (
+          await getDb(db).execute<z.infer<typeof auditPosition>>(sql`
+    SELECT evidence->>'handledAt' AS at, key FROM ${evidence} ORDER BY ${key} DESC LIMIT 1`)
+        ).rows[0]
+      : null);
+  const selected =
+    through && page.limit
+      ? (
+          await getDb(db).execute<{
+            key: string;
+            evidence: unknown;
+          }>(sql`SELECT key, evidence FROM ${evidence}
+    WHERE ${key} <= ${bound(through)} ${position ? sql`AND ${key} > ${bound(position.after)}` : sql``}
+    ORDER BY ${key} LIMIT ${page.limit + 1}`)
+        ).rows
+      : [];
+  const values = z
+    .array(z.object({ key: z.uuid(), evidence: discoveryEmailReceipt }))
+    .parse(selected);
+  const more = values.length > page.limit;
+  if (more) values.pop();
+  const receipts = values.map((value) => value.evidence);
+  const last = values.at(-1);
   const current = receipts.length
     ? await getDb(db)
-        .select()
+        .select({
+          id: email.id,
+          ledgerPartyId: email.ledgerPartyId,
+          mailboxId: email.mailboxId,
+          deletedAt: email.deletedAt,
+          classification: email.classification,
+          classificationStage: email.classificationStage,
+          status: email.status,
+          checksum: email.checksum,
+        })
         .from(email)
         .where(
           inArray(
@@ -156,16 +193,21 @@ export async function readDiscoveryEmailAudit(
           ),
         )
     : [];
+  const byId = new Map(current.map((item) => [item.id, item]));
   return discoveryEmailAuditPage.parse({
     // Only the completed owning Run establishes full roster coverage.
-    coverage: complete && summary?.intact ? "complete" : "incomplete",
+    coverage: complete ? "complete" : "incomplete",
     total: count,
     nextCursor:
-      page.cursor + receipts.length < count
-        ? page.cursor + receipts.length
+      more && last && through
+        ? auditCursor.encode({
+            run: owner.id,
+            through,
+            after: { at: last.evidence.handledAt, key: last.key },
+          })
         : null,
     items: receipts.map(({ emailId, observationId, ...receipt }) => {
-      const row = current.find((item) => item.id === emailId);
+      const row = byId.get(emailId);
       const owned =
         row?.ledgerPartyId === owner.ledgerPartyId &&
         row.mailboxId === mailboxId;

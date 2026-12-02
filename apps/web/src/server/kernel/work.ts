@@ -1,11 +1,7 @@
 /** Batched reads for Needs you and the work carrying a Run. */
 import { entitySchema } from "@cubby/schemas/entity";
 import { passWork, type PassWork } from "@cubby/schemas/kernel/machinery";
-import {
-  GROUP_ANSWER_FIELD,
-  gapWorkClass,
-  kernelGap,
-} from "@cubby/schemas/kernel/stage";
+import { GROUP_ANSWER_FIELD, gapWorkClass } from "@cubby/schemas/kernel/stage";
 import {
   needsYouPage,
   runWork,
@@ -14,23 +10,28 @@ import {
 } from "@cubby/schemas/kernel/work";
 import { getTableColumns, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import type { z } from "zod";
+import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   repositoryQueries,
-  repositoryTransactionDatabase,
   type RepositoryQueryClient,
 } from "~/server/db/repository-access.boundary";
+import { workReadPageSize } from "~/server/db/work-read-budget";
+import { workReadTransaction } from "~/server/generic/work-queue/repo/work-read-transaction";
 import { askRejectedSql } from "~/server/kernel/ask-rejection";
+import { memberRunForPassSql } from "~/server/kernel/pass-timing";
 import { isoText } from "~/server/kernel/sql-time";
+import { jsonCursor } from "~/server/lib/json-cursor";
+import { sha256Text } from "~/server/lib/sha256-text";
 
 import { readAskRetryWork } from "./ask-gap";
 import { passOrder } from "./claim";
+import { evidenceVisibleTo } from "./define";
 import { machineryErrorText } from "./error-presentation";
-import { classifiedGapSql, gapSinceSql } from "./held-gap";
+import { openScopeGapsSql, gapSinceSql } from "./held-gap";
 import type { KernelRegistry } from "./registry";
 import { ASK, STAGE } from "./vocab";
 
@@ -71,8 +72,9 @@ type NeedsYouSupplement = Pick<
 export type NeedsYouOptions = {
   selected?: readonly { entity: string; shortcode: string }[];
   limit?: number;
-  offset?: number;
+  cursor?: string;
   additional?: readonly NeedsYouSupplement[];
+  supplementRows?: SQL;
   /**
    * One cluster's records rather than one row per cluster, leaving out those
    * already queued for a rerun, so an answer is applied once.
@@ -91,20 +93,24 @@ export type NeedsYouOptions = {
   group?: { key: string };
 };
 
-export async function loadRunPasses(q: Q, runId: string): Promise<PassWork[]> {
-  const result = await q.execute<{
-    name: string;
-    key: string;
-    stage: string;
-    availableAt: string | null;
-    waitCause: string | null;
-    attempts: number;
-    maxAttempts: number;
-    lastError: string | null;
-    doneAt: string | null;
-    cancelledAt: string | null;
-  }>(sql`
-    SELECT name, key, ("durationHistory"->-1->>'ms')::float8 AS "durationMs", ${isoText(sql`"updatedAt"`)} AS "updatedAt",
+const passPosition = z.object({
+  ordinary: z.boolean(),
+  available: z.string(),
+  created: z.string(),
+  name: z.string(),
+  key: z.string(),
+});
+type RunPassRow = z.infer<typeof passPosition> &
+  Omit<PassWork, "label" | "costMicros">;
+
+function runPassRows(
+  runId: string | SQL,
+  page?: { limit: number; after?: z.infer<typeof passPosition> | null },
+) {
+  const ordinary = sql`NOT (${memberRunForPassSql(sql`"Pass"`)})`;
+  const after = page?.after;
+  return sql`
+    SELECT ${ordinary} AS ordinary, "availableAt"::text AS available,"createdAt"::text AS created,name, key, ("durationHistory"->-1->>'ms')::float8 AS "durationMs", ${isoText(sql`"updatedAt"`)} AS "updatedAt",
       CASE WHEN "cancelledAt" IS NOT NULL THEN ${STAGE.ended}
         WHEN "doneAt" IS NOT NULL THEN ${STAGE.done}
         WHEN attempts >= "maxAttempts" THEN ${STAGE.stuck}
@@ -112,13 +118,25 @@ export async function loadRunPasses(q: Q, runId: string): Promise<PassWork[]> {
         ELSE ${STAGE.waiting} END AS stage,
       ${isoText(sql`"availableAt"`)} AS "availableAt", "waitCause", attempts, "maxAttempts", "lastError",
       ${isoText(sql`"doneAt"`)} AS "doneAt", ${isoText(sql`"cancelledAt"`)} AS "cancelledAt"
-    FROM "Pass" WHERE "runId" = ${runId}::uuid ORDER BY ${passOrder()}`);
-  return result.rows.map((row) =>
-    passWork.parse({
+    FROM "Pass" WHERE "runId" = ${runId}::uuid
+      ${after ? sql`AND (${ordinary},"availableAt","createdAt",name,key) > (${after.ordinary}::boolean,${after.available}::timestamp,${after.created}::timestamp,${after.name}::text,${after.key}::text)` : sql``}
+      ORDER BY ${passOrder()} ${page ? sql`LIMIT ${page.limit}` : sql``}`;
+}
+
+function passRow(row: RunPassRow) {
+  return {
+    position: passPosition.parse(row),
+    value: passWork.parse({
       ...row,
       lastError: machineryErrorText(row.lastError),
       costMicros: 0,
     }),
+  };
+}
+
+export async function loadRunPasses(q: Q, runId: string): Promise<PassWork[]> {
+  return (await q.execute<RunPassRow>(runPassRows(runId))).rows.map(
+    (row) => passRow(row).value,
   );
 }
 
@@ -150,7 +168,7 @@ export function scopeGapRecordsSql(
     WHERE ref.token IS NOT NULL
   )`;
   const canonicalSubjects = (scopes: SQL) => sql`
-    SELECT DISTINCT ON (ref."scopeKind", ref."scopeKey")
+    SELECT DISTINCT ON (ref."scopeKind", ref."scopeKey", e.id)
       ref."scopeKind", ref."scopeKey", e.id, e.kind AS entity, e.shortcode, e."createdAt"
     FROM (
       SELECT m."scopeKind", m."scopeKey", k."entityId" AS id, k.entity AS kind
@@ -185,7 +203,7 @@ export function scopeGapRecordsSql(
     ) ref
     JOIN "Entity" e ON e.id = ref.id AND e.kind = ref.kind
       AND ${notDeleted(publicEntity)} AND e."mergedIntoId" IS NULL
-    ORDER BY ref."scopeKind", ref."scopeKey", (e.kind = 'sourceOccurrence'), e.kind, e.shortcode`;
+    ORDER BY ref."scopeKind", ref."scopeKey", e.id, (e.kind = 'sourceOccurrence'), e.kind, e.shortcode`;
   return sql`
     WITH consumers AS MATERIALIZED (
       SELECT * FROM jsonb_to_recordset(${JSON.stringify(machineryConsumers(registry))}::jsonb) c(entity text, kind text)
@@ -195,23 +213,22 @@ export function scopeGapRecordsSql(
         ${actionTokens(sql`detail.gap`)} AS action_tokens
       FROM "ScopeState" s
       LEFT JOIN "Drift" p USING ("scopeKind", "scopeKey")
-      CROSS JOIN LATERAL jsonb_array_elements(s.gaps) stored(gap)
-      CROSS JOIN LATERAL (${classifiedGapSql(sql`stored.gap`, sql`s."scopeKind"`, sql`s."scopeKey"`, sql`p.difference`)}) detail
+      CROSS JOIN LATERAL (${openScopeGapsSql(sql`s`, sql`p.difference`)}) detail
       WHERE s."mergedIntoKey" IS NULL AND s.gaps <> '[]'::jsonb
         AND ${
           options.workClass
             ? sql`detail.gap->>'workClass' = ${options.workClass}`
             : sql`detail.gap->>'workClass' <> ${gapWorkClass.enum.member_hold}`
         }
-        AND detail.gap->>'askState' IS DISTINCT FROM ${kernelGap.shape.askState.unwrap().unwrap().enum.abandoned}
-        AND detail.gap->>${"inputHash"} IS NULL
         ${options.workClass === "member_hold" ? sql`AND s.gaps @> '[{"actor":"you"}]'::jsonb` : sql``}
     ), actionable AS MATERIALIZED (
-      SELECT * FROM member_scopes m WHERE NOT EXISTS (
-        SELECT 1 FROM "ScopeDirty" d
-        WHERE d."scopeKind" = m."scopeKind" AND d."scopeKey" = m."scopeKey"
-          AND (${!!options.excludeDirty} OR m.gap->'actions' @> ${JSON.stringify([{ field: GROUP_ANSWER_FIELD }])}::jsonb)
-      )
+      SELECT * FROM member_scopes m WHERE ${
+        options.excludeDirty
+          ? sql`NOT EXISTS (
+        SELECT 1 FROM "ScopeDirty" d WHERE d."scopeKind"=m."scopeKind" AND d."scopeKey"=m."scopeKey"
+      )`
+          : sql`true`
+      }
     ), scope_records AS (
       SELECT DISTINCT ON (entity, shortcode, cluster) entity, shortcode, id, "scopeKind", "scopeKey",
         since, severity, cluster, "firstGap", gap
@@ -258,13 +275,62 @@ export function scopeGapRecordsSql(
  * first; each row is its oldest record with the cluster's key, size and first
  * records. No per-record reads.
  */
+const needsPosition = jsonCursor(
+  z.object({
+    scope: z.string(),
+    supplement: z.boolean(),
+    since: z.string().nullable(),
+    entity: z.string(),
+    shortcode: z.string(),
+    cluster: z.string(),
+  }),
+  { prefix: "needs1.", invalid: "Invalid Needs you cursor" },
+);
+
+const groupKey = z.object({
+  count: z.number().int().positive(),
+  label: z.string(),
+  identity: z.string(),
+});
+const groupPosition = jsonCursor(groupKey.extend({ scope: z.string() }), {
+  prefix: "groups1.",
+  invalid: "Invalid Needs you group cursor",
+});
+
 export async function readNeedsYou(
   db: Database,
   registry: KernelRegistry,
   options: NeedsYouOptions = {},
 ): Promise<NeedsYouPage> {
-  const limit = Math.max(1, Math.min(100, Math.floor(options.limit ?? 50)));
-  const offset = Math.max(0, Math.floor(options.offset ?? 0));
+  const requested = Math.max(1, Math.min(100, Math.floor(options.limit ?? 25)));
+  const scope = sha256Text(
+    JSON.stringify([
+      options.memberPartyId,
+      options.actor ?? "you",
+      options.group?.key,
+      options.cluster,
+      options.entities,
+      options.selected,
+      !!options.summary,
+    ]),
+  );
+  const groupAfter =
+    options.summary && options.cursor
+      ? groupPosition.decode(options.cursor)
+      : null;
+  const position =
+    !options.summary && options.cursor
+      ? needsPosition.decode(options.cursor)
+      : null;
+  if (
+    (position && position.scope !== scope) ||
+    (groupAfter && groupAfter.scope !== scope)
+  )
+    throw new Error("Needs you cursor belongs to another work selection");
+  const seek = position
+    ? sql`(ordinal > 0, coalesce(since,'infinity'), entity, shortcode, cluster) >
+    (${position.supplement}::boolean, ${position.since ?? "infinity"}::text, ${position.entity}::text, ${position.shortcode}::text, ${position.cluster}::text)`
+    : sql`true`;
   const actor = options.actor ?? "you";
   const workClass =
     actor === "you"
@@ -286,10 +352,12 @@ export async function readNeedsYou(
       row.workClass === workClass &&
       (!options.entities || options.entities.includes(row.entity)),
   );
+  const limit = workReadPageSize(requested);
   const result = await repositoryQueries(db).execute<{
     items: unknown;
     count: number;
     clusterCount: number;
+    groups?: unknown;
   }>(sql`
     WITH eligible AS MATERIALIZED (
       ${scopeGapRecordsSql(registry, { workClass, ...options, excludeDirty: !!options.cluster })}
@@ -301,8 +369,13 @@ export async function readNeedsYou(
         ${actor === "you" ? 3 : 4},
         ${clusterKeySql(sql`extra.item->>'entity'`, sql`extra.item->>'reconciler'`, sql`detail.gap`)},
         extra.item->>'firstGap', detail.gap, extra.ordinal
-      FROM jsonb_array_elements(${JSON.stringify(additional)}::jsonb)
-        WITH ORDINALITY AS extra(item, ordinal)
+      FROM (SELECT item,1::bigint AS ordinal FROM jsonb_array_elements(${JSON.stringify(additional)}::jsonb) item
+        ${
+          options.supplementRows
+            ? sql`UNION ALL SELECT item,1::bigint FROM (${options.supplementRows}) owned
+        ${options.entities ? sql`WHERE item->>'entity' IN (SELECT jsonb_array_elements_text(${JSON.stringify(options.entities)}::jsonb))` : sql``}`
+            : sql``
+        }) extra
       CROSS JOIN LATERAL (SELECT jsonb_build_object(
         'input', extra.item->>'firstGap', 'kind', extra.item->>'gapKind',
         'workClass', extra.item->>'workClass', 'holdKind', extra.item->>'holdKind',
@@ -321,15 +394,19 @@ export async function readNeedsYou(
     )
     ${
       options.summary
-        ? sql`
-    SELECT coalesce(sum(grouped.count), 0)::int AS count, 0 AS "clusterCount", '[]'::jsonb AS items,
-      coalesce(jsonb_agg(to_jsonb(grouped) ORDER BY grouped.count DESC, grouped."firstGap", grouped.entity), '[]'::jsonb) AS groups
-    FROM (
+        ? sql`, grouped AS MATERIALIZED (
       SELECT cluster AS key, entity, "firstGap", "scopeKind" AS reconciler,
         gap->>'kind' AS "gapKind", gap->>'workClass' AS "workClass", gap->>'holdKind' AS "holdKind",
-        min(since) AS since, count(*)::int AS count
-      FROM clustered GROUP BY cluster, entity, "firstGap", "scopeKind", "gapKind", "workClass", "holdKind"
-    ) grouped`
+        min(since) AS since, count(*)::int AS count,
+        md5(jsonb_build_array(cluster,entity,"firstGap","scopeKind",gap->>'kind',gap->>'workClass',gap->>'holdKind')::text) AS identity
+      FROM clustered GROUP BY cluster, entity, "firstGap", "scopeKind", gap->>'kind', gap->>'workClass', gap->>'holdKind'
+    ), group_page AS (
+      SELECT * FROM grouped ${groupAfter ? sql`WHERE (-count,"firstGap",identity) > (${-groupAfter.count}::int,${groupAfter.label}::text,${groupAfter.identity}::text)` : sql` `}
+      ORDER BY count DESC,"firstGap",identity LIMIT ${limit + 1}
+    )
+    SELECT count(*)::int AS count, count(DISTINCT cluster)::int AS "clusterCount",
+      count(DISTINCT (entity,shortcode))::int AS "recordCount", '[]'::jsonb AS items,
+      coalesce((SELECT jsonb_agg(to_jsonb(g) ORDER BY count DESC,"firstGap",identity) FROM group_page g), '[]'::jsonb) AS groups FROM clustered`
         : sql`, samples AS (
       SELECT cluster, jsonb_agg(shortcode ORDER BY cluster_rank) AS sample
       FROM clustered WHERE cluster_rank <= 5 GROUP BY cluster
@@ -342,35 +419,17 @@ export async function readNeedsYou(
         )`
             : sql`true`
         }
-      ORDER BY (ordinal > 0), since NULLS LAST, ordinal, entity, shortcode LIMIT ${limit} OFFSET ${offset}
-    ), siblings AS (
-      SELECT k."scopeKind", k."scopeKey", p.id
-      FROM page p JOIN "RecordKey" k ON k.entity = p.entity AND k."entityId" = p.id
-      WHERE k."mergedAt" IS NULL AND k."rejectedAt" IS NULL
-      UNION
-      SELECT kind, p.entity || ':' || p.id::text, p.id
-      FROM page p CROSS JOIN (VALUES ('fields'), ('quality')) builtins(kind)
-      WHERE p.id IS NOT NULL
-      UNION
-      SELECT consumer.kind, p.id::text, p.id
-      FROM page p
-      JOIN jsonb_to_recordset(${JSON.stringify(machineryConsumers(registry))}::jsonb) consumer(entity text, kind text)
-        ON consumer.entity = p.entity
-      WHERE p.id IS NOT NULL
-    ), sibling_severity AS (
-      SELECT siblings.id, min(${severity}) AS severity
-      FROM siblings JOIN "ScopeState" s USING ("scopeKind", "scopeKey")
-      WHERE s."mergedIntoKey" IS NULL AND s.stage IN (${STAGE.ended}, ${STAGE.stuck}, ${STAGE.working})
-      GROUP BY siblings.id
+      AND ${seek}
+      ORDER BY (ordinal > 0), since NULLS LAST, entity, shortcode, cluster LIMIT ${limit + 1}
     )
     SELECT (SELECT count(*)::int FROM clustered) AS count,
       (SELECT count(*)::int FROM clustered WHERE cluster_rank = 1) AS "clusterCount",
       coalesce((
         SELECT jsonb_agg(jsonb_build_object(
-          'entity', page.entity, ${"shortcode"}::text, page.shortcode, 'stage', CASE least(page.severity, sibling_severity.severity)
+          'entity', page.entity, ${"shortcode"}::text, page.shortcode, 'stage', CASE WHEN page.gap->>'workClass'=${gapWorkClass.enum.member_hold}::text THEN ${STAGE.needsYou} ELSE CASE page.severity
             WHEN 0 THEN ${STAGE.ended} WHEN 1 THEN ${STAGE.stuck} WHEN 2 THEN ${STAGE.working}
-            WHEN 3 THEN ${STAGE.needsYou} WHEN 4 THEN ${STAGE.waiting} ELSE ${STAGE.done} END,
-          'since', page.since,
+            WHEN 3 THEN ${STAGE.needsYou} WHEN 4 THEN ${STAGE.waiting} ELSE ${STAGE.done} END END,
+          'since', page.since, 'supplement', page.ordinal > 0,
           'firstGap', page."firstGap",
           'actions', page.gap->'actions',
           'descendantCount', CASE WHEN page.gap->'actions' @>
@@ -379,48 +438,143 @@ export async function readNeedsYou(
           'reconciler', page."scopeKind", 'gapKind', page.gap->>'kind',
           'workClass', page.gap->>'workClass', 'holdKind', page.gap->>'holdKind',
           'cluster', jsonb_build_object('key', page.cluster, ${"count"}::text, page.cluster_count, 'sample', samples.sample)
-        ) ORDER BY (page.ordinal > 0), page.since NULLS LAST, page.ordinal, page.entity, page.shortcode)
-        FROM page LEFT JOIN sibling_severity USING (id)
+        ) ORDER BY (page.ordinal > 0), page.since NULLS LAST, page.entity, page.shortcode, page.cluster)
+        FROM page
         LEFT JOIN samples USING (cluster)
       ), '[]'::jsonb) AS items`
     }`);
-  return needsYouPage.parse(result.rows[0]);
+  const data = needsYouPage.parse(result.rows[0]);
+  if (limit < requested && (data.groups ?? data.items).length > limit)
+    data.partialReason = "time_budget";
+  if (data.groups && data.groups.length > limit) {
+    data.groups.pop();
+    const raw = z
+      .array(
+        z.object({
+          count: z.number(),
+          firstGap: z.string(),
+          identity: z.string(),
+        }),
+      )
+      .parse(result.rows[0]?.groups);
+    const last = raw[limit - 1]!;
+    data.nextCursor = groupPosition.encode({
+      scope,
+      count: last.count,
+      label: last.firstGap,
+      identity: last.identity,
+    });
+  }
+  if (data.items.length <= limit) return data;
+  data.items.pop();
+  const last = data.items.at(-1)!;
+  const raw = z
+    .array(z.object({ supplement: z.boolean() }))
+    .parse(result.rows[0]?.items);
+  return {
+    ...data,
+    nextCursor: needsPosition.encode({
+      scope,
+      supplement: raw[limit - 1]!.supplement,
+      since: last.since,
+      entity: last.entity,
+      shortcode: last.shortcode,
+      cluster: last.cluster.key,
+    }),
+  };
 }
 
 /** Scopes tied through evidence or Ask waiters, asks, and Pass instances carrying one Run. */
+const pair = z.tuple([z.string(), z.string()]);
+const runWorkPosition = jsonCursor(
+  z.object({
+    scope: z.string(),
+    scopes: pair.nullable(),
+    asks: z.string().nullable(),
+    passes: passPosition.nullable(),
+  }),
+  { prefix: "runwork1.", invalid: "Invalid Run work cursor" },
+);
+
+export type RunWorkSource = string | { code: string; selection: SQL };
+
+function wantedRunAsks(runId: string | SQL) {
+  return sql`SELECT "askId" AS id FROM "AskScope" WHERE "runId" = ${runId}::uuid
+          UNION SELECT "askId" FROM "Answer" WHERE "runId" = ${runId}::uuid AND "askId" IS NOT NULL`;
+}
+
+const runAskStage = sql`CASE WHEN a."cancelledAt" IS NOT NULL THEN ${STAGE.ended}
+            WHEN a.state = ${ASK.answered} THEN ${STAGE.done}
+            WHEN ${askRejectedSql(sql`a`)} THEN ${STAGE.ended}
+            WHEN a.state = ${ASK.unknown} OR a.attempts >= a."maxAttempts" THEN ${STAGE.stuck}
+            WHEN a."claimToken" IS NOT NULL AND a."claimDeadline" > now() THEN ${STAGE.working}
+            ELSE ${STAGE.waiting} END`;
+
+/** Sweep completion includes every linked Ask, even beyond the displayed page. */
+export async function runAskProgress(db: Database, runId: string) {
+  const {
+    rows: [counts],
+  } = await repositoryQueries(db).execute<{
+    total: number;
+    completed: number;
+    failed: number;
+    skipped: number;
+  }>(sql`WITH linked AS (${wantedRunAsks(runId)}), classified AS (
+    SELECT a."cancelledAt" IS NOT NULL AS skipped, ${runAskStage} AS stage
+    FROM linked JOIN "Ask" a ON a.id=linked.id
+  ) SELECT count(*)::int AS total,
+    count(*) FILTER (WHERE stage=${STAGE.done})::int AS completed,
+    count(*) FILTER (WHERE NOT skipped AND stage IN (${STAGE.ended},${STAGE.stuck}))::int AS failed,
+    count(*) FILTER (WHERE skipped)::int AS skipped FROM classified`);
+  if (!counts) throw new Error("Missing Run Ask counts");
+  return {
+    ...counts,
+    pending: counts.total - counts.completed - counts.failed - counts.skipped,
+  };
+}
+
 export async function readRunWork(
   db: Database,
   registry: KernelRegistry,
-  runId: string,
+  source: RunWorkSource,
+  page: { cursor?: string; limit?: number; viewer?: string } = {},
 ): Promise<RunWork> {
-  return repositoryTransactionDatabase(
-    db,
-    async (tx) => {
-      const q = repositoryQueries(tx);
-      const sources = [...registry.evidence.values()].flatMap((evidence) => {
-        const columns = getTableColumns(evidence.table);
-        return columns.runId
-          ? [
-              sql`SELECT ${evidence.kind}::text AS kind, ${columns.id}::text AS id FROM ${evidence.table} WHERE ${columns.runId} = ${runId}::uuid`,
-            ]
-          : [];
-      });
-      const facts = sources.length
-        ? sql.join(sources, sql` UNION ALL `)
-        : sql`SELECT NULL::text AS kind, NULL::text AS id WHERE false`;
-      const [scopes, asks, passes] = await Promise.all([
-        q.execute<{
-          kind: string;
-          key: string;
-          attempts: number;
-          nextAt: string | null;
-          durationMs: number | null;
-          reconciledAt: string | null;
-          lastError: string | null;
-          stage: string;
-          firstGap: string | null;
-          costMicros: number;
-        }>(sql`
+  const requested = page.limit ?? 25;
+  const selected =
+    typeof source === "string"
+      ? sql`SELECT ${source}::uuid AS id`
+      : source.selection;
+  const runId = sql`selected_run.id`;
+  const scope = sha256Text(
+    JSON.stringify([
+      typeof source === "string" ? source : source.code,
+      page.viewer,
+    ]),
+  );
+  const cursor = page.cursor ? runWorkPosition.decode(page.cursor) : null;
+  if (cursor && cursor.scope !== scope)
+    throw new Error("Run work cursor belongs to another Run or viewer");
+  return workReadTransaction(db, async (tx) => {
+    const limit = workReadPageSize(requested);
+    const q = repositoryQueries(tx);
+    const visibleRecord = page.viewer
+      ? sql`AND (e.kind<>${entitySchema.enum.email} OR EXISTS (
+      SELECT FROM "Email" owned JOIN "LedgerParty" party ON party.id=owned."ledgerPartyId"
+      WHERE owned.id=e.id AND party."userId"=${page.viewer} AND ${notDeleted("owned")} AND ${notDeleted("party")}))`
+      : sql``;
+    const sources = [...registry.evidence.values()].flatMap((evidence) => {
+      const columns = getTableColumns(evidence.table);
+      return columns.runId
+        ? [
+            sql`SELECT ${evidence.kind}::text AS kind, ${columns.id}::text AS id FROM ${evidence.table} WHERE ${columns.runId} = ${runId}::uuid
+            ${page.viewer ? sql`AND ${evidenceVisibleTo(evidence.ownership, page.viewer)}` : sql``}`,
+          ]
+        : [];
+    });
+    const facts = sources.length
+      ? sql.join(sources, sql` UNION ALL `)
+      : sql`SELECT NULL::text AS kind, NULL::text AS id WHERE false`;
+    const scopePage = sql`
         WITH facts AS (${facts}), wanted AS (
           SELECT DISTINCT d."scopeKind" AS kind, d."scopeKey" AS key
           FROM facts f JOIN "FactKey" k ON k."factKind" = f.kind AND k."factId" = f.id
@@ -433,7 +587,7 @@ export async function readRunWork(
           (SELECT jsonb_build_object('entity',e.kind,'id',e.shortcode) FROM "RecordKey" k
            JOIN "Entity" e ON e.id=k."entityId" AND e.kind=k.entity
            WHERE k."scopeKind"=w.kind AND k."scopeKey"=w.key AND k."mergedAt" IS NULL AND k."rejectedAt" IS NULL
-             AND ${notDeleted(publicEntity)} AND e."mergedIntoId" IS NULL ORDER BY e.shortcode LIMIT 1) AS record,
+             AND ${notDeleted(publicEntity)} AND e."mergedIntoId" IS NULL ${visibleRecord} ORDER BY e.shortcode LIMIT 1) AS record,
           coalesce(d.attempts,0) AS attempts, ${isoText(sql`d."availableAt"`)} AS "nextAt",
           s."durationMs", ${isoText(sql`s."reconciledAt"`)} AS "reconciledAt", coalesce(d."lastError", s.error) AS "lastError",
           CASE WHEN d."claimToken" IS NOT NULL AND d."claimDeadline" > now() THEN ${STAGE.working}
@@ -445,59 +599,93 @@ export async function readRunWork(
           SELECT sum(r."costMicros") AS total FROM "Answer" r
           WHERE r."inputHash" IN (SELECT i->>'inputHash' FROM jsonb_array_elements(s.inputs) i)
         ) cost ON true
-        WHERE s."scopeKind" IS NOT NULL OR d."scopeKind" IS NOT NULL ORDER BY w.kind, w.key`),
-        q.execute<{
-          inputHash: string;
-          attempts: number;
-          sentAt: string | null;
-          answeredAt: string | null;
-          lastError: string | null;
-          feature: string;
-          state: string;
-          stage: string;
-          waitCause: string | null;
-          availableAt: string;
-          costMicros: number;
-        }>(sql`
-        WITH wanted AS (
-          SELECT "askId" AS id FROM "AskScope" WHERE "runId" = ${runId}::uuid
-          UNION SELECT "askId" FROM "Answer" WHERE "runId" = ${runId}::uuid AND "askId" IS NOT NULL
-        )
-        SELECT a."inputHash", a.feature, a.attempts,
+        WHERE (s."scopeKind" IS NOT NULL OR d."scopeKind" IS NOT NULL)
+          ${cursor ? (cursor.scopes ? sql`AND (w.kind,w.key)>(${cursor.scopes[0]}::text,${cursor.scopes[1]}::text)` : sql`AND false`) : sql``}
+          ORDER BY w.kind,w.key LIMIT ${limit + 1}`;
+    const askPage = sql`        SELECT a."inputHash", a.feature, a.attempts,
           (SELECT jsonb_build_object('entity',e.kind,'id',e.shortcode) FROM "AskScope" waiter
            JOIN "RecordKey" k ON k."scopeKind"=waiter."scopeKind" AND k."scopeKey"=waiter."scopeKey"
            JOIN "Entity" e ON e.id=k."entityId" AND e.kind=k.entity
-           WHERE waiter."askId"=a.id AND k."mergedAt" IS NULL AND k."rejectedAt" IS NULL
-             AND ${notDeleted(publicEntity)} AND e."mergedIntoId" IS NULL ORDER BY e.shortcode LIMIT 1) AS record, ${isoText(sql`a."sentAt"`)} AS "sentAt", ${isoText(sql`a."answeredAt"`)} AS "answeredAt", a."lastError", CASE WHEN a."cancelledAt" IS NOT NULL THEN ${"abandoned"} ELSE a.state END AS state,
-          CASE WHEN a."cancelledAt" IS NOT NULL THEN ${STAGE.ended}
-            WHEN a.state = ${ASK.answered} THEN ${STAGE.done}
-            WHEN ${askRejectedSql(sql`a`)} THEN ${STAGE.ended}
-            WHEN a.state = ${ASK.unknown} OR a.attempts >= a."maxAttempts" THEN ${STAGE.stuck}
-            WHEN a."claimToken" IS NOT NULL AND a."claimDeadline" > now() THEN ${STAGE.working}
-            ELSE ${STAGE.waiting} END AS stage, a."waitCause", ${isoText(sql`a."availableAt"`)} AS "availableAt",
+           WHERE waiter."askId"=a.id AND waiter."runId"=${runId}::uuid AND k."mergedAt" IS NULL AND k."rejectedAt" IS NULL
+             AND ${notDeleted(publicEntity)} AND e."mergedIntoId" IS NULL ${visibleRecord} ORDER BY e.shortcode LIMIT 1) AS record, ${isoText(sql`a."sentAt"`)} AS "sentAt", ${isoText(sql`a."answeredAt"`)} AS "answeredAt", a."lastError", CASE WHEN a."cancelledAt" IS NOT NULL THEN ${"abandoned"} ELSE a.state END AS state,
+          ${runAskStage} AS stage, a."waitCause", ${isoText(sql`a."availableAt"`)} AS "availableAt",
           coalesce(r."costMicros", 0)::float8 AS "costMicros"
-        FROM wanted w JOIN "Ask" a ON a.id = w.id LEFT JOIN "Answer" r ON r."inputHash" = a."inputHash"
-        ORDER BY a."createdAt", a.id`),
-        loadRunPasses(q, runId),
-      ]);
-      return runWork.parse({
-        scopes: scopes.rows.map((scope) => ({
-          ...scope,
-          lastError: machineryErrorText(scope.lastError),
-          label: scope.firstGap ?? "Record reconciliation",
-        })),
-        asks: asks.rows.map((ask) => ({
-          ...ask,
-          lastError: machineryErrorText(ask.lastError),
-          label: registry.asks.get(ask.feature)?.label ?? "Answer",
-        })),
-        passes,
-        totalCostMicros: asks.rows.reduce(
-          (sum, row) => sum + row.costMicros,
-          0,
-        ),
-      });
-    },
-    { isolationLevel: "repeatable read", accessMode: "read only" },
-  );
+        FROM wanted_asks w JOIN "Ask" a ON a.id = w.id LEFT JOIN "Answer" r ON r."inputHash" = a."inputHash"
+        ${cursor ? (cursor.asks ? sql`WHERE a."inputHash">${cursor.asks}` : sql`WHERE false`) : sql``}
+        ORDER BY a."inputHash" LIMIT ${limit + 1}`;
+    const {
+      rows: [sections],
+    } = await q.execute<{
+      scopes: {
+        kind: string;
+        key: string;
+        attempts: number;
+        nextAt: string | null;
+        durationMs: number | null;
+        reconciledAt: string | null;
+        lastError: string | null;
+        stage: string;
+        firstGap: string | null;
+        costMicros: number;
+      }[];
+      asks: {
+        inputHash: string;
+        attempts: number;
+        sentAt: string | null;
+        answeredAt: string | null;
+        lastError: string | null;
+        feature: string;
+        state: string;
+        stage: string;
+        waitCause: string | null;
+        availableAt: string;
+        costMicros: number;
+      }[];
+      passes: RunPassRow[];
+      amount: number;
+    }>(sql`
+      WITH selected_run AS MATERIALIZED (${selected}), wanted_asks AS MATERIALIZED (
+        SELECT linked.id FROM selected_run CROSS JOIN LATERAL (${wantedRunAsks(runId)}) linked
+      )
+      SELECT coalesce((SELECT jsonb_agg(to_jsonb(s) ORDER BY s.kind,s.key) FROM (${scopePage}) s),'[]'::jsonb) AS scopes,
+        coalesce((SELECT jsonb_agg(to_jsonb(a) ORDER BY a."inputHash") FROM (${askPage}) a),'[]'::jsonb) AS asks,
+        ${cursor && !cursor.passes ? sql`'[]'::jsonb` : sql`(SELECT coalesce(jsonb_agg(to_jsonb(p) ORDER BY p.ordinary,p.available::timestamp,p.created::timestamp,p.name,p.key),'[]'::jsonb) FROM (${runPassRows(runId, { limit: limit + 1, after: cursor?.passes })}) p)`} AS passes,
+        (SELECT coalesce(sum(r."costMicros"),0)::float8 FROM wanted_asks w JOIN "Ask" a ON a.id=w.id JOIN "Answer" r ON r."inputHash"=a."inputHash") AS amount FROM selected_run`);
+    if (!sections)
+      throw new Error("Run was not found or does not belong to this member");
+    const passes = sections.passes.map(passRow);
+    function last<T>(rows: T[]) {
+      if (rows.length <= limit) return null;
+      rows.pop();
+      return rows.at(-1);
+    }
+    const s = last(sections.scopes),
+      a = last(sections.asks),
+      p = last(passes);
+    const nextCursor =
+      s || a || p
+        ? runWorkPosition.encode({
+            scope,
+            scopes: s ? [s.kind, s.key] : null,
+            asks: a?.inputHash ?? null,
+            passes: p?.position ?? null,
+          })
+        : null;
+    return runWork.parse({
+      ...(nextCursor && limit < requested && { partialReason: "time_budget" }),
+      nextCursor,
+      scopes: sections.scopes.map((scope) => ({
+        ...scope,
+        lastError: machineryErrorText(scope.lastError),
+        label: scope.firstGap ?? "Record reconciliation",
+      })),
+      asks: sections.asks.map((ask) => ({
+        ...ask,
+        lastError: machineryErrorText(ask.lastError),
+        label: registry.asks.get(ask.feature)?.label ?? "Answer",
+      })),
+      passes: passes.map((row) => row.value),
+      totalCostMicros: sections.amount,
+    });
+  });
 }

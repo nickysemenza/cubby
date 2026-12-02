@@ -138,10 +138,11 @@ function useInfiniteTableListPlan<
   const pageInputFor = useCallback(
     (
       pageIndex: number,
+      cursor?: string,
     ): Parameters<ListQueryOptionsFn<TFilters, TData, TPage>>[0] => {
       const params: Parameters<ListQueryOptionsFn<TFilters, TData, TPage>>[0] =
         {
-          pagination: { pageIndex, pageSize },
+          pagination: { pageIndex, pageSize, ...(cursor && { cursor }) },
           filters,
         };
       if (includeCount !== undefined) params.includeCount = includeCount;
@@ -199,10 +200,12 @@ function useInfiniteTableListPlan<
   }, [firstPageOptions.queryKey]);
 
   const pageOptions = useMemo(
-    () => (pageParam: number) =>
-      pageParam === 0
-        ? firstPageOptions
-        : queryOptions(pageInputFor(pageParam)),
+    () => (pageParam: number | { index: number; cursor: string }) => {
+      if (pageParam === 0) return firstPageOptions;
+      return typeof pageParam === "number"
+        ? queryOptions(pageInputFor(pageParam))
+        : queryOptions(pageInputFor(pageParam.index, pageParam.cursor));
+    },
     [firstPageOptions, pageInputFor, queryOptions],
   );
 
@@ -279,10 +282,13 @@ export function useInfiniteTableList<
         client.getQueryState(queryKey)?.isInvalidated ? "strong" : undefined,
       );
     },
-    initialPageParam: 0,
+    initialPageParam: 0 as number | { index: number; cursor: string },
     getNextPageParam: (lastPage: TPage) => {
       const meta = lastPage.meta;
-      return meta.hasNextPage ? meta.pageIndex + 1 : undefined;
+      if (!meta.hasNextPage) return undefined;
+      return meta.nextCursor
+        ? { index: meta.pageIndex + 1, cursor: meta.nextCursor }
+        : meta.pageIndex + 1;
     },
   });
 

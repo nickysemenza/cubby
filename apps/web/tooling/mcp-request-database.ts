@@ -40,7 +40,7 @@ export async function withMcpRequestDatabase<T>(
   const { db, withRequestDb } = await import("../src/server/db");
   let result!: T;
   await withRequestDb(
-    { strong: url, boundedStale: url, mcp: true },
+    { strong: url, boundedStale: url, singleConnectionPerRole: true },
     async () => {
       result = await request.run({ handle, strong: db }, call);
       return new Response(null);

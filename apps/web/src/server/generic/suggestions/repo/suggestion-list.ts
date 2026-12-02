@@ -3,7 +3,7 @@ import {
   suggestionCountsOut,
   suggestionListFamily,
   suggestionListInput,
-  suggestionListOut,
+  type suggestionListOut,
   type SuggestionColumnValue,
   type SuggestionListFamily,
   type SuggestionListFilters,
@@ -28,6 +28,7 @@ import { z } from "zod";
 import type { Database } from "~/server/db";
 import { getDb, unwrapDb } from "~/server/db/helpers/core";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { workReadPageSize } from "~/server/db/work-read-budget";
 import { compileDeclaredFilters } from "~/server/generic/list/repo/declared-filters";
 import { resolveShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { suggestionFamilies } from "~/server/generic/suggestions/repo/suggestion-family-declarations";
@@ -39,6 +40,7 @@ import {
 } from "~/server/generic/suggestions/repo/suggestion-presentation";
 import { touchingSuggestionFamilies } from "~/server/generic/suggestions/repo/suggestion-touching";
 import { jsonCursor } from "~/server/lib/json-cursor";
+import { sha256Text } from "~/server/lib/sha256-text";
 
 const STRENGTH_RANK = { strong: 2, medium: 1, weak: 0 } as const;
 const ARRAY_COLUMNS = new Set(
@@ -95,21 +97,6 @@ function suggestionKeyFacts(key: SuggestionKey) {
   };
 }
 
-const FACT_COLUMNS = [
-  ...new Set([
-    "id",
-    "family",
-    "strength",
-    "strengthRank",
-    "createdAt",
-    "impact",
-    "month",
-    "source",
-    "target",
-    ...suggestionFilterDeclaration.filters.map((filter) => filter.columnId),
-  ]),
-];
-
 const typedFact = (name: string, value: SQL) =>
   sql`(${value})::${sql.raw(
     ARRAY_COLUMNS.has(name)
@@ -120,9 +107,12 @@ const typedFact = (name: string, value: SQL) =>
   )} AS ${sql.identifier(name)}`;
 
 /** Keys of the small families read as JSON, in the same shape as family facts. */
-function keysFactSelect(keys: readonly SuggestionKey[]) {
+function keysFactSelect(
+  keys: readonly SuggestionKey[],
+  projection: readonly string[],
+) {
   const facts = keys.map(suggestionKeyFacts);
-  const columns = FACT_COLUMNS.map((name) => {
+  const columns = projection.map((name) => {
     const text = sql`fact.value->>${name}`;
     return typedFact(
       name,
@@ -143,12 +133,18 @@ const STRENGTH_RANK_SQL = (strength: SQL) => sql`CASE (${strength})::text
 function familyFactSelect(
   family: SuggestionListFamily,
   query: SuggestionFactQuery,
-  needs: ReadonlySet<string>,
+  projection: readonly string[],
 ) {
-  const columns = FACT_COLUMNS.map((name) => {
+  const columns = projection.map((name) => {
+    if (name === "fieldPlan")
+      return typedFact(
+        name,
+        family === "field"
+          ? sql`${query.columns.entity} || '.' || ${query.columns.field}`
+          : sql`NULL`,
+      );
     if (name === "id") return typedFact(name, sql`s.id`);
     if (name === "family") return typedFact(name, sql`${family}`);
-    if (!needs.has(name)) return typedFact(name, sql`NULL`);
     if (name === "strengthRank")
       return typedFact(name, STRENGTH_RANK_SQL(query.columns.strength!));
     return typedFact(name, query.columns[name] ?? sql`NULL`);
@@ -156,14 +152,14 @@ function familyFactSelect(
   return sql`SELECT ${sql.join(columns, sql`, `)} FROM ${query.from} WHERE ${query.where}`;
 }
 
-function factRelation(parts: readonly SQL[]) {
+function factRelation(parts: readonly SQL[], projection: readonly string[]) {
   const union = parts.length
     ? sql.join(
         parts.map((part) => sql`(${part})`),
         sql` UNION ALL `,
       )
     : sql`SELECT ${sql.join(
-        FACT_COLUMNS.map((name) => typedFact(name, sql`NULL`)),
+        projection.map((name) => typedFact(name, sql`NULL`)),
         sql`, `,
       )} WHERE false`;
   return sql`(${union}) AS suggestion_facts`;
@@ -248,9 +244,10 @@ async function preparedFacts(
   db: Database,
   filters: SuggestionListFilters,
   needs: ReadonlySet<string>,
+  reviewOptional = true,
 ) {
   const { families, touching, matchedFamilies, familyScope } =
-    await scopedFamilyQuery(db, filters);
+    await scopedFamilyQuery(db, filters, reviewOptional);
   const selected = families.filter(
     (family) =>
       family === "field" ||
@@ -258,13 +255,14 @@ async function preparedFacts(
       !matchedFamilies ||
       matchedFamilies.has(family),
   );
+  const projection = [...new Set(["id", "family", ...needs])];
   const keyed: SuggestionKey[] = [];
   const parts: SQL[] = [];
   for (const family of selected) {
     const presentation = suggestionFamilies[family];
     if ("facts" in presentation && presentation.facts) {
       const query = presentation.facts(familyScope, needs);
-      if (query) parts.push(familyFactSelect(family, query, needs));
+      if (query) parts.push(familyFactSelect(family, query, projection));
       continue;
     }
     if (!presentation.keys) continue;
@@ -289,8 +287,13 @@ async function preparedFacts(
       ),
     );
   }
-  if (keyed.length) parts.push(keysFactSelect(keyed));
-  return { families, relation: factRelation(parts), familyScope };
+  if (keyed.length) parts.push(keysFactSelect(keyed, projection));
+  return {
+    families,
+    relation: factRelation(parts, projection),
+    familyScope,
+    keyed,
+  };
 }
 
 function selectFacts(
@@ -348,6 +351,9 @@ function selectFacts(
     .select({
       id: sql<string>`${relationColumn("id")}`,
       family: sql<SuggestionListFamily>`${relationColumn("family")}`,
+      fieldPlan: sql<string | null>`${relationColumn("fieldPlan")}`.as(
+        "fieldPlan",
+      ),
       vector: sql<SuggestionColumnValue[]>`jsonb_build_array(${sql.join(
         terms.slice(0, -1).map((term) => term.value),
         sql`, `,
@@ -368,8 +374,13 @@ function selectFacts(
 /** Reads each paged row's family key and hydrated evidence, dropping stale rows. */
 async function pagedRows(
   db: Database,
-  entries: readonly { id: string; family: SuggestionListFamily }[],
+  entries: readonly {
+    id: string;
+    family: SuggestionListFamily;
+    fieldPlan: string | null;
+  }[],
   filters: SuggestionListFilters,
+  retainedKeys: readonly SuggestionKey[] = [],
 ) {
   const byFamily = new Map<SuggestionListFamily, string[]>();
   for (const entry of entries)
@@ -381,27 +392,35 @@ async function pagedRows(
   for (const [family, ids] of byFamily) {
     const pageRows = suggestionFamilies[family].pageRows;
     if (!pageRows) continue;
-    pages.push(await pageRows(db, ids, filters));
+    pages.push(
+      await pageRows(
+        db,
+        ids,
+        filters,
+        new Set(
+          entries.flatMap((entry) =>
+            entry.fieldPlan ? [entry.fieldPlan] : [],
+          ),
+        ),
+      ),
+    );
     byFamily.delete(family);
   }
-  const keys = (
-    await Promise.all(
-      [...byFamily].map(([family, suggestionIds]) =>
-        suggestionFamilies[family].keys?.(db, {
-          filters: {
-            ...filters,
-            recordEntity: undefined,
-            recordIds: undefined,
-          },
-          suggestionIds,
-        }),
+  const keys = retainedKeys.filter((key) =>
+    byFamily.get(key.family)?.includes(key.suggestionId),
+  );
+  for (const [family, ids] of byFamily) {
+    if (retainedKeys.some((key) => key.family === family)) continue;
+    const familyKeys = await suggestionFamilies[family].keys?.(db, {
+      filters: { ...filters, recordEntity: undefined, recordIds: undefined },
+      suggestionIds: ids,
+    });
+    keys.push(
+      ...(familyKeys ?? []).filter(
+        (key) => filters.status !== "pending" || key.automaticRule === null,
       ),
-    )
-  )
-    .flatMap((group) => group ?? [])
-    .filter(
-      (key) => filters.status !== "pending" || key.automaticRule === null,
     );
+  }
   return new Map([
     ...pages.flatMap((page) => [...page]),
     ...(await hydrate(db, keys)),
@@ -427,8 +446,15 @@ async function familyQuery(
 const familiesOf = (filters: SuggestionListFilters) =>
   filters.family ? [filters.family] : suggestionListFamily.options;
 
-async function scopedFamilyQuery(db: Database, filters: SuggestionListFilters) {
-  const families = familiesOf(filters);
+async function scopedFamilyQuery(
+  db: Database,
+  filters: SuggestionListFilters,
+  reviewOptional: boolean,
+) {
+  const families = familiesOf(filters).filter(
+    (family) =>
+      reviewOptional || (family !== "field" && family !== "recommendation"),
+  );
   const query = await familyQuery(db, filters);
   const storedFamilies = families.filter(
     (family) => family !== "field" && family !== "recommendation",
@@ -470,11 +496,9 @@ async function hydrate(
   const byFamily = new Map<SuggestionListFamily, SuggestionKey[]>();
   for (const key of keys)
     byFamily.set(key.family, [...(byFamily.get(key.family) ?? []), key]);
-  const maps = await Promise.all(
-    [...byFamily].map(([family, familyKeys]) =>
-      suggestionFamilies[family].rows?.(db, familyKeys),
-    ),
-  );
+  const maps = [];
+  for (const [family, familyKeys] of byFamily)
+    maps.push(await suggestionFamilies[family].rows?.(db, familyKeys));
   return new Map<string, SuggestionListRow>(
     maps.flatMap((map) => (map ? [...map] : [])),
   );
@@ -484,6 +508,7 @@ async function hydrate(
 export async function listSuggestionPage(
   db: Database,
   raw: z.input<typeof suggestionListInput>,
+  { reviewOptional = true } = {},
 ) {
   const input = suggestionListInput.parse(raw);
   const filters = input;
@@ -492,7 +517,15 @@ export async function listSuggestionPage(
     by: sort.orderBy,
     direction: sort.direction,
   }));
-  const orderKey = JSON.stringify(order);
+  const {
+    cursor: _cursor,
+    limit: _limit,
+    offset: _offset,
+    ...selection
+  } = input;
+  const orderKey = sha256Text(
+    JSON.stringify([order, selection, reviewOptional]),
+  );
   const cursor = input.cursor
     ? suggestionCursor.decode(input.cursor)
     : undefined;
@@ -500,8 +533,13 @@ export async function listSuggestionPage(
     throw new Error(
       "Cursor was issued for another order; restart without a cursor",
     );
-  const needs = factNeeds(filters, order);
-  const { relation } = await preparedFacts(db, filters, needs);
+  const needs = factNeeds(filters, order, ["fieldPlan"]);
+  const { relation, keyed } = await preparedFacts(
+    db,
+    filters,
+    needs,
+    reviewOptional,
+  );
   const pageQuery = selectFacts(db, sql`suggestion_facts`, undefined, order, {
     limit: input.limit + 1,
     offset: input.offset,
@@ -511,6 +549,7 @@ export async function listSuggestionPage(
     entries: {
       id: string;
       family: SuggestionListFamily;
+      fieldPlan: string | null;
       vector: SuggestionColumnValue[];
     }[];
     total: number;
@@ -524,11 +563,13 @@ export async function listSuggestionPage(
   `);
   const totals = result.rows[0];
   const entries = totals?.entries ?? [];
-  const more = entries.length > input.limit;
-  const page = entries.slice(0, input.limit);
+  const pageSize = workReadPageSize(input.limit);
+  const more = entries.length > pageSize;
+  const page = entries.slice(0, pageSize);
   const last = page.at(-1);
-  const rows = await pagedRows(db, page, filters);
-  return suggestionListOut.parse({
+  const rows = await pagedRows(db, page, filters, keyed);
+  return {
+    ...(more && pageSize < input.limit && { partialReason: "time_budget" }),
     items: page.flatMap((entry) => {
       const row = rows.get(entry.id);
       return row ? [row] : [];
@@ -546,7 +587,7 @@ export async function listSuggestionPage(
             id: last.id,
           })
         : null,
-  });
+  } satisfies z.output<typeof suggestionListOut>;
 }
 
 /** Per-family counts; pending and Strength follow every filter. */
@@ -608,46 +649,42 @@ export async function suggestionCountsByFamily(
         pending: row.pending,
       });
   }
-  const counts = await Promise.all(
-    families.map(async (family) => {
-      const outcomes = await suggestionFamilies[family].outcomes(
-        db,
-        filters,
-        familyScope.records,
-      );
-      const fields = new Map(
-        outcomes.fields.map((field) => [
-          `${field.entity}:${field.field}`,
-          field,
-        ]),
-      );
-      if (family === "field")
-        for (const [key, field] of fieldRows) {
-          const existing = fields.get(key);
-          fields.set(
-            key,
-            existing
-              ? { ...existing, pending: field.pending }
-              : {
-                  ...field,
-                  applied: 0,
-                  rejected: 0,
-                  superseded: 0,
-                  resolved: 0,
-                },
-          );
-        }
-      return {
-        family,
-        ...(pendingByFamily.get(family) ?? emptyPendingCounts()),
-        ...outcomes,
-        fields: [...fields.values()].sort(
-          (a, b) =>
-            a.entity.localeCompare(b.entity) || a.field.localeCompare(b.field),
-        ),
-      };
-    }),
-  );
+  const counts = [];
+  for (const family of families) {
+    const outcomes = await suggestionFamilies[family].outcomes(
+      db,
+      filters,
+      familyScope.records,
+    );
+    const fields = new Map(
+      outcomes.fields.map((field) => [`${field.entity}:${field.field}`, field]),
+    );
+    if (family === "field")
+      for (const [key, field] of fieldRows) {
+        const existing = fields.get(key);
+        fields.set(
+          key,
+          existing
+            ? { ...existing, pending: field.pending }
+            : {
+                ...field,
+                applied: 0,
+                rejected: 0,
+                superseded: 0,
+                resolved: 0,
+              },
+        );
+      }
+    counts.push({
+      family,
+      ...(pendingByFamily.get(family) ?? emptyPendingCounts()),
+      ...outcomes,
+      fields: [...fields.values()].sort(
+        (a, b) =>
+          a.entity.localeCompare(b.entity) || a.field.localeCompare(b.field),
+      ),
+    });
+  }
   return suggestionCountsOut.parse({
     families: counts,
   });
