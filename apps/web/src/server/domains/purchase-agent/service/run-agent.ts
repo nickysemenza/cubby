@@ -289,7 +289,11 @@ export class PurchaseImportRunAgent
    * until this is false. Call only once the agent has started (pi is open).
    */
   async working(): Promise<boolean> {
-    return (await this.harness.pi()).wake().active;
+    return (await this.wake()).active;
+  }
+
+  async wake(): Promise<{ active: boolean; at?: number }> {
+    return (await this.harness.pi()).wake();
   }
 
   /** External retirement waits for the terminating tool; cold disposal must not reopen pi. */

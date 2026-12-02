@@ -42,6 +42,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   purchase as purchaseTable,
   run as runTable,
+  runOperation,
   shipment as shipmentTable,
   shipmentObservation,
   shipmentSourceCapture,
@@ -820,9 +821,35 @@ export async function claimMailImportWork(db: Database, runId: string) {
   const actor = buildActorContext(current.actorUserId, "system", {
     runId: id,
   });
+  const outcomes = await getDb(db)
+    .select({
+      emailId: sql<
+        string | null
+      >`${runOperation.result} #>> '{target,entityId}'`,
+      checksum: sql<
+        string | null
+      >`coalesce(${runOperation.result} #>> '{mailOutcome,checksum}', ${runOperation.result} #>> '{target,targetFingerprint}')`,
+    })
+    .from(runOperation)
+    .where(
+      and(
+        eq(runOperation.runId, id),
+        eq(runOperation.kind, "target_outcome"),
+        eq(runOperation.state, "completed"),
+        sql`${runOperation.result} #>> '{target,entityKind}' = ${"email"}`,
+      ),
+    );
+  const answered = new Set(
+    outcomes.map(({ emailId, checksum }) =>
+      JSON.stringify([emailId, checksum]),
+    ),
+  );
   const pending = (await readMailRunSources(getDb(db), id)).filter(
     (source) =>
-      source.owned && source.unchanged && source.email.status === "researching",
+      source.owned &&
+      source.unchanged &&
+      source.email.status === "researching" &&
+      !answered.has(JSON.stringify([source.email.id, source.checksum])),
   );
   for (const [index, source] of pending.entries()) {
     const ruled = await settleByRule(
