@@ -9,6 +9,7 @@ import {
   type ImageDescriptionResult,
   imageDescriptionResult,
 } from "@cubby/schemas/image-processing";
+import type { InferenceFunding } from "@cubby/shared/ai/gateway-request";
 import { providerFor, type SupportedChatModel } from "@cubby/shared/ai/models";
 import {
   fetchExternalResponse,
@@ -20,7 +21,7 @@ import { transformedImageUrl } from "~/lib/image-url";
 import { IMAGE_DESCRIPTION_FEATURE } from "~/server/ai/policy/features";
 import { runStructuredFeature } from "~/server/ai/run-feature";
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
-import { imageAnalysisKey, uploadToS3 } from "~/server/clients/s3";
+import { getS3Object, imageAnalysisKey, uploadToS3 } from "~/server/clients/s3";
 import type { Database } from "~/server/db";
 import {
   IMAGE_ANALYSIS_NORMALIZATION_REVISION,
@@ -114,7 +115,8 @@ export async function describeOriginalImage(
     imageId: ImageId;
     attemptId: string;
     runId?: RunId;
-    normalizedInput?: { bytes: Uint8Array; key: string };
+    funding?: InferenceFunding;
+    rendition?: { key: string; sha256: string } | null;
   },
 ): Promise<{
   result: ImageDescriptionResult;
@@ -151,25 +153,26 @@ export async function describeOriginalImage(
   });
   const sourceUrl = getR2PublicUrl(source.key);
   let analysisUrl = imageAnalysisRenditionUrl(sourceUrl);
-  // Companions receive a rewritable staging PUT, never this server-owned snapshot key.
-  const key =
-    input.normalizedInput?.key ?? imageAnalysisKey("input", input.attemptId);
-  if (
-    !input.normalizedInput &&
-    !(await reserveImageAnalysisInput(db, input.attemptId, key))
-  )
+  const key = imageAnalysisKey("input", input.attemptId);
+  if (!(await reserveImageAnalysisInput(db, input.attemptId, key)))
     throw new Error("Image analysis attempt is no longer current");
-  const bytes =
-    input.normalizedInput?.bytes ??
-    (await fetchAnalysisRendition({
-      sourceUrl,
-      renditionUrl: analysisUrl,
-      maxEdge: DESCRIPTION_RENDITION_EDGE,
-      maxBytes: MAX_DESCRIPTION_RENDITION_BYTES,
-    }));
+  const bytes = input.rendition
+    ? await readResponseWithLimit(
+        await getS3Object(input.rendition.key),
+        MAX_DESCRIPTION_RENDITION_BYTES,
+      )
+    : await fetchAnalysisRendition({
+        sourceUrl,
+        renditionUrl: analysisUrl,
+        maxEdge: DESCRIPTION_RENDITION_EDGE,
+        maxBytes: MAX_DESCRIPTION_RENDITION_BYTES,
+      });
   const inspected = await inspectImageFile(bytes, "image/jpeg");
-  if (inspected.detectedContentType !== "image/jpeg")
-    throw new Error("Analysis rendition must be JPEG");
+  if (
+    inspected.detectedContentType !== "image/jpeg" ||
+    (input.rendition && inspected.sha256 !== input.rendition.sha256)
+  )
+    throw new Error("Analysis rendition must match the verified JPEG");
   await uploadToS3({
     key,
     body: Buffer.from(bytes),
@@ -208,11 +211,6 @@ export async function describeOriginalImage(
     renditionKey: key,
     renditionHash: inspected.sha256,
   });
-  // The recorded rendition unblocks the image's identification now; the
-  // provider call below can stall or fail without holding it back.
-  await (
-    await import("~/server/domains/image-processing/repo/image-processing")
-  ).bringImageProcessingForward(db, source.id);
   if (exactCached)
     return {
       result: imageDescriptionResult.parse(exactCached),
@@ -228,6 +226,9 @@ export async function describeOriginalImage(
       db,
       runId: input.runId,
       operation: "imageDescription",
+      ownAsk: true,
+      funding: input.funding ?? "openai_credit",
+      subscriptionRequired: input.funding !== "paid",
       job: { kind: "image_processing_attempt", id: input.attemptId },
       cacheStatus: "miss",
       entity: { entityKind: "image", entityId: source.id },

@@ -1,17 +1,27 @@
 import type { RunId } from "@cubby/schemas/identifiers";
-import type { AiUsageTransport } from "@cubby/schemas/telemetry";
+import {
+  aiUsageTransport,
+  type AiUsageTransport,
+} from "@cubby/schemas/telemetry";
 import { getErrorMessage } from "@cubby/shared";
+import { VISION_DECISION_MODEL } from "@cubby/shared/ai/models";
 import {
   atFlexTier,
+  aiCostEvidenceSchema,
   accountAiUsage,
   type AiAvoidedUsage,
   type AiCostEvidence,
 } from "@cubby/shared/ai/pricing";
 import { createLogger } from "@cubby/worker-tracing";
 import { scrubErrorMessage } from "@cubby/worker-tracing/scrub-error-message";
+import { sql } from "drizzle-orm";
 
 import { afterResponse, getSourceRelease } from "~/server/cf-env";
 import type { Database } from "~/server/db";
+import {
+  repositoryQueries,
+  repositoryTransactionDatabase,
+} from "~/server/db/repository-access.boundary";
 import {
   insideProduce,
   recordProducedCost,
@@ -188,6 +198,17 @@ export async function recordAiUsage(
   input: RecordAiUsageInput,
   port: AiUsagePort = productionAiUsagePort,
 ): Promise<void> {
+  if (
+    port === productionAiUsagePort &&
+    input.transport === "gateway" &&
+    input.model === VISION_DECISION_MODEL &&
+    input.gatewayCacheStatus !== "hit" &&
+    input.inputTokens != null &&
+    input.inputTokens > 0
+  ) {
+    await recordWorkersAiUsage(db, input, input.inputTokens);
+    return;
+  }
   const billing = insideProduce()
     ? usageBilling(input, port.snapshot ?? snapshotAiUsagePrice)
     : undefined;
@@ -195,6 +216,58 @@ export async function recordAiUsage(
   const write = emitAiUsage(db, input, port, billing);
   if (port.beforeReturn) await write;
   else await afterResponse(write);
+}
+
+// Cloudflare prices Clef at 21,818 neurons per million input tokens.
+const CLEF_NEURONS_PER_TOKEN = 21_818 / 1_000_000;
+const DAILY_INCLUDED_NEURONS = 10_000;
+const USD_PER_NEURON = 0.011 / 1_000;
+
+/** Estimate the included and overage shares from the account usage Cubby can observe. */
+async function recordWorkersAiUsage(
+  db: Database,
+  input: RecordAiUsageInput,
+  tokens: number,
+) {
+  try {
+    await repositoryTransactionDatabase(db, async (tx) => {
+      const q = repositoryQueries(tx);
+      await q.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtextextended('workers-ai-usage', 0))`,
+      );
+      const { rows } = await q.execute<{ tokens: number }>(sql`
+        SELECT coalesce(sum("inputTokens"), 0)::double precision AS tokens
+        FROM "AiUsage"
+        WHERE model = ${VISION_DECISION_MODEL} AND transport = ${aiUsageTransport.enum.gateway}
+          AND "createdAt" >= date_trunc(${"day"}, now() AT TIME ZONE 'UTC')
+          AND ("costEvidence"->>'billingReason') IS DISTINCT FROM ${aiCostEvidenceSchema.shape.billingReason.enum.cache}`);
+      const prior = (rows[0]?.tokens ?? 0) * CLEF_NEURONS_PER_TOKEN;
+      const current = tokens * CLEF_NEURONS_PER_TOKEN;
+      const overage = Math.max(
+        0,
+        current - Math.max(0, DAILY_INCLUDED_NEURONS - prior),
+      );
+      const accounted: RecordAiUsageInput = {
+        ...input,
+        costEvidence: {
+          standard: input.costEvidence?.standard ?? null,
+          charged: { source: "estimate", pricingSource: "caller" },
+          billingReason: overage ? "overage" : "included",
+          adjustment: {
+            chargedAmount: overage * USD_PER_NEURON,
+            description:
+              "Estimated from Cubby's recorded Workers AI usage and the shared daily allowance",
+          },
+        },
+      };
+      const billing = usageBilling(accounted, snapshotAiUsagePrice);
+      if (insideProduce())
+        recordProducedCost(billing.then((row) => row.chargedCost));
+      await emitAiUsage(tx, accounted, inlineBudgetUsage, billing);
+    });
+  } catch (error) {
+    log.error("Workers AI usage accounting failed", { error });
+  }
 }
 
 async function emitAiUsage(

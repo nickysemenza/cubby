@@ -66,7 +66,7 @@ struct PhotoImportFlowTests {
         let pending = PhotoRunImage(
             id: ImageCode("IMG-2345"), position: nil, capturedAt: nil, capturedAtOffsetMinutes: nil,
             targetState: .pending, skipReason: nil, originalUrl: "synthetic://shirt",
-            cutoutUrl: nil, cutout: nil, describe: .pending, cloudDescriptionMissing: false,
+            cutoutUrl: nil, cutout: nil, describe: .pending,
             describeStartedAt: nil, describeCompletedAt: nil,
             describeAttemptMs: nil, describeWaitingMs: nil, localAnalysisReady: false, cutoutReason: nil,
             describeReason: nil, description: nil, recognizedText: nil, deviceWorkState: nil,
@@ -74,7 +74,7 @@ struct PhotoImportFlowTests {
         let working = PhotoRunImage(
             id: ImageCode("IMG-2346"), position: nil, capturedAt: nil, capturedAtOffsetMinutes: nil,
             targetState: .pending, skipReason: nil, originalUrl: "synthetic://label",
-            cutoutUrl: nil, cutout: nil, describe: .leased, cloudDescriptionMissing: false,
+            cutoutUrl: nil, cutout: nil, describe: .leased,
             describeStartedAt: nil, describeCompletedAt: nil,
             describeAttemptMs: nil, describeWaitingMs: nil, localAnalysisReady: false, cutoutReason: nil,
             describeReason: nil, description: nil, recognizedText: nil, deviceWorkState: nil,
@@ -92,7 +92,7 @@ struct PhotoImportFlowTests {
         let queued = PhotoRunImage(
             id: ImageCode("IMG-2345"), position: nil, capturedAt: nil, capturedAtOffsetMinutes: nil,
             targetState: .pending, skipReason: nil, originalUrl: "synthetic://shirt",
-            cutoutUrl: nil, cutout: nil, describe: .pending, cloudDescriptionMissing: false,
+            cutoutUrl: nil, cutout: nil, describe: .pending,
             describeStartedAt: nil, describeCompletedAt: nil,
             describeAttemptMs: nil, describeWaitingMs: nil, localAnalysisReady: true, cutoutReason: nil,
             describeReason: nil, description: nil, recognizedText: nil, deviceWorkState: nil,
@@ -107,7 +107,7 @@ struct PhotoImportFlowTests {
         let ready = PhotoRunImage(
             id: ImageCode("IMG-2345"), position: nil, capturedAt: nil, capturedAtOffsetMinutes: nil,
             targetState: .pending, skipReason: nil, originalUrl: "synthetic://shirt",
-            cutoutUrl: nil, cutout: nil, describe: .ready, cloudDescriptionMissing: false,
+            cutoutUrl: nil, cutout: nil, describe: .ready,
             describeStartedAt: nil, describeCompletedAt: nil,
             describeAttemptMs: nil, describeWaitingMs: nil, localAnalysisReady: true, cutoutReason: nil,
             describeReason: nil, description: nil, recognizedText: nil, deviceWorkState: nil,
@@ -115,7 +115,7 @@ struct PhotoImportFlowTests {
         let skipped = PhotoRunImage(
             id: ImageCode("IMG-2346"), position: nil, capturedAt: nil, capturedAtOffsetMinutes: nil,
             targetState: .pending, skipReason: nil, originalUrl: "synthetic://label",
-            cutoutUrl: nil, cutout: nil, describe: .skipped, cloudDescriptionMissing: false,
+            cutoutUrl: nil, cutout: nil, describe: .skipped,
             describeStartedAt: nil, describeCompletedAt: nil,
             describeAttemptMs: nil, describeWaitingMs: nil, localAnalysisReady: true, cutoutReason: nil,
             describeReason: nil, description: nil, recognizedText: nil, deviceWorkState: nil,
@@ -137,7 +137,7 @@ struct PhotoImportFlowTests {
         let ready = PhotoRunImage(
             id: ImageCode("IMG-2345"), position: nil, capturedAt: nil, capturedAtOffsetMinutes: nil,
             targetState: .pending, skipReason: nil, originalUrl: "synthetic://shirt",
-            cutoutUrl: nil, cutout: nil, describe: .ready, cloudDescriptionMissing: false,
+            cutoutUrl: nil, cutout: nil, describe: .ready,
             describeStartedAt: nil, describeCompletedAt: nil,
             describeAttemptMs: nil, describeWaitingMs: nil, localAnalysisReady: true, cutoutReason: nil,
             describeReason: nil, description: nil, recognizedText: nil, deviceWorkState: nil,

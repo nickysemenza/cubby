@@ -3,6 +3,7 @@ import {
   backgroundWork,
   type BackgroundWork,
 } from "@cubby/schemas/kernel/background-work";
+import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import {
   eligibleAt,
   resolveWorkWindows,
@@ -15,7 +16,6 @@ import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { STALE_STATEMENT_ACCOUNT } from "~/server/domains/financial-transaction/repo/bank-event";
-import { pausedImageAdmission } from "~/server/domains/image-processing/repo/device-backlog";
 import { loadRunController } from "~/server/domains/run/repo/control-scope";
 import {
   preparedImportWaitingSql,
@@ -54,11 +54,10 @@ export async function readBackgroundWork(
   },
   now: Date = new Date(),
 ): Promise<BackgroundWork> {
-  const [kernel, schedule, controller, pausedImageLanes] = await Promise.all([
+  const [kernel, schedule, controller] = await Promise.all([
     productionKernel(),
     readWorkSchedule(),
     viewer.runId ? undefined : loadRunController(db, viewer),
-    pausedImageAdmission(db, now),
   ]);
   const viewerCanRunNow = Boolean(controller);
   const observedAt = now.toISOString();
@@ -323,6 +322,7 @@ export async function readBackgroundWork(
           WHEN settling THEN 'Waiting for an answer or claim recovery'
           WHEN "waitCause"='statement_failure' THEN (SELECT h.failure FROM history_rows h WHERE h.id::text=key)
           WHEN attempts>=maximum THEN 'Attempt limit reached'
+          WHEN "waitCause" = ${kernelWaitCause.enum.stopped} THEN 'Automatic AI work is stopped'
           WHEN "waitCause" IS NOT NULL AND ("availableAt" IS NULL OR "availableAt">${observed}) THEN
             CASE "waitCause" WHEN 'fresh_acceptance' THEN 'Waiting for fresh acceptance of the current observation'
               WHEN 'statement_evidence' THEN 'Waiting for statement evidence or a duplicate decision'
@@ -346,16 +346,16 @@ export async function readBackgroundWork(
       SELECT * FROM explained WHERE true
         ${input.groupKey ? sql`AND ${groupId}=${input.groupKey}` : sql``}
     ), for_group AS MATERIALIZED (
-      SELECT kind, label, routine, state, reason, "recordKind", "recordCode", "runCode", "availableAt",
+      SELECT kind, name, label, routine, state, reason, "recordKind", "recordCode", "runCode", "availableAt",
         runnable, uncertain, attempts, maximum, "itemId", "canRunNow",
         ${groupId} AS "groupId"
       FROM selected ${input.itemId ? sql`WHERE false` : sql``}
     ), group_rollups AS (
-      SELECT "groupId", kind, label, routine, state, reason, count(*)::int AS count,
+      SELECT "groupId", kind, name, label, routine, state, reason, count(*)::int AS count,
         count(*) FILTER (WHERE "recordCode" IS NULL AND "runCode" IS NULL)::int AS unknown,
         count(*) FILTER (WHERE "canRunNow")::int AS actionable,
         min("availableAt") FILTER (WHERE runnable AND NOT uncertain AND attempts<maximum AND state<>${"active"}::text) AS "nextEligibleAt"
-      FROM for_group GROUP BY "groupId", kind, label, routine, state, reason
+      FROM for_group GROUP BY "groupId", kind, name, label, routine, state, reason
     ), distinct_group_targets AS (
       SELECT DISTINCT ON ("groupId", "recordKind", "recordCode", "runCode")
         "groupId", "recordKind", "recordCode", "runCode", "availableAt", "itemId", "canRunNow"
@@ -388,7 +388,7 @@ export async function readBackgroundWork(
         WHERE state=${"waiting"}::text AND routine AND runnable AND attempts<maximum AND NOT uncertain) AS "nextRoutineAt",
       coalesce((SELECT jsonb_agg(jsonb_build_object(
         ${"id"}::text, g."groupId", ${"kind"}::text, g.kind, ${"label"}::text, g.label, ${"workClass"}::text, CASE WHEN g.routine THEN ${"routine"}::text ELSE ${"immediate"}::text END,
-        ${"actor"}::text, CASE WHEN g.kind=${"run"}::text THEN ${"agent"}::text END, ${"state"}::text, g.state, ${"reason"}::text, g.reason, ${"count"}::text, g.count, ${"unknownTargetCount"}::text, g.unknown,
+        ${"actor"}::text, CASE WHEN g.kind=${"run"}::text OR g.name IN (${"image.process"}, ${"image.process.lift"}) THEN ${"agent"}::text END, ${"state"}::text, g.state, ${"reason"}::text, g.reason, ${"count"}::text, g.count, ${"unknownTargetCount"}::text, g.unknown,
         ${"canRunNowCount"}::text, g.actionable, ${"nextEligibleAt"}::text, ${isoText(sql`g."nextEligibleAt"`)}, ${"samples"}::text, coalesce(s.samples, '[]'::jsonb)
       ) ORDER BY CASE g.state WHEN ${"active"}::text THEN 0 WHEN ${"eligible"}::text THEN 1 ELSE 2 END,
         g."nextEligibleAt", g.label, g.reason, g."groupId")
@@ -396,7 +396,7 @@ export async function readBackgroundWork(
       coalesce((SELECT jsonb_agg(jsonb_build_object(
         ${"id"}::text, "itemId", ${"kind"}::text, kind, ${"label"}::text, label,
         ${"workClass"}::text, CASE WHEN routine THEN ${"routine"}::text ELSE ${"immediate"}::text END,
-        ${"actor"}::text, CASE WHEN kind=${"run"}::text THEN ${"agent"}::text END, ${"state"}::text, state, ${"reason"}::text, reason, ${"canRunNow"}::text, "canRunNow",
+        ${"actor"}::text, CASE WHEN kind=${"run"}::text OR name IN (${"image.process"}, ${"image.process.lift"}) THEN ${"agent"}::text END, ${"state"}::text, state, ${"reason"}::text, reason, ${"canRunNow"}::text, "canRunNow",
         ${"eligibleAt"}::text, CASE WHEN NOT runnable OR uncertain OR attempts>=maximum THEN NULL ELSE ${isoText(sql`"availableAt"`)} END,
         ${"record"}::text, CASE WHEN "recordCode" IS NULL THEN NULL ELSE jsonb_build_object(${"entity"}::text, "recordKind", ${"id"}::text, "recordCode") END,
         ${"run"}::text, CASE WHEN "runCode" IS NULL THEN NULL ELSE jsonb_build_object(${"entity"}::text, ${"run"}::text, ${"id"}::text, "runCode") END
@@ -404,7 +404,6 @@ export async function readBackgroundWork(
   `);
   const snapshot = backgroundWork.parse({
     observedAt,
-    pausedImageLanes,
     schedule: {
       timeZone: WORK_WINDOW_TIME_ZONE,
       current: windows.current

@@ -17,8 +17,6 @@ export const retentionPass = definePass({
   name: "retention",
   window: "routine",
   async run(db, cursor) {
-    const { repairImageProcessingExecution } =
-      await import("~/server/domains/image-processing/repo/image-processing");
     const { readImageEventPrunePage, pruneImageProcessingEvents } =
       await import("~/server/domains/image-processing/repo/image-processing-history");
     const after = imageEventPruneCursor.safeParse(cursor).data ?? null;
@@ -33,11 +31,6 @@ export const retentionPass = definePass({
       availableAt: page.next ? undefined : new Date(Date.now() + 60 * 60_000),
       async publish(tx) {
         // A concurrent start may retain the old cursor. Replaying the range is safe.
-        // Repair runs once per cycle so later pages hold the gate only for their
-        // own events. Pass pruning runs on the cycle's last page, which the
-        // hourly start repeats.
-        if (!after)
-          await repairImageProcessingExecution(tx, passPageLimit(500));
         await pruneImageProcessingEvents(tx, page.ids);
         if (page.next) return;
         await repositoryQueries(tx).execute(sql`

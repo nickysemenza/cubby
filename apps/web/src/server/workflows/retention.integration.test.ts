@@ -56,20 +56,6 @@ describe("Execution retention", () => {
     return scheduled.jobId;
   };
 
-  it("reopens an image row a pre-cutover writer left leased", async () => {
-    const jobId = await subjectLift();
-    await getDb(ctx.db)
-      .update(imageProcessingJob)
-      .set({ state: "leased", attemptId: crypto.randomUUID() })
-      .where(eq(imageProcessingJob.id, jobId));
-    await runRetention(ctx.db);
-    const [processing] = await getDb(ctx.db)
-      .select({ state: imageProcessingJob.state })
-      .from(imageProcessingJob)
-      .where(eq(imageProcessingJob.id, jobId));
-    expect(processing?.state).toBe("pending");
-  });
-
   it("prunes terminal Passes while retaining unfinished work", async () => {
     const { seedPass, readPasses } =
       await import("~/server/kernel/pass.fixtures");

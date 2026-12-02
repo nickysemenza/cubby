@@ -237,81 +237,6 @@ describe("background companion leases", () => {
     }
   });
 
-  it("rolls back a refused reservation after a successful prefix and takes the next candidate", async () => {
-    const owner = await ensureRun(ctx.db, ctx.actor, {
-      purpose: "ai_suggest",
-      trigger: "manual",
-    });
-    const prefix = await job(
-      IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION,
-      "image/jpeg",
-      owner,
-    );
-    const refused = await job(
-      IMAGE_DESCRIPTION_PROCESSOR_REVISION,
-      "image/avif",
-    );
-    const backfill = await job(IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION);
-    const reserve = companionDispatch.reserveCompanionAnalysisOutput;
-    let reservationSucceeded = false;
-    const spy = vi
-      .spyOn(companionDispatch, "reserveCompanionAnalysisOutput")
-      .mockImplementation(async (tx, command) => {
-        const accepted = await reserve(tx, command);
-        if (command.jobId === refused) {
-          reservationSucceeded = accepted;
-          return false;
-        }
-        return accepted;
-      });
-    try {
-      const device = hello();
-      const pulled = await pullCompanionImageProcessing(
-        ctx.db,
-        {
-          hello: {
-            ...device,
-            capabilities: {
-              ...device.capabilities,
-              jpegNormalization: { available: true, revision: 1 },
-            },
-          },
-          leaseSeconds: 60,
-          maxCommands: 2,
-        },
-        userId,
-      );
-      expect(reservationSucceeded).toBe(true);
-      expect(pulled.commands.map((command) => command.jobId)).toEqual([
-        prefix,
-        backfill,
-      ]);
-      const attempts = await getDb(ctx.db)
-        .select()
-        .from(imageExecutionReceipts);
-      expect(attempts.map((attempt) => attempt.jobId).sort()).toEqual(
-        [prefix, backfill].sort(),
-      );
-      const [released] = await readImageExecutions(ctx.db, refused);
-      expect(released?.leaseToken).toBeNull();
-      expect(released!.availableAt.getTime()).toBeGreaterThan(Date.now());
-      const [row] = await getDb(ctx.db)
-        .select()
-        .from(imageProcessingJob)
-        .where(eq(imageProcessingJob.id, refused));
-      expect(row?.attempts).toBe(0);
-      const assigned = await getDb(ctx.db)
-        .select()
-        .from(imageProcessingEvent)
-        .where(eq(imageProcessingEvent.jobId, refused));
-      expect(
-        assigned.some((event) => event.event === "execution.assigned"),
-      ).toBe(false);
-    } finally {
-      spy.mockRestore();
-    }
-  });
-
   it("concurrent batches never hand the same attempt or job to two devices", async () => {
     for (let index = 0; index < 12; index++)
       await job(IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION);
@@ -435,32 +360,6 @@ describe("background companion leases", () => {
       .from(imageProcessingJob)
       .where(eq(imageProcessingJob.id, cloud));
     expect(saved?.state).toBe("pending");
-  });
-
-  it("leases only cloud AVIF work for a normalization-only companion", async () => {
-    const jpeg = await job(IMAGE_DESCRIPTION_PROCESSOR_REVISION);
-    const apple = await job(IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION);
-    const avif = await job(IMAGE_DESCRIPTION_PROCESSOR_REVISION, "image/avif");
-    const lease = await claimImageProcessingJob(ctx.db, {
-      kinds: ["describe_image"],
-      leaseMs: 60_000,
-      processorRevisions: [],
-      allowAvifNormalization: true,
-    });
-    expect(lease?.id).toBe(avif);
-    expect(
-      await claimImageProcessingJob(ctx.db, {
-        kinds: ["describe_image"],
-        leaseMs: 60_000,
-        processorRevisions: [],
-        allowAvifNormalization: true,
-      }),
-    ).toBeNull();
-    const remaining = await getDb(ctx.db)
-      .select()
-      .from(imageProcessingJob)
-      .where(sql`${imageProcessingJob.id} in (${jpeg}, ${apple})`);
-    expect(remaining.map((row) => row.state)).toEqual(["pending", "pending"]);
   });
 
   it("releases without an attempt, prefers another device, and keeps a released attempt's late result out", async () => {
@@ -589,17 +488,6 @@ describe("background companion leases", () => {
       }),
     ).toBe(true);
     await expire(jobId);
-    expect(
-      await claim(parseEntityId("device", crypto.randomUUID())),
-    ).toBeNull();
-    expect(
-      await releaseAssignedImageProcessingJob(ctx.db, {
-        jobId: next.id,
-        attemptId: next.attemptId,
-        deviceId,
-        userId,
-      }),
-    ).toBe(true);
     const newest = await claim(parseEntityId("device", crypto.randomUUID()));
     expect(newest?.id).toBe(next.id);
     // A newer attempt owns it: not adopted, but the failure is history.
@@ -612,7 +500,7 @@ describe("background companion leases", () => {
       .where(eq(imageExecutionReceipts.id, next.attemptId));
     expect(attempt).toMatchObject({
       state: "released",
-      error: "Background execution released",
+      error: "Background execution lease expired",
     });
     const events = await getDb(ctx.db)
       .select({

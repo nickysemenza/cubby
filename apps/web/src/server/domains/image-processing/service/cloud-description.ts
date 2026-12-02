@@ -7,10 +7,7 @@ import { providerFor } from "@cubby/shared/ai/models";
 
 import { IMAGE_DESCRIPTION_FEATURE } from "~/server/ai/policy/features";
 import type { Database } from "~/server/db";
-import {
-  bringImageProcessingForward,
-  completeImageProcessingJob,
-} from "~/server/domains/image-processing/repo/image-processing";
+import { completeImageProcessingJob } from "~/server/domains/image-processing/repo/image-processing";
 import { describeOriginalImage } from "~/server/domains/image/service/image-description.service";
 
 /** The same cloud policy, immutable history, and followups for edge and companion JPEG inputs. */
@@ -21,9 +18,10 @@ export async function completeCloudImageDescription(
     attemptId: string;
     imageId: ImageId;
     runId: RunId | null;
-    normalizedInput?: Parameters<
-      typeof describeOriginalImage
-    >[1]["normalizedInput"];
+    funding: NonNullable<
+      Parameters<typeof describeOriginalImage>[1]["funding"]
+    >;
+    rendition: Parameters<typeof describeOriginalImage>[1]["rendition"];
   },
   describe: typeof describeOriginalImage = describeOriginalImage,
 ) {
@@ -36,7 +34,8 @@ export async function completeCloudImageDescription(
     imageId: input.imageId,
     attemptId: input.attemptId,
     runId: input.runId ?? undefined,
-    normalizedInput: input.normalizedInput,
+    funding: input.funding,
+    rendition: input.rendition,
   });
   const completion = await completeImageProcessingJob(db, {
     result: {
@@ -65,8 +64,5 @@ export async function completeCloudImageDescription(
       feature: "image-description",
     },
   });
-  if (!completion.adopted) return false;
-  // A prepared rendition unblocks the image's identification.
-  await bringImageProcessingForward(db, input.imageId);
-  return true;
+  return completion.adopted;
 }

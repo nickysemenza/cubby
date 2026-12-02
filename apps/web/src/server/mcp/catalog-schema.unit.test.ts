@@ -705,6 +705,7 @@ describe("MCP catalog schemas", () => {
       "run.propose_groups.groups[].review.fieldSuggestions[].id",
       "run.save_groups.groups[].review.fieldSuggestions[].id",
       "run.reject_candidate.operationId",
+      "image.retry.operationId",
       "image.confirm_description.operationId",
       "image.confirm_description.expectedEffectId",
       "purchase_import.commit.prepareOperationId",

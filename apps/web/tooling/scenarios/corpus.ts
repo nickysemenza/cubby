@@ -8,7 +8,7 @@ import { testUserId } from "@cubby/schemas/testing";
 import { upsertCookbookInput } from "@cubby/schemas/import-recipe";
 import { plainDate } from "@cubby/schemas/base-entity";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { recordSourceTransactionRecords } from "~/server/domains/transaction-import/repo/source-transaction-record";
 import { appendEmailIdentity } from "~/server/domains/purchase-import/repo/order-evidence";
 import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
@@ -34,6 +34,7 @@ import {
 import { markRunFailed } from "~/server/domains/run/repo/run-control";
 import { startPhotoInventoryRun } from "~/server/domains/photo-import/repo/run/photo-run";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+import { cancelExternalAsk } from "~/server/kernel/api";
 import { seedBaseWorld, BASE_HOME_SHORTCODE } from "../factories/base-world";
 import {
   buildEntity,
@@ -987,18 +988,27 @@ async function seedHouseholdPhotos(
         targetFingerprint: `synthetic-household-${label}`,
       });
     // One finished description job, so the Image job list has a household row.
-    if (index === 0)
-      await insertWithShortcode(db, "imageJob", {
-        lane: "cloud",
-        imageId: parseEntityId("image", image.id),
-        runId: parseEntityId("run", run.id),
-        kind: "describe_image",
-        state: "ready",
-        sourceContentHash: createHash("sha256").update(bytes).digest("hex"),
-        processorRevision: 1,
-        attempts: 1,
-        completedAt: new Date(),
-      });
+    if (index === 0) {
+      const [description] = await getDb(db)
+        .update(schema.imageProcessingJob)
+        .set({
+          runId: parseEntityId("run", run.id),
+          state: "ready",
+          attempts: 1,
+          completedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(
+              schema.imageProcessingJob.imageId,
+              parseEntityId("image", image.id),
+            ),
+            eq(schema.imageProcessingJob.kind, "describe_image"),
+          ),
+        )
+        .returning({ askId: schema.imageProcessingJob.askId });
+      if (description?.askId) await cancelExternalAsk(db, description.askId);
+    }
   }
   // This retained attachment deliberately has no bytes: it exercises the
   // unavailable-photo placeholder alongside Products with no attachment at all.

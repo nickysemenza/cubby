@@ -1,4 +1,4 @@
-import type { ImageShortcode } from "@cubby/schemas/identifiers";
+import type { ImageId, ImageShortcode } from "@cubby/schemas/identifiers";
 import { imageId, runEntityId, runShortcode } from "@cubby/schemas/identifiers";
 import {
   storedPhotoRunInput,
@@ -81,10 +81,7 @@ type LifecycleRun = {
  */
 function derivePhotoRunLifecycle(
   run: LifecycleRun,
-  images: readonly Pick<
-    PhotoRunImage,
-    "id" | "targetState" | "describe" | "cloudDescriptionMissing"
-  >[],
+  images: readonly Pick<PhotoRunImage, "id" | "targetState" | "describe">[],
   proposals: Pick<PhotoGroupProposalList, "proposals">["proposals"],
 ): PhotoRunLifecycle {
   const pending = images.filter((image) => image.targetState === "pending");
@@ -150,9 +147,6 @@ function derivePhotoRunLifecycle(
     describedImageCount:
       pending.length - inFlight.length - failedImageIds.length,
     failedImageIds,
-    withoutCloudDescriptionCount: pending.filter(
-      (image) => image.cloudDescriptionMissing,
-    ).length,
     skippedImageCount: images.filter((image) => image.targetState === "skipped")
       .length,
     proposedGroupCount,
@@ -263,6 +257,20 @@ export async function advancePhotoRun(db: Database, publicId: string) {
   const { pushPhotoRunRegistrations } = await import("./run-push");
   await pushPhotoRunRegistrations(db, run.id, publicId, snapshot.lifecycle);
   return snapshot.lifecycle;
+}
+
+/** Description settlement advances each active photo Run that references this source. */
+export async function advancePhotoRunsForImage(db: Database, imageId: ImageId) {
+  const targets = await getDb(db)
+    .selectDistinct({ runId: photoRunImage.runId })
+    .from(photoRunImage)
+    .innerJoin(runTable, eq(runTable.id, photoRunImage.runId))
+    .where(
+      and(eq(photoRunImage.imageId, imageId), eq(runTable.status, "running")),
+    );
+  await Promise.all(
+    targets.map(({ runId }) => advancePhotoRunQuietly(db, runId)),
+  );
 }
 
 /** Best-effort advance for hooks whose own work already committed. */

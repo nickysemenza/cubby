@@ -1,4 +1,3 @@
-import { WORK_NEEDS_ATTENTION_ATTEMPTS } from "@cubby/schemas/execution";
 import { type ImageJobId, parseEntityId } from "@cubby/schemas/identifiers";
 import { eq } from "drizzle-orm";
 import { TEST_ACTOR, withTestDb } from "tooling/test-setup";
@@ -105,11 +104,7 @@ describe("image job retry policy", () => {
 
   it("retries transient failures and retains deterministic failures until explicit retry", async () => {
     const { imageId, jobId } = await subjectLiftJob();
-    for (
-      let failure = 1;
-      failure <= WORK_NEEDS_ATTENTION_ATTEMPTS + 1;
-      failure++
-    ) {
+    for (let failure = 1; failure < 4; failure++) {
       const after = await failOnce(jobId, true);
       expect(after).toMatchObject({
         state: "pending",
@@ -117,10 +112,7 @@ describe("image job retry policy", () => {
         failures: failure,
         lastError: "deadline_exceeded",
         coolingDown: true,
-        displayed:
-          failure >= WORK_NEEDS_ATTENTION_ATTEMPTS
-            ? "failed"
-            : "waiting_for_device",
+        displayed: "pending",
       });
     }
     const exhausted = await jobOf(jobId);
@@ -146,7 +138,7 @@ describe("image job retry policy", () => {
       failures: 0,
       coolingDown: false,
       lastError: "deadline_exceeded",
-      displayed: "waiting_for_device",
+      displayed: "pending",
     });
   });
 

@@ -94,7 +94,7 @@ export async function identifyOriginalImage(
       ? await getVerifiedImageRendition(db, input.imageId)
       : null;
   if (source.contentType === "image/avif" && !normalizedRendition)
-    throw new Error("Waiting for verified Apple JPEG normalization");
+    throw new Error("format_unsupported: AVIF has no verified JPEG rendition");
   const original = await readImageIdentificationRendition(
     getR2PublicUrl(normalizedRendition?.key ?? source.key),
   );

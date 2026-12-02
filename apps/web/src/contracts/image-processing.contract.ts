@@ -62,9 +62,8 @@ export const imageProcessingContract = defineContract(
     }),
     retry: mutation({
       exposure: "capability",
-      note: "Agents re-run processing through image.schedule",
       description:
-        "Retry image processing for the specified image after correcting the cause of its failure. Inspect image status first; this schedules work and does not change the source file.",
+        "Retry failed current steps for the specified images as one submission. Supply up to 99 additional images to retry a group and a stable operationId to replay its receipt.",
       command: { label: "Retry failed image processing", confirmation: null },
       input: retryImageProcessingInput,
       output: retryImageProcessingOutput,
@@ -89,7 +88,7 @@ export const imageProcessingContract = defineContract(
     schedule: mutation({
       exposure: "capability",
       description:
-        "Schedule processing for an uploaded image. Omitting kinds queues independent Apple and cloud descriptions, transparent subject-lift cutouts, and Clef Product identification. Supply kinds to request a subset. Cloud descriptions and Clef identification use billable AI calls; retained work is reused for the same content and processor revision. Identification saves unconfirmed suggestions and never attaches records or changes inventory.",
+        "Ensure work exists for the current verified image. Omitting kinds requests a cloud description, subject-lift cutout, and Clef Product identification. Retained current results are reused. Cloud descriptions use included funding by default. Clef uses the Workers AI allowance and approved overage. Identification saves unconfirmed suggestions without changing inventory.",
       input: scheduleImageProcessingInput,
       output: scheduleImageProcessingOutput,
       invalidates: ["image"],

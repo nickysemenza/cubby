@@ -36,7 +36,6 @@ const executionResult = imageProcessingTerminalResult.extend({
     }),
   ]),
 });
-export type ImageExecutionResult = z.infer<typeof executionResult>;
 export const deviceImageAsk = defineAsk({
   feature: IMAGE_DEVICE_ASK_FEATURE,
   producer: "image",
@@ -54,6 +53,22 @@ export const cloudImageAsk = defineAsk({
   retryUsageFeature: ({ kind }) =>
     kind === "describe_image" ? IMAGE_DESCRIPTION_FEATURE.feature : null,
 });
+export const imageProcessAsk = defineAsk({
+  ...cloudImageAsk,
+  feature: "image.process",
+  maxAttempts: 4,
+  claimLimit: { partition: "image.ai", slots: 8 },
+  queuedExternally: true,
+});
+
+export const imageLiftAsk = defineAsk({
+  ...deviceImageAsk,
+  feature: "image.process.lift",
+  maxAttempts: 4,
+  claimLimit: { partition: "image.lift", slots: 4 },
+  queuedExternally: true,
+});
+
 export const imageExecutionEvidence = defineEvidence({
   kind: "image.execution",
   table: imageProcessingEvent,

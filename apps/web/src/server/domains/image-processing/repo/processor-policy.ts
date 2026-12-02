@@ -4,18 +4,12 @@ import {
   IMAGE_IDENTIFICATION_RESULT_SCHEMA_REVISION,
 } from "@cubby/schemas/image-identification";
 import {
-  imageProcessingJobKind,
   type ImageProcessingJobKind,
-  imageProcessingJobState,
   IMAGE_DESCRIPTION_PROMPT_REVISION,
   IMAGE_DESCRIPTION_RESULT_SCHEMA_REVISION,
 } from "@cubby/schemas/image-processing";
-import { sql, type SQL } from "drizzle-orm";
 
-import {
-  currentPreferredCloudDescriptionSql,
-  preferredImageDescriptionPolicy,
-} from "./description-policy";
+import { preferredImageDescriptionPolicy } from "./description-policy";
 
 export const IMAGE_DEVICE_ASK_FEATURE = "image.device";
 export const IMAGE_CLOUD_ASK_FEATURE = "image.cloud";
@@ -29,9 +23,8 @@ export const compatibleSubjectLiftOutputs = [
 ];
 
 /**
- * Jobs are unique by an integer revision. Derive that revision from every
- * cloud-analysis input that changes the result so a model, provider, prompt,
- * schema, or rendition revision creates fresh work without touching cutouts.
+ * The revision records the model, provider, prompt, schema and rendition
+ * contract that produced an analysis. Current jobs retain their accepted result.
  */
 function stableProcessorRevision(identity: string): number {
   let hash = 0x811c9dc5;
@@ -73,39 +66,18 @@ export const IMAGE_IDENTIFICATION_PROCESSOR_REVISION = stableProcessorRevision(
 );
 
 /**
- * Which executor runs a job, fixed by its identity: Apple devices run subject
- * lifts, Apple descriptions and the JPEG preparation an AVIF cloud
- * description needs; the server runs every other cloud call.
+ * Companions take subject lifts and explicit Apple comparisons. The server
+ * runs identification and the default description.
  */
 export function imageProcessingLane(job: {
   kind: ImageProcessingJobKind;
   processorRevision: number;
-  contentType: string | null;
 }): "cloud" | "device" {
   if (job.kind === "subject_lift") return "device";
   if (
     job.kind === "describe_image" &&
-    (job.processorRevision === IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION ||
-      job.contentType === "image/avif")
+    job.processorRevision === IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION
   )
     return "device";
   return "cloud";
-}
-
-/** Current cloud evidence satisfies automatic attention for stopped Apple refusal or structured-output failures only. */
-export function appleFailureCoveredByCloudDescriptionSql(input: {
-  jobAlias: string;
-  imageId: SQL;
-  sourceContentHash: SQL;
-}): SQL<boolean> {
-  const column = (name: string) =>
-    sql`${sql.identifier(input.jobAlias)}.${sql.identifier(name)}`;
-  return sql<boolean>`CASE WHEN ${column("kind")} = ${imageProcessingJobKind.enum.describe_image}
-    AND ${column("processorRevision")} = ${IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION}
-    AND ${column("state")} = ${imageProcessingJobState.enum.failed}
-    AND (starts_with(${column("lastError")}, 'guardrail_violation: ')
-      OR starts_with(${column("lastError")}, 'structured_output_invalid: '))
-    AND ${column("imageId")} = ${input.imageId}
-    AND ${column("sourceContentHash")} = ${input.sourceContentHash}
-    THEN ${currentPreferredCloudDescriptionSql(input)} ELSE false END`;
 }

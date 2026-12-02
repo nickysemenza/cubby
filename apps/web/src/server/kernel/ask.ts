@@ -1,5 +1,6 @@
 import { runEntityId } from "@cubby/schemas/identifiers";
 import { recordScopeKey } from "@cubby/schemas/kernel/capability";
+import type { KernelWaitCause } from "@cubby/schemas/kernel/machinery";
 /**
  * Paid producer calls (ADR 0029 section 8). An Ask moves `queued → sent →
  * answered`, or to `unknown`. Funding admission comes first; a refusal, or a
@@ -53,6 +54,7 @@ import {
   rawError,
   runnerAskKinds,
   CLAIM_LEASE_MS,
+  RUNNER_ASK_EXECUTOR,
   renewClaim,
   settleFailure,
   type ClaimedAsk,
@@ -180,6 +182,7 @@ export type AskWaiters = {
   runId?: string | null;
   /** A record that shows this ask in its machinery. */
   record?: { entity: string; id: string };
+  records?: readonly { entity: string; id: string }[];
   /** A pass that continues once this ask settles. */
   pass?: { name: string; key: string };
 };
@@ -189,9 +192,15 @@ export type AskWaiters = {
  * runner claims (`runnerAsk`): its producer runs here and someone waits.
  */
 const runnerOwned = (kind: AskKind, waiters: AskWaiters): boolean =>
-  !!kind.produce &&
+  !!(kind.produce || kind.queuedExternally) &&
   !kind.hosted &&
-  !!(waiters.scopes?.length || waiters.runId || waiters.record || waiters.pass);
+  !!(
+    waiters.scopes?.length ||
+    waiters.runId ||
+    waiters.record ||
+    waiters.records?.length ||
+    waiters.pass
+  );
 
 /** Upsert the ask and record its waiters; returns its current state. */
 async function ensureAsk(
@@ -207,7 +216,7 @@ async function ensureAsk(
   const result = await q.execute<AskRow>(sql`
     INSERT INTO "Ask" (id,"inputHash", feature, producer, "promptVersion", input, "maxAttempts",executor, hosted, state)
     VALUES (coalesce(${preferredId ?? null}::uuid,gen_random_uuid()),${inputHash}, ${kind.feature}, ${kind.producer}, ${kind.promptVersion},
-      ${JSON.stringify(envelope)}::jsonb, ${kind.maxAttempts},${kind.produce ? null : "external"}, ${kind.hosted ?? false}, ${waiters.initialOutcome === "unknown" ? ASK.unknown : ASK.queued})
+      ${JSON.stringify(envelope)}::jsonb, ${kind.maxAttempts},${kind.produce || kind.queuedExternally ? null : "external"}, ${kind.hosted ?? false}, ${waiters.initialOutcome === "unknown" ? ASK.unknown : ASK.queued})
     ON CONFLICT ("inputHash") DO UPDATE SET "updatedAt" = now()
     RETURNING id, state, attempts, "maxAttempts", "waitCause", "lastError", ${isoText(sql`"availableAt"`)} AS "availableAt",
       (state = ${ASK.sent} AND "claimDeadline" <= now()) AS lapsed,
@@ -242,6 +251,11 @@ async function recordWaiters(
           },
         ]
       : []),
+    ...(waiters.records ?? []).map((record) => ({
+      kind: RECORD_WAITER,
+      key: recordScopeKey(record.entity, record.id),
+      runId: null,
+    })),
     ...(waiters.pass
       ? [
           {
@@ -379,7 +393,7 @@ export async function settleAskOutcome(
       ? sql`UPDATE "Ask" SET state = ${ASK.queued}, attempts = 0, "cancelledAt" = NULL, "sentAt" = NULL, "includedRoute" = NULL,
             "claimToken" = NULL, "claimDeadline" = NULL, "waitCause" = NULL, "availableAt" = now()
           WHERE "inputHash" = ${inputHash}
-            AND ((state = ${ASK.unknown} AND ${canRetryUnknown}) OR (state = ${ASK.queued}
+            AND ((state = ${ASK.unknown} AND ("cancelledAt" IS NULL OR ${retry === "included"}) AND ${canRetryUnknown}) OR (state = ${ASK.queued}
               AND ("cancelledAt" IS NOT NULL OR attempts >= "maxAttempts")))
             AND NOT coalesce("claimDeadline" > now(), false)
           RETURNING id`
@@ -1021,11 +1035,52 @@ export async function runQueuedAsks(
   const claimed = await claimAsks(db, runnerAskKinds(registry), limit);
   if (!claimed.length) return 0;
   const entries: ClaimedEntry[] = [];
+  const claimedProducers: (() => Promise<void>)[] = [];
   for (const ask of claimed) {
     const kind = registry.asks.get(ask.feature)!;
     const envelope = z
       .object({ input: z.unknown(), promptVersion: z.string() })
       .parse(ask.input);
+    if (kind.executeClaim) {
+      claimedProducers.push(async () => {
+        try {
+          await kind.executeClaim!(db, kind.input.parse(envelope.input), ask);
+        } catch (error) {
+          const q = repositoryQueries(db);
+          // Sent attempts keep their transport fence for the expiry owner.
+          const sent = await q.execute<{ id: string }>(sql`
+            UPDATE "Ask" SET "claimDeadline" = now()
+            WHERE id = ${ask.id}::uuid AND "claimToken" = ${ask.token}::uuid
+              AND state = ${ASK.sent} AND "cancelledAt" IS NULL RETURNING id`);
+          if (sent.rows.length) {
+            await wakeAfterCommit(db);
+            return;
+          }
+          await repositoryTransactionDatabase(db, async (tx) => {
+            const query = repositoryQueries(tx);
+            const failure = await settleFailure(
+              query,
+              { table: "Ask", id: ask.id },
+              ask.token,
+              ask.attempts,
+              error,
+              ask.wakeVersion,
+            );
+            if (
+              kind.exhausted &&
+              ask.attempts + 1 >= kind.maxAttempts &&
+              (failure.kind === "isolated" || failure.kind === "failed")
+            ) {
+              const { rows } = await query.execute<{ id: string }>(sql`
+                SELECT id FROM "Ask" WHERE id = ${ask.id}::uuid
+                  AND "cancelledAt" IS NULL AND attempts >= "maxAttempts"`);
+              if (rows.length) await kind.exhausted(tx, ask.id);
+            }
+          });
+        }
+      });
+      continue;
+    }
     if (envelope.promptVersion !== kind.promptVersion) {
       const originalKind = { ...kind, promptVersion: envelope.promptVersion };
       const q = repositoryQueries(db);
@@ -1116,7 +1171,10 @@ export async function runQueuedAsks(
       ask: { ...ask, maxAttempts: kind.maxAttempts },
     });
   }
-  await executeClaimed(db, registry, entries, null, true);
+  await Promise.all([
+    executeClaimed(db, registry, entries, null, true),
+    ...claimedProducers.map((execute) => execute()),
+  ]);
   return claimed.length;
 }
 
@@ -1149,7 +1207,7 @@ export async function expireAsks(
     WHERE state = ${ASK.sent} AND "claimDeadline" <= now() AND "cancelledAt" IS NULL`);
   for (const row of lapsed.rows) {
     const kind = registry.asks.get(row.feature);
-    if (!kind) continue;
+    if (!kind || kind.executeClaim) continue;
     const cached = await askResponseClaims.claim(row.inputHash);
     if (cached.kind === "hit")
       await commitAnswer(
@@ -1171,6 +1229,8 @@ export async function expireAsks(
       key: string;
       id: string;
       inputHash: string;
+      feature: string;
+      exhausted: boolean;
     }>(sql`
       WITH lapsed AS (
         UPDATE "Ask" a SET
@@ -1180,13 +1240,17 @@ export async function expireAsks(
           "lastError" = CASE WHEN EXISTS (SELECT 1 FROM "Answer" WHERE "inputHash" = a."inputHash")
             THEN a."lastError" WHEN a."includedRoute" IS NOT NULL THEN ${rawError(new ClaimLapsedError())} ELSE ${LAPSED_SEND_ERROR} END,
           attempts = a.attempts + (a."includedRoute" IS NOT NULL)::int,
-          "claimToken" = CASE WHEN a.executor IS NOT NULL THEN a."claimToken" END,
+          "claimToken" = CASE WHEN a.executor IS NOT NULL AND a.executor <> ${RUNNER_ASK_EXECUTOR} THEN a."claimToken" END,
+          executor = CASE WHEN a.executor = ${RUNNER_ASK_EXECUTOR} THEN NULL ELSE a.executor END,
           "claimDeadline" = NULL, "includedRoute" = NULL
         WHERE a.state = ${ASK.sent} AND a."claimDeadline" <= now() AND a."cancelledAt" IS NULL
-        RETURNING a.id, a."inputHash"
+        RETURNING a.id, a."inputHash", a.feature, (a.attempts >= a."maxAttempts" AND a.state = ${ASK.queued}) AS exhausted
       )
-      SELECT lapsed.id, lapsed."inputHash", s."scopeKind" AS kind, s."scopeKey" AS key
+      SELECT lapsed.*, s."scopeKind" AS kind, s."scopeKey" AS key
       FROM lapsed LEFT JOIN "AskScope" s ON s."askId" = lapsed.id AND s."scopeKind" <> ${RUN_WAITER}`);
+    for (const row of new Map(result.rows.map((row) => [row.id, row])).values())
+      if (row.exhausted)
+        await registry.asks.get(row.feature)?.exhausted?.(tx, row.id);
     const scopes = result.rows.filter((row) => row.kind !== null);
     if (
       scopes.length &&
@@ -1251,6 +1315,7 @@ export async function claimExternalAsk<I, O>(
     executor: string;
     leaseMs: number;
     reclaimExpired?: boolean;
+    takeDeviceOpportunity?: boolean;
   },
 ): Promise<ExternalAskClaim<I> | null> {
   if (kind.produce)
@@ -1272,6 +1337,21 @@ export async function claimExternalAsk<I, O>(
       z.object({ input: z.unknown() }).parse(row.input).input,
     ),
   };
+}
+
+/** Bind a runner's existing reservation to the external receipt protocol. */
+export async function activateExternalAsk(
+  db: Database,
+  claim: { id: string; token: string; deadline: Date },
+  executor: string,
+): Promise<boolean> {
+  const result = await repositoryQueries(db).execute<{ id: string }>(sql`
+    UPDATE "Ask" SET executor = ${executor}
+    WHERE id = ${claim.id}::uuid AND "claimToken" = ${claim.token}::uuid
+      AND "claimDeadline" > clock_timestamp() AND "cancelledAt" IS NULL
+      AND state = ${ASK.queued} AND (executor IS NULL OR executor = ${RUNNER_ASK_EXECUTOR})
+    RETURNING id`);
+  return result.rows.length > 0;
 }
 
 /** Fence a producer's handoff to transport after its local preparation and admission. */
@@ -1313,10 +1393,19 @@ export async function renewExternalAsk(
 export async function releaseExternalAsk(
   db: Database,
   claim: Pick<ExternalAskClaim<unknown>, "id" | "token" | "executor">,
-  options: { availableAt?: Date; reason?: string } = {},
+  options: {
+    availableAt?: Date;
+    reason?: string;
+    waitCause?: KernelWaitCause;
+    runnerOwned?: boolean;
+    spendAttempt?: boolean;
+  } = {},
 ): Promise<boolean> {
   const result = await repositoryQueries(db).execute<{ id: string }>(sql`
     UPDATE "Ask" SET state=${ASK.queued}, "sentAt"=NULL, "includedRoute"=NULL, "claimToken"=NULL, "claimDeadline"=NULL,
+      executor=CASE WHEN ${options.runnerOwned ?? false} THEN NULL ELSE executor END,
+      attempts=attempts+${options.spendAttempt ? 1 : 0},
+      "waitCause"=${options.waitCause ?? null},
       "lastError"=coalesce(${options.reason ?? null}, "lastError"),
       "availableAt"=${options.availableAt ? sql`${options.availableAt.toISOString()}::timestamp` : sql`now()`}
     WHERE id=${claim.id}::uuid AND "claimToken"=${claim.token}::uuid AND executor=${claim.executor}

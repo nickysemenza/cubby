@@ -379,7 +379,7 @@ export async function listAiUsageForRun(
     SELECT CASE WHEN ${aiUsage.id}=(SELECT u.id FROM "AiUsage" u WHERE u."jobId"=a."claimToken"::text OR (a.raw::jsonb->>'includesJobCost'='true' AND u."jobId"=owed.input->${"input"}->>${"receiptId"}) ORDER BY u."createdAt" DESC,u.id DESC LIMIT 1)
       THEN ${standard ? sql`coalesce((a.raw::jsonb->>'standardCostMicros')::double precision,a."costMicros"::double precision)/1000000` : sql`a."costMicros"::double precision/1000000`} ELSE 0 END
     FROM "Answer" a JOIN "Ask" owed ON owed.id=a."askId"
-    WHERE a.feature IN ('image.cloud','image.device') AND (a."claimToken"::text=${aiUsage.jobId} OR (a.raw::jsonb->>'includesJobCost'='true' AND owed.input->${"input"}->>${"receiptId"}=${aiUsage.jobId})) LIMIT 1
+    WHERE a.feature IN ('image.cloud', 'image.device', 'image.process', 'image.process.lift') AND (a."claimToken"::text=${aiUsage.jobId} OR (a.raw::jsonb->>'includesJobCost'='true' AND owed.input->${"input"}->>${"receiptId"}=${aiUsage.jobId})) LIMIT 1
   ) ELSE ${standard ? aiUsage.standardCost : aiUsage.chargedCost} END`;
   const charged = answerCost(false),
     standard = answerCost(true);

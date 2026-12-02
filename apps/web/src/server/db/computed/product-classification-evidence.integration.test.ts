@@ -38,18 +38,15 @@ describe("retained classification evidence", () => {
       filename: "item.jpg",
       contentType: "image/jpeg",
       size: 64,
+      sha256: "a".repeat(64),
     });
     const label = await createUploadedImageRecord(ctx.db, {
       key: "tests/cutout-label.jpg",
       filename: "label.jpg",
       contentType: "image/jpeg",
       size: 64,
+      sha256: "b".repeat(64),
     });
-    for (const source of [item, label])
-      await getDb(ctx.db)
-        .update(image)
-        .set({ sha256: "a".repeat(64) })
-        .where(eq(image.id, source.id));
     await insertEntityAttachments(ctx.db, [
       { entityId: product.id, imageId: item.id, purpose: "item" },
       { entityId: product.id, imageId: label.id, purpose: "label" },
@@ -65,19 +62,20 @@ describe("retained classification evidence", () => {
       automatic: true,
     });
     expect(itemJobs.jobIds).toHaveLength(1);
-    expect(labelJobs.jobIds).toHaveLength(3);
-    expect(
-      (
-        await getDb(ctx.db)
-          .select({ kind: imageProcessingJob.kind })
-          .from(imageProcessingJob)
-          .where(
-            eq(imageProcessingJob.imageId, parseEntityId("image", label.id)),
-          )
-      )
-        .map((row) => row.kind)
-        .sort(),
-    ).toEqual(["describe_image", "describe_image", "subject_lift"]);
+    expect(labelJobs.jobIds).toHaveLength(2);
+    for (const source of [item, label]) {
+      const jobs = await getDb(ctx.db)
+        .select({ kind: imageProcessingJob.kind })
+        .from(imageProcessingJob)
+        .where(
+          eq(imageProcessingJob.imageId, parseEntityId("image", source.id)),
+        );
+      expect(jobs.map((row) => row.kind).sort()).toEqual([
+        "describe_image",
+        "identify_image",
+        "subject_lift",
+      ]);
+    }
     // Purpose belongs to the attachment. A second Product may legitimately
     // use the same original as an item; that use still permits a rendition.
     const secondProduct = await insertWithShortcode(ctx.db, "product", {

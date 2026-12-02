@@ -13,7 +13,7 @@ struct PhotoGroupingReadinessTests {
             PhotoRunImage(
                 id: ImageCode(id), position: nil, capturedAt: nil, capturedAtOffsetMinutes: nil,
                 targetState: .pending, skipReason: nil, originalUrl: "synthetic://\(id)",
-                cutoutUrl: nil, cutout: nil, describe: describe, cloudDescriptionMissing: false,
+                cutoutUrl: nil, cutout: nil, describe: describe,
                 describeStartedAt: nil, describeCompletedAt: nil,
                 describeAttemptMs: nil, describeWaitingMs: nil, localAnalysisReady: true,
                 cutoutReason: nil, describeReason: nil, description: nil, recognizedText: nil,

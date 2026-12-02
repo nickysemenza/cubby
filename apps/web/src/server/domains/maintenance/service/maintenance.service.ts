@@ -8,7 +8,6 @@ import type {
 import { runStatus, runTrigger } from "@cubby/schemas/run-fields";
 
 import type { Database } from "~/server/db";
-import { imageProcessingMaintenanceSummary } from "~/server/domains/image-processing/repo/image-processing-maintenance";
 import {
   countCullablePendingImages,
   countImageMetadataOutcomes,
@@ -139,7 +138,6 @@ export async function readMaintenanceStatus(
     staleRecipeTotals,
     unembeddedEntities,
     pendingUploads,
-    imageProcessing,
   ] = await Promise.all([
     latest ? listRunSteps(db, latest.id) : Promise.resolve([]),
     countImagesStaleMetadata(db),
@@ -147,7 +145,6 @@ export async function readMaintenanceStatus(
     countStaleRecipeTotals(db),
     countUnembeddedEntities(db),
     countCullablePendingImages(db, PENDING_UPLOAD_HOURS),
-    imageProcessingMaintenanceSummary(db),
   ]);
   const summary = latest ? summarize(latest, steps) : null;
   return {
@@ -160,7 +157,6 @@ export async function readMaintenanceStatus(
       staleRecipeTotals,
       unembeddedEntities,
       pendingUploads,
-      imageProcessing,
     },
     computedAt: new Date().toISOString(),
   };

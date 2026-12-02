@@ -22,10 +22,7 @@ import { NATIVE_TYPED_RECORDS } from "./type-overrides.ts";
 type EntityOutputs = ReadonlyMap<string, string | null>;
 
 // Device callers depend on these exact wire names, so the scan cannot drop them.
-const ALWAYS_TYPED_OPERATIONS = new Set([
-  "imageBacklog.deviceBacklog",
-  "run.reportDeviceWork",
-]);
+const ALWAYS_TYPED_OPERATIONS = new Set(["run.reportDeviceWork"]);
 
 /** Native artifacts are derived from declarations, independently of documentation formats. */
 export async function renderDirectNativeArtifacts(

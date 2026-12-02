@@ -157,12 +157,25 @@ const includedAskRoutes = [
   "apple_device",
   "workers_ai",
   "subscriber_credit",
+  "openai_credit",
+  "subscription",
 ] as const;
 export type IncludedAskRoute = (typeof includedAskRoutes)[number];
 export const isIncludedAskRoute = (route: string | null) =>
   includedAskRoutes.some((included) => included === route);
 
-export type AskKind<I = unknown, O = unknown> = {
+type AskClaim = { id: string; token: string; deadline: Date };
+
+type ClaimedProducer<I> = {
+  /** The registry installs execution for a kind also used by external claimers. */
+  queuedExternally?: boolean;
+  /** Uses external settlement when the same result protocol accepts device receipts. */
+  executeClaim?(db: Database, input: I, claim: AskClaim): Promise<void>;
+  /** Publishes a terminal state when the kernel spends the last included attempt. */
+  exhausted?(db: Database, askId: string): Promise<void>;
+};
+
+export type AskKind<I = unknown, O = unknown> = ClaimedProducer<I> & {
   readonly type: "ask";
   readonly feature: string;
   readonly producer: AskProducer;
@@ -192,26 +205,28 @@ export type AskKind<I = unknown, O = unknown> = {
   estimateCostMicros?(input: I): number;
 };
 
-export function defineAsk<I, O>(spec: {
-  feature: string;
-  producer: AskProducer;
-  promptVersion: string;
-  input: z.ZodType<I>;
-  output: z.ZodType<O>;
-  policy?: AskPolicy;
-  maxAttempts?: number;
-  claimLimit?: ClaimLimit;
-  hosted?: boolean;
-  includedRoute?: AskKind<I, O>["includedRoute"];
-  label?: string;
-  retryUsageFeature?: AskKind<I, O>["retryUsageFeature"];
-  admit?(
-    db: Database,
-    context: { runId: string | null; askId: string; background: boolean },
-  ): Promise<void>;
-  produce?(input: I, context: ProduceContext): Promise<Produced<O>>;
-  estimateCostMicros?(input: I): number;
-}): AskKind<I, O> {
+export function defineAsk<I, O>(
+  spec: ClaimedProducer<I> & {
+    feature: string;
+    producer: AskProducer;
+    promptVersion: string;
+    input: z.ZodType<I>;
+    output: z.ZodType<O>;
+    policy?: AskPolicy;
+    maxAttempts?: number;
+    claimLimit?: ClaimLimit;
+    hosted?: boolean;
+    includedRoute?: AskKind<I, O>["includedRoute"];
+    label?: string;
+    retryUsageFeature?: AskKind<I, O>["retryUsageFeature"];
+    admit?(
+      db: Database,
+      context: { runId: string | null; askId: string; background: boolean },
+    ): Promise<void>;
+    produce?(input: I, context: ProduceContext): Promise<Produced<O>>;
+    estimateCostMicros?(input: I): number;
+  },
+): AskKind<I, O> {
   return {
     type: "ask",
     ...spec,

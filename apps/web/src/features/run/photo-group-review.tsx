@@ -3514,11 +3514,6 @@ function PhotoTable({
                     state={photo.describe}
                     reason={photo.describeReason}
                   />
-                  {photo.cloudDescriptionMissing ? (
-                    <span className="max-w-56 text-2xs text-muted-foreground">
-                      Apple description only; cloud description waiting
-                    </span>
-                  ) : null}
                   {photo.describeReason ? (
                     <span className="max-w-56 text-2xs break-words text-destructive">
                       {photo.describeReason}

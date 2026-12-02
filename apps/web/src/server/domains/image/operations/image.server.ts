@@ -18,7 +18,6 @@ import { imageUploadContract } from "~/contracts/image-upload.contract";
 import { imageContract } from "~/contracts/image.contract";
 import { getS3Object } from "~/server/clients/s3";
 import type { Database } from "~/server/db";
-import { scheduleImageProcessingJobs } from "~/server/domains/image-processing/service/image-processing.service";
 import {
   attachExistingImageToEntity,
   readImageById,
@@ -82,15 +81,6 @@ export async function markImageUploadedWorkflow(
   // Worker's shared memory.
   const sha256 = await streamedSha256(stored);
   const uploaded = await markImageUploaded(db, imageId, sha256);
-  // Settings default disabled/paused, so rollout creates no automatic work
-  // until the owner explicitly enables it. Durable jobs repair missed wakes.
-  // Documents (PDFs) finalize here too; image jobs read only images.
-  if (uploaded.contentType.startsWith("image/"))
-    await scheduleImageProcessingJobs(db, {
-      id: uploaded.id,
-      kinds: ["describe_image", "subject_lift", "identify_image"],
-      automatic: true,
-    });
   await publishImageMetadataExtraction(
     db,
     imageId,

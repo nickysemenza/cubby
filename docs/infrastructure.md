@@ -766,6 +766,17 @@ gateway, retry, cache and usage paths. Media limits and payloads belong to
 `server/ai/decision-model.ts` and
 `server/domains/image/service/image-identification.service.ts`.
 
+Workers AI image identification has standing approval to exceed the daily
+included allocation. Cubby records Clef's standard-equivalent estimate
+separately from its estimate of the included and overage shares. The share
+uses recorded Workers AI token use and the daily 10,000-neuron allowance.
+Account-wide usage outside Cubby's ledger can change the invoice.
+
+Image descriptions claim one source at a time in funding order: OpenAI
+API credit, Claude subscriber credit, then ChatGPT plan. The existing
+priced Run decision can authorize a paid description for an active Run.
+Apple descriptions remain explicit evaluations. Cutouts use Apple Vision.
+
 Image description consumers select confirmed corrections first, then the
 current preferred cloud result, then the newest available source-matching
 observation. A newer Apple observation does not displace a preferred cloud

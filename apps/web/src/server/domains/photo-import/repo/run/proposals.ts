@@ -60,7 +60,7 @@ import { PHOTO_RUN_IMAGE_LIMIT } from "@cubby/shared/client-constants";
  *  - a discard commits the group's images as `skip` so the run can complete.
  */
 import { countLabel } from "@cubby/shared/pluralize";
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
@@ -88,10 +88,7 @@ import {
 import { imageExecutionReceipts } from "~/server/domains/image-processing/repo/execution-receipts";
 import { imageJobDisplayStateSql } from "~/server/domains/image-processing/repo/image-job-state";
 import { loadImageRepresentations } from "~/server/domains/image-processing/repo/image-processing";
-import {
-  IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION,
-  IMAGE_DESCRIPTION_PROCESSOR_REVISION,
-} from "~/server/domains/image-processing/repo/processor-policy";
+import { IMAGE_DESCRIPTION_PROCESSOR_REVISION } from "~/server/domains/image-processing/repo/processor-policy";
 import { loadImageAnalysisEvidence } from "~/server/domains/image/repo/image-analysis-summary";
 import { currentMemberLedgerParty } from "~/server/domains/ledger-party/repo/current-member-party";
 import { loadLocationAncestors } from "~/server/domains/location/repo/tree";
@@ -1978,7 +1975,6 @@ async function approveRow(
             eq(imageProcessingJob.kind, "describe_image"),
             inArray(imageProcessingJob.processorRevision, [
               IMAGE_DESCRIPTION_PROCESSOR_REVISION,
-              IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION,
             ]),
             eq(imageProcessingJob.sourceContentHash, image.sha256),
           ),
@@ -2285,9 +2281,12 @@ async function loadPhotoRunImages(
       })
       .from(imageProcessingJob)
       .where(
-        inArray(
-          imageProcessingJob.imageId,
-          rows.map((row) => imageId.parse(row.imageId)),
+        and(
+          inArray(
+            imageProcessingJob.imageId,
+            rows.map((row) => imageId.parse(row.imageId)),
+          ),
+          isNull(imageProcessingJob.supersededAt),
         ),
       )
       .orderBy(desc(imageProcessingJob.processorRevision)),
@@ -2325,27 +2324,10 @@ async function loadPhotoRunImages(
     : [];
   const locallyAnalyzed = new Set(localAnalyses.map((entry) => entry.imageId));
   const hashById = new Map(rows.map((row) => [row.imageId, row.sha256]));
-  // Cloud descriptions own the timing; either description settles the
-  // review gate, so an Apple description stands in while cloud work waits
-  // (for AI funding, say) and the photo notes the missing cloud description.
   const jobByKey = new Map<string, (typeof jobs)[number]>();
-  const appleDescribed = new Set<string>();
-  for (const job of jobs) {
-    if (job.sourceContentHash !== hashById.get(job.imageId)) continue;
-    if (
-      job.kind === "describe_image" &&
-      job.processorRevision !== IMAGE_DESCRIPTION_PROCESSOR_REVISION
-    ) {
-      if (
-        job.processorRevision === IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION &&
-        job.state === "ready"
-      )
-        appleDescribed.add(job.imageId);
-      continue;
-    }
-    const key = `${job.imageId}:${job.kind}`;
-    if (!jobByKey.has(key)) jobByKey.set(key, job);
-  }
+  for (const job of jobs)
+    if (job.sourceContentHash === hashById.get(job.imageId))
+      jobByKey.set(`${job.imageId}:${job.kind}`, job);
   return rows.flatMap((row) => {
     const rendition = representations.get(row.shortcode);
     if (!rendition) return [];
@@ -2355,8 +2337,6 @@ async function loadPhotoRunImages(
       selectImageDescriptionEvidence([], null, null);
     const cutout = jobByKey.get(`${row.imageId}:subject_lift`);
     const describe = jobByKey.get(`${row.imageId}:describe_image`);
-    const cloudDescriptionMissing =
-      appleDescribed.has(row.imageId) && describe?.state !== "ready";
     return {
       id: parseShortcodeFor("image", row.shortcode),
       position: row.position,
@@ -2367,8 +2347,7 @@ async function loadPhotoRunImages(
       originalUrl: rendition.original,
       cutoutUrl: rendition.transparent,
       cutout: cutout?.state ?? null,
-      describe: cloudDescriptionMissing ? "ready" : (describe?.state ?? null),
-      cloudDescriptionMissing,
+      describe: describe?.state ?? null,
       ...descriptionJobTiming(describe, descriptionAttempts),
       // Device-reported completion is the source of truth going forward;
       // an AiAnalysis row from before this column existed still counts, so
@@ -2383,9 +2362,7 @@ async function loadPhotoRunImages(
           ? cutout.lastError
           : null,
       describeReason:
-        describe?.state === "failed" ||
-        describe?.state === "skipped" ||
-        cloudDescriptionMissing
+        describe?.state === "failed" || describe?.state === "skipped"
           ? (describe?.lastError ?? null)
           : null,
       description: selectedDescription.description,

@@ -331,6 +331,8 @@ export const aiCostEvidenceSchema = z.object({
     "standard",
     "plan",
     "subscriber_credit",
+    "included",
+    "overage",
     "cache",
     "discount",
     "local",
@@ -467,6 +469,7 @@ export function accountAiUsage(
   const free =
     reason === "plan" ||
     reason === "subscriber_credit" ||
+    reason === "included" ||
     reason === "cache" ||
     reason === "local";
   const rates = billing.adjustment?.rates;

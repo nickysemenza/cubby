@@ -2,6 +2,7 @@ import type { RunId } from "@cubby/schemas/identifiers";
 import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import {
   runPurpose,
+  isMemberStartedRun,
   FUNDING_RECOVERABLE_PURPOSES,
   runStatus,
   STEP_RUN_PURPOSES,
@@ -36,6 +37,21 @@ export async function assertRunExecutable(db: Database, runId: RunId) {
   return assertExecutableRun(await readExecutionRun(db, runId));
 }
 
+/** Upload work keeps its requester fence after the Run stops. */
+export async function readImageWorkRequester(
+  db: Database,
+  runId: RunId | null,
+) {
+  const owner = runId ? await readExecutionRun(db, runId) : undefined;
+  return {
+    cancelled:
+      owner?.failureCode === "user_cancelled" ||
+      owner?.failureCode === "dispatch_aborted",
+    activeRunId: owner?.status === "running" && !owner.retiredAt ? runId : null,
+    memberStarted: Boolean(owner && isMemberStartedRun(owner)),
+  };
+}
+
 async function readExecutionRun(db: Database, runId: RunId) {
   const [current] = await unwrapDb(db)
     .select({
@@ -44,6 +60,8 @@ async function readExecutionRun(db: Database, runId: RunId) {
       failureCode: run.failureCode,
       retiredAt: run.retiredAt,
       trigger: run.trigger,
+      purpose: run.purpose,
+      cause: run.cause,
     })
     .from(run)
     .where(and(eq(run.id, runId), notDeleted(run)))

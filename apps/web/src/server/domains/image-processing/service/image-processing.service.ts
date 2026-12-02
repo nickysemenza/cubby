@@ -1,5 +1,4 @@
 import {
-  parseEntityId,
   parseShortcodeFor,
   type RunId,
   type ImageJobId,
@@ -17,26 +16,22 @@ import {
   type ImageProcessingTerminalResult as ImageProcessingResult,
   type ImageProcessingResult as CompanionImageProcessingResult,
 } from "@cubby/schemas/image-processing";
-import { readResponseWithLimit } from "@cubby/shared/external-fetch";
 import { z } from "zod";
 
-import {
-  deleteS3Object,
-  getS3Object,
-  imageAnalysisKey,
-} from "~/server/clients/s3";
+import { deleteS3Object, getS3Object } from "~/server/clients/s3";
 import type { Database } from "~/server/db";
 import { upsertDeviceFromHello } from "~/server/domains/device/repo/device-participation";
 import { imageDescriptionInputFingerprint } from "~/server/domains/image-processing/repo/description-policy";
 import {
   claimImageProcessingJob,
+  failCurrentImageAsk,
   finalizeCompanionImageLeases,
   lockDevicePulls,
   releaseImageProcessingLease,
   retireObsoleteImageProcessingJobs,
   SERVER_FAILURE_RETRYABLE,
   retryImageProcessingNow,
-  retryBackingOffDeviceWork,
+  reopenUnavailableCutouts,
   completeImageProcessingJob,
   getLeasedImageProcessingOutputKey,
   claimImageProcessingOrphans,
@@ -49,7 +44,7 @@ import {
   assignImageProcessingExecutor,
   findImageProcessingDeviceAssignment,
   recordImageProcessingEvent,
-  createImageProcessingSubmission,
+  beginImageRetrySubmission,
 } from "~/server/domains/image-processing/repo/image-processing-history";
 import { ringDeviceWorkAt } from "~/server/domains/image-processing/repo/image-processing-ring";
 import {
@@ -58,22 +53,17 @@ import {
 } from "~/server/domains/image-processing/repo/image-processing-submission";
 import {
   IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION,
-  IMAGE_DESCRIPTION_PROCESSOR_REVISION,
   IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION,
 } from "~/server/domains/image-processing/repo/processor-policy";
-import { MAX_DESCRIPTION_RENDITION_BYTES } from "~/server/domains/image-processing/service/cloud-limits";
-import {
-  cloudFailureRetryable,
-  safeImageProcessingError,
-} from "~/server/domains/image-processing/service/safe-error";
+import { safeImageProcessingError } from "~/server/domains/image-processing/service/safe-error";
 import { inspectImageFile } from "~/server/domains/image/repo/image-integrity";
 import { hasMeaningfulPngTransparency } from "~/server/domains/image/service/image-transparency";
-import { reserveImageAnalysisInput } from "~/server/generic/activity/repo/activity-input";
+import { readAutomaticAiStop } from "~/server/domains/run/repo/automatic-ai-stop";
+import { readImageWorkRequester } from "~/server/domains/run/repo/execution-context";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 /**
- * Persist independent jobs; each queues its Ask, whose cloud Pass or device
- * ring wakes its executor. The caller never waits for a companion.
+ * Persist independent jobs and wake the Ask runner and eligible companions.
  */
 export function scheduleImageProcessingJobs(
   db: Database,
@@ -224,8 +214,7 @@ export async function completeCompanionImageProcessingResult(
   db: Database,
   result: CompanionImageProcessingResult,
 ): Promise<{ adopted: boolean }> {
-  if (result.outcome.status === "normalized")
-    return completeNormalizedImageInput(db, result, result.outcome);
+  if (result.outcome.status === "normalized") return { adopted: false };
   const prepared = await prepareCompanionCompletion(
     db,
     imageProcessingTerminalResult.parse(result),
@@ -245,136 +234,6 @@ export async function completeCompanionImageProcessingResult(
   }
   const completion = await completeImageProcessingJob(db, prepared.input);
   return { adopted: completion.adopted };
-}
-
-async function readVerifiedAnalysisJPEG(
-  key: string,
-  outcome: Extract<
-    CompanionImageProcessingResult["outcome"],
-    { status: "normalized" }
-  >,
-) {
-  const response = await getS3Object(key);
-  if (!response.ok)
-    throw new Error(
-      `Analysis staging output is unavailable: HTTP ${response.status}: ${(await response.text()).slice(0, 500)}`,
-    );
-  const storedType = response.headers
-    .get("content-type")
-    ?.split(";", 1)[0]
-    ?.trim()
-    .toLowerCase();
-  const bytes = await readResponseWithLimit(
-    response,
-    MAX_DESCRIPTION_RENDITION_BYTES,
-  );
-  const inspected = await inspectImageFile(bytes, "image/jpeg");
-  if (
-    storedType !== "image/jpeg" ||
-    inspected.detectedContentType !== "image/jpeg" ||
-    inspected.sha256 !== outcome.sha256 ||
-    inspected.width !== outcome.width ||
-    inspected.height !== outcome.height ||
-    outcome.width > 2048 ||
-    outcome.height > 2048
-  )
-    throw new Error(
-      "Analysis JPEG does not match the leased normalization command",
-    );
-  return bytes;
-}
-
-async function completeNormalizedImageInput(
-  db: Database,
-  result: CompanionImageProcessingResult,
-  outcome: Extract<
-    CompanionImageProcessingResult["outcome"],
-    { status: "normalized" }
-  >,
-): Promise<{ adopted: boolean }> {
-  const context = await getLeasedImageProcessingJobContext(db, result);
-  const stageKey = imageAnalysisKey("staging", result.attemptId);
-  if (
-    !context ||
-    context.kind !== "describe_image" ||
-    context.processorRevision !== IMAGE_DESCRIPTION_PROCESSOR_REVISION ||
-    context.contentType !== "image/avif" ||
-    context.inputKey !== stageKey ||
-    outcome.key !== stageKey
-  )
-    return { adopted: false };
-  const snapshotKey = imageAnalysisKey("input", result.attemptId);
-  if (
-    !(await reserveImageAnalysisInput(
-      db,
-      result.attemptId,
-      snapshotKey,
-      stageKey,
-    ))
-  )
-    return { adopted: false };
-  try {
-    const bytes = await readVerifiedAnalysisJPEG(stageKey, outcome);
-    // Recheck after storage IO; the cloud helper snapshots these bytes under a server-only key.
-    const current = await getLeasedImageProcessingJobContext(db, result);
-    if (!current || current.inputKey !== snapshotKey) return { adopted: false };
-    const { withExecutionFence } =
-      await import("~/server/workflows/runs/execution");
-    const { markExternalAskSent } = await import("~/server/kernel/api");
-    const { assertImageLeaseHeld } =
-      await import("~/server/domains/image-processing/repo/image-processing");
-    const { completeCloudImageDescription } =
-      await import("~/server/domains/image-processing/service/cloud-description");
-    return {
-      adopted: await withExecutionFence(
-        {
-          check: () =>
-            assertImageLeaseHeld(db, {
-              id: result.jobId,
-              attemptId: result.attemptId,
-            }),
-          fence: (tx) =>
-            assertImageLeaseHeld(tx, {
-              id: result.jobId,
-              attemptId: result.attemptId,
-            }),
-          beforeSend: () =>
-            markExternalAskSent(
-              db,
-              { id: result.jobId, token: result.attemptId },
-              null,
-            ),
-        },
-        () =>
-          completeCloudImageDescription(db, {
-            jobId: result.jobId,
-            attemptId: result.attemptId,
-            imageId: parseEntityId("image", context.imageId),
-            runId: context.runId,
-            normalizedInput: { bytes, key: snapshotKey },
-          }),
-      ),
-    };
-  } catch (error) {
-    // The verified JPEG stays retained under this attempt's input key; only
-    // the provider call waits, without spending an attempt.
-    const { deferCloudAttemptForTypedWait } =
-      await import("~/server/domains/image-processing/service/dispatch");
-    if (await deferCloudAttemptForTypedWait(db, result, error))
-      return { adopted: false };
-    const completion = await completeImageProcessingJob(db, {
-      result: {
-        ...result,
-        outcome: {
-          kind: "describe_image",
-          status: "failed",
-          retryable: cloudFailureRetryable(error),
-          reason: safeImageProcessingError(error),
-        },
-      },
-    });
-    return { adopted: completion.adopted };
-  }
 }
 
 type VerifiedDerivative = {
@@ -503,15 +362,29 @@ async function prepareAppleDescriptionCompletion(
 
 export async function retryImageProcessingFailures(
   db: Database,
-  input: { id: string },
+  input: {
+    id: string;
+    additionalImages?: readonly string[];
+    operationId?: string;
+  },
 ) {
-  const imageId = await resolveOrThrow(db, "image", input.id);
-  const submission = await createImageProcessingSubmission(db);
-  const jobs = await retryImageProcessingNow(db, {
-    imageId,
-    submissionId: submission.id,
+  const imageIds = await Promise.all(
+    [...new Set([input.id, ...(input.additionalImages ?? [])])].map((id) =>
+      resolveOrThrow(db, "image", id),
+    ),
+  );
+  return withImageProcessingTransaction(db, async (tx) => {
+    const { submission, retried } = await beginImageRetrySubmission(
+      tx,
+      input.operationId,
+    );
+    if (retried !== null) return { retried, submissionId: submission.publicId };
+    const jobs = await retryImageProcessingNow(tx, {
+      imageIds,
+      submissionId: submission.id,
+    });
+    return { retried: jobs.length, submissionId: submission.publicId };
   });
-  return { retried: jobs.length, submissionId: submission.publicId };
 }
 
 /** What a device's hello declares about who runs a claimed job. */
@@ -545,12 +418,7 @@ function companionClaimCapabilities(
     kinds.push("describe_image");
     revisions.push(IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION);
   }
-  const allowAvifNormalization =
-    hello.capabilities.jpegNormalization?.available === true &&
-    hello.capabilities.jpegNormalization.revision === 1;
-  if (allowAvifNormalization && !kinds.includes("describe_image"))
-    kinds.push("describe_image");
-  return { revisions, kinds, allowAvifNormalization };
+  return { revisions, kinds };
 }
 
 export async function pullCompanionImageProcessing(
@@ -574,10 +442,14 @@ export async function pullCompanionImageProcessing(
     commands: [],
     remotePaused: participation.remotePaused,
   };
-  if (!participation.automaticWork || participation.remotePaused) return empty;
-  // A newer Apple build may succeed where an older one kept failing: its
-  // first pull makes backing-off device work due again.
-  if (participation.appVersionChanged) await retryBackingOffDeviceWork(db);
+  if (
+    !participation.automaticWork ||
+    participation.remotePaused ||
+    (await readAutomaticAiStop(db))
+  )
+    return empty;
+  if (companionClaimCapabilities(hello).kinds.includes("subject_lift"))
+    await reopenUnavailableCutouts(db, input.maxCommands ?? 1);
   const commands = await claimCompanionImageCommands(db, {
     device: hello,
     userId,
@@ -591,9 +463,6 @@ export async function pullCompanionImageProcessing(
 const COMPANION_CLAIM_TRIES = 3;
 /** A hand-off that failed waits this long, so a persistent storage error cannot spin. */
 const HANDOFF_RETRY_MS = 60_000;
-
-/** The analysis output a command needs could not be reserved. */
-class OutputNotReserved extends Error {}
 
 type CompanionImageClaimInput = {
   device: CompanionDevice;
@@ -611,10 +480,9 @@ export async function claimCompanionImageCommands(
   input: CompanionImageClaimInput & { maxCommands: number },
 ): Promise<ImageProcessingCommand[]> {
   const { device } = input;
-  const { revisions, kinds, allowAvifNormalization } =
-    companionClaimCapabilities(device);
+  const { revisions, kinds } = companionClaimCapabilities(device);
   if (!kinds.length) return [];
-  const { prepareCompanionImageCommand, reserveCompanionAnalysisOutput } =
+  const { prepareCompanionImageCommand } =
     await import("~/server/domains/image-processing/service/dispatch");
   const batch = await withImageProcessingTransaction(db, async (tx) => {
     await lockDevicePulls(tx);
@@ -633,7 +501,6 @@ export async function claimCompanionImageCommands(
       const claimed = await claimImageProcessingJob(tx, {
         kinds,
         processorRevisions: revisions,
-        allowAvifNormalization,
         leaseMs: input.leaseMs,
         deviceId: device.deviceId,
         deviceBatch: claimBatch,
@@ -658,6 +525,19 @@ export async function claimCompanionImageCommands(
         });
       try {
         const command = await prepareCompanionImageCommand(claimed);
+        if ((await readImageWorkRequester(tx, claimed.runId)).cancelled) {
+          await failCurrentImageAsk(
+            tx,
+            claimed.id,
+            "requester_cancelled",
+            claimed.attemptId,
+          );
+          continue;
+        }
+        if (await readAutomaticAiStop(tx)) {
+          await release("Automatic AI work is stopped");
+          break;
+        }
         // Keep the savepoint: failed output reservation must undo the assignment.
         const assigned = await withImageProcessingTransaction(
           tx,
@@ -676,10 +556,7 @@ export async function claimCompanionImageCommands(
                 osVersion: device.osVersion ?? null,
               },
             });
-            if (!accepted) return false;
-            if (!(await reserveCompanionAnalysisOutput(step, command)))
-              throw new OutputNotReserved();
-            return true;
+            return accepted;
           },
         );
         if (!assigned) {
@@ -690,14 +567,6 @@ export async function claimCompanionImageCommands(
         claimBatch.handedOffIds.push(claimed.id);
         tries = 0;
       } catch (error) {
-        if (error instanceof OutputNotReserved) {
-          await release(
-            "Analysis output could not be reserved",
-            HANDOFF_RETRY_MS,
-          );
-          tries += 1;
-          continue;
-        }
         await release(safeImageProcessingError(error), HANDOFF_RETRY_MS);
         failure = { error };
         break;

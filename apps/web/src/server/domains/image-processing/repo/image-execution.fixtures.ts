@@ -34,7 +34,7 @@ export const readImageExecution = async (db: Database, jobId: string) =>
   (await readImageExecutions(db, jobId))[0];
 
 /** Put a row's execution columns where an earlier claim or failure would have left them. */
-export const updateImageExecution = (
+export const updateImageExecution = async (
   db: Database,
   jobId: string,
   set: {
@@ -44,11 +44,33 @@ export const updateImageExecution = (
     failures?: number;
     waitReason?: typeof imageProcessingJob.$inferInsert.waitReason;
   },
-) =>
-  getDb(db)
+) => {
+  const [job] = await getDb(db)
     .update(imageProcessingJob)
     .set(set)
-    .where(eq(imageProcessingJob.id, jobId as ImageJobId));
+    .where(eq(imageProcessingJob.id, jobId as ImageJobId))
+    .returning();
+  if (
+    !job ||
+    (set.leaseUntil === undefined &&
+      (set.runAt === undefined || job.kind === "subject_lift"))
+  )
+    return;
+  const { queueImageAsk } = await import("./image-asks");
+  const { ask } = await import("~/server/db/kernel-schema");
+  const { id } = await queueImageAsk(db, job);
+  await getDb(db)
+    .update(ask)
+    .set({
+      ...(set.leaseUntil !== undefined && {
+        claimDeadline: set.leaseUntil,
+        claimToken: job.attemptId,
+      }),
+      ...(job.kind !== "subject_lift" &&
+        set.runAt && { availableAt: set.runAt }),
+    })
+    .where(eq(ask.id, id));
+};
 
 /** Synthetic historical receipts use the same append path as production. */
 export async function seedImageExecutionReceipts(

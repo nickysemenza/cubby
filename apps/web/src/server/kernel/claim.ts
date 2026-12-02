@@ -67,6 +67,7 @@ import { wakeClaimRecovery } from "./wake";
 type Q = Pick<RepositoryQueryClient, "execute">;
 
 export const CLAIM_LEASE_MS = 90_000;
+export const RUNNER_ASK_EXECUTOR = "kernel";
 // A routine page is admitted only while one lease of its window remains.
 if (ROUTINE_ADMISSION_MARGIN_MS !== CLAIM_LEASE_MS)
   throw new Error("Routine admission margin must equal the claim lease");
@@ -376,7 +377,8 @@ const scopeEligibleAt = (d: SQL, window: WorkWindow | null): SQL =>
  * on is its in-line caller's to retry.
  */
 export const runnerAsk = (a: SQL, features: readonly string[]): SQL =>
-  sql`${a}.state = ${ASK.queued} AND NOT ${a}.hosted AND ${a}.executor IS NULL AND ${a}."cancelledAt" IS NULL
+  sql`${a}.state = ${ASK.queued} AND NOT ${a}.hosted AND (${a}.executor IS NULL OR ${a}.executor = ${RUNNER_ASK_EXECUTOR} OR (${a}."claimToken" IS NOT NULL AND ${a}."claimDeadline" IS NULL)) AND ${a}."cancelledAt" IS NULL
+    AND ${a}."waitCause" IS DISTINCT FROM ${kernelWaitCause.enum.stopped}
     AND ${a}.attempts < ${a}."maxAttempts" AND ${a}.feature = ANY(${textArrayParam(features)})
     AND ${askHasLiveWaiter(a)}`;
 
@@ -391,7 +393,9 @@ const runnerPass = (p: SQL, names: readonly string[]): SQL =>
 
 /** The Ask kinds the background runner produces. */
 export const runnerAskKinds = (registry: KernelRegistry): AskKind[] =>
-  [...registry.asks.values()].filter((kind) => kind.produce && !kind.hosted);
+  [...registry.asks.values()].filter(
+    (kind) => (kind.produce || kind.executeClaim) && !kind.hosted,
+  );
 
 /** Scope kinds in claim order: money lane first, upstream kinds first. */
 export const scopeClaimOrder = (registry: KernelRegistry): Reconciler[] =>
@@ -553,6 +557,7 @@ async function parkPartition(
   }>(sql`UPDATE ${sql.raw(`"${table}"`)} SET "claimPartition" = ${limit?.partition ?? null},
     "waitCause" = ${kernelWaitCause.enum.provider_capacity}, "availableAt" = now() + interval '15 seconds'
     WHERE ${match} AND "cancelledAt" IS NULL AND "availableAt" <= now()
+      AND "waitCause" IS DISTINCT FROM ${kernelWaitCause.enum.stopped}
       AND attempts < "maxAttempts"
       AND ${
         table === "Ask"
@@ -614,6 +619,7 @@ export async function claimExternalAskRow(
     executor: string;
     leaseMs: number;
     reclaimExpired?: boolean;
+    takeDeviceOpportunity?: boolean;
   },
 ): Promise<{
   id: string;
@@ -642,7 +648,8 @@ export async function claimExternalAskRow(
           attempts=attempts+CASE WHEN state<>${ASK.queued} THEN 1 ELSE 0 END,
           "claimDeadline"=clock_timestamp()+${leaseInterval(options.leaseMs)}, executor=${options.executor}, "waitCause"=NULL
         WHERE id=${options.id}::uuid AND feature=${kind.feature} AND "cancelledAt" IS NULL
-          AND "availableAt"<=clock_timestamp() AND attempts + (state<>${ASK.queued})::int < "maxAttempts"
+          AND "waitCause" IS DISTINCT FROM ${kernelWaitCause.enum.stopped}
+          AND ("availableAt"<=clock_timestamp() OR (${options.takeDeviceOpportunity === true} AND ("waitCause" IS NULL OR "waitCause" = ${kernelWaitCause.enum.device}))) AND attempts + (state<>${ASK.queued})::int < "maxAttempts"
           AND ((state=${ASK.queued} AND ("claimDeadline" IS NULL OR "claimDeadline"<=clock_timestamp())) OR
             (state=${ASK.sent} AND "claimDeadline"<=clock_timestamp() AND "includedRoute" IS NOT NULL) OR
             (${options.reclaimExpired === true} AND "claimToken" IS NOT NULL AND
@@ -696,12 +703,26 @@ export async function claimAsks(
     group.features.push(kind.feature);
     groups.set(key, group);
   }
+  if (!groups.size) return [];
+  // Only active partitions need an admission lock. A new due Ask also wakes
+  // the runner, while each claim still rechecks its deadline under the lock.
+  const { rows } = await repositoryQueries(db).execute<{ feature: string }>(
+    sql`SELECT DISTINCT feature FROM "Ask"
+    WHERE ${runnerAsk(
+      sql`"Ask"`,
+      kinds.map((kind) => kind.feature),
+    )}
+      AND ${askEligibleAt(sql`"Ask"`, window)} <= now()`,
+  );
+  const due = new Set(rows.map(({ feature }) => feature));
   const claimed: ClaimedAsk[] = [];
   for (const group of groups.values()) {
     if (claimed.length >= limit) break;
+    const features = group.features.filter((feature) => due.has(feature));
+    if (!features.length) continue;
     const page = await claimAskGroup(
       db,
-      group.features,
+      features,
       limit - claimed.length,
       group.limit,
       window,
@@ -725,7 +746,6 @@ async function claimAskGroup(
     [],
     async (q, available) => {
       const limit = Math.min(count, available);
-      const token = crypto.randomUUID();
       const result = await q.execute<{
         id: string;
         wakeVersion: number;
@@ -734,6 +754,7 @@ async function claimAskGroup(
         input: unknown;
         attempts: number;
         deadline: string;
+        token: string;
       }>(sql`
     WITH picked AS (
       SELECT id FROM "Ask"
@@ -741,13 +762,12 @@ async function claimAskGroup(
       ORDER BY "availableAt", "createdAt" LIMIT ${limit}
       FOR UPDATE SKIP LOCKED
     )
-    UPDATE "Ask" a SET "claimToken" = ${token}::uuid, "claimPartition" = ${partition?.partition ?? null},
+    UPDATE "Ask" a SET "claimToken" = gen_random_uuid(), "claimPartition" = ${partition?.partition ?? null},
       "claimDeadline" = now() + ${leaseInterval(CLAIM_LEASE_MS)}
     FROM picked WHERE a.id = picked.id
-    RETURNING a.id, a."wakeVersion", a."inputHash", a.feature, a.input, a.attempts, ${isoText(sql`a."claimDeadline"`)} AS deadline`);
+    RETURNING a.id, a."wakeVersion", a."inputHash", a.feature, a.input, a.attempts, a."claimToken" AS token, ${isoText(sql`a."claimDeadline"`)} AS deadline`);
       return result.rows.map((row) => ({
         ...row,
-        token,
         deadline: new Date(row.deadline),
       }));
     },
@@ -842,8 +862,11 @@ export const askRoutineSql = (a: SQL): SQL => sql`NOT EXISTS (
   SELECT 1 FROM "AskScope" s WHERE s."askId" = ${a}.id AND s."cancelledAt" IS NULL
     AND (s."runId" IS NULL OR ${runWaiterImmediateSql(sql`s`)}))`;
 
+const coalesceAskAvailability = (a: SQL): SQL =>
+  sql`coalesce(${freeAt(a)}, ${a}."availableAt")`;
+
 const askEligibleAt = (a: SQL, window: WorkWindow | null): SQL =>
-  windowedFreeAtSql(freeAt(a), askRoutineSql(a), window);
+  windowedFreeAtSql(coalesceAskAvailability(a), askRoutineSql(a), window);
 
 /** The Pass name each isolate served last; the next claim starts after it. */
 let lastPassName: string | undefined;
@@ -1070,7 +1093,7 @@ export const nextWakeSql = async (
   SELECT least(
     ${scopes},
     ${askTerm},
-    (SELECT min("claimDeadline") FROM "Ask" WHERE state = ${ASK.sent}
+    (SELECT min("claimDeadline") FROM "Ask" WHERE state = ${ASK.sent} AND "cancelledAt" IS NULL
       AND feature = ANY(${textArrayParam([...registry.asks.keys()])})),
     ${passTerm}
   )::timestamp)`;

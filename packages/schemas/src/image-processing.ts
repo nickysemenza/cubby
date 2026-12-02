@@ -34,7 +34,6 @@ export const imageDerivativeStatus = z.enum([
 export type ImageDerivativeStatus = z.infer<typeof imageDerivativeStatus>;
 
 export {
-  imageJobDisplayState,
   imageProcessingJobState,
   type ImageProcessingJobState,
 } from "./activity-fields";
@@ -230,7 +229,7 @@ export const imageProcessingFailedOutcome = z.object({
 });
 
 /** Transport-only intermediate result; never a persisted job state. */
-export const imageProcessingNormalizedOutcome = z.object({
+const imageProcessingNormalizedOutcome = z.object({
   kind: z.literal("describe_image"),
   status: z.literal("normalized"),
   key: z.string().min(1).max(1_000),

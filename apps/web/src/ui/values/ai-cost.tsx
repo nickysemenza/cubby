@@ -50,6 +50,8 @@ export function AiCost({
     standard: "Standard billing",
     plan: "Plan covered",
     subscriber_credit: "Subscriber credits",
+    included: "Included allowance",
+    overage: "Estimated overage",
     cache: "Cached response",
     discount: "Discount applied",
     local: "On device",

@@ -1214,7 +1214,7 @@ update route or multi-select delete UI.
 
 ## Images and display sources
 
-Cloud image work, device work and metadata extraction are kernel Asks. Their
+Verified uploads admit the current image work in the same transaction. Cloud image work, device work and metadata extraction are kernel Asks. Their
 Answers and insert-only `ImageEvidence` observations retain source revisions,
 results and cost independently of the mutable Image display fields. Completion
 appends the evidence and applies a still-current result in one transaction.
@@ -1222,8 +1222,7 @@ Metadata input includes the original key, content type, Image row revision and
 parser revision; an explicit retry cannot reuse a missing-original observation
 from an earlier row revision.
 
-`ImageProcessingJob` remains a stable request receipt for its source, processor,
-submissions and displayed outcome. Displayed charged and standard costs sum retained cloud/device
+`ImageProcessingJob` is the stable receipt for its source, processor, submissions and displayed outcome. Each image has one current receipt per automatic step. Superseded work and explicit Apple evaluations retain their own receipts. Displayed charged and standard costs sum retained cloud/device
 execution Answers whose input names that receipt; another Ask family does not acquire cost
 ownership by carrying the same key. `ImageProcessingEvent` retains append-only
 execution receipts and diagnostics read by member reports, devices and rendition

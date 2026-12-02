@@ -5,10 +5,7 @@ import { z } from "zod";
 
 import { getAppOrigin } from "~/server/cf-env";
 import type { Database } from "~/server/db";
-import {
-  backfillImageProcessing,
-  repairImageProcessingWork,
-} from "~/server/domains/image-processing/service/image-processing-maintenance";
+import { repairImageProcessingWork } from "~/server/domains/image-processing/service/image-processing-maintenance";
 import {
   clearImageMetadataOutcomes,
   countCullablePendingImages,
@@ -28,7 +25,6 @@ import {
   type StepContext,
   type StepDriver,
 } from "~/server/domains/run/service/step-run";
-import { passPageLimit } from "~/server/kernel/context";
 import { runFailureText } from "~/server/workflows/runs/lifecycle";
 
 /** Uploads abandoned after presign; the same threshold the presign cull uses. */
@@ -39,7 +35,7 @@ const RETIRE_COORDINATORS_AFTER_MS: number | null = null;
 /** External seams a test replaces; everything else runs for real. */
 export type MaintenancePorts = {
   metadata?: ExtractImageMetadataPorts;
-  pageSize?: { exif?: number; imageBackfill?: number };
+  pageSize?: { exif?: number };
 };
 
 const failureText = (error: unknown) =>
@@ -228,39 +224,7 @@ async function extractImages(
   return { delta, errors };
 }
 
-function imageBackfillStep(ports: MaintenancePorts): StepDriver {
-  return {
-    page: async ({ db, step, run }) => {
-      const pageSize = passPageLimit(ports.pageSize?.imageBackfill ?? 5);
-      const after = z
-        .object({ createdAt: z.string(), id: z.string() })
-        .nullable()
-        .parse(step.cursor ?? null);
-      const page = await backfillImageProcessing(db, {
-        batchSize: pageSize,
-        after,
-        runId: run.id,
-      });
-      return {
-        kind: "progress",
-        delta: { done: page.scheduled },
-        meta: detail(
-          Object.fromEntries(
-            page.paused.map(({ lane, reason }) => [lane, reason]),
-          ),
-        ),
-        ...(page.next ? { cursor: page.next } : {}),
-        done: page.next === null,
-      };
-    },
-  };
-}
-
-/**
- * One driver per declared maintenance step (`RUN_KINDS.maintenance`); the
- * manifest owns their order. The paid image backfill is last: a budget pause
- * stops the whole Run, so every free backlog drains before it.
- */
+/** One driver per declared maintenance step; the manifest owns their order. */
 export function maintenanceStepDrivers(
   ports: MaintenancePorts = {},
 ): StepDriversFor<"maintenance"> {
@@ -389,6 +353,5 @@ export function maintenanceStepDrivers(
       );
       return { done: 0, meta: detail({ queued: true }) };
     }),
-    "image-backfill": imageBackfillStep(ports),
   };
 }

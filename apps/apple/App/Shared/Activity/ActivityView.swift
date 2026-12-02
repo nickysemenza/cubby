@@ -1,26 +1,20 @@
 import CubbyKit
 import SwiftUI
 
-/// Work shows this device's work, the device backlog, Runs in progress and Runs needing
+/// Work shows this device's work, Runs in progress and Runs needing
 /// attention, then All changes (the audit history). The household's actionable work across every
 /// source is web's `/work`.
 struct ActivityView: View {
     @Environment(AppModel.self) private var appModel
 
-    @State private var backlog: DeviceBacklogBanner?
-    @State private var backlogError: String?
     @State private var inProgress: GenericEntityListModel?
     @State private var attention: GenericEntityListModel?
 
-    /// Reloading while Work is on screen keeps the backlog ETA and both Run sections current.
+    /// Reloading while Work is on screen keeps both Run sections current.
     private static let refreshInterval = Duration.seconds(15)
 
     var body: some View {
         List {
-            DeviceBacklogBannerSection(
-                backlog: backlog, error: backlogError,
-                thisDeviceProcessing: appModel.companionImageActivity.phase == .processing,
-                retry: { await load() })
             localExecution()
             runSection("In progress", phase: "active", model: inProgress)
             runSection("Runs needing attention", phase: "needs", model: attention)
@@ -82,13 +76,8 @@ struct ActivityView: View {
         guard appModel.phase == .signedIn else { return }
         if inProgress == nil { inProgress = Self.runs(phase: "active", client: appModel.client) }
         if attention == nil { attention = Self.runs(phase: "needs", client: appModel.client) }
-        async let backlogLoad = Self.attempt { try await DeviceBacklogBanner.load(client: appModel.client) }
         await inProgress?.refresh()
         await attention?.refresh()
-        switch await backlogLoad {
-        case .success(let value): (backlog, backlogError) = (value, nil)
-        case .failure(let error): backlogError = report(error, context: "activity.deviceBacklog")
-        }
     }
 
     /// The Run list's opening filters narrowed to one phase (Active, Needs you), flat and bounded
@@ -171,18 +160,6 @@ struct ActivityView: View {
                 InlineLoadFailure(message: error) { await model.refresh() }
             }
         }
-    }
-
-    private func report(_ error: any Error, context: String) -> String? {
-        if error is CancellationError { return nil }
-        Diagnostics.report(error, context: context)
-        return error.localizedDescription
-    }
-
-    private static func attempt<T: Sendable>(
-        _ operation: @Sendable () async throws -> T
-    ) async -> Result<T, any Error> {
-        do { return .success(try await operation()) } catch { return .failure(error) }
     }
 
     @ViewBuilder private func localExecution() -> some View {

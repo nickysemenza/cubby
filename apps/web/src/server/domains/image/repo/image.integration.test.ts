@@ -471,7 +471,6 @@ describe("image repository", () => {
       );
     expect(jobs.map(({ kind }) => kind).sort()).toEqual([
       "describe_image",
-      "describe_image",
       "identify_image",
       "subject_lift",
     ]);
@@ -509,9 +508,9 @@ describe("image repository", () => {
     expect(
       await markImageUploadedWorkflow(ctx.db, input, unverified),
     ).toMatchObject({ status: "UPLOADED" });
-    await expect(
-      markImageUploadedWorkflow(ctx.db, input, unverified),
-    ).rejects.toThrow("Failed to update record");
+    expect(
+      await markImageUploadedWorkflow(ctx.db, input, unverified),
+    ).toMatchObject({ status: "UPLOADED" });
     const [stored] = await getDb(ctx.db)
       .select({ status: image.status })
       .from(image)

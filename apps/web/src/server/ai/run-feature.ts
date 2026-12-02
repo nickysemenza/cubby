@@ -133,6 +133,10 @@ export interface AiRunContext<T = unknown> extends Pick<
    * kernel Ask claims its `inputHash` on the same response cache.
    */
   applicationCache?: boolean;
+  /** The caller already owns durable Ask settlement for this structured call. */
+  ownAsk?: boolean;
+  /** Admit one funding source for the whole claim. */
+  funding?: GatewayCallOptions["funding"];
   /** Saved artifact metadata covered by the model Ask envelope. */
   answerRevision?: z.infer<ReturnType<typeof z.json>>;
   /**
@@ -205,6 +209,8 @@ type UsageCallContext = Pick<
   | "entity"
   | "cacheStatus"
   | "planAndPaidOnly"
+  | "funding"
+  | "ownAsk"
 >;
 
 /** What one call did; the rest of the row comes from the feature and context. */
@@ -265,7 +271,17 @@ export async function recordFeatureUsage(
       cacheReadTokens: outcome.cacheReadTokens ?? null,
       cacheWriteTokens: outcome.cacheWriteTokens ?? null,
       standardCost: outcome.standardCost ?? null,
-      costEvidence: outcome.costEvidence ?? null,
+      costEvidence:
+        outcome.costEvidence ??
+        ((ctx.funding === "openai_credit" ||
+          ctx.funding === "subscriber_credit") &&
+        outcome.status === "succeeded"
+          ? {
+              standard: null,
+              charged: null,
+              billingReason: "subscriber_credit",
+            }
+          : null),
       chargedCost: outcome.chargedCost ?? null,
       attempt: outcome.attempt,
       status: outcome.status,
@@ -278,7 +294,7 @@ export async function recordFeatureUsage(
       transport: outcome.transport,
       avoidedUsage: outcome.avoidedUsage ?? null,
     },
-    ctx.planAndPaidOnly ? inlineBudgetUsage : undefined,
+    ctx.planAndPaidOnly || ctx.ownAsk ? inlineBudgetUsage : undefined,
   );
 }
 
@@ -314,7 +330,7 @@ export interface StructuredRunPlan {
   model: SupportedChatModel;
   call: GatewayCallOptions;
   /** Present: the household funding ladder answers (`fundedChatAttempts`). */
-  funded?: Pick<FundedCall, "paid" | "planAndPaidOnly">;
+  funded?: Pick<FundedCall, "paid" | "planAndPaidOnly" | "funding">;
 }
 
 export function planStructuredRun<T = unknown>(
@@ -338,6 +354,7 @@ export function planStructuredRun<T = unknown>(
     ...(spec.model === MODEL_FOR_TIER[spec.tier] && {
       funded: {
         ...(ctx.planAndPaidOnly && { planAndPaidOnly: true }),
+        funding: ctx.funding,
         paid:
           !ctx.subscriptionRequired || ctx.subscriptionFallback === "budgeted",
       },
@@ -349,6 +366,7 @@ export function planStructuredRun<T = unknown>(
       collectPayload: spec.collectPayload,
       // No member waits on automatic work, so it takes the half-price tier.
       flex: !ctx.interactive,
+      requestTimeoutMs: ctx.ownAsk ? 30_000 : undefined,
       subscriptionRequired: ctx.subscriptionRequired,
       subscriptionFallback: ctx.subscriptionFallback,
       beforePaidRequest: withAiBudget(
@@ -941,7 +959,12 @@ export async function runStructuredFeature<T>(
       reasoning: "Input preparation",
     });
   }
-  if (ctx.db && !insideProduce() && ports === productionStructuredRunPorts) {
+  if (
+    ctx.db &&
+    !ctx.ownAsk &&
+    !insideProduce() &&
+    ports === productionStructuredRunPorts
+  ) {
     const { modelAskFor, structuredModelInput } = await import("./model-asks");
     const { withAsk } = await import("~/server/kernel/api");
     const media = await identifyMedia(request, ctx.db);
@@ -1154,7 +1177,11 @@ export async function runStructuredFeature<T>(
       );
       // ADR 0027: a paid rung with no balance or no key waits for the next
       // window. Failing would release the Run's Emails to a pass that fails too.
-      if (ctx.db && paidFundingRefusal(failure.message))
+      if (
+        ctx.db &&
+        (!ctx.funding || ctx.funding === "paid") &&
+        paidFundingRefusal(failure.message)
+      )
         throw await stopForFunding(ctx.db, ctx.runId, failure.message);
       if (
         error instanceof z.ZodError ||

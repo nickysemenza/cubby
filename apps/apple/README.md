@@ -178,12 +178,11 @@ still unacknowledged stay in the outbox and replay on the next connection.
 
 While the companion processes images, one **Processing image queue** activity feeds
 Activity, the macOS sidebar and the iOS bottom accessory through the shared activity
-summary and aggregate progress. It shows **N running · M done**, plus **about X at this
-pace** when `imageBacklog.deviceBacklog` supplies an ETA. Tapping opens Activity. User-started
-work keeps first priority.
+summary. It shows **N running · M done** for this device. Tapping opens
+Activity. User-started work keeps first priority.
 
-On iOS the same queue activity appears on the Lock Screen and Dynamic Island, with
-its counts, progress and server ETA. It ends when processing stops. A Live Activity
+On iOS the same queue activity appears on the Lock Screen and Dynamic Island
+with its local counts. It ends when processing stops. A Live Activity
 only displays progress; it grants no background execution. Image processing requires
 the foreground or the opportunistic overnight charging window described below.
 
@@ -216,14 +215,8 @@ A queue session starts with the first accepted command after idle and lasts thro
 slot refills and result recording until the drain settles or processing stops.
 Completed commands count only after the server adopts a successful completed result;
 failed, skipped, normalized, superseded, released and cancelled attempts do not count.
-Recorded results waiting to deliver have their own count and diagnostic. At session start the worker
-requests `imageBacklog.deviceBacklog`, then refreshes it every 45 seconds while processing.
-The first successful response freezes a total estimate from completed results, waiting
-jobs and outstanding local work; later responses refresh only the ETA, so newly queued
-images do not move the baseline. Until the first response arrives, progress is
-indeterminate. Progress is completed this session ÷ that fixed total, with zero for
-an empty denominator and a ceiling of 100% if the session processes additional work.
-A restart clears both the completion count and waiting baseline.
+Recorded results waiting to deliver have their own count and diagnostic.
+A restart starts a fresh local count.
 
 The resident worker frees compute slots after durable recording. One separate sender
 delivers at most eight results per pass, serially, and schedules remaining due results
@@ -264,10 +257,7 @@ delivery or claim release, cancels execution, keeps recorded results, ends backg
 worker's life, latches the app's update banner (the worker's client shares the app's request
 observer), and Activity shows "Update required to process images". Activity's "This device" row
 always names the worker phase (idle, connected, pulling, processing N, update required, paused
-from the web, automatic work off, asleep, disconnected with the last error). While image work
-waits for a device, a banner at the top reads `imageBacklog.deviceBacklog` ("N images waiting for an Apple
-device · M working · about X at the current pace", the pace omitted without a server ETA) and, when
-no device claimed work recently and this one is not processing, says to keep Cubby open on a Mac.
+from the web, automatic work off, asleep, disconnected with the last error).
 Below the device, Work lists Runs in progress and Runs needing attention (the manifest's
 `in-progress` and `attention` saved views, which exclude system AI passes, each bounded to 10) and
 reloads every 15 s while on screen. The household job queue is web's

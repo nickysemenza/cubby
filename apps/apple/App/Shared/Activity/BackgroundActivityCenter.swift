@@ -270,7 +270,7 @@ final class CompanionActivitySource: BackgroundActivitySource {
             BackgroundActivity(
                 id: DeviceWorkIdentity.imageQueueActivityID, kind: .companionJob,
                 title: "Processing image queue", phase: .running,
-                progress: queue.progress, detail: queue.detail(running: activity.processingCount),
+                progress: nil, detail: queue.detail(running: activity.processingCount),
                 startedAt: queue.startedAt, link: .activity,
                 isUserInitiated: false, isCancellable: false)
         ]

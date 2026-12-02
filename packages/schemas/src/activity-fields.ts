@@ -370,10 +370,10 @@ export const RUN_KINDS = {
       exclusions:
         "Each step applies its own eligibility and cutoff. Later arrivals may wait for the next pass. Internal queue upkeep is admitted by the same daily recovery.",
       effects:
-        "Repairs missing image executors, extracts metadata, deletes abandoned uploads and disposable Email originals, reconciles Runs, cleans search artifacts, refreshes the calendar, starts inbox scans and admits paid image work.",
+        "Cleans expired image outputs, extracts metadata, deletes abandoned uploads and disposable Email originals, reconciles Runs, cleans search artifacts, refreshes the calendar and starts inbox scans.",
       dependencies:
-        "Original image storage, connected mailboxes, calendar configuration, AI funding and Apple devices for device work.",
-      cost: "Image admission can incur AI charges; funding pauses happen after the other maintenance steps.",
+        "Original image storage, connected mailboxes and calendar configuration.",
+      cost: "Uses household storage and connected service requests.",
       recovery:
         "Open the actual Run for step outcomes and supported retries. Failed image processing can continue retrying independently of this pass.",
     },
@@ -386,10 +386,10 @@ export const RUN_KINDS = {
       {
         key: "image-repair",
         scope:
-          "Repairs open image work without an executor; ordinary failed-image retry remains owned by its Job.",
-        label: "Image processing repair",
-        purpose: "Requeues image work that lost its executor.",
-        action: "Repairing image work",
+          "Removes orphaned outputs whose signed upload permission expired.",
+        label: "Image output cleanup",
+        purpose: "Removes expired orphaned outputs.",
+        action: "Cleaning image outputs",
         unit: "images",
         input: once,
       },
@@ -483,16 +483,6 @@ export const RUN_KINDS = {
         action: "Starting inbox scans",
         unit: "mailboxes",
         input: once,
-      },
-      {
-        key: "image-backfill",
-        scope:
-          "Admits images still needing paid processing; AI funding can pause this step after the other upkeep steps.",
-        label: "Image work admission",
-        purpose: "Admits paid image work for images that still need it.",
-        action: "Admitting image work",
-        unit: "images",
-        input: { mode: "tally", reason: "admission" },
       },
     ],
   },
@@ -718,11 +708,6 @@ export const imageProcessingJobState = z.enum([
 export type ImageProcessingJobState = z.infer<typeof imageProcessingJobState>;
 
 /** Read-only job actionability; cloud satisfaction never becomes a stored outcome. */
-export const imageJobDisplayState = z.enum([
-  ...imageProcessingJobState.options,
-  "cloud_satisfied",
-]);
-
 export const activityKind = z.enum([
   ...runPurpose.options,
   ...imageProcessingJobKind.options,

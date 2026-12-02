@@ -8,6 +8,7 @@ import {
   type GalleryEntity,
   type LogoEntity,
 } from "@cubby/schemas/entity-manifest";
+import type { RunId } from "@cubby/schemas/identifiers";
 import type { ImageId } from "@cubby/schemas/identifiers";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import {
@@ -47,6 +48,7 @@ import {
   photoRunImage,
   vendor,
 } from "~/server/db/schema";
+import { persistVerifiedUpload } from "~/server/domains/image/repo/verified-upload";
 import {
   replaceSingularAttachment,
   type SingularRole,
@@ -263,9 +265,9 @@ export async function activateImportImages(
       verifiedAt: Date;
     };
   }[],
+  runId?: RunId,
 ): Promise<number> {
   if (staged.length === 0) return 0;
-  const client = getDb(db);
   const ids = staged.map(({ row }) => row.id);
   const byId = <T>(
     fallback: AnyColumn,
@@ -277,36 +279,44 @@ export async function activateImportImages(
       ),
       sql.raw(" "),
     )} else ${fallback} end`;
-  const updated = await client
-    .update(image)
-    .set({
-      width: byId(image.width, (entry) => entry.integrity.width),
-      height: byId(image.height, (entry) => entry.integrity.height),
-      detectedContentType: byId(
-        image.detectedContentType,
-        (entry) => entry.integrity.detectedContentType,
-      ),
-      sha256: byId(image.sha256, (entry) => entry.integrity.sha256),
-      renderStatus: byId(
-        image.renderStatus,
-        (entry) => entry.integrity.renderStatus,
-      ),
-      storageStatus: byId(
-        image.storageStatus,
-        (entry) => entry.integrity.storageStatus,
-      ),
-      verifiedAt: byId(image.verifiedAt, (entry) => entry.integrity.verifiedAt),
-      status: "UPLOADED",
-      updatedAt: new Date(),
-    })
-    .where(
-      and(
-        inArray(image.id, ids),
-        eq(image.status, "PENDING"),
-        notDeleted(image),
-      ),
-    )
-    .returning({ id: image.id });
+  const updated = await persistVerifiedUpload(
+    db,
+    (tx) =>
+      tx
+        .update(image)
+        .set({
+          width: byId(image.width, (entry) => entry.integrity.width),
+          height: byId(image.height, (entry) => entry.integrity.height),
+          detectedContentType: byId(
+            image.detectedContentType,
+            (entry) => entry.integrity.detectedContentType,
+          ),
+          sha256: byId(image.sha256, (entry) => entry.integrity.sha256),
+          renderStatus: byId(
+            image.renderStatus,
+            (entry) => entry.integrity.renderStatus,
+          ),
+          storageStatus: byId(
+            image.storageStatus,
+            (entry) => entry.integrity.storageStatus,
+          ),
+          verifiedAt: byId(
+            image.verifiedAt,
+            (entry) => entry.integrity.verifiedAt,
+          ),
+          status: "UPLOADED",
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            inArray(image.id, ids),
+            eq(image.status, "PENDING"),
+            notDeleted(image),
+          ),
+        )
+        .returning(),
+    runId,
+  );
   return updated.length;
 }
 

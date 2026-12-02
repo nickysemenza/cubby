@@ -498,6 +498,7 @@ export async function finalizePhotoRun(
       const insertedIds = new Set(inserted.map((row) => row.entityId));
 
       await finalizeImportedImages(transactionDb, {
+        runId: scope.public.runId,
         pending: lockedStaged.map(({ row, integrity }) => ({
           row,
           integrity,
