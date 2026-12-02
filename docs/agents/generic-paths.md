@@ -218,6 +218,11 @@ and retain their behavior checks; passing the helper's own tests proves only tha
   Provider failures retain HTTP status, full upstream response bodies, and
   original causes after bounded retries. UPC partial failures preserve successful
   lookups while carrying the failed provider diagnostic through the batch error.
+- Bounded concurrency (server and browser): `mapConcurrently` is fail-fast (no
+  item starts after a failure; started items settle before it is thrown) and
+  `settleConcurrently` runs every item into positional `@cubby/schemas/batch`
+  results (`lib/concurrency-limiter.ts`). `createConcurrencyLimiter` queues
+  abortable requests. Do not hand-roll a worker loop.
 - Purchase-agent proxy: `server/domains/purchase-import/service/agent-proxy.ts` forwards the
   caller's abort signal to its Durable Object request. Internal disconnects still
   propagate as failures; cancellation does not replace the Run's abort command.

@@ -12,8 +12,8 @@
 
 import type { getErrorMessage } from "@cubby/shared";
 import { countLabel } from "@cubby/shared/pluralize";
-import pMap from "p-map";
 
+import { mapConcurrently } from "../../lib/concurrency-limiter";
 import type { CellJsonValue } from "./cell-clipboard";
 import type {
   CellKind,
@@ -142,8 +142,9 @@ export async function runPastePlan<TRow>(params: {
     byRow.set(op.row, rowOps);
   }
 
-  await pMap(
+  await mapConcurrently(
     [...byRow],
+    Math.max(concurrency, 1),
     async ([rowIndex, rowOps]) => {
       const row = rows[rowIndex];
       if (row === undefined) return;
@@ -213,7 +214,6 @@ export async function runPastePlan<TRow>(params: {
       failedOps.push(...rowOps);
       rowErrors.push({ row: rowIndex, ops: rowOps, fields });
     },
-    { concurrency: Math.max(concurrency, 1) },
   );
 
   const errors = rowErrors.flatMap(({ row, fields }) =>

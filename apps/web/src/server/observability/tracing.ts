@@ -14,6 +14,7 @@ import {
 } from "@cubby/worker-tracing";
 import { z } from "zod";
 
+import { mapConcurrently } from "~/lib/concurrency-limiter";
 import { withWasmMetrics } from "~/lib/wasm-metrics";
 
 declare const __CF_WORKERS__: boolean | undefined;
@@ -205,12 +206,12 @@ export const traceAll = async <
 };
 
 /**
- * Concurrent sibling of {@link traceAll} with an explicit task limit.
+ * Concurrent sibling of {@link traceAll} with an explicit task limit, under
+ * {@link mapConcurrently}'s fail-fast policy.
  *
  * The Problems lanes use this against the request-local five-connection pool:
  * four active tasks overlap remote Postgres latency while one connection stays
- * available for a task's own bounded hydration/count query. The scheduler is
- * generic so the concurrency policy is testable without a database or clock.
+ * available for a task's own bounded hydration/count query.
  */
 export const traceAllBounded = async <
   T extends Record<string, () => Promise<TraceTaskResult>>,
@@ -218,44 +219,14 @@ export const traceAllBounded = async <
   tasks: T,
   concurrency: number,
 ): Promise<{ [K in keyof T]: Awaited<ReturnType<T[K]>> }> => {
-  if (!Number.isInteger(concurrency) || concurrency < 1) {
-    throw new Error("traceAllBounded concurrency must be a positive integer");
-  }
-
-  const entries = Object.entries(tasks);
-  const results = Array.from(
-    { length: entries.length },
-    (): readonly [string, TraceTaskResult] => ["", undefined],
+  const entries = await mapConcurrently(
+    Object.entries(tasks),
+    concurrency,
+    async ([name, run]) => [name, await withTrace(name, run)] as const,
   );
-  let nextIndex = 0;
-  let failed = false;
-  let failure: unknown;
-
-  const worker = async () => {
-    while (!failed) {
-      const index = nextIndex;
-      nextIndex += 1;
-      const entry = entries[index];
-      if (!entry) return;
-      const [name, run] = entry;
-      try {
-        results[index] = [name, await withTrace(name, run)] as const;
-      } catch (error) {
-        if (!failed) failure = error;
-        failed = true;
-      }
-    }
-  };
-
-  // Started tasks settle before the first failure is thrown, and none starts
-  // after it: no task outlives the caller's request-local pool.
-  await Promise.all(
-    Array.from({ length: Math.min(concurrency, entries.length) }, worker),
-  );
-  if (failed) throw failure;
-  // SAFETY: Workers fill the pre-sized slot for every source entry before this
-  // join; the slot index preserves each task key's result correlation.
-  return Object.fromEntries(results) as {
+  // SAFETY: Each entry is emitted from the same task key exactly once; only
+  // Object.fromEntries erases that key-to-awaited-result correlation.
+  return Object.fromEntries(entries) as {
     [K in keyof T]: Awaited<ReturnType<T[K]>>;
   };
 };

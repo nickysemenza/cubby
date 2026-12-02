@@ -1,5 +1,7 @@
 import { sha256Hex } from "@cubby/shared/sha256";
 
+import { mapConcurrently } from "~/lib/concurrency-limiter";
+
 import type { DecisionPort } from "./decision-model";
 
 /** Common conservative text bound for single and multi-question requests. */
@@ -118,16 +120,10 @@ export class DecisionRequestBatch {
       }
       if (chunk.length) chunks.push(chunk);
     }
-    let next = 0;
-    const worker = async () => {
-      while (next < chunks.length) await this.dispatch(chunks[next++]!);
-    };
-    for (
-      let index = 0;
-      index < Math.min(this.concurrency, chunks.length);
-      index++
-    )
-      void worker();
+    // `dispatch` settles each chunk's entries itself and never rejects.
+    void mapConcurrently(chunks, this.concurrency, (chunk) =>
+      this.dispatch(chunk),
+    );
   }
 
   private async dispatch(entries: Entry[]) {

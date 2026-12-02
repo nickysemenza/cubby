@@ -89,6 +89,3 @@ export async function measurePage<T>(
     };
   });
 }
-
-/** Wall time and database work an execution has spent so far. */
-/** `forEachConcurrently` starts `min(limit, items)` workers at once. */
