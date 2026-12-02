@@ -8,7 +8,6 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import { getDb } from "~/server/db/helpers/core";
 import { entityLink } from "~/server/db/schema";
 import { kernelCtx } from "~/server/domains/run/service/suggestion-sweep.fixtures";
-import { readWorkQueue } from "~/server/domains/work/service/work-queue-read";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { linkValues } from "~/server/generic/entity-links/repo/entity-links";
 import { runDiagnostic } from "~/server/generic/problems/service/problem-diagnostics.service";
@@ -19,6 +18,7 @@ import {
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
 import { createTestRequestContext } from "~/server/testing/request-context";
+import { readWorkQueueFixture as readWorkQueue } from "~/server/testing/work-queue.fixtures";
 
 import {
   computeAttentionItems,

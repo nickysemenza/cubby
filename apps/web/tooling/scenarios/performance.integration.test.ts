@@ -4,7 +4,7 @@ import { expect, it } from "vitest";
 import { getDb } from "~/server/db/helpers/core";
 import { sql } from "drizzle-orm";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { readWorkQueue } from "~/server/domains/work/service/work-queue-read";
+import { readWorkQueueFixture } from "~/server/testing/work-queue.fixtures";
 import { withTestDb } from "../test-setup";
 import { seedPerformanceCorpus } from "./performance";
 import { shipmentScaffold } from "~/server/domains/shipment/repo/entity-repository";
@@ -57,7 +57,7 @@ it("seeds connected performance history readable by the real Work queue", async 
   });
   expect(parcels.count).toBe(2);
   expect(dataQuality.parse(parcels.data[0]?.dataQuality).gaps).not.toEqual([]);
-  const queue = await readWorkQueue(ctx.db, {
+  const queue = await readWorkQueueFixture(ctx.db, {
     input: workQueueInput.parse({ pageSize: 25 }),
     memberPartyId: null,
     memberOnly: false,

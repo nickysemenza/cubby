@@ -2,19 +2,15 @@ import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
 import type { ListGroupSummary } from "@cubby/schemas/pagination";
 import {
   workRecordTypeOptions,
-  type WorkQueueOut,
+  type WorkCauseQueueOutput,
 } from "@cubby/schemas/work-queue";
-import { type ReactNode, useMemo, useState } from "react";
+import { useMemo } from "react";
 
 import type { GroupSummaryModel } from "~/entity/entity-list/group-drill-down";
 import { EntityPivot } from "~/entity/entity-list/pivot/entity-pivot";
-import type { PivotShare } from "~/entity/entity-list/pivot/pivot-model";
-import { formatCalendarDay } from "~/lib/date-format";
-import { formatCount, formatPercent } from "~/lib/number-format";
-import {
-  type IndexedSection,
-  IndexedSections,
-} from "~/ui/data-table/indexed-sections";
+import { WorkActions } from "~/entity/work-queue/work-actions";
+import { formatCount } from "~/lib/number-format";
+import { IndexedSections } from "~/ui/data-table/indexed-sections";
 import { ListLoadingSkeleton } from "~/ui/feedback/loading-skeletons";
 import { Button } from "~/ui/primitives/button";
 import {
@@ -22,81 +18,67 @@ import {
   visualizationState,
 } from "~/ui/visualizations/visualization";
 
-/**
- * Queue counts adapt to the same full-population model as entity-list pivots.
- * Summary is one sheet of bands, one per reason: its count, share and oldest
- * record day in the gutter, and its records beside them.
- */
 export function WorkQueueSummary({
-  meta,
+  data,
   pivot,
   isLoading,
   isTransitioning,
   error,
   onRetry,
   onDrill,
-  renderRecords,
 }: {
-  meta:
-    | Pick<WorkQueueOut["meta"], "totalCount" | "summary" | "reasons">
-    | undefined;
+  data: WorkCauseQueueOutput | undefined;
   pivot: boolean;
   isLoading: boolean;
   isTransitioning: boolean;
   error: unknown;
   onRetry: () => void;
   onDrill: (path: readonly string[]) => void;
-  /** One reason's records, in its band. */
-  renderRecords: (reason: string) => ReactNode;
 }) {
-  const [share, setShare] = useState<PivotShare>("count");
-  const current = isTransitioning ? undefined : meta;
+  const current = isTransitioning ? undefined : data;
   const model = useMemo<GroupSummaryModel | undefined>(() => {
-    if (!current?.summary || current.totalCount === undefined) return undefined;
-    const totalCount = current.totalCount;
-    const totals = new Map<string, number>();
-    for (const cell of current.summary.cells)
-      totals.set(cell.reason, (totals.get(cell.reason) ?? 0) + cell.count);
-    const overlapping =
-      [...totals.values()].reduce((sum, value) => sum + value, 0) > totalCount;
-    const reasonLabel = (key: string) =>
-      current.reasons.find((reason) => reason.value === key)?.label ?? key;
-    const typeLabel = (key: string | null) =>
-      workRecordTypeOptions.find((type) => type.value === key)?.label ??
-      "Problem";
-    const group = (
-      path: string[],
-      label: string,
-      count: number,
-      parentCount: number,
-    ): ListGroupSummary => ({
-      key: JSON.stringify(path),
-      path,
-      label,
-      count,
-      parentCount,
-      fraction: parentCount > 0 ? count / parentCount : null,
-      overlapping,
-    });
+    if (!current) return undefined;
+    const totalCount = current.causes.reduce(
+      (sum, cause) => sum + (cause.count ?? 0),
+      0,
+    );
+    const groups: ListGroupSummary[] = [];
+    const counts = new Map<string, number>();
+    for (const cause of current.causes) {
+      if (cause.count === null) continue;
+      groups.push({
+        key: JSON.stringify([cause.key]),
+        path: [cause.key],
+        label: cause.label,
+        count: cause.count,
+        parentCount: totalCount,
+        fraction: null,
+        overlapping: false,
+      });
+      for (const type of cause.types) {
+        const key = type.entity ?? FILTER_NONE;
+        const path = [cause.key, key];
+        groups.push({
+          key: JSON.stringify(path),
+          path,
+          label:
+            workRecordTypeOptions.find((option) => option.value === key)
+              ?.label ?? "Problem",
+          count: type.count,
+          parentCount: cause.count,
+          fraction: null,
+          overlapping: false,
+        });
+        counts.set(key, (counts.get(key) ?? 0) + type.count);
+      }
+    }
     return {
       groupBy: [{ key: "reason" }, { key: "recordType" }],
-      groups: [
-        ...[...totals].map(([reason, count]) =>
-          group([reason], reasonLabel(reason), count, totalCount),
-        ),
-        ...current.summary.cells.map((cell) =>
-          group(
-            [cell.reason, cell.entity ?? FILTER_NONE],
-            typeLabel(cell.entity),
-            cell.count,
-            totals.get(cell.reason) ?? 0,
-          ),
-        ),
-      ],
-      margins: current.summary.types.map((type) => ({
+      groups,
+      margins: [...counts].map(([key, count]) => ({
         dimensions: [1],
-        path: [type.entity ?? FILTER_NONE],
-        count: type.count,
+        path: [key],
+        count,
       })),
       totalCount,
       drillFilters: (path) =>
@@ -107,104 +89,105 @@ export function WorkQueueSummary({
       drill: onDrill,
     };
   }, [current, onDrill]);
-  const oldest = useMemo(() => {
-    const byReason = new Map<string, string>();
-    for (const cell of current?.summary?.cells ?? []) {
-      const prior = byReason.get(cell.reason);
-      if (cell.oldest && (!prior || cell.oldest < prior))
-        byReason.set(cell.reason, cell.oldest);
-    }
-    return byReason;
-  }, [current]);
-  if (current && current.totalCount === undefined)
-    return (
-      <p className="px-3.5 py-4 text-sm text-muted-foreground md:px-4">
-        Open Records to browse available work while totals are unavailable.
-      </p>
-    );
+
   if (pivot)
     return (
       <div className="p-3.5 md:p-4">
         <div className="record-card overflow-hidden p-0!">
           <EntityPivot
-            labels={["Reason", "Type"]}
+            labels={["Cause", "Type"]}
             recordLabel={{ one: "work item", other: "work items" }}
             summary={model}
             isLoading={isLoading}
             isTransitioning={isTransitioning}
             error={error}
             onRetry={onRetry}
-            share={share}
-            onShareChange={setShare}
+            share="count"
+            footerLabel="Overlapping total"
+            showFooter={current?.totalCount !== undefined}
             onDrill={onDrill}
           />
         </div>
       </div>
     );
 
-  const rows = (
-    model?.groups.filter((group) => group.path.length === 1) ?? []
-  ).sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
-  const total = model?.totalCount ?? 0;
-  const reasons = rows.map((row): IndexedSection => {
-    const reason = row.path[0] ?? "";
-    const since = oldest.get(reason);
-    return {
-      id: `work-reason-${reason.replaceAll(/[^\w-]/gu, "-")}`,
-      title: row.label,
-      count: row.count,
-      share: row.count / (total || 1),
-      path: [
-        `${formatPercent(row.count / (total || 1))} of work`,
-        since ? `oldest ${formatCalendarDay(since, "dateShort")}` : null,
-      ]
-        .filter(Boolean)
-        .join(" · "),
-      headerAction: (
-        <Button variant="ghost" size="xs" onClick={() => onDrill(row.path)}>
-          Open in Records
-        </Button>
-      ),
-      content: renderRecords(reason),
-    };
-  });
   const state = visualizationState({
-    data: model,
+    data: current,
     isLoading: isLoading || isTransitioning,
     error,
-    empty: rows.length === 0,
+    empty: !current?.causes.length,
     onRetry,
   });
   return (
     <div className="p-3.5 md:p-4">
       {state.status === "loading" ? (
-        <ListLoadingSkeleton label="Counting work by reason…" />
+        <ListLoadingSkeleton label="Counting work by cause…" />
       ) : (
-        <Visualization state={state} message="No work matches these filters.">
+        <Visualization
+          state={state}
+          message={
+            current?.partialReason
+              ? "Work counts are incomplete."
+              : current?.nextCursor
+                ? "Load more causes to continue."
+                : "No work matches these filters."
+          }
+        >
           <IndexedSections
             groups={[
               {
-                id: "work-by-reason",
-                title: "Work by reason",
+                id: "work-by-cause",
+                title: "Work by cause",
                 sections: [
-                  {
-                    id: "work-total",
-                    title: "Work total",
-                    bare: true,
-                    content: (
-                      <p className="text-xs text-muted-foreground">
-                        <span className="font-mono font-semibold text-foreground-strong tabular-nums">
-                          {formatCount(total)}
-                        </span>{" "}
-                        work {total === 1 ? "item" : "items"}. One record may
-                        have several.
-                        {model?.groups.some((group) => group.overlapping)
-                          ? " An item can appear under several reasons; the total counts it once."
-                          : null}
-                      </p>
-                    ),
-                  },
-                  ...reasons,
+                  ...(current?.totalCount === undefined
+                    ? []
+                    : [
+                        {
+                          id: "work-total",
+                          title: "Overlapping total",
+                          bare: true,
+                          content: (
+                            <p className="text-sm">
+                              <span className="font-mono tabular-nums">
+                                {formatCount(current.totalCount)}
+                              </span>{" "}
+                              across causes. A record can appear in several
+                              causes.
+                            </p>
+                          ),
+                        },
+                      ]),
+                  ...(current?.causes ?? []).map((cause) => ({
+                    id: `work-cause-${cause.key.replaceAll(/[^\w-]/gu, "-")}`,
+                    title: cause.label,
+                    count: cause.count ?? undefined,
+                    headerAction: cause.key.includes("/") ? (
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => onDrill([cause.key])}
+                      >
+                        Open in Records
+                      </Button>
+                    ) : undefined,
+                    content:
+                      cause.count === null ? (
+                        <p className="text-sm text-muted-foreground">
+                          {cause.partialReason === "incomplete_sources"
+                            ? "Count waiting for inputs."
+                            : "Count unavailable within the read budget."}
+                        </p>
+                      ) : (
+                        <WorkActions
+                          actions={cause.actions}
+                          target={{
+                            scope: "group",
+                            reason: cause.source,
+                            count: cause.count ?? undefined,
+                          }}
+                        />
+                      ),
+                  })),
                 ],
               },
             ]}

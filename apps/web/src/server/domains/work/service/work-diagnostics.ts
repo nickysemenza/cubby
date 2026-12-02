@@ -187,6 +187,15 @@ export const diagnosticWorkSources = () => {
     const source: WorkSource = {
       id: definition.key,
       family: "problem",
+      ...(privateDiagnosticKeys.has(definition.key) &&
+      definition.key.startsWith("duplicate")
+        ? {
+            causeIdentity: {
+              reconciler: "workDiagnosticFacts",
+              gapKind: "decision" as const,
+            },
+          }
+        : {}),
       executor: decisionExecutor(PROBLEM_DECISION[definition.key]),
       entity: null,
       link: { kind: "reason" },

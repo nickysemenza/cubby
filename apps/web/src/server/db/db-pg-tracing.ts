@@ -6,6 +6,8 @@ import {
   acquireWithinReadBudget,
   remainingWorkReadMs,
   hasWorkStatementBudget,
+  spendWorkStatement,
+  workStatementTimeoutMs,
   WorkReadSliceExpired,
 } from "~/server/db/work-read-budget";
 import { createAppError } from "~/server/errors/app-error";
@@ -369,6 +371,7 @@ export const createPoolQueryAdapter =
   (...args) => {
     if (isCallbackQuery(args)) return rawQuery(...args);
     if (isStreamQuery(args)) return rawQuery(...args);
+    spendWorkStatement();
     return acquire(false).then(async (client) => {
       let discardConnection: Error | undefined;
       try {
@@ -380,7 +383,7 @@ export const createPoolQueryAdapter =
         // Keep binds on the read and keep SET LOCAL on its own origin lease.
         try {
           await client.query(
-            `BEGIN READ ONLY; SET LOCAL statement_timeout = ${Math.min(3000, remaining)}`,
+            `BEGIN READ ONLY; SET LOCAL statement_timeout = ${workStatementTimeoutMs(remaining)}`,
           );
           const response = await client.query(...args);
           await client.query("COMMIT");

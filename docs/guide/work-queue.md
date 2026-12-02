@@ -44,36 +44,22 @@ Run when the link named one. List counts, detail and inspector suggestion
 review stay in place.
 These views do not persist lanes, assignments or another work ledger. A record
 can appear in more than one view when it has different actionable work.
-The filtered browser `/work/queue` list discloses incomplete Project, diagnostic
-and quality inputs. Those records contribute completeness metadata rather than
-guessed gaps or actionable rows. Candidate filters, routing and planned-Purchase
-deferral apply before counts and paging. A partial read can return records and
-coverage details. Totals and count-based layouts require complete inputs.
+The browser `/work/queue` opens on Summary. Each cause counts its own visible
+records. A cause is a source or reconciler, gap kind and work class. The
+overlapping total sums cause counts, so one record can contribute to several
+causes. Load more causes continues the summary. Coverage notices identify
+causes whose counts are unavailable or whose inputs remain unpublished.
+Partial reads omit the overlapping total.
 
-Suggestion candidates read pending `Suggestion` rows and current authority gates
-directly. Work does not capture suggestion evidence, enroll refreshes or
-reconstruct eligibility on read.
+Pivot compares Cause × Type using counts. Select a cause or pivot cell to
+open Records, preserving the selected scope and other filters. Records uses
+the cause's cursor and orders within that cause by Valuable or Oldest.
+Work retains source links, record actions and Problem group actions. The URL
+keeps the layout, selected cause and order.
 
-The Work queue derives work from records, gaps, findings, execution, review
-state and Problems detectors. Each domain declares its Work sources (reasons,
-Work family, Executor, link, actions and a candidate query); the queue composes
-them explicitly and owns filtering, search, sorting, Group by, saved views,
-counts and paging. Its All, Automatic, Agent, Missing facts, Waiting and
-Problems views share that one server read with record work sections, including
-Runs; its Review view feeds Today's Needs you and is not a browser tab. GitHub
-Issues owns delivery and remaining domain coverage.
-
-Summary is the default layout on the filtered browser queue. With complete
-inputs, it ranks reasons by work-item count and shows each reason's share of
-all matching work.
-Pivot compares Reason × Type using the shared count/percentage matrix; Records
-keeps the existing grouped table and its actions. Selecting a summary count or
-pivot cell opens Records with its reason and type filters, preserving the
-current member scope and other filters. The full queue keeps layout in the URL.
-One record can have several work items, and one work item can carry several
-reasons. Reason counts overlap; grand totals and Type margins count each work
-item once. Neither layout derives counts from the loaded record page. Coverage
-warnings remain visible in every layout.
+Suggestion candidates use pending records and current authority. Work does
+not capture suggestion evidence or enroll refreshes on read. Today's Needs
+you and individual record Work sections retain their own queries and actions.
 
 ## Review a Run
 

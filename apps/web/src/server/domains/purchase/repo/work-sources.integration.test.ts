@@ -10,13 +10,11 @@ import { getDb } from "~/server/db/helpers/core";
 import { expense } from "~/server/db/schema";
 import { seedBankTransaction } from "~/server/domains/financial-transaction/repo/bank.fixtures";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
-import {
-  readRecordWorkQueue,
-  readWorkQueue,
-} from "~/server/domains/work/service/work-queue-read";
+import { readRecordWorkQueue } from "~/server/domains/work/service/work-queue-read";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { drainStoredDerived } from "~/server/testing/background-queue";
 import { publishAllQualityFixtures } from "~/server/testing/quality.fixtures";
+import { readWorkQueueFixture as readWorkQueue } from "~/server/testing/work-queue.fixtures";
 
 // Keep financial facts and posting grace exercised through real domain sources;
 // engine permutations belong to the synthetic-source suite.

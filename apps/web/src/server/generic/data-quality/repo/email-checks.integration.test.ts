@@ -25,11 +25,6 @@ import {
   upsertOrderMail,
 } from "~/server/domains/purchase-import/repo/gmail/persistence";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
-import { readWorkQueue } from "~/server/domains/work/service/work-queue-read";
-import {
-  readMemberWorkRecordsWith,
-  readWorkQueueWith,
-} from "~/server/generic/work-queue/repo/work-queue";
 import {
   selectWorkCandidates,
   type WorkSource,
@@ -39,6 +34,9 @@ import {
   storedQuality,
   storedQualityIds,
 } from "~/server/testing/quality.fixtures";
+import { readWorkQueueFixture as readWorkQueue } from "~/server/testing/work-queue.fixtures";
+import { readMemberWorkRecordsFixture as readMemberWorkRecordsWith } from "~/server/testing/work-queue.fixtures";
+import { readWorkQueueFixtureWith as readWorkQueueWith } from "~/server/testing/work-queue.fixtures";
 
 import { emailChecks, EMAIL_QUALITY_RULES_VERSION } from "./checks/email";
 import { setDataException } from "./exceptions";
@@ -346,7 +344,7 @@ describe("Email data quality", () => {
       memberOnly: true,
     });
     expect(paged.items).toHaveLength(1);
-    expect(paged.items[0]?.reason).not.toBe("Unresolved mail import");
+    expect(paged.items[0]?.reason).toBe("Unresolved mail import");
     expect(
       await readMemberWorkRecordsWith(ctx.db, composition, party.id),
     ).toEqual(
@@ -354,7 +352,7 @@ describe("Email data quality", () => {
         entity,
         id,
         reason,
-        since: expect.any(String),
+        since: null,
       })),
     );
   });

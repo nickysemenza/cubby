@@ -110,6 +110,8 @@ interface UseInfiniteTableListReturn<
   };
 }
 
+type InfinitePagePosition = number | { pageIndex: number; cursor: string };
+
 /** Read-free plan shared by a scoped provider and its infinite list. */
 function useInfiniteTableListPlan<
   TFilters,
@@ -199,10 +201,15 @@ function useInfiniteTableListPlan<
   }, [firstPageOptions.queryKey]);
 
   const pageOptions = useMemo(
-    () => (pageParam: number) =>
-      pageParam === 0
-        ? firstPageOptions
-        : queryOptions(pageInputFor(pageParam)),
+    () => (pageParam: InfinitePagePosition) => {
+      if (pageParam === 0) return firstPageOptions;
+      return typeof pageParam === "number"
+        ? queryOptions(pageInputFor(pageParam))
+        : queryOptions({
+            ...pageInputFor(pageParam.pageIndex),
+            cursor: pageParam.cursor,
+          });
+    },
     [firstPageOptions, pageInputFor, queryOptions],
   );
 
@@ -279,10 +286,14 @@ export function useInfiniteTableList<
         client.getQueryState(queryKey)?.isInvalidated ? "strong" : undefined,
       );
     },
-    initialPageParam: 0,
-    getNextPageParam: (lastPage: TPage) => {
+    initialPageParam: 0 satisfies InfinitePagePosition,
+    getNextPageParam: (lastPage: TPage): InfinitePagePosition | undefined => {
       const meta = lastPage.meta;
-      return meta.hasNextPage ? meta.pageIndex + 1 : undefined;
+      if (!meta.hasNextPage || meta.nextCursor === null) return undefined;
+      const pageIndex = meta.pageIndex + 1;
+      return meta.nextCursor
+        ? { pageIndex, cursor: meta.nextCursor }
+        : pageIndex;
     },
   });
 

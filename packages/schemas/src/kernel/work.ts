@@ -1,5 +1,5 @@
 import { entitySchema } from "../entity";
-import { workQueueOutSchema } from "../work-queue";
+import { workCause, workCauseReadStatus } from "../work-queue";
 import { z } from "zod";
 
 import { passWork, kernelWaitCause } from "./machinery";
@@ -53,9 +53,9 @@ export type NeedsYouPage = z.infer<typeof needsYouPage>;
  * fields, and whether Cubby's own Ask for that field is queued or its outcome
  * unknown.
  */
-export const recordGapsPage = z.object({
-  partialReason: z.enum(["time_budget", "incomplete_sources"]).optional(),
-  meta: z.object({ hasNextPage: z.boolean() }).optional(),
+export const recordGapsPage = workCauseReadStatus.extend({
+  causes: z.array(workCause),
+  nextCursor: z.string().nullable(),
   items: z.array(
     z.object({
       entity: entitySchema,
@@ -77,17 +77,6 @@ export const recordGapsPage = z.object({
       amount: z.number().nullable(),
     }),
   ),
-  /** Present when every source answered. */
-  totalCount: z.number().int().nonnegative().optional(),
-  /**
-   * Sources with incomplete inputs. The rows cover available work and the
-   * total is omitted while any source is incomplete.
-   */
-  coverage: workQueueOutSchema.shape.meta.pick({
-    incompleteProjectIds: true,
-    incompleteDiagnosticSources: true,
-    incompleteSources: true,
-  }),
 });
 export type RecordGapsPage = z.infer<typeof recordGapsPage>;
 

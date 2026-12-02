@@ -40,6 +40,11 @@ const importGap: WorkSource = {
   preserveReason: true,
   family: "email",
   executor: "dynamic",
+  executors: ["agent", "human"],
+  causeIdentity: {
+    reconciler: "emailState",
+    gapKind: kernelGapKind.enum.decision,
+  },
   entity: "email",
   link: { kind: "record" },
   reasons: [{ key: "email:import-gap", label: EMAIL_IMPORT_RESEARCH }],
@@ -57,7 +62,7 @@ const importGap: WorkSource = {
         executor: sql`CASE WHEN ${hold} THEN ${human} ELSE ${agent} END`,
         reason,
         cause: sql`jsonb_build_object(
-          'reconciler', ${importGap.id}::text, 'gapKind', ${kernelGapKind.enum.decision}::text,
+          'reconciler', 'emailState'::text, 'gapKind', ${kernelGapKind.enum.decision}::text,
           'workClass', CASE WHEN ${hold} THEN ${gapWorkClass.enum.member_hold}::text ELSE ${gapWorkClass.enum.agent_work}::text END,
           'holdKind', CASE WHEN ${hold} THEN ${memberHoldKind.enum.identity_ambiguity}::text END,
           'since', mail_gap.gap->>'since'
@@ -89,6 +94,7 @@ const importGap: WorkSource = {
 export const emailWorkSources: WorkSource[] = [
   {
     ...declaration,
+    executors: ["agent", "automatic"],
     candidates: async (db, scope) => {
       if (!scope.record)
         return selectPublishedQualityWork(db, "email", declaration, email, {

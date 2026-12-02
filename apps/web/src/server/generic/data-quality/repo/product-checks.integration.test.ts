@@ -16,10 +16,7 @@ import {
   attachProductComponents,
   detachProductComponents,
 } from "~/server/domains/product/repo/product-components";
-import {
-  readRecordWorkQueue,
-  readWorkQueue,
-} from "~/server/domains/work/service/work-queue-read";
+import { readRecordWorkQueue } from "~/server/domains/work/service/work-queue-read";
 import { compileProblemFilters } from "~/server/generic/problems/repo/problem-filter-semantics";
 import { drainStoredDerived } from "~/server/testing/background-queue";
 import {
@@ -32,6 +29,7 @@ import {
   makeLocationInput,
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
+import { readWorkQueueFixture as readWorkQueue } from "~/server/testing/work-queue.fixtures";
 
 import { clearDataException, setDataException } from "./exceptions";
 import { loadDataQualities } from "./hydrate";

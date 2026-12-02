@@ -668,19 +668,12 @@ explicit evaluation and editor flows keep their decision path. Ordinary
 
 ### Work queue
 
-The Work queue's household and MCP reads share one engine over the composed Work
-sources. Reason and record-scope filters prune sources before the union, the
-filtered population materializes once, and totals and view/group counts use the
-complete eligible population in the same pass. Work gap sources share the
-snapshot join for known gaps and missing inputs. Quality gap and image details
-load only for the selected page. The single-consumer Needs You record projection
-inlines routing and filtering so the human-executor predicate reaches the
-candidate queries. Source-owner routing shares one projection of bound
-Purchase and ledger-party pairs from accepted order evidence per statement.
-Settled AI and historical routine Run attention checks probe the Run's indexed
-Ask roster. Email import gaps join their published relationship snapshot for
-both admission and executor routing.
-Pending suggestions resolve UUID references through the live Entity identity.
+The browser and MCP use the same cause readers. Summary pages run independent
+cause counts under per-cause budgets. Their cursor resumes cause enumeration. Records requires one cause and seeks from its cursor, with a
+unique work key breaking ties. Source, reason and member fences apply before
+counts and paging. Partial coverage does not carry a grand total. Display
+details load only for the selected page. Record Work strips and Today each
+use their scoped readers.
 A relation list's search schema derives from its declaration
 (`relationListSearch`), and row actions render through the
 `workActions` table; Problem handlers and their `<problem>:<verb>` wire ids are

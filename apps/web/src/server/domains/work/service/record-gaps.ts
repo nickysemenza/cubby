@@ -9,28 +9,20 @@ import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import type { LedgerPartyId } from "@cubby/schemas/identifiers";
 import type { RecordGapsPage } from "@cubby/schemas/kernel/work";
-import { workQueueInput } from "@cubby/schemas/work-queue";
 
 import type { Database } from "~/server/db/database";
 import { readOwedFieldAsks } from "~/server/domains/work/repo/record-gap-asks";
 
-import { readWorkQueue } from "./work-queue-read";
+import { readWorkCauses } from "./work-queue-read";
 
 type RecordGapsInput = {
   entity?: readonly ShortcodeEntity[];
   order: "valuable" | "oldest";
   workClass?: "agent_work" | "evidence_wait";
-  pageIndex: number;
-  pageSize: number;
+  cause?: string;
+  cursor?: string;
+  limit: number;
 };
-
-const ORDER = {
-  valuable: [
-    { orderBy: "amount", direction: "desc" },
-    { orderBy: "date", direction: "asc" },
-  ],
-  oldest: [{ orderBy: "date", direction: "asc" }],
-} as const;
 
 const placedField = (check: string): string | null => {
   const parsed = dataCheck.safeParse(check);
@@ -48,17 +40,21 @@ export async function readRecordGaps(
   memberPartyId: LedgerPartyId | null,
   input: RecordGapsInput,
 ): Promise<RecordGapsPage> {
-  const queue = await readWorkQueue(db, {
-    input: workQueueInput.parse({
+  const queue = await readWorkCauses(db, {
+    input: {
       view: input.workClass === "evidence_wait" ? "external" : "agent",
-      sort: ORDER[input.order],
-      pageIndex: input.pageIndex,
-      pageSize: input.pageSize,
-      ...(input.entity ? { entity: [...input.entity] } : {}),
-    }),
+      order: input.order,
+      cause: input.cause,
+      cursor: input.cursor,
+      limit: input.limit,
+      entity: input.entity ? [...input.entity] : undefined,
+    },
     memberPartyId,
     memberOnly: true,
+    recordsOnly: true,
   });
+  const { items: _items, reasons: _reasons, ...result } = queue;
+  if (!input.cause) return { ...result, items: [] };
   const listed = queue.items.flatMap((row) =>
     row.entity && row.id ? [{ ...row, entity: row.entity, id: row.id }] : [],
   );
@@ -91,15 +87,7 @@ export async function readRecordGaps(
     rows.map((row) => row.id),
   );
   return {
-    ...(queue.meta.totalCount === undefined
-      ? { partialReason: "incomplete_sources" as const }
-      : { totalCount: queue.meta.totalCount }),
-    meta: { hasNextPage: queue.meta.hasNextPage },
-    coverage: {
-      incompleteProjectIds: queue.meta.incompleteProjectIds,
-      incompleteDiagnosticSources: queue.meta.incompleteDiagnosticSources,
-      incompleteSources: queue.meta.incompleteSources,
-    },
+    ...result,
     items: rows.map((row) => {
       const asks = new Map(
         owed

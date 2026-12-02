@@ -6,10 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { updatePurchase } from "~/server/domains/purchase/repo/purchase";
-import {
-  readRecordWorkQueue as readCurrentRecordWorkQueue,
-  readWorkQueue as readCurrentWorkQueue,
-} from "~/server/domains/work/service/work-queue-read";
+import { readRecordWorkQueue as readCurrentRecordWorkQueue } from "~/server/domains/work/service/work-queue-read";
 import { loadDataQualities } from "~/server/generic/data-quality/repo/hydrate";
 import { getConnectedRecords } from "~/server/generic/entity-links/repo/connected-records";
 import { loadRelatedPreviews } from "~/server/generic/entity-links/repo/related-view";
@@ -18,6 +15,7 @@ import {
   createImageFixture,
   insertEntityAttachments,
 } from "~/server/testing/repo.fixtures";
+import { readWorkQueueFixture as readCurrentWorkQueue } from "~/server/testing/work-queue.fixtures";
 
 import { readVendorAccount, vendorAccountScaffold } from "./vendor-account";
 

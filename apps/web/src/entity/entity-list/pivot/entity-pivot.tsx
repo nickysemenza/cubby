@@ -81,7 +81,9 @@ export interface EntityPivotProps {
   error: unknown;
   onRetry: () => void;
   share: PivotShare;
-  onShareChange: (share: PivotShare) => void;
+  onShareChange?: (share: PivotShare) => void;
+  showFooter?: boolean;
+  footerLabel?: string;
   /** Open the records one cell counts in the table layout. */
   onDrill: (path: readonly string[]) => void;
 }
@@ -100,6 +102,8 @@ export function EntityPivot({
   onRetry,
   share,
   onShareChange,
+  showFooter = true,
+  footerLabel = "Total",
   onDrill,
   metricDefinitions = [],
 }: EntityPivotProps) {
@@ -390,7 +394,7 @@ export function EntityPivot({
             }}
           />
         )}
-        {!selectedMetric && (
+        {!selectedMetric && onShareChange && (
           <Picker
             mode="segmented"
             className="ml-auto"
@@ -547,33 +551,37 @@ export function EntityPivot({
                   )}
                 </span>
               )}
-              footer={[
-                {
-                  key: "total",
-                  label: "Total",
-                  cell: (key) =>
-                    selectedMetric ? (
-                      <ListMetricValue
-                        value={atMetric([1], [key])}
-                        format={selectedMetric.format ?? "integer"}
-                      />
-                    ) : (
-                      formatCount(
-                        columns.find((column) => column.key === key)?.data
-                          .total ?? 0,
-                      )
-                    ),
-                  pinnedCell: () =>
-                    selectedMetric ? (
-                      <ListMetricValue
-                        value={current?.metrics?.[selectedMetric.key]}
-                        format={selectedMetric.format ?? "integer"}
-                      />
-                    ) : (
-                      formatCount(model.grandTotal)
-                    ),
-                },
-              ]}
+              footer={
+                showFooter
+                  ? [
+                      {
+                        key: "total",
+                        label: footerLabel,
+                        cell: (key) =>
+                          selectedMetric ? (
+                            <ListMetricValue
+                              value={atMetric([1], [key])}
+                              format={selectedMetric.format ?? "integer"}
+                            />
+                          ) : (
+                            formatCount(
+                              columns.find((column) => column.key === key)?.data
+                                .total ?? 0,
+                            )
+                          ),
+                        pinnedCell: () =>
+                          selectedMetric ? (
+                            <ListMetricValue
+                              value={current?.metrics?.[selectedMetric.key]}
+                              format={selectedMetric.format ?? "integer"}
+                            />
+                          ) : (
+                            formatCount(model.grandTotal)
+                          ),
+                      },
+                    ]
+                  : undefined
+              }
             />
           </div>
         )}

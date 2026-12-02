@@ -3,16 +3,21 @@ import { PURCHASE_LINK_QUESTION_REASON } from "~/server/domains/email/repo/impor
 import { readEmailImportHold } from "~/server/domains/email/service/import-hold";
 import {
   readRecordWorkQueueWith,
-  readWorkQueueWith,
+  readReviewWorkRowsWith,
+  readWorkCausesWith,
 } from "~/server/generic/work-queue/repo/work-queue";
 
 import { workQueueComposition } from "./work-queue-composition";
 
-/** The household or member queue over every composed work source. */
-export const readWorkQueue = async (
+export const readWorkCauses = async (
   db: Database,
-  read: Parameters<typeof readWorkQueueWith>[2],
-) => readWorkQueueWith(db, await workQueueComposition(), read);
+  read: Parameters<typeof readWorkCausesWith>[2],
+) => readWorkCausesWith(db, await workQueueComposition(), read);
+
+export const readReviewWorkRows = async (
+  db: Database,
+  read: Parameters<typeof readReviewWorkRowsWith>[2],
+) => readReviewWorkRowsWith(db, await workQueueComposition(), read);
 
 /** One record's rows of the same sources and routing, evaluated live. */
 export const readRecordWorkQueue = async (

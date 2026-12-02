@@ -12,7 +12,6 @@ import { location, product } from "~/server/db/schema";
 import { createProductCategory } from "~/server/domains/product-category/repo/product-category";
 import { attachProductComponents } from "~/server/domains/product/repo/product-components";
 import { projectScaffold } from "~/server/domains/project/repo/lookup";
-import { readWorkQueue } from "~/server/domains/work/service/work-queue-read";
 import { drainStoredDerived } from "~/server/testing/background-queue";
 import {
   createInventoryFixture,
@@ -23,6 +22,7 @@ import {
   makeLocationInput,
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
+import { readWorkQueueFixture as readWorkQueue } from "~/server/testing/work-queue.fixtures";
 
 /**
  * Product filters compile from the declaration (#2410). Failure modes: a

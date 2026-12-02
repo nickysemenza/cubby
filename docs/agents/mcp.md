@@ -64,10 +64,15 @@ by a gap or an assignment, veto or release on the record's own field.
 `suggestions_read.list` presents undecided field and connection gaps;
 `suggestions.review` records their Decisions.
 A Member session ([ADR 0031](../adr/0031-member-sessions-answer-record-gaps.md))
-pages `machinery_read.gaps`: the Work queue's agent rows over every entity, each
-failing check with the field it names and Cubby's own field Ask when it is
-queued or unknown, plus the queue's `coverage` (incomplete sources mean the
-list is not exhaustive). `suggestions_read.research_basis` returns a field's research token (the hash
+calls `machinery_read.gaps` without a cause for counts by source or reconciler,
+gap kind and work class. Follow `nextCursor` with the same filters to collect
+all causes. A cause with unavailable coverage has `count: null` and its own
+`partialReason`. The overlapping `totalCount` is present only when the full
+summary fits in one complete response. Pass a returned key as `cause`, then
+follow that page's `nextCursor` within the cause. The
+`valuable` and `oldest` orders apply within the cause. Rows name failing
+checks, fields and Cubby's queued or unknown field Asks. Partial reads report
+coverage and omit totals. `suggestions_read.research_basis` returns a field's research token (the hash
 of its stored basis without the field itself, and the exact `field-suggestion`
 Asks Cubby owes for it) and whether another record's value decides it
 (`effectiveSourceSql`). `suggestions.research` takes that token and, in one

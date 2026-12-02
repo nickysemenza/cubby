@@ -64,7 +64,6 @@ import {
 import { settleOrderEvidence } from "~/server/domains/purchase-import/repo/settle-order-evidence";
 import { insertOperation } from "~/server/domains/run/repo/run-operation";
 import { updateShipmentWhere } from "~/server/domains/shipment/repo/shipment-mutations";
-import { readWorkQueue } from "~/server/domains/work/service/work-queue-read";
 import { decide } from "~/server/kernel/api";
 import { describeToolError } from "~/server/mcp/tools/tool-error";
 import { activeEmailPurchaseDecision } from "~/server/testing/email-link.fixtures";
@@ -72,6 +71,7 @@ import {
   createProductIdentityFixture,
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
+import { readWorkQueueFixture as readWorkQueue } from "~/server/testing/work-queue.fixtures";
 
 import { recordMailAttempt } from "../repo/mail-attempts";
 import { MAIL_IMPORT_RULE_REVISION } from "../service/mail-import-rule";

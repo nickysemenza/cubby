@@ -87,6 +87,7 @@ export const purchaseWorkSources = (): WorkSource[] =>
       ? {
           ...source,
           executor: "dynamic",
+          executors: ["external", "human"],
           reasons: [
             ...source.reasons,
             {

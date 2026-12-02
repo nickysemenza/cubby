@@ -1,5 +1,6 @@
 import type { DataCheck, DataQuality } from "@cubby/schemas/data-quality";
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
+import type { gapCause } from "@cubby/schemas/kernel/stage";
 import type {
   WorkAction,
   WorkExecutor,
@@ -8,6 +9,7 @@ import type {
   WorkQueueInput,
 } from "@cubby/schemas/work-queue";
 import { SQL, sql, type SQLWrapper } from "drizzle-orm";
+import type { z } from "zod";
 
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
@@ -18,6 +20,13 @@ import { getDb } from "~/server/db/helpers/core";
  * queue.
  */
 export interface WorkScope {
+  readonly summarize?: boolean;
+  readonly cause?: {
+    source: string;
+    reconciler?: string;
+    gapKind?: string;
+    workClass?: string;
+  };
   readonly memberPartyId?: string | null;
   readonly view?: WorkQueueInput["view"];
   /** The record a detail strip reads; a source with another entity skips. */
@@ -80,6 +89,7 @@ export interface WorkSource {
   readonly reasons: readonly WorkReason[];
   /** Static when every row has one; `dynamic` when the select decides. */
   readonly executor: WorkExecutor | "dynamic";
+  readonly executors?: readonly WorkExecutor[];
   /** The record type of every row, or null when rows vary or have none. */
   readonly entity: ShortcodeEntity | null;
   readonly link: WorkLink;
@@ -94,6 +104,15 @@ export interface WorkSource {
   readonly admittedReasonsOnly?: boolean;
   /** Names the published inputs when a source reports missingInputs. */
   readonly inputLabel?: string;
+  readonly causeIdentity?: Pick<
+    z.infer<typeof gapCause>,
+    "reconciler" | "gapKind"
+  >;
+  readonly listCauses?: (
+    db: Database,
+  ) => Promise<
+    readonly Pick<z.infer<typeof gapCause>, "reconciler" | "gapKind">[]
+  >;
   readonly candidates: (
     db: Database,
     scope: WorkScope,

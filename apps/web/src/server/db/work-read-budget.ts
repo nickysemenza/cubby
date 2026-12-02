@@ -3,7 +3,9 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createAppError } from "~/server/errors/app-error";
 
 const deadlines = new AsyncLocalStorage<number>();
+const causeStatementBudget = new AsyncLocalStorage<number>();
 const boundedStatements = new AsyncLocalStorage<boolean>();
+const statementLimit = new AsyncLocalStorage<{ left: number }>();
 export const hasWorkStatementBudget = () =>
   boundedStatements.getStore() === true;
 export const withWorkReadBudget = <T>(
@@ -22,6 +24,26 @@ export const remainingWorkReadMs = () => {
 };
 
 export class WorkReadSliceExpired extends Error {}
+
+export class WorkStatementLimitReached extends Error {}
+
+export const withWorkStatementLimit = <T>(limit: number, run: () => T) =>
+  statementLimit.run({ left: limit }, run);
+
+export const workStatementsLeft = () => statementLimit.getStore()?.left;
+
+export function spendWorkStatement() {
+  const budget = statementLimit.getStore();
+  if (!budget) return;
+  if (budget.left < 1) throw new WorkStatementLimitReached();
+  budget.left -= 1;
+}
+
+export const withWorkCauseBudget = <T>(ms: number, run: () => T) =>
+  causeStatementBudget.run(ms, run);
+
+export const workStatementTimeoutMs = (remaining: number) =>
+  Math.min(3000, remaining, causeStatementBudget.getStore() ?? Infinity);
 
 /** A timed-out checkout relinquishes any client pg subsequently hands it. */
 export async function acquireWithinReadBudget<T extends { release(): void }>(

@@ -33,6 +33,7 @@ const execution: WorkSource = {
   id: "execution:run",
   family: "execution",
   executor: "dynamic",
+  executors: ["automatic", "external", "human"],
   entity: "run",
   link: { kind: "record" },
   reasons: [

@@ -406,12 +406,20 @@ Run figures and funnel rows drill into the decision ledger: the step's declared 
 
 Background Work presents the complete backlog grouped by state and reason in a compact table, aligning work, counts, reasons, next opportunities and public targets. Phone rows stack the same cells and keep their actions visible. A ranked breakdown switches between Reason and Work, filters the same full-snapshot groups locally and keeps the snapshot total separate from the matching count. Unknown targets are summarized once per group. View items opens a paginated read of that group only when requested, including each item’s existing authorized actions. Expanded targets use a compact table: shared group details stay in the summary row, while differing details and opportunities get conditional columns. Complete single pages omit pagination. Per-item Run now controls appear only with server-declared authority. Refresh is explicit and countdowns advance locally. Section headings carry counts; Refresh and the observation age sit in the page header; each target record appears once per group and unsampled items read as +N; one Pacific-times footnote ends the page.
 
-The Work queue is a workbench across record types with a Summary / Pivot / Records picker, where layout is URL state; each layout sits in a white card on the page canvas. Summary is one "Work by reason" sheet led by the filtered total: one band per reason ranked by full-population work-item count, its gutter holding the count, its share of the total as a bar and a line ("40% of work · oldest Mar 3", the earliest record day among its items, `summary.cells[].oldest`, a record's own day, not when the work arrived) and Open in Records, beside that reason's records as an embedded Records table within the current filters. Pivot is `EntityPivot` over Reason × Type; both drill into Records without dropping scope. One record may have several work items and an item several reasons, so reason counts overlap while totals and Type margins count each item once. Incomplete-coverage notices stay above every layout.
+The Work queue uses the Summary / Pivot / Records picker and flat workbench
+cards. Summary lists causes with their own counts and Open in Records. Load
+more causes continues the Summary and Pivot. A cause with an unavailable
+count shows its status alongside the completed counts. Pivot is a counts-only Cause × Type matrix. Its cells drill into Records with
+both filters. The overlapping total sums causes and can count a record again
+under another cause. Coverage stays visible in every layout. Partial reads
+omit the overlapping total.
 
-- **Band and filters.** Line tabs (All, Review, Research, Waiting, Automatic) show each view's server total in mono and preset the View filter, beside any-of Type, Waiting for, Kind, Source, Reason and Vendor filters with is / is not, including Filter… in header menus. Type includes Problem; Reason choices use stable branch or Problem keys with declared labels. A gap row belongs to each failing check, labelled by its message, and excluding a check keeps unrelated work and complete explanations. Finding summaries stay in Record with Reason Finding.
-- **Columns.** Image, Type, Record link, Quality count (unsortable), Vendor chip, sign-toned Amount, Reason, Waiting for (member avatars, Either or Unresolved with its explanation) and Details with one Review or Open. Next action, Kind, Date and Source are Columns-menu toggles. Filters, sort and Group by (Type, Waiting for, Next action, sectioned by the server) are URL state; the infinite pager loads on scroll. Reason is enriched after paging and stays unsortable.
-- **Rows.** A click inspects the record (J/K, Enter opens it); Suggestion, Run and Problems rows open their own link, and Run titles link to the Problems overview. Checkboxes select record-backed work independently of the inspector; the floating selection bar offers only Copy codes (deduplicated source shortcodes) and Select all N matching. Aggregate Problems rows are not selectable.
-- **On records.** A record's own rows appear on its detail page and inspector as a compact Work queue ledger (gap chips or reason, muted next action, Waiting for pill), absent when there is no work. Problems and Research saved views link into this projection without creating assignments.
+Records shows one cause at a time. The URL retains layout, cause, filters and
+Valuable or Oldest order. Scrolling continues the cause's cursor. Record links,
+inspection with J/K and Enter, owner and amount columns, and row actions remain
+in the table. Checkboxes select record-backed rows and Copy codes deduplicates
+their shortcodes. Group actions appear on the cause in Summary. An individual
+record's Work ledger keeps its own action and evidence links.
 
 The Suggestions workspace has Pending and Changes by Cubby line tabs. Pending
 counts only actionable proposals; its Fields view lists Disagreements and

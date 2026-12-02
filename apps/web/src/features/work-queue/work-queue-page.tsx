@@ -1,13 +1,11 @@
 import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
-import type { ListGroupSummary } from "@cubby/schemas/pagination";
 import {
-  type WorkAction,
   workExecutorOptions,
   workFamilyOptions,
-  workQueueInput,
   workQueueLayout,
   workQueueList,
-  type WorkQueueOut,
+  workCauseQueueInput,
+  type WorkCauseQueueOutput,
   type WorkQueueRow,
   type WorkQueueView,
   workRecordTypeOptions,
@@ -44,7 +42,7 @@ import {
   createPlainDateColumn,
   createSelectColumn,
 } from "~/entity/table/column-helpers";
-import { DataTableToolbar, GroupMenu } from "~/entity/table/data-table-toolbar";
+import { DataTableToolbar } from "~/entity/table/data-table-toolbar";
 import { ViewTabs } from "~/entity/table/data-table-views";
 import RTable from "~/entity/table/table";
 import {
@@ -76,7 +74,6 @@ import type { BulkActionsConfig } from "~/ui/data-table/bulk-actions.types";
 import { BulkActionBar } from "~/ui/data-table/bulk/bulk-action-bar";
 import { tableMoneyTotals } from "~/ui/data-table/bulk/table-money";
 import { textCellData } from "~/ui/data-table/cell-data";
-import { countedGroupPage } from "~/ui/data-table/counted-group-page";
 import type { FilterBarField } from "~/ui/data-table/filter-bar-core";
 import {
   buildSelectColumn,
@@ -89,7 +86,6 @@ import {
 } from "~/ui/data-table/table-features";
 import { attachCubbyColumnMeta } from "~/ui/data-table/table-meta";
 import { useBulkActions } from "~/ui/data-table/use-bulk-actions";
-import type { GroupConfig } from "~/ui/data-table/use-grouped-list";
 import { useTableConfig } from "~/ui/data-table/use-table-config";
 import { EmptyState } from "~/ui/feedback/empty-state";
 import { useHydratedLoading } from "~/ui/hooks/use-hydrated";
@@ -104,31 +100,19 @@ import {
   workRowType,
 } from "./work-row-link";
 
-const NO_GROUPS: NonNullable<QueueTablePage["meta"]["groups"]> = [];
-const NO_REASONS: WorkQueueOut["meta"]["reasons"] = [];
-type QueueInput = z.output<typeof workQueueInput>;
-type QueueFilters = Omit<QueueInput, "pageIndex" | "pageSize" | "sort">;
+const NO_REASONS: WorkCauseQueueOutput["reasons"] = [];
+type QueueFilters = Omit<
+  z.input<typeof workCauseQueueInput>,
+  "limit" | "cursor"
+>;
 // A work row is identified by its key, independently of its record.
 type QueueTableRow = Omit<WorkQueueRow, "id"> & {
   id: string;
   recordId: WorkQueueRow["id"];
 };
-type QueueTablePage = Omit<WorkQueueOut, "items" | "meta"> & {
+type QueueTablePage = Omit<WorkCauseQueueOutput, "items"> & {
   items: QueueTableRow[];
-  meta: ListQueryResponse<QueueTableRow>["meta"] &
-    Pick<
-      WorkQueueOut["meta"],
-      | "viewCounts"
-      | "reasons"
-      | "summary"
-      | "incompleteSources"
-      | "incompleteProjectIds"
-      | "incompleteDiagnosticSources"
-    > & {
-      totalCount?: number;
-      /** Each section's declared group actions, by its raw key. */
-      groupActions: Readonly<Record<string, readonly WorkAction[]>>;
-    };
+  meta: ListQueryResponse<QueueTableRow>["meta"];
 };
 const helper = createCubbyColumnHelper<QueueTableRow>();
 const PREVIEW_OPTIONS = { responsiveInspector: true };
@@ -139,19 +123,6 @@ const FILTER_SPECS: readonly FilterSpecCore[] = [
   ...workQueueList.specs,
 ];
 const HIDDEN_COLUMNS = { family: false, date: false };
-/** Columns a single-valued filter, or the view's own filters, hold constant. */
-const SCOPED_COLUMNS = ["entity", "family", "executor", "reason"] as const;
-const fixedColumns = (scope: Partial<QueueFilters>): readonly string[] => {
-  const viewFilters = Object.keys(
-    workQueueList.views.find((view) => view.key === scope.view)?.filters ?? {},
-  );
-  return SCOPED_COLUMNS.filter((id) => {
-    const value = scope[id];
-    return value === undefined
-      ? viewFilters.includes(id)
-      : !Array.isArray(value) || value.length === 1;
-  });
-};
 const COPY_ACTIONS: BulkActionsConfig<QueueTableRow> = {
   actions: [
     verbBulkAction<QueueTableRow>("copyCodes", {
@@ -173,25 +144,19 @@ const buildQueueFilters = (
   state: TableStateReturn,
   specs: readonly FilterSpecCore[],
 ): QueueFilters => {
-  const {
-    pageIndex: _pageIndex,
-    pageSize: _pageSize,
-    sort: _sort,
-    ...filters
-  } = workQueueInput.parse(
+  return workCauseQueueInput.parse(
     buildFiltersFromManifest(specs, state.getColumnFilterValues),
   );
-  return filters;
 };
 const queueQueryPlan: ListQueryOptionsFn<
   QueueFilters,
   QueueTableRow,
   QueueTablePage
-> = ({ filters, pagination, sort }) => {
-  const input = workQueueInput.parse({
+> = ({ filters, pagination, cursor }) => {
+  const input = workCauseQueueInput.parse({
     ...filters,
-    ...pagination,
-    sort: workQueueInput.shape.sort.safeParse(sort).data,
+    limit: pagination.pageSize || 25,
+    cursor,
   });
   const options = workQueue.queue.queryOptions(input);
   return {
@@ -199,27 +164,13 @@ const queueQueryPlan: ListQueryOptionsFn<
     meta: options.meta,
     execute: async (signal, consistency) => {
       const result = await workQueue.queue.call(input, { signal, consistency });
-      const grouping =
-        result.meta.groups && result.meta.totalCount !== undefined
-          ? countedGroupPage({
-              groups: result.meta.groups,
-              ids: result.items.map((row) => row.key),
-              offset: result.meta.pageIndex * result.meta.pageSize,
-              totalCount: result.meta.totalCount,
-            })
-          : {};
       return {
         ...result,
         meta: {
-          ...result.meta,
-          groups: undefined,
-          ...grouping,
-          groupActions: Object.fromEntries(
-            (result.meta.groups ?? []).map((group) => [
-              group.key,
-              group.actions,
-            ]),
-          ),
+          ...pagination,
+          totalCount: input.cause ? result.totalCount : undefined,
+          hasNextPage: result.nextCursor !== null,
+          nextCursor: result.nextCursor,
         },
         items: result.items.map((row) => ({
           ...row,
@@ -230,6 +181,58 @@ const queueQueryPlan: ListQueryOptionsFn<
     },
   };
 };
+function combineCausePages(
+  pages: readonly QueueTablePage[] | undefined,
+): WorkCauseQueueOutput | undefined {
+  const first = pages?.[0];
+  const last = pages?.at(-1);
+  if (!pages || !first || !last) return undefined;
+  const causes = [
+    ...new Map(
+      pages.flatMap((page) =>
+        page.causes.map((cause) => [cause.key, cause] as const),
+      ),
+    ).values(),
+  ];
+  const coverage = {
+    incompleteSources: [
+      ...new Map(
+        pages.flatMap((page) =>
+          (page.coverage.incompleteSources ?? []).map(
+            (entry) => [entry.source, entry] as const,
+          ),
+        ),
+      ).values(),
+    ],
+    incompleteProjectIds: [
+      ...new Set(
+        pages.flatMap((page) => page.coverage.incompleteProjectIds ?? []),
+      ),
+    ],
+    incompleteDiagnosticSources: [
+      ...new Map(
+        pages.flatMap((page) =>
+          (page.coverage.incompleteDiagnosticSources ?? []).map(
+            (entry) => [entry.key, entry] as const,
+          ),
+        ),
+      ).values(),
+    ],
+  };
+  const partialReason = pages.find((page) => page.partialReason)?.partialReason;
+  return {
+    ...first,
+    causes,
+    coverage,
+    partialReason,
+    nextCursor: last.nextCursor,
+    totalCount:
+      last.nextCursor || partialReason
+        ? undefined
+        : causes.reduce((sum, cause) => sum + (cause.count ?? 0), 0),
+    items: [],
+  };
+}
 const queueRowId = (row: QueueTableRow) => row.id;
 const canSelect = (row: CubbyRow<QueueTableRow>) =>
   row.original.recordId !== null;
@@ -246,28 +249,6 @@ const rowSource = (row: QueueTableRow): WorkQueueRow => ({
   ...row,
   id: row.recordId,
 });
-/**
- * The row actions' painted width: each xs button's label (11px text, about
- * 6px a character) plus its 12px padding, 4px gaps and the cell's padding.
- */
-const actionsWidth = (rows: readonly QueueTableRow[]) =>
-  Math.max(
-    48,
-    ...rows.map((row) => {
-      const labels = [
-        ...row.actions.map((action) => action.label),
-        suggestionsSearch(rowSource(row))
-          ? "Review"
-          : workRowHref(rowSource(row))
-            ? "Open"
-            : "",
-      ].filter(Boolean);
-      return (
-        labels.reduce((width, label) => width + label.length * 6 + 16, 0) + 16
-      );
-    }),
-  );
-
 const TYPE_OPTIONS = [
   ...nullableSentinelOptions().map((option) => ({
     ...option,
@@ -292,24 +273,6 @@ const FILTER_FIELDS: readonly FilterBarField[] = [
   },
 ];
 
-const GROUP_MENU = workQueueList.grouping.map((choice) => ({
-  key: choice.key,
-  columnId: choice.filter?.columnId ?? choice.key,
-  label: choice.label,
-  reason: choice.reason,
-}));
-/** A section's key is its filter's value; Owner sections have no filter. */
-const sectionFilter = (
-  choice: GroupConfig["choice"],
-  group: ListGroupSummary,
-) => {
-  const key = group.path[0];
-  if (!choice.filter || key === undefined) return undefined;
-  if (key === FILTER_NONE && !choice.filter.noValue) return undefined;
-  return { id: choice.filter.columnId, value: [key] };
-};
-
-/** The row's declared actions, then its own Open or Review. */
 function WorkRowActions({ work }: { work: QueueTableRow }) {
   const source = rowSource(work);
   const suggestions = suggestionsSearch(source);
@@ -344,7 +307,7 @@ function WorkRowActions({ work }: { work: QueueTableRow }) {
 }
 
 function queueColumns(
-  reasons: WorkQueueOut["meta"]["reasons"],
+  reasons: WorkCauseQueueOutput["reasons"],
   ownerRoster: RuntimeFilterOptionSource | undefined,
   /** A reason's records in place carry no batch selection. */
   selectable: boolean,
@@ -497,43 +460,31 @@ function queueColumns(
 export function WorkQueuePage({
   search,
 }: {
-  search: Partial<Pick<WorkQueueSearch, "layout" | "view" | "group">>;
+  search: Partial<Pick<WorkQueueSearch, "layout" | "view" | "cause" | "order">>;
 }) {
   return (
     <Page title="Work queue" listChrome="workbench" layout="full" canvas>
       <WorkQueue
         layout={search.layout}
-        view={workQueueInput.shape.view.safeParse(search.view).data}
-        groupBy={
-          search.group ?? (search.view === PROBLEMS_VIEW ? "reason" : undefined)
-        }
+        cause={search.cause}
+        order={search.order}
       />
     </Page>
   );
 }
 
-const PROBLEMS_VIEW = "problems";
-
-/**
- * The queue, or (`scope`) one reason's records in its Summary band: the same
- * query and canonical actions, as a bare table whose rows inspect in a sheet.
- */
 function WorkQueue({
-  scope: fixedScope,
-  groupBy,
-  layout: routeLayout,
-  view: routeView,
+  cause,
+  order,
+  layout = "summary",
 }: {
-  scope?: QueueFilters;
-  groupBy?: string;
+  cause?: string;
+  order?: "valuable" | "oldest";
   layout?: z.infer<typeof workQueueLayout>;
-  /** The route's view, whose declared order the table opens with. */
-  view?: WorkQueueView;
 }) {
   const navigate = useNavigate();
-  const embedded = fixedScope !== undefined;
-  const label = embedded ? "Work for this reason" : "Work queue";
-  const layout = embedded ? "table" : (routeLayout ?? "summary");
+  const records = layout === "table" && Boolean(cause);
+  const label = "Work queue";
   const setLayout = useCallback(
     (next: z.infer<typeof workQueueLayout>) =>
       void navigate({
@@ -543,40 +494,34 @@ function WorkQueue({
       }),
     [navigate],
   );
-  // Problems opens grouped by Reason, where its group actions (Delete all,
-  // backfills, Open in list) live; `none` keeps an explicit ungrouping.
-  const group = embedded ? undefined : groupBy;
-  const inspection = useEntityPreview(
-    undefined,
-    embedded ? undefined : PREVIEW_OPTIONS,
-  );
-  const openingSort = workQueueList.defaultSortOf(routeView);
+  const inspection = useEntityPreview(undefined, PREVIEW_OPTIONS);
   const tableState = useTableState({
-    initialSort: openingSort.orderBy,
-    initialSortDesc: openingSort.direction === "desc",
+    initialSort: "date",
+    initialSortDesc: false,
     filterSpecs: FILTER_SPECS,
-    urlSync: !embedded,
-    readUrlState: !embedded,
+    urlSync: true,
+    readUrlState: true,
     syncPaginationToUrl: false,
   });
-  const activeGroup = workQueueList.grouping.find(
-    (choice) => choice.key === group && !choice.reason,
-  );
   const queueFilters = useCallback(
     (state: TableStateReturn) => ({
       ...buildQueueFilters(state, FILTER_SPECS),
-      ...fixedScope,
-      group: workQueueInput.shape.group.safeParse(activeGroup?.key).data,
+      cause: records ? cause : undefined,
+      order: order ?? "valuable",
     }),
-    [activeGroup, fixedScope],
+    [cause, order, records],
   );
   const list = useInfiniteTableList({
     queryOptions: queueQueryPlan,
     buildFilters: queueFilters,
     tableState,
-    summaryOnly: layout !== "table",
+    summaryOnly: !records,
   });
   const firstPage = list.pages?.[0];
+  const summary = useMemo(
+    () => (records ? undefined : combineCausePages(list.pages)),
+    [records, list.pages],
+  );
   const sessionVisibleRecords = useMemo(
     () =>
       [
@@ -594,60 +539,17 @@ function WorkQueue({
     }),
     enabled: agentView && sessionVisibleRecords.length > 0,
   });
-  const reasons = firstPage?.meta.reasons ?? NO_REASONS;
+  const reasons = firstPage?.reasons ?? NO_REASONS;
   const ownerRoster = useDeferredEntityRosters(OWNER_ROSTER).owner;
-  // A reason opened in place states its scope once, in its row: the columns
-  // that scope holds constant leave its table, as does an Owner every loaded
-  // row shares, and the actions take their content's width.
-  // Keyed by its column ids: the scope object is rebuilt on every render.
-  const fixedKey = fixedScope && fixedColumns(fixedScope).join(" ");
-  const fixed = useMemo(
-    () =>
-      fixedKey === undefined
-        ? undefined
-        : new Set(fixedKey.split(" ").filter(Boolean)),
-    [fixedKey],
-  );
-  const drillRows = embedded ? list.data : undefined;
-  const actionsSize = drillRows ? actionsWidth(drillRows) : 160;
   const columns = useMemo(
     () =>
-      createCubbyColumnCollection<QueueTableRow>((add) => {
-        queueColumns(reasons, ownerRoster, !embedded, actionsSize).visit(
-          (column) =>
-            add({
-              ...column,
-              // Never offer a filter the scope would override.
-              enableColumnFilter:
-                column.id && fixed?.has(column.id)
-                  ? false
-                  : column.enableColumnFilter,
-            }),
-        );
-      }),
-    [reasons, ownerRoster, embedded, actionsSize, fixed],
+      createCubbyColumnCollection<QueueTableRow>((add) =>
+        queueColumns(reasons, ownerRoster, true, 160).visit((column) =>
+          add({ ...column, enableSorting: false }),
+        ),
+      ),
+    [reasons, ownerRoster],
   );
-  const columnVisibility = useMemo(() => {
-    if (!fixed || !drillRows) return undefined;
-    // A column empty on every loaded row, or the same across several, says
-    // nothing in a drill; the reason heading already names what rows share.
-    const constant = (
-      value: (row: QueueTableRow) => string | number | null | undefined,
-    ) => {
-      const values = new Set(
-        drillRows.map((row) => JSON.stringify(value(row) ?? null)),
-      );
-      return values.size <= 1 && (drillRows.length > 1 || values.has("null"));
-    };
-    return {
-      ...HIDDEN_COLUMNS,
-      ...Object.fromEntries([...fixed].map((id) => [id, false])),
-      ...(constant(ownerLabel) ? { owner: false } : {}),
-      ...(constant((row) => row.entity) ? { entity: false } : {}),
-      ...(constant((row) => row.executor) ? { executor: false } : {}),
-      ...(constant((row) => row.amount) ? { amount: false } : {}),
-    };
-  }, [fixed, drillRows]);
   const selection = useBulkActions({ config: COPY_ACTIONS });
   const { clearSelection, onRowSelectionChange } = selection;
   const scope = JSON.stringify(queueFilters(tableState));
@@ -677,19 +579,6 @@ function WorkQueue({
     list.infiniteScroll.isTransitioning,
     onRowSelectionChange,
   ]);
-  const setGroup = useCallback(
-    (next: string | null) => {
-      void navigate({
-        to: ".",
-        search: (prev) => ({
-          ...prev,
-          group: next ?? (prev.view === PROBLEMS_VIEW ? "none" : undefined),
-        }),
-        replace: true,
-      });
-    },
-    [navigate],
-  );
   const table = useTableConfig({
     data: list.data,
     columns,
@@ -700,59 +589,10 @@ function WorkQueue({
     rowSelection: selection.rowSelection,
     onRowSelectionChange: selection.onRowSelectionChange,
     initialColumnVisibility: HIDDEN_COLUMNS,
-    columnVisibility,
-    filterFields: embedded ? [] : FILTER_FIELDS,
-    scrollRestorationId: embedded
-      ? `${label}:${JSON.stringify(fixedScope)}`
-      : label,
-    grouping: {
-      choices: GROUP_MENU,
-      active: activeGroup?.key ?? null,
-      onChange: setGroup,
-    },
+    filterFields: FILTER_FIELDS,
+    scrollRestorationId: label,
   });
-  const groups = firstPage?.meta.groups ?? NO_GROUPS;
-  const groupActions = firstPage?.meta.groupActions;
   const { setColumnFilters } = tableState;
-  const groupConfig = useMemo<GroupConfig | undefined>(
-    () =>
-      activeGroup
-        ? {
-            choice: activeGroup,
-            groups,
-            memberships: list.memberships ?? [],
-            canFilter: (section) =>
-              sectionFilter(activeGroup, section) !== undefined,
-            onFilter: (section) => {
-              const filter = sectionFilter(activeGroup, section);
-              if (filter)
-                setColumnFilters((previous) => [
-                  ...previous.filter(({ id }) => id !== filter.id),
-                  filter,
-                ]);
-            },
-            header: (section) => {
-              const key = section.path[0];
-              const actions = key ? groupActions?.[key] : undefined;
-              return actions?.length && key
-                ? {
-                    actions: (
-                      <WorkActions
-                        actions={actions}
-                        target={{
-                          scope: "group",
-                          reason: key,
-                          count: section.count,
-                        }}
-                      />
-                    ),
-                  }
-                : {};
-            },
-          }
-        : undefined,
-    [activeGroup, groups, groupActions, list.memberships, setColumnFilters],
-  );
   const rows = table.getRowModel().rows;
   const selectedRows = table.getFilteredSelectedRowModel().rows;
   const session = useMutation(run.memberSessionStart.mutationOptions());
@@ -806,7 +646,7 @@ function WorkQueue({
   const keyState = useRef({ rows, currentRowId, currentHref });
   keyState.current = { rows, currentRowId, currentHref };
   useEffect(() => {
-    if (isInspectorOpen || embedded || layout !== "table") return;
+    if (isInspectorOpen || !records) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (
         event.defaultPrevented ||
@@ -843,25 +683,25 @@ function WorkQueue({
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [isInspectorOpen, navigate, embedded, layout]);
+  }, [isInspectorOpen, navigate, records]);
 
   const isLoading = useHydratedLoading(list.isLoading);
   const isTransitioning = list.infiniteScroll.isTransitioning;
   const hasFilters = tableState.columnFilters.length > 0;
-  const meta = firstPage?.meta;
-  const viewCounts = firstPage?.meta.viewCounts;
+  const coverage = summary?.coverage ?? firstPage?.coverage;
   const view = buildQueueFilters(tableState, FILTER_SPECS).view;
   const setView = (next: WorkQueueView | undefined) => {
-    const sort = workQueueList.defaultSortOf(next);
-    tableState.setSorting([
-      { id: sort.orderBy, desc: sort.direction === "desc" },
-    ]);
+    void navigate({
+      to: ".",
+      search: (previous) => ({ ...previous, cause: undefined }),
+      replace: true,
+    });
     tableState.setColumnFilters((previous) => [
       ...previous.filter((filter) => filter.id !== "view"),
       ...(next ? [{ id: "view", value: next }] : []),
     ]);
   };
-  const tabsTarget = usePageWorkbenchTarget("tabs", !embedded);
+  const tabsTarget = usePageWorkbenchTarget("tabs", true);
   const PreviewSheet = inspection.PreviewSheet;
   const layoutPicker = (
     <Picker
@@ -881,19 +721,38 @@ function WorkQueue({
     />
   );
   const drill = useCallback(
-    (path: readonly string[]) => {
-      setColumnFilters((previous) =>
-        withGroupFilters(
-          previous,
-          path.map((key, depth) => ({
-            id: depth === 0 ? "reason" : "entity",
-            value: [key],
-          })),
-        ),
-      );
-      setLayout("table");
+    ([cause, type]: readonly string[]) => {
+      if (!cause) return;
+      if (type)
+        setColumnFilters((previous) =>
+          withGroupFilters(previous, [{ id: "entity", value: [type] }]),
+        );
+      void navigate({
+        to: ".",
+        search: (previous) => ({ ...previous, cause, layout: "table" }),
+      });
     },
-    [setColumnFilters, setLayout],
+    [navigate, setColumnFilters],
+  );
+  const orderPicker = (
+    <Picker
+      mode="segmented"
+      label="Order within cause"
+      compact
+      value={order ?? "valuable"}
+      options={[
+        { value: "valuable", label: "Valuable" },
+        { value: "oldest", label: "Oldest" },
+      ]}
+      onValueChange={(value) => {
+        if (value !== "valuable" && value !== "oldest") return;
+        void navigate({
+          to: ".",
+          search: (previous) => ({ ...previous, order: value }),
+          replace: true,
+        });
+      }}
+    />
   );
 
   const emptyState = (
@@ -909,7 +768,7 @@ function WorkQueue({
         ) : undefined
       }
     >
-      {hasIncompleteWorkInputs(firstPage?.meta)
+      {hasIncompleteWorkInputs(coverage)
         ? "No known work while inputs are incomplete."
         : hasFilters
           ? "No work matches these filters."
@@ -917,29 +776,9 @@ function WorkQueue({
     </EmptyState>
   );
 
-  if (embedded)
-    return (
-      <>
-        <RTable
-          table={table}
-          ariaLabel={label}
-          embedded
-          toolbarMode="none"
-          isLoading={isLoading}
-          error={list.error}
-          infiniteScroll={list.infiniteScroll}
-          refreshControls={list.refreshControls}
-          onRowClick={selectRow}
-          getMobileDetailsHref={(row) => workRowHref(rowSource(row))}
-          emptyState={emptyState}
-        />
-        <PreviewSheet />
-      </>
-    );
-
   return (
     <>
-      <WorkInputStatus meta={firstPage?.meta} />
+      <WorkInputStatus meta={coverage} />
       {view === "agent" ? (
         <div className="flex flex-wrap items-center gap-3 px-3.5 pt-2 md:px-4">
           {session.data ? (
@@ -994,7 +833,7 @@ function WorkQueue({
               {
                 key: "all",
                 label: "All",
-                count: viewCounts?.all,
+                count: undefined,
                 active: view === undefined,
                 onSelect: () => setView(undefined),
               },
@@ -1004,7 +843,7 @@ function WorkQueue({
                 .map((tab) => ({
                   key: tab.key,
                   label: tab.label,
-                  count: viewCounts?.[tab.key],
+                  count: undefined,
                   active: view === tab.key,
                   onSelect: () => setView(tab.key),
                 })),
@@ -1012,7 +851,7 @@ function WorkQueue({
           />,
           tabsTarget,
         )}
-      {layout !== "table" ? (
+      {!records ? (
         <>
           <DataTableToolbar
             table={table}
@@ -1022,7 +861,7 @@ function WorkQueue({
             portalWorkbenchUtilities
           />
           <WorkQueueSummary
-            meta={meta}
+            data={summary}
             pivot={layout === "pivot"}
             isLoading={isLoading}
             isTransitioning={isTransitioning}
@@ -1031,15 +870,21 @@ function WorkQueue({
               void list.refreshControls.onRefresh();
             }}
             onDrill={drill}
-            renderRecords={(reason) => (
-              <WorkQueue
-                scope={{
-                  ...buildQueueFilters(tableState, FILTER_SPECS),
-                  reason: [reason],
-                }}
-              />
-            )}
           />
+          {list.infiniteScroll.hasNextPage && (
+            <div className="px-3.5 pb-4 md:px-4">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={list.infiniteScroll.isFetchingNextPage}
+                onClick={list.infiniteScroll.fetchNextPage}
+              >
+                {list.infiniteScroll.isFetchingNextPage
+                  ? "Counting causes…"
+                  : "Load more causes"}
+              </Button>
+            </div>
+          )}
         </>
       ) : (
         // The desktop table fills the viewport from its top; the negative
@@ -1054,11 +899,10 @@ function WorkQueue({
               error={list.error}
               infiniteScroll={list.infiniteScroll}
               refreshControls={list.refreshControls}
-              groupConfig={groupConfig}
               actions={
                 <>
                   {layoutPicker}
-                  <GroupMenu table={table} />
+                  {orderPicker}
                 </>
               }
               inspectorToggle={

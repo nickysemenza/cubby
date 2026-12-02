@@ -17,7 +17,7 @@ import {
 } from "~/contracts/today.contract";
 import { formatCurrency } from "~/lib/number-format";
 import type { Database } from "~/server/db";
-import { readWorkQueue } from "~/server/domains/work/service/work-queue-read";
+import { readReviewWorkRows } from "~/server/domains/work/service/work-queue-read";
 import { listSuggestionPage } from "~/server/generic/suggestions/repo/suggestion-list";
 import { jsonCursor } from "~/server/lib/json-cursor";
 
@@ -45,17 +45,6 @@ const WORK_KINDS = {
 type WorkKind = (typeof WORK_KINDS)[keyof typeof WORK_KINDS];
 const workKindOf = (key: string): WorkKind | undefined =>
   Object.entries(WORK_KINDS).find(([reason]) => reason === key)?.[1];
-/** Suggestions are read per Suggestion, not per record. */
-const WORK_FAMILIES = [
-  "research",
-  "email",
-  "reconciliation",
-  "execution",
-  "account",
-  "finding",
-  "problem",
-] as const;
-
 const TIER = {
   statement_match: "money",
   transfer_pair: "money",
@@ -311,10 +300,10 @@ export async function readTodayNeedsYou({
 }: TodayRead): Promise<TodayNeedsYouOutput> {
   const generatedAt = now.toISOString();
   const [work, suggestions] = await Promise.all([
-    readWorkQueue(db, {
-      input: { view: "human", family: [...WORK_FAMILIES], pageSize: CAP.work },
+    readReviewWorkRows(db, {
+      reasons: Object.keys(WORK_KINDS),
+      limit: CAP.work,
       memberPartyId,
-      memberOnly: true,
     }),
     listSuggestionPage(db, { status: "pending", limit: CAP.suggestions }),
   ]);
@@ -332,7 +321,7 @@ export async function readTodayNeedsYou({
     counts[row.kind] += 1;
   };
 
-  for (const row of work.items) {
+  for (const row of work) {
     const reason = row.reasonKeys.find((key) => workKindOf(key));
     const kind = reason ? workKindOf(reason) : undefined;
     if (reason && kind) {

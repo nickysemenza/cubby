@@ -14,6 +14,7 @@ import { z } from "zod";
 
 import { machineryContract } from "~/contracts/machinery.contract";
 import type { Database } from "~/server/db/database";
+import { withWorkStatementLimit } from "~/server/db/work-read-budget";
 import {
   hydrateEmailImportHolds,
   readEmailImportHold,
@@ -585,24 +586,29 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
       return hydrateEmailImportHolds(context.db, memberPartyId, page);
     }),
   gaps: (context, input) =>
-    workRead<Awaited<ReturnType<typeof readRecordGaps>>>(
-      context.db,
-      async (db) =>
-        readRecordGaps(db, (await context.currentParty())?.id ?? null, input),
-      () => ({
-        items: [],
-        coverage: {
-          incompleteSources: [
-            {
-              source: "work-read",
-              label: "Work",
-              count: null,
-              message: "The Work read timed out. Retry this page.",
-            },
-          ],
-        },
-        partialReason: "time_budget" as const,
-      }),
+    withWorkStatementLimit(6, () =>
+      workRead<Awaited<ReturnType<typeof readRecordGaps>>>(
+        context.db,
+        async (db) =>
+          readRecordGaps(db, (await context.currentParty())?.id ?? null, input),
+        () => ({
+          causes: [],
+          nextCursor: null,
+          items: [],
+          coverage: {
+            incompleteSources: [
+              {
+                source: input.cause ?? "work-read",
+                label: "Work",
+                count: null,
+                message: "The Work read timed out. Retry this read.",
+              },
+            ],
+          },
+          partialReason: "time_budget" as const,
+        }),
+        !input.cause,
+      ),
     ),
   runWork: async (context, input) => {
     const record = await recordOf(context.db, "run", input.runId);
