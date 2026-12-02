@@ -59,7 +59,7 @@ import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { withErrorReporting } from "~/server/errors/report-error";
 import { reviewSuggestion } from "~/server/generic/suggestions/repo/review";
 import { systemPrincipal } from "~/server/http/authenticate";
-import { createKernel, defineModule } from "~/server/kernel/api";
+import { createKernel, defineModule, reconcileNow } from "~/server/kernel/api";
 import { runOnePass } from "~/server/kernel/pass";
 import { readPasses } from "~/server/kernel/pass.fixtures";
 import { createMcpServer } from "~/server/mcp/server";
@@ -211,6 +211,11 @@ describe("mail research admission", () => {
       name: "Synthetic receipt shop",
       website: "https://shop.example",
     });
+    const scopes = originals.map(({ emailId }) => ({
+      kind: "emailState",
+      key: emailId,
+    }));
+    await reconcileNow(ctx.db, scopes);
     const request = {
       principal: systemPrincipal({
         ...buildKernelContext(ctx.db, ctx.actor.userId),
@@ -228,7 +233,9 @@ describe("mail research admission", () => {
       return result.data;
     };
     const before = (await read()).items.filter(
-      (row) => row.reconciler === "email:import-gap",
+      (row) =>
+        row.reconciler === "emailState" &&
+        row.holdKind === "identity_ambiguity",
     );
     expect(before).toHaveLength(2);
     const group = before.find((row) => row.descendantCount === 2)!;
@@ -259,9 +266,12 @@ describe("mail research admission", () => {
         standingMailPurchaser: true,
       }),
     );
+    await reconcileNow(ctx.db, scopes);
     expect(
       (await read()).items.filter(
-        (row) => row.reconciler === "email:import-gap",
+        (row) =>
+          row.reconciler === "emailState" &&
+          row.holdKind === "identity_ambiguity",
       ),
     ).toMatchObject([
       { entity: "email", descendantCount: null, cluster: { count: 1 } },
@@ -670,12 +680,10 @@ describe("mail research admission", () => {
           .from(emailTable)
           .where(eq(emailTable.orderMailId, mail.id))
       )[0]?.runId;
-    const { readMemberWorkRecords } =
-      await import("~/server/domains/work/service/work-queue-read");
+    const { needsYou } = await import("~/server/kernel/api");
     expect(
-      (await readMemberWorkRecords(ctx.db, party.id)).filter(
-        (row) => row.entity === "email",
-      ),
+      (await needsYou(ctx.db, { memberPartyId: party.id, entities: ["email"] }))
+        .items,
     ).toEqual([]);
     expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
     expect(await owner()).toBe(holder.row.id);

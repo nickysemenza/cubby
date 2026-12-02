@@ -17,7 +17,6 @@ import {
 } from "~/contracts/today.contract";
 import { formatCurrency } from "~/lib/number-format";
 import type { Database } from "~/server/db";
-import { memberNeedsYouAdditional } from "~/server/domains/work/service/member-holds";
 import { readWorkQueue } from "~/server/domains/work/service/work-queue-read";
 import { listSuggestionPage } from "~/server/generic/suggestions/repo/suggestion-list";
 import { jsonCursor } from "~/server/lib/json-cursor";
@@ -346,7 +345,6 @@ export async function readTodayNeedsYou({
   const clusters = await kernel.needsYou(db, {
     limit: CAP.clusters,
     memberPartyId,
-    additional: await memberNeedsYouAdditional(db, memberPartyId),
   });
   for (const item of clusters.items)
     add({

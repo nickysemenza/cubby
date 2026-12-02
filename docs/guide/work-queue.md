@@ -164,8 +164,9 @@ something outside the household — and is separate from Owner: an automatic
 step can still wait on a member's evidence, and Waiting covers posting windows,
 the AI budget and paused Runs.
 
-Mail import research goes to an agent session. Typed purchaser and
-Purchase-link questions with offered choices are identity holds. A
+The Email state reconciler publishes mail import research and identity holds
+from retained import outcomes. Research goes to an agent session. Purchaser
+and Purchase-link questions with offered choices go to Needs you. A
 reconciliation investigation goes to Agent work while its writer gathers
 evidence or resolves conflicting inputs. Workflow-backed Runs and retained
 dispatch events establish automatic execution. Unscheduled interactive Runs

@@ -1,0 +1,74 @@
+import type { LedgerPartyId } from "@cubby/schemas/identifiers";
+import type { NeedsYouPage } from "@cubby/schemas/kernel/work";
+
+import type { Database } from "~/server/db/database";
+import {
+  PURCHASE_LINK_QUESTION_REASON,
+  PURCHASER_QUESTION_REASON,
+  readPublishedEmailImportHold,
+} from "~/server/domains/email/repo/import-question-policy";
+import { purchaseLinkQuestionActions } from "~/server/domains/purchase-import/repo/email-purchase-decision";
+import { purchaserQuestionActions } from "~/server/domains/purchase-import/repo/purchaser-evidence";
+
+/** Refresh actions for the Email questions returned on the page. */
+export async function hydrateEmailImportHolds(
+  db: Database,
+  memberPartyId: LedgerPartyId | null,
+  page: NeedsYouPage,
+): Promise<NeedsYouPage> {
+  if (!memberPartyId) return page;
+  const holds = page.items.filter(
+    (item) =>
+      item.entity === "email" &&
+      item.reconciler === "emailState" &&
+      item.holdKind === "identity_ambiguity" &&
+      (item.firstGap === PURCHASE_LINK_QUESTION_REASON ||
+        item.firstGap.startsWith(PURCHASER_QUESTION_REASON)),
+  );
+  if (!holds.length) return page;
+  const codes = (matches: (reason: string) => boolean) =>
+    holds
+      .filter((item) => matches(item.firstGap))
+      .map((item) => item.shortcode);
+  const [links, purchasers] = await Promise.all([
+    purchaseLinkQuestionActions(
+      db,
+      codes((reason) => reason === PURCHASE_LINK_QUESTION_REASON),
+      memberPartyId,
+    ),
+    purchaserQuestionActions(
+      db,
+      codes((reason) => reason.startsWith(PURCHASER_QUESTION_REASON)),
+    ),
+  ]);
+  return {
+    ...page,
+    items: page.items.map((item) => {
+      if (!holds.includes(item)) return item;
+      return {
+        ...item,
+        actions:
+          links.get(item.shortcode) ?? purchasers.get(item.shortcode) ?? [],
+      };
+    }),
+  };
+}
+
+/** Recheck the displayed Email hold against its current evidence and authority. */
+export async function readEmailImportHold(
+  db: Database,
+  memberPartyId: LedgerPartyId | null,
+  shortcode: string,
+) {
+  if (!memberPartyId) return null;
+  const gap = await readPublishedEmailImportHold(db, memberPartyId, shortcode);
+  if (!gap) return null;
+  const proofs =
+    gap.input === PURCHASE_LINK_QUESTION_REASON
+      ? await purchaseLinkQuestionActions(db, [shortcode], memberPartyId)
+      : await purchaserQuestionActions(db, [shortcode]);
+  const actions = proofs.get(shortcode);
+  return actions?.length
+    ? { input: gap.input, since: gap.since, actions }
+    : null;
+}

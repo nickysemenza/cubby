@@ -101,7 +101,7 @@ import {
 } from "~/server/domains/run/repo/member-session";
 import { readRecordWorkQueue } from "~/server/domains/work/service/work-queue-read";
 import {
-  readMemberAgentEmailRecordsWith,
+  readWorkQueueWith,
   readMemberWorkRecordsWith,
 } from "~/server/generic/work-queue/repo/work-queue";
 import { decide, recordSubject } from "~/server/kernel/api";
@@ -2086,7 +2086,17 @@ describe("public mail tool", () => {
       ).toEqual(actions.get(identity.shortcode));
       const composition = { sources: emailWorkSources, deferrals: [] };
       expect(
-        await readMemberAgentEmailRecordsWith(ctx.db, composition, party.id),
+        (
+          await readWorkQueueWith(ctx.db, composition, {
+            input: {
+              view: "agent",
+              entity: ["email"],
+              reason: ["email:import-gap"],
+            },
+            memberPartyId: party.id,
+            memberOnly: true,
+          })
+        ).items,
       ).not.toContainEqual(expect.objectContaining({ id: identity.shortcode }));
       expect(
         await readMemberWorkRecordsWith(ctx.db, composition, party.id),
@@ -2257,7 +2267,17 @@ describe("public mail tool", () => {
         await readMemberWorkRecordsWith(ctx.db, composition, party.id),
       ).not.toContainEqual(expect.objectContaining({ id: identity.shortcode }));
       expect(
-        await readMemberAgentEmailRecordsWith(ctx.db, composition, party.id),
+        (
+          await readWorkQueueWith(ctx.db, composition, {
+            input: {
+              view: "agent",
+              entity: ["email"],
+              reason: ["email:import-gap"],
+            },
+            memberPartyId: party.id,
+            memberOnly: true,
+          })
+        ).items,
       ).toContainEqual(expect.objectContaining({ id: identity.shortcode }));
       const changeActions = await purchaseLinkQuestionActions(ctx.db, [
         identity.shortcode,

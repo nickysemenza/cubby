@@ -1768,10 +1768,11 @@ async function applyBatch(
           return [member ?? { ...gap, askState: askGapState(ask) }];
         })
         .map((gap) => {
-          if (gap.since || isDriftGap(gap)) return gap;
+          if (isDriftGap(gap)) return gap;
           const previous = priorGaps.get(gapContent(computed.scope.kind, gap));
           const since =
             previous?.since ??
+            gap.since ??
             (previous ? current?.gapSince : null) ??
             claim.dirtiedAt.toISOString();
           return { ...gap, since };

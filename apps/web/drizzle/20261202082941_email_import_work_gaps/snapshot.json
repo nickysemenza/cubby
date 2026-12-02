@@ -1,0 +1,38 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "b26723b1-f089-40ae-80d4-7f52727d82ba",
+  "prevIds": [
+    "1a821dbd-938d-49e2-affa-d1823e166de0"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "EmailReadSnapshot",
+        "EmailReadSnapshot_work_import_gap_idx"
+      ],
+      "writes": [
+        "s|idx|public.EmailReadSnapshot_work_import_gap_idx",
+        "n|idx|public.EmailReadSnapshot_work_import_gap_idx",
+        "e|idx|public.EmailReadSnapshot_work_import_gap_idx",
+        "n|rel|public.EmailReadSnapshot_work_import_gap_idx"
+      ],
+      "reads": [
+        "e|tbl|public.EmailReadSnapshot",
+        "n|sch|public",
+        "e|col|public.EmailReadSnapshot.entityId"
+      ],
+      "sharedWrites": []
+    }
+  ],
+  "deltas": [
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"EmailReadSnapshot_work_import_gap_idx\"]"
+    }
+  ]
+}

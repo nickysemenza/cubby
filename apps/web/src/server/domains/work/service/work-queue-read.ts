@@ -1,9 +1,7 @@
 import type { Database } from "~/server/db";
-import { PURCHASE_LINK_QUESTION_REASON } from "~/server/domains/email/repo/work-sources";
-import { purchaseLinkQuestionActions } from "~/server/domains/purchase-import/repo/email-purchase-decision";
+import { PURCHASE_LINK_QUESTION_REASON } from "~/server/domains/email/repo/import-question-policy";
+import { readEmailImportHold } from "~/server/domains/email/service/import-hold";
 import {
-  readMemberWorkRecordsWith,
-  readMemberAgentEmailRecordsWith,
   readRecordWorkQueueWith,
   readWorkQueueWith,
 } from "~/server/generic/work-queue/repo/work-queue";
@@ -15,28 +13,6 @@ export const readWorkQueue = async (
   db: Database,
   read: Parameters<typeof readWorkQueueWith>[2],
 ) => readWorkQueueWith(db, await workQueueComposition(), read);
-
-/** Distinct human Work records and their first reasons in queue order. */
-export const readMemberWorkRecords = async (
-  db: Database,
-  memberPartyId: Parameters<typeof readMemberWorkRecordsWith>[2],
-) =>
-  readMemberWorkRecordsWith(
-    db,
-    await workQueueComposition(),
-    memberPartyId,
-    true,
-  );
-
-export const readMemberAgentEmailRecords = async (
-  db: Database,
-  memberPartyId: Parameters<typeof readMemberAgentEmailRecordsWith>[2],
-) =>
-  readMemberAgentEmailRecordsWith(
-    db,
-    await workQueueComposition(),
-    memberPartyId,
-  );
 
 /** One record's rows of the same sources and routing, evaluated live. */
 export const readRecordWorkQueue = async (
@@ -59,21 +35,19 @@ export const readRecordWorkQueue = async (
       row.key === `email:import-gap:${read.id}`,
   );
   if (!target?.id) return result;
-  const actions = (
-    await purchaseLinkQuestionActions(db, [target.id], read.memberPartyId)
-  ).get(target.id);
-  if (!actions?.length) return result;
+  const memberDecision = await readEmailImportHold(
+    db,
+    read.memberPartyId,
+    target.id,
+  );
+  if (!memberDecision) return result;
   return {
     ...result,
     items: result.items.map((row) =>
       row.key === target.key
         ? {
             ...row,
-            memberDecision: {
-              input: PURCHASE_LINK_QUESTION_REASON,
-              since: target.cause?.since ?? null,
-              actions,
-            },
+            memberDecision,
           }
         : row,
     ),

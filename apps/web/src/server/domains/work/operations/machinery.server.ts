@@ -3,6 +3,7 @@ import type { Entity } from "@cubby/schemas/entity";
 import { shortcodeEntities } from "@cubby/schemas/entity-manifest";
 import {
   ENTITY_NOT_FOUND_REASON,
+  type LedgerPartyId,
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
 import type { MachineryCapability } from "@cubby/schemas/kernel/capability";
@@ -13,6 +14,10 @@ import { z } from "zod";
 
 import { machineryContract } from "~/contracts/machinery.contract";
 import type { Database } from "~/server/db/database";
+import {
+  hydrateEmailImportHolds,
+  readEmailImportHold,
+} from "~/server/domains/email/service/import-hold";
 import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
 import { runBackgroundWorkNow } from "~/server/domains/work/repo/background-work-control";
 /**
@@ -22,12 +27,7 @@ import { runBackgroundWorkNow } from "~/server/domains/work/repo/background-work
  * offers it or when it addresses a field of the record itself.
  */
 import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";
-import { memberNeedsYouAdditional } from "~/server/domains/work/service/member-holds";
 import { readRecordGaps } from "~/server/domains/work/service/record-gaps";
-import {
-  readMemberAgentEmailRecords,
-  readMemberWorkRecords,
-} from "~/server/domains/work/service/work-queue-read";
 import { createAppError } from "~/server/errors/app-error";
 import { authoredFieldWriter } from "~/server/generic/machinery/repo/field-decisions";
 import { workRead } from "~/server/generic/work-queue/repo/work-read";
@@ -167,7 +167,7 @@ async function decideForRecord(
   db: Database,
   viewer: ActorContext,
   input: DecideInput,
-  memberPartyId?: Parameters<typeof readMemberWorkRecords>[1],
+  memberPartyId?: LedgerPartyId | null,
 ) {
   const group = input.decisions.filter(
     (decision) => decision.field === GROUP_ANSWER_FIELD,
@@ -192,26 +192,22 @@ async function decideForRecord(
     const answer = groupAnswer.parse(selected.value);
     const { householdWrite, needsYou } = await import("~/server/kernel/api");
     await householdWrite(db, async (tx) => {
-      const [record, page] = await Promise.all([
-        readMachinery(tx, viewer, input),
-        needsYou(tx, {
-          cluster: answer.groupKey,
-          selected: [{ entity: input.entity, shortcode: input.id }],
-          limit: 1,
-          memberPartyId,
-          additional:
-            input.entity === "email" && memberPartyId
-              ? await memberNeedsYouAdditional(
-                  tx,
-                  memberPartyId,
-                  (row) => row.entity === "email" && row.id === input.id,
-                )
-              : [],
-        }),
-      ]);
-      const offered = page.items
-        .flatMap((item) => item.actions)
-        .concat(record?.gaps.items.flatMap((gap) => gap.actions) ?? []);
+      const offered =
+        input.entity === "email"
+          ? ((await readEmailImportHold(tx, memberPartyId ?? null, input.id))
+              ?.actions ?? [])
+          : await Promise.all([
+              readMachinery(tx, viewer, input),
+              needsYou(tx, {
+                cluster: answer.groupKey,
+                selected: [{ entity: input.entity, shortcode: input.id }],
+                limit: 1,
+                memberPartyId,
+              }),
+            ]).then(([record, page]) => [
+              ...page.items.flatMap((item) => item.actions),
+              ...(record?.gaps.items.flatMap((gap) => gap.actions) ?? []),
+            ]);
       if (
         !offered.some(
           (action) =>
@@ -378,7 +374,7 @@ const CLUSTER_PAGE = 50;
 async function decidePurchaser(
   db: Database,
   viewer: ActorContext,
-  memberPartyId: Parameters<typeof readMemberWorkRecords>[1],
+  memberPartyId: LedgerPartyId | null,
   input: DecideInput,
 ) {
   const selected = input.decisions[0];
@@ -390,20 +386,10 @@ async function decidePurchaser(
   const subject = selected.subject;
   const kernel = await import("~/server/kernel/api");
   const decisions = await kernel.householdWrite(db, async (tx) => {
-    const current = (
-      await memberNeedsYouAdditional(
-        tx,
-        memberPartyId,
-        (row) => row.entity === input.entity && row.id === input.id,
-      )
-    ).find(
-      (row) =>
-        row.entity === input.entity &&
-        row.shortcode === input.id &&
-        row.firstGap === input.basis?.input,
-    );
+    const current = await readEmailImportHold(tx, memberPartyId, input.id);
     if (
       !current ||
+      current.input !== input.basis?.input ||
       !isEqual(current.actions ?? [], input.basis?.actions) ||
       current.since !== input.basis?.since ||
       !current.actions?.some(
@@ -434,7 +420,7 @@ async function decidePurchaser(
 async function decideEmailPurchaseLink(
   db: Database,
   viewer: ActorContext,
-  memberPartyId: Parameters<typeof readMemberWorkRecords>[1],
+  memberPartyId: LedgerPartyId | null,
   input: DecideInput,
 ) {
   const selected = input.decisions[0];
@@ -443,20 +429,10 @@ async function decideEmailPurchaseLink(
       "HOUSEHOLD_MEMBER_REQUIRED",
       "A household member must choose whether this Email links to the Purchase or is distinct.",
     );
-  const current = (
-    await memberNeedsYouAdditional(
-      db,
-      memberPartyId,
-      (row) => row.entity === input.entity && row.id === input.id,
-    )
-  ).find(
-    (row) =>
-      row.entity === input.entity &&
-      row.shortcode === input.id &&
-      row.firstGap === input.basis?.input,
-  );
+  const current = await readEmailImportHold(db, memberPartyId, input.id);
   if (
     !current ||
+    current.input !== input.basis.input ||
     current.since !== input.basis.since ||
     !isEqual(current.actions, input.basis.actions) ||
     !current.actions?.some(
@@ -494,7 +470,7 @@ async function decideEmailPurchaseLink(
 async function decideCluster(
   db: Database,
   viewer: ActorContext,
-  memberPartyId: Parameters<typeof readMemberWorkRecords>[1],
+  memberPartyId: LedgerPartyId | null,
   input: z.output<typeof machineryContract.ops.decideCluster.input>,
 ) {
   requireMemberControl(viewer);
@@ -524,12 +500,7 @@ async function decideCluster(
         entity,
         shortcode: id,
       })),
-      additional: await memberNeedsYouAdditional(tx, memberPartyId, (row) =>
-        input.selected.some(
-          (selected) =>
-            selected.entity === row.entity && selected.id === row.id,
-        ),
-      ),
+      memberPartyId,
     });
     const selected = input.selected.map((row) => {
       const current = page.items.find(
@@ -603,33 +574,11 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
     workRead(context.db, async () => {
       const kernel = await import("~/server/kernel/api");
       const memberPartyId = (await context.currentParty())?.id ?? null;
-      return kernel.needsYou(context.db, {
+      const page = await kernel.needsYou(context.db, {
         ...input,
         memberPartyId,
-        additional:
-          input.actor === "agent"
-            ? (
-                await readMemberAgentEmailRecords(context.db, memberPartyId)
-              ).flatMap(({ entity, id, reason, since }) =>
-                since
-                  ? [
-                      {
-                        entity,
-                        shortcode: id,
-                        firstGap: reason,
-                        since,
-                        reconciler: "email:import-gap",
-                        gapKind: "decision" as const,
-                        workClass: "agent_work" as const,
-                        holdKind: null,
-                      },
-                    ]
-                  : [],
-              )
-            : input.actor === "evidence"
-              ? []
-              : await memberNeedsYouAdditional(context.db, memberPartyId),
       });
+      return hydrateEmailImportHolds(context.db, memberPartyId, page);
     }),
   gaps: (context, input) =>
     workRead<Awaited<ReturnType<typeof readRecordGaps>>>(

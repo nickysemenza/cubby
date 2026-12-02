@@ -830,32 +830,12 @@ export const readMemberWorkRecordsWith = (
   db: Database,
   composition: WorkQueueComposition,
   memberPartyId: LedgerPartyId | null,
-  typedEmailOnly = false,
 ): Promise<MemberWorkRecord[]> =>
   queryWorkQueue(
     db,
     composition,
     {
-      input: typedEmailOnly
-        ? { view: "human", entity: ["email"], reason: ["email:import-gap"] }
-        : { view: "human" },
-      memberPartyId,
-      memberOnly: true,
-    },
-    "member-records",
-  );
-
-/** Member-visible Email import research, using the same source and fence as Work. */
-export const readMemberAgentEmailRecordsWith = (
-  db: Database,
-  composition: WorkQueueComposition,
-  memberPartyId: LedgerPartyId | null,
-): Promise<MemberWorkRecord[]> =>
-  queryWorkQueue(
-    db,
-    composition,
-    {
-      input: { view: "agent", entity: ["email"], reason: ["email:import-gap"] },
+      input: { view: "human" },
       memberPartyId,
       memberOnly: true,
     },
