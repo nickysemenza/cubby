@@ -7,6 +7,7 @@ import {
   type RunId,
 } from "@cubby/schemas/identifiers";
 import { parseEntityId } from "@cubby/schemas/identifiers";
+import { expectedPaidOffer } from "@cubby/schemas/mail-import-settings";
 import {
   mailboxDiscoveryInput,
   mergeMailboxQueries,
@@ -428,7 +429,7 @@ async function fundingPausedDiscovery(
   status: "paused_auth" | "running",
 ) {
   const [row] = await getDb(db)
-    .select({ id: runTable.id })
+    .select({ id: runTable.id, dispatchError: runTable.dispatchError })
     .from(runTable)
     .where(
       and(
@@ -503,7 +504,10 @@ export async function startMailDiscovery(
       }
       const waiting = await fundingPausedDiscovery(db, target, "paused_auth");
       if (waiting) {
-        if (!options.paidGrant) {
+        if (
+          !options.paidGrant ||
+          expectedPaidOffer.safeParse(waiting.dispatchError).success
+        ) {
           return 0;
         }
         await grantDiscovery(db, waiting.id);
@@ -743,6 +747,9 @@ export async function saveMailDiscoveryBatch(
       runId: claimed.row.id,
       triage: ports.triage,
       relevance: ports.relevance,
+      settleClassifiedLink: (
+        await import("~/server/domains/purchase-import/operations/mail-import-claim")
+      ).settleClassifiedMailLink,
       storage: ports.storage,
     });
     if (!(await discoveryStillClaimed(db, params))) return { kind: "stopped" };
@@ -850,7 +857,7 @@ export async function saveMailDiscoveryBatch(
       if (current.pagesDone !== index) return { kind: "stopped" as const };
       const batchProgress = {
         ...current,
-        saved: current.saved + ingested.orderMailIds.length,
+        saved: current.saved + ingested.saved.length,
         deleted: current.deleted + ingested.deleted.length,
         excluded: current.excluded + ingested.excluded.length,
         unrelated: current.unrelated + ingested.unrelated.length,
@@ -924,7 +931,7 @@ export async function saveMailDiscoveryBatch(
         generation: `job:${params.attempt}`,
         sequence: index + 1,
         phase: "page_saved",
-        detail: `Processed Gmail page ${index + 1}; ${ingested.orderMailIds.length} sources retained, ${ingested.unrelated.length} unrelated messages`,
+        detail: `Processed Gmail page ${index + 1}; ${ingested.saved.length} sources retained, ${ingested.unrelated.length} unrelated messages`,
       });
       return { kind: "done" as const };
     });

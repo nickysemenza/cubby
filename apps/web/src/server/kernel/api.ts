@@ -44,6 +44,7 @@ import type {
   ScopeRef,
 } from "./define";
 import type { ApprovalOutcome } from "./drift";
+import { askEnvelope, inputHashOf } from "./envelope";
 import type { MergeVerdict } from "./identity";
 import { productionKernel } from "./kernel";
 import type { MachineryListRow } from "./projection";
@@ -309,6 +310,11 @@ export async function machinery(
 }
 
 /** A producer call through its Ask: the committed Answer, or one call under the kernel's claims. */
+/** The identity used for bounded transport admission and exact Answer reuse. */
+export function askInputHash<I, O>(kind: AskKind<I, O>, input: I) {
+  return inputHashOf(askEnvelope(kind, input));
+}
+
 export async function withAsk<I, O>(
   db: Database,
   kind: AskKind<I, O>,

@@ -3,11 +3,19 @@ import {
   runEntityId,
   type RunId,
 } from "@cubby/schemas/identifiers";
+import { providerFor } from "@cubby/shared/ai/models";
 import pMap from "p-map";
 import { z } from "zod";
 
 import { nextMailCheck } from "~/lib/household-date";
-import { readAiFundingStatus } from "~/server/ai/funding";
+import { assertAiBudget, readAiBudget } from "~/server/ai/budget";
+import { aiBudgetWindow } from "~/server/ai/budget-window";
+import {
+  AUTOMATIC_PAID_RETRY_LIMIT_CENTS,
+  readOpenAiCreditRefusal,
+  readPaidAllowance,
+} from "~/server/ai/funding";
+import { quoteAiChatRequestUsd } from "~/server/ai/pricing";
 import { runStructuredFeature } from "~/server/ai/run-feature";
 import type { Database } from "~/server/db";
 import { originalChecksum } from "~/server/domains/purchase-import/repo/gmail/checksum";
@@ -21,9 +29,25 @@ import {
   type GmailMessage,
   type GmailNormalizedMessage,
 } from "~/server/domains/purchase-import/repo/gmail/types";
-import { gmailOriginalComplete } from "~/server/domains/purchase-import/service/gmail/triage";
-import { defineAsk, withAsk, type AskWaiters } from "~/server/kernel/api";
+import {
+  gmailOriginalComplete,
+  unreadableMailImages,
+} from "~/server/domains/purchase-import/service/gmail/triage";
+import {
+  authorizeMailClassificationBatch,
+  consumeMailClassificationTicket,
+  hasMailClassificationTicket,
+} from "~/server/domains/run/repo/paid-send";
+import {
+  askInputHash,
+  defineAsk,
+  readAskAnswer,
+  withAsk,
+  type AskWaiters,
+} from "~/server/kernel/api";
 import { WorkDeferredError } from "~/server/kernel/work-errors";
+import { wasm } from "~/server/wasm";
+import { assertWorkflowEffect } from "~/server/workflows/runs/execution";
 
 import {
   decideUncertainMail,
@@ -63,16 +87,47 @@ export function uncertainMailBody(
   raw: GmailMessage,
   original: GmailNormalizedMessage,
 ): string | null {
-  const body = original.mail.bodyText;
+  if (original.attachments.length || !gmailOriginalComplete(raw, original))
+    return null;
+  const plain = original.mail.bodyText ?? "";
+  const markup = original.mail.bodyHtml;
+  // The renderer must read the entire source before we can trust a negative.
+  if (markup && Buffer.byteLength(markup) > 200_000) return null;
+  const html = markup ? wasm.compact_email_html(markup) : null;
   if (
-    !body?.trim() ||
-    original.mail.bodyHtml ||
-    original.attachments.length ||
-    Buffer.byteLength(body) > 24_000 ||
-    !gmailOriginalComplete(raw, original)
+    html &&
+    (html.truncated ||
+      html.cues_omitted ||
+      html.cue_links_omitted ||
+      html.links.some((link) => link.cue) ||
+      html.cue_images_omitted ||
+      html.images.some((image) => image.cue) ||
+      html.tracking_image_labels.length ||
+      unreadableMailImages(html, plain))
   )
     return null;
-  return body;
+  const rendered = html
+    ? [html.preheader, html.text, ...html.structured_data]
+        .filter(Boolean)
+        .join("\n")
+    : "";
+  const body = [
+    ...new Set([plain, rendered].filter((part) => part.trim())),
+  ].join("\n\n");
+  return body && Buffer.byteLength(body) <= 24_000 ? body : null;
+}
+
+const missingPrice =
+  "Waiting for a verified price for the mail classification batch.";
+
+const classificationQuote = () =>
+  quoteAiChatRequestUsd({
+    model: uncertainMailFeature.model,
+    provider: providerFor(uncertainMailFeature.model),
+  });
+
+function classificationWait(message: string) {
+  return new WorkDeferredError(message, nextMailCheck(), "ai_funding_window");
 }
 
 export const uncertainMailAsk = defineAsk({
@@ -83,17 +138,23 @@ export const uncertainMailAsk = defineAsk({
   policy: { tier: uncertainMailFeature.tier, outputRevision: "offsets.v1" },
   input: askInput,
   output: retainedMailDecision,
-  includedRoute: () => "openai_credit",
   claimLimit: { partition: "uncertain-mail", slots: 4 },
-  async admit(db) {
-    if (!(await readAiFundingStatus(db)).openaiCredit.availability.usable)
-      throw new WorkDeferredError(
-        "Waiting for OpenAI credit for uncertain mail classification",
-        nextMailCheck(),
-        "ai_funding_window",
-      );
+  async admitRoute(db, _input, { runId, inputHash }) {
+    if (!(await readOpenAiCreditRefusal())) return "openai_credit";
+    if (
+      runId &&
+      (await hasMailClassificationTicket(
+        db,
+        runEntityId.parse(runId),
+        inputHash,
+      ))
+    )
+      return null;
+    throw classificationWait(
+      "Waiting for funding for the mail classification batch.",
+    );
   },
-  async produce({ owner, message }, { db, runId }) {
+  async produce({ owner, message }, { db, runId, ask, includedRoute, signal }) {
     if (!runId) return { output: changed };
     await gmailExecutionPolicy(db, runId, owner);
     const identity = { ...owner, messageId: message.messageId };
@@ -143,7 +204,48 @@ export const uncertainMailAsk = defineAsk({
           runId: runEntityId.parse(runId),
           ownAsk: true,
           applicationCache: false,
-          funding: "openai_credit",
+          funding: includedRoute === "openai_credit" ? "openai_credit" : "paid",
+          beforePaidRequest: async (request) => {
+            signal.throwIfAborted();
+            if (includedRoute !== null)
+              throw classificationWait(
+                "Waiting for OpenAI credit for uncertain mail classification.",
+              );
+            const quote = await classificationQuote();
+            if (!quote) throw classificationWait(missingPrice);
+            const query = z
+              .object({ model: z.literal(quote.model) })
+              .safeParse(await request.query());
+            if (
+              !query.success ||
+              !(await consumeMailClassificationTicket(
+                db,
+                runEntityId.parse(runId),
+                ask.inputHash,
+                quote,
+                {
+                  fence: assertWorkflowEffect,
+                  async checkFunding(tx, allowance) {
+                    const matched =
+                      allowance &&
+                      aiBudgetWindow(
+                        new Date(allowance.approvedAt),
+                      ).start.getTime() === aiBudgetWindow().start.getTime()
+                        ? allowance.usd
+                        : 0;
+                    const inherited = await readPaidAllowance(
+                      tx,
+                      runEntityId.parse(runId),
+                    );
+                    await assertAiBudget(tx, Math.max(matched, inherited ?? 0));
+                  },
+                },
+              ))
+            )
+              throw classificationWait(
+                "Waiting for an unused authorisation for the mail classification batch.",
+              );
+          },
           entity: current
             ? { entityKind: "email", entityId: current.id }
             : null,
@@ -167,16 +269,40 @@ export function classifyUncertainMailFor(
     const mailbox = ownerSchema.parse(owner);
     const refs = batchRefs.parse(messageRefs);
     await gmailExecutionPolicy(db, waiters.runId, mailbox);
+    const questions = refs.map((message) => ({ owner: mailbox, message }));
+    const cached = await pMap(
+      questions,
+      (question) => readAskAnswer(db, uncertainMailAsk, question),
+      { concurrency: 4 },
+    );
+    const fresh = questions.filter((_, index) => cached[index] === undefined);
+    if (fresh.length && (await readOpenAiCreditRefusal())) {
+      const quote = await classificationQuote();
+      if (!quote) throw classificationWait(missingPrice);
+      const hashes = await Promise.all(
+        fresh.map((question) => askInputHash(uncertainMailAsk, question)),
+      );
+      const refusal = await authorizeMailClassificationBatch(
+        db,
+        waiters.runId,
+        hashes,
+        quote,
+        {
+          automaticLimitCents: AUTOMATIC_PAID_RETRY_LIMIT_CENTS,
+          fence: assertWorkflowEffect,
+          async hasFunding(tx, maxCostUsd) {
+            const budget = await readAiBudget(tx);
+            return maxCostUsd <= budget.paid.limitUsd - budget.paid.spentUsd;
+          },
+        },
+      );
+      if (refusal) throw classificationWait(refusal);
+    }
     return pMap(
-      refs,
-      async (message) => ({
-        ...message,
-        decision: await withAsk(
-          db,
-          uncertainMailAsk,
-          { owner: mailbox, message },
-          waiters,
-        ),
+      questions,
+      async (question) => ({
+        ...question.message,
+        decision: await withAsk(db, uncertainMailAsk, question, waiters),
       }),
       { concurrency: 4 },
     );

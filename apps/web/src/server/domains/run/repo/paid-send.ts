@@ -1,16 +1,22 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import type { RunId } from "@cubby/schemas/identifiers";
-import { paidSendOfferPrefix } from "@cubby/schemas/mail-import-settings";
+import {
+  expectedPaidOffer,
+  paidSendOfferPrefix,
+} from "@cubby/schemas/mail-import-settings";
 import { and, desc, eq, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import { formatCurrency } from "~/lib/number-format";
 import type { Database } from "~/server/db/database";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { run, runOperation } from "~/server/db/schema";
 import { findActivePurchaseAgentGrant } from "~/server/domains/run/repo/agent-auth";
 import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
+import { createAppError } from "~/server/errors/app-error";
 
+import { readAutomaticAiStop } from "./automatic-ai-stop";
 import { assertExecutableRun } from "./execution-context";
 import {
   completeOperation,
@@ -22,6 +28,17 @@ const offerState = z.object({
   message: z.string(),
   maxCostUsd: z.number().nonnegative(),
   approvedBy: z.string().nullable(),
+  batch: z
+    .object({
+      requests: z.array(z.string()),
+      remaining: z.array(z.string()),
+      maxCostPerRequestUsd: z.number().nonnegative(),
+      model: z.string(),
+      allowance: z
+        .object({ usd: z.number().positive(), approvedAt: z.iso.datetime() })
+        .optional(),
+    })
+    .optional(),
 });
 const offerKind = "paid_send_offer";
 
@@ -47,6 +64,7 @@ export async function approvePaidSend(
   actor: ActorContext,
   runId: RunId,
   message: string,
+  paidOverBudgetUsd?: number,
 ) {
   requireMemberControl(actor);
   const offer = await latestOffer(
@@ -66,7 +84,52 @@ export async function approvePaidSend(
   await setOperationResult(getDb(db), offer, {
     ...state,
     approvedBy: actor.agentId ?? actor.userId,
+    ...(state.batch && paidOverBudgetUsd !== undefined
+      ? {
+          batch: {
+            ...state.batch,
+            allowance: {
+              usd: paidOverBudgetUsd,
+              approvedAt: new Date().toISOString(),
+            },
+          },
+        }
+      : {}),
   });
+}
+
+/** A member confirms the exact offer the Run showed them, under the Run lock. */
+export async function confirmOfferedPrice(
+  db: Database,
+  runId: RunId,
+  dispatchError: string | null,
+  input: {
+    action: string;
+    expectedPaidOffer?: string;
+    paidOverBudgetUsd?: number;
+  },
+  actor: ActorContext,
+) {
+  if (
+    input.action === "run_now_paid" &&
+    (input.expectedPaidOffer ||
+      expectedPaidOffer.safeParse(dispatchError).success)
+  ) {
+    if (input.expectedPaidOffer !== dispatchError)
+      throw createAppError(
+        "RUN_CONTROL_REFUSED",
+        "Read the current paid offer and confirm its quoted price.",
+      );
+    await approvePaidSend(
+      db,
+      actor,
+      runId,
+      input.expectedPaidOffer!,
+      input.paidOverBudgetUsd,
+    );
+    return true;
+  }
+  return false;
 }
 
 /** Reserve one quoted physical send. A transport failure still consumes the approval. */
@@ -156,4 +219,179 @@ export async function reserveAgentPaidSend(
     return message;
   });
   if (refusal) throw new Error(refusal);
+}
+
+async function lockMailDiscovery(db: Database, runId: RunId) {
+  const [owner] = await getDb(db)
+    .select()
+    .from(run)
+    .where(eq(run.id, runId))
+    .for("no key update");
+  if (!owner || owner.purpose !== "mail_discovery" || owner.deletedAt)
+    throw new Error("The mail discovery Run is unavailable.");
+  return assertExecutableRun(owner);
+}
+
+type PaidAskQuote = { maxCostUsd: number; model: string };
+
+/** Record one price decision for a frozen batch. Each physical send spends one ticket. */
+export async function authorizeMailClassificationBatch(
+  db: Database,
+  runId: RunId,
+  requests: readonly string[],
+  quote: PaidAskQuote,
+  policy: {
+    automaticLimitCents: number;
+    fence(db: Database): Promise<void>;
+    hasFunding(db: Database, maxCostUsd: number): Promise<boolean>;
+  },
+) {
+  const hashes = [...new Set(requests)].sort();
+  if (!hashes.length || hashes.length > 32)
+    throw new Error("The paid classification batch is outside its size bound.");
+  return withTransactionDatabase(db, async (tx) => {
+    const owner = await lockMailDiscovery(tx, runId);
+    await policy.fence(tx);
+    const q = getDb(tx);
+    const offers = await q
+      .select({ result: runOperation.result })
+      .from(runOperation)
+      .where(
+        and(
+          eq(runOperation.runId, runId),
+          eq(runOperation.kind, offerKind),
+          sql`${runOperation.result} -> 'batch' -> 'requests' ?| ${textArrayParam(hashes)}`,
+        ),
+      );
+    const previous = offers.flatMap(({ result }) => {
+      const offer = offerState.safeParse(result).data;
+      return offer?.batch ? [{ state: offer, batch: offer.batch }] : [];
+    });
+    const covered = new Set(previous.flatMap(({ batch }) => batch.requests));
+    const remaining = hashes.filter((hash) => !covered.has(hash));
+    const pending = previous.find(({ state }) => !state.approvedBy)?.state
+      .message;
+    if (pending) {
+      await parkMailClassificationOffer(tx, runId, pending);
+      return pending;
+    }
+    if (
+      previous.some(
+        ({ batch }) =>
+          batch.model !== quote.model ||
+          batch.maxCostPerRequestUsd < quote.maxCostUsd,
+      )
+    )
+      return "Waiting for a current price for the mail classification batch.";
+    if (!remaining.length) return null;
+    if (await readAutomaticAiStop(tx))
+      return "Automatic mail classification is stopped.";
+    const cents = Math.ceil(quote.maxCostUsd * remaining.length * 100);
+    const maxCostUsd = cents / 100;
+    const automatic = cents < policy.automaticLimitCents;
+    if (automatic && !(await policy.hasFunding(tx, maxCostUsd)))
+      return "Waiting for funding for the mail classification batch.";
+    const operationId = crypto.randomUUID();
+    const price = formatCurrency(maxCostUsd);
+    const message = `${paidSendOfferPrefix}for ${remaining.length} mail classifications to ${quote.model} for up to ${price} on ${owner.shortcode}. Offer ${operationId}.`;
+    await insertOperation(q, {
+      runId,
+      operationId,
+      kind: offerKind,
+      inputFingerprint: JSON.stringify(remaining),
+      result: {
+        message,
+        maxCostUsd,
+        approvedBy: automatic ? "system" : null,
+        batch: {
+          requests: remaining,
+          remaining,
+          model: quote.model,
+          maxCostPerRequestUsd: quote.maxCostUsd,
+        },
+      },
+    });
+    if (automatic) return null;
+    await parkMailClassificationOffer(tx, runId, message);
+    return message;
+  });
+}
+
+async function parkMailClassificationOffer(
+  db: Database,
+  runId: RunId,
+  message: string,
+) {
+  await getDb(db)
+    .update(run)
+    .set({
+      status: "paused_auth",
+      failureCode: "execution_limit",
+      dispatchError: message,
+      updatedAt: new Date(),
+    })
+    .where(eq(run.id, runId));
+}
+
+async function findMailClassificationTicket(
+  db: Database,
+  runId: RunId,
+  hash: string,
+) {
+  const offer = await latestOffer(
+    db,
+    runId,
+    and(
+      eq(runOperation.state, "started"),
+      sql`${runOperation.result} ->> 'approvedBy' IS NOT NULL
+        AND ${runOperation.result} -> 'batch' -> 'remaining' ? ${hash}`,
+    )!,
+  );
+  const state = offerState.safeParse(offer?.result).data;
+  return offer && state?.batch ? { offer, state, batch: state.batch } : null;
+}
+
+export async function hasMailClassificationTicket(
+  db: Database,
+  runId: RunId,
+  hash: string,
+) {
+  return (await findMailClassificationTicket(db, runId, hash)) !== null;
+}
+
+/** Commit the ticket before transmission. An unknown provider outcome spends it too. */
+export async function consumeMailClassificationTicket(
+  db: Database,
+  runId: RunId,
+  hash: string,
+  quote: PaidAskQuote,
+  policy: {
+    fence(db: Database): Promise<void>;
+    checkFunding(
+      db: Database,
+      allowance: { usd: number; approvedAt: string } | undefined,
+    ): Promise<void>;
+  },
+) {
+  return withTransactionDatabase(db, async (tx) => {
+    await lockMailDiscovery(tx, runId);
+    await policy.fence(tx);
+    const ticket = await findMailClassificationTicket(tx, runId, hash);
+    if (
+      !ticket ||
+      ticket.batch.model !== quote.model ||
+      ticket.batch.maxCostPerRequestUsd < quote.maxCostUsd ||
+      (ticket.state.approvedBy === "system" && (await readAutomaticAiStop(tx)))
+    )
+      return false;
+    await policy.checkFunding(tx, ticket.batch.allowance);
+    const remaining = ticket.batch.remaining.filter(
+      (request) => request !== hash,
+    );
+    const state = { ...ticket.state, batch: { ...ticket.batch, remaining } };
+    const q = getDb(tx);
+    if (remaining.length) await setOperationResult(q, ticket.offer, state);
+    else await completeOperation(q, ticket.offer, state);
+    return true;
+  });
 }

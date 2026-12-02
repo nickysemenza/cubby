@@ -73,6 +73,7 @@ it.each(offsets)(
       applicationCache: false,
     };
     const counts = new Map<string, number>();
+    const wrongLabels: string[] = [];
     let triageCalls = 0;
     const triageUsage: {
       model: SupportedDecisionModel;
@@ -145,6 +146,12 @@ it.each(offsets)(
               : "unsupported",
         ].join(":");
         counts.set(key, (counts.get(key) ?? 0) + 1);
+        if (
+          oldLabel === expected &&
+          result?.disposition === "classified" &&
+          newLabel !== expected
+        )
+          wrongLabels.push(key);
         console.info(
           JSON.stringify({
             offset,
@@ -184,6 +191,7 @@ it.each(offsets)(
         ),
       }),
     );
+    expect(wrongLabels).toEqual([]);
   },
   120_000,
 );

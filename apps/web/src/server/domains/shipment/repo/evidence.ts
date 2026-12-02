@@ -83,11 +83,13 @@ export async function recordShipmentEvidence(
   db: Database,
   raw: RecordShipmentEvidenceInput,
   actor: ActorContext,
+  authority?: "discovery",
 ) {
   return writeShipmentEvidence(
     db,
     recordShipmentEvidenceInput.parse(raw),
     actor,
+    authority,
   );
 }
 
@@ -104,10 +106,11 @@ async function writeShipmentEvidence(
   db: Database,
   input: ShipmentWriterInput,
   actor: ActorContext,
+  authority?: "discovery",
 ) {
   return withTransactionDatabase(db, async (tdb) => {
     await lockShipmentWrites(tdb);
-    const source = await loadSourceCapture(tdb, input, actor);
+    const source = await loadSourceCapture(tdb, input, actor, authority);
     const capture = await applySourceCapture(tdb, source);
     const { sourceKey, ownerId, notificationDate } = source;
     validateNotificationDates({

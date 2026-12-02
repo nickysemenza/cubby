@@ -13,6 +13,7 @@ import {
   type MailboxClassification,
   type MailboxClassificationDecision,
 } from "@cubby/schemas/mailbox-research";
+import type { z } from "zod";
 
 import { findErrorCause } from "~/lib/error-diagnostics";
 import {
@@ -578,7 +579,11 @@ function recordUnsavedOutcome(
 }
 
 type GmailAcquisitionOutcome =
-  | { kind: "saved"; orderMailId: string; classificationException?: true }
+  | {
+      kind: "saved";
+      orderMailId: string;
+      classified?: { checksum: string; literalOrderIds: string[] };
+    }
   | { kind: "restored"; orderMailId: string }
   | { kind: "kept"; reason: ReclassifyKeptReason }
   | {
@@ -833,6 +838,7 @@ async function acquireEligible(
     else if (call.operation === "mailbox-relevance") relevanceCall = call;
   });
   const transientAttachments = new Map<string, string>();
+  const literalOrderIds: string[] = [];
   const classification = await withAiInputs(
     preparingAiInputs(),
     () =>
@@ -861,23 +867,29 @@ async function acquireEligible(
                     stage: "rule",
                     reason: rule,
                   };
-                if (!uncertainMailBody(message, normalized))
+                const body = uncertainMailBody(message, normalized);
+                if (!body)
                   return {
                     classification: "uncertain",
                     stage: "rule",
                     reason:
-                      "The classifier needs a complete plain-text original",
+                      "The classifier needs complete readable evidence from the original",
                   };
                 const answer = await classifyOriginal({
                   messageId: identity.messageId,
                   checksum,
                 });
-                if (answer.disposition === "classified")
+                if (answer.disposition === "classified") {
+                  if (answer.relevance === "related")
+                    for (const span of answer.evidence)
+                      if (span.kind === "order_id" && span.end <= body.length)
+                        literalOrderIds.push(body.slice(span.start, span.end));
                   return {
                     classification: answer.relevance,
                     stage: "model",
                     reason: `Isolated classification: ${answer.kind}`,
                   };
+                }
                 return {
                   classification: "uncertain",
                   stage: "model",
@@ -1116,10 +1128,9 @@ async function acquireEligible(
         return {
           kind: "saved",
           orderMailId,
-          ...(classifyOriginal &&
-            decision.classification === "uncertain" && {
-              classificationException: true as const,
-            }),
+          ...(classifyOriginal && {
+            classified: { checksum, literalOrderIds },
+          }),
         };
       },
     )) ?? { kind: "skipped" };
@@ -1205,6 +1216,16 @@ export async function ingestGmailMessages(
     }) => Promise<MailboxClassificationDecision | null>;
     relevance?: MailRelevance;
     candidateChoice?: EmailCandidateChoice;
+    settleClassifiedLink?: (
+      db: Database,
+      input: {
+        runId: RunId;
+        ledgerPartyId: z.output<typeof ledgerPartyId>;
+        orderMailId: string;
+        checksum: string;
+        literalOrderIds: readonly string[];
+      },
+    ) => Promise<boolean>;
     onCandidatePreview?: (
       value: NonNullable<Awaited<ReturnType<typeof relatedEmailPreview>>>,
     ) => Promise<void>;
@@ -1345,12 +1366,19 @@ export async function ingestGmailMessages(
         outcome.saved.push(messageId);
         outcome.orderMailIds.push(result.orderMailId);
       } else if (result.kind === "saved") {
-        const preview = await relatedEmailPreview(
-          db,
-          input,
-          messageId,
-          executionPolicy,
-        );
+        const settled =
+          result.classified && input.runId && executionPolicy === "import"
+            ? await input.settleClassifiedLink?.(db, {
+                ...result.classified,
+                runId: input.runId,
+                ledgerPartyId: ledgerPartyId.parse(input.ledgerPartyId),
+                orderMailId: result.orderMailId,
+              })
+            : false;
+        const preview =
+          result.classified || settled
+            ? null
+            : await relatedEmailPreview(db, input, messageId, executionPolicy);
         if (
           !(await deferClassificationRefresh(
             db,
@@ -1359,9 +1387,11 @@ export async function ingestGmailMessages(
           ))
         ) {
           outcome.saved.push(messageId);
-          outcome.orderMailIds.push(result.orderMailId);
-          if (result.classificationException)
-            outcome.exceptionOrderMailIds.push(result.orderMailId);
+          if (!settled) {
+            outcome.orderMailIds.push(result.orderMailId);
+            if (result.classified)
+              outcome.exceptionOrderMailIds.push(result.orderMailId);
+          }
           if (preview) outcome.candidatePreviews.push(preview);
         }
       } else recordUnsavedOutcome(outcome, messageId, result);

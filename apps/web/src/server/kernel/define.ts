@@ -138,6 +138,7 @@ export type ProduceContext = {
   ask: { id: string; inputHash: string; promptVersion?: string };
   runId: string | null;
   attributedRunId: string | null;
+  includedRoute?: IncludedAskRoute | null;
 };
 
 /**
@@ -202,6 +203,12 @@ export type AskKind<I = unknown, O = unknown> = ClaimedProducer<I> & {
     db: Database,
     context: { runId: string | null; askId: string; background: boolean },
   ): Promise<void>;
+  /** Select the transport after checking a fresh, bounded admission. */
+  admitRoute?(
+    db: Database,
+    input: I,
+    context: { runId: string | null; inputHash: string },
+  ): Promise<IncludedAskRoute | null>;
   /** Places the call; reads only its declared input. */
   produce?(input: I, context: ProduceContext): Promise<Produced<O>>;
   /** Estimated cost of one call, for drift proposals. */
@@ -221,6 +228,7 @@ export function defineAsk<I, O>(
     hosted?: boolean;
     includedRoute?: AskKind<I, O>["includedRoute"];
     label?: string;
+    admitRoute?: AskKind<I, O>["admitRoute"];
     retryUsageFeature?: AskKind<I, O>["retryUsageFeature"];
     admit?(
       db: Database,

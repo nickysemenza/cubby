@@ -41,11 +41,16 @@ import {
   orderMail,
   orderMailAttachment,
   run,
+  runOperation,
   vendor,
 } from "~/server/db/schema";
 import { readRetainedMail } from "~/server/domains/mail/repo/retained-mail";
 import { setMailImport } from "~/server/domains/purchase-import/repo/mail-import-settings";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
+import {
+  authorizeMailClassificationBatch,
+  consumeMailClassificationTicket,
+} from "~/server/domains/run/repo/paid-send";
 import { readRunPass } from "~/server/domains/run/repo/run-execution";
 import { machineryHandlers } from "~/server/domains/work/operations/machinery.server";
 import { systemPrincipal } from "~/server/http/authenticate";
@@ -182,6 +187,107 @@ describe("scheduled Gmail discovery", () => {
     },
     research: async () => [],
   });
+  it("receipts one first-send quote for the mailbox batch and spends each ticket at most once", async () => {
+    const { params } = await seed();
+    const { id, shortcode } = await readRun(params.runId);
+    const policy = {
+      automaticLimitCents: 100,
+      fence: async () => undefined,
+      hasFunding: async () => true,
+      checkFunding: vi.fn(async () => undefined),
+    };
+    const cheap = { model: "gpt-test", maxCostUsd: 0.4 };
+    const hashes = ["synthetic-one", "synthetic-two"];
+    expect(
+      await authorizeMailClassificationBatch(ctx.db, id, hashes, cheap, policy),
+    ).toBeNull();
+    expect(
+      await authorizeMailClassificationBatch(
+        ctx.db,
+        id,
+        [hashes[1]!],
+        cheap,
+        policy,
+      ),
+    ).toBeNull();
+    expect(
+      await consumeMailClassificationTicket(
+        ctx.db,
+        id,
+        hashes[0]!,
+        cheap,
+        policy,
+      ),
+    ).toBe(true);
+    expect(
+      await consumeMailClassificationTicket(
+        ctx.db,
+        id,
+        hashes[0]!,
+        cheap,
+        policy,
+      ),
+    ).toBe(false);
+    expect(
+      await consumeMailClassificationTicket(
+        ctx.db,
+        id,
+        hashes[1]!,
+        { ...cheap, maxCostUsd: 0.41 },
+        policy,
+      ),
+    ).toBe(false);
+    expect(
+      await consumeMailClassificationTicket(
+        ctx.db,
+        id,
+        hashes[1]!,
+        cheap,
+        policy,
+      ),
+    ).toBe(true);
+    expect(
+      await authorizeMailClassificationBatch(ctx.db, id, hashes, cheap, policy),
+    ).toBeNull();
+    const quote = { model: "gpt-test", maxCostUsd: 1.2 };
+    const ask = "synthetic-priced";
+    const offer = await authorizeMailClassificationBatch(
+      ctx.db,
+      id,
+      [ask],
+      quote,
+      policy,
+    );
+    expect(offer).toContain("$1.20");
+    if (!offer) throw new Error("Expected a synthetic paid offer");
+    const approve = (expectedPaidOffer?: string) =>
+      controlWorkflowRun(
+        ctx.db,
+        ctx.actor,
+        {
+          runPublicId: shortcode,
+          action: "run_now_paid",
+          expectedPaidOffer,
+        },
+        "mail_discovery",
+      );
+    await expect(approve()).rejects.toThrow("confirm its quoted price");
+    await approve(offer);
+    expect(
+      await consumeMailClassificationTicket(ctx.db, id, ask, quote, policy),
+    ).toBe(true);
+    expect(
+      await consumeMailClassificationTicket(ctx.db, id, ask, quote, policy),
+    ).toBe(false);
+    expect(
+      await getDb(ctx.db)
+        .select()
+        .from(runOperation)
+        .where(eq(runOperation.runId, id)),
+    ).toHaveLength(2);
+    expect(policy.checkFunding).toHaveBeenCalledTimes(3);
+  });
+
   it("classifies one mailbox in waves and coalesces classifier exceptions", async () => {
     const state = await seed();
     const sources = Array.from({ length: 9 }, (_, index) => ({
