@@ -166,7 +166,11 @@ export async function markDirty(
         "admittedAt" = coalesce("ScopeDirty"."admittedAt", excluded."admittedAt"),
         attempts = 0,
         "lastError" = NULL,
-        "availableAt" = LEAST("ScopeDirty"."availableAt", now()),
+        "availableAt" = CASE WHEN "ScopeDirty"."scopeKind" IN ('bankEvent', 'purchaseEvent')
+          AND starts_with("ScopeDirty"."scopeKey", 'work:')
+          AND "ScopeDirty"."claimToken" = 'ffffffff-ffff-4fff-bfff-ffffffffffff'::uuid
+          AND "ScopeDirty"."claimDeadline" IS NULL THEN "ScopeDirty"."availableAt"
+          ELSE LEAST("ScopeDirty"."availableAt", now()) END,
         "waitCause" = NULL,
         "updatedAt" = now()
       RETURNING "admittedAt" IS NULL AS routine

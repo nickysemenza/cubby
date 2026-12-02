@@ -118,27 +118,29 @@ function discoverBankProblems(keys: readonly string[]) {
   const observed = idsFor(keys, observedReferencePrefix);
   if (!ids.length && !aliases.length && !observed.length) return null;
   return sql`
+    WITH affected_refs AS MATERIALIZED (
+      -- includes-deleted: alias removal wakes the prior publication.
+      SELECT a.source, a.value FROM "FinancialEvidenceAlias" a
+      WHERE a.kind = 'transaction_ref' AND
+        (a."historicalTransactionId" = ANY(${uuidArrayParam(transactions)}) OR a.id = ANY(${uuidArrayParam(aliases)}))
+      ${
+        observed.length
+          ? sql`UNION SELECT keys.pair::jsonb->>0, keys.pair::jsonb->>1
+              FROM unnest(${textArrayParam(observed)}) keys(pair)`
+          : sql``
+      }
+    )
     SELECT ${allocationPrefix} || ids.id::text AS key FROM unnest(${uuidArrayParam(ids)}) ids(id)
     LEFT JOIN "FinancialTransaction" ft ON ft.id = ids.id AND ${notDeleted("ft")}
     WHERE (ft.id IS NOT NULL AND ${allocationIntegrityDefectSql("ft")})
       OR EXISTS (SELECT 1 FROM "ScopeState" s WHERE s."scopeKind" = 'bankEvent'
         AND s."scopeKey" = ${allocationPrefix} || ids.id::text AND s.gaps <> '[]'::jsonb)
     UNION
-    SELECT ${transactionRefScope(sql`a.source`, sql`a.value`)} AS key
-    FROM "FinancialEvidenceAlias" a
-    WHERE (a."historicalTransactionId" = ANY(${uuidArrayParam(transactions)}) OR a.id = ANY(${uuidArrayParam(aliases)}))
-      -- includes-deleted: alias removal wakes the prior publication.
-      AND EXISTS (SELECT 1 FROM "FinancialEvidenceAlias" candidate
-        WHERE candidate.source = a.source AND candidate.value = a.value AND candidate.kind = 'transaction_ref')
-    ${
-      observed.length
-        ? sql`UNION
-      SELECT ${transactionRefScope(sql`a.source`, sql`a.value`)} AS key
-      FROM unnest(${textArrayParam(observed)}) keys(pair)
-      JOIN "FinancialEvidenceAlias" a ON a.source = keys.pair::jsonb->>0 AND a.value = keys.pair::jsonb->>1
-        AND a.kind = 'transaction_ref' AND ${notDeleted("a")}`
-        : sql``
-    }`;
+    SELECT ref.key FROM affected_refs affected
+    CROSS JOIN LATERAL (SELECT ${transactionRefScope(sql`affected.source`, sql`affected.value`)} AS key) ref
+    WHERE EXISTS (SELECT 1 FROM "ScopeState" s
+      WHERE s."scopeKind" = 'bankEvent' AND s."scopeKey" = ref.key AND s.gaps <> '[]'::jsonb)
+      OR EXISTS (SELECT 1 FROM (${transactionRefClaimants(sql`affected.source`, sql`affected.value`)}) claim OFFSET 1)`;
 }
 
 type RefProblem = {

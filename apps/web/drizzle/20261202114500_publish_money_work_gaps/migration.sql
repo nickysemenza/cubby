@@ -1,4 +1,6 @@
-LOCK TABLE "Expense", "FinancialEvidenceAlias", "FinancialTransaction", "FinancialTransactionAllocation", "Product", "Purchase", "QualitySnapshot", "ScopeDirty", "ScopeState" IN ACCESS EXCLUSIVE MODE;
+LOCK TABLE "Expense", "FinancialEvidenceAlias", "FinancialTransaction", "FinancialTransactionAllocation", "Product", "Purchase", "QualitySnapshot" IN SHARE MODE;
+--> statement-breakpoint
+LOCK TABLE "ScopeDirty", "ScopeState" IN ACCESS EXCLUSIVE MODE;
 --> statement-breakpoint
 -- Existing work only. The new keys cannot own any financial records.
 WITH quality_gaps AS (
@@ -6,7 +8,7 @@ WITH quality_gaps AS (
     CASE check_name WHEN 'paperwork_mismatch' THEN 'purchasesNotReconciling'
       ELSE 'purchaseFinancialSettlementMismatches' END AS cohort,
     CASE check_name WHEN 'paperwork_mismatch' THEN 'Review the difference between stated order total and Expense lines.'
-      ELSE 'Review why recorded settlement amounts differ from incurred Expenses.' END AS input,
+      ELSE 'Compare the incurred Expense lines with the posted transactions and their allocations to find the settlement difference.' END AS input,
     q."computedAt" AS since, '[]'::jsonb AS related,
     CASE WHEN check_name = 'settlement_mismatch' THEN
       ((posting.day + CASE extract(isodow FROM posting.day) WHEN 4 THEN 4 WHEN 5 THEN 4 WHEN 6 THEN 3 ELSE 2 END + 1)::timestamp
@@ -71,20 +73,25 @@ WITH quality_gaps AS (
   UNION ALL SELECT * FROM duplicates
 ), scopes AS (
   SELECT kind, key, version, jsonb_agg(jsonb_build_object(
-    'kind', CASE WHEN until IS NULL THEN 'decision' ELSE 'time' END,
-    'actor', CASE WHEN until IS NULL THEN 'agent' ELSE 'time' END,
-    'workClass', CASE WHEN until > now() THEN 'evidence_wait' ELSE 'agent_work' END,
-    'input', CASE WHEN until > now() THEN 'the posted statement for the Purchase settlement amounts' ELSE input END, 'cohort', cohort,
+    'kind', CASE WHEN until > now() THEN 'time' ELSE 'decision' END,
+    'actor', CASE WHEN until > now() THEN 'time' ELSE 'agent' END,
+    'input', CASE WHEN until > now() THEN 'the posted statement confirming the Purchase settlement amounts by ' || (until AT TIME ZONE 'America/Los_Angeles')::date::text ELSE input END, 'cohort', cohort,
     'since', to_char(since, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
-    'until', to_char(until AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+    'until', CASE WHEN until > now() THEN to_char(until AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') END,
     'actions', '[]'::jsonb, 'inputHash', NULL
   ) || CASE WHEN related <> '[]'::jsonb THEN jsonb_build_object('relatedSubjects', related) ELSE '{}'::jsonb END
-  ORDER BY cohort) AS gaps
+  ORDER BY (cohort <> 'purchasesNotReconciling'), cohort) AS gaps
   FROM gaps GROUP BY kind, key, version
+), seeded AS (
+  INSERT INTO "ScopeState" ("scopeKind", "scopeKey", version, rules, stage, "nextActor", "firstGap", gaps, "reconciledAt")
+  SELECT kind, key, version, 'work-cutover', 'waiting', gaps->0->>'actor', gaps->0->>'input', gaps, now()
+  FROM scopes ORDER BY kind, key
+  ON CONFLICT ("scopeKind", "scopeKey") DO NOTHING
+  RETURNING "scopeKind", "scopeKey"
 )
-INSERT INTO "ScopeState" ("scopeKind", "scopeKey", version, rules, stage, "nextActor", "firstGap", gaps, "reconciledAt")
-SELECT kind, key, version, 'work-cutover', 'waiting', 'agent', gaps->0->>'input', gaps, now()
-FROM scopes ORDER BY kind, key
+INSERT INTO "ScopeDirty" ("scopeKind", "scopeKey", lane, reason, "availableAt", "admittedAt", "claimToken")
+SELECT "scopeKind", "scopeKey", 'money', 'Financial work handoff', now() + interval '15 minutes', now(), 'ffffffff-ffff-4fff-bfff-ffffffffffff'::uuid
+FROM seeded ORDER BY "scopeKind", "scopeKey"
 ON CONFLICT ("scopeKind", "scopeKey") DO NOTHING;
 --> statement-breakpoint
 -- The new bank reconciler checks and offers the exact claimant roster.

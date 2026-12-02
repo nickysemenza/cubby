@@ -168,10 +168,13 @@ export function pendingLockTargets(statements: readonly string[]) {
   const text = statements
     .map((statement) => statement.replace(/--[^\n]*/g, ""))
     .join("\n");
+  const shareLock = String.raw`\bLOCK\s+(?:TABLE\s+)?(?:ONLY\s+)?(${NAMES})\s+IN\s+SHARE\s+MODE\b`;
+  const exclusive = text.replace(new RegExp(shareLock, "gi"), "");
   return {
+    shared: matches(text, shareLock).flatMap(names),
     tables: [
       ...matches(
-        text,
+        exclusive,
         String.raw`\bLOCK\s+(?:TABLE\s+)?(?:ONLY\s+)?(${NAMES})`,
       ),
       ...matches(
@@ -220,7 +223,7 @@ async function lockPendingTables(
   const targets = pendingLockTargets(statements);
   const list = (values: readonly string[]) =>
     JSON.stringify([...new Set(values)]);
-  const { rows } = await tx.execute<{ name: string }>(sql`
+  const { rows } = await tx.execute<{ name: string; exclusive: boolean }>(sql`
     WITH pending_lock_targets(oid) AS (
       SELECT to_regclass(name) FROM jsonb_array_elements_text(${list([...targets.tables, ...targets.dropped])}::jsonb) target(name)
       UNION SELECT i.indrelid FROM jsonb_array_elements_text(${list(targets.indexes)}::jsonb) target(name)
@@ -231,19 +234,32 @@ async function lockPendingTables(
         FROM jsonb_array_elements_text(${list(targets.dropped)}::jsonb) target(name)
         CROSS JOIN LATERAL (SELECT to_regclass(name) oid) d
         JOIN pg_constraint c ON c.contype = 'f' AND d.oid IN (c.conrelid, c.confrelid)
+    ), locks AS (
+      SELECT oid, true AS exclusive FROM pending_lock_targets
+      UNION ALL
+      SELECT to_regclass(name), false FROM jsonb_array_elements_text(${list(targets.shared)}::jsonb) target(name)
     )
-    SELECT format('%I.%I', n.nspname, c.relname) AS name
-    FROM pending_lock_targets t
+    SELECT format('%I.%I', n.nspname, c.relname) AS name, bool_or(t.exclusive) AS exclusive
+    FROM locks t
     JOIN pg_class c ON c.oid = t.oid
     JOIN pg_namespace n ON n.oid = c.relnamespace
     WHERE c.relkind IN ('r', 'p') AND c.relpersistence <> 't'
+    GROUP BY 1
     ORDER BY 1`);
-  if (rows.length)
+  for (let first = 0; first < rows.length;) {
+    const mode = rows[first]!.exclusive;
+    let end = first + 1;
+    while (end < rows.length && rows[end]!.exclusive === mode) end++;
     await tx.execute(
       sql.raw(
-        `LOCK TABLE ${rows.map((row) => row.name).join(", ")} IN ACCESS EXCLUSIVE MODE`,
+        `LOCK TABLE ${rows
+          .slice(first, end)
+          .map((row) => row.name)
+          .join(", ")} IN ${mode ? "ACCESS EXCLUSIVE" : "SHARE"} MODE`,
       ),
     );
+    first = end;
+  }
 }
 
 // PostgreSQL removes the wait edge when it raises 55P03. Sample it from a

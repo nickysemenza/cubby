@@ -859,14 +859,15 @@ export async function loadTransactionRefKeeper(
 export async function retireTransactionRefClaims(
   tx: RepositoryQueryInput,
   answer: z.output<typeof transactionRefKeeper>,
-) {
-  await repositoryQueries(tx).execute(sql`
+): Promise<{ id: string; transactionId: string }[]> {
+  const { rows } = await repositoryQueries(tx).execute<{
+    id: string;
+    transactionId: string;
+  }>(sql`
       UPDATE "FinancialEvidenceAlias" a SET "deletedAt" = now()
       WHERE a.source = ${answer.source} AND a.value = ${answer.value} AND a.kind = 'transaction_ref'
         AND a."historicalTransactionId" = ANY(${uuidArrayParam(answer.claimantIds)})
-        AND a."historicalTransactionId" <> ${answer.keeperId}::uuid AND ${notDeleted("a")}`);
-  await recordChange(tx, {
-    kind: "source",
-    categories: ["financialTransaction"],
-  });
+        AND a."historicalTransactionId" <> ${answer.keeperId}::uuid AND ${notDeleted("a")}
+      RETURNING a.id, a."historicalTransactionId" AS "transactionId"`);
+  return rows;
 }

@@ -352,7 +352,7 @@ export const freeAt = (t: SQL): SQL =>
 // dirty upserts. A Worker with the new question owner can take the handoff.
 const questionHandoff = (d: SQL): SQL =>
   sql`(${d}."scopeKind" = 'emailState' OR
-    (${d}."scopeKind" = 'bankEvent' AND starts_with(${d}."scopeKey", 'work:transaction-ref:')))
+    (${d}."scopeKind" IN ('bankEvent', 'purchaseEvent') AND starts_with(${d}."scopeKey", 'work:')))
     AND ${d}."claimDeadline" IS NULL
     AND ${d}."claimToken" = 'ffffffff-ffff-4fff-bfff-ffffffffffff'::uuid`;
 

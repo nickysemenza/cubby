@@ -113,7 +113,7 @@ export const duplicateSpendCandidatesSql = (expenseIds?: readonly string[]) => {
       SELECT
         pair.*,
         row_number() OVER (
-          PARTITION BY "id" ORDER BY "nameSimilarity" DESC, "dayDelta"
+          PARTITION BY "id" ORDER BY "nameSimilarity" DESC, "dayDelta", "purchaseEntityId"
         ) AS "rn",
         (count(*) OVER (PARTITION BY "id") - 1)::int AS "alternateMatchCount"
       FROM pair

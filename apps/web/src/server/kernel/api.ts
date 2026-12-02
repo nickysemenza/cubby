@@ -174,7 +174,8 @@ export async function scopeGapRecords(
   });
 }
 
-/** Discover candidate kinds only. The cause read applies current record and member fences. */
+/** Discover non-member kernel causes. Financial work scopes have declared sources;
+ * reference holds go through the separately fenced Needs you read. */
 export async function listWorkCauseKeys(db: Database) {
   const { rows } = await repositoryQueries(db).execute<{
     reconciler: string;

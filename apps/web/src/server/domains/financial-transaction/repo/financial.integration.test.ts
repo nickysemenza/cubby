@@ -1131,6 +1131,19 @@ describe("financial repositories — critical invariants", () => {
       .from(financialEvidenceAlias)
       .where(eq(financialEvidenceAlias.id, alias!.id));
     expect(retiredAlias?.deletedAt).toBeInstanceOf(Date);
+    expect(
+      await getDb(ctx.db).execute(
+        sql`
+      SELECT changes->'sourceRefs' AS refs FROM "AuditLog"
+      WHERE "entityId" = ${other.entityId} AND action = ${"update"} AND changes ? 'sourceRefs'
+    `,
+        "objects",
+      ),
+    ).toEqual([
+      {
+        refs: { from: [{ source: "statement", externalId: "tx-1" }], to: [] },
+      },
+    ]);
 
     for (const filters of [
       { accountId: testShortcode("financialAccount", "FAC-2222") },

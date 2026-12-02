@@ -178,7 +178,9 @@ prerequisite.
 
 The Purchase reconciler publishes paperwork mismatches, settlement mismatches,
 and possible duplicate spending as their own Work causes. A settlement mismatch
-within the posting window names the statement it is waiting for. An itemized
+within the posting window names the statement and the date the wait ends.
+When the deadline arrives, the Purchase reconciler publishes Agent work to
+compare posted transactions and allocations with incurred Expense lines. An itemized
 Purchase and an unlinked Expense with matching money, dates and names are a
 research cue. Review the evidence before changing either record.
 When a financial scope is queued to review a change, its Work read reports

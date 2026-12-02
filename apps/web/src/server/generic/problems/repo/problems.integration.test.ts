@@ -363,7 +363,7 @@ describe("problems — duplicate spend candidates", () => {
   });
 
   it("ignores a same-amount, same-day collision between unrelated things", async () => {
-    await seedLine({
+    const ordered = await seedLine({
       name: "monoprice cat6a ethernet patch cable",
       cost: 22,
       date: "2024-02-16",
@@ -371,8 +371,27 @@ describe("problems — duplicate spend candidates", () => {
       orderId: "CM-1",
     });
     await seedLine({ name: "fiskars pruners", cost: 22, date: "2024-02-16" });
+    const unrelated = await seedLine({
+      name: "monoprice cat6a ethernet patch cable",
+      cost: 12,
+      date: "2024-02-16",
+    });
 
     expect(await candidates()).toEqual([]);
+    await updateExpense(
+      ctx.db,
+      ordered.id,
+      { name: "Synthetic Cat6a patch cord" },
+      ctx.actor,
+    );
+    const pending = await getDb(ctx.db).execute(
+      sql`
+      SELECT d."scopeKey" FROM "ScopeDirty" d JOIN "Entity" e ON d."scopeKey" = 'work:expense:' || e.id::text
+      WHERE d."scopeKind" = 'purchaseEvent' AND e.shortcode = ${unrelated.id}
+    `,
+      "objects",
+    );
+    expect(pending).toEqual([]);
   });
 });
 

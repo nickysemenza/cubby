@@ -45,13 +45,19 @@ const moneyProblemSource = ({
     reasons: [{ key: id, label }],
     preserveReason: true,
     causeIdentity: { reconciler, gapKind: "decision" },
+    ...(dynamic && {
+      listCauses: async () => [
+        { reconciler, gapKind: kernelGapKind.enum.decision },
+        { reconciler, gapKind: kernelGapKind.enum.time },
+      ],
+    }),
     candidates: async (db, scope) => {
       if (scope.record && scope.record.entity !== entity) return null;
       const anchor = sql`split_part(state."scopeKey", ':', 3)::uuid`;
       const pairedPurchase = sql`split_part(gap.detail->'relatedSubjects'->>0, ':', 2)::uuid`;
       const facts = workRecordFactsFor(entity);
       const executor = dynamic
-        ? sql`CASE WHEN (gap.detail->>'until')::timestamptz > now() THEN ${workExecutor.enum.external}::text ELSE ${workExecutor.enum.agent}::text END`
+        ? sql`CASE WHEN gap.detail->>'kind' = ${kernelGapKind.enum.time} THEN ${workExecutor.enum.external}::text ELSE ${workExecutor.enum.agent}::text END`
         : sql`${workExecutor.enum.agent}::text`;
       const candidateName = `money_problem_${id}`;
       const candidateRows = sql.identifier(candidateName);
@@ -59,7 +65,8 @@ const moneyProblemSource = ({
       const prefix = `work:${entity}:`;
       const candidates = sql`SELECT e.id, e.shortcode, projected.detail,
         EXISTS (SELECT 1 FROM "ScopeDirty" dirty
-          WHERE dirty."scopeKind" = state."scopeKind" AND dirty."scopeKey" = state."scopeKey") AS pending
+          WHERE dirty."scopeKind" = state."scopeKind" AND dirty."scopeKey" = state."scopeKey"
+            AND (dirty.reason <> 'time-gap' OR dirty."availableAt" <= statement_timestamp())) AS pending
         FROM "ScopeState" state
         CROSS JOIN LATERAL jsonb_array_elements(state.gaps) projected(detail)
         JOIN "Entity" e ON e.id = CASE WHEN starts_with(state."scopeKey", ${prefix}) THEN ${anchor} END
@@ -100,16 +107,14 @@ const moneyProblemSource = ({
             id: sql`gap.shortcode`,
             key: sql`${id} || ':' || gap.shortcode`,
             name: sql`gap.shortcode`,
-            reason: dynamic
-              ? sql`CASE WHEN (${executor}) = ${workExecutor.enum.agent}::text THEN 'Review why recorded settlement amounts differ from incurred Expenses.' ELSE gap.detail->>'input' END`
-              : sql`gap.detail->>'input'`,
+            reason: sql`gap.detail->>'input'`,
             reasonKeys: [id],
             executor,
             owners: sql`authority.owners`,
             shared: false,
             amount: sql`(SELECT ${facts.amount} FROM ${sql.identifier(entity === "purchase" ? "Purchase" : entity === "expense" ? "Expense" : "FinancialTransaction")} WHERE id = gap.id)`,
             date: sql`(SELECT ${facts.date} FROM ${sql.identifier(entity === "purchase" ? "Purchase" : entity === "expense" ? "Expense" : "FinancialTransaction")} WHERE id = gap.id)`,
-            cause: sql`jsonb_build_object('reconciler', ${reconciler}::text, 'gapKind', ${kernelGapKind.enum.decision}::text,
+            cause: sql`jsonb_build_object('reconciler', ${reconciler}::text, 'gapKind', gap.detail->>'kind',
             'workClass', CASE WHEN (${executor}) = ${workExecutor.enum.external}::text THEN ${gapWorkClass.enum.evidence_wait}::text ELSE ${gapWorkClass.enum.agent_work}::text END,
             'holdKind', NULL, 'since', gap.detail->>'since')`,
           },

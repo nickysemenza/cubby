@@ -909,7 +909,14 @@ function discoverPurchaseProblems(keys: readonly string[]) {
     );
 
   return sql`
-    WITH affected AS MATERIALIZED (${sql.join(changedPurchases, sql` UNION `)})
+    WITH affected AS MATERIALIZED (${sql.join(changedPurchases, sql` UNION `)}), candidate_totals AS MATERIALIZED (
+      SELECT p.date, p."statedTotalMinor", (
+        SELECT sum(line."costMinor") FROM "Expense" line
+        WHERE line."purchaseId" = p.id AND ${notDeleted("line")}
+      ) AS line_total
+      FROM affected JOIN "Purchase" p USING (id)
+      WHERE ${notDeleted("p")} AND p.date IS NOT NULL
+    )
     SELECT ${purchasePrefix} || affected.id::text AS key FROM affected
     LEFT JOIN "Purchase" p ON p.id = affected.id AND ${notDeleted("p")}
     WHERE EXISTS (SELECT 1 FROM "ScopeState" state WHERE state."scopeKind" = 'purchaseEvent'
@@ -927,8 +934,9 @@ function discoverPurchaseProblems(keys: readonly string[]) {
     WHERE (e."purchaseId" IS NULL AND ${notDeleted("e")} AND NOT e.future
         AND e."costMinor" IS NOT NULL AND e."costMinor" <> 0
         AND (${expenses.length ? sql`e.id = ANY(${uuidArrayParam(expenses)}) OR` : sql``}
-          EXISTS (SELECT 1 FROM affected JOIN "Purchase" p USING (id)
-            WHERE ${notDeleted("p")} AND e.date BETWEEN p.date - ${DUPLICATE_SPEND_DAY_WINDOW}::integer AND p.date + ${DUPLICATE_SPEND_DAY_WINDOW}::integer)))
+          EXISTS (SELECT 1 FROM candidate_totals p
+            WHERE e.date BETWEEN p.date - ${DUPLICATE_SPEND_DAY_WINDOW}::integer AND p.date + ${DUPLICATE_SPEND_DAY_WINDOW}::integer
+              AND e."costMinor" IN (p.line_total, p."statedTotalMinor"))))
       ${
         expenses.length
           ? sql`OR (e.id = ANY(${uuidArrayParam(expenses)}) AND EXISTS (
@@ -972,8 +980,9 @@ async function loadPurchaseProblemScopes(
             ]),
           ),
           sql`SELECT ${purchasePrefix} || p.id::text AS key,
-        ${postingGraceEndSql(purchasePostingStartSql("p"))} AS "postingUntil"
+        CASE WHEN deadline.until::timestamptz > statement_timestamp() THEN deadline.until END AS "postingUntil"
       FROM "Purchase" p
+      CROSS JOIN LATERAL (SELECT ${postingGraceEndSql(purchasePostingStartSql("p"))} AS until OFFSET 0) deadline
       WHERE p.id = ANY(${uuidArrayParam(purchases)}) AND ${notDeleted("p")}`,
         )
       : [],
@@ -1029,13 +1038,13 @@ function declarePurchaseProblem(problem: PurchaseProblem, c: Pure) {
     const options = { cohort: settlementCohort };
     if (problem.postingUntil)
       c.gap.time(
-        "the posted statement for the Purchase settlement amounts",
+        `the posted statement confirming the Purchase settlement amounts by ${householdLocalDate(new Date(problem.postingUntil))}`,
         new Date(problem.postingUntil),
         options,
       );
     else
       c.gap.agent(
-        "Review why recorded settlement amounts differ from incurred Expenses.",
+        "Compare the incurred Expense lines with the posted transactions and their allocations to find the settlement difference.",
         options,
       );
   }

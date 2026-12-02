@@ -22,6 +22,7 @@ export const workExpenseOwners = (id: SQL, source?: string): SQL => sql`ARRAY(
   SELECT DISTINCT owner FROM "Expense" e
   CROSS JOIN LATERAL (
     SELECT unnest(${workPurchaseOwners(sql`e."purchaseId"`, source)}) AS owner
+    WHERE e."purchaseId" IS NOT NULL OR e."bookingTransactionCode" IS NULL
     UNION ALL
     SELECT account."ledgerPartyId"
     FROM "FinancialTransaction" transaction
