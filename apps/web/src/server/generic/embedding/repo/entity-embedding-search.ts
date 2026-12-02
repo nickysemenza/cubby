@@ -27,7 +27,6 @@ import {
   entityIdentity,
   searchDocument,
 } from "~/server/db/schema";
-import { embeddingTextHash } from "~/server/generic/embedding/repo/semantic/hash";
 import type { SemanticEmbeddingConfig } from "~/server/generic/embedding/service/semantic/config";
 import type {
   PhysicalVectorMatch,
@@ -64,7 +63,7 @@ async function selectedArtifacts(
       id: entityEmbedding.id,
       entityKind: entityEmbedding.entityKind,
       entityId: entityEmbedding.entityId,
-      hash: entityEmbedding.artifactHash,
+      text: entityEmbedding.embeddingText,
       ...(includeVectorHash && { vectorHash: entityEmbedding.vectorHash }),
     })
     .from(entityEmbedding)
@@ -108,12 +107,11 @@ async function currentArtifacts(
 ) {
   if (!where) return [];
   const rows = await selectedArtifacts(db, config, where, includeVectorHash);
-  return validateCurrentArtifacts(db, config, rows);
+  return validateCurrentArtifacts(db, rows);
 }
 
 async function validateCurrentArtifacts(
   db: Database,
-  config: SemanticEmbeddingConfig,
   rows: Awaited<ReturnType<typeof selectedArtifacts>>,
 ) {
   if (rows.length === 0) return [];
@@ -127,13 +125,11 @@ async function validateCurrentArtifacts(
   const current = [];
   for (const row of rows) {
     const text = liveText.get(entityRefKey(row.entityKind, row.entityId));
-    if (text === undefined) continue;
-    const hash = await embeddingTextHash({
-      entityKind: row.entityKind,
-      ...config,
-      text: normalizeSearchText(text),
-    });
-    if (row.hash === hash) current.push(row);
+    if (
+      text !== undefined &&
+      normalizeSearchText(text) === normalizeSearchText(row.text)
+    )
+      current.push(row);
   }
   return current;
 }
@@ -227,9 +223,7 @@ export async function getEntityEmbeddingReadiness(
     ),
   );
   if (rows.length === 0) return "uncomputed";
-  return (await validateCurrentArtifacts(db, config, rows)).length
-    ? "ready"
-    : "stale";
+  return (await validateCurrentArtifacts(db, rows)).length ? "ready" : "stale";
 }
 
 /** One fixed-budget ANN request; all physical matches pass the same database validation. */

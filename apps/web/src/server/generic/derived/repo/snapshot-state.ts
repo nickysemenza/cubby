@@ -13,6 +13,7 @@ import {
 
 export const DERIVED_SNAPSHOT_PASS = "derived.snapshot";
 export const DERIVED_SNAPSHOT_KEY = "default";
+export const SNAPSHOT_FOLLOW_UP_LIMIT = 200;
 
 const empty = {
   target: null,
@@ -30,6 +31,7 @@ const empty = {
   history: [],
   cursorAttempts: 0,
   passFailures: 0,
+  followUps: 0,
 };
 export const workInputPublishers = [
   "quality.email",
@@ -43,6 +45,7 @@ const cursorSchema = snapshotProgress.omit({ running: true }).extend({
   afterId: z.uuid().nullable(),
   cursorAttempts: z.int().nonnegative(),
   passFailures: z.int().nonnegative(),
+  followUps: z.int().nonnegative(),
   workInputCatchUp: z
     .object({
       publisher: z.enum(workInputPublishers),

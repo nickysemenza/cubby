@@ -22,6 +22,7 @@ const syncCursor = z
   .object({
     entityId: z.uuid(),
     sourceHash: z.string(),
+    verifySelected: z.boolean().optional(),
     visibilityChecks: z.number().int().nonnegative().optional(),
   })
   .nullable();
@@ -35,125 +36,127 @@ export async function syncVectorize(
   const cursor = syncCursor.parse(raw);
   if (!port.configured()) return { cursor: raw, done: true };
   if (cursor) {
-    const doc = await loadVectorDocument(db, cursor);
-    if (doc) {
-      const config = port.config();
-      const hash = await embeddingTextHash({
-        entityKind: doc.entityKind,
-        ...config,
-        text: doc.semanticText,
-      });
-      const { embeddingAsk } =
-        await import("~/server/generic/embedding/module");
-      const { withAsk, queueAsk, claimExternalAsk, settleExternalAsk } =
-        await import("~/server/kernel/api");
-      const input = {
-        entityId: doc.entityId,
-        entityKind: doc.entityKind,
-        sourceHash: doc.sourceHash,
-        text: doc.semanticText,
-      };
-      const waiters = {
-        record: { entity: doc.entityKind, id: doc.entityId },
-        pass: {
-          name: "vectorize.sync",
-          key: `${doc.entityId}:${doc.sourceHash}`,
-        },
-      };
-      const retained = await retainedVectorArtifact(db, doc, hash);
-      let repairSelected = false;
+    const config = port.config();
+    const current = await loadVectorDocument(db, cursor, config);
+    if (!current) return { cursor: raw, done: true };
+    const { doc, selected } = current;
+    if (selected) {
+      if (!cursor.verifySelected) return { cursor: raw, done: true };
+      const [remote] = await port.vectorStore.getByIds([selected.id]);
       if (
-        retained?.submissionId ||
-        retained?.artifactState === embeddingArtifactState.enum.selected
+        remote &&
+        (await vectorPayloadHash(remote.values)) === selected.vectorHash
+      )
+        return { cursor: raw, done: true };
+    }
+    const hash = await embeddingTextHash({
+      entityKind: doc.entityKind,
+      ...config,
+      text: doc.semanticText,
+    });
+    const { embeddingAsk } = await import("~/server/generic/embedding/module");
+    const { withAsk, queueAsk, claimExternalAsk, settleExternalAsk } =
+      await import("~/server/kernel/api");
+    const input = {
+      entityId: doc.entityId,
+      entityKind: doc.entityKind,
+      sourceHash: doc.sourceHash,
+      text: doc.semanticText,
+    };
+    const waiters = {
+      record: { entity: doc.entityKind, id: doc.entityId },
+      pass: {
+        name: "vectorize.sync",
+        key: `${doc.entityId}:${doc.sourceHash}`,
+      },
+    };
+    const retained = await retainedVectorArtifact(db, doc, hash);
+    const repairSelected =
+      retained?.artifactState === embeddingArtifactState.enum.selected;
+    if (retained?.submissionId && !repairSelected) {
+      const id = await queueAsk(db, embeddingAsk, input, waiters);
+      const [remote] = await port.vectorStore.getByIds([retained.id]);
+      if (
+        remote &&
+        retained.vectorHash &&
+        (await vectorPayloadHash(remote.values)) === retained.vectorHash
       ) {
-        const id = await queueAsk(db, embeddingAsk, input, waiters);
-        const [remote] = await port.vectorStore.getByIds([retained.id]);
-        if (
-          remote &&
-          retained.vectorHash &&
-          (await vectorPayloadHash(remote.values)) === retained.vectorHash
-        ) {
-          const claimed = await claimExternalAsk(
+        const claimed = await claimExternalAsk(
+          db,
+          { ...embeddingAsk, produce: undefined },
+          { id, executor: "vectorize.lookup", leaseMs: 60000 },
+        );
+        const owned = claimed ?? (await vectorLookupClaim(db, id));
+        if (owned?.token && owned.executor) {
+          const { productionKernel } = await import("~/server/kernel/kernel");
+          await settleExternalAsk(
             db,
-            { ...embeddingAsk, produce: undefined },
-            { id, executor: "vectorize.lookup", leaseMs: 60000 },
+            (await productionKernel()).registry,
+            embeddingAsk,
+            { id: owned.id, token: owned.token, executor: owned.executor },
+            { output: remote.values, model: config.model },
+            {
+              validate: (tx) => lockVectorDocument(tx, doc),
+              evidence: async () => [],
+            },
           );
-          const owned = claimed ?? (await vectorLookupClaim(db, id));
-          if (owned?.token && owned.executor) {
-            const { productionKernel } = await import("~/server/kernel/kernel");
-            await settleExternalAsk(
-              db,
-              (await productionKernel()).registry,
-              embeddingAsk,
-              { id: owned.id, token: owned.token, executor: owned.executor },
-              { output: remote.values, model: config.model },
-              {
-                validate: (tx) => lockVectorDocument(tx, doc),
-                evidence: async () => [],
-              },
-            );
-          }
-        } else if (
-          retained.artifactState === embeddingArtifactState.enum.selected
-        )
-          repairSelected = true;
+        }
       }
-      const values = await withAsk(
-        db,
-        {
-          ...embeddingAsk,
-          produce: async () => {
-            const [output] = await port.embed([doc.semanticText], {
-              db,
-              feature: "entity_embedding",
-              config,
-            });
-            if (!output)
-              throw new Error("Embedding provider returned no vector");
-            return { output, model: config.model };
-          },
+    }
+    const values = await withAsk(
+      db,
+      {
+        ...embeddingAsk,
+        produce: async () => {
+          const [output] = await port.embed([doc.semanticText], {
+            db,
+            feature: "entity_embedding",
+            config,
+          });
+          if (!output) throw new Error("Embedding provider returned no vector");
+          return { output, model: config.model };
         },
-        input,
-        waiters,
-      );
-      const artifact = await claim.fenced((tx) =>
-        stageVectorArtifact(tx, doc, hash, config),
-      );
-      if (
-        artifact &&
-        (artifact.artifactState !== embeddingArtifactState.enum.selected ||
-          repairSelected)
-      ) {
-        if (!artifact.submissionId || repairSelected) {
-          const receipts = await port.vectorStore.upsert([
-            { id: artifact.id, entityKind: doc.entityKind, values },
-          ]);
-          const receipt = receipts.get(artifact.id);
-          if (!receipt) throw new Error("Vectorize returned no upload receipt");
-          const vectorHash = await vectorPayloadHash(values);
-          await claim.fenced((tx) =>
-            recordVectorUpload(tx, artifact.id, receipt, vectorHash),
-          );
-        }
-        const [observed] = await port.vectorStore.getByIds([artifact.id]);
-        if (
-          !observed ||
-          (await vectorPayloadHash(observed.values)) !==
-            (await vectorPayloadHash(values))
-        ) {
-          const visibilityChecks = (cursor.visibilityChecks ?? 0) + 1;
-          if (visibilityChecks > 12)
-            throw new Error(
-              "Vectorize upload did not become visible after 12 checks",
-            );
-          return {
-            cursor: { ...cursor, visibilityChecks },
-            done: false,
-            availableAt: new Date(Date.now() + 5000),
-          };
-        }
-        await claim.fenced((tx) => selectVisibleVector(tx, doc, artifact.id));
+      },
+      input,
+      waiters,
+    );
+    const artifact = await claim.fenced((tx) =>
+      stageVectorArtifact(tx, doc, hash, config),
+    );
+    if (
+      artifact &&
+      (artifact.artifactState !== embeddingArtifactState.enum.selected ||
+        repairSelected)
+    ) {
+      if (!artifact.submissionId || repairSelected) {
+        const receipts = await port.vectorStore.upsert([
+          { id: artifact.id, entityKind: doc.entityKind, values },
+        ]);
+        const receipt = receipts.get(artifact.id);
+        if (!receipt) throw new Error("Vectorize returned no upload receipt");
+        const vectorHash = await vectorPayloadHash(values);
+        await claim.fenced((tx) =>
+          recordVectorUpload(tx, artifact.id, receipt, vectorHash),
+        );
       }
+      const [observed] = await port.vectorStore.getByIds([artifact.id]);
+      if (
+        !observed ||
+        (await vectorPayloadHash(observed.values)) !==
+          (await vectorPayloadHash(values))
+      ) {
+        const visibilityChecks = (cursor.visibilityChecks ?? 0) + 1;
+        if (visibilityChecks > 12)
+          throw new Error(
+            "Vectorize upload did not become visible after 12 checks",
+          );
+        return {
+          cursor: { ...cursor, visibilityChecks },
+          done: false,
+          availableAt: new Date(Date.now() + 5000),
+        };
+      }
+      await claim.fenced((tx) => selectVisibleVector(tx, doc, artifact.id));
     }
   }
   const retired = await retiredVectorIds(db);

@@ -10,7 +10,6 @@ import { unwrapDb } from "~/server/db/helpers/core";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryTransactionDatabase } from "~/server/db/repository-access.boundary";
 import { isDerivedSink } from "~/server/generic/derived/repo/compute";
-import { embeddingTextHash } from "~/server/generic/embedding/repo/semantic/hash";
 import { getSemanticEmbeddingConfig } from "~/server/generic/embedding/service/semantic/config";
 import { buildPrefixTsQuery } from "~/server/generic/search/repo/search-lexical";
 import { findLexicalSearchCandidates } from "~/server/generic/search/service/search.service";
@@ -295,7 +294,7 @@ describe("search source selection", () => {
 
   it("admits only search documents that need a vector", async () => {
     const refs: Parameters<typeof prepareSearchDocuments>[1][number][] = [];
-    for (let index = 0; index < 72; index++) {
+    for (let index = 0; index < 4; index++) {
       const item = await createProductIdentityFixture(
         ctx.db,
         makeProductInput({ name: `Synthetic vector ${index}` }),
@@ -307,13 +306,8 @@ describe("search source selection", () => {
     await publishPreparedSearchDocuments(ctx.db, prepared);
     const config = getSemanticEmbeddingConfig();
     for (const entry of prepared.entries) {
-      const hash = await embeddingTextHash({
-        entityKind: entry.source.entityKind,
-        ...config,
-        text: entry.body,
-      });
       await unwrapDb(ctx.db).execute(
-        sql`INSERT INTO "EntityEmbedding" ("entityId", "entityKind", "embeddingText", "embeddingHash", "artifactHash", "vectorHash", provider, model, dimensions, "artifactState") VALUES (${entry.source.entityId}::uuid, ${entry.source.entityKind}, ${entry.body}, ${hash}, ${hash}, 'synthetic', ${config.provider}, ${config.model}, ${config.dimensions}, ${embeddingArtifactState.enum.selected})`,
+        sql`INSERT INTO "EntityEmbedding" ("entityId", "entityKind", "embeddingText", "embeddingHash", "artifactHash", "vectorHash", provider, model, dimensions, "artifactState", "observedAt", "indexedAt") VALUES (${entry.source.entityId}::uuid, ${entry.source.entityKind}, ${normalizeSearchText(entry.body)}, 'synthetic-prior-hash', 'synthetic-prior-hash', 'synthetic', ${config.provider}, ${config.model}, ${config.dimensions}, ${embeddingArtifactState.enum.selected}, now(), now())`,
       );
     }
     const adapter = derivedComputes["search.product"];
@@ -322,12 +316,16 @@ describe("search source selection", () => {
     const configured = vi
       .spyOn(productionEmbeddingRefreshPort, "configured")
       .mockReturnValue(true);
-    const publish = (entries: typeof prepared.entries) =>
+    const publish = (
+      entries: typeof prepared.entries,
+      followUpLimit?: number,
+    ) =>
       repositoryTransactionDatabase(ctx.db, (tx) =>
         adapter.publish(
           tx,
           refs.map((ref) => ref.entityId),
           { entries, missing: [] },
+          followUpLimit,
         ),
       );
     const count = async () =>
@@ -354,12 +352,18 @@ describe("search source selection", () => {
       configured.mockReturnValue(true);
       await publish([{ ...first, body: `${first.body} changed` }]);
       expect(await count()).toBe(1);
-      const second = prepared.entries[1]!;
+      const unindexed = prepared.entries
+        .slice(1)
+        .map((entry) => entry.source.entityId);
       await unwrapDb(ctx.db).execute(
-        sql`DELETE FROM "EntityEmbedding" WHERE "entityId"=${second.source.entityId}::uuid`,
+        sql`DELETE FROM "EntityEmbedding" WHERE "entityId" = ANY(${uuidArrayParam(unindexed)})`,
       );
-      await publish([second]);
+      await publish(prepared.entries.slice(1), 0);
+      expect(await count()).toBe(1);
+      await publish(prepared.entries.slice(1), 1);
       expect(await count()).toBe(2);
+      await publish(prepared.entries.slice(1), 1);
+      expect(await count()).toBe(3);
     } finally {
       configured.mockRestore();
     }
