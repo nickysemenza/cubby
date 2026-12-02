@@ -279,6 +279,9 @@ export const AppErrors = {
   // seeing in Sentry rather than a normal empty result.
   AI_SUGGESTION_UNUSABLE: "INTERNAL_SERVER_ERROR",
 
+  // A checkout expired before the waiting statement or transaction could start.
+  DATABASE_CONNECTION_TIMEOUT: "SERVICE_UNAVAILABLE",
+
   // A write COMMITTED but the read that builds its response failed. Its own
   // reason so the message can carry the new id and tell the caller not to
   // retry the create: an agent that sees a plain 5xx on `create` re-sends it

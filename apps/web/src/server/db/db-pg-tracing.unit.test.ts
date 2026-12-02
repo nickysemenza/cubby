@@ -27,6 +27,26 @@ const queryResult = (): pg.QueryResult => ({
 // Failures: queued work can look like database execution, a rejected query can
 // poison the client tail, or reused leases can inherit the wrong role/owner.
 describe("node-postgres tracing adapters", () => {
+  it("reports a retryable checkout failure before a query reaches PostgreSQL", async () => {
+    const query = vi.fn();
+    const pool = tracePool(
+      fromPartial<pg.Pool>({
+        query,
+        connect: vi
+          .fn()
+          .mockRejectedValue(
+            new Error("timeout exceeded when trying to connect"),
+          ),
+      }),
+      "strong",
+    );
+    await expect(pool.query("SELECT 1")).rejects.toMatchObject({
+      code: "SERVICE_UNAVAILABLE",
+      reason: "DATABASE_CONNECTION_TIMEOUT",
+    });
+    expect(query).not.toHaveBeenCalled();
+  });
+
   it("attributes queued queries to isolated callers through enrichment spans", async () => {
     const attributes: Record<string, string | number | boolean | undefined>[] =
       [];

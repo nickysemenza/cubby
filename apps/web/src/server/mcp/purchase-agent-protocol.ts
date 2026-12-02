@@ -17,7 +17,10 @@ import {
 } from "~/server/domains/run/repo/run-operation";
 import { createAppError } from "~/server/errors/app-error";
 import type { Principal, RunDelegation } from "~/server/http/authenticate";
-import { selectOperationContext } from "~/server/http/request-context";
+import {
+  bindWriteContext,
+  selectOperationContext,
+} from "~/server/http/request-context";
 import { householdWrite } from "~/server/kernel/gate";
 
 /**
@@ -59,15 +62,7 @@ export async function inPurchaseAgentTransaction<T>(
         {
           ...principal,
           budget: null,
-          context: {
-            ...selected,
-            db: transactionDb,
-            services: {
-              ...selected.services,
-              recipeCosting:
-                selected.services.recipeCosting.bindTo(transactionDb),
-            },
-          },
+          context: bindWriteContext(selected, transactionDb),
         },
         transactionDb,
       ),

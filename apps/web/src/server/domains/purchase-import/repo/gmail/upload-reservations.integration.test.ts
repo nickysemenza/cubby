@@ -4,6 +4,7 @@
 import { correctEmailRelevanceInput } from "@cubby/schemas/email-actions";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { eq } from "drizzle-orm";
+import { withMcpRequestDatabase } from "tooling/mcp-request-database";
 import { withTestDb } from "tooling/test-setup";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -313,13 +314,15 @@ describe("durable Mail attachment upload reservations", () => {
     const key = `order-mail-attachment/synthetic-reserved/${crypto.randomUUID()}`;
     const attemptId = crypto.randomUUID();
     await expect(
-      withTransaction(ctx.db, async (tx) => {
-        await reserveMailAttachmentUpload(databaseForTransaction(tx), {
-          key,
-          attemptId,
-        });
-        throw new Error("Synthetic enclosing rollback");
-      }),
+      withMcpRequestDatabase(ctx.db, () =>
+        withTransaction(ctx.db, async (tx) => {
+          await reserveMailAttachmentUpload(databaseForTransaction(tx), {
+            key,
+            attemptId,
+          });
+          throw new Error("Synthetic enclosing rollback");
+        }),
+      ),
     ).rejects.toThrow("Synthetic enclosing rollback");
     expect(
       await getDb(ctx.db)

@@ -2,6 +2,7 @@ import { createLogger } from "@cubby/worker-tracing";
 import pg from "pg";
 
 import { databaseStatementForTrace } from "~/server/db/db-query-telemetry";
+import { createAppError } from "~/server/errors/app-error";
 
 import {
   databaseTraceCaller,
@@ -413,7 +414,22 @@ export const tracePool = (pool: pg.Pool, role: RequestDbRole): pg.Pool => {
       const startedAt = performance.now();
       const finishAcquire = beginDatabaseAcquire(startedAt);
       try {
-        const client = await rawConnect();
+        const client = await rawConnect().catch((error: unknown) => {
+          if (
+            error instanceof Error &&
+            [
+              "timeout exceeded when trying to connect",
+              "Connection terminated due to connection timeout",
+            ].includes(error.message)
+          ) {
+            throw createAppError(
+              "DATABASE_CONNECTION_TIMEOUT",
+              "Timed out acquiring a database connection. Nothing was written by this checkout. Retry using the same operation ID.",
+              error,
+            );
+          }
+          throw error;
+        });
         span.setAttribute("db.client.ordinal", databaseClientOrdinal(client));
         span.setAttribute(
           "db.acquire.client_reused",

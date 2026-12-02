@@ -184,8 +184,11 @@ background configuration explains slow connect startup: measure connect
 startup, origin admission and SQL execution separately. Telemetry concurrency
 remains 1.
 
-An MCP invocation opens at most one strong and one cached connection. Both capped
-pools time out a connection checkout after three seconds. The cached binding serves
+An MCP invocation opens at most two strong connections and one cached connection.
+Both pools time out a checkout after three seconds. Sweep selection reads each
+record snapshot in turn. Inside a write transaction, member lookups and
+database-backed services use its connection. The second strong connection
+admits upload reservations that must survive rollback. The cached binding serves
 bounded-stale reads. Other HTTP invocations can open two connections on each binding
 so ordinary browser reads can overlap page enrichment. Its pools close
 once the response body finishes (or the handler throws, without delaying the

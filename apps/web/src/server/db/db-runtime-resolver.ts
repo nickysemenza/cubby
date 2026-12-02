@@ -44,6 +44,7 @@ type DatabaseRuntimeFactory = (
   role: RequestDbRole,
   nextClientOrdinal?: () => number,
   idleTimeoutMs?: number,
+  connectionTimeoutMs?: number,
 ) => DatabaseRuntime;
 
 /**
@@ -87,12 +88,13 @@ export class DatabaseRuntimeResolver {
         connectionString,
         scope.kind === "background"
           ? BACKGROUND_CONNECTIONS
-          : scope.connections.mcp
+          : scope.connections.mcp && role === "bounded-stale"
             ? 1
             : WORKER_REQUEST_CONNECTIONS[role],
         role,
         () => (scope.clientOrdinal = (scope.clientOrdinal ?? 0) + 1),
         scope.connections.poolIdleTimeoutMs,
+        scope.connections.mcp ? 3_000 : undefined,
       );
       scope.runtimes[role] = runtime;
       return runtime;

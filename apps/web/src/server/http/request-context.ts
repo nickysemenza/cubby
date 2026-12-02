@@ -261,6 +261,23 @@ export interface DatabaseReadRouting {
   readMarker: typeof readMemberMarker;
 }
 
+/** Bind every database-backed member lookup to the transaction that owns the write. */
+export function bindWriteContext(
+  context: AuthenticatedRequestContext,
+  database: Database,
+) {
+  if (database === context.db) return context;
+  return {
+    ...context,
+    db: database,
+    ...deferredRequestServices(database, context.usdaClient),
+    upcLookupClient: createUpcLookupService(database).bindActorContext(
+      context.actorContext,
+    ),
+    currentParty: () => currentParty(database, context.auth.userId),
+  };
+}
+
 /** Resolve per logical operation without a household freshness RPC. */
 export async function selectOperationContext<
   Context extends ReturnType<typeof requireActor>,

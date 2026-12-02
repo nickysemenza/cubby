@@ -54,6 +54,7 @@ import type {
   Principal,
 } from "~/server/http/authenticate";
 import {
+  bindWriteContext,
   actorSpanAttributes,
   type AuthenticatedRequestContext,
   selectOperationContext,
@@ -745,25 +746,19 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
                   operation: definition.id,
                   operationId,
                   input,
+                  // A Sweep may later call a provider, but its start only files
+                  // database work. Its Run and replay receipt commit together.
                   external:
-                    !!options.external ||
-                    /^(?:run|ai|calendar|image|maintenance|mailbox|purchaseImport|import|photoImport)[.]/u.test(
-                      definition.id,
-                    ),
+                    definition.id !== "run.sweep" &&
+                    (!!options.external ||
+                      /^(?:run|ai|calendar|image|maintenance|mailbox|purchaseImport|import|photoImport)[.]/u.test(
+                        definition.id,
+                      )),
                 },
                 async (database, receiptRunId) => {
                   const output = await run({
-                    ...context,
+                    ...bindWriteContext(context, database),
                     actorContext: { ...context.actorContext, receiptRunId },
-                    db: database,
-                    services:
-                      database === context.db
-                        ? context.services
-                        : {
-                            ...context.services,
-                            recipeCosting:
-                              context.services.recipeCosting.bindTo(database),
-                          },
                   });
                   outputSchema.parse(output);
                   return output;
