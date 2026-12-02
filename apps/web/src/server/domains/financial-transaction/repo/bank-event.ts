@@ -8,7 +8,7 @@ import { statementMerchantKey } from "@cubby/schemas/statement-answers";
 import { STATEMENT_HISTORY_PASS } from "@cubby/schemas/statement-decision";
 import { minorToMoney, moneyToMinor } from "@cubby/shared";
 import { sql } from "drizzle-orm";
-import { groupBy, uniq } from "es-toolkit";
+import { groupBy, pick, uniq } from "es-toolkit";
 
 import { shiftPlainDate } from "~/lib/household-date";
 import { sourceOccurrenceHasUnresolvedHistory } from "~/server/db/computed/source-occurrence-history-sql";
@@ -87,36 +87,34 @@ import {
 export const STALE_STATEMENT_ACCOUNT =
   "Waiting for fresh acceptance of the current statement account";
 
-export const bankTransactionWrites = writes(
-  financialTransaction,
-  [
-    "accountId",
-    "kind",
-    "status",
-    "amount",
-    "transactionDate",
-    "postedDate",
-    "merchant",
-    "rawDescription",
-    "sourceCategory",
-    "notes",
-    "spendingCategoryId",
-    "itemizationExpectation",
+const bankColumns = [
+  "accountId",
+  "kind",
+  "status",
+  "amount",
+  "transactionDate",
+  "postedDate",
+  "merchant",
+  "rawDescription",
+  "sourceCategory",
+  "notes",
+  "spendingCategoryId",
+  "itemizationExpectation",
+] as const;
+
+export const bankTransactionWrites = writes(financialTransaction, bankColumns, {
+  entity: "financialTransaction",
+  merge: mergeBankEvents,
+  remove: policyRemoval("financialTransaction"),
+  keys: (row) =>
+    row.amount == null ? [] : [paymentAmountKey(BigInt(String(row.amount)))],
+  discovers: (row) => [
+    { kind: "purchaseEvent", key: row.id },
+    ...(typeof row.kind === "string" && isTransferPairKind(row.kind)
+      ? [{ kind: "transferPair", key: row.id }]
+      : []),
   ],
-  {
-    entity: "financialTransaction",
-    merge: mergeBankEvents,
-    remove: policyRemoval("financialTransaction"),
-    keys: (row) =>
-      row.amount == null ? [] : [paymentAmountKey(BigInt(String(row.amount)))],
-    discovers: (row) => [
-      { kind: "purchaseEvent", key: row.id },
-      ...(typeof row.kind === "string" && isTransferPairKind(row.kind)
-        ? [{ kind: "transferPair", key: row.id }]
-        : []),
-    ],
-  },
-);
+});
 
 import {
   STATEMENT_TRANSACTION_KIND_FEATURE,
@@ -355,7 +353,6 @@ export function createBankEvent({
     resolved,
     kindAssigned,
     dateAssigned,
-    acceptedAccountOnly,
     bulk,
     fill,
     retainedDates,
@@ -368,7 +365,6 @@ export function createBankEvent({
     kindAssigned: boolean;
     dateAssigned: boolean;
     bulk: boolean;
-    acceptedAccountOnly: boolean;
     /** No transaction of this scope exists yet, so answers only fill new values. */
     fill: boolean;
     retainedDates: Pick<
@@ -400,10 +396,8 @@ export function createBankEvent({
         })
       : null;
     if (movement?.reviewReason) {
-      if (!acceptedAccountOnly) {
-        if (bulk) c.gap.evidence(movement.reviewReason, "agent");
-        else c.gap.agent(movement.reviewReason);
-      }
+      if (bulk) c.gap.evidence(movement.reviewReason, "agent");
+      else c.gap.agent(movement.reviewReason);
       return null;
     }
     const amount =
@@ -429,7 +423,7 @@ export function createBankEvent({
           (prior.statementDate === retainedDates.transactionDate ||
             prior.statementDate === retainedDates.postedDate),
       );
-    if (untypedDateRevision && !acceptedAccountOnly)
+    if (untypedDateRevision)
       c.gap.evidence(
         "Whether the revised statement day is a transaction or posting date",
         "agent",
@@ -440,11 +434,16 @@ export function createBankEvent({
         : (day ?? null);
     const postedDate =
       dateKind === "posted" ? (day ?? null) : retainedDates.postedDate;
+    const accepted = input.accepted;
     const values = {
       accountId: resolved.id,
       amount,
       kind: manual?.kind ?? "other",
-      status: manual?.status ?? observation?.providerStatus ?? "observed",
+      status:
+        manual?.status ??
+        observation?.providerStatus ??
+        accepted?.status ??
+        "observed",
       transactionDate: manual ? manual.transactionDate : transactionDate,
       postedDate: manual ? manual.postedDate : postedDate,
       merchant: manual?.merchant ?? observation?.merchant ?? null,
@@ -456,7 +455,6 @@ export function createBankEvent({
       spendingCategoryId: null,
       itemizationExpectation: manual?.itemizationExpectation ?? null,
     };
-    const accepted = input.accepted;
     const matchesAcceptedDay =
       dateKind === "posted"
         ? accepted?.postedDate === day
@@ -470,7 +468,7 @@ export function createBankEvent({
       accepted.accountId === resolved.id &&
       accepted.amount === amount &&
       matchesAcceptedDay &&
-      accepted.status === (observation.providerStatus ?? "observed") &&
+      accepted.status === values.status &&
       accepted.merchant === observation.merchant &&
       accepted.rawDescription === observation.rawDescription &&
       accepted.sourceCategory === observation.sourceCategory
@@ -484,7 +482,6 @@ export function createBankEvent({
         spendingCategoryId: accepted.spendingCategoryId,
         itemizationExpectation: accepted.itemizationExpectation,
       };
-    if (acceptedAccountOnly) return null;
     const rule = observation
       ? statementTransactionKind({
           amountMinor: amount,
@@ -1294,36 +1291,32 @@ export function createBankEvent({
               ref: indexKey(accountAliases.name, match.aliasKey),
             }
           : null;
+      const accepted = existing === input.accepted?.id ? input.accepted : null;
+      const storedAccount = accepted
+        ? input.accounts.find(
+            (candidate) => candidate.id === accepted.accountId,
+          )
+        : undefined;
+      const contradictsAccount =
+        !accountDecision &&
+        accepted &&
+        (standing
+          ? standing.account.id !== accepted.accountId
+          : match?.kind === "none" && match.conflict);
       if (
-        existing &&
+        contradictsAccount &&
+        accepted?.ledgerTransferId &&
         standing &&
-        input.accepted?.accountId !== standing.account.id
+        storedAccount?.ledgerPartyId !== standing.account.ledgerPartyId
       ) {
-        const lastAccount = input.accounts.find(
-          (row) => row.id === input.accepted?.accountId,
+        c.disagree(
+          "The source account alias conflicts with an accepted transfer endpoint.",
         );
-        if (
-          input.accepted?.ledgerTransferId &&
-          lastAccount?.ledgerPartyId !== standing.account.ledgerPartyId
-        ) {
-          c.disagree(
-            "The source account alias conflicts with an accepted transfer endpoint.",
-          );
-          return retained(c);
-        }
-        c.patch(
-          bankTransactionWrites,
-          existing,
-          { accountId: standing.account.id },
-          {
-            provenance: { accountId: standing.ref },
-          },
-        );
-        c.emit({ kind: "purchaseEvent", key: existing }, { when: "changed" });
         return retained(c);
       }
-      const account =
+      const resolved =
         input.accounts.find((candidate) => candidate.id === decidedAccount) ??
+        storedAccount ??
         standing?.account ??
         input.accounts.find(
           (candidate) => bulk && candidate.id === history.accountId,
@@ -1333,7 +1326,8 @@ export function createBankEvent({
           (candidate) =>
             candidate.id ===
             (manual ? c.reference("financialAccount", manual.accountId) : null),
-        );
+        ) ??
+        (match?.kind === "matched" ? match.account : undefined);
       if (!existing && bulk && input.pendingAcceptances.has(acceptance!.id)) {
         c.gap.evidence("Routine admission for accepted bank history", "cubby");
         return retained(c);
@@ -1351,40 +1345,7 @@ export function createBankEvent({
         const choice = assigned(field);
         return choice?.kind === "set" || choice?.kind === "none";
       });
-      const derive = (resolved: Account, acceptedAccountOnly: boolean) =>
-        deriveBankValues({
-          input,
-          observation,
-          manual,
-          resolved,
-          kindAssigned: assigned("kind") !== null,
-          dateAssigned,
-          bulk,
-          acceptedAccountOnly,
-          fill: !existing,
-          retainedDates,
-          c,
-        });
-      // Exact replay of the owned accepted transaction comes before any
-      // matcher result: its own account replays its unchanged values. It
-      // does not establish an alias or authorize deriving changed values.
-      const replayAccount =
-        !account && !accountDecision && observation && existing
-          ? existing === input.accepted?.id
-            ? input.accounts.find(({ id }) => id === input.accepted?.accountId)
-            : undefined
-          : undefined;
-      const replayed = replayAccount ? derive(replayAccount, true) : null;
-      // Otherwise the statement account rules name the account: a provider
-      // account alias, a descriptor alias no other provider account claims,
-      // or a card in force with its issuer and network named.
-      const evidenced = account || replayed ? null : match;
-      const offered =
-        evidenced?.kind === "ambiguous" ? evidenced.candidates : [];
-      const resolved = replayed
-        ? replayAccount
-        : (account ??
-          (evidenced?.kind === "matched" ? evidenced.account : undefined));
+      const offered = match?.kind === "ambiguous" ? match.candidates : [];
       const accountGap = (inputName = "the financial account") => {
         const row = observation ? statementRow(observation) : null;
         const key = row?.providerAccountId
@@ -1392,15 +1353,29 @@ export function createBankEvent({
           : row?.descriptor.trim()
             ? descriptionAlias(row.source, row.descriptor)
             : null;
-        const choices = [
-          ...offered,
-          ...input.choices.filter(
-            (account) =>
-              !offered.some((candidate) => candidate.id === account.id),
-          ),
-        ];
+        const choices = contradictsAccount
+          ? uniq(
+              [storedAccount, standing?.account].filter(
+                (account) => account !== undefined,
+              ),
+            )
+          : [
+              ...offered,
+              ...input.choices.filter(
+                (account) =>
+                  !offered.some((candidate) => candidate.id === account.id),
+              ),
+            ];
+        if (contradictsAccount && choices.length < 2) {
+          c.gap.evidence(
+            "the account to retain for the accepted statement",
+            "agent",
+          );
+          return retained(c);
+        }
         c.gap.choose(inputName, {
           holdKind: "identity_ambiguity",
+          ...(contradictsAccount && key ? { cohort: key } : {}),
           actions: choices.flatMap((account) => {
             const exact = {
               channel: "assignment" as const,
@@ -1412,7 +1387,7 @@ export function createBankEvent({
                 ? `Use ${account.name} for this record`
                 : `Use ${account.name}`,
             };
-            return key && observation
+            return key && observation && !contradictsAccount
               ? [
                   {
                     ...exact,
@@ -1440,10 +1415,28 @@ export function createBankEvent({
         else c.gap.evidence(STALE_STATEMENT_ACCOUNT, "cubby");
         return retained(c);
       }
-      if (!resolved) return accountGap();
+      if (!resolved || contradictsAccount) return accountGap();
       if (!observation && !manual)
         return accountGap("the current source observation");
-      const values = replayed ?? derive(resolved, false);
+      const replay =
+        accepted &&
+        observation &&
+        accepted.accountId === resolved.id &&
+        !(c.evidenceChanged ?? observation.createdAt > accepted.createdAt);
+      const values = replay
+        ? pick(accepted, bankColumns)
+        : deriveBankValues({
+            input,
+            observation,
+            manual,
+            resolved,
+            kindAssigned: assigned("kind") !== null,
+            dateAssigned,
+            bulk,
+            fill: !existing,
+            retainedDates,
+            c,
+          });
       if (!values) return retained(c);
       if (manual && naturalKey === legacyManualKey) {
         Object.assign(values, {

@@ -307,6 +307,11 @@ export type AnswerLoader = (
  * and `for(scopeKeys)` for those scopes only.
  */
 export interface Reads extends ScopeReads {
+  /** Read a batch query and fence each scope's own keys in the same statement. */
+  prepareEach<T>(
+    keys: ReadonlyMap<string, readonly Key[]>,
+    query: SQL,
+  ): Promise<T[]>;
   for(scopeKey: string | readonly string[]): ScopeReads;
   /**
    * One predicate statement for the batch; each scope records only its own
@@ -873,6 +878,28 @@ export function createReads(
     ...scopeReads(batch),
     for: (scope) =>
       scopeReads(typeof scope === "string" ? [scope] : scope, true),
+    async prepareEach<T>(
+      keys: ReadonlyMap<string, readonly Key[]>,
+      query: SQL,
+    ) {
+      const all = [...new Set([...keys.values()].flat())];
+      const locked = mode.lockedRevisions ? lockedRevisionsOf(all) : null;
+      const fresh = locked
+        ? []
+        : all.filter((key) => !observedRevisions.has(key));
+      const { rows } = await q.execute<{
+        revs: Record<string, number | string> | null;
+        row: T | null;
+      }>(sql`
+        SELECT ${revisionsOnce} AS revs, to_jsonb(candidate) AS row FROM ${revisionsSource(fresh)}
+        LEFT JOIN LATERAL (${query}) candidate ON TRUE`);
+      const revs = locked ?? observe(all, parseRevisions(fresh, rows[0]?.revs));
+      for (const [scope, own] of keys) {
+        ledger.record(scope, revs, own);
+        ledger.recordLocal([scope], own);
+      }
+      return rows.flatMap(({ row }) => (row === null ? [] : [row]));
+    },
     async selectEach<T extends PgTable>(
       table: T,
       keys: ReadonlyMap<string, readonly Key[]>,

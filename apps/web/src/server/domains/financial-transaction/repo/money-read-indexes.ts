@@ -1,11 +1,12 @@
 import { statementMerchantKey } from "@cubby/schemas/statement-answers";
-import { sql, type SQL } from "drizzle-orm";
+import { getTableName, sql, type SQL } from "drizzle-orm";
 
 import {
   columnArrayParam,
   textArrayParam,
 } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   financialAccount,
   financialTransaction,
@@ -188,6 +189,143 @@ export const vendorPurchases = defineReadIndex(purchase, {
   where: (values) =>
     sql`EXISTS (SELECT 1 FROM jsonb_to_recordset(${JSON.stringify(values.map((value) => ({ vendor: value.slice(0, 36), date: value.slice(37) })))}::jsonb) candidate(vendor uuid,date text) WHERE ${purchase.vendorId}=candidate.vendor AND ${purchase.date}::text=candidate.date)`,
 });
+// A SQL prefilter for positive partially paid spending. The reconciler checks
+// the complete graph with availableSpendingMinor before offering a match.
+const openRemainder = (id: SQL) => sql`(
+  SELECT CASE WHEN paid > 0 THEN
+    (SELECT coalesce(sum(e."costMinor"), 0) FROM "Expense" e
+      WHERE e."purchaseId"=${id} AND ${notDeleted("e")} AND NOT e.future AND e."economicRole"=${"vendor"}
+        AND (e."costMinor">=0 OR e."lineKind"<>${"principal"})) - paid ELSE 0 END
+  FROM (SELECT coalesce(sum(a."amountMinor"), 0) AS paid
+    FROM "FinancialTransactionAllocation" a JOIN "FinancialTransaction" t ON t.id=a."transactionId"
+    WHERE a."purchaseId"=${id} AND ${notDeleted("a")} AND a."amountMinor">0 AND t.kind<>${"income"}
+      AND NOT EXISTS (SELECT 1 FROM "Expense" e WHERE e."purchaseId"=${id} AND ${notDeleted("e")}
+        AND e."economicRole"=${"reimbursement"} AND e."bookingTransactionCode"=t.shortcode)) settlement
+)`;
+
+export const purchasesForCharge = (
+  requests: readonly {
+    key: string;
+    vendor: string;
+    amount: string;
+    day: string;
+    refund: boolean;
+  }[],
+  window: number,
+) => sql`
+  WITH wanted AS MATERIALIZED (
+    SELECT * FROM jsonb_to_recordset(${JSON.stringify(requests)}::jsonb)
+      AS request(key text,vendor uuid,amount bigint,day date,refund boolean)
+  ), remainders AS MATERIALIZED (
+    SELECT p.id, p."vendorId", ${openRemainder(sql`p.id`)} AS remaining
+    FROM "Purchase" p JOIN (SELECT DISTINCT vendor FROM wanted WHERE amount > 0) sellers
+      ON sellers.vendor=p."vendorId" AND ${notDeleted("p")}
+  )
+  SELECT wanted.key, p.id FROM wanted
+  JOIN "Purchase" p ON p."vendorId"=wanted.vendor AND ${notDeleted("p")}
+  WHERE p.date BETWEEN wanted.day - ${window}::int AND wanted.day + (CASE WHEN wanted.refund THEN 0 ELSE ${window}::int END)
+  UNION
+  SELECT wanted.key, r.id FROM wanted JOIN remainders r
+    ON r."vendorId"=wanted.vendor AND wanted.amount>0 AND r.remaining>=wanted.amount`;
+
+// One amount band per read; a remainder can admit charges in its band and
+// smaller bands. The prepared query still uses the exact requested amount.
+const remainderColumns = new Map(
+  Object.entries({
+    [getTableName(purchase)]: ["vendorId", "deletedAt"],
+    [getTableName(expense)]: [
+      "purchaseId",
+      "cost",
+      "lineKind",
+      "future",
+      "economicRole",
+      "bookingTransactionCode",
+      "deletedAt",
+    ],
+    [getTableName(financialTransactionAllocation)]: [
+      "purchaseId",
+      "transactionId",
+      "amountMinor",
+      "deletedAt",
+    ],
+    [getTableName(financialTransaction)]: ["kind"],
+  }),
+);
+
+export const purchaseRemainderBands = defineReadIndex(purchase, {
+  name: "purchase.openRemainderBand",
+  values: () => [],
+  where: () => sql`false`,
+  related: {
+    tables: [
+      purchase,
+      expense,
+      financialTransactionAllocation,
+      financialTransaction,
+    ],
+    async load(db, changes) {
+      const relevant = changes.filter(({ table, before, after }) =>
+        remainderColumns
+          .get(table)
+          ?.some(
+            (column) =>
+              !before ||
+              !after ||
+              !Object.hasOwn(before, column) ||
+              !Object.hasOwn(after, column) ||
+              before[column] !== after[column],
+          ),
+      );
+      const parents = relevant.flatMap(({ table, id, before, after }) =>
+        table === getTableName(purchase)
+          ? [id]
+          : [before?.purchaseId, after?.purchaseId].filter(
+              (id): id is string => typeof id === "string",
+            ),
+      );
+      const transactions = relevant
+        .filter(
+          ({ table, before, after }) =>
+            table === getTableName(financialTransaction) &&
+            before &&
+            after &&
+            before.kind !== after.kind,
+        )
+        .map(({ id }) => id);
+      if (!parents.length && !transactions.length) return [];
+      const vendors = relevant.flatMap(({ table, id, before, after }) =>
+        table === getTableName(purchase)
+          ? [before?.vendorId, after?.vendorId].flatMap((vendor) =>
+              typeof vendor === "string" ? [{ id, vendor }] : [],
+            )
+          : [],
+      );
+      const result = await repositoryQueries(db).execute<{
+        id: string;
+        values: string[];
+        matches: boolean;
+      }>(sql`
+        WITH affected AS (
+          SELECT unnest(${columnArrayParam(parents)}::uuid[]) AS id
+          UNION SELECT a."purchaseId" FROM "FinancialTransactionAllocation" a
+            WHERE a."transactionId"=ANY(${columnArrayParam(transactions)}::uuid[]) AND ${notDeleted("a")}
+        ), roster AS (
+          SELECT p.id, p."vendorId" AS vendor FROM "Purchase" p JOIN affected USING (id) WHERE p."vendorId" IS NOT NULL
+          UNION SELECT id,vendor FROM jsonb_to_recordset(${JSON.stringify(vendors)}::jsonb) AS v(id uuid,vendor uuid)
+        )
+        SELECT roster.id, ARRAY(SELECT roster.vendor::text || ':' || band
+          FROM generate_series(1, 19) band) AS values, false AS matches FROM roster
+        UNION ALL
+        SELECT p.id, ARRAY(SELECT p."vendorId"::text || ':' || band
+          FROM generate_series(1, least(19, length(trunc(remainder)::text))) band WHERE remainder > 0), true
+        FROM "Purchase" p JOIN affected USING (id)
+        CROSS JOIN LATERAL (SELECT ${openRemainder(sql`p.id`)} AS remainder OFFSET 0) balance
+        WHERE p."vendorId" IS NOT NULL AND ${notDeleted("p")}`);
+      return result.rows;
+    },
+  },
+});
+
 export const amountPayments = defineReadIndex(purchasePaymentEvidence, {
   name: "payment.amount",
   values: (row) => [String(row.amountMinor)],

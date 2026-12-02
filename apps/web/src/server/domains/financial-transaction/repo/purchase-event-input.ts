@@ -41,10 +41,5 @@ export type Input = {
   categories: (typeof spendingCategory.$inferSelect)[];
   payments: (typeof purchasePaymentEvidence.$inferSelect)[];
   occurrences: (typeof sourceOccurrence.$inferSelect)[];
-  /** The source occurrences behind each other charge that settles a loaded Purchase. */
-  settlementOccurrences: {
-    transactionId: string;
-    occurrence: typeof sourceOccurrence.$inferSelect;
-  }[];
   manuals: (typeof manualEntry.$inferSelect)[];
 };

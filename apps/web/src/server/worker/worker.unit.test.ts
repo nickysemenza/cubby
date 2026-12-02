@@ -32,6 +32,7 @@ function recordSentryEvents() {
 }
 
 afterEach(async () => {
+  vi.useRealTimers();
   await sentryClient?.close();
   sentryClient = undefined;
   Sentry.getCurrentScope().setClient(undefined);
@@ -189,6 +190,10 @@ describe("Worker event composition", () => {
   });
 
   it("applies placed outcomes and preserves unknown transport failures without resending", async () => {
+    vi.useFakeTimers({
+      toFake: ["Date"],
+      now: new Date("2026-01-01T20:00:00Z"),
+    });
     recordSentryEvents();
     const ack = vi.fn();
     const retry = vi.fn();

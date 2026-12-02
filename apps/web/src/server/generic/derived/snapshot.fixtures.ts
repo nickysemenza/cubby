@@ -1,3 +1,4 @@
+import { quietHoursEnd } from "~/lib/household-date";
 import type { Database } from "~/server/db/database";
 import type { DerivedComputes } from "~/server/generic/derived/repo/compute";
 import {
@@ -28,8 +29,10 @@ export async function runSnapshotPage(
   ]);
   const ran = await runOnePass(db, kernel.registry);
   const active = await rebuildActive(db);
-  // Another runtime holds the claim: wait for its page instead of spending
-  // the caller's page budget on misses.
-  if (!ran && active) await new Promise((resolve) => setTimeout(resolve, 50));
+  if (!ran && active) {
+    // A restarted cycle drops its promotion. An explicit fixture drain can resume it overnight.
+    if (quietHoursEnd()) await requestDerivedRebuild(db);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
   return active;
 }

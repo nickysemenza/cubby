@@ -536,6 +536,10 @@ export interface Pure {
     disposition: Disposition,
     options?: { decision?: string },
   ): void;
+  /** Whether the accepted evidence changed, or null before the first reconciliation. */
+  readonly evidenceChanged: boolean | null;
+  /** Evidence bindings this scope already owns. */
+  existingBindings(): readonly Binding[];
   bind(fact: FactRef, eventKey: string, basis?: "proven" | "decision"): void;
   /** Keep this scope's exact accepted binding during an otherwise reviewed rewrite. */
   keepBaselineBinding(fact: FactRef, eventKey: string): void;

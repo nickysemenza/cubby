@@ -854,7 +854,8 @@ including Cubby's routine work, is in the panel.
 
 Needs you shows answerable Member holds. A standing identity answer writes the
 canonical alias or purchaser fact on its target record. The question carries
-the group identity and its descendant count. The apply checks current retained
+the group identity and its descendant count. The same question keeps its
+original age across revisits. The apply checks current retained
 evidence and target liveness under the household gate. Member, Pi and Member
 session actions retain their actual authors. Exact bulk answers check and
 apply each selected record's current action. The routine `needs-you.decide`
@@ -893,17 +894,19 @@ govern whether the old output can be read. The Answer keeps its original hash,
 provenance, cost and output.
 
 A member can start a Reconciliation Sweep over selected record shortcodes.
-The Run records the resolved scopes and checkpoints them through its
-Reconciliation step. Each scope uses current rules, existing Decisions and
-the same publication fence as an ordinary visit.
+The Run records the resolved scopes and checkpoints them in bounded pages
+through its Reconciliation step. Each scope publishes in its own gate
+transaction with current rules, existing Decisions and the ordinary
+publication fence.
 
 - Supported fills and ordinary changes publish under the owning reconciler's
   authority.
 - A material change to protected history becomes a Drift proposal. Cubby can
   approve a rewrite with the declared money read-back or independently
   corroborated proof. Other supported rewrites wait for a member.
-- A disagreement names the evidence or decision that can settle it. Current
-  member decisions retain their own authority even while the rest is held.
+- A disagreement names the evidence or decision that can settle it. An
+  unresolved Purchase scope keeps its owned evidence bindings. Current member
+  decisions retain their own authority even while the rest is held.
 
 Drift records the exact proposed difference, ownership and binding effects,
 and the count and estimated cost of the Asks it would file. Approval recomputes

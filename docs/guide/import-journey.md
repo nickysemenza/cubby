@@ -107,10 +107,10 @@ aggregate through reconciliation, preserving truthful totals and attribution.
 Neither a second source nor the payment's funding leg books the spending again.
 
 Preserve each source's original dates, names, amounts and identifiers. Posting
-can change transaction observations; the two sides of a transfer can retain
-different dates and descriptions permanently. Prefer provider identity links
-when available. Dates, amounts and merchant similarity retrieve candidates;
-one candidate or a confident model ranking alone does not prove identity.
+can change observations. A transfer's two sides can retain different dates and
+descriptions. Prefer provider identity links when available. Accepted bank
+records keep their accounts and accepted bookings keep their Vendors. A moved
+standing alias asks once per cohort when both accounts are live.
 
 Automatically apply uniquely supported matches, booking and itemized
 replacement when identity, attribution and money reconcile under the writer's

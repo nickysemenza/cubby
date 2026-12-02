@@ -3,13 +3,19 @@ import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import { mailboxDiscoveryProgress } from "@cubby/schemas/mailbox-research";
 import type { RunStepDeclaration } from "@cubby/schemas/run-fields";
 import { eq, sql } from "drizzle-orm";
+import { createRepoIdentity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
-import { run, runOperation, runStep } from "~/server/db/schema";
+import {
+  financialTransaction,
+  run,
+  runOperation,
+  runStep,
+} from "~/server/db/schema";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { readPasses } from "~/server/kernel/pass.fixtures";
 import { launchWorkflowRun } from "~/server/workflows/runs/lifecycle";
@@ -32,6 +38,7 @@ import {
   type StepPage,
   type StepPlan,
 } from "./step-run";
+import { startSweep } from "./sweep";
 
 /**
  * A driver that serves scripted pages and records what it was asked. A
@@ -127,6 +134,45 @@ describe("step-ledger Runs", () => {
 
   const readRun = async (id: RunId) =>
     (await getDb(ctx.db).select().from(run).where(eq(run.id, id)))[0];
+
+  it("checkpoints several scopes from a member Reconciliation Sweep in one page", async () => {
+    const account = await createRepoIdentity(ctx, "financialAccount", {
+      name: "Synthetic Sweep account",
+      identity: { kind: "bank_account", accountType: "checking" },
+    });
+    for (const amount of [5, 10, 15])
+      await createRepoIdentity(ctx, "financialTransaction", {
+        accountId: account.output.id,
+        amount,
+        kind: "adjustment",
+        status: "posted",
+        postedDate: "2026-05-04",
+      });
+    const transactions = await getDb(ctx.db)
+      .select({ id: financialTransaction.id })
+      .from(financialTransaction);
+    const id = await startSweep(ctx.db, ctx.actor, {
+      trigger: "manual",
+      families: [
+        {
+          family: "reconciliation",
+          scope: {
+            scopes: transactions.map(({ id }) => ({
+              kind: "purchaseEvent",
+              key: id,
+            })),
+          },
+        },
+      ],
+    });
+    await advanceStepRun(ctx.db, {
+      runId: id,
+      attempt: attemptOf(await readRun(id)),
+    });
+    expect(await readRunSteps(ctx.db, id)).toContainEqual(
+      expect.objectContaining({ key: "reconcile_records", pages: 1, done: 3 }),
+    );
+  });
 
   it("lets a later scheduled Sweep pass a capacity wait", async () => {
     const older = await ensureRun(ctx.db, ctx.actor, {

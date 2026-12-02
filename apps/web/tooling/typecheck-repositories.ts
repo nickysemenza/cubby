@@ -47,7 +47,6 @@ export const repositoryOwners = [
   "src/server/domains/purchase-import/policy/payment-keys.ts",
   "src/server/domains/purchase-import/policy/combined-charge.ts",
 
-  "src/server/domains/financial-transaction/policy/spending-candidates.ts",
   "src/server/domains/financial-transaction/policy/booking-rows.ts",
   "src/server/domains/financial-account/policy/purchaser.ts",
   "src/server/domains/financial-transaction/policy/booking-action.ts",
