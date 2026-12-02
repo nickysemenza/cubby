@@ -36,7 +36,6 @@ import type { PgTable } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
-import { oauthClient } from "~/server/db/auth.schema";
 import { EDGE_KEY_TARGET_ENTITY } from "~/server/db/entity-incoming-edges";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { unwrapDb } from "~/server/db/helpers/core";
@@ -145,19 +144,6 @@ function remapChangeShortcodes(
       : { from: diff.from, to: diff.to };
   }
   return remapped;
-}
-
-/** OAuth client display names, resolved at read time (clients can be renamed). */
-async function lookupOauthClientNames(
-  db: Database,
-  clientIds: readonly string[],
-): Promise<Map<string, string | null>> {
-  if (clientIds.length === 0) return new Map();
-  const rows = await unwrapDb(db)
-    .select({ clientId: oauthClient.clientId, name: oauthClient.name })
-    .from(oauthClient)
-    .where(inArray(oauthClient.clientId, [...new Set(clientIds)]));
-  return new Map(rows.map((row) => [row.clientId, row.name]));
 }
 
 /**
@@ -279,6 +265,7 @@ export async function getAuditLog(
       },
       device: { columns: { shortcode: true, name: true } },
       run: { columns: { shortcode: true } },
+      client: { columns: { name: true } },
     },
   });
 
@@ -308,25 +295,20 @@ export async function getAuditLog(
   // Change refs share the subject's label and image batches so a
   // relationship diff renders as the record it points at.
   const labelRefs = [...entryRefs, ...changeRefs];
-  const [nameByRef, displayImageByRef, clientNames, identities] =
-    await Promise.all([
-      lookupEntityLabels(db, labelRefs),
-      resolveEntityDisplayImages(
-        db,
-        labelRefs.map(({ entity, id }) => ({
-          entityKind: entity,
-          entityId: id,
-        })),
-      ),
-      lookupOauthClientNames(
-        db,
-        returnEntries.flatMap((entry) => entry.oauthClientId ?? []),
-      ),
-      identityShortcodes(
-        db,
-        changeRefs.map((ref) => ref.id),
-      ),
-    ]);
+  const [nameByRef, displayImageByRef, identities] = await Promise.all([
+    lookupEntityLabels(db, labelRefs),
+    resolveEntityDisplayImages(
+      db,
+      labelRefs.map(({ entity, id }) => ({
+        entityKind: entity,
+        entityId: id,
+      })),
+    ),
+    identityShortcodes(
+      db,
+      changeRefs.map((ref) => ref.id),
+    ),
+  ]);
   const shortcodeByRef = new Map(
     changeRefs.flatMap((ref) => {
       const identity = identities.get(ref.id);
@@ -350,6 +332,7 @@ export async function getAuditLog(
         identity,
         changes,
         oauthClientId,
+        client,
         deviceId: _deviceId,
         runId: _runId,
         device,
@@ -358,7 +341,7 @@ export async function getAuditLog(
       }) => ({
         ...entry,
         oauthClient: oauthClientId
-          ? { id: oauthClientId, name: clientNames.get(oauthClientId) ?? null }
+          ? { id: oauthClientId, name: client?.name ?? null }
           : null,
         device: device
           ? {

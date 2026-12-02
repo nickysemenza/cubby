@@ -109,6 +109,10 @@ const auditLogRelations = (
   r: RelationsBuilder<ExtractTablesFromSchema<typeof tables>>,
 ) => ({
   auditLog: {
+    client: r.one.oauthClient({
+      from: [r.auditLog.oauthClientId],
+      to: [r.oauthClient.clientId],
+    }),
     identity: r.one.entityIdentity({
       from: [r.auditLog.entityId],
       to: [r.entityIdentity.id],

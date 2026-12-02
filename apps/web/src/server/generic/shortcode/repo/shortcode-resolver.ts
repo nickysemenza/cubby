@@ -183,7 +183,7 @@ export const bindShortcodeResolver = <E extends ShortcodeEntity>(
     resolveAllPresent(db, entity, codes),
 });
 
-/** Resolves in one query per entity and keys results by canonical code. */
+/** Resolves the requested code batch and keys results by canonical code. */
 export async function resolveShortcodes(
   db: RepositoryQueryInput,
   codes: readonly string[],
@@ -197,16 +197,24 @@ export async function resolveShortcodes(
     else byEntity.set(parsed.type, [parsed.shortcode]);
   }
 
-  const resolved = new Map<string, EntityRef>();
-  await Promise.all(
-    [...byEntity].map(async ([entity, entityCodes]) => {
-      const rows = await resolveParsed(db, entity, entityCodes);
-      for (const row of rows) {
-        resolved.set(row.shortcode, parseEntityRef(row.entity, row.id));
-      }
-    }),
+  if (byEntity.size === 0) return new Map();
+  const rows = await unwrapDb(db).execute<{
+    entity: ShortcodeEntity;
+    id: string;
+    shortcode: string;
+  }>(
+    sql.join(
+      [...byEntity].map(([entity, codes]) => {
+        const table: ShortcodeTable = SHORTCODE_TABLE[entity];
+        return sql`SELECT ${entity}::text AS entity, ${table.id} AS id, ${table.shortcode} AS shortcode
+      FROM ${table} WHERE ${inArray(table.shortcode, codes)}`;
+      }),
+      sql` UNION ALL `,
+    ),
   );
-  return resolved;
+  return new Map(
+    rows.rows.map((row) => [row.shortcode, parseEntityRef(row.entity, row.id)]),
+  );
 }
 
 /** Reverse lookup, keyed by `entityRefKey` to prevent cross-entity collisions. */
@@ -256,31 +264,35 @@ export async function lookupEntityLabels(
     else byEntity.set(ref.entity, new Set([ref.id]));
   }
 
-  const names = new Map<string, string>();
-  await Promise.all(
+  if (byEntity.size === 0) return new Map();
+  const branches = await Promise.all(
     [...byEntity].map(async ([entity, ids]) => {
       const nameColumn = await (await repositoryReadBinding(entity)).title();
       if (!nameColumn) throw new Error(`No repository title for ${entity}`);
       const table: ShortcodeTable = SHORTCODE_TABLE[entity];
-      // includes-deleted: same reasoning as `lookupShortcodes` — an audit row
-      // or other assembled payload can legitimately name a row deleted after
-      // the fact, and its (past) name is what makes that entry readable.
-      const rows = await unwrapDb(db)
-        .select({ id: table.id, name: nameColumn })
-        .from(table)
-        .where(inArray(table.id, [...ids]));
-      for (const row of rows) {
-        const parsedName = nameSchema.safeParse(row.name);
-        if (parsedName.success) {
-          names.set(
-            entityRefKey(entity, parseEntityId(entity, row.id)),
-            parsedName.data,
-          );
-        }
-      }
+      // Include tombstones so old audit entries retain their labels.
+      return sql`SELECT ${entity}::text AS entity, ${table.id} AS id, (${nameColumn})::text AS name
+        FROM ${table} WHERE ${inArray(table.id, [...ids])}`;
     }),
   );
-  return names;
+  const rows = await unwrapDb(db).execute<{
+    entity: ShortcodeEntity;
+    id: string;
+    name: string | null;
+  }>(sql.join(branches, sql` UNION ALL `));
+  return new Map(
+    rows.rows.flatMap((row) => {
+      const name = nameSchema.safeParse(row.name);
+      return name.success
+        ? [
+            [
+              entityRefKey(row.entity, parseEntityId(row.entity, row.id)),
+              name.data,
+            ] as const,
+          ]
+        : [];
+    }),
+  );
 }
 
 /**

@@ -127,6 +127,7 @@ export type AuditLogRow = Omit<
   } | null;
   device: { shortcode: string; name: string } | null;
   run: { shortcode: string } | null;
+  client: { name: string | null } | null;
 };
 
 type DecodedAuditCursor = {
