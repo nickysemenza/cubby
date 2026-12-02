@@ -1,7 +1,6 @@
 import {
   dataCheck,
   dataCheckPresentation,
-  dataChecksByEntity,
   scoredEntities,
   type ScoredEntity,
 } from "@cubby/schemas/data-quality";
@@ -103,21 +102,6 @@ export function QualityResult({
 export function useFieldQuality(entity: Entity, id: string | undefined) {
   const context = useContext(QualityContext);
   return context?.entity === entity && context.id === id ? context : null;
-}
-
-/**
- * The fields the entity's declared checks place a result on. Read from the
- * declarations, not the record's quality read, so a fact placed by it never
- * moves when that read lands after the member opened its editor.
- */
-export function qualityCheckedFields(entity: Entity): ReadonlySet<string> {
-  if (!isScored(entity)) return new Set();
-  return new Set(
-    dataChecksByEntity[entity].options.flatMap((check) => {
-      const placement = dataCheckPresentation[check].placement;
-      return "field" in placement ? [placement.field] : [];
-    }),
-  );
 }
 
 export function fieldQualityChecks(

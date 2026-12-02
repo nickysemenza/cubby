@@ -16,7 +16,7 @@ import { QualitySectionChecks } from "./record-quality";
 type Field = EntityFieldModel["fields"][number];
 
 /** The record's own bookkeeping: provenance in the machinery column. */
-export const SYSTEM_FIELDS: ReadonlySet<string> = new Set([
+const SYSTEM_FIELDS: ReadonlySet<string> = new Set([
   "id",
   "createdAt",
   "updatedAt",

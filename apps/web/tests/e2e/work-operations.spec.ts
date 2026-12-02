@@ -120,7 +120,7 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
     const parsed = drilledPage.safeParse(input);
     return (
       parsed.success &&
-      `work-reason-${parsed.data.reason[0].replaceAll(/[^\w-]/gu, "-")}` ===
+      `work-reason-${(parsed.data.reason[0] ?? "").replaceAll(/[^\w-]/gu, "-")}` ===
         bandId
     );
   };

@@ -163,10 +163,7 @@ const productionOperations: EntityRelationTableOperations = {
  * instance (only one is ever visible at a time), so neither has to reach
  * into the other's state.
  */
-export function useRelationCreateDialog(
-  plan: RelationSectionPlan,
-  recordId: string,
-) {
+function useRelationCreateDialog(plan: RelationSectionPlan, recordId: string) {
   const [creating, setCreating] = useState(false);
   const dialog =
     plan.seed !== null ? (
@@ -393,19 +390,7 @@ type EntityRelationTableProps = {
   operations?: EntityRelationTableOperations;
   /** Known row count from the page's batched read, for an exact skeleton. */
   expectedRows?: number;
-  /**
-   * A Relations band preview: the first `plan.limit` rows with no closing
-   * "Showing … of …" line (the band links to all), reporting the relation's
-   * complete count and money total once its first page resolves.
-   */
-  onSummary?: (summary: RelationSummary) => void;
 };
-
-/** A resolved relation's complete row count and its server money total. */
-export interface RelationSummary {
-  count: number;
-  total: number | undefined;
-}
 
 /** Rows a loading relation shows: its known page of rows, else at most three. */
 const relationSkeletonRows = (
@@ -523,7 +508,6 @@ function LiveEntityRelationTable({
   title,
   emptyLabel,
   expectedRows,
-  onSummary,
   operations = productionOperations,
 }: EntityRelationTableProps) {
   const { target } = plan;
@@ -698,10 +682,6 @@ function LiveEntityRelationTable({
   const moneyTotal = list.workbench.isLoading
     ? undefined
     : relationMoneyTotal(list.workbench.table);
-  useEffect(() => {
-    if (!filtered && unfilteredCount !== undefined)
-      onSummary?.({ count: unfilteredCount, total: moneyTotal });
-  }, [filtered, moneyTotal, onSummary, unfilteredCount]);
   useSectionTotal(
     filtered || moneyTotal === undefined
       ? undefined
@@ -737,7 +717,6 @@ function LiveEntityRelationTable({
   }
 
   const truncated =
-    onSummary === undefined &&
     plan.limit != null &&
     list.totalCount !== undefined &&
     list.totalCount > plan.limit;

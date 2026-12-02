@@ -115,7 +115,7 @@ const bandEmpty = (
  * empty or pending bands are ghost cells. Nothing is back-filled: a band
  * never moves ahead of one declared before it.
  */
-export function bandSpans(
+function bandSpans(
   sections: readonly IndexedSection[],
   states: ReadonlyMap<string, SectionIndexState>,
 ): ReadonlyMap<string, BandSpan> {
@@ -192,7 +192,7 @@ function useSectionReport(section: IndexedSection) {
  * record of a type keeps the same shape. The element tree never changes with
  * state, so a band turning into a ghost keeps its content's state.
  */
-export function SectionBand({
+function SectionBand({
   section,
   span = "full",
   order,
