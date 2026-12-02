@@ -3,6 +3,11 @@ import {
   financialTransactionKind,
   type FinancialTransactionCreateInput,
 } from "@cubby/schemas/financial-transaction";
+import {
+  STALE_STATEMENT_ACCEPTANCE,
+  STALE_STATEMENT_ACCOUNT,
+  STALE_STATEMENT_OBSERVATION,
+} from "@cubby/schemas/kernel/background-work";
 import { GROUP_ANSWER_FIELD } from "@cubby/schemas/kernel/stage";
 import type { KernelGapAction } from "@cubby/schemas/kernel/stage";
 import { statementMerchantKey } from "@cubby/schemas/statement-answers";
@@ -243,9 +248,6 @@ function declareBankProblem(problem: BankProblem, c: Pure) {
   }
   return c.done();
 }
-
-export const STALE_STATEMENT_ACCOUNT =
-  "Waiting for fresh acceptance of the current statement account";
 
 const bankColumns = [
   "accountId",
@@ -1349,10 +1351,9 @@ export function createBankEvent({
       if (bulk && history.observationId !== observation?.id) {
         if (existing) c.disagree("The accepted statement observation changed.");
         else
-          c.gap.evidence(
-            "Waiting for fresh acceptance of the current statement observation",
-            "cubby",
-          );
+          c.gap.evidence(STALE_STATEMENT_OBSERVATION, "cubby", {
+            cohort: STALE_STATEMENT_ACCEPTANCE,
+          });
         return retained(c);
       }
       if (owner && owner.reviewState !== "ready") {
@@ -1580,7 +1581,10 @@ export function createBankEvent({
           c.disagree(
             "The account of the accepted statement observation changed.",
           );
-        else c.gap.evidence(STALE_STATEMENT_ACCOUNT, "cubby");
+        else
+          c.gap.evidence(STALE_STATEMENT_ACCOUNT, "cubby", {
+            cohort: STALE_STATEMENT_ACCEPTANCE,
+          });
         return retained(c);
       }
       if (!resolved || contradictsAccount) return accountGap();

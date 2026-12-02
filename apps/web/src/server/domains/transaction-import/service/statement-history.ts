@@ -1,4 +1,5 @@
 import { buildActorContext } from "@cubby/schemas/context";
+import { STATEMENT_HISTORY_FAILURE_SCOPE } from "@cubby/schemas/kernel/background-work";
 import { getErrorMessage } from "@cubby/shared";
 import {
   HISTORY_ROWS_PER_DAY,
@@ -19,6 +20,7 @@ import {
   historyCursor,
   acceptPage,
   nextHistoryOccurrence,
+  publishHistoryFailures,
   historyBooking,
   historyDayUsage,
   remainingHistoryWork,
@@ -36,6 +38,7 @@ import {
   type Claim,
   type ScopeRef,
 } from "~/server/kernel/api";
+import { publishWorkGap } from "~/server/kernel/work-publication";
 
 /** A committed answer can expose a new input, such as support for the
  * merchant identity just returned. Every call shares the row's slot. */
@@ -203,10 +206,31 @@ export const historyPasses = [
           ...cursor,
           drained: cursor.drained && cursor.drained > id ? cursor.drained : id,
           active: null,
+          ...(cursor.stoppedError && { failureWorkPublished: true }),
         };
         // Answer settlement wakes its host. Preserve progress even when that wake
         // races this Pass's settlement and increments its wake version.
-        await claim.fenced((tx) => claim.checkpoint!(tx, next));
+        await claim.fenced(async (tx) => {
+          const failure = cursor.failed?.[id];
+          await publishWorkGap(
+            tx,
+            { kind: STATEMENT_HISTORY_FAILURE_SCOPE, key: id },
+            failure
+              ? {
+                  kind: "evidence",
+                  workClass: "evidence_wait",
+                  actor: "source:statement reconciliation",
+                  input: failure,
+                  since: now.toISOString(),
+                  until: null,
+                  actions: [],
+                  inputHash: null,
+                }
+              : null,
+          );
+          if (next.stoppedError) await publishHistoryFailures(tx, next);
+          await claim.checkpoint!(tx, next);
+        });
         return { done: !!cursor.stoppedError, cursor: next };
       });
     },

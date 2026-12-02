@@ -114,7 +114,9 @@ export async function readKernelDiagnostics(
     >(sql`WITH work AS (${work}) SELECT
       CASE WHEN type=${"ask"} THEN jsonb_build_object('type',type,'id',id)
         ELSE jsonb_build_object('type',type,${"kind"}::text,kind,'key',key) END AS target,
-      unknown, coalesce("lastError", CASE WHEN unknown THEN 'Execution outcome is unknown' ELSE 'Attempt limit reached' END) AS error, ${isoText(sql`"updatedAt"`)} AS at
+      unknown, (SELECT "errorClass" FROM "ScopeState" s
+        WHERE work.type=${"scope"} AND s."scopeKind"=work.kind AND s."scopeKey"=work.key) AS "failureClass",
+      coalesce("lastError", CASE WHEN unknown THEN 'Execution outcome is unknown' ELSE 'Attempt limit reached' END) AS error, ${isoText(sql`"updatedAt"`)} AS at
       FROM work WHERE ${stuck} ORDER BY "updatedAt" LIMIT 100`),
     q.execute<{
       at: string | null;
@@ -127,7 +129,7 @@ export async function readKernelDiagnostics(
       let publicRecord: { entity: string; id: string } | null = null;
       let label =
         row.target.type === "scope"
-          ? "Record reconciliation"
+          ? `Record reconciliation · ${row.target.kind}`
           : "Background work";
       if (row.target.type === "ask") {
         const linked = await q.execute<{

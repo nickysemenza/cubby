@@ -1906,12 +1906,22 @@ const deleteImagesTx = async (
     };
 
   const ids = rows.map((row) => row.id);
-  await tx.execute(sql`
+  const { rows: retiredAsks } = await tx.execute<{
+    id: string;
+    state: string;
+  }>(sql`
     UPDATE "Ask" a SET "cancelledAt" = coalesce(a."cancelledAt", now()),
       "claimToken" = NULL, "claimDeadline" = NULL
     FROM "ImageProcessingJob" j
     WHERE j."imageId" = ANY(${uuidArrayParam(ids)})
-      AND j."askId" = a.id AND a."cancelledAt" IS NULL AND a."answeredAt" IS NULL`);
+      AND j."askId" = a.id AND a."cancelledAt" IS NULL AND a."answeredAt" IS NULL RETURNING a.id, a.state`);
+  const { withdrawUnknownAsks } =
+    await import("~/server/kernel/ask-retry-publication");
+  await withdrawUnknownAsks(
+    tx,
+    retiredAsks.filter((row) => row.state === "unknown").map(({ id }) => id),
+    true,
+  );
 
   const derivatives = await tx
     .select({ id: imageDerivative.id, key: imageDerivative.key })

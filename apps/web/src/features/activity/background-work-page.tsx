@@ -83,12 +83,13 @@ function GroupItems({
   onRun: (id: string) => void;
   running: boolean;
 }) {
-  const [offset, setOffset] = useState(0);
+  const [cursors, setCursors] = useState<string[]>([]);
+  const cursor = cursors.at(-1);
   const query = useQuery({
     ...machinery.backgroundWork.queryOptions({
       groupKey: group.id,
       limit: PAGE_SIZE,
-      offset,
+      cursor,
     }),
     staleTime: Infinity,
     refetchOnMount: "always",
@@ -104,6 +105,12 @@ function GroupItems({
       />
     );
   if (!query.data) return <output>Reading work items…</output>;
+  if (query.data.partialReason)
+    return (
+      <output>
+        This group’s items are temporarily unavailable. Refresh to try again.
+      </output>
+    );
   const items = query.data.items;
   const baseline =
     query.data.groups.find((candidate) => candidate.id === group.id) ?? group;
@@ -117,7 +124,8 @@ function GroupItems({
     (item) => item.eligibleAt !== baseline.nextEligibleAt,
   );
   const showActions = items.some((item) => item.canRunNow);
-  const hasAnotherPage = offset > 0 || offset + items.length < query.data.count;
+  const nextCursor = query.data.nextCursor;
+  const hasAnotherPage = cursors.length > 0 || Boolean(nextCursor);
   const columns: StaticTableColumn<(typeof items)[number]>[] = [
     {
       id: "target",
@@ -231,26 +239,22 @@ function GroupItems({
       {hasAnotherPage ? (
         <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
           <span className="text-sm text-muted-foreground tabular-nums">
-            {query.data.count
-              ? `${offset + 1}–${offset + query.data.items.length} of ${query.data.count}`
-              : "No remaining items"}
+            Page {cursors.length + 1}
           </span>
           <div className="flex gap-2">
             <Button
               variant="outline"
               size="sm"
-              disabled={offset === 0 || query.isFetching}
-              onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
+              disabled={cursors.length === 0 || query.isFetching}
+              onClick={() => setCursors(cursors.slice(0, -1))}
             >
               Previous
             </Button>
             <Button
               variant="outline"
               size="sm"
-              disabled={
-                offset + PAGE_SIZE >= query.data.count || query.isFetching
-              }
-              onClick={() => setOffset(offset + PAGE_SIZE)}
+              disabled={!nextCursor || query.isFetching}
+              onClick={() => nextCursor && setCursors([...cursors, nextCursor])}
             >
               Next
             </Button>
@@ -325,7 +329,7 @@ export function BackgroundWorkPage() {
   const [filter, setFilter] = useState<BackgroundWorkFilter | null>(null);
   const [expandedGroups, setExpandedGroups] = useState<string[]>([]);
   const query = useQuery({
-    ...machinery.backgroundWork.queryOptions({ limit: PAGE_SIZE }),
+    ...machinery.backgroundWork.queryOptions({}),
     staleTime: Infinity,
     refetchInterval: false,
     refetchOnWindowFocus: false,
@@ -476,6 +480,13 @@ export function BackgroundWorkPage() {
                 .
               </p>
               <p className="text-muted-foreground">
+                Exhausted work appears in{" "}
+                <Link to="/work" className="underline">
+                  Work health
+                </Link>
+                .
+              </p>
+              <p className="text-muted-foreground">
                 Member-session research is listed in{" "}
                 <Link
                   to="/work/queue"
@@ -496,7 +507,12 @@ export function BackgroundWorkPage() {
                 onRetry={() => void query.refetch()}
               />
             ) : null}
-            {data.count === 0 ? (
+            {data.count === undefined ? (
+              <output>
+                Background Work counts are temporarily unavailable. Refresh to
+                try again.
+              </output>
+            ) : data.count === 0 ? (
               <p>No background work is pending.</p>
             ) : (
               <>

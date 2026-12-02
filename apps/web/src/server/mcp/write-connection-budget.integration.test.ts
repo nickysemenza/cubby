@@ -1,3 +1,5 @@
+import { backgroundWork } from "@cubby/schemas/kernel/background-work";
+import { needsYouPage } from "@cubby/schemas/kernel/work";
 import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { beforeEach, afterEach, describe, expect, it } from "vitest";
@@ -13,6 +15,9 @@ import { retainedMailFixture } from "~/server/domains/purchase-import/operations
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { requireActor } from "~/server/http/request-context";
 import { askRetryBatches } from "~/server/kernel/api";
+import { cancelExternalAsk } from "~/server/kernel/ask";
+import { publishOwedAskRetries } from "~/server/kernel/ask-retry-publication";
+import { productionKernel } from "~/server/kernel/kernel";
 import { ASK, RECORD_WAITER } from "~/server/kernel/vocab";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import { callMcpTool } from "~/server/testing/mcp-test-utils";
@@ -272,6 +277,20 @@ describe("MCP write connection budget", () => {
       .parse(
         await call("purchase_import", { action: "prepare", ...prepareInput }),
       );
+    const background = async () =>
+      backgroundWork.parse(
+        await call("machinery_read", {
+          action: "background_work",
+          resultDetail: "full",
+        }),
+      );
+    const containsPreparation = (snapshot: z.output<typeof backgroundWork>) =>
+      snapshot.groups.some(
+        (group) =>
+          group.label === "Prepared import" &&
+          group.samples.some((target) => target.run?.id === prepared.runId),
+      );
+    expect(containsPreparation(await background())).toBe(true);
     const commit = {
       prepareOperationId: "prepare:syn-100",
       defaultTrade: "other",
@@ -294,18 +313,52 @@ describe("MCP write connection budget", () => {
       _runExecution: { run: prepared.runId, operationId: "commit:syn-100" },
       ...commit,
     });
+    expect(containsPreparation(await background())).toBe(false);
     const vendor = await resolveOrThrow(ctx.db, "vendor", vendorId);
-    await getDb(ctx.db).execute(sql`WITH added AS (
+    const { rows: addedAsks } = await getDb(ctx.db).execute<{
+      id: string;
+      hash: string;
+    }>(sql`WITH added AS (
       INSERT INTO "Ask" ("inputHash",feature,producer,"promptVersion",input,state,attempts,"sentAt")
       SELECT h,${fieldAsk.feature},${fieldAsk.producer},${fieldAsk.promptVersion},${JSON.stringify({ input: { entity: "vendor", field: "itemizationExpectation", recordId: vendor, row: {}, precedents: [] } })}::jsonb,${ASK.unknown},1,now()
-      FROM unnest(ARRAY['synthetic-paid-a','synthetic-paid-b']) h RETURNING id)
-      INSERT INTO "AskScope" ("askId","scopeKind","scopeKey") SELECT id,${RECORD_WAITER},${"vendor:" + vendor} FROM added`);
+      FROM unnest(ARRAY['synthetic-paid-a','synthetic-paid-b','synthetic-paid-c']) h RETURNING id, "inputHash"
+    ), linked AS (
+      INSERT INTO "AskScope" ("askId","scopeKind","scopeKey")
+      SELECT id,${RECORD_WAITER},${"vendor:" + vendor} FROM added
+    ) SELECT id, "inputHash" AS hash FROM added`);
     await getDb(ctx.db).execute(
       sql`INSERT INTO "AiUsage" (feature,provider,model,operation,"standardCost","durationMs") VALUES (${fieldAsk.feature},'fixture','synthetic','test',0.50,1)`,
     );
     const [batch] = await askRetryBatches(ctx.db, party.id);
     if (!batch) throw new Error("Missing paid retry batch");
-    const { item } = batch;
+    expect(batch.inputHashes).toHaveLength(3);
+    await publishOwedAskRetries(ctx.db, (await productionKernel()).registry);
+    const paidHolds = async () =>
+      needsYouPage
+        .parse(
+          await call(
+            "machinery_read",
+            {
+              action: "needs_you",
+              pageSize: 50,
+              resultDetail: "full",
+            },
+            { ...session.actorContext, agentId: null },
+          ),
+        )
+        .items.filter((row) => row.holdKind === "paid_spend");
+    expect(await paidHolds()).toMatchObject([batch.item]);
+    const cancelled = addedAsks.find(({ hash }) => hash === "synthetic-paid-a");
+    if (!cancelled) throw new Error("Missing Ask to cancel");
+    await cancelExternalAsk(ctx.db, cancelled.id);
+    const [remaining] = await askRetryBatches(ctx.db, party.id);
+    if (!remaining) throw new Error("Missing remaining paid retry batch");
+    expect(remaining.inputHashes).toEqual([
+      "synthetic-paid-b",
+      "synthetic-paid-c",
+    ]);
+    const { item } = remaining;
+    expect(await paidHolds()).toMatchObject([item]);
     const { label: _label, ...answer } = item.actions[0]!;
     await call(
       "machinery",
@@ -322,6 +375,7 @@ describe("MCP write connection budget", () => {
       },
       { ...session.actorContext, agentId: null },
     );
+    expect(await paidHolds()).toEqual([]);
     const assignment = z.object({ run: z.string() }).parse(
       await call("run", {
         action: "member_session_start",

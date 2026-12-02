@@ -110,6 +110,7 @@ export interface WorkSource {
   >;
   readonly listCauses?: (
     db: Database,
+    scope: WorkScope,
   ) => Promise<
     readonly Pick<z.infer<typeof gapCause>, "reconciler" | "gapKind">[]
   >;

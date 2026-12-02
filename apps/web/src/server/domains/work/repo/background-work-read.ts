@@ -1,23 +1,27 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import {
   backgroundWork,
+  PREPARED_IMPORT_SCOPE,
+  STATEMENT_HISTORY_FAILURE_SCOPE,
+  STALE_STATEMENT_ACCEPTANCE,
+  STALE_STATEMENT_ACCOUNT,
+  STALE_STATEMENT_OBSERVATION,
   type BackgroundWork,
 } from "@cubby/schemas/kernel/background-work";
 import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import { RUN_ASK_OUTCOME_WAIT } from "@cubby/schemas/run-fields";
 import { getTableColumns, getTableName, sql } from "drizzle-orm";
+import { z } from "zod";
 
 import { quietHoursEnd } from "~/lib/household-date";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { openAskWorkWhere } from "~/server/db/kernel-schema";
-import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { STALE_STATEMENT_ACCOUNT } from "~/server/domains/financial-transaction/repo/bank-event";
-import { loadRunController } from "~/server/domains/run/repo/control-scope";
 import {
-  preparedImportWaitingSql,
-  PREPARED_IMPORT_WAIT,
-} from "~/server/domains/run/repo/run-execution";
+  openAskWorkWhere,
+  openScopeWorkWhere,
+} from "~/server/db/kernel-schema";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { loadRunController } from "~/server/domains/run/repo/control-scope";
 import { workRunVisibleTo } from "~/server/domains/run/repo/work-owners";
 import { CLASSIFY_HISTORY } from "~/server/domains/transaction-import/repo/statement-history";
 import {
@@ -25,6 +29,10 @@ import {
   scopeCanRunNow,
 } from "~/server/domains/work/repo/background-work-admission";
 import { askRejectedSql } from "~/server/kernel/ask-rejection";
+import {
+  memberAskRetryGaps,
+  unknownAskScope,
+} from "~/server/kernel/ask-retry-publication";
 import {
   freeAt,
   MAX_SCOPE_ATTEMPTS,
@@ -36,6 +44,14 @@ import { evidenceVisibleTo } from "~/server/kernel/define";
 import { productionKernel } from "~/server/kernel/kernel";
 import { passFreeAt, passRoutineSql } from "~/server/kernel/pass-timing";
 import { isoText } from "~/server/kernel/sql-time";
+import { jsonCursor } from "~/server/lib/json-cursor";
+
+const groupCursor = jsonCursor(
+  z.object({ group: z.string(), after: z.string() }),
+  {
+    invalid: "Invalid Background Work cursor.",
+  },
+);
 
 /** Metadata only. Frozen provider inputs, cursors and raw failures stay in their owning reads. */
 export async function readBackgroundWork(
@@ -43,12 +59,38 @@ export async function readBackgroundWork(
   viewer: ActorContext,
   input: {
     limit?: number;
-    offset?: number;
+    cursor?: string;
+    summary?: boolean;
     itemId?: string;
     groupKey?: string;
   },
   now: Date = new Date(),
 ): Promise<BackgroundWork> {
+  const cursor = input.cursor
+    ? z
+        .string()
+        .transform((encoded, ctx) => {
+          try {
+            const decoded = groupCursor.decode(encoded);
+            if (input.groupKey && decoded.group === input.groupKey)
+              return decoded;
+          } catch {
+            // SILENT: invalid encoding and the wrong group share the same validation error.
+          }
+          ctx.addIssue({
+            code: "custom",
+            message: "Use a cursor from this Background Work group.",
+            path: ["cursor"],
+          });
+          return z.NEVER;
+        })
+        .parse(input.cursor)
+    : null;
+  const limit = input.limit ?? 50;
+  const pageOrder = input.groupKey
+    ? sql`"itemId"`
+    : sql`CASE state WHEN ${"active"}::text THEN 0 WHEN ${"eligible"}::text THEN 1 ELSE 2 END,
+      "availableAt", "createdAt", kind, name, key`;
   const [kernel, controller] = await Promise.all([
     productionKernel(),
     viewer.runId ? undefined : loadRunController(db, viewer),
@@ -124,6 +166,9 @@ export async function readBackgroundWork(
   const passItem = itemId
     ? sql`AND md5('pass:' || p.name || ':' || p.key)=${itemId}`
     : sql``;
+  const askColumns = sql`a.id, a."inputHash", a.feature, a.state, a.hosted, a.executor, a."admittedAt",
+      a."cancelledAt", a."availableAt", a."claimDeadline", a."claimToken", a."waitCause",
+      a.attempts, a."maxAttempts", a."createdAt", a."lastError" IS NOT NULL AS retrying`;
   const groupId = sql`md5(jsonb_build_array(kind, name, label, routine, state, reason)::text)`;
   const read = await repositoryQueries(db).execute<{
     items: unknown;
@@ -134,45 +179,59 @@ export async function readBackgroundWork(
   }>(sql`
     WITH consumers AS (SELECT * FROM jsonb_to_recordset(${JSON.stringify(consumerScopes)}::jsonb) c(kind text, entity text)),
     open_asks AS MATERIALIZED (
-      SELECT id, feature, state, hosted, executor, "admittedAt", "cancelledAt", "availableAt", "claimDeadline",
-        "claimToken", "waitCause", attempts, "maxAttempts", "createdAt", "lastError" IS NOT NULL AS retrying
-      FROM "Ask"
-      WHERE ${openAskWorkWhere(sql`state`, sql`"cancelledAt"`)} ${askItem}
-        -- A content rejection settled the Ask: it is no background work.
-        AND NOT ${askRejectedSql(sql`"Ask"`)}
+      SELECT ${askColumns}, NULL::text AS "retryReason" FROM "Ask" a
+      WHERE ${openAskWorkWhere(sql`a.state`, sql`a."cancelledAt"`)} AND a.state <> ${"unknown"} ${askItem}
+        AND NOT ${askRejectedSql(sql`a`)}
+      UNION ALL
+      SELECT ${askColumns}, s."firstGap" FROM "ScopeState" s
+      JOIN LATERAL (
+        SELECT * FROM "Ask" a WHERE a.id = CASE WHEN pg_input_is_valid(s."scopeKey", ${"uuid"}) THEN s."scopeKey"::uuid END
+          AND a.state = ${"unknown"} AND a."cancelledAt" IS NULL ${askItem}
+        OFFSET 0
+      ) a ON true
+      WHERE s."scopeKind" = ${unknownAskScope}
+        AND ${openScopeWorkWhere(sql`s.gaps`, sql`s."mergedIntoKey"`)}
+    ), retry_reasons AS MATERIALIZED (
+      SELECT hash, g.gap->>'input' AS reason
+      FROM (${memberAskRetryGaps(controller?.ledgerPartyId ?? null)}) g
+      CROSS JOIN LATERAL jsonb_array_elements_text(g.gap->'inputHashes') ref(hash)
     ), candidate_ask_links AS MATERIALIZED (
       SELECT s."askId", s."scopeKind", s."scopeKey", s."runId", s."createdAt"
       FROM open_asks a JOIN LATERAL (
         SELECT * FROM "AskScope" s WHERE s."askId"=a.id AND s."cancelledAt" IS NULL OFFSET 0
       ) s ON true
+    ), open_passes AS MATERIALIZED (
+      SELECT p.* FROM "Pass" p WHERE p."doneAt" IS NULL AND p."cancelledAt" IS NULL ${passItem}
     ), pass_targets AS (
       SELECT p.name, p.key, ${"fields"}::text AS "scopeKind", p.cursor->>'key' AS "scopeKey"
-      FROM "Pass" p
-      WHERE p.name = 'fields.reconcile' AND p."doneAt" IS NULL AND p."cancelledAt" IS NULL ${passItem}
+      FROM open_passes p
+      WHERE p.name = 'fields.reconcile'
         AND p.cursor->>'key' ~ '^[A-Za-z][A-Za-z0-9_-]*:[0-9a-f-]{36}$'
       UNION ALL
-      SELECT p.name,p.key,'bankEvent',p.cursor->>'active' FROM "Pass" p
-      WHERE p.name=${CLASSIFY_HISTORY} AND p."doneAt" IS NULL AND p."cancelledAt" IS NULL ${passItem}
-    ), accepted_heads AS (
-      SELECT d.at,d.value,o."currentObservationId",o.id,coalesce(p.cursor->'failed'->>o.id::text, CASE WHEN o.id::text > p.cursor->>'drained' THEN p.cursor->>'stoppedError' END) AS failure FROM "Decision" d JOIN "SourceOccurrence" o ON d.subject='bank:' || o.id
-      LEFT JOIN "Pass" p ON p.name=${CLASSIFY_HISTORY} AND p.key=d.value->>'selection'
-      WHERE d.slot=${"accept"} AND d.channel=${"assignment"} AND d.value ? 'selection'
-        AND ${notDeleted("o")} AND o."withdrawnAt" IS NULL AND o."supersededByOccurrenceId" IS NULL
-        AND o.disposition=${"open"}
-        AND NOT EXISTS (SELECT 1 FROM "Decision" newer WHERE newer.subject=d.subject AND newer.slot=d.slot
-          AND newer.channel=d.channel AND (newer.at,newer.id)>(d.at,d.id))
-        AND ((p.cursor->'failed') ? o.id::text OR (o."acceptedTransactionId" IS NULL AND NOT EXISTS (SELECT 1 FROM "RecordKey" k WHERE k."scopeKind"='bankEvent' AND k."scopeKey"=o.id::text AND k.entity=${"financialTransaction"})))
-        ${itemId ? sql`AND md5('scope:bankEvent:' || o.id)=${itemId}` : sql``}
+      SELECT p.name,p.key,'bankEvent',p.cursor->>'active' FROM open_passes p
+      WHERE p.name=${CLASSIFY_HISTORY}
     ), history_rows AS (
-      SELECT a.id,a.at,a.failure, p."availableAt",p."claimDeadline",p."claimToken",p."waitCause",p.attempts,p."maxAttempts",
-        a.value->>'observationId' IS DISTINCT FROM a."currentObservationId"::text OR
-          s."firstGap"=${STALE_STATEMENT_ACCOUNT} AS stale
-      FROM accepted_heads a LEFT JOIN "Pass" p ON p.name=${CLASSIFY_HISTORY} AND p.key=a.value->>'selection'
-      LEFT JOIN "ScopeState" s ON s."scopeKind"='bankEvent' AND s."scopeKey"=a.id::text
-      WHERE a.failure IS NOT NULL OR a.value->>'observationId' IS DISTINCT FROM a."currentObservationId"::text
-        OR s."firstGap"=${STALE_STATEMENT_ACCOUNT}
-        OR (p.key IS NOT NULL AND p."doneAt" IS NULL AND p."cancelledAt" IS NULL
-          AND a.id::text > coalesce(p.cursor->>'drained',''))
+      SELECT DISTINCT ON (s."scopeKey") s."scopeKey" AS id,
+        coalesce((stored.gap->>'since')::timestamp, s."reconciledAt", s."inputsChangedAt", now()) AS at,
+        CASE WHEN stored.gap->>'input' = ${STALE_STATEMENT_OBSERVATION}
+          THEN 'Waiting for fresh acceptance of the current observation'
+          ELSE stored.gap->>'input' END AS reason
+      FROM "ScopeState" s
+      JOIN LATERAL (
+        SELECT 1 FROM "SourceOccurrence" o
+        WHERE o.id = CASE WHEN pg_input_is_valid(s."scopeKey", ${"uuid"}) THEN s."scopeKey"::uuid END
+          AND ${notDeleted("o")} AND o."withdrawnAt" IS NULL AND o."supersededByOccurrenceId" IS NULL
+          AND o.disposition = ${"open"} OFFSET 0
+      ) live ON true CROSS JOIN LATERAL jsonb_array_elements(s.gaps) stored(gap)
+      WHERE ${openScopeWorkWhere(sql`s.gaps`, sql`s."mergedIntoKey"`)}
+        AND s."scopeKind" IN (${STATEMENT_HISTORY_FAILURE_SCOPE}, ${"bankEvent"})
+        AND (s."scopeKind" = ${STATEMENT_HISTORY_FAILURE_SCOPE}
+          OR (s."scopeKind" = 'bankEvent' AND (
+            stored.gap->>'cohort' = ${STALE_STATEMENT_ACCEPTANCE}
+            OR stored.gap->>'input' IN (${STALE_STATEMENT_ACCOUNT}, ${STALE_STATEMENT_OBSERVATION})
+          )))
+        ${itemId ? sql`AND md5('scope:bankEvent:' || s."scopeKey")=${itemId}` : sql``}
+      ORDER BY s."scopeKey", (s."scopeKind" = ${STATEMENT_HISTORY_FAILURE_SCOPE}) DESC
     ), candidate_scopes AS MATERIALIZED (
       SELECT d."scopeKind", d."scopeKey" FROM "ScopeDirty" d WHERE true ${scopeItem}
       UNION SELECT "scopeKind", "scopeKey" FROM candidate_ask_links
@@ -187,7 +246,11 @@ export async function readBackgroundWork(
       CROSS JOIN LATERAL jsonb_array_elements(s.inputs) input WHERE input->>${"kind"}::text=${"evidence"}::text
     ), candidate_records AS MATERIALIZED (
       SELECT c."scopeKind", c."scopeKey", k.entity, k."entityId" AS id FROM candidate_scopes c
-      JOIN "RecordKey" k USING ("scopeKind", "scopeKey") WHERE k."mergedAt" IS NULL AND k."rejectedAt" IS NULL
+      JOIN LATERAL (
+        SELECT k.entity, k."entityId" FROM "RecordKey" k
+        WHERE k."scopeKind"=c."scopeKind" AND k."scopeKey"=c."scopeKey"
+          AND k."mergedAt" IS NULL AND k."rejectedAt" IS NULL OFFSET 0
+      ) k ON true
       UNION
       SELECT c."scopeKind", c."scopeKey", consumer.entity,
         CASE WHEN pg_input_is_valid(c."scopeKey", ${"uuid"}::text) THEN c."scopeKey"::uuid END
@@ -201,29 +264,46 @@ export async function readBackgroundWork(
         CASE WHEN pg_input_is_valid(c."scopeKey", ${"uuid"}::text) THEN c."scopeKey"::uuid END
       FROM candidate_scopes c WHERE c."scopeKind"=${"run"}::text
     ), prepared_runs AS MATERIALIZED (
-      SELECT r.id, r."createdAt" FROM "Run" r
-      WHERE ${notDeleted("r")} AND ${preparedImportWaitingSql({ id: sql`r.id`, purpose: sql`r.purpose`, status: sql`r.status` })}
+      SELECT r.id, r."createdAt", s."firstGap" AS "firstGap" FROM "ScopeState" s
+      JOIN LATERAL (
+        SELECT r.id, r."createdAt" FROM "Run" r
+        WHERE r.id = CASE WHEN pg_input_is_valid(s."scopeKey", ${"uuid"}) THEN s."scopeKey"::uuid END
+          AND ${notDeleted("r")} AND r."retiredAt" IS NULL AND r.status = ${"running"}
+        OFFSET 0
+      ) r ON true
+      WHERE s."scopeKind" = ${PREPARED_IMPORT_SCOPE}
+        AND ${openScopeWorkWhere(sql`s.gaps`, sql`s."mergedIntoKey"`)}
         ${itemId ? sql`AND md5(${"run:file_import:"}::text || r.id::text)=${itemId}` : sql``}
     ), candidate_runs AS MATERIALIZED (
       SELECT id FROM prepared_runs UNION
 
-      SELECT p."runId" AS id FROM "Pass" p WHERE p."doneAt" IS NULL AND p."cancelledAt" IS NULL AND p."runId" IS NOT NULL ${passItem}
+      SELECT p."runId" AS id FROM open_passes p WHERE p."runId" IS NOT NULL
       UNION SELECT "runId" FROM candidate_ask_links WHERE "runId" IS NOT NULL
       UNION SELECT target.id FROM candidate_records target WHERE target.entity=${"run"}::text AND target.id IS NOT NULL
     ), visible_runs AS MATERIALIZED (
-      SELECT r.id, r.shortcode, (r.status=${"paused"}::text AND r."failureCode"=${RUN_ASK_OUTCOME_WAIT}) AS "awaitingOutcome" FROM candidate_runs candidate JOIN "Run" r ON r.id=candidate.id
-      WHERE ${notDeleted("r")} AND ${workRunVisibleTo(sql`r`, viewer.userId)}
+      SELECT r.id, r.shortcode, (r.status=${"paused"}::text AND r."failureCode"=${RUN_ASK_OUTCOME_WAIT}) AS "awaitingOutcome"
+      FROM candidate_runs candidate JOIN LATERAL (
+        SELECT r.* FROM "Run" r WHERE r.id=candidate.id
+          AND ${notDeleted("r")} AND ${workRunVisibleTo(sql`r`, viewer.userId)}
+        OFFSET 0
+      ) r ON true
     ), hidden_facts AS (${hiddenFacts}),
     hidden_scopes AS (
-      SELECT DISTINCT c."scopeKind", c."scopeKey" FROM candidate_scopes c JOIN "ScopeState" s USING ("scopeKind", "scopeKey")
+      SELECT DISTINCT c."scopeKind", c."scopeKey" FROM candidate_scopes c JOIN LATERAL (
+        SELECT s.inputs FROM "ScopeState" s WHERE s."scopeKind"=c."scopeKind" AND s."scopeKey"=c."scopeKey" OFFSET 0
+      ) s ON true
       CROSS JOIN LATERAL jsonb_array_elements(s.inputs) input
       JOIN hidden_facts h ON h.kind=input->${"fact"}::text->>${"kind"}::text AND h.id=input->${"fact"}::text->>${"id"}::text
       WHERE input->>${"kind"}::text=${"evidence"}::text
       UNION
       SELECT target."scopeKind", target."scopeKey" FROM candidate_records target
-      JOIN "Email" email ON target.entity=${"email"}::text AND target.id=email.id
-      LEFT JOIN "LedgerParty" party ON party.id=email."ledgerPartyId" AND ${notDeleted("party")}
-      WHERE ${notDeleted("email")} AND party."userId" IS DISTINCT FROM ${viewer.userId}
+      JOIN LATERAL (
+        SELECT 1 FROM "Email" email
+        LEFT JOIN "LedgerParty" party ON party.id=email."ledgerPartyId" AND ${notDeleted("party")}
+        WHERE target.entity=${"email"}::text AND target.id=email.id
+          AND ${notDeleted("email")} AND party."userId" IS DISTINCT FROM ${viewer.userId}
+        OFFSET 0
+      ) forbidden ON true
       UNION
       SELECT target."scopeKind", target."scopeKey" FROM candidate_records target
       WHERE target.entity=${"run"}::text AND NOT EXISTS (SELECT 1 FROM visible_runs r WHERE r.id=target.id)
@@ -251,24 +331,31 @@ export async function readBackgroundWork(
     ), first_record AS (
       SELECT DISTINCT ON (target."scopeKind", target."scopeKey") target."scopeKind", target."scopeKey", e.kind, e.shortcode, e.id
       FROM candidate_records target
-      JOIN "Entity" e ON e.id=target.id AND e.kind=target.entity
-      WHERE ${notDeleted("e")} AND e."mergedIntoId" IS NULL
+      JOIN LATERAL (
+        SELECT e.kind, e.shortcode, e.id FROM "Entity" e
+        WHERE e.id=target.id AND e.kind=target.entity AND ${notDeleted("e")} AND e."mergedIntoId" IS NULL OFFSET 0
+      ) e ON true
       ORDER BY target."scopeKind", target."scopeKey", e.kind, e.shortcode
     ), kinds AS (SELECT jsonb_array_elements_text(${JSON.stringify(kinds)}::jsonb) AS kind),
     asks AS (SELECT * FROM jsonb_to_recordset(${JSON.stringify(asks)}::jsonb) AS a(feature text, label text)),
     passes AS (SELECT jsonb_array_elements_text(${JSON.stringify(passes)}::jsonb) AS name),
     work AS (
-      SELECT ${"scope"}::text AS kind, d."scopeKind" AS name, d."scopeKey" AS key,
-        ${"Record reconciliation"}::text AS label, nullif(${freeAt(sql`d`)}, 'infinity'::timestamp) AS "availableAt", d."claimDeadline", d."claimToken", d."waitCause", d.attempts,
+      SELECT CASE WHEN d.attempts >= ${MAX_SCOPE_ATTEMPTS} THEN ${"finding"}::text ELSE ${"scope"}::text END AS kind,
+        d."scopeKind" AS name, d."scopeKey" AS key,
+        CASE WHEN d.attempts >= ${MAX_SCOPE_ATTEMPTS} THEN 'Work health · ' || d."scopeKind"
+          ELSE 'Record reconciliation' END AS label, nullif(${freeAt(sql`d`)}, 'infinity'::timestamp) AS "availableAt", d."claimDeadline", d."claimToken", CASE WHEN d.attempts >= ${MAX_SCOPE_ATTEMPTS} THEN coalesce(
+          (SELECT s."errorClass" FROM "ScopeState" s WHERE s."scopeKind"=d."scopeKind" AND s."scopeKey"=d."scopeKey"), ${"unclassified"}::text
+        ) ELSE d."waitCause" END, d.attempts,
         ${MAX_SCOPE_ATTEMPTS}::int AS maximum, false AS uncertain, NULL::uuid AS "runId",
         d."scopeKind", d."scopeKey", d."createdAt", d."admittedAt" IS NULL AS routine, true AS runnable, false AS settling,
         d."lastError" IS NOT NULL AS retrying, (${viewerCanRunNow} AND ${scopeCanRunNow(sql`d`, sql`now()`)}) AS "actionable"
-      FROM "ScopeDirty" d JOIN kinds ON kinds.kind=d."scopeKind" WHERE true ${scopeItem}
+      FROM "ScopeDirty" d LEFT JOIN kinds ON kinds.kind=d."scopeKind"
+      WHERE (kinds.kind IS NOT NULL OR d.attempts >= ${MAX_SCOPE_ATTEMPTS}) ${scopeItem}
         AND NOT EXISTS (SELECT 1 FROM history_rows h WHERE d."scopeKind"='bankEvent' AND d."scopeKey"=h.id::text)
       UNION ALL
-      SELECT ${"scope"}::text,'bankEvent',h.id::text,'Accepted bank history',CASE WHEN h.failure IS NULL AND NOT coalesce(h.stale,false) THEN h."availableAt" END,
-        NULL,NULL,CASE WHEN h.failure IS NOT NULL THEN 'statement_failure' WHEN h.stale THEN 'fresh_acceptance' ELSE h."waitCause" END,coalesce(h.attempts,0),coalesce(h."maxAttempts",1),
-        false,NULL,'bankEvent',h.id::text,h.at,true,h.failure IS NULL AND NOT coalesce(h.stale,false),false,false,false FROM history_rows h
+      SELECT ${"scope"}::text,'bankEvent',h.id,'Accepted bank history',NULL,
+        NULL,NULL,h.reason,0,1,
+        false,NULL,'bankEvent',h.id,h.at,true,false,false,false,false FROM history_rows h
       UNION ALL
       SELECT ${"pass"}::text::text, p.name, p.key,
         CASE WHEN p.name='fields.reconcile' AND target."scopeKey" LIKE 'run:%' THEN 'Run summary'
@@ -282,17 +369,17 @@ export async function readBackgroundWork(
         target."scopeKind", target."scopeKey",
         p."createdAt", ${passRoutine}, true, false, p."transientFailures" > 0 OR p."lastError" IS NOT NULL,
         (${viewerCanRunNow} AND ${passCanRunNow(sql`p`, sql`now()`, viewer.userId)})
-      FROM "Pass" p JOIN passes ON passes.name=p.name
+      FROM open_passes p JOIN passes ON passes.name=p.name
       LEFT JOIN pass_targets target ON target.name=p.name AND target.key=p.key
-      WHERE p."doneAt" IS NULL AND p."cancelledAt" IS NULL ${passItem}
       UNION ALL
-      SELECT ${"ask"}::text, a.feature, a.id::text, asks.label, CASE WHEN a.state=${"sent"}::text THEN a."claimDeadline" ELSE nullif(${freeAt(sql`a`)}, 'infinity'::timestamp) END, a."claimDeadline", a."claimToken", a."waitCause", a.attempts,
+      SELECT ${"ask"}::text, a.feature, a.id::text, asks.label, CASE WHEN a.state=${"sent"}::text THEN a."claimDeadline" ELSE nullif(${freeAt(sql`a`)}, 'infinity'::timestamp) END, a."claimDeadline", a."claimToken", coalesce(retry.reason, a."retryReason", a."waitCause"), a.attempts,
         a."maxAttempts", a.state=${"unknown"}::text, a."runId", a."scopeKind", a."scopeKey", a."createdAt",
         a.runnable AND NOT a.immediate AND a."admittedAt" IS NULL,
         a.runnable, a.state=${"sent"}::text, a.retrying, false
       FROM visible_asks a JOIN asks ON asks.feature=a.feature
+      LEFT JOIN retry_reasons retry ON retry.hash=a."inputHash"
       UNION ALL
-      SELECT ${"run"}::text, ${"file_import"}::text, r.id::text, 'Prepared import', NULL, NULL, NULL, NULL, 0, 1,
+      SELECT ${"run"}::text, ${"file_import"}::text, r.id::text, 'Prepared import', NULL, NULL, NULL, r."firstGap", 0, 1,
         false, r.id, NULL, NULL, r."createdAt", false, false, false, false, false
       FROM prepared_runs r
     ), visible AS MATERIALIZED (
@@ -305,29 +392,30 @@ export async function readBackgroundWork(
       AND NOT EXISTS (
         SELECT 1 FROM "Email" mail JOIN "LedgerParty" owner ON owner.id=mail."ledgerPartyId"
         WHERE ${notDeleted("mail")} AND ${notDeleted("owner")} AND mail.id=entity.id AND entity.kind=${"email"}::text AND owner."userId" IS DISTINCT FROM ${viewer.userId}
+        OFFSET 0
       )
     ), classified AS (
-      SELECT *, CASE WHEN NOT uncertain AND "claimToken" IS NOT NULL AND "claimDeadline">${observed} THEN ${"active"}::text
+      SELECT *, CASE WHEN kind <> ${"finding"}::text AND NOT uncertain AND "claimToken" IS NOT NULL AND "claimDeadline">${observed} THEN ${"active"}::text
         WHEN runnable AND (NOT routine OR ${routineAdmissionOpen}) AND attempts<maximum AND NOT uncertain AND "availableAt"<=${observed} THEN ${"eligible"}::text
         ELSE ${"waiting"}::text END AS state FROM visible
     ), explained AS MATERIALIZED (
       SELECT *,
         md5(kind || ':' || name || ':' || key) AS "itemId",
         CASE WHEN state=${"active"}::text THEN 'In progress'
-          WHEN uncertain THEN 'Request sent with an unknown outcome'
+          WHEN uncertain THEN coalesce("waitCause", 'Retry state is being published')
           WHEN settling THEN 'Waiting for an answer or claim recovery'
-          WHEN "waitCause"='statement_failure' THEN (SELECT h.failure FROM history_rows h WHERE h.id::text=key)
+          WHEN kind = ${"finding"}::text THEN 'Attempt limit reached · ' || "waitCause"
+          WHEN label = 'Accepted bank history' THEN "waitCause"
           WHEN attempts>=maximum THEN 'Attempt limit reached'
           WHEN "waitCause" = ${kernelWaitCause.enum.stopped} THEN 'Automatic AI work is stopped'
+          WHEN kind=${"run"}::text THEN "waitCause"
           WHEN "waitCause" IS NOT NULL AND ("availableAt" IS NULL OR "availableAt">${observed}) THEN
-            CASE "waitCause" WHEN 'fresh_acceptance' THEN 'Waiting for fresh acceptance of the current observation'
-              WHEN 'statement_evidence' THEN 'Waiting for statement evidence or a duplicate decision'
+            CASE "waitCause" WHEN 'statement_evidence' THEN 'Waiting for statement evidence or a duplicate decision'
               WHEN ${kernelWaitCause.enum.sweep_turn} THEN 'Waiting for the preceding Sweep'
               WHEN ${kernelWaitCause.enum.configuration} THEN 'Waiting for configuration to change'
               WHEN ${kernelWaitCause.enum.rendition} THEN 'Waiting for a device JPEG'
               WHEN ${"in_flight"}::text THEN 'Waiting for its answers'
               ELSE 'Waiting for ' || replace("waitCause", '_', ' ') END
-          WHEN kind=${"run"}::text THEN ${PREPARED_IMPORT_WAIT}
           WHEN NOT runnable THEN 'Waiting for its producer'
           WHEN "availableAt" IS NULL AND kind=${"pass"}::text AND name='run.execute' AND "awaitingOutcome"
             THEN 'Waiting for the provider result or a member decision on the Run'
@@ -371,10 +459,10 @@ export async function readBackgroundWork(
       ) ORDER BY rank) AS samples
       FROM ranked_group_targets WHERE rank<=3 GROUP BY "groupId"
     ), page AS (
-      SELECT * FROM selected
-      ${input.itemId ? sql`WHERE "itemId"=${input.itemId}` : sql``}
-      ORDER BY CASE state WHEN ${"active"}::text THEN 0 WHEN ${"eligible"}::text THEN 1 ELSE 2 END,
-        "availableAt", "createdAt", kind, name, key LIMIT ${input.limit ?? 50} OFFSET ${input.offset ?? 0}
+      SELECT * FROM selected WHERE ${input.summary ? sql`false` : sql`true`}
+      ${input.itemId ? sql`AND "itemId"=${input.itemId}` : sql``}
+      ${cursor ? sql`AND "itemId" > ${cursor.after}` : sql``}
+      ORDER BY ${pageOrder} LIMIT ${input.groupKey ? limit + 1 : limit}
     )
     SELECT (SELECT count(*)::int FROM selected) AS count,
       (SELECT ${isoText(sql`min(at)`)} FROM (
@@ -399,13 +487,15 @@ export async function readBackgroundWork(
         ${"eligibleAt"}::text, CASE WHEN NOT runnable OR uncertain OR attempts>=maximum THEN NULL ELSE ${isoText(sql`"availableAt"`)} END,
         ${"record"}::text, CASE WHEN "recordCode" IS NULL THEN NULL ELSE jsonb_build_object(${"entity"}::text, "recordKind", ${"id"}::text, "recordCode") END,
         ${"run"}::text, CASE WHEN "runCode" IS NULL THEN NULL ELSE jsonb_build_object(${"entity"}::text, ${"run"}::text, ${"id"}::text, "runCode") END
-      ) ORDER BY CASE state WHEN ${"active"}::text THEN 0 WHEN ${"eligible"}::text THEN 1 ELSE 2 END, "availableAt", "createdAt", kind, name, key) FROM page), '[]'::jsonb) AS items
+      ) ORDER BY ${pageOrder}) FROM page), '[]'::jsonb) AS items
   `);
   const eligibleAt = (at: Date, workClass: string) =>
     workClass === "routine" ? (quietHoursEnd(at) ?? at) : at;
   const snapshot = backgroundWork.parse({
     observedAt,
     items: read.rows[0]?.items ?? [],
+    nextCursor: null,
+    groupKey: input.groupKey,
     groups: read.rows[0]?.groups ?? [],
     count: read.rows[0]?.count ?? 0,
     nextRelevantAt:
@@ -437,9 +527,14 @@ export async function readBackgroundWork(
           workClass,
         ).toISOString()
       : null;
+  const last = snapshot.items[limit - 1];
   return {
     ...snapshot,
-    items: snapshot.items.map((item) => ({
+    nextCursor:
+      input.groupKey && last && snapshot.items.length > limit
+        ? groupCursor.encode({ group: input.groupKey, after: last.id })
+        : null,
+    items: snapshot.items.slice(0, limit).map((item) => ({
       ...item,
       eligibleAt: resolveEligibility(item.eligibleAt, item.workClass),
     })),

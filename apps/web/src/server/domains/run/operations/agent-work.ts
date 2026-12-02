@@ -1,6 +1,7 @@
 import { buildActorContext } from "@cubby/schemas/context";
 import { entitySchema } from "@cubby/schemas/entity";
 import type { LedgerPartyId, UserId } from "@cubby/schemas/identifiers";
+import { PREPARED_IMPORT_SCOPE } from "@cubby/schemas/kernel/background-work";
 import { decisionActorKind } from "@cubby/schemas/kernel/stage";
 import type { RecordGapsPage } from "@cubby/schemas/kernel/work";
 import { runStatus } from "@cubby/schemas/run-fields";
@@ -23,7 +24,6 @@ import { withWorkStatementLimit } from "~/server/db/work-read-budget";
 import { findActivePurchaseAgentGrant } from "~/server/domains/run/repo/agent-auth";
 import { readAutomaticAiStop } from "~/server/domains/run/repo/automatic-ai-stop";
 import { startMemberSession } from "~/server/domains/run/repo/member-session";
-import { preparedImportWaitingSql } from "~/server/domains/run/repo/run-execution";
 import { readRecordGaps } from "~/server/domains/work/service/record-gaps";
 import { workRead } from "~/server/generic/work-queue/repo/work-read";
 import { householdWrite } from "~/server/kernel/api";
@@ -38,11 +38,6 @@ type Group = {
     partial?: boolean;
   }>;
 };
-const waitingImport = preparedImportWaitingSql({
-  id: sql`"Run".id`,
-  purpose: sql`"Run".purpose`,
-  status: sql`"Run".status`,
-});
 /** Timestamp of a new input for a record. Projection and reconciliation audit rows cannot reopen it. */
 function latestInput(id: SQL, subject: SQL, previous: SQL) {
   return sql`greatest(
@@ -51,6 +46,9 @@ function latestInput(id: SQL, subject: SQL, previous: SQL) {
       where s."scopeKey" in (${id}::text,${subject}) and not exists (
         select 1 from "Run" producer
         where producer.id in (ans."runId",s."runId") and (producer.id=${previous} or producer."parentRunId"=${previous}))),
+    (select max(o."completedAt") from "RunOperation" o
+      where o."runId" = ${id}::uuid AND ${subject} = 'run:' || o."runId"
+        AND o.kind = 'prepare_purchase_import' AND o.state = ${runStatus.enum.completed}),
     (select max(obs."createdAt") from "SourceOccurrence" o join "SourceTransactionRecord" obs on obs.id=o."currentObservationId"
       where ${notDeleted("o")} and ${notDeleted("obs")} and o."acceptedTransactionId"=${id}::uuid)
   )`;
@@ -138,7 +136,9 @@ async function selectCohort(
       }
       if (cause.count > 0)
         groups.push({
-          cause: cause.key,
+          cause: cause.key.startsWith(`kernel-gap/${PREPARED_IMPORT_SCOPE}/`)
+            ? "Prepared file import"
+            : cause.key,
           count: cause.count,
           page: async (after) => {
             const result = await page(cause.key, after);
@@ -155,31 +155,6 @@ async function selectCohort(
     }
     cursor = summary.nextCursor;
   } while (cursor);
-  const prepared = await getDb(db)
-    .select({ id: run.shortcode, updated: run.updatedAt })
-    .from(run)
-    .where(
-      and(
-        eq(run.actorUserId, scope.userId),
-        eq(run.ledgerPartyId, scope.id),
-        isNull(run.deletedAt),
-        isNull(run.retiredAt),
-        waitingImport,
-      ),
-    )
-    .orderBy(run.startedAt, run.id);
-  if (prepared.length)
-    groups.push({
-      cause: "Prepared file import",
-      count: prepared.length,
-      page: async () => ({
-        records: prepared.map((row) => ({
-          id: row.id,
-          basis: row.updated.toISOString(),
-        })),
-        nextCursor: null,
-      }),
-    });
   // Claims are household-wide. The scheduler sees no other member's Run details.
   const leases = await getDb(db)
     .select({ code: sql<string>`${runOperation.result}->>'record'` })

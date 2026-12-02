@@ -248,9 +248,9 @@ record, and sums the groups for the stuck count. Technical details resolves
 individual failures with the existing record visibility checks.
 
 `machinery.backgroundWork` supplies the Background Work page and the read-only
-MCP action with one bounded observation of active, eligible and waiting work.
+MCP action with counts of active, eligible and waiting work, and keyset pages within one group. A group page that times out identifies the group and omits its count.
 The overview groups the full visible backlog by work, state and reason, with
-counts and example targets. Attempt exhaustion, provider backoff, dependencies
+counts and example targets. Exhausted scopes appear as Work health findings with their kind and retained failure class. Provider backoff, dependencies
 and the end of quiet hours have distinct explanations. Ownership filters apply
 before counting, selecting examples and paging. A member can run a specific
 deferred item now when the server confirms authority and eligibility.
@@ -260,10 +260,10 @@ current live source account or member party. Source-free member Runs follow
 their actor. Source-free system Runs remain private. Mixed Ask requesters
 select an authorized Run and scope. Queued Asks use the kernel's scheduling
 class across all live requesters. Sent Asks await immediate settlement or claim
-recovery. Unknown outcomes await a member decision. Routine scope and retry
+recovery. Ask settlement stores the owed retry, and the runner publishes the member’s priced hold or the evidence it needs. No-cost retries keep their pinned route. The statement-history Pass and bank reconciler publish failure and stale acceptance gaps. Routine scope and retry
 eligibility includes admission and the stored retry deadline. A prepared file import awaiting its
 original commit appears as Agent work with the reason “Prepared, waiting to
-commit.” The read creates no work. The page
+commit” when the preparation resolves its Product identities. Preparations with unresolved identities name that missing evidence. The read creates no work. The page
 refreshes on open or demand and derives its observation age and countdown locally.
 
 The derived snapshot Pass walks views and typed snapshots in one scheduled bulk cycle. Reads use the last published page while the next snapshot waits for daylight; its page writes queue for the household write gate and get an early turn among

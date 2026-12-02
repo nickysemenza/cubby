@@ -2,6 +2,15 @@ import { z } from "zod";
 
 import { entitySchema } from "../entity";
 
+export const STATEMENT_HISTORY_FAILURE_SCOPE = "statementHistoryFailure";
+export const STALE_STATEMENT_ACCEPTANCE = "statement-history:stale-acceptance";
+export const STALE_STATEMENT_OBSERVATION =
+  "Waiting for fresh acceptance of the current statement observation";
+export const STALE_STATEMENT_ACCOUNT =
+  "Waiting for fresh acceptance of the current statement account";
+
+export const PREPARED_IMPORT_SCOPE = "preparedImport";
+
 const publicRecord = z.object({ entity: entitySchema, id: z.string() });
 const target = z.object({
   record: publicRecord.nullable(),
@@ -9,7 +18,7 @@ const target = z.object({
 });
 const workSummary = z.object({
   id: z.string(),
-  kind: z.enum(["scope", "ask", "pass", "run"]),
+  kind: z.enum(["scope", "ask", "pass", "run", "finding"]),
   workClass: z.enum(["routine", "immediate"]),
   label: z.string(),
   actor: z.literal("agent").nullable().default(null),
@@ -43,7 +52,10 @@ export const backgroundWork = z.object({
         .max(3),
     }),
   ),
-  count: z.number().int().nonnegative(),
+  count: z.number().int().nonnegative().optional(),
+  nextCursor: z.string().nullable(),
+  groupKey: z.string().optional(),
+  partialReason: z.enum(["time_budget", "statement_budget"]).optional(),
   nextRelevantAt: z.iso.datetime().nullable(),
 });
 export type BackgroundWork = z.infer<typeof backgroundWork>;

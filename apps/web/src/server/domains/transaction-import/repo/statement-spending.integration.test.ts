@@ -1082,9 +1082,16 @@ describe("statement spending review and re-import", () => {
         .update(sourceOccurrence)
         .set({ currentObservationId: null })
         .where(eq(sourceOccurrence.id, history.rows[0]!.id));
+      await emitWrites(ctx.db, {
+        table: sourceOccurrence,
+        ids: [history.rows[0]!.id],
+        columns: ["currentObservationId"],
+      });
       while (await history.page()) {
         /* The selection can finish after a replaced head. */
       }
+      await (await productionKernel()).run(ctx.db, { budgetMs: 20_000 });
+      expect(call).toHaveBeenCalledOnce();
       const work = await readBackgroundWork(ctx.db, ctx.actor, {});
       expect(work.groups).toContainEqual(
         expect.objectContaining({
@@ -1283,7 +1290,7 @@ describe("statement spending review and re-import", () => {
   it("stops after five consecutive row failures and leaves the unprocessed occurrence available for retry", async ({
     onTestFinished,
   }) => {
-    const history = await retainedHistory("failed selection", 6);
+    const history = await retainedHistory("failed selection", 8);
     await decide(
       ctx.db,
       ctx.actor,
@@ -1303,7 +1310,7 @@ describe("statement spending review and re-import", () => {
         sql`ALTER TABLE "FinancialTransaction" DROP CONSTRAINT IF EXISTS synthetic_selection_failure`,
       );
     });
-    expect(await history.accept()).toMatchObject({ accepted: 6 });
+    expect(await history.accept()).toMatchObject({ accepted: 8 });
     while (await history.page()) {
       /* drain through the fifth failure */
     }
@@ -1323,11 +1330,14 @@ describe("statement spending review and re-import", () => {
         reason: expect.stringMatching(
           /five consecutive row failures: .*synthetic_selection_failure/s,
         ),
-        samples: [
-          expect.objectContaining({
-            record: { entity: "sourceOccurrence", id: last.shortcode },
-          }),
-        ],
+        count: 3,
+        samples: expect.arrayContaining(
+          ordered.slice(5).map(({ shortcode }) =>
+            expect.objectContaining({
+              record: { entity: "sourceOccurrence", id: shortcode },
+            }),
+          ),
+        ),
       }),
     );
     await getDb(ctx.db).execute(
@@ -1335,11 +1345,11 @@ describe("statement spending review and re-import", () => {
     );
     await reconcileNow(ctx.db, [{ kind: "bankEvent", key: last.id }]);
     expect((await ledgerRows()).transactions).toHaveLength(0);
-    expect(await history.accept()).toMatchObject({ accepted: 6 });
+    expect(await history.accept()).toMatchObject({ accepted: 8 });
     while (await history.page()) {
       /* retry with a fresh member selection */
     }
-    expect((await ledgerRows()).transactions).toHaveLength(6);
+    expect((await ledgerRows()).transactions).toHaveLength(8);
   });
   it("admits merchant identity and support only with funding and an admitted row after history booking", async () => {
     const history = await retainedHistory("follow-on");
