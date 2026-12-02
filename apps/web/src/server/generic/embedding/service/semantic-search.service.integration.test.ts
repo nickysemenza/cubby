@@ -649,7 +649,11 @@ describe("semantic search background tasks", () => {
     expect(getByIds).not.toHaveBeenCalled();
     expect(
       (
-        await db.execute(sql`
+        await db.execute<{
+          revision: string;
+          done: boolean;
+          verify: boolean;
+        }>(sql`
       SELECT cursor->>'sourceHash' AS revision, "doneAt" IS NOT NULL AS done,
         COALESCE(cursor->>'verifySelected','false')::boolean AS verify
       FROM "Pass" WHERE name='vectorize.sync' ORDER BY revision`)

@@ -2547,9 +2547,9 @@ An automatic Pass for a covered or superseded revision completes before any prov
 call. Its page can settle up to 63 other due automatic revisions with the same proof, without
 settling their Asks. Missing bindings skip automatic admission and park existing work until the
 configuration probe is released. Explicit indexing retains verification even when it joins a
-pending revision and can repair a missing remote vector. Each unresolved revision uses an embedding Ask, so repeated admission reuses its
-Answer. `EntityEmbedding` keeps source
-text, vector identity and upload, visibility and deletion receipts; the kernel owns scheduling,
+pending revision and can repair a missing remote vector. Each unresolved revision uses an embedding
+Ask, so repeated admission reuses its Answer. `EntityEmbedding` keeps source text, vector identity
+and upload, visibility and deletion receipts; the kernel owns scheduling,
 claims and retry state. Selection checks the current source revision and visible payload before
 semantic search or Related records can use the vector. Submitted uploads receive bounded timed
 visibility checks; a missing selected vector is uploaded again.
