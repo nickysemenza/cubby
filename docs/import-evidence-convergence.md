@@ -246,11 +246,15 @@ and signed amount. The ownership publication keeps the accepted baseline.
 Duplicate review considers same-Vendor Purchases within 14 days, exact retained
 payments within three days, exact undated payments on Purchases with open or
 unknown capacity, and older partly paid Purchases whose priced remainder fits.
-A Member hold shows the number of fitting candidates. It requires at least
-two, and its age follows the offered actions when the wording changes.
-Single plausible matches, manual charges with a candidate, and possible copies
-of nearby settled charges go to Agent work. A possible copy offers an exact
-Distinct Purchase decision. A posting wait requires explicit pending evidence.
+A Member hold requires at least two exact remaining balances and relevant
+statement evidence, or conflicting authored matches. It preserves its age when the offered choices are unchanged.
+A single exact match without settlement proof goes to Agent work naming the
+missing proof. An otherwise proven exact match can wait for a pending statement to post or
+for the order's payment date when retained evidence shows the Vendor supplies
+dated payments. Possible split matches go to Agent work with the
+Purchases ordered by date distance for research. Research ordering has no
+effect on the settlement proof. A possible copy of a nearby settled charge
+offers an exact Distinct Purchase decision.
 Waiting for order details remains a gap with a member booking action.
 
 Direct finance commands and order/payment convergence use the same pure money
