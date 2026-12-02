@@ -1,3 +1,4 @@
+import { AdmissionDatabaseFault } from "@cubby/schemas/purchase-agent-services";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { describe, expect, it, vi } from "vitest";
 
@@ -243,9 +244,9 @@ describe("createCubbyGatewayFetch", () => {
       subscriptionRequired: true,
       subscriptionFallback: "budgeted",
       beforePaidRequest: async () => {
-        throw new Error(
-          "Admission database fault: Failed query: select 1\ncause: timeout",
-        );
+        throw new AdmissionDatabaseFault("Failed query: select 1", {
+          cause: new Error("timeout"),
+        });
       },
     })("https://api.openai.com/v1/responses", {
       method: "POST",

@@ -858,6 +858,8 @@ export function structuredCacheKeyInput(
   return keyInput;
 }
 
+class MissingForcedToolCallError extends Error {}
+
 /**
  * Place one call: resolve the model, force the `respond` tool, and parse its
  * arguments against `schema`. Throws on a non-`toolUse`/missing-call result
@@ -914,7 +916,7 @@ async function placeStructuredCall<T>(args: {
       block.type === "toolCall" && block.name === tool.name,
   );
   if (!toolCall) {
-    throw new Error(
+    throw new MissingForcedToolCallError(
       `Expected a forced "${tool.name}" tool call but got stopReason "${message.stopReason}"`,
     );
   }
@@ -1187,7 +1189,7 @@ export async function runStructuredFeature<T>(
         throw await stopForFunding(ctx.db, ctx.runId, failure.message);
       if (
         error instanceof z.ZodError ||
-        getErrorMessage(error).startsWith("Expected a forced")
+        error instanceof MissingForcedToolCallError
       )
         unusableAnswers.add(failure);
       throw failure;

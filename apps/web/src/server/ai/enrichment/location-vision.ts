@@ -76,7 +76,6 @@ const log = createLogger("ai.analysis");
 const MAX_ANALYSIS_IMAGES = 5;
 const DETECTED_ITEM_MATCH_BATCH_SIZE = 3;
 const SEMANTIC_PRODUCT_MATCH_THRESHOLD = 0.86;
-const LOCATION_NO_IMAGES_MESSAGE = "Location has no images to analyze";
 
 export interface LocationVisionAiPort {
   describeLocation: ReturnType<typeof getAiClient>["describeLocation"];
@@ -105,20 +104,11 @@ export function selectDetectionImages<T extends { id: string }>(
   return chosen.slice(0, MAX_ANALYSIS_IMAGES);
 }
 
-class LocationHasNoImagesToAnalyzeError extends Error {
+export class LocationHasNoImagesToAnalyzeError extends Error {
   constructor() {
-    super(LOCATION_NO_IMAGES_MESSAGE);
+    super("Location has no images to analyze");
     this.name = "LocationHasNoImagesToAnalyzeError";
   }
-}
-
-export function isLocationHasNoImagesToAnalyzeError(
-  error: unknown,
-): error is LocationHasNoImagesToAnalyzeError {
-  return (
-    error instanceof LocationHasNoImagesToAnalyzeError ||
-    (error instanceof Error && error.message === LOCATION_NO_IMAGES_MESSAGE)
-  );
 }
 
 const detectionCategory = rawProductCategorySummary.omit({ feature: true });

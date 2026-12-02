@@ -1,4 +1,4 @@
-import { ADMISSION_DATABASE_FAULT } from "@cubby/schemas/purchase-agent-services";
+import { isAdmissionDatabaseFault } from "@cubby/schemas/purchase-agent-services";
 import type { AiUsageTransport } from "@cubby/schemas/telemetry";
 import {
   type AiGatewayCallMetadata,
@@ -347,7 +347,7 @@ export function createCubbyGatewayFetch(
       })(input, init);
     } catch (error: unknown) {
       if (refusal)
-        return errorMessage(refusal.error).startsWith(ADMISSION_DATABASE_FAULT)
+        return isAdmissionDatabaseFault(refusal.error)
           ? transportFailure(refusal.error)
           : admissionRefusal(refusal.error);
       if (init?.signal?.aborted) throw error;
