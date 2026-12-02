@@ -182,6 +182,51 @@ describe("scheduled Gmail discovery", () => {
     },
     research: async () => [],
   });
+  it("classifies one mailbox in waves and coalesces classifier exceptions", async () => {
+    const state = await seed();
+    const sources = Array.from({ length: 9 }, (_, index) => ({
+      id: `source-${index}`,
+    }));
+    const provider = gmail({
+      listMessages: async () => ({ messages: sources }),
+    });
+    const classifier =
+      await import("~/server/domains/purchase-import/service/gmail/uncertain-mail");
+    const classify = vi.fn<
+      ReturnType<typeof classifier.classifyUncertainMailFor>
+    >(async (_owner, refs) =>
+      refs.map((ref) => ({
+        ...ref,
+        decision: { disposition: "exception", reason: "invalid_evidence" },
+      })),
+    );
+    const bind = vi
+      .spyOn(classifier, "classifyUncertainMailFor")
+      .mockReturnValue(classify);
+    const research = vi.fn<NonNullable<DiscoveryPorts["research"]>>(
+      async () => [],
+    );
+    const seam: DiscoveryPorts = {
+      ...ports(provider),
+      triage: undefined,
+      relevance: undefined,
+      research,
+    };
+    try {
+      await listMailDiscovery(ctx.db, state.params, seam);
+      await saveMailDiscoveryBatch(ctx.db, state.params, 0, seam);
+      await saveMailDiscoveryBatch(ctx.db, state.params, 0, seam);
+      expect(classify.mock.calls.map(([, refs]) => refs.length)).toEqual([
+        5, 4,
+      ]);
+      expect(
+        research.mock.calls.map(([, request]) => request.messageIds.length),
+      ).toEqual([5, 4]);
+    } finally {
+      bind.mockRestore();
+    }
+  });
+
   it("previews one union of Gmail matches without importing or changing the mailbox queue", async () => {
     await seed();
     const seller = await insertWithShortcode(ctx.db, "vendor", {

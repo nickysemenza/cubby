@@ -30,6 +30,7 @@ import {
   readRetainedMail,
   readRetainedMailIdentity,
 } from "~/server/domains/mail/repo/retained-mail";
+import { hasMailForwardingEvidence } from "~/server/domains/purchase-import/policy/mail-owner";
 import { originalChecksum } from "~/server/domains/purchase-import/repo/gmail/checksum";
 import { normalizeMessage } from "~/server/domains/purchase-import/repo/gmail/normalize";
 import { captureGmailOriginal } from "~/server/domains/purchase-import/repo/gmail/original-capture";
@@ -86,6 +87,7 @@ import {
   extractEmailCandidatePreview,
   type EmailCandidateChoice,
 } from "./candidate-extraction";
+import { mailRelevanceRule } from "./mail-relevance-rules";
 import { interpretMailRelevance, type MailRelevance } from "./relevance";
 import {
   gmailOriginalComplete,
@@ -93,10 +95,16 @@ import {
   type MailTriage,
 } from "./triage";
 import type { GmailClassificationCall } from "./triage-model";
+import {
+  classifyUncertainMailFor,
+  collectUncertainMail,
+  uncertainMailBody,
+} from "./uncertain-mail";
 
 export type GmailIngestOutcome = {
   saved: string[];
   orderMailIds: string[];
+  exceptionOrderMailIds: string[];
   deleted: string[];
   excluded: string[];
   unrelated: string[];
@@ -570,7 +578,7 @@ function recordUnsavedOutcome(
 }
 
 type GmailAcquisitionOutcome =
-  | { kind: "saved"; orderMailId: string }
+  | { kind: "saved"; orderMailId: string; classificationException?: true }
   | { kind: "restored"; orderMailId: string }
   | { kind: "kept"; reason: ReclassifyKeptReason }
   | {
@@ -712,6 +720,7 @@ async function acquireEligible(
   storage: OrderMailAttachmentStorage,
   executionPolicy: Awaited<ReturnType<typeof gmailExecutionPolicy>>,
   prior: PriorMessage,
+  isolated?: ReturnType<typeof collectUncertainMail>["classify"],
 ): Promise<GmailAcquisitionOutcome> {
   const normalized = normalizeMessage(identity.mailboxId, message);
   const checksum = await originalChecksum(normalized);
@@ -810,6 +819,15 @@ async function acquireEligible(
         },
       )) ?? { kind: "skipped" }
     );
+  const classifyOriginal =
+    (prior?.classification && prior.classification !== "uncertain") ||
+    hasMailForwardingEvidence({
+      headers: normalized.mail.headers,
+      subject: normalized.mail.headers.subject,
+      bodyText: normalized.mail.bodyText,
+    })
+      ? undefined
+      : isolated;
   const ports = routingPorts(db, input, prior?.id ?? null, (call) => {
     if (call.operation === "mailbox-triage") triageCall = call;
     else if (call.operation === "mailbox-relevance") relevanceCall = call;
@@ -830,33 +848,60 @@ async function acquireEligible(
               stage: "rule",
               reason: "Awaiting classification",
             })
-          : async () =>
-              (!input.reclassify && !input.refreshStage
-                ? await input.classifyUncertain?.({
-                    ledgerPartyId: input.ledgerPartyId,
-                    mailboxId: input.mailboxId,
-                    checksum,
+          : classifyOriginal
+            ? async () => {
+                const rule = mailRelevanceRule(
+                  normalized.mail,
+                  gmailOriginalComplete(message, normalized) &&
+                    normalized.attachments.length === 0,
+                );
+                if (rule)
+                  return {
+                    classification: "unrelated",
+                    stage: "rule",
+                    reason: rule,
+                  };
+                if (!uncertainMailBody(message, normalized))
+                  return {
+                    classification: "uncertain",
+                    stage: "rule",
+                    reason:
+                      "The classifier needs a complete plain-text original",
+                  };
+                const answer = await classifyOriginal({
+                  messageId: identity.messageId,
+                  checksum,
+                });
+                if (answer.disposition === "classified")
+                  return {
+                    classification: answer.relevance,
+                    stage: "model",
+                    reason: `Isolated classification: ${answer.kind}`,
+                  };
+                return {
+                  classification: "uncertain",
+                  stage: "model",
+                  reason:
+                    answer.reason === "invalid_evidence"
+                      ? "The classifier could not verify a quote against this Email"
+                      : "The classifier could not settle this Email from the original",
+                };
+              }
+            : async () =>
+                (
+                  await routeGmailMessage(
                     message,
                     normalized,
-                  })
-                : null) ??
-              (
-                await routeGmailMessage(
-                  message,
-                  normalized,
-                  ports.triage,
-                  undefined,
-                  (sender) =>
-                    readSenderHistory(db, {
-                      ledgerPartyId: input.ledgerPartyId,
-                      ...sender,
-                    }),
-                )
-              ).decision,
-        input.searchActor ||
-          (unchanged &&
-            !input.refreshStage &&
-            prior?.classificationStage === "model")
+                    ports.triage,
+                    undefined,
+                    (sender) =>
+                      readSenderHistory(db, {
+                        ledgerPartyId: input.ledgerPartyId,
+                        ...sender,
+                      }),
+                  )
+                ).decision,
+        input.searchActor || classifyOriginal
           ? null
           : () =>
               interpretMailRelevance(
@@ -1068,7 +1113,14 @@ async function acquireEligible(
             ],
             { source: "mail-classified" },
           );
-        return { kind: "saved", orderMailId };
+        return {
+          kind: "saved",
+          orderMailId,
+          ...(classifyOriginal &&
+            decision.classification === "uncertain" && {
+              classificationException: true as const,
+            }),
+        };
       },
     )) ?? { kind: "skipped" };
     outcome = { kind: "success", value };
@@ -1179,6 +1231,7 @@ export async function ingestGmailMessages(
   const outcome: GmailIngestOutcome = {
     saved: [],
     orderMailIds: [],
+    exceptionOrderMailIds: [],
     deleted: [],
     excluded: [],
     unrelated: [],
@@ -1189,7 +1242,10 @@ export async function ingestGmailMessages(
     candidatePreviews: [],
   };
   let handled = 0;
-  for (const messageId of new Set(input.messageIds)) {
+  const processMessage = async (
+    messageId: string,
+    isolated?: ReturnType<typeof collectUncertainMail>["classify"],
+  ) => {
     const identity = {
       ledgerPartyId: input.ledgerPartyId,
       mailboxId: input.mailboxId,
@@ -1219,7 +1275,7 @@ export async function ingestGmailMessages(
         );
       handled += 1;
       await reportAcquisitionProgress(input, handled);
-      continue;
+      return;
     }
     const fetched = await fetchObservedMessage(
       db,
@@ -1283,6 +1339,7 @@ export async function ingestGmailMessages(
         storage,
         executionPolicy,
         beforeFetch,
+        isolated,
       );
       if (result.kind === "restored") {
         outcome.saved.push(messageId);
@@ -1303,12 +1360,47 @@ export async function ingestGmailMessages(
         ) {
           outcome.saved.push(messageId);
           outcome.orderMailIds.push(result.orderMailId);
+          if (result.classificationException)
+            outcome.exceptionOrderMailIds.push(result.orderMailId);
           if (preview) outcome.candidatePreviews.push(preview);
         }
       } else recordUnsavedOutcome(outcome, messageId, result);
     }
     handled += 1;
     await reportAcquisitionProgress(input, handled);
+  };
+  const ids = [...new Set(input.messageIds)];
+  if (
+    !input.runId ||
+    input.searchActor ||
+    input.reclassify ||
+    input.refreshStage ||
+    input.triage ||
+    input.relevance ||
+    preparingAiInputs() ||
+    preparingWithoutProviders()
+  ) {
+    for (const id of ids) await processMessage(id);
+    return outcome;
+  }
+  const classifyUncertainMail = classifyUncertainMailFor(db, {
+    runId: input.runId,
+  });
+  // Wait for all acquisitions in a wave to step out before moving the mailbox cursor.
+  for (let start = 0; start < ids.length; start += 8) {
+    const wave = ids.slice(start, start + 8);
+    const isolated = collectUncertainMail(wave, (refs) =>
+      classifyUncertainMail(input, refs),
+    );
+    const results = await Promise.allSettled(
+      wave.map((id) =>
+        processMessage(id, isolated.classify).finally(() =>
+          isolated.finish(id),
+        ),
+      ),
+    );
+    for (const result of results)
+      if (result.status === "rejected") throw result.reason;
   }
   return outcome;
 }

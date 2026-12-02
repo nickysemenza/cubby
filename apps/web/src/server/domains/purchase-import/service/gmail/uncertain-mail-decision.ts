@@ -5,6 +5,7 @@ import {
   defineFeature,
 } from "~/server/ai/policy/feature-identity";
 import { mailRelevanceRules } from "~/server/ai/policy/prompts/mail";
+import { wasm } from "~/server/wasm";
 
 const evidenceKind = z.enum([
   "confirmation",
@@ -73,6 +74,8 @@ const extractionRules = [
   "Choose the event this Email announces. An order is a placed or confirmed order, not a cart, abandoned checkout, quote, or pro forma document. A payment is a completed payment or charge, not a request to pay. A subscription is an enrollment or renewal, not an invitation to subscribe. A booking is a confirmed reservation, not a proposed itinerary. A shipment is a named parcel event, not a general shipping policy. Cancellation, return, and refund are distinct events. If multiple events appear, choose the event the message is primarily reporting. Use other when none applies.",
   "For related mail quote the shortest complete clause confirming the actual event as confirmation. Include negation or qualifiers if they affect the meaning. Do not select a clause from generic policy language, recommended products, demonstration data, or a description of what would happen after the recipient takes an action. If the transaction may have happened but the visible message cannot establish it, choose uncertain. Choose unrelated when the message can be understood and has no evidence of a real recipient or household transaction.",
   "When present, quote order identifiers, totals, dates, and item names from the same event. An order identifier is not a parcel tracking number, payment authorization or marketing code. Quote a total as printed, keeping the currency marker when adjacent. Do not substitute a unit price, projected saving, credit limit, deposit, balance due, tax, amount available to spend, or amount from a different order for the total. A date may be date-only or relative. Copy its exact wording. Do not use today's date or convert relative dates. Quote an item as named by the source, without normalizing names. Omit missing or ambiguous fields.",
+  "Examples: 'Your annual membership renewed. We charged $18 on May 8' is related subscription evidence. Quote 'Your annual membership renewed' as confirmation, '$18' as total, and 'May 8' as date. 'Renew for $18 before May 8' is an invitation with no renewal. 'We received your returned lamp' is a return. 'We issued a $40 refund to the original payment method' is a refund. Receipt and shipment identifiers can help identify evidence, but neither proves that two messages refer to the same purchase.",
+  "A digest may report multiple purchases or shipments. If an order number, total or item could belong to a different event from the confirmation, omit that field. 'Order A shipped. Order B cost $12' does not establish a $12 total for Order A. A sender can mention a completed event in a newsletter, an example, or an article about their own activity. Those statements do not establish a transaction that involves the recipient. If the relevant clause is missing because a referenced attachment was unavailable, return uncertain.",
   "A quote must be a contiguous, exact substring of this message, preserving capitalization, spaces, punctuation and currency notation. Do not translate or join snippets. If a short phrase occurs more than once, use enough nearby text to locate the one occurrence. Do not infer a purchaser, attach an Email to a Purchase, link a payment, select a Product, or make a booking decision. Schema fields are the entire answer.",
 ].join("\n");
 
@@ -91,6 +94,11 @@ function retainUncertainMailDecision(
 ): UncertainMailDecision {
   if (result.relevance === "uncertain")
     return { disposition: "exception", reason: "ambiguous" };
+  if (result.relevance === "unrelated") {
+    const { cues, omitted } = wasm.purchase_cues(body);
+    if (cues.length > 0 || omitted > 0)
+      return { disposition: "exception", reason: "ambiguous" };
+  }
 
   const evidence = [];
   for (const { kind, quote } of result.evidence) {

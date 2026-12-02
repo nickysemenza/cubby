@@ -16,7 +16,11 @@ import { normalizeMessage } from "~/server/domains/purchase-import/repo/gmail/no
 import { readEmail } from "~/server/domains/purchase-import/repo/gmail/persistence";
 import { gmailProviderForUser } from "~/server/domains/purchase-import/repo/gmail/provider";
 import { listMemberMailboxes } from "~/server/domains/purchase-import/repo/gmail/targets";
-import { GmailApiError } from "~/server/domains/purchase-import/repo/gmail/types";
+import {
+  GmailApiError,
+  type GmailMessage,
+  type GmailNormalizedMessage,
+} from "~/server/domains/purchase-import/repo/gmail/types";
 import { gmailOriginalComplete } from "~/server/domains/purchase-import/service/gmail/triage";
 import { defineAsk, withAsk, type AskWaiters } from "~/server/kernel/api";
 import { WorkDeferredError } from "~/server/kernel/work-errors";
@@ -38,7 +42,7 @@ const messageRefSchema = z.object({
   checksum: z.string().regex(/^[a-f0-9]{64}$/u),
 });
 
-const batchRefs = z.array(messageRefSchema).min(8).max(32);
+const batchRefs = z.array(messageRefSchema).min(1).max(32);
 
 const askInput = z.object({
   owner: ownerSchema,
@@ -54,6 +58,22 @@ const ambiguous = {
   disposition: "exception",
   reason: "ambiguous",
 } as const satisfies UncertainMailDecision;
+
+export function uncertainMailBody(
+  raw: GmailMessage,
+  original: GmailNormalizedMessage,
+): string | null {
+  const body = original.mail.bodyText;
+  if (
+    !body?.trim() ||
+    original.mail.bodyHtml ||
+    original.attachments.length ||
+    Buffer.byteLength(body) > 24_000 ||
+    !gmailOriginalComplete(raw, original)
+  )
+    return null;
+  return body;
+}
 
 export const uncertainMailAsk = defineAsk({
   feature: uncertainMailFeature.feature,
@@ -74,7 +94,8 @@ export const uncertainMailAsk = defineAsk({
       );
   },
   async produce({ owner, message }, { db, runId }) {
-    await gmailExecutionPolicy(db, runId ?? undefined, owner);
+    if (!runId) return { output: changed };
+    await gmailExecutionPolicy(db, runId, owner);
     const identity = { ...owner, messageId: message.messageId };
     const current = await readEmail(db, identity);
     if (
@@ -111,22 +132,15 @@ export const uncertainMailAsk = defineAsk({
     if ((await originalChecksum(original)) !== message.checksum)
       return { output: changed };
 
-    const body = original.mail.bodyText;
-    if (
-      !body?.trim() ||
-      original.mail.bodyHtml ||
-      original.attachments.length ||
-      Buffer.byteLength(body) > 24_000 ||
-      !gmailOriginalComplete(raw, original)
-    )
-      return { output: ambiguous };
+    const body = uncertainMailBody(raw, original);
+    if (!body) return { output: ambiguous };
 
     return {
       output: await decideUncertainMail(body, (request) =>
         runStructuredFeature(uncertainMailFeature, request, {
           db,
           operation: uncertainMailFeature.feature,
-          runId: runId ? runEntityId.parse(runId) : undefined,
+          runId: runEntityId.parse(runId),
           ownAsk: true,
           applicationCache: false,
           funding: "openai_credit",
@@ -140,13 +154,15 @@ export const uncertainMailAsk = defineAsk({
 });
 
 /** The post-routing consumer supplies one mailbox's undecided references. */
+type MessageRef = z.input<typeof messageRefSchema>;
+
 export function classifyUncertainMailFor(
   db: Database,
   waiters: AskWaiters & { runId: RunId },
 ) {
   return async function classifyUncertainMail(
     owner: z.input<typeof ownerSchema>,
-    messageRefs: readonly z.input<typeof messageRefSchema>[],
+    messageRefs: readonly MessageRef[],
   ) {
     const mailbox = ownerSchema.parse(owner);
     const refs = batchRefs.parse(messageRefs);
@@ -164,5 +180,49 @@ export function classifyUncertainMailFor(
       }),
       { concurrency: 4 },
     );
+  };
+}
+
+/** Intake teases apart skip/replay decisions before submitting the model roster. */
+export function collectUncertainMail(
+  messageIds: readonly string[],
+  classify: (
+    refs: readonly MessageRef[],
+  ) => Promise<{ messageId: string; decision: UncertainMailDecision }[]>,
+) {
+  const pending = new Set(messageIds);
+  const submitted = new Map<string, MessageRef>();
+  const completed = Promise.withResolvers<Map<string, UncertainMailDecision>>();
+  const arrive = (messageId: string) => {
+    if (pending.delete(messageId) && pending.size === 0) {
+      if (submitted.size === 0) {
+        completed.resolve(new Map());
+        return;
+      }
+      const roster = messageIds.flatMap((id) => {
+        const ref = submitted.get(id);
+        return ref ? [ref] : [];
+      });
+      void classify(roster).then(
+        (classified) =>
+          completed.resolve(
+            new Map(
+              classified.map(({ messageId: id, decision }) => [id, decision]),
+            ),
+          ),
+        completed.reject,
+      );
+    }
+  };
+  return {
+    async classify(ref: MessageRef) {
+      submitted.set(ref.messageId, ref);
+      arrive(ref.messageId);
+      const decision = (await completed.promise).get(ref.messageId);
+      if (!decision)
+        throw new Error("Classification omitted an admitted Email");
+      return decision;
+    },
+    finish: arrive,
   };
 }
