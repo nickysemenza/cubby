@@ -5,9 +5,9 @@ import {
 } from "@cubby/schemas/identifiers";
 import type { MailboxClassificationDecision } from "@cubby/schemas/mailbox-research";
 import { providerFor } from "@cubby/shared/ai/models";
-import pMap from "p-map";
 import { z } from "zod";
 
+import { mapConcurrently } from "~/lib/concurrency-limiter";
 import { nextMailCheck } from "~/lib/household-date";
 import { assertAiBudget, readAiBudget } from "~/server/ai/budget";
 import { aiBudgetWindow } from "~/server/ai/budget-window";
@@ -329,10 +329,8 @@ export function classifyUncertainMailFor(
     const refs = batchRefs.parse(messageRefs);
     await gmailExecutionPolicy(db, waiters.runId, mailbox);
     const questions = refs.map((message) => ({ owner: mailbox, message }));
-    const cached = await pMap(
-      questions,
-      (question) => readAskAnswer(db, uncertainMailAsk, question),
-      { concurrency: 4 },
+    const cached = await mapConcurrently(questions, 4, (question) =>
+      readAskAnswer(db, uncertainMailAsk, question),
     );
     const fresh = questions.filter((_, index) => cached[index] === undefined);
     if (fresh.length && (await readOpenAiCreditRefusal())) {
@@ -350,32 +348,28 @@ export function classifyUncertainMailFor(
       );
       if (refusal) throw classificationWait(refusal);
     }
-    return pMap(
-      questions,
-      async (question) => ({
-        ...question.message,
-        decision: await withAsk(db, uncertainMailAsk, question, {
-          ...waiters,
-          waitForUnknown: true,
-        }).catch((error: unknown): UncertainMailDecision => {
-          if (error instanceof WorkEvidenceObsoleteError)
-            return { disposition: "exception", reason: "original_changed" };
-          if (
-            error instanceof AskUnknownError ||
-            error instanceof AskExhaustedError ||
-            error instanceof AskAbandonedError ||
-            error instanceof WorkDeferredError ||
-            error instanceof WorkRetryableError
-          )
-            return {
-              disposition: "exception",
-              reason: "classifier_unavailable",
-            };
-          throw error;
-        }),
+    return mapConcurrently(questions, 4, async (question) => ({
+      ...question.message,
+      decision: await withAsk(db, uncertainMailAsk, question, {
+        ...waiters,
+        waitForUnknown: true,
+      }).catch((error: unknown): UncertainMailDecision => {
+        if (error instanceof WorkEvidenceObsoleteError)
+          return { disposition: "exception", reason: "original_changed" };
+        if (
+          error instanceof AskUnknownError ||
+          error instanceof AskExhaustedError ||
+          error instanceof AskAbandonedError ||
+          error instanceof WorkDeferredError ||
+          error instanceof WorkRetryableError
+        )
+          return {
+            disposition: "exception",
+            reason: "classifier_unavailable",
+          };
+        throw error;
       }),
-      { concurrency: 4 },
-    );
+    }));
   };
 }
 

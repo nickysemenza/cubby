@@ -10,6 +10,7 @@ import { systemActor } from "@cubby/schemas/context";
  */
 import { kernelLane } from "@cubby/schemas/kernel/machinery";
 import { sleep } from "@cubby/shared/retry";
+import { createLogger } from "@cubby/worker-tracing";
 import { sql } from "drizzle-orm";
 
 import { readAiBudget } from "~/server/ai/budget";
@@ -24,11 +25,20 @@ import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
 
 import { runClaimedScopes } from "./apply";
 import { expireAsks, runQueuedAsks } from "./ask";
-import { ASK_OUTCOME_FIELD, askSubject, readAskRetryWork } from "./ask-gap";
-import { publishOwedAskRetries } from "./ask-retry-publication";
+import {
+  ASK_OUTCOME_FIELD,
+  askSubject,
+  readAskRetryWork,
+  withAskRetryPrices,
+} from "./ask-gap";
+import {
+  collectAskRetryPublications,
+  publishOwedAskRetries,
+} from "./ask-retry-publication";
 import {
   claimScopeBatch,
   claimScopes,
+  rawError,
   scopeClaimOrder,
   stopUnregisteredWork,
   type ClaimedScope,
@@ -40,14 +50,18 @@ import { householdWrite } from "./gate";
 export { nextWakeSql as kernelNextSql } from "./claim";
 import type { Outcome, ScopeRef } from "./define";
 import { markDirty } from "./dirty";
-import { runOnePass } from "./pass";
+import { runOnePass, withPassPageTransaction } from "./pass";
 import type { KernelRegistry } from "./registry";
-import { wakeAfterCommit, wakeClaimRecovery } from "./wake";
+import { wakeAfterCommit, wakeAtDeadline, wakeClaimRecovery } from "./wake";
 
 export const KERNEL_SLICE_MS = 20_000;
 const sliceDeadline = new AsyncLocalStorage<number>();
 const SCOPE_BATCH = 64;
 const ASK_BATCH = 4;
+const RETRY_QUOTE_STATEMENT_MS = 1_500;
+const RETRY_QUOTE_TRANSACTION_MS = 2_000;
+const RETRY_QUOTE_BACKOFF_MS = 30_000;
+const log = createLogger("kernel.ask-retry");
 /** Where each isolate's next scope batch starts in the claim order. */
 const nextKind = new WeakMap<KernelRegistry, number>();
 
@@ -92,7 +106,13 @@ async function admitAutomaticPaidRetries(
   db: Database,
   registry: KernelRegistry,
 ) {
-  const { automatic } = await readAskRetryWork(db, registry, undefined);
+  const { automatic } = await withPassPageTransaction(
+    db,
+    (tx) => readAskRetryWork(tx, registry, undefined),
+    undefined,
+    RETRY_QUOTE_STATEMENT_MS,
+    RETRY_QUOTE_TRANSACTION_MS,
+  );
   if (!automatic.length) return 0;
   return householdWrite(
     db,
@@ -153,40 +173,88 @@ async function admitAutomaticPaidRetries(
   );
 }
 
+async function attemptPaidRetry<T>(db: Database, work: () => Promise<T>) {
+  try {
+    return await work();
+  } catch (error) {
+    log.error("Paid Ask retry work deferred", { error: rawError(error) });
+    await wakeAtDeadline(
+      db,
+      new Date(Date.now() + RETRY_QUOTE_BACKOFF_MS),
+      "kernel.ask-retry",
+    ).catch((wakeError: unknown) =>
+      log.error("Paid Ask retry wake unavailable", {
+        error: rawError(wakeError),
+      }),
+    );
+    return null;
+  }
+}
+
 /** Run kernel work until a round finds nothing to claim or the budget is spent. */
 export async function runKernel(
   db: Database,
   registry: KernelRegistry,
   options: { budgetMs: number },
 ): Promise<KernelRun> {
+  const enclosing = sliceDeadline.getStore();
   const deadline = Math.min(
     Date.now() + options.budgetMs,
-    sliceDeadline.getStore() ?? Infinity,
+    enclosing ?? Infinity,
   );
   return sliceDeadline.run(deadline, () =>
-    withWorkContext(async () => {
-      await stopUnregisteredWork(db, registry);
-      const retryCandidates = await expireAsks(db, registry);
-      let ran = retryCandidates
-        ? await admitAutomaticPaidRetries(db, registry)
-        : 0;
-      if (retryCandidates) await publishOwedAskRetries(db, registry);
-      while (Date.now() < deadline) {
-        const scopes = await runScopeBatch(db, registry);
-        const asks = await runQueuedAsks(db, registry, ASK_BATCH);
-        let ranDrain = false;
-        const passes = (await runOnePass(db, registry, (name) => {
-          ranDrain = name === "household.drain";
-        }))
-          ? 1
-          : 0;
-        const round = scopes + asks + passes;
-        if (!round) return { ran, exhausted: false };
-        ran += round;
-        if (ranDrain && !inExplicitDrain()) break;
-      }
-      return { ran, exhausted: true };
-    }),
+    withAskRetryPrices(() =>
+      collectAskRetryPublications((pending) =>
+        withWorkContext(async () => {
+          await stopUnregisteredWork(db, registry);
+          const outer = enclosing === undefined;
+          const retryCandidates = outer && (await expireAsks(db, registry));
+          let admitted: number | null | undefined;
+          let exhausted = true;
+          let ran = 0;
+          while (Date.now() < deadline) {
+            const scopes = await runScopeBatch(db, registry);
+            const asks = await runQueuedAsks(db, registry, ASK_BATCH);
+            let ranDrain = false;
+            const passes = (await runOnePass(db, registry, (name) => {
+              ranDrain = name === "household.drain";
+            }))
+              ? 1
+              : 0;
+            let retries = 0;
+            if (
+              outer &&
+              admitted === undefined &&
+              (retryCandidates || pending.owed)
+            ) {
+              admitted = await attemptPaidRetry(db, () =>
+                admitAutomaticPaidRetries(db, registry),
+              );
+              retries = admitted ?? 0;
+            }
+            const round = scopes + asks + passes + retries;
+            if (!round) {
+              exhausted = false;
+              break;
+            }
+            ran += round;
+            if (ranDrain && !inExplicitDrain()) break;
+          }
+          if (outer && admitted !== null && (retryCandidates || pending.owed)) {
+            await attemptPaidRetry(db, () =>
+              withPassPageTransaction(
+                db,
+                (tx) => publishOwedAskRetries(tx, registry),
+                undefined,
+                RETRY_QUOTE_STATEMENT_MS,
+                RETRY_QUOTE_TRANSACTION_MS,
+              ),
+            );
+          }
+          return { ran, exhausted };
+        }),
+      ),
+    ),
   );
 }
 

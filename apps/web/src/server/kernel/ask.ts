@@ -53,7 +53,7 @@ import {
 
 import { ASK_OUTCOME_FIELD, unknownAskRetry, type AskOutcome } from "./ask-gap";
 import {
-  publishOwedAskRetries,
+  requestAskRetryPublication,
   publishUnknownAsks,
   unknownAskScope,
   withdrawUnknownAsks,
@@ -364,7 +364,7 @@ export async function registerUnknownAskWait(
     ON CONFLICT ("askId", "scopeKind", "scopeKey") DO UPDATE
       SET "cancelledAt" = NULL WHERE "AskScope"."cancelledAt" IS NOT NULL`);
   const { productionKernel } = await import("~/server/kernel/kernel");
-  await publishOwedAskRetries(tx, (await productionKernel()).registry);
+  await requestAskRetryPublication(tx, (await productionKernel()).registry);
   return "waiting";
 }
 
@@ -1378,7 +1378,7 @@ async function settleUncertainSends(
     reason: "ask-uncertain",
     routine: false,
   });
-  if (unknown.length) await publishOwedAskRetries(tx, registry);
+  if (unknown.length) await requestAskRetryPublication(tx, registry);
   await wakeAfterCommit(tx);
   return true;
 }

@@ -64,6 +64,7 @@ import {
   translateDatabaseWriteFailure,
 } from "~/server/errors/db-errors";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
+import * as askRetryQuote from "~/server/kernel/ask-gap";
 import { askRejectedSql, askStuckSql } from "~/server/kernel/ask-rejection";
 import { publishOwedAskRetries } from "~/server/kernel/ask-retry-publication";
 import { withExplicitDrain } from "~/server/kernel/context";
@@ -4342,8 +4343,18 @@ describe("evidence-facts kernel", () => {
       maxAttempts: 1,
       produce,
     });
-    const { registry, run, needsYou } = createKernel([
-      defineModule({ name: "paidRecovery", asks: [metered] }),
+    const ordinaryPage = vi.fn(async () => ({ cursor: null, done: true }));
+    const ordinary = definePass({
+      name: "fixture.paid-recovery-neighbor",
+      continuation: true,
+      run: ordinaryPage,
+    });
+    const { registry, run, needsYou, startPass } = createKernel([
+      defineModule({
+        name: "paidRecovery",
+        asks: [metered],
+        passes: [ordinary],
+      }),
     ]);
     const vendor = await insertWithShortcode(ctx.db, "vendor", {
       name: "Synthetic automatic retry target",
@@ -4381,6 +4392,22 @@ describe("evidence-facts kernel", () => {
         .length,
     ).toBe(0);
     await resumeAutomaticAi(ctx.db);
+    await startPass(ctx.db, ordinary);
+    const quote = vi
+      .spyOn(askRetryQuote, "readAskRetryWork")
+      .mockRejectedValueOnce(
+        Object.assign(new Error("Synthetic origin disconnect"), {
+          code: "08006",
+        }),
+      );
+    try {
+      await drain();
+      expect(ordinaryPage).toHaveBeenCalledTimes(1);
+      expect(produce).not.toHaveBeenCalled();
+      expect(quote).toHaveBeenCalledTimes(1);
+    } finally {
+      quote.mockRestore();
+    }
     await drain();
     expect(registry.asks.get(metered.feature)).toBeDefined();
     expect(produce).toHaveBeenCalledTimes(3);
