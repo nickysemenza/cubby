@@ -139,6 +139,8 @@ export function resolveStage(state: {
   gaps: readonly Pick<KernelGap, "actor" | "workClass">[];
 }): KernelStage {
   if (state.ended) return "ended";
+  if (state.gaps.some((gap) => gap.workClass === "member_hold"))
+    return "needs_you";
   if (state.stuck) return "stuck";
   if (state.working) return "working";
   const first = state.gaps[0];
@@ -159,5 +161,8 @@ export const gapCause = z.object({
 
 /** The next actor: the first gap's, or null when nothing is owed. */
 export const nextActor = (
-  gaps: readonly Pick<KernelGap, "actor">[],
-): KernelActor | null => gaps[0]?.actor ?? null;
+  gaps: readonly Pick<KernelGap, "actor" | "workClass">[],
+): KernelActor | null =>
+  gaps.some((gap) => gap.workClass === "member_hold")
+    ? "you"
+    : (gaps[0]?.actor ?? null);

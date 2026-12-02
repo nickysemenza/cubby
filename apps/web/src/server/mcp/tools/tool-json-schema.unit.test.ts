@@ -1,5 +1,6 @@
 import { galleryEntities } from "@cubby/schemas/entity-manifest";
 import { testShortcode } from "@cubby/schemas/testing";
+import { Ajv } from "@modelcontextprotocol/client/validators/ajv";
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/client/validators/ajv";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { describe, expect, it } from "vitest";
@@ -88,6 +89,54 @@ function jsonAt(node: JSONType, ...path: string[]): JSONType {
 }
 
 describe("MCP tool JSON Schema — toWire parity", () => {
+  it("opens annotated output vocabulary while preserving exact server and input validation", () => {
+    const kind = z.enum(["pass", "ask"]).meta({ extensibleOutput: true });
+    const schema = z.object({ kind });
+    expect(
+      jsonAt(safeToJsonSchema(schema, "output"), "properties", "kind"),
+    ).toMatchObject({ type: "string", examples: ["pass", "ask"] });
+    expect(
+      jsonAt(safeToJsonSchema(schema, "output"), "properties", "kind", "enum"),
+    ).toBeNull();
+    expect(
+      jsonAt(safeToJsonSchema(schema, "input"), "properties", "kind", "enum"),
+    ).toEqual(["pass", "ask"]);
+    expect(schema.safeParse({ kind: "future" }).success).toBe(false);
+  });
+
+  it("publishes the common envelope of nested extensible variants", () => {
+    const known = z
+      .discriminatedUnion("kind", [
+        z.object({
+          kind: z.literal("ask"),
+          label: z.string(),
+          attempt: z.number(),
+        }),
+        z.object({
+          kind: z.literal("pass"),
+          label: z.string(),
+          name: z.string(),
+        }),
+      ])
+      .meta({
+        extensibleEnvelope: {
+          properties: { kind: { type: "string" }, label: { type: "string" } },
+          required: ["kind", "label"],
+        },
+      });
+    const wire = z.object({ items: z.array(known), latest: known.nullable() });
+    const advertised = safeToJsonSchema(wire, "output");
+    const validate = new Ajv({ strict: false, validateFormats: false }).compile(
+      advertised,
+    );
+    const future = { kind: "future", label: "Synthetic work", extra: true };
+    expect(validate({ items: [future], latest: future })).toBe(true);
+    expect(validate({ items: [{ kind: "future" }], latest: null })).toBe(false);
+    expect(wire.safeParse({ items: [future], latest: future }).success).toBe(
+      false,
+    );
+  });
+
   it("describe returns the full input and output schemas for a named action", async () => {
     const nutrition = tools.find((tool) => tool.name === "nutrition");
     if (!nutrition) throw new Error("Missing nutrition tool");

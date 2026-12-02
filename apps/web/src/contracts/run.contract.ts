@@ -406,23 +406,45 @@ export const runContract = defineContract(
         "Read one owned Run's committed coordinator messages, tool inputs/results/errors and submission settlements without loading or resuming execution. Both arrays are paged in chronological order; pass nextCursor as cursor until null. Defaults to 5 entries per array, at most 20. Live generation partials, credentials and binary bodies are omitted. Discovery Workflows have no coordinator conversation and return absent; read their persisted evidence with run_status. Absent means no retained conversation; it does not prove the Run never executed. Unfinished conversations may change between pages.",
       input: z.object({
         runId: runShortcode,
-        cursor: z.number().int().nonnegative().default(0),
+        cursor: z.string().optional(),
         limit: z.number().int().min(1).max(20).default(5),
       }),
       output: agentConversationSchema.extend({
-        nextCursor: z.number().int().nonnegative().nullable(),
+        nextCursor: z.string().nullable(),
       }),
     }),
     workSnapshot: query({
       description:
-        "One Run's live state: status, waiting reason, counts, findings (each `id` is what activity.resolve_run_finding takes; activity_read.report shows a proposed fix), each target's outcome (`warning` holds a skip's reason), progress history, write operations, and stepFailures (each failed step's scrubbed error sample). An owned discovery Run also returns mailDiscovery: a paged emails audit (emailCursor/emailLimit, follow nextCursor), execution-time outcomes/ownership alongside current Email state, explicitly incomplete historical coverage, frozen mailbox scope and current mailbox coverage summarized as query counts with the next pending queries, persisted Workflow checkpoint with its in-flight page as counts, recorded AI usage/retries, and failure diagnostics. Reads stored evidence only; it never loads or resumes execution. An owned relevance reclassification Run returns mailReclassification: selected Email codes/checksums, durable publication receipts (null for legacy Runs), retained possibly truncated notes, and separately labeled classification observations that are not publication receipts. After a client timeout, read receipts before rerunning; historical completed receipts can include deferred work with linked recovery. Failed or absent receipts have unknown publication outcomes and require reconciliation before retrying. Read this to follow a run instead of polling entity_read.",
+        "Read a Run’s status, current progress, wait and section counts. Request a section and pass its next sectionCursor to continue. Mail discovery distinguishes frozen queries, saved checkpoints, current mailbox coverage and execution-time Email receipts. Reads stored evidence only.",
       nativeModels: { output: "json" },
       input: z.object({
         runId: runShortcode,
-        emailCursor: z.number().int().nonnegative().default(0),
-        emailLimit: z.number().int().min(1).max(200).default(50),
+        section: z
+          .enum([
+            "summary",
+            "progress",
+            "targets",
+            "operations",
+            "findings",
+            "stepFailures",
+            "emails",
+            "queries",
+            "reclassification",
+          ])
+          .default("summary"),
+        sectionCursor: z.string().min(1).optional(),
+        sectionSize: z.number().int().min(1).max(25).default(10),
       }),
       output: z.object({
+        partialReason: z.literal("time_budget").optional(),
+        nextSectionCursor: z.string().nullable(),
+        sectionCounts: z.object({
+          progress: z.number().int(),
+          findings: z.number().int(),
+          operations: z.number().int(),
+          stepFailures: z.number().int(),
+        }),
+        scopedQueries: z.array(mailboxQueryListSummary.shape.sample.element),
         runId: runShortcode,
         purpose: runPurpose,
         status: runStatus,
@@ -515,6 +537,8 @@ export const runContract = defineContract(
       exposure: "view",
       input: z
         .object({
+          limit: z.number().int().min(1).max(100).default(20),
+          cursor: z.string().optional(),
           purchaseId: purchaseShortcode.optional(),
           productId: productShortcode.optional(),
         })

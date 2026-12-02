@@ -211,10 +211,7 @@ const queueQueryPlan: ListQueryOptionsFn<
         ...result,
         meta: {
           ...result.meta,
-          hasNextPage:
-            result.meta.pageSize > 0 &&
-            (result.meta.pageIndex + 1) * result.meta.pageSize <
-              result.meta.totalCount,
+          hasNextPage: Boolean(result.meta.nextCursor),
           groups: undefined,
           ...grouping,
           groupActions: Object.fromEntries(

@@ -67,7 +67,8 @@ Issues owns delivery and remaining domain coverage.
 Summary is the default layout on the filtered browser queue. It ranks reasons
 by work-item count and shows each reason's share of all matching known work.
 Pivot compares Reason × Type using the shared count/percentage matrix; Records
-keeps the existing grouped table and its actions. Selecting a summary count or
+pages records in the selected group and sort order. Each continuation follows
+the last delivered work item within the same filters. Selecting a summary count or
 pivot cell opens Records with its reason and type filters, preserving the
 current member scope and other filters. The full queue keeps layout in the URL.
 One record can have several work items, and one work item can carry several
@@ -88,7 +89,8 @@ Review tables start at Needs attention when supported decisions exist, otherwise
 Results. Results includes processing, skipped, blocked and completed items;
 completion never implies every item succeeded. The live phase summary keeps Run
 status current. Execution steps, diagnostics, transcripts and usage follow the
-work and start folded. Section links open the
+work and start folded. The Run machinery panel pages scopes, Asks and Passes
+on demand. Section links open the
 corresponding evidence without replacing the workspace.
 
 Live updates refresh existing values without reordering admitted rows or closing
@@ -304,6 +306,20 @@ Reuse report timelines for the overall journey and DecisionSteps for the
 member's decisions before one apply; DecisionStep status is not the lifecycle
 of a background job. Clients do not reconstruct eligibility or a second
 workflow from labels.
+
+A live record with an answerable member decision appears in Needs you even when
+another scope is running or stuck. Its execution details remain available on the
+record. Agent work and Evidence waits count admitted record gaps. Background
+counts physical jobs, and a job can reference several records or Runs. Work
+diagnostics page queue kinds and stored failures independently with one cursor.
+
+Gap totals count addressable records with outstanding work. Each window checks
+up to 100 candidates. A complete scan returns an exact total. A larger scan
+returns the number verified in the current window and a continuation. Follow
+the continuation even on an empty page. A cancelled slice resumes from its
+prior position with a smaller window. Work reads give each standalone snapshot
+up to three seconds of SQL time and reserve time to return its response.
+Membership and visibility are evaluated again on each request.
 
 Inspection is passive. Run links open retained progress and transcripts.
 Conversation observations read retained storage without constructing an agent

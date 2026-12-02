@@ -50,12 +50,7 @@ import {
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
 
-import {
-  readMemberAgentEmailRecordsWith,
-  readMemberWorkRecordsWith,
-  readRecordWorkQueueWith,
-  readWorkQueueWith,
-} from "./work-queue";
+import { readRecordWorkQueueWith, readWorkQueueWith } from "./work-queue";
 import { selectWorkCandidates, type WorkSource } from "./work-source";
 
 describe("Work health", () => {
@@ -131,7 +126,17 @@ describe("Work health", () => {
         0,
       ),
     ).toBe(100);
-    expect(baseline.diagnostics.failures).toHaveLength(100);
+    expect(baseline.diagnostics.failures).toHaveLength(25);
+    const failures = [...baseline.diagnostics.failures];
+    let cursor = baseline.diagnostics.nextCursor;
+    while (cursor) {
+      const page = await readKernelDiagnostics(ctx.db, ctx.actor, { cursor });
+      failures.push(...page.failures);
+      cursor = page.nextCursor;
+    }
+    expect(
+      new Set(failures.map((row) => JSON.stringify(row.target))).size,
+    ).toBe(100);
     expect(baseline.queries).toBeGreaterThan(actual.queries);
     const cutoff = new Date(old.getTime() + 5 * 60_000);
     expect((await readKernelHealth(ctx.db, cutoff)).behind).toBe(false);
@@ -221,6 +226,77 @@ describe("composed Work queue engine", () => {
       },
     );
 
+  it("drops stale and unaddressable rows before counting and traverses equal and null sort keys to exhaustion", async () => {
+    const records = [];
+    for (let index = 0; index < 4; index++) {
+      records.push(
+        await createProductIdentityFixture(
+          ctx.db,
+          makeProductInput({
+            name: `Synthetic paged gap ${index}`,
+            categoryId: null,
+          }),
+          ctx.actor,
+        ),
+      );
+    }
+    const repaired = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Synthetic repaired model",
+        model: "Evidence-42",
+      }),
+      ctx.actor,
+    );
+    const source = {
+      ...fakeSource(
+        "paged",
+        [
+          {
+            key: "missing",
+            recordId: "PRD-ZZZZZ",
+            reasons: ["a"],
+            amount: 999,
+          },
+          {
+            key: "published-stale",
+            recordId: repaired.id,
+            reasons: ["product_external_id"],
+            amount: 900,
+          },
+          ...records.map((product, index) => ({
+            key: `record-${index}`,
+            recordId: product.id,
+            reasons: ["product_category"],
+            amount: index < 2 ? 5 : null,
+          })),
+        ],
+        { entity: "product", executor: "agent" },
+      ),
+      carriesGaps: true,
+    };
+    const collected = [];
+    let cursor: string | undefined;
+    do {
+      const page = await readWorkQueueWith(
+        ctx.db,
+        { sources: [source], deferrals: [] },
+        {
+          input: { view: "agent", pageSize: 1 },
+          memberPartyId: null,
+          memberOnly: false,
+          gapPage: { order: "valuable", cursor },
+        },
+      );
+      expect(page.meta.totalCount).toBe(records.length);
+      expect(page.items).toHaveLength(1);
+      collected.push(page.items[0]!.id);
+      cursor = page.meta.nextCursor ?? undefined;
+      expect(collected.length).toBeLessThanOrEqual(records.length);
+    } while (cursor);
+    expect(collected).toEqual(records.map((record) => record.id));
+  });
+
   it("prunes impossible sources before preparing evidence and unions admitted rows", async () => {
     const admitted = fakeSource(
       "admitted",
@@ -308,9 +384,20 @@ describe("composed Work queue engine", () => {
       { executor: "dynamic" },
     );
     const deferrals = [sql`key = ${"Deferred"}`];
+    const firstPage = await read(
+      [source],
+      { reason: ["a", "b"], group: "reason", pageSize: 1 },
+      deferrals,
+    );
+    expect(firstPage.meta.nextCursor).toBeTruthy();
     const page = await read(
       [source],
-      { reason: ["a", "b"], group: "reason", pageSize: 1, pageIndex: 1 },
+      {
+        reason: ["a", "b"],
+        group: "reason",
+        pageSize: 1,
+        cursor: firstPage.meta.nextCursor!,
+      },
       deferrals,
     );
     expect(page.items.map((row) => row.key)).toEqual(["Beta"]);
@@ -564,147 +651,6 @@ describe("composed Work queue engine", () => {
       "theirs",
       "unresolved",
     ]);
-
-    const records = fakeSource(
-      "member-records",
-      [
-        {
-          key: "a-first",
-          recordId: "PRD-AAAAA",
-          reason: "First reason",
-          reasons: ["a"],
-          owners: [first.id],
-          executor: "human",
-        },
-        {
-          key: "b-repeat",
-          recordId: "prd-aaaaa",
-          reason: "Second reason",
-          reasons: ["b"],
-          shared: true,
-          executor: "human",
-        },
-        {
-          key: "c-shared",
-          recordId: "PRD-BBBBB",
-          reasons: ["a"],
-          shared: true,
-          executor: "human",
-        },
-        {
-          key: "d-other",
-          recordId: "PRD-CCCCC",
-          reasons: ["a"],
-          owners: [second.id],
-          executor: "human",
-        },
-        {
-          key: "e-agent",
-          recordId: "PRD-DDDDD",
-          reasons: ["a"],
-          shared: true,
-          executor: "agent",
-        },
-        {
-          key: "f-deferred",
-          recordId: "PRD-EEEEE",
-          reasons: ["a"],
-          shared: true,
-          executor: "human",
-        },
-        {
-          key: "g-without-record",
-          reasons: ["a"],
-          shared: true,
-          executor: "human",
-        },
-      ],
-      { entity: "product", executor: "dynamic" },
-    );
-    expect(
-      await readMemberWorkRecordsWith(
-        ctx.db,
-        { sources: [records], deferrals: [sql`key = ${"f-deferred"}`] },
-        first.id,
-      ),
-    ).toEqual([
-      {
-        entity: "product",
-        id: "PRD-AAAAA",
-        reason: "First reason",
-        since: null,
-      },
-      {
-        entity: "product",
-        id: "PRD-BBBBB",
-        reason: "Synthetic reason",
-        since: null,
-      },
-    ]);
-    const emailResearch = {
-      ...fakeSource(
-        "email:import-gap",
-        [
-          {
-            key: "own",
-            recordId: "EML-AAAAA",
-            reasons: ["email:import-gap"],
-            owners: [first.id],
-            executor: "agent",
-          },
-          {
-            key: "own-duplicate",
-            recordId: "EML-AAAAA",
-            reasons: ["email:import-gap"],
-            owners: [first.id],
-            executor: "agent",
-          },
-          {
-            key: "other",
-            recordId: "EML-BBBBB",
-            reasons: ["email:import-gap"],
-            owners: [second.id],
-            executor: "agent",
-          },
-          {
-            key: "human",
-            recordId: "EML-CCCCC",
-            reasons: ["email:import-gap"],
-            owners: [first.id],
-            executor: "human",
-          },
-          {
-            key: "shared",
-            recordId: "EML-DDDDD",
-            reasons: ["email:import-gap"],
-            shared: true,
-            executor: "agent",
-          },
-        ],
-        { entity: "email", executor: "dynamic" },
-      ),
-      reasons: [{ key: "email:import-gap", label: "Unresolved mail import" }],
-    };
-    expect(
-      await readMemberAgentEmailRecordsWith(
-        ctx.db,
-        { sources: [emailResearch], deferrals: [] },
-        first.id,
-      ),
-    ).toEqual([
-      {
-        entity: "email",
-        id: "EML-AAAAA",
-        reason: "Synthetic reason",
-        since: null,
-      },
-      {
-        entity: "email",
-        id: "EML-DDDDD",
-        reason: "Synthetic reason",
-        since: null,
-      },
-    ]);
   });
 
   // Copy a writer-created Project through the identity writer to install the reserved system anchor.
@@ -862,10 +808,15 @@ describe("composed Work queue engine", () => {
         ],
       },
     });
+    const firstPage = await readDiagnostics({
+      reason: "invalidFinancialJson",
+      pageSize: 1,
+      sort: [{ orderBy: "name", direction: "asc" }],
+    });
     const household = await readDiagnostics({
       reason: "invalidFinancialJson",
       pageSize: 1,
-      pageIndex: 1,
+      cursor: firstPage.meta.nextCursor!,
       sort: [{ orderBy: "name", direction: "asc" }],
     });
     expect(household.meta.totalCount).toBe(3);

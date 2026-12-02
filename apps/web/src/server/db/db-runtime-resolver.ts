@@ -21,6 +21,7 @@ const BACKGROUND_CONNECTIONS = 2;
 
 export interface RequestDbConnections {
   mcp?: boolean;
+  singleConnectionPerRole?: boolean;
   strong: string;
   boundedStale: string;
   /**
@@ -88,13 +89,16 @@ export class DatabaseRuntimeResolver {
         connectionString,
         scope.kind === "background"
           ? BACKGROUND_CONNECTIONS
-          : scope.connections.mcp && role === "bounded-stale"
+          : scope.connections.singleConnectionPerRole ||
+              (scope.connections.mcp && role === "bounded-stale")
             ? 1
             : WORKER_REQUEST_CONNECTIONS[role],
         role,
         () => (scope.clientOrdinal = (scope.clientOrdinal ?? 0) + 1),
         scope.connections.poolIdleTimeoutMs,
-        scope.connections.mcp ? 3_000 : undefined,
+        scope.connections.mcp || scope.connections.singleConnectionPerRole
+          ? 3_000
+          : undefined,
       );
       scope.runtimes[role] = runtime;
       return runtime;

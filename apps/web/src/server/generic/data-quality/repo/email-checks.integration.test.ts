@@ -26,10 +26,7 @@ import {
 } from "~/server/domains/purchase-import/repo/gmail/persistence";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { readWorkQueue } from "~/server/domains/work/service/work-queue-read";
-import {
-  readMemberWorkRecordsWith,
-  readWorkQueueWith,
-} from "~/server/generic/work-queue/repo/work-queue";
+import { readWorkQueueWith } from "~/server/generic/work-queue/repo/work-queue";
 import {
   selectWorkCandidates,
   type WorkSource,
@@ -347,16 +344,6 @@ describe("Email data quality", () => {
     });
     expect(paged.items).toHaveLength(1);
     expect(paged.items[0]?.reason).not.toBe("Unresolved mail import");
-    expect(
-      await readMemberWorkRecordsWith(ctx.db, composition, party.id),
-    ).toEqual(
-      paged.items.map(({ entity, id, reason }) => ({
-        entity,
-        id,
-        reason,
-        since: expect.any(String),
-      })),
-    );
   });
 
   it("enrolls mail inputs and retains publications across reads until refresh", async () => {

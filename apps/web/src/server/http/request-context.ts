@@ -206,7 +206,7 @@ export const createRequestContext = async (opts: {
       ...crudServices,
       readConsistency,
       auth: { userId, sessionId },
-      currentParty: async () => await currentParty(crudServices.db, userId),
+      currentParty: (db = crudServices.db) => currentParty(db, userId),
       actorContext,
       requestOrigin,
       ...opts,
@@ -233,7 +233,7 @@ export const createRequestContext = async (opts: {
     readConsistency,
     auth: { userId: authenticatedUserId, sessionId },
     currentParty: authenticatedUserId
-      ? async () => await currentParty(crudServices.db, authenticatedUserId)
+      ? (db = crudServices.db) => currentParty(db, authenticatedUserId)
       : null,
     actorContext,
     requestOrigin,
@@ -274,7 +274,8 @@ export function bindWriteContext(
     upcLookupClient: createUpcLookupService(database).bindActorContext(
       context.actorContext,
     ),
-    currentParty: () => currentParty(database, context.auth.userId),
+    currentParty: (reader = database) =>
+      currentParty(reader, context.auth.userId),
   };
 }
 

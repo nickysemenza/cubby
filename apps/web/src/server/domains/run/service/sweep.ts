@@ -184,8 +184,9 @@ const fieldRoster: StepDriversFor<"sweep">["field_roster"] = {
 const fieldEvaluate: StepDriversFor<"sweep">["field_evaluate"] = {
   awaitsAnswers: true,
   count: async ({ db, run }) => ({
-    total: (await (await import("~/server/kernel/api")).runWork(db, run.id))
-      .asks.length,
+    total: (
+      await (await import("~/server/kernel/api")).runAskProgress(db, run.id)
+    ).total,
     boundary: null,
   }),
   page: async ({ db, run, step }) => {
@@ -195,16 +196,10 @@ const fieldEvaluate: StepDriversFor<"sweep">["field_evaluate"] = {
       name: RUN_EXECUTE_PASS,
       key: run.id,
     });
-    const { asks } = await kernel.runWork(db, run.id);
-    const completed = asks.filter((ask) => ask.state === "answered").length;
-    // An ended Ask that was not given up was rejected for its content.
-    const failed = asks.filter(
-      (ask) =>
-        ask.stage === "stuck" ||
-        (ask.stage === "ended" && ask.state !== "abandoned"),
-    ).length;
-    const skipped = asks.filter((ask) => ask.state === "abandoned").length;
-    const pending = asks.length - completed - failed - skipped;
+    const { completed, failed, skipped, pending } = await kernel.runAskProgress(
+      db,
+      run.id,
+    );
     if (pending === 0)
       await (
         await import("../repo/ai-work-state")

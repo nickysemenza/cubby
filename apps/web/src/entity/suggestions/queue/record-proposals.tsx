@@ -25,10 +25,18 @@ import { FAMILY_LABEL, RecordLink, WhatChanges } from "./suggestion-values";
 export function RecordProposals({ id }: { id: string }) {
   const navigate = useNavigate();
   const pathname = useLocation({ select: (location) => location.pathname });
-  const [offset, setOffset] = useState(0);
+  const [positions, setPositions] = useState<
+    { cursor: string; offset: number }[]
+  >([]);
+  const position = positions.at(-1);
+  const offset = position?.offset ?? 0;
   const scope = recordSuggestionScope(id);
   const query = useQuery(
-    suggestions.list.queryOptions({ ...scope, offset, limit: 50 }),
+    suggestions.list.queryOptions({
+      ...scope,
+      cursor: position?.cursor,
+      limit: 50,
+    }),
   );
   const loading = useHydratedLoading(query.isLoading);
   useSectionEmpty(query.isSuccess && query.data.items.length === 0);
@@ -81,8 +89,17 @@ export function RecordProposals({ id }: { id: string }) {
             offset={offset}
             itemCount={query.data.items.length}
             totalCount={query.data.meta.totalCount}
-            nextOffset={query.data.next ? offset + 50 : null}
-            onOffsetChange={setOffset}
+            nextOffset={
+              query.data.next ? offset + query.data.items.length : null
+            }
+            onOffsetChange={(nextOffset) => {
+              if (nextOffset < offset) setPositions(positions.slice(0, -1));
+              else if (query.data?.next)
+                setPositions([
+                  ...positions,
+                  { cursor: query.data.next, offset: nextOffset },
+                ]);
+            }}
           />
         ) : null}
       </Stack>

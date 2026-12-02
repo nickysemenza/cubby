@@ -47,6 +47,7 @@ export function BackgroundWorkSummary({
     totals.set(label, (totals.get(label) ?? 0) + group.count);
   }
   const data = [...totals].map(([label, count]) => ({ label, count }));
+  const shown = data.reduce((sum, bucket) => sum + bucket.count, 0);
   const selected = filter?.dimension === dimension ? filter.value : undefined;
 
   if (data.length === 0 && !filter) return null;
@@ -55,7 +56,11 @@ export function BackgroundWorkSummary({
     <Section
       headingAs="h2"
       title="Work breakdown"
-      count={formatCount(total)}
+      count={
+        shown < total
+          ? `${formatCount(shown)} of ${formatCount(total)}`
+          : formatCount(total)
+      }
       actions={
         <>
           {filter ? (
@@ -101,7 +106,7 @@ export function BackgroundWorkSummary({
             label === selected ? "var(--primary)" : "var(--muted-foreground)"
           }
           formatValue={formatCount}
-          summary="All work items by the selected dimension"
+          summary="Work items in the displayed groups by the selected dimension"
           selectedKey={selected}
           emptyTitle="No work items"
           onClick={({ label }) =>

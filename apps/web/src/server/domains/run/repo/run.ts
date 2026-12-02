@@ -1,6 +1,7 @@
 import { activityIconEntity } from "@cubby/schemas/activity";
 import { runRawOut as rawRunOut } from "@cubby/schemas/entity-contracts/run";
-import { parseShortcodeFor, runEntityId } from "@cubby/schemas/identifiers";
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { mailDiscoveryRunProgress } from "@cubby/schemas/run-fields";
 import {
   mailResearchRunInput,
   runDisplayStatus,
@@ -34,6 +35,7 @@ import {
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { email as emailTable, run as runTable } from "~/server/db/schema";
 import { aiUsage } from "~/server/db/schema";
+import { mailTargetFacts } from "~/server/domains/purchase-import/repo/mail-run-membership";
 import {
   readRunRollups,
   runStalledSql,
@@ -62,11 +64,8 @@ import {
   runWhyLine,
   type RunPhraseContext,
 } from "../run-phrases";
-import {
-  runPurposeLifecycle,
-  UNRESOLVED_TARGET_STATES,
-} from "./purpose-lifecycle";
-import { listRunStepsForRuns } from "./run-step";
+import { UNRESOLVED_TARGET_STATES } from "./purpose-lifecycle";
+import { listProgressSteps } from "./run-step";
 import {
   emptyMailRunOutcomeCounts,
   readMailRunOutcomeCounts,
@@ -109,22 +108,18 @@ const runRead = {
   },
   bindings: (bind) => {
     const actors = bind.batch(async ({ db, rows }) => {
-      const [vendors, parties] = await Promise.all([
-        lookupEntityReferences(
-          db,
-          "vendor",
-          rows.map((row) => row.vendorId),
-          {
-            includeDeleted: true,
-          },
-        ),
-        lookupEntityReferences(
-          db,
-          "ledgerParty",
-          rows.map((row) => row.ledgerPartyId),
-          { includeDeleted: true },
-        ),
-      ]);
+      const vendors = await lookupEntityReferences(
+        db,
+        "vendor",
+        rows.map((row) => row.vendorId),
+        { includeDeleted: true },
+      );
+      const parties = await lookupEntityReferences(
+        db,
+        "ledgerParty",
+        rows.map((row) => row.ledgerPartyId),
+        { includeDeleted: true },
+      );
       return { vendors, parties };
     });
     const costs = bind.batch(async ({ db, rows }) => {
@@ -153,7 +148,7 @@ const runRead = {
       ),
     );
     const steps = bind.batch(async ({ db, rows }) => {
-      const loaded = await listRunStepsForRuns(
+      const loaded = await listProgressSteps(
         db,
         rows
           .filter((row) => usesStepWorkProgress(runPurpose.parse(row.purpose)))
@@ -169,27 +164,25 @@ const runRead = {
     });
     const lineage = bind.batch(async ({ db, rows }) => {
       const ids = rows.map((row) => row.id);
-      const [successors, rollups] = await Promise.all([
-        ids.length
-          ? unwrapDb(db)
-              .select({
-                predecessorRunId: runTable.predecessorRunId,
-                shortcode: runTable.shortcode,
-              })
-              .from(runTable)
-              .where(
-                and(
-                  inArray(runTable.predecessorRunId, ids),
-                  notDeleted(runTable),
-                ),
-              )
-              .orderBy(desc(runTable.startedAt))
-          : Promise.resolve([]),
-        readRunRollups(
-          isTransaction(db) ? databaseForTransaction(db) : db,
-          rows.map((row) => row.id),
-        ),
-      ]);
+      const successors = ids.length
+        ? await unwrapDb(db)
+            .select({
+              predecessorRunId: runTable.predecessorRunId,
+              shortcode: runTable.shortcode,
+            })
+            .from(runTable)
+            .where(
+              and(
+                inArray(runTable.predecessorRunId, ids),
+                notDeleted(runTable),
+              ),
+            )
+            .orderBy(desc(runTable.startedAt))
+        : [];
+      const rollups = await readRunRollups(
+        isTransaction(db) ? databaseForTransaction(db) : db,
+        ids,
+      );
       const successorOf = new Map<string, string>();
       // Newest first: the first successor seen for a Run is its latest retry.
       for (const entry of successors)
@@ -197,27 +190,29 @@ const runRead = {
           successorOf.set(entry.predecessorRunId, entry.shortcode);
       // Retry carries only unresolved targets; a row offers it only when
       // there are some, so the action is disabled rather than refused.
-      const unresolvedOf = new Map<string, number>();
-      await Promise.all(
-        rows
-          .filter(
-            (row) =>
-              AGENT_RETRYABLE.has(row.status) && !successorOf.has(row.id),
-          )
-          .map(async (row) => {
-            const lifecycle = await runPurposeLifecycle(row.purpose);
-            if (!lifecycle) return;
-            const targets = await lifecycle.targets(
-              unwrapDb(db),
-              runEntityId.parse(row.id),
-            );
-            unresolvedOf.set(
-              row.id,
-              targets.filter((target) =>
-                UNRESOLVED_TARGET_STATES.has(target.state),
-              ).length,
-            );
-          }),
+      const retryIds = rows
+        .filter(
+          (row) =>
+            AGENT_RETRYABLE.has(row.status) &&
+            !successorOf.has(row.id) &&
+            (row.purpose === "mail_import" ||
+              row.purpose === "photo_inventory"),
+        )
+        .map((row) => row.id);
+      const unresolved = [...UNRESOLVED_TARGET_STATES];
+      const counts = retryIds.length
+        ? await unwrapDb(db)
+            .select({
+              id: runTable.id,
+              count: sql<number>`CASE WHEN ${runTable.purpose} = ${runPurpose.enum.mail_import}
+          THEN (SELECT count(*)::int FROM (${mailTargetFacts(sql`${runTable.id}`)}) t WHERE t.state = ANY(${textArrayParam(unresolved)}))
+          ELSE (SELECT count(*)::int FROM "PhotoRunImage" t WHERE t."runId" = ${runTable.id} AND t.state = ANY(${textArrayParam(unresolved)})) END`,
+            })
+            .from(runTable)
+            .where(inArray(runTable.id, retryIds))
+        : [];
+      const unresolvedOf = new Map<string, number>(
+        counts.map(({ id, count }) => [id, count]),
       );
       return {
         successorOf,
@@ -249,31 +244,34 @@ const runRead = {
         return importId ? [importId] : [];
       });
       const orderMailIds = [...new Set([...subjectIds.values()].flat())];
-      const [runs, imports, subjects] = await Promise.all([
-        lookupEntityReferences(
-          db,
-          "run",
-          rows.flatMap((row) => [row.parentRunId, row.predecessorRunId]),
-          { includeDeleted: true },
-        ),
-        lookupEntityReferences(db, "transactionImport", importIds, {
+      const runs = await lookupEntityReferences(
+        db,
+        "run",
+        rows.flatMap((row) => [row.parentRunId, row.predecessorRunId]),
+        { includeDeleted: true },
+      );
+      const imports = await lookupEntityReferences(
+        db,
+        "transactionImport",
+        importIds,
+        {
           includeDeleted: true,
-        }),
-        orderMailIds.length
-          ? unwrapDb(db)
-              .select({
-                orderMailId: emailTable.orderMailId,
-                subject: emailTable.subject,
-              })
-              .from(emailTable)
-              .where(
-                and(
-                  inArray(emailTable.orderMailId, orderMailIds),
-                  isNull(emailTable.deletedAt),
-                ),
-              )
-          : Promise.resolve([]),
-      ]);
+        },
+      );
+      const subjects = orderMailIds.length
+        ? await unwrapDb(db)
+            .select({
+              orderMailId: emailTable.orderMailId,
+              subject: emailTable.subject,
+            })
+            .from(emailTable)
+            .where(
+              and(
+                inArray(emailTable.orderMailId, orderMailIds),
+                isNull(emailTable.deletedAt),
+              ),
+            )
+        : [];
       const subjectOf = new Map(
         subjects.flatMap((entry) =>
           entry.orderMailId && entry.subject?.trim()
@@ -298,13 +296,11 @@ const runRead = {
       };
     });
     const phrases = bind.batch(async (page) => {
-      const [actor, outcome, step, line, link] = await Promise.all([
-        actors.load(page),
-        outcomes.load(page),
-        steps.load(page),
-        lineage.load(page),
-        links.load(page),
-      ]);
+      const actor = await actors.load(page);
+      const outcome = await outcomes.load(page);
+      const step = await steps.load(page);
+      const line = await lineage.load(page);
+      const link = await links.load(page);
       return { actor, outcome, step, line, link };
     });
     const summaries = bind.batch(async ({ db, rows }) =>
@@ -503,7 +499,7 @@ const runWallTime = (row: Pick<RunRow, "startedAt" | "endedAt">) =>
 /** The step ledger's phases, else the live work samples, else none. */
 function runWorkProgressOf(
   row: RunRow,
-  byRun: ReadonlyMap<string, Awaited<ReturnType<typeof listRunStepsForRuns>>>,
+  byRun: ReadonlyMap<string, Awaited<ReturnType<typeof listProgressSteps>>>,
   now: Date,
 ) {
   const runSteps = byRun.get(row.id) ?? [];
@@ -575,8 +571,10 @@ export const runScaffold = listScaffold("run", runTable, {
       [DISPLAY_STATUS_INPUT]: () => runDisplayStatusSql(),
       // Run phrases parse these inputs. Other Run inputs belong to execution
       // and can be large, so the shared presentation read omits their payloads.
+      progress: sql`CASE WHEN ${runTable.purpose} = ${runPurpose.enum.mail_discovery} THEN ${runTable.progress} - ${mailDiscoveryRunProgress.keyof().enum.page}::text ELSE ${runTable.progress} END`,
       input: sql`CASE
-        WHEN ${runTable.purpose} IN (${runPurpose.enum.mail_discovery}, ${runPurpose.enum.account_sync})
+        WHEN ${runTable.purpose} = ${runPurpose.enum.mail_discovery} THEN ${runTable.input} - 'scopedQueries'
+        WHEN ${runTable.purpose} = ${runPurpose.enum.account_sync}
           OR ${runTable.input}->>'kind' = ANY(${textArrayParam(runPhraseInputKinds)})
         THEN ${runTable.input}
       END`,

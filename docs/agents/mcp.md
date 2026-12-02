@@ -101,14 +101,21 @@ Runs are started by Mail discovery (scheduled, or `run.discover_mail` on the
 member's instruction), photo uploads and a member's own
 `purchase_import.prepare`; nothing else on MCP starts research
 ([ADR 0010](../adr/0010-mail-import-unattended-burn-down-interactive.md)).
-`run_read.work_snapshot` reads one Run. An owned `mail_discovery` Run includes
+`run_read.work_snapshot` returns status, current progress, the wait, section counts
+and up to three findings and public operation errors. Select `progress`, `targets`,
+`findings`, `operations`, `stepFailures`, `queries`, `emails` or
+`reclassification` to inspect that section. For a paged section, pass
+`nextSectionCursor` as `sectionCursor` with the same Run and section.
+Section pages default to ten entries and accept up to 25. A time-limited section
+reports `partialReason: "time_budget"` and a cursor for the outstanding work.
+Run history uses the same member and target on each cursor request. An owned `mail_discovery` Run includes
 `mailDiscovery`: its frozen mailbox scope, persisted Workflow checkpoint,
 current mailbox coverage, recorded AI-call usage/retries and failure diagnostics.
 Current mailbox coverage can advance after that Run; the Workflow checkpoint
 belongs to that Run. Unpriced calls remain counted. Missing checkpoint/coverage
-stays null. Query lists are summarized (counts plus the first or next pending
-queries) and an in-flight page reads as message/event counts, so a status read
-stays bounded however many searches a mailbox has. `run_read.mail_import` reads each connected mailbox's Mail import
+stays null. The summary includes the frozen query count, a sample of pending
+mailbox coverage and in-flight message/event counts. The `queries` section
+pages the frozen roster. `run_read.mail_import` reads each connected mailbox's Mail import
 switch and search progress; `ai_funding_read.status` reads household-wide
 frontier AI funding (the window's Claude credit, including a recorded
 Anthropic refusal, paid budget and ChatGPT plan). These reads never

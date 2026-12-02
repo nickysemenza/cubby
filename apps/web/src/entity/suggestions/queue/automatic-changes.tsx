@@ -78,13 +78,13 @@ function AutomaticDecisionHistory({
   family?: import("zod").z.infer<typeof suggestionFamily>;
   record?: string;
 }) {
-  const [offset, setOffset] = useState(0);
+  const [cursors, setCursors] = useState<string[]>([]);
   const read = useQuery(
     suggestions.automaticDecisions.queryOptions({
       family,
       recordIds: record ? [record] : undefined,
       reviewStatus: "all",
-      offset,
+      cursor: cursors.at(-1),
       limit: 50,
     }),
   );
@@ -100,16 +100,19 @@ function AutomaticDecisionHistory({
         <Button
           size="xs"
           variant="ghost"
-          disabled={!offset}
-          onClick={() => setOffset(Math.max(0, offset - 50))}
+          disabled={!cursors.length}
+          onClick={() => setCursors(cursors.slice(0, -1))}
         >
           Previous
         </Button>
         <Button
           size="xs"
           variant="ghost"
-          disabled={read.data?.nextOffset == null}
-          onClick={() => setOffset(read.data?.nextOffset ?? offset)}
+          disabled={!read.data?.nextCursor}
+          onClick={() => {
+            if (read.data?.nextCursor)
+              setCursors([...cursors, read.data.nextCursor]);
+          }}
         >
           Next
         </Button>

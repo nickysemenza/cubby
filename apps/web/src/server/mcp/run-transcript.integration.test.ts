@@ -121,7 +121,15 @@ describe("member Run transcript through MCP", () => {
             fromPartial({
               fetch: async (request: Request) => {
                 dispatched.push(request);
-                return Response.json(snapshot);
+                const after = Number(
+                  new URL(request.url).searchParams.get("messages"),
+                );
+                return Response.json({
+                  ...snapshot,
+                  messages: snapshot.messages.slice(after, after + 1),
+                  settlements: after ? [] : snapshot.settlements,
+                  next: after ? null : { messages: 1, settlements: 1 },
+                });
               },
             }),
         },

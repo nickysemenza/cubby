@@ -201,19 +201,20 @@ const suggestionListFilters = suggestionDeclaredFilters.extend(
 );
 export type SuggestionListFilters = z.output<typeof suggestionListFilters>;
 
-const SUGGESTION_LIST_PAGE_MAX = 200;
+const SUGGESTION_LIST_PAGE_MAX = 100;
 const suggestionPaging = z.object({
   ...suggestionScope.shape,
   sort: suggestionFilterDeclaration.input.shape.sort,
   cursor: z.string().min(1).optional(),
   offset: z.number().int().min(0).default(0),
-  limit: z.number().int().min(1).max(SUGGESTION_LIST_PAGE_MAX).default(50),
+  limit: z.number().int().min(1).max(SUGGESTION_LIST_PAGE_MAX).default(25),
 });
 export const suggestionListInput = suggestionDeclaredFilters.extend(
   suggestionPaging.shape,
 );
 
 export const suggestionListOut = z.object({
+  partialReason: z.literal("time_budget").optional(),
   items: z.array(suggestionListRow),
   meta: z.object({
     pageIndex: z.number().int(),
