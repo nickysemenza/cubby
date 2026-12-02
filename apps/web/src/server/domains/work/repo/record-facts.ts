@@ -1,8 +1,7 @@
 import { entitySchema, type Entity } from "@cubby/schemas/entity";
 import { gapWorkClass } from "@cubby/schemas/kernel/stage";
-import { ledgerPartyKind } from "@cubby/schemas/ledger-party";
 import { workExecutor } from "@cubby/schemas/work-queue";
-import { and, sql, type SQL } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import type { Database } from "~/server/db/database";
@@ -121,25 +120,17 @@ export const kernelGapWorkSource = (
       name: "kernel_work_records",
       sql: records,
     };
-    const party = sql`${scope.memberPartyId ?? null}::uuid`;
     const { owners, shared } = workRecordAuthority(entity, id);
-    // Admit the canonical subject before it can affect the count or cursor.
-    // Every visible private record then has the same sole owner.
-    const visible = sql`CASE WHEN ${shared} THEN true
-      WHEN NOT EXISTS (
-        SELECT FROM "LedgerParty" member
-        WHERE member.id = ${party} AND member.kind = ${ledgerPartyKind.enum.member}
-          AND ${notDeleted("member")}
-      ) THEN false
-      ELSE ${party} = ANY(authority.owners) AND NOT EXISTS (
-        SELECT FROM unnest(authority.owners) owner WHERE owner IS DISTINCT FROM ${party}
-      ) END`;
     const acceptedOwners = workAcceptedOrderOwnersFor(sql`
       SELECT k.id FROM kernel_work_records k WHERE k.entity = ${entitySchema.enum.purchase}
       UNION ALL
       SELECT e."purchaseId" FROM kernel_work_records k
       JOIN "Expense" e ON e.id = k.id AND ${notDeleted("e")}
       WHERE k.entity = ${entitySchema.enum.expense}
+      UNION ALL
+      SELECT a."entityId" FROM kernel_work_records k
+      JOIN "EntityAttachment" a ON a."imageId" = k.id AND ${notDeleted("a")}
+      WHERE k.entity = ${entitySchema.enum.image} AND a."entityKind" = ${entitySchema.enum.purchase}
     `);
     return {
       ctes: [kernelRecords, acceptedOwners],
@@ -154,7 +145,7 @@ export const kernelGapWorkSource = (
           reason: sql`kernel_gap."firstGap"`,
           reasonKeys: sql`ARRAY[CASE WHEN ${gapIsWaiting} THEN ${waiting} ELSE ${agent} END]`,
           executor: sql`CASE WHEN ${gapIsWaiting} THEN ${workExecutor.enum.external} ELSE ${workExecutor.enum.agent} END`,
-          owners: sql`CASE WHEN ${shared} THEN ARRAY[]::uuid[] ELSE ARRAY[${party}] END`,
+          owners: sql`authority.owners`,
           shared,
           ...facts,
           date: sql`coalesce(${facts.date}, ${householdDaySql(sql`kernel_gap.since::timestamp`)})`,
@@ -163,19 +154,11 @@ export const kernelGapWorkSource = (
           'workClass', ${workClass}, 'holdKind', NULL, 'since', kernel_gap.since
         )`,
         },
-      )
-        .from(sql`kernel_work_records kernel_gap`)
-        .crossJoinLateral(sql`(
+      ).from(sql`kernel_work_records kernel_gap`).crossJoinLateral(sql`(
           SELECT CASE WHEN ${shared} THEN ARRAY[]::uuid[] ELSE ${owners} END AS owners
           OFFSET 0
-        ) authority`)
-        .where(
-          and(
-            visible,
-            sql`NOT (kernel_gap."scopeKind" = 'emailState'
-          AND kernel_gap.gap->>'cohort' IS NOT DISTINCT FROM 'email:import-gap')`,
-          ),
-        ),
+        ) authority`).where(sql`NOT (kernel_gap."scopeKind" = 'emailState'
+          AND kernel_gap.gap->>'cohort' IS NOT DISTINCT FROM 'email:import-gap')`),
     };
   },
 });

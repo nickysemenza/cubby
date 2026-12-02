@@ -33,6 +33,7 @@ const empty = {
 };
 export const workInputPublishers = [
   "quality.email",
+  "quality.expense",
   "product.price",
   "product.conversionCoverage",
   "quality.product",

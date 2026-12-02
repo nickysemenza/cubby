@@ -2353,7 +2353,7 @@ and upstream `dependsOn` values; dependencies order phases and self-dependencies
 hierarchies the computation handles. The data-quality and search capabilities declare their phases,
 and `rebuildPhase` orders facts, quality, search and household diagnostics. A sink prepares outside
 publication and commits its own typed storage with the coarse cursor. The snapshot runtime reads only
-entity declarations. Before advancing search, the pass catches up missing Email and Product
+entity declarations. Before advancing search, the pass catches up missing Email, Expense, and Product
 quality, Product prices and conversion coverage for records created during
 the pass. It uses the declared publishers and keeps the search position. Missing records
 create no placeholders.

@@ -551,6 +551,11 @@ function causeFilters(
         AND ${resolvedOwners} AND NOT EXISTS (
           SELECT FROM unnest(owners) owner WHERE owner IS DISTINCT FROM ${read.memberPartyId}::uuid)))`
       : undefined,
+    !read.memberOnly
+      ? sql`(source NOT IN (${"kernel-gap"}, ${"research:expense"}) OR shared OR NOT (${resolvedOwners})
+        OR ${read.memberPartyId}::uuid = ANY(owners)
+        OR EXISTS (SELECT FROM unnest(owners) owner WHERE owner IS DISTINCT FROM owners[1]))`
+      : undefined,
     owners?.length && input.ownerPresence === undefined
       ? sql`(shared OR exclusive_owner IS NULL OR exclusive_owner IN (
           SELECT member.id FROM members member WHERE member.shortcode = ANY(${textArrayParam(owners)})))`
@@ -1056,7 +1061,7 @@ async function hydrateCausePage(
   rows: z.output<typeof causePageItem>[],
   memberOnly: boolean,
 ) {
-  const items = rows.map((row) =>
+  let items = rows.map((row) =>
     workQueueOutSchema.shape.items.element.parse({
       ...row,
       gaps: source.reasons.flatMap((reason) =>
@@ -1072,6 +1077,31 @@ async function hydrateCausePage(
       ),
     }),
   );
+  if (!memberOnly && source.id === "research:expense") {
+    const { liveFailingChecks } =
+      await import("~/server/generic/data-quality/repo/stored");
+    const live = await liveFailingChecks(
+      db,
+      items.flatMap((row) =>
+        row.id ? [{ entity: "expense", shortcode: row.id }] : [],
+      ),
+    );
+    items = items.flatMap((row) => {
+      const failing = row.id ? live.get(row.id) : undefined;
+      if (!failing) return [row];
+      const gaps = row.gaps.filter((gap) => failing.has(gap.check));
+      return gaps.length
+        ? [
+            {
+              ...row,
+              gaps,
+              reasonKeys: gaps.map((gap) => gap.check),
+              reason: gaps.map((gap) => gap.message).join(" "),
+            },
+          ]
+        : [];
+    });
+  }
   if (!memberOnly) await attachDisplayImages(db, items);
   return items;
 }

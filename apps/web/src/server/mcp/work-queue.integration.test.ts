@@ -1,6 +1,9 @@
+import { createHash } from "node:crypto";
+
 import { buildActorContext, systemActor } from "@cubby/schemas/context";
 import { backgroundWork } from "@cubby/schemas/kernel/background-work";
 import { needsYouPage, recordGapsPage } from "@cubby/schemas/kernel/work";
+import { importExtractionOutcome } from "@cubby/schemas/purchase-import";
 import { testUserId } from "@cubby/schemas/testing";
 import { workCauseQueueOutput } from "@cubby/schemas/work-queue";
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/client/validators/ajv";
@@ -13,16 +16,31 @@ import { fieldAsk } from "~/server/ai/fields/ask";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
-import { ask, askScope, scopeDirty } from "~/server/db/kernel-schema";
+import {
+  ask,
+  askScope,
+  evidenceBinding,
+  recordKey,
+  scopeDirty,
+} from "~/server/db/kernel-schema";
 import { kernelPass } from "~/server/db/kernel-schema";
 import { scopeState } from "~/server/db/kernel-schema";
 import {
   repositoryQueries,
   repositoryTransactionDatabase,
 } from "~/server/db/repository-access.boundary";
-import { run } from "~/server/db/schema";
+import {
+  entityAttachment,
+  run,
+  sourceOrderObservation,
+} from "~/server/db/schema";
+import { updateExpense } from "~/server/domains/expense/repo/crud";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";
+import {
+  prepareQualityPublications,
+  publishQualitySnapshots,
+} from "~/server/generic/data-quality/repo/stored";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
 import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
@@ -176,7 +194,7 @@ describe("Agent work authority", () => {
       createdAt: new Date(),
       updatedAt: new Date(),
     });
-    await insertFieldsFixture(ctx.db, "ledgerParty", {
+    const first = await insertFieldsFixture(ctx.db, "ledgerParty", {
       name: "Synthetic first member",
       kind: "member",
       userId: ctx.actor.userId,
@@ -195,6 +213,125 @@ describe("Agent work authority", () => {
       classification: "unrelated",
       classificationVersion: "synthetic",
     });
+    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic work vendor",
+    });
+    const firstRun = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "mail_import",
+      trigger: "manual",
+    });
+    await getDb(ctx.db)
+      .update(run)
+      .set({ ledgerPartyId: first.id })
+      .where(eq(run.id, firstRun));
+    async function acceptedPurchase(
+      key: string,
+      owner: typeof first.id,
+      runId?: typeof firstRun,
+    ) {
+      const purchase = await insertFieldsFixture(ctx.db, "purchase", {
+        vendorId: vendor.id,
+        runId,
+      });
+      await getDb(ctx.db).insert(recordKey).values({
+        scopeKind: "purchaseEvent",
+        scopeKey: key,
+        entity: "purchase",
+        naturalKey: "purchase",
+        entityId: purchase.id,
+      });
+      const [observation] = await getDb(ctx.db)
+        .insert(sourceOrderObservation)
+        .values({
+          ledgerPartyId: owner,
+          vendorId: vendor.id,
+          purchaseId: purchase.id,
+          emailId: owner === other.id ? privateMail.id : undefined,
+          orderKey: key,
+          sourceExternalKey: key,
+          checksum: createHash("sha256").update(key).digest("hex"),
+          contentFingerprint: key,
+          extraction: importExtractionOutcome.parse({
+            status: "ready",
+            candidate: {
+              orderId: key,
+              orderedAt: "2026-01-01",
+              merchant: "Synthetic merchant",
+              currency: "USD",
+              printedGrandTotal: 0,
+              lines: [],
+              payments: [],
+            },
+          }),
+          productBindings: [],
+        })
+        .returning({ id: sourceOrderObservation.id });
+      if (!observation) throw new Error("Synthetic accepted order missing");
+      await getDb(ctx.db).insert(evidenceBinding).values({
+        factKind: "orderObservation",
+        factId: observation.id,
+        basis: "baseline",
+        scopeKind: "purchaseEvent",
+        scopeKey: key,
+        eventKey: key,
+      });
+      return purchase;
+    }
+    const imagePurchase = await acceptedPurchase(
+      "synthetic-image-purchase",
+      other.id,
+      firstRun,
+    );
+    const otherPurchase = await acceptedPurchase(
+      "synthetic-private-purchase",
+      other.id,
+    );
+    const firstPurchase = await acceptedPurchase(
+      "synthetic-first-purchase",
+      first.id,
+    );
+    const document = await insertFieldsFixture(ctx.db, "image", {
+      key: "synthetic-work-authority.jpg",
+      filename: "synthetic.jpg",
+      contentType: "image/jpeg",
+      size: 10,
+    });
+    await getDb(ctx.db).insert(entityAttachment).values({
+      entityId: imagePurchase.id,
+      entityKind: "purchase",
+      imageId: document.id,
+    });
+    const ownerless = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: vendor.id,
+    });
+    const otherExpense = await insertFieldsFixture(ctx.db, "expense", {
+      purchaseId: otherPurchase.id,
+      name: "Synthetic private expense",
+      date: "2026-01-02",
+      costType: "services",
+    });
+    const firstExpenses = [];
+    for (const date of ["2026-01-01", "2026-01-03", "2026-01-05"]) {
+      firstExpenses.push(
+        await insertFieldsFixture(ctx.db, "expense", {
+          purchaseId: firstPurchase.id,
+          name: "Synthetic member expense",
+          date,
+          costType: "services",
+          lineKind: "principal",
+          trade: "other",
+        }),
+      );
+    }
+    const expenseIds = [
+      otherExpense.id,
+      ...firstExpenses.map((line) => line.id),
+    ];
+    await publishQualitySnapshots(ctx.db, {
+      kind: "expense",
+      ids: expenseIds,
+      rows: await prepareQualityPublications(ctx.db, "expense", expenseIds),
+    });
     const shared = [];
     for (const name of ["First", "Second", "Third", "Fourth"]) {
       shared.push(
@@ -208,9 +345,16 @@ describe("Agent work authority", () => {
     const scopes = [
       ...shared.map(({ entityId }, index) => ({
         key: `product:${entityId}`,
-        since: `2026-01-0${index * 2 + 1}T00:00:00.000Z`,
+        since: `2026-01-0${index * 2 + 1}T12:00:00.000Z`,
       })),
-      { key: `email:${privateMail.id}`, since: "2026-01-06T00:00:00.000Z" },
+      { key: `email:${privateMail.id}`, since: "2026-01-06T12:00:00.000Z" },
+      { key: `expense:${otherExpense.id}`, since: "2026-01-02T12:00:00.000Z" },
+      { key: `image:${document.id}`, since: "2026-01-10T12:00:00.000Z" },
+      {
+        key: `purchase:${otherPurchase.id}`,
+        since: "2026-01-12T12:00:00.000Z",
+      },
+      { key: `purchase:${ownerless.id}`, since: "2026-01-14T12:00:00.000Z" },
     ];
     await getDb(ctx.db)
       .insert(scopeState)
@@ -250,7 +394,13 @@ describe("Agent work authority", () => {
       outputSchema,
     );
     const causes = "kernel-gap/fields/decision/agent_work";
-    const entity = ["email", "product"] as const;
+    const entity = [
+      "email",
+      "expense",
+      "image",
+      "product",
+      "purchase",
+    ] as const;
     type Viewer = typeof otherUserId;
     async function read(
       viewer: Viewer,
@@ -307,36 +457,85 @@ describe("Agent work authority", () => {
       return { ...page, ids: page.items.map((row) => row.id) };
     }
 
-    for (const via of ["mcp", "web"] as const) {
-      for (const [viewer, expected] of [
-        [ctx.actor.userId, shared.map((record) => record.id)],
-        [
-          otherUserId,
-          [
-            ...shared.slice(0, 3).map((record) => record.id),
-            privateMail.shortcode,
-            shared[3]?.id,
-          ],
-        ],
-      ] as const) {
-        let summaryCursor: string | undefined;
-        let count: number | null | undefined;
-        do {
-          const summary = await read(viewer, via, undefined, summaryCursor);
-          count ??= summary.causes.find((cause) => cause.key === causes)?.count;
-          summaryCursor = summary.nextCursor ?? undefined;
-        } while (summaryCursor);
-        expect(count).toBe(expected.length);
+    async function expectVisible(
+      viewer: Viewer,
+      via: "mcp" | "web",
+      cause: string,
+      expected: readonly string[],
+    ) {
+      let summaryCursor: string | undefined;
+      let count: number | null | undefined;
+      do {
+        const summary = await read(viewer, via, undefined, summaryCursor);
+        count ??= summary.causes.find((group) => group.key === cause)?.count;
+        summaryCursor = summary.nextCursor ?? undefined;
+      } while (summaryCursor);
+      expect(count).toBe(expected.length);
 
-        let cursor: string | undefined;
-        for (const id of expected) {
-          const page = await read(viewer, via, causes, cursor);
-          expect(page.partialReason).toBeUndefined();
-          expect(page.ids).toEqual([id]);
-          cursor = page.nextCursor ?? undefined;
-        }
-        expect(cursor).toBeUndefined();
+      let cursor: string | undefined;
+      for (const id of expected) {
+        const page = await read(viewer, via, cause, cursor);
+        expect(page.partialReason).toBeUndefined();
+        expect(page.ids).toEqual([id]);
+        cursor = page.nextCursor ?? undefined;
       }
+      expect(cursor).toBeUndefined();
+    }
+
+    for (const via of ["mcp", "web"] as const) {
+      const common =
+        via === "web" ? [document.shortcode, ownerless.shortcode] : [];
+      await expectVisible(ctx.actor.userId, via, causes, [
+        ...shared.map((row) => row.id),
+        ...common,
+      ]);
+      await expectVisible(otherUserId, via, causes, [
+        shared[0]!.id,
+        otherExpense.shortcode,
+        shared[1]!.id,
+        shared[2]!.id,
+        privateMail.shortcode,
+        shared[3]!.id,
+        ...(via === "web" ? [document.shortcode] : []),
+        otherPurchase.shortcode,
+        ...(via === "web" ? [ownerless.shortcode] : []),
+      ]);
+      await expectVisible(
+        ctx.actor.userId,
+        via,
+        "research:expense///agent_work",
+        firstExpenses.map((row) => row.shortcode),
+      );
+      await expectVisible(otherUserId, via, "research:expense///agent_work", [
+        otherExpense.shortcode,
+      ]);
+    }
+
+    const settled = firstExpenses[0]!;
+    const category = await insertFieldsFixture(ctx.db, "spendingCategory", {
+      name: "Synthetic service category",
+    });
+    await updateExpense(
+      ctx.db,
+      settled.shortcode,
+      { spendingCategoryId: category.shortcode },
+      ctx.actor,
+    );
+    for (const via of ["mcp", "web"] as const) {
+      const page = await read(
+        ctx.actor.userId,
+        via,
+        "research:expense///agent_work",
+      );
+      expect(page.ids).toEqual([]);
+      expect(page.nextCursor).toEqual(expect.any(String));
+      const next = await read(
+        ctx.actor.userId,
+        via,
+        "research:expense///agent_work",
+        page.nextCursor ?? undefined,
+      );
+      expect(next.ids).toEqual([firstExpenses[1]!.shortcode]);
     }
   });
 });

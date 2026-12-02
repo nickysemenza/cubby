@@ -259,7 +259,7 @@ describe("hourly deterministic snapshot Pass", () => {
       "quality.product": derivedComputes["quality.product"]!,
     };
     // Each claim covers one bounded catch-up page. The search cursor stays put.
-    for (let page = 0; page < 4; page++)
+    for (let page = 0; page < 5; page++)
       expect(await runSnapshotPage(ctx.db, computes)).toBe(true);
     expect(await cursor()).toMatchObject({
       target: search.target,

@@ -69,7 +69,6 @@ export async function readRecordGaps(
         (row) =>
           row.entity !== "email" &&
           row.entity !== "product" &&
-          row.entity !== "expense" &&
           row.gaps.length > 0,
       )
       .map((row) => ({ entity: row.entity, shortcode: row.id })),
