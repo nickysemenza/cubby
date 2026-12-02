@@ -164,6 +164,14 @@ export async function executePurchaseAgentMutation<T>(input: {
     try {
       const result = await input.run(transactional);
       if (run.purpose === "agent_work") {
+        const calendar = input.toolName === "maintenance.clear_uncertain_write";
+        if (calendar) {
+          const wait = z
+            .object({ cleared: z.literal(false), waitingFor: z.string() })
+            .safeParse(result);
+          if (wait.success)
+            throw new PiCohortEvidenceWait(wait.data.waitingFor);
+        }
         const decision =
           input.toolName === "machinery.decide" &&
           z
@@ -195,14 +203,18 @@ export async function executePurchaseAgentMutation<T>(input: {
             z
               .object({ allocations: z.array(z.unknown()).length(1) })
               .safeParse(result).success);
-        const target = settlement
-          ? z.object({ transactionId: z.string() }).parse(input.args)
-              .transactionId
-          : decision
-            ? z.object({ id: z.string() }).parse(input.args).id
-            : imported
-              ? z.object({ runId: z.string() }).parse(input.args).runId
-              : null;
+        const target =
+          calendar &&
+          z.object({ cleared: z.literal(true) }).safeParse(result).success
+            ? z.object({ record: z.string() }).parse(input.args).record
+            : settlement
+              ? z.object({ transactionId: z.string() }).parse(input.args)
+                  .transactionId
+              : decision
+                ? z.object({ id: z.string() }).parse(input.args).id
+                : imported
+                  ? z.object({ runId: z.string() }).parse(input.args).runId
+                  : null;
         if (target) {
           const record = await (
             await import("~/server/kernel/api")

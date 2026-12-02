@@ -552,6 +552,10 @@ export type CalendarFeedDocumentInspection = z.infer<
 >;
 
 export const clearCalendarUncertainWriteInput = z.object({
+  record: z
+    .union([taskShortcode, mealShortcode])
+    .optional()
+    .describe("Leased record required for a delegated confirmation."),
   collection: z.enum(["tasks", "completed-tasks", "meals"]),
   filename: z.string().min(1),
 });

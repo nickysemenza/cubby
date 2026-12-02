@@ -1,5 +1,4 @@
 import { calendarContract } from "~/contracts/calendar.contract";
-import { PiCohortEvidenceWait } from "~/server/db/pi-write-context";
 import {
   getCalendarRange,
   getCalendarSchedule,
@@ -54,51 +53,49 @@ export const calendarHandlers = implementOperationDomain(calendarContract, {
         await import("~/server/domains/run/repo/member-session");
       const refusal =
         "Waiting for the matching CalDAV commit receipt. Calendar publication rechecks it when the feed refreshes.";
-      const { feed, inspection } = await (async () => {
-        try {
-          const feed = await calendarClient(context);
-          return { feed, inspection: await feed.inspect() };
-        } catch (cause) {
-          throw new PiCohortEvidenceWait(
-            "Waiting to read the CalDAV uncertain-write marker. Calendar feed availability reopens verification.",
-            { cause },
-          );
-        }
-      })();
+      if (!input.record)
+        throw createAppError(
+          "RUN_CONTROL_REFUSED",
+          "Select the calendar record held by this Run.",
+        );
+      await assertPiRecordLeases(context.db, actor.runId, actor.userId, [
+        {
+          entity: input.collection === "meals" ? "meal" : "task",
+          id: input.record,
+        },
+      ]);
+      const unavailable =
+        "Waiting to read the CalDAV uncertain-write marker. Calendar feed availability reopens verification.";
+      const feed = await calendarClient(context).catch(() => null);
+      const inspection = await feed?.inspect().catch(() => null);
+      if (!feed || !inspection)
+        return { cleared: false as const, waitingFor: unavailable };
       const marker = inspection.caldav?.uncertainWrites.find(
         (row) =>
           row.collection === input.collection &&
           row.filename === input.filename,
       );
-      if (!marker)
+      if (!marker || (marker.shortcode && marker.shortcode !== input.record))
         throw createAppError(
           "RUN_CONTROL_REFUSED",
-          "The calendar feed has no matching uncertain write.",
+          "The calendar marker does not match the leased record.",
         );
-      if (!marker.shortcode) throw new PiCohortEvidenceWait(refusal);
-      await assertPiRecordLeases(context.db, actor.runId, actor.userId, [
-        {
-          entity: input.collection === "meals" ? "meal" : "task",
-          id: marker.shortcode,
-        },
-      ]);
-      let verified = false;
-      try {
-        verified = await feed.verifyUncertainWrite(
+      if (!marker.shortcode)
+        return { cleared: false as const, waitingFor: refusal };
+      const verified = await feed
+        .verifyUncertainWrite(
           input.collection,
           input.filename,
           marker.shortcode,
           marker.startedAt,
-        );
-      } catch (cause) {
-        throw new PiCohortEvidenceWait(refusal, { cause });
-      }
-      if (!verified) throw new PiCohortEvidenceWait(refusal);
+        )
+        .catch(() => false);
+      if (!verified) return { cleared: false as const, waitingFor: refusal };
     } else
       await (
         await calendarClient(context)
       ).clearUncertainWrite(input.collection, input.filename);
-    return { cleared: true };
+    return { cleared: true as const };
   },
   rotateFeed: async (context) => ({
     token: await (await calendarClient(context)).rotate(),
