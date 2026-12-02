@@ -104,7 +104,9 @@ export interface RunServices {
    */
   escalationUnavailable(): Promise<string | null>;
   /** The Run's public identity: its purpose and agent instance name. */
-  loadScope(): Promise<{
+  loadScope(includeCohort?: boolean): Promise<{
+    cohortExpiresAt?: number;
+    cohort?: { run: string; cause: string; work: object[] } | null;
     purpose: AgentImportRunPurpose;
     /** The Run's recorded coordinator model, when it is still supported. */
     coordinatorModel?: SupportedChatModel;

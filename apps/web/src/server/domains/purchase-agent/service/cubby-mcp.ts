@@ -318,21 +318,20 @@ export function cubbyMcpExtension(
   ) => Promise<string | undefined>,
   runId?: string,
   structuredReads = false,
+  initialTools: readonly string[] = [
+    "run",
+    "run_read",
+    "purchase_import",
+    "purchase_import_read",
+    "shipments",
+  ],
 ): Extension {
   return defineExtension({
     name: "cubby.mcp",
     tools: tools.map((tool) =>
       defineTool({
         name: `${CUBBY_MCP_TOOL_PREFIX}${tool.name}`,
-        // Mail rarely needs catalog lookups. Keep ordinary reads discoverable
-        // as a fallback, without resending their schema on every initial turn.
-        ...(![
-          "run",
-          "run_read",
-          "purchase_import",
-          "purchase_import_read",
-          "shipments",
-        ].includes(tool.name)
+        ...(!initialTools.includes(tool.name)
           ? { deferred: true as const }
           : {}),
         description: tool.description,

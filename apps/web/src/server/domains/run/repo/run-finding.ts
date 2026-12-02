@@ -245,32 +245,24 @@ export async function publishCohortWait(
 ) {
   const key = { runId, operationId: "cohort" };
   const cohort = await readOperation(getDb(db), key);
-  const { cause, findingId } = z
-    .object({ cause: z.string(), findingId: z.uuid().optional() })
+  const metadata = z
+    .looseObject({ cause: z.string(), findingId: z.uuid().optional() })
     .parse(cohort?.result);
-  if (reason === "unsupported" && findingId) {
-    const [prior] = await getDb(db)
-      .select({
-        id: runFinding.id,
-        open: sql<boolean>`${runFindingStatusSql} = ${runFindingStatus.enum.open}`,
-      })
-      .from(runFinding)
-      .where(
-        and(eq(runFinding.id, findingId), eq(runFinding.ledgerPartyId, party)),
-      );
-    if (prior) return { ...prior, created: false };
-  }
+  const { cause } = metadata;
   const finding = await publishRunFinding(db, {
     runId,
     ledgerPartyId: party,
-    entityKind: "ledgerParty",
-    entityId: party,
+    entityKind: "run",
+    entityId: runId,
     kind: "unresolved_targets",
     summary,
     proposedFix: null,
     evidenceFingerprint: await sha256Hex(JSON.stringify([cause, reason])),
   });
-  await setOperationResult(getDb(db), key, { cause, findingId: finding.id });
+  await setOperationResult(getDb(db), key, {
+    ...metadata,
+    findingId: finding.id,
+  });
   return finding;
 }
 

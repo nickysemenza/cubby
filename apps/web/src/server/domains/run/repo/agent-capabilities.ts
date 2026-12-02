@@ -1,6 +1,13 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import type { AgentToolArguments } from "@cubby/schemas/import-run-agent";
+import {
+  ASK_BATCH_FIELD,
+  GROUP_ANSWER_FIELD,
+  kernelGap,
+  type KernelGapAction,
+} from "@cubby/schemas/kernel/stage";
 import type { CubbyMcpToolAction } from "@cubby/schemas/mcp-tools";
+import { isEqual } from "es-toolkit";
 import { z } from "zod";
 
 import { createAppError } from "~/server/errors/app-error";
@@ -81,6 +88,69 @@ const fieldAnswers = z
     }),
   )
   .min(1);
+
+/** Shared by cohort admission and the write fence. */
+export function cohortCanDecide(entity: string, a: KernelGapAction) {
+  if (a.channel === "identity")
+    return (
+      entity === "financialTransaction" &&
+      (a.kind === "same" || a.kind === "distinct")
+    );
+  return (
+    a.channel === "assignment" &&
+    a.kind === "set" &&
+    !!a.field &&
+    ![
+      GROUP_ANSWER_FIELD,
+      ASK_BATCH_FIELD,
+      "approval",
+      "transactionReferenceKeeper",
+    ].includes(a.field) &&
+    !(
+      entity === "email" && ["purchaser", "emailPurchaseLink"].includes(a.field)
+    )
+  );
+}
+
+export function assertCohortDecision(work: unknown, args: AgentToolArguments) {
+  const basis = z.object({
+    input: z.string(),
+    since: z.string(),
+    actions: kernelGap.shape.actions,
+  });
+  const entry = z.object({
+    record: z.string(),
+    entity: z.string(),
+    action: z.literal("machinery.decide"),
+    workClass: z.literal("agent_work"),
+    basis,
+  });
+  const offers = z.array(z.unknown()).parse(work);
+  const saved = offers
+    .map((row) => entry.safeParse(row).data)
+    .find(
+      (row) =>
+        row?.record === args.id &&
+        row?.entity === args.entity &&
+        isEqual(row?.basis, args.basis),
+    );
+  const choices = z
+    .array(kernelGap.shape.actions.element.omit({ label: true }).strict())
+    .min(1)
+    .safeParse(args.decisions);
+  if (
+    !saved ||
+    !choices.success ||
+    !choices.data.every((choice) =>
+      saved.basis.actions.some(
+        ({ label, ...offered }) =>
+          cohortCanDecide(saved.entity, { label, ...offered }) &&
+          isEqual(offered, choice),
+      ),
+    )
+  )
+    throw memberControlRequired();
+}
 
 export function assertPiControl(action: string, args: AgentToolArguments) {
   if (

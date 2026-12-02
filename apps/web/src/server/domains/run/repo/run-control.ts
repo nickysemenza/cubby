@@ -164,6 +164,7 @@ export async function loadRunScope(db: Database, runId: RunId) {
       dispatchError: runTable.dispatchError,
       coordinatorStartedAt: runTable.coordinatorStartedAt,
       runUpdatedAt: runTable.updatedAt,
+      startedAt: runTable.startedAt,
     })
     .from(runTable)
     .leftJoin(
@@ -216,6 +217,7 @@ export async function loadRunScope(db: Database, runId: RunId) {
     vendorId: row.vendorId,
     actorUserId: row.actorUserId,
     runUpdatedAt: row.runUpdatedAt,
+    startedAt: row.startedAt,
   };
 }
 
@@ -442,6 +444,8 @@ export async function markRunFailed(
         ledgerPartyId: runTable.ledgerPartyId,
       });
     if (!failed) return failed;
+    if (failed.purpose === "agent_work")
+      await failOperationsForRun(tx, runId, input.detail ?? input.failureCode);
     await kernel.emitWrites(databaseForTransaction(tx), write);
     await recordChange(tx, {
       kind: "source",

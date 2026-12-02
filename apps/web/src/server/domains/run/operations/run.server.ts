@@ -270,16 +270,6 @@ export const runHandlers = implementOperationDomain(runContract, {
           memberPartyId: party.id,
           memberOnly: true,
         });
-        const entity = parseShortcode(id)?.type;
-        if (context.actorContext.runId && entity) {
-          const { needsYou } = await import("~/server/kernel/api");
-          const gaps = await needsYou(tx, {
-            actor: "agent",
-            memberPartyId: party.id,
-            selected: [{ entity, shortcode: id }],
-          });
-          if (gaps.items.some((item) => item.shortcode === id)) return true;
-        }
         return Boolean(
           work.meta.incompleteSources?.length ||
           work.meta.incompleteDiagnosticSources?.length ||

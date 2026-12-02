@@ -156,6 +156,11 @@ const modelId = {
 
 /** Photo inventory retains its existing restricted workflow and replay keys. */
 export const photoInventoryToolInputs = {
+  record_wait: z.object({
+    record: z.string().min(1).max(64),
+    missing: z.string().trim().min(1).max(450),
+    reopens: z.string().trim().min(1).max(450),
+  }),
   claim_next_import_work: z.object({}),
   stop_import_run_for_review: stopForReviewInput.extend(modelId),
   escalate_import_work: z.object({
