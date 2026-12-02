@@ -19,8 +19,10 @@ import {
   ringDoorbell,
 } from "~/server/lib/doorbell-socket";
 
+import { kernelWakeOfferWins, type KernelWakeMarker } from "./kernel-wake";
 import type { DatabaseFreshnessRpc } from "./rpc";
 
+const KERNEL_WAKE_KEY = "kernel-wake";
 const RECOVERY_TOKEN_PREFIX = "wake-recovery:token:";
 const RECOVERY_DUE_PREFIX = "wake-recovery:due:";
 const RECOVERY_GRACE_MS = 60_000;
@@ -33,10 +35,18 @@ type RecoveryWake = Parameters<DatabaseFreshnessRpc["armWakeRecovery"]>[0] & {
   replay?: { id: string; claimed: boolean };
 };
 
+type RecoveryStorage = Pick<
+  DurableObjectStorage,
+  "get" | "put" | "list" | "getAlarm" | "setAlarm" | "deleteAlarm"
+>;
+
 const recoveryDueKey = (at: number, token: string) =>
   `${RECOVERY_DUE_PREFIX}${String(at).padStart(16, "0")}:${token}`;
 
-/** Household notifications and urgent permit recovery share the existing namespace. */
+/**
+ * Household notifications, the single pending future kernel wake and urgent
+ * permit recovery share the existing namespace.
+ */
 export class DatabaseFreshnessDurableObject
   extends SqlDurableObject
   implements DatabaseFreshnessRpc
@@ -69,34 +79,52 @@ export class DatabaseFreshnessDurableObject
   async armWakeRecovery(
     input: Parameters<DatabaseFreshnessRpc["armWakeRecovery"]>[0],
   ): Promise<void> {
-    const token = z.uuid().parse(input.token);
-    const at = input.at === null ? null : z.iso.datetime().parse(input.at);
-    const ring = z.literal(true).optional().parse(input.ring);
-    const nextAttemptAt = Math.max(
-      Date.now() + RECOVERY_GRACE_MS,
-      at ? Date.parse(at) + RECOVERY_GRACE_MS : 0,
+    const wake = {
+      token: z.uuid().parse(input.token),
+      ...(input.admitted && { admitted: true as const }),
+      at: input.at === null ? null : z.iso.datetime().parse(input.at),
+      ...(z.literal(true).optional().parse(input.ring) && {
+        ring: true as const,
+      }),
+    };
+    await this.ctx.storage.transaction((storage) =>
+      this.retainRecovery(storage, wake),
     );
-    await this.ctx.storage.transaction(async (storage) => {
-      const tokenKey = RECOVERY_TOKEN_PREFIX + token;
-      const indexedAt = await storage.get<number>(tokenKey);
+  }
+
+  async offerKernelWake(
+    input: Parameters<DatabaseFreshnessRpc["offerKernelWake"]>[0],
+  ): Promise<string | null> {
+    const at = z.iso.datetime().parse(input.at);
+    const arm = input.arm && {
+      token: z.uuid().parse(input.arm.token),
+      ...(input.arm.admitted && { admitted: true as const }),
+    };
+    return this.ctx.storage.transaction(async (storage) => {
+      const existing = await storage.get<KernelWakeMarker>(KERNEL_WAKE_KEY);
       if (
-        indexedAt !== undefined &&
-        (await storage.get<RecoveryWake>(recoveryDueKey(indexedAt, token)))
+        !kernelWakeOfferWins(
+          existing,
+          { at, ...(arm && { token: arm.token }) },
+          Date.now(),
+        )
       )
-        return;
-      const wake: RecoveryWake = {
-        token,
-        ...(input.admitted && { admitted: true as const }),
+        return null;
+      await storage.put<KernelWakeMarker>(KERNEL_WAKE_KEY, {
         at,
-        ...(ring ? { ring } : {}),
-        nextAttemptAt,
-        attempts: 0,
-      };
-      await storage.put({
-        [tokenKey]: nextAttemptAt,
-        [recoveryDueKey(nextAttemptAt, token)]: wake,
+        ...(arm && { token: arm.token }),
       });
-      await this.setRecoveryAlarm(storage);
+      if (arm) await this.retainRecovery(storage, { ...arm, at });
+      return at;
+    });
+  }
+
+  async clearKernelWake(delivered: readonly string[]): Promise<void> {
+    if (!delivered.length) return;
+    await this.ctx.storage.transaction(async (storage) => {
+      const existing = await storage.get<KernelWakeMarker>(KERNEL_WAKE_KEY);
+      if (existing && delivered.includes(existing.at))
+        await storage.delete(KERNEL_WAKE_KEY);
     });
   }
 
@@ -253,7 +281,7 @@ export class DatabaseFreshnessDurableObject
               id,
               wakes: ready.map((wake) => ({
                 token: wake.token,
-                // A ring deadline does not own a KernelWake marker.
+                // A ring deadline does not own the pending kernel wake.
                 ...(wake.at && !wake.ring ? { at: wake.at } : {}),
                 ...(wake.ring ? { ring: wake.ring } : {}),
               })),
@@ -269,12 +297,31 @@ export class DatabaseFreshnessDurableObject
     }
   }
 
-  private async setRecoveryAlarm(
-    storage: Pick<
-      DurableObjectStorage,
-      "list" | "getAlarm" | "setAlarm" | "deleteAlarm"
-    >,
+  /** A repeated token keeps its pending record, so a lost response cannot append a second wake. */
+  private async retainRecovery(
+    storage: RecoveryStorage,
+    input: Parameters<DatabaseFreshnessRpc["armWakeRecovery"]>[0],
   ): Promise<void> {
+    const tokenKey = RECOVERY_TOKEN_PREFIX + input.token;
+    const indexedAt = await storage.get<number>(tokenKey);
+    if (
+      indexedAt !== undefined &&
+      (await storage.get<RecoveryWake>(recoveryDueKey(indexedAt, input.token)))
+    )
+      return;
+    const nextAttemptAt = Math.max(
+      Date.now() + RECOVERY_GRACE_MS,
+      input.at ? Date.parse(input.at) + RECOVERY_GRACE_MS : 0,
+    );
+    const wake: RecoveryWake = { ...input, nextAttemptAt, attempts: 0 };
+    await storage.put({
+      [tokenKey]: nextAttemptAt,
+      [recoveryDueKey(nextAttemptAt, input.token)]: wake,
+    });
+    await this.setRecoveryAlarm(storage);
+  }
+
+  private async setRecoveryAlarm(storage: RecoveryStorage): Promise<void> {
     const pending = await storage.list<RecoveryWake>({
       prefix: RECOVERY_DUE_PREFIX,
       limit: 1,

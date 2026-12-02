@@ -21,6 +21,7 @@ import { runProductionKernel } from "~/server/kernel/api";
 import { claimPass } from "~/server/kernel/claim";
 import { productionKernel } from "~/server/kernel/kernel";
 import { readPasses, seedPass } from "~/server/kernel/pass.fixtures";
+import { DatabaseFreshnessFake } from "~/server/testing/database-freshness";
 import { CRON_SCHEDULES } from "~/server/worker-identity";
 import { handleBackgroundQueueBatch } from "~/server/workflows/background-tasks/consume";
 import { drainPass, readDrainProgress } from "~/server/workflows/drain-pass";
@@ -86,12 +87,7 @@ it("joins one explicit overnight drain, then leaves new routine work for dayligh
   setCfEnv(
     fromPartial<Env>({
       BACKGROUND_QUEUE: { sendBatch },
-      DB_FRESHNESS: {
-        getByName: () =>
-          fromPartial({
-            armWakeRecovery: async () => undefined,
-          }),
-      },
+      DB_FRESHNESS: new DatabaseFreshnessFake().namespace,
     }),
   );
   try {

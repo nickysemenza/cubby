@@ -33,7 +33,7 @@ const earliestOf = (times: readonly (Date | null)[]) =>
  */
 const DUE_UNCLAIMED_RETRY_MS = 15_000;
 
-/** An admitted deadline owns the singleton wake. Independent first starts use daytime permits. */
+/** An admitted deadline owns the pending future wake. Independent first starts use daytime permits. */
 export async function handleBackgroundQueueBatch(
   db: Database,
   batch: BackgroundQueueBatch,
@@ -57,7 +57,7 @@ export async function handleBackgroundQueueBatch(
       body?.recoveryBatch ? [body.recoveryBatch] : [],
     );
     const replayed = recoveryBatches.flatMap((batch) => batch.wakes);
-    await clearDeliveredWakes(db, [
+    await clearDeliveredWakes([
       ...bodies.flatMap((body) => (body?.at && !body.routine ? [body.at] : [])),
       ...replayed.flatMap((wake) => (wake.at ? [wake.at] : [])),
     ]);
@@ -106,14 +106,12 @@ export async function handleBackgroundQueueBatch(
     ] as const) {
       if (!next) continue;
       const options = { routine: isRoutine };
-      if (next.getTime() > now)
-        await offerWake(db, next, "kernel.next", options);
+      if (next.getTime() > now) await offerWake(next, "kernel.next", options);
       else if (result.exhausted) {
         if (!isRoutine || !continuing)
           await wakeKernel({ source: "kernel.continuation", ...options });
       } else if (result.ran || emptyTurns < 4)
         await offerWake(
-          db,
           new Date(
             now +
               DUE_UNCLAIMED_RETRY_MS *

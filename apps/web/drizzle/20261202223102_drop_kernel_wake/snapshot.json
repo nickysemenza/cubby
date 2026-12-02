@@ -1,0 +1,51 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "d47dfc53-0bfd-4959-a8b4-779ef0402b8c",
+  "prevIds": [
+    "aa87b333-b61a-484c-b3b4-dbd1840d9890"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "KernelWake"
+      ],
+      "writes": [
+        "s|tbl|public.KernelWake",
+        "n|tbl|public.KernelWake",
+        "e|tbl|public.KernelWake",
+        "n|rel|public.KernelWake",
+        "n|type|public.KernelWake"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"KernelWake\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"KernelWake\",\"singleton\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"KernelWake\",\"at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"KernelWake\",\"KernelWake_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"KernelWake\",\"KernelWake_singleton_check\"]"
+    }
+  ]
+}

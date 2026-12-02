@@ -8,19 +8,15 @@ import {
 import { BACKGROUND_TASK_MESSAGE_VERSION } from "@cubby/schemas/queue-messages";
 import { retryWithBackoff } from "@cubby/shared/retry";
 import { createLogger } from "@cubby/worker-tracing";
-import { sql } from "drizzle-orm";
 
 import { quietHoursEnd } from "~/lib/household-date";
 import { afterResponse, getBackgroundQueue } from "~/server/cf-env";
 import type { Database } from "~/server/db";
-import { textArrayParam } from "~/server/db/helpers/array-param";
 import { runAfterCommit } from "~/server/db/helpers/core";
 import {
   repositoryAfterCommit,
-  repositoryQueries,
   repositoryTransactionDatabase,
 } from "~/server/db/repository-access.boundary";
-import { isoText } from "~/server/kernel/sql-time";
 
 import type { BackgroundQueueProducer } from "../background-queue-types";
 
@@ -185,10 +181,10 @@ export async function wakeAt(
     return;
   }
   const db = options.db ?? (await import("~/server/db")).db;
-  await repositoryAfterCommit(db, (committed) =>
+  await repositoryAfterCommit(db, () =>
     at.getTime() <= Date.now()
       ? wakeKernel({ source: options.source, routine: options.routine })
-      : offerWake(committed, at, options.source, { routine: options.routine }),
+      : offerWake(at, options.source, { routine: options.routine }),
   );
 }
 
@@ -224,26 +220,27 @@ async function sendRing(at: Date, source: string) {
 }
 
 /**
- * Exactly one future wake is pending (ADR 0029 section 7). An offer for T
- * sends a delayed permit carrying T only when it moves `KernelWake.at` to T,
- * which it may when the row is empty, already due, or later than T. Every
- * other offer is covered by the pending wake, whose delivery clears the row
- * while it still holds that permit's `at` (`clearDeliveredWakes`) and offers
- * the global next deadline. Stale and duplicate permits therefore end without
- * a successor. The statement runs alone after the caller's commit, so it never
- * holds the row inside a gated transaction.
+ * Exactly one future wake is pending (ADR 0029 section 7), held by the
+ * household `DB_FRESHNESS` Durable Object. An offer for T sends a delayed
+ * permit carrying T only when it moves the pending wake to T, which it may
+ * when none is pending, the pending one is due, or it is later than T. Every
+ * other offer is covered by the pending wake, whose delivery clears it while
+ * it still holds that permit's `at` (`clearDeliveredWakes`) and offers the
+ * global next deadline. Stale and duplicate permits therefore end without a
+ * successor. An admitted deadline's win arms its recovery in the same
+ * Durable Object transaction, so a retried offer wins again with that token.
  *
  * Offers refused while a permit is pending are not remembered: their deadlines
  * rely on that permit's delivery offering the global next deadline. So a lost
  * permit leaves them waiting until its `at` passes and another offer wins, or
- * the hourly cron; a send that exhausts its retries empties the row so a later
- * offer can win, but the deadlines it refused meanwhile wait the same way.
- * Deadline writers that send no wake of their own are bounded the same way:
- * settlements, backoffs and waits written inside a delivery (its offer covers
- * them) and backoffs settled by an in-line producer call outside one.
+ * the hourly cron; a send that exhausts its retries empties the pending wake
+ * so a later offer can win, but the deadlines it refused meanwhile wait the
+ * same way. Deadline writers that send no wake of their own are bounded the
+ * same way: settlements, backoffs and waits written inside a delivery (its
+ * offer covers them) and backoffs settled by an in-line producer call outside
+ * one.
  */
 export async function offerWake(
-  db: Database,
   at: Date,
   source: string,
   options: { routine?: boolean; emptyTurns?: number } = {},
@@ -251,7 +248,7 @@ export async function offerWake(
   const longDelay = delaySecondsUntil(at) > MAX_WAKE_DELAY_SECONDS;
   const queue = getBackgroundQueue();
   if (!queue) return;
-  // Only admitted deadlines own the singleton marker.
+  // Only admitted deadlines own the pending wake.
   if (
     options.routine &&
     (longDelay ||
@@ -262,33 +259,31 @@ export async function offerWake(
   await afterResponse(
     (async () => {
       let pending: string | undefined;
-      try {
-        if (!options.routine) {
-          const won = await repositoryQueries(db).execute<{ at: string }>(sql`
-          INSERT INTO "KernelWake" ("at") VALUES (${at.toISOString()}::timestamp)
-          ON CONFLICT (singleton) DO UPDATE SET "at" = excluded."at"
-          WHERE "KernelWake"."at" IS NULL OR "KernelWake"."at" <= now() OR "KernelWake"."at" > excluded."at"
-          RETURNING ${isoText(sql`"KernelWake"."at"`)} AS at`);
-          pending = won.rows[0]?.at;
-          if (!pending) return;
+      let recovery: string | undefined;
+      if (!options.routine) {
+        // An empty-turn retry is not admitted work and carries no recovery.
+        const token = options.emptyTurns ? undefined : crypto.randomUUID();
+        try {
+          const { offerKernelWake } = await import("./wake-recovery");
+          const won = await offerKernelWake({
+            at: at.toISOString(),
+            ...(token ? { arm: { token, admitted: true as const } } : {}),
+          });
+          if (!won) return;
+          pending = won;
+          recovery = token;
+        } catch (error) {
+          // The wake is still owed; it only cannot be deduplicated or recovered.
+          logger.error(
+            longDelay
+              ? "long wake offer failed; this work waits for the hourly cron"
+              : "wake offer failed; sending unrecorded",
+            { source, error },
+          );
         }
-      } catch (error) {
-        // The wake is still owed; without the row it only cannot be deduplicated.
-        logger.error("wake offer failed; sending unrecorded", {
-          source,
-          error,
-        });
       }
-      if (longDelay) {
-        const { recovery } = await armRecovery(source, at);
-        if (!recovery && pending) await clearDeliveredWakes(db, [pending]);
-        return;
-      }
-      const tag = options.routine
-        ? { routine: true as const }
-        : options.emptyTurns
-          ? {}
-          : await armRecovery(source, at);
+      // The armed recovery replays a deadline beyond the queue's longest delay.
+      if (longDelay) return;
       await sendWake(
         queue,
         () => ({
@@ -296,10 +291,11 @@ export async function offerWake(
             version: BACKGROUND_TASK_MESSAGE_VERSION,
             queueType: "background",
             ...(pending ? { at: pending } : {}),
-            ...(!options.routine && !options.emptyTurns && !("recovery" in tag)
+            ...(options.routine ? { routine: true as const } : {}),
+            ...(recovery ? { recovery } : {}),
+            ...(!options.routine && !options.emptyTurns && !recovery
               ? { admitted: true as const }
               : {}),
-            ...tag,
             ...(options.emptyTurns ? { emptyTurns: options.emptyTurns } : {}),
           },
           // A retry still lands when the work is due.
@@ -312,21 +308,26 @@ export async function offerWake(
             : "delayed wake failed; this work waits for its next wake",
         },
         // Nothing carries this time, so a later offer must be able to win.
-        pending ? () => clearDeliveredWakes(db, [pending]) : undefined,
+        pending ? () => clearDeliveredWakes([pending]) : undefined,
       );
     })(),
   );
 }
 
-/** Empty a class's pending wake when it is the one these permits carried. */
+/**
+ * Empty the pending wake when it is the one these permits carried. A failure
+ * is logged, not thrown: the stale wake stops blocking offers once it is due.
+ */
 export async function clearDeliveredWakes(
-  db: Database,
   delivered: readonly string[],
 ): Promise<void> {
   if (!delivered.length) return;
-  await repositoryQueries(db).execute(sql`
-    UPDATE "KernelWake" SET "at" = NULL
-    WHERE "at" = ANY(${textArrayParam(delivered)}::timestamp[])`);
+  try {
+    const { clearKernelWake } = await import("./wake-recovery");
+    await clearKernelWake(delivered);
+  } catch (error) {
+    logger.error("pending wake clear failed", { error });
+  }
 }
 
 /** Persist using the caller's transaction; the transport carries only a wake. */

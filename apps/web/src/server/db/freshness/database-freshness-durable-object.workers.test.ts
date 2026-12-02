@@ -31,6 +31,50 @@ describe("database notification Durable Object", () => {
     socket.close();
   });
 
+  it("keeps one pending kernel wake, arms its recovery with the win and clears only a delivered one", async () => {
+    const stub = env.DB_FRESHNESS.getByName(crypto.randomUUID());
+    const minutes = (count: number) =>
+      new Date(Date.now() + count * 60_000).toISOString();
+    const [sooner, later, latest] = [minutes(5), minutes(10), minutes(11)];
+    const token = crypto.randomUUID();
+    const refused = crypto.randomUUID();
+    const arm = (token: string) => ({ token, admitted: true as const });
+    expect(await stub.offerKernelWake({ at: later, arm: arm(token) })).toBe(
+      later,
+    );
+    // A retry after a lost response wins again and keeps one recovery record.
+    expect(await stub.offerKernelWake({ at: later, arm: arm(token) })).toBe(
+      later,
+    );
+    expect(
+      await stub.offerKernelWake({ at: later, arm: arm(refused) }),
+    ).toBeNull();
+    expect(await stub.offerKernelWake({ at: latest })).toBeNull();
+    expect(await stub.hasPendingWakeRecovery(token)).toBe(true);
+    expect(await stub.hasPendingWakeRecovery(refused)).toBe(false);
+    await runInDurableObject(stub, async (_, state) => {
+      expect(
+        await state.storage.list({ prefix: "wake-recovery:due:" }),
+      ).toHaveProperty("size", 1);
+      expect(await state.storage.getAlarm()).not.toBeNull();
+    });
+    expect(await stub.offerKernelWake({ at: sooner })).toBe(sooner);
+    // A superseded permit's delivery leaves the pending wake; its own clears it.
+    await stub.clearKernelWake([later]);
+    expect(await stub.offerKernelWake({ at: sooner })).toBeNull();
+    await stub.clearKernelWake([sooner]);
+    expect(await stub.offerKernelWake({ at: later })).toBe(later);
+    // A pending wake already due, its permit lost, no longer blocks.
+    await runInDurableObject(stub, async (instance) => {
+      const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse(later));
+      try {
+        expect(await instance.offerKernelWake({ at: latest })).toBe(latest);
+      } finally {
+        clock.mockRestore();
+      }
+    });
+  });
+
   it("recovers an unacknowledged deadline after eviction and keeps reordered acknowledgements isolated", async () => {
     const stub = env.DB_FRESHNESS.getByName(crypto.randomUUID());
     const first = crypto.randomUUID();
