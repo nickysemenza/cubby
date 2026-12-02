@@ -19,6 +19,7 @@ import type { z } from "zod";
 import type { Database } from "~/server/db/database";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { openScopeWorkWhere } from "~/server/db/kernel-schema";
 import {
   repositoryQueries,
   repositoryTransactionDatabase,
@@ -197,7 +198,7 @@ export function scopeGapRecordsSql(
       LEFT JOIN "Drift" p USING ("scopeKind", "scopeKey")
       CROSS JOIN LATERAL jsonb_array_elements(s.gaps) stored(gap)
       CROSS JOIN LATERAL (${classifiedGapSql(sql`stored.gap`, sql`s."scopeKind"`, sql`s."scopeKey"`, sql`p.difference`)}) detail
-      WHERE s."mergedIntoKey" IS NULL AND s.gaps <> '[]'::jsonb
+      WHERE ${openScopeWorkWhere(sql`s.gaps`, sql`s."mergedIntoKey"`)}
         AND ${
           options.workClass
             ? sql`detail.gap->>'workClass' = ${options.workClass}`

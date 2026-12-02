@@ -9,6 +9,7 @@ import {
   readWorkQueue,
 } from "~/server/domains/work/service/work-queue-read";
 import { readWorkStatus } from "~/server/domains/work/service/work-status";
+import { workRead } from "~/server/generic/work-queue/repo/work-read";
 import { startPass } from "~/server/kernel/api";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 import {
@@ -35,14 +36,15 @@ export const workQueueHandlers = implementOperationDomain(workQueueContract, {
   },
   status: async (context) => readWorkStatus(context.db, new Date()),
   // Browser-only source projection; MCP reads machinery.needsYou.
-  queue: async (context, input) => {
-    const read = {
-      input,
-      memberPartyId: (await context.currentParty())?.id ?? null,
-      memberOnly: false,
-    };
-    return readWorkQueue(context.db, read);
-  },
+  queue: (context, input) =>
+    workRead(context.db, async (db) => {
+      const read = {
+        input,
+        memberPartyId: (await context.currentParty())?.id ?? null,
+        memberOnly: false,
+      };
+      return readWorkQueue(db, read);
+    }),
   forRecord: async (context, input) =>
     readRecordWorkQueue(context.db, {
       id: input.id,

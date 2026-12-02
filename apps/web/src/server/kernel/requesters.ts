@@ -17,9 +17,12 @@ import { ASK, PASS_WAITER } from "./vocab";
 import { wakeAfterCommit } from "./wake";
 
 export async function cancelRunAsks(db: Database, runId: string) {
+  // Run cancellation owns its own timestamp, even if the Ask retired the link.
   const result = await repositoryQueries(db).execute<{ askId: string }>(sql`
-    UPDATE "AskScope" SET "cancelledAt" = coalesce("cancelledAt", now())
-    WHERE "runId" = ${runId}::uuid AND "cancelledAt" IS NULL RETURNING "askId"`);
+    UPDATE "AskScope" s SET "cancelledAt" = clock_timestamp()
+    FROM "Ask" a WHERE a.id = s."askId" AND s."runId" = ${runId}::uuid
+      AND (s."cancelledAt" IS NULL OR s."cancelledAt" = a."cancelledAt")
+    RETURNING s."askId"`);
   return result.rows.length;
 }
 
@@ -37,8 +40,9 @@ export async function retryRunAsks(
 ) {
   const q = repositoryQueries(db);
   await q.execute(sql`
-    UPDATE "AskScope" SET "cancelledAt" = NULL
-    WHERE "runId" = ${runId}::uuid AND "cancelledAt" IS NOT NULL`);
+    UPDATE "AskScope" s SET "cancelledAt" = NULL
+    FROM "Ask" a WHERE a.id = s."askId" AND s."runId" = ${runId}::uuid
+      AND s."cancelledAt" IS NOT NULL AND a."cancelledAt" IS NULL`);
   await q.execute(sql`
     UPDATE "Ask" a SET attempts = 0, "availableAt" = now(), "lastError" = NULL
     WHERE a.state = ${askState.enum.queued} AND a.attempts >= a."maxAttempts"

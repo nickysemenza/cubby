@@ -10,7 +10,7 @@ import type { RepositoryQueryInput } from "~/server/db/repository-access.boundar
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 
 /** Outcome and link state are one publication from emailState. */
-export const emailSnapshotOutcomeSql = sql<string | null>`
+const emailSnapshotOutcomeSql = sql<string | null>`
   ${emailReadSnapshot.relationshipFacts} #>> '{outcome,outcome}'
 `;
 

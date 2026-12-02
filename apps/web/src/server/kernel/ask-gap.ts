@@ -9,6 +9,7 @@ import { AUTOMATIC_PAID_RETRY_LIMIT_CENTS } from "~/server/ai/funding";
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { openAskWorkWhere } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   askStuckSql,
@@ -217,7 +218,6 @@ export async function readAskRetryWork(
     includedRoute: string | null;
     since: string;
     entity: string;
-    abandoned: boolean;
     shortcode: string;
     entityId: string;
     billingOwner: string | null;
@@ -232,12 +232,17 @@ export async function readAskRetryWork(
         WHEN ${entitySchema.enum.run} THEN
           (SELECT r."ledgerPartyId" FROM "Run" r WHERE r.id = target.id AND ${notDeleted("r")})
       END AS "billingOwner",
-      a."cancelledAt" IS NOT NULL AS abandoned,
       EXISTS (SELECT FROM "Decision" d
         WHERE d.subject = 'ask:' || a."inputHash" AND d.slot = ${ASK_OUTCOME_FIELD}
           AND d."actorKind" = ${"system"} AND d.kind = ${"set"} AND d.value = '"retry"'::jsonb)
         AS "automaticallyRetried"
-    FROM "Ask" a
+    FROM (
+      SELECT * FROM "Ask" a
+      WHERE ${openAskWorkWhere(sql`a.state`, sql`a."cancelledAt"`)}
+        AND ${askStuckSql(sql`a`)}
+        AND NOT coalesce(a."claimDeadline" > now(), false)
+      OFFSET 0
+    ) a
     CROSS JOIN LATERAL (
       SELECT e.kind, e.shortcode, e.id FROM "AskScope" waiter
       CROSS JOIN LATERAL (
@@ -265,8 +270,6 @@ export async function readAskRetryWork(
       ORDER BY (e.kind = ${entitySchema.enum.run}::text), (e.kind = 'imageJob'), e.kind, e.shortcode
       LIMIT 1
     ) target
-    WHERE (${askStuckSql(sql`a`)} OR (a.state = ${ASK.unknown} AND a."cancelledAt" IS NOT NULL))
-      AND NOT coalesce(a."claimDeadline" > now(), false)
     ORDER BY since, a."inputHash"`);
   const candidates = rows.rows.map((row) => {
     const declaration = registry.asks.get(row.feature);
@@ -275,8 +278,7 @@ export async function readAskRetryWork(
       ...row,
       label: declaration?.label ?? row.feature,
       included,
-      priceFeature:
-        row.abandoned || included ? null : retryUsageFeature(registry, row),
+      priceFeature: included ? null : retryUsageFeature(registry, row),
     };
   });
   const features = [
@@ -312,15 +314,13 @@ export async function readAskRetryWork(
     const feature = row.priceFeature;
     const price = feature ? metered.get(feature) : null;
     if (!feature || !price) {
-      const needsPrice = !row.abandoned && !row.included;
+      const needsPrice = !row.included;
       other.push({
         entity: row.entity,
         shortcode: row.shortcode,
         firstGap: needsPrice
           ? `A retry price for ${row.label}`
-          : row.abandoned
-            ? `${row.label}, which was given up`
-            : `${row.label}: the request was sent and its outcome is unknown`,
+          : `${row.label}: the request was sent and its outcome is unknown`,
         since: row.since,
         reconciler: row.feature,
         gapKind: "answer" as const,

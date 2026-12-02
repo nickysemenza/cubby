@@ -10,6 +10,7 @@ import { getTableColumns, getTableName, sql } from "drizzle-orm";
 import { quietHoursEnd } from "~/lib/household-date";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { openAskWorkWhere } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { STALE_STATEMENT_ACCOUNT } from "~/server/domains/financial-transaction/repo/bank-event";
 import { loadRunController } from "~/server/domains/run/repo/control-scope";
@@ -136,12 +137,14 @@ export async function readBackgroundWork(
       SELECT id, feature, state, hosted, executor, "admittedAt", "cancelledAt", "availableAt", "claimDeadline",
         "claimToken", "waitCause", attempts, "maxAttempts", "createdAt", "lastError" IS NOT NULL AS retrying
       FROM "Ask"
-      WHERE state IN (${"queued"}::text, ${"sent"}::text, ${"unknown"}::text) AND "cancelledAt" IS NULL ${askItem}
+      WHERE ${openAskWorkWhere(sql`state`, sql`"cancelledAt"`)} ${askItem}
         -- A content rejection settled the Ask: it is no background work.
         AND NOT ${askRejectedSql(sql`"Ask"`)}
     ), candidate_ask_links AS MATERIALIZED (
       SELECT s."askId", s."scopeKind", s."scopeKey", s."runId", s."createdAt"
-      FROM open_asks a JOIN "AskScope" s ON s."askId"=a.id AND s."cancelledAt" IS NULL
+      FROM open_asks a JOIN LATERAL (
+        SELECT * FROM "AskScope" s WHERE s."askId"=a.id AND s."cancelledAt" IS NULL OFFSET 0
+      ) s ON true
     ), pass_targets AS (
       SELECT p.name, p.key, ${"fields"}::text AS "scopeKind", p.cursor->>'key' AS "scopeKey"
       FROM "Pass" p
@@ -177,7 +180,10 @@ export async function readBackgroundWork(
       UNION SELECT 'bankEvent',id::text FROM history_rows
     ), candidate_evidence AS MATERIALIZED (
       SELECT DISTINCT input->${"fact"}::text->>${"kind"}::text AS kind, input->${"fact"}::text->>${"id"}::text AS id
-      FROM candidate_scopes c JOIN "ScopeState" s USING ("scopeKind", "scopeKey")
+      FROM candidate_scopes c JOIN LATERAL (
+        SELECT s.inputs FROM "ScopeState" s
+        WHERE s."scopeKind"=c."scopeKind" AND s."scopeKey"=c."scopeKey" OFFSET 0
+      ) s ON true
       CROSS JOIN LATERAL jsonb_array_elements(s.inputs) input WHERE input->>${"kind"}::text=${"evidence"}::text
     ), candidate_records AS MATERIALIZED (
       SELECT c."scopeKind", c."scopeKey", k.entity, k."entityId" AS id FROM candidate_scopes c

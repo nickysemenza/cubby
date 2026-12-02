@@ -25,6 +25,7 @@ import { z } from "zod";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { uuidArrayParam } from "~/server/db/helpers/query";
+import { hasWorkStatementBudget } from "~/server/db/work-read-budget";
 import { exceptionReasonsFor } from "~/server/generic/data-quality/repo/exception-reasons";
 import {
   qualityTerms,
@@ -195,6 +196,7 @@ export const loadDataQualities = async <E extends ScoredEntity>(
   if (source === "live" && !storedEntryFor(entity).related) return hydrate(db);
   // Non-paged readers (e.g. the complete member work record export) can
   // request larger sets. Only page callers enforce a response-size limit.
+  if (hasWorkStatementBudget()) return hydrate(db);
   const client = unwrapDb(db);
   return client.transaction(async (tx) => {
     const nested = "rollback" in client;

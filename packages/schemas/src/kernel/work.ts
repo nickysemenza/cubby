@@ -54,6 +54,7 @@ export type NeedsYouPage = z.infer<typeof needsYouPage>;
  * unknown.
  */
 export const recordGapsPage = z.object({
+  partialReason: z.literal("time_budget").optional(),
   items: z.array(
     z.object({
       entity: entitySchema,

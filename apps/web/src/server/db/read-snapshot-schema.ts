@@ -1,4 +1,5 @@
 import type { StoredFieldDecision } from "@cubby/schemas/derived-value";
+import { emailImportOutcome } from "@cubby/schemas/email-fields";
 import { emailRelationshipResult } from "@cubby/schemas/email-relationship-facts";
 import type { Entity } from "@cubby/schemas/entity";
 import { expenseBeneficiaryResult } from "@cubby/schemas/expense-beneficiaries";
@@ -12,6 +13,7 @@ import { projectRollupResult } from "@cubby/schemas/project-output-fields";
 import { shipmentEventSummarySchema } from "@cubby/schemas/shipment-fields";
 import { workDiagnosticFacts } from "@cubby/schemas/work-diagnostic-facts";
 import { foodSummary } from "@cubby/usda";
+import { sql, type SQL } from "drizzle-orm";
 import {
   pgTable,
   uuid,
@@ -20,10 +22,12 @@ import {
   doublePrecision,
   timestamp,
   foreignKey,
+  index,
 } from "drizzle-orm/pg-core";
 import type { z } from "zod";
 
 import { entityIdentity } from "./entity-identity-schema";
+import { sqlEnumConstant } from "./sql-enum";
 
 /** Disposable product read results with independently published, typed columns. */
 export const productReadSnapshot = pgTable(
@@ -173,6 +177,9 @@ export const expenseReadSnapshot = pgTable(
   ],
 );
 
+export const emailImportGapWhere = (facts: SQL) => sql`
+  (${facts} #>> '{outcome,outcome}') IN (${sqlEnumConstant(emailImportOutcome, "needs_research")}, ${sqlEnumConstant(emailImportOutcome, "needs_member")})`;
+
 /** Disposable email read results with independently published, typed columns. */
 export const emailReadSnapshot = pgTable(
   "EmailReadSnapshot",
@@ -192,6 +199,9 @@ export const emailReadSnapshot = pgTable(
     relationshipFactsSort: text("relationshipFactsSort"),
   },
   (table) => [
+    index("EmailReadSnapshot_work_import_gap_idx")
+      .on(table.entityId)
+      .where(emailImportGapWhere(sql`${table.relationshipFacts}`)),
     foreignKey({
       name: "EmailReadSnapshot_entityId_kind_Entity_id_kind_fk",
       columns: [table.entityId, table.kind],
