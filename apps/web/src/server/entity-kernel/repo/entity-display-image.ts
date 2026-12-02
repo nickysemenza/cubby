@@ -970,10 +970,7 @@ export async function resolveEntityDisplayCovers(
 }
 
 /** Public shortcodes join durable identities inside the image query. */
-export async function resolvePublicEntityDisplayImageLists(
-  db: Database | DrizzleTransaction,
-  refs: readonly PublicEntityRef[],
-): Promise<Map<string, DisplayImageSummary[]>> {
+function publicDisplayMediaRefs(refs: readonly PublicEntityRef[]) {
   const supported = [
     ...new Map(
       refs.flatMap((ref) => {
@@ -988,7 +985,7 @@ export async function resolvePublicEntityDisplayImageLists(
       }),
     ).values(),
   ];
-  if (supported.length === 0) return new Map();
+  if (supported.length === 0) return null;
   const values = sql.join(
     supported.map(
       (ref) =>
@@ -996,9 +993,8 @@ export async function resolvePublicEntityDisplayImageLists(
     ),
     sql`, `,
   );
-  return resolveDisplayImageListsFromSqlRefs(
-    db,
-    sql`input_refs("entityKind", "shortcode", "refKey") AS (VALUES ${values}),
+  return {
+    refsSql: sql`input_refs("entityKind", "shortcode", "refKey") AS (VALUES ${values}),
         refs("entityKind", "entityId", "refKey") AS (
           SELECT input_refs."entityKind", identity.id, input_refs."refKey"
           FROM input_refs
@@ -1007,7 +1003,41 @@ export async function resolvePublicEntityDisplayImageLists(
             AND ${notDeleted("identity")}
             AND identity."mergedIntoId" IS NULL
         )`,
-    new Set(supported.map((ref) => ref.entityKind)),
+    sourceTypes: new Set(supported.map((ref) => ref.entityKind)),
+  };
+}
+
+export async function resolvePublicEntityDisplayImageLists(
+  db: Database | DrizzleTransaction,
+  refs: readonly PublicEntityRef[],
+): Promise<Map<string, DisplayImageSummary[]>> {
+  const scope = publicDisplayMediaRefs(refs);
+  if (scope === null) return new Map();
+  return resolveDisplayImageListsFromSqlRefs(
+    db,
+    scope.refsSql,
+    scope.sourceTypes,
+  );
+}
+
+/** The first image of each public ref, from the cover query. */
+export async function resolvePublicEntityDisplayCovers(
+  db: Database | DrizzleTransaction,
+  refs: readonly PublicEntityRef[],
+): Promise<Map<string, DisplayImageSummary>> {
+  const scope = publicDisplayMediaRefs(refs);
+  if (scope === null) return new Map();
+  const { ranked } = await resolveRankedDisplayMedia(
+    db,
+    scope.refsSql,
+    scope.sourceTypes,
+    false,
+    "cover",
+  );
+  return new Map(
+    [...ranked].flatMap(([key, images]) =>
+      images[0] ? [[key, images[0].image] as const] : [],
+    ),
   );
 }
 
@@ -1016,21 +1046,15 @@ export async function resolvePublicEntityDisplayImages(
   db: Database | DrizzleTransaction,
   refs: readonly PublicEntityRef[],
 ): Promise<Map<string, ImageUrlSummary>> {
-  const lists = await resolvePublicEntityDisplayImageLists(db, refs);
+  const covers = await resolvePublicEntityDisplayCovers(db, refs);
   return new Map(
-    [...lists].flatMap(([key, images]) =>
-      images[0]
-        ? [
-            [
-              key,
-              {
-                url: images[0].representations?.preferred ?? images[0].url,
-                representations: images[0].representations,
-              },
-            ] as const,
-          ]
-        : [],
-    ),
+    [...covers].map(([key, image]) => [
+      key,
+      {
+        url: image.representations?.preferred ?? image.url,
+        representations: image.representations,
+      },
+    ]),
   );
 }
 

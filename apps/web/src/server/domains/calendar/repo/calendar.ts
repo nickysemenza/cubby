@@ -95,7 +95,7 @@ import { loadPurchaseSpending } from "~/server/domains/purchase/repo/purchase-sp
 import { readTasksByIds } from "~/server/domains/task/repo/crud";
 import { effectiveTaskDueDateSql } from "~/server/domains/task/repo/helpers";
 import { taskScaffold } from "~/server/domains/task/repo/lookup";
-import { resolvePublicEntityDisplayImageLists } from "~/server/entity-kernel/repo/entity-display-image";
+import { resolvePublicEntityDisplayCovers } from "~/server/entity-kernel/repo/entity-display-image";
 import { publicFieldEnvelopeBatch } from "~/server/generic/derived/repo/public-read";
 import type { PageFieldReadContexts } from "~/server/generic/derived/repo/read-context";
 import type { NestedListScaffold } from "~/server/generic/list/repo/list";
@@ -729,13 +729,13 @@ async function getCalendarItems(
       ] as const
     ).flatMap(([kind, reads]) => (reads ? [[kind, reads] as const] : [])),
   );
-  // The image query is the range's slowest statement; spending reads run beside it.
+  // The cover query is the range's slowest statement; spending reads run beside it.
   const [
     { spendingByLine, allocations, spendingCategoryEmoji, beneficiarySources },
     covers,
   ] = await Promise.all([
     loadSpendingContext(db, spendingLineCodes, contexts),
-    resolvePublicEntityDisplayImageLists(
+    resolvePublicEntityDisplayCovers(
       db,
       items.map((item) => ({ entityKind: item.kind, entityId: item.id })),
     ),
@@ -754,15 +754,19 @@ async function getCalendarItems(
   const sources = await publicFieldEnvelopeBatch({
     db,
     contexts,
-    reads: items.map((item) => ({
-      entity: item.kind,
-      schema: sourceSchemas[item.kind],
-      row: {
-        ...("source" in item ? item.source : undefined),
-        id: item.id,
-        displayImages: covers.get(entityRefKey(item.kind, item.id)) ?? [],
-      },
-    })),
+    reads: items.map((item) => {
+      // Calendar readers show one thumbnail, so the list carries only the cover.
+      const cover = covers.get(entityRefKey(item.kind, item.id));
+      return {
+        entity: item.kind,
+        schema: sourceSchemas[item.kind],
+        row: {
+          ...("source" in item ? item.source : undefined),
+          id: item.id,
+          displayImages: cover ? [cover] : [],
+        },
+      };
+    }),
   });
   const hydrated = items.map((item, index) => {
     const rows = (
