@@ -60,9 +60,8 @@ import {
   type CapacityRead,
 } from "~/server/domains/financial-transaction/policy/recorded-spending";
 import {
-  blockingSpendingCandidates,
   decideSpendingCandidates,
-  type CandidateSettlementFacts,
+  PURCHASE_CANDIDATE_DAYS,
 } from "~/server/domains/financial-transaction/policy/spending-candidates";
 import { spendingCategoryForDiscovery } from "~/server/domains/financial-transaction/policy/spending-category";
 import { spendingBlocker } from "~/server/domains/financial-transaction/policy/spending-prerequisites";
@@ -144,7 +143,6 @@ import {
 } from "./money-read-indexes";
 import { loadOrderPurchaseInput } from "./order-purchase-input";
 import { provenOrderSettlement } from "./proven-order-settlement";
-import { partlyPaidPurchases } from "./purchase-candidate-index";
 import { purchaseMoneyFacts } from "./purchase-money-facts";
 
 type ChargeRoutingInput = Input & {
@@ -210,7 +208,7 @@ const tableReads = [
   source.table(
     purchase,
     purchaseRecords.columns as (keyof typeof purchase.$inferSelect)[],
-    [vendorPurchases, partlyPaidPurchases],
+    [vendorPurchases],
   ),
   // SAFETY: the target declares columns of this exact table.
   source.table(
@@ -309,6 +307,10 @@ function keep(c: Pure, target: ColumnRef, key: string) {
   else c.retire(target, key, "keep");
 }
 function retained(c: Pure) {
+  for (const { fact, eventKey, basis } of c.existingBindings()) {
+    if (basis === "baseline") c.keepBaselineBinding(fact, eventKey);
+    else c.bind(fact, eventKey, basis);
+  }
   for (const target of targets)
     for (const key of c.existing(target)) keep(c, target, key);
 }
@@ -986,7 +988,6 @@ export function createPurchaseEvent({
           const orderEvents = [key, paymentBankEventKey(key)];
           const [
             candidatePurchases,
-            openPurchases,
             exactPayments,
             ownedPurchases,
             bindings,
@@ -1000,18 +1001,11 @@ export function createPurchaseEvent({
                 ? []
                 : relevantVendors.flatMap((row) =>
                     Array.from(
-                      { length: 29 },
+                      { length: PURCHASE_CANDIDATE_DAYS * 2 + 1 },
                       (_, index) =>
-                        `${row.id}:${shiftPlainDate(date, index - 14)}`,
+                        `${row.id}:${shiftPlainDate(date, index - PURCHASE_CANDIDATE_DAYS)}`,
                     ),
                   ),
-            ),
-            scoped.lookup(
-              purchase,
-              partlyPaidPurchases,
-              booked || transaction?.kind === "refund"
-                ? []
-                : relevantVendors.map((row) => row.id),
             ),
             scoped.lookup(
               purchasePaymentEvidence,
@@ -1041,7 +1035,6 @@ export function createPurchaseEvent({
           const purchaseIds = [
             ...new Set([
               ...candidatePurchases.map((row) => row.id),
-              ...openPurchases.map((row) => row.id),
               ...ownedPurchases.keys(),
               ...exactPayments.flatMap((row) =>
                 row.purchaseId ? [row.purchaseId] : [],
@@ -1139,82 +1132,52 @@ export function createPurchaseEvent({
                   binding.scope.kind === "purchaseEvent" &&
                   binding.scope.key === key,
               ),
-              settlementOccurrences: [],
               manuals: ownManuals,
             } satisfies Omit<BankInput, "accounts" | "parties">,
             { eventBindings, storedBindings },
           ] as const;
         }),
       );
-      // The occurrences behind this charge and behind every other charge
-      // that settles a loaded Purchase: one statement per source for the batch.
-      const settlingOf = new Map(
-        inputs.map(([key, input]) => [
-          key,
-          [
-            ...new Set(
-              input.allocations
-                .filter((row) => !row.deletedAt && row.transactionId !== key)
-                .map((row): string => row.transactionId),
-            ),
-          ],
-        ]),
-      );
-      const ownersRead = [
-        ...new Set([
-          ...keys.filter((key) => !key.startsWith("order:")),
-          ...[...settlingOf.values()].flat(),
-        ]),
-      ];
+      const chargeIds = keys.filter((key) => !key.startsWith("order:"));
       const owners = await reads.selectEach(
         recordKey,
         new Map(
           keys.map((key) => [
             key,
-            [key, ...settlingOf.get(key)!].map(
-              (id) => `record:financialTransaction:${id}`,
-            ),
+            key.startsWith("order:")
+              ? []
+              : [`record:financialTransaction:${key}`],
           ]),
         ),
-        sql`${recordKey.scopeKind}='bankEvent' AND ${recordKey.entity}=${"financialTransaction"} AND ${recordKey.entityId}=ANY(${textArrayParam(ownersRead)}::uuid[])`,
+        sql`${recordKey.scopeKind}='bankEvent' AND ${recordKey.entity}=${"financialTransaction"} AND ${recordKey.entityId}=ANY(${textArrayParam(chargeIds)}::uuid[])`,
       );
-      const ownersOf = (transactionIds: readonly string[]) =>
-        owners.filter(
-          (row) =>
-            transactionIds.includes(row.entityId) &&
-            !row.scopeKey.startsWith("manual:"),
-        );
-      const [ownedOccurrences, settlingAccepted] = await Promise.all([
+      const [ownedOccurrences, acceptingOccurrences] = await Promise.all([
         each((key, scoped) =>
           scoped.rows(
             sourceOccurrence,
-            ownersOf([key, ...settlingOf.get(key)!]).map((row) => row.scopeKey),
+            owners
+              .filter(
+                (row) =>
+                  row.entityId === key && !row.scopeKey.startsWith("manual:"),
+              )
+              .map((row) => row.scopeKey),
           ),
         ),
         each((key, scoped) =>
           scoped.lookup(
             sourceOccurrence,
             acceptedOccurrences,
-            key.startsWith("order:")
-              ? settlingOf.get(key)!
-              : [key, ...settlingOf.get(key)!],
+            key.startsWith("order:") ? [] : [key],
           ),
         ),
       ]);
       return new Map(
         await Promise.all(
           inputs.map(async ([key, input, orderBindings]) => {
-            const occurrenceOf = (owner: (typeof owners)[number]) =>
-              ownedOccurrences.get(key)!.get(owner.scopeKey);
-            const canonical = ownersOf([key]).flatMap((owner) => {
-              const occurrence = occurrenceOf(owner);
-              return occurrence ? [occurrence] : [];
-            });
+            const canonical = [...ownedOccurrences.get(key)!.values()];
             const statementOwners = unique([
               ...canonical,
-              ...settlingAccepted
-                .get(key)!
-                .filter((row) => row.acceptedTransactionId === key),
+              ...acceptingOccurrences.get(key)!,
             ]);
             const scoped = reads.for(key);
             const statementHeads = await scoped.rows(
@@ -1326,25 +1289,6 @@ export function createPurchaseEvent({
                     accounts,
                     parties: unique([...parties.values(), ...purchaserChoices]),
                     occurrences: canonical,
-                    settlementOccurrences: [
-                      ...ownersOf(settlingOf.get(key)!).flatMap((owner) => {
-                        const occurrence = occurrenceOf(owner);
-                        return occurrence
-                          ? [{ transactionId: owner.entityId, occurrence }]
-                          : [];
-                      }),
-                      ...settlingAccepted.get(key)!.flatMap((occurrence) =>
-                        occurrence.acceptedTransactionId &&
-                        occurrence.acceptedTransactionId !== key
-                          ? [
-                              {
-                                transactionId: occurrence.acceptedTransactionId,
-                                occurrence,
-                              },
-                            ]
-                          : [],
-                      ),
-                    ],
                   },
                   referenceIdsOf(key, "product"),
                   orderBindings,
@@ -1738,13 +1682,38 @@ export function createPurchaseEvent({
         standing && sellerKey
           ? indexKey(vendorMerchants.name, sellerKey)
           : undefined;
+      const selectedFromDecision = typeof value("vendorId") === "string";
+      const acceptedVendorId =
+        existingPurchase?.vendorId ??
+        (recorded.length === 1
+          ? input.purchases.find((row) => row.id === recorded[0]!.purchaseId)
+              ?.vendorId
+          : null);
+      const selectedId = selectedFromDecision
+        ? c.reference("vendor", String(value("vendorId")))
+        : (standing?.id ?? acceptedVendorId);
+      const selected = input.vendors.find(
+        (row) => row.id === selectedId && !row.deletedAt,
+      );
       const identityInput =
+        selected ||
         raw.row ||
         raw.candidates.length ||
         seller.row ||
         seller.candidates.length
           ? null
           : statementMerchantIdentityInput(spendingSubject);
+      if (
+        identityInput &&
+        !selectedFromDecision &&
+        !reviewedName &&
+        value("advice") === undefined &&
+        c.existingBindings().some((binding) => binding.basis === "baseline")
+      ) {
+        c.gap.evidence("a supported Vendor for the retained merchant", "agent");
+        retained(c);
+        return c.done();
+      }
       const identityAnswer = identityInput
         ? c.answer(
             input.historyBooking ? historyMerchant : merchantIdentityAsk,
@@ -1813,7 +1782,6 @@ export function createPurchaseEvent({
       const advice = adviceResult.success ? adviceResult.data : null;
       const cleanName = reviewedName ?? advice?.vendorName ?? merchant;
       const checked = [seller, resolve(cleanName)];
-      const selectedFromDecision = typeof value("vendorId") === "string";
       if (
         existingPurchase &&
         standing &&
@@ -1839,12 +1807,6 @@ export function createPurchaseEvent({
         retained(c);
         return c.done();
       }
-      const selectedId = selectedFromDecision
-        ? c.reference("vendor", String(value("vendorId")))
-        : (standing?.id ?? existingPurchase?.vendorId ?? null);
-      const selected = input.vendors.find(
-        (row) => row.id === selectedId && !row.deletedAt,
-      );
       const rawResolved = !!seller.row;
       const resolvedVendor =
         selected ?? checked.find((result) => result.row)?.row ?? null;
@@ -1981,6 +1943,12 @@ export function createPurchaseEvent({
       }
       const vendorRow = selection.rows[0]!;
       const date = transaction.transactionDate ?? transaction.postedDate!;
+      const identitySubject = recordSubject(
+        "financialTransaction",
+        transaction.id,
+      );
+      const candidateDecision = (id: string) =>
+        c.decision("identity", identitySubject, recordSubject("purchase", id));
       const candidates = decideSpendingCandidates(
         {
           date,
@@ -1990,142 +1958,46 @@ export function createPurchaseEvent({
         },
         input.purchases
           .filter((row) => !row.deletedAt && row.id !== existingPurchaseId)
-          .map((row) => {
-            const capacity = graph(input, row.id);
-            return {
-              ...row,
-              expenses: capacity.lines
-                .filter(
-                  (line) => !line.future && line.economicRole === "vendor",
-                )
-                .map((line) => ({
-                  costMinor: line.costMinor,
-                  lineKind: line.lineKind,
-                })),
-              payments: input.payments
-                .filter((payment) => payment.purchaseId === row.id)
-                .map((payment) => ({
-                  amountMinor: payment.amountMinor,
-                  chargedDate: payment.chargedAt
-                    ? householdLocalDate(payment.chargedAt)
-                    : null,
-                })),
-              settlements: capacity.settlements.map((settlement) => ({
-                ...settlement,
-                transactionDeleted: settlement.deleted,
-                reimbursement: input.expenses.some(
-                  (line) =>
-                    !line.deletedAt &&
-                    line.purchaseId === row.id &&
-                    line.economicRole === "reimbursement",
-                ),
+          .map((row) => ({
+            ...row,
+            decided: !!candidateDecision(row.id),
+            payments: input.payments
+              .filter((payment) => payment.purchaseId === row.id)
+              .map((payment) => ({
+                amountMinor: payment.amountMinor,
+                chargedDate: payment.chargedAt
+                  ? householdLocalDate(payment.chargedAt)
+                  : null,
               })),
-            };
-          }),
+          })),
+      ).filter(
+        (candidate) => candidateDecision(candidate.id)?.kind !== "distinct",
       );
-      const identitySubject = recordSubject(
-        "financialTransaction",
-        transaction.id,
+      const same = candidates.filter(
+        (candidate) => candidateDecision(candidate.id)?.kind === "same",
       );
-      const abs = (value: bigint) => (value < 0n ? -value : value);
-      const live = (row: (typeof input.occurrences)[number]) =>
-        !row.deletedAt &&
-        !row.supersededByOccurrenceId &&
-        row.disposition !== "ignored";
-      // Another provider ID in the same provider scope, or another position in
-      // the same collection, proves a different bank event of this source.
-      const otherEvent = (transactionId: string) => {
-        const settled = input.transactions.find(
-          (row) => row.id === transactionId,
+      const candidateCapacity = (candidate: (typeof candidates)[number]) =>
+        availableSpendingMinor(
+          graph(input, candidate.id),
+          transaction.amount,
+          transaction.id,
         );
-        if (
-          transaction.status === "posted" &&
-          settled?.status === "posted" &&
-          abs(settled.amount) !== abs(transaction.amount)
-        )
-          return true;
-        return input.settlementOccurrences.some(
-          ({ transactionId: id, occurrence: other }) =>
-            id === transactionId &&
-            live(other) &&
-            sources.some(
-              (own) =>
-                own.id !== other.id &&
-                own.source === other.source &&
-                ((own.identityKind === "provider" &&
-                  other.identityKind === "provider" &&
-                  own.identityScope === other.identityScope &&
-                  own.providerIdentity !== other.providerIdentity) ||
-                  (own.identityKind === "positioned" &&
-                    other.identityKind === "positioned" &&
-                    own.physicalImportId === other.physicalImportId &&
-                    own.physicalPosition !== other.physicalPosition)),
-            ),
+      const capacities = new Map(
+        candidates.map((candidate) => [
+          candidate.id,
+          candidateCapacity(candidate),
+        ]),
+      );
+      const unresolved = candidates.filter((candidate) => {
+        const remaining = capacities.get(candidate.id)!;
+        return (
+          candidate.decided ||
+          (remaining !== null &&
+            (transaction.amount < 0n
+              ? remaining <= transaction.amount
+              : remaining >= transaction.amount))
         );
-      };
-      const facts = new Map<string, CandidateSettlementFacts>(
-        candidates.map((candidate) => {
-          const capacity = graph(input, candidate.id);
-          const reimbursements = new Set(
-            capacity.lines
-              .filter((line) => line.economicRole === "reimbursement")
-              .map((line) => line.bookingTransactionCode),
-          );
-          return [
-            candidate.id,
-            {
-              availableMinor: availableSpendingMinor(
-                capacity,
-                transaction.amount,
-                transaction.id,
-              ),
-              paymentsMinor: input.payments
-                .filter((payment) => payment.purchaseId === candidate.id)
-                .map((payment) => payment.amountMinor),
-              otherSettlements: capacity.settlements
-                .filter(
-                  (settlement) =>
-                    settlement.transactionId !== transaction.id &&
-                    settlement.kind !== "income" &&
-                    !reimbursements.has(settlement.transactionCode) &&
-                    settlement.amountMinor < 0n === transaction.amount < 0n,
-                )
-                .map((settlement) => ({
-                  distinctEvent: otherEvent(settlement.transactionId),
-                })),
-              decided: !!c.decision(
-                "identity",
-                identitySubject,
-                recordSubject("purchase", candidate.id),
-              ),
-            },
-          ] as const;
-        }),
-      );
-      const blocking = blockingSpendingCandidates(
-        {
-          amountMinor: transaction.amount,
-          refund: transaction.kind === "refund",
-        },
-        candidates,
-        facts,
-      );
-      const same = blocking.filter(
-        (candidate) =>
-          c.decision(
-            "identity",
-            identitySubject,
-            recordSubject("purchase", candidate.id),
-          )?.kind === "same",
-      );
-      const unresolved = blocking.filter(
-        (candidate) =>
-          c.decision(
-            "identity",
-            identitySubject,
-            recordSubject("purchase", candidate.id),
-          )?.kind !== "distinct",
-      );
+      });
       const explicitPurchase =
         typeof value("purchaseId") === "string"
           ? c.reference("purchase", String(value("purchaseId")))
@@ -2250,7 +2122,11 @@ export function createPurchaseEvent({
         );
         const liveSource = input.statementOwners.filter(
           (row) =>
-            live(row) && !row.withdrawnAt && !row.replacementObservationId,
+            !row.deletedAt &&
+            !row.supersededByOccurrenceId &&
+            row.disposition !== "ignored" &&
+            !row.withdrawnAt &&
+            !row.replacementObservationId,
         );
         const posted = input.statementHeads.some(
           (row) =>
@@ -2291,6 +2167,15 @@ export function createPurchaseEvent({
             )
           );
         });
+        if (!same.length && !posted && !providerHeads.length) {
+          if (liveSource.length)
+            c.gap.evidence(
+              "the posted statement for this charge",
+              sourceActor("the bank"),
+            );
+          retained(c);
+          return c.done();
+        }
         const claimable = providerHeads.some(
           (head) => head.providerStatus === null,
         );
@@ -2318,6 +2203,22 @@ export function createPurchaseEvent({
             },
           );
         }
+        retained(c);
+        return c.done();
+      }
+      if (
+        !targetPurchase &&
+        value("purchaseId") !== null &&
+        [...capacities.values()].some(
+          (remaining) =>
+            remaining === null ||
+            (remaining < 0n === transaction.amount < 0n && remaining !== 0n),
+        )
+      ) {
+        c.gap.evidence(
+          "the priced spending and payment evidence that covers this charge",
+          "agent",
+        );
         retained(c);
         return c.done();
       }

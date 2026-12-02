@@ -536,6 +536,8 @@ export interface Pure {
     disposition: Disposition,
     options?: { decision?: string },
   ): void;
+  /** Evidence bindings this scope already owns. */
+  existingBindings(): readonly Binding[];
   bind(fact: FactRef, eventKey: string, basis?: "proven" | "decision"): void;
   /** Keep this scope's exact accepted binding during an otherwise reviewed rewrite. */
   keepBaselineBinding(fact: FactRef, eventKey: string): void;

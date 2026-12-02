@@ -418,6 +418,7 @@ async function computeBatchInPhase(
         shortcodeOwners,
         entityReferences: new Map(entityReferences),
         owned: owned.get(scope.key) ?? [],
+        bindings: history.get(scope.key)?.bindings ?? [],
         answers,
         answerText: (envelope) =>
           answerText(envelope, retainedFor(envelope, scope.key)?.inputHash),
@@ -891,6 +892,7 @@ function createPure(
     shortcodeOwners: Map<string, string>;
     entityReferences: Map<string, EntityReference>;
     owned: readonly OwnedRecord[];
+    bindings: readonly Binding[];
     answerText(envelope: AskEnvelope): string;
     answers: ReadonlyMap<string, AnswerRead>;
     decisions: ReadonlyMap<string, readonly DecisionRow[]>;
@@ -1296,6 +1298,13 @@ function createPure(
         disposition,
         ...(options?.decision ? { decision: options.decision } : {}),
       });
+    },
+    existingBindings() {
+      if (!writesBindings)
+        throw new KernelContractError(
+          `Reconciler ${reconciler.scope} reads owned bindings without declaring bindingWrites`,
+        );
+      return state.bindings;
     },
     bind(fact, eventKey, basis = "proven") {
       if (!writesBindings)

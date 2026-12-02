@@ -41,6 +41,7 @@ import { isEntityShortcodeCollision } from "~/server/entity-kernel/repo/entity-i
 import { findPgError } from "~/server/errors/db-errors";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { classifyWorkFailure } from "~/server/kernel/failure";
+import { isoText } from "~/server/kernel/sql-time";
 import { WorkTargetError } from "~/server/kernel/work-errors";
 import { withTrace } from "~/server/observability/tracing";
 
@@ -808,6 +809,11 @@ function changesOf(diff: Difference): IndexChange[] {
     })),
   ];
 }
+/** Delivery state and timestamps do not change the question a member can answer. */
+function gapContent({ since: _since, askState: _askState, ...gap }: KernelGap) {
+  return canonicalJson(gap);
+}
+
 async function claimedRows(
   q: Q,
   claimed: readonly ClaimedScope[],
@@ -822,6 +828,7 @@ async function claimedRows(
     drifted: boolean;
     basis: typeof scopeState.$inferSelect.reconciliationBasis;
     gaps: KernelGap[];
+    gapSince: string | null;
     links: string[];
   }>(sql`
     SELECT d."scopeKind" AS kind, d."scopeKey" AS key, d.seq, d.attempts,
@@ -829,6 +836,7 @@ async function claimedRows(
       EXISTS (SELECT 1 FROM "Drift" p WHERE p."scopeKind" = d."scopeKind" AND p."scopeKey" = d."scopeKey") AS drifted,
       s."reconciliationBasis" AS basis,
       coalesce(s.gaps, '[]'::jsonb) AS gaps,
+      ${isoText(sql`coalesce(s."inputsChangedAt", s."reconciledAt")`)} AS "gapSince",
       ARRAY(SELECT a."inputHash" FROM "AskScope" l JOIN "Ask" a ON a.id = l."askId"
         WHERE (l."scopeKind", l."scopeKey") = (d."scopeKind", d."scopeKey")) AS links
     FROM "ScopeDirty" d JOIN unnest(
@@ -1733,17 +1741,31 @@ async function applyBatch(
       );
       // A settled ask (given up, or rejected for its content) is no gap:
       // the record shows it with its reason, and nothing waits on it.
-      const gaps = plan.gaps.flatMap((gap) => {
-        if (plan.heldBaseline && gap.askState !== undefined) return [gap];
-        const ask = gap.inputHash
-          ? pending.find((entry) => entry.inputHash === gap.inputHash)
-          : undefined;
-        if (!ask) return [gap];
-        if (askSettled(ask)) return [];
-        if (ask.cancelled && optionalAsks.has(ask.inputHash)) return [];
-        const member = askBlockedGap(ask, gap.input, gap.since);
-        return [member ?? { ...gap, askState: askGapState(ask) }];
-      });
+      const current = fenced.current.get(scopeId(computed.scope));
+      const priorGaps = new Map(
+        current?.gaps.map((gap) => [gapContent(gap), gap]),
+      );
+      const gaps = plan.gaps
+        .flatMap((gap) => {
+          if (plan.heldBaseline && gap.askState !== undefined) return [gap];
+          const ask = gap.inputHash
+            ? pending.find((entry) => entry.inputHash === gap.inputHash)
+            : undefined;
+          if (!ask) return [gap];
+          if (askSettled(ask)) return [];
+          if (ask.cancelled && optionalAsks.has(ask.inputHash)) return [];
+          const member = askBlockedGap(ask, gap.input, gap.since);
+          return [member ?? { ...gap, askState: askGapState(ask) }];
+        })
+        .map((gap) => {
+          if (gap.since || isDriftGap(gap)) return gap;
+          const previous = priorGaps.get(gapContent(gap));
+          const since =
+            previous?.since ??
+            (previous ? current?.gapSince : null) ??
+            claim.dirtiedAt.toISOString();
+          return { ...gap, since };
+        });
       return {
         scopeKind: computed.scope.kind,
         scopeKey: computed.scope.key,

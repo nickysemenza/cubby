@@ -109,8 +109,15 @@ Neither a second source nor the payment's funding leg books the spending again.
 Preserve each source's original dates, names, amounts and identifiers. Posting
 can change transaction observations; the two sides of a transfer can retain
 different dates and descriptions permanently. Prefer provider identity links
-when available. Dates, amounts and merchant similarity retrieve candidates;
-one candidate or a confident model ranking alone does not prove identity.
+when available. An accepted bank record keeps its financial account, and an
+accepted booking keeps its Vendor. A conflicting standing alias or an explicit
+identity decision can change that outcome.
+
+A charge's duplicate question offers same-Vendor Purchases within 14 days of
+the charge, or with an exact retained payment within three days. The charge
+must fit the remaining amount under the settlement rule. A manual charge
+without statement evidence has no duplicate Purchase question. When settlement
+depends on a missing fact, the charge names the evidence it needs.
 
 Automatically apply uniquely supported matches, booking and itemized
 replacement when identity, attribution and money reconcile under the writer's

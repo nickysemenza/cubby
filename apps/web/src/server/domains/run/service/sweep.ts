@@ -253,41 +253,52 @@ const reconcileRecords: StepDriversFor<"sweep">["reconcile_records"] = {
     )
       throw new Error("Reconciliation requires a live member Sweep step");
     const scopes = scopeOf(run, "reconciliation").scopes;
-    // A page is one scope so the claim, review and effects fit one bounded transaction.
-    const index = z
+    const start = z
       .number()
       .int()
       .nonnegative()
       .parse(step.cursor ?? 0);
-    const scope = scopes[index];
-    if (!scope) return { kind: "progress", done: true };
     const kernel = await import("~/server/kernel/api");
     const busy = new Error("The selected scope is already claimed");
-    try {
-      return await kernel.householdWrite(db, async (tx) => {
-        const [result] = await kernel.reconcileNow(tx, [scope], {
-          sweep: true,
-          runId: run.id,
+    const deadline = performance.now() + 10_000;
+    const limit = Math.min(start + 8, scopes.length);
+    let cursor = start;
+    let waitSeconds: number | undefined;
+    // Each scope has its own gate, claim and publication fence. A page only
+    // combines progress writes, and can replay already published scopes.
+    while (cursor < limit) {
+      const scope = scopes[cursor]!;
+      try {
+        await kernel.householdWrite(db, async (tx) => {
+          const [result] = await kernel.reconcileNow(tx, [scope], {
+            sweep: true,
+            runId: run.id,
+          });
+          if (
+            !result ||
+            result.status === "conflict" ||
+            (result.status === "waiting" && !result.gaps.length)
+          )
+            throw busy;
+          if (result.status === "failed") throw result.cause;
+          await assertWorkflowEffect(tx);
         });
-        if (
-          !result ||
-          result.status === "conflict" ||
-          (result.status === "waiting" && !result.gaps.length)
-        )
-          throw busy;
-        if (result.status === "failed") throw result.cause;
-        await assertWorkflowEffect(tx);
-        return {
-          kind: "progress",
-          cursor: index + 1,
-          delta: { done: 1 },
-          done: index + 1 === scopes.length,
-        };
-      });
-    } catch (error) {
-      if (error !== busy) throw error;
-      return { kind: "progress", done: false, waitSeconds: 2 };
+      } catch (error) {
+        if (error === busy) waitSeconds = 2;
+        else if (cursor === start) throw error;
+        // Checkpoint successful scopes before retrying the first unfinished one.
+        break;
+      }
+      cursor++;
+      if (performance.now() >= deadline) break;
     }
+    return {
+      kind: "progress",
+      cursor,
+      delta: { done: cursor - start },
+      done: cursor >= scopes.length,
+      ...(waitSeconds && { waitSeconds }),
+    };
   },
 };
 
