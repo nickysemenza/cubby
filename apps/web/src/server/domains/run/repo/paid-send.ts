@@ -44,7 +44,6 @@ const offerState = z.object({
     .optional(),
 });
 const offerKind = "paid_send_offer";
-const MAIL_AUTOMATIC_BATCHES_PER_WINDOW = 4;
 
 const lockMailFunding = (db: Database) =>
   advisoryXactLock(getDb(db), "mail-classification-funding", "household");
@@ -330,12 +329,8 @@ export async function authorizeMailClassificationBatch(
     if (automatic) {
       const {
         rows: [reserved],
-      } = await q.execute<{ batches: number; usd: number }>(sql`
-        SELECT count(*) FILTER (
-          WHERE o.result->>'approvedBy' = ${"system"}
-          AND o.result->'batch'->>'automaticWindow' = ${policy.window}
-        )::int AS batches,
-        coalesce(sum(CASE
+      } = await q.execute<{ usd: number }>(sql`
+        SELECT coalesce(sum(CASE
           WHEN o.result->'batch'->>'automaticWindow' = ${policy.window}
             THEN (o.result->>'maxCostUsd')::float8
           WHEN o.result->>'approvedBy' <> ${"system"} AND r.status = ${"running"}
@@ -345,8 +340,6 @@ export async function authorizeMailClassificationBatch(
         FROM ${runOperation} o JOIN ${run} r ON r.id=o."runId"
         WHERE o.kind = ${offerKind} AND o.result ? 'batch'
           AND o.result->>'approvedBy' IS NOT NULL`);
-      if ((reserved?.batches ?? 0) >= MAIL_AUTOMATIC_BATCHES_PER_WINDOW)
-        return "The automatic mail classification batch limit for this window was reached.";
       if (!(await policy.hasFunding(tx, maxCostUsd + (reserved?.usd ?? 0))))
         return "Waiting for funding for the mail classification batch.";
     }

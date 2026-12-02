@@ -319,7 +319,7 @@ describe("scheduled Gmail discovery", () => {
         cheap,
         policy,
       ),
-    ).resolves.toContain("batch limit");
+    ).resolves.toBeNull();
     const quote = { model: "gpt-test", maxCostUsd: 1.2 };
     const ask = "synthetic-priced";
     const offer = await authorizeMailClassificationBatch(
@@ -355,7 +355,7 @@ describe("scheduled Gmail discovery", () => {
         .select()
         .from(runOperation)
         .where(eq(runOperation.runId, id)),
-    ).toHaveLength(5);
+    ).toHaveLength(6);
     expect(policy.checkFunding).toHaveBeenCalledTimes(4);
   });
 
