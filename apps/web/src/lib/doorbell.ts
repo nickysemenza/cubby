@@ -45,6 +45,21 @@ export const doorbellRing = z.object({
 });
 export type DoorbellRing = z.infer<typeof doorbellRing>;
 
+/**
+ * The image-work greeting when every kind was drained recently: a companion
+ * that already pulled with its current hello has nothing to claim.
+ */
+const doorbellReady = z.object({
+  type: z.literal("ready"),
+  topic: z.literal("imageProcessing.work"),
+});
+
+export const doorbellFrame = z.discriminatedUnion("type", [
+  doorbellRing,
+  doorbellReady,
+]);
+export type DoorbellFrame = z.infer<typeof doorbellFrame>;
+
 export const doorbellUrl = (topic: DoorbellTopic, origin: string): URL => {
   const url = new URL(DOORBELL_PATH, origin);
   url.searchParams.set("topic", topic);

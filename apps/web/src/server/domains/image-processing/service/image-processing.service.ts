@@ -21,6 +21,8 @@ import { z } from "zod";
 import { deleteS3Object, getS3Object } from "~/server/clients/s3";
 import type { Database } from "~/server/db";
 import { upsertDeviceFromHello } from "~/server/domains/device/repo/device-participation";
+import type { CompanionWorkKind } from "~/server/domains/image-processing/operations/rpc";
+import { callCompanionDoorbell } from "~/server/domains/image-processing/repo/companion-doorbell";
 import { imageDescriptionInputFingerprint } from "~/server/domains/image-processing/repo/description-policy";
 import {
   claimImageProcessingJob,
@@ -403,7 +405,7 @@ function companionClaimCapabilities(
   hello: Pick<CompanionDevice, "capabilities">,
 ) {
   const revisions: number[] = [];
-  const kinds: ImageProcessingJobKind[] = [];
+  const kinds: CompanionWorkKind[] = [];
   if (
     hello.capabilities.visionSubjectLift.available &&
     hello.capabilities.visionSubjectLift.revision === 1
@@ -421,22 +423,60 @@ function companionClaimCapabilities(
   return { revisions, kinds };
 }
 
+/**
+ * An idle pull answers from the companion doorbell while the device synced
+ * this hello recently and every kind it can claim was drained, so it never
+ * opens PostgreSQL. Any other pull refreshes the Device row and claims.
+ */
 export async function pullCompanionImageProcessing(
   db: Database,
   input: z.infer<typeof pullCompanionImageProcessingInput>,
   userId: string,
 ) {
   const hello = input.hello;
+  const automaticWork = hello.participation.automaticWork;
+  const capabilities = companionClaimCapabilities(hello);
+  // Everything the Device row and the claim read from a hello, except the
+  // name, which a household edit owns after creation.
+  const fingerprint = JSON.stringify([
+    hello.appVersion,
+    hello.osVersion ?? null,
+    automaticWork,
+    hello.capabilities.actualImageDescription.available,
+    capabilities.kinds,
+    capabilities.revisions,
+  ]);
+  const idle = await callCompanionDoorbell("checkIdlePull", (doorbell) =>
+    doorbell.checkIdlePull({
+      installationId: hello.deviceId,
+      fingerprint,
+      automaticWork,
+      capableKinds: capabilities.kinds,
+    }),
+  );
+  if (idle?.skip)
+    return { command: null, commands: [], remotePaused: idle.remotePaused };
   const participation = await upsertDeviceFromHello(db, {
     installationId: hello.deviceId,
     name: hello.deviceName ?? "Apple device",
     platform: hello.platform,
     appVersion: hello.appVersion,
     osVersion: hello.osVersion ?? null,
-    automaticWork: hello.participation.automaticWork,
+    automaticWork,
     appleIntelligenceAvailable:
       hello.capabilities.actualImageDescription.available,
   });
+  if (idle)
+    await callCompanionDoorbell("recordDeviceSynced", (doorbell) =>
+      doorbell.recordDeviceSynced({
+        installationId: hello.deviceId,
+        deviceId: participation.deviceId,
+        fingerprint,
+        remotePaused: participation.remotePaused,
+        automaticWork: participation.automaticWork,
+        deviceGeneration: idle.deviceGeneration,
+      }),
+    );
   const empty = {
     command: null,
     commands: [],
@@ -448,14 +488,23 @@ export async function pullCompanionImageProcessing(
     (await readAutomaticAiStop(db))
   )
     return empty;
-  if (companionClaimCapabilities(hello).kinds.includes("subject_lift"))
+  if (capabilities.kinds.includes("subject_lift"))
     await reopenUnavailableCutouts(db, input.maxCommands ?? 1);
-  const commands = await claimCompanionImageCommands(db, {
+  const { commands, drained } = await claimCompanionImageCommands(db, {
     device: hello,
     userId,
     leaseMs: input.leaseSeconds * 1000,
     maxCommands: input.maxCommands ?? 1,
   });
+  // Only an empty claim proves nothing was claimable; a ring since `idle`
+  // was read keeps its kinds open.
+  if (idle && drained && !commands.length)
+    await callCompanionDoorbell("markKindsDrained", (doorbell) =>
+      doorbell.markKindsDrained({
+        kinds: capabilities.kinds,
+        expectedEpoch: idle.workEpoch,
+      }),
+    );
   return { command: commands[0] ?? null, commands, remotePaused: false };
 }
 
@@ -474,14 +523,15 @@ type CompanionImageClaimInput = {
  * One transaction per batch. A failed hand-off commits its release/backoff; an already prepared
  * prefix is returned so neither its leases nor the failed candidate become invisible. With no
  * prepared command the failure throws after commit, preserving the single-command contract.
+ * `drained` is true only when the claim itself found nothing left for the device's kinds.
  */
 export async function claimCompanionImageCommands(
   db: Database,
   input: CompanionImageClaimInput & { maxCommands: number },
-): Promise<ImageProcessingCommand[]> {
+): Promise<{ commands: ImageProcessingCommand[]; drained: boolean }> {
   const { device } = input;
   const { revisions, kinds } = companionClaimCapabilities(device);
-  if (!kinds.length) return [];
+  if (!kinds.length) return { commands: [], drained: true };
   const { prepareCompanionImageCommand } =
     await import("~/server/domains/image-processing/service/dispatch");
   const batch = await withImageProcessingTransaction(db, async (tx) => {
@@ -493,6 +543,7 @@ export async function claimCompanionImageCommands(
     };
     const commands: ImageProcessingCommand[] = [];
     let failure: { error: unknown } | undefined;
+    let drained = false;
     let tries = 0;
     while (
       commands.length < input.maxCommands &&
@@ -505,7 +556,10 @@ export async function claimCompanionImageCommands(
         deviceId: device.deviceId,
         deviceBatch: claimBatch,
       });
-      if (!claimed) break;
+      if (!claimed) {
+        drained = true;
+        break;
+      }
       if (
         !imageProcessingSource.shape.contentType.safeParse(
           claimed.originalContentType,
@@ -581,10 +635,10 @@ export async function claimCompanionImageCommands(
       await ringDeviceWorkAt(tx, expires);
       for (const command of commands) command.deadline = expires.toISOString();
     }
-    return { commands, failure };
+    return { commands, failure, drained };
   });
   if (batch.failure && !batch.commands.length) throw batch.failure.error;
-  return batch.commands;
+  return { commands: batch.commands, drained: batch.drained };
 }
 
 export async function completeAssignedCompanionImageProcessing(

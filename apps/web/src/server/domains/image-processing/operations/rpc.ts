@@ -1,5 +1,50 @@
-/** The doorbell that tells companions claimable work may exist. */
+// Types only: the global worker-environment.d.ts reaches this file through
+// worker-bindings.ts, so it imports nothing.
+
+/** The device-lane kinds a companion claims through `imageProcessing.pull`. */
+export type CompanionWorkKind = "subject_lift" | "describe_image";
+
+/** Whether a pull can answer from the doorbell's state without PostgreSQL. */
+export type CompanionIdlePull =
+  | { skip: true; remotePaused: boolean }
+  | { skip: false; workEpoch: number; deviceGeneration: number };
+
+/**
+ * The doorbell that tells companions claimable work may exist, and the
+ * idle-pull state that lets an idle companion skip PostgreSQL.
+ */
 export interface ImageProcessingCompanionRpc {
-  /** Returns how many companion subscribers were reached. */
-  ring(): Promise<number>;
+  /**
+   * Mark `kind` (every kind when omitted) available, then ring every
+   * subscriber. Returns how many companion subscribers were reached.
+   */
+  ring(kind?: CompanionWorkKind): Promise<number>;
+  /** `ring` without ringing: the next pull for `kind` reads PostgreSQL. */
+  markWorkAvailable(kind?: CompanionWorkKind): Promise<void>;
+  checkIdlePull(input: {
+    installationId: string;
+    fingerprint: string;
+    automaticWork: boolean;
+    capableKinds: readonly CompanionWorkKind[];
+    nowMs?: number;
+  }): Promise<CompanionIdlePull>;
+  /** Ignored unless `deviceGeneration` is still current. */
+  recordDeviceSynced(input: {
+    installationId: string;
+    deviceId: string;
+    fingerprint: string;
+    remotePaused: boolean;
+    automaticWork: boolean;
+    deviceGeneration: number;
+    nowMs?: number;
+  }): Promise<void>;
+  /** Ignored unless `expectedEpoch` is still current, so a ring is never lost. */
+  markKindsDrained(input: {
+    kinds: readonly CompanionWorkKind[];
+    expectedEpoch: number;
+    nowMs?: number;
+  }): Promise<void>;
+  getCachedDeviceId(installationId: string): Promise<string | null>;
+  /** Forget every synced device after a Device update or deletion. */
+  invalidateDevices(): Promise<void>;
 }

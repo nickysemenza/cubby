@@ -75,6 +75,53 @@ describe("database notification Durable Object", () => {
     });
   });
 
+  it("admits a verified doorbell session until expiry or revocation", async () => {
+    const stub = env.DB_FRESHNESS.getByName(crypto.randomUUID());
+    const now = Date.now();
+    const [phone, browser, laptop] = ["a", "b", "c"].map((digit) =>
+      digit.repeat(64),
+    );
+    const entry = (tokenHash: string, sessionId: string) => ({
+      tokenHash,
+      userId: "synthetic-member",
+      sessionId,
+      expiresAtMs: now + 60 * 60_000,
+      cachedUntilMs: now + 24 * 60 * 60_000,
+    });
+    await stub.putCachedDoorbellSession(entry(phone!, "session-phone"));
+    await stub.putCachedDoorbellSession({
+      ...entry(browser!, "session-browser"),
+      expiresAtMs: null,
+    });
+    expect(await stub.getCachedDoorbellSession(phone!)).toEqual({
+      userId: "synthetic-member",
+      sessionId: "session-phone",
+      expiresAtMs: now + 60 * 60_000,
+    });
+    // Capped at the session's expiry, and at 12 hours without one.
+    expect(
+      await stub.getCachedDoorbellSession(phone!, now + 60 * 60_000),
+    ).toBeNull();
+    // The Durable Object's clock caps it, a moment after this test's.
+    expect(
+      await stub.getCachedDoorbellSession(
+        browser!,
+        now + 12 * 60 * 60_000 + 60_000,
+      ),
+    ).toBeNull();
+
+    await stub.putCachedDoorbellSession(entry(phone!, "session-phone"));
+    await stub.putCachedDoorbellSession(entry(laptop!, "session-laptop"));
+    await stub.invalidateDoorbellSessions({ sessionId: "session-phone" });
+    expect(await stub.getCachedDoorbellSession(phone!)).toBeNull();
+    expect(await stub.getCachedDoorbellSession(laptop!)).not.toBeNull();
+    // A verification that read the session before its deletion cannot re-admit it.
+    await stub.putCachedDoorbellSession(entry(phone!, "session-phone"));
+    expect(await stub.getCachedDoorbellSession(phone!)).toBeNull();
+    await stub.invalidateDoorbellSessions({ userId: "synthetic-member" });
+    expect(await stub.getCachedDoorbellSession(laptop!)).toBeNull();
+  });
+
   it("recovers an unacknowledged deadline after eviction and keeps reordered acknowledgements isolated", async () => {
     const stub = env.DB_FRESHNESS.getByName(crypto.randomUUID());
     const first = crypto.randomUUID();

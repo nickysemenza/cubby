@@ -17,6 +17,7 @@ import {
 import { GMAIL_READONLY_SCOPE } from "~/lib/google-auth-constants";
 import { drizzle } from "~/server/db";
 import * as schema from "~/server/db/auth.schema";
+import { forgetDoorbellSessions } from "~/server/http/doorbell-session-cache";
 import { localGoogleProviderPlugin } from "~/server/http/e2e-google-provider";
 import {
   getAuthConfiguration,
@@ -125,6 +126,24 @@ function createAuth(env: AuthConfiguration) {
       provider: "pg",
       schema,
     }),
+    // Doorbell upgrades admit a verified session token from a cache; a
+    // deleted session or user must stop admitting at once.
+    databaseHooks: {
+      session: {
+        delete: {
+          after: async (session) => {
+            await forgetDoorbellSessions({ sessionId: session.id });
+          },
+        },
+      },
+      user: {
+        delete: {
+          after: async (user) => {
+            await forgetDoorbellSessions({ userId: user.id });
+          },
+        },
+      },
+    },
     emailAndPassword: {
       enabled: true,
       requireEmailVerification: false,

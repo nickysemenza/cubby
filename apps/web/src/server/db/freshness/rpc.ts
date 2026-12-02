@@ -4,6 +4,19 @@ import type { DatabaseChanges } from "~/lib/doorbell";
 // tsc re-checks the whole program after an edit to anything it reaches
 // (`git show 18f8bd430:docs/reports/local-check-performance.md`).
 
+/** A doorbell upgrade's session that Better Auth verified from storage. */
+export type CachedDoorbellSession = {
+  userId: string;
+  sessionId: string;
+  expiresAtMs: number | null;
+};
+
+export type DoorbellSessionEntry = CachedDoorbellSession & {
+  /** SHA-256 hex of the full presented signed session token. */
+  tokenHash: string;
+  cachedUntilMs: number;
+};
+
 /** What callers reach through the `DB_FRESHNESS` stub; the Durable Object implements it. */
 export interface DatabaseFreshnessRpc {
   lastMailCheck(): Promise<string | undefined>;
@@ -33,5 +46,14 @@ export interface DatabaseFreshnessRpc {
   }): Promise<string | null>;
   /** Empty the pending wake when it is one these delivered permits carried. */
   clearKernelWake(delivered: readonly string[]): Promise<void>;
+  getCachedDoorbellSession(
+    tokenHash: string,
+    nowMs?: number,
+  ): Promise<CachedDoorbellSession | null>;
+  putCachedDoorbellSession(entry: DoorbellSessionEntry): Promise<void>;
+  invalidateDoorbellSessions(filter: {
+    sessionId?: string;
+    userId?: string;
+  }): Promise<void>;
   fetch(request: Request): Promise<Response>;
 }

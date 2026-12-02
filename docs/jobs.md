@@ -208,7 +208,17 @@ job diagnostics are retained.
 
 Cutouts can be claimed by a capable companion immediately. A cutout still
 unclaimed after 24 hours ends with `device_unavailable`. A capable device
-hello reopens those jobs. A verified retained JPEG permits cloud analysis
+hello reopens those jobs.
+
+The image-processing doorbell keeps companions idle without PostgreSQL. A
+pull that claims nothing marks its device's kinds drained for 10 minutes, unless a ring
+arrived since the pull began. A pull answers from the doorbell without
+PostgreSQL while every kind its device can claim is drained and its Device row
+synced the same hello within an hour. A paused or non-participating device
+also answers that way. Every ring and every `device_unavailable` cutout reopen
+the affected kinds. Every Device edit or deletion forgets the synced rows. A
+new subscriber is greeted `ready` when every kind is drained, otherwise with a
+ring. A verified retained JPEG permits cloud analysis
 of an AVIF image. Without one the affected cloud steps end with
 `format_unsupported`.
 

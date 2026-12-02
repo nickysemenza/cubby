@@ -75,7 +75,9 @@ export async function upsertDeviceFromHello(
     /** The hello's actual-image Foundation Models availability. */
     appleIntelligenceAvailable?: boolean;
   },
-): Promise<DeviceParticipation & { appVersionChanged: boolean }> {
+): Promise<
+  DeviceParticipation & { deviceId: string; appVersionChanged: boolean }
+> {
   return withTransaction(db, async (transactionDb) => {
     const tx = unwrapDb(transactionDb);
     const now = new Date();
@@ -137,6 +139,7 @@ export async function upsertDeviceFromHello(
       })
       .where(eq(device.id, id))
       .returning({
+        deviceId: device.id,
         automaticWork: device.automaticWork,
         remotePaused: device.remotePaused,
       });

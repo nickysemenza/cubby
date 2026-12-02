@@ -14,13 +14,22 @@ import { doorbellRing, type DatabaseChanges } from "~/lib/doorbell";
 import { nextMailCheck, quietHoursEnd } from "~/lib/household-date";
 import { SqlDurableObject } from "~/server/durable-sql-object";
 import {
+  getCachedDoorbellSessionIn,
+  invalidateDoorbellSessionsIn,
+  putCachedDoorbellSessionIn,
+} from "~/server/http/doorbell-session-cache";
+import {
   acceptDoorbell,
   refuseDoorbellMessage,
   ringDoorbell,
 } from "~/server/lib/doorbell-socket";
 
 import { kernelWakeOfferWins, type KernelWakeMarker } from "./kernel-wake";
-import type { DatabaseFreshnessRpc } from "./rpc";
+import type {
+  CachedDoorbellSession,
+  DatabaseFreshnessRpc,
+  DoorbellSessionEntry,
+} from "./rpc";
 
 const KERNEL_WAKE_KEY = "kernel-wake";
 const RECOVERY_TOKEN_PREFIX = "wake-recovery:token:";
@@ -335,6 +344,30 @@ export class DatabaseFreshnessDurableObject
     const existing = await storage.getAlarm();
     // New requests cannot push an overdue alarm forward under sustained ingress.
     if (existing === null || existing > at) await storage.setAlarm(at);
+  }
+
+  // Verified doorbell sessions; the policy lives in doorbell-session-cache.
+
+  async getCachedDoorbellSession(
+    tokenHash: string,
+    nowMs?: number,
+  ): Promise<CachedDoorbellSession | null> {
+    return getCachedDoorbellSessionIn(
+      this.ctx.storage,
+      tokenHash,
+      nowMs ?? Date.now(),
+    );
+  }
+
+  async putCachedDoorbellSession(entry: DoorbellSessionEntry): Promise<void> {
+    await putCachedDoorbellSessionIn(this.ctx.storage, entry, Date.now());
+  }
+
+  async invalidateDoorbellSessions(filter: {
+    sessionId?: string;
+    userId?: string;
+  }): Promise<void> {
+    await invalidateDoorbellSessionsIn(this.ctx.storage, filter, Date.now());
   }
 
   webSocketMessage(socket: CfWebSocket): void {

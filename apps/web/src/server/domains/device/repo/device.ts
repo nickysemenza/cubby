@@ -16,6 +16,7 @@ import {
 import { withTransaction } from "~/server/db/helpers/core";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { device } from "~/server/db/schema";
+import { invalidateCompanionDevicesAfterCommit } from "~/server/domains/image-processing/repo/companion-doorbell";
 import { currentMemberLedgerParty } from "~/server/domains/ledger-party/repo/current-member-party";
 import {
   type MutationReceipt,
@@ -132,8 +133,14 @@ export const createDevice = defineMutationWriter({
   },
 });
 
+// Every Device update and deletion, including bulk edits, passes one of these
+// two hooks, so a synced companion's idle pull never answers from a stale row.
 export const updateDevice = deviceCrud.updateWriter(
-  ENTITY_STORED_WRITES.device.update,
+  async (...args: Parameters<typeof ENTITY_STORED_WRITES.device.update>) => {
+    const prepared = await ENTITY_STORED_WRITES.device.update(...args);
+    await invalidateCompanionDevicesAfterCommit(args[0]);
+    return prepared;
+  },
   (output, entityId) => ({ output, entityId }),
 );
 
@@ -144,4 +151,5 @@ export const deviceRepository = defineRepository("device", {
   create: asActor(createDevice),
   update: asActor(updateDevice),
   deleteHooks: DECLARED_EDGE_DELETE_HOOKS.device,
+  afterDelete: (ctx) => invalidateCompanionDevicesAfterCommit(ctx.db),
 });

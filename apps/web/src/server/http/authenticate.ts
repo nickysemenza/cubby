@@ -241,7 +241,7 @@ const presentedCredential = (
  * cover) must come from this origin: a matching `Origin`, or, when a browser
  * omits it, `Sec-Fetch-Site: same-origin`.
  */
-function crossSiteCookieRequest(request: Request): boolean {
+export function crossSiteCookieRequest(request: Request): boolean {
   const reads =
     (request.method === "GET" || request.method === "HEAD") &&
     request.headers.get("upgrade")?.toLowerCase() !== "websocket";

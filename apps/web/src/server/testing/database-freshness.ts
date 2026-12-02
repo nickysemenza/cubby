@@ -5,7 +5,11 @@ import {
   kernelWakeOfferWins,
   type KernelWakeMarker,
 } from "~/server/db/freshness/kernel-wake";
-import type { DatabaseFreshnessRpc } from "~/server/db/freshness/rpc";
+import type {
+  CachedDoorbellSession,
+  DatabaseFreshnessRpc,
+  DoorbellSessionEntry,
+} from "~/server/db/freshness/rpc";
 
 type RecoveryWake = Parameters<DatabaseFreshnessRpc["armWakeRecovery"]>[0];
 
@@ -78,6 +82,45 @@ export class DatabaseFreshnessFake implements DatabaseFreshnessRpc {
   async clearKernelWake(delivered: readonly string[]) {
     if (this.kernelWake && delivered.includes(this.kernelWake.at))
       this.kernelWake = undefined;
+  }
+
+  readonly doorbellSessions = new Map<string, DoorbellSessionEntry>();
+
+  async getCachedDoorbellSession(
+    tokenHash: string,
+    nowMs = Date.now(),
+  ): Promise<CachedDoorbellSession | null> {
+    const entry = this.doorbellSessions.get(tokenHash);
+    if (!entry) return null;
+    if (
+      entry.cachedUntilMs <= nowMs ||
+      (entry.expiresAtMs !== null && entry.expiresAtMs <= nowMs)
+    ) {
+      this.doorbellSessions.delete(tokenHash);
+      return null;
+    }
+    return {
+      userId: entry.userId,
+      sessionId: entry.sessionId,
+      expiresAtMs: entry.expiresAtMs,
+    };
+  }
+
+  async putCachedDoorbellSession(entry: DoorbellSessionEntry): Promise<void> {
+    this.doorbellSessions.set(entry.tokenHash, entry);
+  }
+
+  async invalidateDoorbellSessions(filter: {
+    sessionId?: string;
+    userId?: string;
+  }): Promise<void> {
+    for (const [tokenHash, entry] of this.doorbellSessions) {
+      if (
+        (filter.sessionId && entry.sessionId === filter.sessionId) ||
+        (filter.userId && entry.userId === filter.userId)
+      )
+        this.doorbellSessions.delete(tokenHash);
+    }
   }
 
   async fetch(): Promise<Response> {

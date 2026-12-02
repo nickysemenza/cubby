@@ -294,6 +294,7 @@ describe("background companion leases", () => {
       },
       TEST_ACTOR,
     );
+    // A refused hand-off proves nothing about the queue, so it never drains.
     expect(
       await claimCompanionImageCommands(ctx.db, {
         device,
@@ -301,7 +302,7 @@ describe("background companion leases", () => {
         leaseMs: 60_000,
         maxCommands: 8,
       }),
-    ).toEqual([]);
+    ).toEqual({ commands: [], drained: false });
     const [execution] = await readImageExecutions(ctx.db, waiting);
     expect(execution?.leaseToken).toBeNull();
     expect(execution?.state).toBe("queued");

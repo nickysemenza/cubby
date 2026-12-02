@@ -135,11 +135,12 @@ struct CompanionUnsupportedCommand: Error, LocalizedError, Sendable {
     var errorDescription: String? { "Unsupported image-processing command: \(detail)" }
 }
 
-/// The foreground companion. It subscribes to the `imageProcessing.work` doorbell and, when the
-/// subscription opens and on every ring, drains claimable work through `imageProcessing.pull`,
-/// executing up to `maximumConcurrentCommands` (`CompanionImageConcurrency`) at once, renewing each command's lease every
+/// The foreground companion. It subscribes to the `imageProcessing.work` doorbell and, on every
+/// ring, drains claimable work through `imageProcessing.pull`, executing up to
+/// `maximumConcurrentCommands` (`CompanionImageConcurrency`) at once, renewing each command's lease every
 /// `heartbeatInterval`, and finishing each with `imageProcessing.complete`. A ring carries no
-/// state; a missed one costs latency only, because every reconnect drains again.
+/// state; a missed one costs latency only. A new subscription drains unless the server greets it
+/// `ready` and this worker pulled with its current hello within the Device sync interval.
 ///
 /// Claims are handed back (`imageProcessing.release`) whenever this device stops working on them
 /// before recording a result: stop, sign-out, iOS backgrounding, participation off, macOS sleep,
@@ -181,9 +182,15 @@ public actor CompanionImageWorker {
     private var systemAsleep = false
     /// Latched by the first 426 from an image operation. Only a new build (a relaunch) clears it.
     private var updateRequired = false
-    /// From the latest pull: the server paused this device from the web. Reset on every new
-    /// subscription.
+    /// From the latest pull: the server paused this device from the web. Reset by every new
+    /// subscription that pulls.
     private var remotePaused = false
+    /// The hello of this worker's latest completed pull, and when it completed. A `ready`
+    /// greeting skips the pull while the current hello matches and the server's Device row is
+    /// fresh, so an idle reconnect sends nothing.
+    private var syncedHello: (hello: ImageProcessingHello, at: ContinuousClock.Instant)?
+    /// Reads the clock for `syncedHello`; tests advance it instead of waiting.
+    private let now: @Sendable () -> ContinuousClock.Instant
     private var shouldRun = false
     private var connectionGeneration = 0
     private var connectionTask: Task<Void, Never>?
@@ -281,7 +288,8 @@ public actor CompanionImageWorker {
         jobObserver: JobObserver? = nil,
         execute: @escaping @Sendable (ImageProcessingCommand) async throws -> ImageProcessingResult,
         recordResult: (@Sendable (ImageProcessingResult, String) async throws -> Void)? = nil,
-        heartbeatPause: (@Sendable () async throws -> Void)? = nil
+        heartbeatPause: (@Sendable () async throws -> Void)? = nil,
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
     ) {
         self.baseURL = baseURL
         self.credentials = credentials
@@ -297,6 +305,7 @@ public actor CompanionImageWorker {
                 try await Task.sleep(for: CompanionImageProcessingProtocol.heartbeatInterval)
             }
         self.heartbeatPause = heartbeatPause
+        self.now = now
         self.session = session
         self.transport = transport
         self.execute = execute
@@ -606,17 +615,15 @@ public actor CompanionImageWorker {
         guard generation == connectionGeneration else { throw CancellationError() }
         self.socket = socket
         socket.resume()
-        // Per-subscription: a stale pause must not survive a reconnect whose first pull reports
-        // otherwise.
-        remotePaused = false
-        // The server greets every new subscriber with a ring, so the first frame confirms the
-        // subscription opened. A protocol ping did not: its pong never arrived from the hibernating
-        // doorbell, and the worker waited on it forever without an error. The deadline cancels a
-        // socket that opens but never greets, so the attempt fails, is reported and backs off.
+        // The server greets every new subscriber with a ring or `ready`, so the first frame
+        // confirms the subscription opened. A protocol ping did not: its pong never arrived from
+        // the hibernating doorbell, and the worker waited on it forever without an error. The
+        // deadline cancels a socket that opens but never greets, so the attempt fails, is reported
+        // and backs off.
         connectionStep = "greeting"
-        try await awaitFirstFrame(
+        let greeting = try await awaitFirstFrame(
             within: CompanionImageProcessingProtocol.openDeadline,
-            receive: { _ = try await socket.receive() },
+            receive: { try await CompanionDoorbellFrame(socket.receive()) },
             cancel: { socket.cancel(with: .goingAway, reason: nil) })
         connectionStep = "receive"
         openedSocket = socket
@@ -625,16 +632,36 @@ public actor CompanionImageWorker {
         connectedAt = .now
         lastError = nil
         reportActivity()
-        // Work already waiting is claimable now; a (re)connect pulls at once rather than waiting
-        // for the first ring or a pending drain backoff.
+        greeted(by: greeting)
+        while !Task.isCancelled, generation == connectionGeneration, self.socket === socket {
+            // A ring's content is a refetch hint this worker does not need.
+            let frame = try await CompanionDoorbellFrame(socket.receive())
+            if frame == .ring { requestDrain() }
+        }
+    }
+
+    /// A ring, a hello this worker has not pulled with lately, or a pending drain backoff pulls at
+    /// once. Otherwise a `ready` greeting only delivers recorded results: nothing is claimable and
+    /// the server's Device row is current, so an idle reconnect sends no pull.
+    func greeted(by greeting: CompanionDoorbellFrame) {
+        let retryOwed = drainRetry != nil
         drainRetry?.cancel()
         drainRetry = nil
-        requestDrain()
-        while !Task.isCancelled, generation == connectionGeneration, self.socket === socket {
-            // Any frame is a ring; its content is a refetch hint this worker does not need.
-            _ = try await socket.receive()
-            requestDrain()
+        guard greeting == .ring || retryOwed || !hasSyncedCurrentHello else {
+            requestDelivery()
+            return
         }
+        // Per-subscription: a stale pause must not survive a reconnect whose first pull reports
+        // otherwise.
+        remotePaused = false
+        requestDrain()
+    }
+
+    private var hasSyncedCurrentHello: Bool {
+        guard let syncedHello else { return false }
+        return syncedHello.hello == hello(foreground: foreground)
+            && syncedHello.at.duration(to: now())
+                < .milliseconds(SharedConstants.companionDeviceSyncMilliseconds)
     }
 
     /// Coalesces rings: one drain runs at a time, and a ring during it runs one more pass. Only a
@@ -698,13 +725,15 @@ public actor CompanionImageWorker {
             isPulling = true
             reportActivity()
             let pulled: PullCompanionImageProcessingOutput
+            let sent = hello(foreground: foreground)
             do {
                 defer { isPulling = false }
                 pulled = try await transport.pull(
-                    hello: hello(foreground: foreground),
+                    hello: sent,
                     leaseSeconds: CompanionImageProcessingProtocol.residentLeaseSeconds,
                     maxCommands: maximumConcurrentCommands - commandTasks.count)
             }
+            syncedHello = (sent, now())
             reportActivity()
             // The subscription ended during the pull (background, participation off, sleep,
             // stop): hand the claim back instead of running it outside the window that asked.
@@ -1241,28 +1270,47 @@ enum CompanionClaimRelease {
     }
 }
 
+/// One `imageProcessing.work` doorbell frame. A ring announces work that may be claimable;
+/// `ready` greets a new subscriber when every kind was drained recently.
+enum CompanionDoorbellFrame: Equatable, Sendable {
+    case ring
+    case ready
+
+    /// Anything but a decoded `ready` is a ring: an unrecognized frame costs a pull, never work.
+    init(_ message: URLSessionWebSocketTask.Message) {
+        struct Envelope: Decodable { let type: String }
+        let data: Data
+        switch message {
+        case .string(let text): data = Data(text.utf8)
+        case .data(let bytes): data = bytes
+        @unknown default:
+            self = .ring
+            return
+        }
+        let type = try? JSONDecoder().decode(Envelope.self, from: data).type
+        self = type == "ready" ? .ready : .ring
+    }
+}
+
 /// Waits for `receive` to deliver the subscription's first frame, or fails after `limit`. On a
 /// timeout `cancel` closes the socket, which ends the pending receive, so the wait cannot hang.
-func awaitFirstFrame(
+func awaitFirstFrame<Frame: Sendable>(
     within limit: Duration,
-    receive: @escaping @Sendable () async throws -> Void,
+    receive: @escaping @Sendable () async throws -> Frame,
     cancel: @escaping @Sendable () -> Void
-) async throws {
-    try await withThrowingTaskGroup(of: Bool.self) { group in
-        group.addTask {
-            try await receive()
-            return true
-        }
+) async throws -> Frame {
+    try await withThrowingTaskGroup(of: Frame?.self) { group in
+        group.addTask { try await receive() }
         group.addTask {
             try await Task.sleep(for: limit)
-            return false
+            return nil
         }
         defer { group.cancelAll() }
-        let greeted = try await group.next() ?? false
-        if !greeted {
+        guard let frame = try await group.next() ?? nil else {
             cancel()
             throw CompanionOpenTimeout(limit: limit)
         }
+        return frame
     }
 }
 

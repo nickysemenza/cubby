@@ -160,9 +160,15 @@ The MCP adapter remains at `/api/mcp` as an OAuth 2.1 resource server; its
 generated tools come from capability operations ([MCP](../../../docs/agents/mcp.md)).
 The doorbell at `/api/doorbell` has two topics: `household.changed` and
 `imageProcessing.work`. A ring only signals that state may have changed;
-clients read the source of truth through ordinary operations. The Worker edge
-authenticates the WebSocket upgrade, while the Durable Object socket half owns
-subscriber delivery without importing Auth or PostgreSQL. OAuth, Better-Auth
+clients read the source of truth through ordinary operations. An
+`imageProcessing.work` subscriber's first frame is a ring, or `ready` when
+every device kind was drained recently ([image processing](../../../docs/jobs.md#image-processing)).
+The Worker edge authenticates the WebSocket upgrade, while the Durable Object
+socket half owns subscriber delivery without importing Auth or PostgreSQL. An
+upgrade without a session-data cookie keys its signed bearer or session-token
+value by SHA-256 in the notification Durable Object. After Better Auth verifies
+it from storage, it admits reconnects for 12 hours, capped at the session's
+expiry. Deleting the session or user removes it at once. OAuth, Better-Auth
 endpoints, webhooks, signed uploads and calendar feeds keep their
 protocol-specific routes and payloads.
 
