@@ -223,7 +223,7 @@ for research and supported writes. Missing evidence keeps a named wait. An
 unresolved decision reaches Needs you through the owning action that can
 settle it.
 
-The Agent view can start a Member session for selected records. Its Run holds
+Outside quiet hours Cubby selects a routine Pi cohort by cause. A cohort shares the assignment lease with Member sessions and records outcomes under its own Run. The Agent view can start a Member session for selected records. Its Run holds
 the assignments for a renewable 30-minute lease; another session can claim a
 record after the lease expires or the Run ends. The session supplies its Run
 when recording supported research or mail outcomes. A record is complete only

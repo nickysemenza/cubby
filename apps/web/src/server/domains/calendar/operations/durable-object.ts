@@ -256,6 +256,47 @@ export class CalendarFeedDurableObject
       throw error;
     }
   }
+  async verifyUncertainWrite(
+    collection: import("../repo/caldav-types").CalDavCollection,
+    filename: string,
+    shortcode: string,
+    startedAt: string,
+    origin: string,
+  ) {
+    return this.serializePublication(async () => {
+      const current = () =>
+        this.store
+          .uncertainWrites()
+          .find(
+            (marker) =>
+              marker.collection === collection && marker.filename === filename,
+          );
+      const marker = current();
+      if (
+        !marker?.auditId ||
+        marker.shortcode !== shortcode ||
+        marker.startedAt !== startedAt
+      )
+        return false;
+      const { hasCalDavCommitReceipt } =
+        await import("~/server/domains/calendar/operations/calendar-caldav");
+      if (
+        !(await this.withDatabase(
+          (db) =>
+            hasCalDavCommitReceipt(db, {
+              entity: marker.entity,
+              shortcode,
+              auditId: marker.auditId!,
+            }),
+          origin,
+        ))
+      )
+        return false;
+      // Publication remembers the DAV identity and clears only receipt-backed writes.
+      await this.refresh(origin, "verified-write");
+      return !current();
+    });
+  }
   async clearUncertainWrite(
     collection: import("../repo/caldav-types").CalDavCollection,
     filename: string,

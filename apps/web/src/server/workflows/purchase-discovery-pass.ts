@@ -19,7 +19,13 @@ export const purchaseDiscoveryPass = definePass({
   restartFloorMs: PURCHASE_CENSUS_RESTART_FLOOR_MS,
   async run(db, raw, claim) {
     await recoverMissedWork(db);
-    return discoverPurchases(db, raw, claim);
+    const page = await discoverPurchases(db, raw, claim);
+    if (page.done) {
+      const { admitAgentWork } =
+        await import("~/server/domains/run/operations/agent-work");
+      await admitAgentWork(db);
+    }
+    return page;
   },
 });
 

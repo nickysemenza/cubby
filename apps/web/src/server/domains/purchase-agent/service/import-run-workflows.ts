@@ -4,6 +4,7 @@ import {
   parseSkill,
   type SkillManifestEntry,
 } from "agents/skills";
+import sessionDrain from "cubby/agent-skills/member-session-drain/SKILL.md?raw";
 import photoWorkflow from "cubby/agent-skills/photo-inventory-import/references/run-workflow.md?raw";
 import photoInventorySkill from "cubby/agent-skills/photo-inventory-import/SKILL.md?raw";
 import productEnrichmentSkill from "cubby/agent-skills/product-enrichment/SKILL.md?raw";
@@ -77,6 +78,15 @@ export function workflowForRun(
     productEnrichmentSkill,
     references["product-enrichment"],
   );
+  if (purpose === "agent_work")
+    return {
+      skills: fromBundle("cubby-agent-work", [enrichment]),
+      instructions: [
+        `Your agent work Run is ${runId}.`,
+        sessionDrain.split("## Routine Pi cohort")[1]?.split("## 1. Lead")[0],
+        settlementRules,
+      ].join("\n\n"),
+    };
   if (purpose === "photo_inventory") {
     return {
       skills: fromBundle("cubby-photo-inventory", [
@@ -91,11 +101,7 @@ export function workflowForRun(
     instructions: [
       mailImportWorkflow,
       extractionRules,
-      // Only the authority paragraph: the sign rules after it govern
-      // finance_read previews, which this Run does not mount.
-      settlementRules
-        .split("## Authority and signs\n")[1]
-        ?.split("Cubby signs are positive")[0] ?? "",
+      settlementRules,
       ...(options.escalation ? [ESCALATION_INSTRUCTIONS] : []),
     ].join("\n\n"),
   };

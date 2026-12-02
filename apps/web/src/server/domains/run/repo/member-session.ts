@@ -37,10 +37,12 @@ export async function assertMemberSessionAssignment(
     .where(
       and(
         eq(run.id, runId),
-        eq(run.purpose, "member_session"),
+        actor.runId ? eq(run.id, actor.runId) : undefined,
+        eq(run.purpose, actor.runId ? "agent_work" : "member_session"),
         eq(run.status, "running"),
         eq(run.actorUserId, actor.userId),
         isNull(run.retiredAt),
+        isNull(run.deletedAt),
         eq(runOperation.kind, KIND),
         eq(runOperation.state, "started"),
         gt(runOperation.updatedAt, new Date(Date.now() - LEASE_MS)),
@@ -63,8 +65,14 @@ export async function startMemberSession(
   records: string[],
   eligible: (tx: Database, id: string) => Promise<boolean>,
   now = Date.now(),
+  routine?: { cause: string; basis: string },
 ) {
-  if (actor.runId || new Set(records).size !== records.length)
+  if (
+    actor.runId ||
+    !records.length ||
+    (routine && records.length > 20) ||
+    new Set(records).size !== records.length
+  )
     throw createAppError(
       "MACHINERY_DECISION_NOT_OFFERED",
       "Select each record once from a member session.",
@@ -78,7 +86,7 @@ export async function startMemberSession(
       .innerJoin(run, eq(run.id, runOperation.runId))
       .where(
         and(
-          eq(run.purpose, "member_session"),
+          inArray(run.purpose, ["agent_work", "member_session"]),
           eq(run.status, "running"),
           isNull(run.retiredAt),
           eq(runOperation.kind, KIND),
@@ -112,9 +120,10 @@ export async function startMemberSession(
       });
     }
     const runId = await ensureRun(tx, actor, {
-      purpose: "member_session",
-      trigger: "manual",
+      purpose: routine ? "agent_work" : "member_session",
+      trigger: routine ? "scheduled" : "manual",
       execution: false,
+      notes: routine?.cause,
     });
     const [created] = await q
       .select({ shortcode: run.shortcode })
@@ -133,6 +142,33 @@ export async function startMemberSession(
         })),
       ),
     );
+    if (routine) {
+      const { dispatchStartedRun } = await import("./coordinator-dispatch");
+      const { coordinatorModelFor, importRunAgentIdentity } =
+        await import("@cubby/schemas/import-run-agent");
+      const eventId = crypto.randomUUID();
+      await q
+        .update(run)
+        .set({
+          dispatchEventId: eventId,
+          coordinatorModel: coordinatorModelFor("agent_work"),
+          agentSessionId: importRunAgentIdentity(runId, "agent_work"),
+        })
+        .where(eq(run.id, runId));
+      await insertOperation(q, {
+        runId,
+        operationId: "cohort",
+        kind: "agent_work_cohort",
+        inputFingerprint: routine.basis,
+        state: "completed",
+        result: { cause: routine.cause },
+      });
+      await dispatchStartedRun(tx, {
+        id: runId,
+        eventId,
+        purpose: "agent_work",
+      });
+    }
     return {
       run: runShortcode.parse(created.shortcode),
       records,
@@ -156,13 +192,14 @@ export async function heartbeatMemberSession(
       .where(
         and(
           eq(run.shortcode, code),
-          eq(run.purpose, "member_session"),
+          actor.runId ? eq(run.id, actor.runId) : undefined,
+          eq(run.purpose, actor.runId ? "agent_work" : "member_session"),
           eq(run.actorUserId, actor.userId),
           eq(run.status, "running"),
           isNull(run.retiredAt),
         ),
       );
-    if (!session || actor.runId)
+    if (!session)
       throw createAppError(
         "MACHINERY_DECISION_NOT_OFFERED",
         "This Member session is not running for this member.",
@@ -224,7 +261,8 @@ export async function completeMemberSessionAssignment(
       .where(
         and(
           eq(run.shortcode, code),
-          eq(run.purpose, "member_session"),
+          actor.runId ? eq(run.id, actor.runId) : undefined,
+          eq(run.purpose, actor.runId ? "agent_work" : "member_session"),
           eq(run.status, "running"),
           eq(run.actorUserId, actor.userId),
           isNull(run.retiredAt),
@@ -234,16 +272,52 @@ export async function completeMemberSessionAssignment(
         ),
       )
       .limit(1);
-    if (
-      actor.runId ||
-      !assignment ||
-      assignment.updatedAt.getTime() <= Date.now() - LEASE_MS
-    )
+    if (!assignment || assignment.updatedAt.getTime() <= Date.now() - LEASE_MS)
       throw createAppError(
         "MACHINERY_DECISION_NOT_OFFERED",
         "The assignment is not active. Refresh the session.",
       );
-    if (!assignment.hasReceipt || (await hasAgentWork(tx, record)))
+    let receipt = assignment.hasReceipt;
+    if (!receipt && actor.runId) {
+      // Reconciliation executes in its own child Run. Only a finished successful selection
+      // can supply the parent's per-record outcome, inside the original live lease.
+      const [finished] = await q
+        .select({ id: run.id })
+        .from(run)
+        .where(
+          and(
+            eq(run.parentRunId, actor.runId),
+            eq(run.purpose, "sweep"),
+            eq(run.status, "completed"),
+            isNull(run.deletedAt),
+            isNull(run.retiredAt),
+            sql`${run.input}->'families' @> ${JSON.stringify([{ family: "reconciliation", scope: { records: [{ id: record }] } }])}::jsonb`,
+          ),
+        )
+        .limit(1);
+      if (finished) {
+        const target = z
+          .object({ entityKind: z.string(), entityId: z.string() })
+          .parse(assignment.result);
+        await insertOperation(
+          q,
+          {
+            runId: actor.runId,
+            operationId: `sweep:${finished.id}:${record}`,
+            kind: "member_session_evidence",
+            state: "completed",
+            inputFingerprint: finished.id,
+            result: {
+              sweepRunId: finished.id,
+              target: { ...target, state: "completed" },
+            },
+          },
+          { ifAbsent: true },
+        );
+        receipt = true;
+      }
+    }
+    if (!receipt || (await hasAgentWork(tx, record)))
       throw createAppError(
         "MACHINERY_DECISION_NOT_OFFERED",
         "A matching session receipt and no remaining Agent work are required.",
@@ -282,6 +356,13 @@ export async function completeMemberSessionAssignment(
         columns: ["status", "endedAt"],
       });
     }
+    if (!remaining && actor.runId) {
+      const { purchaseDiscoveryPass } =
+        await import("~/server/workflows/purchase-discovery-pass");
+      await (
+        await import("~/server/kernel/api")
+      ).startPass(tx, purchaseDiscoveryPass);
+    }
     return { completed: true, runCompleted: !remaining };
   });
 }
@@ -298,12 +379,13 @@ export async function readMemberSession(
     .where(
       and(
         eq(run.shortcode, code),
-        eq(run.purpose, "member_session"),
+        actor.runId ? eq(run.id, actor.runId) : undefined,
+        inArray(run.purpose, ["agent_work", "member_session"]),
         eq(run.actorUserId, actor.userId),
         isNull(run.retiredAt),
       ),
     );
-  if (!session || actor.runId)
+  if (!session)
     throw createAppError(
       "MACHINERY_DECISION_NOT_OFFERED",
       "This Member session is not available to this member.",
@@ -341,14 +423,14 @@ export async function readMemberSessionAssignments(
   actor: ActorContext,
   records: string[],
 ) {
-  if (!records.length || actor.runId) return { claimed: [] };
+  if (!records.length) return { claimed: [] };
   const rows = await getDb(db)
     .select({ result: runOperation.result, updatedAt: runOperation.updatedAt })
     .from(runOperation)
     .innerJoin(run, eq(run.id, runOperation.runId))
     .where(
       and(
-        eq(run.purpose, "member_session"),
+        inArray(run.purpose, ["agent_work", "member_session"]),
         eq(run.status, "running"),
         eq(run.actorUserId, actor.userId),
         isNull(run.retiredAt),
@@ -364,4 +446,51 @@ export async function readMemberSessionAssignments(
       expiresAt: new Date(row.updatedAt.getTime() + LEASE_MS).toISOString(),
     })),
   };
+}
+
+/** Check the retained record identities in one query before admitting or applying a Pi Sweep. */
+export async function assertPiRecordLeases(
+  db: Database,
+  runId: RunId,
+  userId: ActorContext["userId"] | null,
+  records: readonly { entity: string; id: string }[],
+) {
+  const refused = () =>
+    createAppError(
+      "RUN_CONTROL_REFUSED",
+      "The Pi needs a current lease on every selected record.",
+    );
+  if (!userId || !records.length || records.length > 20) throw refused();
+  const rows = await getDb(db)
+    .select({ result: runOperation.result })
+    .from(runOperation)
+    .innerJoin(run, eq(run.id, runOperation.runId))
+    .where(
+      and(
+        eq(run.id, runId),
+        eq(run.purpose, "agent_work"),
+        eq(run.actorUserId, userId),
+        eq(run.status, "running"),
+        isNull(run.retiredAt),
+        isNull(run.deletedAt),
+        eq(runOperation.kind, KIND),
+        eq(runOperation.state, "started"),
+        inArray(
+          runOperation.operationId,
+          records.map((item) => operationId(item.id)),
+        ),
+        sql`${runOperation.updatedAt} + interval '30 minutes' > clock_timestamp()`,
+      ),
+    );
+  const assigned = rows.map((row) =>
+    z.object({ record: z.string(), entityKind: z.string() }).parse(row.result),
+  );
+  if (
+    !records.every((item) =>
+      assigned.some(
+        (a) => a.record === item.id && a.entityKind === item.entity,
+      ),
+    )
+  )
+    throw refused();
 }

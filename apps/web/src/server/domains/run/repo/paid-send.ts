@@ -100,7 +100,8 @@ export async function reserveAgentPaidSend(
     if (!session) {
       assertExecutableRun(owner);
       if (
-        (owner.purpose !== "mail_import" &&
+        (owner.purpose !== "agent_work" &&
+          owner.purpose !== "mail_import" &&
           owner.purpose !== "photo_inventory") ||
         !owner.actorUserId ||
         !(await findActivePurchaseAgentGrant(tx, owner.actorUserId))

@@ -7,7 +7,10 @@ import { z } from "zod";
 
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
-import { PiEvidenceHold } from "~/server/db/pi-write-context";
+import {
+  PiCohortEvidenceWait,
+  PiEvidenceHold,
+} from "~/server/db/pi-write-context";
 import { run as runTable } from "~/server/db/schema";
 import {
   completeOperation,
@@ -88,6 +91,8 @@ export async function executePurchaseAgentMutation<T>(input: {
     .select({
       id: runTable.id,
       actorUserId: runTable.actorUserId,
+      purpose: runTable.purpose,
+      party: runTable.ledgerPartyId,
       status: runTable.status,
     })
     .from(runTable)
@@ -158,9 +163,92 @@ export async function executePurchaseAgentMutation<T>(input: {
     });
     try {
       const result = await input.run(transactional);
+      if (run.purpose === "agent_work") {
+        const decision =
+          input.toolName === "machinery.decide" &&
+          z
+            .union([
+              z.object({
+                decisions: z.array(z.object({ id: z.string() })).min(1),
+              }),
+              z.object({ notice: z.literal("Group answer saved.") }),
+            ])
+            .safeParse(result).success;
+        const imported =
+          input.toolName === "run.commit_prepared" &&
+          z
+            .object({
+              items: z
+                .array(
+                  z.object({
+                    outcome: z.enum(["created", "updated", "replayed"]),
+                  }),
+                )
+                .min(1),
+            })
+            .safeParse(result).success;
+        const target = decision
+          ? z.object({ id: z.string() }).parse(input.args).id
+          : imported
+            ? z.object({ runId: z.string() }).parse(input.args).runId
+            : null;
+        if (target) {
+          const record = await (
+            await import("~/server/kernel/api")
+          ).resolveForRead(transactionDb, target);
+          if (!record)
+            throw new Error(
+              "The assigned record changed while publishing its outcome",
+            );
+          await insertOperation(
+            database,
+            {
+              runId: run.id,
+              operationId: `outcome:${argsFingerprint}`,
+              kind: "member_session_evidence",
+              inputFingerprint: argsFingerprint,
+              state: "completed",
+              result: {
+                operationId: operationKey.operationId,
+                target: {
+                  entityId: record.id,
+                  entityKind: record.entity,
+                  state: "completed",
+                },
+              },
+            },
+            { ifAbsent: true },
+          );
+        }
+      }
       await completeOperation(database, operationKey, result);
       return { value: result };
     } catch (error) {
+      if (
+        error instanceof PiCohortEvidenceWait &&
+        run.purpose === "agent_work" &&
+        run.party
+      ) {
+        const cohort = await readOperation(database, {
+          runId: run.id,
+          operationId: "cohort",
+        });
+        if (!cohort) throw error;
+        const { publishRunFinding } =
+          await import("~/server/domains/run/repo/run-finding");
+        await publishRunFinding(transactionDb, {
+          runId: run.id,
+          entityKind: "ledgerParty",
+          entityId: run.party,
+          ledgerPartyId: run.party,
+          evidenceFingerprint: cohort.inputFingerprint,
+          kind: "unresolved_targets",
+          summary: error.message,
+          proposedFix: null,
+        });
+        await failOperation(database, operationKey, error.message);
+        return { refusal: error.message };
+      }
       if (!(error instanceof PiEvidenceHold)) throw error;
       // The admission check raised this before a domain write. The Email and
       // its claim are still locked. Commit the member hold with the refusal.

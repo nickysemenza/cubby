@@ -171,6 +171,22 @@ export const RUN_KINDS = {
     historical: true,
     progress: "targets",
   },
+  agent_work: {
+    fundingRecoverable: true,
+    explanation: {
+      targets: "Up to twenty records sharing one cause of Agent work.",
+      exclusions:
+        "Member holds, stopped work and records held by another session.",
+      effects: "Records each assigned record’s evidence-backed outcome.",
+      dependencies: "Current record evidence and an active Pi grant.",
+      cost: "Coordinator turns use household funding.",
+      recovery: "Reacquire current assignments before continuing.",
+    },
+    label: "Agent work",
+    description: "The Pi working a cohort of record gaps.",
+    trigger: "agent",
+    progress: "operations",
+  },
   member_session: {
     explanation: {
       targets: "Agent work records selected by a member for this session.",

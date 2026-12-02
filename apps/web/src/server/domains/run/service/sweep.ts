@@ -24,6 +24,7 @@ import {
 import { launchWorkflowRun } from "~/server/workflows/runs/lifecycle";
 
 import { ensureRun } from "../repo/ensure-run";
+import { assertPiRecordLeases } from "../repo/member-session";
 import type { StepRunOwner } from "../repo/run-step";
 import type { StepDriversFor } from "./run-step-registry";
 
@@ -43,13 +44,30 @@ export async function startSweep(
     cause?: RunCause;
   },
 ) {
-  if (
+  if (actor.runId) {
+    const [family] = input.families;
+    if (
+      !actor.agentId?.startsWith("pi:") ||
+      input.parentRunId !== actor.runId ||
+      input.trigger !== "scheduled" ||
+      input.families.length !== 1 ||
+      family?.family !== "reconciliation" ||
+      !("records" in family.scope)
+    )
+      throw new Error(
+        "Delegated Sweeps require a leased reconciliation cohort",
+      );
+    await assertPiRecordLeases(
+      db,
+      actor.runId,
+      actor.userId,
+      family.scope.records,
+    );
+  } else if (
     input.families.some((entry) => entry.family === "reconciliation") &&
-    (input.trigger !== "manual" || !actor.userId || actor.runId)
+    (input.trigger !== "manual" || !actor.userId)
   )
     throw new Error("Reconciliation requires a member-started Sweep");
-  // `actor.runId` must stay null: `ensureRun` returns an inherited Run, so the
-  // parent travels as `parentRunId` and the Sweep gets a Run of its own.
   const runId = await ensureRun(db, actor, {
     purpose: "sweep",
     trigger: input.trigger,
@@ -246,8 +264,8 @@ const reconcileRecords: StepDriversFor<"sweep">["reconcile_records"] = {
   page: async ({ db, run, step, attempt }) => {
     const execution = currentRunExecution();
     if (
-      !isMemberStartedRun(run) ||
-      run.trigger !== "manual" ||
+      (!(isMemberStartedRun(run) && run.trigger === "manual") &&
+        !(run.parentRunId && run.trigger === "scheduled")) ||
       execution?.runId !== run.id ||
       execution.generation !== attempt ||
       step.key !== "reconcile_records" ||
@@ -305,6 +323,13 @@ const reconcileRecords: StepDriversFor<"sweep">["reconcile_records"] = {
           if (applied >= 8 || (applied > 0 && performance.now() >= deadline))
             break page;
           await kernel.householdWrite(db, async (tx) => {
+            if (run.trigger === "scheduled" && run.parentRunId) {
+              if (!("id" in item))
+                throw new Error("A delegated Sweep requires a selected record");
+              await assertPiRecordLeases(tx, run.parentRunId, run.actorUserId, [
+                item,
+              ]);
+            }
             const [result] = await kernel.reconcileNow(tx, [{ kind, key }], {
               sweep: true,
               runId: run.id,

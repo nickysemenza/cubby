@@ -280,6 +280,8 @@ Foreground, retired, reviewed and excluded work stays held.
 
 ### Coordinator turns
 
+A routine Agent work Run claims up to twenty records of one cause through the same lease as a Member session. The purchase dispatch Pass carries its generation and uses the shared agent-turn slots. Its coordinator reads the assigned records, verifies evidence at each write and completes each assignment against its own outcome receipt and the current work read.
+
 Pi (`agent-host.ts`, `server/domains/purchase-agent/`) runs on the generic agent
 tools (`claim_next_import_work`, `stop_import_run_for_review`) plus the MCP
 household actions published to every Member session, called
@@ -664,6 +666,8 @@ closes and reopens the same SQLite store on next use; an older session's late
 close cannot discard its replacement.
 
 ### Trust boundary
+
+A delegated cohort must hold a live record lease at each write. Reconciliation checks the lease at admission and publication. An identity answer requires the offered action on the current basis. A file import retains the prepare receipt and rechecks every automatic Product resolution while committing. The calendar publisher can confirm a landed CalDAV write through its canonical audit receipt. Missing receipts keep the marker until verification. New spending, destructive actions and resuming stopped AI remain member controls.
 
 The agent reads untrusted mail and photos, so prompt injection must not reach
 anything beyond the Run it serves. It runs in Worker `cubby` behind an

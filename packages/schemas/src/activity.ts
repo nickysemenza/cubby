@@ -18,6 +18,7 @@ const activityIconFallback = {
   mail_import: "purchase",
   purchase_validation: "purchase",
   product_enrichment: "product",
+  agent_work: "run",
   member_session: "run",
   photo_inventory: "inventory",
   ai_suggest: "run",

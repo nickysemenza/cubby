@@ -20,6 +20,11 @@ class RemoteCalendarFeedState
     private readonly stub: CalendarFeedStub,
   ) {}
 
+  verifyUncertainWrite(
+    ...args: Parameters<CalendarCredentialState["verifyUncertainWrite"]>
+  ) {
+    return this.stub.verifyUncertainWrite(...args, this.origin);
+  }
   clearUncertainWrite(
     ...args: Parameters<CalendarCredentialState["clearUncertainWrite"]>
   ) {

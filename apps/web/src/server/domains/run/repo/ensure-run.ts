@@ -68,7 +68,13 @@ export async function ensureRun(
   input: EnsureRunInput,
   generator?: ShortcodeGeneratorPort,
 ): Promise<RunId> {
-  if (actor.runId) return actor.runId;
+  const delegatedSweep =
+    actor.runId &&
+    actor.agentId?.startsWith("pi:") &&
+    input.purpose === "sweep" &&
+    input.parentRunId === actor.runId &&
+    input.trigger === "scheduled";
+  if (actor.runId && !delegatedSweep) return actor.runId;
   const database = getDb(db);
   const now = new Date();
   // A keyed run usually exists already (every row a page suggests for shares

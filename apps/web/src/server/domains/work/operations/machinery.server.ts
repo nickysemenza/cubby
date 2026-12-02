@@ -200,14 +200,14 @@ async function decideForRecord(
           : await Promise.all([
               readMachinery(tx, viewer, input),
               needsYou(tx, {
-                cluster: answer.groupKey,
+                ...(viewer.agentId?.startsWith("pi:") && {actor:"agent" as const}), cluster: answer.groupKey,
                 selected: [{ entity: input.entity, shortcode: input.id }],
                 limit: 1,
                 memberPartyId,
               }),
             ]).then(([record, page]) => [
               ...page.items.flatMap((item) => item.actions),
-              ...(record?.gaps.items.flatMap((gap) => gap.actions) ?? []),
+              ...(record?.gaps.items.filter(gap => !viewer.agentId?.startsWith("pi:") || gap.actor === "agent").flatMap((gap) => gap.actions) ?? []),
             ]);
       if (
         !offered.some(
@@ -293,12 +293,40 @@ async function decideForRecord(
         entity: input.entity,
         id: record.id,
       });
-      const matches = current.gaps.items.some(
+      const pi = viewer.agentId?.startsWith("pi:");
+      const matches = current.gaps.items.find(
         (gap) =>
+          (!pi || gap.actor === "agent") &&
           gap.input === input.basis?.input &&
           gap.since === input.basis.since &&
           isEqual(gap.actions, input.basis.actions),
       );
+      const choice = input.decisions[0];
+      if (pi && choice?.channel === "identity" && matches) {
+        const unique =
+          matches.actions.filter(
+            (action) =>
+              action.channel === "identity" && action.field === choice.field,
+          ).length === 1;
+        const purchase = /^purchase:([0-9a-f-]+)$/u.exec(
+          choice.field ?? "",
+        )?.[1];
+        if (
+          !unique &&
+          !(
+            choice.kind === "same" &&
+            purchase &&
+            input.entity === "financialTransaction" &&
+            (await (
+              await import("~/server/domains/purchase-import/repo/settlement-proof")
+            ).provenPurchasePosting(tx, purchase, record.id))
+          )
+        )
+          throw createAppError(
+            "MACHINERY_DECISION_NOT_OFFERED",
+            "The bank posting needs a unique retained order match or evidence that rules out this Purchase.",
+          );
+      }
       if (!matches)
         throw createAppError(
           "MACHINERY_DECISION_NOT_OFFERED",

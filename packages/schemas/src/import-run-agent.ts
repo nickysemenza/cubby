@@ -11,6 +11,7 @@ import { runPurpose } from "./run-fields";
 
 /** Purposes coordinated by the durable import-run agent. */
 export const agentImportRunPurpose = runPurpose.extract([
+  "agent_work",
   "mail_import",
   "photo_inventory",
 ]);
@@ -19,6 +20,7 @@ export type AgentImportRunPurpose = z.infer<typeof agentImportRunPurpose>;
 // These prefixes are persisted in Run.agentSessionId and the agent's Durable
 // Object storage. Existing conversations must retain their original identity.
 const instancePrefix = {
+  agent_work: "agent-work",
   mail_import: "import-run",
   photo_inventory: "photo-inventory",
 } satisfies Record<AgentImportRunPurpose, string>;
@@ -86,6 +88,13 @@ export type ImportRunAgentConfig = {
 
 /** Coordinator model and host workflow for each agent Run. */
 export const importRunAgentManifest = {
+  agent_work: {
+    model: FAST_MODEL,
+    effort: "low",
+    readCode: false,
+    agentTools: RUN_AGENT_TOOLS,
+    workItemContext: "current",
+  },
   photo_inventory: {
     model: QUALITY_MODEL,
     effort: "medium",

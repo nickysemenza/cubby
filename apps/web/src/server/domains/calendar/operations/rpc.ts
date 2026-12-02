@@ -37,6 +37,13 @@ export interface CalendarRefreshResult {
 }
 
 export interface CalendarFeedDurableObjectRpc {
+  verifyUncertainWrite(
+    collection: CalDavCollection,
+    filename: string,
+    shortcode: string,
+    startedAt: string,
+    origin: string,
+  ): Promise<boolean>;
   clearUncertainWrite(
     collection: CalDavCollection,
     filename: string,

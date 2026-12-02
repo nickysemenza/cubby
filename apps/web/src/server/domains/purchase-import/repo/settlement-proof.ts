@@ -2,10 +2,12 @@ import type {
   EmailId,
   FinancialTransactionId,
 } from "@cubby/schemas/identifiers";
+import { sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { readEmailAcceptedSourceOrders } from "~/server/domains/email/repo/email-purchase-associations";
+import { acceptedOrdersBoundToSql } from "~/server/domains/purchase-import/repo/accepted-order-read";
 
 import { orderEvidence } from "./order-evidence";
 import { orderProofDependencies } from "./payment-match";
@@ -30,4 +32,24 @@ export async function provenEmailSettlement(
     (row) => needs.get(row.sourceOrderId)?.length === 0,
   );
   return proven.length === 1 ? proven[0] : undefined;
+}
+
+/** A Same answer for a bank posting uses the same retained order proof as settlement. */
+export async function provenPurchasePosting(
+  db: Database,
+  purchaseId: string,
+  postingId: string,
+) {
+  const q = repositoryQueries(db);
+  const accepted = await q.execute<{ id: string }>(
+    sql`SELECT a.id FROM ${acceptedOrdersBoundToSql((id) => sql`${id}=${purchaseId}::uuid`)} a`,
+  );
+  const proof = await orderProofDependencies(
+    q,
+    accepted.rows.map(({ id }) => ({
+      fact: { kind: orderEvidence.kind, id },
+      to: postingId,
+    })),
+  );
+  return [...proof.values()].some((missing) => missing.length === 0);
 }

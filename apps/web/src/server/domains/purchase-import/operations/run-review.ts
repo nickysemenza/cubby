@@ -67,7 +67,10 @@ import {
   publishRunFinding,
   updateRunFinding,
 } from "~/server/domains/run/repo/run-finding";
-import { failOperationsForRun } from "~/server/domains/run/repo/run-operation";
+import {
+  failOperationsForRun,
+  readOperation,
+} from "~/server/domains/run/repo/run-operation";
 import { recordChange } from "~/server/generic/changes/repo/change";
 
 import {
@@ -688,7 +691,12 @@ async function stopRunForReviewOnce(
     !ACTIVE_RUN_STATUSES.some((status) => status === scope.public.status)
   )
     throw new Error(`Import run is fenced in status ${scope.public.status}`);
-  const fingerprint = await sha256Hex(`${kind}:${summary}`);
+  const cohort =
+    scope.public.purpose === "agent_work"
+      ? await readOperation(getDb(db), { runId, operationId: "cohort" })
+      : null;
+  const fingerprint =
+    cohort?.inputFingerprint ?? (await sha256Hex(`${kind}:${summary}`));
   // Audit before stopping when possible; a successor inspects matching
   // unaudited predecessor writes if this required audit fails.
   if (scope.public.purpose === "account_sync")
@@ -730,9 +738,9 @@ async function stopRunForReviewOnce(
     const finding = await publishRunFinding(tx, {
       runId: runId,
       ledgerPartyId: scope.ledgerPartyId,
-      entityKind: "run",
-      entityId: runId,
-      kind,
+      entityKind: cohort ? "ledgerParty" : "run",
+      entityId: cohort ? scope.ledgerPartyId : runId,
+      kind: cohort ? "unresolved_targets" : kind,
       summary,
       proposedFix: null,
       evidenceFingerprint: fingerprint,
@@ -784,6 +792,13 @@ async function stopRunForReviewOnce(
         tx,
         (await releaseUnsettledMailRunSources(tx, runId)).map((row) => row.id),
       );
+    if (cohort && stopped && finding.created) {
+      const { purchaseDiscoveryPass } =
+        await import("~/server/workflows/purchase-discovery-pass");
+      await (
+        await import("~/server/kernel/api")
+      ).startPass(databaseForTransaction(tx), purchaseDiscoveryPass);
+    }
     return { findingId: finding.open ? finding.id : null };
   });
 }

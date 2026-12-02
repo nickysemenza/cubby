@@ -22,7 +22,10 @@ import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
 import { getDb } from "~/server/db/helpers/core";
-import { PiEvidenceHold } from "~/server/db/pi-write-context";
+import {
+  PiCohortEvidenceWait,
+  PiEvidenceHold,
+} from "~/server/db/pi-write-context";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   auditLog,
@@ -58,6 +61,7 @@ import { normalizeOrderKey } from "~/server/domains/purchase-import/policy/order
 import { provenEmailSettlement } from "~/server/domains/purchase-import/repo/settlement-proof";
 import { lineIdentifierRequests } from "~/server/domains/purchase-import/repo/writer-decisions";
 import { findActivePurchaseAgentGrant } from "~/server/domains/run/repo/agent-auth";
+import { preparedImportWaitingSql } from "~/server/domains/run/repo/run-execution";
 import { trackingIdentityNumber } from "~/server/domains/shipment/repo/carrier-recognition";
 import { createAppError } from "~/server/errors/app-error";
 import {
@@ -152,6 +156,7 @@ export async function assertPiWriteScope(
     throw notAssigned();
   // The shared action validates retained evidence and the target under the gate.
   if (
+    owner.purpose !== "agent_work" &&
     action === "machinery.decide" &&
     standingAnswerRequest.safeParse(args).success
   )
@@ -192,6 +197,16 @@ export async function assertPiWriteScope(
       .limit(1);
     requireAssigned(!outside);
   }
+  if (owner.purpose === "agent_work")
+    return checkCohortScope(
+      db,
+      id,
+      { shortcode: owner.shortcode, userId: owner.userId },
+      latest?.result,
+      action,
+      args,
+      unchanged,
+    );
   if (owner.purpose === "photo_inventory") {
     if (!latest || !photoClaim.safeParse(latest.result).success)
       throw notAssigned();
@@ -206,7 +221,24 @@ export async function assertPiWriteScope(
       unchanged,
     );
   }
-  const claim = mailClaim.safeParse(latest?.result).data;
+  return checkMailScope(db, id, owner, latest?.result, action, args, unchanged);
+}
+
+async function checkMailScope(
+  db: Database,
+  id: RunId,
+  owner: {
+    shortcode: string;
+    party: typeof run.$inferSelect.ledgerPartyId;
+    purpose: string;
+  },
+  result: unknown,
+  action: string,
+  args: AgentToolArguments,
+  unchanged: (records: string[]) => Promise<void>,
+) {
+  const q = getDb(db);
+  const claim = mailClaim.safeParse(result).data;
   const claimed = claim?.email;
   if (owner.purpose !== "mail_import" || !owner.party || !claimed)
     throw notAssigned();
@@ -264,7 +296,7 @@ export async function assertPiWriteScope(
         .nullable()
         .optional(),
     })
-    .parse(latest?.result).known;
+    .parse(result).known;
   const candidateProducts = new Set(
     known?.products?.candidates.map((row) => row.productId),
   );
@@ -396,6 +428,134 @@ export async function assertPiWriteScope(
     return checkSettlement(db, source, action, args, unchanged, claimed);
   if (action.startsWith("finance.") || action === "shipments.merge")
     throw noProof();
+  throw notAssigned();
+}
+
+async function checkCohortScope(
+  db: Database,
+  id: RunId,
+  owner: {
+    shortcode: string;
+    userId: NonNullable<typeof run.$inferSelect.actorUserId>;
+  },
+  result: unknown,
+  action: string,
+  args: AgentToolArguments,
+  unchanged: (records: string[]) => Promise<void>,
+) {
+  const q = getDb(db);
+  const claim = z
+    .object({
+      kind: z.literal("agent_work"),
+      records: z.array(z.string()).min(1).max(20),
+    })
+    .safeParse(result);
+  if (!claim.success) throw notAssigned();
+  if (action === "maintenance.clear_uncertain_write") return; // The calendar owner resolves the retained marker and checks its record lease.
+  const selected = new Set(claim.data.records);
+  const { assertPiRecordLeases } =
+    await import("~/server/domains/run/repo/member-session");
+  async function assigned(records: { entity: string; id: string }[]) {
+    requireAssigned(records.every((row) => selected.has(row.id)));
+    await assertPiRecordLeases(db, id, owner.userId, records);
+  }
+  if (
+    action === "run.member_session_heartbeat" ||
+    action === "run.member_session_complete"
+  ) {
+    requireAssigned(
+      args.run === owner.shortcode &&
+        (action === "run.member_session_heartbeat" ||
+          selected.has(String(args.record))),
+    );
+    return;
+  }
+  if (action === "run.sweep") {
+    const families = z
+      .tuple([
+        z.object({
+          family: z.literal("reconciliation"),
+          records: z
+            .array(z.object({ entity: z.string(), id: z.string() }))
+            .min(1)
+            .max(20),
+        }),
+      ])
+      .parse(args.families);
+    return assigned(families[0].records);
+  }
+  if (action === "run.commit_prepared") {
+    const input = z
+      .object({
+        runId: z.string(),
+        prepareOperationId: z.string(),
+        resolutions: z.array(z.never()).max(0),
+      })
+      .parse(args);
+    requireAssigned(!args.defaultProjectId && !args.defaultTrade);
+    await assigned([{ entity: "run", id: input.runId }]);
+    const [prep] = await q
+      .select({
+        result: runOperation.result,
+        id: run.id,
+        operation: runOperation.operationId,
+      })
+      .from(runOperation)
+      .innerJoin(run, eq(run.id, runOperation.runId))
+      .where(
+        and(
+          eq(run.shortcode, input.runId),
+          eq(run.actorUserId, owner.userId),
+          eq(run.purpose, "file_import"),
+          eq(run.status, "running"),
+          isNull(run.deletedAt),
+          isNull(run.retiredAt),
+          eq(runOperation.kind, "prepare_purchase_import"),
+          preparedImportWaitingSql({
+            id: sql`${run.id}`,
+            purpose: sql`${run.purpose}`,
+            status: sql`${run.status}`,
+          }),
+          eq(runOperation.state, "completed"),
+        ),
+      )
+      .orderBy(sql`${runOperation.completedAt} DESC, ${runOperation.id} DESC`)
+      .limit(1);
+    requireAssigned(prep?.operation === input.prepareOperationId);
+    const { preparePurchaseImportOut } =
+      await import("@cubby/schemas/purchase-import");
+    const preparation = preparePurchaseImportOut.safeParse(prep?.result);
+    if (!prep || !preparation.success) throw noProof();
+    if (
+      !preparation.data.orders.length ||
+      preparation.data.orders.some((order) =>
+        order.lines.some((line) => line.requiresProductResolution),
+      )
+    )
+      throw new PiCohortEvidenceWait(
+        "Waiting for a prepared Product identity. A new preparation with resolved lines reopens the import.",
+      );
+    await unchanged([prep.id]);
+    return;
+  }
+  if (action === "machinery.decide" || action === "suggestions.research") {
+    const target = z.object({ entity: z.string(), id: z.string() }).parse(args);
+    await assigned([target]);
+    const resolved = await (
+      await import("~/server/kernel/api")
+    ).resolveForRead(db, target.id);
+    if (
+      !resolved ||
+      resolved.entity !== target.entity ||
+      resolved.shortcode !== target.id
+    )
+      throw notAssigned();
+    await unchanged([resolved.id]);
+    if (action === "suggestions.research")
+      requireAssigned(args.run === owner.shortcode);
+    else requireProof(!!args.basis);
+    return;
+  }
   throw notAssigned();
 }
 
