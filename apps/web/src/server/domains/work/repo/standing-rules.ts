@@ -2,6 +2,7 @@ import type { ActorContext } from "@cubby/schemas/context";
 import { entitySchema } from "@cubby/schemas/entity";
 import { financialAccountSourceAliases } from "@cubby/schemas/financial-account-fields";
 import {
+  emailShortcode,
   financialAccountShortcode,
   vendorAccountShortcode,
   vendorShortcode,
@@ -19,6 +20,10 @@ import type { Database } from "~/server/db/database";
 import { getDb, withHouseholdWriteDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { updateFinancialAccount } from "~/server/domains/financial-account/repo/financial-account";
+import {
+  listSenderTemplateRules,
+  removeSenderTemplateRule,
+} from "~/server/domains/purchase-import/repo/gmail/sender-template-routing";
 import { updateVendorAccount } from "~/server/domains/vendor-account/repo/vendor-account";
 import { updateVendor } from "~/server/domains/vendor/repo/vendor";
 import { isoText } from "~/server/kernel/sql-time";
@@ -78,7 +83,20 @@ export async function listStandingRules(
     ) receipt ON true
     LEFT JOIN "user" setter ON setter.id = receipt."userId"
     ORDER BY rule.entity, rule.name, rule.target, rule.coverage, key`);
-  return rows;
+  const senderRules = await listSenderTemplateRules(db, member);
+  return [
+    ...rows,
+    ...senderRules.map((rule) => ({
+      entity: "email" as const,
+      target: emailShortcode.parse(rule.target),
+      key: rule.key,
+      name: rule.name,
+      coverage: `Decided from this sender’s last ${rule.count} identical outcomes`,
+      source: null,
+      setBy: null,
+      setAt: rule.createdAt,
+    })),
+  ];
 }
 
 export async function removeStandingRule(
@@ -88,6 +106,8 @@ export async function removeStandingRule(
   ref: RuleRef,
 ): Promise<boolean> {
   return withHouseholdWriteDatabase(db, async (tx) => {
+    if (ref.entity === "email")
+      return removeSenderTemplateRule(tx, member, actor, ref);
     const [rule] = (
       await getDb(tx).execute<{ roster: unknown }>(sql`
       SELECT CASE WHEN rule.roster IS NULL THEN NULL

@@ -125,7 +125,7 @@ export async function readDiscoveryEmailAudit(
   page: { cursor: number; limit: number },
 ) {
   const evidence = sql`(
-    SELECT id AS key, receipt AS evidence FROM "MailHandlingReceipt" WHERE "runId" = ${owner.id}::uuid
+    SELECT id AS key, receipt AS evidence FROM "MailHandlingReceipt" WHERE "runId" = ${owner.id}::uuid AND key NOT LIKE ${"mail-sender-%"}
   ) AS audit`;
   const [counted, selected] = await Promise.all([
     getDb(db).execute(

@@ -304,12 +304,22 @@ export function runServicesFor(
       }),
 
     canDispatchCoordinator: (eventId) =>
-      withDatabase((db, service) =>
-        service.canDispatchRunCoordinator(db, {
+      withDatabase(async (db, service) => {
+        if (
+          !(await service.canDispatchRunCoordinator(db, {
+            runId,
+            ...purchaseAgentEventRef.parse({ eventId }),
+          }))
+        )
+          return false;
+        const { settleSenderRoutedMailBeforeDispatch } =
+          await import("./mail-import-claim");
+        return !(await settleSenderRoutedMailBeforeDispatch(
+          db,
           runId,
-          ...purchaseAgentEventRef.parse({ eventId }),
-        }),
-      ),
+          eventId,
+        ));
+      }),
 
     acknowledgeCoordinator: (eventId) =>
       withDatabase((db, service) =>

@@ -19,6 +19,7 @@ const titles = {
   financialAccount: "Account source aliases",
   vendor: "Vendor aliases",
   vendorAccount: "Standing mail purchasers",
+  email: "Mail sender rules",
 } as const;
 
 function StandingRulesPage() {

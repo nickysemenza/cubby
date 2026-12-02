@@ -76,7 +76,10 @@ import { readWorkQueueFixture as readWorkQueue } from "~/server/testing/work-que
 import { recordMailAttempt } from "../repo/mail-attempts";
 import { MAIL_IMPORT_RULE_REVISION } from "../service/mail-import-rule";
 import { preparePurchaseImport } from "./import-orders";
-import { claimMailImportWork } from "./mail-import-claim";
+import {
+  claimMailImportWork,
+  settleSenderRoutedMailBeforeDispatch,
+} from "./mail-import-claim";
 import { resolveMail, settleMail } from "./mail-tool";
 import { retainedMailFixture } from "./order-import.fixtures";
 
@@ -505,56 +508,117 @@ describe("Mail import claim", () => {
 
   // An exact link spends no coordinator, so it must be unambiguous and must
   // not drop the package evidence the coordinator would have extracted.
-  it("links a tracked notice by its sender's exact order key with its package, leaving conflicting evidence to the coordinator", async () => {
-    const { party, order, retain } = await world();
-    const target = await order("#syn-4001");
-    const other = await order("SYN-4002");
-    const tracked = await retain(
-      "exact-tracked",
-      "Your order SYN-4001 has shipped",
-      "Order #SYN-4001 is on its way via UPS. Tracking number: 1Z999AA10123456784",
-    );
-    // Its order key names one Purchase, its tracking another's package.
-    const conflicting = await retain(
-      "exact-conflicting",
-      "Your order SYN-4002 has shipped",
-      "Order #SYN-4002 is on its way via UPS. Tracking number: 1Z999AA10123456784",
-    );
-    const { owner } = await admit(party, [tracked, conflicting]);
+  it.each(["claim", "sender routing"] as const)(
+    "links a tracked notice by its sender's exact order key through %s and leaves conflicting evidence to the coordinator",
+    async (entry) => {
+      const { party, order, retain } = await world();
+      const target = await order("#syn-4001");
+      const other = await order("SYN-4002");
+      const tracked = await retain(
+        "exact-tracked",
+        "Your order SYN-4001 has shipped",
+        "Order #SYN-4001 is on its way via UPS. Tracking number: 1Z999AA10123456784",
+      );
+      // Its order key names one Purchase, its tracking another's package.
+      const conflicting = await retain(
+        "exact-conflicting",
+        "Your order SYN-4002 has shipped",
+        "Order #SYN-4002 is on its way via UPS. Tracking number: 1Z999AA10123456784",
+      );
+      let preflight = null;
+      if (entry === "sender routing") {
+        const { owner: routedRun } = await admit(party, [tracked]);
+        const eventId = crypto.randomUUID();
+        await getDb(ctx.db)
+          .update(run)
+          .set({ dispatchEventId: eventId })
+          .where(eq(run.id, routedRun.id));
+        const routedEmail = await emailOf(tracked);
+        await getDb(ctx.db)
+          .insert(emailClassificationObservation)
+          .values({
+            emailId: routedEmail.id,
+            checksum: tracked.rawChecksum,
+            classification: "related",
+            stage: "rule",
+            application: "applied",
+            publication: {
+              senderTemplate: {
+                family: "a".repeat(64),
+                attachments: [],
+                route: {
+                  kind: "status_notice",
+                  priorEmailIds: Array.from(
+                    { length: 5 },
+                    () => routedEmail.id,
+                  ),
+                  sampled: false,
+                  agreed: null,
+                },
+              },
+            },
+          });
+        const settled = await settleSenderRoutedMailBeforeDispatch(
+          ctx.db,
+          routedRun.id,
+          eventId,
+        );
+        const [closed] = await getDb(ctx.db)
+          .select({
+            status: run.status,
+            coordinatorStartedAt: run.coordinatorStartedAt,
+          })
+          .from(run)
+          .where(eq(run.id, routedRun.id));
+        preflight = { settled, closed };
+      }
+      expect(preflight).toEqual(
+        entry === "sender routing"
+          ? {
+              settled: true,
+              closed: { status: "completed", coordinatorStartedAt: null },
+            }
+          : null,
+      );
+      const { owner } = await admit(
+        party,
+        entry === "claim" ? [tracked, conflicting] : [conflicting],
+      );
 
-    expect(await claimMailImportWork(ctx.db, owner.id)).toMatchObject({
-      kind: "email",
-      email: { messageId: conflicting.messageId },
-    });
-    expect(await linkRows(tracked)).toMatchObject({
-      events: ["shipped"],
-      links: [
-        expect.objectContaining({
-          decision: "linked",
-          proposedBy: "heuristic",
-        }),
-      ],
-      email: { status: "completed" },
-    });
-    expect(
-      await getDb(ctx.db)
-        .select({
-          tracking: shipment.trackingNumber,
-          purchase: shipment.purchaseId,
-        })
-        .from(shipment),
-    ).toEqual([{ tracking: "1Z999AA10123456784", purchase: target.id }]);
-    expect(await linkRows(conflicting)).toMatchObject({
-      links: [],
-      email: { status: "researching" },
-    });
-    expect(other.id).not.toBe(target.id);
-    expect(await emailOf(tracked)).toMatchObject({
-      orderKeys: expect.arrayContaining(["SYN-4001"]),
-      trackingKeys: [{ carrier: "UPS", number: "1Z999AA10123456784" }],
-      mailKeysChecksum: tracked.rawChecksum,
-    });
-  });
+      expect(await claimMailImportWork(ctx.db, owner.id)).toMatchObject({
+        kind: "email",
+        email: { messageId: conflicting.messageId },
+      });
+      expect(await linkRows(tracked)).toMatchObject({
+        events: ["shipped"],
+        links: [
+          expect.objectContaining({
+            decision: "linked",
+            proposedBy: "heuristic",
+          }),
+        ],
+        email: { status: "completed" },
+      });
+      expect(
+        await getDb(ctx.db)
+          .select({
+            tracking: shipment.trackingNumber,
+            purchase: shipment.purchaseId,
+          })
+          .from(shipment),
+      ).toEqual([{ tracking: "1Z999AA10123456784", purchase: target.id }]);
+      expect(await linkRows(conflicting)).toMatchObject({
+        links: [],
+        email: { status: "researching" },
+      });
+      expect(other.id).not.toBe(target.id);
+      expect(await emailOf(tracked)).toMatchObject({
+        orderKeys: expect.arrayContaining(["SYN-4001"]),
+        trackingKeys: [{ carrier: "UPS", number: "1Z999AA10123456784" }],
+        mailKeysChecksum: tracked.rawChecksum,
+      });
+    },
+  );
 
   // Linking the one order that has a Purchase would complete the Email and
   // drop the other order it names.

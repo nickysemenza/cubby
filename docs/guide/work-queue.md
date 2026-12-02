@@ -69,7 +69,7 @@ you and individual record Work sections retain their own queries and actions.
 ## Standing rules
 
 Work → Standing rules lists the visible account source aliases, Vendor aliases
-and standing mail purchasers. Each entry names the matching descriptor or
+standing mail purchasers, and derived mail sender rules. Each entry names the matching descriptor or
 mail group and shows who set it and when if the audit record retains the
 change. A signed-in household member can remove a rule from its owning
 record. Removing a rule leaves settled records alone and applies to future

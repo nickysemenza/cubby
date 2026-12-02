@@ -12,16 +12,24 @@ import {
   MAILBOX_RELEVANCE_FEATURE,
 } from "~/server/ai/policy/features";
 import * as structured from "~/server/ai/run-feature";
-import { getDb } from "~/server/db/helpers/core";
+import { getDb, withHouseholdWriteDatabase } from "~/server/db/helpers/core";
 import {
   emailClassificationObservation,
   email as emailTable,
+  purchase,
+  runFinding,
 } from "~/server/db/schema";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 
 import { syntheticMailImportRun } from "../../service/gmail/execution.fixtures";
 import { ingestGmailMessages } from "../../service/gmail/ingest";
+import { normalizeMessage } from "./normalize";
 import { recordEmailClassificationObservation } from "./observations";
+import {
+  senderRoutingInput,
+  listSenderTemplateRules,
+  removeSenderTemplateRule,
+} from "./sender-template-routing";
 import type { GmailProvider } from "./types";
 const storage = {
   put: async () => undefined,
@@ -218,6 +226,124 @@ describe("persisted production Gmail decision telemetry", () => {
         id === "first-message" ? "typesafe/jev" : "@cf/cloudflare/clef",
       );
     }
+  });
+  it("uses authenticated sender outcomes, retains mail, and retires disagreeing or removed rules", async () => {
+    const f = await fixture();
+    const normal = vi.fn(async () => "unrelated" as const);
+    let subject = "Synthetic digest";
+    let authenticated = true;
+    let step = 0;
+    const message = (id: string, day: number) => ({
+      id,
+      internalDate: String(Date.UTC(2026, 7, 1 + day)),
+      payload: {
+        mimeType: "text/plain",
+        headers: [
+          { name: "From", value: "Synthetic Sender <digest@example.test>" },
+          { name: "Reply-To", value: "ignored@reply.example.test" },
+          { name: "Subject", value: `${subject} ${day + 1}` },
+          {
+            name: "Received",
+            value: "from source.example.test by mx.google.com with ESMTPS",
+          },
+          {
+            name: "Authentication-Results",
+            value: `mx.google.com; dkim=pass; dmarc=${authenticated ? "pass" : "fail"} header.from=example.test`,
+          },
+        ],
+        body: {
+          data: Buffer.from(`Synthetic bulletin ${day}.
+
+General information
+End of bulletin`).toString("base64url"),
+        },
+      },
+    });
+    const provider = {
+      ...f.provider,
+      getMessage: async (id: string) => message(id, step),
+    };
+    const ingest = async (
+      id: string,
+      triage: Parameters<typeof ingestGmailMessages>[2]["triage"] = normal,
+    ) => {
+      const outcome = await ingestGmailMessages(ctx.db, provider, {
+        ...f.input,
+        messageIds: [id],
+        triage,
+        relevance: async () => ({ classification: "uncertain" }),
+      });
+      step += 1;
+      return outcome;
+    };
+    const identity = async (sampled: boolean) => {
+      for (let attempt = 0; attempt < 1000; attempt += 1) {
+        const id = `synthetic-${step}-${attempt}`;
+        const evidence = await senderRoutingInput(
+          f.party.id,
+          normalizeMessage(f.input.mailboxId, message(id, step)),
+        );
+        if (evidence?.sampled === sampled) return id;
+      }
+      throw new Error("Could not choose a synthetic sample");
+    };
+    for (let i = 0; i < 5; i += 1) await ingest(`training-${i}`);
+    expect(normal).toHaveBeenCalledTimes(5);
+
+    const fast = await identity(false);
+    expect((await ingest(fast)).unrelated).toEqual([fast]);
+    expect(normal).toHaveBeenCalledTimes(5);
+    const [row] = await getDb(ctx.db)
+      .select()
+      .from(emailTable)
+      .where(eq(emailTable.messageId, fast));
+    expect(row).toMatchObject({
+      classification: "unrelated",
+      classificationReason:
+        "Decided from this sender’s last 5 identical outcomes",
+      orderMailId: expect.any(String),
+    });
+    const [rule] = await listSenderTemplateRules(ctx.db, f.party.id);
+    expect(rule).toMatchObject({ count: 5 });
+    const otherMailboxOwner = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic other mailbox owner",
+      kind: "member",
+    });
+    expect(await listSenderTemplateRules(ctx.db, otherMailboxOwner.id)).toEqual(
+      [],
+    );
+
+    authenticated = false;
+    await ingest("failed-authentication");
+    authenticated = true;
+    const comparison = await identity(true);
+    const disagrees = vi.fn(async () => "related" as const);
+    await ingest(comparison, disagrees);
+    expect(disagrees).toHaveBeenCalledOnce();
+    expect(await listSenderTemplateRules(ctx.db, f.party.id)).toEqual([]);
+    expect(await getDb(ctx.db).select().from(runFinding)).toEqual([
+      expect.objectContaining({
+        summary: expect.stringContaining("disagreed"),
+      }),
+    ]);
+    await ingest(await identity(false));
+    expect(normal).toHaveBeenCalledTimes(7);
+    expect(await getDb(ctx.db).select().from(purchase)).toHaveLength(0);
+
+    subject = "Synthetic second digest";
+    for (let i = 0; i < 5; i += 1) await ingest(`second-training-${i}`);
+    const usable = await identity(false);
+    await ingest(usable);
+    const [second] = await listSenderTemplateRules(ctx.db, f.party.id);
+    if (!second) throw new Error("Missing second sender rule");
+    expect(
+      await withHouseholdWriteDatabase(ctx.db, (tx) =>
+        removeSenderTemplateRule(tx, f.party.id, ctx.actor, second),
+      ),
+    ).toBe(true);
+    await ingest(await identity(false));
+    expect(normal).toHaveBeenCalledTimes(13);
+    expect(await listSenderTemplateRules(ctx.db, f.party.id)).toEqual([]);
   });
   it("appends known metadata after historical unknown and deduplicates only exact prompt/model/operation", async () => {
     const f = await fixture();

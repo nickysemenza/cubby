@@ -1,4 +1,5 @@
 import {
+  emailShortcode,
   financialAccountShortcode,
   vendorAccountShortcode,
   vendorShortcode,
@@ -33,9 +34,10 @@ const WORK_QUEUE_TAGS: readonly CacheTag[] = [
 ];
 
 export const standingRuleRef = z.strictObject({
-  entity: z.enum(["financialAccount", "vendor", "vendorAccount"]),
+  entity: z.enum(["financialAccount", "vendor", "vendorAccount", "email"]),
   target: z.union([
     financialAccountShortcode,
+    emailShortcode,
     vendorShortcode,
     vendorAccountShortcode,
   ]),
@@ -56,10 +58,12 @@ export const workQueueContract = defineContract(
     standingRules: query({
       exposure: "internal",
       description:
-        "Standing account identities, Vendor aliases and mail purchasers visible to the member.",
+        "Standing account identities, Vendor aliases, mail purchasers and sender rules visible to the member.",
       input: z.strictObject({}),
       output: z.object({ rules: z.array(standingRule) }),
-      cache: { tags: [["financialAccount"], ["vendor"], ["vendorAccount"]] },
+      cache: {
+        tags: [["financialAccount"], ["vendor"], ["vendorAccount"], ["email"]],
+      },
     }),
     removeStandingRule: mutation({
       exposure: "internal",
@@ -67,7 +71,7 @@ export const workQueueContract = defineContract(
         "Remove a standing answer from its owning record. Future questions use the remaining rules; accepted history stands.",
       input: standingRuleRef,
       output: z.object({ removed: z.boolean() }),
-      invalidates: ["financialAccount", "vendor", "vendorAccountOnly"],
+      invalidates: ["financialAccount", "vendor", "vendorAccountOnly", "email"],
     }),
     status: query({
       exposure: "capability",

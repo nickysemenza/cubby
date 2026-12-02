@@ -54,6 +54,29 @@ export const emailOriginalCapture = z.discriminatedUnion("status", [
 ]);
 export type EmailOriginalCapture = z.infer<typeof emailOriginalCapture>;
 
+export const mailSenderOutcome = z.enum([
+  "unrelated",
+  "status_notice",
+  "order_related",
+]);
+
+const senderTemplateKey = z.string().regex(/^[a-f0-9]{64}$/u);
+export const emailSenderTemplateEvidence = z.object({
+  family: senderTemplateKey,
+  attachments: z.array(z.string()),
+  route: z
+    .object({
+      kind: mailSenderOutcome,
+      priorEmailIds: z.array(emailId).min(5),
+      sampled: z.boolean(),
+      agreed: z.boolean().nullable(),
+    })
+    .optional(),
+});
+export type EmailSenderTemplateEvidence = z.infer<
+  typeof emailSenderTemplateEvidence
+>;
+
 /** Declared logical requests, not answering-model or provider-wire attestations. */
 const emailLogicalInputCapture = z.object({
   version: z.literal("gmail-logical-inputs-v1"),
@@ -62,6 +85,7 @@ const emailLogicalInputCapture = z.object({
 export const emailClassificationPublicationEvidence = z.object({
   originalCapture: emailOriginalCapture.optional(),
   logicalInputCapture: emailLogicalInputCapture.optional(),
+  senderTemplate: emailSenderTemplateEvidence.optional(),
 });
 export type EmailClassificationPublicationEvidence = z.infer<
   typeof emailClassificationPublicationEvidence

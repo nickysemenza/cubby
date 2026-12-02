@@ -6,8 +6,9 @@
  * (`service/mail-import-rule.ts`) are settled first, through `purchase_import.mail_resolve`'s
  * own writer, so the coordinator never spends a turn on them.
  *
- * Rules run inside the claim, not at admission or in the coordinator: the
- * claim is a leased Run operation whose replay returns its recorded result,
+ * Exact links of sender-routed mail can settle before coordinator dispatch.
+ * The claim otherwise runs rules in a leased Run operation whose replay
+ * returns its recorded result,
  * and each rule outcome is its own `purchase_import.mail_resolve` transaction, idempotent by
  * Email and outcome, so an interrupted claim leaves only settled Emails
  * settled and the next claim continues from the roster.
@@ -18,6 +19,7 @@ import {
   parseEntityId,
   parseShortcodeFor,
   runEntityId,
+  type RunId,
   type ShortcodeFor,
   type VendorId,
 } from "@cubby/schemas/identifiers";
@@ -40,6 +42,8 @@ import {
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
+  email as emailTable,
+  emailClassificationObservation,
   purchase as purchaseTable,
   run as runTable,
   runOperation,
@@ -54,7 +58,9 @@ import { readMailAttemptRecovery } from "~/server/domains/purchase-import/repo/m
 import { readMailRunSources } from "~/server/domains/purchase-import/repo/mail-run-membership";
 import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
 import { AppError } from "~/server/errors/app-error";
+import { enterHouseholdGate } from "~/server/kernel/api";
 
+import { loadPurchaseAuditBatch } from "../repo/audit-batch";
 import {
   EXISTING_ORDER_CANDIDATES_MAX,
   readExistingOrderCandidates,
@@ -72,6 +78,10 @@ import {
   type MailProductEvidence,
   type MailRuleCandidate,
 } from "../repo/mail-rule-evidence";
+import {
+  completeSettledMailRun,
+  readMailRunSettlement,
+} from "../repo/mail-run-settlement";
 import { createNoticePurchase } from "../repo/notice-purchase";
 import {
   carrierNotice,
@@ -586,6 +596,7 @@ async function settleByRule(
   source: MailRunSource,
   actor: ActorContext,
   memberSelected: boolean,
+  existingLinksOnly = false,
 ): Promise<
   "settled" | { known: KnownForEmail | null; attemptContext?: string }
 > {
@@ -606,27 +617,30 @@ async function settleByRule(
         orderKeys: keys.orderKeys,
       })
     : [];
-  const existingOrders = proof
-    ? await readExistingOrderCandidates(
-        db,
-        {
-          ledgerPartyId: mail.ledgerPartyId,
-          vendorId: proof.vendor.id,
-          mailboxId: mail.mailboxId,
-          messageId: mail.messageId,
-          threadId: mail.threadId,
-          receivedAt: mail.receivedAt,
-        },
-        { limit: EXISTING_ORDER_CANDIDATES_MAX },
-      )
-    : [];
-  const [newest] = (
-    await readMailImportOutcomes(
-      db,
-      { mailboxId: mail.mailboxId, messageId: mail.messageId, limit: 1 },
-      actor,
-    )
-  ).items;
+  const existingOrders =
+    proof && !existingLinksOnly
+      ? await readExistingOrderCandidates(
+          db,
+          {
+            ledgerPartyId: mail.ledgerPartyId,
+            vendorId: proof.vendor.id,
+            mailboxId: mail.mailboxId,
+            messageId: mail.messageId,
+            threadId: mail.threadId,
+            receivedAt: mail.receivedAt,
+          },
+          { limit: EXISTING_ORDER_CANDIDATES_MAX },
+        )
+      : [];
+  const [newest] = existingLinksOnly
+    ? []
+    : (
+        await readMailImportOutcomes(
+          db,
+          { mailboxId: mail.mailboxId, messageId: mail.messageId, limit: 1 },
+          actor,
+        )
+      ).items;
   const known: Omit<KnownForEmail, "products"> = {
     senderVendor: proof
       ? { id: proof.vendor.shortcode, name: proof.vendor.name }
@@ -655,21 +669,25 @@ async function settleByRule(
       .sort(),
     ...existingOrders.map((candidate) => [candidate.basis, candidate.id]),
   ]);
-  const knownForCoordinator = async (): Promise<KnownForEmail> => ({
-    ...known,
-    products: await readMailProductCandidates(db, {
-      ledgerPartyId: mail.ledgerPartyId,
-      vendorId: proof?.vendor.id ?? null,
-      purchaseIds: candidates
-        .filter(
-          (candidate) =>
-            candidate.ownAccount && candidate.vendorId === proof?.vendor.id,
-        )
-        .slice(0, KNOWN_PURCHASES_MAX)
-        .map((candidate) => candidate.purchaseId),
-      links: content.links,
-    }),
-  });
+  const knownForCoordinator = async (): Promise<KnownForEmail | null> =>
+    existingLinksOnly
+      ? null
+      : {
+          ...known,
+          products: await readMailProductCandidates(db, {
+            ledgerPartyId: mail.ledgerPartyId,
+            vendorId: proof?.vendor.id ?? null,
+            purchaseIds: candidates
+              .filter(
+                (candidate) =>
+                  candidate.ownAccount &&
+                  candidate.vendorId === proof?.vendor.id,
+              )
+              .slice(0, KNOWN_PURCHASES_MAX)
+              .map((candidate) => candidate.purchaseId),
+            links: content.links,
+          }),
+        };
   // A later page or omitted evidence may reverse an apparent lifecycle notice.
   // The coordinator can page the read; a deterministic link cannot assume it.
   // An Email printing more than one recognised order is the coordinator's
@@ -712,6 +730,8 @@ async function settleByRule(
         : null,
     }),
   });
+  if (existingLinksOnly && decision.kind !== "coordinator")
+    return { known: null };
   if (decision.kind === "coordinator") {
     if (
       retainedAttachments === 0 &&
@@ -781,6 +801,78 @@ async function settleByRule(
     throw error;
   }
   return "settled";
+}
+
+/** Existing link writers can finish a sender-routed roster without a coordinator. */
+export async function settleSenderRoutedMailBeforeDispatch(
+  db: Database,
+  runId: RunId,
+  eventId: string,
+): Promise<boolean> {
+  const eligibleRun = and(
+    eq(runTable.id, runId),
+    eq(runTable.purpose, "mail_import"),
+    eq(runTable.status, "running"),
+    eq(runTable.dispatchEventId, eventId),
+    isNull(runTable.coordinatorStartedAt),
+  );
+  const routes = await getDb(db)
+    .select({
+      actorUserId: runTable.actorUserId,
+      emailId: emailTable.id,
+      checksum: emailTable.checksum,
+    })
+    .from(runTable)
+    .innerJoin(emailTable, eq(emailTable.runId, runTable.id))
+    .where(
+      and(
+        eligibleRun,
+        eq(runTable.trigger, "discovery"),
+        notDeleted(emailTable),
+        sql`(SELECT ${emailClassificationObservation.publication} #>> '{senderTemplate,route,sampled}'
+        FROM ${emailClassificationObservation}
+        WHERE ${emailClassificationObservation.emailId} = ${emailTable.id}
+          AND ${emailClassificationObservation.checksum} = ${emailTable.checksum}
+          AND ${emailClassificationObservation.application} = ${"applied"}
+        ORDER BY ${emailClassificationObservation.createdAt} DESC, ${emailClassificationObservation.id} DESC
+        LIMIT 1) = 'false'`,
+      ),
+    );
+  if (!routes[0]) return false;
+  const routed = new Map(routes.map((row) => [row.emailId, row.checksum]));
+  const sources = await readMailRunSources(getDb(db), runId);
+  const actor = buildActorContext(routes[0].actorUserId, "system", { runId });
+  for (const source of sources) {
+    if (
+      source.owned &&
+      source.unchanged &&
+      source.email.status === "researching" &&
+      routed.get(source.email.id) === source.checksum
+    )
+      await settleByRule(db, source, actor, false, true);
+  }
+  return withTransaction(db, async (tx) => {
+    await enterHouseholdGate(databaseForTransaction(tx));
+    const [locked] = await tx
+      .select({ id: runTable.id })
+      .from(runTable)
+      .where(eligibleRun)
+      .for("no key update");
+    if (!locked) return false;
+    const settlement = await readMailRunSettlement(tx, runId);
+    if (
+      !settlement ||
+      settlement.unresolved.length ||
+      settlement.findings.length
+    )
+      return false;
+    if (
+      (await loadPurchaseAuditBatch(databaseForTransaction(tx), runId)).length
+    )
+      return false;
+    await completeSettledMailRun(tx, runId, settlement.outcomes);
+    return true;
+  });
 }
 
 /** The claimed Email's read, or the refusal the coordinator would get reading it. */

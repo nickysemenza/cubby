@@ -31,12 +31,16 @@ import {
   readRetainedMailIdentity,
 } from "~/server/domains/mail/repo/retained-mail";
 import { originalChecksum } from "~/server/domains/purchase-import/repo/gmail/checksum";
-import { normalizeMessage } from "~/server/domains/purchase-import/repo/gmail/normalize";
+import {
+  droppedBodyParts,
+  normalizeMessage,
+} from "~/server/domains/purchase-import/repo/gmail/normalize";
 import { captureGmailOriginal } from "~/server/domains/purchase-import/repo/gmail/original-capture";
 import {
   GmailApiError,
   type GmailProvider,
   type GmailMessage,
+  type GmailMessagePart,
   type GmailNormalizedMessage,
 } from "~/server/domains/purchase-import/repo/gmail/types";
 import { readEmailMailKeys } from "~/server/domains/purchase-import/repo/mail-rule-evidence";
@@ -81,7 +85,15 @@ import {
 } from "../../repo/gmail/persistence";
 import { queueSearchClassification } from "../../repo/gmail/reclassify-state";
 import { readSenderHistory } from "../../repo/gmail/sender-history";
+import {
+  readSenderTemplateRoute,
+  recordSenderTemplateDisagreement,
+  recordSenderTemplateUse,
+  senderRouteReason,
+  senderRoutingInput,
+} from "../../repo/gmail/sender-template-routing";
 import { isGmailAuthorizationFailure } from "../../repo/gmail/tokens";
+import { mailLifecycleEvent } from "../mail-import-rule";
 import {
   extractEmailCandidatePreview,
   type EmailCandidateChoice,
@@ -570,7 +582,7 @@ function recordUnsavedOutcome(
 }
 
 type GmailAcquisitionOutcome =
-  | { kind: "saved"; orderMailId: string }
+  | { kind: "saved"; orderMailId: string; senderRouted?: boolean }
   | { kind: "restored"; orderMailId: string }
   | { kind: "kept"; reason: ReclassifyKeptReason }
   | {
@@ -703,6 +715,90 @@ async function restoreSearchedOriginal(
   );
 }
 
+/** Same residue boundary for the ordinary classifier, shadow checks and a batched caller. */
+async function classifyUncertainGmail(
+  db: Database,
+  input: IngestInput,
+  message: GmailMessage,
+  normalized: GmailNormalizedMessage,
+  checksum: string,
+  triage: MailTriage,
+  shadow: boolean,
+) {
+  const answer =
+    !shadow && !input.reclassify && !input.refreshStage
+      ? await input.classifyUncertain?.({
+          ledgerPartyId: input.ledgerPartyId,
+          mailboxId: input.mailboxId,
+          checksum,
+          message,
+          normalized,
+        })
+      : null;
+  return (
+    answer ??
+    (
+      await routeGmailMessage(
+        message,
+        normalized,
+        triage,
+        undefined,
+        (sender) =>
+          readSenderHistory(db, {
+            ledgerPartyId: input.ledgerPartyId,
+            ...sender,
+          }),
+      )
+    ).decision
+  );
+}
+
+function independentlyClassifiedKind(
+  decision: MailboxClassificationDecision,
+  normalized: GmailNormalizedMessage,
+) {
+  if (decision.classification === "unrelated") return "unrelated";
+  if (decision.classification !== "related") return null;
+  const event = mailLifecycleEvent(
+    normalized.mail.headers.subject ?? null,
+    [normalized.mail.bodyText, normalized.mail.bodyHtml].join("\n"),
+  );
+  return event === "shipped" || event === "delivered"
+    ? "status_notice"
+    : "order_related";
+}
+
+function hasAttachedMessage(part: GmailMessagePart): boolean {
+  return (
+    part.mimeType?.toLowerCase() === "message/rfc822" ||
+    (part.parts ?? []).some(hasAttachedMessage)
+  );
+}
+
+function senderTemplateInput(
+  input: IngestInput,
+  message: GmailMessage,
+  normalized: GmailNormalizedMessage,
+  unchanged: boolean,
+) {
+  if (
+    !input.runId ||
+    input.searchActor ||
+    input.reclassify ||
+    input.refreshStage ||
+    unchanged ||
+    !gmailOriginalComplete(message, normalized) ||
+    (message.payload &&
+      (droppedBodyParts(message.payload) ||
+        hasAttachedMessage(message.payload)))
+  )
+    return null;
+  return senderRoutingInput(
+    ledgerPartyId.parse(input.ledgerPartyId),
+    normalized,
+  );
+}
+
 async function acquireEligible(
   db: Database,
   provider: GmailProvider,
@@ -780,6 +876,19 @@ async function acquireEligible(
         },
       )) ?? { kind: "skipped" }
     );
+  const template = await senderTemplateInput(
+    input,
+    message,
+    normalized,
+    unchanged,
+  );
+  // Only previously unclassified mail is eligible. The ordinary path still
+  // owns reclassification and retained sources with accepted outcomes.
+  const senderMatch =
+    template && !prior?.classification && !prior?.orderMailId && !prior?.runId
+      ? await readSenderTemplateRoute(db, template)
+      : null;
+  const senderRoute = senderMatch?.route ?? null;
   let triageCall: GmailClassificationCall | null = null;
   let relevanceCall: GmailClassificationCall | null = null;
   // Reclassify cannot change the Relevance of a held Email, so it is kept
@@ -830,29 +939,25 @@ async function acquireEligible(
               stage: "rule",
               reason: "Awaiting classification",
             })
-          : async () =>
-              (!input.reclassify && !input.refreshStage
-                ? await input.classifyUncertain?.({
-                    ledgerPartyId: input.ledgerPartyId,
-                    mailboxId: input.mailboxId,
-                    checksum,
+          : () =>
+              senderRoute && !senderRoute.sampled
+                ? Promise.resolve({
+                    classification:
+                      senderRoute.kind === "unrelated"
+                        ? "unrelated"
+                        : "related",
+                    stage: "rule",
+                    reason: senderRouteReason(senderRoute),
+                  })
+                : classifyUncertainGmail(
+                    db,
+                    input,
                     message,
                     normalized,
-                  })
-                : null) ??
-              (
-                await routeGmailMessage(
-                  message,
-                  normalized,
-                  ports.triage,
-                  undefined,
-                  (sender) =>
-                    readSenderHistory(db, {
-                      ledgerPartyId: input.ledgerPartyId,
-                      ...sender,
-                    }),
-                )
-              ).decision,
+                    checksum,
+                    ports.triage,
+                    Boolean(senderRoute?.sampled),
+                  ),
         input.searchActor ||
           (unchanged &&
             !input.refreshStage &&
@@ -883,11 +988,15 @@ async function acquireEligible(
     });
     return { kind: "skipped" };
   }
-  const retain = retainResearchOriginal(
-    decision.classification,
-    normalized,
-    transientAttachments,
-  );
+  const keptBySender =
+    senderRoute?.kind === "unrelated" && !senderRoute.sampled;
+  const retain =
+    keptBySender ||
+    retainResearchOriginal(
+      decision.classification,
+      normalized,
+      transientAttachments,
+    );
   const staged = retain
     ? await stageGmailAttachments(
         db,
@@ -927,13 +1036,46 @@ async function acquireEligible(
       publication,
       async (tx, current, { recordObservation }) => {
         await saveMailboxMetadata(tx, metadata);
+        const saved = await readEmail(tx, identity);
+        let appliedRoute = senderRoute;
+        if (template && senderMatch?.disagreedEmailId && input.runId)
+          await recordSenderTemplateDisagreement(
+            tx,
+            input.runId,
+            template,
+            senderMatch.disagreedEmailId,
+          );
+        if (template && senderRoute && input.runId && saved) {
+          const stillEligible = (await readSenderTemplateRoute(tx, template))
+            ?.route;
+          if (stillEligible?.kind !== senderRoute.kind) {
+            if (!senderRoute.sampled)
+              throw new Error("Sender template eligibility changed; retrying");
+            appliedRoute = null;
+          } else {
+            const compared = senderRoute.sampled
+              ? independentlyClassifiedKind(decision, normalized)
+              : null;
+            appliedRoute = {
+              ...stillEligible,
+              agreed: compared === null ? null : compared === senderRoute.kind,
+            };
+            await recordSenderTemplateUse(
+              tx,
+              input.runId,
+              saved.id,
+              template,
+              appliedRoute,
+            );
+          }
+        }
         const observation = input.searchActor
           ? null
           : await observeClassification(
               tx,
               input,
               identity,
-              await readEmail(tx, identity),
+              saved,
               checksum,
               decision,
               unchanged,
@@ -941,6 +1083,13 @@ async function acquireEligible(
               [triageCall, relevanceCall],
               {
                 originalCapture,
+                ...(template && {
+                  senderTemplate: {
+                    family: template.family,
+                    attachments: template.attachments,
+                    ...(appliedRoute && { route: appliedRoute }),
+                  },
+                }),
                 ...(classification.inputs.length > 0 && {
                   logicalInputCapture: {
                     version: "gmail-logical-inputs-v1",
@@ -1022,7 +1171,7 @@ async function acquireEligible(
           ...recorded,
           checksum,
           classification: decision.classification,
-          status: "pending",
+          status: keptBySender ? "completed" : "pending",
           orderMailId,
         });
         await restoreOrderMailContent(tx, orderMailId);
@@ -1031,7 +1180,12 @@ async function acquireEligible(
           ledgerPartyIds: [ledgerPartyId.parse(identity.ledgerPartyId)],
           orderMailIds: [orderMailId],
         });
-        if (retained) await readEmailMailKeys(tx, retained);
+        if (retained && !keptBySender) await readEmailMailKeys(tx, retained);
+        if (keptBySender) {
+          if (observation)
+            await recordEmailClassificationApplication(tx, observation.id);
+          return { kind: "unrelated" };
+        }
         if (input.searchActor) {
           const saved = await readEmail(tx, identity);
           if (!saved) throw new Error("Search Email was not retained");
@@ -1068,7 +1222,11 @@ async function acquireEligible(
             ],
             { source: "mail-classified" },
           );
-        return { kind: "saved", orderMailId };
+        return {
+          kind: "saved",
+          orderMailId,
+          senderRouted: appliedRoute !== null && !appliedRoute.sampled,
+        };
       },
     )) ?? { kind: "skipped" };
     outcome = { kind: "success", value };
@@ -1288,12 +1446,9 @@ export async function ingestGmailMessages(
         outcome.saved.push(messageId);
         outcome.orderMailIds.push(result.orderMailId);
       } else if (result.kind === "saved") {
-        const preview = await relatedEmailPreview(
-          db,
-          input,
-          messageId,
-          executionPolicy,
-        );
+        const preview = result.senderRouted
+          ? null
+          : await relatedEmailPreview(db, input, messageId, executionPolicy);
         if (
           !(await deferClassificationRefresh(
             db,

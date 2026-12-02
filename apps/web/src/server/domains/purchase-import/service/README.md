@@ -905,3 +905,13 @@ proves execution plumbing, not model quality or speed.
   workerd scripted model; keep them stable.
 - Pi mounts MCP tools from the same compiled catalog the MCP server lists
   (`server/mcp/agent-tool-catalog.ts`); renaming a tool or action changes both.
+
+Sender-template routing uses the mailbox owner, a Gmail-authenticated From
+address, normalized subject shape and body structure. It requires at least five
+independently settled, identical outcomes in 180 days. Forwarding, an unseen
+attachment kind or a member correction leaves the message on the ordinary
+path. The route classifies relevance and kind. The original is retained for an
+unrelated route, and related mail continues into the ordinary evidence writers.
+Normal classification checks a fixed one-in-twenty sample. A disagreement
+disables the rule and leaves a finding. Members can remove the rule in
+Standing rules.
