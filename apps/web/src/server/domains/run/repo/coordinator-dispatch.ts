@@ -17,12 +17,12 @@ import {
 import { notDeleted } from "~/server/db/helpers/predicates";
 import type { RepositoryQueryInput } from "~/server/db/repository-access.boundary";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { RUN_EXECUTE_PASS } from "~/server/domains/run/repo/run-execution";
 import { promotedPassCursorSql } from "~/server/kernel/claim";
 import { passRoutineSql } from "~/server/kernel/pass-timing";
 import { wakeAfterCommit } from "~/server/kernel/wake";
 
 import { runPurposeLifecycle } from "./purpose-lifecycle";
-import { RUN_EXECUTE_PASS } from "./run-execution";
 import { failOperationsForRun } from "./run-operation";
 
 const EVENT_QUEUE = "events";

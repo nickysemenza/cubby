@@ -54,18 +54,18 @@ export async function runCoordinatorPage(
     await claim.fence(db);
     await deliverPurchaseDispatch(event, host);
   }
-  const outcome = await coordinator.work(host.claim);
-  await Promise.all(pending);
   const next = {
     ...cursor,
     events: [],
     ...(drainAdmitted && { drainAdmitted }),
   };
-  const current = await readRun(db, runId);
-  if (
-    current?.status === "paused_auth" &&
-    current.failureCode === "execution_limit"
-  ) {
+  const fundingWait = async (): Promise<PassResult | undefined> => {
+    const current = await readRun(db, runId);
+    if (
+      current?.status !== "paused_auth" ||
+      current.failureCode !== "execution_limit"
+    )
+      return;
     const at = await pendingFundingResumeAt(db, runId);
     if (!at) {
       await (
@@ -79,7 +79,16 @@ export async function runCoordinatorPage(
       availableAt: at,
       waitCause: "funding",
     };
+  };
+  const parked = await fundingWait();
+  if (parked) {
+    await Promise.all(pending);
+    return parked;
   }
+  const outcome = await coordinator.work(host.claim);
+  await Promise.all(pending);
+  const paused = await fundingWait();
+  if (paused) return paused;
   if (outcome.state === "daylight")
     return {
       cursor: { ...cursor, events: [] },
