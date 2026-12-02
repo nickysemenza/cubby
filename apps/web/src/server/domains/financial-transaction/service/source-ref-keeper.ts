@@ -21,11 +21,11 @@ export async function keepTransactionReference(
   const answer = transactionRefKeeper.parse(rawAnswer);
   await householdWrite(db, async (tx) => {
     const current = await loadTransactionRefKeeper(tx, answer, memberPartyId);
-    const key = current.rows[0]?.key;
+    const key = current[0]?.key;
     if (
       !key ||
-      !current.rows.every((row) => row.accessible) ||
-      current.rows.map((row) => row.id).join() !== answer.claimantIds.join() ||
+      !current.every((row) => row.accessible) ||
+      current.map((row) => row.id).join() !== answer.claimantIds.join() ||
       !answer.claimantIds.includes(answer.keeperId) ||
       !answer.claimantIds.includes(recordId)
     )

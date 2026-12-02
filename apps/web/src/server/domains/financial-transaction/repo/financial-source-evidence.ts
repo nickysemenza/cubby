@@ -837,22 +837,23 @@ export const transactionRefClaimants = (source: SQL, value: SQL) => sql`
         WHERE o.source = a.source AND o.value = a.value AND o."observationId" IS NOT NULL
       )`;
 
-export function loadTransactionRefKeeper(
+export async function loadTransactionRefKeeper(
   tx: RepositoryQueryInput,
   answer: z.output<typeof transactionRefKeeper>,
   memberPartyId: string | null,
-) {
-  return repositoryQueries(tx).execute<{
+): Promise<{ id: string; accessible: boolean; key: string }[]> {
+  const { rows } = await repositoryQueries(tx).execute<{
     id: string;
     accessible: boolean;
     key: string;
   }>(sql`
-      SELECT c.id, account."ledgerPartyId" = ${memberPartyId}::uuid AS accessible,
+      SELECT c.id, (account."ledgerPartyId" = ${memberPartyId}::uuid) IS TRUE AS accessible,
         ${transactionRefScope(sql`(${answer.source}::text)`, sql`(${answer.value}::text)`)} AS key
       FROM (${transactionRefClaimants(sql`${answer.source}`, sql`${answer.value}`)}) c
       JOIN "FinancialTransaction" ft ON ft.id = c.id
       LEFT JOIN "FinancialAccount" account ON account.id = ft."accountId" AND ${notDeleted("account")}
       ORDER BY c.id`);
+  return rows;
 }
 
 export async function retireTransactionRefClaims(
