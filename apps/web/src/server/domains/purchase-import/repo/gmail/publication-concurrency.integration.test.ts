@@ -245,7 +245,7 @@ describe("Gmail final publication concurrency", () => {
         expect(f.storage.delete).not.toHaveBeenCalled();
         expect(f.provider.getAttachment).not.toHaveBeenCalled();
         expect(
-          await readPasses(ctx.db, { name: "purchase.dispatch" }).then((rows) =>
+          await readPasses(ctx.db, { name: "run.execute" }).then((rows) =>
             rows.map(({ runId }) => ({ runId })),
           ),
         ).toEqual([{ runId: admitted[0]?.runId }]);

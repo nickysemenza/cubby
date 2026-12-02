@@ -17,7 +17,6 @@ import {
   mailboxDiscoveryPass,
   purchaseDiscoveryPass,
 } from "./purchase-discovery-pass";
-import { purchaseDispatchPass } from "./purchase-dispatch-pass";
 import { retentionPass } from "./retention-pass";
 import { runsReconcilePass } from "./runs/reconcile-pass";
 import { runExecutePass } from "./runs/run-pass";
@@ -28,7 +27,6 @@ const WORKFLOW_PASSES: readonly Pass[] = [
   emailPurchaseDiscoveryPass,
   derivedSnapshotPass,
   drainPass,
-  purchaseDispatchPass,
   retentionPass,
   purchaseDiscoveryPass,
   agentAdmissionPass,

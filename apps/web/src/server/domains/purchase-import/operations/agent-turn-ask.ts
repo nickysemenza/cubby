@@ -115,7 +115,7 @@ export async function runAgentTurn(
       { runId, generation, request },
       {
         runId,
-        pass: { name: "purchase.dispatch", key: runId },
+        pass: { name: "run.execute", key: runId },
         initialOutcome: input.recovery,
       },
     );
@@ -129,12 +129,15 @@ export async function runAgentTurn(
         status: error.response.status,
         headers: error.response.headers,
       });
-    if (error instanceof WorkDeferredError)
+    if (
+      error instanceof WorkDeferredError &&
+      error.reason === "ai_funding_window"
+    )
       return Response.json(
         {
           error: { type: "cubby_admission_refused", message: error.message },
         },
-        { status: error.reason === "ai_funding_window" ? 403 : 429 },
+        { status: 403 },
       );
     throw error;
   }

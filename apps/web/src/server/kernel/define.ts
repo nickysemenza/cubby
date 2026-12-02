@@ -783,7 +783,7 @@ export type PassResult = {
 
 export type Pass = {
   readonly type: "pass";
-  readonly claimLimit?: ClaimLimit;
+  readonly claimLimit?: ClaimLimit & { cursorFlag?: string };
   readonly name: string;
   readonly activeStart?: "restart" | "restart-now";
   readonly restartFloorMs?: number;
@@ -794,7 +794,7 @@ export type Pass = {
   readonly gate?: "queued";
   readonly routinePriority?: true;
   /** Run this page in its own queue slice, outside the explicit drain. */
-  readonly separateFromDrain?: true;
+  readonly separateFromDrain?: true | { cursorFlag: string };
   /** Release work waiting on a failed page in its settlement transaction. */
   afterFailure?(tx: Database, cursor: Json | null): Promise<void>;
   readonly key?: (input: Json) => string;

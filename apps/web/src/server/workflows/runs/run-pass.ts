@@ -58,6 +58,7 @@ import {
   WorkSupersededError,
 } from "~/server/kernel/work-errors";
 
+import { renewRunClaim, runCoordinatorPage } from "./coordinator-page";
 import { withWorkflowExecution } from "./execution";
 import {
   announceMailDiscoveryVacancy,
@@ -67,7 +68,6 @@ import {
   resumeClaimedWorkflowRun,
 } from "./lifecycle";
 
-const HEARTBEAT_MS = 30_000;
 /**
  * A scheduled Sweep behind another rechecks its turn this often; the one ahead
  * wakes it when it finishes, so this only covers one that stops otherwise.
@@ -372,19 +372,31 @@ async function asWait(
 
 export const runExecutePass = definePass({
   name: RUN_EXECUTE_PASS,
+  separateFromDrain: { cursorFlag: "coordinator" },
+  claimLimit: {
+    partition: "household.coordinator-pages",
+    slots: 4,
+    cursorFlag: "coordinator",
+  },
   async afterFailure(tx, raw) {
     const cursor = runPassCursor.safeParse(raw).data;
     if (cursor?.purpose === "sweep")
       await wakeNextScheduledSweep(tx, runEntityId.parse(cursor.runId));
   },
   async run(db, raw, claim) {
+    if (
+      raw &&
+      typeof raw === "object" &&
+      "coordinator" in raw &&
+      raw.coordinator === true
+    ) {
+      const { kernelSliceExpired } = await import("~/server/kernel/runner");
+      if (kernelSliceExpired()) return { cursor: raw, done: false };
+      return runCoordinatorPage(db, raw, claim);
+    }
     const cursor = runPassCursor.parse(raw);
     const runId = runEntityId.parse(cursor.runId);
-    const heartbeat = setInterval(() => {
-      void claim.renew().catch(() => {
-        // SILENT: the next fence or pre-provider check reports lost ownership.
-      });
-    }, HEARTBEAT_MS);
+    const stopRenewing = renewRunClaim(claim);
     const handoff = (result: PassResult) => {
       if (
         cursor.purpose === "sweep" &&
@@ -469,7 +481,7 @@ export const runExecutePass = definePass({
       await reconcileIfLastAttempt(db, runId, failure.kind);
       throw error;
     } finally {
-      clearInterval(heartbeat);
+      stopRenewing();
     }
   },
 });

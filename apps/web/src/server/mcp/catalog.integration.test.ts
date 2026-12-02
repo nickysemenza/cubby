@@ -485,15 +485,14 @@ describe("MCP catalog", () => {
     const principal = { ...context, actorContext };
     const passToken = crypto.randomUUID();
     const { startPass } = await import("~/server/kernel/api");
-    const { purchaseDispatchPass } =
-      await import("~/server/workflows/purchase-dispatch-pass");
-    await startPass(ctx.db, purchaseDispatchPass, {
+    const { runExecutePass } = await import("~/server/workflows/runs/run-pass");
+    await startPass(ctx.db, runExecutePass, {
       key: runId,
       runId,
-      cursor: { runId, events: [] },
+      cursor: { coordinator: true, runId, events: [] },
     });
     await getDb(ctx.db).execute(
-      sql`UPDATE "Pass" SET "claimToken"=${passToken}::uuid, "claimDeadline"=clock_timestamp()+interval '10 minutes' WHERE name='purchase.dispatch' AND key=${runId}`,
+      sql`UPDATE "Pass" SET "claimToken"=${passToken}::uuid, "claimDeadline"=clock_timestamp()+interval '10 minutes' WHERE name='run.execute' AND key=${runId}`,
     );
     const extra = {
       purchaseAgent: { runId, grantId: grant!.id, generation, passToken },

@@ -1,3 +1,4 @@
+import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
@@ -10,8 +11,11 @@ import {
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { findPgError } from "~/server/errors/db-errors";
 import { admitHouseholdGate } from "~/server/kernel/gate";
+import { refusedBeforeSending } from "~/server/kernel/produce-ledger";
+import { WorkDeferredError } from "~/server/kernel/work-errors";
 
 import { runAgentTurn } from "./agent-turn-ask";
+import { TurnBoundaryReached } from "./coordinator-turn-boundary";
 
 describe("agent model turn", () => {
   const ctx = withTestDb();
@@ -56,6 +60,11 @@ describe("agent model turn", () => {
       trigger: "manual",
     });
     const turn = async (generation: string, send: () => Promise<Response>) => {
+      await repositoryQueries(ctx.db).execute(sql`
+        INSERT INTO "Pass" (name,key,"runId","availableAt","waitCause","updatedAt")
+        VALUES ('run.execute',${runId},${runId}::uuid,'infinity',${kernelWaitCause.enum.in_flight},now()-interval '1 minute')
+        ON CONFLICT (name,key) DO UPDATE SET "availableAt"='infinity',"waitCause"=${kernelWaitCause.enum.in_flight},"updatedAt"=now()-interval '1 minute'
+      `);
       const response = await runAgentTurn(
         ctx.db,
         { runId, generation, request: { turn: 1 } },
@@ -70,6 +79,13 @@ describe("agent model turn", () => {
       }>(sql`SELECT DISTINCT a.state, a.attempts, (SELECT count(*)::int FROM "Answer" r WHERE r."inputHash" = a."inputHash") AS answers,
           (SELECT count(*)::int FROM "AskScope" s WHERE s."askId" = a.id AND s."cancelledAt" IS NULL) AS waiters
         FROM "Ask" a WHERE a.input->${"input"}->>${"generation"} = ${generation}`);
+      expect(
+        (
+          await repositoryQueries(ctx.db).execute<{ due: boolean }>(sql`
+        SELECT "availableAt" <= now() AS due FROM "Pass" WHERE name='run.execute' AND key=${runId}
+      `)
+        ).rows,
+      ).toEqual([{ due: true }]);
       return { status: response.status, ask: ask.rows };
     };
     // The provider answered after the request left: the outcome is unknown.
@@ -86,6 +102,20 @@ describe("agent model turn", () => {
       status: 502,
       ask: [{ state: "unknown", attempts: 0, answers: 0, waiters: 2 }],
     });
+    const checkpoint = new TurnBoundaryReached();
+    await expect(
+      runAgentTurn(
+        ctx.db,
+        { runId, generation: "synthetic-checkpoint", request: { turn: 1 } },
+        async () => {
+          throw refusedBeforeSending(checkpoint);
+        },
+        async () => {},
+      ),
+    ).rejects.toBe(checkpoint);
+    expect(await turnState("synthetic-checkpoint")).toEqual([
+      { state: "queued", attempts: 0, token: null, answers: 0 },
+    ]);
     // A definite client error proves no billable completion: a failed attempt.
     expect(
       await turn("synthetic-rejected", () =>
@@ -124,25 +154,47 @@ describe("agent model turn", () => {
     });
   });
 
-  it("publishes a held response once the busy gate admits it, calling the model once", async () => {
+  it("waits to the held send lease and replays its Answer across redelivery without a second model call", async () => {
     const runId = await ensureRun(ctx.db, ctx.actor, {
       purpose: "maintenance",
       trigger: "manual",
     });
     let transmitted = 0;
     let holder: Promise<void> | undefined;
-    const response = await runAgentTurn(
-      ctx.db,
-      { runId, generation: "synthetic-gate", request: { turn: 1 } },
-      async () => {
-        transmitted += 1;
-        ({ holder } = await holdGate());
-        return receivedGatewayResponse(Response.json({ output: "synthetic" }));
-      },
-      async () => {},
-    );
+    const firstSent = Promise.withResolvers<void>();
+    const respond = Promise.withResolvers<void>();
+    const input = { runId, generation: "synthetic-gate", request: { turn: 1 } };
+    const send = async () => {
+      transmitted += 1;
+      firstSent.resolve();
+      await respond.promise;
+      ({ holder } = await holdGate());
+      return receivedGatewayResponse(Response.json({ output: "synthetic" }));
+    };
+    const fence = async () => {};
+    const first = runAgentTurn(ctx.db, input, send, fence);
+    await firstSent.promise;
+    try {
+      const lease = await repositoryQueries(ctx.db).execute<{
+        deadline: number;
+      }>(sql`
+        SELECT extract(epoch from "claimDeadline")::float8 * 1000 AS deadline
+        FROM "Ask" WHERE input->${"input"}->>${"generation"} = ${input.generation}
+      `);
+      await expect(runAgentTurn(ctx.db, input, send, fence)).rejects.toSatisfy(
+        (error: unknown) =>
+          error instanceof WorkDeferredError &&
+          error.reason === "provider_capacity" &&
+          error.until.getTime() >= Math.floor(lease.rows[0]!.deadline),
+      );
+      expect(transmitted).toBe(1);
+    } finally {
+      respond.resolve();
+    }
+    expect((await first).status).toBe(200);
     await holder;
-    expect(response.status).toBe(200);
+    const replay = await runAgentTurn(ctx.db, input, send, fence);
+    expect(await replay.json()).toEqual({ output: "synthetic" });
     expect(transmitted).toBe(1);
     expect(await turnState("synthetic-gate")).toEqual([
       { state: "answered", attempts: 0, token: null, answers: 1 },

@@ -86,8 +86,7 @@ starts before the queued census begins share that census. An active
 | Pass                         | Key         | Checkpoint and outcome owner                                                                                                                                                                                                                                              |
 | ---------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `household.drain`            | `default`   | One authenticated explicit drain receipt and its progress. The claim owns the quiet-hours exception across runnable slices.                                                                                                                                               |
-| `run.execute`                | Run id      | Step-ledger, AI-work and mailbox-discovery Runs; the cursor names the generation and frozen provider page; `RunStep` and Run progress keep committed outcomes                                                                                                             |
-| `purchase.dispatch`          | Run id      | Queued agent events and hosted model Asks; the Durable Object keeps its Pi transcript and alarms                                                                                                                                                                          |
+| `run.execute`                | Run id      | Coordinator, step-ledger, AI-work and mailbox-discovery Runs; the cursor names the generation and frozen provider page; `RunStep` and Run progress keep committed outcomes                                                                                                |
 | `derived.snapshot`           | `default`   | One ordered snapshot cursor: target, last UUID, page attempts and aggregate progress                                                                                                                                                                                      |
 | `runs.reconcile`             | `default`   | Projects exhausted Run Passes and stopped dispatch execution onto Run status; checks due Runs during daylight and on explicit recovery                                                                                                                                    |
 | `purchase.discovery`         | `default`   | Email UUID pages for sender learning and retained mail, Shipment UUID pages for late linking. A budget stop checkpoints completed and skipped admission work. Skipped Emails appear in the page’s Pass error, are reported to Sentry, and are retried by the next census. |
@@ -125,7 +124,7 @@ household slot and hosts its funded classification Ask. Both follow routine quie
 ## Waits and limits
 
 A finished Run (completed, failed or stopped for review) retires its hosted
-Asks and its `run.execute` and `purchase.dispatch` Passes: a member's
+Asks and its `run.execute` Pass: a member's
 cancellation in its transaction, and `runs.reconcile` for every other finished
 Run, leaving live claims to stop on their own. It keeps its Run summary and
 other Passes, and shared scope Asks. A surviving Ask keeps its Run attribution
@@ -186,7 +185,15 @@ A mailbox-discovery Run that finds no free slot pauses as `mail_discovery_queued
 
 Vacancies wake eligible live waiters immediately in queue order and bump their wake versions, so a page still parking cannot overwrite the wake. A yield or authorization pause announces under the mailbox admission lock in the transaction that frees the slot. Completion, cancellation and exhausted-Run reconciliation hold the household gate first, so they record an immediate admission-release Pass in their transaction and use an after-commit fast announcement. A funding pause records that release before committing, independently of its frozen execution deadline. The release Pass belongs to the notification rather than the source Run, so funding, stopping and retirement cannot cancel or delay it. A failed fast announcement is reported while the committed release retries through the kernel; a crash after commit also leaves it durable. The release finishes after announcing and has no idle recheck. Waiters check and park under the same admission lock. Their bounded deadline also covers an unannounced queued-owner Pass ending or a failed delivery beyond the release's attempt budget. No recovery spends an attempt on the waiting Run, changes its funding or replays an unknown paid request.
 
-`purchase.dispatch` uses the `household.agent-turns` ClaimLimit partition with six slots. Its live Pass holds one slot across a coordinator turn, its tools and its hosted model Asks. A hosted Ask borrows that live Pass's slot; independent Asks acquire their own slot in the same partition. At most six live turns run household-wide. The mail agent's Durable Object retains its alarms.
+The coordinator advances under a fenced `run.execute` claim. Pi's scheduler
+notification ends the slice when it parks or finishes. A page allows new model
+sends for two minutes from claim entry, including startup, then parks at the next
+unsent turn. The continuation spends no Ask attempt. A turn already in flight finishes
+under its original claim. Four coordinator pages can hold claims at once.
+A parked page releases its claim and can wake at the named deadline, including
+the held lease of a model Ask or the next funding window. A funding pause
+without a retained deadline checks for a window already open before parking.
+The Durable Object keeps its transcript and lifecycle alarms.
 
 ## Image processing
 

@@ -130,10 +130,10 @@ export class AskRejectedError extends AskExhaustedError {
 const IN_FLIGHT_WAIT_MS = 15_000;
 const RENEW_EVERY_MS = 20_000;
 
-const inFlight = (message: string) =>
+const inFlight = (message: string, after = 0) =>
   new WorkDeferredError(
     message,
-    new Date(Date.now() + IN_FLIGHT_WAIT_MS),
+    new Date(Math.max(Date.now() + IN_FLIGHT_WAIT_MS, after)),
     "provider_capacity",
   );
 
@@ -191,6 +191,7 @@ type AskRow = {
   lapsed: boolean;
   cancelled: boolean;
   availableAt: string;
+  claimDeadline: string | null;
   waitCause: string | null;
   lastError: string | null;
 };
@@ -241,6 +242,7 @@ async function ensureAsk(
       ${JSON.stringify(envelope)}::jsonb, ${kind.maxAttempts},${kind.produce || kind.queuedExternally ? null : "external"}, ${kind.hosted ?? false}, ${waiters.initialOutcome === "unknown" ? ASK.unknown : ASK.queued})
     ON CONFLICT ("inputHash") DO UPDATE SET "updatedAt" = now()
     RETURNING id, state, attempts, "maxAttempts", "waitCause", "lastError", ${isoText(sql`"availableAt"`)} AS "availableAt",
+      ${isoText(sql`"claimDeadline"`)} AS "claimDeadline",
       (state = ${ASK.sent} AND "claimDeadline" <= now()) AS lapsed,
       "cancelledAt" IS NOT NULL AS cancelled`);
   const row = result.rows[0]!;
@@ -698,7 +700,7 @@ async function settleSent(
         await q.execute(sql`
           UPDATE "Ask" SET attempts = GREATEST(attempts, "maxAttempts")
           WHERE id = ${ask.id}::uuid AND state = ${ASK.queued}`);
-      if (
+      const dirtied =
         (stale || final) &&
         (
           await markDirty(q, registry, {
@@ -707,8 +709,8 @@ async function settleSent(
             reason: stale ? "ask-stale-input" : "ask-rejected",
             routine: false,
           })
-        ).count
-      )
+        ).count;
+      if ((await wakeWaitingPasses(q, ask.id)) || dirtied)
         await wakeAfterCommit(tx);
       return;
     }
@@ -842,6 +844,7 @@ async function executeClaimedCalls(
       if (claim.kind === "busy")
         throw inFlight(
           "Another request holds this answer's call; no duplicate call was placed.",
+          entry.kind.hosted ? Date.now() + CLAIM_LEASE_MS : 0,
         );
       ready.push({ index, cacheToken: claim.token, route });
     } catch (error) {
@@ -1072,6 +1075,7 @@ export async function withAsk<I, O>(
     if (row.state === "sent")
       throw inFlight(
         "Another worker is placing this call; no duplicate call was placed.",
+        kind.hosted && row.claimDeadline ? Date.parse(row.claimDeadline) : 0,
       );
     const rejection =
       row.attempts >= row.maxAttempts && !kind.hosted
@@ -1097,6 +1101,14 @@ export async function withAsk<I, O>(
         new Date(row.availableAt) > new Date()
           ? `The ${kind.feature} call waits until ${row.availableAt}${row.waitCause ? ` for ${row.waitCause}` : " before its next try"}; no call was placed.`
           : `Another request holds this ask${kind.claimLimit ? " or its claim partition is full" : ""}; no duplicate call was placed.`,
+        kind.hosted
+          ? Math.max(
+              row.claimDeadline
+                ? Date.parse(row.claimDeadline)
+                : Date.now() + CLAIM_LEASE_MS,
+              Date.parse(row.availableAt) || 0,
+            )
+          : 0,
       );
     claimed = held;
     // Another caller's failed try may have retired the waiters this call
@@ -1108,7 +1120,7 @@ export async function withAsk<I, O>(
     // and its waiter, which the runner claims; a failure before this call's
     // own claim leaves it to the runner.
     if (runnerOwned(untyped, options)) await wakeAfterCommit(db);
-    if (kind.hosted && row)
+    if (kind.hosted && row && !(error instanceof WorkDeferredError))
       await retireHostedWaiters(q, [{ id: row.id, token: null }])
         // SILENT: a Run that finishes retires its hosted Asks; the caller's error wins.
         .catch(() => undefined);

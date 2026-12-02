@@ -289,11 +289,27 @@ export class PurchaseImportRunAgent
    * until this is false. Call only once the agent has started (pi is open).
    */
   async working(): Promise<boolean> {
-    return (await this.wake()).active;
+    return (await this.harness.pi()).wake().active;
   }
 
-  async wake(): Promise<{ active: boolean; at?: number }> {
-    return (await this.harness.pi()).wake();
+  private wakeChanged = Promise.withResolvers<void>();
+
+  /** Wait for the SDK to park or finish, driven by its scheduler notification. */
+  async waitUntilParked(signal: AbortSignal) {
+    const interrupted = Promise.withResolvers<void>();
+    const stop = () => interrupted.resolve();
+    signal.addEventListener("abort", stop, { once: true });
+    try {
+      while (!signal.aborted) {
+        const changed = this.wakeChanged.promise;
+        const wake = (await this.harness.pi()).wake();
+        if (!wake.active) return wake;
+        await Promise.race([changed, interrupted.promise]);
+      }
+      return null;
+    } finally {
+      signal.removeEventListener("abort", stop);
+    }
   }
 
   /** External retirement waits for the terminating tool; cold disposal must not reopen pi. */
@@ -358,7 +374,7 @@ export class PurchaseImportRunAgent
     this.piModels = models;
     const identity = this.identity();
     for (const provider of cubbyAgentProviders({
-      modelTurn: (request, send) => {
+      modelTurn: (request, send, signal) => {
         if (!this.requestGeneration)
           throw new Error("Model request has no durable submission generation");
         return this.agentEnv.modelTurn(
@@ -368,6 +384,7 @@ export class PurchaseImportRunAgent
             ...(this.requestOutcomeUnknown && { recovery: "unknown" as const }),
           },
           send,
+          signal,
         );
       },
       fundingFallback: true,
@@ -433,7 +450,11 @@ export class PurchaseImportRunAgent
         onReport: (error) => this.report(error),
         // agents ≥0.32 / pi-durable ≥1.4: pass onWake so sleeps hibernate the DO
         // instead of retaining in-memory timers.
-        onWake,
+        onWake: (wake) => {
+          this.wakeChanged.resolve();
+          this.wakeChanged = Promise.withResolvers<void>();
+          onWake(wake);
+        },
       },
       open,
     );

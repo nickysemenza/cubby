@@ -83,6 +83,32 @@ it("waits for shared admission without returning a provider failure or spending 
   expect(attempts).toBe(2);
 });
 
+it("forwards a member's abort to the active egress fetch", async () => {
+  const controller = new AbortController();
+  const received = Promise.withResolvers<void>();
+  const request = { ...syntheticRequest(), signal: controller.signal };
+  const pending = coordinatedGatewayRequest(
+    {
+      fetch: async (wire) => {
+        const response = Promise.withResolvers<Response>();
+        wire.signal.addEventListener(
+          "abort",
+          () => response.reject(wire.signal.reason),
+          { once: true },
+        );
+        received.resolve();
+        return response.promise;
+      },
+    },
+    "openai",
+    request,
+    controls,
+  );
+  await received.promise;
+  controller.abort();
+  await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+});
+
 it("reports a typed deferral when the cooldown exceeds the admission deadline", async () => {
   const request = syntheticRequest();
   await expect(

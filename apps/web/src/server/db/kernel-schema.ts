@@ -283,6 +283,11 @@ export const askScope = pgTable(
     }),
     index("AskScope_scope_idx").on(table.scopeKind, table.scopeKey),
     index("AskScope_run_idx").on(table.runId),
+    check(
+      "AskScope_retired_pass_check",
+      // oxlint-disable-next-line cubby/no-raw-enum-literal-in-sql -- DDL uses the stored waiter discriminator.
+      sql`${table.scopeKind} <> 'pass' OR NOT starts_with(${table.scopeKey}, 'purchase.dispatch:')`,
+    ),
   ],
 );
 
@@ -524,7 +529,7 @@ export const kernelPass = pgTable(
     check("Pass_waitCause_check", waitCauseCheck(table.waitCause)),
     check(
       "Pass_retired_name_check",
-      sql`${table.name} NOT IN ('version.sweep', 'drift.reclassify')`,
+      sql`${table.name} NOT IN ('version.sweep', 'drift.reclassify', 'purchase.dispatch')`,
     ),
   ],
 );

@@ -34,7 +34,7 @@ import {
   type ClaimedPass,
   type ClaimTarget,
 } from "./claim";
-import { inExplicitDrain, touchDrainWork, withPassPage } from "./context";
+import { touchDrainWork, withPassPage } from "./context";
 import type { Claim, Json, Pass, PassResult } from "./define";
 import { enterHouseholdGate, type WriteMode } from "./gate";
 import type { KernelRegistry } from "./registry";
@@ -344,12 +344,7 @@ export async function runOnePass(
 ): Promise<boolean> {
   return withTrace("kernel.pass.page", (span) =>
     withDatabaseRequestMetrics(span, async () => {
-      const claimed = await claimPass(
-        db,
-        [...registry.passes.values()].filter(
-          (pass) => !inExplicitDrain() || !pass.separateFromDrain,
-        ),
-      );
+      const claimed = await claimPass(db, [...registry.passes.values()]);
       span.setAttribute("kernel.pass.claimed", claimed !== null);
       if (!claimed) return false;
       span.setAttribute("kernel.pass.name", claimed.name);

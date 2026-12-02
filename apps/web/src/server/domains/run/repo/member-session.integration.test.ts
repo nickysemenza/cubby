@@ -40,7 +40,7 @@ describe("Member session assignments", () => {
       throw new Error("Missing synthetic cohort");
     const passToken = crypto.randomUUID();
     await getDb(ctx.db).execute(
-      sql`UPDATE "Pass" SET "claimToken"=${passToken}::uuid, "claimDeadline"=now()+interval '5 minutes' WHERE name='purchase.dispatch' AND key=${parent.id}`,
+      sql`UPDATE "Pass" SET "claimToken"=${passToken}::uuid, "claimDeadline"=now()+interval '5 minutes' WHERE name='run.execute' AND key=${parent.id}`,
     );
     const auth = requireActor(
       createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),

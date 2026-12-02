@@ -22,7 +22,7 @@ or recovery can resume that checkpoint at 07:00 Pacific.
 Idle nights need no database wake. Funding resets, provider deadlines and live claims
 have explicit deadlines. A condition only its writer can change parks until that writer
 acts. External configuration also gets a daytime check. Queue recovery and empty
-deliveries each have four retries. Background deliveries share eight invocation slots
+deliveries each have four retries. Background deliveries share six invocation slots
 and queue for household writes. Member writes retain priority and paid grants stay
 with the Run that received them.
 

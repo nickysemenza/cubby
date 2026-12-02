@@ -4,7 +4,7 @@ import { emailImportOut } from "@cubby/schemas/email-actions";
 import { importRunAgentManifest } from "@cubby/schemas/import-run-agent";
 import { CHAT_TIER_MODELS } from "@cubby/shared/ai/models";
 import { sha256Hex } from "@cubby/shared/sha256";
-import { eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, isNotNull } from "drizzle-orm";
 
 import * as schema from "~/server/db/schema";
 import { minorToDollarsSql } from "~/server/db/computed/money";
@@ -307,6 +307,34 @@ test("imports saved order mail from its Email page and follows the live Run to t
     page.getByRole("region", { name: "Work", exact: true }),
   ).toContainText("passes");
   await expect.poll(async () => agent.emitted()).toContain("mail-read");
+  const activeRun = await runByShortcode(runShortcode);
+  await expect
+    .poll(() =>
+      db
+        .select({ partition: schema.ask.claimPartition })
+        .from(schema.ask)
+        .innerJoin(schema.askScope, eq(schema.ask.id, schema.askScope.askId))
+        .where(
+          and(
+            eq(schema.askScope.runId, activeRun.id),
+            eq(schema.askScope.scopeKind, "run"),
+            eq(schema.ask.feature, "purchase.agent-turn"),
+            isNotNull(schema.ask.claimToken),
+          ),
+        ),
+    )
+    .toEqual([{ partition: null }]);
+  expect(
+    await db
+      .select({ partition: schema.kernelPass.claimPartition })
+      .from(schema.kernelPass)
+      .where(
+        and(
+          eq(schema.kernelPass.runId, activeRun.id),
+          eq(schema.kernelPass.name, "run.execute"),
+        ),
+      ),
+  ).toEqual([{ partition: "household.coordinator-pages" }]);
   expect((await vendorPurchases(seed.vendor.id)).purchases).toEqual([]);
   await agent.release("original-read");
   await expect

@@ -38,6 +38,7 @@ import {
 import type {
   DispatchInput,
   PurchaseAgentEnvironment,
+  CoordinatorPage,
   PurchaseCoordinatorClaim,
   PurchaseImportRunAgentRpc,
 } from "~/server/domains/purchase-agent/service/environment";
@@ -53,6 +54,7 @@ import {
 } from "~/server/http/maintenance";
 import { withScopeWorkClass } from "~/server/kernel/context";
 import { refusedBeforeSending } from "~/server/kernel/produce-ledger";
+import { WorkDeferredError } from "~/server/kernel/work-errors";
 import { withInvocationTrace } from "~/server/observability/tracing";
 import { workerSentryOptions } from "~/server/observability/worker-sentry";
 import { testDurationOverrideMs } from "~/server/testing/test-duration-override";
@@ -65,7 +67,11 @@ import {
   fenceDispatch,
   agentModelTurn,
 } from "./agent-services";
-class QuietTurn extends Error {}
+import {
+  CoordinatorTurnBoundary,
+  TurnBoundaryReached,
+} from "./coordinator-turn-boundary";
+
 type HostContext = { waitUntil(promise: Promise<unknown>): void };
 const retirementLog = createLogger("purchase-agent.retirement");
 
@@ -79,8 +85,8 @@ function purchaseAgentEnvironment(
   runId: string,
   fence: () => Promise<void>,
   claimToken: () => string | undefined,
-  beforeTurn: () => Promise<void>,
-  quietTurn: () => boolean,
+  beforeTurn: (signal: AbortSignal, until?: Date) => Promise<void>,
+  shouldYield: () => boolean,
 ): PurchaseAgentEnvironment {
   // SAFETY: the workerd harness adds this service binding to the Worker; it
   // is deliberately absent from cloudflare.config.ts, so production never has it.
@@ -96,9 +102,10 @@ function purchaseAgentEnvironment(
     CUBBY_PURCHASE_AGENT_READ_CODE?: string;
   };
   return {
-    modelTurn: async (request, send) => {
+    modelTurn: async (request, send, signal) => {
       for (;;) {
-        await beforeTurn();
+        await beforeTurn(signal);
+        signal.throwIfAborted();
         try {
           return await agentModelTurn(
             env,
@@ -106,13 +113,22 @@ function purchaseAgentEnvironment(
             runId,
             request,
             async () => {
-              if (quietTurn()) throw refusedBeforeSending(new QuietTurn());
+              if (shouldYield())
+                throw refusedBeforeSending(new TurnBoundaryReached());
               return send();
             },
             fence,
           );
         } catch (error) {
-          if (!(error instanceof QuietTurn)) throw error;
+          if (error instanceof TurnBoundaryReached) continue;
+          if (
+            error instanceof WorkDeferredError &&
+            error.reason === "provider_capacity"
+          ) {
+            await beforeTurn(signal, error.until);
+          } else {
+            throw error;
+          }
         }
       }
     },
@@ -221,9 +237,7 @@ class PurchaseImportRunAgentHost
   private readonly admitted = new Set<Promise<unknown>>();
   private claimToken: string | undefined;
   private drainAdmitted: true | undefined;
-  // The Pass owns the durable morning deadline. A warm Pi continues its pending
-  // request only under the replacement claim; a cold Pi recovers its submission.
-  private daylightTurn?: () => void;
+  private readonly turns = new CoordinatorTurnBoundary();
   private isCohort() {
     return (
       this.ctx.id.name === importRunAgentIdentity(this.runId(), "agent_work")
@@ -232,13 +246,6 @@ class PurchaseImportRunAgentHost
   private quietTurn() {
     return !this.drainAdmitted && this.isCohort() && !!quietHoursEnd();
   }
-  private async beforeTurn() {
-    if (this.quietTurn())
-      await new Promise<void>((resume) => {
-        this.daylightTurn = resume;
-      });
-  }
-
   private async executionFence(): Promise<void> {
     if (!this.claimToken) throw new Error("Coordinator has no Pass claim");
     await fenceDispatch(this.env, this.ctx, this.runId(), this.claimToken);
@@ -315,8 +322,9 @@ class PurchaseImportRunAgentHost
             this.runId(),
             () => this.executionFence(),
             () => this.claimToken,
-            () => this.beforeTurn(),
-            () => this.quietTurn(),
+            (signal, until) =>
+              this.turns.beforeTurn(signal, this.quietTurn(), until),
+            () => this.quietTurn() || this.turns.checkpointRequested,
           ),
         );
       })
@@ -501,7 +509,7 @@ class PurchaseImportRunAgentHost
       return;
     }
     if (await this.fenced()) return;
-    // Lifecycle alarms remain durable; loading or resuming Pi requires a Pass slot.
+    // Lifecycle alarms remain durable; loading or resuming Pi requires a Run Pass claim.
     await wakeWaitingDispatch(this.env, this.ctx, this.runId());
   }
 
@@ -520,6 +528,7 @@ class PurchaseImportRunAgentHost
             await this.ctx.storage.put("cubby_admitted", claim.token);
             this.claimToken = claim.token;
             this.drainAdmitted = claim.drainAdmitted;
+            this.turns.stopSendingAt(claim.sendBefore);
             return work();
           },
         ),
@@ -527,69 +536,93 @@ class PurchaseImportRunAgentHost
     );
   }
 
-  async work(
-    claim: PurchaseCoordinatorClaim,
-  ): ReturnType<PurchaseImportRunAgentRpc["work"]> {
+  async work(claim: PurchaseCoordinatorClaim): Promise<CoordinatorPage> {
     assertNotInMaintenance(this.env);
-    return this.runUnderClaim(
+    return this.runUnderClaim<CoordinatorPage>(
       claim,
       async () => {
-        if (this.daylightTurn) {
-          if (this.quietTurn()) return "quiet_hours" as const;
-          this.daylightTurn();
-          this.daylightTurn = undefined;
+        const parked = this.turns.parked;
+        if (parked?.state === "waiting" && parked.at > Date.now()) {
+          await this.clearAdmission(claim.token, parked.at);
+          return parked;
         }
-        const agent = await this.loaded();
-        await agent.__unsafe_ensureInitialized();
-        if (await this.ctx.storage.get(ABORT_PENDING)) {
-          await withScopeWorkClass(false, () =>
-            agent.fetch(
-              new Request("https://cubby.internal/abort", { method: "POST" }),
-            ),
-          );
-          await this.ctx.storage.delete(ABORT_PENDING);
+        if (parked && this.quietTurn()) {
+          await this.clearAdmission(claim.token);
+          return { state: "daylight" };
         }
-        const prompts = await this.ctx.storage.list<string>({
-          prefix: PROMPT_PREFIX,
-        });
-        for (const [key, body] of prompts) {
-          await this.executionFence();
-          const response = await withScopeWorkClass(false, () =>
-            agent.fetch(
-              new Request("https://cubby.internal/", {
-                method: "POST",
-                headers: {
-                  "content-type": "application/json",
-                  "x-cubby-operation": key.slice(PROMPT_PREFIX.length),
-                },
-                body: JSON.stringify({ body }),
-              }),
-            ),
-          );
-          if (!response.ok)
-            throw new Error(
-              `Coordinator refused durable prompt (${response.status}): ${await response.text()}`,
+        const page = this.turns.startPage();
+        try {
+          this.turns.resume();
+          const agent = await this.loaded();
+          await agent.__unsafe_ensureInitialized();
+          if (await this.ctx.storage.get(ABORT_PENDING)) {
+            await withScopeWorkClass(false, () =>
+              agent.fetch(
+                new Request("https://cubby.internal/abort", { method: "POST" }),
+              ),
             );
-          await this.ctx.storage.delete(key);
+            await this.ctx.storage.delete(ABORT_PENDING);
+          }
+          const prompts = await this.ctx.storage.list<string>({
+            prefix: PROMPT_PREFIX,
+          });
+          for (const [key, body] of prompts) {
+            await this.executionFence();
+            const response = await withScopeWorkClass(false, () =>
+              agent.fetch(
+                new Request("https://cubby.internal/", {
+                  method: "POST",
+                  headers: {
+                    "content-type": "application/json",
+                    "x-cubby-operation": key.slice(PROMPT_PREFIX.length),
+                  },
+                  body: JSON.stringify({ body }),
+                }),
+              ),
+            );
+            if (!response.ok)
+              throw new Error(
+                `Coordinator refused durable prompt (${response.status}): ${await response.text()}`,
+              );
+            await this.ctx.storage.delete(key);
+          }
+          await agent.alarm();
+          // Expiry asks the next unsent model turn to park. A send already in
+          // progress keeps its claim and AbortSignal until the provider settles.
+          const wake = this.turns.parked
+            ? null
+            : await agent.waitUntilParked(page.signal);
+          const paused = this.turns.parked;
+          if (paused) {
+            await this.clearAdmission(
+              claim.token,
+              paused.state === "waiting" ? paused.at : undefined,
+            );
+            return paused;
+          }
+          await this.clearAdmission(claim.token, wake?.at);
+          if (wake?.at !== undefined) return { state: "waiting", at: wake.at };
+          return { state: "idle" };
+        } finally {
+          this.turns.finishPage(page);
         }
-        await agent.alarm();
-        const wake = await agent.wake();
-        if (wake.active) return true;
-        await this.clearAdmission(claim.token);
-        this.claimToken = undefined;
-        // The dispatch Pass owns this deadline, including recovery after claim expiry.
-        if (wake.at !== undefined) await this.ctx.storage.deleteAlarm();
-        return wake.at === undefined ? false : { availableAt: wake.at };
       },
-      false,
+      { state: "idle" },
     );
   }
 
-  private async clearAdmission(token: string) {
+  private async clearAdmission(token: string, resumeAt?: number) {
     await this.ctx.storage.transaction(async (tx) => {
-      if ((await tx.get("cubby_admitted")) === token)
-        await tx.delete("cubby_admitted");
+      if ((await tx.get("cubby_admitted")) !== token) return;
+      await tx.delete("cubby_admitted");
+      // The Pass publishes the named wake. Its outstanding claim also keeps
+      // recovery due if the Worker dies before settlement.
+      if (resumeAt !== undefined) await tx.deleteAlarm();
     });
+    if (this.claimToken === token) {
+      this.claimToken = undefined;
+      this.drainAdmitted = undefined;
+    }
   }
 
   async dispatch(

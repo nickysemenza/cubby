@@ -24,7 +24,6 @@ import { readPasses, seedPass } from "~/server/kernel/pass.fixtures";
 import { CRON_SCHEDULES } from "~/server/worker-identity";
 import { handleBackgroundQueueBatch } from "~/server/workflows/background-tasks/consume";
 import { drainPass, readDrainProgress } from "~/server/workflows/drain-pass";
-import { signalDaytimeAgentAdmission } from "~/server/workflows/purchase-dispatch-pass";
 
 import { startMailCheck } from "./mail-check";
 import { handleScheduledInvocation } from "./scheduled";
@@ -49,23 +48,6 @@ it("keeps idle nights database-free and reaches local 07:00 across both DST chan
       { scheduledTime: +at, cron: CRON_SCHEDULES.mailCheck },
       fromPartial<Env>({ CF_VERSION_METADATA: { id: "synthetic" } }),
     );
-    vi.useRealTimers();
-  }
-});
-
-it("checks cohort admission when a daytime dispatch releases its slot", async () => {
-  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-01-16T07:05:00Z") });
-  try {
-    await signalDaytimeAgentAdmission(ctx.db);
-    expect(
-      await readPasses(ctx.db, { name: "agent-work.admission" }),
-    ).toHaveLength(0);
-    vi.setSystemTime(new Date("2026-01-16T16:05:00Z"));
-    await signalDaytimeAgentAdmission(ctx.db);
-    expect(
-      await readPasses(ctx.db, { name: "agent-work.admission" }),
-    ).toHaveLength(1);
-  } finally {
     vi.useRealTimers();
   }
 });

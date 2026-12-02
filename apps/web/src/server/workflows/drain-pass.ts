@@ -86,13 +86,13 @@ export const drainPass = definePass({
         const result = await runProductionKernel(db, {
           budgetMs: Math.min(KERNEL_SLICE_MS, Math.max(0, end - Date.now())),
         });
-        // The coordinator can hold an invocation for its whole Run. Let the usual
-        // consumer take these rows with their own fence and one-shot admission.
+        // Coordinator pages can outlast the drain slice. The ordinary consumer
+        // takes these rows with their own fence and one-shot admission.
         if (Date.now() < end && quietHoursEnd()) {
           await claim.fenced(async (tx) => {
             await repositoryQueries(tx).execute(sql`
               WITH due AS (
-                SELECT key FROM "Pass" WHERE name='purchase.dispatch'
+                SELECT key FROM "Pass" WHERE name=${"run.execute"} AND cursor ? ${"coordinator"}
                   AND "doneAt" IS NULL AND "cancelledAt" IS NULL
                   AND attempts < "maxAttempts" AND "claimToken" IS NULL
                   AND "availableAt" <= now() AND "waitCause" IS DISTINCT FROM ${"stopped"}
@@ -100,7 +100,7 @@ export const drainPass = definePass({
               )
               UPDATE "Pass" p SET "admittedAt"=coalesce(p."admittedAt",now()),
                 cursor=p.cursor || '{"drainAdmitted":true}'::jsonb
-              FROM due WHERE p.name='purchase.dispatch' AND p.key=due.key`);
+              FROM due WHERE p.name=${"run.execute"} AND p.key=due.key`);
           });
         }
         const capped = Date.now() >= end;

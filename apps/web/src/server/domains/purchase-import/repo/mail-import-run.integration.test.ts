@@ -122,7 +122,11 @@ import { readSenderAttributions } from "./sender-attribution-read";
 // replay cannot create a second Run, and stale/foreign sources cannot enter it.
 describe("mail research admission", () => {
   const ctx = withTestDb();
-  const dispatches = () => readPasses(ctx.db, { name: "purchase.dispatch" });
+  const dispatches = async () =>
+    (await readPasses(ctx.db, { name: "run.execute" })).filter(
+      ({ cursor }) =>
+        cursor && typeof cursor === "object" && "coordinator" in cursor,
+    );
   // The Run's admitted Emails, frozen at their admitted checksums.
   const frozenSources = async (runId: string) => {
     const [saved] = await getDb(ctx.db)
@@ -1305,9 +1309,7 @@ describe("mail research admission", () => {
         .map((item) => item.runId)
         .sort(),
     ).toEqual(admitted.map((item) => item.runId).sort());
-    expect(
-      await readPasses(ctx.db, { name: "purchase.dispatch" }),
-    ).toHaveLength(4);
+    expect(await dispatches()).toHaveLength(4);
     const owned = await getDb(ctx.db)
       .select()
       .from(emailTable)
@@ -2926,7 +2928,7 @@ describe("mail research admission", () => {
         await startMailImport(databaseForTransaction(tx), input);
         expect(
           await readPasses(databaseForTransaction(tx), {
-            name: "purchase.dispatch",
+            name: "run.execute",
           }),
         ).toHaveLength(1);
         throw new Error("Synthetic admission rollback");
@@ -2938,7 +2940,7 @@ describe("mail research admission", () => {
       await startMailImport(databaseForTransaction(tx), input);
       expect(
         await readPasses(databaseForTransaction(tx), {
-          name: "purchase.dispatch",
+          name: "run.execute",
         }),
       ).toHaveLength(1);
     });

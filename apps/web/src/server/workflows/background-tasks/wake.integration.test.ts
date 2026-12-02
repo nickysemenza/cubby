@@ -136,6 +136,87 @@ describe("single pending future wake", () => {
     expect(retry).not.toHaveBeenCalled();
   });
 
+  it("runs a Pass from the backstop after its primary deadline delivery is lost", async () => {
+    const arms = new Map<
+      string,
+      Parameters<DatabaseFreshnessRpc["armWakeRecovery"]>[0]
+    >();
+    const sent = vi.fn(async () => {});
+    const ackWakeRecovery = vi.fn(async (tokens: readonly string[]) => {
+      for (const token of tokens) arms.delete(token);
+    });
+    setCfEnv(
+      fromPartial<Env>({
+        BACKGROUND_QUEUE: { sendBatch: sent },
+        DB_FRESHNESS: {
+          getByName: () =>
+            fromPartial({
+              armWakeRecovery: async (
+                wake: Parameters<DatabaseFreshnessRpc["armWakeRecovery"]>[0],
+              ) => {
+                arms.set(wake.token, wake);
+              },
+              ackWakeRecovery,
+            }),
+        },
+      }),
+    );
+    const key = "synthetic-lost-deadline";
+    const at = new Date(Date.now() + 5 * 60_000);
+    await startPass(ctx.db, "retention", {
+      key,
+      availableAt: at,
+      memberRequested: true,
+    });
+    expect(sent).toHaveBeenCalled();
+    const wake = [...arms.values()].find(
+      (entry) => entry.at === at.toISOString(),
+    );
+    expect(wake).toBeDefined();
+    const q = repositoryQueries(ctx.db);
+    // The primary permit is lost. Move the work to the deadline and deliver only the retained alarm.
+    await q.execute(
+      sql`UPDATE "Pass" SET "availableAt"=now() - interval '1 second' WHERE name='retention' AND key=${key}`,
+    );
+    const ack = vi.fn();
+    const retry = vi.fn();
+    await handleBackgroundQueueBatch(
+      ctx.db,
+      {
+        queue: "cubby-background",
+        messages: [
+          {
+            body: {
+              version: BACKGROUND_TASK_MESSAGE_VERSION,
+              queueType: "background",
+              recoveryBatch: {
+                id: crypto.randomUUID(),
+                wakes: [{ token: wake!.token, at: wake!.at }],
+              },
+            },
+            ack,
+            retry,
+          },
+        ],
+      },
+      {
+        captureException: (error) => {
+          throw error;
+        },
+      },
+    );
+    expect(
+      (
+        await q.execute<{ done: boolean }>(sql`
+      SELECT "doneAt" IS NOT NULL AS done FROM "Pass" WHERE name='retention' AND key=${key}
+    `)
+      ).rows,
+    ).toEqual([{ done: true }]);
+    expect(ack).toHaveBeenCalledOnce();
+    expect(retry).not.toHaveBeenCalled();
+    expect(arms.has(wake!.token)).toBe(false);
+  });
+
   it("sends one permit per pending deadline, re-arms on its own delivery and ignores a past one", async () => {
     const sent: BackgroundTaskMessage[] = [];
     setCfEnv(

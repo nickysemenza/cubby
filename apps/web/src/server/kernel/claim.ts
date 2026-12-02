@@ -40,6 +40,7 @@ import {
   backoffInterval,
   backoffMs,
   memberRunForPassSql,
+  PASS_DEPLOY_FENCE,
   PASS_MEMBER_KEY,
   passUnpromotedSql,
   passFreeAt,
@@ -55,7 +56,7 @@ import {
 import { fromIso, isoText } from "~/server/kernel/sql-time";
 import { WorkSupersededError } from "~/server/kernel/work-errors";
 
-import { touchDrainWork, touchedDrainWork } from "./context";
+import { inExplicitDrain, touchDrainWork, touchedDrainWork } from "./context";
 import type { AskKind, ClaimLimit, Pass, Reconciler } from "./define";
 import type { KernelRegistry } from "./registry";
 import { ASK, UNREGISTERED_ASK_KIND } from "./vocab";
@@ -403,9 +404,24 @@ export const askHasLiveWaiter = (a: SQL): SQL =>
   sql`EXISTS (SELECT 1 FROM "AskScope" s WHERE s."askId" = ${a}.id AND s."cancelledAt" IS NULL)`;
 
 /** Unfinished Passes of these names with attempts left; exhausted ones wait for a member retry. */
-const runnerPass = (p: SQL, names: readonly string[]): SQL =>
-  sql`${p}."doneAt" IS NULL AND ${p}."cancelledAt" IS NULL AND ${p}.attempts < ${p}."maxAttempts"
-    AND ${p}.name = ANY(${textArrayParam(names)})`;
+const runnerPass = (p: SQL, passes: readonly Pass[]): SQL => {
+  const withinDrain = inExplicitDrain();
+  const eligible = withinDrain
+    ? passes.filter((pass) => pass.separateFromDrain !== true)
+    : passes;
+  const allowed = eligible.map(({ name }) => name);
+  const exclusions = withinDrain
+    ? eligible.flatMap(({ name, separateFromDrain }) =>
+        typeof separateFromDrain === "object"
+          ? [
+              sql`AND (${p}.name <> ${name} OR NOT coalesce(${p}.cursor ? ${separateFromDrain.cursorFlag}, false))`,
+            ]
+          : [],
+      )
+    : [];
+  return sql`${p}."doneAt" IS NULL AND ${p}."cancelledAt" IS NULL AND ${p}.attempts < ${p}."maxAttempts"
+    AND ${p}.name = ANY(${textArrayParam(allowed)}) ${sql.join(exclusions, sql` `)}`;
+};
 
 /** The Ask kinds the background runner produces. */
 export const runnerAskKinds = (registry: KernelRegistry): AskKind[] =>
@@ -901,7 +917,7 @@ export async function claimPass(
   }>(sql`SELECT name, bool_or(${memberRunForPassSql(sql`"Pass"`)}) AS member FROM "Pass"
     WHERE ${runnerPass(
       sql`"Pass"`,
-      passes.map((pass) => pass.name),
+      passes,
     )} AND ${passFreeAt(sql`"Pass"`)} <= now() AND ${firstStartAllowed(passRoutineSql(sql`"Pass"`))}
     GROUP BY name`);
   const priority = new Set(
@@ -910,7 +926,12 @@ export async function claimPass(
   for (const name of passTurnOrder(candidates.rows, lastPassName, priority)) {
     const pass = passes.find((entry) => entry.name === name);
     if (!pass) continue;
-    const claimed = await claimPassGroup(db, pass);
+    // Unrestricted Run pages still use the two deliveries reserved from
+    // coordinator work and get first choice within their Pass name.
+    const claimed =
+      (pass.claimLimit?.cursorFlag
+        ? await claimPassGroup(db, pass, true)
+        : null) ?? (await claimPassGroup(db, pass));
     if (claimed) {
       lastPassName = claimed.name;
       await wakeClaimRecovery(claimed.recoveryAt, db);
@@ -923,13 +944,18 @@ export async function claimPass(
 async function claimPassGroup(
   db: Database,
   pass: Pass,
+  unrestricted = false,
 ): Promise<ClaimedPass | null> {
+  const limit = unrestricted ? undefined : pass.claimLimit;
+  const cursorFlag = pass.claimLimit?.cursorFlag;
+  const matches = cursorFlag
+    ? sql`coalesce("Pass".cursor ? ${cursorFlag}, false) = ${!unrestricted}`
+    : sql`true`;
   return withPartition<ClaimedPass | null>(
     db,
-    pass.claimLimit,
+    limit,
     null,
     async (q) => {
-      const names = [pass.name];
       const token = crypto.randomUUID();
       const result = await q.execute<{
         wakeVersion: number;
@@ -943,11 +969,12 @@ async function claimPassGroup(
         routine: boolean;
       }>(sql`
     WITH picked AS (
-      SELECT name, key, attempts + ("claimToken" IS NOT NULL)::int AS spent,
-        "claimToken" IS NOT NULL AS lapsed, "maxAttempts",
+      SELECT name, key,
+        attempts + ("claimToken" IS NOT NULL AND "claimPartition" IS DISTINCT FROM ${PASS_DEPLOY_FENCE})::int AS spent,
+        "claimToken" IS NOT NULL AND "claimPartition" IS DISTINCT FROM ${PASS_DEPLOY_FENCE} AS lapsed, "maxAttempts",
         ${passRoutineSql(sql`"Pass"`)} AS routine
       FROM "Pass"
-      WHERE ${runnerPass(sql`"Pass"`, names)} AND ${passFreeAt(sql`"Pass"`)} <= now() AND ${firstStartAllowed(passRoutineSql(sql`"Pass"`))}
+      WHERE ${runnerPass(sql`"Pass"`, [pass])} AND ${matches} AND ${passFreeAt(sql`"Pass"`)} <= now() AND ${firstStartAllowed(passRoutineSql(sql`"Pass"`))}
       ORDER BY ${passOrder()} LIMIT 1
       FOR UPDATE SKIP LOCKED
     )
@@ -957,7 +984,7 @@ async function claimPassGroup(
       "admittedAt" = CASE WHEN picked.routine AND ${drainAdmitsOvernight()} THEN p."admittedAt"
         ELSE coalesce(p."admittedAt", now()) END,
       "claimToken" = CASE WHEN picked.spent < picked."maxAttempts" THEN ${token}::uuid END,
-      "claimPartition" = ${pass.claimLimit?.partition ?? null},
+      "claimPartition" = ${limit?.partition ?? null},
       "claimDeadline" = CASE WHEN picked.spent < picked."maxAttempts" THEN now() + ${leaseInterval(CLAIM_LEASE_MS)} END
       ${
         pass.restartFloorMs
@@ -986,9 +1013,9 @@ async function claimPassGroup(
     async (q) => {
       return parkPartition(
         q,
-        sql`name = ${pass.name}`,
+        sql`name = ${pass.name} AND ${matches}`,
         "Pass",
-        pass.claimLimit,
+        limit,
       );
     },
   );
@@ -1020,7 +1047,7 @@ export const nextWakeSql = async (
         ? sql`AND NOT ${routine}`
         : sql``;
   const passTerm = sql`(SELECT min(${passEligibleAt(sql`"Pass"`)}) FROM "Pass"
-      WHERE ${runnerPass(sql`"Pass"`, [...registry.passes.keys()])}
+      WHERE ${runnerPass(sql`"Pass"`, [...registry.passes.values()])}
         ${ofClass(passRoutineSql(sql`"Pass"`))})`;
   const askTerm = sql`(SELECT min(${askEligibleAt(sql`"Ask"`)}) FROM "Ask"
       WHERE ${runnerAsk(
@@ -1158,9 +1185,7 @@ export async function drainWorkState(
   registry: KernelRegistry,
   cap: boolean,
 ) {
-  const names = [...registry.passes.values()]
-    .filter((pass) => !pass.separateFromDrain)
-    .map(({ name }) => name);
+  const passes = [...registry.passes.values()];
   const features = runnerAskKinds(registry).map(({ feature }) => feature);
   const scopes = scopeClaimOrder(registry).map(({ scope }) => scope);
   const touched = touchedDrainWork();
@@ -1178,7 +1203,7 @@ export async function drainWorkState(
       AS t(kind text,name text,key text)),
     work AS (
       SELECT ${passFreeAt(sql`p`)} AS at, ${"pass"}::text AS kind, p.name, p.key FROM "Pass" p
-      WHERE ${runnerPass(sql`p`, names)} AND ${match("pass", sql`p.name`, sql`p.key`)}
+      WHERE ${runnerPass(sql`p`, passes)} AND ${match("pass", sql`p.name`, sql`p.key`)}
       UNION ALL
       SELECT ${coalesceAskAvailability(sql`a`)} , ${"ask"}::text, '', a.id::text FROM "Ask" a
       WHERE ${runnerAsk(sql`a`, features)} AND ${match("ask", sql`''::text`, sql`a.id::text`)}

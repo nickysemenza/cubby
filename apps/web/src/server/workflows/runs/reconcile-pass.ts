@@ -1,8 +1,8 @@
 /**
  * `runs.reconcile` (ADR 0029 section 7): projects stopped execution onto Run
  * status, and finished Runs onto their execution. A `run.execute` Pass that
- * spent its attempts fails its Run with the raw error; `purchase.dispatch`
- * projects exhausted dispatch claims; a finished Run's execution Passes and
+ * spent its attempts fails its Run with the raw error. A coordinator which
+ * never started keeps its dispatch failure; a finished Run's execution Passes and
  * hosted calls are retired. A lapsed Pass claim needs no
  * reconciliation: the kernel's claim expiry hands the page to the next
  * worker. One instance; it re-checks every 15 minutes while executed Runs are
@@ -74,15 +74,18 @@ async function reconcileStuckRunPasses(
       id: string;
       lastError: string | null;
       attempt: string | null;
+      generation: string | null;
       mailbox: string | null;
     }>(sql`
     SELECT r.id, p."lastError", r.progress->>'attempt' AS attempt,
+      r."dispatchEventId"::text AS generation,
       CASE WHEN r.purpose = ${runPurpose.enum.mail_discovery}
         THEN r."ledgerPartyId"::text || ':' || (r.input->>'mailboxId') END AS mailbox
     FROM "Pass" p
     JOIN "Run" r ON r.id = CASE WHEN pg_input_is_valid(p.key, ${"uuid"}) THEN p.key::uuid END
       AND r.id::text = p.key
     WHERE p.name = ${RUN_EXECUTE_PASS}
+      AND (NOT coalesce(p.cursor ? ${"coordinator"}, false) OR r."coordinatorStartedAt" IS NOT NULL)
       AND p."doneAt" IS NULL AND p."cancelledAt" IS NULL AND p.attempts >= p."maxAttempts"
       AND (p."claimToken" IS NULL OR p."claimDeadline" <= now())
       AND (r.status = ${runStatus.enum.running}
@@ -109,6 +112,9 @@ async function reconcileStuckRunPasses(
       WHERE id = ${row.id}::uuid AND (status = ${runStatus.enum.running}
         OR (status = ${runStatus.enum.paused_auth} AND "failureCode" = 'execution_limit'))
         AND progress->>'attempt' IS NOT DISTINCT FROM ${row.attempt}::text
+        AND "dispatchEventId"::text IS NOT DISTINCT FROM ${row.generation}::text
+        AND EXISTS (SELECT 1 FROM "Pass" p WHERE p.name = ${RUN_EXECUTE_PASS} AND p.key = ${row.id}
+          AND p."doneAt" IS NULL AND p."cancelledAt" IS NULL AND p.attempts >= p."maxAttempts")
       RETURNING id`);
       if (updated.rows.length) {
         await kernel.emitWrites(tx, { ...write, ids: [row.id] });
@@ -145,6 +151,7 @@ export async function reconcileRunPasses(
     UPDATE "Pass" p SET "availableAt" = now(), "waitCause" = NULL, "admittedAt" = NULL,
       "wakeVersion" = p."wakeVersion" + 1
     WHERE p.name = ${RUN_EXECUTE_PASS} AND p."waitCause" = ${kernelWaitCause.enum.in_flight}
+      AND NOT coalesce(p.cursor ? ${"coordinator"}, false)
       AND p."availableAt" = 'infinity' AND p."claimToken" IS NULL
       AND p."doneAt" IS NULL AND p."cancelledAt" IS NULL
       AND NOT EXISTS (SELECT 1 FROM "AskScope" s JOIN "Ask" a ON a.id = s."askId"

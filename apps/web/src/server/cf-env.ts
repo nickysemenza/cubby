@@ -260,4 +260,4 @@ export const getSourceRelease = (
 };
 
 /** Host-only access for constructing the narrowed purchase dispatch services. */
-export const getPurchaseDispatchHostEnv = () => currentEnv();
+export const getCoordinatorHostEnv = () => currentEnv();

@@ -53,9 +53,15 @@ export type DispatchInput = {
 /** The dispatch Pass lease and the class under which the kernel admitted it. */
 export type PurchaseCoordinatorClaim = {
   token: string;
+  sendBefore: number;
   workClass: WorkClass;
   drainAdmitted?: true;
 };
+
+export type CoordinatorPage =
+  | { state: "idle" }
+  | { state: "daylight" | "checkpoint" }
+  | { state: "waiting"; at: number };
 
 /** The coordinator Durable Object's RPC surface. */
 export interface PurchaseImportRunAgentRpc {
@@ -68,9 +74,7 @@ export interface PurchaseImportRunAgentRpc {
    * `workClass` is how the Run is scheduled, which the coordinator keeps for
    * the alarms it handles without a database.
    */
-  work(
-    claim: PurchaseCoordinatorClaim,
-  ): Promise<boolean | "quiet_hours" | { availableAt: number }>;
+  work(claim: PurchaseCoordinatorClaim): Promise<CoordinatorPage>;
   /** Destroy a settled Run's transcript; never enters a model turn. */
   retire(): Promise<{ disposed: boolean }>;
 }
@@ -175,6 +179,7 @@ export interface PurchaseAgentEnvironment {
   modelTurn(
     input: { generation: string; request: JSONType; recovery?: "unknown" },
     send: () => Promise<Response>,
+    signal: AbortSignal,
   ): Promise<Response>;
   /** The services of this object's Run. */
   readonly services: RunServices;
