@@ -6,10 +6,8 @@ import {
 } from "@cubby/schemas/entity-detail-summary";
 import type { EntityFieldModel } from "@cubby/schemas/entity-fields";
 import type { ReportSlot, ReportBlock } from "@cubby/schemas/entity-report";
-import { summaryReportProjection } from "@cubby/schemas/entity-summary-report";
 import { useSuspenseQuery, type QueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import {
@@ -24,8 +22,6 @@ import { entityGraph } from "~/integrations/tanstack-query/generated/domains/ent
 import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { QuerySection } from "~/ui/feedback/query-section";
-import { useHydrated } from "~/ui/hooks/use-hydrated";
-import { Button } from "~/ui/primitives/button";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { RecordList, RecordRow } from "~/ui/records/record-list";
 import { DateDisplay } from "~/ui/values/date-display";
@@ -213,7 +209,7 @@ function reportImageRefs(blocks: readonly ReportBlock[]): EntityRef[] {
   );
 }
 
-/** Display-only projection; full workflow controls remain in their owning sections. */
+/** Every block and row in full, without controls; workflow controls remain in their owning sections. */
 export function CompactSummaryReport({
   blocks,
   title,
@@ -223,28 +219,10 @@ export function CompactSummaryReport({
   title?: string;
   scope?: string;
 }) {
-  const hydrated = useHydrated();
-  const projection = summaryReportProjection(blocks);
-  const [expanded, setExpanded] = useState(false);
-  const preview = projection.blocks.filter(
-    (block) =>
-      block.kind !== "note" ||
-      block.strong ||
-      block.tone === "warning" ||
-      block.tone === "destructive",
-  );
-  const more =
-    projection.more ||
-    preview.length !== projection.blocks.length ||
-    blocks.some(
-      (block) =>
-        block.kind === "records" && (block.rows.length > 2 || !!block.footer),
-    );
-  const displayed = expanded ? blocks : preview;
   return (
-    <EntityDisplayImagesProvider refs={reportImageRefs(displayed)}>
+    <EntityDisplayImagesProvider refs={reportImageRefs(blocks)}>
       <div className="space-y-1">
-        {displayed.map((block, index) => {
+        {blocks.map((block, index) => {
           if (block.kind === "records") {
             const more = block.rows.filter(
               (row) => row.entity === null && row.listLink,
@@ -252,19 +230,19 @@ export function CompactSummaryReport({
             const rows = block.rows.filter((row) => !more.includes(row));
             return (
               <div key={JSON.stringify(block)}>
-                {block.title && (expanded || block.title !== title) ? (
+                {block.title && block.title !== title ? (
                   <p className="mb-1 text-muted-foreground">{block.title}</p>
                 ) : null}
                 <RecordList
                   empty={block.empty}
                   footer={
-                    (expanded ? block.footer : undefined) ??
+                    block.footer ??
                     (block.totalCount === undefined
                       ? undefined
                       : `${block.totalCount} total`)
                   }
                 >
-                  {(expanded ? rows : rows.slice(0, 2)).map((row, i) => (
+                  {rows.map((row, i) => (
                     <RecordRow
                       key={row.id ?? i}
                       clip={false}
@@ -376,18 +354,6 @@ export function CompactSummaryReport({
           const _exhaustive: never = block;
           return _exhaustive;
         })}
-        {more ? (
-          <Button
-            variant="ghost"
-            size="xs"
-            className="-ml-2"
-            aria-expanded={expanded}
-            disabled={!hydrated}
-            onClick={() => setExpanded((value) => !value)}
-          >
-            {expanded ? "Show less" : "Show more"}
-          </Button>
-        ) : null}
       </div>
     </EntityDisplayImagesProvider>
   );

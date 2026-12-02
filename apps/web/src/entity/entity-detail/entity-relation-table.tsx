@@ -44,7 +44,9 @@ import {
 } from "~/entity/model/list-contracts";
 import {
   connectionRefs,
+  connectionRoute,
   ConnectionPaths,
+  ConnectionRoute,
 } from "~/entity/relationships/connection-paths";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { entityList } from "~/integrations/tanstack-query/generated/domains/entityList.gen";
@@ -60,6 +62,7 @@ import {
   useBand,
   useSectionCount,
   useSectionEmpty,
+  useSectionPath,
   useSectionTotal,
 } from "../../ui/data-table/detail-section-state";
 import {
@@ -376,7 +379,7 @@ function ConnectionEvidenceCell({ id }: { id: string }) {
   const evidence = useContext(EvidenceContext)?.get(id);
   return evidence ? (
     <div className="max-w-full min-w-0 overflow-hidden">
-      <ConnectionPaths paths={evidence.paths} compact />
+      <ConnectionRoute paths={evidence.paths} />
     </div>
   ) : (
     <span className="text-muted-foreground">—</span>
@@ -660,15 +663,19 @@ function LiveEntityRelationTable({
   const evidence = new Map(
     evidenceQuery.data?.items.map((item) => [item.target.entityId, item]),
   );
-  // "Connected through" earns its column only when some row connects through
-  // an intermediate record; a direct reference would read "Direct" on every row.
-  const hasIndirectPath = evidenceQuery.data?.items.some((item) =>
-    item.paths.some((path) => path.length > 2),
+  // A direct reference prints no path. A route every row shares prints once in
+  // the band's gutter ("via Purchases"); only routes that differ by row earn
+  // the "Connected through" column.
+  const routes = new Set(
+    evidenceQuery.data?.items.map((item) => connectionRoute(item.paths)),
   );
+  const sharedRoute = routes.size === 1 ? [...routes][0] : undefined;
+  useSectionPath(sharedRoute);
+  const varyingRoutes = routes.size > 1;
   const connectionColumn = list.workbench.table.getColumn("connection");
   useEffect(() => {
-    connectionColumn?.toggleVisibility(hasIndirectPath === true);
-  }, [connectionColumn, hasIndirectPath]);
+    connectionColumn?.toggleVisibility(varyingRoutes);
+  }, [connectionColumn, varyingRoutes]);
   // Header filters narrow this table for the visit; the section stays the
   // record's relation, so its count, emptiness and table do not follow them.
   const filtered = list.workbench.table.state.columnFilters.length > 0;

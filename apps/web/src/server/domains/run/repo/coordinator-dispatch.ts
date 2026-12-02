@@ -22,6 +22,7 @@ import { passRoutineSql } from "~/server/kernel/pass-timing";
 import { wakeAfterCommit } from "~/server/kernel/wake";
 
 import { runPurposeLifecycle } from "./purpose-lifecycle";
+import { failOperationsForRun } from "./run-operation";
 
 const EVENT_QUEUE = "events";
 
@@ -112,8 +113,15 @@ export async function reconcileCoordinatorDispatches(db: Database) {
         ...write,
         ids: rows.map((row) => row.id),
       });
-    for (const { id, purpose } of rows)
+    for (const { id, purpose } of rows) {
+      if (purpose === "agent_work")
+        await failOperationsForRun(
+          tx,
+          id,
+          "Dispatch stopped before the cohort started",
+        );
       await (await runPurposeLifecycle(purpose))?.dispatchFailed?.(tx, id);
+    }
     return rows.length;
   });
 }

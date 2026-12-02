@@ -1,5 +1,6 @@
 import { createLogger } from "@cubby/worker-tracing";
 
+import { mapConcurrently } from "~/lib/concurrency-limiter";
 import type { UnparsedError } from "~/lib/error-utils";
 import { withTrace } from "~/server/observability/tracing";
 
@@ -104,35 +105,6 @@ const stateOf = <Context, Input>(
   input: execution.input,
   outputs: execution.outputs,
 });
-
-const runBounded = async <Item, Output>(
-  items: readonly Item[],
-  concurrency: number,
-  run: (item: Item, index: number) => Promise<Output>,
-): Promise<Output[]> => {
-  const outputs: Output[] = [];
-  let next = 0;
-  let failed = false;
-  let failure: unknown;
-  const worker = async () => {
-    while (!failed && next < items.length) {
-      const index = next++;
-      try {
-        outputs[index] = await run(items[index]!, index);
-      } catch (error) {
-        if (!failed) failure = error;
-        failed = true;
-      }
-    }
-  };
-  // Settle already-started work before reporting failure. A rejected branch
-  // must not leave sibling writes running after its caller receives an error.
-  await Promise.all(
-    Array.from({ length: Math.min(concurrency, items.length) }, worker),
-  );
-  if (failed) throw failure;
-  return outputs;
-};
 
 const runDefinition = async <Context, Input, Output>(
   definition: WorkflowDefinition<Context, Input, Output>,
@@ -245,7 +217,7 @@ const runStep = async <Context, Input>(
           }
           case "map": {
             const items = step.items.resolve(stateOf(execution));
-            const results = await runBounded(
+            const results = await mapConcurrently(
               items,
               step.concurrency,
               async (item) => {
@@ -259,7 +231,7 @@ const runStep = async <Context, Input>(
           case "parallel": {
             const entries = Object.entries(step.branches);
             const input = step.input.resolve(stateOf(execution));
-            const results = await runBounded(
+            const results = await mapConcurrently(
               entries,
               step.concurrency,
               async ([name, branch]) =>

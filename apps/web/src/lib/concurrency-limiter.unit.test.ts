@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   createConcurrencyLimiter,
-  forEachConcurrently,
+  mapConcurrently,
+  settleConcurrently,
 } from "./concurrency-limiter";
 
 describe("page suggestion scheduler", () => {
@@ -54,20 +55,79 @@ describe("page suggestion scheduler", () => {
   });
 });
 
-describe("forEachConcurrently", () => {
+describe("mapConcurrently", () => {
   // Failure mode: one failed item rejects at once while its siblings keep
   // dequeuing, so work runs after the caller's database scope has closed.
   it("stops starting items after a failure and settles started ones first", async () => {
     const started: number[] = [];
     const finished: number[] = [];
-    const run = forEachConcurrently([0, 1, 2, 3, 4, 5], 2, async (item) => {
+    const run = mapConcurrently([0, 1, 2, 3, 4, 5], 2, async (item) => {
       started.push(item);
       if (item === 0) throw new Error("synthetic failure");
       await sleep(10);
       finished.push(item);
     });
     await expect(run).rejects.toThrow("synthetic failure");
+    const finishedBeforeRejection = [...finished];
+    await sleep(20);
     expect(started).toEqual([0, 1]);
-    expect(finished).toEqual([1]);
+    expect(finishedBeforeRejection).toEqual([1]);
+  });
+});
+
+describe("settleConcurrently", () => {
+  it("keeps results positional when items finish out of order", async () => {
+    const delays = [15, 1, 8, 3];
+    const results = await settleConcurrently(
+      delays,
+      3,
+      async (delay, index) => {
+        await sleep(delay);
+        return index;
+      },
+    );
+    expect(results).toEqual(
+      delays.map((_, index) => ({ ok: true, value: index })),
+    );
+  });
+
+  it("turns one item's error into its own result with the raw message", async () => {
+    const results = await settleConcurrently(["a", "b"], 3, async (item) => {
+      if (item === "b") throw new Error('duplicate key value violates "uq"');
+      return item;
+    });
+    expect(results).toEqual([
+      { ok: true, value: "a" },
+      { ok: false, message: 'duplicate key value violates "uq"' },
+    ]);
+  });
+
+  it("reports each item as it settles, in finish order", async () => {
+    const order: number[] = [];
+    await settleConcurrently(
+      [10, 1],
+      3,
+      async (delay) => {
+        await sleep(delay);
+      },
+      (index) => order.push(index),
+    );
+    expect(order).toEqual([1, 0]);
+  });
+
+  it("never runs more items at once than its limit", async () => {
+    let active = 0;
+    let peak = 0;
+    await settleConcurrently(
+      Array.from({ length: 10 }, (_, index) => index),
+      3,
+      async () => {
+        active += 1;
+        peak = Math.max(peak, active);
+        await sleep(2);
+        active -= 1;
+      },
+    );
+    expect(peak).toBe(3);
   });
 });

@@ -14,11 +14,11 @@ interface NoneValueProps {
 export const NONE_VALUE_TONE = "text-muted-foreground/60";
 
 /**
- * The one empty mark. A desktop table cell leaves an empty value blank at
- * rest; inside an editable cell's trigger it reveals a faint "Add…" while the
- * row is hovered or the trigger is focused, without adding a pointer target.
- * Named states (loading, failed, not applicable, unknown) render their own
- * words and never come through here.
+ * The one empty mark. A desktop table cell reads as a faint dash, named "Not
+ * recorded" for assistive tech; inside an editable cell's trigger the dash
+ * gives way to "Add…" while the row is hovered or the trigger is focused,
+ * without adding a pointer target. Named states (loading, failed, not
+ * applicable, unknown) render their own words and never come through here.
  */
 export const NoneValue: FC<NoneValueProps> = ({ className, title }) => {
   const cell = useContext(DenseCellContext);
@@ -29,7 +29,17 @@ export const NoneValue: FC<NoneValueProps> = ({ className, title }) => {
         title={title}
         className={cn(NONE_VALUE_TONE, "select-none", className)}
       >
-        <span className="hidden opacity-0 transition-opacity duration-(--brand-motion-fast) in-data-cell-edit-trigger:inline in-[[data-cell-edit-trigger]:focus]:opacity-100 in-[tr:hover]:opacity-100">
+        <span
+          aria-hidden
+          className="in-[[data-cell-edit-trigger]:focus]:hidden in-data-cell-edit-trigger:in-[tr:hover]:hidden"
+        >
+          {formatText(undefined)}
+        </span>
+        <span className="sr-only">Not recorded</span>
+        <span
+          aria-hidden
+          className="hidden in-[[data-cell-edit-trigger]:focus]:inline in-data-cell-edit-trigger:in-[tr:hover]:inline"
+        >
           Add…
         </span>
       </span>

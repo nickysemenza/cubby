@@ -78,7 +78,7 @@ function ImageAnalysisHistory({
               {analysis.model}
               {analysis.preferred ? " · Preferred description" : ""}
             </p>
-            <Disclosure summary="Technical details" className="mt-2">
+            <Disclosure trace summary="Technical details" className="mt-2">
               <pre className="max-h-48 overflow-auto text-xs whitespace-pre-wrap">
                 {JSON.stringify(analysis, null, 2)}
               </pre>
@@ -98,7 +98,7 @@ function ImageAnalysisHistory({
             }
             className="border-b border-border py-2 text-sm"
           >
-            <Disclosure summary="Technical details">
+            <Disclosure trace summary="Technical details">
               <pre className="max-h-48 overflow-auto text-xs whitespace-pre-wrap">
                 {analysis.rawResultJson}
               </pre>
@@ -314,7 +314,7 @@ export function ImageProcessingPanel({ image }: { image: ImageWithEntity }) {
           ) : null}
           <DescriptionSummary status={status.data} image={image} />
           <IdentificationSummary image={image} />
-          <Disclosure summary="Technical analysis history">
+          <Disclosure trace summary="Technical analysis history">
             <ImageAnalysisHistory id={id} />
           </Disclosure>
         </>

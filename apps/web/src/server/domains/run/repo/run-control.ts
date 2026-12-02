@@ -164,6 +164,7 @@ export async function loadRunScope(db: Database, runId: RunId) {
       dispatchError: runTable.dispatchError,
       coordinatorStartedAt: runTable.coordinatorStartedAt,
       runUpdatedAt: runTable.updatedAt,
+      startedAt: runTable.startedAt,
     })
     .from(runTable)
     .leftJoin(
@@ -216,6 +217,7 @@ export async function loadRunScope(db: Database, runId: RunId) {
     vendorId: row.vendorId,
     actorUserId: row.actorUserId,
     runUpdatedAt: row.runUpdatedAt,
+    startedAt: row.startedAt,
   };
 }
 
@@ -442,6 +444,8 @@ export async function markRunFailed(
         ledgerPartyId: runTable.ledgerPartyId,
       });
     if (!failed) return failed;
+    if (failed.purpose === "agent_work")
+      await failOperationsForRun(tx, runId, input.detail ?? input.failureCode);
     await kernel.emitWrites(databaseForTransaction(tx), write);
     await recordChange(tx, {
       kind: "source",
@@ -528,29 +532,6 @@ export async function recordRunControlEvent(
     });
   if (!event) throw new Error("Import run control event was not recorded");
   return event;
-}
-
-async function confirmOfferedPrice(
-  db: Database,
-  runId: RunId,
-  dispatchError: string | null,
-  input: { action: string; expectedPaidOffer?: string },
-  actor: ActorContext,
-) {
-  if (
-    input.action === "run_now_paid" &&
-    (input.expectedPaidOffer ||
-      expectedPaidOffer.safeParse(dispatchError).success)
-  ) {
-    if (input.expectedPaidOffer !== dispatchError)
-      throw createAppError(
-        "RUN_CONTROL_REFUSED",
-        "Read the current paid offer and confirm its quoted price.",
-      );
-    await (
-      await import("./paid-send")
-    ).approvePaidSend(db, actor, runId, input.expectedPaidOffer!);
-  }
 }
 
 function checkPaidControl(
@@ -724,7 +705,9 @@ export async function controlRun(
         dispatchEventId,
       };
     }
-    await confirmOfferedPrice(
+    await (
+      await import("./paid-send")
+    ).confirmOfferedPrice(
       databaseForTransaction(tx),
       scope.runId,
       locked.dispatchError,

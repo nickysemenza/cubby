@@ -1,7 +1,8 @@
 import { embeddingArtifactState } from "@cubby/schemas/derived-refresh";
 import { askState } from "@cubby/schemas/kernel/machinery";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, isNotNull, sql } from "drizzle-orm";
 
+import { normalizeSearchTextSql } from "~/server/db/computed/search-normalization";
 import type { Database } from "~/server/db/database";
 import { vectorCleanupPendingSql } from "~/server/db/entity-embedding-predicates";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -10,13 +11,45 @@ import { entityEmbedding, searchDocument } from "~/server/db/retained-tables";
 
 type Document = typeof searchDocument.$inferSelect;
 type Artifact = typeof entityEmbedding.$inferSelect;
+type Config = Pick<Artifact, "provider" | "model" | "dimensions">;
+
+export function matchingSelectedVector(config: Config) {
+  return and(
+    eq(entityEmbedding.entityKind, searchDocument.entityKind),
+    eq(entityEmbedding.entityId, searchDocument.entityId),
+    eq(entityEmbedding.provider, config.provider),
+    eq(entityEmbedding.model, config.model),
+    eq(entityEmbedding.dimensions, config.dimensions),
+    eq(entityEmbedding.artifactState, embeddingArtifactState.enum.selected),
+    notDeleted(entityEmbedding),
+    isNotNull(entityEmbedding.artifactHash),
+    isNotNull(entityEmbedding.vectorHash),
+    isNotNull(entityEmbedding.observedAt),
+    isNotNull(entityEmbedding.indexedAt),
+    // Older artifacts captured normalized text. The artifact hash identifies
+    // the input that produced the payload, not a later publication's format.
+    eq(
+      normalizeSearchTextSql(sql`${entityEmbedding.embeddingText}`),
+      normalizeSearchTextSql(sql`${searchDocument.semanticText}`),
+    ),
+  );
+}
+
 export async function loadVectorDocument(
   db: Database,
   cursor: { entityId: string; sourceHash: string },
-): Promise<Document | undefined> {
-  const [doc] = await repositoryQueries(db)
-    .select()
+  config: Config,
+) {
+  const [current] = await repositoryQueries(db)
+    .select({
+      doc: searchDocument,
+      selected: {
+        id: entityEmbedding.id,
+        vectorHash: entityEmbedding.vectorHash,
+      },
+    })
     .from(searchDocument)
+    .leftJoin(entityEmbedding, matchingSelectedVector(config))
     .where(
       and(
         eq(searchDocument.entityId, cursor.entityId),
@@ -24,7 +57,7 @@ export async function loadVectorDocument(
         notDeleted(searchDocument),
       ),
     );
-  return doc;
+  return current;
 }
 export async function retainedVectorArtifact(
   db: Database,
@@ -57,7 +90,7 @@ export async function stageVectorArtifact(
   db: Database,
   doc: Document,
   hash: string,
-  config: Pick<Artifact, "provider" | "model" | "dimensions">,
+  config: Config,
 ): Promise<Artifact | null> {
   if (!(await lockVectorDocument(db, doc))) return null;
   const existing = await retainedVectorArtifact(db, doc, hash);

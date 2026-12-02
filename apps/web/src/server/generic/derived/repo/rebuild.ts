@@ -312,9 +312,9 @@ export async function carrySnapshotHistoryIntoRestart(
 }
 
 /** Isolate failed publication and its queued effects in the page's savepoint. */
-export function publishSnapshotPage(
+export function publishSnapshotPage<T>(
   db: Database,
-  publish: (tx: Database) => Promise<void>,
-): Promise<void> {
+  publish: (tx: Database) => Promise<T>,
+): Promise<T> {
   return repositoryTransactionDatabase(db, publish);
 }

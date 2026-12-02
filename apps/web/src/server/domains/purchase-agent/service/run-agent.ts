@@ -640,7 +640,7 @@ export class PurchaseImportRunAgent
             (tool.name !== ESCALATE_TOOL || escalation.active),
         ),
         hooks: [
-          ...(attempts || escalation.active
+          ...(purpose === "agent_work" || attempts || escalation.active
             ? [
                 hook(ToolTask, {
                   beforeTool: (call, api, context) => {
@@ -649,16 +649,33 @@ export class PurchaseImportRunAgent
                     return reserveExtraction(call, api, context);
                   },
                   afterTool: async (call, result, api, context) => {
-                    if (result.isError)
-                      this.recordFailure(
-                        `${call.name}: ${
-                          result.output
-                            ?.flatMap((part) =>
-                              part.type === "text" ? [part.text] : [],
-                            )
-                            .join("\n") || "tool error"
-                        }`,
-                      );
+                    if (result.isError) {
+                      const detail =
+                        result.output
+                          ?.flatMap((part) =>
+                            part.type === "text" ? [part.text] : [],
+                          )
+                          .join("\n") || "tool error";
+                      this.recordFailure(`${call.name}: ${detail}`);
+                      if (purpose === "agent_work") {
+                        try {
+                          const generation = await this.toolGeneration(
+                            api,
+                            context,
+                          );
+                          if (generation)
+                            await this.services().updateAgentProgress({
+                              ...this.allocateProgressStamp(generation),
+                              eventId: `tool-error:${call.id}`,
+                              phase: "tool_error",
+                              currentItem: call.name,
+                              detail: detail.slice(0, 2000),
+                            });
+                        } catch (error) {
+                          this.report(error);
+                        }
+                      }
+                    }
                     if (
                       attempts &&
                       !call.parent &&
@@ -932,6 +949,9 @@ export class PurchaseImportRunAgent
         (api, context) => this.toolGeneration(api, context),
         runId,
         readCode,
+        purpose === "agent_work"
+          ? ["run", "machinery", "suggestions", "suggestions_read"]
+          : undefined,
       ),
     );
     this.registry.install(createToolSearchExtension());

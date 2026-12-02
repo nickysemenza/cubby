@@ -33,7 +33,7 @@ import {
 } from "~/server/ai/policy/features";
 import { account } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
-import { kernelPass } from "~/server/db/kernel-schema";
+import { ask as askTable, kernelPass } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   mailboxCursor,
@@ -41,11 +41,16 @@ import {
   orderMail,
   orderMailAttachment,
   run,
+  runOperation,
   vendor,
 } from "~/server/db/schema";
 import { readRetainedMail } from "~/server/domains/mail/repo/retained-mail";
 import { setMailImport } from "~/server/domains/purchase-import/repo/mail-import-settings";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
+import {
+  authorizeMailClassificationBatch,
+  consumeMailClassificationTicket,
+} from "~/server/domains/run/repo/paid-send";
 import { readRunPass } from "~/server/domains/run/repo/run-execution";
 import { machineryHandlers } from "~/server/domains/work/operations/machinery.server";
 import { systemPrincipal } from "~/server/http/authenticate";
@@ -182,6 +187,234 @@ describe("scheduled Gmail discovery", () => {
     },
     research: async () => [],
   });
+  it("receipts one first-send quote for the mailbox batch and spends each ticket at most once", async () => {
+    const { params } = await seed();
+    const { id, shortcode } = await readRun(params.runId);
+    const policy = {
+      automaticLimitCents: 100,
+      window: new Date().toISOString(),
+      fence: async () => undefined,
+      hasFunding: async () => true,
+      checkFunding: vi.fn(async () => undefined),
+    };
+    const cheap = { model: "gpt-test", maxCostUsd: 0.4 };
+    const hashes = ["synthetic-one", "synthetic-two"];
+    expect(
+      await authorizeMailClassificationBatch(ctx.db, id, hashes, cheap, policy),
+    ).toBeNull();
+    expect(
+      await authorizeMailClassificationBatch(
+        ctx.db,
+        id,
+        [hashes[1]!],
+        cheap,
+        policy,
+      ),
+    ).toBeNull();
+    await expect(
+      authorizeMailClassificationBatch(
+        ctx.db,
+        id,
+        ["synthetic-unfunded"],
+        cheap,
+        {
+          ...policy,
+          hasFunding: async (_tx, total) => total <= 0.99,
+        },
+      ),
+    ).resolves.toContain("Waiting for funding");
+    expect(
+      await consumeMailClassificationTicket(
+        ctx.db,
+        id,
+        hashes[0]!,
+        cheap,
+        policy,
+      ),
+    ).toBe(true);
+    expect(
+      await consumeMailClassificationTicket(
+        ctx.db,
+        id,
+        hashes[0]!,
+        cheap,
+        policy,
+      ),
+    ).toBe(false);
+    expect(
+      await consumeMailClassificationTicket(
+        ctx.db,
+        id,
+        hashes[1]!,
+        { ...cheap, maxCostUsd: 0.41 },
+        policy,
+      ),
+    ).toBe(false);
+    expect(
+      await consumeMailClassificationTicket(
+        ctx.db,
+        id,
+        hashes[1]!,
+        cheap,
+        policy,
+      ),
+    ).toBe(true);
+    expect(
+      await authorizeMailClassificationBatch(ctx.db, id, hashes, cheap, policy),
+    ).toBeNull();
+    const retryHash = hashes[0]!;
+    await getDb(ctx.db).insert(askTable).values({
+      inputHash: retryHash,
+      input: {},
+      feature: "uncertain-mail",
+      promptVersion: "synthetic",
+      producer: "model",
+      state: "unknown",
+    });
+    const retry = { ...policy, retryOnly: true };
+    await authorizeMailClassificationBatch(
+      ctx.db,
+      id,
+      [retryHash],
+      cheap,
+      retry,
+    );
+    await expect(
+      consumeMailClassificationTicket(ctx.db, id, retryHash, cheap, policy),
+    ).resolves.toBe(false);
+    // The kernel has already admitted the retry before the transport asks for a ticket.
+    await getDb(ctx.db)
+      .update(askTable)
+      .set({ state: "queued" })
+      .where(eq(askTable.inputHash, retryHash));
+    await authorizeMailClassificationBatch(
+      ctx.db,
+      id,
+      [retryHash],
+      cheap,
+      retry,
+    );
+    await expect(
+      consumeMailClassificationTicket(ctx.db, id, retryHash, cheap, policy),
+    ).resolves.toBe(true);
+    await authorizeMailClassificationBatch(
+      ctx.db,
+      id,
+      [retryHash],
+      cheap,
+      retry,
+    );
+    await expect(
+      consumeMailClassificationTicket(ctx.db, id, retryHash, cheap, policy),
+    ).resolves.toBe(false);
+    for (const hash of ["synthetic-third", "synthetic-fourth"])
+      await expect(
+        authorizeMailClassificationBatch(ctx.db, id, [hash], cheap, policy),
+      ).resolves.toBeNull();
+    await expect(
+      authorizeMailClassificationBatch(
+        ctx.db,
+        id,
+        ["synthetic-fifth"],
+        cheap,
+        policy,
+      ),
+    ).resolves.toBeNull();
+    const quote = { model: "gpt-test", maxCostUsd: 1.2 };
+    const ask = "synthetic-priced";
+    const offer = await authorizeMailClassificationBatch(
+      ctx.db,
+      id,
+      [ask],
+      quote,
+      policy,
+    );
+    expect(offer).toContain("$1.20");
+    if (!offer) throw new Error("Expected a synthetic paid offer");
+    const approve = (expectedPaidOffer?: string) =>
+      controlWorkflowRun(
+        ctx.db,
+        ctx.actor,
+        {
+          runPublicId: shortcode,
+          action: "run_now_paid",
+          expectedPaidOffer,
+        },
+        "mail_discovery",
+      );
+    await expect(approve()).rejects.toThrow("confirm its quoted price");
+    await approve(offer);
+    expect(
+      await consumeMailClassificationTicket(ctx.db, id, ask, quote, policy),
+    ).toBe(true);
+    expect(
+      await consumeMailClassificationTicket(ctx.db, id, ask, quote, policy),
+    ).toBe(false);
+    expect(
+      await getDb(ctx.db)
+        .select()
+        .from(runOperation)
+        .where(eq(runOperation.runId, id)),
+    ).toHaveLength(6);
+    expect(policy.checkFunding).toHaveBeenCalledTimes(4);
+  });
+
+  it.each([false, true])(
+    "preserves mailbox batches with classifier exceptions (mixed: %s)",
+    async (mixed) => {
+      const state = await seed();
+      const sources = Array.from({ length: 9 }, (_, index) => ({
+        id: `source-${index}`,
+      }));
+      const provider = gmail({
+        listMessages: async () => ({ messages: sources }),
+      });
+      const classifier =
+        await import("~/server/domains/purchase-import/service/gmail/uncertain-mail");
+      const classify = vi.fn<
+        ReturnType<typeof classifier.classifyUncertainMailFor>
+      >(async (_owner, refs) =>
+        refs.map((ref) => ({
+          ...ref,
+          decision:
+            mixed && ref.messageId !== "source-0"
+              ? {
+                  disposition: "classified",
+                  relevance: "related",
+                  kind: "order",
+                  evidence: [],
+                }
+              : { disposition: "exception", reason: "classifier_unavailable" },
+        })),
+      );
+      const bind = vi
+        .spyOn(classifier, "classifyUncertainMailFor")
+        .mockReturnValue(classify);
+      const research = vi.fn<NonNullable<DiscoveryPorts["research"]>>(
+        async () => [],
+      );
+      const seam: DiscoveryPorts = {
+        ...ports(provider),
+        triage: undefined,
+        relevance: undefined,
+        research,
+      };
+      try {
+        await listMailDiscovery(ctx.db, state.params, seam);
+        await saveMailDiscoveryBatch(ctx.db, state.params, 0, seam);
+        await saveMailDiscoveryBatch(ctx.db, state.params, 0, seam);
+        expect(classify.mock.calls.map(([, refs]) => refs.length)).toEqual([
+          5, 4,
+        ]);
+        expect(
+          research.mock.calls.map(([, request]) => request.messageIds.length),
+        ).toEqual(mixed ? [9] : [8, 1]);
+      } finally {
+        bind.mockRestore();
+      }
+    },
+  );
+
   it("previews one union of Gmail matches without importing or changing the mailbox queue", async () => {
     await seed();
     const seller = await insertWithShortcode(ctx.db, "vendor", {

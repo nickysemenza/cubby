@@ -1,5 +1,11 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+
 import { entitySchema } from "@cubby/schemas/entity";
-import type { KernelGap, KernelGapAction } from "@cubby/schemas/kernel/stage";
+import {
+  ASK_BATCH_FIELD,
+  type KernelGap,
+  type KernelGapAction,
+} from "@cubby/schemas/kernel/stage";
 /** Owed and settled Ask gaps, including the batch authorization for a paid retry. */
 import { sql, type SQL } from "drizzle-orm";
 
@@ -25,6 +31,57 @@ import { noCostAskRoute, ASK, RECORD_WAITER } from "./vocab";
 export const ASK_OUTCOME_FIELD = "outcome";
 export const askOutcomes = ["retry", "abandoned"] as const;
 export type AskOutcome = (typeof askOutcomes)[number];
+
+const retryPrices = new AsyncLocalStorage<
+  Map<string, Promise<number | null>>
+>();
+
+/** Admission and publication re-read their candidates against one set of quotes. */
+export function withAskRetryPrices<T>(work: () => Promise<T>): Promise<T> {
+  return retryPrices.getStore() ? work() : retryPrices.run(new Map(), work);
+}
+
+async function pricesForRetries(
+  db: RepositoryQueryInput,
+  features: readonly string[],
+) {
+  const prices =
+    retryPrices.getStore() ?? new Map<string, Promise<number | null>>();
+  const missing = features.filter((feature) => !prices.has(feature));
+  if (missing.length) {
+    // Match the feature/date index ordering. The time-only index scans the
+    // whole ledger when a rare feature has fewer than 25 priced samples.
+    const queried = repositoryQueries(db)
+      .execute<{
+        feature: string;
+        price: number | null;
+      }>(sql`
+      SELECT wanted.feature, (
+        SELECT percentile_disc(0.5) WITHIN GROUP (ORDER BY recent."standardCost")
+        FROM (
+          SELECT u."standardCost" FROM "AiUsage" u
+          WHERE u.feature = wanted.feature AND u."standardCost" > 0
+          ORDER BY u."createdAt" DESC NULLS LAST LIMIT 25
+        ) recent
+      ) AS price FROM unnest(${textArrayParam(missing)}) wanted(feature)`)
+      .then(
+        ({ rows }) =>
+          new Map(rows.map(({ feature, price }) => [feature, price])),
+      );
+    for (const feature of missing)
+      prices.set(
+        feature,
+        queried.then((results) => results.get(feature) ?? null),
+      );
+  }
+  return new Map(
+    await Promise.all(
+      features.map(
+        async (feature) => [feature, await prices.get(feature)] as const,
+      ),
+    ),
+  );
+}
 
 /** The decision subject of an owed answer. */
 export const askSubject = (inputHash: string) => `ask:${inputHash}`;
@@ -177,8 +234,6 @@ export function askSettledGap(
   );
 }
 
-export const ASK_BATCH_FIELD = "askRetryBatch";
-
 /** Resolve the pricing family from the retained input, independently of its funding pin. */
 const retryUsageFeature = (
   registry: KernelRegistry,
@@ -295,23 +350,7 @@ export async function readAskRetryWork(
       ),
     ),
   ];
-  const prices = features.length
-    ? await repositoryQueries(db).execute<{
-        feature: string;
-        price: number | null;
-      }>(sql`
-          SELECT wanted.feature, (
-            SELECT percentile_disc(0.5) WITHIN GROUP (ORDER BY recent."standardCost")
-            FROM (
-              SELECT u."standardCost" FROM "AiUsage" u
-              WHERE u.feature = wanted.feature AND u."standardCost" > 0
-              ORDER BY u."createdAt" DESC LIMIT 25
-            ) recent
-          ) AS price FROM unnest(${textArrayParam(features)}) wanted(feature)`)
-    : { rows: [] };
-  const metered = new Map(
-    prices.rows.map(({ feature, price }) => [feature, price]),
-  );
+  const metered = await pricesForRetries(db, features);
   const grouped = new Map<
     string,
     { price: number; rows: [(typeof candidates)[number], ...typeof candidates] }

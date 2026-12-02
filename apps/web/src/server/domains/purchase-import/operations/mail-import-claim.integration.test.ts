@@ -76,7 +76,10 @@ import { readWorkQueueFixture as readWorkQueue } from "~/server/testing/work-que
 import { recordMailAttempt } from "../repo/mail-attempts";
 import { MAIL_IMPORT_RULE_REVISION } from "../service/mail-import-rule";
 import { preparePurchaseImport } from "./import-orders";
-import { claimMailImportWork } from "./mail-import-claim";
+import {
+  claimMailImportWork,
+  settleClassifiedMailLink,
+} from "./mail-import-claim";
 import { resolveMail, settleMail } from "./mail-tool";
 import { retainedMailFixture } from "./order-import.fixtures";
 
@@ -554,6 +557,57 @@ describe("Mail import claim", () => {
       trackingKeys: [{ carrier: "UPS", number: "1Z999AA10123456784" }],
       mailKeysChecksum: tracked.rawChecksum,
     });
+  });
+
+  it("settles freshly classified shipment evidence without a coordinator when the member already imported the order", async () => {
+    const { party, order, retain, itemize } = await world();
+    const target = await order("SYN-4401");
+    await itemize(target.id, "SYN-4401");
+    const discovery = await insertWithShortcode(ctx.db, "run", {
+      purpose: "mail_discovery",
+      trigger: "scheduled",
+      status: "running",
+      ledgerPartyId: party.id,
+      actorUserId: ctx.actor.userId,
+      actorName: party.name,
+      actorEmail: "synthetic@example.test",
+      actorLedgerPartyShortcode: party.shortcode,
+      actorLedgerPartyName: party.name,
+      actorLedgerPartyKind: "member",
+      input: { mailboxId, scopedQueries: [], executionPolicy: "import" },
+    });
+    const source = await retain(
+      "classified-exact-shipment",
+      "Your order SYN-4401 has shipped",
+      "Order #SYN-4401 is on its way via UPS. Tracking number: 1Z999AA10123456784",
+    );
+    const input = {
+      runId: discovery.id,
+      ledgerPartyId: party.id,
+      orderMailId: source.id,
+      checksum: source.rawChecksum,
+      literalOrderIds: ["SYN-4401"],
+    };
+    expect(
+      await settleClassifiedMailLink(ctx.db, {
+        ...input,
+        literalOrderIds: ["SYN-0099"],
+      }),
+    ).toBe(false);
+    expect((await linkRows(source)).links).toEqual([]);
+    expect(await settleClassifiedMailLink(ctx.db, input)).toBe(true);
+    expect(await settleClassifiedMailLink(ctx.db, input)).toBe(false);
+    expect(await linkRows(source)).toMatchObject({
+      email: { status: "completed" },
+      links: [{ decision: "linked" }],
+      events: ["shipped"],
+    });
+    expect(await emailOf(source)).toMatchObject({ runId: null });
+    expect(
+      await getDb(ctx.db)
+        .select({ purchaseId: shipment.purchaseId })
+        .from(shipment),
+    ).toEqual([{ purchaseId: target.id }]);
   });
 
   // Linking the one order that has a Purchase would complete the Email and

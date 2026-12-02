@@ -6,14 +6,12 @@ import { EntityDisplayImagesProvider } from "~/entity/entity-media/entity-displa
 import { useEntityMetadata } from "~/entity/metadata";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Disclosure } from "~/ui/layout/disclosure";
 import { Section } from "~/ui/layout/section";
 
 import {
-  ConnectionPaths,
+  ambiguousConnectionLabels,
   ConnectionRecordLink,
   connectionRefs,
-  ambiguousConnectionLabels,
 } from "./connection-paths";
 
 /** Only declared useful paths become headline context; generic graph reachability does not. */
@@ -104,31 +102,18 @@ function ResolvedContext({
                   </span>
                 ))}
               </div>
-              <Disclosure className="mt-2" summary="Show connection paths">
-                <ol className="mt-2 space-y-2">
-                  {view.items.map((item) => (
-                    <li key={item.target.entityId}>
-                      <ConnectionPaths
-                        paths={item.paths}
-                        presentation="expanded"
-                        compact
-                      />
-                    </li>
-                  ))}
-                </ol>
-                <Link
-                  to="/connections"
-                  search={{
-                    source: entity,
-                    id,
-                    view: view.viewKey,
-                    mode: "records",
-                  }}
-                  className="mt-2 inline-block text-link hover:underline"
-                >
-                  All {view.title.toLowerCase()}
-                </Link>
-              </Disclosure>
+              <Link
+                to="/connections"
+                search={{
+                  source: entity,
+                  id,
+                  view: view.viewKey,
+                  mode: "records",
+                }}
+                className="mt-2 inline-block text-link hover:underline"
+              >
+                All {view.title.toLowerCase()}
+              </Link>
             </div>
           ))}
         </div>

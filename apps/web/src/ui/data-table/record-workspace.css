@@ -165,6 +165,10 @@
   font-weight: 600;
   color: var(--foreground-strong);
 }
+.record-band-path {
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
+}
 /* CellBar positions its bar absolutely: the share needs its own line. */
 .record-band-share {
   position: relative;

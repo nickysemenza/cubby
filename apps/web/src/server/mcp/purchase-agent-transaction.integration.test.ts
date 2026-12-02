@@ -1,10 +1,12 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { BackgroundTaskMessage } from "@cubby/schemas/queue-messages";
 import { fromPartial } from "@total-typescript/shoehorn";
+import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setCfEnv } from "~/server/cf-env";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { findOrCreateIngredient } from "~/server/domains/ingredient/repo/crud";
 import { createRecipe } from "~/server/domains/recipe/repo/crud";
 import { selectStaleRecipeIds } from "~/server/domains/recipe/repo/totals";
@@ -81,6 +83,34 @@ describe("purchase-agent transaction", () => {
     run: (transactional: ReturnType<typeof mcpTestPrincipal>) => Promise<T>,
   ) => inPurchaseAgentTransaction(mcpTestPrincipal(requestContext()), run);
 
+  it(
+    "returns retryable busy before a delegated write has started",
+    { timeout: 30_000 },
+    async () => {
+      const locked = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const holder = withTransactionDatabase(ctx.db, async (tx) => {
+        await getDb(tx).execute(
+          sql`SELECT pg_advisory_xact_lock(hashtextextended('cubby:household-write',0))`,
+        );
+        locked.resolve();
+        await release.promise;
+      });
+      await Promise.race([locked.promise, holder]);
+      const publish = vi.fn(async () => true);
+      try {
+        await expect(inTransaction(publish)).rejects.toMatchObject({
+          reason: "DATABASE_WRITE_BUSY",
+        });
+        expect(publish).not.toHaveBeenCalled();
+      } finally {
+        release.resolve();
+        await holder;
+      }
+      expect(await inTransaction(publish)).toBe(true);
+      expect(publish).toHaveBeenCalledOnce();
+    },
+  );
   const seedAliasRecipe = async () => {
     const keeper = await findOrCreateIngredient(ctx.db, "agent keeper flour");
     const alias = await findOrCreateIngredient(ctx.db, "agent alias flour");

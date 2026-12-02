@@ -30,6 +30,7 @@ import {
   type DerivedComputes,
   derivedSink,
 } from "~/server/generic/derived/repo/compute";
+import { SNAPSHOT_FOLLOW_UP_LIMIT } from "~/server/generic/derived/repo/snapshot-state";
 import { prepareProductConversionCoverage } from "~/server/generic/problems/service/problems.service";
 import {
   prepareSearchDocuments,
@@ -52,7 +53,12 @@ const searchSink = (entity: SearchableEntity) =>
         db,
         ids.map((entityId) => ({ entityKind: entity, entityId })),
       ),
-    publish: async (tx, ids, prepared) => {
+    publish: async (
+      tx,
+      ids,
+      prepared,
+      followUpLimit = SNAPSHOT_FOLLOW_UP_LIMIT,
+    ) => {
       const keep = new Set(ids);
       const current = {
         entries: prepared.entries.filter((entry) =>
@@ -65,7 +71,7 @@ const searchSink = (entity: SearchableEntity) =>
         isEmbeddableEntity(entity) &&
         productionEmbeddingRefreshPort.configured()
       ) {
-        await enqueueEmbeddingRefs(tx, current, true);
+        return enqueueEmbeddingRefs(tx, current, followUpLimit);
       }
     },
   });

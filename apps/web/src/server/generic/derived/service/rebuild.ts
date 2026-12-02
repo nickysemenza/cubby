@@ -18,6 +18,7 @@ import {
   rebuildDeclarations,
 } from "~/server/generic/derived/repo/rebuild";
 import {
+  SNAPSHOT_FOLLOW_UP_LIMIT,
   snapshotCursor,
   workInputPublishers,
   type SnapshotCursor,
@@ -161,7 +162,7 @@ export async function rebuildSnapshotPage(
     }
     return result;
   };
-  let publish: (tx: Database) => Promise<void> = async () => {};
+  let publish: (tx: Database) => Promise<number | void> = async () => {};
   let problem: string | undefined;
   try {
     if (
@@ -172,7 +173,13 @@ export async function rebuildSnapshotPage(
     else if (isDerivedSink(compute)) {
       const prepared = ids.length ? await compute.prepare(db, ids) : undefined;
       if (prepared !== undefined)
-        publish = (tx) => compute.publish(tx, ids, prepared);
+        publish = (tx) =>
+          compute.publish(
+            tx,
+            ids,
+            prepared,
+            Math.max(0, SNAPSHOT_FOLLOW_UP_LIMIT - attempted.followUps),
+          );
     } else {
       const values = ids.length ? await compute(db, ids) : new Map();
       publish = (tx) => publishRebuiltValues(tx, declaration, ids, values);
@@ -198,7 +205,8 @@ export async function rebuildSnapshotPage(
       if (!problem) {
         try {
           // A failed sink rolls back its page and effects; later populations still progress.
-          await publishSnapshotPage(tx, publish);
+          const started = await publishSnapshotPage(tx, publish);
+          output.followUps += started ?? 0;
         } catch (error) {
           if (classifyWorkFailure(error).kind === "transient") throw error;
           Object.assign(output, advanced(diagnostic(error)));

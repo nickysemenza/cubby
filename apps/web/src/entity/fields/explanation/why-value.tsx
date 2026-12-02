@@ -856,7 +856,7 @@ export function WhyValueContents({
 
 function RawExplanationEvidence({ data }: { data: FieldExplanationOutput }) {
   return (
-    <Disclosure summary="Raw evidence and check identifiers">
+    <Disclosure trace summary="Raw evidence and check identifiers">
       <div className="max-h-64 max-w-full overflow-auto text-xs">
         <JsonRenderer input={data} />
       </div>

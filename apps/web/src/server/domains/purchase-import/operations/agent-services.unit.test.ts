@@ -1,8 +1,9 @@
 /**
  * Failures: one pool-slot timeout during frontier admission fails the whole
  * coordinator Run; a final database failure reaches the coordinator without
- * its Postgres cause (Workers RPC keeps only the message).
+ * its Postgres cause, or as a final refusal.
  */
+import { isAdmissionDatabaseFault } from "@cubby/schemas/purchase-agent-services";
 import { DrizzleQueryError } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 
@@ -52,12 +53,12 @@ describe("admissionRead", () => {
         new Error("timeout exceeded when trying to connect"),
       );
     }, noWait).catch((error: unknown) => error);
-    expect(String(fault)).toMatch(
-      /Admission database fault: Failed query[\s\S]*cause: timeout exceeded/,
-    );
+    expect(isAdmissionDatabaseFault(fault)).toBe(true);
+    expect(String(fault)).toMatch(/Failed query[\s\S]*cause: timeout exceeded/);
     const refusal = await admissionRead(async () => {
       throw new Error("Run is no longer executable.");
     }, noWait).catch((error: unknown) => error);
+    expect(isAdmissionDatabaseFault(refusal)).toBe(false);
     expect(String(refusal)).toBe("Error: Run is no longer executable.");
   });
 });

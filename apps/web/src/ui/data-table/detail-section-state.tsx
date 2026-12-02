@@ -43,6 +43,18 @@ export function useSectionTotal(total: string | undefined) {
   }, [report, total]);
 }
 
+/** The route every row of a band shares, printed once in its gutter: "via Expenses". */
+export const SectionPathContext = createContext<
+  ((path: string | undefined) => void) | null
+>(null);
+export function useSectionPath(path: string | undefined) {
+  const report = useContext(SectionPathContext);
+  useEffect(() => {
+    report?.(path || undefined);
+    return () => report?.(undefined);
+  }, [report, path]);
+}
+
 /** What a band reports to its page: list bands carry a row count (0
  * included); other bands only report emptiness. */
 export interface SectionIndexState {

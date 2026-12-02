@@ -10,6 +10,8 @@ deduplication are dependency maintenance, not validation gates.
 - Better Auth UI's optional API-key family has narrower `better-call` peer
   metadata than the resolved UI dependency. Cubby uses no UI API-key feature.
   Its React Email dependencies are transitive, not directly imported.
+- `@opencode-ai/models` pins its optional Effect peer to a 4.0 beta for an
+  `/effect` entry Cubby never imports.
 - `@triplit/logger` is runtime-only but declares a TypeScript peer range that
   lags the compiler Cubby verifies.
 - Wrangler and Sentry declare different Workers Types peer majors. Check inferred

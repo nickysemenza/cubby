@@ -95,7 +95,7 @@ export function EmailReview({ record }: { record: DetailRecordOf<"email"> }) {
                 {MAILBOX_CLASSIFICATION_LABEL[result.classification]} ·{" "}
                 {result.model ?? result.stage}
               </p>
-              <Disclosure summary="Technical details" className="text-xs">
+              <Disclosure trace summary="Technical details" className="text-xs">
                 <FactsDensityProvider density="compact">
                   <Facts
                     layout="list"

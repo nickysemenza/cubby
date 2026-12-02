@@ -1,5 +1,9 @@
 import { readResponseWithLimit } from "@cubby/shared/external-fetch";
-import { retryWithBackoff, sleep as defaultSleep } from "@cubby/shared/retry";
+import {
+  retryAfterMs,
+  retryWithBackoff,
+  sleep as defaultSleep,
+} from "@cubby/shared/retry";
 import { z } from "zod";
 
 import {
@@ -58,20 +62,17 @@ const parseError = async (response: Response): Promise<GmailApiError> => {
     response.status >= 500 ||
     (response.status === 403 &&
       (reason === "rateLimitExceeded" || reason === "userRateLimitExceeded"));
-  const header = response.headers.get("retry-after");
-  const seconds = header ? Number(header) : Number.NaN;
-  const date = header ? Date.parse(header) : Number.NaN;
   const retryAt =
-    Number.isFinite(seconds) && seconds >= 0
-      ? Date.now() + seconds * 1_000
-      : Number.isFinite(date)
-        ? date
-        : Date.now() + 30_000;
+    Date.now() +
+    Math.max(
+      1_000,
+      retryAfterMs(response.headers.get("retry-after")) ?? 30_000,
+    );
   return new GmailApiError({
     status: response.status,
     message,
     reason,
-    ...(transient ? { retryAt: Math.max(retryAt, Date.now() + 1_000) } : {}),
+    ...(transient ? { retryAt } : {}),
   });
 };
 

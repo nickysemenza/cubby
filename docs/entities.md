@@ -1957,6 +1957,8 @@ cover the public query limit, including lowercase expansion; a bounded projectio
 overflow, and a partial index keeps those documents on the exhaustive path, as do LIKE
 wildcard/escape queries and longer internal queries. PostgreSQL maintains these indexes with the
 SearchDocument publication. Search embedding text is read directly from SearchDocument.
+Search documents describe record content. Background work state, including gaps and waits, belongs
+to its own projection and has no role in the document's hash or embedding text.
 
 Semantic embedding inputs respect the model's token limit before provider submission and cache
 identity. Builders put identifying fields ahead of free-form notes; long inputs keep a bounded prefix
@@ -2537,11 +2539,14 @@ one fresh cycle to revisit records behind the cursor. Only a healthy cycle clear
 A manual request joins an active cycle without resetting its cursor. A duplicate delivery waits
 for the shared claim.
 Pass errors schedule a retry without blocking purchase dispatch reconciliation. Search
-publication uses a sorted upsert, retires missing documents in the same transaction, and re-marks
-a revision-keyed `vectorize.sync` Pass for an embeddable document when its selected artifact does
-not match its semantic text and current provider, model and dimensions. Missing bindings skip
-automatic admission, while explicit indexing can request a refresh. Each revision uses an embedding
-Ask, so repeated admission reuses its Answer. `EntityEmbedding` keeps source
+publication uses a sorted upsert and retires missing documents in the same transaction. A snapshot
+cycle can admit up to 200 revision-keyed `vectorize.sync` Passes. Later cycles revisit any remaining
+coverage gaps. A selected vector covers a document when its normalized semantic text, provider,
+model and dimensions match. Automatic admission skips covered revisions and those already queued.
+An automatic Pass for a covered or superseded revision completes before any provider or Vectorize
+call. Missing bindings skip automatic admission. Explicit indexing can verify and repair a missing
+remote vector. Each unresolved revision uses an embedding Ask, so repeated admission reuses its
+Answer. `EntityEmbedding` keeps source
 text, vector identity and upload, visibility and deletion receipts; the kernel owns scheduling,
 claims and retry state. Selection checks the current source revision and visible payload before
 semantic search or Related records can use the vector. Submitted uploads receive bounded timed
@@ -3233,8 +3238,10 @@ references. Distinct records with equal labels show their shortcodes; identity, 
 equality, controls deduplication. Named routes compose any number of logical steps; physical joins
 stay in `compileTraversal`, which checks liveness on intermediate records. Graph roots follow their
 manifest soft-delete capability (Emails and Runs have no deleted-at column). Graph edges and trails
-carry the shared relationship witness (key, label, named source, physical provenance); Via labels
-expand to the actual linked records. Retained tracking captures connect Shipments and Emails
+carry the shared relationship witness (key, label, named source, physical provenance); a path
+prints its actual linked records. A relation table prints a route every row shares once in its
+band's gutter ("via Purchases"), a direct link prints none, and only routes that differ by row
+take the "Connected through" column. Retained tracking captures connect Shipments and Emails
 independently of Email review or import status, without duplicate rows. Product purchase-project
 context follows `expenses → project`, so a sibling product on the same order cannot lend its project;
 multiple projects are reported together.

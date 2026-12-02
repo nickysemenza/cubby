@@ -9,6 +9,9 @@ import { z } from "zod";
 import { runEntityId } from "./identifier-fields";
 import { runPurpose } from "./run-fields";
 
+/** Maximum elapsed time from a routine cohort’s admission, including renewals. */
+export const COHORT_LIFETIME_MS = 60 * 60_000;
+
 /** Purposes coordinated by the durable import-run agent. */
 export const agentImportRunPurpose = runPurpose.extract([
   "agent_work",
@@ -58,6 +61,7 @@ const RESEARCH_WEB_TOOL = "research_web";
 export type ImportRunAgentToolName =
   | (typeof RUN_AGENT_TOOLS)[number]
   | typeof ESCALATE_TOOL
+  | "record_wait"
   | typeof EXTRACT_ORDER_TOOL
   | typeof RESEARCH_WEB_TOOL;
 
@@ -92,7 +96,7 @@ export const importRunAgentManifest = {
     model: FAST_MODEL,
     effort: "low",
     readCode: false,
-    agentTools: RUN_AGENT_TOOLS,
+    agentTools: ["record_wait"],
     workItemContext: "current",
   },
   photo_inventory: {

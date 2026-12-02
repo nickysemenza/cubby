@@ -2,6 +2,7 @@ import type {
   GatewayResponseFailure,
   GatewayResponseWire,
 } from "@cubby/shared/ai/gateway-request";
+import { retryAfterMs } from "@cubby/shared/retry";
 
 import { describeErrorCauses } from "~/lib/error-diagnostics";
 import type { UnparsedError } from "~/lib/error-utils";
@@ -102,14 +103,7 @@ export function aiGatewayRateLimitDelayMs(
   now = Date.now(),
 ): number | null {
   if (!isAiGatewayRateLimit(error)) return null;
-  const header = retryAfterHeader(error)?.trim();
-  const seconds = header && /^\d+$/u.test(header) ? Number(header) : null;
-  const date = header && seconds === null ? Date.parse(header) : Number.NaN;
   const delay =
-    seconds !== null
-      ? seconds * 1000
-      : Number.isNaN(date)
-        ? DEFAULT_RATE_LIMIT_DELAY_MS
-        : date - now;
+    retryAfterMs(retryAfterHeader(error), now) ?? DEFAULT_RATE_LIMIT_DELAY_MS;
   return Math.min(Math.max(delay, 1000), MAX_RATE_LIMIT_DELAY_MS);
 }

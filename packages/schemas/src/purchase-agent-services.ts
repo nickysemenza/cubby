@@ -14,12 +14,29 @@ import { runProgressStamp } from "./run-fields";
 import { aiUsageTransport } from "./telemetry";
 
 /**
- * Starts the message of an admission check that failed on a database fault
- * rather than refusing. Workers RPC carries only the message, so the
- * coordinator's transport recognizes this prefix and answers a retryable 502
- * instead of the final 403 a budget or executability refusal earns.
+ * An admission check that failed on a database fault rather than refusing.
+ * The coordinator's transport answers it with a retryable 502 instead of the
+ * final 403 a budget or executability refusal earns. The own `fault` field is
+ * the tag: Workers RPC keeps a thrown error's serializable own properties but
+ * not its class, so callers test it with {@link isAdmissionDatabaseFault}.
  */
-export const ADMISSION_DATABASE_FAULT = "Admission database fault:";
+export class AdmissionDatabaseFault extends Error {
+  readonly fault = "admission_database";
+
+  constructor(detail: string, options?: ErrorOptions) {
+    super(`Admission database fault: ${detail}`, options);
+  }
+}
+
+export function isAdmissionDatabaseFault(
+  error: unknown,
+): error is Error & Pick<AdmissionDatabaseFault, "fault"> {
+  return (
+    error instanceof Error &&
+    "fault" in error &&
+    error.fault === "admission_database"
+  );
+}
 
 export const purchaseAgentOperationRef = z.object({
   operationId: z.string().min(1).max(256),
@@ -156,6 +173,11 @@ const modelId = {
 
 /** Photo inventory retains its existing restricted workflow and replay keys. */
 export const photoInventoryToolInputs = {
+  record_wait: z.object({
+    record: z.string().min(1).max(64),
+    missing: z.string().trim().min(1).max(450),
+    reopens: z.string().trim().min(1).max(450),
+  }),
   claim_next_import_work: z.object({}),
   stop_import_run_for_review: stopForReviewInput.extend(modelId),
   escalate_import_work: z.object({

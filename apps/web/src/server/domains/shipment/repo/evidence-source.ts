@@ -13,6 +13,7 @@ import {
   readRetainedMail,
   type RetainedMail,
 } from "~/server/domains/mail/repo/retained-mail";
+import { gmailExecutionPolicy } from "~/server/domains/purchase-import/repo/gmail/execution-policy";
 import { loadImportScope } from "~/server/domains/purchase-import/repo/import-scope";
 import { assertMailRunMembership } from "~/server/domains/purchase-import/repo/mail-run-membership";
 import { assertMailSourceIdentityReady } from "~/server/domains/purchase-import/repo/mail-source-identity";
@@ -37,6 +38,7 @@ export async function loadSourceCapture(
     }>;
   },
   actor: ActorContext,
+  authority?: "discovery",
 ) {
   for (const shipment of input.shipments)
     for (const observation of shipment.observations)
@@ -95,8 +97,16 @@ export async function loadSourceCapture(
       const mailSources = runPurposePolicy(scope.purpose).mailSources;
       if (mailSources === "admitted")
         await assertMailRunMembership(getDb(db), actor.runId, original.id);
-      else if (mailSources !== "owner")
-        return constraintViolation("This Run cannot record shipment evidence.");
+      else if (mailSources !== "owner") {
+        if (
+          authority !== "discovery" ||
+          scope.purpose !== "mail_discovery" ||
+          (await gmailExecutionPolicy(db, actor.runId, original)) !== "import"
+        )
+          return constraintViolation(
+            "This Run cannot record shipment evidence.",
+          );
+      }
     }
     ownerId = original.ledgerPartyId;
     originalContent = original.content;

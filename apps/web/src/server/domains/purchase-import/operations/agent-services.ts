@@ -5,9 +5,12 @@ import { runEntityId } from "@cubby/schemas/identifiers";
  * delegated Cubby MCP actions; these services own lifecycle, progress and
  * accounting. Flow: `server/domains/purchase-import/service/README.md`.
  */
-import { agentImportRunPurpose } from "@cubby/schemas/import-run-agent";
 import {
-  ADMISSION_DATABASE_FAULT,
+  COHORT_LIFETIME_MS,
+  agentImportRunPurpose,
+} from "@cubby/schemas/import-run-agent";
+import {
+  AdmissionDatabaseFault,
   mailAttemptInput,
   agentProgressReport,
   agentUsageEvent,
@@ -66,11 +69,10 @@ const ADMISSION_ATTEMPTS = 3;
 
 /**
  * Frontier admission runs before every coordinator model call, so a transient
- * pool-slot timeout there failed whole Runs (2026-10-19). Retry those. A final
- * database failure is marked {@link ADMISSION_DATABASE_FAULT} with its cause
- * in the message, the only part Workers RPC carries back to the coordinator:
- * unmarked, a pool timeout without a SQLSTATE read as a final refusal and
- * stranded the Run's Emails unsettled (2026-11-09).
+ * pool-slot timeout there failed whole Runs. Retry those. A final database
+ * failure throws {@link AdmissionDatabaseFault} naming its cause: unmarked, a
+ * pool timeout without a SQLSTATE read as a final refusal and stranded the
+ * Run's Emails unsettled.
  */
 export async function admissionRead<T>(
   read: () => Promise<T>,
@@ -97,9 +99,7 @@ export async function admissionRead<T>(
     // A lost coordinator turn is a transport fault pi retries, never a
     // final admission refusal.
     if (error instanceof WorkSupersededError)
-      throw new Error(`${ADMISSION_DATABASE_FAULT} ${error.message}`, {
-        cause: error,
-      });
+      throw new AdmissionDatabaseFault(error.message, { cause: error });
     const pg = findPgError(error);
     if (!(error instanceof Error)) throw error;
     // A budget or executability refusal is a plain Error and stays final.
@@ -114,7 +114,7 @@ export async function admissionRead<T>(
       root && !error.message.includes(pg?.message ?? root)
         ? `\ncause: ${root}`
         : "";
-    throw new Error(`${ADMISSION_DATABASE_FAULT} ${error.message}${cause}`, {
+    throw new AdmissionDatabaseFault(`${error.message}${cause}`, {
       cause: error,
     });
   }
@@ -178,7 +178,15 @@ export function agentModelTurn(
     if (scope.public.dispatchEventId !== input.generation)
       throw new WorkSupersededError();
     const { runAgentTurn } = await import("./agent-turn-ask");
-    return runAgentTurn(db, { runId: rawRunId, ...input }, send, fence);
+    return runAgentTurn(db, { runId: rawRunId, ...input }, send, async () => {
+      await fence();
+      if (
+        scope.public.purpose === "agent_work" &&
+        (scope.public.status !== "running" ||
+          Date.now() >= scope.startedAt.getTime() + COHORT_LIFETIME_MS)
+      )
+        throw new WorkSupersededError();
+    });
   });
 }
 
@@ -290,10 +298,19 @@ export function runServicesFor(
         const { assertRetirableRun } = await import("../repo/run-retirement");
         return assertRetirableRun(db, runId);
       }),
-    loadScope: () =>
+    loadScope: (includeCohort) =>
       withDatabase(async (db, service) => {
         const scope = await service.loadRunScope(db, runId);
         return {
+          ...(scope.public.purpose === "agent_work" && {
+            cohortExpiresAt: scope.startedAt.getTime() + COHORT_LIFETIME_MS,
+          }),
+          ...(includeCohort &&
+            scope.public.purpose === "agent_work" && {
+              cohort: await (
+                await import("~/server/domains/run/repo/member-session")
+              ).readCohortBrief(db, runId),
+            }),
           purpose: agentImportRunPurpose.parse(scope.public.purpose),
           // A retired historical model name keeps the purpose's manifest model.
           coordinatorModel: supportedChatModelSchema.safeParse(
@@ -410,27 +427,10 @@ export function runServicesFor(
                 return (
                   await import("~/server/domains/photo-import/repo/run/photo-run")
                 ).claimPhotoInventoryWork(db, runId);
-              case "agent_work": {
-                const { readMemberSession, heartbeatMemberSession } =
-                  await import("~/server/domains/run/repo/member-session");
-                const { buildActorContext } =
-                  await import("@cubby/schemas/context");
-                const actor = buildActorContext(scope.actorUserId, "system", {
-                  runId,
-                  agentId: `pi:${scope.public.coordinatorModel}`,
-                });
-                const session = await readMemberSession(
-                  db,
-                  actor,
-                  scope.public.shortcode,
+              case "agent_work":
+                throw new Error(
+                  "The dispatch already supplied this Run's leased records.",
                 );
-                const records = session.assignments
-                  .filter((row) => row.state === "claimed")
-                  .map((row) => row.record);
-                if (!records.length) return { kind: "done" };
-                await heartbeatMemberSession(db, actor, session.run);
-                return { kind: "agent_work", run: session.run, records };
-              }
             }
           },
         );

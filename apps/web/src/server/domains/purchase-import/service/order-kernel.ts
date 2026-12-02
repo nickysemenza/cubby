@@ -10,10 +10,13 @@ import {
 } from "~/server/domains/purchase-import/repo/order-evidence";
 import { defineModule } from "~/server/kernel/api";
 
+import { uncertainMailAsk } from "./gmail/uncertain-mail";
+
 export const orderKernelModule = defineModule({
   name: "orders",
   entities: ["email"],
   reconcilers: [emailState],
+  asks: [uncertainMailAsk],
   evidence: [
     emailEvidence,
     emailPredictionEvidence,

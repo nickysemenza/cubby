@@ -18,10 +18,10 @@ import {
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { machineryListFields } from "@cubby/schemas/kernel/machinery";
-import pMap from "p-map";
 import { z } from "zod";
 
 import type { ListReadRow } from "~/entity/model/list-read-fields";
+import { mapConcurrently } from "~/lib/concurrency-limiter";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { inheritedFieldOfColumn } from "~/server/db/computed/effective-field";
 import { databaseForTransaction } from "~/server/db/helpers/core";
@@ -713,34 +713,30 @@ export function listReadPlan<Row>(
         );
       // Materialize only demanded to-one relation UUIDs; public values still go
       // through the same canonical resolver as stored foreign keys.
-      await pMap(
-        references,
-        async (reference) => {
-          if (!referenceWanted(reference.key, reference.instruction)) return;
-          if (
-            "via" in reference &&
-            reference.via?.shape === "via" &&
-            !reference.via.many &&
-            reference.via.terminal.kind === "record" &&
-            reference.target !== null
-          ) {
-            const related = await loadRelationProjection(
-              db,
-              entity,
-              reference.via,
-              reference.target,
-              sources.map(({ identity }) => identity.id),
-            );
-            for (const { source, identity } of sources)
-              source[reference.key] = related.get(identity.id) ?? null;
-          } else if ("column" in reference && reference.column !== undefined) {
-            for (const { source } of sources)
-              if (!Object.hasOwn(source, reference.key))
-                source[reference.key] = source[reference.column];
-          }
-        },
-        { concurrency: 2 },
-      );
+      await mapConcurrently(references, 2, async (reference) => {
+        if (!referenceWanted(reference.key, reference.instruction)) return;
+        if (
+          "via" in reference &&
+          reference.via?.shape === "via" &&
+          !reference.via.many &&
+          reference.via.terminal.kind === "record" &&
+          reference.target !== null
+        ) {
+          const related = await loadRelationProjection(
+            db,
+            entity,
+            reference.via,
+            reference.target,
+            sources.map(({ identity }) => identity.id),
+          );
+          for (const { source, identity } of sources)
+            source[reference.key] = related.get(identity.id) ?? null;
+        } else if ("column" in reference && reference.column !== undefined) {
+          for (const { source } of sources)
+            if (!Object.hasOwn(source, reference.key))
+              source[reference.key] = source[reference.column];
+        }
+      });
       const readQualities =
         qualitySource === "stored" ? loadPageDataQualities : loadDataQualities;
       const [qualities, media, links] = await Promise.all([
@@ -752,48 +748,44 @@ export function listReadPlan<Row>(
             )
           : undefined,
         early.media,
-        pMap(
-          references,
-          async (reference) => {
-            const { instruction, key, target } = reference;
-            if (
-              instruction.kind !== "lookup" ||
-              target === null ||
-              ![key, instruction.name, instruction.emoji].some(
-                (output) => output !== undefined && wanted(projection, output),
-              )
+        mapConcurrently(references, 2, async (reference) => {
+          const { instruction, key, target } = reference;
+          if (
+            instruction.kind !== "lookup" ||
+            target === null ||
+            ![key, instruction.name, instruction.emoji].some(
+              (output) => output !== undefined && wanted(projection, output),
             )
-              return undefined;
-            const lookupKey = `${target}:${instruction.includeDeleted === true}`;
-            let pending = lookups.get(lookupKey);
-            if (!pending) {
-              const keys = references
-                .filter(
-                  (candidate) =>
-                    candidate.target === target &&
-                    candidate.instruction.kind === "lookup" &&
-                    (candidate.instruction.includeDeleted === true) ===
-                      (instruction.includeDeleted === true) &&
-                    referenceWanted(candidate.key, candidate.instruction),
-                )
-                .map((candidate) => candidate.key);
-              pending = lookupEntityReferences(
-                db,
-                target,
-                sources.flatMap(({ source }) =>
-                  keys.map((key) => nullableString.parse(source[key])),
-                ),
-                { includeDeleted: instruction.includeDeleted },
-              );
-              lookups.set(lookupKey, pending);
-            }
-            return pending;
-          },
-          { concurrency: 2 },
-        ),
-        pMap(admitted, (binding) => binding.prepare?.(page), {
-          concurrency: 2,
+          )
+            return undefined;
+          const lookupKey = `${target}:${instruction.includeDeleted === true}`;
+          let pending = lookups.get(lookupKey);
+          if (!pending) {
+            const keys = references
+              .filter(
+                (candidate) =>
+                  candidate.target === target &&
+                  candidate.instruction.kind === "lookup" &&
+                  (candidate.instruction.includeDeleted === true) ===
+                    (instruction.includeDeleted === true) &&
+                  referenceWanted(candidate.key, candidate.instruction),
+              )
+              .map((candidate) => candidate.key);
+            pending = lookupEntityReferences(
+              db,
+              target,
+              sources.flatMap(({ source }) =>
+                keys.map((key) => nullableString.parse(source[key])),
+              ),
+              { includeDeleted: instruction.includeDeleted },
+            );
+            lookups.set(lookupKey, pending);
+          }
+          return pending;
         }),
+        mapConcurrently(admitted, 2, async (binding) =>
+          binding.prepare?.(page),
+        ),
       ]);
       const images =
         media && "displayImages" in media ? media.displayImages : undefined;
@@ -806,8 +798,9 @@ export function listReadPlan<Row>(
           ? [{ key: field.key, ...field.dateRange }]
           : [],
       );
-      const mapped = await pMap(
+      const mapped = await mapConcurrently(
         sources,
+        2,
         async ({ row, source, identity }) => {
           const result: ListReadRow = {
             id: parseShortcodeFor(entity, identity.shortcode),
@@ -898,7 +891,6 @@ export function listReadPlan<Row>(
               throw new Error(`Requested record field was not loaded: ${key}`);
           return { id: identity.id, value: result };
         },
-        { concurrency: 2 },
       );
       const completed =
         media && "displayImages" in media

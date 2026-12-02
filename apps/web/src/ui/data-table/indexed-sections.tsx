@@ -14,12 +14,15 @@ import { CellBar } from "~/ui/data-table/visuals/cell-visual";
 import { useHydrated } from "~/ui/hooks/use-hydrated";
 
 import "./record-workspace.css";
+import { Unfolded } from "~/ui/layout/disclosure";
+
 import {
   BandContext,
   SectionCountContext,
   SectionEmptyContext,
   SectionIndexRegistryContext,
   type SectionIndexState,
+  SectionPathContext,
   SectionTotalContext,
 } from "./detail-section-state";
 
@@ -37,8 +40,6 @@ export interface IndexedSection {
   content: ReactNode;
   /** The gutter's commands: Add, Open all, a toolbar, a rolled-up stat. */
   headerAction?: ReactNode;
-  /** The gutter's path line, under the total: "via Expenses". */
-  path?: ReactNode;
   /** Resolved emptiness for data already in the record: the band is a ghost. */
   empty?: boolean;
   /** Row count for rows already loaded; async lists report theirs through
@@ -154,6 +155,7 @@ function useSectionReport(section: IndexedSection) {
   const [reportedCount, setCount] = useState<number | undefined>(undefined);
   const [reportedEmpty, setEmpty] = useState(false);
   const [total, setTotal] = useState<string | undefined>(undefined);
+  const [path, setPath] = useState<string | undefined>(undefined);
   const register = useContext(SectionIndexRegistryContext);
   const count = section.count ?? reportedCount ?? section.knownCount;
   const empty = bandEmpty(section, { empty: reportedEmpty, count });
@@ -165,7 +167,9 @@ function useSectionReport(section: IndexedSection) {
     <SectionEmptyContext.Provider value={setEmpty}>
       <SectionCountContext.Provider value={setCount}>
         <SectionTotalContext.Provider value={setTotal}>
-          {node}
+          <SectionPathContext.Provider value={setPath}>
+            <Unfolded>{node}</Unfolded>
+          </SectionPathContext.Provider>
         </SectionTotalContext.Provider>
       </SectionCountContext.Provider>
     </SectionEmptyContext.Provider>
@@ -174,6 +178,7 @@ function useSectionReport(section: IndexedSection) {
     count,
     empty,
     total,
+    path,
     // A batched read that proved no rows, or one still pending, mounts
     // nothing. A body that reported empty itself stays mounted, hidden, so it
     // can report again.
@@ -244,8 +249,8 @@ function SectionBand({
             {!ghost && report.total ? (
               <span className="record-band-total">{report.total}</span>
             ) : null}
-            {!ghost && section.path != null ? (
-              <span className="record-band-path">{section.path}</span>
+            {!ghost && report.path ? (
+              <span className="record-band-path">via {report.path}</span>
             ) : null}
             {!ghost && section.share !== undefined ? (
               <span className="record-band-share [--table-row-height:var(--table-cell-leading)]">

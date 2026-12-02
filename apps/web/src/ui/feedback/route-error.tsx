@@ -180,7 +180,7 @@ export function RouteErrorComponent({ error, reset }: ErrorComponentProps) {
 
       <ErrorDetails error={error} />
       {!diagnostics && (
-        <Disclosure summary="Technical details">
+        <Disclosure trace summary="Technical details">
           <Stack
             gap="sm"
             className="w-[min(60rem,calc(100vw-2rem))] border border-[var(--border)] bg-muted/50 p-4 text-left font-mono text-sm leading-6 break-words"
@@ -221,7 +221,7 @@ export function RouteErrorComponent({ error, reset }: ErrorComponentProps) {
               </div>
             )}
             {stack && (
-              <Disclosure summary="Stack trace" className="mt-2">
+              <Disclosure trace summary="Stack trace" className="mt-2">
                 <pre className="max-h-96 overflow-auto text-xs whitespace-pre-wrap text-muted-foreground">
                   {stack}
                 </pre>

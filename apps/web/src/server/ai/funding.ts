@@ -178,14 +178,18 @@ const PLAN_BLOCKER = {
   FundingAvailability["blocker"]
 >;
 
+/** The egress worker owns this meter's availability as well as its paid fallback fence. */
+export async function readOpenAiCreditRefusal() {
+  return (await egress()?.creditRefusal(undefined, "openai")) ?? null;
+}
+
 export async function readAiFundingStatus(
   db: Database,
   ports: FundingStatusPorts = {},
 ): Promise<AiFundingStatus> {
   const {
     creditRefusal = async () => (await egress()?.creditRefusal()) ?? null,
-    openaiCreditRefusal = async () =>
-      (await egress()?.creditRefusal(undefined, "openai")) ?? null,
+    openaiCreditRefusal = readOpenAiCreditRefusal,
     paidRefusal = async () => (await egress()?.paidRefusal()) ?? null,
   } = ports;
   const [budget, plan, refusal, openaiRefusal, paidRefused, waits]: [

@@ -15,6 +15,7 @@ import {
   readSnapshotState,
   snapshotCursor,
   DERIVED_SNAPSHOT_PASS,
+  SNAPSHOT_FOLLOW_UP_LIMIT,
 } from "~/server/generic/derived/repo/snapshot-state";
 import { runSnapshotPage } from "~/server/generic/derived/snapshot.fixtures";
 import { QueuedHouseholdGateBusyError } from "~/server/kernel/gate";
@@ -384,8 +385,10 @@ describe("hourly deterministic snapshot Pass", () => {
       ...stubbed(),
       [price.compute]: derivedSink({
         prepare: async () => true,
-        async publish() {
+        async publish(_db, _ids, _prepared, remaining) {
           if (busy) throw new QueuedHouseholdGateBusyError();
+          expect(remaining).toBe(1);
+          return 1;
         },
       }),
     };
@@ -397,6 +400,7 @@ describe("hourly deterministic snapshot Pass", () => {
           ...(await cursor()),
           target: price.target,
           cursorAttempts: 2,
+          followUps: SNAPSHOT_FOLLOW_UP_LIMIT - 1,
         },
       })
       .where(eq(kernelPass.name, DERIVED_SNAPSHOT_PASS));
@@ -407,6 +411,7 @@ describe("hourly deterministic snapshot Pass", () => {
       cursorAttempts: 2,
       pages: 0,
       passFailures: 0,
+      followUps: SNAPSHOT_FOLLOW_UP_LIMIT - 1,
     });
     busy = false;
     await getDb(ctx.db)
@@ -418,6 +423,7 @@ describe("hourly deterministic snapshot Pass", () => {
       cursorAttempts: 0,
       pages: 1,
       passFailures: 0,
+      followUps: SNAPSHOT_FOLLOW_UP_LIMIT,
     });
   });
 });

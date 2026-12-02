@@ -272,6 +272,7 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
                 </Description>
                 {related.data.detail ? (
                   <Disclosure
+                    trace
                     summary="Technical details"
                     className="text-xs text-muted-foreground"
                   >

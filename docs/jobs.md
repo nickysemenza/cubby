@@ -240,6 +240,11 @@ eligibility predicates. The singleton `KernelWake.at` tracks the earliest admitt
 deadline. A worker acknowledges a late automatic permit before opening Postgres.
 A live claim retains its lease recovery. Empty deliveries back off with jitter
 for up to four retries. Four failed recovery replays leave the work for daylight.
+Paid Ask retry admission and quote publication run after the first claim round.
+The outer runner owns this check for nested drains and shares each feature's
+price across admission and publication in that invocation. The quote uses the
+latest 25 positive usage samples for that feature. A failed check records its
+cause and offers a delayed wake while ordinary claims continue.
 
 Starting or retrying a Run with attempts left preserves its active transient
 backoff. Work offers a retry after the Pass spends its attempts. The scheduled

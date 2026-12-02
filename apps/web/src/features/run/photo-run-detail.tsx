@@ -1,9 +1,7 @@
 import type { ImageShortcode } from "@cubby/schemas/identifiers";
 import type { PhotoRunReview } from "@cubby/schemas/photo-import-run";
-import { getErrorMessage } from "@cubby/shared";
 import { countLabel } from "@cubby/shared/pluralize";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import pMap from "p-map";
 import { useEffect, useRef, type ReactNode } from "react";
 
 import { operationCommandRequest } from "~/contracts/define";
@@ -16,6 +14,7 @@ import { useWorkflowCommand } from "~/entity/hooks/use-workflow-command";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { photoImport } from "~/integrations/tanstack-query/generated/domains/photoImport.gen";
 import { run as runOperations } from "~/integrations/tanstack-query/generated/domains/run.gen";
+import { settleConcurrently } from "~/lib/concurrency-limiter";
 import { ProgressMeter, countedProgress } from "~/ui/feedback/progress-meter";
 import { Disclosure } from "~/ui/layout/disclosure";
 import { Row } from "~/ui/layout/row";
@@ -145,7 +144,7 @@ function PhotoRunProgress({
                     : `${settled} of ${photos.length} photos settled`
           }
         />
-        <Disclosure summary="Processing details">
+        <Disclosure trace summary="Processing details">
           <PhotoRunCost run={run} />
           {imageWork.length ? (
             <div
@@ -284,21 +283,14 @@ function CurrentPhotoImportRunView({ run }: { run: RunDetail }) {
   const { mutateAsync: retryImage } = useWorkflowCommand();
   const retry = useMutation({
     mutationFn: async (ids: ImageShortcode[]) => {
-      const outcomes = await pMap(
-        ids,
-        async (id) => {
-          try {
-            await retryImage(
-              operationCommandRequest(imageProcessingContract, "retry", { id }),
-            );
-            return null;
-          } catch (error) {
-            return `${id}: ${getErrorMessage(error)}`;
-          }
-        },
-        { concurrency: 4 },
+      const outcomes = await settleConcurrently(ids, 4, (id) =>
+        retryImage(
+          operationCommandRequest(imageProcessingContract, "retry", { id }),
+        ),
       );
-      const errors = outcomes.filter((error) => error !== null);
+      const errors = outcomes.flatMap((outcome, index) =>
+        outcome.ok ? [] : [`${ids[index]}: ${outcome.message}`],
+      );
       if (errors.length) throw new Error(errors.join("\n"));
     },
     // Retry invalidates Image tags only; the Run snapshot owns visible per-image work.

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { ConnectionPaths } from "~/entity/relationships/connection-paths";
@@ -121,10 +121,6 @@ describe("record connection evidence", () => {
       />,
       { wrapper: harness.wrapper },
     );
-    expect(screen.queryByRole("link")).not.toBeInTheDocument();
-    fireEvent.click(
-      screen.getByRole("button", { name: "Via Direct connection · 2 paths" }),
-    );
     expect(
       screen.getAllByRole("link", { name: "Example seeds" })[0],
     ).toHaveAttribute("href", "/products/PRD-SEED");
@@ -161,9 +157,6 @@ describe("record connection evidence", () => {
         ]}
       />,
       { wrapper: harness.wrapper },
-    );
-    fireEvent.click(
-      screen.getByRole("button", { name: "Via Tracking evidence" }),
     );
     expect(
       screen.getByRole("link", { name: "Synthetic parcel" }),

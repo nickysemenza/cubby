@@ -53,7 +53,7 @@ import {
 
 import { ASK_OUTCOME_FIELD, unknownAskRetry, type AskOutcome } from "./ask-gap";
 import {
-  publishOwedAskRetries,
+  requestAskRetryPublication,
   publishUnknownAsks,
   unknownAskScope,
   withdrawUnknownAsks,
@@ -364,7 +364,7 @@ export async function registerUnknownAskWait(
     ON CONFLICT ("askId", "scopeKind", "scopeKey") DO UPDATE
       SET "cancelledAt" = NULL WHERE "AskScope"."cancelledAt" IS NOT NULL`);
   const { productionKernel } = await import("~/server/kernel/kernel");
-  await publishOwedAskRetries(tx, (await productionKernel()).registry);
+  await requestAskRetryPublication(tx, (await productionKernel()).registry);
   return "waiting";
 }
 
@@ -782,7 +782,11 @@ async function executeClaimedCalls(
     status: "failed",
     error: new Error("Ask not run"),
   }));
-  const ready: { index: number; cacheToken: string }[] = [];
+  const ready: {
+    index: number;
+    cacheToken: string;
+    route: IncludedAskRoute | null;
+  }[] = [];
   const requesters = new Map<string, string | null>();
   const fundingRuns = new Map<string, string | null>();
   for (const [index, entry] of entries.entries()) {
@@ -800,7 +804,7 @@ async function executeClaimedCalls(
       const requester = runId ?? owners?.rows[0]?.runId ?? null;
       requesters.set(entry.ask.id, requester);
       const fundingRun =
-        entry.kind.admit && requester
+        (entry.kind.admit || entry.kind.admitRoute) && requester
           ? await (
               await import("~/server/domains/run/repo/execution-context")
             ).askFundingRun(db, runEntityId.parse(requester))
@@ -811,6 +815,12 @@ async function executeClaimedCalls(
         askId: entry.ask.id,
         background: background || (requester !== null && fundingRun === null),
       });
+      const route = entry.kind.admitRoute
+        ? await entry.kind.admitRoute(db, entry.input, {
+            runId: fundingRun,
+            inputHash: entry.ask.inputHash,
+          })
+        : includedRouteOf(entry);
       const claim = await askResponseClaims.claim(entry.ask.inputHash);
       if (claim.kind === "hit") {
         const replay = storedProduced.parse(JSON.parse(claim.value));
@@ -833,7 +843,7 @@ async function executeClaimedCalls(
         throw inFlight(
           "Another request holds this answer's call; no duplicate call was placed.",
         );
-      ready.push({ index, cacheToken: claim.token });
+      ready.push({ index, cacheToken: claim.token, route });
     } catch (error) {
       await settleFailure(
         q,
@@ -851,10 +861,10 @@ async function executeClaimedCalls(
   const marked = await q.execute<{ id: string }>(sql`
     UPDATE "Ask" a SET state = ${ASK.sent}, "sentAt" = now(), "includedRoute" = r.route, "waitCause" = NULL, executor = NULL
     FROM jsonb_to_recordset(${JSON.stringify(
-      ready.map(({ index }) => ({
+      ready.map(({ index, route }) => ({
         id: entries[index]!.ask.id,
         token: entries[index]!.ask.token,
-        route: includedRouteOf(entries[index]!),
+        route: noCostAskRoute(route),
       })),
     )}::jsonb) AS r(id uuid, token uuid, route text)
     WHERE a.id = r.id AND a."claimToken" = r.token AND a.state = ${ASK.queued}
@@ -863,7 +873,7 @@ async function executeClaimedCalls(
     RETURNING a.id`);
   const sent = new Set(marked.rows.map((row) => row.id));
   await Promise.all(
-    ready.map(async ({ index, cacheToken }) => {
+    ready.map(async ({ index, cacheToken, route }) => {
       const entry = entries[index]!;
       const { ask, kind } = entry;
       if (!sent.has(ask.id)) {
@@ -873,7 +883,7 @@ async function executeClaimedCalls(
         const repriced = await repriceUnavailableRoute(
           db,
           ask,
-          includedRouteOf(entry),
+          noCostAskRoute(route),
           registry,
         );
         if (repriced) {
@@ -910,6 +920,7 @@ async function executeClaimedCalls(
           },
           runId: fundingRuns.get(ask.id) ?? null,
           attributedRunId: requesters.get(ask.id) ?? null,
+          includedRoute: route,
         }),
       );
       let produced: Produced<unknown>;
@@ -1367,7 +1378,7 @@ async function settleUncertainSends(
     reason: "ask-uncertain",
     routine: false,
   });
-  if (unknown.length) await publishOwedAskRetries(tx, registry);
+  if (unknown.length) await requestAskRetryPublication(tx, registry);
   await wakeAfterCommit(tx);
   return true;
 }
