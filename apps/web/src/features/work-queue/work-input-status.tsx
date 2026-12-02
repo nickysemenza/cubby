@@ -59,7 +59,7 @@ export function WorkInputStatus({ meta }: { meta: WorkInputMeta | undefined }) {
   if (!items.length) return null;
   return (
     <Disclosure
-      summary={`Counts cover known work only while ${countLabel(items.length, "check")} ${items.length === 1 ? "finishes" : "finish"} updating.`}
+      summary={`Work totals are unavailable while ${countLabel(items.length, "check")} ${items.length === 1 ? "finishes" : "finish"} updating.`}
       className="px-3.5 pt-2 text-muted-foreground md:px-4"
     >
       <ul className="mt-1 space-y-0.5 text-xs text-muted-foreground">

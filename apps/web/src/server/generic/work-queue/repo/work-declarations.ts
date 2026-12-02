@@ -37,6 +37,7 @@ import { alias, PgDialect, type PgTable } from "drizzle-orm/pg-core";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { openScopeWorkWhere } from "~/server/db/kernel-schema";
 import { qualitySnapshot } from "~/server/db/retained-tables";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import { relatedGapCondition } from "~/server/generic/data-quality/repo/sql";
@@ -265,6 +266,55 @@ export const selectWorkGapCandidates = (
   };
 };
 
+/** Work admission starts from the quality publisher's indexed open scopes. */
+export const selectPublishedQualityWork = (
+  db: Database,
+  entity: "email" | "product",
+  source: Pick<WorkSource, "id" | "family" | "executor">,
+  table: PgTable,
+  columns: Omit<WorkCandidateColumns, "reason" | "reasonKeys">,
+): WorkCandidates => {
+  const name = sql.identifier(getTableName(table));
+  const checks = workQueueGapChecks(gapView(entity));
+  const projection = selectWorkCandidates(db, source, {
+    ...columns,
+    reason: sql`published.reason`,
+    reasonKeys: sql`published.keys`,
+    executor: sql`CASE WHEN state."nextActor" = ${"agent"} THEN ${"agent"} ELSE ${"automatic"} END`,
+  })
+    .from(sql`"ScopeState" state`)
+    .innerJoin(
+      sql`LATERAL (
+      SELECT * FROM ${table} WHERE ${name}.id = CASE
+        WHEN pg_input_is_valid(split_part(state."scopeKey", ':', 2), ${"uuid"})
+        THEN split_part(state."scopeKey", ':', 2)::uuid END
+        AND ${notDeleted(getTableName(table))} OFFSET 0
+    ) ${name}`,
+      sql`true`,
+    ).crossJoinLateral(sql`(
+      SELECT string_agg(item->>'input', ' ' ORDER BY pos) AS reason,
+        array_agg(item->>'cohort' ORDER BY pos) AS keys
+      FROM jsonb_array_elements(state.gaps) WITH ORDINALITY g(item,pos)
+    ) published`)
+    .where(sql`state."scopeKind" = 'quality' AND state.rules = 'derived-work'
+      AND starts_with(state."scopeKey", ${entity + ":"})
+      AND ${openScopeWorkWhere(sql`state.gaps`, sql`state."mergedIntoKey"`)}`);
+  const missingInputs = selectWorkCandidates(db, source, {
+    ...columns,
+    reason: checks.map((check) => dataCheckMessage[check]).join(" "),
+    reasonKeys: checks,
+    executor: sql`${"agent"}`,
+  })
+    .from(table)
+    .where(
+      and(
+        notDeleted(getTableName(table)),
+        sql`NOT EXISTS (SELECT 1 FROM "QualitySnapshot" q WHERE q."entityId" = ${name}.id AND q.kind = ${entity})`,
+      ),
+    );
+  return { query: projection, missingInputs };
+};
+
 export const recordScope = (
   scope: WorkScope,
   shortcode: SQL,
@@ -291,6 +341,16 @@ export const entityProblemSources = (
       | ((source: WorkSource) => Omit<WorkCandidateColumns, "entity" | "id">);
     scaffold: Pick<EntityListScaffold, "context" | "plan" | "hasResultFilters">;
     parseFilters: (values: ListFilterValues) => object;
+    published?: Partial<
+      Record<
+        ProblemKey,
+        (
+          source: WorkSource,
+          db: Database,
+          scope: WorkScope,
+        ) => ReturnType<WorkSource["candidates"]>
+      >
+    >;
     prepare?: (
       db: Database,
       scope: WorkScope,
@@ -312,6 +372,7 @@ export const entityProblemSources = (
     const admitted = definitions.flatMap((plan, index) => {
       const source = sources[index];
       return source &&
+        !read.published?.[plan.definition.key] &&
         (scope.admittedSourceIds?.has(source.id) ??
           scopeAdmitsReasons(scope, source.reasons))
         ? [{ ...plan, source, index }]
@@ -473,6 +534,8 @@ export const entityProblemSources = (
           : []),
       ],
       candidates: async (db, scope) => {
+        const published = read.published?.[definition.key];
+        if (published) return published(source, db, scope);
         let pending = prepared.get(scope);
         if (!pending) {
           pending = prepare(db, scope);

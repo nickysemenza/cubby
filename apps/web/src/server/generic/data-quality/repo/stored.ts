@@ -18,6 +18,10 @@ import { uuidArrayParam } from "~/server/db/helpers/query";
 import { dataExceptionRecord } from "~/server/db/retained-tables";
 import { liveQualityRow } from "~/server/generic/data-quality/repo/registry";
 import type { ScoredTable } from "~/server/generic/data-quality/repo/registry";
+import {
+  publishDerivedWorkGaps,
+  qualityWorkGaps,
+} from "~/server/generic/data-quality/repo/work-gaps";
 
 import { storedEntryFor } from "./entry";
 import type { QualityEvaluation, StoredEntityChecks } from "./stored-registry";
@@ -183,6 +187,18 @@ export async function publishQualitySnapshots(
     ) SELECT "entityId" FROM written UNION ALL SELECT "entityId" FROM removed`,
     "objects",
   );
+  if (kind === "email" || kind === "product") {
+    const qualityKeys = ids.map((id) => `${kind}:${id}`);
+    await publishDerivedWorkGaps(
+      unwrapDb(db),
+      "quality",
+      qualityKeys,
+      rows.map((row) => ({
+        key: `${kind}:${row.entityId}`,
+        gaps: qualityWorkGaps(kind, row.checks),
+      })),
+    );
+  }
   return writtenEntityRows.parse(result).map((row) => row.entityId);
 }
 

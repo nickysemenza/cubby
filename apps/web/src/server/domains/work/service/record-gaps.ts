@@ -62,13 +62,20 @@ export async function readRecordGaps(
   const listed = queue.items.flatMap((row) =>
     row.entity && row.id ? [{ ...row, entity: row.entity, id: row.id }] : [],
   );
-  // Quality gaps read the last bulk publication; the page re-evaluates its
-  // records live, so a write that closed a gap drops it now.
+  // Email and Product gaps come from their owners. Recheck other scored
+  // records against current evidence before offering their checks.
   const { liveFailingChecks } =
     await import("~/server/generic/data-quality/repo/stored");
   const live = await liveFailingChecks(
     db,
-    listed.map((row) => ({ entity: row.entity, shortcode: row.id })),
+    listed
+      .filter(
+        (row) =>
+          row.entity !== "email" &&
+          row.entity !== "product" &&
+          row.gaps.length > 0,
+      )
+      .map((row) => ({ entity: row.entity, shortcode: row.id })),
   );
   const rows = listed.flatMap((row) => {
     const failing = live.get(row.id);
@@ -84,7 +91,10 @@ export async function readRecordGaps(
     rows.map((row) => row.id),
   );
   return {
-    totalCount: queue.meta.totalCount,
+    ...(queue.meta.totalCount === undefined
+      ? { partialReason: "incomplete_sources" as const }
+      : { totalCount: queue.meta.totalCount }),
+    meta: { hasNextPage: queue.meta.hasNextPage },
     coverage: {
       incompleteProjectIds: queue.meta.incompleteProjectIds,
       incompleteDiagnosticSources: queue.meta.incompleteDiagnosticSources,

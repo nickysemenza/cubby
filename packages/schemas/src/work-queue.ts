@@ -366,9 +366,9 @@ export const workQueueOutSchema = z.object({
     pageIndex: count,
     pageSize: count,
     summary: workQueueSummarySchema.optional(),
-    /** Counts cover known candidates while Project inputs are incomplete. */
+    /** Projects still awaiting publication. */
     incompleteProjectIds: z.array(projectShortcode).optional(),
-    /** Missing/stale diagnostic publications; totals cover known work only. */
+    /** Missing or stale diagnostic publications. */
     incompleteDiagnosticSources: z
       .array(incompleteWorkDiagnosticSource)
       .max(64)
@@ -384,7 +384,9 @@ export const workQueueOutSchema = z.object({
         }),
       )
       .optional(),
-    totalCount: count,
+    /** Present when every source answered. */
+    totalCount: count.optional(),
+    hasNextPage: z.boolean(),
     viewCounts: z.record(z.string(), count),
     /** The grouped read's sections of the whole filtered set, in page order. */
     groups: z.array(workQueueGroupSummarySchema).optional(),

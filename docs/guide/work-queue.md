@@ -47,9 +47,8 @@ can appear in more than one view when it has different actionable work.
 The filtered browser `/work/queue` list discloses incomplete Project, diagnostic
 and quality inputs. Those records contribute completeness metadata rather than
 guessed gaps or actionable rows. Candidate filters, routing and planned-Purchase
-deferral apply before counts and paging. Counts cover known work while any
-admitted source has incomplete inputs. Known work and incomplete inputs share
-one routed candidate relation.
+deferral apply before counts and paging. A partial read can return records and
+coverage details. Totals and count-based layouts require complete inputs.
 
 Suggestion candidates read pending `Suggestion` rows and current authority gates
 directly. Work does not capture suggestion evidence, enroll refreshes or
@@ -64,8 +63,9 @@ Problems views share that one server read with record work sections, including
 Runs; its Review view feeds Today's Needs you and is not a browser tab. GitHub
 Issues owns delivery and remaining domain coverage.
 
-Summary is the default layout on the filtered browser queue. It ranks reasons
-by work-item count and shows each reason's share of all matching known work.
+Summary is the default layout on the filtered browser queue. With complete
+inputs, it ranks reasons by work-item count and shows each reason's share of
+all matching work.
 Pivot compares Reason × Type using the shared count/percentage matrix; Records
 keeps the existing grouped table and its actions. Selecting a summary count or
 pivot cell opens Records with its reason and type filters, preserving the
@@ -144,9 +144,9 @@ Reason each accept their `Exclude` input, Type and Owner accept No value, and
 Owner accepts Me. The Reason filter selects stable `reasonKeys`: data-check
 keys, Problem keys and source keys such as `finding:sum_mismatch`.
 A reason filter prunes sources that cannot emit any selected reason before the
-union, and search matches a row's name, reason and shortcode. Totals, view
-counts and group counts are computed in the same pass and describe all matching
-work; only the page's rows receive quality gaps and thumbnails.
+union, and search matches a row's name, reason and shortcode. The same read supplies totals, view counts and group counts when coverage is
+complete. Partial reads return available rows with coverage details and omit
+totals. Only page rows receive display details such as thumbnails.
 
 Owners follow the authority a source needs, never inventory ownership. Shared
 work lists every member, so filtering by a member (including Me) includes it;
@@ -166,7 +166,10 @@ the AI budget and paused Runs.
 
 The Email state reconciler publishes mail import research and identity holds
 from retained import outcomes. Research goes to an agent session. Purchaser
-and Purchase-link questions with offered choices go to Needs you. A
+and Purchase-link questions with offered choices go to Needs you. The Email
+and Product quality publishers and the Product conversion publisher also
+publish their open Work gaps. When a source awaits publication, Work shows
+its coverage warning. A
 reconciliation investigation goes to Agent work while its writer gathers
 evidence or resolves conflicting inputs. Workflow-backed Runs and retained
 dispatch events establish automatic execution. Unscheduled interactive Runs

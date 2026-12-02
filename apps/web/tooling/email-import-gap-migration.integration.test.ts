@@ -33,7 +33,9 @@ it("preserves research age and fences unfinished Email identity questions from o
         SELECT 'assignment','email:'||id,'outcome:'||checksum,'outcome','set','{"question":"purchase_link"}',
           'member','synthetic' FROM "Email" WHERE shortcode='EML-GAP2';
     `);
-    await migrateDatabase(migrationDb);
+    await migrateDatabase(migrationDb, {
+      through: "20261202082941_email_import_work_gaps",
+    });
     const { rows } = await client.query(`
       SELECT e.shortcode, s.gaps, s.stage, s."nextActor", s."firstGap", s."reconciliationBasis" AS basis,
         d."admittedAt" IS NOT NULL AS immediate, d."availableAt" > now() AS delayed
@@ -79,6 +81,40 @@ it("preserves research age and fences unfinished Email identity questions from o
     expect(elapsed[0]?.old_eligible).toBe(false);
     expect(await claim()).toMatchObject([
       { kind: "emailState", key: elapsed[0]?.key, routine: false },
+    ]);
+    await client.query(`
+      UPDATE "ScopeState" s SET gaps = '[]', stage = 'done', "nextActor" = NULL, "firstGap" = NULL
+      FROM "Email" e WHERE e.shortcode = 'EML-GAP1' AND s."scopeKind" = 'emailState' AND s."scopeKey" = e.id::text;
+      INSERT INTO "Entity" (id, kind, shortcode) VALUES (gen_random_uuid(), 'product', 'PRD-GAP1');
+      INSERT INTO "Product" (id, shortcode, name)
+        SELECT id, shortcode, 'Synthetic Product' FROM "Entity" WHERE shortcode = 'PRD-GAP1';
+      INSERT INTO "QualitySnapshot" ("entityId", kind, "rulesVersion", checks, "computedAt")
+        SELECT id, 'product', 1, '{"product_category":"gap","product_brand":"waived"}', '2026-09-02 03:04:05.006'
+        FROM "Product" WHERE shortcode = 'PRD-GAP1';
+      INSERT INTO "ProductConversionCoverage" ("productId", "coverageTier", "islandCount", "engineVersion", "computedAt")
+        SELECT id, 'partial', 2, 'conversion-coverage-v1', now()
+        FROM "Product" WHERE shortcode = 'PRD-GAP1';
+    `);
+    await migrateDatabase(migrationDb);
+    const { rows: published } = await client.query(`
+      SELECT s."scopeKind" AS kind, gap->>'cohort' AS cause, gap->>'since' AS since
+      FROM "ScopeState" s CROSS JOIN LATERAL jsonb_array_elements(s.gaps) gap
+      WHERE s."scopeKind" IN ('quality', 'productConversion', 'emailState')
+      ORDER BY kind, cause
+    `);
+    expect(published).toMatchObject([
+      {
+        kind: "emailState",
+        cause: "email:import-gap",
+        since: "2026-09-02T03:04:05.006Z",
+      },
+      { kind: "productConversion", cause: "ingredientsWithPartialCoverage" },
+      { kind: "productConversion", cause: "productsWithIslandedMappings" },
+      {
+        kind: "quality",
+        cause: "product_category",
+        since: "2026-09-02T03:04:05.006Z",
+      },
     ]);
   });
 });

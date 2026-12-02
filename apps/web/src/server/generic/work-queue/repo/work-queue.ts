@@ -707,14 +707,16 @@ async function queryWorkQueue(
           : `Their derived inputs are unpublished. The derived-data pass reported: ${state.error}`
         : `Their derived inputs are not published yet; the derived-data pass publishes them${finished ? ` (its last full pass finished ${finished})` : " (it has not finished a full pass)"}.`;
     }));
+  const incompleteProjectIds = await composition.incompleteProjectIds?.();
+  const incompleteDiagnosticSources =
+    await composition.incompleteDiagnosticSources?.();
   return workQueueOutSchema.parse({
     items,
-    meta: {
+    meta: workQueueMeta({
       pageIndex: input.pageIndex,
       pageSize: input.pageSize,
-      incompleteProjectIds: await composition.incompleteProjectIds?.(),
-      incompleteDiagnosticSources:
-        await composition.incompleteDiagnosticSources?.(),
+      incompleteProjectIds,
+      incompleteDiagnosticSources,
       incompleteSources: await Promise.all(
         row.incompleteSources.map(async (input) => ({
           source: input.source,
@@ -724,6 +726,7 @@ async function queryWorkQueue(
         })),
       ),
       totalCount: row.total,
+      hasNextPage: (input.pageIndex + 1) * input.pageSize < row.total,
       ...(row.summary ? { summary: row.summary } : {}),
       viewCounts: row.viewCounts,
       reasons,
@@ -735,8 +738,27 @@ async function queryWorkQueue(
             })),
           }
         : {}),
-    },
+    }),
   });
+}
+
+function workQueueMeta(meta: WorkQueueOut["meta"]): WorkQueueOut["meta"] {
+  const page = { ...meta, hasNextPage: meta.pageSize > 0 && meta.hasNextPage };
+  if (
+    !(
+      page.incompleteProjectIds?.length ||
+      page.incompleteDiagnosticSources?.length ||
+      page.incompleteSources?.length
+    )
+  )
+    return page;
+  const {
+    totalCount: _total,
+    summary: _summary,
+    groups: _groups,
+    ...available
+  } = page;
+  return { ...available, viewCounts: {} };
 }
 
 /** Each row carries its record's quality score, and a gap row states its own

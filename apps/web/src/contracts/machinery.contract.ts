@@ -110,7 +110,7 @@ export const machineryContract = defineContract(
     gaps: query({
       exposure: "capability",
       description:
-        "Agent work and Evidence waits across every entity. Each kernel cause names its reconciler, gap kind, work class and age. Research rows name their failing checks and any queued or unknown field Ask. Use needs_you for Member holds.",
+        "Agent work and Evidence waits across every entity. Each kernel cause names its reconciler, gap kind, work class and age. Research rows name their failing checks and any queued or unknown field Ask. Use needs_you for Member holds. Partial reads omit totalCount.",
       input: z.strictObject({
         entity: z.array(shortcodeEntity).min(1).optional(),
         workClass: z

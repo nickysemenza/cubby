@@ -590,7 +590,6 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
       async (db) =>
         readRecordGaps(db, (await context.currentParty())?.id ?? null, input),
       () => ({
-        totalCount: 0,
         items: [],
         coverage: {
           incompleteSources: [
