@@ -3,7 +3,6 @@ import {
   dataCheckExemptible,
   dataChecksByEntity,
   dataException,
-  scoredEntities,
   type ScoredEntity,
 } from "@cubby/schemas/data-quality";
 import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
@@ -11,7 +10,6 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { textArrayParam } from "~/server/db/helpers/array-param";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
@@ -184,50 +182,4 @@ export async function publishQualitySnapshots(
     "objects",
   );
   return writtenEntityRows.parse(result).map((row) => row.entityId);
-}
-
-/**
- * The checks each named record fails now, evaluated live without publishing
- * (a read never repairs a publication). A worklist reads its page through it
- * so a write that closed a gap drops the row before the next bulk cycle.
- */
-export async function liveFailingChecks(
-  db: ReaderDb,
-  records: readonly { entity: string; shortcode: string }[],
-): Promise<Map<string, Set<string>>> {
-  const scored = records.flatMap((record) => {
-    const entity = scoredEntities.find((kind) => kind === record.entity);
-    return entity ? [{ entity, shortcode: record.shortcode }] : [];
-  });
-  if (!scored.length) return new Map();
-  const identities = await unwrapDb(db).execute<{
-    id: string;
-    kind: string;
-    shortcode: string;
-  }>(sql`SELECT live.id::text, live.kind, live.shortcode FROM "Entity" live
-    WHERE live.shortcode = ANY(${textArrayParam(scored.map((record) => record.shortcode))}) AND ${notDeleted("live")}`);
-  const failing = new Map<string, Set<string>>();
-  for (const kind of new Set(scored.map((record) => record.entity))) {
-    const rows = identities.rows.filter((row) => row.kind === kind);
-    const live = await prepareQualityPublications(
-      db,
-      kind,
-      rows.map((row) => row.id),
-    );
-    for (const publication of live) {
-      const shortcode = rows.find(
-        (row) => row.id === publication.entityId,
-      )?.shortcode;
-      if (!shortcode) continue;
-      failing.set(
-        shortcode,
-        new Set(
-          Object.entries(publication.checks).flatMap(([check, state]) =>
-            state === "gap" ? [check] : [],
-          ),
-        ),
-      );
-    }
-  }
-  return failing;
 }

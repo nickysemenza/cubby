@@ -31,6 +31,10 @@ import {
   memberWriteCookie,
 } from "~/server/db/freshness/member-marker";
 import {
+  withWorkReadClock,
+  isWorkReadPath,
+} from "~/server/db/work-read-budget";
+import {
   reportServerError,
   withErrorReporting,
 } from "~/server/errors/report-error";
@@ -174,23 +178,26 @@ async function dispatchHttp(
     });
   return withRequestDb(
     {
-      mcp: classifyHttpWorkload(url.pathname) === "mcp",
       strong: env.HYPERDRIVE.connectionString,
       boundedStale: env.HYPERDRIVE_CACHED.connectionString,
+      mcp: classifyHttpWorkload(url.pathname, request.headers) === "mcp",
+      singleConnectionPerRole: isWorkReadPath(url.pathname),
       poolIdleTimeoutMs: testDurationOverrideMs(
         env.CUBBY_TEST_POOL_IDLE_TIMEOUT_MS,
       ),
     },
     () =>
-      withMemberFreshness(() =>
-        withRequestMemo(async () => {
-          const response = await invokeApplication(request, url);
-          const cookie = await memberWriteCookie();
-          if (!cookie || response.status === 101) return response;
-          const marked = new Response(response.body, response);
-          marked.headers.append("set-cookie", cookie);
-          return marked;
-        }),
+      withWorkReadClock(() =>
+        withMemberFreshness(() =>
+          withRequestMemo(async () => {
+            const response = await invokeApplication(request, url);
+            const cookie = await memberWriteCookie();
+            if (!cookie || response.status === 101) return response;
+            const marked = new Response(response.body, response);
+            marked.headers.append("set-cookie", cookie);
+            return marked;
+          }),
+        ),
       ),
   );
 }

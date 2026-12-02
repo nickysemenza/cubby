@@ -8,7 +8,7 @@ import { entityRefKey } from "@cubby/schemas/entity";
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import { entitySummary } from "@cubby/schemas/entity-summary";
 import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
-import type { LedgerPartyId } from "@cubby/schemas/identifiers";
+import { parseEntityId, type LedgerPartyId } from "@cubby/schemas/identifiers";
 import { ledgerPartyKind } from "@cubby/schemas/ledger-party";
 import { oneOrManyValues } from "@cubby/schemas/pagination";
 import type { ProjectAttentionReport } from "@cubby/schemas/project";
@@ -33,6 +33,7 @@ import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { ilikeContains, notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam } from "~/server/db/helpers/query";
+import { checkWorkReadSlice } from "~/server/db/work-read-budget";
 import { resolvePublicEntityDisplayImageLists } from "~/server/entity-kernel/repo/entity-display-image";
 import {
   loadDataQualities,
@@ -48,7 +49,8 @@ import {
   type ListFilterValues,
 } from "~/server/generic/list/repo/field-compiler";
 import { resolveLiveShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { isoText } from "~/server/kernel/sql-time";
+import { jsonCursor } from "~/server/lib/json-cursor";
+import { sha256Text } from "~/server/lib/sha256-text";
 
 import {
   emptyWorkCandidates,
@@ -73,7 +75,25 @@ export interface WorkQueueComposition {
   >;
 }
 
+const gapPosition = jsonCursor(
+  z.object({
+    scope: z.string(),
+    partial: z.boolean(),
+    amount: z.number().nullable(),
+    date: z.iso.date().nullable(),
+    entity: z.string(),
+    key: z.string(),
+  }),
+  { prefix: "gaps1.", invalid: "Invalid record gaps cursor" },
+);
+
 interface WorkQueueRead {
+  readonly summaryOnly?: boolean;
+  readonly gapPage?: {
+    order: "valuable" | "oldest";
+    cursor?: string;
+    scanSize?: number;
+  };
   readonly input: WorkQueueInput;
   /** The signed-in member, for the member-only fence. */
   readonly memberPartyId: LedgerPartyId | null;
@@ -89,20 +109,6 @@ type RecordRead = {
 };
 
 const workQueueRowFields = workQueueOutSchema.shape.items.element.shape;
-const memberWorkRecords = z
-  .object({
-    entity: workQueueRowFields.entity.unwrap(),
-    id: workQueueRowFields.id.unwrap(),
-    reason: workQueueRowFields.reason,
-    family: workQueueRowFields.family,
-    source: z.string(),
-    since: z.iso.datetime().nullable(),
-  })
-  .array();
-type MemberWorkRecord = Omit<
-  z.output<typeof memberWorkRecords>[number],
-  "family" | "source"
->;
 type WorkQualityRow = Pick<WorkQueueRow, "entity" | "id" | "family" | "reason">;
 type SetRowQuality<Row> = (
   row: Row,
@@ -172,19 +178,6 @@ const admits = (
   );
 };
 
-/** Candidate reads run four at a time; each prepares its own evidence. */
-async function boundedAll<T, R>(
-  items: readonly T[],
-  run: (item: T) => Promise<R>,
-): Promise<R[]> {
-  const results: R[] = [];
-  for (let start = 0; start < items.length; start += 4)
-    results.push(
-      ...(await Promise.all(items.slice(start, start + 4).map(run))),
-    );
-  return results;
-}
-
 const optionLabel = (
   value: SQL,
   options: readonly { value: string; label: string }[],
@@ -201,18 +194,16 @@ async function candidateUnion(
   db: Database,
   admitted: readonly WorkSource[],
   scope: WorkScope,
-  includeIncomplete: boolean,
 ) {
   const admittedScope: WorkScope = {
     ...scope,
     admittedSourceIds: new Set(admitted.map((source) => source.id)),
   };
-  const prepared = (
-    await boundedAll(admitted, async (source) => {
-      const candidates = await source.candidates(db, admittedScope);
-      return candidates ? { ...candidates, declaration: source } : null;
-    })
-  ).filter((candidates) => candidates !== null);
+  const prepared = [];
+  for (const source of admitted) {
+    const candidates = await source.candidates(db, admittedScope);
+    if (candidates) prepared.push({ ...candidates, declaration: source });
+  }
   const ctes = new Map<string, WorkCte>();
   for (const candidates of prepared)
     for (const cte of candidates.ctes ?? []) ctes.set(cte.name, cte);
@@ -226,11 +217,11 @@ async function candidateUnion(
   ];
   const queries: SQLWrapper[] = relations.length
     ? relations.flatMap((candidates) =>
-        includeIncomplete && candidates.queryWithMissingInputs
+        candidates.queryWithMissingInputs
           ? [sql`${candidates.queryWithMissingInputs}`]
           : [
               sql`SELECT candidate.*, false AS input_incomplete FROM (${candidates.query}) candidate`,
-              ...(includeIncomplete && candidates.missingInputs
+              ...(candidates.missingInputs
                 ? [
                     sql`SELECT candidate.*, true AS input_incomplete FROM (${candidates.missingInputs}) candidate`,
                   ]
@@ -246,7 +237,8 @@ async function candidateUnion(
   );
   const withCtes = sql.join(
     [...ctes.values()].map(
-      (cte) => sql`${column(cte.name)} AS MATERIALIZED (${cte.sql}),`,
+      (cte) =>
+        sql`${column(cte.name)} AS ${cte.inline ? sql`NOT MATERIALIZED` : sql`MATERIALIZED`} (${cte.sql}),`,
     ),
     sql` `,
   );
@@ -278,25 +270,303 @@ const routedWork = sql`SELECT work.*, routing.owner_codes,
           ELSE ARRAY[]::text[] END AS owner_codes
       ) routing`;
 
-async function queryWorkQueue(
-  db: Database,
-  composition: WorkQueueComposition,
+/** The seek tuple and its null ordering are shared by candidate selection and delivery. */
+function gapWindow(
   read: WorkQueueRead,
-): Promise<WorkQueueOut>;
-async function queryWorkQueue(
-  db: Database,
-  composition: WorkQueueComposition,
-  read: WorkQueueRead,
-  projection: "member-records",
-): Promise<MemberWorkRecord[]>;
-async function queryWorkQueue(
-  db: Database,
-  composition: WorkQueueComposition,
-  read: WorkQueueRead,
-  projection?: "member-records",
+  input: z.output<typeof workQueueInput>,
 ) {
-  const input = workQueueInput.parse(read.input);
+  const page = read.gapPage;
+  if (!page) return null;
+  checkWorkReadSlice();
+  const scope = sha256Text(
+    JSON.stringify([
+      read.memberPartyId,
+      input.view,
+      [...new Set(oneOrManyValues(input.entity) ?? [])].sort(),
+      page.order,
+    ]),
+  );
+  const after = page.cursor ? gapPosition.decode(page.cursor) : null;
+  if (after && after.scope !== scope)
+    throw new Error("Gap cursor belongs to another filter or member");
+  const valuable = page.order === "valuable";
+  const order = sql`(${valuable ? sql`amount IS NULL, coalesce(-amount, 0),` : sql``} date IS NULL, coalesce(date, DATE '1970-01-01'), entity, key)`;
+  const seek =
+    after &&
+    sql`${order} > (${valuable ? sql`${after.amount === null}::boolean, ${-(after.amount ?? 0)}::float8,` : sql``}
+    ${after.date === null}::boolean, ${after.date ?? "1970-01-01"}::date, ${after.entity}::text, ${after.key}::text)`;
+  return { scope, after, order, seek, size: page.scanSize ?? 100 };
+}
+
+const queuePosition = jsonCursor(
+  z.object({
+    scope: z.string(),
+    values: z.array(z.string().nullable()).max(32),
+    page: z.number().int().positive(),
+  }),
+  { prefix: "queue1.", invalid: "Invalid Work Queue cursor" },
+);
+
+function queueOrder(
+  read: WorkQueueRead,
+  input: z.output<typeof workQueueInput>,
+  reasons: { value: string; label: string }[],
+) {
+  const sortExpressions = {
+    executor: sql`array_position(ARRAY[${sql.join(
+      workExecutor.options.map((value) => sql`${value}`),
+      sql`, `,
+    )}]::text[], executor)`,
+    entity: sql`coalesce(${optionLabel(
+      column("entity"),
+      Object.entries(entitySummary).map(([value, summary]) => ({
+        value,
+        label: summary.singular,
+      })),
+    )}, 'Problem')`,
+    ...Object.fromEntries(
+      workQueueList.sorts.flatMap((sort) =>
+        sort.key === "executor" || sort.key === "entity"
+          ? []
+          : [[sort.key, sql`${column(sort.column ?? sort.key)}`]],
+      ),
+    ),
+  };
+  const choice = input.group
+    ? workQueueList.grouping.find((group) => group.key === input.group)
+    : undefined;
+  const section =
+    choice?.value?.kind === "column"
+      ? {
+          key: sql`${column(choice.value.column)}`,
+          label:
+            choice.key === "reason"
+              ? optionLabel(column(choice.value.column), reasons)
+              : choice.key === "owner"
+                ? sql`owner_label`
+                : optionLabel(
+                    column(choice.value.column),
+                    choice.value.options ?? [],
+                  ),
+        }
+      : undefined;
+  const sectionLabel =
+    section && sql`coalesce(nullif(${section.label}, ''), ${section.key})`;
+  // Every sort places nulls last in both directions; name and key break ties.
+  const terms: { value: SQL; desc?: boolean; cast?: SQL }[] = [];
+  if (section && sectionLabel) {
+    terms.push(
+      { value: sql`(${section.key}) IS NULL`, cast: sql`boolean` },
+      { value: sectionLabel },
+      { value: section.key },
+    );
+  }
+  for (const sort of workQueueList.sortsOf(input.sort, input.view)) {
+    const expression =
+      Object.entries(sortExpressions).find(
+        ([key]) => key === sort.orderBy,
+      )?.[1] ?? sql`name`;
+    const types = { amount: sql`numeric`, date: sql`date`, executor: sql`int` };
+    terms.push({
+      value: expression,
+      desc: sort.direction === "desc",
+      cast: Object.entries(types).find(([key]) => key === sort.orderBy)?.[1],
+    });
+  }
+  terms.push({ value: sql`name` }, { value: sql`key` });
+  const orderBy = sql.join(
+    terms.map(
+      ({ value, desc }) =>
+        sql`${value} ${desc ? sql`DESC` : sql`ASC`} NULLS LAST`,
+    ),
+    sql`, `,
+  );
+  const values = sql`jsonb_build_array(${sql.join(
+    terms.map(({ value }) => sql`(${value})::text`),
+    sql`, `,
+  )})`;
+  const after = (position: (string | null)[]) => {
+    if (position.length !== terms.length)
+      throw new Error("Work Queue cursor has a different sort");
+    return terms.reduceRight<SQL>(
+      (rest, { value, desc, cast }, index) => {
+        const boundary = sql`${position[index]}::${cast ?? sql`text`}`;
+        return sql`CASE WHEN ${value} IS NOT DISTINCT FROM ${boundary} THEN ${rest}
+        WHEN ${boundary} IS NULL THEN false WHEN ${value} IS NULL THEN true
+        ELSE ${value} ${desc ? sql`<` : sql`>`} ${boundary} END`;
+      },
+      sql`false`,
+    );
+  };
+  const { cursor, pageIndex, pageSize: _pageSize, ...filters } = input;
+  const selection = sha256Text(
+    JSON.stringify([
+      read.memberPartyId,
+      read.memberOnly,
+      read.record?.id,
+      filters,
+    ]),
+  );
+  const position = cursor ? queuePosition.decode(cursor) : null;
+  if (position && position.scope !== selection)
+    throw new Error("Work Queue cursor belongs to another selection");
+  if (pageIndex && !position)
+    throw new Error("Use the previous Work Queue page's continuation");
+
+  const currentPage = position?.page ?? 0;
+  return {
+    choice,
+    section,
+    sectionLabel,
+    orderBy,
+    values,
+    recordSeek: position ? after(position.values) : undefined,
+    currentPage,
+    continuation: (
+      hasNext: boolean,
+      sortValues?: (string | null)[] | null,
+    ) => ({
+      nextCursor:
+        hasNext && sortValues
+          ? queuePosition.encode({
+              scope: selection,
+              values: sortValues,
+              page: currentPage + 1,
+            })
+          : null,
+    }),
+  };
+}
+
+const pageRow = z.object({
+  entityId: z.string().nullable(),
+  beyond: z.boolean().optional(),
+  sortValues: z.array(z.string().nullable()).nullable(),
+  source: z.string(),
+  entity: z.string().nullable(),
+  id: z.string().nullable(),
+  name: z.string(),
+  key: z.string(),
+  family: z.string(),
+  executor: z.string(),
+  reason: z.string(),
+  reasonKeys: z.array(z.string()),
+  owners: z.array(z.object({ id: z.string(), name: z.string() })),
+  shared: z.boolean(),
+  amount: z.number().nullable(),
+  date: z.string().nullable(),
+  cause: workQueueRowFields.cause,
+});
+const queueResult = z.object({
+  total: z.number(),
+  summary: workQueueOutSchema.shape.meta.shape.summary.unwrap().nullable(),
+  incompleteSources: workQueueOutSchema.shape.meta.shape.incompleteSources
+    .unwrap()
+    .element.omit({ label: true })
+    .extend({ message: z.string().nullable() })
+    .array(),
+  viewCounts: z.record(z.string(), z.number()),
+  groups: z
+    .array(z.object({ key: z.string(), label: z.string(), count: z.number() }))
+    .nullable(),
+  items: z.array(pageRow),
+});
+
+async function validateGapWindow(
+  db: Database,
+  gap: ReturnType<typeof gapWindow>,
+  sourceById: ReadonlyMap<string, WorkSource>,
+  row: z.output<typeof queueResult>,
+  pageSize: number,
+) {
+  const checkedQualities = new Map<string, DataQuality>();
+  let gapContinuation: string | null = null;
+  let partialGap = false;
+  if (gap) {
+    const moreCandidates = row.items.length > gap.size;
+    if (moreCandidates) row.items.pop();
+    const lastScanned = row.items.at(-1);
+    const rejected = new Set(
+      row.items
+        .filter((candidate) => !candidate.entityId)
+        .map((candidate) => candidate.key),
+    );
+    for (const entity of scoredEntities) {
+      const candidates = row.items.filter(
+        (row) =>
+          row.entityId &&
+          row.entity === entity &&
+          sourceById.get(row.source)?.carriesGaps,
+      );
+      if (!candidates.length) continue;
+      checkWorkReadSlice();
+      const ids = candidates.map((row) => parseEntityId(entity, row.entityId));
+      const qualities = await loadDataQualities(db, entity, ids, "live");
+      for (const candidate of candidates) {
+        const quality = qualities.get(
+          parseEntityId(entity, candidate.entityId),
+        );
+        if (
+          !quality ||
+          !candidate.reasonKeys.some((check) =>
+            [...quality.gaps, ...quality.relatedGaps].some(
+              (gap) => gap.check === check,
+            ),
+          )
+        )
+          rejected.add(candidate.key);
+        else if (candidate.id) checkedQualities.set(candidate.id, quality);
+      }
+    }
+    const members = row.items.filter(
+      (candidate) => !rejected.has(candidate.key),
+    );
+    row.total = members.length;
+    row.items = members.filter((candidate) => candidate.beyond);
+    const moreMembers = row.items.length > pageSize;
+    row.items = row.items.slice(0, pageSize);
+    partialGap = moreCandidates || !!gap.after?.partial;
+    // A retry or a smaller requested page can shrink the census window behind
+    // the previous cursor. Switch to seeking at that cursor without rewinding.
+    const scanBoundary = lastScanned?.beyond ? lastScanned : gap.after;
+    const last = moreMembers
+      ? row.items.at(-1)
+      : moreCandidates
+        ? scanBoundary
+        : undefined;
+    if (last?.entity)
+      gapContinuation = gapPosition.encode({
+        scope: gap.scope,
+        partial: partialGap,
+        entity: last.entity,
+        key: last.key,
+        date: last.date,
+        amount: last.amount,
+      });
+  }
+  return { checkedQualities, partialGap, gapContinuation };
+}
+
+function usesOwnerLabels(input: z.output<typeof workQueueInput>) {
+  return (
+    input.owner !== undefined ||
+    input.ownerExclude !== undefined ||
+    input.ownerPresence !== undefined ||
+    input.group === "owner" ||
+    workQueueList
+      .sortsOf(input.sort, input.view)
+      .some((sort) => sort.orderBy === "owner")
+  );
+}
+
+async function queueSources(
+  db: Database,
+  composition: WorkQueueComposition,
+  read: WorkQueueRead,
+  input: z.output<typeof workQueueInput>,
+) {
   const scope: WorkScope = {
+    summaryProjection: compactSummary(input, read),
     record: read.record,
     view: input.view,
     memberPartyId: read.memberPartyId,
@@ -319,10 +589,14 @@ async function queryWorkQueue(
     (input.view === "problems" ||
       (!input.view &&
         (oneOrManyValues(input.family)?.includes("problem") ?? false)));
+  const narrowedView =
+    read.gapPage && workQueueList.views.find((view) => view.key === input.view);
   const admitted = composition.sources.filter(
     (source) =>
-      (!source.onlyInProblems || (!read.record && projection === undefined)) &&
-      admits(source, input, scope),
+      (!source.onlyInProblems || (!read.record && !read.gapPage)) &&
+      admits(source, input, scope) &&
+      (!narrowedView ||
+        admits(source, { ...input, ...narrowedView.filters }, scope)),
   );
   const optionalProblemIds = admitted
     .filter((source) => source.onlyInProblems)
@@ -330,14 +604,18 @@ async function queryWorkQueue(
   const actionableOnly = optionalProblemIds.length
     ? sql`source <> ALL(${textArrayParam(optionalProblemIds)})`
     : undefined;
+  // Only an Owner filter, sort or group needs resolved labels before paging.
+  const routeOwnersEarly = usesOwnerLabels(input);
+  const pageMember = routeOwnersEarly
+    ? sql`member.shortcode = ANY(page.owner_codes)`
+    : sql`page.shared OR (${resolvedOwners} AND member.id = ANY(page.owners))`;
   const { prepared, withCtes, routed } = await candidateUnion(
     db,
     admitted,
     scope,
-    projection === undefined,
   ).then((live) => ({
     ...live,
-    routed: sql`WITH work AS NOT MATERIALIZED (${live.union}) ${routedWork}`,
+    routed: sql`WITH work AS NOT MATERIALIZED (${live.union}) ${routeOwnersEarly ? routedWork : sql`SELECT work.* FROM work`}`,
   }));
 
   const reasons = [
@@ -349,6 +627,37 @@ async function queryWorkQueue(
     ).values(),
   ].map(({ key, label }) => ({ value: key, label }));
 
+  return {
+    scope,
+    actionableOnly,
+    showsOptionalProblems,
+    pageMember,
+    prepared,
+    withCtes,
+    routed,
+    reasons,
+  };
+}
+
+function compactSummary(
+  input: z.output<typeof workQueueInput>,
+  read: WorkQueueRead,
+) {
+  return (
+    input.pageSize === 0 &&
+    !read.record &&
+    !input.group &&
+    !usesOwnerLabels(input) &&
+    !read.memberOnly &&
+    !input.query
+  );
+}
+
+function queuePopulation(
+  read: WorkQueueRead,
+  input: z.output<typeof workQueueInput>,
+  composition: WorkQueueComposition,
+) {
   const memberFence = read.memberOnly
     ? sql`(shared OR ((${resolvedOwners}) AND NOT EXISTS (
         SELECT 1 FROM unnest(owners) owner WHERE owner IS DISTINCT FROM ${read.memberPartyId}::uuid)))`
@@ -391,6 +700,30 @@ async function queryWorkQueue(
     search,
     filterPredicate(inputFilters),
   );
+  return { population, incompletePopulation };
+}
+
+async function queryWorkQueue(
+  db: Database,
+  composition: WorkQueueComposition,
+  read: WorkQueueRead,
+): Promise<WorkQueueOut> {
+  const input = workQueueInput.parse(read.input);
+  const {
+    scope,
+    actionableOnly,
+    showsOptionalProblems,
+    pageMember,
+    prepared,
+    withCtes,
+    routed,
+    reasons,
+  } = await queueSources(db, composition, read, input);
+  const { population, incompletePopulation } = queuePopulation(
+    read,
+    input,
+    composition,
+  );
   const viewPredicates = Object.fromEntries(
     workQueueList.views.map((view) => [
       view.key,
@@ -421,130 +754,49 @@ async function queryWorkQueue(
     ? sql.join(coverage, sql` UNION ALL `)
     : sql`SELECT NULL::text AS source, NULL::int AS count, NULL::text AS message WHERE false`;
 
-  const sortExpressions = {
-    executor: sql`array_position(ARRAY[${sql.join(
-      workExecutor.options.map((value) => sql`${value}`),
-      sql`, `,
-    )}]::text[], executor)`,
-    entity: sql`coalesce(${optionLabel(
-      column("entity"),
-      Object.entries(entitySummary).map(([value, summary]) => ({
-        value,
-        label: summary.singular,
-      })),
-    )}, 'Problem')`,
-    ...Object.fromEntries(
-      workQueueList.sorts.flatMap((sort) =>
-        sort.key === "executor" || sort.key === "entity"
-          ? []
-          : [[sort.key, sql`${column(sort.column ?? sort.key)}`]],
-      ),
-    ),
-  };
-  const choice = input.group
-    ? workQueueList.grouping.find((group) => group.key === input.group)
-    : undefined;
-  const section =
-    choice?.value?.kind === "column"
-      ? {
-          key: sql`${column(choice.value.column)}`,
-          label:
-            choice.key === "reason"
-              ? optionLabel(column(choice.value.column), reasons)
-              : choice.key === "owner"
-                ? sql`owner_label`
-                : optionLabel(
-                    column(choice.value.column),
-                    choice.value.options ?? [],
-                  ),
-        }
-      : undefined;
-  const sectionLabel =
-    section && sql`coalesce(nullif(${section.label}, ''), ${section.key})`;
-  // Every sort places nulls last in both directions; name and key break ties.
-  const orderBy = sql.join(
-    [
-      ...(section
-        ? [
-            sql`(${section.key}) IS NULL ASC`,
-            sql`${sectionLabel} ASC`,
-            sql`${section.key} ASC`,
-          ]
-        : []),
-      ...workQueueList
-        .sortsOf(input.sort, input.view)
-        .map(
-          (sort) =>
-            sql`${Object.entries(sortExpressions).find(([key]) => key === sort.orderBy)?.[1] ?? sql`name`} ${sort.direction === "desc" ? sql`DESC` : sql`ASC`} NULLS LAST`,
-        ),
-      sql`name ASC`,
-      sql`key ASC`,
-    ],
-    sql`, `,
-  );
-
+  const {
+    choice,
+    section,
+    sectionLabel,
+    orderBy,
+    values,
+    recordSeek,
+    currentPage,
+    continuation,
+  } = queueOrder(read, input, reasons);
   // Share source routing between known work and incomplete inputs. Inlining
   // routing into both consumers duplicates the candidate plan.
   // Counts and paging share the materialized filtered population below.
   // Under an any-of Reason filter, summarize only the selected reason keys:
   // drilling into another membership would otherwise widen that population.
-  const materialization =
-    projection === "member-records" ? sql`NOT MATERIALIZED` : sql`MATERIALIZED`;
+  // Unfiltered household totals need only membership and dates. This lets the
+  // planner discard labels and owner lookups even when the routed rows are reused.
+  const summaryProjection = compactSummary(input, read);
+  const routedColumns = summaryProjection
+    ? sql`work.entity, work.id, work.source, work.family, work.executor, work.input_incomplete, work.key, work.date, work.reason_keys`
+    : sql`work.*`;
   const populationCtes = sql`
     WITH
     ${withCtes}
     ${membersCte},
-    routed AS ${materialization} (
-      SELECT work.*, reason_keys[1] AS primary_reason FROM (${routed}) work
+    routed AS MATERIALIZED (
+      SELECT ${routedColumns}, reason_keys[1] AS primary_reason FROM (${routed}) work
     ),
-    filtered AS ${materialization} (
+    filtered AS MATERIALIZED (
       SELECT * FROM routed work WHERE NOT input_incomplete
       ${population ? sql`AND (${population})` : sql``}
     )`;
-  const eligible = sql`SELECT * FROM filtered ${selectedView ? sql`WHERE ${selectedView}` : sql``}`;
-
-  const sourceById = new Map(
-    composition.sources.map((source) => [source.id, source]),
+  const gap = gapWindow(read, input);
+  const eligiblePredicate = and(
+    selectedView,
+    gap
+      ? sql`filtered.entity IS NOT NULL AND filtered.id IS NOT NULL`
+      : undefined,
   );
-
-  if (projection === "member-records") {
-    const rows = await getDb(db).execute(
-      sql`${populationCtes}
-        SELECT records.*,
-          coalesce(records.cause->>'since', ${isoText(sql`observed.at`)}) AS since
-        FROM (${eligible}) records
-        LEFT JOIN LATERAL (
-          SELECT e."createdAt" AS at
-          FROM "Entity" e
-          WHERE e.shortcode = records.id AND e.kind = records.entity
-        ) observed ON true
-        WHERE records.entity IS NOT NULL AND records.id IS NOT NULL
-        ORDER BY ${orderBy}`,
-      "objects",
-    );
-    const distinct = new Map<
-      string,
-      z.output<typeof memberWorkRecords>[number]
-    >();
-    for (const record of memberWorkRecords.parse(rows)) {
-      const key = entityRefKey(record.entity, record.id);
-      if (!distinct.has(key)) distinct.set(key, record);
-    }
-    const records = [...distinct.values()];
-    await stateRowQualities(
-      db,
-      records.filter(
-        (row) => rowGapView(row) && !sourceById.get(row.source)?.preserveReason,
-      ),
-    );
-    return records.map(({ entity, id, reason, since }) => ({
-      entity,
-      id,
-      reason,
-      since,
-    }));
-  }
-
+  const eligible = sql`SELECT * FROM filtered ${eligiblePredicate ? sql`WHERE ${eligiblePredicate}` : sql``}`;
+  const pageSeek = gap ? (gap.after?.partial ? gap.seek : null) : recordSeek;
+  const pageOrder = gap?.order ?? orderBy;
+  const needsIdentity = !!gap || !read.summaryOnly;
   const result = await getDb(db).execute(
     sql`${populationCtes},
     incomplete AS (
@@ -553,13 +805,19 @@ async function queryWorkQueue(
       ${selectedView ? sql`AND (${selectedView})` : sql``}
     ),
     eligible AS (${eligible}),
-    page AS (
-      SELECT *, row_number() OVER (ORDER BY ${orderBy}) AS position
-      FROM eligible ORDER BY ${orderBy}
-      LIMIT ${input.pageSize} OFFSET ${input.pageIndex * input.pageSize}
-    )
+    page AS (${
+      summaryProjection
+        ? sql`SELECT * FROM eligible LIMIT 0`
+        : sql`
+      SELECT ordered.*, row_number() OVER (ORDER BY ${pageOrder}) AS position FROM (
+        SELECT *, ${read.gapPage ? sql`NULL::jsonb` : values} AS sort_values
+        FROM eligible ${pageSeek ? sql`WHERE ${pageSeek}` : sql``} ORDER BY ${pageOrder}
+        LIMIT ${gap ? gap.size + 1 : input.pageSize > 0 ? input.pageSize + 1 : 0}
+      ) ordered
+    `
+    } )
     SELECT
-      (SELECT count(*)::int FROM eligible) AS total,
+      ${gap ? sql`0` : sql`(SELECT count(*)::int FROM eligible)`} AS total,
       ${
         input.pageSize === 0
           ? sql`jsonb_build_object(
@@ -583,13 +841,17 @@ async function queryWorkQueue(
         SELECT source, count(DISTINCT key)::int AS count, NULL::text AS message FROM incomplete GROUP BY source
         UNION ALL ${coverageUnion}
       ) missing), '[]'::jsonb) AS "incompleteSources",
-      (SELECT jsonb_build_object('all', count(*) ${actionableOnly ? sql`FILTER (WHERE ${actionableOnly})` : sql``}::int, ${sql.join(
-        Object.entries(viewPredicates).flatMap(([view, predicate]) => [
-          sql`${view}::text`,
-          sql`count(*) FILTER (WHERE ${predicate})::int`,
-        ]),
-        sql`, `,
-      )}) FROM filtered) AS "viewCounts",
+      ${
+        gap
+          ? sql`'{}'::jsonb`
+          : sql`(SELECT jsonb_build_object('all', count(*) ${actionableOnly ? sql`FILTER (WHERE ${actionableOnly})` : sql``}::int, ${sql.join(
+              Object.entries(viewPredicates).flatMap(([view, predicate]) => [
+                sql`${view}::text`,
+                sql`count(*) FILTER (WHERE ${predicate})::int`,
+              ]),
+              sql`, `,
+            )}) FROM filtered)`
+      } AS "viewCounts",
       ${
         section
           ? sql`(SELECT coalesce(jsonb_agg(to_jsonb(sections) ORDER BY sections.key = ${FILTER_NONE}, sections.label, sections.key), '[]'::jsonb) FROM (
@@ -600,52 +862,32 @@ async function queryWorkQueue(
             ) sections)`
           : sql`NULL::jsonb`
       } AS groups,
-      coalesce((SELECT jsonb_agg(jsonb_build_object(
-        'source', source, 'entity', entity, 'id', id, 'name', name, 'key', key,
-        'family', family, 'executor', executor, 'reason', reason, 'reasonKeys', reason_keys,
-        'owners', coalesce((SELECT jsonb_agg(jsonb_build_object('id', member.shortcode, 'name', member.name)
-          ORDER BY member.name, member.shortcode) FROM members member WHERE member.shortcode = ANY(page.owner_codes)), '[]'::jsonb),
-        'shared', shared, 'amount', amount, 'date', date, 'cause', cause
-      ) ORDER BY position) FROM page), '[]'::jsonb) AS items
+      ${
+        summaryProjection
+          ? sql`'[]'::jsonb`
+          : sql`coalesce((SELECT jsonb_agg((SELECT to_jsonb(visible) FROM (SELECT
+        ${needsIdentity ? sql`live.entity_id` : sql`NULL::uuid`} AS "entityId",
+        ${gap ? sql`${gap.seek ?? sql`true`} AS beyond,` : sql``}
+        source, entity, id, name, key, family, executor, reason, reason_keys AS "reasonKeys", sort_values AS "sortValues",
+        coalesce((SELECT jsonb_agg(jsonb_build_object('id', member.shortcode, 'name', member.name)
+          ORDER BY member.name, member.shortcode) FROM members member WHERE ${pageMember}), '[]'::jsonb) AS owners,
+        shared, amount, date, cause) visible) ORDER BY position) FROM page ${
+          needsIdentity
+            ? sql`LEFT JOIN LATERAL (SELECT subject.id AS entity_id FROM "Entity" subject WHERE subject.shortcode = page.id AND subject.kind = page.entity
+          AND ${notDeleted("subject")} AND subject."mergedIntoId" IS NULL) live ON true`
+            : sql``
+        }), '[]'::jsonb)`
+      } AS items
   `,
     "objects",
   );
 
-  const pageRow = z.object({
-    source: z.string(),
-    entity: z.string().nullable(),
-    id: z.string().nullable(),
-    name: z.string(),
-    key: z.string(),
-    family: z.string(),
-    executor: z.string(),
-    reason: z.string(),
-    reasonKeys: z.array(z.string()),
-    owners: z.array(z.object({ id: z.string(), name: z.string() })),
-    shared: z.boolean(),
-    amount: z.number().nullable(),
-    date: z.string().nullable(),
-    cause: workQueueRowFields.cause,
-  });
-  const row = z
-    .object({
-      total: z.number(),
-      summary: workQueueOutSchema.shape.meta.shape.summary.unwrap().nullable(),
-      incompleteSources: workQueueOutSchema.shape.meta.shape.incompleteSources
-        .unwrap()
-        .element.omit({ label: true })
-        .extend({ message: z.string().nullable() })
-        .array(),
-      viewCounts: z.record(z.string(), z.number()),
-      groups: z
-        .array(
-          z.object({ key: z.string(), label: z.string(), count: z.number() }),
-        )
-        .nullable(),
-      items: z.array(pageRow),
-    })
-    .parse(result[0]);
-
+  const row = queueResult.parse(result[0]);
+  const sourceById = new Map(
+    composition.sources.map((source) => [source.id, source]),
+  );
+  const { checkedQualities, partialGap, gapContinuation } =
+    await validateGapWindow(db, gap, sourceById, row, input.pageSize);
   const preservedReasons = new Map(
     row.items.flatMap(({ source, key, reason, reasonKeys }) =>
       sourceById.get(source)?.preserveReason
@@ -653,6 +895,9 @@ async function queryWorkQueue(
         : [],
     ),
   );
+  const hasNext = row.items.length > input.pageSize;
+  if (hasNext) row.items.pop();
+  const lastItem = row.items.at(-1);
   const items: WorkQueueRow[] = row.items.map(({ source, ...item }) => {
     const declared = sourceById.get(source);
     return workQueueOutSchema.shape.items.element.parse({
@@ -666,28 +911,45 @@ async function queryWorkQueue(
       ),
     });
   });
-  await stateRowQualities(db, items, read.record, (item, quality, gaps) => {
-    item.dataQuality = {
-      status: quality.status,
-      score: null,
-      gaps: quality.gaps,
-    };
-    if (gaps) {
-      item.gaps = gaps;
-      if (gaps.length) {
-        const preserved = preservedReasons.get(item.key);
-        if (preserved) {
-          item.reason = preserved.reason;
-          item.reasonKeys = preserved.reasonKeys;
-        } else {
-          item.reasonKeys = gaps.map((gap) => gap.check);
+  if (!read.summaryOnly) {
+    const ids = new Map(
+      row.items.flatMap((item) =>
+        item.id && item.entityId ? [[item.id, item.entityId] as const] : [],
+      ),
+    );
+    if (read.record?.quality)
+      checkedQualities.set(read.record.id, read.record.quality);
+    await stateRowQualities(
+      db,
+      items,
+      ids,
+      (item, quality, gaps) => {
+        item.dataQuality = {
+          status: quality.status,
+          score: null,
+          gaps: quality.gaps,
+        };
+        if (gaps) {
+          item.gaps = gaps;
+          if (gaps.length) {
+            const preserved = preservedReasons.get(item.key);
+            if (preserved) {
+              item.reason = preserved.reason;
+              item.reasonKeys = preserved.reasonKeys;
+            } else {
+              item.reasonKeys = gaps.map((gap) => gap.check);
+            }
+          }
         }
-      }
-    }
-  });
+      },
+      read.gapPage ? "live" : "stored",
+      checkedQualities,
+    );
+  }
   // Member routing fences rows, not imagery borrowed through linked records,
   // so member reads carry none; neither does the record's own strip.
-  if (!read.memberOnly && !read.record) await attachDisplayImages(db, items);
+  if (!read.memberOnly && !read.record && !read.gapPage)
+    await attachDisplayImages(db, items);
   const groupActions = (key: string) =>
     choice?.key === "reason"
       ? (composition.sources
@@ -710,7 +972,13 @@ async function queryWorkQueue(
   return workQueueOutSchema.parse({
     items,
     meta: {
-      pageIndex: input.pageIndex,
+      ...(read.gapPage
+        ? {
+            nextCursor: gapContinuation,
+            ...(partialGap && { partialReason: "validation_window" as const }),
+          }
+        : continuation(hasNext, lastItem?.sortValues)),
+      pageIndex: currentPage,
       pageSize: input.pageSize,
       incompleteProjectIds: await composition.incompleteProjectIds?.(),
       incompleteDiagnosticSources:
@@ -748,30 +1016,32 @@ async function stateRowQuality<
   db: Database,
   entity: E,
   rows: Row[],
-  record?: WorkScope["record"],
-  setQuality?: SetRowQuality<Row>,
+  pageIds: ReadonlyMap<string, string>,
+  setQuality: SetRowQuality<Row>,
+  mode: "stored" | "live",
+  checkedQualities: ReadonlyMap<string, DataQuality>,
 ) {
-  const ids = await resolveLiveShortcodes(
-    db,
-    rows.flatMap((item) => (item.id ? [item.id] : [])),
-    entity,
+  const ids = new Map(
+    rows.flatMap(({ id }) => {
+      const uuid = id && pageIds.get(id);
+      return id && uuid && !checkedQualities.has(id)
+        ? [[id, parseEntityId(entity, uuid)] as const]
+        : [];
+    }),
   );
-  const liveId =
-    record?.entity === entity && record.quality
-      ? ids.get(record.id)
-      : undefined;
-  const requested = [...ids.values()].filter((id) => id !== liveId);
-  const qualities = setQuality
-    ? await loadPageDataQualities(db, entity, requested)
-    : await loadDataQualities(db, entity, requested, "stored");
-  if (liveId && record?.quality) qualities.set(liveId, record.quality);
+  const requested = [...ids.values()];
+  const qualities =
+    mode === "stored"
+      ? await loadPageDataQualities(db, entity, requested)
+      : await loadDataQualities(db, entity, requested, "live");
   for (const item of rows) {
     const id = item.id ? ids.get(item.id) : undefined;
-    const quality = id ? qualities.get(id) : undefined;
+    const quality =
+      (item.id && checkedQualities.get(item.id)) || (id && qualities.get(id));
     if (!quality) continue;
     const gapView = rowGapView(item);
     if (!gapView) {
-      setQuality?.(item, quality, undefined);
+      setQuality(item, quality, undefined);
       continue;
     }
     const relevantChecks = new Set(workQueueGapChecks(gapView));
@@ -786,20 +1056,30 @@ async function stateRowQuality<
       // Messages are sentences, so the plain-text reason reads as prose.
       item.reason = [...new Set(rowGaps.map((gap) => gap.message))].join(" ");
     }
-    setQuality?.(item, quality, rowGaps);
+    setQuality(item, quality, rowGaps);
   }
 }
 
 async function stateRowQualities<Row extends WorkQualityRow>(
   db: Database,
   items: Row[],
-  record?: WorkScope["record"],
-  setQuality?: SetRowQuality<Row>,
+  pageIds: ReadonlyMap<string, string>,
+  setQuality: SetRowQuality<Row>,
+  mode: "stored" | "live",
+  checkedQualities: ReadonlyMap<string, DataQuality>,
 ) {
   for (const entity of scoredEntities) {
     const rows = items.filter((item) => item.entity === entity);
     if (rows.length > 0)
-      await stateRowQuality(db, entity, rows, record, setQuality);
+      await stateRowQuality(
+        db,
+        entity,
+        rows,
+        pageIds,
+        setQuality,
+        mode,
+        checkedQualities,
+      );
   }
 }
 
@@ -825,49 +1105,16 @@ export const readWorkQueueWith = (
   read: Omit<WorkQueueRead, "record">,
 ) => queryWorkQueue(db, composition, read);
 
-/** The first human Work reason for each distinct record, in queue order. */
-export const readMemberWorkRecordsWith = (
-  db: Database,
-  composition: WorkQueueComposition,
-  memberPartyId: LedgerPartyId | null,
-  typedEmailOnly = false,
-): Promise<MemberWorkRecord[]> =>
-  queryWorkQueue(
-    db,
-    composition,
-    {
-      input: typedEmailOnly
-        ? { view: "human", entity: ["email"], reason: ["email:import-gap"] }
-        : { view: "human" },
-      memberPartyId,
-      memberOnly: true,
-    },
-    "member-records",
-  );
-
-/** Member-visible Email import research, using the same source and fence as Work. */
-export const readMemberAgentEmailRecordsWith = (
-  db: Database,
-  composition: WorkQueueComposition,
-  memberPartyId: LedgerPartyId | null,
-): Promise<MemberWorkRecord[]> =>
-  queryWorkQueue(
-    db,
-    composition,
-    {
-      input: { view: "agent", entity: ["email"], reason: ["email:import-gap"] },
-      memberPartyId,
-      memberOnly: true,
-    },
-    "member-records",
-  );
-
 /** One record's rows of the same projection; each source scopes itself to
  * the record, so this never plans the whole queue. */
 export async function readRecordWorkQueueWith(
   db: Database,
   composition: WorkQueueComposition,
-  read: Pick<WorkQueueRead, "memberPartyId" | "memberOnly"> & { id: string },
+  read: Pick<WorkQueueRead, "memberPartyId" | "memberOnly"> & {
+    id: string;
+    limit?: number;
+    cursor?: string;
+  },
 ) {
   const parsed = parseShortcode(read.id);
   if (!parsed)
@@ -884,7 +1131,7 @@ export async function readRecordWorkQueueWith(
       ).get(entityId);
   }
   return queryWorkQueue(db, composition, {
-    input: { pageSize: 100 },
+    input: { pageSize: read.limit ?? 100, cursor: read.cursor },
     memberPartyId: read.memberPartyId,
     memberOnly: read.memberOnly,
     record,

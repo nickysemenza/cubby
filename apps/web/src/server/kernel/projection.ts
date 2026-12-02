@@ -12,15 +12,18 @@ import {
   type MachineryCapability,
 } from "@cubby/schemas/kernel/capability";
 import { machineryListFields } from "@cubby/schemas/kernel/machinery";
+import { gapWorkClass } from "@cubby/schemas/kernel/stage";
 export { machineryListFields } from "@cubby/schemas/kernel/machinery";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { emailImportWorkSql } from "~/server/domains/email/repo/import-work";
 import { fromIso, isoText } from "~/server/kernel/sql-time";
 
 import { MAX_SCOPE_ATTEMPTS } from "./claim";
+import { openScopeGapsSql } from "./held-gap";
 import type { KernelRegistry } from "./registry";
 import { STAGE } from "./vocab";
 
@@ -83,6 +86,18 @@ const scopeState = (columns: SQL) => sql`LEFT JOIN LATERAL (
         OFFSET 0
       ) s ON true`;
 
+// Every value in this reusable fragment is fixed kernel vocabulary. Record and
+// viewer bindings stay on the enclosing query.
+const memberHold = sql`CASE WHEN state.gaps @> '[{"actor":"you"}]'::jsonb THEN (
+  SELECT gap->>'input' FROM (${openScopeGapsSql(sql`state`, sql`(SELECT d.difference FROM "Drift" d WHERE d."scopeKind"=state."scopeKind" AND d."scopeKey"=state."scopeKey")`)}) outstanding
+  WHERE gap->>'workClass'=${gapWorkClass.enum.member_hold}::text LIMIT 1) END`.inlineParams();
+
+function emailMemberHold(capability: MachineryCapability, id: SQL) {
+  if (capability.entity !== "email") return sql`NULL::text`;
+  return sql`(SELECT admitted.reason FROM (SELECT ${id} AS id OFFSET 0) subject
+    CROSS JOIN LATERAL (${emailImportWorkSql(sql`subject.id`)}) admitted WHERE admitted.class=${gapWorkClass.enum.member_hold})`;
+}
+
 /** The record's stage as SQL text, for list filters and sorts. `id` is the row's id column. */
 export function machineryStageSql(
   capability: MachineryCapability,
@@ -92,11 +107,11 @@ export function machineryStageSql(
   return sql`(
     WITH scopes AS (${scopes}),
     joined AS (
-      SELECT scopes.ord, scopes.kind, scopes.key, s.stage, d.attempts,
+      SELECT scopes.ord, scopes.kind, scopes.key, s.stage, s.hold, d.attempts,
         (d."claimToken" IS NOT NULL AND d."claimDeadline" > now()) AS live,
         d."scopeKind" IS NOT NULL AS dirty
       FROM scopes
-      ${scopeState(sql`state.stage`)}
+      ${scopeState(sql`state.stage, ${memberHold} AS hold`)}
       -- The scope keys are already known. Fence the lookup so a correlated
       -- stage read cannot scan and hash the whole dirty queue for each record.
       LEFT JOIN LATERAL (
@@ -109,6 +124,7 @@ export function machineryStageSql(
     SELECT CASE
       WHEN EXISTS (SELECT 1 FROM "RecordKey" rk WHERE rk.entity = ${capability.entity}
         AND rk."entityId" = ${id} AND rk."rejectedAt" IS NOT NULL) THEN ${STAGE.ended}
+      WHEN ${emailMemberHold(capability, id)} IS NOT NULL OR EXISTS (SELECT 1 FROM joined WHERE hold IS NOT NULL) THEN ${STAGE.needsYou}
       WHEN EXISTS (SELECT 1 FROM joined WHERE stage = ${STAGE.stuck} OR attempts >= ${MAX_SCOPE_ATTEMPTS}) THEN ${STAGE.stuck}
       WHEN EXISTS (SELECT 1 FROM joined WHERE live) THEN ${STAGE.working}
       ELSE coalesce(
@@ -123,11 +139,11 @@ export function machineryActorSql(
   id: SQL,
 ): SQL {
   const scopes = recordScopes(capability, id);
-  return sql`(
+  return sql`CASE WHEN ${emailMemberHold(capability, id)} IS NOT NULL THEN 'you' ELSE (
     WITH scopes AS (${scopes})
-    SELECT s."nextActor" FROM scopes
-    ${scopeState(sql`state."nextActor"`)}
-    WHERE s."nextActor" IS NOT NULL ORDER BY ${SCOPE_ORDER} LIMIT 1)`;
+    SELECT CASE WHEN hold IS NOT NULL THEN 'you' ELSE s."nextActor" END FROM scopes
+    ${scopeState(sql`state."nextActor", ${memberHold} AS hold`)}
+    WHERE hold IS NOT NULL OR s."nextActor" IS NOT NULL ORDER BY (hold IS NULL), ${SCOPE_ORDER} LIMIT 1) END`;
 }
 
 /** The fields the list binding adds to each row. */
@@ -209,10 +225,10 @@ export async function loadMachineryRows(
         AND "scopeKind" IN (SELECT DISTINCT scopes.kind FROM scopes JOIN queue ON queue.kind = scopes.kind AND queue.key = scopes.key)
       GROUP BY "scopeKind"
     ), joined AS (
-      SELECT scopes.*, s.stage, s."nextActor", s."firstGap", s.inputs, queue.position, queue.attempts,
+      SELECT scopes.*, s.stage, s.hold, s."nextActor", s."firstGap", s.inputs, queue.position, queue.attempts,
         coalesce(queue.live, false) AS live, medians.median, medians.n
       FROM scopes
-      ${scopeState(sql`state.stage, state."nextActor", state."firstGap", state.inputs`)}
+      ${scopeState(sql`state.stage, ${memberHold} AS hold, state."nextActor", state."firstGap", state.inputs`)}
       LEFT JOIN queue ON queue.kind = scopes.kind AND queue.key = scopes.key
       LEFT JOIN medians ON medians.kind = scopes.kind
     )
@@ -223,14 +239,15 @@ export async function loadMachineryRows(
           WHERE cost_scope.id = joined.id)), 0)::float8 AS "costMicros",
       CASE
         WHEN bool_or(rejected) THEN ${STAGE.ended}
+        WHEN ${emailMemberHold(capability, sql`joined.id`)} IS NOT NULL OR bool_or(hold IS NOT NULL) THEN ${STAGE.needsYou}
         WHEN bool_or(stage = ${STAGE.stuck} OR attempts >= ${MAX_SCOPE_ATTEMPTS}) THEN ${STAGE.stuck}
         WHEN bool_or(live) THEN ${STAGE.working}
         ELSE coalesce(
           (array_agg(stage ORDER BY ${SCOPE_ORDER}) FILTER (WHERE stage IN (${STAGE.needsYou}, ${STAGE.waiting})))[1],
           CASE WHEN bool_or(position IS NOT NULL) THEN ${STAGE.waiting} ELSE ${STAGE.done} END)
       END AS stage,
-      (array_agg("nextActor" ORDER BY ${SCOPE_ORDER}) FILTER (WHERE "nextActor" IS NOT NULL))[1] AS actor,
-      (array_agg("firstGap" ORDER BY ${SCOPE_ORDER}) FILTER (WHERE "firstGap" IS NOT NULL))[1] AS "firstGap",
+      CASE WHEN ${emailMemberHold(capability, sql`joined.id`)} IS NOT NULL OR bool_or(hold IS NOT NULL) THEN 'you' ELSE (array_agg("nextActor" ORDER BY ${SCOPE_ORDER}) FILTER (WHERE "nextActor" IS NOT NULL))[1] END AS actor,
+      coalesce(${emailMemberHold(capability, sql`joined.id`)},(array_agg(hold ORDER BY ${SCOPE_ORDER}) FILTER (WHERE hold IS NOT NULL))[1],(array_agg("firstGap" ORDER BY ${SCOPE_ORDER}) FILTER (WHERE "firstGap" IS NOT NULL))[1]) AS "firstGap",
       ${isoText(sql`min(CASE WHEN position IS NOT NULL AND n >= ${ETA_MIN_OBSERVATIONS}
         THEN (now() + make_interval(secs => position * median / 1000))::timestamp END)`)} AS eta
     FROM joined GROUP BY id`);

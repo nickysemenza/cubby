@@ -12,7 +12,7 @@ import type { TableStateReturn } from "./use-table-state";
 
 export interface ListQueryResponse<TData> {
   items: TData[];
-  meta: z.output<typeof paginatedMetaSchema>;
+  meta: z.output<typeof paginatedMetaSchema> & { nextCursor?: string | null };
   /** Present only when canonical rows intentionally omit other envelopes. */
   selectedFields?: readonly string[];
 }
@@ -47,7 +47,7 @@ export type ListQueryOptionsFn<
 > = (params: {
   /** Sort stack, primary first. */
   sort?: Array<{ orderBy: string; direction: "asc" | "desc" }>;
-  pagination: { pageIndex: number; pageSize: number };
+  pagination: { pageIndex: number; pageSize: number; cursor?: string };
   filters: TFilters;
   groupBy?: ListGroupBy[];
   /** A declared tree's scope; omitted reads the flat list. */
