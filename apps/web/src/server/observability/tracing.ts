@@ -229,28 +229,38 @@ export const traceAllBounded = async <
     (): readonly [string, TraceTaskResult] => ["", undefined],
   );
   let nextIndex = 0;
+  let failed = false;
+  let failure: unknown;
 
   const worker = async () => {
-    for (;;) {
+    while (!failed) {
       const index = nextIndex;
       nextIndex += 1;
       const entry = entries[index];
       if (!entry) return;
       const [name, run] = entry;
-      results[index] = [
-        name,
-        await withTrace(
-          options?.spanName ?? name,
-          run,
-          options ? { batchItem: name } : undefined,
-        ),
-      ] as const;
+      try {
+        results[index] = [
+          name,
+          await withTrace(
+            options?.spanName ?? name,
+            run,
+            options ? { batchItem: name } : undefined,
+          ),
+        ] as const;
+      } catch (error) {
+        if (!failed) failure = error;
+        failed = true;
+      }
     }
   };
 
+  // Started tasks settle before the first failure is thrown, and none starts
+  // after it: no task outlives the caller's request-local pool.
   await Promise.all(
     Array.from({ length: Math.min(concurrency, entries.length) }, worker),
   );
+  if (failed) throw failure;
   // SAFETY: Workers fill the pre-sized slot for every source entry before this
   // join; the slot index preserves each task key's result correlation.
   return Object.fromEntries(results) as {
