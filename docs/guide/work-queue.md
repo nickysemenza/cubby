@@ -247,11 +247,12 @@ for research and supported writes. Missing evidence keeps a named wait. An
 unresolved decision reaches Needs you through the owning action that can
 settle it.
 
-Outside quiet hours Cubby follows the Agent work cause summary and compares
-its numeric counts with the number of prepared file imports. It takes up to
-20 available records from one cause, in that cause’s order. Unavailable counts
-and incomplete record pages wait on the Agent admission Pass, which retries
-outside quiet hours. When a member cancels a cohort, its cause and unfinished
+A daytime mail check or a purchase discovery request starts Agent admission
+independently of the purchase census. Admission ranks causes with known counts
+and selects up to 20 available records from one cause. It can use returned
+records while another source is incomplete. If no cohort can be formed and a
+source is incomplete, its Pass retries outside quiet hours. The admission Pass
+cursor and log record the result of each check. When a member cancels a cohort, its cause and unfinished
 records stay stopped until the member starts the outstanding selection or
 resumes automatic work. New evidence alone cannot lift that stop. A cohort shares the
 assignment lease with Member sessions and records outcomes under its own Run.
