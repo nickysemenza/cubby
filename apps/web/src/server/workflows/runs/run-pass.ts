@@ -58,7 +58,7 @@ import {
   WorkSupersededError,
 } from "~/server/kernel/work-errors";
 
-import { runCoordinatorPage } from "./coordinator-page";
+import { renewRunClaim, runCoordinatorPage } from "./coordinator-page";
 import { withWorkflowExecution } from "./execution";
 import {
   announceMailDiscoveryVacancy,
@@ -68,7 +68,6 @@ import {
   resumeClaimedWorkflowRun,
 } from "./lifecycle";
 
-const HEARTBEAT_MS = 30_000;
 /**
  * A scheduled Sweep behind another rechecks its turn this often; the one ahead
  * wakes it when it finishes, so this only covers one that stops otherwise.
@@ -371,15 +370,6 @@ async function asWait(
   return waitResult(cursor, wait.until, wait.reason);
 }
 
-function renewRunClaim(claim: Claim) {
-  const heartbeat = setInterval(() => {
-    void claim.renew().catch(() => {
-      // SILENT: the next fence or pre-provider check reports lost ownership.
-    });
-  }, HEARTBEAT_MS);
-  return () => clearInterval(heartbeat);
-}
-
 export const runExecutePass = definePass({
   name: RUN_EXECUTE_PASS,
   separateFromDrain: { cursorFlag: "coordinator" },
@@ -400,8 +390,7 @@ export const runExecutePass = definePass({
       "coordinator" in raw &&
       raw.coordinator === true
     ) {
-      const stopRenewing = renewRunClaim(claim);
-      return runCoordinatorPage(db, raw, claim).finally(stopRenewing);
+      return runCoordinatorPage(db, raw, claim);
     }
     const cursor = runPassCursor.parse(raw);
     const runId = runEntityId.parse(cursor.runId);
