@@ -1,3 +1,4 @@
+import { BACKGROUND_TASK_MESSAGE_VERSION } from "@cubby/schemas/queue-messages";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { sql } from "drizzle-orm";
 import { buildKernelContext } from "tooling/scenarios/context";
@@ -5,15 +6,24 @@ import { withTestDb } from "tooling/test-setup";
 import { expect, it, vi } from "vitest";
 
 import { quietHoursEnd } from "~/lib/household-date";
+import { setCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
+import {
+  readAutomaticAiStop,
+  stopAutomaticAi,
+} from "~/server/domains/run/repo/automatic-ai-stop";
+import { machineryHandlers } from "~/server/domains/work/operations/machinery.server";
 import { workQueueHandlers } from "~/server/domains/work/operations/work-queue.server";
 import { readKernelDiagnostics } from "~/server/domains/work/repo/kernel-diagnostics";
 import { requestDerivedRebuild } from "~/server/generic/derived/repo/rebuild";
 import { systemPrincipal } from "~/server/http/authenticate";
+import { runProductionKernel } from "~/server/kernel/api";
 import { claimPass } from "~/server/kernel/claim";
 import { productionKernel } from "~/server/kernel/kernel";
 import { readPasses, seedPass } from "~/server/kernel/pass.fixtures";
 import { CRON_SCHEDULES } from "~/server/worker-identity";
+import { handleBackgroundQueueBatch } from "~/server/workflows/background-tasks/consume";
+import { drainPass, readDrainProgress } from "~/server/workflows/drain-pass";
 import { signalDaytimeAgentAdmission } from "~/server/workflows/purchase-dispatch-pass";
 
 import { startMailCheck } from "./mail-check";
@@ -43,7 +53,7 @@ it("keeps idle nights database-free and reaches local 07:00 across both DST chan
   }
 });
 
-it("files one set of daytime mail work for a duplicate check", async () => {
+it("checks cohort admission when a daytime dispatch releases its slot", async () => {
   vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-01-16T07:05:00Z") });
   try {
     await signalDaytimeAgentAdmission(ctx.db);
@@ -58,8 +68,12 @@ it("files one set of daytime mail work for a duplicate check", async () => {
   } finally {
     vi.useRealTimers();
   }
-  expect(await startMailCheck(ctx.db, "2026-01-15/07")).toBe(true);
-  expect(await startMailCheck(ctx.db, "2026-01-15/07")).toBe(false);
+});
+
+it("files one set of daytime mail work for a duplicate check", async () => {
+  const check = { day: "2026-01-15", scheduledKey: "2026-01-15/07" };
+  expect(await startMailCheck(ctx.db, check)).toMatchObject({ started: true });
+  expect(await startMailCheck(ctx.db, check)).toMatchObject({ started: false });
   // Gap admission can claim its own Pass while the census still owes its first page.
   for (const name of ["purchase.discovery", "agent-work.admission"])
     expect(await readPasses(ctx.db, { name })).toMatchObject([
@@ -71,10 +85,183 @@ it("files one set of daytime mail work for a duplicate check", async () => {
   await getDb(ctx.db).execute(
     sql`UPDATE "Pass" SET "doneAt"=now(),cursor='{"waitingFor":"No eligible member"}' WHERE name='agent-work.admission'`,
   );
-  await startMailCheck(ctx.db, "2026-01-15/19");
+  await startMailCheck(ctx.db, {
+    day: "2026-01-15",
+    scheduledKey: "2026-01-15/19",
+  });
   expect(
     (await readKernelDiagnostics(ctx.db, ctx.actor)).agentAdmissionReason,
   ).toBe("No eligible member");
+});
+
+it("joins one explicit overnight drain, then leaves new routine work for daylight", async () => {
+  night();
+  const permit = {
+    version: BACKGROUND_TASK_MESSAGE_VERSION,
+    queueType: "background" as const,
+  };
+  const sendBatch = vi.fn(async () => {});
+  setCfEnv(
+    fromPartial<Env>({
+      BACKGROUND_QUEUE: { sendBatch },
+      DB_FRESHNESS: {
+        getByName: () =>
+          fromPartial({
+            armWakeRecovery: async () => undefined,
+          }),
+      },
+    }),
+  );
+  try {
+    await seedPass(ctx.db, { name: "retention", key: "synthetic-first" });
+    const availableAt = new Date(Date.now() + 120_000);
+    await seedPass(ctx.db, {
+      name: "retention",
+      key: "synthetic-retry",
+      availableAt,
+      admittedAt: new Date(),
+      lastError: "Synthetic retry",
+    });
+    await stopAutomaticAi(ctx.db, ctx.actor);
+    expect(await runProductionKernel(ctx.db, { budgetMs: 1_000 })).toEqual({
+      ran: 0,
+      exhausted: false,
+    });
+    const call = (agentId?: string) => {
+      const context = buildKernelContext(ctx.db, ctx.actor.userId);
+      return machineryHandlers.operations.drainNow({
+        data: {},
+        request: {
+          principal: systemPrincipal({
+            ...context,
+            actorContext: { ...context.actorContext, agentId },
+          }),
+          headers: new Headers(),
+          signal: new AbortController().signal,
+        },
+      });
+    };
+    expect(await call("pi:synthetic")).toMatchObject({ ok: false });
+    expect(await readDrainProgress(ctx.db)).toBeNull();
+    const requests = await Promise.all([call(), call()]);
+    const progress = await readDrainProgress(ctx.db);
+    expect(progress).toMatchObject({ phase: "admitting", processed: 0 });
+    expect(requests).toContainEqual(
+      expect.objectContaining({
+        ok: true,
+        data: { id: progress?.id, existing: false },
+      }),
+    );
+    expect(requests).toContainEqual(
+      expect.objectContaining({
+        ok: true,
+        data: { id: progress?.id, existing: true },
+      }),
+    );
+    // A second delivery cannot claim the active drain.
+    await expect.poll(() => claimPass(ctx.db, [drainPass])).not.toBeNull();
+    expect(await claimPass(ctx.db, [drainPass])).toBeNull();
+    await getDb(ctx.db).execute(sql`
+      UPDATE "Pass" SET "claimToken"=NULL, "claimDeadline"=NULL WHERE name=${drainPass.name}`);
+    sendBatch.mockClear();
+
+    const shortRetry = new Date(Date.now() + 40_000);
+    await seedPass(ctx.db, {
+      name: "agent-work.admission",
+      key: "default",
+      availableAt: shortRetry,
+      cursor: { waitingFor: "Synthetic short wait" },
+      transientFailures: 1,
+    });
+    const ack = vi.fn();
+    const deliver = (at?: string) =>
+      handleBackgroundQueueBatch(
+        ctx.db,
+        {
+          queue: "cubby-background",
+          messages: [
+            { body: { ...permit, ...(at && { at }) }, ack, retry: vi.fn() },
+          ],
+        },
+        {
+          captureException: (error) => {
+            throw error;
+          },
+        },
+      );
+    await deliver();
+    expect(await readDrainProgress(ctx.db)).toMatchObject({
+      id: progress?.id,
+      phase: "draining",
+    });
+    expect(
+      (await readPasses(ctx.db, { name: drainPass.name }))[0]?.availableAt,
+    ).toEqual(shortRetry);
+    expect(sendBatch).toHaveBeenCalledWith([
+      {
+        body: expect.objectContaining({ at: shortRetry.toISOString() }),
+        delaySeconds: expect.any(Number),
+      },
+    ]);
+    // Joining a parked drain rechecks mail and leaves the child's backoff intact.
+    expect(await call()).toMatchObject({
+      ok: true,
+      data: { id: progress?.id, existing: true },
+    });
+    expect(
+      (
+        await readPasses(ctx.db, { name: drainPass.name })
+      )[0]?.availableAt.getTime(),
+    ).toBeLessThan(shortRetry.getTime());
+    expect(
+      (await readPasses(ctx.db, { name: "agent-work.admission" }))[0]
+        ?.availableAt,
+    ).toEqual(shortRetry);
+    await getDb(ctx.db).execute(
+      sql`UPDATE "Pass" SET "availableAt"=now() WHERE name='agent-work.admission'`,
+    );
+    sendBatch.mockClear();
+    await deliver(shortRetry.toISOString());
+    expect(ack).toHaveBeenCalledTimes(2);
+    expect(await readDrainProgress(ctx.db)).toMatchObject({
+      id: progress?.id,
+      phase: "idle",
+    });
+    expect(
+      (
+        await readPasses(ctx.db, { name: "retention", key: "synthetic-first" })
+      )[0]?.doneAt,
+    ).toBeTruthy();
+    expect(await readAutomaticAiStop(ctx.db)).not.toBeNull();
+    expect(
+      (await readPasses(ctx.db, { name: "agent-work.admission" }))[0]?.cursor,
+    ).toMatchObject({ waitingFor: "Automatic AI work was stopped" });
+    expect(
+      (await readPasses(ctx.db, { name: "mail.check" })).map(
+        (pass) => pass.key,
+      ),
+    ).not.toContain("2026-01-15/07");
+    expect(
+      (
+        await readPasses(ctx.db, { name: "retention", key: "synthetic-retry" })
+      )[0],
+    ).toMatchObject({ availableAt, doneAt: null });
+    expect(sendBatch).toHaveBeenCalledWith([
+      {
+        body: expect.objectContaining({ at: availableAt.toISOString() }),
+        delaySeconds: expect.any(Number),
+      },
+    ]);
+
+    await seedPass(ctx.db, { name: "retention", key: "synthetic-later" });
+    expect(await runProductionKernel(ctx.db, { budgetMs: 1_000 })).toEqual({
+      ran: 0,
+      exhausted: false,
+    });
+  } finally {
+    setCfEnv(undefined);
+    vi.unstubAllGlobals();
+  }
 });
 
 it("continues a claimed page at night while independent follow-on work waits for morning", async () => {

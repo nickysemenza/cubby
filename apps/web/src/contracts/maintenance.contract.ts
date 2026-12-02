@@ -23,7 +23,7 @@ export const maintenanceContract = defineContract(
   {
     run: mutation({
       description:
-        "Start the named maintenance operation. It may update derived or support records; inspect maintenance_read.status for progress and outcome.",
+        "Start or join a maintenance Run for cleanup and repair. Inspect maintenance_read.status for step progress and outcome.",
       input: z.undefined(),
       output: maintenanceRunOutSchema,
       invalidates: ["maintenance", "runOnly"],

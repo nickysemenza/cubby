@@ -29,6 +29,7 @@ const memberControls = new Set<string>([
   "purchase_import.email_preview_rerun",
   "machinery.approve_drift",
   "machinery.decide_cluster",
+  "machinery.drain_now",
   "purchase_import.email_purchase_decide",
   "suggestions.review",
   "suggestions.field_authority",

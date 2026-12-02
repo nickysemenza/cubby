@@ -66,6 +66,7 @@ import {
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
 import { askRejectedSql, askStuckSql } from "~/server/kernel/ask-rejection";
 import { publishOwedAskRetries } from "~/server/kernel/ask-retry-publication";
+import { withExplicitDrain } from "~/server/kernel/context";
 import {
   recordProviderResponse,
   refusedBeforeSending,
@@ -4282,6 +4283,7 @@ describe("evidence-facts kernel", () => {
       VALUES (${metered.feature}, 'fixture', 'synthetic', 'test', 0.50, 1)
     `);
     await publishOwedAskRetries(ctx.db, meteredKernel.registry);
+    await withExplicitDrain(() => meteredKernel.run(ctx.db, RUN));
     const paid = await meteredKernel.needsYou(ctx.db, { memberPartyId: null });
     expect(paid.items).toMatchObject([
       {
@@ -4365,12 +4367,13 @@ describe("evidence-facts kernel", () => {
       INSERT INTO "AiUsage" (feature, provider, model, operation, "standardCost", "durationMs")
       VALUES (${metered.feature}, 'fixture', 'synthetic', 'test', 0.33, 1)
     `);
+    const drain = () => withExplicitDrain(() => run(ctx.db, RUN));
     await setAiBudget(ctx.db, { paidLimitUsd: 0.5, planLimitUsd: 2 });
-    await run(ctx.db, RUN);
+    await drain();
     expect(produce).not.toHaveBeenCalled();
     await setAiBudget(ctx.db, { paidLimitUsd: 1, planLimitUsd: 2 });
     await stopAutomaticAi(ctx.db, ctx.actor);
-    await run(ctx.db, RUN);
+    await drain();
     expect(produce).not.toHaveBeenCalled();
     expect((await needsYou(ctx.db, { memberPartyId: null })).items).toEqual([]);
     expect(
@@ -4378,10 +4381,10 @@ describe("evidence-facts kernel", () => {
         .length,
     ).toBe(0);
     await resumeAutomaticAi(ctx.db);
-    await run(ctx.db, RUN);
+    await drain();
     expect(registry.asks.get(metered.feature)).toBeDefined();
     expect(produce).toHaveBeenCalledTimes(3);
-    await run(ctx.db, RUN);
+    await drain();
     expect(produce).toHaveBeenCalledTimes(3);
     expect(
       (await needsYou(ctx.db, { actor: "evidence", memberPartyId: null }))

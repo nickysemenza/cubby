@@ -5,7 +5,11 @@
 Cubby defers new automatic work between 23:00 and 07:00 in America/Los_Angeles.
 The Worker and Apple background task check the household wall clock before connecting. Routine work alone must not wake the database overnight. A Pi cohort finishes its active provider turn and parks before the next send.
 A daytime check at 07:00 or 19:00 Pacific admits mail planning and catches up missed work.
-The morning check also starts daily maintenance.
+The morning check also admits daily upkeep. An explicit drain from a
+member or a Member session uses the same admission and can check mail at
+any hour. Its claim carries first-start permission through runnable slices
+while runnable work or a short, named wait remains, up to 30 minutes. It preserves mailbox switches, individual
+backoff, member stops and paid approvals.
 
 Member requests run at any hour. The first claim records admission. Its pages, retries,
 directly dirtied scopes and required Asks can finish overnight. A member import keeps

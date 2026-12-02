@@ -337,21 +337,5 @@ export function maintenanceStepDrivers(
       await (await calendarFeedStateFor(origin)).refreshNow("cron.daily");
       return { done: 0, meta: detail({ refreshed: true }) };
     }),
-    "mail-discovery": onceStep(async ({ db }) => {
-      // Mailbox admission and the retained purchase census run independently.
-      const { publishBackgroundTasks } =
-        await import("~/server/workflows/background-tasks/publish");
-      await publishBackgroundTasks(
-        db,
-        [
-          {
-            kind: "maintenance.purchase-discovery",
-            requestedAt: new Date().toISOString(),
-          },
-        ],
-        { source: "maintenance.mail-discovery" },
-      );
-      return { done: 0, meta: detail({ queued: true }) };
-    }),
   };
 }

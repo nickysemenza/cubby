@@ -547,6 +547,10 @@ the CLI after catalog or transport changes; reconnect MCP after breaking tool
 schema changes. These are separate client caches. Do not infer an HTTP failure's
 cause from a status alone or switch credential types to work around it.
 
+For a household drain, call `cubby call machinery.drainNow --json-body '{}'`.
+Read `cubby call machinery.backgroundWork --json-body '{}'` for the drain's
+phase, processed claims and the grouped work status in one call.
+
 ## Operation transport
 
 [Web runtime](../apps/web/docs/web-runtime.md#operation-transport) owns the

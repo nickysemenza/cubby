@@ -1,3 +1,5 @@
+import { systemActor } from "@cubby/schemas/context";
+import * as Sentry from "@sentry/cloudflare";
 import { sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
@@ -9,6 +11,7 @@ import { readAutomaticAiStop } from "~/server/domains/run/repo/automatic-ai-stop
 import { requestDerivedRebuild } from "~/server/generic/derived/repo/rebuild";
 import { NEEDS_YOU_DECIDE, startPass } from "~/server/kernel/api";
 import { releaseParkedProbes } from "~/server/kernel/claim";
+import type { Claim } from "~/server/kernel/define";
 import { wakeAfterCommit } from "~/server/kernel/wake";
 import {
   agentAdmissionPass,
@@ -18,40 +21,84 @@ import {
 import { retentionPass } from "~/server/workflows/retention-pass";
 import { runsReconcilePass } from "~/server/workflows/runs/reconcile-pass";
 
-export function startMailCheck(db: Database, key: string): Promise<boolean> {
-  return repositoryTransactionDatabase(db, async (tx) => {
-    const recorded = await repositoryQueries(tx).execute<{ key: string }>(sql`
-      INSERT INTO "Pass" (name, key, cursor, "availableAt", "doneAt")
-      VALUES ('mail.check', ${key}, 'null'::jsonb, now(), now())
-      ON CONFLICT (name, key) DO NOTHING RETURNING key`);
-    if (!recorded.rows.length) return false;
-    await releaseParkedProbes(
-      tx,
-      (await readAutomaticAiStop(tx))
-        ? ["configuration", "rendition", "sweep_turn"]
-        : ["configuration", "rendition", "stopped", "sweep_turn"],
-    );
-    await startPass(tx, agentAdmissionPass, { revive: true });
-    await startPass(tx, mailboxDiscoveryPass);
-    const morningKey = key.slice(0, -2) + "07";
-    const firstCheck =
-      key === morningKey ||
-      !(
-        await repositoryQueries(tx).execute<{ key: string }>(sql`
-      SELECT key FROM "Pass" WHERE name = 'mail.check' AND key = ${morningKey}`)
-      ).rows.length;
-    if (firstCheck) {
-      for (const pass of [runsReconcilePass, retentionPass])
-        await startPass(tx, pass, { revive: true });
-      for (const pass of [
-        NEEDS_YOU_DECIDE,
-        purchaseDiscoveryPass,
-        "email.purchase-discovery",
-      ])
-        await startPass(tx, pass);
-      await requestDerivedRebuild(tx, { force: false });
-    }
-    await wakeAfterCommit(tx, { routine: true });
-    return true;
-  });
+async function recordCheck(tx: Database, key: string): Promise<boolean> {
+  const recorded = await repositoryQueries(tx).execute<{ key: string }>(sql`
+    INSERT INTO "Pass" (name, key, cursor, "availableAt", "doneAt")
+    VALUES ('mail.check', ${key}, 'null'::jsonb, now(), now())
+    ON CONFLICT (name, key) DO NOTHING RETURNING key`);
+  return recorded.rows.length > 0;
+}
+
+type MailCheck =
+  | { day: string; scheduledKey: string }
+  | { day: string; claim: Claim; admitted: (tx: Database) => Promise<void> };
+
+/** The same admission serves a scheduled check and one explicit drain. */
+export async function startMailCheck(db: Database, check: MailCheck) {
+  const scheduled = "scheduledKey" in check;
+  const morningKey = check.day + "/07";
+  const { launchMaintenanceRun } =
+    await import("~/server/domains/maintenance/service/maintenance.service");
+  const launch = (tx: Database) =>
+    launchMaintenanceRun(tx, systemActor(), { householdDate: check.day });
+  const explicitUpkeep =
+    "claim" in check ? await check.claim.fenced(launch) : null;
+  const { started, daily } = await repositoryTransactionDatabase(
+    db,
+    async (tx) => {
+      if ("claim" in check) await check.claim.fence(tx);
+      const previous = await repositoryQueries(tx).execute<{ key: string }>(sql`
+        SELECT key FROM "Pass" WHERE name='mail.check'
+          AND key IN (${morningKey}, ${check.day + "/19"})`);
+      const daily =
+        !scheduled ||
+        check.scheduledKey === morningKey ||
+        !previous.rows.some(({ key }) => key === morningKey);
+      const started = scheduled
+        ? await recordCheck(tx, check.scheduledKey)
+        : true;
+      if (started) {
+        if (scheduled)
+          await releaseParkedProbes(
+            tx,
+            (await readAutomaticAiStop(tx))
+              ? ["configuration", "rendition", "sweep_turn"]
+              : ["configuration", "rendition", "stopped", "sweep_turn"],
+          );
+        await startPass(tx, agentAdmissionPass, { revive: scheduled });
+        await startPass(tx, mailboxDiscoveryPass);
+      }
+      if (
+        daily &&
+        !previous.rows.length &&
+        (await recordCheck(tx, check.day + "/upkeep"))
+      ) {
+        for (const pass of [runsReconcilePass, retentionPass])
+          await startPass(tx, pass, { revive: true });
+        for (const pass of [
+          NEEDS_YOU_DECIDE,
+          purchaseDiscoveryPass,
+          "email.purchase-discovery",
+        ])
+          await startPass(tx, pass);
+        await requestDerivedRebuild(tx, { force: false });
+      }
+      if ("admitted" in check) await check.admitted(tx);
+      if (started) await wakeAfterCommit(tx, { routine: true });
+      return { started, daily };
+    },
+  );
+
+  const maintenance = daily
+    ? scheduled
+      ? await Sentry.withMonitor("daily-maintenance", () => launch(db), {
+          schedule: { type: "interval", value: 1, unit: "day" },
+          checkinMargin: 25 * 60,
+          maxRuntime: 30,
+          failureIssueThreshold: 1,
+          recoveryThreshold: 1,
+        })
+      : explicitUpkeep
+    : null;
+  return { started, waitingForEarlierPass: maintenance?.waitingForEarlierPass };
 }

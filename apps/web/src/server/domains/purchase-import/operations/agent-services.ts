@@ -158,8 +158,9 @@ export function fenceDispatch(
       import("~/server/kernel/claim"),
       import("~/server/db/repository-access.boundary"),
     ]);
+    const q = repositoryQueries(db);
     await fenceClaim(
-      repositoryQueries(db),
+      q,
       { table: "Pass", name: "purchase.dispatch", key: runId },
       token,
     );

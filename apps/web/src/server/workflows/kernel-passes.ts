@@ -5,6 +5,7 @@ import { defineModule, type Pass } from "~/server/kernel/api";
 
 import { calendarInvalidatePass } from "./calendar-invalidate-pass";
 import { derivedSnapshotPass } from "./derived-snapshot-pass";
+import { drainPass } from "./drain-pass";
 import { fieldsReconcilePass } from "./fields-reconcile-pass";
 /**
  * The workflow module's passes: Run execution, stopped-execution
@@ -26,6 +27,7 @@ const WORKFLOW_PASSES: readonly Pass[] = [
   locationInventoryPass,
   emailPurchaseDiscoveryPass,
   derivedSnapshotPass,
+  drainPass,
   purchaseDispatchPass,
   retentionPass,
   purchaseDiscoveryPass,

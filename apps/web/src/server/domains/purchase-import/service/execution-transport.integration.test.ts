@@ -518,11 +518,13 @@ describe("household AI funding at the paid transport boundary", () => {
       anyWindow: true,
       now: new Date(Date.now() + 1),
     });
-    expect(await readRunPass(ctx.db, discovery)).toMatchObject({
-      state: "due",
-      waitCause: null,
-      attempts: 0,
-    });
+    await expect
+      .poll(() => readRunPass(ctx.db, discovery))
+      .toMatchObject({
+        state: "due",
+        waitCause: null,
+        attempts: 0,
+      });
   });
 
   it("lets only one of two concurrent recoveries send a resumed import", async () => {

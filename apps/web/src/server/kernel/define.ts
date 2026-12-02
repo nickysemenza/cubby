@@ -761,6 +761,8 @@ export type PassResult = {
   /** Omit to continue now, or set null to wait for a dependency's wake. */
   availableAt?: Date | null;
   waitCause?: KernelWaitCause;
+  /** Return first admission to the civil-time gate without changing retry time. */
+  waitForDaylight?: true;
   /** Report skipped items while atomically checkpointing the successful page. */
   itemError?: Error;
   /** Record a page duration in the Pass row at settlement. */
@@ -775,7 +777,7 @@ export type Pass = {
   readonly type: "pass";
   readonly claimLimit?: ClaimLimit;
   readonly name: string;
-  readonly activeStart?: "restart";
+  readonly activeStart?: "restart" | "restart-now";
   readonly restartFloorMs?: number;
   /** Last page result to keep visible while the next cycle waits to start. */
   readonly resultCursorField?: string;
@@ -783,6 +785,8 @@ export type Pass = {
   readonly continuation?: true;
   readonly gate?: "queued";
   readonly routinePriority?: true;
+  /** Run this page in its own queue slice, outside the explicit drain. */
+  readonly separateFromDrain?: true;
   /** Release work waiting on a failed page in its settlement transaction. */
   afterFailure?(tx: Database, cursor: Json | null): Promise<void>;
   readonly key?: (input: Json) => string;

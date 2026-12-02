@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+
 import { auditEntitySchema } from "@cubby/schemas/audit";
 import { systemActor } from "@cubby/schemas/context";
 /**
@@ -31,7 +33,7 @@ import {
   stopUnregisteredWork,
   type ClaimedScope,
 } from "./claim";
-import { withWorkContext } from "./context";
+import { inExplicitDrain, withWorkContext } from "./context";
 import { decide } from "./decide";
 import { householdWrite } from "./gate";
 
@@ -42,6 +44,8 @@ import { runOnePass } from "./pass";
 import type { KernelRegistry } from "./registry";
 import { wakeAfterCommit, wakeClaimRecovery } from "./wake";
 
+export const KERNEL_SLICE_MS = 20_000;
+const sliceDeadline = new AsyncLocalStorage<number>();
 const SCOPE_BATCH = 64;
 const ASK_BATCH = 4;
 /** Where each isolate's next scope batch starts in the claim order. */
@@ -155,24 +159,35 @@ export async function runKernel(
   registry: KernelRegistry,
   options: { budgetMs: number },
 ): Promise<KernelRun> {
-  return withWorkContext(async () => {
-    const deadline = Date.now() + options.budgetMs;
-    await stopUnregisteredWork(db, registry);
-    const retryCandidates = await expireAsks(db, registry);
-    let ran = retryCandidates
-      ? await admitAutomaticPaidRetries(db, registry)
-      : 0;
-    if (retryCandidates) await publishOwedAskRetries(db, registry);
-    while (Date.now() < deadline) {
-      const scopes = await runScopeBatch(db, registry);
-      const asks = await runQueuedAsks(db, registry, ASK_BATCH);
-      const passes = (await runOnePass(db, registry)) ? 1 : 0;
-      const round = scopes + asks + passes;
-      if (!round) return { ran, exhausted: false };
-      ran += round;
-    }
-    return { ran, exhausted: true };
-  });
+  const deadline = Math.min(
+    Date.now() + options.budgetMs,
+    sliceDeadline.getStore() ?? Infinity,
+  );
+  return sliceDeadline.run(deadline, () =>
+    withWorkContext(async () => {
+      await stopUnregisteredWork(db, registry);
+      const retryCandidates = await expireAsks(db, registry);
+      let ran = retryCandidates
+        ? await admitAutomaticPaidRetries(db, registry)
+        : 0;
+      if (retryCandidates) await publishOwedAskRetries(db, registry);
+      while (Date.now() < deadline) {
+        const scopes = await runScopeBatch(db, registry);
+        const asks = await runQueuedAsks(db, registry, ASK_BATCH);
+        let ranDrain = false;
+        const passes = (await runOnePass(db, registry, (name) => {
+          ranDrain = name === "household.drain";
+        }))
+          ? 1
+          : 0;
+        const round = scopes + asks + passes;
+        if (!round) return { ran, exhausted: false };
+        ran += round;
+        if (ranDrain && !inExplicitDrain()) break;
+      }
+      return { ran, exhausted: true };
+    }),
+  );
 }
 
 /**
