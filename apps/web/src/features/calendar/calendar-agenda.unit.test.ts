@@ -1,5 +1,4 @@
 import type { CalendarItem } from "@cubby/schemas/calendar";
-import { buildNutrition, withMacros } from "@cubby/schemas/nutrition";
 import { testShortcode } from "@cubby/schemas/testing";
 import { addDays, format, parseISO } from "date-fns";
 import { describe, expect, it } from "vitest";
@@ -29,13 +28,10 @@ const meal = (id: string, startDate: string): CalendarItem => ({
     id: testShortcode("meal", id),
     date: startDate,
   }),
-  mealTotals: withMacros({
+  mealTotals: {
     cost: { status: "unavailable", reason: "empty" },
-    nutrition: buildNutrition(() => ({
-      status: "unavailable",
-      reason: "empty",
-    })),
-  }),
+    kcal: { status: "unavailable", reason: "empty" },
+  },
 });
 
 const task = (

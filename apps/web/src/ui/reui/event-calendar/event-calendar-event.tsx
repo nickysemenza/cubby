@@ -2,7 +2,6 @@
 
 import { mergeProps } from "@base-ui/react/merge-props";
 import { useRender } from "@base-ui/react/use-render";
-import { format } from "date-fns";
 import {
   type CSSProperties,
   type ReactNode,
@@ -19,7 +18,10 @@ import {
   useEventCalendarDrag,
   wasRecentDrag,
 } from "~/ui/reui/event-calendar/event-calendar-dnd";
-import { toZoned } from "~/ui/reui/event-calendar/event-calendar-lib";
+import {
+  isOngoingOccurrence,
+  toZoned,
+} from "~/ui/reui/event-calendar/event-calendar-lib";
 import type {
   EventCalendarSegment,
 } from "~/ui/reui/event-calendar/event-calendar-types";
@@ -102,39 +104,12 @@ function EventCalendarEvent<TData = unknown>({
     segment.continuesBefore ||
     segment.continuesAfter ||
     occurrence.end.getTime() - occurrence.start.getTime() > 25 * 3_600_000;
+  // An ongoing bar only marks where it starts or ends, so it reads as an
+  // outline rather than a filled span.
+  const ongoing = spansDays && isOngoingOccurrence(occurrence, settings.timeZone);
   const moveDisabled =
     !interactive || !dragOn || event.readOnly || event.draggable === false;
-  const defaultContent = (
-    <>
-      {/* leading color dot for single-row chips (month cells, all-day bars);
-          time-grid blocks read their color from the tinted surface instead -
-          in the stacked layout a dot would sit alone on the first line */}
-      <span
-        aria-hidden
-        data-slot="event-calendar-event-dot"
-        className="-me-0.5 size-1.5 shrink-0 rounded-full bg-(--ec-event-color)"
-      />
-      <span
-        className={cn(
-          "font-medium",
-          "truncate",
-        )}
-      >
-        {event.title}
-      </span>
-      {/* month cells are narrow: a compact never-shrinking start time keeps
-          the title readable; grid views show the full range */}
-      {!occurrence.allDay &&
-        segment.isStart &&
-        <span className="shrink-0 text-muted-foreground">
-          {format(
-            toZoned(occurrence.start, settings.timeZone),
-            settings.i18n.formats.eventTime,
-            { locale: settings.locale },
-          )}
-        </span>}
-    </>
-  );
+  const defaultContent = <span className="truncate font-medium">{event.title}</span>;
 
   const content = children ?? renderEvent?.({ occurrence, segment }) ?? defaultContent;
 
@@ -202,15 +177,17 @@ function EventCalendarEvent<TData = unknown>({
       settings.onEventClick?.(occurrence, segment, e);
     },
     className: cn(
-      "group/ec-event relative flex w-full min-w-0 cursor-pointer touch-none select-none items-center overflow-hidden text-start text-foreground",
+      "group/ec-event relative flex w-full min-w-0 cursor-pointer touch-none select-none overflow-hidden text-start text-foreground",
       "outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-1",
       preview && "pointer-events-none",
-      "@container gap-1.5 rounded-sm px-1.5 py-1 leading-normal",
-      // Single-day chips read as ledger rows; only a bar crossing days keeps a
-      // tint so its extent stays visible.
-      spansDays
-        ? "bg-(--ec-event-color)/12 dark:bg-(--ec-event-color)/20 inset-ring inset-ring-(--ec-event-color)/15 hover:bg-(--ec-event-color)/20 dark:hover:bg-(--ec-event-color)/30"
-        : "hover:bg-muted",
+      "@container rounded-sm",
+      // Single-day cards are flat ledger rows; a bar crossing days keeps a
+      // tint so its extent stays visible, and an ongoing edge is an outline.
+      !spansDays
+        ? "items-stretch hover:bg-muted"
+        : ongoing
+          ? "items-center gap-1 border border-dashed border-(--ec-event-color)/50 px-1.5 text-muted-foreground hover:bg-muted"
+          : "items-center gap-1 bg-(--ec-event-color)/12 px-1.5 inset-ring inset-ring-(--ec-event-color)/15 hover:bg-(--ec-event-color)/20 dark:bg-(--ec-event-color)/20 dark:hover:bg-(--ec-event-color)/30",
       "transition-[background-color,box-shadow] duration-150",
       "data-dragging:opacity-40",
       "data-selected:inset-ring-(--ec-event-color)/40 data-selected:bg-(--ec-event-color)/30",

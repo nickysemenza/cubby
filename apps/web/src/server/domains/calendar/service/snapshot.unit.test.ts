@@ -1,5 +1,4 @@
 import type { CalendarItem } from "@cubby/schemas/calendar";
-import { buildNutrition, withMacros } from "@cubby/schemas/nutrition";
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it, vi } from "vitest";
 
@@ -34,24 +33,20 @@ const meal = (title = "Dinner"): CalendarItem => ({
     mealKind: "cooked",
     recipeNames: ["Soup"],
   }),
-  mealTotals: withMacros({
+  mealTotals: {
     cost: {
       status: "complete",
       lower: 5,
       upper: null,
       coverage: { covered: 1, total: 1 },
     },
-    nutrition: buildNutrition((key) =>
-      key === "kcal"
-        ? {
-            status: "complete",
-            lower: 400,
-            upper: null,
-            coverage: { covered: 1, total: 1 },
-          }
-        : { status: "unavailable", reason: "no_data" },
-    ),
-  }),
+    kcal: {
+      status: "complete",
+      lower: 400,
+      upper: null,
+      coverage: { covered: 1, total: 1 },
+    },
+  },
 });
 
 const task = (): CalendarItem => ({

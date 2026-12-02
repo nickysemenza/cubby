@@ -1383,18 +1383,20 @@ milestones are read-only. Calendar range and schedule reads take nested source f
 POST, shared by web and native.
 
 Table grouping stays in URL state and is unavailable with a reason in calendar mode. The desktop
-calendar offers Week, Fortnight, Month, 3 months, 6 months, Year and Schedule in one picker; long
-periods use calendar quarters, half-years and years, and previous/next step by the period. The day
-grid fits the viewport below the shell. Align weekdays defaults on and persists locally (rows of
-multiples of seven columns; free wrapping otherwise); month boundaries stay visible. Padding cells
-never extend the 366-day range query. Event bars reuse lane packing, with long bars folded into one
-"N ongoing" lane as in the month grid; hidden events keep per-day overflow counts. Selecting a date
-opens an anchored day popover; selecting an event there opens the record inspector. Overview modes do not support dragging; phones keep the
-short-period agenda. Schedule keeps Task and Planting lanes and undated scheduling rows; other source
-filters stay in URL state, disabled with a reason, until returning to the grid. Queries show a
-hydration-stable loading state after scope changes (never an empty or previous-scope calendar);
-same-scope refresh keeps events mounted with the shell's syncing indicator; failed reads show raw
-diagnostics and Retry; empty messages appear only after success.
+calendar offers Week, 2 weeks, Month, 3 months, 6 months, Year and Schedule in one picker; long
+periods use calendar quarters, half-years and years, and previous/next step by the period. Week, 2
+weeks and Month read exactly the weeks they paint; long periods read only their months and render
+as a planner, one column per month and one weekday-aligned row per day, so padding rows never
+extend the 366-day range query. Records crossing at least five days are named once in an Ongoing
+strip and drawn in the grid only where they start or end; planner days draw them as rails.
+Selecting a planner date opens an anchored day popover; selecting an event there opens the record
+inspector. The planner does not support dragging; phones keep the short-period agenda. Schedule
+keeps Task and Planting lanes and undated scheduling rows; other source filters stay in URL state,
+disabled with a reason, until returning to the grid. The route loader starts the period's read and
+the neighbouring periods load once it settles. While a new scope's read is pending the grid paints
+its frame without events (never an empty-message or previous-scope calendar); same-scope refresh
+keeps events mounted with the shell's syncing indicator; failed reads show raw diagnostics and
+Retry; empty messages appear only after success.
 
 ## List columns and display
 

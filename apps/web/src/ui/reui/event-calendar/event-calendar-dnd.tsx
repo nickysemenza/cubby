@@ -255,15 +255,9 @@ export function EventCalendarDndProvider<T>({
       apply(data, target);
       const rect = item.rect.current.translated ?? item.rect.current.initial;
       if (!rect) return;
-      const root = instance.internals.getRootEl();
       autoScroller.update(
         { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 },
-        [
-          root?.querySelector<HTMLElement>(
-            "[data-slot=scroll-area-viewport]",
-          ) ?? null,
-          document.scrollingElement as HTMLElement | null,
-        ],
+        [document.scrollingElement as HTMLElement | null],
       );
     },
     [apply, autoScroller, instance],

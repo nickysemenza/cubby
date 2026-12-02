@@ -3,16 +3,30 @@ import {
   type CalendarItem,
   type CalendarItemKind,
 } from "@cubby/schemas/calendar";
+import { dataQuality } from "@cubby/schemas/data-quality-shape";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import {
   MEAL_KIND_LABELS,
   MEAL_TYPE_LABELS,
 } from "@cubby/schemas/meal-classification";
+import type { MeasureEstimate } from "@cubby/schemas/nutrition";
 import { TRADE_LABELS, type Trade } from "@cubby/schemas/project";
-import { PROJECT_STATUS_LABELS } from "@cubby/schemas/project-fields";
-import { TASK_STATUS_LABELS } from "@cubby/schemas/task-fields";
+import {
+  PROJECT_STATUS_LABELS,
+  type ProjectStatus,
+} from "@cubby/schemas/project-fields";
+import {
+  TASK_STATUS_LABELS,
+  type TaskStatus,
+} from "@cubby/schemas/task-fields";
 import { capitalize } from "@cubby/shared";
+import { CheckCircleIcon } from "@phosphor-icons/react/dist/csr/CheckCircle";
+import { CircleIcon } from "@phosphor-icons/react/dist/csr/Circle";
+import { CircleDashedIcon } from "@phosphor-icons/react/dist/csr/CircleDashed";
+import { CircleHalfIcon } from "@phosphor-icons/react/dist/csr/CircleHalf";
+import { PauseCircleIcon } from "@phosphor-icons/react/dist/csr/PauseCircle";
 import type { Icon } from "@phosphor-icons/react/lib";
+import { differenceInCalendarDays } from "date-fns";
 
 import {
   expenseCaptureRequest,
@@ -23,23 +37,15 @@ import {
 import type { EntityEditDialogRequest } from "~/entity/editing/entity-edit-dialog";
 import type { EntityEditIntent } from "~/entity/editing/intent-types";
 import type { EditableEntity, EntityEditRecord } from "~/entity/editing/types";
-import { entities } from "~/entity/entities";
-import type { BadgeVariant } from "~/ui/reui/badge";
-import { statusTone } from "~/ui/values/status-tone";
+import { formatCurrency } from "~/lib/number-format";
+import { formatEstimate } from "~/lib/nutrition-format";
+import { parsePlainDate } from "~/lib/plain-date";
 
-import {
-  mealKindBadgeVariant,
-  mealTypeIcon,
-  mealTypeTimeLabel,
-} from "../meal/meal-options";
+import { mealTypeIcon } from "../meal/meal-options";
 import { KIND_ICONS } from "./calendar-icons";
 import { itemSpanLabel } from "./calendar-span";
 
 type ItemOf<K extends CalendarItemKind> = Extract<CalendarItem, { kind: K }>;
-type CalendarBadge = {
-  label: string;
-  variant: BadgeVariant;
-};
 type CalendarEditDescriptor =
   | {
       mode: "editable";
@@ -53,15 +59,37 @@ type CalendarEditDescriptor =
       reason: string;
     };
 
+/** How an amount reads: planned spend in warning ink, overdue planned in destructive, refunds positive. */
+type CalendarMoneyTone =
+  | "default"
+  | "muted"
+  | "warning"
+  | "destructive"
+  | "positive";
+
+/**
+ * One event's card. Line 1 is the mark, the title and the money, which never
+ * truncates; line 2 is context and truncates first; line 3 is detail, then any
+ * record gap. Empty lines are dropped.
+ */
+type CalendarCardLines = {
+  /** The glyph shown when the record has no image, or always when `image` is false. */
+  mark: Icon;
+  /** Spoken with the mark when it carries meaning, such as a task's status. */
+  markLabel?: string;
+  /** Whether the record's display image replaces the glyph. */
+  image: boolean;
+  money: { text: string; tone: CalendarMoneyTone } | null;
+  context: string | null;
+  detail: string | null;
+  gap: string | null;
+};
+
 // This is intentionally a UI-layer registry. The shared entity manifest stays
-// pure data; calendar layout, badges, and dynamic meal-slot glyphs are React
-// presentation concerns. `satisfies` makes a newly-added CalendarItem arm a
-// compile-time registry decision rather than an accidental generic card.
+// pure data; calendar card lines, kind edges and dynamic meal-slot glyphs are
+// React presentation concerns. `satisfies` makes a newly-added CalendarItem
+// arm a compile-time registry decision rather than an accidental generic card.
 type CalendarKindSpec<K extends CalendarItemKind> = {
-  // No `entity` field: every calendar kind IS the entity it shows, and
-  // `item.kind` already carries it to the one place that asked. Restating it
-  // per entry only created a way for `meal` to claim it was a task.
-  //
   // Optional: a kind with no calendar-originated creation flow (`planting`,
   // whose records only ever start from the generic plantings pages, not the
   // calendar) omits it entirely rather than supplying a throwing stub.
@@ -69,23 +97,25 @@ type CalendarKindSpec<K extends CalendarItemKind> = {
   // list and never includes such a kind, so `calendarItemCreateRequest` is
   // never called with one in practice.
   create?: (date?: string) => EntityEditDialogRequest;
-  icon: (item: ItemOf<K>) => Icon;
-  metadata: (item: ItemOf<K>, today?: string) => string;
-  compactBadge?: (item: ItemOf<K>) => CalendarBadge | undefined;
-  richBadge?: (item: ItemOf<K>) => CalendarBadge | undefined;
+  card: (item: ItemOf<K>, today: string) => CalendarCardLines;
   edit: (item: ItemOf<K>) => CalendarEditDescriptor;
   event: (
     item: ItemOf<K>,
     today: string,
   ) => {
-    className?: string;
+    /** The 2px kind edge and bar tint: the record's domain hue, or its planned-spend state. */
     color: string;
+    /** Planned spend draws a dashed edge. */
+    dashed?: boolean;
     priority: number;
   };
 };
 
 const tradeLabel = (trade: Trade | null) =>
   trade === null ? null : TRADE_LABELS[trade];
+
+const join = (parts: readonly (string | null | undefined | false)[]) =>
+  parts.filter(Boolean).join(" · ") || null;
 
 type SpendingItem = ItemOf<"expense"> | ItemOf<"purchase">;
 
@@ -98,11 +128,12 @@ function spendingCategoryText(item: SpendingItem): string | null {
     .join(" ");
 }
 
-/** The chip's one muted context slot: an explicit Project wins over the category. */
+/** Category first, then the Projects the spending names. */
 function spendingContextText(item: SpendingItem): string | null {
-  return (
-    item.spendingContext?.projectNames.join(", ") || spendingCategoryText(item)
-  );
+  return join([
+    spendingCategoryText(item),
+    ...(item.spendingContext?.projectNames ?? []),
+  ]);
 }
 
 /** The vendor as context, unless the title already names it. */
@@ -111,6 +142,21 @@ const vendorContext = (item: SpendingItem, vendor: string | null) =>
     ? vendor
     : null;
 
+/** Money reads to the cent; a refund keeps a real minus as well as its colour. */
+function spendingMoney(
+  amount: number | null,
+  tone: CalendarMoneyTone,
+): CalendarCardLines["money"] {
+  if (amount == null) return null;
+  return {
+    text:
+      amount < 0
+        ? `−${formatCurrency(Math.abs(amount))}`
+        : formatCurrency(amount),
+    tone: amount < 0 ? "positive" : tone,
+  };
+}
+
 // Largest spend first within a day, below the priority-10 sources so meals and
 // tasks keep their place in a combined calendar. Bounded to (9, 10).
 const spendingPriority = (cost: number | null) => {
@@ -118,42 +164,72 @@ const spendingPriority = (cost: number | null) => {
   return 9 + amount / (amount + 1000);
 };
 
+/** How far off a dated commitment is, for the ones a member still acts on. */
+function dueText(date: string, today: string): string | null {
+  if (!today) return null;
+  const days = differenceInCalendarDays(
+    parsePlainDate(date),
+    parsePlainDate(today),
+  );
+  if (days < 0) return days === -1 ? "Overdue 1 day" : `Overdue ${-days} days`;
+  if (days === 0) return "Due today";
+  if (days === 1) return "Due tomorrow";
+  return days <= 14 ? `Due in ${days} days` : null;
+}
+
+const plannedState = (item: ItemOf<"expense">, today: string) =>
+  !item.future ? null : today && item.startDate < today ? "overdue" : "planned";
+
+const STATUS_MARKS = {
+  not_started: CircleIcon,
+  planning: CircleDashedIcon,
+  later: CircleDashedIcon,
+  in_progress: CircleHalfIcon,
+  blocked: PauseCircleIcon,
+  done: CheckCircleIcon,
+} satisfies Record<TaskStatus | ProjectStatus, Icon>;
+
+const estimateText = (estimate: MeasureEstimate, unit: "kcal" | "cost") =>
+  estimate.status === "unavailable"
+    ? null
+    : unit === "kcal"
+      ? formatEstimate(estimate, "kcal", "kcal")
+      : formatEstimate(estimate, "cost");
+
+function qualityGap(item: ItemOf<"meal">): string | null {
+  const gaps =
+    dataQuality.safeParse(fieldValueOf(item.source.fields.dataQuality)).data
+      ?.gaps ?? [];
+  const [first] = gaps;
+  if (!first) return null;
+  return gaps.length > 1
+    ? `${first.message} +${gaps.length - 1}`
+    : first.message;
+}
+
 const calendarKindRegistry = {
   meal: {
     create: (date) => mealCaptureRequest({ date }),
-    icon: (item) => mealTypeIcon(fieldValueOf(item.source.fields.mealType)),
-    // Time first, the way an agenda reads. It is the slot's canonical hour, not
-    // a stored one — the same map the ICS feed places the event at, so a chip
-    // here and the event in a subscribed calendar always agree.
-    metadata: (item) => {
+    card: (item) => {
       const mealType = fieldValueOf(item.source.fields.mealType);
       const mealKind = fieldValueOf(item.source.fields.mealKind);
-      return [
-        mealTypeTimeLabel(mealType),
-        mealType ? MEAL_TYPE_LABELS[mealType] : null,
-        mealKind === "cooked" ? "Cooked" : null,
-        ...(fieldValueOf(item.source.fields.recipeNames) ?? []),
-      ]
-        .filter(Boolean)
-        .join(" · ");
-    },
-    compactBadge: (item) => {
-      const kind = fieldValueOf(item.source.fields.mealKind);
-      return kind === null || kind === "cooked"
-        ? undefined
-        : {
-            label: MEAL_KIND_LABELS[kind],
-            variant: mealKindBadgeVariant[kind],
-          };
-    },
-    richBadge: (item) => {
-      const kind = fieldValueOf(item.source.fields.mealKind);
-      return kind === null || kind === "cooked"
-        ? undefined
-        : {
-            label: MEAL_KIND_LABELS[kind],
-            variant: mealKindBadgeVariant[kind],
-          };
+      const cost = estimateText(item.mealTotals.cost, "cost");
+      const title = item.title.trim().toLowerCase();
+      return {
+        mark: mealTypeIcon(mealType),
+        image: true,
+        money: cost ? { text: cost, tone: "muted" } : null,
+        context: join([
+          mealType ? MEAL_TYPE_LABELS[mealType] : null,
+          mealKind && mealKind !== "cooked" ? MEAL_KIND_LABELS[mealKind] : null,
+          estimateText(item.mealTotals.kcal, "kcal"),
+        ]),
+        detail:
+          (fieldValueOf(item.source.fields.recipeNames) ?? [])
+            .filter((name) => name.trim().toLowerCase() !== title)
+            .join(", ") || null,
+        gap: qualityGap(item),
+      };
     },
     edit: (item) =>
       item.source.fields.mealType.current.controls.kind === "editable" &&
@@ -170,35 +246,26 @@ const calendarKindRegistry = {
             reason:
               "This meal's current fields cannot be edited from the calendar.",
           },
-    event: (item) => ({
-      className:
-        fieldValueOf(item.source.fields.mealKind) === "cooked"
-          ? undefined
-          : "border border-dashed border-slate",
-      color: entities.meal.color.accent,
-      priority: 10,
-    }),
+    event: () => ({ color: "var(--brand-domain-cook)", priority: 10 }),
   },
   task: {
     create: (date) => taskCaptureRequest({ date }),
-    icon: () => KIND_ICONS.task,
-    metadata: (item) =>
-      [
+    card: (item, today) => ({
+      mark: STATUS_MARKS[item.status],
+      markLabel: TASK_STATUS_LABELS[item.status],
+      image: false,
+      money: null,
+      context: join([
         item.assignedProjectName,
-        item.subjectProductName,
         tradeLabel(fieldValueOf(item.source.fields.trade)),
-      ]
-        .filter(Boolean)
-        .join(" · "),
-    // Not started is every new task's state; only a status that says
-    // something earns a badge.
-    richBadge: (item) =>
-      item.status === "not_started"
-        ? undefined
-        : {
-            label: TASK_STATUS_LABELS[item.status],
-            variant: statusTone("task", item.status),
-          },
+      ]),
+      detail: join([
+        itemSpanLabel(item, today || undefined) ??
+          (item.status === "done" ? null : dueText(item.startDate, today)),
+        item.subjectProductName,
+      ]),
+      gap: null,
+    }),
     edit: (item) => ({
       mode: "editable",
       entity: "task",
@@ -211,27 +278,36 @@ const calendarKindRegistry = {
       },
     }),
     event: (item) => ({
-      color: entities.task.color.accent,
+      color: "var(--brand-domain-plan)",
       priority: item.endDateExclusive > item.startDate ? 50 : 10,
     }),
   },
   expense: {
     create: (date) => expenseCaptureRequest({ date, future: true }),
-    icon: () => KIND_ICONS.expense,
-    metadata: (item) =>
-      [
-        vendorContext(item, fieldValueOf(item.source.fields.vendor)),
-        spendingCategoryText(item),
-        ...(item.spendingContext?.projectNames ?? []),
-        item.productName,
-        tradeLabel(fieldValueOf(item.source.fields.trade)),
-      ]
-        .filter(Boolean)
-        .join(" · "),
-    compactBadge: (item) =>
-      item.future ? { label: "Planned", variant: "warning" } : undefined,
-    richBadge: (item) =>
-      item.future ? { label: "Planned", variant: "warning" } : undefined,
+    card: (item, today) => {
+      const planned = plannedState(item, today);
+      return {
+        mark: KIND_ICONS.expense,
+        image: true,
+        money: spendingMoney(
+          item.cost,
+          planned === "overdue"
+            ? "destructive"
+            : planned
+              ? "warning"
+              : "default",
+        ),
+        context: join([planned && "Planned", spendingContextText(item)]),
+        detail: planned
+          ? dueText(item.startDate, today)
+          : join([
+              vendorContext(item, fieldValueOf(item.source.fields.vendor)),
+              item.productName,
+              tradeLabel(fieldValueOf(item.source.fields.trade)),
+            ]),
+        gap: null,
+      };
+    },
     edit: (item) =>
       item.future
         ? {
@@ -252,32 +328,44 @@ const calendarKindRegistry = {
             reason:
               "Recorded expenses stay read-only in the calendar. Open the full expense to make ledger changes.",
           },
-    event: (item, today) => ({
-      className: item.future
-        ? item.startDate < today
-          ? "border border-dashed border-destructive bg-destructive/10 hover:bg-destructive/15"
-          : "border border-dashed border-warning bg-warning/10 hover:bg-warning/15"
-        : undefined,
-      color:
-        item.future && item.startDate < today
-          ? "var(--destructive)"
-          : item.future
-            ? "var(--warning)"
-            : entities.expense.color.accent,
-      priority: spendingPriority(item.cost),
-    }),
+    event: (item, today) => {
+      const planned = plannedState(item, today);
+      return {
+        color:
+          planned === "overdue"
+            ? "var(--destructive)"
+            : planned
+              ? "var(--warning)"
+              : "var(--brand-domain-finance)",
+        dashed: planned !== null,
+        priority: spendingPriority(item.cost),
+      };
+    },
   },
   purchase: {
-    icon: () => KIND_ICONS.purchase,
-    metadata: (item) =>
-      [
-        item.occurrence === "refund" ? "Refund" : null,
-        vendorContext(item, item.vendor),
-        spendingCategoryText(item),
-        ...(item.spendingContext?.projectNames ?? []),
-      ]
-        .filter(Boolean)
-        .join(" · "),
+    card: (item) => {
+      const [first, second, ...rest] = item.lines;
+      return {
+        mark: KIND_ICONS.purchase,
+        image: true,
+        money: spendingMoney(item.cost, "default"),
+        context: join([
+          item.occurrence === "refund" && "Refund",
+          spendingContextText(item),
+        ]),
+        detail: first
+          ? join([
+              `${item.lines.length} ${item.lines.length === 1 ? "line" : "lines"}`,
+              [first, second]
+                .flatMap((line) =>
+                  line ? [line.productName ?? line.name] : [],
+                )
+                .join(", ") + (rest.length ? ` +${rest.length}` : ""),
+            ])
+          : vendorContext(item, item.vendor),
+        gap: null,
+      };
+    },
     edit: (_item) => ({
       mode: "read-only",
       entity: "purchase",
@@ -285,26 +373,25 @@ const calendarKindRegistry = {
         "Open the full purchase to review its evidence and edit its spending lines.",
     }),
     event: (item) => ({
-      color: entities.purchase.color.accent,
+      color: "var(--brand-domain-purchases)",
       priority: spendingPriority(item.cost),
     }),
   },
   project: {
     create: (date) => projectCaptureRequest({ date }),
-    icon: (_item) => KIND_ICONS.project,
-    metadata: (item, today) =>
-      [
+    card: (item, today) => ({
+      mark: STATUS_MARKS[item.status],
+      markLabel: PROJECT_STATUS_LABELS[item.status],
+      image: false,
+      money: null,
+      context: join([
         PROJECT_STATUS_LABELS[item.status],
         fieldValueOf(item.source.fields.kind)
           ? capitalize(fieldValueOf(item.source.fields.kind) ?? "")
           : null,
-        itemSpanLabel(item, today),
-      ]
-        .filter(Boolean)
-        .join(" · "),
-    compactBadge: (item) => ({
-      label: PROJECT_STATUS_LABELS[item.status],
-      variant: "outline",
+      ]),
+      detail: itemSpanLabel(item, today || undefined),
+      gap: null,
     }),
     edit: (_item) => ({
       mode: "read-only",
@@ -312,33 +399,28 @@ const calendarKindRegistry = {
       reason:
         "Project dates are derived from its work and spending. Edit the full project to change its record.",
     }),
-    event: (_item, _today) => ({
-      className: "bg-muted py-1 hover:bg-muted",
-      color: entities.project.color.accent,
-      priority: 100,
-    }),
+    event: () => ({ color: "var(--brand-domain-plan)", priority: 100 }),
   },
   planting: {
     // No `create`: a planting only ever starts from the Garden surface — see
     // the optional-field note on `CalendarKindSpec.create`.
-    icon: () => KIND_ICONS.planting,
-    metadata: (item) =>
-      [
+    card: (item) => ({
+      mark: KIND_ICONS.planting,
+      image: true,
+      money: null,
+      context: join([
         CALENDAR_PLANTING_MILESTONE_LABELS[item.milestone],
-        item.plannedWindow,
         item.locationName,
-      ]
-        .filter(Boolean)
-        .join(" · "),
+      ]),
+      detail: item.plannedWindow ? `Window ${item.plannedWindow}` : null,
+      gap: null,
+    }),
     edit: (_item) => ({
       mode: "read-only",
       entity: "planting",
       reason: "Planting dates are edited from the planting.",
     }),
-    event: (_item, _today) => ({
-      color: entities.planting.color.accent,
-      priority: 10,
-    }),
+    event: () => ({ color: "var(--brand-domain-garden)", priority: 10 }),
   },
 } satisfies {
   [K in CalendarItemKind]: CalendarKindSpec<K>;
@@ -349,13 +431,13 @@ function calendarItemPresentationFor<K extends CalendarItemKind>(
   spec: CalendarKindSpec<K>,
   today: string,
 ) {
+  const card = spec.card(item, today);
   return {
-    // The kind and the entity are the same thing here — see CalendarKindSpec.
+    // The kind and the entity are the same thing here.
     entity: item.kind,
-    icon: spec.icon(item),
-    metadata: spec.metadata(item, today || undefined),
-    compactBadge: spec.compactBadge?.(item),
-    richBadge: spec.richBadge?.(item),
+    card,
+    /** Line 2 and line 3 as one string, for headers that show a single line. */
+    metadata: join([card.context, card.detail]) ?? "",
     event: spec.event(item, today),
   };
 }
@@ -436,8 +518,8 @@ function calendarItemCreateRequest(kind: CalendarItemKind, date?: string) {
   return create(date);
 }
 
+export type { CalendarMoneyTone };
 export {
-  spendingContextText,
   calendarItemCreateRequest,
   calendarItemEditDescriptor,
   calendarItemPresentation,

@@ -202,7 +202,7 @@ const KIND_SPECS = {
         parts.push(MEAL_KIND_LABELS[mealKind]);
       }
       const stats: string[] = [];
-      const kcal = item.mealTotals.nutrition.kcal;
+      const kcal = item.mealTotals.kcal;
       if (hasKnownEstimate(kcal))
         stats.push(formatEstimate(kcal, "kcal", "kcal"));
       if (hasKnownEstimate(item.mealTotals.cost))

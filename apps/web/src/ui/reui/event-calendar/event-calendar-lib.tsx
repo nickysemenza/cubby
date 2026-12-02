@@ -38,7 +38,6 @@ function getDayKey(date: Date, timeZone: string): string {
 interface ViewRangeOptions {
   timeZone: string;
   weekStartsOn: WeekStartsOn;
-  fixedWeeks: boolean;
 }
 
 interface ViewDateRanges {
@@ -51,52 +50,30 @@ function getViewDateRange(
   date: Date,
   opts: ViewRangeOptions,
 ): ViewDateRanges {
-  const { timeZone, weekStartsOn, fixedWeeks } = opts;
+  const { timeZone, weekStartsOn } = opts;
   const zoned = toZoned(date, timeZone);
 
   if (period === "week" || period === "fortnight") {
     const start = startOfWeek(zoned, { weekStartsOn });
     const end = addWeeks(start, period === "fortnight" ? 2 : 1);
     // Active === visible: every day in a week/fortnight belongs to the period,
-    // so no cell is `outside` and `fixedWeeks` never applies.
+    // so no cell is `outside`.
     return {
       activeRange: { start, end },
       visibleRange: { start, end },
     };
   }
 
+  // A month draws only the weeks it touches: four to six rows.
   const activeStart = startOfMonth(zoned);
   const activeEnd = startOfMonth(addMonths(zoned, 1));
-  const visibleStart = startOfWeek(activeStart, { weekStartsOn });
-  const visibleEnd = fixedWeeks
-    ? addDays(visibleStart, 42)
-    : addWeeks(startOfWeek(addDays(activeEnd, -1), { weekStartsOn }), 1);
   return {
     activeRange: { start: activeStart, end: activeEnd },
-    visibleRange: { start: visibleStart, end: visibleEnd },
+    visibleRange: {
+      start: startOfWeek(activeStart, { weekStartsOn }),
+      end: addWeeks(startOfWeek(addDays(activeEnd, -1), { weekStartsOn }), 1),
+    },
   };
-}
-
-/** Day of month of the last day of the month containing the zoned date. */
-function lastDayOfZonedMonth(date: Date): number {
-  return addDays(startOfMonth(addMonths(date, 1)), -1).getDate();
-}
-
-/** The anchor date stepped one period forward or backward for the view. */
-function stepDate(
-  period: CalendarPeriod,
-  date: Date,
-  direction: 1 | -1,
-  opts: Pick<ViewRangeOptions, "timeZone">,
-): Date {
-  const zoned = toZoned(date, opts.timeZone);
-  if (period === "week") return addWeeks(zoned, direction);
-  if (period === "fortnight") return addWeeks(zoned, direction * 2);
-  const stepped = addMonths(zoned, direction);
-  // addMonths clamps the day down into a shorter month and never restores
-  // it, so next-then-prev from the 31st would leave the anchor on the 28th.
-  if (zoned.getDate() !== lastDayOfZonedMonth(zoned)) return stepped;
-  return addDays(stepped, lastDayOfZonedMonth(stepped) - stepped.getDate());
 }
 
 function rangesIntersect(
@@ -158,35 +135,6 @@ function segmentOccurrence<TData>(
   }
 
   return segments;
-}
-
-/** True when the occurrence should render as a bar (all-day row / month lanes). */
-function isBarOccurrence(
-  occurrence: EventCalendarOccurrence,
-  timeZone?: string,
-): boolean {
-  return occurrence.allDay || spansMultipleDays(occurrence, timeZone);
-}
-
-function spansMultipleDays(
-  occ: { start: Date; end: Date },
-  timeZone?: string,
-): boolean {
-  // An event ending exactly at the next midnight is still single-day
-  // (exclusive end), so compare against a strictly-later instant. The
-  // yardstick is the length of the day the event starts on, never a flat 24h:
-  // a fall-back day is 25h long, and a 00:00-to-00:00 shift on it is still one
-  // calendar day that belongs in the hour track, not in the all-day row.
-  // Without a display zone the dates answer in their own frame (TZDate) or in
-  // the host zone.
-  const dayStart = startOfDay(
-    timeZone ? toZoned(occ.start, timeZone) : occ.start,
-  );
-  const nextDayStart = startOfDay(addDays(dayStart, 1));
-  return (
-    occ.end.getTime() - occ.start.getTime() >
-    nextDayStart.getTime() - dayStart.getTime()
-  );
 }
 
 /**
@@ -288,37 +236,6 @@ function packWeekRowLanes<TData>(
   }));
 }
 
-/** Re-pack already merged week bars after a renderer filters their membership. */
-function repackWeekBars<TData>(
-  bars: readonly EventCalendarSegment<TData>[],
-): EventCalendarSegment<TData>[] {
-  const placed = [...bars]
-    .sort(
-      (a, b) =>
-        (a.colStart ?? 0) - (b.colStart ?? 0) ||
-        (b.colSpan ?? 1) - (a.colSpan ?? 1) ||
-        a.occurrence.key.localeCompare(b.occurrence.key),
-    )
-    .map((bar) => ({ ...bar, lane: 0 }));
-  const lanes: boolean[][] = [];
-
-  for (const bar of placed) {
-    const start = bar.colStart ?? 0;
-    const end = start + (bar.colSpan ?? 1);
-    let lane = 0;
-    for (;;) {
-      const row = (lanes[lane] ??= new Array(7).fill(false));
-      if (row.slice(start, end).every((occupied) => !occupied)) break;
-      lane += 1;
-    }
-    const row = lanes[lane]!;
-    for (let column = start; column < end; column += 1) row[column] = true;
-    bar.lane = lane;
-  }
-
-  return placed;
-}
-
 function occurrenceSpansCalendarDays(
   occurrence: EventCalendarOccurrence,
   timeZone: string,
@@ -334,8 +251,10 @@ function occurrenceSpansCalendarDays(
 }
 
 interface EventCalendarDayBucket<TData = unknown> {
-  allDay: EventCalendarSegment<TData>[];
-  timed: EventCalendarSegment<TData>[];
+  /** Segments of occurrences crossing calendar days; the week row draws them as bars. */
+  spans: EventCalendarSegment<TData>[];
+  /** Single-day occurrences, listed in the day's own cell. */
+  singles: EventCalendarSegment<TData>[];
 }
 
 interface EventCalendarWeekRow<TData = unknown> {
@@ -351,75 +270,30 @@ interface EventCalendarIndex<TData = unknown> {
   weekRows: EventCalendarWeekRow<TData>[];
 }
 
-interface EventCalendarWeekLedgerDay<TData = unknown> {
-  day: Date;
-  segments: EventCalendarSegment<TData>[];
-}
-
-interface EventCalendarWeekLedger<TData = unknown> {
-  /**
-   * Bars crossing at least LONG_BAR_DAYS of the week, when two or more do. They
-   * fold into one "N ongoing" lane instead of a timeline lane each.
-   */
-  ongoing: EventCalendarSegment<TData>[];
-  /** Spans that still communicate their partial-week dates through alignment. */
-  spans: EventCalendarSegment<TData>[];
-  days: EventCalendarWeekLedgerDay<TData>[];
-}
-
-/** A bar crossing at least this many days of one row counts as ongoing. */
+/** An occurrence covering at least this many days is ongoing. */
 const LONG_BAR_DAYS = 5;
 
-const isLongBar = (segment: EventCalendarSegment) =>
-  (segment.colSpan ?? 1) >= LONG_BAR_DAYS;
+/**
+ * A row with more ongoing edges than this draws none: the strip already gives
+ * each record's dates, and a stack of markers (every yearly Project ending the
+ * same day) would cost a lane apiece.
+ */
+const MAX_ROW_EDGE_MARKERS = 2;
 
 /**
- * Project one indexed week into the focused ledger: multi-day occurrences are
- * continuous top lanes, while single-day occurrences appear exactly once in
- * their day column. Filtering happens before re-packing so single-day items do
- * not leave phantom gaps in the span lanes.
+ * Ongoing occurrences are listed once per view rather than drawn in every
+ * week row; a row keeps one only where it starts or ends.
  */
-function buildWeekLedger<TData>(
-  index: EventCalendarIndex<TData>,
-  rowStart: Date,
+function isOngoingOccurrence(
+  occurrence: Pick<EventCalendarOccurrence, "start" | "end">,
   timeZone: string,
-): EventCalendarWeekLedger<TData> {
-  const normalizedStart = zonedStartOfDay(rowStart, timeZone);
-  const row = index.weekRows.find(
-    (candidate) =>
-      zonedStartOfDay(candidate.rowStart, timeZone).getTime() ===
-      normalizedStart.getTime(),
+): boolean {
+  return (
+    differenceInCalendarDays(
+      toZoned(occurrence.end, timeZone),
+      toZoned(occurrence.start, timeZone),
+    ) >= LONG_BAR_DAYS
   );
-  const spanningKeys = new Set(
-    index.occurrences
-      .filter((occurrence) => occurrenceSpansCalendarDays(occurrence, timeZone))
-      .map((occurrence) => occurrence.key),
-  );
-  const weekBars = (row?.bars ?? []).filter((bar) =>
-    spanningKeys.has(bar.occurrence.key),
-  );
-  // Long household projects would otherwise take a lane each above every
-  // day. A shorter span's alignment is still planning data, so it keeps its
-  // place in the seven-column timeline.
-  const long = weekBars.filter(isLongBar);
-  const ongoing = long.length >= 2 ? long : [];
-  const spans = repackWeekBars(
-    weekBars.filter((bar) => !ongoing.includes(bar)),
-  );
-  const days = Array.from({ length: 7 }, (_, offset) => {
-    const day = zonedStartOfDay(
-      addDays(toZoned(normalizedStart, timeZone), offset),
-      timeZone,
-    );
-    const bucket = index.byDay.get(getDayKey(day, timeZone));
-    const segments = bucket
-      ? [...bucket.allDay, ...bucket.timed].filter(
-          (segment) => !spanningKeys.has(segment.occurrence.key),
-        )
-      : [];
-    return { day, segments };
-  });
-  return { ongoing, spans, days };
 }
 
 interface BuildIndexOptions<TData> {
@@ -472,36 +346,58 @@ function buildEventIndex<TData>(
 
   const byDay = new Map<string, EventCalendarDayBucket<TData>>();
   const barSegmentsByRow = new Map<number, EventCalendarSegment<TData>[]>();
+  const edgeSegmentsByRow = new Map<number, EventCalendarSegment<TData>[]>();
   const firstRowStart = startOfWeek(toZoned(visibleRange.start, timeZone), {
     weekStartsOn,
   });
 
+  // calendar-day math, not a fixed 168h divisor: DST transition weeks are
+  // 167/169h long and the fixed divisor mis-buckets every later Sunday one
+  // row early (which then clamps into the wrong column)
+  const rowOf = (segment: EventCalendarSegment<TData>) =>
+    Math.floor(
+      differenceInCalendarDays(toZoned(segment.day, timeZone), firstRowStart) /
+        7,
+    );
   for (const occurrence of occurrences) {
     const segments = segmentOccurrence(occurrence, visibleRange, timeZone);
-    const bar = isBarOccurrence(occurrence, timeZone);
+    const bar = occurrenceSpansCalendarDays(occurrence, timeZone);
+    // An ongoing bar keeps only the rows where it starts or ends.
+    const edgeRows =
+      bar && isOngoingOccurrence(occurrence, timeZone)
+        ? new Set(
+            segments
+              .filter((segment) => segment.isStart || segment.isEnd)
+              .map(rowOf),
+          )
+        : null;
     for (const seg of segments) {
       const key = getDayKey(seg.day, timeZone);
       let bucket = byDay.get(key);
       if (!bucket) {
-        bucket = { allDay: [], timed: [] };
+        bucket = { spans: [], singles: [] };
         byDay.set(key, bucket);
       }
-      if (bar) {
-        bucket.allDay.push(seg);
-        // calendar-day math, not a fixed 168h divisor: DST transition weeks
-        // are 167/169h long and the fixed divisor mis-buckets every later
-        // Sunday one row early (which then clamps into the wrong column)
-        const rowIndex = Math.floor(
-          differenceInCalendarDays(toZoned(seg.day, timeZone), firstRowStart) /
-            7,
-        );
-        const rowBucket = barSegmentsByRow.get(rowIndex) ?? [];
-        rowBucket.push(seg);
-        barSegmentsByRow.set(rowIndex, rowBucket);
-      } else {
-        bucket.timed.push(seg);
+      if (!bar) {
+        bucket.singles.push(seg);
+        continue;
       }
+      bucket.spans.push(seg);
+      const rowIndex = rowOf(seg);
+      if (edgeRows && !edgeRows.has(rowIndex)) continue;
+      const rows = edgeRows ? edgeSegmentsByRow : barSegmentsByRow;
+      const rowBucket = rows.get(rowIndex) ?? [];
+      rowBucket.push(seg);
+      rows.set(rowIndex, rowBucket);
     }
+  }
+  for (const [rowIndex, edges] of edgeSegmentsByRow) {
+    const records = new Set(edges.map((segment) => segment.occurrence));
+    if (records.size > MAX_ROW_EDGE_MARKERS) continue;
+    barSegmentsByRow.set(rowIndex, [
+      ...(barSegmentsByRow.get(rowIndex) ?? []),
+      ...edges,
+    ]);
   }
 
   const weekRows: EventCalendarWeekRow<TData>[] = [];
@@ -518,11 +414,30 @@ function buildEventIndex<TData>(
   return { occurrences, byDay, weekRows };
 }
 
+/** Week-row geometry in px: the day-number row, one bar lane, one event card. */
+const WEEK_ROW = { header: 24, lane: 20, card: 48, empty: 26 } as const;
+
+/**
+ * Each week row's height floor. Rows grow past it to fit every event, so the
+ * grid scrolls rather than folding; a row with no events of its own shrinks to
+ * a date band, and a busy row keeps room for two cards.
+ */
+function weekRowMinHeights(
+  rows: readonly { busiest: number; lanes: number }[],
+): number[] {
+  return rows.map(({ busiest, lanes }) =>
+    busiest === 0 && lanes === 0
+      ? WEEK_ROW.empty
+      : WEEK_ROW.header +
+        lanes * WEEK_ROW.lane +
+        (busiest === 0 ? 4 : 2 * WEEK_ROW.card),
+  );
+}
+
 /** Cache key for index memoization; cheap string compare. */
 function getRangeKey(range: EventCalendarDateRange): string {
   return `${range.start.getTime()}-${range.end.getTime()}`;
 }
-
 
 export type {
   EventCalendarDayBucket,
@@ -530,16 +445,16 @@ export type {
   WeekStartsOn,
 };
 export {
-  buildWeekLedger,
   buildEventIndex,
   defaultEventOrder,
   getDayKey,
   getRangeKey,
   getViewDateRange,
-  isLongBar,
+  isOngoingOccurrence,
   LONG_BAR_DAYS,
   packWeekRowLanes,
-  stepDate,
   toZoned,
+  WEEK_ROW,
+  weekRowMinHeights,
   zonedStartOfDay,
 };

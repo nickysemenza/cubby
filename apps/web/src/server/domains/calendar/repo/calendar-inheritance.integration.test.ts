@@ -72,7 +72,6 @@ describe("calendar effective attribution", () => {
     });
     expect(scoped.days["2026-09-19"]).toMatchObject({
       actualSpend: 11,
-      expenseCount: 1,
     });
     const all = await getCalendarRange(
       ctx.db,

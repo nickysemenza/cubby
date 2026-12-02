@@ -17,10 +17,15 @@ import {
 } from "~/features/calendar/calendar-filter-specs";
 import { buildCalendarFilters } from "~/features/calendar/calendar-filters";
 import {
+  calendarRead,
+  prefetchCalendarRead,
+} from "~/features/calendar/calendar-read";
+import {
   calendarSearchDefaults,
   calendarSearchSchema,
 } from "~/features/calendar/calendar-search";
 import { UnifiedCalendar } from "~/features/calendar/unified-calendar";
+import { householdLocalDate } from "~/lib/household-date";
 import { pageTitle } from "~/lib/page-title";
 
 // Bound to a const, not inlined into the options object below: see
@@ -44,6 +49,19 @@ export const Route = createFileRoute("/_authenticated/calendar")({
   },
   validateSearch: calendarSearchSchema,
   search: { middlewares: [stripSearchParams(calendarSearchDefaults)] },
+  loaderDeps: ({ search }) => search,
+  // Starts the page's one read; the component's query picks it up. A phone
+  // showing a long period reads its month instead, from the component.
+  loader: ({ context, deps }) => {
+    void prefetchCalendarRead(
+      context.queryClient,
+      calendarRead({
+        period: deps.period ?? "month",
+        anchorDate: deps.date ?? householdLocalDate(),
+        filters: buildCalendarFilters(context.queryClient, deps),
+      }),
+    );
+  },
   component: CalendarRoute,
   head: () => ({ meta: [{ title: pageTitle("Calendar") }] }),
 });
@@ -84,40 +102,40 @@ function ReadyCalendarBody() {
   );
 
   return (
-    <>
-      <CalendarFilterBar
-        search={filterBarSearch}
-        onSearchChange={onSearchChange}
-        mode={search.period === "schedule" ? "schedule" : "calendar"}
-      />
-      <UnifiedCalendar
-        period={search.period ?? "month"}
-        date={search.date}
-        day={search.day}
-        filters={filters}
-        onPeriodChange={(period) =>
-          void navigate({
-            search: (previous) => ({
-              ...previous,
-              period: period === "month" ? undefined : period,
-              day: period === "schedule" ? undefined : previous.day,
-            }),
-            replace: true,
-          })
-        }
-        onDateChange={(date) =>
-          void navigate({
-            search: (previous) => ({ ...previous, date }),
-            replace: true,
-          })
-        }
-        onDayChange={(day) =>
-          void navigate({
-            search: (previous) => ({ ...previous, day }),
-            replace: true,
-          })
-        }
-      />
-    </>
+    <UnifiedCalendar
+      period={search.period ?? "month"}
+      date={search.date}
+      day={search.day}
+      filters={filters}
+      filterBar={
+        <CalendarFilterBar
+          search={filterBarSearch}
+          onSearchChange={onSearchChange}
+          mode={search.period === "schedule" ? "schedule" : "calendar"}
+        />
+      }
+      onPeriodChange={(period) =>
+        void navigate({
+          search: (previous) => ({
+            ...previous,
+            period: period === "month" ? undefined : period,
+            day: period === "schedule" ? undefined : previous.day,
+          }),
+          replace: true,
+        })
+      }
+      onDateChange={(date) =>
+        void navigate({
+          search: (previous) => ({ ...previous, date }),
+          replace: true,
+        })
+      }
+      onDayChange={(day) =>
+        void navigate({
+          search: (previous) => ({ ...previous, day }),
+          replace: true,
+        })
+      }
+    />
   );
 }

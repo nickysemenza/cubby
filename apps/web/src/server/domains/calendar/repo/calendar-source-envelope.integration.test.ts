@@ -104,6 +104,8 @@ describe("Calendar selected source envelopes", () => {
     expect(fieldValueOf(projectItem.source.fields.kind)).toBe("workshop");
     expect(projectItem).not.toHaveProperty("projectKind");
     expect(projectItem.startDate).toBe("2026-10-10");
-    expect(result.days["2026-10-10"]?.mealCount).toBe(1);
+    expect(result.days["2026-10-10"]?.itemIds).toContain(
+      `meal:${meal.output.id}`,
+    );
   });
 });
