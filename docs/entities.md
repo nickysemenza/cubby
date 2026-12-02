@@ -3258,7 +3258,7 @@ Soft-deleted intermediates and targets never appear in counts or previews; real 
 attribution is shown. Every linked target opens its canonical `/<plural>/$shortcode` route.
 `ProductPurchaseOut` carries `vendorName`, not `vendorId`: Purchase rows open Purchases, and the
 Vendor branch owns Vendor links from its own evidence. Specialized Product sections keep their
-mutation behavior. The [local journey coverage map](agents/core-journey-e2e.md) tracks the
+mutation behavior. The [local journey coverage map](agents/validation-tests.md#local-input-first-journey-checks) tracks the
 relationship browser check.
 
 ## Identity, attachments, and the physical graph

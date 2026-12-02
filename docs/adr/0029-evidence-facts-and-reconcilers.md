@@ -928,34 +928,7 @@ Decision receipt in the same transaction. Approval applies to one proposal or
 to current proposals of the same kind with exactly the reviewed effect. Each
 proposal is checked independently.
 
-### 12. Cutover migration
-
-One committed migration, applied by the existing CI runner before the new
-Worker starts, with no running Worker and no producer call. It succeeds on a
-fresh database and on synthetic predecessor data. It:
-
-1. creates the kernel tables;
-2. writes `RecordKey`, purchase events and baseline bindings from stored
-   records and their existing links;
-3. writes `Decision` rows from decided Suggestions, Email purchase decisions
-   and reviews, Email financial associations, source-observation annotations,
-   purchaser and Expense overrides, manual allocations, and every reconciled
-   value a person holds or confirmed;
-4. writes `Answer` rows from retained paid results, and `AskScope` rows from
-   their requester receipts; on requester collisions the highest sequence
-   wins, including when a prompt change re-keys a queued Ask;
-5. carries unfinished work: a queued evaluation becomes a cancelled Ask,
-   because its legacy envelope names no current producer, and its record's
-   `fields` scope is dirtied so it asks again from current inputs; one for a
-   record no scope owns stays cancelled; one that was sent with no stored
-   result becomes `unknown`, never queued; Run
-   checkpoints become Pass cursors whose `legacyJobs` source receipts survive
-   cursor publication and restart; member-started Sweeps and imports in
-   progress become Pass rows;
-6. verifies preservation row by row and aborts on a mismatch (ADR 0025 item
-   9), then drops the tables section 7 retires.
-
-Undecided Suggestions and rebuildable derived state are dropped.
+### 12. Import evidence
 
 The Order/Email follow-up carries the retained source identities into FactKey,
 baseline order/payment bindings and the existing purchase owner. The migration

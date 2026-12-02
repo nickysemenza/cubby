@@ -79,7 +79,7 @@ Environment:
   R2_*, BETTER_AUTH_SECRET and DATABASE_URL are set to local simulation values.
 
 Artifacts: artifacts/<lane>/<cubby_sim_hex>/ (run-manifest.json, logs, video).
-Workflow guide: apps/apple/ITERATION.md; acceptance map: docs/agents/core-journey-e2e.md.`);
+Workflow guide: apps/apple/ITERATION.md; acceptance map: docs/agents/validation-tests.md#local-input-first-journey-checks.`);
   process.exit(0);
 }
 const journeyFlag = rawFlags.indexOf("--journey");

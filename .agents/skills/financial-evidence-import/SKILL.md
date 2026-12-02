@@ -5,11 +5,11 @@ description: Import financial evidence into Cubby from Monarch MCP or Monarch, M
 
 # Financial evidence import
 
-Claude and Codex fetch or parse authorized source evidence, normalize it, and
+Fetch or parse authorized source evidence, normalize it, and
 call Cubby `finance` with `action: "record"`. Read the live tool schema
 and [source-transaction-record.ts](../../../packages/schemas/src/source-transaction-record.ts) before
 building requests. That schema owns field names and batch limits. This skill
-does not write back to Monarch. Pi integration is deferred.
+does not write back to Monarch.
 
 A person-to-person payment-app counterparty is a shared-cost repayment, never a
 Vendor; never save a person's name or a generic payment-app merchant string as a
