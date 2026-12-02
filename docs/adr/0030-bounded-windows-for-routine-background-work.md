@@ -9,8 +9,8 @@ The morning check also starts daily maintenance.
 
 Member requests run at any hour. The first claim records admission. Its pages, retries,
 directly dirtied scopes and required Asks can finish overnight. A member import keeps
-its admission through discovery, booking and finalization. Snapshot rebuilds, applying
-precedents to Needs you, import-completion Sweeps, new history selections and mailbox
+its admission through discovery, booking and finalization. Snapshot rebuilds, deriving
+Needs you items, import-completion Sweeps, new history selections and mailbox
 censuses are independent starts. Their first claim waits until morning.
 
 Idle nights need no database wake. Funding resets, provider deadlines and live claims
