@@ -2,7 +2,7 @@ import {
   type AiAvoidedUsage,
   aiAvoidedUsageSchema,
 } from "@cubby/shared/ai/pricing";
-import { retryWithBackoff, sleep } from "@cubby/shared/retry";
+import { renewEvery, retryWithBackoff, sleep } from "@cubby/shared/retry";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { createLogger } from "@cubby/worker-tracing";
 import { z } from "zod";
@@ -374,12 +374,11 @@ export async function withAiResponseCache<T>(args: {
     const token = claim.token;
     const finish = args.batch?.batch.own(key, token);
     try {
-      const heartbeat = setInterval(() => {
-        void Promise.resolve(store.renew(key, token)).catch((error) => {
-          // SILENT: A failed renewal leaves the lease reclaimable after expiry.
+      const stopRenewing = renewEvery(15_000, () =>
+        Promise.resolve(store.renew(key, token)).catch((error: unknown) => {
           log.error("lease renewal failed", { error });
-        });
-      }, 15_000);
+        }),
+      );
       let result: T;
       let value: string;
       let kept: ReturnType<typeof keptAnswer<T>>;
@@ -406,7 +405,7 @@ export async function withAiResponseCache<T>(args: {
             `AI answer ${key} is ${bytes} bytes, above the ${MAX_VALUE_BYTES}-byte response cache bound; it was not stored.`,
           );
       } catch (error) {
-        clearInterval(heartbeat);
+        await stopRenewing();
         await releaseClaim(store, key, token);
         throw error;
       }
@@ -425,7 +424,7 @@ export async function withAiResponseCache<T>(args: {
           error,
         );
       } finally {
-        clearInterval(heartbeat);
+        await stopRenewing();
       }
       dropUnwritten(key);
       if (kept) await hit(kept.avoided);
