@@ -7,7 +7,9 @@ import { withMigrationDatabase } from "./test-database-lease";
 it("promotes agreeing account answers and preserves conflicts, money and ownership", async () => {
   await withMigrationDatabase(async (client) => {
     const db = drizzle({ client });
-    await migrateDatabase(db, { through: "20261201202658_ask_send_route" });
+    await migrateDatabase(db, {
+      through: "20261201222035_image_processing_asks",
+    });
     await client.query(`
       INSERT INTO "ExternalSource" (slug, label) VALUES ('synthetic-bank', 'Synthetic Bank');
       INSERT INTO "Entity" (id, kind, shortcode)
