@@ -12,6 +12,7 @@ import {
 import { localSecret } from "tooling/local-secret";
 import { expect, it } from "vitest";
 
+import { hasMailForwardingEvidence } from "~/server/domains/purchase-import/policy/mail-owner";
 import { normalizeMessage } from "~/server/domains/purchase-import/repo/gmail/normalize";
 import {
   GmailApiError,
@@ -20,7 +21,7 @@ import {
 
 import { interpretMailRelevance } from "./relevance";
 import { gmailOriginalComplete, routeGmailMessage } from "./triage";
-import { uncertainMailBody } from "./uncertain-mail";
+import { uncertainMailEvidence } from "./uncertain-mail";
 import {
   decideUncertainMail,
   uncertainMailFeature,
@@ -75,6 +76,10 @@ it.each(offsets)(
     const counts = new Map<string, number>();
     const wrongLabels: string[] = [];
     let triageCalls = 0;
+    let mainCoordinator = 0;
+    let isolatedCoordinator = 0;
+    const prompts: { actual: unknown; expected: unknown }[] = [];
+    let maxCallsPerMessage = 0;
     const triageUsage: {
       model: SupportedDecisionModel;
       tokens: AiTokenUsage;
@@ -121,19 +126,40 @@ it.each(offsets)(
           );
           oldLabel = interpreted.classification;
         }
-        const body = uncertainMailBody(raw, mail);
-        const result = body
-          ? await decideUncertainMail(body, (request) =>
-              runStructuredFeature(
-                uncertainMailFeature,
-                request,
-                ctx,
-                isolatedPorts,
-              ),
+        const evidence = uncertainMailEvidence(raw, mail);
+        const before = isolatedUsage.requests;
+        const result = evidence
+          ? await decideUncertainMail(
+              evidence.text,
+              (request) => {
+                prompts.push({
+                  actual: request.messages,
+                  expected: [{ role: "user", content: evidence.text }],
+                });
+                return runStructuredFeature(
+                  uncertainMailFeature,
+                  request,
+                  ctx,
+                  isolatedPorts,
+                );
+              },
+              evidence.unavailableEvidence,
             )
           : null;
+        maxCallsPerMessage = Math.max(
+          maxCallsPerMessage,
+          isolatedUsage.requests - before,
+        );
         const newLabel =
           result?.disposition === "classified" ? result.relevance : "uncertain";
+        if (oldLabel !== "unrelated") mainCoordinator++;
+        const forwarded = hasMailForwardingEvidence({
+          headers: mail.mail.headers,
+          subject: mail.mail.headers.subject,
+          bodyText: mail.mail.bodyText,
+        });
+        if ((forwarded ? oldLabel : newLabel) !== "unrelated")
+          isolatedCoordinator++;
         const key = [
           category,
           expected,
@@ -146,11 +172,7 @@ it.each(offsets)(
               : "unsupported",
         ].join(":");
         counts.set(key, (counts.get(key) ?? 0) + 1);
-        if (
-          oldLabel === expected &&
-          result?.disposition === "classified" &&
-          newLabel !== expected
-        )
+        if (result?.disposition === "classified" && newLabel !== expected)
           wrongLabels.push(key);
         console.info(
           JSON.stringify({
@@ -161,6 +183,9 @@ it.each(offsets)(
             relevanceCalls: relevanceUsage.requests,
             isolatedCalls: isolatedUsage.requests,
             cacheReadTokens: isolatedUsage.cachedInputTokens,
+            mainCoordinator,
+            isolatedCoordinator,
+            maxCallsPerMessage,
           }),
         );
       }
@@ -191,7 +216,11 @@ it.each(offsets)(
         ),
       }),
     );
+    expect(prompts.map(({ actual }) => actual)).toEqual(
+      prompts.map(({ expected }) => expected),
+    );
     expect(wrongLabels).toEqual([]);
+    expect(maxCallsPerMessage).toBeLessThanOrEqual(1);
   },
   120_000,
 );

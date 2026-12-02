@@ -94,6 +94,7 @@ import type { startMailImport } from "../../repo/mail-import-run";
 import { ingestGmailMessages } from "../../service/gmail/ingest";
 import type { MailRelevance } from "../../service/gmail/relevance";
 import type { MailTriage } from "../../service/gmail/triage";
+import { isIsolatedClassificationException } from "../../service/gmail/uncertain-mail-decision";
 
 /** A history deletion only handles an identity Cubby already knows. */
 export async function recordDeletedHistoryEvent(
@@ -947,7 +948,13 @@ async function mailAdmissionBatches(
   ids: string[],
 ) {
   const rows = await getDb(db)
-    .select({ id: emailTable.orderMailId, sender: emailTable.sender })
+    .select({
+      id: emailTable.orderMailId,
+      sender: emailTable.sender,
+      classification: emailTable.classification,
+      stage: emailTable.classificationStage,
+      reason: emailTable.classificationReason,
+    })
     .from(emailTable)
     .where(
       and(
@@ -960,19 +967,35 @@ async function mailAdmissionBatches(
     );
   const order = new Map(ids.map((id, index) => [id, index]));
   const packed = rows
-    .flatMap(({ id, sender }) =>
-      id ? [{ id, sender: senderAddress(sender ?? "") ?? "" }] : [],
+    .flatMap(({ id, sender, classification, stage, reason }) =>
+      id
+        ? [
+            {
+              id,
+              sender: senderAddress(sender ?? "") ?? "",
+              exception:
+                classification === "uncertain" &&
+                stage === "model" &&
+                isIsolatedClassificationException(reason),
+            },
+          ]
+        : [],
     )
     .sort(
       (a, b) =>
         a.sender.localeCompare(b.sender) ||
         (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0),
-    )
+    );
+  const ordinary = packed
+    .filter(({ exception }) => !exception)
     .map(({ id }) => id);
-  // Pack the mailbox first so a page of distinct senders cannot split its roster.
-  return Array.from({ length: Math.ceil(packed.length / 50) }, (_, index) =>
-    packed.slice(index * 50, index * 50 + 50),
-  );
+  const exceptions = packed
+    .filter(({ exception }) => exception)
+    .map(({ id }) => id);
+  const groups = chunk(ordinary, 50);
+  const last = groups.at(-1);
+  if (last) last.push(...exceptions.splice(0, 50 - last.length));
+  return [...groups, ...chunk(exceptions, 8)];
 }
 
 export async function finishMailDiscovery(

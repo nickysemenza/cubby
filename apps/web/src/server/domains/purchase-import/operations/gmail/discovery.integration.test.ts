@@ -33,7 +33,7 @@ import {
 } from "~/server/ai/policy/features";
 import { account } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
-import { kernelPass } from "~/server/db/kernel-schema";
+import { ask as askTable, kernelPass } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   mailboxCursor,
@@ -192,6 +192,7 @@ describe("scheduled Gmail discovery", () => {
     const { id, shortcode } = await readRun(params.runId);
     const policy = {
       automaticLimitCents: 100,
+      window: new Date().toISOString(),
       fence: async () => undefined,
       hasFunding: async () => true,
       checkFunding: vi.fn(async () => undefined),
@@ -210,6 +211,18 @@ describe("scheduled Gmail discovery", () => {
         policy,
       ),
     ).toBeNull();
+    await expect(
+      authorizeMailClassificationBatch(
+        ctx.db,
+        id,
+        ["synthetic-unfunded"],
+        cheap,
+        {
+          ...policy,
+          hasFunding: async (_tx, total) => total <= 0.99,
+        },
+      ),
+    ).resolves.toContain("Waiting for funding");
     expect(
       await consumeMailClassificationTicket(
         ctx.db,
@@ -249,6 +262,64 @@ describe("scheduled Gmail discovery", () => {
     expect(
       await authorizeMailClassificationBatch(ctx.db, id, hashes, cheap, policy),
     ).toBeNull();
+    const retryHash = hashes[0]!;
+    await getDb(ctx.db).insert(askTable).values({
+      inputHash: retryHash,
+      input: {},
+      feature: "uncertain-mail",
+      promptVersion: "synthetic",
+      producer: "model",
+      state: "unknown",
+    });
+    const retry = { ...policy, retryOnly: true };
+    await authorizeMailClassificationBatch(
+      ctx.db,
+      id,
+      [retryHash],
+      cheap,
+      retry,
+    );
+    await expect(
+      consumeMailClassificationTicket(ctx.db, id, retryHash, cheap, policy),
+    ).resolves.toBe(false);
+    // The kernel has already admitted the retry before the transport asks for a ticket.
+    await getDb(ctx.db)
+      .update(askTable)
+      .set({ state: "queued" })
+      .where(eq(askTable.inputHash, retryHash));
+    await authorizeMailClassificationBatch(
+      ctx.db,
+      id,
+      [retryHash],
+      cheap,
+      retry,
+    );
+    await expect(
+      consumeMailClassificationTicket(ctx.db, id, retryHash, cheap, policy),
+    ).resolves.toBe(true);
+    await authorizeMailClassificationBatch(
+      ctx.db,
+      id,
+      [retryHash],
+      cheap,
+      retry,
+    );
+    await expect(
+      consumeMailClassificationTicket(ctx.db, id, retryHash, cheap, policy),
+    ).resolves.toBe(false);
+    for (const hash of ["synthetic-third", "synthetic-fourth"])
+      await expect(
+        authorizeMailClassificationBatch(ctx.db, id, [hash], cheap, policy),
+      ).resolves.toBeNull();
+    await expect(
+      authorizeMailClassificationBatch(
+        ctx.db,
+        id,
+        ["synthetic-fifth"],
+        cheap,
+        policy,
+      ),
+    ).resolves.toContain("batch limit");
     const quote = { model: "gpt-test", maxCostUsd: 1.2 };
     const ask = "synthetic-priced";
     const offer = await authorizeMailClassificationBatch(
@@ -284,54 +355,65 @@ describe("scheduled Gmail discovery", () => {
         .select()
         .from(runOperation)
         .where(eq(runOperation.runId, id)),
-    ).toHaveLength(2);
-    expect(policy.checkFunding).toHaveBeenCalledTimes(3);
+    ).toHaveLength(5);
+    expect(policy.checkFunding).toHaveBeenCalledTimes(4);
   });
 
-  it("classifies one mailbox in waves and coalesces classifier exceptions", async () => {
-    const state = await seed();
-    const sources = Array.from({ length: 9 }, (_, index) => ({
-      id: `source-${index}`,
-    }));
-    const provider = gmail({
-      listMessages: async () => ({ messages: sources }),
-    });
-    const classifier =
-      await import("~/server/domains/purchase-import/service/gmail/uncertain-mail");
-    const classify = vi.fn<
-      ReturnType<typeof classifier.classifyUncertainMailFor>
-    >(async (_owner, refs) =>
-      refs.map((ref) => ({
-        ...ref,
-        decision: { disposition: "exception", reason: "invalid_evidence" },
-      })),
-    );
-    const bind = vi
-      .spyOn(classifier, "classifyUncertainMailFor")
-      .mockReturnValue(classify);
-    const research = vi.fn<NonNullable<DiscoveryPorts["research"]>>(
-      async () => [],
-    );
-    const seam: DiscoveryPorts = {
-      ...ports(provider),
-      triage: undefined,
-      relevance: undefined,
-      research,
-    };
-    try {
-      await listMailDiscovery(ctx.db, state.params, seam);
-      await saveMailDiscoveryBatch(ctx.db, state.params, 0, seam);
-      await saveMailDiscoveryBatch(ctx.db, state.params, 0, seam);
-      expect(classify.mock.calls.map(([, refs]) => refs.length)).toEqual([
-        5, 4,
-      ]);
-      expect(
-        research.mock.calls.map(([, request]) => request.messageIds.length),
-      ).toEqual([5, 4]);
-    } finally {
-      bind.mockRestore();
-    }
-  });
+  it.each([false, true])(
+    "preserves mailbox batches with classifier exceptions (mixed: %s)",
+    async (mixed) => {
+      const state = await seed();
+      const sources = Array.from({ length: 9 }, (_, index) => ({
+        id: `source-${index}`,
+      }));
+      const provider = gmail({
+        listMessages: async () => ({ messages: sources }),
+      });
+      const classifier =
+        await import("~/server/domains/purchase-import/service/gmail/uncertain-mail");
+      const classify = vi.fn<
+        ReturnType<typeof classifier.classifyUncertainMailFor>
+      >(async (_owner, refs) =>
+        refs.map((ref) => ({
+          ...ref,
+          decision:
+            mixed && ref.messageId !== "source-0"
+              ? {
+                  disposition: "classified",
+                  relevance: "related",
+                  kind: "order",
+                  evidence: [],
+                }
+              : { disposition: "exception", reason: "classifier_unavailable" },
+        })),
+      );
+      const bind = vi
+        .spyOn(classifier, "classifyUncertainMailFor")
+        .mockReturnValue(classify);
+      const research = vi.fn<NonNullable<DiscoveryPorts["research"]>>(
+        async () => [],
+      );
+      const seam: DiscoveryPorts = {
+        ...ports(provider),
+        triage: undefined,
+        relevance: undefined,
+        research,
+      };
+      try {
+        await listMailDiscovery(ctx.db, state.params, seam);
+        await saveMailDiscoveryBatch(ctx.db, state.params, 0, seam);
+        await saveMailDiscoveryBatch(ctx.db, state.params, 0, seam);
+        expect(classify.mock.calls.map(([, refs]) => refs.length)).toEqual([
+          5, 4,
+        ]);
+        expect(
+          research.mock.calls.map(([, request]) => request.messageIds.length),
+        ).toEqual(mixed ? [9] : [8, 1]);
+      } finally {
+        bind.mockRestore();
+      }
+    },
+  );
 
   it("previews one union of Gmail matches without importing or changing the mailbox queue", async () => {
     await seed();

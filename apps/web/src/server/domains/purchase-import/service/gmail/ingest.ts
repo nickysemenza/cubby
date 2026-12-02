@@ -88,7 +88,6 @@ import {
   extractEmailCandidatePreview,
   type EmailCandidateChoice,
 } from "./candidate-extraction";
-import { mailRelevanceRule } from "./mail-relevance-rules";
 import { interpretMailRelevance, type MailRelevance } from "./relevance";
 import {
   gmailOriginalComplete,
@@ -99,13 +98,13 @@ import type { GmailClassificationCall } from "./triage-model";
 import {
   classifyUncertainMailFor,
   collectUncertainMail,
-  uncertainMailBody,
+  classifyIsolatedGmail,
 } from "./uncertain-mail";
+import { isIsolatedClassificationException } from "./uncertain-mail-decision";
 
 export type GmailIngestOutcome = {
   saved: string[];
   orderMailIds: string[];
-  exceptionOrderMailIds: string[];
   deleted: string[];
   excluded: string[];
   unrelated: string[];
@@ -582,7 +581,10 @@ type GmailAcquisitionOutcome =
   | {
       kind: "saved";
       orderMailId: string;
-      classified?: { checksum: string; literalOrderIds: string[] };
+      classified?: {
+        checksum: string;
+        literalOrderIds: string[];
+      };
     }
   | { kind: "restored"; orderMailId: string }
   | { kind: "kept"; reason: ReclassifyKeptReason }
@@ -716,6 +718,52 @@ async function restoreSearchedOriginal(
   );
 }
 
+function isolateClassificationFor(
+  db: Database,
+  input: IngestInput,
+  previous: PriorMessage,
+  original: GmailNormalizedMessage,
+  isolated: ReturnType<typeof collectUncertainMail>["classify"] | undefined,
+) {
+  if (
+    (previous?.classification && previous.classification !== "uncertain") ||
+    hasMailForwardingEvidence({
+      headers: original.mail.headers,
+      subject: original.mail.headers.subject,
+      bodyText: original.mail.bodyText,
+    })
+  )
+    return undefined;
+  if (
+    !input.reclassify ||
+    !input.runId ||
+    input.triage ||
+    input.relevance ||
+    previous?.classification !== "uncertain" ||
+    !isIsolatedClassificationException(previous.classificationReason)
+  )
+    return isolated;
+  const retry = classifyUncertainMailFor(db, { runId: input.runId });
+  return async (ref: { messageId: string; checksum: string }) => {
+    const [result] = await retry(input, [ref]);
+    if (!result)
+      throw new Error("The classification retry omitted its original");
+    return result.decision;
+  };
+}
+
+function serializeGmailPublication() {
+  let settled = Promise.resolve();
+  return <Value>(publish: () => Promise<Value>) => {
+    const result = settled.then(publish);
+    settled = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  };
+}
+
 async function acquireEligible(
   db: Database,
   provider: GmailProvider,
@@ -725,6 +773,7 @@ async function acquireEligible(
   storage: OrderMailAttachmentStorage,
   executionPolicy: Awaited<ReturnType<typeof gmailExecutionPolicy>>,
   prior: PriorMessage,
+  serialize: ReturnType<typeof serializeGmailPublication>,
   isolated?: ReturnType<typeof collectUncertainMail>["classify"],
 ): Promise<GmailAcquisitionOutcome> {
   const normalized = normalizeMessage(identity.mailboxId, message);
@@ -824,21 +873,29 @@ async function acquireEligible(
         },
       )) ?? { kind: "skipped" }
     );
-  const classifyOriginal =
-    (prior?.classification && prior.classification !== "uncertain") ||
-    hasMailForwardingEvidence({
-      headers: normalized.mail.headers,
-      subject: normalized.mail.headers.subject,
-      bodyText: normalized.mail.bodyText,
-    })
-      ? undefined
-      : isolated;
+  const classifyOriginal = isolateClassificationFor(
+    db,
+    input,
+    prior,
+    normalized,
+    isolated,
+  );
   const ports = routingPorts(db, input, prior?.id ?? null, (call) => {
     if (call.operation === "mailbox-triage") triageCall = call;
     else if (call.operation === "mailbox-relevance") relevanceCall = call;
   });
   const transientAttachments = new Map<string, string>();
   const literalOrderIds: string[] = [];
+  const routed =
+    !unchanged && !input.reclassify && !input.refreshStage && !input.searchActor
+      ? await input.classifyUncertain?.({
+          ledgerPartyId: input.ledgerPartyId,
+          mailboxId: input.mailboxId,
+          checksum,
+          message,
+          normalized,
+        })
+      : null;
   const classification = await withAiInputs(
     preparingAiInputs(),
     () =>
@@ -854,66 +911,39 @@ async function acquireEligible(
               stage: "rule",
               reason: "Awaiting classification",
             })
-          : classifyOriginal
-            ? async () => {
-                const rule = mailRelevanceRule(
-                  normalized.mail,
-                  gmailOriginalComplete(message, normalized) &&
-                    normalized.attachments.length === 0,
-                );
-                if (rule)
-                  return {
-                    classification: "unrelated",
-                    stage: "rule",
-                    reason: rule,
-                  };
-                const body = uncertainMailBody(message, normalized);
-                if (!body)
-                  return {
-                    classification: "uncertain",
-                    stage: "rule",
-                    reason:
-                      "The classifier needs complete readable evidence from the original",
-                  };
-                const answer = await classifyOriginal({
-                  messageId: identity.messageId,
-                  checksum,
-                });
-                if (answer.disposition === "classified") {
-                  if (answer.relevance === "related")
-                    for (const span of answer.evidence)
-                      if (span.kind === "order_id" && span.end <= body.length)
-                        literalOrderIds.push(body.slice(span.start, span.end));
-                  return {
-                    classification: answer.relevance,
-                    stage: "model",
-                    reason: `Isolated classification: ${answer.kind}`,
-                  };
-                }
-                return {
-                  classification: "uncertain",
-                  stage: "model",
-                  reason:
-                    answer.reason === "invalid_evidence"
-                      ? "The classifier could not verify a quote against this Email"
-                      : "The classifier could not settle this Email from the original",
-                };
-              }
-            : async () =>
-                (
-                  await routeGmailMessage(
+          : routed
+            ? async () => routed
+            : classifyOriginal
+              ? async () => {
+                  const isolated = await classifyIsolatedGmail(
                     message,
                     normalized,
-                    ports.triage,
-                    undefined,
-                    (sender) =>
-                      readSenderHistory(db, {
-                        ledgerPartyId: input.ledgerPartyId,
-                        ...sender,
-                      }),
-                  )
-                ).decision,
-        input.searchActor || classifyOriginal
+                    { messageId: identity.messageId, checksum },
+                    classifyOriginal,
+                  );
+                  literalOrderIds.push(...isolated.literalOrderIds);
+                  return isolated.decision;
+                }
+              : async () =>
+                  (
+                    await routeGmailMessage(
+                      message,
+                      normalized,
+                      ports.triage,
+                      undefined,
+                      (sender) =>
+                        readSenderHistory(db, {
+                          ledgerPartyId: input.ledgerPartyId,
+                          ...sender,
+                        }),
+                    )
+                  ).decision,
+        input.searchActor ||
+          routed ||
+          classifyOriginal ||
+          (unchanged &&
+            !input.refreshStage &&
+            prior?.classificationStage === "model")
           ? null
           : () =>
               interpretMailRelevance(
@@ -979,160 +1009,171 @@ async function acquireEligible(
       ),
     });
 
-    const value = (await publishGmailEvidence<GmailAcquisitionOutcome>(
-      db,
-      publication,
-      async (tx, current, { recordObservation }) => {
-        await saveMailboxMetadata(tx, metadata);
-        const observation = input.searchActor
-          ? null
-          : await observeClassification(
-              tx,
-              input,
-              identity,
-              await readEmail(tx, identity),
-              checksum,
-              decision,
-              unchanged,
-              classificationCallFor(decision.stage, triageCall, relevanceCall),
-              [triageCall, relevanceCall],
-              {
-                originalCapture,
-                ...(classification.inputs.length > 0 && {
-                  logicalInputCapture: {
-                    version: "gmail-logical-inputs-v1",
-                    inputs: classification.inputs,
-                  },
-                }),
-              },
-            );
-        recordObservation(observation ?? null);
-        const reclassified =
-          input.reclassify && current
-            ? await reclassifyPublication(
+    const value = (await serialize(() =>
+      publishGmailEvidence<GmailAcquisitionOutcome>(
+        db,
+        publication,
+        async (tx, current, { recordObservation }) => {
+          await saveMailboxMetadata(tx, metadata);
+          const observation = input.searchActor
+            ? null
+            : await observeClassification(
                 tx,
-                current,
+                input,
+                identity,
+                await readEmail(tx, identity),
                 checksum,
                 decision,
-                retain,
-              )
-            : null;
-        if (reclassified) {
-          if (observation && reclassified.kind === "confirmed")
-            await recordEmailClassificationApplication(tx, observation.id);
-          return reclassified;
-        }
-        const recorded = {
-          classificationStage: input.searchActor ? undefined : decision.stage,
-          classificationReason: decision.reason,
-        };
-        if (!retain) {
-          const protectedOriginal = await clearUnrelatedOriginal(
-            tx,
-            identity,
-            storage,
-          );
-          if (protectedOriginal)
-            return protectOriginalOutcome(
+                unchanged,
+                classificationCallFor(
+                  decision.stage,
+                  triageCall,
+                  relevanceCall,
+                ),
+                [triageCall, relevanceCall],
+                {
+                  originalCapture,
+                  ...(classification.inputs.length > 0 && {
+                    logicalInputCapture: {
+                      version: "gmail-logical-inputs-v1",
+                      inputs: classification.inputs,
+                    },
+                  }),
+                },
+              );
+          recordObservation(observation ?? null);
+          const reclassified =
+            input.reclassify && current
+              ? await reclassifyPublication(
+                  tx,
+                  current,
+                  checksum,
+                  decision,
+                  retain,
+                )
+              : null;
+          if (reclassified) {
+            if (observation && reclassified.kind === "confirmed")
+              await recordEmailClassificationApplication(tx, observation.id);
+            return reclassified;
+          }
+          const recorded = {
+            classificationStage: input.searchActor ? undefined : decision.stage,
+            classificationReason: decision.reason,
+          };
+          if (!retain) {
+            const protectedOriginal = await clearUnrelatedOriginal(
               tx,
               identity,
-              protectedOriginal,
-              current,
+              storage,
             );
+            if (protectedOriginal)
+              return protectOriginalOutcome(
+                tx,
+                identity,
+                protectedOriginal,
+                current,
+              );
+            await saveEmail(tx, {
+              ...identity,
+              ...recorded,
+              checksum,
+              classification: decision.classification,
+              // Without retained bytes nothing can import it; pending with no
+              // retained content is never admitted (`importPendingEmails`).
+              status:
+                decision.classification === "unrelated"
+                  ? "completed"
+                  : "pending",
+            });
+            if (observation)
+              await recordEmailClassificationApplication(tx, observation.id);
+            return {
+              kind:
+                decision.classification === "unrelated"
+                  ? "unrelated"
+                  : "unretained",
+            };
+          }
+          // Routing and retained bytes publish together; failed uploads leave the prior source intact.
           await saveEmail(tx, {
             ...identity,
             ...recorded,
             checksum,
             classification: decision.classification,
-            // Without retained bytes nothing can import it; pending with no
-            // retained content is never admitted (`importPendingEmails`).
-            status:
-              decision.classification === "unrelated" ? "completed" : "pending",
+            status: "pending",
+            orderMailId: current?.orderMailId,
           });
-          if (observation)
-            await recordEmailClassificationApplication(tx, observation.id);
-          return {
-            kind:
-              decision.classification === "unrelated"
-                ? "unrelated"
-                : "unretained",
-          };
-        }
-        // Routing and retained bytes publish together; failed uploads leave the prior source intact.
-        await saveEmail(tx, {
-          ...identity,
-          ...recorded,
-          checksum,
-          classification: decision.classification,
-          status: "pending",
-          orderMailId: current?.orderMailId,
-        });
-        const orderMailId = await retainOriginal(
-          tx,
-          identity,
-          normalized,
-          checksum,
-          staged.prepared,
-        );
-        await saveEmail(tx, {
-          ...identity,
-          ...recorded,
-          checksum,
-          classification: decision.classification,
-          status: "pending",
-          orderMailId,
-        });
-        await restoreOrderMailContent(tx, orderMailId);
-        // Exact-linking keys come from the retained content, as a claim reads it.
-        const [retained] = await readRetainedMail(tx, {
-          ledgerPartyIds: [ledgerPartyId.parse(identity.ledgerPartyId)],
-          orderMailIds: [orderMailId],
-        });
-        if (retained) await readEmailMailKeys(tx, retained);
-        if (input.searchActor) {
-          const saved = await readEmail(tx, identity);
-          if (!saved) throw new Error("Search Email was not retained");
-          const classifier = await queueSearchClassification(
+          const orderMailId = await retainOriginal(
             tx,
-            input.searchActor,
-            saved,
+            identity,
+            normalized,
+            checksum,
+            staged.prepared,
           );
           await saveEmail(tx, {
             ...identity,
+            ...recorded,
             checksum,
-            classification: "uncertain",
+            classification: decision.classification,
             status: "pending",
             orderMailId,
-            classificationReason: `Awaiting classification in ${classifier.shortcode}`,
           });
-        }
-        if (observation)
-          await recordEmailClassificationApplication(tx, observation.id);
-        if (
-          decision.classification === "related" &&
-          (input.reclassify ||
-            (current?.checksum !== checksum && current?.runId))
-        )
-          await (
-            await import("~/server/workflows/background-tasks/publish")
-          ).publishBackgroundTasks(
-            tx,
-            [
-              {
-                kind: "maintenance.purchase-discovery",
-                requestedAt: new Date().toISOString(),
+          await restoreOrderMailContent(tx, orderMailId);
+          // Exact-linking keys come from the retained content, as a claim reads it.
+          const [retained] = await readRetainedMail(tx, {
+            ledgerPartyIds: [ledgerPartyId.parse(identity.ledgerPartyId)],
+            orderMailIds: [orderMailId],
+          });
+          if (retained) await readEmailMailKeys(tx, retained);
+          if (input.searchActor) {
+            const saved = await readEmail(tx, identity);
+            if (!saved) throw new Error("Search Email was not retained");
+            const classifier = await queueSearchClassification(
+              tx,
+              input.searchActor,
+              saved,
+            );
+            await saveEmail(tx, {
+              ...identity,
+              checksum,
+              classification: "uncertain",
+              status: "pending",
+              orderMailId,
+              classificationReason: `Awaiting classification in ${classifier.shortcode}`,
+            });
+          }
+          if (observation)
+            await recordEmailClassificationApplication(tx, observation.id);
+          if (
+            decision.classification === "related" &&
+            (input.reclassify ||
+              (current?.checksum !== checksum && current?.runId))
+          )
+            await (
+              await import("~/server/workflows/background-tasks/publish")
+            ).publishBackgroundTasks(
+              tx,
+              [
+                {
+                  kind: "maintenance.purchase-discovery",
+                  requestedAt: new Date().toISOString(),
+                },
+              ],
+              { source: "mail-classified" },
+            );
+          return {
+            kind: "saved",
+            orderMailId,
+            ...(classifyOriginal && {
+              classified: {
+                checksum,
+                literalOrderIds,
               },
-            ],
-            { source: "mail-classified" },
-          );
-        return {
-          kind: "saved",
-          orderMailId,
-          ...(classifyOriginal && {
-            classified: { checksum, literalOrderIds },
-          }),
-        };
-      },
+            }),
+          };
+        },
+      ),
     )) ?? { kind: "skipped" };
     outcome = { kind: "success", value };
   } catch (error) {
@@ -1252,7 +1293,6 @@ export async function ingestGmailMessages(
   const outcome: GmailIngestOutcome = {
     saved: [],
     orderMailIds: [],
-    exceptionOrderMailIds: [],
     deleted: [],
     excluded: [],
     unrelated: [],
@@ -1263,6 +1303,8 @@ export async function ingestGmailMessages(
     candidatePreviews: [],
   };
   let handled = 0;
+  // Model calls overlap; household-gated writes from one wave queue locally.
+  const serialize = serializeGmailPublication();
   const processMessage = async (
     messageId: string,
     isolated?: ReturnType<typeof collectUncertainMail>["classify"],
@@ -1360,20 +1402,26 @@ export async function ingestGmailMessages(
         storage,
         executionPolicy,
         beforeFetch,
+        serialize,
         isolated,
       );
       if (result.kind === "restored") {
         outcome.saved.push(messageId);
         outcome.orderMailIds.push(result.orderMailId);
       } else if (result.kind === "saved") {
+        const { classified } = result;
+        const runId = input.runId;
+        const settle = input.settleClassifiedLink;
         const settled =
-          result.classified && input.runId && executionPolicy === "import"
-            ? await input.settleClassifiedLink?.(db, {
-                ...result.classified,
-                runId: input.runId,
-                ledgerPartyId: ledgerPartyId.parse(input.ledgerPartyId),
-                orderMailId: result.orderMailId,
-              })
+          classified && runId && settle && executionPolicy === "import"
+            ? await serialize(() =>
+                settle(db, {
+                  ...classified,
+                  runId,
+                  ledgerPartyId: ledgerPartyId.parse(input.ledgerPartyId),
+                  orderMailId: result.orderMailId,
+                }),
+              )
             : false;
         const preview =
           result.classified || settled
@@ -1389,8 +1437,6 @@ export async function ingestGmailMessages(
           outcome.saved.push(messageId);
           if (!settled) {
             outcome.orderMailIds.push(result.orderMailId);
-            if (result.classified)
-              outcome.exceptionOrderMailIds.push(result.orderMailId);
           }
           if (preview) outcome.candidatePreviews.push(preview);
         }

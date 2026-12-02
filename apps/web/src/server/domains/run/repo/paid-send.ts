@@ -8,9 +8,11 @@ import { and, desc, eq, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import { formatCurrency } from "~/lib/number-format";
+import { advisoryXactLock } from "~/server/db/advisory-lock";
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import { ask } from "~/server/db/kernel-schema";
 import { run, runOperation } from "~/server/db/schema";
 import { findActivePurchaseAgentGrant } from "~/server/domains/run/repo/agent-auth";
 import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
@@ -34,6 +36,7 @@ const offerState = z.object({
       remaining: z.array(z.string()),
       maxCostPerRequestUsd: z.number().nonnegative(),
       model: z.string(),
+      automaticWindow: z.iso.datetime().optional(),
       allowance: z
         .object({ usd: z.number().positive(), approvedAt: z.iso.datetime() })
         .optional(),
@@ -41,6 +44,10 @@ const offerState = z.object({
     .optional(),
 });
 const offerKind = "paid_send_offer";
+const MAIL_AUTOMATIC_BATCHES_PER_WINDOW = 4;
+
+const lockMailFunding = (db: Database) =>
+  advisoryXactLock(getDb(db), "mail-classification-funding", "household");
 
 async function latestOffer(db: Database, runId: RunId, matches: SQL) {
   const [offer] = await getDb(db)
@@ -81,6 +88,7 @@ export async function approvePaidSend(
     state.approvedBy
   )
     throw new Error("This paid offer has expired or was already answered.");
+  if (state.batch) await lockMailFunding(db);
   await setOperationResult(getDb(db), offer, {
     ...state,
     approvedBy: actor.agentId ?? actor.userId,
@@ -221,14 +229,19 @@ export async function reserveAgentPaidSend(
   if (refusal) throw new Error(refusal);
 }
 
-async function lockMailDiscovery(db: Database, runId: RunId) {
+async function lockMailClassifierRun(db: Database, runId: RunId) {
   const [owner] = await getDb(db)
     .select()
     .from(run)
     .where(eq(run.id, runId))
     .for("no key update");
-  if (!owner || owner.purpose !== "mail_discovery" || owner.deletedAt)
-    throw new Error("The mail discovery Run is unavailable.");
+  if (
+    !owner ||
+    (owner.purpose !== "mail_discovery" &&
+      owner.purpose !== "mail_reclassify") ||
+    owner.deletedAt
+  )
+    throw new Error("The mail classification Run is unavailable.");
   return assertExecutableRun(owner);
 }
 
@@ -242,6 +255,8 @@ export async function authorizeMailClassificationBatch(
   quote: PaidAskQuote,
   policy: {
     automaticLimitCents: number;
+    window: string;
+    retryOnly?: boolean;
     fence(db: Database): Promise<void>;
     hasFunding(db: Database, maxCostUsd: number): Promise<boolean>;
   },
@@ -250,47 +265,91 @@ export async function authorizeMailClassificationBatch(
   if (!hashes.length || hashes.length > 32)
     throw new Error("The paid classification batch is outside its size bound.");
   return withTransactionDatabase(db, async (tx) => {
-    const owner = await lockMailDiscovery(tx, runId);
+    const owner = await lockMailClassifierRun(tx, runId);
     await policy.fence(tx);
+    await lockMailFunding(tx);
     const q = getDb(tx);
     const offers = await q
-      .select({ result: runOperation.result })
+      .select({ result: runOperation.result, runId: runOperation.runId })
       .from(runOperation)
       .where(
         and(
-          eq(runOperation.runId, runId),
           eq(runOperation.kind, offerKind),
           sql`${runOperation.result} -> 'batch' -> 'requests' ?| ${textArrayParam(hashes)}`,
         ),
       );
-    const previous = offers.flatMap(({ result }) => {
+    const previous = offers.flatMap(({ result, runId: offerRunId }) => {
       const offer = offerState.safeParse(result).data;
-      return offer?.batch ? [{ state: offer, batch: offer.batch }] : [];
+      return offer?.batch
+        ? [{ state: offer, batch: offer.batch, offerRunId }]
+        : [];
     });
-    const covered = new Set(previous.flatMap(({ batch }) => batch.requests));
-    const remaining = hashes.filter((hash) => !covered.has(hash));
-    const pending = previous.find(({ state }) => !state.approvedBy)?.state
-      .message;
+    const pending = previous.find(
+      ({ state, offerRunId }) => !state.approvedBy && offerRunId === runId,
+    )?.state.message;
     if (pending) {
       await parkMailClassificationOffer(tx, runId, pending);
       return pending;
     }
-    if (
-      previous.some(
-        ({ batch }) =>
-          batch.model !== quote.model ||
-          batch.maxCostPerRequestUsd < quote.maxCostUsd,
-      )
-    )
-      return "Waiting for a current price for the mail classification batch.";
+    const [eligibility] = await q
+      .execute<{ retryable: string[]; unavailable: string[] }>(sql`
+      SELECT coalesce(array_agg(a."inputHash") FILTER (
+        WHERE a.state = ${"queued"} AND a."cancelledAt" IS NULL), '{}') AS retryable,
+        coalesce(array_agg(a."inputHash") FILTER (
+        WHERE a.state <> ${"queued"} OR a."cancelledAt" IS NOT NULL), '{}') AS unavailable
+      FROM ${ask} a WHERE a."inputHash" = ANY(${textArrayParam(hashes)})
+    `)
+      .then(({ rows }) => rows);
+    const remaining = hashes.filter((hash) => {
+      if (eligibility?.unavailable.includes(hash)) return false;
+      const related = previous.filter(({ batch }) =>
+        batch.requests.includes(hash),
+      );
+      const spent = related.filter(
+        ({ state, batch }) =>
+          state.approvedBy && !batch.remaining.includes(hash),
+      );
+      const live = related.some(
+        ({ state, batch, offerRunId }) =>
+          offerRunId === runId &&
+          state.approvedBy &&
+          batch.remaining.includes(hash) &&
+          (state.approvedBy !== "system" ||
+            batch.automaticWindow === policy.window),
+      );
+      if (live || spent.length > 1) return false;
+      if (spent.length === 1) return eligibility?.retryable.includes(hash);
+      return !policy.retryOnly;
+    });
     if (!remaining.length) return null;
     if (await readAutomaticAiStop(tx))
       return "Automatic mail classification is stopped.";
     const cents = Math.ceil(quote.maxCostUsd * remaining.length * 100);
     const maxCostUsd = cents / 100;
     const automatic = cents < policy.automaticLimitCents;
-    if (automatic && !(await policy.hasFunding(tx, maxCostUsd)))
-      return "Waiting for funding for the mail classification batch.";
+    if (automatic) {
+      const {
+        rows: [reserved],
+      } = await q.execute<{ batches: number; usd: number }>(sql`
+        SELECT count(*) FILTER (
+          WHERE o.result->>'approvedBy' = ${"system"}
+          AND o.result->'batch'->>'automaticWindow' = ${policy.window}
+        )::int AS batches,
+        coalesce(sum(CASE
+          WHEN o.result->'batch'->>'automaticWindow' = ${policy.window}
+            THEN (o.result->>'maxCostUsd')::float8
+          WHEN o.result->>'approvedBy' <> ${"system"} AND r.status = ${"running"}
+            THEN jsonb_array_length(o.result->'batch'->'remaining') *
+              (o.result->'batch'->>'maxCostPerRequestUsd')::float8
+          ELSE 0 END), 0)::float8 AS usd
+        FROM ${runOperation} o JOIN ${run} r ON r.id=o."runId"
+        WHERE o.kind = ${offerKind} AND o.result ? 'batch'
+          AND o.result->>'approvedBy' IS NOT NULL`);
+      if ((reserved?.batches ?? 0) >= MAIL_AUTOMATIC_BATCHES_PER_WINDOW)
+        return "The automatic mail classification batch limit for this window was reached.";
+      if (!(await policy.hasFunding(tx, maxCostUsd + (reserved?.usd ?? 0))))
+        return "Waiting for funding for the mail classification batch.";
+    }
     const operationId = crypto.randomUUID();
     const price = formatCurrency(maxCostUsd);
     const message = `${paidSendOfferPrefix}for ${remaining.length} mail classifications to ${quote.model} for up to ${price} on ${owner.shortcode}. Offer ${operationId}.`;
@@ -308,6 +367,7 @@ export async function authorizeMailClassificationBatch(
           remaining,
           model: quote.model,
           maxCostPerRequestUsd: quote.maxCostUsd,
+          ...(automatic && { automaticWindow: policy.window }),
         },
       },
     });
@@ -337,6 +397,7 @@ async function findMailClassificationTicket(
   db: Database,
   runId: RunId,
   hash: string,
+  window: string,
 ) {
   const offer = await latestOffer(
     db,
@@ -344,6 +405,7 @@ async function findMailClassificationTicket(
     and(
       eq(runOperation.state, "started"),
       sql`${runOperation.result} ->> 'approvedBy' IS NOT NULL
+        AND (${runOperation.result} ->> 'approvedBy' <> ${"system"} OR ${runOperation.result} -> 'batch' ->> 'automaticWindow' = ${window})
         AND ${runOperation.result} -> 'batch' -> 'remaining' ? ${hash}`,
     )!,
   );
@@ -355,8 +417,9 @@ export async function hasMailClassificationTicket(
   db: Database,
   runId: RunId,
   hash: string,
+  window: string,
 ) {
-  return (await findMailClassificationTicket(db, runId, hash)) !== null;
+  return (await findMailClassificationTicket(db, runId, hash, window)) !== null;
 }
 
 /** Commit the ticket before transmission. An unknown provider outcome spends it too. */
@@ -366,6 +429,7 @@ export async function consumeMailClassificationTicket(
   hash: string,
   quote: PaidAskQuote,
   policy: {
+    window: string;
     fence(db: Database): Promise<void>;
     checkFunding(
       db: Database,
@@ -374,9 +438,15 @@ export async function consumeMailClassificationTicket(
   },
 ) {
   return withTransactionDatabase(db, async (tx) => {
-    await lockMailDiscovery(tx, runId);
+    await lockMailClassifierRun(tx, runId);
     await policy.fence(tx);
-    const ticket = await findMailClassificationTicket(tx, runId, hash);
+    await lockMailFunding(tx);
+    const ticket = await findMailClassificationTicket(
+      tx,
+      runId,
+      hash,
+      policy.window,
+    );
     if (
       !ticket ||
       ticket.batch.model !== quote.model ||

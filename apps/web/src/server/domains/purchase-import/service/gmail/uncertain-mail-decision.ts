@@ -5,7 +5,6 @@ import {
   defineFeature,
 } from "~/server/ai/policy/feature-identity";
 import { mailRelevanceRules } from "~/server/ai/policy/prompts/mail";
-import { wasm } from "~/server/wasm";
 
 const evidenceKind = z.enum([
   "confirmation",
@@ -50,13 +49,18 @@ export const retainedMailDecision = z.discriminatedUnion("disposition", [
   }),
   z.object({
     disposition: z.literal("exception"),
-    reason: z.enum(["ambiguous", "invalid_evidence", "original_changed"]),
+    reason: z.enum([
+      "ambiguous",
+      "invalid_evidence",
+      "original_changed",
+      "classifier_unavailable",
+    ]),
   }),
 ]);
 
 export const uncertainMailFeature = defineFeature({
   feature: "uncertain-mail",
-  promptVersion: "1",
+  promptVersion: "2",
   // The Ask caches verified offsets. Provider prefix caching is independent.
   cache: false,
   collectPayload: false,
@@ -67,6 +71,14 @@ export const uncertainMailFeature = defineFeature({
   request: uncertainMailRequest,
 });
 
+const exceptionPrefix = "Isolated classification exception: ";
+
+export const isolatedClassificationException = (reason: string) =>
+  exceptionPrefix + reason;
+
+export const isIsolatedClassificationException = (reason: string | null) =>
+  reason?.startsWith(exceptionPrefix) ?? false;
+
 export type UncertainMailDecision = z.output<typeof retainedMailDecision>;
 
 const extractionRules = [
@@ -76,6 +88,7 @@ const extractionRules = [
   "When present, quote order identifiers, totals, dates, and item names from the same event. An order identifier is not a parcel tracking number, payment authorization or marketing code. Quote a total as printed, keeping the currency marker when adjacent. Do not substitute a unit price, projected saving, credit limit, deposit, balance due, tax, amount available to spend, or amount from a different order for the total. A date may be date-only or relative. Copy its exact wording. Do not use today's date or convert relative dates. Quote an item as named by the source, without normalizing names. Omit missing or ambiguous fields.",
   "Examples: 'Your annual membership renewed. We charged $18 on May 8' is related subscription evidence. Quote 'Your annual membership renewed' as confirmation, '$18' as total, and 'May 8' as date. 'Renew for $18 before May 8' is an invitation with no renewal. 'We received your returned lamp' is a return. 'We issued a $40 refund to the original payment method' is a refund. Receipt and shipment identifiers can help identify evidence, but neither proves that two messages refer to the same purchase.",
   "A digest may report multiple purchases or shipments. If an order number, total or item could belong to a different event from the confirmation, omit that field. 'Order A shipped. Order B cost $12' does not establish a $12 total for Order A. A sender can mention a completed event in a newsletter, an example, or an article about their own activity. Those statements do not establish a transaction that involves the recipient. If the relevant clause is missing because a referenced attachment was unavailable, return uncertain.",
+  "An advertisement may name amounts and generic links such as Shipping & Returns or Manage subscription. Judge the event described in the substantive body. The presence of a named attachment is supporting context only. If the visible body confirms the event, classify it from those words even if the attachment was not read.",
   "A quote must be a contiguous, exact substring of this message, preserving capitalization, spaces, punctuation and currency notation. Do not translate or join snippets. If a short phrase occurs more than once, use enough nearby text to locate the one occurrence. Do not infer a purchaser, attach an Email to a Purchase, link a payment, select a Product, or make a booking decision. Schema fields are the entire answer.",
 ].join("\n");
 
@@ -95,8 +108,10 @@ function retainUncertainMailDecision(
   if (result.relevance === "uncertain")
     return { disposition: "exception", reason: "ambiguous" };
   if (result.relevance === "unrelated") {
-    const { cues, omitted } = wasm.purchase_cues(body);
-    if (cues.length > 0 || omitted > 0)
+    // A printed price or a support link alone cannot establish a transaction.
+    const completedShipment =
+      /\b(?:your (?:order|package|parcel)|order [\w#-]+)\b[^.\n!?]{0,90}\b(?:has shipped|was shipped|has been delivered|was delivered|is out for delivery)\b/iu;
+    if (completedShipment.test(body))
       return { disposition: "exception", reason: "ambiguous" };
   }
 
@@ -128,9 +143,10 @@ function retainUncertainMailDecision(
 export async function decideUncertainMail(
   body: string,
   infer: (request: AiChatRequest) => Promise<z.output<typeof proposal>>,
+  unavailableEvidence = false,
 ): Promise<UncertainMailDecision> {
-  return retainUncertainMailDecision(
-    body,
-    await infer(uncertainMailRequest(body)),
-  );
+  const result = await infer(uncertainMailRequest(body));
+  if (unavailableEvidence && result.relevance === "unrelated")
+    return { disposition: "exception", reason: "ambiguous" };
+  return retainUncertainMailDecision(body, result);
 }
