@@ -101,7 +101,7 @@ import {
 } from "~/server/domains/run/repo/member-session";
 import { readRecordWorkQueue } from "~/server/domains/work/service/work-queue-read";
 import {
-  readMemberAgentEmailRecordsWith,
+  readWorkQueueWith,
   readMemberWorkRecordsWith,
 } from "~/server/generic/work-queue/repo/work-queue";
 import { decide, recordSubject } from "~/server/kernel/api";
@@ -1822,9 +1822,58 @@ describe("public mail tool", () => {
           party.id,
         )
       ).find((row) => row.id === identity.shortcode);
-      expect(question?.memberDecision).toBeUndefined();
       expect(global).toBeUndefined();
       expect(question?.reason).toBe("Unresolved mail import");
+      const { needsYou, reconcileNow } = await import("~/server/kernel/api");
+      const scope = { kind: "emailState", key: source.emailId };
+      await reconcileNow(ctx.db, [scope]);
+      const agentRows = async (memberPartyId: typeof party.id | null) =>
+        (
+          await needsYou(ctx.db, {
+            actor: "agent",
+            memberPartyId,
+            entities: ["email"],
+          })
+        ).items.filter(
+          (item) =>
+            item.shortcode === identity.shortcode &&
+            item.firstGap === "Unresolved mail import",
+        );
+      expect(await agentRows(party.id)).toHaveLength(1);
+      const other = await insertWithShortcode(ctx.db, "ledgerParty", {
+        name: "Synthetic other member",
+        kind: "member",
+      });
+      expect(await agentRows(other.id)).toHaveLength(0);
+
+      const { recordDeletedHistoryEvent } =
+        await import("~/server/domains/purchase-import/operations/gmail/discovery");
+      const { scopeDirty } = await import("~/server/db/kernel-schema");
+      const dirty = () =>
+        getDb(ctx.db)
+          .select({ key: scopeDirty.scopeKey })
+          .from(scopeDirty)
+          .where(
+            and(
+              eq(scopeDirty.scopeKind, scope.kind),
+              eq(scopeDirty.scopeKey, scope.key),
+            ),
+          );
+      expect(await dirty()).toHaveLength(0);
+      expect(
+        await recordDeletedHistoryEvent(ctx.db, {
+          runId: "",
+          ledgerPartyId: party.id,
+          mailboxId,
+          messageId: source.messageId,
+        }),
+      ).toBe(true);
+      expect(await agentRows(party.id)).toHaveLength(0);
+      expect(await dirty()).toHaveLength(1);
+      const [visited] = await reconcileNow(ctx.db, [scope]);
+      expect(
+        visited?.gaps.some((gap) => gap.cohort === "email:import-gap"),
+      ).toBe(false);
     });
 
     it("requires a member's link or distinct choice until independent order evidence exists", async () => {
@@ -2086,7 +2135,17 @@ describe("public mail tool", () => {
       ).toEqual(actions.get(identity.shortcode));
       const composition = { sources: emailWorkSources, deferrals: [] };
       expect(
-        await readMemberAgentEmailRecordsWith(ctx.db, composition, party.id),
+        (
+          await readWorkQueueWith(ctx.db, composition, {
+            input: {
+              view: "agent",
+              entity: ["email"],
+              reason: ["email:import-gap"],
+            },
+            memberPartyId: party.id,
+            memberOnly: true,
+          })
+        ).items,
       ).not.toContainEqual(expect.objectContaining({ id: identity.shortcode }));
       expect(
         await readMemberWorkRecordsWith(ctx.db, composition, party.id),
@@ -2257,7 +2316,17 @@ describe("public mail tool", () => {
         await readMemberWorkRecordsWith(ctx.db, composition, party.id),
       ).not.toContainEqual(expect.objectContaining({ id: identity.shortcode }));
       expect(
-        await readMemberAgentEmailRecordsWith(ctx.db, composition, party.id),
+        (
+          await readWorkQueueWith(ctx.db, composition, {
+            input: {
+              view: "agent",
+              entity: ["email"],
+              reason: ["email:import-gap"],
+            },
+            memberPartyId: party.id,
+            memberOnly: true,
+          })
+        ).items,
       ).toContainEqual(expect.objectContaining({ id: identity.shortcode }));
       const changeActions = await purchaseLinkQuestionActions(ctx.db, [
         identity.shortcode,

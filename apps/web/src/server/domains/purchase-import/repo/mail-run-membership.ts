@@ -639,29 +639,32 @@ export async function releaseUnsettledMailRunSources(
   );
   for (const orderMailId of exhausted) failedBefore.add(orderMailId);
   const kept = held.filter((source) => failedBefore.has(source.orderMailId));
-  if (kept.length)
-    await tx
-      .update(emailTable)
-      .set({ status: "unsettled", updatedAt: new Date() })
-      .where(
-        and(
-          eq(emailTable.runId, runId),
-          eq(emailTable.status, "researching"),
-          inArray(
-            emailTable.id,
-            kept.map((source) => source.email.id),
+  // Both transitions change the Email state owner’s inputs. Return every changed key to its caller.
+  const settled = kept.length
+    ? await tx
+        .update(emailTable)
+        .set({ status: "unsettled", updatedAt: new Date() })
+        .where(
+          and(
+            eq(emailTable.runId, runId),
+            eq(emailTable.status, "researching"),
+            inArray(
+              emailTable.id,
+              kept.map((source) => source.email.id),
+            ),
           ),
-        ),
-      );
+        )
+        .returning({ id: emailTable.id })
+    : [];
   const released = held.filter(
     (source) => !failedBefore.has(source.orderMailId),
   );
-  if (!released.length) return [];
+  if (!released.length) return settled;
   // The admission replay key names this Run's source set; readmitting the same
   // released Emails would otherwise replay this ended Run instead of starting one.
   // The revision fence reads `input.evidenceRevision`, which stays.
   await tx.update(run).set({ clientKey: null }).where(eq(run.id, runId));
-  return tx
+  const unassigned = await tx
     .update(emailTable)
     .set({ runId: null, status: "pending", updatedAt: new Date() })
     .where(
@@ -675,6 +678,7 @@ export async function releaseUnsettledMailRunSources(
       ),
     )
     .returning({ id: emailTable.id });
+  return [...settled, ...unassigned];
 }
 
 /**

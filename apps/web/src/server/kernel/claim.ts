@@ -339,12 +339,8 @@ export type ClaimedScope = {
   reason?: string;
 };
 
-/** A row whose claim admits a holder now: free, or held past its deadline. */
-const freeNow = (t: SQL): SQL =>
-  sql`${t}."availableAt" <= now() AND (${t}."claimToken" IS NULL OR ${t}."claimDeadline" <= now())`;
-
 /**
- * When `freeNow` first holds for a row: its `availableAt`, or for a held
+ * When a claim first becomes available: its `availableAt`, or for a held
  * claim the later of that and the claim deadline. A held row without a
  * deadline never frees, so it has no time.
  */
@@ -352,12 +348,22 @@ export const freeAt = (t: SQL): SQL =>
   sql`CASE WHEN ${t}."claimToken" IS NULL THEN ${t}."availableAt"
     WHEN ${t}."claimDeadline" IS NOT NULL THEN greatest(${t}."availableAt", ${t}."claimDeadline") END`;
 
+// A held claim without a deadline survives an old Worker's scheduling and
+// dirty upserts. An Email question publisher can take this handoff claim.
+const emailImportHandoff = (d: SQL): SQL =>
+  sql`${d}."scopeKind" = 'emailState' AND ${d}."claimDeadline" IS NULL
+    AND ${d}."claimToken" = 'ffffffff-ffff-4fff-bfff-ffffffffffff'::uuid`;
+
 /** Dirty rows a runner may claim now. */
 const claimableScope = (d: SQL): SQL =>
-  sql`${d}.attempts < ${MAX_SCOPE_ATTEMPTS} AND ${freeNow(d)}`;
+  sql`${d}.attempts < ${MAX_SCOPE_ATTEMPTS} AND ${d}."availableAt" <= now()
+    AND (${d}."claimToken" IS NULL OR ${d}."claimDeadline" <= now() OR ${emailImportHandoff(d)})`;
 
 const scopeEligibleAt = (d: SQL): SQL =>
-  firstStartAtSql(freeAt(d), sql`${d}."admittedAt" IS NULL`);
+  firstStartAtSql(
+    sql`CASE WHEN ${emailImportHandoff(d)} THEN ${d}."availableAt" ELSE ${freeAt(d)} END`,
+    sql`${d}."admittedAt" IS NULL`,
+  );
 
 const firstStartAllowed = (automatic: SQL) =>
   quietHoursEnd() ? sql`NOT (${automatic})` : sql`true`;

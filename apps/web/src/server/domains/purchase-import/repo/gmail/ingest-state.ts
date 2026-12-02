@@ -57,6 +57,10 @@ export async function restoreMissingOrderMailBody(
   },
 ) {
   return withTransaction(db, async (tx) => {
+    const { enterHouseholdGate, emitWrites } =
+      await import("~/server/kernel/api");
+    const transaction = databaseForTransaction(tx);
+    await enterHouseholdGate(transaction);
     const [restored] = await tx
       .update(orderMail)
       .set({
@@ -73,6 +77,11 @@ export async function restoreMissingOrderMailBody(
       )
       .returning({ id: orderMail.id });
     if (!restored) return null;
+    await emitWrites(transaction, {
+      table: orderMail,
+      ids: [restored.id],
+      columns: ["content"],
+    });
     await writeEmailStateWhere(
       tx,
       { contentClearedAt: null, searchExpiresAt: null },

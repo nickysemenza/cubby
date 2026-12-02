@@ -9,7 +9,10 @@ import {
   emailPurchaseFact,
 } from "@cubby/schemas/email-relationship-facts";
 import { entitySchema } from "@cubby/schemas/entity";
-import { decisionChannel } from "@cubby/schemas/kernel/stage";
+import {
+  decisionChannel,
+  type KernelGapAction,
+} from "@cubby/schemas/kernel/stage";
 import { sourceActor } from "@cubby/schemas/kernel/stage";
 import { mailOutcomeSnapshot } from "@cubby/schemas/mail-import-outcome";
 import { mailImportOutcome } from "@cubby/schemas/suggestion";
@@ -17,6 +20,7 @@ import { sql } from "drizzle-orm";
 import { isEqual } from "es-toolkit";
 import { z } from "zod";
 
+import { user } from "~/server/db/auth.schema";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
 import {
   columnArrayParam,
@@ -39,6 +43,7 @@ import {
   runOperation,
   run,
   orderMail,
+  vendor,
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
@@ -53,10 +58,17 @@ import {
 } from "~/server/domains/email/repo/email-purchase-links";
 import { originalEvents } from "~/server/domains/email/repo/email-read-indexes";
 import {
+  EMAIL_IMPORT_RESEARCH,
+  PURCHASE_LINK_QUESTION_REASON,
+  readEmailImportQuestionReasons,
+} from "~/server/domains/email/repo/import-question-policy";
+import { purchaseLinkQuestionActions } from "~/server/domains/purchase-import/repo/email-purchase-decision";
+import {
   emailEvidence,
   mailOwnerUserIdSql,
   orderEvidence,
 } from "~/server/domains/purchase-import/repo/order-evidence";
+import { purchaserQuestionActions } from "~/server/domains/purchase-import/repo/purchaser-evidence";
 import {
   purchaserKey,
   standingPurchasers,
@@ -217,6 +229,7 @@ type Input = {
     automatic: boolean;
   }[];
   snapshot: typeof emailReadSnapshot.$inferSelect | undefined;
+  importQuestion: { reason: string; actions: KernelGapAction[] } | undefined;
   at: Date;
   operations: (typeof runOperation.$inferSelect)[];
   runs: (typeof run.$inferSelect)[];
@@ -338,6 +351,39 @@ function outcomeFor(
   });
 }
 
+function publishImportQuestion(
+  input: Input,
+  row: NonNullable<Input["row"]>,
+  outcome: string,
+  c: Pure,
+) {
+  const question = input.importQuestion;
+  if (
+    question &&
+    (outcome === "needs_research" || outcome === "needs_member")
+  ) {
+    const since = input.snapshot?.relationshipFactsComputedAt ?? row.createdAt;
+    if (question.reason === EMAIL_IMPORT_RESEARCH) {
+      c.gap.agent(question.reason, { since, cohort: "email:import-gap" });
+    } else {
+      const [first, ...rest] = question.actions;
+      if (first)
+        c.gap.hold(question.reason, {
+          holdKind: "identity_ambiguity",
+          since,
+          actions: [first, ...rest],
+        });
+      else
+        c.gap.agent(
+          question.reason === PURCHASE_LINK_QUESTION_REASON
+            ? "Find the order evidence needed to offer a Purchase-link choice"
+            : "Find the evidence needed to identify who bought this order",
+          { since, cohort: "email:import-gap" },
+        );
+    }
+  }
+}
+
 export const emailState = defineReconciler<Input>({
   scope: "emailState",
   lane: "money",
@@ -350,14 +396,31 @@ export const emailState = defineReconciler<Input>({
     source.bindings,
     source.table(
       decision,
-      ["subject", "slot", "field", "kind", "value", "at"],
+      ["subject", "slot", "field", "kind", "value", "at", "actorKind"],
       [eventLinkDecisions],
     ),
     source.table(entityIdentity, ["kind", "deletedAt", "mergedIntoId"]),
-    source.table(ledgerParty, ["kind", "userId", "deletedAt"]),
+    source.table(ledgerParty, [
+      "kind",
+      "userId",
+      "deletedAt",
+      "name",
+      "shortcode",
+    ]),
+    source.table(user, ["email", "emailVerified"]),
+    source.table(vendor, [
+      "orderEmailSenders",
+      "orderEmailSenderPolicies",
+      "website",
+      "deletedAt",
+    ]),
     // `runId` names the Run whose state decides an import outcome.
     source.table(email, [
       "checksum",
+      "status",
+      "sender",
+      "shortcode",
+      "createdAt",
       "ledgerPartyId",
       "orderMailId",
       "runId",
@@ -394,14 +457,25 @@ export const emailState = defineReconciler<Input>({
     ]),
     source.table(
       vendorAccount,
-      ["ledgerPartyId", "deletedAt"],
+      [
+        "ledgerPartyId",
+        "deletedAt",
+        "vendorId",
+        "standingMailPurchaser",
+        "updatedAt",
+      ],
       [standingPurchasers],
     ),
     source.table(recordKey, recordKeyColumns),
-    source.table(orderMail, ["ledgerPartyId", "rawChecksum", "vendorId"]),
+    source.table(orderMail, [
+      "ledgerPartyId",
+      "rawChecksum",
+      "vendorId",
+      "content",
+    ]),
     source.table(
       runOperation,
-      ["kind", "result", "completedAt"],
+      ["kind", "result", "completedAt", "state"],
       [emailOutcomes],
     ),
     source.table(run, ["status", "purpose", "deletedAt"]),
@@ -608,7 +682,10 @@ export const emailState = defineReconciler<Input>({
     );
     // The search's candidate accounts are unknown before it runs.
     const suggestions = await reads.prepare(
-      [vendorAccount, entityIdentity],
+      [
+        { table: vendorAccount, columns: ["ledgerPartyId", "deletedAt"] },
+        entityIdentity,
+      ],
       async (database) => {
         const result = await repositoryQueries(database).execute<{
           emailId: string;
@@ -709,6 +786,35 @@ export const emailState = defineReconciler<Input>({
           sql`${scopedLinks.emailId}=ANY(${textArrayParam(keys)}::uuid[])`,
         ),
     );
+    const reasons = await reads.prepare([], (db) =>
+      readEmailImportQuestionReasons(db, { ids: keys }),
+    );
+    const importQuestions = new Map(
+      await Promise.all(
+        reasons.map(async ({ id, shortcode, reason }) => {
+          const actions =
+            reason === EMAIL_IMPORT_RESEARCH
+              ? []
+              : reason === PURCHASE_LINK_QUESTION_REASON
+                ? ((
+                    await reads
+                      .for(id)
+                      .prepare([], (db) =>
+                        purchaseLinkQuestionActions(db, [shortcode]),
+                      )
+                  ).get(shortcode) ?? [])
+                : ((
+                    await reads
+                      .for(id)
+                      .prepare(
+                        [ledgerParty, user, vendor, vendorAccount],
+                        (db) => purchaserQuestionActions(db, [shortcode]),
+                      )
+                  ).get(shortcode) ?? []);
+          return [id, { reason, actions }] as const;
+        }),
+      ),
+    );
     const at = new Date();
     return new Map(
       keys.map((key, index) => {
@@ -729,6 +835,7 @@ export const emailState = defineReconciler<Input>({
             links: links.filter((link) => link.emailId === key),
             suggestions: suggestions.filter((row) => row.emailId === key),
             snapshot: snapshot.get(key),
+            importQuestion: importQuestions.get(key),
             at,
             operations,
             runs: [...runs.values()],
@@ -946,6 +1053,7 @@ export const emailState = defineReconciler<Input>({
         "accepted order details or a reviewed Purchase link",
         sourceActor("the Email"),
       );
+    publishImportQuestion(input, row, outcome.outcome, c);
     const value = emailRelationshipResult.parse({
       facts,
       evidence: facts.map((fact) => ({

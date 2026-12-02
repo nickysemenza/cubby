@@ -59,7 +59,7 @@ import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { withErrorReporting } from "~/server/errors/report-error";
 import { reviewSuggestion } from "~/server/generic/suggestions/repo/review";
 import { systemPrincipal } from "~/server/http/authenticate";
-import { createKernel, defineModule } from "~/server/kernel/api";
+import { createKernel, defineModule, reconcileNow } from "~/server/kernel/api";
 import { runOnePass } from "~/server/kernel/pass";
 import { readPasses } from "~/server/kernel/pass.fixtures";
 import { createMcpServer } from "~/server/mcp/server";
@@ -211,6 +211,32 @@ describe("mail research admission", () => {
       name: "Synthetic receipt shop",
       website: "https://shop.example",
     });
+    const scopes = originals.map(({ emailId }) => ({
+      kind: "emailState",
+      key: emailId,
+    }));
+    const { productionKernel } = await import("~/server/kernel/kernel");
+    const { registry } = await productionKernel();
+    const { emailState } =
+      await import("~/server/domains/email/repo/email-state");
+    const { claimScopeBatch } = await import("~/server/kernel/claim");
+    const { runClaimedScopes } = await import("~/server/kernel/apply");
+    const { repositoryQueries } =
+      await import("~/server/db/repository-access.boundary");
+    const publishDirtiedEmails = async () => {
+      const claims = await claimScopeBatch(
+        repositoryQueries(ctx.db),
+        [emailState],
+        scopes.length,
+        scopes,
+      );
+      expect(claims.length).toBeGreaterThan(0);
+      await runClaimedScopes(ctx.db, registry, emailState, claims, {
+        releaseBaseline: false,
+        mode: "background",
+      });
+    };
+    await publishDirtiedEmails();
     const request = {
       principal: systemPrincipal({
         ...buildKernelContext(ctx.db, ctx.actor.userId),
@@ -228,7 +254,9 @@ describe("mail research admission", () => {
       return result.data;
     };
     const before = (await read()).items.filter(
-      (row) => row.reconciler === "email:import-gap",
+      (row) =>
+        row.reconciler === "emailState" &&
+        row.holdKind === "identity_ambiguity",
     );
     expect(before).toHaveLength(2);
     const group = before.find((row) => row.descendantCount === 2)!;
@@ -259,9 +287,12 @@ describe("mail research admission", () => {
         standingMailPurchaser: true,
       }),
     );
+    await publishDirtiedEmails();
     expect(
       (await read()).items.filter(
-        (row) => row.reconciler === "email:import-gap",
+        (row) =>
+          row.reconciler === "emailState" &&
+          row.holdKind === "identity_ambiguity",
       ),
     ).toMatchObject([
       { entity: "email", descendantCount: null, cluster: { count: 1 } },
@@ -670,12 +701,11 @@ describe("mail research admission", () => {
           .from(emailTable)
           .where(eq(emailTable.orderMailId, mail.id))
       )[0]?.runId;
-    const { readMemberWorkRecords } =
-      await import("~/server/domains/work/service/work-queue-read");
+    await reconcileNow(ctx.db, [{ kind: "emailState", key: mail.emailId }]);
+    const { needsYou } = await import("~/server/kernel/api");
     expect(
-      (await readMemberWorkRecords(ctx.db, party.id)).filter(
-        (row) => row.entity === "email",
-      ),
+      (await needsYou(ctx.db, { memberPartyId: party.id, entities: ["email"] }))
+        .items,
     ).toEqual([]);
     expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
     expect(await owner()).toBe(holder.row.id);

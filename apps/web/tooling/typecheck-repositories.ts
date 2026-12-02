@@ -219,6 +219,7 @@ export const repositoryOwners = [
   "src/server/domains/email/repo/email-purchase-associations.ts",
   "src/server/domains/email/repo/email-purchase-links.ts",
   "src/server/domains/email/repo/import-outcome.ts",
+  "src/server/domains/email/repo/import-question-policy.ts",
   "src/server/domains/email/repo/email-sql.ts",
   "src/server/domains/email/repo/email-link-decision.ts",
   "src/server/domains/expense/repo/line-role-classifier.ts",

@@ -124,7 +124,9 @@ export const kernelGapWorkSource = (
           'workClass', ${workClass}, 'holdKind', NULL, 'since', kernel_gap.since
         )`,
         },
-      ).from(sql`(${records}) kernel_gap`),
+      ).from(sql`(${records}) kernel_gap`)
+        .where(sql`NOT (kernel_gap."scopeKind" = 'emailState'
+          AND kernel_gap.gap->>'cohort' IS NOT DISTINCT FROM 'email:import-gap')`),
     };
   },
 });
