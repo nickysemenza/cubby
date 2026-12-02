@@ -7,6 +7,7 @@ import { popoverElevationClassName } from "~/ui/overlays/popover-elevation";
 import { Button } from "~/ui/primitives/button";
 import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import { CellSurfaceProvider } from "~/ui/data-table/cell-surface";
+import { Unfolded } from "~/ui/layout/disclosure";
 
 function Dialog({ ...props }: DialogPrimitive.Root.Props) {
   return <DialogPrimitive.Root data-slot="dialog" {...props} />;
@@ -64,6 +65,7 @@ function DialogContent({
   return (
     // Context crosses portals; a dialog opened from a table cell is not a cell.
     <CellSurfaceProvider value="inline">
+    <Unfolded value={false}>
     <DialogPortal>
       <DialogOverlay />
       <DialogPrimitive.Popup
@@ -95,6 +97,7 @@ function DialogContent({
         )}
       </DialogPrimitive.Popup>
     </DialogPortal>
+    </Unfolded>
     </CellSurfaceProvider>
   );
 }

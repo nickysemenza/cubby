@@ -145,7 +145,7 @@ function PhotoRunProgress({
                     : `${settled} of ${photos.length} photos settled`
           }
         />
-        <Disclosure summary="Processing details">
+        <Disclosure trace summary="Processing details">
           <PhotoRunCost run={run} />
           {imageWork.length ? (
             <div

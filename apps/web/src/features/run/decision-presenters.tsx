@@ -221,7 +221,7 @@ const genericPresenter = (family: SuggestionFamily): DecisionPresenter => ({
       <SidePanelSection title="What this means">
         <p className="text-xs">{statusFacet(row).description}</p>
       </SidePanelSection>
-      <Disclosure summary="Raw diagnostics">
+      <Disclosure trace summary="Raw diagnostics">
         <pre className="overflow-auto rounded-md bg-muted px-2 py-1.5 font-mono text-2xs/4 break-words whitespace-pre-wrap">
           {JSON.stringify(row.judgment, null, 2)}
         </pre>
@@ -488,7 +488,7 @@ function TransferEvidence({ row }: { row: RunDecision }) {
             );
           })}
         </ul>
-        <Disclosure summary="Raw diagnostics">
+        <Disclosure trace summary="Raw diagnostics">
           <pre className="rounded-md bg-muted px-2 py-1.5 font-mono text-2xs/4 break-words whitespace-pre-wrap">
             {JSON.stringify(
               {

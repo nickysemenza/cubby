@@ -1,7 +1,7 @@
 import { Collapsible } from "@base-ui/react/collapsible";
 import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
 import { cn } from "cn";
-import type { ReactNode } from "react";
+import { createContext, useContext, type ReactNode } from "react";
 
 /**
  * Open state for a disclosure. Children mount only while open; `keepMounted`
@@ -13,6 +13,28 @@ export interface DisclosureState {
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   keepMounted?: boolean;
+}
+
+/**
+ * A record sheet is a dossier: nothing on it folds. Inside `Unfolded`, every
+ * `Disclosure` but a trace (raw diagnostics, technical details, transcripts)
+ * prints its summary as a label above its open body. Overlays opened from the
+ * sheet (dialogs, popovers, sheets) reset it, so editors keep their folds.
+ */
+const UnfoldedContext = createContext(false);
+
+export function Unfolded({
+  value = true,
+  children,
+}: {
+  value?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <UnfoldedContext.Provider value={value}>
+      {children}
+    </UnfoldedContext.Provider>
+  );
 }
 
 /** Root shared with `Section`, whose heading row owns its own trigger layout. */
@@ -92,6 +114,7 @@ export function Disclosure({
   summary,
   meta,
   aside,
+  trace = false,
   className,
   children,
   ...state
@@ -99,27 +122,38 @@ export function Disclosure({
   summary: ReactNode;
   meta?: ReactNode;
   aside?: ReactNode;
+  /** Raw diagnostics, technical details or a transcript: it folds even on a record sheet. */
+  trace?: boolean;
   className?: string;
   children: ReactNode;
 }) {
+  const unfolded = useContext(UnfoldedContext) && !trace;
+  const summaryRow = (label: ReactNode) => (
+    <div
+      data-slot="disclosure-summary"
+      className="flex min-w-0 flex-wrap items-center gap-x-2 text-sm font-medium text-foreground"
+    >
+      {label}
+      {meta != null && (
+        <span className="font-mono text-xs font-normal text-muted-foreground tabular-nums">
+          {meta}
+        </span>
+      )}
+      {aside != null && (
+        <div className="ml-auto flex flex-wrap items-center gap-2">{aside}</div>
+      )}
+    </div>
+  );
+  if (unfolded)
+    return (
+      <div className={cn("min-w-0", className)}>
+        {summaryRow(<span className="min-w-0 break-words">{summary}</span>)}
+        <div className="pt-1">{children}</div>
+      </div>
+    );
   return (
     <DisclosureRoot state={state} className={cn("min-w-0", className)}>
-      <div
-        data-slot="disclosure-summary"
-        className="flex min-w-0 flex-wrap items-center gap-x-2 text-sm font-medium text-foreground"
-      >
-        <DisclosureTrigger>{summary}</DisclosureTrigger>
-        {meta != null && (
-          <span className="font-mono text-xs font-normal text-muted-foreground tabular-nums">
-            {meta}
-          </span>
-        )}
-        {aside != null && (
-          <div className="ml-auto flex flex-wrap items-center gap-2">
-            {aside}
-          </div>
-        )}
-      </div>
+      {summaryRow(<DisclosureTrigger>{summary}</DisclosureTrigger>)}
       <DisclosureBody keepMounted={state.keepMounted} className="pt-1 pl-4.5">
         {children}
       </DisclosureBody>

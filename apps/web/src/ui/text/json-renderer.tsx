@@ -29,6 +29,7 @@ function JsonNode({
   const noun = Array.isArray(value) ? "items" : "fields";
   return (
     <Disclosure
+      trace
       summary={`${name} · ${entries.length} ${noun}`}
       defaultOpen={expanded}
     >

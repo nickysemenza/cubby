@@ -429,7 +429,7 @@ const ACTION_TONE = {
 /**
  * One audit event, or a folded burst of updates, as one timeline line: the
  * record, what happened and which fields, who wrote it and how, then its time.
- * The full diff and provenance open beneath the line on request.
+ * The full diff prints beneath the line; the provenance trace opens on request.
  */
 export function AuditRecordRow({
   group,
@@ -457,17 +457,15 @@ export function AuditRecordRow({
     : entry.references;
   const changedCount = Object.keys(changes ?? {}).length;
   const shownCount = summary?.shown.length ?? 0;
-  const hasDetail = Boolean(
-    entry.provenance || (changes && changedCount > shownCount),
-  );
+  // Every changed field prints beneath the line; only the provenance trace,
+  // raw JSON, opens on request.
+  const moreChanges = changes && changedCount > shownCount ? changes : null;
   const identity = showEntityLink && entry.entityId;
   const actionLabel =
     folded && fields
       ? `${countLabel(group.length, "update")} · ${countLabel(fields.size, "field")}`
       : action.label;
-  const detailLabel = entry.provenance
-    ? "How Cubby changed this"
-    : "All changed fields";
+  const detailLabel = "How Cubby changed this";
   return (
     <RecordRow
       leading={
@@ -515,7 +513,7 @@ export function AuditRecordRow({
         </span>
       }
       actions={
-        hasDetail ? (
+        entry.provenance ? (
           <Button
             type="button"
             variant="ghost"
@@ -534,10 +532,10 @@ export function AuditRecordRow({
         ) : null
       }
       detail={
-        open && hasDetail ? (
+        moreChanges || (open && entry.provenance) ? (
           <Panel tone="muted">
-            {changes ? <ChangesList changes={changes} /> : null}
-            {entry.provenance ? (
+            {moreChanges ? <ChangesList changes={moreChanges} /> : null}
+            {open && entry.provenance ? (
               <pre className="min-w-0 text-xs break-all whitespace-pre-wrap">
                 {JSON.stringify(entry.provenance, null, 2)}
               </pre>

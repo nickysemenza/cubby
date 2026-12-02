@@ -7,6 +7,7 @@ import { popoverElevationClassName } from "~/ui/overlays/popover-elevation";
 import { Button } from "~/ui/primitives/button";
 import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import { CellSurfaceProvider } from "~/ui/data-table/cell-surface";
+import { Unfolded } from "~/ui/layout/disclosure";
 
 function Sheet({ ...props }: SheetPrimitive.Root.Props) {
   return <SheetPrimitive.Root data-slot="sheet" {...props} />;
@@ -43,6 +44,7 @@ function SheetContent({
 }) {
   return (
     <CellSurfaceProvider value="inline">
+    <Unfolded value={false}>
     <SheetPortal>
       <SheetOverlay />
       <SheetPrimitive.Popup
@@ -76,6 +78,7 @@ function SheetContent({
         )}
       </SheetPrimitive.Popup>
     </SheetPortal>
+    </Unfolded>
     </CellSurfaceProvider>
   );
 }

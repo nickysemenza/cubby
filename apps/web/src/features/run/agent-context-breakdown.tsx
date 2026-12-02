@@ -56,7 +56,7 @@ export function AgentContextPerCall({
       className="mt-3 border-t border-border pt-2"
       aria-label="Context per call"
     >
-      <Disclosure summary="Context per call">
+      <Disclosure trace summary="Context per call">
         <div>
           {topContributors.length ? (
             <p className="text-xs text-muted-foreground">

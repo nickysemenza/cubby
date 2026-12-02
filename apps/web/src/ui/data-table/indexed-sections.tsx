@@ -14,6 +14,8 @@ import { CellBar } from "~/ui/data-table/visuals/cell-visual";
 import { useHydrated } from "~/ui/hooks/use-hydrated";
 
 import "./record-workspace.css";
+import { Unfolded } from "~/ui/layout/disclosure";
+
 import {
   BandContext,
   SectionCountContext,
@@ -166,7 +168,7 @@ function useSectionReport(section: IndexedSection) {
       <SectionCountContext.Provider value={setCount}>
         <SectionTotalContext.Provider value={setTotal}>
           <SectionPathContext.Provider value={setPath}>
-            {node}
+            <Unfolded>{node}</Unfolded>
           </SectionPathContext.Provider>
         </SectionTotalContext.Provider>
       </SectionCountContext.Provider>

@@ -52,10 +52,13 @@ export function ConnectionRecordLink({
   );
 }
 
-/** The declared steps of a record's first route: "Purchases → Expenses". */
+/**
+ * The declared steps of a record's first route through an intermediate
+ * record: "Purchases → Expenses". A direct link has no route.
+ */
 export function connectionRoute(paths: ConnectedItem["paths"]) {
   const first = paths[0];
-  if (!first) return undefined;
+  if (!first || first.length <= 2) return undefined;
   const labels = [
     ...new Set(first.flatMap((node) => (node.via ? [node.via.label] : []))),
   ];

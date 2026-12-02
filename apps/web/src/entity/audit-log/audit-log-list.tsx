@@ -5,7 +5,7 @@ import { PulseIcon } from "@phosphor-icons/react/dist/csr/Pulse";
 import { WarningCircleIcon } from "@phosphor-icons/react/dist/csr/WarningCircle";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { uniqBy } from "es-toolkit";
-import { Fragment, type ReactNode, useMemo, useState } from "react";
+import { Fragment, type ReactNode, useMemo } from "react";
 
 import { cursorQueryOptions } from "~/integrations/tanstack-query/cursor-query-options";
 import { auditLog } from "~/integrations/tanstack-query/generated/domains/auditLog.gen";
@@ -86,7 +86,7 @@ function foldCubbyRuns(items: readonly TimelineItem[]): TimelineItem[] {
   return result;
 }
 
-/** `Cubby made N changes`, opening to the writes it stands for. */
+/** `Cubby made N changes`, heading the writes it stands for. */
 function CubbyChanges({
   groups,
   showEntityLink,
@@ -94,7 +94,6 @@ function CubbyChanges({
   groups: readonly AuditGroup[];
   showEntityLink: boolean;
 }) {
-  const [open, setOpen] = useState(false);
   const entries = groups.flat();
   const newest = formatInstant(entries[0]!.createdAt, "clock");
   const oldest = formatInstant(entries.at(-1)!.createdAt, "clock");
@@ -104,15 +103,10 @@ function CubbyChanges({
         data-testid="cubby-changes"
         leading={<RecordDot label="Cubby" spoken={false} />}
         primary={
-          <button
-            type="button"
-            aria-expanded={open}
-            className="rounded-sm text-start text-muted-foreground outline-none hover:text-foreground-strong focus-visible:ring-2 focus-visible:ring-ring"
-            onClick={() => setOpen((value) => !value)}
-          >
+          <span className="text-muted-foreground">
             Cubby made {formatCount(entries.length)}{" "}
             {entries.length === 1 ? "change" : "changes"}
-          </button>
+          </span>
         }
         trailing={
           <span className="font-mono text-xs text-muted-foreground tabular-nums">
@@ -120,15 +114,13 @@ function CubbyChanges({
           </span>
         }
       />
-      {open
-        ? groups.map((group) => (
-            <AuditRecordRow
-              key={group[0]!.entryKey}
-              group={group}
-              showEntityLink={showEntityLink}
-            />
-          ))
-        : null}
+      {groups.map((group) => (
+        <AuditRecordRow
+          key={group[0]!.entryKey}
+          group={group}
+          showEntityLink={showEntityLink}
+        />
+      ))}
     </>
   );
 }
