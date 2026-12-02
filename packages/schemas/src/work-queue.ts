@@ -330,75 +330,93 @@ export type WorkQueueView = NonNullable<
   z.output<typeof workQueueInput>["view"]
 >;
 
-/** Queue sections count actionable work, independently of entity lists. */
-const workQueueGroupSummarySchema = z
-  .object({
-    key: z.string().min(1),
-    label: z.string().min(1),
-    count: z.number().int().positive(),
-    /** The section's declared group actions (a reason group's bulk fixes). */
-    actions: z.array(workAction),
+export const workCauseKey = z.string().min(1).max(512);
+export const workCauseOrder = z.enum(["valuable", "oldest"]);
+const workCausePartialReason = z.enum([
+  "time_budget",
+  "statement_budget",
+  "incomplete_sources",
+]);
+export const workCause = z.object({
+  key: workCauseKey,
+  source: z.string(),
+  reconciler: gapCause.shape.reconciler.nullable(),
+  gapKind: gapCause.shape.gapKind.nullable(),
+  workClass: gapCause.shape.workClass,
+  label: z.string(),
+  count: z.number().int().nonnegative().nullable(),
+  partialReason: workCausePartialReason.optional(),
+});
+
+export const workCauseQueueInput = workQueueInput
+  .omit({
+    pageIndex: true,
+    pageSize: true,
+    sort: true,
+    group: true,
   })
-  .meta({ id: "WorkQueueGroupSummary" });
+  .extend({
+    cause: workCauseKey.optional(),
+    order: workCauseOrder.default("valuable"),
+    limit: z.number().int().min(1).max(100).default(25),
+    cursor: z.string().max(2048).optional(),
+  });
 
 const count = z.number().int().nonnegative();
-
-/** Each work item counts once per reason; Type margins count it only once. */
-const workQueueSummarySchema = z.object({
-  cells: z.array(
-    z.object({
-      reason: z.string().min(1),
-      entity: z.enum(shortcodeEntities).nullable(),
-      count,
-      /** The earliest record day among the cell's items (each record's own
-       * calendar day); null when none has one. */
-      oldest: plainDate.nullable(),
-    }),
-  ),
-  types: z.array(
-    z.object({ entity: z.enum(shortcodeEntities).nullable(), count }),
-  ),
+const workInputCoverage = z.object({
+  /** Projects still awaiting publication. */
+  incompleteProjectIds: z.array(projectShortcode).optional(),
+  /** Missing or stale diagnostic publications. */
+  incompleteDiagnosticSources: z
+    .array(incompleteWorkDiagnosticSource)
+    .max(64)
+    .optional(),
+  /** Incomplete inputs; null count means a global warning of unknown extent. */
+  incompleteSources: z
+    .array(
+      z.object({
+        source: z.string().min(1),
+        label: z.string().min(1),
+        count: count.nullable(),
+        message: z.string().min(1),
+      }),
+    )
+    .optional(),
 });
 
 export const workQueueOutSchema = z.object({
   items: z.array(workQueueRowSchema),
-  meta: z.object({
-    pageIndex: count,
-    pageSize: count,
-    summary: workQueueSummarySchema.optional(),
-    /** Projects still awaiting publication. */
-    incompleteProjectIds: z.array(projectShortcode).optional(),
-    /** Missing or stale diagnostic publications. */
-    incompleteDiagnosticSources: z
-      .array(incompleteWorkDiagnosticSource)
-      .max(64)
-      .optional(),
-    /** Incomplete inputs; null count means a global warning of unknown extent. */
-    incompleteSources: z
-      .array(
-        z.object({
-          source: z.string().min(1),
-          label: z.string().min(1),
-          count: count.nullable(),
-          message: z.string().min(1),
-        }),
-      )
-      .optional(),
-    /** Present when every source answered. */
-    totalCount: count.optional(),
-    hasNextPage: z.boolean(),
-    viewCounts: z.record(z.string(), count),
-    /** The grouped read's sections of the whole filtered set, in page order. */
-    groups: z.array(workQueueGroupSummarySchema).optional(),
-    /** Every composed source's declared reasons, for the Reason filter. */
-    reasons: z.array(reasonOption),
-  }),
+  meta: workInputCoverage,
 });
 
 /** One record's rows of the same projection, for its detail strip. */
 export const workQueueRecordInput = z.object({
   id: anyShortcodeSchema(nonEmptyTuple([...shortcodeEntities])),
 });
+
+export const workCauseReadStatus = z.object({
+  partialReason: z.enum(["time_budget", "incomplete_sources"]).optional(),
+  coverage: workInputCoverage,
+  totalCount: count
+    .optional()
+    .describe("Sum of overlapping cause counts. Omitted on partial reads."),
+});
+
+export const workCauseQueueOutput = workCauseReadStatus.extend({
+  causes: z.array(
+    workCause.extend({
+      types: z.array(
+        z.object({ entity: z.enum(shortcodeEntities).nullable(), count }),
+      ),
+      actions: z.array(workAction),
+    }),
+  ),
+  items: z.array(workQueueRowSchema),
+  nextCursor: z.string().nullable(),
+  reasons: z.array(reasonOption),
+});
+export type WorkCauseQueueInput = z.input<typeof workCauseQueueInput>;
+export type WorkCauseQueueOutput = z.infer<typeof workCauseQueueOutput>;
 
 export type WorkQueueRow = z.infer<typeof workQueueRowSchema>;
 export type WorkQueueGap = z.infer<typeof workQueueGapSchema>;

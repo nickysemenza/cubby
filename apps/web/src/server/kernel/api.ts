@@ -5,15 +5,20 @@
  */
 import type { ActorContext } from "@cubby/schemas/context";
 import type { MachineryCapability } from "@cubby/schemas/kernel/capability";
-import type { Machinery } from "@cubby/schemas/kernel/machinery";
+import { askState, type Machinery } from "@cubby/schemas/kernel/machinery";
+import { kernelGapKind } from "@cubby/schemas/kernel/stage";
 import type { NeedsYouPage, RunWork } from "@cubby/schemas/kernel/work";
+import { sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
+import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
+import { openScopeWorkWhere } from "~/server/db/kernel-schema";
 import {
   repositoryQueries,
   type RepositoryQueryInput,
 } from "~/server/db/repository-access.boundary";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 
 import type { AskWaiters } from "./ask";
 import { cancelClaimable } from "./claim";
@@ -147,17 +152,47 @@ export { createKernel, type Kernel } from "./kernel";
 export async function scopeGapRecords(
   db: Database,
   memberPartyId: string | null,
+  selectedCause?: { reconciler?: string; gapKind?: string; workClass?: string },
 ): Promise<import("drizzle-orm").SQL> {
   const { scopeGapRecordsSql } = await import("./work");
   const { registry } = await productionKernel();
+  const feature = selectedCause?.reconciler;
+  const retries =
+    !feature || registry.asks.has(feature)
+      ? (
+          await (
+            await import("./ask-gap")
+          ).readAskRetryWork(db, registry, memberPartyId)
+        ).other
+      : [];
   return scopeGapRecordsSql(registry, {
     excludePublishedQuality: true,
-    supplementalAsks: (
-      await (
-        await import("./ask-gap")
-      ).readAskRetryWork(db, registry, memberPartyId)
-    ).other,
+    selectedCause,
+    supplementalAsks: feature
+      ? retries.filter((row) => row.reconciler === feature)
+      : retries,
   });
+}
+
+/** Discover candidate kinds only. The cause read applies current record and member fences. */
+export async function listWorkCauseKeys(db: Database) {
+  const { rows } = await repositoryQueries(db).execute<{
+    reconciler: string;
+    gapKind: string;
+  }>(sql`
+    SELECT DISTINCT s."scopeKind" AS reconciler, idea->>'kind' AS "gapKind"
+    FROM "ScopeState" s CROSS JOIN LATERAL jsonb_array_elements(s.gaps) idea
+    WHERE ${openScopeWorkWhere(sql`s.gaps`, sql`s."mergedIntoKey"`)}
+      AND NOT (s."scopeKind" = 'quality' AND s.rules IS NOT DISTINCT FROM 'derived-work')
+      AND NOT (s."scopeKind" = 'emailState' AND idea->>'cohort' IS NOT DISTINCT FROM 'email:import-gap')
+    UNION
+    SELECT DISTINCT feature, ${kernelGapKind.enum.answer}::text FROM "Ask"
+    WHERE state = ${sqlEnumConstant(askState, askState.enum.unknown)} AND "cancelledAt" IS NULL
+    ORDER BY 1, 2
+  `);
+  return z
+    .array(z.object({ reconciler: z.string(), gapKind: kernelGapKind }))
+    .parse(rows);
 }
 
 export async function askRetryBatches(

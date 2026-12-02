@@ -1,23 +1,17 @@
 import { buildEntity } from "#web/tooling/factories/build.ts";
 import { ingredientShortcode } from "@cubby/schemas/identifiers";
-import { workQueueOutSchema } from "@cubby/schemas/work-queue";
-import type { Response } from "@playwright/test";
+import { workCauseQueueOutput } from "@cubby/schemas/work-queue";
 import { z } from "zod";
 
 import { entityApi } from "./support/entity-api";
 import { gotoAuthenticatedPage } from "./support/e2e-helpers";
 import { expect, test } from "./support/e2e-test";
-import {
-  type DispatchedOperation,
-  dispatchesOperation,
-  operationResult,
-} from "./support/dispatch-wire";
+import { dispatchesOperation, operationResult } from "./support/dispatch-wire";
 
 const createdIdentity = z.object({ item: z.object({ id: z.string() }) });
-/** A records page filtered by Reason, as a summary or pivot drill requests it. */
-const drilledPage = z.object({
-  pageSize: z.number().positive(),
-  reason: z.array(z.string()).nonempty(),
+const causePage = z.object({
+  cause: z.string().min(1),
+  limit: z.number().positive(),
 });
 
 test("understand maintenance, preview a manual recipe repair, and verify its stored outcome", async ({
@@ -91,33 +85,14 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
     fullPage: true,
   });
 
-  // The household summary discloses unpublished sources. Use a live Problem
-  // to exercise a complete count, its Records, and the matching Pivot cell.
   await workPages.getByRole("link", { name: "Queue" }).click();
   await expect(
-    page.getByText(
-      "Open Records to browse available work while totals are unavailable.",
-    ),
+    page.getByRole("button", { name: "Load more causes" }),
   ).toBeVisible();
 
-  // Overview counts open the same full population in Records, then the
-  // shared pivot narrows it by Type without dropping the Reason predicate.
-  // Every reason's band reads its records in place as the Summary loads.
-  const reasonReads: Response[] = [];
-  const collectReasonRead = (response: Response) => {
-    if (
-      dispatchesOperation(
-        response.request(),
-        "workQueue.queue",
-        ({ input }) => drilledPage.safeParse(input).success,
-      )
-    )
-      reasonReads.push(response);
-  };
-  page.on("response", collectReasonRead);
   await gotoAuthenticatedPage(page, "/work/queue?reason=overdueTasks");
   const summary = page
-    .locator('[data-detail-section][id^="work-reason-"]')
+    .locator('[data-detail-section][id^="work-cause-"]')
     .first();
   await expect(summary).toBeVisible();
   await page.screenshot({
@@ -130,45 +105,26 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
       "",
     ),
   );
-  // The band's own read covers its reason's full population.
-  const bandId = await summary.getAttribute("id");
-  const readsBand = ({ input }: DispatchedOperation) => {
-    const parsed = drilledPage.safeParse(input);
-    return (
-      parsed.success &&
-      `work-reason-${(parsed.data.reason[0] ?? "").replaceAll(/[^\w-]/gu, "-")}` ===
-        bandId
-    );
-  };
-  await expect
-    .poll(() =>
-      reasonReads.some((response) =>
-        dispatchesOperation(response.request(), "workQueue.queue", readsBand),
-      ),
-    )
-    .toBe(true);
-  page.off("response", collectReasonRead);
-  const bandRead = reasonReads.find((response) =>
-    dispatchesOperation(response.request(), "workQueue.queue", readsBand),
+  const selected = page.waitForResponse((response) =>
+    dispatchesOperation(
+      response.request(),
+      "workQueue.queue",
+      ({ input }) => causePage.safeParse(input).success,
+    ),
   );
-  if (!bandRead) throw new Error(`No records read for ${bandId}`);
+  await summary.getByRole("button", { name: "Open in Records" }).click();
   expect(
     (
       await operationResult(
-        bandRead,
+        await selected,
         "workQueue.queue",
-        workQueueOutSchema,
-        readsBand,
+        workCauseQueueOutput,
       )
-    ).meta.totalCount,
-  ).toBe(expectedCount);
-  // Open in Records shows the same reason as a table.
-  await summary.getByRole("button", { name: "Open in Records" }).click();
+    ).items,
+  ).toHaveLength(expectedCount);
   await expect(page).toHaveURL(/layout=table/);
-  await expect
-    .poll(() => new URL(page.url()).searchParams.get("reason"))
-    .toBeTruthy();
-  const reason = new URL(page.url()).searchParams.get("reason");
+  const cause = new URL(page.url()).searchParams.get("cause");
+  expect(cause).toEqual(expect.any(String));
   await page.getByRole("button", { name: "Summary", exact: true }).click();
   await expect(summary).toBeVisible();
   await page.getByRole("button", { name: "Pivot", exact: true }).click();
@@ -191,7 +147,7 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
       response.request(),
       "workQueue.queue",
       ({ input }) =>
-        drilledPage
+        causePage
           .extend({ entity: z.array(z.string()).nonempty() })
           .safeParse(input).success,
     ),
@@ -202,15 +158,15 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
       await operationResult(
         await pivotDrilled,
         "workQueue.queue",
-        workQueueOutSchema,
+        workCauseQueueOutput,
       )
-    ).meta.totalCount,
-  ).toBe(expectedCellCount);
+    ).items,
+  ).toHaveLength(expectedCellCount);
   await expect(page).toHaveURL(/layout=table/);
   await expect
     .poll(() => new URL(page.url()).searchParams.get("entity"))
     .toBeTruthy();
-  expect(new URL(page.url()).searchParams.get("reason")).toBe(reason);
+  expect(new URL(page.url()).searchParams.get("cause")).toBe(cause);
   await page.reload();
   await expect(
     page

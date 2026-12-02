@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import {
   dataCheck,
   type DataQuality,
@@ -6,19 +8,23 @@ import {
 } from "@cubby/schemas/data-quality";
 import { entityRefKey } from "@cubby/schemas/entity";
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
-import { entitySummary } from "@cubby/schemas/entity-summary";
-import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
 import type { LedgerPartyId } from "@cubby/schemas/identifiers";
+import { gapWorkClass } from "@cubby/schemas/kernel/stage";
 import { ledgerPartyKind } from "@cubby/schemas/ledger-party";
 import { oneOrManyValues } from "@cubby/schemas/pagination";
 import type { ProjectAttentionReport } from "@cubby/schemas/project";
 import type { IncompleteWorkDiagnosticSource } from "@cubby/schemas/work-diagnostic-facts";
 import {
+  workCause,
+  workCauseQueueInput,
+  workCauseQueueOutput,
   workExecutor,
   workQueueGapViews,
   workQueueInput,
   workQueueList,
   workQueueOutSchema,
+  type WorkCauseQueueInput,
+  type WorkCauseQueueOutput,
   type WorkQueueGap,
   type WorkQueueInput,
   type WorkQueueOut,
@@ -33,12 +39,16 @@ import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { ilikeContains, notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam } from "~/server/db/helpers/query";
+import {
+  remainingWorkReadMs,
+  withWorkCauseBudget,
+  workStatementsLeft,
+} from "~/server/db/work-read-budget";
 import { resolvePublicEntityDisplayImageLists } from "~/server/entity-kernel/repo/entity-display-image";
 import {
   loadDataQualities,
   loadPageDataQualities,
 } from "~/server/generic/data-quality/repo/hydrate";
-import { readSnapshotState } from "~/server/generic/derived/repo/snapshot-state";
 import {
   compileDeclaredFilters,
   type DeclaredFilterSet,
@@ -48,7 +58,8 @@ import {
   type ListFilterValues,
 } from "~/server/generic/list/repo/field-compiler";
 import { resolveLiveShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { isoText } from "~/server/kernel/sql-time";
+import { workReadFailure } from "~/server/generic/work-queue/repo/work-read";
+import { jsonCursor } from "~/server/lib/json-cursor";
 
 import {
   emptyWorkCandidates,
@@ -74,12 +85,10 @@ export interface WorkQueueComposition {
 }
 
 interface WorkQueueRead {
-  readonly input: WorkQueueInput;
   /** The signed-in member, for the member-only fence. */
   readonly memberPartyId: LedgerPartyId | null;
   /** Agents see shared work and work routed only to their member. */
   readonly memberOnly: boolean;
-  readonly record?: WorkScope["record"];
 }
 
 type RecordRead = {
@@ -89,20 +98,6 @@ type RecordRead = {
 };
 
 const workQueueRowFields = workQueueOutSchema.shape.items.element.shape;
-const memberWorkRecords = z
-  .object({
-    entity: workQueueRowFields.entity.unwrap(),
-    id: workQueueRowFields.id.unwrap(),
-    reason: workQueueRowFields.reason,
-    family: workQueueRowFields.family,
-    source: z.string(),
-    since: z.iso.datetime().nullable(),
-  })
-  .array();
-type MemberWorkRecord = Omit<
-  z.output<typeof memberWorkRecords>[number],
-  "family" | "source"
->;
 type WorkQualityRow = Pick<WorkQueueRow, "entity" | "id" | "family" | "reason">;
 type SetRowQuality<Row> = (
   row: Row,
@@ -133,7 +128,16 @@ const filterPredicate = (values: ListFilterValues): SQL | undefined =>
 /** Prunes a source the request's filters would drop entirely. */
 const admits = (
   source: WorkSource,
-  input: z.output<typeof workQueueInput>,
+  input: Pick<
+    z.output<typeof workQueueInput>,
+    | "family"
+    | "familyExclude"
+    | "executor"
+    | "executorExclude"
+    | "entity"
+    | "entityExclude"
+    | "entityPresence"
+  >,
   scope: WorkScope,
 ): boolean => {
   const pick = (
@@ -184,17 +188,6 @@ async function boundedAll<T, R>(
     );
   return results;
 }
-
-const optionLabel = (
-  value: SQL,
-  options: readonly { value: string; label: string }[],
-): SQL =>
-  options.length
-    ? sql`CASE ${value} ${sql.join(
-        options.map(({ value: key, label }) => sql`WHEN ${key} THEN ${label}`),
-        sql` `,
-      )} END`
-    : sql`NULL::text`;
 
 /** Every admitted source's candidates as one `work`-shaped union, plus its CTEs. */
 async function candidateUnion(
@@ -278,385 +271,48 @@ const routedWork = sql`SELECT work.*, routing.owner_codes,
           ELSE ARRAY[]::text[] END AS owner_codes
       ) routing`;
 
-async function queryWorkQueue(
+/** The record ledger reads only this record's declared sources. */
+async function queryRecordWork(
   db: Database,
   composition: WorkQueueComposition,
-  read: WorkQueueRead,
-): Promise<WorkQueueOut>;
-async function queryWorkQueue(
-  db: Database,
-  composition: WorkQueueComposition,
-  read: WorkQueueRead,
-  projection: "member-records",
-): Promise<MemberWorkRecord[]>;
-async function queryWorkQueue(
-  db: Database,
-  composition: WorkQueueComposition,
-  read: WorkQueueRead,
-  projection?: "member-records",
-) {
-  const input = workQueueInput.parse(read.input);
-  const scope: WorkScope = {
-    record: read.record,
-    view: input.view,
-    memberPartyId: read.memberPartyId,
-    entityFilter: and(
-      ...compileDeclaredFilters(
-        {
-          ...filterSet,
-          descriptors: filterSet.descriptors.filter(
-            (descriptor) => descriptor.columnId === "entity",
-          ),
-        },
-        listFilterValues.parse(input),
-      ),
-    ),
-    reasons: oneOrManyValues(input.reason),
-    reasonExclude: oneOrManyValues(input.reasonExclude),
-  };
-  const showsOptionalProblems =
-    !input.executor &&
-    (input.view === "problems" ||
-      (!input.view &&
-        (oneOrManyValues(input.family)?.includes("problem") ?? false)));
-  const admitted = composition.sources.filter(
-    (source) =>
-      (!source.onlyInProblems || (!read.record && projection === undefined)) &&
-      admits(source, input, scope),
+  record: RecordRead,
+  read: Pick<WorkQueueRead, "memberPartyId" | "memberOnly">,
+): Promise<WorkQueueOut> {
+  const scope: WorkScope = { record, memberPartyId: read.memberPartyId };
+  const sources = composition.sources.filter(
+    (source) => !source.onlyInProblems && admits(source, {}, scope),
   );
-  const optionalProblemIds = admitted
-    .filter((source) => source.onlyInProblems)
-    .map((source) => source.id);
-  const actionableOnly = optionalProblemIds.length
-    ? sql`source <> ALL(${textArrayParam(optionalProblemIds)})`
-    : undefined;
-  const { prepared, withCtes, routed } = await candidateUnion(
-    db,
-    admitted,
-    scope,
-    projection === undefined,
-  ).then((live) => ({
-    ...live,
-    routed: sql`WITH work AS NOT MATERIALIZED (${live.union}) ${routedWork}`,
-  }));
-
-  const reasons = [
-    ...new Map(
-      composition.sources
-        .filter((source) => showsOptionalProblems || !source.onlyInProblems)
-        .flatMap((source) => source.reasons)
-        .map((reason) => [reason.key, reason] as const),
-    ).values(),
-  ].map(({ key, label }) => ({ value: key, label }));
-
+  const candidates = await candidateUnion(db, sources, scope, true);
   const memberFence = read.memberOnly
-    ? sql`(shared OR ((${resolvedOwners}) AND NOT EXISTS (
-        SELECT 1 FROM unnest(owners) owner WHERE owner IS DISTINCT FROM ${read.memberPartyId}::uuid)))`
+    ? sql`(shared OR ((exclusive_owner IS NULL OR exclusive_owner = ${read.memberPartyId}::uuid) AND ${resolvedOwners} AND NOT EXISTS (
+    SELECT FROM unnest(owners) owner WHERE owner IS DISTINCT FROM ${read.memberPartyId}::uuid)))`
     : undefined;
-  const ownerCodes = oneOrManyValues(input.owner);
-  // Presence widens Owner inclusion with OR; only plain inclusion can narrow.
-  const ownerAdmission = and(
-    ownerCodes?.length && input.ownerPresence === undefined
-      ? sql`(shared OR exclusive_owner IS NULL OR exclusive_owner = ANY(ARRAY(
-          SELECT member.id FROM members member
-          WHERE member.shortcode = ANY(${textArrayParam(ownerCodes)}))))`
-      : undefined,
-    read.memberOnly && read.memberPartyId !== null
-      ? sql`(shared OR exclusive_owner IS NULL OR exclusive_owner = ${read.memberPartyId}::uuid)`
-      : undefined,
-  );
-  const search = input.query
-    ? sql`concat_ws(' ', name, reason, id) ILIKE ${ilikeContains(input.query)}`
-    : undefined;
-  const { view: _view, ...requested } = input;
-  const deferrals = composition.deferrals;
-  const population = and(
-    ...deferrals.map((deferral) => sql`NOT (${deferral})`),
-    ownerAdmission,
+  const admitted = and(
     memberFence,
-    search,
-    filterPredicate(requested),
+    ...composition.deferrals.map((deferral) => sql`NOT (${deferral})`),
   );
-  // Missing inputs cannot establish positive or negative reason membership.
-  // Source pruning still applies; routing, record facts and search remain fenced.
-  const {
-    reason: _reason,
-    reasonExclude: _reasonExclude,
-    ...inputFilters
-  } = requested;
-  const incompletePopulation = and(
-    ...deferrals.map((deferral) => sql`NOT (${deferral})`),
-    ownerAdmission,
-    memberFence,
-    search,
-    filterPredicate(inputFilters),
-  );
-  const viewPredicates = Object.fromEntries(
-    workQueueList.views.map((view) => [
-      view.key,
-      and(
-        filterPredicate(view.filters),
-        view.key === "problems" ? undefined : actionableOnly,
-      ) ?? sql`true`,
-    ]),
-  );
-  const selectedView = and(
-    input.view ? viewPredicates[input.view] : undefined,
-    showsOptionalProblems ? undefined : actionableOnly,
-  );
-  const coverage = prepared.flatMap((candidate) =>
-    candidate.inputCoverage
-      ? [
-          sql`
-    SELECT source, NULL::int AS count, message FROM (
-      SELECT ${candidate.declaration.id}::text AS source,
-        ${candidate.declaration.family}::text AS family,
-        ${candidate.declaration.executor}::text AS executor, observed.message
-      FROM (${candidate.inputCoverage}) observed
-    ) work ${selectedView ? sql`WHERE ${selectedView}` : sql``}`,
-        ]
-      : [],
-  );
-  const coverageUnion = coverage.length
-    ? sql.join(coverage, sql` UNION ALL `)
-    : sql`SELECT NULL::text AS source, NULL::int AS count, NULL::text AS message WHERE false`;
-
-  const sortExpressions = {
-    executor: sql`array_position(ARRAY[${sql.join(
-      workExecutor.options.map((value) => sql`${value}`),
-      sql`, `,
-    )}]::text[], executor)`,
-    entity: sql`coalesce(${optionLabel(
-      column("entity"),
-      Object.entries(entitySummary).map(([value, summary]) => ({
-        value,
-        label: summary.singular,
-      })),
-    )}, 'Problem')`,
-    ...Object.fromEntries(
-      workQueueList.sorts.flatMap((sort) =>
-        sort.key === "executor" || sort.key === "entity"
-          ? []
-          : [[sort.key, sql`${column(sort.column ?? sort.key)}`]],
-      ),
-    ),
-  };
-  const choice = input.group
-    ? workQueueList.grouping.find((group) => group.key === input.group)
-    : undefined;
-  const section =
-    choice?.value?.kind === "column"
-      ? {
-          key: sql`${column(choice.value.column)}`,
-          label:
-            choice.key === "reason"
-              ? optionLabel(column(choice.value.column), reasons)
-              : choice.key === "owner"
-                ? sql`owner_label`
-                : optionLabel(
-                    column(choice.value.column),
-                    choice.value.options ?? [],
-                  ),
-        }
-      : undefined;
-  const sectionLabel =
-    section && sql`coalesce(nullif(${section.label}, ''), ${section.key})`;
-  // Every sort places nulls last in both directions; name and key break ties.
-  const orderBy = sql.join(
-    [
-      ...(section
-        ? [
-            sql`(${section.key}) IS NULL ASC`,
-            sql`${sectionLabel} ASC`,
-            sql`${section.key} ASC`,
-          ]
-        : []),
-      ...workQueueList
-        .sortsOf(input.sort, input.view)
-        .map(
-          (sort) =>
-            sql`${Object.entries(sortExpressions).find(([key]) => key === sort.orderBy)?.[1] ?? sql`name`} ${sort.direction === "desc" ? sql`DESC` : sql`ASC`} NULLS LAST`,
-        ),
-      sql`name ASC`,
-      sql`key ASC`,
-    ],
-    sql`, `,
-  );
-
-  // Share source routing between known work and incomplete inputs. Inlining
-  // routing into both consumers duplicates the candidate plan.
-  // Counts and paging share the materialized filtered population below.
-  // Under an any-of Reason filter, summarize only the selected reason keys:
-  // drilling into another membership would otherwise widen that population.
-  const materialization =
-    projection === "member-records" ? sql`NOT MATERIALIZED` : sql`MATERIALIZED`;
-  const populationCtes = sql`
-    WITH
-    ${withCtes}
-    ${membersCte},
-    routed AS ${materialization} (
-      SELECT work.*, reason_keys[1] AS primary_reason FROM (${routed}) work
-    ),
-    filtered AS ${materialization} (
-      SELECT * FROM routed work WHERE NOT input_incomplete
-      ${population ? sql`AND (${population})` : sql``}
-    )`;
-  const eligible = sql`SELECT * FROM filtered ${selectedView ? sql`WHERE ${selectedView}` : sql``}`;
-
-  const sourceById = new Map(
-    composition.sources.map((source) => [source.id, source]),
-  );
-
-  if (projection === "member-records") {
-    const rows = await getDb(db).execute(
-      sql`${populationCtes}
-        SELECT records.*,
-          coalesce(records.cause->>'since', ${isoText(sql`observed.at`)}) AS since
-        FROM (${eligible}) records
-        LEFT JOIN LATERAL (
-          SELECT e."createdAt" AS at
-          FROM "Entity" e
-          WHERE e.shortcode = records.id AND e.kind = records.entity
-        ) observed ON true
-        WHERE records.entity IS NOT NULL AND records.id IS NOT NULL
-        ORDER BY ${orderBy}`,
-      "objects",
-    );
-    const distinct = new Map<
-      string,
-      z.output<typeof memberWorkRecords>[number]
-    >();
-    for (const record of memberWorkRecords.parse(rows)) {
-      const key = entityRefKey(record.entity, record.id);
-      if (!distinct.has(key)) distinct.set(key, record);
-    }
-    const records = [...distinct.values()];
-    await stateRowQualities(
-      db,
-      records.filter(
-        (row) => rowGapView(row) && !sourceById.get(row.source)?.preserveReason,
-      ),
-    );
-    return records.map(({ entity, id, reason, since }) => ({
-      entity,
-      id,
-      reason,
-      since,
-    }));
-  }
-
-  const result = await getDb(db).execute(
-    sql`${populationCtes},
-    incomplete AS (
-      SELECT * FROM routed work WHERE input_incomplete
-      ${incompletePopulation ? sql`AND (${incompletePopulation})` : sql``}
-      ${selectedView ? sql`AND (${selectedView})` : sql``}
-    ),
-    eligible AS (${eligible}),
-    page AS (
-      SELECT *, row_number() OVER (ORDER BY ${orderBy}) AS position
-      FROM eligible ORDER BY ${orderBy}
-      LIMIT ${input.pageSize} OFFSET ${input.pageIndex * input.pageSize}
-    )
-    SELECT
-      (SELECT count(*)::int FROM eligible) AS total,
-      ${
-        input.pageSize === 0
-          ? sql`jsonb_build_object(
-        'cells', coalesce((SELECT jsonb_agg(to_jsonb(cells) ORDER BY reason, entity) FROM (
-          SELECT reasons.reason, entity, count(DISTINCT key)::int AS count, min(date) AS oldest
-          FROM eligible CROSS JOIN LATERAL unnest(reason_keys) AS reasons(reason)
-          ${
-            scope.reasons?.length
-              ? sql`WHERE reasons.reason = ANY(${textArrayParam(scope.reasons)})`
-              : sql``
-          }
-          GROUP BY reasons.reason, entity
-        ) cells), '[]'::jsonb),
-        'types', coalesce((SELECT jsonb_agg(to_jsonb(types) ORDER BY entity) FROM (
-          SELECT entity, count(*)::int AS count FROM eligible GROUP BY entity
-        ) types), '[]'::jsonb)
-      )`
-          : sql`NULL::jsonb`
-      } AS summary,
-      coalesce((SELECT jsonb_agg(to_jsonb(missing) ORDER BY source) FROM (
-        SELECT source, count(DISTINCT key)::int AS count, NULL::text AS message FROM incomplete GROUP BY source
-        UNION ALL ${coverageUnion}
-      ) missing), '[]'::jsonb) AS "incompleteSources",
-      (SELECT jsonb_build_object('all', count(*) ${actionableOnly ? sql`FILTER (WHERE ${actionableOnly})` : sql``}::int, ${sql.join(
-        Object.entries(viewPredicates).flatMap(([view, predicate]) => [
-          sql`${view}::text`,
-          sql`count(*) FILTER (WHERE ${predicate})::int`,
-        ]),
-        sql`, `,
-      )}) FROM filtered) AS "viewCounts",
-      ${
-        section
-          ? sql`(SELECT coalesce(jsonb_agg(to_jsonb(sections) ORDER BY sections.key = ${FILTER_NONE}, sections.label, sections.key), '[]'::jsonb) FROM (
-              SELECT coalesce(section, ${FILTER_NONE}::text) AS key,
-                coalesce(label, ${choice?.noValueLabel ?? "None"}::text) AS label, count(*)::int AS count
-              FROM (SELECT ${section.key} AS section, ${sectionLabel} AS label FROM eligible) sectioned
-              GROUP BY section, label
-            ) sections)`
-          : sql`NULL::jsonb`
-      } AS groups,
-      coalesce((SELECT jsonb_agg(jsonb_build_object(
-        'source', source, 'entity', entity, 'id', id, 'name', name, 'key', key,
-        'family', family, 'executor', executor, 'reason', reason, 'reasonKeys', reason_keys,
-        'owners', coalesce((SELECT jsonb_agg(jsonb_build_object('id', member.shortcode, 'name', member.name)
-          ORDER BY member.name, member.shortcode) FROM members member WHERE member.shortcode = ANY(page.owner_codes)), '[]'::jsonb),
-        'shared', shared, 'amount', amount, 'date', date, 'cause', cause
-      ) ORDER BY position) FROM page), '[]'::jsonb) AS items
-  `,
+  const rows = await getDb(db).execute(
+    sql`
+    WITH ${candidates.withCtes} ${membersCte}, work AS NOT MATERIALIZED (${candidates.union}),
+    records AS (${routedWork})
+    SELECT source, key, entity, id, name, family, executor, reason, reason_keys AS "reasonKeys",
+      shared, amount, date::text, cause, input_incomplete,
+      coalesce((SELECT jsonb_agg(jsonb_build_object('id', member.shortcode, 'name', member.name)
+        ORDER BY member.name, member.shortcode)
+        FROM members member WHERE member.shortcode = ANY(work.owner_codes)), '[]'::jsonb) AS owners
+    FROM records work WHERE ${admitted ?? sql`true`}
+    ORDER BY executor, name, key`,
     "objects",
   );
-
-  const pageRow = z.object({
-    source: z.string(),
-    entity: z.string().nullable(),
-    id: z.string().nullable(),
-    name: z.string(),
-    key: z.string(),
-    family: z.string(),
-    executor: z.string(),
-    reason: z.string(),
-    reasonKeys: z.array(z.string()),
-    owners: z.array(z.object({ id: z.string(), name: z.string() })),
-    shared: z.boolean(),
-    amount: z.number().nullable(),
-    date: z.string().nullable(),
-    cause: workQueueRowFields.cause,
-  });
-  const row = z
-    .object({
-      total: z.number(),
-      summary: workQueueOutSchema.shape.meta.shape.summary.unwrap().nullable(),
-      incompleteSources: workQueueOutSchema.shape.meta.shape.incompleteSources
-        .unwrap()
-        .element.omit({ label: true })
-        .extend({ message: z.string().nullable() })
-        .array(),
-      viewCounts: z.record(z.string(), z.number()),
-      groups: z
-        .array(
-          z.object({ key: z.string(), label: z.string(), count: z.number() }),
-        )
-        .nullable(),
-      items: z.array(pageRow),
-    })
-    .parse(result[0]);
-
-  const preservedReasons = new Map(
-    row.items.flatMap(({ source, key, reason, reasonKeys }) =>
-      sourceById.get(source)?.preserveReason
-        ? [[key, { reason, reasonKeys }] as const]
-        : [],
-    ),
-  );
-  const items: WorkQueueRow[] = row.items.map(({ source, ...item }) => {
-    const declared = sourceById.get(source);
+  const byId = new Map(sources.map((source) => [source.id, source]));
+  const complete = rows.filter((row) => !row.input_incomplete);
+  const items = complete.map((row) => {
+    const { source, ...values } = causePageItem
+      .extend({ source: z.string() })
+      .parse(row);
+    const declared = byId.get(source);
     return workQueueOutSchema.shape.items.element.parse({
-      ...item,
+      ...values,
       gaps: [],
       dataQuality: null,
       displayImages: [],
@@ -666,99 +322,49 @@ async function queryWorkQueue(
       ),
     });
   });
-  await stateRowQualities(db, items, read.record, (item, quality, gaps) => {
-    item.dataQuality = {
-      status: quality.status,
-      score: null,
-      gaps: quality.gaps,
-    };
-    if (gaps) {
-      item.gaps = gaps;
-      if (gaps.length) {
-        const preserved = preservedReasons.get(item.key);
-        if (preserved) {
-          item.reason = preserved.reason;
-          item.reasonKeys = preserved.reasonKeys;
-        } else {
-          item.reasonKeys = gaps.map((gap) => gap.check);
-        }
+  const preserved = new Set(
+    items.filter(
+      (_, index) => byId.get(String(complete[index]?.source))?.preserveReason,
+    ),
+  );
+  await stateRowQualities(
+    db,
+    items.filter((item) => !preserved.has(item)),
+    record,
+    (item, quality, gaps) => {
+      item.dataQuality = {
+        status: quality.status,
+        score: null,
+        gaps: quality.gaps,
+      };
+      if (gaps) {
+        item.gaps = gaps;
+        item.reasonKeys = gaps.map((gap) => gap.check);
       }
-    }
-  });
-  // Member routing fences rows, not imagery borrowed through linked records,
-  // so member reads carry none; neither does the record's own strip.
-  if (!read.memberOnly && !read.record) await attachDisplayImages(db, items);
-  const groupActions = (key: string) =>
-    choice?.key === "reason"
-      ? (composition.sources
-          .find((source) => source.reasons.some((reason) => reason.key === key))
-          ?.actions?.filter((action) => action.scope === "group") ?? [])
-      : [];
-  // Missing-input candidates lack a publication of the derived-data pass:
-  // quality checks or Problem facts. Name the pass's state as the reason.
-  let unpublished: Promise<string> | undefined;
-  // A running cycle has no finish of its own; its history keeps the last one.
-  const unpublishedInputs = () =>
-    (unpublished ??= readSnapshotState(db).then((state) => {
-      const finished = state.finishedAt ?? state.history.at(-1)?.finishedAt;
-      return state.error
-        ? state.running
-          ? `Their derived inputs are unpublished. The derived-data pass is unfinished. Latest diagnostic: ${state.error}`
-          : `Their derived inputs are unpublished. The derived-data pass reported: ${state.error}`
-        : `Their derived inputs are not published yet; the derived-data pass publishes them${finished ? ` (its last full pass finished ${finished})` : " (it has not finished a full pass)"}.`;
-    }));
-  const incompleteProjectIds = await composition.incompleteProjectIds?.();
-  const incompleteDiagnosticSources =
-    await composition.incompleteDiagnosticSources?.();
-  return workQueueOutSchema.parse({
+    },
+  );
+  const missing = new Map<string, Set<string>>();
+  for (const row of rows) {
+    if (!row.input_incomplete) continue;
+    const source = z.string().parse(row.source);
+    const keys = missing.get(source) ?? new Set<string>();
+    keys.add(z.string().parse(row.key));
+    missing.set(source, keys);
+  }
+  return {
     items,
-    meta: workQueueMeta({
-      pageIndex: input.pageIndex,
-      pageSize: input.pageSize,
-      incompleteProjectIds,
-      incompleteDiagnosticSources,
-      incompleteSources: await Promise.all(
-        row.incompleteSources.map(async (input) => ({
-          source: input.source,
-          count: input.count,
-          message: input.message ?? (await unpublishedInputs()),
-          label: sourceById.get(input.source)?.inputLabel ?? input.source,
-        })),
-      ),
-      totalCount: row.total,
-      hasNextPage: (input.pageIndex + 1) * input.pageSize < row.total,
-      ...(row.summary ? { summary: row.summary } : {}),
-      viewCounts: row.viewCounts,
-      reasons,
-      ...(row.groups
-        ? {
-            groups: row.groups.map((group) => ({
-              ...group,
-              actions: groupActions(group.key),
-            })),
-          }
-        : {}),
-    }),
-  });
-}
-
-function workQueueMeta(meta: WorkQueueOut["meta"]): WorkQueueOut["meta"] {
-  const page = { ...meta, hasNextPage: meta.pageSize > 0 && meta.hasNextPage };
-  if (
-    !(
-      page.incompleteProjectIds?.length ||
-      page.incompleteDiagnosticSources?.length ||
-      page.incompleteSources?.length
-    )
-  )
-    return page;
-  const {
-    totalCount: _total,
-    summary: _summary,
-    groups: _groups,
-    ...available
-  } = page;
-  return { ...available, viewCounts: {} };
+    meta: {
+      incompleteProjectIds: await composition.incompleteProjectIds?.(),
+      incompleteDiagnosticSources:
+        await composition.incompleteDiagnosticSources?.(),
+      incompleteSources: [...missing].map(([source, keys]) => ({
+        source,
+        count: keys.size,
+        label: byId.get(source)?.inputLabel ?? source,
+        message: "The derived-data pass still has inputs to publish.",
+      })),
+    },
+  };
 }
 
 /** Each row carries its record's quality score, and a gap row states its own
@@ -839,31 +445,6 @@ async function attachDisplayImages(db: Database, items: WorkQueueRow[]) {
       item.displayImages = images.get(entityRefKey(item.entity, item.id)) ?? [];
 }
 
-/** The household or member queue over the composed sources, or over their
- * current composed sources. */
-export const readWorkQueueWith = (
-  db: Database,
-  composition: WorkQueueComposition,
-  read: Omit<WorkQueueRead, "record">,
-) => queryWorkQueue(db, composition, read);
-
-/** The first human Work reason for each distinct record, in queue order. */
-export const readMemberWorkRecordsWith = (
-  db: Database,
-  composition: WorkQueueComposition,
-  memberPartyId: LedgerPartyId | null,
-): Promise<MemberWorkRecord[]> =>
-  queryWorkQueue(
-    db,
-    composition,
-    {
-      input: { view: "human" },
-      memberPartyId,
-      memberOnly: true,
-    },
-    "member-records",
-  );
-
 /** One record's rows of the same projection; each source scopes itself to
  * the record, so this never plans the whole queue. */
 export async function readRecordWorkQueueWith(
@@ -885,10 +466,713 @@ export async function readRecordWorkQueueWith(
         await loadDataQualities(db, entity, [entityId], "live")
       ).get(entityId);
   }
-  return queryWorkQueue(db, composition, {
-    input: { pageSize: 100 },
+  return queryRecordWork(db, composition, record, read);
+}
+
+type CauseRead = WorkQueueRead & {
+  input: WorkCauseQueueInput;
+  recordsOnly?: boolean;
+};
+type CauseInput = z.output<typeof workCauseQueueInput>;
+
+const causeCursor = jsonCursor(
+  z.object({
+    scope: z.string(),
+    key: z.string(),
+    date: z.string().nullable(),
+    amount: z.number().nullable(),
+  }),
+  { invalid: "Invalid Work cause cursor." },
+);
+
+function causeScope(input: CauseInput, read: CauseRead): WorkScope {
+  const [source, reconciler, gapKind, workClass] =
+    input.cause?.split("/") ?? [];
+  return {
+    view: input.view,
+    summarize: !input.cause,
     memberPartyId: read.memberPartyId,
-    memberOnly: read.memberOnly,
-    record,
+    reasons: oneOrManyValues(input.reason),
+    reasonExclude: oneOrManyValues(input.reasonExclude),
+    entityFilter: and(
+      ...compileDeclaredFilters(
+        {
+          ...filterSet,
+          descriptors: filterSet.descriptors.filter(
+            (descriptor) => descriptor.columnId === "entity",
+          ),
+        },
+        listFilterValues.parse(input),
+      ),
+    ),
+    ...(source ? { cause: { source, reconciler, gapKind, workClass } } : {}),
+  };
+}
+
+function admitCause(source: WorkSource, input: CauseInput, scope: WorkScope) {
+  const executor = workExecutor.safeParse(input.view).data;
+  const routings =
+    source.executor === "dynamic" ? source.executors : [source.executor];
+  return (
+    (!scope.cause || scope.cause.source === source.id) &&
+    (!executor || !routings || routings.includes(executor)) &&
+    (!source.onlyInProblems ||
+      input.view === "problems" ||
+      (!input.view &&
+        (oneOrManyValues(input.family)?.includes("problem") ?? false))) &&
+    admits(source, input, scope)
+  );
+}
+
+const causeWorkClass = sql`coalesce(cause->>'workClass', CASE executor
+  WHEN ${workExecutor.enum.agent} THEN ${gapWorkClass.enum.agent_work}
+  WHEN ${workExecutor.enum.human} THEN ${gapWorkClass.enum.member_hold}
+  ELSE ${gapWorkClass.enum.evidence_wait} END)`;
+const causeKey = sql`concat(source, '/', coalesce(cause->>'reconciler', ''),
+  '/', coalesce(cause->>'gapKind', ''), '/', ${causeWorkClass})`;
+
+function causeFilters(
+  composition: WorkQueueComposition,
+  read: CauseRead,
+  input: CauseInput,
+) {
+  const {
+    view,
+    reason: _reason,
+    reasonExclude: _reasonExclude,
+    ...other
+  } = input;
+  const owners = oneOrManyValues(input.owner);
+  const filters = and(
+    ...composition.deferrals.map((deferral) => sql`NOT (${deferral})`),
+    read.recordsOnly ? sql`entity IS NOT NULL AND id IS NOT NULL` : undefined,
+    read.memberOnly
+      ? sql`(shared OR ((exclusive_owner IS NULL OR exclusive_owner = ${read.memberPartyId}::uuid)
+        AND ${resolvedOwners} AND NOT EXISTS (
+          SELECT FROM unnest(owners) owner WHERE owner IS DISTINCT FROM ${read.memberPartyId}::uuid)))`
+      : undefined,
+    owners?.length && input.ownerPresence === undefined
+      ? sql`(shared OR exclusive_owner IS NULL OR exclusive_owner IN (
+          SELECT member.id FROM members member WHERE member.shortcode = ANY(${textArrayParam(owners)})))`
+      : undefined,
+    filterPredicate(other),
+    view
+      ? filterPredicate(
+          workQueueList.views.find((choice) => choice.key === view)?.filters ??
+            {},
+        )
+      : undefined,
+    input.query
+      ? sql`concat_ws(' ', name, reason, id) ILIKE ${ilikeContains(input.query)}`
+      : undefined,
+  );
+  const matchingReasons = filterPredicate({
+    reason: input.reason,
+    reasonExclude: input.reasonExclude,
   });
+  return { filters, matchingReasons };
+}
+
+type CauseFilters = ReturnType<typeof causeFilters>;
+type PreparedCause = NonNullable<Awaited<ReturnType<typeof prepareCause>>>;
+
+async function prepareCause(
+  db: Database,
+  source: WorkSource,
+  scope: WorkScope,
+) {
+  const { prepared, withCtes, union } = await candidateUnion(
+    db,
+    [source],
+    scope,
+    true,
+  );
+  const [candidate] = prepared;
+  return candidate ? { source, candidate, withCtes, union } : null;
+}
+
+function causeRelation(prepared: PreparedCause, filters: CauseFilters) {
+  const { withCtes, union } = prepared;
+  return sql`WITH ${withCtes}
+    work AS NOT MATERIALIZED (${union}),
+    routed AS NOT MATERIALIZED (
+      SELECT work.*, ${causeKey} AS cause_key, ${causeWorkClass} AS work_class
+      FROM (${routedWork}) work
+      WHERE source = ${prepared.source.id} AND (${filters.filters ?? sql`true`})
+    )
+    SELECT * FROM routed WHERE input_incomplete OR (${filters.matchingReasons ?? sql`true`})`;
+}
+
+const causeStats = z.object({
+  groups: z.array(
+    workCause.omit({ label: true }).extend({
+      types: workCauseQueueOutput.shape.causes.element.shape.types,
+    }),
+  ),
+  missing: z.number().int().nonnegative(),
+  messages: z.array(z.string()),
+});
+
+function countOneCause(prepared: PreparedCause, filters: CauseFilters) {
+  return sql`(
+    WITH records AS MATERIALIZED (
+      SELECT cause_key, source, cause, work_class, entity, key, input_incomplete
+      FROM (${causeRelation(prepared, filters)}) candidates
+    ),
+    by_type AS (
+      SELECT cause_key, source, cause->>'reconciler' AS reconciler,
+        cause->>'gapKind' AS "gapKind", work_class AS "workClass",
+        entity, count(DISTINCT key)::int AS count
+      FROM records WHERE NOT input_incomplete
+      GROUP BY cause_key, source, reconciler, "gapKind", "workClass", entity
+    ), groups AS (
+      SELECT cause_key AS key, source, reconciler, "gapKind", "workClass",
+        sum(count)::int AS count, jsonb_agg(jsonb_build_object('entity', entity, 'count', count)) AS types
+      FROM by_type GROUP BY cause_key, source, reconciler, "gapKind", "workClass"
+    )
+    SELECT jsonb_build_object(
+      'groups', coalesce((SELECT jsonb_agg(to_jsonb(groups)) FROM groups), '[]'::jsonb),
+      'missing', (SELECT count(DISTINCT key)::int FROM records WHERE input_incomplete),
+      'messages', ${
+        prepared.candidate.inputCoverage
+          ? sql`coalesce((SELECT jsonb_agg(message) FROM (${prepared.candidate.inputCoverage}) issues), '[]'::jsonb)`
+          : sql`'[]'::jsonb`
+      }
+    )
+  )`;
+}
+
+const summaryCursor = jsonCursor(
+  z.object({
+    scope: z.string(),
+    source: z.string(),
+    after: z.string().optional(),
+  }),
+  { prefix: "summary.", invalid: "Invalid Work summary cursor." },
+);
+
+type CauseDescriptor = z.infer<typeof workCause>;
+type CauseCounts = z.infer<typeof causeStats>;
+// Order source families by the warm plans and the cost of their preparation.
+const summaryOrder = (source: WorkSource) => {
+  if (source.listCauses) return 6;
+  if (source.id === "research:expense" || source.id === "research:purchase")
+    return 5;
+  if (
+    source.family === "finding" ||
+    source.entity === "run" ||
+    source.entity === "project"
+  )
+    return 4;
+  if (source.id === "pending-suggestions" || source.entity === "image")
+    return 3;
+  if (source.family === "problem") return 2;
+  return 1;
+};
+const causeLabel = (
+  source: WorkSource,
+  reconciler: string | null,
+  kind: string | null,
+) =>
+  !reconciler || source.causeIdentity
+    ? (source.inputLabel ?? source.reasons[0]?.label ?? source.id)
+    : `${reconciler} · ${kind ?? "gap"}`;
+
+function sourceClasses(source: WorkSource, input: CauseInput) {
+  const requested = workExecutor.safeParse(input.view).data;
+  const executors =
+    source.executor === "dynamic"
+      ? (source.executors ?? workExecutor.options)
+      : [source.executor];
+  return [
+    ...new Set(
+      executors
+        .filter((executor) => !requested || executor === requested)
+        .map((executor) =>
+          executor === "agent"
+            ? ("agent_work" as const)
+            : executor === "human"
+              ? ("member_hold" as const)
+              : ("evidence_wait" as const),
+        ),
+    ),
+  ];
+}
+
+async function sourceCauses(
+  db: Database,
+  source: WorkSource,
+  input: CauseInput,
+) {
+  const identities = source.listCauses
+    ? await withWorkCauseBudget(1800, () => source.listCauses!(db))
+    : [source.causeIdentity];
+  return identities
+    .flatMap((identity) =>
+      sourceClasses(source, input).map((workClass): CauseDescriptor => {
+        const reconciler = identity?.reconciler ?? null;
+        const gapKind = identity?.gapKind ?? null;
+        return {
+          key: [source.id, reconciler, gapKind, workClass].join("/"),
+          source: source.id,
+          reconciler,
+          gapKind,
+          workClass,
+          label: causeLabel(source, reconciler, gapKind),
+          count: null,
+        };
+      }),
+    )
+    .sort((a, b) => a.key.localeCompare(b.key));
+}
+
+async function readCauseCount(
+  db: Database,
+  source: WorkSource,
+  descriptor: CauseDescriptor,
+  input: CauseInput,
+  read: CauseRead,
+  filters: CauseFilters,
+): Promise<CauseCounts | null> {
+  return withWorkCauseBudget(1250, async () => {
+    const scope = causeScope({ ...input, cause: descriptor.key }, read);
+    const prepared = await prepareCause(db, source, {
+      ...scope,
+      summarize: true,
+    });
+    if (!prepared) return null;
+    const result = await getDb(db).execute(
+      sql`WITH ${membersCte} SELECT ${countOneCause(prepared, {
+        ...filters,
+        filters: and(filters.filters, sql`${causeKey} = ${descriptor.key}`),
+      })} AS counts`,
+      "objects",
+    );
+    return z.object({ counts: causeStats }).parse(result[0]).counts;
+  });
+}
+
+type WorkCoverage = WorkCauseQueueOutput["coverage"];
+type SummaryPage = Pick<
+  WorkCauseQueueOutput,
+  "causes" | "coverage" | "nextCursor" | "partialReason" | "totalCount"
+>;
+type CountedCause = WorkCauseQueueOutput["causes"][number];
+const causeWorkAllowance = 350;
+
+function timeoutCause(
+  source: WorkSource,
+  descriptor: CauseDescriptor | undefined,
+  reason: "time_budget" | "statement_budget",
+): CountedCause {
+  // Discovery is an internal inventory. An unverified kernel result must not
+  // disclose that a particular private reconciler has stored gaps.
+  const value = source.listCauses ? undefined : descriptor;
+  return {
+    key: value?.key ?? source.id,
+    source: source.id,
+    reconciler: value?.reconciler ?? null,
+    gapKind: value?.gapKind ?? null,
+    workClass: value?.workClass ?? "agent_work",
+    label: value?.label ?? causeLabel(source, null, null),
+    count: null,
+    partialReason: reason,
+    types: [],
+    actions: [],
+  };
+}
+
+async function acceptCause(
+  composition: WorkQueueComposition,
+  result: CauseCounts | null,
+  source: WorkSource,
+  descriptor: CauseDescriptor,
+  causes: CountedCause[],
+  incomplete: NonNullable<WorkCoverage["incompleteSources"]>,
+) {
+  if (!result) {
+    const diagnostics = await composition.incompleteDiagnosticSources?.();
+    if (diagnostics?.some((issue) => issue.key === source.id))
+      causes.push({
+        ...descriptor,
+        partialReason: "incomplete_sources",
+        types: [],
+        actions: [],
+      });
+    return;
+  }
+  const missing = result.missing > 0 || result.messages.length > 0;
+  const group = result.groups[0];
+  if (group || missing)
+    causes.push({
+      ...descriptor,
+      types: group?.types ?? [],
+      count: missing ? null : (group?.count ?? 0),
+      ...(missing ? { partialReason: "incomplete_sources" as const } : {}),
+      actions: missing
+        ? []
+        : (source.actions ?? []).filter((action) => action.scope === "group"),
+    });
+  if (result.missing)
+    incomplete.push({
+      source: source.id,
+      label: descriptor.label,
+      count: result.missing,
+      message: "The derived-data pass still has inputs to publish.",
+    });
+  for (const message of result.messages)
+    incomplete.push({
+      source: source.id,
+      label: descriptor.label,
+      count: null,
+      message,
+    });
+}
+
+const readFingerprint = (input: CauseInput, read: CauseRead) => {
+  const { cursor: _cursor, limit: _limit, ...filter } = input;
+  return createHash("sha256")
+    .update(JSON.stringify([filter, read.memberOnly, read.memberPartyId]))
+    .digest("base64url");
+};
+
+async function readCauseSummary(
+  db: Database,
+  composition: WorkQueueComposition,
+  sources: WorkSource[],
+  filters: CauseFilters,
+  input: CauseInput,
+  read: CauseRead,
+): Promise<SummaryPage> {
+  const ordered = [...sources].sort(
+    (a, b) => summaryOrder(a) - summaryOrder(b) || a.id.localeCompare(b.id),
+  );
+  const scope = readFingerprint(input, read);
+  const cursor = input.cursor ? summaryCursor.decode(input.cursor) : undefined;
+  if (cursor && cursor.scope !== scope)
+    throw new Error("This cursor belongs to another Work summary.");
+  const start = cursor
+    ? ordered.findIndex((source) => source.id === cursor.source)
+    : 0;
+  if (start < 0) throw new Error("This Work summary changed. Start it again.");
+  const causes: CountedCause[] = [];
+  const incompleteSources: NonNullable<WorkCoverage["incompleteSources"]> = [];
+  let continuation: { source: string; after?: string } | undefined;
+  let attempted = 0;
+  // One source at a time. A source's own preparation can use both strong
+  // leases. Shared checkout, authority, and preparation count toward the cap.
+  for (const source of ordered.slice(start)) {
+    let after = source.id === cursor?.source ? cursor.after : undefined;
+    if (
+      attempted &&
+      (attempted >= 4 ||
+        (workStatementsLeft() ?? 6) < 1 ||
+        (remainingWorkReadMs() ?? Infinity) < causeWorkAllowance)
+    ) {
+      continuation = { source: source.id, after };
+      break;
+    }
+    let descriptors: CauseDescriptor[];
+    try {
+      descriptors = await sourceCauses(db, source, input);
+    } catch (error) {
+      if (!(error instanceof Error) || !workReadFailure(error)) throw error;
+      if (attempted && (workStatementsLeft() ?? 6) < 1) {
+        continuation = { source: source.id, after };
+        break;
+      }
+      causes.push(timeoutCause(source, undefined, "time_budget"));
+      attempted += 1;
+      continue;
+    }
+    for (const descriptor of descriptors) {
+      if (after && descriptor.key.localeCompare(after) <= 0) continue;
+      if (
+        attempted &&
+        (attempted >= 4 ||
+          (workStatementsLeft() ?? 6) < 1 ||
+          (remainingWorkReadMs() ?? Infinity) < causeWorkAllowance)
+      ) {
+        continuation = { source: source.id, after };
+        break;
+      }
+      try {
+        const result = await readCauseCount(
+          db,
+          source,
+          descriptor,
+          input,
+          read,
+          filters,
+        );
+        await acceptCause(
+          composition,
+          result,
+          source,
+          descriptor,
+          causes,
+          incompleteSources,
+        );
+      } catch (error) {
+        if (!(error instanceof Error) || !workReadFailure(error)) throw error;
+        const statements = workReadFailure(error) === "statement_budget";
+        if (attempted && statements) {
+          continuation = { source: source.id, after };
+          break;
+        }
+        const partial = timeoutCause(
+          source,
+          descriptor,
+          statements ? "statement_budget" : "time_budget",
+        );
+        if (!causes.some((cause) => cause.key === partial.key))
+          causes.push(partial);
+      }
+      attempted += 1;
+      after = descriptor.key;
+    }
+    if (continuation) break;
+  }
+  const incompleteProjectIds = await composition
+    .incompleteProjectIds?.()
+    .catch((error: unknown) => {
+      if (!(error instanceof Error) || !workReadFailure(error)) throw error;
+      return [];
+    });
+  const incompleteDiagnosticSources =
+    await composition.incompleteDiagnosticSources?.();
+  const partial =
+    causes.some((cause) => cause.count === null) ||
+    incompleteSources.length > 0 ||
+    !!incompleteProjectIds?.length ||
+    !!incompleteDiagnosticSources?.length;
+  return {
+    causes,
+    coverage: {
+      incompleteSources,
+      incompleteProjectIds,
+      incompleteDiagnosticSources,
+    },
+    nextCursor: continuation
+      ? summaryCursor.encode({ scope, ...continuation })
+      : null,
+    ...(partial ? { partialReason: "incomplete_sources" as const } : {}),
+    ...(!partial && !continuation && !cursor
+      ? {
+          totalCount: causes.reduce(
+            (sum, cause) => sum + (cause.count ?? 0),
+            0,
+          ),
+        }
+      : {}),
+  };
+}
+
+function causePosition(input: CauseInput, read: CauseRead) {
+  const { cursor } = input;
+  const scope = readFingerprint(input, read);
+  const after = cursor ? causeCursor.decode(cursor) : null;
+  if (cursor && (!after || after.scope !== scope))
+    throw new Error("This cursor belongs to another Work cause or filter.");
+  const position = (amount: SQL, date: SQL, key: SQL) => sql`(
+    ${input.order === "valuable" ? sql`coalesce(-(${amount})::float8, 'Infinity'::float8),` : sql``}
+    coalesce((${date})::date, 'infinity'::date), ${key}::text
+  )`;
+  return {
+    scope,
+    position,
+    seek: after
+      ? sql`AND ${position(sql`amount`, sql`date`, sql`key`)} >
+          ${position(sql`${after.amount}`, sql`${after.date}`, sql`${after.key}`)}`
+      : sql``,
+  };
+}
+
+const causePageItem = z.object({
+  key: z.string(),
+  entity: z.string().nullable(),
+  id: z.string().nullable(),
+  name: z.string(),
+  family: z.string(),
+  executor: z.string(),
+  reason: z.string(),
+  reasonKeys: z.array(z.string()),
+  shared: z.boolean(),
+  amount: z.number().nullable(),
+  date: z.string().nullable(),
+  cause: workQueueRowFields.cause,
+  owners: z.array(z.object({ id: z.string(), name: z.string() })),
+});
+
+async function selectCausePage(
+  db: Database,
+  prepared: PreparedCause,
+  filters: CauseFilters,
+  input: CauseInput,
+  read: CauseRead,
+) {
+  const { scope, position, seek } = causePosition(input, read);
+  const order = position(sql`amount`, sql`date`, sql`key`);
+  const result = await getDb(db).execute(
+    sql`
+    WITH ${membersCte}, records AS NOT MATERIALIZED (${causeRelation(prepared, filters)}),
+    page AS MATERIALIZED (
+      SELECT * FROM records
+      WHERE NOT input_incomplete ${input.cause ? sql`AND cause_key = ${input.cause}` : sql``} ${seek}
+      ORDER BY ${order} LIMIT ${input.limit + 1}
+    )
+    SELECT
+      key, entity, id, name, family, executor, reason, reason_keys AS "reasonKeys", shared, amount, date::text, cause,
+      coalesce((SELECT jsonb_agg(jsonb_build_object('id', member.shortcode, 'name', member.name)
+        ORDER BY member.name, member.shortcode)
+        FROM members member WHERE member.shortcode = ANY(page.owner_codes)), '[]'::jsonb) AS owners
+    FROM page ORDER BY ${order}`,
+    "objects",
+  );
+  const rows = causePageItem.array().parse(result);
+  const items = rows.slice(0, input.limit);
+  const last = items.at(-1);
+  return {
+    items,
+    cursor:
+      last && rows.length > input.limit
+        ? causeCursor.encode({
+            scope,
+            key: last.key,
+            amount: last.amount,
+            date: last.date,
+          })
+        : null,
+  };
+}
+
+async function hydrateCausePage(
+  db: Database,
+  source: WorkSource,
+  rows: z.output<typeof causePageItem>[],
+  memberOnly: boolean,
+) {
+  const items = rows.map((row) =>
+    workQueueOutSchema.shape.items.element.parse({
+      ...row,
+      gaps: source.reasons.flatMap((reason) =>
+        reason.check && row.reasonKeys.includes(reason.key)
+          ? [{ check: reason.check, message: reason.label }]
+          : [],
+      ),
+      dataQuality: null,
+      displayImages: [],
+      link: source.link,
+      actions: (source.actions ?? []).filter(
+        (action) => action.scope === "item",
+      ),
+    }),
+  );
+  if (!memberOnly) await attachDisplayImages(db, items);
+  return items;
+}
+
+export const emptyCauseRead = (): WorkCauseQueueOutput => ({
+  causes: [],
+  items: [],
+  reasons: [],
+  nextCursor: null,
+  coverage: {},
+});
+
+export async function readWorkCausesWith(
+  db: Database,
+  composition: WorkQueueComposition,
+  read: CauseRead,
+): Promise<WorkCauseQueueOutput> {
+  const input = workCauseQueueInput.parse(read.input);
+  const scope = causeScope(input, read);
+  const filters = causeFilters(composition, read, input);
+  const matching = composition.sources.filter((source) =>
+    admitCause(source, input, scope),
+  );
+  const reasons = [
+    ...new Map(
+      composition.sources
+        .flatMap((source) => source.reasons)
+        .map(({ key, label }) => [key, { value: key, label }] as const),
+    ).values(),
+  ];
+  if (input.cause) {
+    const [matched] = matching;
+    if (!matched) return { ...emptyCauseRead(), reasons };
+    if (read.recordsOnly && matched.id === "research:expense")
+      return {
+        ...emptyCauseRead(),
+        reasons,
+        partialReason: "time_budget",
+        coverage: {
+          incompleteSources: [
+            {
+              source: input.cause,
+              label: "Expense research",
+              count: null,
+              message: "Expense research pages exceed the Work read budget.",
+            },
+          ],
+        },
+      };
+    const source = await prepareCause(db, matched, scope);
+    if (!source) return { ...emptyCauseRead(), reasons };
+    const page = await selectCausePage(db, source, filters, input, read);
+    return {
+      ...emptyCauseRead(),
+      reasons,
+      items: await hydrateCausePage(
+        db,
+        source.source,
+        page.items,
+        read.memberOnly,
+      ),
+      nextCursor: page.cursor,
+    };
+  }
+  return {
+    ...emptyCauseRead(),
+    reasons,
+    ...(await readCauseSummary(
+      db,
+      composition,
+      matching,
+      filters,
+      input,
+      read,
+    )),
+  };
+}
+
+/** Fixed Today reasons stay source-local; Today owns the section counts and order. */
+export async function readReviewWorkRowsWith(
+  db: Database,
+  composition: WorkQueueComposition,
+  read: {
+    memberPartyId: LedgerPartyId | null;
+    reasons: string[];
+    limit: number;
+  },
+): Promise<WorkQueueRow[]> {
+  const options: CauseRead = {
+    input: { view: "human", reason: read.reasons, limit: read.limit },
+    memberPartyId: read.memberPartyId,
+    memberOnly: true,
+  };
+  const input = workCauseQueueInput.parse(options.input);
+  const scope = causeScope(input, options);
+  const filters = causeFilters(composition, options, input);
+  const sources = composition.sources.filter((source) =>
+    admitCause(source, input, scope),
+  );
+  return (
+    await boundedAll(sources, async (source) => {
+      const prepared = await prepareCause(db, source, scope);
+      if (!prepared) return [];
+      const page = await selectCausePage(db, prepared, filters, input, options);
+      return hydrateCausePage(db, source, page.items, true);
+    })
+  ).flat();
 }

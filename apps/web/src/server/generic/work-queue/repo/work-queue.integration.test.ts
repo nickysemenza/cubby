@@ -26,6 +26,7 @@ import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import { getDb } from "~/server/db/helpers/core";
 import { ask } from "~/server/db/kernel-schema";
 import { project, financialAccount } from "~/server/db/schema";
+import { WorkReadSliceExpired } from "~/server/db/work-read-budget";
 import {
   readKernelDiagnostics,
   readKernelHealth,
@@ -35,7 +36,6 @@ import {
   diagnosticWorkSources,
   computeWorkDiagnosticFacts,
 } from "~/server/domains/work/service/work-diagnostics";
-import { readWorkQueue as readComposedQueue } from "~/server/domains/work/service/work-queue-read";
 import { resolveFilterTokens } from "~/server/entity-kernel/filter-tokens";
 import { needsYou } from "~/server/kernel/api";
 import { askBlockedGap } from "~/server/kernel/ask-gap";
@@ -49,12 +49,11 @@ import {
   makeLocationInput,
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
+import { readWorkQueueFixture as readComposedQueue } from "~/server/testing/work-queue.fixtures";
+import { readMemberWorkRecordsFixture as readMemberWorkRecordsWith } from "~/server/testing/work-queue.fixtures";
+import { readWorkQueueFixtureWith as readWorkQueueWith } from "~/server/testing/work-queue.fixtures";
 
-import {
-  readMemberWorkRecordsWith,
-  readRecordWorkQueueWith,
-  readWorkQueueWith,
-} from "./work-queue";
+import { readRecordWorkQueueWith, readWorkCausesWith } from "./work-queue";
 import { selectWorkCandidates, type WorkSource } from "./work-source";
 
 describe("Work health", () => {
@@ -220,7 +219,7 @@ describe("composed Work queue engine", () => {
       },
     );
 
-  it("prunes impossible sources before preparing evidence and unions admitted rows", async () => {
+  it("prunes impossible sources and pages each admitted cause independently", async () => {
     const admitted = fakeSource(
       "admitted",
       [
@@ -256,9 +255,36 @@ describe("composed Work queue engine", () => {
     for (const source of [family, executor, entity, reason])
       expect(source.candidates).not.toHaveBeenCalled();
     expect(admitted.candidates).toHaveBeenCalledOnce();
-    const union = await read([admitted, other], { reason: "a" });
-    expect(union.items.map((row) => row.key)).toEqual(["one", "three", "two"]);
-    expect(union.meta.totalCount).toBe(3);
+    const readCauses = (
+      input: Parameters<typeof readWorkCausesWith>[2]["input"],
+    ) =>
+      readWorkCausesWith(
+        ctx.db,
+        { sources: [admitted, other], deferrals: [] },
+        {
+          input: { reason: "a", ...input },
+          memberPartyId: null,
+          memberOnly: false,
+        },
+      );
+    const summary = await readCauses({});
+    expect(summary.causes.map(({ source, count }) => [source, count])).toEqual([
+      ["admitted", 2],
+      ["other", 1],
+    ]);
+    expect(summary.totalCount).toBe(3);
+    const cause = summary.causes[0]!.key;
+    const first = await readCauses({ cause, order: "oldest", limit: 1 });
+    expect(first.items.map((row) => row.key)).toEqual(["one"]);
+    expect(first.nextCursor).toEqual(expect.any(String));
+    const second = await readCauses({
+      cause,
+      order: "oldest",
+      limit: 1,
+      cursor: first.nextCursor ?? "",
+    });
+    expect(second.items.map((row) => row.key)).toEqual(["two"]);
+    expect(second.nextCursor).toBeNull();
     const recordSource = fakeSource("record", [], { entity: "product" });
     const unrelated = fakeSource("unrelated-record", [], { entity: "vendor" });
     await readRecordWorkQueueWith(
@@ -283,119 +309,59 @@ describe("composed Work queue engine", () => {
     expect(unrelated.candidates).not.toHaveBeenCalled();
   });
 
-  it("filters overlapping reasons, counts views and reason actions before offset paging", async () => {
-    const source = fakeSource(
-      "dynamic",
+  it("keeps finished cause counts when one source runs out of time", async () => {
+    const ready = fakeSource(
+      "ready",
       [
-        {
-          key: "Alpha",
-          reasons: ["a", "b", "b", "c"],
-          executor: "agent",
-          amount: -5,
-          date: "2026-09-01",
-        },
-        {
-          key: "Beta",
-          reasons: ["b"],
-          executor: "human",
-          amount: 12,
-          date: "2026-09-02",
-        },
-        { key: "Gamma", reasons: ["c"], executor: "external" },
-        { key: "Deferred", reasons: ["a"], executor: "automatic" },
+        { key: "Alpha", reasons: ["a", "b"], executor: "agent" },
+        { key: "Beta", reasons: ["b"], executor: "human" },
+        { key: "Deferred", reasons: ["a"], executor: "agent" },
       ],
       { executor: "dynamic" },
     );
-    const deferrals = [sql`key = ${"Deferred"}`];
-    const page = await read(
-      [source],
-      { reason: ["a", "b"], group: "reason", pageSize: 1, pageIndex: 1 },
-      deferrals,
+    const slow = {
+      ...fakeSource("slow", [], { executor: "agent" }),
+      candidates: async () => {
+        throw new WorkReadSliceExpired();
+      },
+    };
+    const composition = {
+      sources: [ready, slow],
+      deferrals: [sql`key = ${"Deferred"}`],
+    };
+    const viewer = { memberPartyId: null, memberOnly: false };
+    const summary = await readWorkCausesWith(ctx.db, composition, {
+      ...viewer,
+      input: { reason: ["a", "b"] },
+    });
+    expect(summary.totalCount).toBeUndefined();
+    expect(summary.causes).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          key: "ready///agent_work",
+          count: 1,
+          actions: [
+            expect.objectContaining({ id: "ready:repair", scope: "group" }),
+          ],
+        }),
+        expect.objectContaining({ key: "ready///member_hold", count: 1 }),
+        expect.objectContaining({
+          key: "slow///agent_work",
+          count: null,
+          partialReason: "time_budget",
+        }),
+      ]),
     );
-    expect(page.items.map((row) => row.key)).toEqual(["Beta"]);
-    // Summary-only counts cover the same population before paging. A row
-    // carrying two reasons belongs in both cells, but only once in margins.
-    const summary = await read(
-      [source],
-      { reason: ["a", "b"], pageSize: 0 },
-      deferrals,
-    );
-    expect(summary.items).toEqual([]);
-    expect(summary.meta).toMatchObject({
-      totalCount: 2,
-      summary: {
-        cells: [
-          { reason: "a", entity: null, count: 1, oldest: "2026-09-01" },
-          { reason: "b", entity: null, count: 2, oldest: "2026-09-01" },
-        ],
-        types: [{ entity: null, count: 2 }],
+    const page = await readWorkCausesWith(ctx.db, composition, {
+      ...viewer,
+      input: {
+        cause: "ready///member_hold",
+        reason: "b",
+        reasonExclude: "a",
+        limit: 1,
       },
     });
-    expect(page.meta).toMatchObject({
-      totalCount: 2,
-      viewCounts: { all: 2, agent: 1, human: 1, external: 0, automatic: 0 },
-      groups: [
-        {
-          key: "a",
-          count: 1,
-          actions: [{ id: "dynamic:repair", scope: "group" }],
-        },
-        {
-          key: "b",
-          count: 1,
-          actions: [{ id: "dynamic:repair", scope: "group" }],
-        },
-      ],
-    });
-    const excluded = await read(
-      [source],
-      { reason: "b", reasonExclude: "a" },
-      deferrals,
-    );
-    expect(excluded.items.map((row) => row.key)).toEqual(["Beta"]);
-    expect(
-      (
-        await read(
-          [source],
-          { reason: "b", reasonExclude: "a", pageSize: 0 },
-          deferrals,
-        )
-      ).meta.summary?.cells,
-    ).toEqual([{ reason: "b", entity: null, count: 1, oldest: "2026-09-02" }]);
-    const view = await read([source], { view: "agent" }, deferrals);
-    expect(view.items.map((row) => row.key)).toEqual(["Alpha"]);
-    expect(
-      (await read([source], { view: "agent", pageSize: 0 }, deferrals)).meta
-        .summary,
-    ).toEqual({
-      cells: [
-        { reason: "a", entity: null, count: 1, oldest: "2026-09-01" },
-        { reason: "b", entity: null, count: 1, oldest: "2026-09-01" },
-        { reason: "c", entity: null, count: 1, oldest: "2026-09-01" },
-      ],
-      types: [{ entity: null, count: 1 }],
-    });
-    expect(view.meta.viewCounts).toMatchObject({
-      all: 3,
-      agent: 1,
-      human: 1,
-      external: 1,
-    });
-    const sorted = await read(
-      [source],
-      { sort: [{ orderBy: "amount", direction: "asc" }] },
-      deferrals,
-    );
-    expect(sorted.items.map((row) => row.amount)).toEqual([-5, 12, null]);
-    expect(
-      (
-        await read(
-          [source],
-          { executorExclude: "agent", query: "Beta" },
-          deferrals,
-        )
-      ).items.map((row) => row.key),
-    ).toEqual(["Beta"]);
+    expect(page.items.map((row) => row.key)).toEqual(["Beta"]);
   });
 
   it("routes shared and unresolved owners, resolves @me, and fences member reads", async () => {
@@ -493,7 +459,7 @@ describe("composed Work queue engine", () => {
       memberOnly: false,
     });
     expect(ownSummary.meta.totalCount).toBeUndefined();
-    expect(ownSummary.meta.summary).toBeUndefined();
+    expect(ownSummary.causes[0]?.count).toBeNull();
     expect(ownSummary.meta).toMatchObject({
       incompleteSources: own.meta.incompleteSources,
     });
@@ -509,7 +475,6 @@ describe("composed Work queue engine", () => {
       "unresolved",
     ]);
     expect(noValue.meta.totalCount).toBeUndefined();
-    expect(noValue.meta.viewCounts).toEqual({});
     const anyValue = await read([source], {
       owner: first.shortcode,
       ownerPresence: "has",
@@ -521,7 +486,6 @@ describe("composed Work queue engine", () => {
       "theirs",
     ]);
     expect(anyValue.meta.totalCount).toBeUndefined();
-    expect(anyValue.meta.viewCounts).toEqual({});
     expect(
       (
         await read([source], { owner: [first.shortcode, second.shortcode] })
@@ -540,7 +504,7 @@ describe("composed Work queue engine", () => {
       memberOnly: true,
     });
     expect(fencedSummary.meta.totalCount).toBeUndefined();
-    expect(fencedSummary.meta.summary).toBeUndefined();
+    expect(fencedSummary.causes[0]?.count).toBeNull();
     expect(fencedSummary.meta).toMatchObject({
       incompleteSources: fenced.meta.incompleteSources,
     });
@@ -812,7 +776,7 @@ describe("composed Work queue engine", () => {
       group: "reason",
     });
     expect(searched.meta.totalCount).toBe(1);
-    expect(searched.meta.groups?.map((group) => group.count)).toEqual([1]);
+    expect(searched.causes.map((cause) => cause.count)).toEqual([1]);
     await getDb(ctx.db).execute(
       sql`UPDATE "FinancialAccount" SET "ledgerPartyId" = (SELECT id FROM "LedgerParty" WHERE shortcode = ${second.shortcode}) WHERE shortcode = ${own.output.id}`,
     );
@@ -1001,12 +965,7 @@ describe("composed Work queue engine", () => {
     );
     const general = await ingredientQueue({});
     expect(general.items).toEqual([]);
-    expect(general.meta.viewCounts).toMatchObject({
-      all: 0,
-      problems: 2,
-      human: 0,
-      agent: 0,
-    });
+    expect(general.causes).toEqual([]);
     expect((await ingredientQueue({ view: "human" })).items).toEqual([]);
     expect((await ingredientQueue({ view: "agent" })).items).toEqual([]);
     const pendingProject = await createRepoEntity(ctx, "project", {

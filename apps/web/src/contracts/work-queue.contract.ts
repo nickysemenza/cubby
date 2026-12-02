@@ -1,5 +1,6 @@
 import {
-  workQueueInput,
+  workCauseQueueInput,
+  workCauseQueueOutput,
   workQueueOutSchema,
   workQueueRecordInput,
 } from "@cubby/schemas/work-queue";
@@ -55,9 +56,9 @@ export const workQueueContract = defineContract(
     queue: query({
       exposure: "internal",
       description:
-        "Live source projection for the browser work list, with entity, owner, family, executor and reason filters.",
-      input: workQueueInput,
-      output: workQueueOutSchema,
+        "Work causes and their overlapping counts. Pass a cause key to read records within that cause.",
+      input: workCauseQueueInput,
+      output: workCauseQueueOutput,
       cache: { tags: WORK_QUEUE_TAGS },
     }),
     forRecord: query({

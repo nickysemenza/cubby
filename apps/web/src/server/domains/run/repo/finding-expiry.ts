@@ -1,6 +1,8 @@
 import { suggestionStatus } from "@cubby/schemas/ai";
 import { sql, type SQL } from "drizzle-orm";
 
+import { sqlEnumConstant } from "~/server/db/sql-enum";
+
 /** A deadline is exclusive: the finding expires at that instant. */
 export const findingHasExpired = (
   expiresAt: Date | string | null,
@@ -23,5 +25,5 @@ export const activeFindingSql = (
     at instanceof Date
       ? sql`(${at.toISOString()}::timestamptz AT TIME ZONE 'UTC')`
       : sql`(${at} AT TIME ZONE 'UTC')`;
-  return sql`(${column("active")} AND ${column("status")} = ${suggestionStatus.enum.pending} AND (${column("expiresAt")} IS NULL OR ${column("expiresAt")} > ${cutoff}))`;
+  return sql`(${column("active")} AND ${column("status")} = ${sqlEnumConstant(suggestionStatus, suggestionStatus.enum.pending)} AND (${column("expiresAt")} IS NULL OR ${column("expiresAt")} > ${cutoff}))`;
 };

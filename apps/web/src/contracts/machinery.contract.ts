@@ -15,6 +15,7 @@ import {
   recordGapsPage,
   runWork,
 } from "@cubby/schemas/kernel/work";
+import { workCauseKey, workCauseOrder } from "@cubby/schemas/work-queue";
 import { z } from "zod";
 
 import { ENTITY_ROOT_TAGS } from "~/contracts/cache-policy";
@@ -110,15 +111,16 @@ export const machineryContract = defineContract(
     gaps: query({
       exposure: "capability",
       description:
-        "Agent work and Evidence waits across every entity. Each kernel cause names its reconciler, gap kind, work class and age. Research rows name their failing checks and any queued or unknown field Ask. Use needs_you for Member holds. Partial reads omit totalCount.",
+        "Agent work and Evidence waits by cause. Omit cause for counts by source or reconciler, gap kind and work class. Follow nextCursor for more causes. A cause can return a null count and its own partialReason. totalCount, when present, sums overlapping cause counts. Pass a returned cause key to page that cause, in valuable or oldest order, using nextCursor. Research rows name failed checks and outstanding field Asks. Partial reads omit totals. Use needs_you for Member holds.",
       input: z.strictObject({
         entity: z.array(shortcodeEntity).min(1).optional(),
         workClass: z
           .enum(["agent_work", "evidence_wait"])
           .default("agent_work"),
-        order: z.enum(["valuable", "oldest"]).default("valuable"),
-        pageIndex: z.number().int().min(0).default(0),
-        pageSize: z.number().int().min(1).max(100).default(25),
+        cause: workCauseKey.optional(),
+        order: workCauseOrder.default("valuable"),
+        limit: z.number().int().min(1).max(100).default(25),
+        cursor: z.string().max(2048).optional(),
       }),
       output: recordGapsPage,
       cache: { tags: ENTITY_ROOT_TAGS, profile: "live-status" },

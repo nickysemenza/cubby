@@ -5,7 +5,7 @@ import {
   type RunFindingRoutingKind,
 } from "@cubby/schemas/purchase-import";
 import { decisionExecutor, workExecutor } from "@cubby/schemas/work-queue";
-import { isNull, and, eq, sql } from "drizzle-orm";
+import { and, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -29,7 +29,6 @@ import {
 } from "~/server/generic/work-queue/repo/work-source";
 
 const finding = alias(runFinding, "finding");
-const identity = alias(entityIdentity, "identity");
 const fixIntent = (kind: string) => {
   const intent = proposedImportFix.options.find(
     (option) => option.shape.kind.value === kind,
@@ -89,6 +88,7 @@ function findingSource(historical: boolean): WorkSource {
       : [],
     family: "finding",
     executor: "dynamic",
+    executors: ["agent", "human"],
     entity: null,
     link: { kind: "record" },
     reasons: routingKinds.map((kind) => ({
@@ -121,16 +121,19 @@ function findingSource(historical: boolean): WorkSource {
       })
         .from(finding)
         .innerJoin(
-          identity,
-          and(
-            eq(identity.id, finding.entityId),
-            eq(identity.kind, finding.entityKind),
-            sql`${isNull(sql`identity."deletedAt"`)}`,
-          ),
+          sql`LATERAL (
+            SELECT e.id, e.kind, e.shortcode FROM ${entityIdentity} e
+            WHERE e.id = finding."entityId" AND e.kind = finding."entityKind"
+              AND ${notDeleted("e")} OFFSET 0
+          ) identity`,
+          sql`true`,
         )
         .where(
           and(
             activeFindingSql("finding"),
+            scope.cause?.source || scope.summarize
+              ? sql`(finding."proposedFix"->'retainedPreparation' IS NOT NULL) = ${historical}`
+              : undefined,
             sql`NOT ${obsoleteExecutionFindingSql("finding")}`,
             sql`NOT (finding."entityKind" = ${entitySchema.enum.run} AND finding.kind = ${"unresolved_targets" satisfies RunFindingRoutingKind})`,
             scope.record

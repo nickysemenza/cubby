@@ -22,16 +22,23 @@ research. A conflict between accepted payment links calls for one
 evidence-backed decision covering the shared conflict. Read back the owning
 record before marking any item resolved.
 
-## 1. Lead: page the worklist
+## 1. Lead: read causes and page each cause
 
-Page `machinery_read.gaps` to its end before any worker writes (writes shrink
-the population and shift later pages). When totalCount is absent, retry the incomplete read before declaring the queue drained. Page through a reported totalCount even when a page returns fewer records than pageSize: live checks can remove stale candidates after pagination. Each item names its `entity`,
-`shortcode`, `reason` and `gaps`: the failing check, the `field` it names, and
-`ask`, Cubby's own field Ask (`queued`, `unknown`, or null). The default order
-is most valuable, then oldest; `order: "oldest"` and an `entity` filter narrow
-it. Keep the snapshot and every outcome in a private checkpoint outside the
-repository, as [resumption](../product-enrichment/references/resumption.md)
-describes.
+1. Call `machinery_read.gaps` without `cause` to get `causes`. Use `entity` to
+   narrow the session and follow `nextCursor` until null to collect all causes.
+   A cause with `count: null` has unavailable coverage. Treat `totalCount`,
+   when present, as the overlapping sum across causes.
+2. For each cause, pass its `key` as `cause` and continue with each returned
+   `nextCursor` until null. Keep the same filters and `order` throughout the
+   cause. The default `valuable` order and `oldest` both apply within a cause.
+3. Finish paging the causes before workers write. Merge overlapping assignments
+   by entity and shortcode while retaining each cause. Each item carries its
+   `reason` and failing checks, the fields they name, and Cubby's own field Ask
+   (`queued`, `unknown`, or null).
+4. Retry a partial summary or page before calling the cause or session drained.
+   Name unresolved coverage in the report. Keep the checkpoint and outcomes
+   outside the repository as [resumption](../product-enrichment/references/resumption.md)
+   describes.
 
 Leave these out of every partition; they stay with their owners:
 
@@ -162,6 +169,6 @@ incomplete `coverage` source.
 ## 4. Lead: verify and report
 
 Validate each worker's artifact against its assignment, re-read a sample of
-written records, and page `machinery_read.gaps` again. Report verified
+written records, refresh the cause summary, and verify the causes worked in the session. Report verified
 suggestions and writes separately from exceptions, member handoffs and
 unresearched records.

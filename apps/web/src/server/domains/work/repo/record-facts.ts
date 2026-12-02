@@ -19,6 +19,7 @@ import { workAcceptedOrderOwners } from "~/server/domains/purchase/repo/work-own
 import { workRecordAuthority } from "~/server/domains/work/repo/record-owners";
 import {
   selectWorkCandidates,
+  type WorkScope,
   type WorkSource,
 } from "~/server/generic/work-queue/repo/work-source";
 
@@ -82,12 +83,19 @@ const agent = "kernel:agent-work";
 const waiting = "kernel:evidence-wait";
 
 export const kernelGapWorkSource = (
-  readRecords: (db: Database, memberPartyId: string | null) => Promise<SQL>,
+  readRecords: (
+    db: Database,
+    memberPartyId: string | null,
+    cause?: WorkScope["cause"],
+  ) => Promise<SQL>,
+  listCauses: NonNullable<WorkSource["listCauses"]>,
 ): WorkSource => ({
   id: "kernel-gap",
   entity: null,
   family: "reconciliation",
   executor: "dynamic",
+  executors: ["agent", "external"],
+  listCauses,
   link: { kind: "record" },
   reasons: [
     { key: agent, label: "Reconciler investigation" },
@@ -97,7 +105,11 @@ export const kernelGapWorkSource = (
     // Record machinery already shows these same gaps.
     if (scope.record || scope.view === "human" || scope.view === "problems")
       return null;
-    const records = await readRecords(db, scope.memberPartyId ?? null);
+    const records = await readRecords(
+      db,
+      scope.memberPartyId ?? null,
+      scope.cause,
+    );
     const entity = sql`kernel_gap.entity`;
     const id = sql`kernel_gap.id`;
     const workClass = sql`kernel_gap.gap->>'workClass'`;

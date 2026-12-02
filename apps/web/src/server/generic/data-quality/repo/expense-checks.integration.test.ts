@@ -6,10 +6,10 @@ import { describe, expect, it } from "vitest";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { updateExpense } from "~/server/domains/expense/repo/crud";
 import { expenseScaffold } from "~/server/domains/expense/repo/lookup";
-import { readWorkQueue } from "~/server/domains/work/service/work-queue-read";
 import { drainStoredDerived } from "~/server/testing/background-queue";
 import { storedQuality } from "~/server/testing/quality.fixtures";
 import { makeExpenseInput } from "~/server/testing/repo.fixtures";
+import { readWorkQueueFixture as readWorkQueue } from "~/server/testing/work-queue.fixtures";
 
 import { expenseChecks } from "./checks/expense";
 

@@ -100,13 +100,11 @@ import {
   startMemberSession,
 } from "~/server/domains/run/repo/member-session";
 import { readRecordWorkQueue } from "~/server/domains/work/service/work-queue-read";
-import {
-  readWorkQueueWith,
-  readMemberWorkRecordsWith,
-} from "~/server/generic/work-queue/repo/work-queue";
 import { decide, recordSubject } from "~/server/kernel/api";
 import { HouseholdWriteBusyError } from "~/server/kernel/gate";
 import { activeEmailPurchaseDecision as orderMailCandidateDecision } from "~/server/testing/email-link.fixtures";
+import { readMemberWorkRecordsFixture as readMemberWorkRecordsWith } from "~/server/testing/work-queue.fixtures";
+import { readWorkQueueFixtureWith as readWorkQueueWith } from "~/server/testing/work-queue.fixtures";
 
 import { loadMailAttachmentOriginal } from "../repo/gmail/attachment-original";
 import type { OrderMailAttachmentStorage } from "../repo/gmail/attachment-storage";

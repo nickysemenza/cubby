@@ -142,6 +142,11 @@ export function scopeGapRecordsSql(
     workClass?: z.output<typeof gapWorkClass>;
     excludeDirty?: boolean;
     excludePublishedQuality?: boolean;
+    selectedCause?: {
+      reconciler?: string;
+      gapKind?: string;
+      workClass?: string;
+    };
     supplementalAsks?: readonly NeedsYouSupplement[];
     entities?: readonly string[];
     memberPartyId?: string | null;
@@ -203,6 +208,9 @@ export function scopeGapRecordsSql(
       CROSS JOIN LATERAL jsonb_array_elements(s.gaps) stored(gap)
       CROSS JOIN LATERAL (${classifiedGapSql(sql`stored.gap`, sql`s."scopeKind"`, sql`s."scopeKey"`, sql`p.difference`)}) detail
       WHERE ${openScopeWorkWhere(sql`s.gaps`, sql`s."mergedIntoKey"`)}
+        ${options.selectedCause?.reconciler ? sql`AND s."scopeKind" = ${options.selectedCause.reconciler}` : sql``}
+        ${options.selectedCause?.gapKind ? sql`AND detail.gap->>'kind' = ${options.selectedCause.gapKind}` : sql``}
+        ${options.selectedCause?.workClass ? sql`AND detail.gap->>'workClass' = ${options.selectedCause.workClass}` : sql``}
         ${options.excludePublishedQuality ? sql`AND NOT (s."scopeKind" = 'quality' AND s.rules IS NOT DISTINCT FROM 'derived-work')` : sql``}
         AND ${
           options.workClass

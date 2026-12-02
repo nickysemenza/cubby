@@ -1,12 +1,9 @@
-import type { WorkQueueOut } from "@cubby/schemas/work-queue";
+import type { WorkCauseQueueOutput } from "@cubby/schemas/work-queue";
 import { countLabel } from "@cubby/shared/pluralize";
 
 import { Disclosure } from "~/ui/layout/disclosure";
 
-type WorkInputMeta = Pick<
-  WorkQueueOut["meta"],
-  "incompleteProjectIds" | "incompleteDiagnosticSources" | "incompleteSources"
->;
+type WorkInputMeta = WorkCauseQueueOutput["coverage"];
 
 export function hasIncompleteWorkInputs(meta: WorkInputMeta | undefined) {
   return Boolean(
