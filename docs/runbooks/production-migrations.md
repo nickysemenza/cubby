@@ -75,15 +75,16 @@ keywords.
 
 ## Locks
 
-The runner applies every pending migration in one transaction with a 2-second
-lock timeout, inserting each journal receipt inside it. Before the first
+The runner applies every pending migration in one transaction with a 30-second
+lock timeout, inserting each journal receipt inside it. Requests that touch a
+table the chain locks wait behind the runner until it commits. Before the first
 statement it takes `ACCESS EXCLUSIVE`, in sorted order, on every existing table
 the pending chain names in `LOCK TABLE`, `ALTER TABLE`, `DROP TABLE`,
 `TRUNCATE`, `CREATE INDEX`, `CREATE TRIGGER` or `REFERENCES`, on the table of
 each index it drops, on the referenced table of each constraint it drops, and on
 the foreign-key partners of each table it drops (`lockPendingTables` in
 `tooling/db-migrate.ts`). No lock is upgraded later in the transaction, and
-contention fails in seconds instead of after a long copy. A migration that only
+contention fails before any copy starts. A migration that only
 reads a table it needs stable names it in `LOCK TABLE`; the runner cannot see
 tables touched only through dynamic SQL. A wide copy holds these locks for many
 minutes; the Deploy job's 25-minute timeout bounds the whole run.
@@ -93,8 +94,10 @@ The runner retries the whole transaction on deadlock (`40P01`) or lock timeout
 pending migration and receipt. Any other error, or a sixth failure, stops the
 Deploy with nothing applied.
 
-The up-front lock set is wide and can contend with the running Worker's queue
-traffic on every attempt. Stop background work first if locks contend.
+The up-front lock set is wide and the running Worker's queue traffic touches it
+continuously. The runner waits for in-flight statements instead of needing an
+idle moment; a transaction that stays open longer than the timeout still fails
+the attempt.
 
 ## Migration runner markers
 
