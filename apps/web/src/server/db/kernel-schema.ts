@@ -534,20 +534,6 @@ export const kernelPass = pgTable(
   ],
 );
 
-/**
- * The pending future kernel wakes (ADR 0029 section 7), one per class. A
- * delayed queue permit carries its slot's time and is sent only by the offer
- * that set it. Only admitted work owns this slot.
- */
-export const kernelWake = pgTable(
-  "KernelWake",
-  {
-    singleton: boolean("singleton").primaryKey().default(true),
-    at: timestamp("at", { mode: "date", precision: 3 }),
-  },
-  (table) => [check("KernelWake_singleton_check", sql`${table.singleton}`)],
-);
-
 /** One proposal per scope that a version change alone would alter. */
 export const drift = pgTable(
   "Drift",

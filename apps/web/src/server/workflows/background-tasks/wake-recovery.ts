@@ -3,6 +3,7 @@ import { retryWithBackoff } from "@cubby/shared/retry";
 import { createLogger } from "@cubby/worker-tracing";
 
 import { getDatabaseFreshnessNamespace } from "~/server/cf-env";
+import type { DatabaseFreshnessRpc } from "~/server/db/freshness/rpc";
 
 import type { BackgroundQueueBatch } from "../background-queue-types";
 
@@ -51,6 +52,30 @@ export async function armWakeRecovery(input: {
     });
     return undefined;
   }
+}
+
+const household = () => {
+  const namespace = getDatabaseFreshnessNamespace();
+  if (!namespace) throw new Error("DB_FRESHNESS is not bound");
+  return namespace.getByName("household", { locationHint: "wnam" });
+};
+
+/** Offer the single pending future wake; a winning `arm` also retains its recovery. */
+export async function offerKernelWake(
+  input: Parameters<DatabaseFreshnessRpc["offerKernelWake"]>[0],
+): Promise<string | null> {
+  const stub = household();
+  // A retry after a lost response carries the same token, so a win stays a win.
+  return retryWithBackoff(() => stub.offerKernelWake(input), {
+    delayFor: (outcome, attempt) =>
+      outcome.ok ? null : (ARM_RETRY_DELAYS_MS[attempt] ?? null),
+  });
+}
+
+export async function clearKernelWake(
+  delivered: readonly string[],
+): Promise<void> {
+  if (delivered.length) await household().clearKernelWake(delivered);
 }
 
 /**

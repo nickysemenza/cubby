@@ -22,5 +22,16 @@ export interface DatabaseFreshnessRpc {
     tokens: readonly string[],
   ): Promise<string[]>;
   ackWakeRecovery(tokens: readonly string[], batchId?: string): Promise<void>;
+  /**
+   * Offer `at` as the single pending future wake (`kernelWakeOfferWins`).
+   * Returns `at` when the offer wins, or null when the pending wake covers it.
+   * A winning `arm` retains that permit's recovery in the same transaction.
+   */
+  offerKernelWake(input: {
+    at: string;
+    arm?: { token: string; admitted?: true };
+  }): Promise<string | null>;
+  /** Empty the pending wake when it is one these delivered permits carried. */
+  clearKernelWake(delivered: readonly string[]): Promise<void>;
   fetch(request: Request): Promise<Response>;
 }

@@ -27,6 +27,7 @@ import {
 import { requestDerivedRebuild } from "~/server/generic/derived/repo/rebuild";
 import { runSnapshotPage } from "~/server/generic/derived/snapshot.fixtures";
 import { prepareProductConversionCoverage } from "~/server/generic/problems/service/problems.service";
+import { DatabaseFreshnessFake } from "~/server/testing/database-freshness";
 import { derivedComputes } from "~/server/workflows/derived-computes";
 
 /** Database-only journeys have no Worker binding; configured USDA fixtures retain their exact port. */
@@ -218,6 +219,7 @@ export async function reconcileDerivedRefreshInputs(
 /** Permits wake the kernel; persisted Ask and Pass rows own work. */
 export function captureBackgroundQueue() {
   const messages: BackgroundTaskMessage[] = [];
+  const freshness = new DatabaseFreshnessFake();
   setCfEnv(
     fromPartial<Env>({
       BACKGROUND_QUEUE: {
@@ -226,10 +228,12 @@ export function captureBackgroundQueue() {
             messages.push(backgroundTaskMessageSchema.parse(body));
         },
       },
+      DB_FRESHNESS: freshness.namespace,
     }),
   );
   return {
     messages,
+    freshness,
     async drain(
       db: Database,
       options: { maxTasks?: number } = {},

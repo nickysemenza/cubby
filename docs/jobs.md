@@ -243,8 +243,9 @@ originals, search artifacts and the calendar projection. Mail and Pi
 admission belong to the check shared by cron and the drain.
 
 Queue permits carry a claim opportunity. The next deadline uses the runner's
-eligibility predicates. The singleton `KernelWake.at` tracks the earliest admitted
-deadline. A worker acknowledges a late automatic permit before opening Postgres.
+eligibility predicates. The household `DB_FRESHNESS` Durable Object holds the
+single pending wake for the earliest admitted deadline. A worker acknowledges a
+late automatic permit before opening Postgres.
 A live claim retains its lease recovery. Empty deliveries back off with jitter
 for up to four retries. Four failed recovery replays leave the work for daylight.
 Paid Ask retry admission and quote publication run after the first claim round.

@@ -8,12 +8,12 @@ import { withTestDb } from "tooling/test-setup";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { setCfEnv } from "~/server/cf-env";
-import type { DatabaseFreshnessRpc } from "~/server/db/freshness/rpc";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { startPass } from "~/server/kernel/api";
 import { productionKernel } from "~/server/kernel/kernel";
 import { kernelNextSql } from "~/server/kernel/runner";
+import { DatabaseFreshnessFake } from "~/server/testing/database-freshness";
 import { handleQueueInvocation } from "~/server/worker/queue";
 
 import { handleBackgroundQueueBatch } from "./consume";
@@ -26,23 +26,16 @@ describe("single pending future wake", () => {
 
   it("retains an urgent deadline before enqueue and acknowledges its exact token after consumption", async () => {
     const sent: BackgroundTaskMessage[] = [];
-    const retained = new Map<
-      string,
-      Parameters<DatabaseFreshnessRpc["armWakeRecovery"]>[0]
-    >();
-    const arm = vi.fn(
-      async (input: Parameters<DatabaseFreshnessRpc["armWakeRecovery"]>[0]) => {
-        retained.set(input.token, input);
-      },
-    );
-    const ack = vi.fn(async (tokens: readonly string[]) => {
-      // Consumer success includes clearing this permit's exact pending marker.
-      const result = await repositoryQueries(ctx.db).execute<{
-        at: string | null;
-      }>(sql`SELECT at::text AS at FROM "KernelWake"`);
-      expect(result.rows[0]?.at).toBeNull();
-      for (const token of tokens) retained.delete(token);
-    });
+    const freshness = new DatabaseFreshnessFake();
+    const offer = vi.spyOn(freshness, "offerKernelWake");
+    const acknowledge = freshness.ackWakeRecovery.bind(freshness);
+    const ack = vi
+      .spyOn(freshness, "ackWakeRecovery")
+      .mockImplementation(async (tokens) => {
+        // Consumer success includes clearing this permit's exact pending wake.
+        expect(freshness.kernelWake).toBeUndefined();
+        await acknowledge(tokens);
+      });
     setCfEnv(
       fromPartial<Env>({
         BACKGROUND_QUEUE: {
@@ -51,30 +44,30 @@ describe("single pending future wake", () => {
           ) => {
             for (const { body } of messages) {
               const armed =
-                body.recovery === undefined || retained.has(body.recovery);
+                body.recovery === undefined ||
+                freshness.recoveries.has(body.recovery);
               expect(armed).toBe(true);
               sent.push(body);
             }
           },
         },
-        DB_FRESHNESS: {
-          getByName: () =>
-            fromPartial({ armWakeRecovery: arm, ackWakeRecovery: ack }),
-        },
+        DB_FRESHNESS: freshness.namespace,
       }),
     );
     const at = new Date(Date.now() + 5 * 60_000);
-    await offerWake(ctx.db, at, "synthetic.routine", { routine: true });
-    expect(arm).not.toHaveBeenCalled();
+    await offerWake(at, "synthetic.routine", { routine: true });
+    expect(offer).not.toHaveBeenCalled();
     expect(sent[0]?.recovery).toBeUndefined();
-    await offerWake(ctx.db, at, "synthetic.member-deadline");
+    await offerWake(at, "synthetic.member-deadline");
     const permit = sent.at(-1);
     if (!permit?.recovery)
       throw new Error("Urgent permit lost its recovery token");
     expect(permit).toMatchObject({
       at: at.toISOString(),
     });
-    expect(retained.get(permit.recovery)?.at).toBe(at.toISOString());
+    expect(freshness.recoveries.get(permit.recovery)?.at).toBe(
+      at.toISOString(),
+    );
     const acknowledged = vi.fn();
     const retry = vi.fn();
     await handleBackgroundQueueBatch(
@@ -90,7 +83,7 @@ describe("single pending future wake", () => {
       },
     );
     expect(ack).toHaveBeenCalledExactlyOnceWith([permit.recovery]);
-    expect(retained.has(permit.recovery)).toBe(false);
+    expect(freshness.recoveries.has(permit.recovery)).toBe(false);
     expect(acknowledged).toHaveBeenCalledTimes(1);
     expect(retry).not.toHaveBeenCalled();
 
@@ -98,7 +91,7 @@ describe("single pending future wake", () => {
     const replayId = crypto.randomUUID();
     const delayedToken = crypto.randomUUID();
     const ringToken = crypto.randomUUID();
-    await offerWake(ctx.db, at, "synthetic.urgent-replay");
+    await offerWake(at, "synthetic.urgent-replay");
     await handleBackgroundQueueBatch(
       ctx.db,
       {
@@ -137,28 +130,12 @@ describe("single pending future wake", () => {
   });
 
   it("runs a Pass from the backstop after its primary deadline delivery is lost", async () => {
-    const arms = new Map<
-      string,
-      Parameters<DatabaseFreshnessRpc["armWakeRecovery"]>[0]
-    >();
+    const freshness = new DatabaseFreshnessFake();
     const sent = vi.fn(async () => {});
-    const ackWakeRecovery = vi.fn(async (tokens: readonly string[]) => {
-      for (const token of tokens) arms.delete(token);
-    });
     setCfEnv(
       fromPartial<Env>({
         BACKGROUND_QUEUE: { sendBatch: sent },
-        DB_FRESHNESS: {
-          getByName: () =>
-            fromPartial({
-              armWakeRecovery: async (
-                wake: Parameters<DatabaseFreshnessRpc["armWakeRecovery"]>[0],
-              ) => {
-                arms.set(wake.token, wake);
-              },
-              ackWakeRecovery,
-            }),
-        },
+        DB_FRESHNESS: freshness.namespace,
       }),
     );
     const key = "synthetic-lost-deadline";
@@ -169,7 +146,7 @@ describe("single pending future wake", () => {
       memberRequested: true,
     });
     expect(sent).toHaveBeenCalled();
-    const wake = [...arms.values()].find(
+    const wake = [...freshness.recoveries.values()].find(
       (entry) => entry.at === at.toISOString(),
     );
     expect(wake).toBeDefined();
@@ -214,11 +191,12 @@ describe("single pending future wake", () => {
     ).toEqual([{ done: true }]);
     expect(ack).toHaveBeenCalledOnce();
     expect(retry).not.toHaveBeenCalled();
-    expect(arms.has(wake!.token)).toBe(false);
+    expect(freshness.recoveries.has(wake!.token)).toBe(false);
   });
 
   it("sends one permit per pending deadline, re-arms on its own delivery and ignores a past one", async () => {
     const sent: BackgroundTaskMessage[] = [];
+    const freshness = new DatabaseFreshnessFake();
     setCfEnv(
       fromPartial<Env>({
         BACKGROUND_QUEUE: {
@@ -228,22 +206,19 @@ describe("single pending future wake", () => {
             for (const { body } of messages) sent.push(body);
           },
         },
+        DB_FRESHNESS: freshness.namespace,
       }),
     );
     const later = new Date(Date.now() + 10 * 60_000);
     const sooner = new Date(Date.now() + 5 * 60_000);
 
     // Two deliveries offering the same next deadline, and a later one.
-    await offerWake(ctx.db, later, "synthetic.first");
-    await offerWake(ctx.db, later, "synthetic.duplicate");
-    await offerWake(
-      ctx.db,
-      new Date(later.getTime() + 60_000),
-      "synthetic.late",
-    );
+    await offerWake(later, "synthetic.first");
+    await offerWake(later, "synthetic.duplicate");
+    await offerWake(new Date(later.getTime() + 60_000), "synthetic.late");
     expect(sent.map((body) => body.at)).toEqual([later.toISOString()]);
 
-    await offerWake(ctx.db, sooner, "synthetic.sooner");
+    await offerWake(sooner, "synthetic.sooner");
     expect(sent.map((body) => body.at)).toEqual([
       later.toISOString(),
       sooner.toISOString(),
@@ -251,18 +226,16 @@ describe("single pending future wake", () => {
 
     // The superseded permit leaves the pending one; the pending one's early
     // delivery clears it, so its deadline is offered again.
-    await clearDeliveredWakes(ctx.db, [later.toISOString()]);
-    await offerWake(ctx.db, sooner, "synthetic.stale");
+    await clearDeliveredWakes([later.toISOString()]);
+    await offerWake(sooner, "synthetic.stale");
     expect(sent).toHaveLength(2);
-    await clearDeliveredWakes(ctx.db, [sooner.toISOString()]);
-    await offerWake(ctx.db, sooner, "synthetic.early");
+    await clearDeliveredWakes([sooner.toISOString()]);
+    await offerWake(sooner, "synthetic.early");
     expect(sent).toHaveLength(3);
 
     // A pending wake already past due (its permit lost) no longer blocks.
-    await repositoryQueries(ctx.db).execute(
-      sql`UPDATE "KernelWake" SET at = now() - interval '1 minute'`,
-    );
-    await offerWake(ctx.db, later, "synthetic.after-loss");
+    freshness.kernelWake = { at: new Date(Date.now() - 60_000).toISOString() };
+    await offerWake(later, "synthetic.after-loss");
     expect(sent.at(-1)?.at).toBe(later.toISOString());
 
     // A deadline due before its writer commits sends nothing until the commit.

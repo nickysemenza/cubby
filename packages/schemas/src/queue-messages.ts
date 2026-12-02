@@ -14,7 +14,7 @@ export const backgroundTaskMessageSchema = z.strictObject({
   version: z.literal(BACKGROUND_TASK_MESSAGE_VERSION),
   queueType: z.literal("background"),
   ring: z.literal(true).optional(),
-  /** The pending `KernelWake.at` a delayed permit was sent for; absent on immediate and ring permits. */
+  /** The pending future wake a delayed permit was sent for; absent on immediate and ring permits. */
   at: z.iso.datetime().optional(),
   /** A new automatic start can end at the edge during quiet hours. */
   routine: z.literal(true).optional(),
