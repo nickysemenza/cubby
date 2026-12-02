@@ -120,7 +120,10 @@ export async function readKernelDiagnostics(
       FROM work WHERE ${stuck} ORDER BY "updatedAt" LIMIT 100`),
     q.execute<{
       at: string | null;
-    }>(sql`SELECT ${isoText(sql`(${lastFinished})`)} AS at`),
+      agentAdmissionReason: string | null;
+    }>(sql`SELECT ${isoText(sql`(${lastFinished})`)} AS at,
+      (SELECT cursor->>'waitingFor' FROM "Pass"
+       WHERE name='agent-work.admission' AND key=${"default"}) AS "agentAdmissionReason"`),
   ]);
   const kernel = await productionKernel();
   const safeFailures = await Promise.all(
@@ -186,6 +189,7 @@ export async function readKernelDiagnostics(
   );
   return workDiagnostics.parse({
     groups: groups.rows,
+    agentAdmissionReason: finished.rows[0]?.agentAdmissionReason ?? null,
     lastFinishedAt: finished.rows[0]?.at ?? null,
     failures: safeFailures,
   });

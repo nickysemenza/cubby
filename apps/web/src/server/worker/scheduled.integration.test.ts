@@ -7,12 +7,14 @@ import { expect, it, vi } from "vitest";
 import { quietHoursEnd } from "~/lib/household-date";
 import { getDb } from "~/server/db/helpers/core";
 import { workQueueHandlers } from "~/server/domains/work/operations/work-queue.server";
+import { readKernelDiagnostics } from "~/server/domains/work/repo/kernel-diagnostics";
 import { requestDerivedRebuild } from "~/server/generic/derived/repo/rebuild";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { claimPass } from "~/server/kernel/claim";
 import { productionKernel } from "~/server/kernel/kernel";
 import { readPasses, seedPass } from "~/server/kernel/pass.fixtures";
 import { CRON_SCHEDULES } from "~/server/worker-identity";
+import { signalDaytimeAgentAdmission } from "~/server/workflows/purchase-dispatch-pass";
 
 import { startMailCheck } from "./mail-check";
 import { handleScheduledInvocation } from "./scheduled";
@@ -42,6 +44,20 @@ it("keeps idle nights database-free and reaches local 07:00 across both DST chan
 });
 
 it("files one set of daytime mail work for a duplicate check", async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-01-16T07:05:00Z") });
+  try {
+    await signalDaytimeAgentAdmission(ctx.db);
+    expect(
+      await readPasses(ctx.db, { name: "agent-work.admission" }),
+    ).toHaveLength(0);
+    vi.setSystemTime(new Date("2026-01-16T16:05:00Z"));
+    await signalDaytimeAgentAdmission(ctx.db);
+    expect(
+      await readPasses(ctx.db, { name: "agent-work.admission" }),
+    ).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
   expect(await startMailCheck(ctx.db, "2026-01-15/07")).toBe(true);
   expect(await startMailCheck(ctx.db, "2026-01-15/07")).toBe(false);
   // Gap admission can claim its own Pass while the census still owes its first page.
@@ -52,6 +68,13 @@ it("files one set of daytime mail work for a duplicate check", async () => {
   expect(
     await readPasses(ctx.db, { name: "purchase.mailbox-discovery" }),
   ).toHaveLength(1);
+  await getDb(ctx.db).execute(
+    sql`UPDATE "Pass" SET "doneAt"=now(),cursor='{"waitingFor":"No eligible member"}' WHERE name='agent-work.admission'`,
+  );
+  await startMailCheck(ctx.db, "2026-01-15/19");
+  expect(
+    (await readKernelDiagnostics(ctx.db, ctx.actor)).agentAdmissionReason,
+  ).toBe("No eligible member");
 });
 
 it("continues a claimed page at night while independent follow-on work waits for morning", async () => {

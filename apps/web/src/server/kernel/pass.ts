@@ -45,6 +45,12 @@ const log = createLogger("kernel.pass");
 const censusFloor = (cursor: SQL, ms: number) =>
   sql`(${cursor}->>'censusStartedAt')::timestamp + make_interval(secs => ${ms / 1000})`;
 
+const restartCursor = (pass: Pass, fresh: SQL, previous: SQL) =>
+  pass.resultCursorField
+    ? sql`coalesce(nullif(${fresh}, 'null'::jsonb), '{}'::jsonb)
+        || jsonb_build_object(${pass.resultCursorField}::text, ${previous}->${pass.resultCursorField}::text)`
+    : fresh;
+
 /**
  * Start (or restart a finished) pass instance; a pending one keeps its cursor.
  * `revive` is a scheduled start: a pending instance that spent its attempts
@@ -105,7 +111,7 @@ export async function startPass(
       cursor = ${member ? sql`(SELECT ${promotedPassCursorSql(sql`kept`)} FROM (SELECT ` : sql``}CASE WHEN "Pass"."doneAt" IS NOT NULL OR "Pass"."cancelledAt" IS NOT NULL
         THEN CASE WHEN "Pass".cursor ? ${"legacyJobs"} THEN
           coalesce(nullif(excluded.cursor, 'null'::jsonb), '{}'::jsonb) || jsonb_build_object(${"legacyJobs"}::text, "Pass".cursor->${"legacyJobs"})
-          ELSE excluded.cursor END
+          ELSE ${restartCursor(pass, sql`excluded.cursor`, sql`"Pass".cursor`)} END
         ELSE ${
           pass.activeStart === "restart"
             ? sql`CASE WHEN ${recordRestart}
@@ -387,7 +393,7 @@ export async function runOnePass(
           const checkpoint =
             pass.activeStart === "restart"
               ? sql`CASE
-                WHEN ${restart} THEN cursor->${"restartCursor"}
+                WHEN ${restart} THEN ${restartCursor(pass, sql`cursor->${"restartCursor"}`, resultCursor)}
                 WHEN ${restartPending} THEN
                   coalesce(nullif(${nextCursor}, 'null'::jsonb), '{}'::jsonb)
                   || jsonb_build_object(${"restartCursor"}::text, cursor->${"restartCursor"})
