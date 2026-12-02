@@ -468,7 +468,7 @@ export function runServicesFor(
 
     stopForReview: (input) => {
       const payload = { runId, ...stopForReviewInput.parse(input) };
-      return withAgentDatabase((db, _service, operation) =>
+      return withAgentDatabase((db, service, operation) =>
         operation.executeLeasedOperation(
           db,
           { ...payload, kind: "stop_for_review", payload },
@@ -477,9 +477,14 @@ export function runServicesFor(
               runId,
               operationId: payload.operationId,
               kind:
-                payload.reason === "navigation_ambiguity"
-                  ? "expected_order_not_found"
-                  : "other",
+                payload.reason === "unreadable_evidence" &&
+                payload.detail &&
+                (await service.loadRunScope(db, runId)).public.purpose ===
+                  "agent_work"
+                  ? "unresolved_targets"
+                  : payload.reason === "navigation_ambiguity"
+                    ? "expected_order_not_found"
+                    : "other",
               summary: payload.detail ?? payload.reason.replaceAll("_", " "),
             }),
         ),

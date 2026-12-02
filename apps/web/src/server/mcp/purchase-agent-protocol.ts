@@ -11,7 +11,7 @@ import {
   PiCohortEvidenceWait,
   PiEvidenceHold,
 } from "~/server/db/pi-write-context";
-import { run as runTable } from "~/server/db/schema";
+import { run as runTable, entityIdentity } from "~/server/db/schema";
 import {
   completeOperation,
   failOperation,
@@ -215,10 +215,27 @@ export async function executePurchaseAgentMutation<T>(input: {
                 : imported
                   ? z.object({ runId: z.string() }).parse(input.args).runId
                   : null;
-        if (target) {
-          const record = await (
-            await import("~/server/kernel/api")
-          ).resolveForRead(transactionDb, target);
+        const merge =
+          input.toolName === "entity.merge" &&
+          z
+            .object({
+              keepId: z.string(),
+              deletedIds: z.array(z.string()).length(1),
+              merged: z.literal(1),
+            })
+            .safeParse(result);
+        const targets =
+          merge && merge.success
+            ? [merge.data.keepId, ...merge.data.deletedIds]
+            : target
+              ? [target]
+              : [];
+        for (const code of targets) {
+          const [record] = await database
+            .select({ id: entityIdentity.id, entity: entityIdentity.kind })
+            .from(entityIdentity)
+            .where(eq(entityIdentity.shortcode, code))
+            .limit(1);
           if (!record)
             throw new Error(
               "The assigned record changed while publishing its outcome",
@@ -227,7 +244,7 @@ export async function executePurchaseAgentMutation<T>(input: {
             database,
             {
               runId: run.id,
-              operationId: `outcome:${argsFingerprint}`,
+              operationId: `outcome:${argsFingerprint}:${record.id}`,
               kind: "member_session_evidence",
               inputFingerprint: argsFingerprint,
               state: "completed",

@@ -493,6 +493,25 @@ async function checkCohortScope(
     );
     return;
   }
+  if (action === "entity.merge") {
+    requireProof(args.entity === "product");
+    const { keepId, mergeIds } = z
+      .object({ keepId: z.string(), mergeIds: z.array(z.string()).length(1) })
+      .parse(args.data);
+    const codes = [keepId, ...mergeIds];
+    await assigned(codes.map((code) => ({ entity: "product", id: code })));
+    const products = await q
+      .select({ product: product.id, productCode: product.shortcode })
+      .from(product)
+      .where(and(inArray(product.shortcode, codes), isNull(product.deletedAt)));
+    return checkProductMerge(
+      db,
+      null,
+      products.map((row) => ({ ...row, id: row.productCode })),
+      args,
+      unchanged,
+    );
+  }
   if (
     action === "finance.converge" ||
     action === "finance.allocate_settlement"
@@ -726,7 +745,7 @@ async function checkPhotoScope(
 
 async function checkProductMerge(
   db: Database,
-  sourceId: EmailId,
+  sourceId: EmailId | null,
   lines: {
     id: string;
     product: ProductId | null;
@@ -734,7 +753,7 @@ async function checkProductMerge(
   }[],
   args: AgentToolArguments,
   unchanged: (ids: string[]) => Promise<void>,
-  claimed: z.output<typeof mailClaim>["email"],
+  claimed?: z.output<typeof mailClaim>["email"],
 ) {
   const q = getDb(db);
   requireProof(args.entity === "product");
@@ -770,12 +789,14 @@ async function checkProductMerge(
       ),
   );
   const otherExpenses = await q
-    .select({ code: expense.shortcode })
+    .select({ code: expense.shortcode, id: expense.id })
     .from(expense)
     .where(eq(expense.productId, retire));
-  requireAssigned(
-    otherExpenses.every((row) => lines.some((line) => line.id === row.code)),
-  );
+  if (sourceId)
+    requireAssigned(
+      otherExpenses.every((row) => lines.some((line) => line.id === row.code)),
+    );
+  if (otherExpenses.length) await unchanged(otherExpenses.map((row) => row.id));
   const claims = await loadProductIdentifierClaims(db, retire);
   const keys = await q
     .select()
@@ -786,7 +807,14 @@ async function checkProductMerge(
         isNull(entityExternalId.deletedAt),
       ),
     );
-  const acceptedOrders = await readEmailAcceptedSourceOrders(db, sourceId);
+  const acceptedOrders = sourceId
+    ? await readEmailAcceptedSourceOrders(db, sourceId)
+    : claims
+        .filter((claim) => claim.exactVariant)
+        .map((claim) => ({
+          sourceOrderId: claim.sourceOrderId,
+          purchaseDeleted: false,
+        }));
   const originals = await q
     .select({ observation: importSourceOrder.acceptedObservationId })
     .from(importSourceProduct)
@@ -816,7 +844,11 @@ async function checkProductMerge(
           key.externalId === claim.value,
       ),
   );
-  if (!matched)
+  if (!matched && !claimed)
+    throw new PiCohortEvidenceWait(
+      "Waiting for a shared exact Product variant identifier. A new accepted source line reopens the merge.",
+    );
+  if (!matched && claimed)
     throw new PiEvidenceHold(
       claimed,
       "identity_ambiguity",
@@ -830,7 +862,8 @@ async function checkProductMerge(
       sql`${decision.actorKind} = ${decisionActorKind.enum.member} AND (${decision.subject} = ${subject} OR ${decision.other} = ${subject})`,
     )
     .limit(1);
-  if (choice)
+  if (choice && !claimed) throw noProof();
+  if (choice && claimed)
     throw new PiEvidenceHold(
       claimed,
       "identity_ambiguity",

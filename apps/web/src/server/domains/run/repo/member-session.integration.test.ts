@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { createRepoIdentity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it, vi } from "vitest";
@@ -6,7 +6,7 @@ import { z } from "zod";
 
 import { readResearchBasis } from "~/server/ai/fields/research-record";
 import { getDb } from "~/server/db/helpers/core";
-import { run } from "~/server/db/schema";
+import { run, runFinding } from "~/server/db/schema";
 import { expireStaleRuns } from "~/server/domains/purchase-import/operations/run-review";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
@@ -185,6 +185,98 @@ describe("Member session assignments", () => {
     } finally {
       daylight.mockRestore();
     }
+  });
+  it("retains one named wait for a leased calendar write when its feed is unavailable", async () => {
+    const { authorizePurchaseAgent } =
+      await import("~/server/domains/purchase-import/repo/purchase-agent-workerd.fixtures");
+    const { insertFieldsFixture } =
+      await import("~/server/ai/fields/fields.fixtures");
+    await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic calendar owner",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
+    const grant = await (
+      await import("./agent-auth")
+    ).findActivePurchaseAgentGrant(ctx.db, ctx.actor.userId);
+    const task = await createRepoIdentity(ctx, "task", {
+      name: "Synthetic calendar task",
+      trade: "other",
+    });
+    const code = task.output.id;
+    const cohort = await startMemberSession(
+      ctx.db,
+      ctx.actor,
+      [code],
+      async () => true,
+      Date.now(),
+      { cause: "Uncertain calendar write", basis: "synthetic-calendar" },
+    );
+    const [parent] = await getDb(ctx.db)
+      .select()
+      .from(run)
+      .where(eq(run.shortcode, cohort.run));
+    if (!parent?.dispatchEventId || !grant)
+      throw new Error("Missing synthetic cohort");
+    const passToken = crypto.randomUUID();
+    await getDb(ctx.db).execute(
+      sql`UPDATE "Pass" SET "claimToken"=${passToken}::uuid, "claimDeadline"=now()+interval '5 minutes' WHERE name='purchase.dispatch' AND key=${parent.id}`,
+    );
+    await insertOperation(getDb(ctx.db), {
+      runId: parent.id,
+      operationId: "claim-synthetic",
+      kind: "claim_next_work",
+      state: "completed",
+      inputFingerprint: "synthetic",
+      result: { kind: "agent_work", records: [code] },
+    });
+    const auth = requireActor(
+      createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
+    );
+    for (const operationId of ["verify-first", "verify-second"]) {
+      const response = await callMcpTool(
+        createMcpServer(),
+        "maintenance",
+        {
+          action: "clear_uncertain_write",
+          input: {
+            record: code,
+            collection: "tasks",
+            filename: "synthetic-event.ics",
+          },
+          _runExecution: { runId: parent.id, operationId },
+        },
+        {
+          ...auth,
+          actorContext: {
+            ...auth.actorContext,
+            runId: parent.id,
+            agentId: "pi:synthetic",
+          },
+        },
+        {
+          purchaseAgent: {
+            runId: parent.id,
+            grantId: grant.id,
+            generation: parent.dispatchEventId,
+            passToken,
+          },
+        },
+      );
+      expect(response.isError).toBe(true);
+      expect(JSON.stringify(response.content)).toContain(
+        "Calendar feed availability",
+      );
+    }
+    expect(
+      await getDb(ctx.db)
+        .select({ summary: runFinding.summary })
+        .from(runFinding)
+        .where(eq(runFinding.runId, parent.id)),
+    ).toEqual([
+      { summary: expect.stringContaining("CalDAV uncertain-write marker") },
+    ]);
   });
   it("fences a Pi reconciliation to its current cohort at start and again on publication", async () => {
     const vendor = await createRepoIdentity(ctx, "vendor", {
