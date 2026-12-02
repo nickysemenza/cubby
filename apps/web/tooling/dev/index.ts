@@ -24,7 +24,9 @@ import path from "node:path";
 import { Cause, Effect, Exit } from "effect";
 import { pollUntil, retryWithBackoff } from "@cubby/shared/retry";
 import {
+  groupIsAlive,
   runOrThrow,
+  signalStatus,
   spawnToExit,
   type SpawnToExitOptions,
 } from "cubby/tooling/run";
@@ -115,9 +117,11 @@ function signalGroup(pid: number | undefined, signal: NodeJS.Signals): void {
   }
 }
 /**
- * A child leading its own process group, owned by the enclosing scope. Closing
- * the scope (success, failure or a SIGINT/SIGTERM interrupt) SIGTERMs a still
- * running group and SIGKILLs it if it has not closed within 3 s.
+ * A child leading its own process group, owned by the enclosing scope.
+ * `exited` settles when the leader exits, even while a descendant holds its
+ * output pipes; `closed` settles once that output has drained. Closing the
+ * scope (success, failure or a SIGINT/SIGTERM interrupt) SIGTERMs the group,
+ * leader gone or not, and SIGKILLs whatever remains after 3 s.
  */
 const ownedChild = (
   command: string,
@@ -126,8 +130,8 @@ const ownedChild = (
 ) =>
   Effect.acquireRelease(
     Effect.sync(() => {
-      let child: ChildProcess | undefined;
-      const exited = spawnToExit(command, args, {
+      let child!: ChildProcess;
+      const closed = spawnToExit(command, args, {
         ...options,
         detached: true,
         onSpawn: (spawned) => {
@@ -135,18 +139,24 @@ const ownedChild = (
           options.onSpawn?.(spawned);
         },
       });
-      return { child, exited };
+      // A failed spawn emits no "exit"; `closed` carries its rejection.
+      const exited = Promise.race([
+        closed,
+        new Promise<number>((resolve) =>
+          child.once("exit", (code, signal) =>
+            resolve(code ?? signalStatus(signal)),
+          ),
+        ),
+      ]);
+      return { pid: child.pid, exited, closed };
     }),
-    ({ child, exited }) => {
-      if (child?.exitCode !== null) return Effect.void;
-      signalGroup(child.pid, "SIGTERM");
-      return Effect.promise(() => exited.catch(() => undefined)).pipe(
-        Effect.timeoutOrElse({
-          duration: 3_000,
-          orElse: () => Effect.sync(() => signalGroup(child.pid, "SIGKILL")),
-        }),
-      );
-    },
+    ({ pid }) =>
+      Effect.promise(async () => {
+        if (!pid) return;
+        signalGroup(pid, "SIGTERM");
+        await untilGone(() => groupIsAlive(pid), 3_000);
+        signalGroup(pid, "SIGKILL");
+      }),
   );
 function installEnvironment(profile: DevProfile): void {
   const safe = devProcessEnvironment(profile);
@@ -364,7 +374,7 @@ async function start(profile: DevProfile, preview: boolean): Promise<void> {
             },
           },
         );
-        const pid = runtime.child?.pid;
+        const { pid } = runtime;
         session.runtimePid = pid;
         session.runtimeIdentity = pid ? processIdentity(pid) : undefined;
         writeSession(profile, session);
@@ -402,14 +412,16 @@ async function start(profile: DevProfile, preview: boolean): Promise<void> {
           exited.pipe(Effect.as(false)),
         );
         if (!ready) {
+          // A failed Vite can leave children holding ports and its output
+          // pipes; reap this launch so the log below is complete.
+          signalGroup(pid, "SIGKILL");
+          yield* Effect.promise(() => runtime.closed);
           // Port probes cannot reserve a later bind. Retry only startup address collisions.
           if (
             attempt >= 3 ||
             !/EADDRINUSE|Port \d+ is already in use/u.test(logs)
           )
             throw new Error("Worker exited before readiness");
-          // A failed Vite can leave workerd children holding ports; reap this launch.
-          signalGroup(pid, "SIGKILL");
           return true;
         }
         session.readiness = "ready";

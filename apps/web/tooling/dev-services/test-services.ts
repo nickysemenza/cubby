@@ -22,7 +22,7 @@ import {
 } from "./dev-container.ts";
 import { holdLock, worktreeRoot } from "./harness-lock.ts";
 import { processStatus } from "./process-identity.ts";
-import { spawnToExit } from "cubby/tooling/run";
+import { groupIsAlive, spawnToExit } from "cubby/tooling/run";
 import {
   SHARED_POSTGRES,
   ensureSharedPostgres,
@@ -113,20 +113,6 @@ export function removablePairContainers(
     const config = PAIR_NAME.exec(id)?.[1];
     return config !== undefined && !used.has(config);
   });
-}
-
-/** Whether any process in a process group still runs. */
-function groupIsAlive(group: number): boolean {
-  try {
-    process.kill(-group, 0);
-    return true;
-  } catch (error) {
-    return !(
-      error instanceof Error &&
-      "code" in error &&
-      error.code === "ESRCH"
-    );
-  }
 }
 
 /** Publish adoption without exposing a truncated record to concurrent readers. */

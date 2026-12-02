@@ -6,8 +6,22 @@ import {
 } from "node:child_process";
 
 /** Shell-style exit status for a child that ended on a signal. */
-const signalStatus = (signal: NodeJS.Signals | null): number =>
+export const signalStatus = (signal: NodeJS.Signals | null): number =>
   signal === "SIGINT" ? 130 : signal === "SIGTERM" ? 143 : 1;
+
+/** Whether any process in a process group still runs, even after its leader exited. */
+export function groupIsAlive(group: number): boolean {
+  try {
+    process.kill(-group, 0);
+    return true;
+  } catch (error) {
+    return !(
+      error instanceof Error &&
+      "code" in error &&
+      error.code === "ESRCH"
+    );
+  }
+}
 
 export interface SpawnToExitOptions extends SpawnOptions {
   /** Called with the live child, so the caller can track it or attach stream handlers. */
@@ -20,7 +34,9 @@ export interface SpawnToExitOptions extends SpawnOptions {
  * Spawn a child and resolve with its exit status (signals map to the shell's
  * 130/143, anything else to 1). Rejects only if the process cannot start. The
  * single child-process wrapper for scripts and tooling: callers differ in how
- * they treat the status, not in how they wait for it.
+ * they treat the status, not in how they wait for it. Resolves on `close`, so
+ * piped output is complete; a descendant holding that output open delays it
+ * past the child's own exit.
  */
 export function spawnToExit(
   command: string,
