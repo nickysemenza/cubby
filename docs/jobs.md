@@ -174,11 +174,9 @@ and its next page is due at once.
 
 A sent Ask with an uncertain outcome can replay within its attempt limit
 only when the saved route and the actual retry transport both guarantee zero
-marginal cost. Prepaid credit is metered. For a priced uncertain-send retry,
-Cubby authorizes a batch below $1 once under household funding. A batch of
-$1 or more presents one priced member question. Missing price, unavailable
+marginal cost. Prepaid credit is metered. A fresh paid agent request and a priced uncertain-send retry share the same reservation rule. Cubby reserves the enforceable maximum against the household’s six-hour UTC limit. It can authorize one batch below $1 per cohort. A batch of $1 or more presents one priced member question. Missing price, unavailable
 funding or another unknown after automatic authorization produces an Evidence
-wait naming what is missing. Initial sends follow the ordinary funding policy.
+wait naming what is missing. A delayed retry must still fit the window in which it sends.
 A late Answer settles the same question once and wakes its consumers. A discovery pause frees its mailbox slot and announces the vacancy after commit. A parked automatic discovery page keeps ownership of its query cursor or the mailbox history cursor. Other automatic discovery scopes can use the vacancy. The woken discovery Pass goes through mailbox admission before it resumes. Abandoning mailbox triage leaves an uncertain verdict for relevance or the member to decide. Abandoning relevance preserves the uncertain verdict. Both allow the page to advance coverage.
 
 A mailbox-discovery Run that finds no free slot pauses as `mail_discovery_queued` and retains its frozen page, generation and FIFO demand. Its stored denial distinguishes capacity, a busy search cursor and a cursor parked on an unknown outcome. A vacancy releases the next Run. A capacity denial retries with jitter after five minutes; repeated unchanged denials back off to 15, 30 and then 60 minutes. A changed denial, successful admission, explicit member launch or new member promotion resets recovery. The Pass waits on a plain deadline, so Background Work reports the Run's queue reason, never provider capacity. A routine discovery page that meets database backpressure, such as a lock wait timing out, queues its Run again and frees the mailbox slot under the admission lock; a member-requested Run retries in place.

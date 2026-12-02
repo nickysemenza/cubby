@@ -15,7 +15,7 @@ Provider credits have no window budget: the status reports the standard cost of 
 and a credit runs until the provider refuses. Credit rows never count as paid.
 Both limits are editable inline in Settings → AI funding, or through
 `ai_funding.set_budget` with `planLimitUsd` and `paidLimitUsd`. These are soft
-limits read from the asynchronously written ledger.
+limits for ordinary paid work reported through the asynchronous ledger. Automatic priced cohorts reserve their full ceiling before sending under the household write lock. Funding admission includes outstanding reservations. AI Usage reports actual charges.
 
 Every call retains independent nullable `standardCost` and `chargedCost`, plus
 `costEvidence` identifying price provenance and the billing adjustment. Pricing
@@ -171,7 +171,7 @@ provider token usage and record zero incremental charge.
 Owed producer calls are read before they are spent. Queued Asks are the
 calls the runner will make; a `Drift` row stores the asks its approval would
 file (`askCount`) and their estimate (`estimatedCostMicros`, NULL when any
-ask has no price). Price queued Asks the way Drift does, from the median of
+ask has no price). For a backlog forecast, estimate queued Asks from the median of
 the last 100 priced Answers per feature and requested tier, and leave a
 feature without priced history unknown:
 

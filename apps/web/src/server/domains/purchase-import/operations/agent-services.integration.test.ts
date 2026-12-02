@@ -89,7 +89,7 @@ describe("non-agent host service authority", () => {
         }),
         "synthetic-model",
       ),
-    ).rejects.toThrow(/photo.inventory/i);
+    ).rejects.toThrow(/only to coordinator Runs/i);
   }, 60_000);
   it("rejects legacy photo review on a non-agent Run without stopping its work", async () => {
     const { owned, host } = await services();
@@ -99,7 +99,7 @@ describe("non-agent host service authority", () => {
         reason: "other",
         detail: "A legacy caller cannot stop a member import.",
       }),
-    ).rejects.toThrow(/photo.inventory/i);
+    ).rejects.toThrow(/only to coordinator Runs/i);
     const [current] = await getDb(ctx.db)
       .select({ status: run.status, endedAt: run.endedAt })
       .from(run)

@@ -209,6 +209,10 @@ export async function assertPiWriteScope(
       (action === "finance.converge" ||
         action === "finance.allocate_settlement" ||
         action === "entity.bulkUpdate" ||
+        action === "product_enrichment.propose_product_match" ||
+        action === "ai.apply_finance_category_suggestion" ||
+        action === "maintenance.clear_uncertain_write" ||
+        action === "machinery.decide" ||
         action === "product_enrichment.verify_images")
     )
       bounded.add(action);
@@ -755,7 +759,6 @@ async function checkCohortScope(
     })
     .safeParse(result);
   if (!claim.success) throw notAssigned();
-  if (action === "maintenance.clear_uncertain_write") return; // The calendar owner resolves the retained marker and checks its record lease.
   const selected = new Set(claim.data.records);
   const { assertPiRecordLeases } =
     await import("~/server/domains/run/repo/member-session");
@@ -784,6 +787,55 @@ async function checkCohortScope(
       assigned,
       unchanged,
     );
+  if (action === "maintenance.clear_uncertain_write") {
+    const { collection, record } = z
+      .object({
+        collection: z.enum(["meals", "tasks", "completed-tasks"]),
+        record: z.string(),
+      })
+      .parse(args);
+    const entity = collection === "meals" ? "meal" : "task";
+    await assigned([{ entity, id: record }]);
+    // The calendar writer verifies the external marker for this record before clearing it.
+    return unchanged([await resolveOrThrow(db, entity, record)]);
+  }
+  if (action === "ai.apply_finance_category_suggestion") {
+    const { entity, entityId, spendingCategoryId } = z
+      .object({
+        entity: z.literal("expense"),
+        entityId: z.string(),
+        spendingCategoryId: z.string(),
+        defaultSpendingCategoryId: z.never().optional(),
+        spendingProfile: z.never().optional(),
+      })
+      .parse(args);
+    return checkCohortFieldEdit(
+      db,
+      { entity, id: entityId, data: { spendingCategoryId } },
+      assigned,
+      unchanged,
+    );
+  }
+  if (action === "product_enrichment.propose_product_match") {
+    const { productIds } = z
+      .object({
+        productIds: z.tuple([z.string(), z.string()]),
+        sourceUrls: z.array(z.never()).optional(),
+      })
+      .parse(args);
+    const [first, second] = productIds;
+    requireAssigned(first !== second);
+    await assigned(productIds.map((id) => ({ entity: "product", id })));
+    const pair = [
+      await resolveOrThrow(db, "product", first),
+      await resolveOrThrow(db, "product", second),
+    ] as const;
+    const { prepareProductIdentityPair } =
+      await import("~/server/domains/product/repo/match/product-identity-snapshot");
+    const proof = await prepareProductIdentityPair(db, pair);
+    requireProof(proof?.exact === true && !proof.conflict);
+    return unchanged([...pair]);
+  }
   if (action === "entity.update")
     return checkCohortFieldEdit(db, args, assigned, unchanged);
   if (action === "entity.bulkUpdate") {
@@ -851,60 +903,7 @@ async function checkCohortScope(
     action === "finance.converge" ||
     action === "finance.allocate_settlement"
   ) {
-    const { transactionId } = z
-      .object({ transactionId: z.string() })
-      .parse(args);
-    await assigned([{ entity: "financialTransaction", id: transactionId }]);
-    const posting = await resolveOrThrow(
-      db,
-      "financialTransaction",
-      transactionId,
-    );
-    let destination: string | null = null;
-    if (action === "finance.converge") {
-      requireProof(!args.advice);
-      const { emailId } = z.object({ emailId: z.string() }).parse(args);
-      const source = await resolveOrThrow(db, "email", emailId);
-      const proven = await provenEmailSettlement(db, source, posting);
-      destination = proven?.purchaseId ?? null;
-      await unchanged([source]);
-    } else {
-      const input = financialSettlementAllocationInput.parse(args);
-      const [allocation] = input.allocations;
-      requireProof(
-        !input.acknowledgeConflicts &&
-          !input.priorAllocations.length &&
-          input.allocations.length === 1,
-      );
-      if (!allocation || allocation.confirmsMerchant) throw noProof();
-      const purchaseId = await resolveOrThrow(
-        db,
-        "purchase",
-        allocation.purchaseId,
-      );
-      const [row] = await q
-        .select({ amount: financialTransaction.amount })
-        .from(financialTransaction)
-        .where(eq(financialTransaction.id, posting));
-      if (
-        row?.amount === BigInt(Math.round(allocation.amount * 100)) &&
-        (await provenPurchasePosting(db, purchaseId, posting))
-      )
-        destination = allocation.purchaseId;
-    }
-    if (!destination)
-      throw new PiCohortEvidenceWait(
-        "Waiting for a unique posted payment and accepted order. New bank or order evidence reopens settlement.",
-      );
-    const purchaseId = await resolveOrThrow(db, "purchase", destination);
-    const lines = await q
-      .select({ id: expense.id })
-      .from(expense)
-      .where(
-        and(eq(expense.purchaseId, purchaseId), isNull(expense.deletedAt)),
-      );
-    await unchanged([posting, purchaseId, ...lines.map((row) => row.id)]);
-    return;
+    return checkCohortSettlement(db, action, args, assigned, unchanged);
   }
   if (action === "run.sweep") {
     const families = z
@@ -984,10 +983,83 @@ async function checkCohortScope(
     await unchanged([resolved.id]);
     if (action === "suggestions.research")
       requireAssigned(args.run === owner.shortcode);
-    else requireProof(!!args.basis);
+    else {
+      requireProof(!!args.basis);
+      const choices = z
+        .array(z.object({ channel: z.string(), field: z.string() }))
+        .parse(args.decisions);
+      // An alias for future records has no bounded cohort footprint.
+      requireAssigned(
+        choices.every((choice) => choice.field !== GROUP_ANSWER_FIELD),
+      );
+      for (const choice of choices) {
+        if (choice.channel !== "identity") continue;
+        const other = /^purchase:([a-f0-9-]{36})$/u.exec(choice.field)?.[1];
+        if (other) await unchanged([other]);
+      }
+    }
     return;
   }
   throw notAssigned();
+}
+
+async function checkCohortSettlement(
+  db: Database,
+  action: string,
+  args: AgentToolArguments,
+  assigned: (records: { entity: string; id: string }[]) => Promise<void>,
+  unchanged: (records: string[]) => Promise<void>,
+) {
+  const q = getDb(db);
+  const { transactionId } = z.object({ transactionId: z.string() }).parse(args);
+  await assigned([{ entity: "financialTransaction", id: transactionId }]);
+  const posting = await resolveOrThrow(
+    db,
+    "financialTransaction",
+    transactionId,
+  );
+  let destination: string | null = null;
+  if (action === "finance.converge") {
+    requireProof(!args.advice);
+    const { emailId } = z.object({ emailId: z.string() }).parse(args);
+    const source = await resolveOrThrow(db, "email", emailId);
+    const proven = await provenEmailSettlement(db, source, posting);
+    destination = proven?.purchaseId ?? null;
+    await unchanged([source]);
+  } else {
+    const input = financialSettlementAllocationInput.parse(args);
+    const [allocation] = input.allocations;
+    requireProof(
+      !input.acknowledgeConflicts &&
+        !input.priorAllocations.length &&
+        input.allocations.length === 1,
+    );
+    if (!allocation || allocation.confirmsMerchant) throw noProof();
+    const purchaseId = await resolveOrThrow(
+      db,
+      "purchase",
+      allocation.purchaseId,
+    );
+    const [row] = await q
+      .select({ amount: financialTransaction.amount })
+      .from(financialTransaction)
+      .where(eq(financialTransaction.id, posting));
+    if (
+      row?.amount === BigInt(Math.round(allocation.amount * 100)) &&
+      (await provenPurchasePosting(db, purchaseId, posting))
+    )
+      destination = allocation.purchaseId;
+  }
+  if (!destination)
+    throw new PiCohortEvidenceWait(
+      "Waiting for a unique posted payment and accepted order. New bank or order evidence reopens settlement.",
+    );
+  const purchaseId = await resolveOrThrow(db, "purchase", destination);
+  const lines = await q
+    .select({ id: expense.id })
+    .from(expense)
+    .where(and(eq(expense.purchaseId, purchaseId), isNull(expense.deletedAt)));
+  await unchanged([posting, purchaseId, ...lines.map((row) => row.id)]);
 }
 
 async function checkPhotoScope(

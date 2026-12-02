@@ -6,6 +6,7 @@ import {
   vendorId,
   vendorAccountId,
   purchaseId,
+  emailId,
 } from "@cubby/schemas/identifiers";
 import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
@@ -120,6 +121,24 @@ export async function publicResearchSubject(
           ),
         );
       website = maker?.site ?? null;
+    } else if (target.entity === "email") {
+      const [original] = await q
+        .select({ sender: email.sender })
+        .from(email)
+        .where(
+          and(eq(email.id, emailId.parse(target.id)), isNull(email.deletedAt)),
+        );
+      const seller = original && (await senderProofVendor(db, original.sender));
+      if (seller)
+        website =
+          (
+            await q
+              .select({ site: vendor.website })
+              .from(vendor)
+              .where(
+                and(eq(vendor.id, seller.vendor.id), isNull(vendor.deletedAt)),
+              )
+          )[0]?.site ?? null;
     } else if (target.entity === "vendor") {
       website =
         (

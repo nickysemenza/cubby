@@ -4348,6 +4348,18 @@ describe("evidence-facts kernel", () => {
         .length,
     ).toBe(0);
     await resumeAutomaticAi(ctx.db);
+    const clock = Symbol.for("cubby.test.admission-clock-offset");
+    try {
+      vi.stubGlobal(clock, Date.parse("2026-01-16T08:30:00Z") - Date.now());
+      await run(ctx.db, RUN);
+      expect(produce).not.toHaveBeenCalled();
+      const receipts = await q.execute<{ n: number }>(
+        sql`SELECT count(*)::int AS n FROM "Decision" WHERE slot='automaticSpendReservation'`,
+      );
+      expect(receipts.rows[0]?.n).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
     await run(ctx.db, RUN);
     expect(registry.asks.get(metered.feature)).toBeDefined();
     expect(produce).toHaveBeenCalledTimes(3);

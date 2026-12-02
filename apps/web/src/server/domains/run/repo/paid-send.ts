@@ -17,6 +17,7 @@ import { assertExecutableRun } from "./execution-context";
 import { readOperation } from "./run-operation";
 import {
   completeOperation,
+  failOperation,
   insertOperation,
   setOperationResult,
 } from "./run-operation";
@@ -134,9 +135,16 @@ export async function reserveAgentPaidSend(
     const offer = await latestOffer(
       tx,
       runId,
-      eq(runOperation.inputFingerprint, basis),
+      eq(runOperation.state, "started"),
     );
     const state = offerState.safeParse(offer?.result).data;
+    if (offer && state && offer.inputFingerprint !== basis) {
+      // A different provider request must never consume the displayed request's
+      // authorization or replace its one outstanding question.
+      return state.approvedBy
+        ? "Waiting for the exact provider request the member authorized."
+        : state.message;
+    }
     if (
       offer?.state === "started" &&
       state &&
@@ -163,6 +171,12 @@ export async function reserveAgentPaidSend(
       await park(state.message);
       return state.message;
     }
+    if (offer && state)
+      await failOperation(
+        q,
+        offer,
+        "The request's enforceable maximum increased.",
+      );
     if (pricedCohort(quote.maxCostUsd).kind === "automatic") {
       // Rephrasing a request cannot buy another automatic send for this cohort.
       const cohort =

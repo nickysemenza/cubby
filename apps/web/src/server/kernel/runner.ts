@@ -10,6 +10,7 @@ import { kernelLane } from "@cubby/schemas/kernel/machinery";
 import { sleep } from "@cubby/shared/retry";
 import { sql } from "drizzle-orm";
 
+import { quietHoursEnd } from "~/lib/household-date";
 import {
   recordRetryShares,
   reservePricedCohort,
@@ -91,6 +92,8 @@ async function admitAutomaticPaidRetries(
   db: Database,
   registry: KernelRegistry,
 ) {
+  // A member wake during the night must not reserve money for routine retries.
+  if (quietHoursEnd()) return 0;
   const { automatic } = await readAskRetryWork(db, registry, undefined);
   if (!automatic.length) return 0;
   return householdWrite(
@@ -104,6 +107,7 @@ async function admitAutomaticPaidRetries(
       const offered = new Set(automatic.map((batch) => batch.basis));
       let admitted = 0;
       for (const batch of current.automatic) {
+        if (quietHoursEnd()) break;
         if (!offered.has(batch.basis)) continue;
         const entity = auditEntitySchema.safeParse(batch.item.entity);
         if (

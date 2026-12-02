@@ -48,7 +48,8 @@ export async function admitAgentPaidSend(
   sessionActor?: ActorContext,
   linkUsage?: (basis: string, logId: string) => Promise<void>,
 ) {
-  const { quoteAiChatRequestUsd } = await import("~/server/ai/pricing");
+  const { quoteAiChatRequestUsd, quoteAiDecisionRequestUsd } =
+    await import("~/server/ai/pricing");
   const body = await request.query();
   const endpoint = request.endpoint.split("?")[0];
   const provider =
@@ -95,8 +96,16 @@ export async function admitAgentPaidSend(
   const quote =
     modelQuote && singleSearch
       ? { ...modelQuote, maxCostUsd: modelQuote.maxCostUsd * 2 + 0.01 }
-      : modelQuote;
-  const basis = await sha256Hex(JSON.stringify([provider, body]));
+      : endpoint === "run/typesafe/jev" && !body.model && !body.tools
+        ? await quoteAiDecisionRequestUsd({
+            provider: "typesafe",
+            model: "typesafe/jev",
+            questionCount: Object.keys(
+              z.record(z.string(), z.unknown()).parse(body.questions),
+            ).length,
+          })
+        : modelQuote;
+  const basis = await sha256Hex(JSON.stringify([endpoint, body]));
   const reservation = await (
     await import("~/server/domains/run/repo/paid-send")
   ).reserveAgentPaidSend(

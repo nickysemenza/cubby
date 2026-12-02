@@ -132,6 +132,10 @@ const scriptedReads: ScriptStep[] = readCode
         code: 'throw new Error("Synthetic script failure")',
       }),
       { check: "read-code-failure", includes: "Synthetic script failure" },
+      call("script-member-control", "codemode", {
+        code: 'await tools.mcp__cubby__ai({action:"resume_automatic_work",input:{}});',
+      }),
+      { check: "script-member-control", includes: "member" },
       call("load-reads", "tool_search", { query: "entity_read", limit: 1 }),
       mcpRead("read-code-recovery", "entity_read", {
         action: "resolve",
@@ -139,9 +143,9 @@ const scriptedReads: ScriptStep[] = readCode
         names: ["Synthetic ceramic mug"],
       }),
       call("read-code", "codemode", {
-        code: `if (typeof fetch !== "undefined" || typeof process !== "undefined" || typeof require !== "undefined" || "mcp__cubby__purchase_import" in tools || "claim_next_import_work" in tools || typeof models !== "undefined") throw new Error("Unexpected sandbox authority"); const declaration = await describeTool("mcp__cubby__entity_read"); if (!declaration.includes("action")) throw new Error("Read declaration missing"); const matches = await Promise.all(["Synthetic ceramic mug", "Synthetic tea towel"].map(name => tools.mcp__cubby__entity_read({action:"resolve",entity:"product",names:[name]}))); if (!matches.every(value => typeof value === "object" && Array.isArray(value.results))) throw new Error("Expected structured read objects"); text({kind:"read-code-success",successfulReads:matches.length,matches});`,
+        code: `if (typeof fetch !== "undefined" || typeof process !== "undefined" || typeof require !== "undefined" || "claim_next_import_work" in tools || typeof models !== "undefined") throw new Error("Unexpected sandbox authority"); const declaration = await describeTool("mcp__cubby__entity_read"); if (!declaration.includes("action")) throw new Error("Read declaration missing"); const matches = await Promise.all(["Synthetic ceramic mug", "Synthetic tea towel"].map(name => tools.mcp__cubby__entity_read({action:"resolve",entity:"product",names:[name]}))); if (!matches.every(value => typeof value === "object" && Array.isArray(value.results))) throw new Error("Expected structured read objects"); text({kind:"read-code-success",successfulReads:matches.length,matches});`,
       }),
-      { check: "read-code", includes: "readCalls" },
+      { check: "read-code", includes: "calls" },
       { check: "read-code", includes: "read-code-success" },
       { check: "read-code", includes: '"successfulReads":2' },
     ]
@@ -375,6 +379,9 @@ describe("isolated Mail coordinator replay", () => {
         try {
           const { party } = await memberImportWorld(ctx.db, ctx.actor, {
             memberName: sample.owner?.name,
+            ...(scripted && sample.subject === syntheticOwnOrder.subject
+              ? { vendor: { name: "Synthetic Shop" } }
+              : {}),
           });
           for (const name of sample.catalogProducts ?? []) {
             const product = await insertFieldsFixture(ctx.db, "product", {
@@ -445,6 +452,7 @@ describe("isolated Mail coordinator replay", () => {
           const [started] = await startMailImport(ctx.db, {
             ledgerPartyId: party.id,
             userId: ctx.actor.userId,
+            memberRequested: true,
             messageIds: mails.map((source) => source.id),
           });
           const [dispatch] = await getDb(ctx.db)

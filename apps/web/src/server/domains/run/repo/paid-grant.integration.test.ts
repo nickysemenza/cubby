@@ -82,7 +82,7 @@ describe("fresh paid grant lineage reads", () => {
         .from(run)
         .where(eq(run.id, runId));
       const offer = row!.dispatchError!;
-      await expect(send("second synthetic request")).rejects.toThrow("$1.00");
+      await expect(send("second synthetic request")).rejects.toThrow(offer);
       await expect(send()).rejects.toThrow(offer);
       await expect(
         approvePaidSend(
@@ -97,6 +97,9 @@ describe("fresh paid grant lineage reads", () => {
         action: "run_now_paid",
         expectedPaidOffer: offer,
       });
+      await expect(send("second synthetic request")).rejects.toThrow(
+        "exact provider request",
+      );
       await expect(send()).resolves.toBeUndefined();
       await expect(send()).rejects.toThrow("$1.00");
       await expect(

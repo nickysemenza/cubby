@@ -194,27 +194,27 @@ describe("work admitted by a verified image upload", () => {
           firstGap: expect.stringContaining("retry price"),
         }),
       );
-      await settleAskOutcome(
-        ctx.db,
-        registry,
-        held!.inputHash,
-        "retry",
-        "member",
-        true,
-      );
+      await expect(
+        settleAskOutcome(
+          ctx.db,
+          registry,
+          held!.inputHash,
+          "retry",
+          "member",
+          true,
+        ),
+      ).rejects.toThrow("enforceable maximum");
       await drain();
-      const [settled] = await getDb(ctx.db)
-        .select()
-        .from(ask)
-        .where(eq(ask.id, claim.id));
-      expect(settled).toMatchObject({ state: "answered", attempts: 0 });
+      expect((await jobs(id)).find((job) => job.id === entry?.id)?.state).toBe(
+        "pending",
+      );
       const analyses = await getDb(ctx.db)
         .select()
         .from(aiAnalysis)
         .where(eq(aiAnalysis.entityId, id));
       expect(
         analyses.filter((row) => row.feature === "image-description"),
-      ).toHaveLength(1);
+      ).toHaveLength(0);
     },
   );
   it.skipIf(process.env.CUBBY_IMAGE_THROUGHPUT !== "1")(

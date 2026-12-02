@@ -24,6 +24,7 @@ import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import type { UnparsedError } from "~/lib/error-utils";
+import { quietHoursEnd } from "~/lib/household-date";
 import { askResponseClaims } from "~/server/ai/response-cache";
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
@@ -440,8 +441,18 @@ export async function settleAskOutcome(
         b.inputHashes.length === selected.size &&
         b.inputHashes.every((h) => selected.has(h)),
     );
-    if (!batch)
-      throw new KernelContractError("The priced retry batch changed.");
+    if (!batch) {
+      const { rows } = await repositoryQueries(tx).execute<{ n: number }>(sql`
+        SELECT count(*)::int AS n FROM "Ask" WHERE "inputHash" = ANY(${textArrayParam(inputHashes)})
+          AND state = ${ASK.unknown} AND "cancelledAt" IS NULL`);
+      if (rows[0]?.n !== selected.size)
+        throw new KernelContractError(
+          'The selected Ask is not in a state that "retry" applies to.',
+        );
+      throw new KernelContractError(
+        "The retry needs a current priced batch with an enforceable maximum.",
+      );
+    }
     const basis = `member-retry:${crypto.randomUUID()}`;
     const { reservePricedCohort, recordRetryShares } =
       await import("~/server/ai/priced-cohort");
@@ -837,19 +848,21 @@ async function markFundedAsksSent(
               AND slot='automaticSpendReservation' AND "actorKind"=${"system"}`);
           reservedWindow = rows[0]?.start ?? null;
         }
+        const morning = share.member ? null : quietHoursEnd();
         const funded =
-          reservedWindow === window ||
-          (reservedWindow !== null &&
-            (await reservePricedCohort(
-              tx,
-              `transfer:${share.id}:${window}`,
-              share.micros / 1_000_000,
-              share.member ? {} : undefined,
-            )) === "reserved");
+          !morning &&
+          (reservedWindow === window ||
+            (reservedWindow !== null &&
+              (await reservePricedCohort(
+                tx,
+                `transfer:${share.id}:${window}`,
+                share.micros / 1_000_000,
+                share.member ? {} : undefined,
+              )) === "reserved"));
         if (!funded) {
           await repositoryQueries(tx)
             .execute(sql`UPDATE "Ask" SET state=${ASK.queued},"waitCause"=${kernelWaitCause.enum.funding},
-            "sentAt"=NULL, "availableAt"=${aiBudgetWindow().end.toISOString()}::timestamp,"claimToken"=NULL,"claimDeadline"=NULL WHERE id=${ask.id}::uuid`);
+            "sentAt"=NULL, "availableAt"=${(morning ?? aiBudgetWindow().end).toISOString()}::timestamp,"claimToken"=NULL,"claimDeadline"=NULL WHERE id=${ask.id}::uuid`);
           sent.delete(ask.id);
           continue;
         }

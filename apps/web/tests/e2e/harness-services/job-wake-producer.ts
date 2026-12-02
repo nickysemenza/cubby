@@ -14,7 +14,11 @@ export default {
     if (request.method !== "POST")
       return new Response("Not found", { status: 404 });
     if (url.pathname === "/wake") {
-      await env.BACKGROUND_QUEUE.send({ version: 3, queueType: "background" });
+      await env.BACKGROUND_QUEUE.send({
+        version: 3,
+        queueType: "background",
+        admitted: true,
+      });
       return new Response(null, { status: 202 });
     }
     if (
