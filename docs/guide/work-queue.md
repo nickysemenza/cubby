@@ -195,6 +195,10 @@ the settlement editor. If several transactions claim the same provider reference
 Needs you asks which record should keep it. The answer removes the extra claims
 in one write after checking the full group under the write gate. Account
 ownership and the authority on every related record determine who sees the work.
+If several Accounts claim the same provider alias, every affected Account offers
+the same keeper choice with its accepted transaction count. Choosing removes the
+alias from the other Accounts in one write. The alias routes unaccepted statement
+occurrences. Accepted transactions keep their recorded Accounts.
 
 ## Problems and declared actions
 

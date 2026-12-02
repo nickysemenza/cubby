@@ -3,6 +3,7 @@ import {
   mailOutcomeSnapshot,
   type MailOutcomeSnapshot,
 } from "@cubby/schemas/mail-import-outcome";
+import { runTargetOutcomeReceipt } from "@cubby/schemas/run-fields";
 import {
   mailImportOutcome,
   type SuggestionProducer,
@@ -107,3 +108,77 @@ export const mailOutcomeOfEmailSql = (emailId: string): SQL =>
 
 export const mailOutcomeByHandleSql = (id: string): SQL =>
   sql`${isMailOutcome} AND (${runOperation.result} #>> '{mailOutcome,id}') = ${id}`;
+
+export async function writeMailOutcomeReceipt(
+  db: Database,
+  input: {
+    emailId: string;
+    runId: RunId;
+    workKey: string;
+    checksum: string;
+    status: "completed" | "unsettled";
+    classification?: string;
+    detail: string;
+    mailOutcome?: MailOutcomeSnapshot;
+    handoff?: true;
+    now: Date;
+  },
+) {
+  const {
+    emailId,
+    runId,
+    workKey,
+    checksum,
+    status,
+    classification,
+    detail,
+    mailOutcome,
+    handoff,
+    now,
+  } = input;
+  const fingerprint = await sha256Hex(
+    JSON.stringify({
+      emailId,
+      checksum: checksum,
+      status: status,
+      classification: classification ?? null,
+      detail: detail,
+      // A distinct result is another retained outcome; a retry replays.
+      outcome: mailOutcome?.fingerprint ?? "bank-payment-notice-handoff",
+    }),
+  );
+  const [recorded] = await getDb(db)
+    .insert(runOperation)
+    .values({
+      runId: runId,
+      operationId: `mail-outcome:${emailId}:${fingerprint}`,
+      kind: "target_outcome",
+      state: "completed",
+      inputFingerprint: fingerprint,
+      startedAt: now,
+      completedAt: now,
+      result: {
+        ...(mailOutcome ? { mailOutcome } : {}),
+        ...runTargetOutcomeReceipt.parse({
+          target: {
+            entityKind: "email",
+            entityId: emailId,
+            workKey: workKey,
+            state:
+              status === "completed" || handoff ? "completed" : "unresolved",
+            outcome:
+              status === "completed" || handoff ? "verified" : "ambiguous",
+            warning: status === "unsettled" ? detail : null,
+            diff: null,
+            completedAt: now.toISOString(),
+            targetFingerprint: checksum,
+          },
+        }),
+      },
+    })
+    .onConflictDoNothing({
+      target: [runOperation.runId, runOperation.operationId],
+    })
+    .returning({ id: runOperation.id });
+  return recorded?.id;
+}

@@ -194,24 +194,16 @@ recovery when Code Mode is unavailable.
      confirmation, `prepare` refuses with `MAIL_SOURCE_HELD_BY_RUN`: link the
      notice and claim the next Email; neither retrying nor escalating changes
      that refusal.
-   - **A financial notice without an order.** Use
-     `financial` without `review` for a card payment, autopay or statement-payment
-     notice. Call `mail_resolve` first with `dryRun: true`, the Email's current
-     `expected` state and checksum, and the `financial` disposition naming the
-     posted card credit. Omit `_runExecution`. The result's `preview` names the
-     Email, card credit, matched account and funding debit by public code. A
-     refusal gives the same reason as the live call. The preview creates no Run
-     or operation record. Require a passing preview before resolving through
-     MCP OAuth with `dryRun` omitted and the normal `_runExecution.operationId`.
-     The live call may reuse a recorded model answer. Compare the Email, card
-     credit and matched account in each live result with its preview. Stop at
-     the first refusal or mismatch.
-     Verify the issuer, account identity, printed ending, payment date and amount.
-     Require the unique posted credit and matching funding debit. An upcoming
-     debit or a minimum due cannot establish payment. Keep member decisions.
-     Record an Evidence wait naming the missing posting when the payment cannot
-     yet be verified. An actual conflict between accepted settlements belongs to
-     the member.
+   - **A financial notice without an order.** Use `financial` without `review`
+     for a card payment or scheduled autopay notice. Supply the current checksum
+     and `expected` state. If you have the posted card credit, pass its code as
+     an assertion. With `dryRun: true`, omit `_runExecution`. A successful
+     preview names the Email, account, credit and funding debit without writing.
+     The live command records verified notice evidence using the normal operation
+     ID. Cubby links both posted legs or waits for missing postings in the
+     Email’s Machinery. A statement-ready or minimum-due message alone provides
+     no payment evidence. An actual conflict between accepted settlements belongs
+     to the member.
    - **A forwarded or shared copy, or any Email not addressed by the vendor
      to this mailbox's owner alone**: holding the mailbox never proves who
      bought it. `commit` binds a Vendor Account only on purchaser evidence and

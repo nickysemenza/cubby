@@ -1732,6 +1732,31 @@ async function applyBatch(
   for (const key of relatedKeys) changed.add(key);
   for (const check of checks) await check();
   for (const plan of plans) await plan.match?.verify();
+  for (const plan of plans) {
+    const { kind, key } = plan.computed.scope;
+    if (
+      kind !== "bankEvent" ||
+      !key.startsWith("work:payment-notice:") ||
+      plan.heldBaseline ||
+      plan.gaps.length
+    )
+      continue;
+    const { publishBankPaymentNotice, paymentNoticeCohort } =
+      await import("~/server/domains/financial-transaction/repo/payment-notice");
+    const conflict = await publishBankPaymentNotice(tx, key);
+    if (conflict)
+      plan.gaps.push({
+        kind: "decision",
+        actor: "agent",
+        input: conflict,
+        cohort: paymentNoticeCohort,
+        inputHash: null,
+        since: null,
+        until: null,
+        actions: [],
+        relatedSubjects: [`email:${key.slice("work:payment-notice:".length)}`],
+      });
+  }
   await withDatabaseOperationPhase("dependencies", async () => {
     await fileBatchAsks(q, plans);
     const asks = await batchAsks(q, plans);

@@ -36,7 +36,6 @@ import {
   type MailResolveInput,
   type MailSearchInput,
 } from "@cubby/schemas/mailbox-research";
-import { runTargetOutcomeReceipt } from "@cubby/schemas/run-fields";
 import { mailImportOutcome } from "@cubby/schemas/suggestion";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
@@ -96,6 +95,11 @@ import {
   hasAmbiguousMailOutcomeOrder,
   mailOutcomeHistory,
 } from "~/server/domains/email/repo/purchase-link-choice";
+import {
+  admitBankPaymentNotice,
+  paymentNoticePrefix,
+  previewBankPaymentNotice,
+} from "~/server/domains/financial-transaction/repo/payment-notice";
 import { attachFileToEntity } from "~/server/domains/image/repo/image-storage";
 import {
   readRetainedMail,
@@ -144,7 +148,6 @@ import { gmailProviderForUser } from "../repo/gmail/provider";
 import { fitMailRead, mailReadContent } from "../repo/gmail/read-content";
 import { GMAIL_PAGE_SIZE } from "../repo/gmail/sync";
 import { GmailAuthorizationError } from "../repo/gmail/tokens";
-import { paymentNoticeIssuerVendors } from "../repo/import-vendor";
 import {
   assertMailFinancialEvidenceCurrent,
   type PreparedMailFinancialEvent,
@@ -159,6 +162,7 @@ import {
   mailOutcomeOfEmailSql,
   mailOutcomeSnapshotFor,
   storedMailOutcome,
+  writeMailOutcomeReceipt,
 } from "../repo/mail-outcome/outcome";
 import { readMailOwnerEvidence } from "../repo/mail-owner";
 import type { MailOwnerContext } from "../repo/mail-owner-types";
@@ -1275,51 +1279,21 @@ export async function settleMail(
         createdAt: now,
       });
       outcomeActKey = await sha256Hex(mailOutcome.id);
-      const fingerprint = await sha256Hex(
-        JSON.stringify({
+      const recorded = await writeMailOutcomeReceipt(
+        databaseForTransaction(tx),
+        {
           emailId,
+          runId: outcomeRunId,
+          workKey: input.mail.id,
           checksum: input.mail.rawChecksum,
           status: input.status,
-          classification: input.classification ?? null,
+          classification: input.classification,
           detail: input.detail,
-          // A distinct result is another retained outcome; a retry replays.
-          outcome: mailOutcome.fingerprint,
-        }),
+          mailOutcome,
+          now,
+        },
       );
-      const [recorded] = await tx
-        .insert(runOperation)
-        .values({
-          runId: outcomeRunId,
-          operationId: `mail-outcome:${emailId}:${fingerprint}`,
-          kind: "target_outcome",
-          state: "completed",
-          inputFingerprint: fingerprint,
-          startedAt: now,
-          completedAt: now,
-          result: {
-            mailOutcome,
-            ...runTargetOutcomeReceipt.parse({
-              target: {
-                entityKind: "email",
-                entityId: emailId,
-                workKey: input.mail.id,
-                state:
-                  input.status === "completed" ? "completed" : "unresolved",
-                outcome:
-                  input.status === "completed" ? "verified" : "ambiguous",
-                warning: input.status === "unsettled" ? input.detail : null,
-                diff: null,
-                completedAt: now.toISOString(),
-                targetFingerprint: input.mail.rawChecksum,
-              },
-            }),
-          },
-        })
-        .onConflictDoNothing({
-          target: [runOperation.runId, runOperation.operationId],
-        })
-        .returning({ id: runOperation.id });
-      if (recorded) outcomes.push(recorded.id);
+      if (recorded) outcomes.push(recorded);
     }
     // Lists, filters and the Email panel read the snapshot: a link, outcome
     // or status written here must reach it now, not at the hourly pass.
@@ -1775,6 +1749,133 @@ function assertRuleShipmentsRecorded(
     );
 }
 
+async function resolveFinancialMail(
+  tdb: Database,
+  mail: RetainedMail,
+  actor: ActorContext,
+  disposition: Extract<MailResolveInput["disposition"], { kind: "financial" }>,
+  options: {
+    checksum: string;
+    dryRun?: boolean;
+    financialEvent?: PreparedMailFinancialEvent;
+    receipt: { id: RunId; purpose: string } | null;
+    importRunId: RunId | null;
+  },
+) {
+  const { checksum, dryRun, financialEvent, receipt, importRunId } = options;
+  const message = await mailboxRow(tdb, mail);
+  if (!message)
+    throw createAppError(
+      "EMAIL_NOT_FOUND",
+      "The reviewed Email no longer exists.",
+    );
+  const emailId = parseEntityId("email", message.id);
+  const event = financialEvent
+    ? await assertMailFinancialEvidenceCurrent(tdb, financialEvent, actor)
+    : undefined;
+  if (event?.kind === "card_repayment") {
+    if (
+      !event.occurredOn ||
+      !event.sourceAccountLabel ||
+      event.amount.currency !== "USD"
+    )
+      throw createAppError(
+        "MAIL_REQUEST_REFUSED",
+        "The payment notice must identify its account, date and USD amount.",
+      );
+    const proof = await previewBankPaymentNotice(
+      tdb,
+      emailId,
+      mail.sender,
+      event,
+      actor,
+      disposition.transactionId ?? null,
+    );
+    if (dryRun) {
+      if (proof.status !== "matched")
+        throw createAppError("MAIL_REQUEST_REFUSED", proof.reason);
+      return {
+        mail,
+        purchaseIds: [],
+        status: message.status,
+        preview: {
+          emailId: message.shortcode,
+          transactionId: proof.card.shortcode,
+          matchedAccountId: proof.matchedAccountShortcode,
+          fundingTransactionId: proof.fundingTransactionShortcode,
+        },
+      };
+    }
+    if (proof.status === "refused")
+      throw createAppError("MAIL_REQUEST_REFUSED", proof.reason);
+    await admitBankPaymentNotice(
+      tdb,
+      actor,
+      emailId,
+      {
+        checksum: checksum,
+        event,
+        emailRunId: message.runId,
+        importRunId,
+        receiptRunId: receipt?.id ?? null,
+        memberSessionReceipt: receipt?.purpose === "member_session",
+        expectedCard: disposition.transactionId ?? null,
+      },
+      proof.status === "matched"
+        ? null
+        : { reason: proof.reason, workKey: mail.id },
+    );
+    const { reconcileNow } = await import("~/server/kernel/api");
+    await reconcileNow(tdb, [
+      { kind: "bankEvent", key: paymentNoticePrefix + emailId },
+    ]);
+    const current = await mailboxRow(tdb, mail);
+    return {
+      mail,
+      purchaseIds: [],
+      status:
+        current?.status === "completed"
+          ? ("completed" as const)
+          : ("unsettled" as const),
+    };
+  }
+  if (dryRun || (!actor.runId && !disposition.review))
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "The original must confirm a card payment.",
+    );
+  if (!disposition.transactionId)
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "Name the reviewed posted transaction.",
+    );
+  await recordMailFinancialEvidence(
+    tdb,
+    {
+      emailId,
+      checksum: checksum,
+      transactionId: disposition.transactionId,
+      reason: disposition.reason,
+      review: disposition.review,
+      event,
+    },
+    actor,
+  );
+  await settleMail(
+    tdb,
+    {
+      mail,
+      importRunId,
+      receiptRunId: receipt?.id,
+      memberSessionReceipt: receipt?.purpose === "member_session",
+      status: "completed",
+      detail: `financial:${disposition.transactionId}`,
+    },
+    actor,
+  );
+  return { mail, purchaseIds: [], status: "completed" as const };
+}
+
 export async function resolveMail(
   db: Database,
   rawInput: MailResolveInput,
@@ -1790,10 +1891,8 @@ export async function resolveMail(
 ) {
   const input = mailResolveInput.parse(rawInput);
   const { disposition, dryRun, expected } = input;
-  const sessionPayment =
-    disposition.kind === "financial" &&
-    !actor.runId &&
-    Boolean(actor.agentId || dryRun);
+  const automaticFinancial =
+    disposition.kind === "financial" && !disposition.review;
   const execution = input._runExecution;
   const shipmentId = shipmentSettlementId(input, Boolean(rule));
   const ruleRevision = rule?.revision;
@@ -1807,15 +1906,15 @@ export async function resolveMail(
           .limit(1)
       )[0]?.purpose === "member_session"
     : false;
-  if (memberSession && (!execution || !expected))
+  if (memberSession && !dryRun && (!execution || !expected))
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
       "A member session's mail_resolve names _runExecution.operationId and the Email state read for its assigned record.",
     );
-  if (dryRun && (!sessionPayment || execution))
+  if (dryRun && (!automaticFinancial || execution))
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
-      "A mail_resolve dry run checks a Member session's financial card payment notice. Omit _runExecution.",
+      "A mail_resolve dry run checks a financial card payment notice. Omit _runExecution and review.",
     );
   if (dryRun && !expected)
     throw createAppError(
@@ -1865,12 +1964,16 @@ export async function resolveMail(
     | { owner: MailOwnerContext; htmlText: string | null }
     | undefined;
   await checkPiWriteScope(db);
-  if (disposition.kind === "financial" && (actor.runId || sessionPayment)) {
-    if (!actor.runId && disposition.review)
-      throw createAppError(
-        "MAIL_REQUEST_REFUSED",
-        "A Member session must omit review so Cubby can verify the payment notice. Record a member account review in the app.",
-      );
+  if (
+    disposition.kind === "financial" &&
+    disposition.review &&
+    (actor.runId || actor.agentId)
+  )
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "Record a member account review in the app.",
+    );
+  if (automaticFinancial) {
     const { mail } = await ownedMailIdentity(db, input, actor, "share");
     if (mail.rawChecksum !== input.checksum)
       throw createAppError(
@@ -1992,7 +2095,7 @@ export async function resolveMail(
         disposition,
         expected: input.expected,
         receiptRunId: receipt?.id ?? null,
-        sessionPayment,
+        automaticFinancial,
         reopenedAgentLink,
         discovery,
       });
@@ -2239,56 +2342,14 @@ export async function resolveMail(
       );
       return { mail, purchaseIds: [], status: "completed" as const };
     }
-    if (disposition.kind === "financial") {
-      const message = await mailboxRow(tdb, mail);
-      if (!message)
-        throw createAppError(
-          "EMAIL_NOT_FOUND",
-          "The reviewed Email no longer exists.",
-        );
-      const emailId = parseEntityId("email", message.id);
-      const preview = await recordMailFinancialEvidence(
-        tdb,
-        {
-          emailId,
-          checksum: input.checksum,
-          transactionId: disposition.transactionId,
-          reason: disposition.reason,
-          review: disposition.review,
-          issuers: sessionPayment
-            ? await paymentNoticeIssuerVendors(tdb, mail.sender)
-            : undefined,
-          dryRun,
-          event: financialEvent
-            ? await assertMailFinancialEvidenceCurrent(
-                tdb,
-                financialEvent,
-                actor,
-              )
-            : undefined,
-        },
-        actor,
-      );
-      if (preview)
-        return {
-          mail,
-          purchaseIds: [],
-          status: message.status,
-          preview: { emailId: message.shortcode, ...preview },
-        };
-      await settleMail(
-        tdb,
-        {
-          mail,
-          importRunId,
-          ...receiptMetadata,
-          status: "completed",
-          detail: `financial:${disposition.transactionId}`,
-        },
-        actor,
-      );
-      return { mail, purchaseIds: [], status: "completed" as const };
-    }
+    if (disposition.kind === "financial")
+      return resolveFinancialMail(tdb, mail, actor, disposition, {
+        checksum: input.checksum,
+        dryRun,
+        financialEvent,
+        receipt,
+        importRunId,
+      });
     if (disposition.kind === "unresolved") {
       if (disposition.question === "purchase_link")
         await assertPurchaseLinkWait(tdb, {
@@ -2727,7 +2788,7 @@ async function assertStandaloneResolvable(
     disposition: MailResolveInput["disposition"];
     expected: MailResolveInput["expected"];
     receiptRunId: RunId | null;
-    sessionPayment: boolean;
+    automaticFinancial: boolean;
     reopenedAgentLink?: boolean;
     discovery?: true;
   },
@@ -2759,7 +2820,7 @@ async function assertStandaloneResolvable(
       "MAIL_EVIDENCE_STALE",
       `This Email changed since it was read: it is now ${JSON.stringify(current)}. Read it again and resolve against its current state.`,
     );
-  if (input.sessionPayment && current.status !== "completed")
+  if (input.automaticFinancial && current.status !== "completed")
     await assertNoMemberMailDecisions(db, message.id);
   if (message.runId && message.runId !== input.receiptRunId) {
     const [holder] = await getDb(db)

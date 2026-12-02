@@ -29,7 +29,7 @@ import {
   type RepositoryQueryClient,
 } from "~/server/db/repository-access.boundary";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
-import { transactionRefGroupVisible } from "~/server/domains/financial-transaction/repo/work-facts";
+import { financialClaimGroupVisible } from "~/server/domains/financial-transaction/repo/work-facts";
 import { askRejectedSql } from "~/server/kernel/ask-rejection";
 import { isoText } from "~/server/kernel/sql-time";
 
@@ -187,6 +187,10 @@ export function scopeGapRecordsSql(
       ) parsed
       WHERE m."scopeKey" = parsed.id::text
       UNION ALL
+      SELECT m."scopeKind", m."scopeKey", split_part(m."scopeKey", ':', 3)::uuid, ${entitySchema.enum.email}
+      FROM ${scopes} m
+      WHERE m."scopeKind" = 'bankEvent' AND starts_with(m."scopeKey", 'work:payment-notice:')
+      UNION ALL
       SELECT m."scopeKind", m."scopeKey", parsed.id, split_part(ref.token, ':', 1)
       FROM ${scopes} m
       CROSS JOIN LATERAL unnest(m.action_tokens) ref(token)
@@ -214,12 +218,17 @@ export function scopeGapRecordsSql(
       CROSS JOIN LATERAL jsonb_array_elements(s.gaps) stored(gap)
       CROSS JOIN LATERAL (${classifiedGapSql(sql`stored.gap`, sql`s."scopeKind"`, sql`s."scopeKey"`, sql`p.difference`)}) detail
       WHERE s."scopeKind" <> ${askRetryScope} AND ${openScopeWorkWhere(sql`s.gaps`, sql`s."mergedIntoKey"`)}
-        ${options.memberPartyId === undefined ? sql`` : sql`AND ${transactionRefGroupVisible(sql`detail.gap`, sql`${options.memberPartyId}::uuid`)}`}
+        ${options.memberPartyId === undefined ? sql`` : sql`AND ${financialClaimGroupVisible(sql`detail.gap`, sql`${options.memberPartyId}::uuid`)}`}
         ${options.selectedCause?.reconciler ? sql`AND s."scopeKind" = ${options.selectedCause.reconciler}` : sql``}
         ${options.selectedCause?.gapKind ? sql`AND detail.gap->>'kind' = ${options.selectedCause.gapKind}` : sql``}
         ${options.selectedCause?.workClass ? sql`AND detail.gap->>'workClass' = ${options.selectedCause.workClass}` : sql``}
         ${options.excludePublishedQuality ? sql`AND NOT (s."scopeKind" = 'quality' AND s.rules IS NOT DISTINCT FROM 'derived-work')` : sql``}
-        ${options.workClass === "member_hold" ? sql`` : sql`AND NOT (s."scopeKind" IN ('bankEvent', 'purchaseEvent') AND starts_with(s."scopeKey", 'work:'))`}
+        ${
+          options.workClass === "member_hold"
+            ? sql``
+            : sql`AND (NOT (s."scopeKind" IN ('bankEvent', 'purchaseEvent') AND starts_with(s."scopeKey", 'work:'))
+          OR (s."scopeKind" = 'bankEvent' AND starts_with(s."scopeKey", 'work:payment-notice:')))`
+        }
         AND ${
           options.workClass
             ? sql`detail.gap->>'workClass' = ${options.workClass}`
@@ -242,7 +251,8 @@ export function scopeGapRecordsSql(
         ${isoText(sql`d."updatedAt"`)}, ARRAY[]::text[]
       FROM "ScopeDirty" d JOIN "ScopeState" s USING ("scopeKind", "scopeKey")
       WHERE d.attempts >= ${MAX_SCOPE_ATTEMPTS} AND s."errorClass" = 'isolated' AND s."mergedIntoKey" IS NULL
-        AND NOT starts_with(d."scopeKey", 'work:')
+        AND (NOT starts_with(d."scopeKey", 'work:')
+          OR (d."scopeKind" = 'bankEvent' AND starts_with(d."scopeKey", 'work:payment-notice:')))
         ${options.selectedCause?.reconciler ? sql`AND d."scopeKind" = ${options.selectedCause.reconciler}` : sql``}
       `
           : sql``
@@ -270,6 +280,9 @@ export function scopeGapRecordsSql(
             OR EXISTS (
               SELECT FROM "Email" source WHERE source.id = subject.id AND ${notDeleted("source")}
                 ${options.memberPartyId === undefined ? sql`` : sql`AND source."ledgerPartyId" = ${options.memberPartyId}::uuid`}
+                AND (m."scopeKind" <> 'bankEvent'
+                  OR NOT starts_with(m."scopeKey", 'work:payment-notice:')
+                  OR source."ledgerPartyId" = ${options.memberPartyId ?? options.retryMemberPartyId ?? null}::uuid)
                 AND (
                   m."scopeKind" <> 'emailState'
                   OR (m.gap->>'cohort' IS DISTINCT FROM 'email:import-gap' AND m.gap->>'workClass' <> ${gapWorkClass.enum.member_hold})

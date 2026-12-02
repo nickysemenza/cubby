@@ -38,7 +38,6 @@ const WORK_KINDS = {
   settlement_party_conflict: "statement_match",
   settlement_tender_conflict: "statement_match",
   // Private diagnostics, routed to the member who owns every referenced record.
-  duplicateFinancialAccountSourceAliases: "duplicate_claim",
 } as const satisfies Record<string, TodayKind>;
 type WorkKind = (typeof WORK_KINDS)[keyof typeof WORK_KINDS];
 const workKindOf = (key: string): WorkKind | undefined =>
@@ -46,7 +45,6 @@ const workKindOf = (key: string): WorkKind | undefined =>
 const TIER = {
   statement_match: "money",
   transfer_pair: "money",
-  duplicate_claim: "money",
   product_merge: "other",
   suggestion: "other",
   member_hold: "other",
@@ -159,11 +157,7 @@ function suggestionRow(row: SuggestionListRow): TodayRow {
   }
 }
 
-function workRow(
-  row: WorkRow,
-  kind: WorkKind,
-  reason: string,
-): TodayRow | null {
+function workRow(row: WorkRow, kind: WorkKind): TodayRow | null {
   const since = row.cause?.since ?? (row.date ? dayStart(row.date) : null);
   if (!since) return null;
   const subject =
@@ -180,13 +174,6 @@ function workRow(
     effect: [],
     actions: REVIEW_ACTIONS,
   };
-  if (kind === "duplicate_claim")
-    return {
-      ...base,
-      id: `duplicate_claim:${row.key}`,
-      open: { to: "/work/queue", search: { reason: [reason] } },
-      source: { mergeKey: row.key },
-    };
   if (!row.id) return null;
   const source =
     row.entity === "purchase"
@@ -304,7 +291,7 @@ export async function readTodayNeedsYou({
     const reason = row.reasonKeys.find((key) => workKindOf(key));
     const kind = reason ? workKindOf(reason) : undefined;
     if (reason && kind) {
-      const mapped = workRow(row, kind, reason);
+      const mapped = workRow(row, kind);
       if (mapped) add(mapped);
     }
   }

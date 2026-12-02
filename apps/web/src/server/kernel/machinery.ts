@@ -129,6 +129,17 @@ async function recordScopes(
       AND "mergedAt" IS NULL
     UNION
     SELECT member.kind, member.key, false FROM (${memberActionScopes(entity, sql`${id}`, memberParty)}) member
+    ${
+      entity === "email" && !field
+        ? sql`
+      UNION SELECT 'bankEvent', 'work:payment-notice:' || email.id::text, false
+      FROM "Email" email JOIN "ScopeState" state ON state."scopeKind" = 'bankEvent'
+        AND state."scopeKey" = 'work:payment-notice:' || email.id::text
+      WHERE email.id = ${id}::uuid AND email."ledgerPartyId" = ${memberParty}
+        AND ${notDeleted("email")}
+    `
+        : sql``
+    }
     ORDER BY kind, key`);
   // Each scope once: RecordKey also lists the declared and record scopes, and
   // every read below joins this list, so a repeat doubles its rows.

@@ -703,7 +703,7 @@ const mailResolveDisposition = z.discriminatedUnion("kind", [
   z
     .object({
       kind: z.literal("financial"),
-      transactionId: financialTransactionShortcode,
+      transactionId: financialTransactionShortcode.optional(),
       reason: z.string().trim().min(1).max(1_000),
       review: z
         .strictObject({
@@ -716,7 +716,7 @@ const mailResolveDisposition = z.discriminatedUnion("kind", [
         ),
     })
     .describe(
-      "The Email evidences this existing posted Financial Transaction without a Purchase: a transfer, incoming payment, reimbursement, card repayment or refund. A member supplies the reviewed account. A session omits review for a uniquely matched posted card payment on the account, amount and payment or due date evidenced by its notice (up to three days later). A Mail import Run may reuse only a current member-accepted Email/checksum/transaction/account association with matching event amount and direction; unqualified provider identifier equality does not establish cross-provider identity.",
+      "For an automatic card payment notice, omit review and optionally assert the posted card credit with transactionId. Cubby waits for both legs when they have yet to post. Other financial events require transactionId and a current member-accepted account review or the member’s explicit correction.",
     ),
   z
     .object({
@@ -768,7 +768,7 @@ export const mailResolveInput = mailMessageRef.extend({
     .boolean()
     .optional()
     .describe(
-      "Check a session's financial card payment notice before resolving. Requires expected; omit _runExecution. Returns a preview or the resolution's refusal without writing.",
+      "Preview both posted legs of a card-payment notice. Supply expected and omit _runExecution. The preview writes nothing.",
     ),
   expected: mailState
     .optional()

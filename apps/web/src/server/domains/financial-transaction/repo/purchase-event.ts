@@ -66,10 +66,6 @@ import {
 import { spendingCategoryForDiscovery } from "~/server/domains/financial-transaction/policy/spending-category";
 import { spendingBlocker } from "~/server/domains/financial-transaction/policy/spending-prerequisites";
 import {
-  descriptionAlias,
-  externalAlias,
-} from "~/server/domains/financial-transaction/policy/statement-account";
-import {
   DUPLICATE_SPEND_DAY_WINDOW,
   duplicateSpendCandidatesSql,
   type DuplicateSpendRow,
@@ -100,7 +96,6 @@ import {
   postingGraceEndSql,
   purchasePostingStartSql,
 } from "~/server/domains/purchase/repo/settlement-grace";
-import { statementProviderAccountId } from "~/server/domains/transaction-import/policy/source-transaction-record-identity";
 import {
   bookingVendorCreations,
   bookingVendorSelection,
@@ -147,7 +142,6 @@ import {
   unlinkedProductExpenses,
   expenseAttributions,
   vendorPurchases,
-  accountAliases,
   accountCore,
   accountCoreColumns,
   amountDayValue,
@@ -223,7 +217,7 @@ const tableReads = [
   source.table(
     financialAccount,
     [...accountCoreColumns, "sourceAliases"],
-    [accountCore, accountAliases],
+    [accountCore],
   ),
   source.table(sourceTransactionRecord, [
     "occurrenceId",
@@ -1699,7 +1693,6 @@ export function createPurchaseEvent({
                   : [];
               const [
                 accounts,
-                ,
                 vendorAccounts,
                 peerAllocations,
                 bookedExpenses,
@@ -1710,20 +1703,6 @@ export function createPurchaseEvent({
                   [...input.transactions, ...peerCharges].map(
                     (row) => row.accountId,
                   ),
-                ),
-                scoped.lookup(
-                  financialAccount,
-                  accountAliases,
-                  [...statementHeads.values()].map((head) => {
-                    const provider = statementProviderAccountId(
-                      head.source,
-                      head.providerAccountId,
-                      head.providerData,
-                    );
-                    return provider
-                      ? externalAlias(head.source, provider)
-                      : descriptionAlias(head.source, head.accountDescriptor);
-                  }),
                 ),
                 scoped.rows(
                   vendorAccount,

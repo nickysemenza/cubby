@@ -26,6 +26,11 @@ export async function keepTransactionReference(
   rawAnswer: unknown,
   recordId: string,
 ) {
+  if (actor.runId || actor.agentId?.startsWith("pi:") || !memberPartyId)
+    throw createAppError(
+      "HOUSEHOLD_MEMBER_REQUIRED",
+      "A household member must answer this claimant group.",
+    );
   const answer = transactionRefKeeper.parse(rawAnswer);
   await householdWrite(db, async (tx) => {
     const current = await loadTransactionRefKeeper(tx, answer, memberPartyId);

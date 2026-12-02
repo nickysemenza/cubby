@@ -2,7 +2,6 @@ import type { ActorContext } from "@cubby/schemas/context";
 import type { FinancialMailEvent } from "@cubby/schemas/financial-mail-event";
 import type {
   EmailId,
-  VendorId,
   financialAccountShortcode,
   financialTransactionShortcode,
   PurchaseId,
@@ -26,7 +25,6 @@ import { decideEmailFinancialAssociation } from "~/server/domains/email/repo/ema
 import { allocationDollars } from "~/server/domains/financial-transaction/repo/allocation-money";
 import { transactionDollars } from "~/server/domains/financial-transaction/repo/transaction-money";
 import type { FinancialTransactionDollars } from "~/server/domains/financial-transaction/repo/transaction-money";
-import { exactPaymentNotice } from "~/server/domains/purchase-import/repo/mail-payment-notice";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
@@ -310,9 +308,8 @@ const FINANCIAL_ONLY_MATCHES = {
   },
   reimbursement: { kinds: ["income", "account_transfer", "other"], sign: -1 },
   transfer: { kinds: ["account_transfer"], sign: 0 },
-  card_repayment: { kinds: ["credit_card_payment"], sign: 0 },
 } as const satisfies Record<
-  Exclude<FinancialMailEvent["kind"], "purchase_payment">,
+  Exclude<FinancialMailEvent["kind"], "purchase_payment" | "card_repayment">,
   {
     kinds: readonly FinancialTransactionDollars["kind"][];
     sign: -1 | 1 | 0;
@@ -341,8 +338,6 @@ export async function recordMailFinancialEvidence(
     };
     /** The revalidated original for an automated financial association. */
     event?: FinancialMailEvent;
-    issuers?: readonly { id: VendorId; shortcode: string }[];
-    dryRun?: boolean;
   },
   actor: ActorContext,
 ) {
@@ -400,51 +395,14 @@ export async function recordMailFinancialEvidence(
         eq(emailFinancialAssociationsRead.evidenceChecksum, input.checksum),
       ),
     );
-  if (!actor.runId && (actor.agentId || input.dryRun)) {
-    if (account.account.identity.kind !== "credit_card")
-      throw createAppError(
-        "MAIL_REQUEST_REFUSED",
-        "The notice must identify the credit-card account receiving the payment.",
-      );
-    const { proof, fundingTransactionShortcode } = await exactPaymentNotice(
-      db,
-      input.emailId,
-      input.issuers ?? [],
-      input.event,
-      transaction,
-      actor.userId,
-    );
-    if (
-      !sameReviewSet(associations, [transaction.id]) ||
-      associations.some(
-        (row) =>
-          row.accountId !== proof.matchedAccountId ||
-          row.sourceAccountLabel !== proof.sourceAccountLabel,
-      )
-    )
-      throw createAppError(
-        "MAIL_REQUEST_REFUSED",
-        "This Email already has a different transaction or account mapping.",
-      );
-    if (input.dryRun)
-      return {
-        transactionId: transaction.shortcode,
-        matchedAccountId: account.account.shortcode,
-        fundingTransactionId: fundingTransactionShortcode,
-      };
-    if (!associations.length)
-      await decideEmailFinancialAssociation(db, actor, {
-        emailId: input.emailId,
-        evidenceChecksum: input.checksum,
-        transactionId,
-        ...proof,
-      });
-    return;
-  }
   const reviews = associations.filter((row) => !row.match);
   if (actor.runId) {
     const event = input.event;
-    if (!event || event.kind === "purchase_payment")
+    if (
+      !event ||
+      event.kind === "purchase_payment" ||
+      event.kind === "card_repayment"
+    )
       throw createAppError(
         "MAIL_REQUEST_REFUSED",
         "A Mail import Run associates only a verified non-purchase financial event; finance.converge books purchase payments.",

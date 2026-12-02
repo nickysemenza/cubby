@@ -361,3 +361,53 @@ it("publishes and revisits all five financial gaps without changing the ledger",
     ]);
   });
 });
+
+it("hands off a duplicate alias as one Account group without rewriting source records", async () => {
+  await withMigrationDatabase(async (client) => {
+    const migrationDb = drizzle({ client });
+    await migrateDatabase(migrationDb, {
+      through: "20261202172541_consolidate_coordinator_run_pass",
+    });
+    await client.query(`
+      INSERT INTO "Entity" (id,kind,shortcode)
+      VALUES (gen_random_uuid(),'financialAccount','FAC-KEEP1'),
+        (gen_random_uuid(),'financialAccount','FAC-KEEP2');
+      INSERT INTO "FinancialAccount" (id,shortcode,name,identity,"sourceAliases")
+      SELECT id,shortcode,shortcode,'{"kind":"other"}',
+        '[{"source":"synthetic","externalAccountId":"shared","alias":"Synthetic account"}]'
+      FROM "Entity" WHERE shortcode IN ('FAC-KEEP1','FAC-KEEP2');
+    `);
+    const accounts = async () =>
+      (await client.query('SELECT * FROM "FinancialAccount" ORDER BY id')).rows;
+    const before = await accounts();
+    const through = "20261202200311_publish_account_alias_claims";
+    await migrateDatabase(migrationDb, { through });
+    const scope = async () =>
+      (
+        await client.query(`
+      SELECT state."scopeKey", state.gaps, dirty."claimToken"
+      FROM "ScopeState" state JOIN "ScopeDirty" dirty USING ("scopeKind","scopeKey")
+      WHERE state."scopeKind" = 'bankEvent' AND starts_with(state."scopeKey", 'work:account-alias:')
+    `)
+      ).rows;
+    const seeded = await scope();
+    expect(seeded).toMatchObject([
+      {
+        scopeKey: 'work:account-alias:["external","synthetic","shared"]',
+        claimToken: "ffffffff-ffff-4fff-bfff-ffffffffffff",
+        gaps: [
+          {
+            holdKind: "identity_ambiguity",
+            actions: [
+              { field: "accountAliasKeeper" },
+              { field: "accountAliasKeeper" },
+            ],
+          },
+        ],
+      },
+    ]);
+    expect(await accounts()).toEqual(before);
+    await migrateDatabase(migrationDb, { through });
+    expect(await scope()).toEqual(seeded);
+  });
+});

@@ -31,10 +31,7 @@ const excludedDiagnostics = new Set([
   "referential-liveness-violations",
   "incomplete-transaction-imports",
 ]);
-const privateDiagnosticKeys = new Set([
-  "duplicateFinancialAccountSourceAliases",
-  "invalidFinancialJson",
-]);
+const privateDiagnosticKeys = new Set(["invalidFinancialJson"]);
 const privateProblemEntry = (
   key: ProblemKey,
   item: unknown,
@@ -43,23 +40,6 @@ const privateProblemEntry = (
   fingerprintPayload: string;
 } => {
   switch (key) {
-    case "duplicateFinancialAccountSourceAliases": {
-      const parsed =
-        problemDetectors.duplicateFinancialAccountSourceAliases.item.parse(
-          item,
-        );
-      return {
-        refs: parsed.accountIds.map((shortcode) => ({
-          type: "financialAccount",
-          shortcode,
-        })),
-        fingerprintPayload: JSON.stringify({
-          ...parsed,
-          accountIds: [...parsed.accountIds].sort(),
-        }),
-        reason: `Repeated account identity from ${parsed.source}: ${parsed.externalAccountId}.`,
-      };
-    }
     case "invalidFinancialJson": {
       const parsed = problemDetectors.invalidFinancialJson.item.parse(item);
       return {

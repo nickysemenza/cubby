@@ -801,9 +801,10 @@ Financial identifiers are namespaced by provider. A copied payment ID alone
 cannot connect an Email to a bank or Monarch record, even if amounts and labels
 agree. Without a host-verified namespace, automatic reuse requires a current
 member-accepted association for that exact Email, checksum, transaction and
-reviewed account. A Member session can also link a card payment notice to the
-one exact posted payment under the [mail resolution rule](../.agents/skills/purchase-import/references/mail-import.md):
-the notice proves the issuer, paid account, amount and payment date. The date
+reviewed account. For card payment notices, Mail verifies and records the
+original, then bankEvent reconciles both posted legs under the
+[mail resolution rule](../.agents/skills/purchase-import/references/mail-import.md).
+The notice proves the issuer, paid account, amount and payment date. The date
 must include a year. When the copied date includes a weekday, it must agree
 with the calendar date.
 Sender policy refusals still apply. The issuer's website must match the sender's
@@ -813,16 +814,15 @@ the payment date. Account label verification folds spacing and brand marks
 while preserving letters and digits. Exactly one posted card credit and one
 matching funding debit must fall within the notice's date window.
 
-Call `purchase_import.mail_resolve` (CLI `purchaseImport.mailResolve`) with
-`dryRun: true`, the checksum and `expected` state from `mail_read`, and the
-`financial` disposition for the card credit. Omit `_runExecution`. A successful
-preview returns the Email, matched account, card credit and funding debit.
-The dry run makes no changes and creates no Run or operation record. Require a
-passing preview before resolving through MCP OAuth. The live call may reuse a
-recorded model answer. Compare the Email, card credit and matched account in
-each live result with its preview. Stop at the first refusal or mismatch. The
-automatic association is source evidence. Only a member's review supplies an
-accepted account mapping for reuse or booking.
+A `purchase_import.mail_resolve` dry run uses the current checksum and `expected`
+state from `mail_read`. Omit `_runExecution`. A successful preview returns the
+Email, matched account, card credit and funding debit without writing. In the
+live financial disposition, an optional transaction code asserts the expected
+card credit. Bank evidence wakes the same Email scope when a matching leg posts.
+If a leg is still absent when the posting window closes, the Email’s Machinery
+shows the missing evidence for Agent review. The automatic association records
+source evidence. A member’s explicit review supplies an accepted account mapping
+for reuse or booking.
 
 Replay compares accepted transaction, account, allocation, Purchase and full
 Expense lineage. Changed accepted facts require review. Adding newly accepted

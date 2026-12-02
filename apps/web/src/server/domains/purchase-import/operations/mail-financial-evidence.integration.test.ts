@@ -31,6 +31,7 @@ import {
   decision,
   email as emailTable,
   expense,
+  financialTransaction,
   financialTransactionAllocation,
   purchase,
   run as runTable,
@@ -447,6 +448,7 @@ describe("financial-only Email evidence", () => {
     return {
       card,
       posted,
+      fundingPayment,
       debit,
       session,
       notice,
@@ -622,11 +624,6 @@ describe("financial-only Email evidence", () => {
   });
 
   it.each([
-    [
-      "two candidate payments",
-      { duplicate: true },
-      /more than one posted payment/i,
-    ],
     ["an amount off by one cent", { amount: -4001n }, /to the cent/],
     [
       "a payment on another account",
@@ -639,24 +636,9 @@ describe("financial-only Email evidence", () => {
       /does not confidently confirm one financial event/,
     ],
     [
-      "a shared issuer domain with two matching cards",
-      { sharedDomain: "two-cards" },
-      /sender must uniquely identify/,
-    ],
-    [
       "a reported account ending with different digits",
       { reportedLabel: "Visa card ending in 2047" },
       /A reported value is not in the original/,
-    ],
-    [
-      "a missing funding debit",
-      { fundingMatches: 0 },
-      /Exactly one posted funding debit/,
-    ],
-    [
-      "two candidate funding debits",
-      { fundingMatches: 2 },
-      /Exactly one posted funding debit/,
     ],
   ] as const)("refuses %s as invalid input", async (_, options, message) => {
     const { resolve, preview } = await paymentWorld(options);
@@ -668,6 +650,51 @@ describe("financial-only Email evidence", () => {
     await expect(preview()).rejects.toMatchObject(refusal);
     await expect(resolve()).rejects.toMatchObject(refusal);
     expect(await associations()).toEqual([]);
+  });
+
+  it.each([
+    [{ duplicate: true }, /more than one posted payment/i],
+    [{ sharedDomain: "two-cards" }, /uniquely identify/],
+    [{ fundingMatches: 2 }, /Exactly one posted funding debit/],
+  ] as const)(
+    "retains ambiguous notice proof without attaching either leg",
+    async (options, reason) => {
+      const { resolve, preview } = await paymentWorld(options);
+      await expect(preview()).rejects.toMatchObject({
+        reason: "MAIL_REQUEST_REFUSED",
+        message: expect.stringMatching(reason),
+      });
+      expect((await resolve()).status).toBe("unsettled");
+      expect(await associations()).toEqual([]);
+    },
+  );
+
+  it("wakes the admitted notice when the funding debit posts", async () => {
+    const { resolve, preview, fundingPayment, input, session } =
+      await paymentWorld({ fundingMatches: 0 });
+    await expect(preview()).rejects.toMatchObject({
+      reason: "MAIL_REQUEST_REFUSED",
+      message: expect.stringMatching(/funding debit/),
+    });
+    expect((await resolve()).status).toBe("unsettled");
+    const debit = await fundingPayment();
+    const { emitWrites, runProductionKernel } =
+      await import("~/server/kernel/api");
+    await emitWrites(ctx.db, {
+      table: financialTransaction,
+      ids: [debit.id],
+      columns: ["status", "postedDate", "amount"],
+      after: [debit],
+    });
+    await runProductionKernel(ctx.db, { budgetMs: 5000 });
+    expect(
+      (await readMail(ctx.db, input, session)).financialAssociations,
+    ).toHaveLength(1);
+    const [binding] = await getDb(ctx.db)
+      .select({ value: decision.value })
+      .from(decision)
+      .where(like(decision.field, "financial:%"));
+    expect(binding?.value).toMatchObject({ fundingTransactionId: debit.id });
   });
 
   it.each([

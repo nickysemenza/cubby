@@ -401,14 +401,6 @@ const incompleteTransactionImportSchema = z.object({
   rowCountStored: z.number().int(),
 });
 
-const duplicateFinancialAccountSourceAliasSchema = z.object({
-  source: z.string(),
-  externalAccountId: z.string(),
-  accountIds: z.array(financialAccountShortcode),
-});
-
-/** Product identifiers a Vendor owns under a source that is not its issuer:
- * exact lookups and import fences read only the issuer, so they miss these. */
 const productIdentifierOutsideIssuerSchema = z.object({
   vendorId: vendorShortcode,
   vendorName: z.string(),
@@ -625,11 +617,6 @@ export const rawProblemDetectors = {
   // and a reported row is never legitimately
   // correct as it stands.
   duplicateVendors: detector("fast", "defect", duplicateVendorSchema),
-  duplicateFinancialAccountSourceAliases: detector(
-    "fast",
-    "defect",
-    duplicateFinancialAccountSourceAliasSchema,
-  ),
   // Converges to zero: moving the rows under the issuer (or making the source
   // the issuer) clears it. No auto-fix: the move rewrites identity evidence.
   productIdentifiersOutsideIssuer: detector(
@@ -1001,7 +988,6 @@ export const PROBLEM_DECISION = {
   inventoryWithoutPricePath: null,
   weightSoldProducts: null,
   duplicateVendors: "merge",
-  duplicateFinancialAccountSourceAliases: "merge",
   productIdentifiersOutsideIssuer: null,
   invalidFinancialJson: null,
   referentialLivenessViolations: null,

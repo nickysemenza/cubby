@@ -163,18 +163,19 @@ export async function prepareMailFinancialEvent(
       status: "unverified",
       reason: "The Email does not confidently confirm one financial event.",
     };
+  const isPayment = output.kind === "card_repayment";
   const copied = [
     output.amountText,
     output.providerEventId,
-    paymentNotice ? null : output.sourceAccountLabel,
+    isPayment ? null : output.sourceAccountLabel,
     output.counterpartyLabel,
     output.occurredOn,
   ].filter((value): value is string => value !== null);
   const missing = missingMailFinancialLiteral(
     mail,
     copied,
-    paymentNotice,
-    paymentNotice ? output.sourceAccountLabel : null,
+    isPayment,
+    isPayment ? output.sourceAccountLabel : null,
   );
   if (missing !== undefined)
     return {
@@ -195,17 +196,16 @@ export async function prepareMailFinancialEvent(
     amount: { minor, currency: output.currency },
     sourceAccountLabel: output.sourceAccountLabel?.trim() || null,
     providerEventId: output.providerEventId?.trim() || null,
-    occurredOn:
-      paymentNotice && output.kind === "card_repayment"
-        ? paymentNoticeDate(output.occurredOn)
-        : isoDate(output.occurredOn),
+    occurredOn: isPayment
+      ? paymentNoticeDate(output.occurredOn)
+      : isoDate(output.occurredOn),
     counterpartyLabel: output.counterpartyLabel?.trim() || null,
   });
   return {
     status: "verified",
     preparation: mintPreparedMailFinancialEvent({
       event,
-      paymentNotice,
+      paymentNotice: isPayment,
       emailId: input.emailId,
       checksum: mail.rawChecksum,
       literals: copied,

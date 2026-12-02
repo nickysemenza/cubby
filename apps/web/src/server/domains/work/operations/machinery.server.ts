@@ -23,6 +23,7 @@ import {
   hydrateEmailImportHolds,
   readEmailImportHold,
 } from "~/server/domains/email/service/import-hold";
+import { accountAliasKeeperField } from "~/server/domains/financial-account/repo/account-alias-claims";
 import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
 import { runBackgroundWorkNow } from "~/server/domains/work/repo/background-work-control";
 /**
@@ -183,27 +184,48 @@ async function decideForRecord(
   memberPartyId?: LedgerPartyId | null,
 ) {
   const keeper = input.decisions.find(
-    (decision) => decision.field === "transactionReferenceKeeper",
+    ({ field }) =>
+      field === accountAliasKeeperField ||
+      field === "transactionReferenceKeeper",
   );
   if (keeper) {
     requireMemberControl(viewer);
+    if (viewer.runId || !memberPartyId)
+      throw createAppError(
+        "HOUSEHOLD_MEMBER_REQUIRED",
+        "A household member must answer this claimant group.",
+      );
+    const accountAlias = keeper.field === accountAliasKeeperField;
     if (
-      input.entity !== "financialTransaction" ||
+      input.entity !==
+        (accountAlias ? "financialAccount" : "financialTransaction") ||
       input.decisions.length !== 1 ||
       keeper.channel !== "assignment" ||
       keeper.kind !== "set"
     )
       throw createAppError(
         "MACHINERY_DECISION_NOT_OFFERED",
-        "Choose a displayed reference keeper.",
+        "Choose a displayed keeper.",
       );
+    const record = await recordOf(db, input.entity, input.id);
+    if (accountAlias) {
+      const { keepAccountAlias } =
+        await import("~/server/domains/financial-account/repo/account-alias-claims");
+      await keepAccountAlias(
+        db,
+        viewer,
+        memberPartyId,
+        keeper.value,
+        record.id,
+      );
+      return { decisions: [], notice: "Account alias keeper saved." };
+    }
     const { keepTransactionReference } =
       await import("~/server/domains/financial-transaction/service/source-ref-keeper");
-    const record = await recordOf(db, input.entity, input.id);
     await keepTransactionReference(
       db,
       viewer,
-      memberPartyId ?? null,
+      memberPartyId,
       keeper.value,
       record.id,
     );

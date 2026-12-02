@@ -18,7 +18,7 @@ import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { transactionRefGroupVisible } from "~/server/domains/financial-transaction/repo/work-facts";
+import { financialClaimGroupVisible } from "~/server/domains/financial-transaction/repo/work-facts";
 import { fromIso, isoText } from "~/server/kernel/sql-time";
 
 import { MAX_SCOPE_ATTEMPTS } from "./claim";
@@ -50,7 +50,7 @@ export function memberActionScopes(
     WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(s.gaps) gap
       CROSS JOIN LATERAL jsonb_array_elements(coalesce(gap->'actions','[]'::jsonb)) action
       WHERE gap->>'actor'='you' AND (action->>'subject'=member_ref.value OR action->>member_ref.field=member_ref.value)
-      ${entity === "financialTransaction" ? sql`AND ${transactionRefGroupVisible(sql`gap`, memberParty ?? sql`NULL::uuid`)}` : sql``})`;
+      ${entity === "financialTransaction" || entity === "financialAccount" ? sql`AND ${financialClaimGroupVisible(sql`gap`, memberParty ?? sql`NULL::uuid`)}` : sql``})`;
 }
 
 /**

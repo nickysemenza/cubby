@@ -13,6 +13,7 @@ import type { PgTable } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { openScopeWorkWhere } from "~/server/db/kernel-schema";
 import {
   repositoryQueries,
@@ -181,7 +182,11 @@ export async function listWorkCauseKeys(
     FROM "ScopeState" s CROSS JOIN LATERAL jsonb_array_elements(s.gaps) idea
     WHERE s."scopeKind" NOT IN (${askRetryScope}, ${unknownAskScope}) AND ${openScopeWorkWhere(sql`s.gaps`, sql`s."mergedIntoKey"`)}
       AND NOT (s."scopeKind" = 'quality' AND s.rules IS NOT DISTINCT FROM 'derived-work')
-      AND NOT (s."scopeKind" IN ('bankEvent', 'purchaseEvent') AND starts_with(s."scopeKey", 'work:'))
+      AND (NOT (s."scopeKind" IN ('bankEvent', 'purchaseEvent') AND starts_with(s."scopeKey", 'work:'))
+        OR (s."scopeKind" = 'bankEvent' AND starts_with(s."scopeKey", 'work:payment-notice:') AND EXISTS (
+          SELECT 1 FROM "Email" e WHERE s."scopeKey" = 'work:payment-notice:' || e.id::text
+            AND ${notDeleted("e")} AND e."ledgerPartyId" = ${memberPartyId}::uuid
+        )))
       AND NOT (s."scopeKind" = 'emailState' AND idea->>'cohort' IS NOT DISTINCT FROM 'email:import-gap')
     UNION
     SELECT DISTINCT gap->>'feature', gap->>'kind' FROM (${memberAskRetryGaps(memberPartyId)}) retry
@@ -189,7 +194,11 @@ export async function listWorkCauseKeys(
     SELECT d."scopeKind", ${kernelGapKind.enum.decision}::text
     FROM "ScopeDirty" d JOIN "ScopeState" s USING ("scopeKind", "scopeKey")
     WHERE d.attempts >= ${MAX_SCOPE_ATTEMPTS} AND s."errorClass" = 'isolated'
-      AND s."mergedIntoKey" IS NULL AND NOT starts_with(d."scopeKey", 'work:')
+      AND s."mergedIntoKey" IS NULL AND (NOT starts_with(d."scopeKey", 'work:')
+        OR (d."scopeKind" = 'bankEvent' AND starts_with(d."scopeKey", 'work:payment-notice:') AND EXISTS (
+          SELECT 1 FROM "Email" e WHERE d."scopeKey" = 'work:payment-notice:' || e.id::text
+            AND ${notDeleted("e")} AND e."ledgerPartyId" = ${memberPartyId}::uuid
+        )))
     ORDER BY 1, 2
   `);
   return z

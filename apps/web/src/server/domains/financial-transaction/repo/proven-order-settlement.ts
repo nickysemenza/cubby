@@ -120,21 +120,9 @@ export const provenOrderSettlement: NonNullable<
       AND ${notDeleted("source")} AND source."withdrawnAt" IS NULL
       AND source."supersededByOccurrenceId" IS NULL AND source."replacementObservationId" IS NULL
       AND source.disposition = ${sourceTransactionRecordDisposition.enum.open} AND source."reviewState" = ${sourceOccurrenceReviewState.enum.ready}
-      AND (source."accountId" = account.id OR (source."accountId" IS NULL AND EXISTS (
-        SELECT 1 FROM jsonb_array_elements(account."sourceAliases") alias
-        WHERE alias->>'source' = statement.source
-          AND (alias->>'externalAccountId' = statement."providerAccountId"
-            OR (lower(regexp_replace(btrim(normalize(alias->>'alias')), '[[:space:]]+', ' ', 'g')) =
-                lower(regexp_replace(btrim(normalize(statement."accountDescriptor")), '[[:space:]]+', ' ', 'g'))
-              AND (statement."providerAccountId" IS NULL OR alias->>'externalAccountId' IS NULL
-                OR alias->>'externalAccountId' = statement."providerAccountId"))))))
-      AND NOT EXISTS (SELECT 1 FROM "FinancialAccount" other
-        CROSS JOIN LATERAL jsonb_array_elements(other."sourceAliases") alias
-        WHERE other.id <> account.id AND ${notDeleted("other")} AND alias->>'source' = statement.source
-          AND (alias->>'externalAccountId' = statement."providerAccountId"
-            OR lower(regexp_replace(btrim(normalize(alias->>'alias')), '[[:space:]]+', ' ', 'g')) =
-               lower(regexp_replace(btrim(normalize(statement."accountDescriptor")), '[[:space:]]+', ' ', 'g'))))
+      -- The occurrence is already bound to this charge by the ownership join.
       AND (source."acceptedTransactionId" IS NULL OR source."acceptedTransactionId" = charge.id)
+      AND (source."accountId" IS NULL OR source."accountId" = account.id)
       AND placed.ordered IS NOT NULL
       AND abs(placed.ordered - statement."statementDate") <= ${POSTING_WINDOW_DAYS}::int
       AND NOT EXISTS (SELECT 1 FROM "FinancialTransaction" rival
