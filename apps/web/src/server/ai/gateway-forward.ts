@@ -14,6 +14,7 @@ import {
   creditFundingFor,
 } from "@cubby/shared/ai/gateway-request";
 import { gatewayProviderSchema } from "@cubby/shared/ai/models";
+import { Effect } from "effect";
 import { createParser } from "eventsource-parser";
 import { z } from "zod";
 
@@ -143,32 +144,30 @@ function splitProviderRoute(path: string) {
   return { provider: provider.data, endpoint: rest.join("/") };
 }
 
-async function sendWithTimeout(
+const sendWithTimeout = (
   send: typeof fetch,
   url: string,
   headers: Headers,
   body: string,
-): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-  try {
-    return await send(url, {
-      method: "POST",
-      headers,
-      body,
-      signal: controller.signal,
-    });
-  } catch (error) {
-    throw new Error(
-      controller.signal.aborted
-        ? `Gateway request timed out after ${REQUEST_TIMEOUT_MS / 1000}s`
-        : `Gateway request failed: ${getErrorMessage(error)}`,
-      { cause: error },
-    );
-  } finally {
-    clearTimeout(timer);
-  }
-}
+): Promise<Response> =>
+  Effect.tryPromise({
+    try: (signal) => send(url, { method: "POST", headers, body, signal }),
+    catch: (error) =>
+      new Error(`Gateway request failed: ${getErrorMessage(error)}`, {
+        cause: error,
+      }),
+  }).pipe(
+    Effect.timeoutOrElse({
+      duration: REQUEST_TIMEOUT_MS,
+      orElse: () =>
+        Effect.fail(
+          new Error(
+            `Gateway request timed out after ${REQUEST_TIMEOUT_MS / 1000}s`,
+          ),
+        ),
+    }),
+    Effect.runPromise,
+  );
 
 /**
  * One AiUsage row for a successful call, priced by the telemetry consumer. The usage

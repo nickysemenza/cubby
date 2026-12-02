@@ -215,7 +215,8 @@ and retain their behavior checks; passing the helper's own tests proves only tha
   receive native errors.
 - Retries and waiting: `sleep`, `retryWithBackoff`, `pollUntil`
   (`@cubby/shared/retry`). `retryAfterMs` parses every received `Retry-After`;
-  callers keep their own default and bounds.
+  callers keep their own default and bounds. Lazily loaded AI transport
+  (`decision-model.ts`, `gateway-forward.ts`) runs deadlines on Effect.
   Provider failures retain HTTP status, full upstream response bodies, and
   original causes after bounded retries. UPC partial failures preserve successful
   lookups while carrying the failed provider diagnostic through the batch error.
