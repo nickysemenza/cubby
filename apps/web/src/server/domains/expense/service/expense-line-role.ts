@@ -24,9 +24,7 @@ const roleChoices = expenseLineKindValues.filter(
 );
 
 /** The calibrated decision must be concrete and high confidence to persist. */
-export function acceptExpenseLineRole(
-  result: DecisionChoiceResult,
-): ExpenseLineKind {
+function acceptExpenseLineRole(result: DecisionChoiceResult): ExpenseLineKind {
   if (result.confidence !== "high" || result.selectedIndex === null) {
     return "unclassified";
   }

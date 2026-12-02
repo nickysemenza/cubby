@@ -58,7 +58,7 @@ const gardenGuide = z.object({
   notes: z.string().min(1).nullable(),
 });
 
-export const gardenGuidesDocument = z
+const gardenGuidesDocument = z
   .object({
     schemaVersion: z.literal(1),
     sources: z.array(gardenGuideSource).min(1),

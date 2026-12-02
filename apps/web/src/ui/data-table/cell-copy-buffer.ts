@@ -29,8 +29,3 @@ export function bufferMatches(clipboardText: string): boolean {
   if (!buffer) return false;
   return buffer.tsv.trimEnd() === clipboardText.trimEnd();
 }
-
-/** For tests. */
-export function clearCopyBuffer(): void {
-  buffer = null;
-}

@@ -46,5 +46,3 @@ export type RawRecipeGraph = z.output<typeof rawRecipeGraph>;
 export type { RawRecipeTopLevel } from "./recipe-shared";
 export type RawRecipeSection = z.output<typeof recipeSectionOut>;
 export type RawSectionIngredient = z.output<typeof recipeSectionIngredientOut>;
-
-export const rawSectionIngredient = recipeSectionIngredientOut;

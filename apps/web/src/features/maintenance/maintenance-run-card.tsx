@@ -26,7 +26,7 @@ import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/text/description";
 
 /** Poll while a pass runs; an idle card has nothing to watch. */
-export const maintenanceRefetchInterval = (
+const maintenanceRefetchInterval = (
   data: MaintenanceStatus | undefined,
 ): number | false => runPollInterval(data?.active ?? undefined, 5_000);
 

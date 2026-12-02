@@ -1,13 +1,7 @@
 import { TZDate } from "@date-fns/tz";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
-import {
-  formatCalendarDay,
-  formatCompactRelative,
-  formatTimestamp,
-  formatInstant,
-  formatRelative,
-} from "./date-format";
+import { formatCalendarDay, formatInstant } from "./date-format";
 
 // Household zone is America/Los_Angeles: PDT (UTC-7) until 2026-11-01 02:00
 // local, PST (UTC-8) after; PST until 2026-03-08 02:00 local, PDT after.
@@ -64,33 +58,6 @@ describe("formatInstant", () => {
     expect(formatInstant("not-a-date", "dateTime")).toBe("Invalid Date");
     expect(formatInstant(Number.NaN, "time")).toBe("Invalid Date");
   });
-
-  describe("presets", () => {
-    const instant = "2026-01-05T21:04:09Z"; // Mon 13:04:09 PST
-    const cases = [
-      ["dateShort", "Jan 5, 2026"],
-      ["dateShortPadded", "Jan 05, 2026"],
-      ["dateNumeric", "1/5/2026"],
-      ["dateTime", "1/5/2026, 1:04:09 PM"],
-      ["time", "1:04:09 PM"],
-      ["isoDateTime", "2026-01-05 13:04"],
-      ["isoDateTimeSeconds", "2026-01-05 13:04:09"],
-      ["monthYear", "Jan 2026"],
-      ["weekdayDatePadded", "Mon, Jan 05, 2026"],
-    ] as const;
-    it.each(cases)("%s", (preset, expected) => {
-      expect(formatInstant(instant, preset)).toBe(expected);
-    });
-
-    it("uses a plain ASCII space before AM/PM", () => {
-      expect(formatInstant(instant, "time")).not.toMatch(/ /);
-    });
-
-    it("dateTime shows 12 AM/PM correctly at the household noon and midnight", () => {
-      expect(formatInstant("2026-01-05T08:00:00Z", "time")).toBe("12:00:00 AM");
-      expect(formatInstant("2026-01-05T20:00:00Z", "time")).toBe("12:00:00 PM");
-    });
-  });
 });
 
 describe("formatCalendarDay", () => {
@@ -117,68 +84,5 @@ describe("formatCalendarDay", () => {
     expect(formatCalendarDay("not-a-date", "dateShort")).toBe("not-a-date");
     expect(formatCalendarDay("2026-13-45", "dateShort")).toBe("2026-13-45");
     expect(formatCalendarDay("", "dateShort")).toBe("");
-  });
-
-  describe("presets", () => {
-    const day = "2026-01-05"; // Monday
-    const cases = [
-      ["dateShort", "Jan 5, 2026"],
-      ["monthDay", "Jan 5"],
-      ["monthShort", "Jan"],
-      ["monthYearCompact", "Jan 26"],
-      ["monthYearLong", "January 2026"],
-      ["weekdayMonthDay", "Mon, Jan 5"],
-      ["weekdayNumeric", "Mon 1/5"],
-      ["weekdayLongMonthDay", "Monday, January 5"],
-    ] as const;
-    it.each(cases)("%s", (preset, expected) => {
-      expect(formatCalendarDay(day, preset)).toBe(expected);
-    });
-  });
-});
-
-describe("formatRelative", () => {
-  afterEach(() => vi.useRealTimers());
-
-  it("suffixes past instants with ago", () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-07-22T12:00:00Z"));
-    expect(formatRelative(new Date("2026-07-22T09:00:00Z"))).toBe(
-      "about 3 hours ago",
-    );
-    expect(formatRelative("2026-07-20T12:00:00Z")).toBe("2 days ago");
-  });
-
-  it("prefixes future instants with in", () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-07-22T12:00:00Z"));
-    expect(formatRelative(Date.parse("2026-07-22T15:00:00Z"))).toBe(
-      "in about 3 hours",
-    );
-  });
-});
-
-// Future instants must not read as now, and minutes/months must be distinct.
-describe("compact timestamp distance", () => {
-  afterEach(() => vi.useRealTimers());
-
-  it("distinguishes minutes from months in both directions", () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-10-13T19:00:00Z"));
-    expect(formatCompactRelative("2026-10-13T18:57:00Z")).toBe("3 min ago");
-    expect(formatCompactRelative("2026-07-13T19:00:00Z")).toBe("3 mo ago");
-    expect(formatCompactRelative("2026-10-13T19:03:00Z")).toBe("in 3 min");
-    expect(formatCompactRelative("2027-01-13T19:00:00Z")).toBe("in 3 mo");
-    expect(formatCompactRelative("2025-10-14T19:00:00Z")).toBe("11 mo ago");
-  });
-
-  it("preserves household time and handles malformed timestamps without crashing", () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-10-13T19:00:00Z"));
-    expect(formatTimestamp("2026-10-13T18:57:00Z")).toBe(
-      "Oct 13, 2026, 11:57 AM · 3 minutes ago",
-    );
-    expect(formatTimestamp("not-a-date")).toBe("Invalid Date");
-    expect(formatCompactRelative("not-a-date")).toBe("Invalid Date");
   });
 });

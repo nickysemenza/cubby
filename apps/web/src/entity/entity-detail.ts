@@ -12,17 +12,6 @@ import {
   parseEntityDetailInput,
 } from "./model/detail-contracts";
 
-/** Compatibility error shape for browser error renderers. */
-export class EntityDetailError extends Error {
-  readonly data: { code: string; reason: string };
-
-  constructor(error: { code: string; reason: string; message: string }) {
-    super(error.message);
-    this.name = "EntityDetailError";
-    this.data = { code: error.code, reason: error.reason };
-  }
-}
-
 /**
  * Bind `entity.detail` to one entity, so its shortcode, result, and cache key
  * all carry that entity's types. Throws for an entity the operation is not

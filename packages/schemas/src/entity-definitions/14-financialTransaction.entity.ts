@@ -30,10 +30,6 @@ import {
   purchaseShortcode,
 } from "../identifier-fields.js";
 import { z } from "zod";
-export const generatedFinancialTransactionKindValues =
-  financialTransactionKind.options;
-export const generatedFinancialTransactionStatusValues =
-  financialTransactionStatus.options;
 export const { definition, readSchemas } = defineEntityModel(
   {
     key: "financialTransaction",

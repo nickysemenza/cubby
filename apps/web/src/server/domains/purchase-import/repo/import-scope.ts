@@ -144,7 +144,7 @@ const attachmentKeyPrefix = (mailboxId: string, messageId: string) =>
  * the bare part, so a key built from either nests the prefix zero or more
  * times; every depth names the same attachment.
  */
-export function mailAttachmentIdCandidates(
+function mailAttachmentIdCandidates(
   mailboxId: string,
   messageId: string,
   attachmentId: string,

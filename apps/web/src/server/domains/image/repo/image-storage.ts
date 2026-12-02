@@ -169,7 +169,7 @@ export interface ImageStoragePorts<TDatabase> {
   };
 }
 
-export const productionImageStoragePorts = {
+const productionImageStoragePorts = {
   repository: {
     assertAttachableEntityExists,
     createOrReuseAttachedImage,

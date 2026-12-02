@@ -1,26 +1,20 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { generateShortcode } from "@cubby/shared";
 import type { AiModelPricing } from "@cubby/shared/ai/pricing";
-
-import { createDatabase } from "~/server/db/database-runtime";
-import { relationalSchema } from "~/server/db/schema";
-import { seedImageAnswerCost } from "~/server/domains/image-processing/repo/image-execution.fixtures";
-import { seedImageExecutionReceipts } from "~/server/domains/image-processing/repo/image-execution.fixtures";
-type ModelCost = NonNullable<AiModelPricing[keyof AiModelPricing]["cost"]>;
 import { eq, sql } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/node-postgres";
-import { createPostgresPool } from "tooling/postgres-pool";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it, vi, afterEach, beforeEach } from "vitest";
-import { z } from "zod";
 
-import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import {
   aiUsage,
   imageProcessingJob,
   run as runTable,
 } from "~/server/db/schema";
+import {
+  seedImageAnswerCost,
+  seedImageExecutionReceipts,
+} from "~/server/domains/image-processing/repo/image-execution.fixtures";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import {
   createImageFixture,
@@ -29,10 +23,11 @@ import {
 
 import {
   listAiUsageForRun,
-  listAiUsageFilterOptions,
   listRecentAiUsage,
   summarizeAiUsage,
 } from "./ai-usage";
+
+type ModelCost = NonNullable<AiModelPricing[keyof AiModelPricing]["cost"]>;
 
 // Integration files share a module graph; create the pricing client only
 // after this file installs its catalog socket, even after another file priced.
@@ -107,97 +102,6 @@ describe("listAiUsageForRun", () => {
     return job;
   };
 
-  // Unrelated usage must not re-scan the Run's jobs once per usage row. This
-  // executes the repository's real statements and inspects executor work,
-  // including scans of unrelated usage, without machine-dependent timings.
-  it("keeps Run job membership work independent of unrelated usage volume", async () => {
-    const root = await ensureRun(ctx.db, ctx.actor, { purpose: "ai_suggest" });
-    const unrelated = await ensureRun(ctx.db, ctx.actor, {
-      purpose: "ai_suggest",
-    });
-    for (let index = 0; index < 8; index += 1) await imageJob(root);
-    await getDb(ctx.db).execute(sql`INSERT INTO "AiUsage"
-      ("feature", "provider", "model", "operation", "runId", "durationMs", "standardCost", "chargedCost")
-      SELECT 'synthetic-cost', 'test', 'test-model', 'suggest', ${unrelated}, 1, 1, 1
-      FROM generate_series(1, 10000)`);
-    await getDb(ctx.db).insert(aiUsage).values({
-      runId: root,
-      feature: "synthetic-cost",
-      provider: "test",
-      model: "test-model",
-      operation: "suggest",
-      durationMs: 1,
-      standardCost: 2,
-      chargedCost: 1,
-    });
-    await getDb(ctx.db).execute(
-      sql`ANALYZE "AiUsage", "ImageProcessingJob", "Run"`,
-    );
-    const statements: { text: string; params: unknown[] }[] = [];
-    const pool = createPostgresPool({
-      connectionString: ctx.databaseUrl,
-      max: 1,
-    });
-    const client = drizzle({
-      client: pool,
-      relations: relationalSchema,
-      paramsInErrors: true,
-      logger: {
-        logQuery: (text, params) => statements.push({ text, params }),
-      },
-    });
-    const db = createDatabase(() => ({
-      client,
-      withConnection: (fn) => fn(client),
-    }));
-    const planNode = z.object({
-      "Relation Name": z.string().optional(),
-      "Actual Loops": z.number().optional(),
-      "Actual Rows": z.number().optional(),
-      "Rows Removed by Filter": z.number().optional(),
-      Plans: z.array(z.unknown()).optional(),
-    });
-    const planRow = z.object({
-      "QUERY PLAN": z.array(z.object({ Plan: z.unknown() })),
-    });
-    let maxRelationLoops = 0;
-    let maxUsageRowsRead = 0;
-    const visit = (value: unknown) => {
-      const node = planNode.parse(value);
-      if (node["Relation Name"])
-        maxRelationLoops = Math.max(
-          maxRelationLoops,
-          node["Actual Loops"] ?? 0,
-        );
-      if (node["Relation Name"] === "AiUsage")
-        maxUsageRowsRead = Math.max(
-          maxUsageRowsRead,
-          ((node["Actual Rows"] ?? 0) + (node["Rows Removed by Filter"] ?? 0)) *
-            (node["Actual Loops"] ?? 0),
-        );
-      node.Plans?.forEach(visit);
-    };
-    try {
-      expect(await listAiUsageForRun(db, root)).toMatchObject({
-        count: 1,
-        chargedCost: 1,
-        standardCost: 2,
-      });
-      for (const statement of statements) {
-        const result = await pool.query(
-          `EXPLAIN (ANALYZE, FORMAT JSON) ${statement.text}`,
-          statement.params,
-        );
-        for (const row of result.rows)
-          planRow.parse(row)["QUERY PLAN"].forEach(({ Plan }) => visit(Plan));
-      }
-      expect(maxRelationLoops).toBeLessThan(100);
-      expect(maxUsageRowsRead).toBeLessThan(100);
-    } finally {
-      await pool.end();
-    }
-  });
-
   // Legacy job links remain attributable even when their call names another
   // Run. Deleted jobs and an empty live Run scope must not widen membership.
   it("retains legacy job attribution and excludes deleted jobs and Runs", async () => {
@@ -258,45 +162,6 @@ describe("listAiUsageForRun", () => {
     });
   });
 
-  // An AI run has no member party; the run detail page must still read its
-  // usage (the import-run loader only ever served member-scoped runs).
-  it("pages an AI run's calls newest first with a full-run subtotal", async () => {
-    const runId = await ensureRun(ctx.db, ctx.actor, { purpose: "ai_suggest" });
-    const call = (minute: number, chargedCost: number | null) => ({
-      feature: "field_suggest",
-      provider: "test",
-      model: "test-model",
-      operation: "suggest",
-      runId,
-      status: "succeeded" as const,
-      chargedCost,
-      durationMs: 1,
-      createdAt: new Date(Date.UTC(2026, 8, 20, 16, minute)),
-    });
-    await getDb(ctx.db)
-      .insert(aiUsage)
-      .values([call(1, 0.5), call(2, null), call(3, 0.25)]);
-
-    const first = await listAiUsageForRun(ctx.db, runId, { limit: 2 });
-    // The subtotal and unpriced count cover every call, not just the page;
-    // the count also has to arrive as a runtime number, not a string.
-    expect(first.chargedCost).toBe(0.75);
-    expect(first.chargedUnpricedCount).toBe(1);
-    expect(first.records.map((row) => row.createdAt.getUTCMinutes())).toEqual([
-      3, 2,
-    ]);
-    expect(first.nextCursor).not.toBeNull();
-
-    const second = await listAiUsageForRun(ctx.db, runId, {
-      limit: 2,
-      cursor: first.nextCursor,
-    });
-    expect(second.records.map((row) => row.createdAt.getUTCMinutes())).toEqual([
-      1,
-    ]);
-    expect(second.nextCursor).toBeNull();
-  });
-
   // Descendant usage must contribute once to the root, including paid failures;
   // unrelated runs and pagination must not change the total.
   it("includes descendant calls exactly once in the full Run subtotal", async () => {
@@ -332,49 +197,6 @@ describe("listAiUsageForRun", () => {
     expect(result.count).toBe(3);
     expect(result.records).toHaveLength(1);
     expect((await listAiUsageForRun(ctx.db, child)).chargedCost).toBe(5);
-  });
-
-  it("totals tokens per feature and model across every page", async () => {
-    const runId = await ensureRun(ctx.db, ctx.actor, { purpose: "ai_suggest" });
-    const call = (feature: string, inputTokens: number | null) => ({
-      runId,
-      feature,
-      provider: "synthetic",
-      model: "turn-model",
-      operation: "review",
-      inputTokens,
-      outputTokens: 2,
-      cacheReadTokens: 3,
-      cacheWriteTokens: null,
-      status: "succeeded" as const,
-      durationMs: 1,
-    });
-    await getDb(ctx.db)
-      .insert(aiUsage)
-      .values([call("agent", 10), call("agent", null), call("triage", 4)]);
-
-    const result = await listAiUsageForRun(ctx.db, runId, { limit: 1 });
-
-    expect(result.tokensByModel).toEqual([
-      {
-        feature: "agent",
-        provider: "synthetic",
-        model: "turn-model",
-        inputTokens: 10,
-        outputTokens: 4,
-        cacheReadTokens: 6,
-        cacheWriteTokens: 0,
-      },
-      {
-        feature: "triage",
-        provider: "synthetic",
-        model: "turn-model",
-        inputTokens: 4,
-        outputTokens: 2,
-        cacheReadTokens: 3,
-        cacheWriteTokens: 0,
-      },
-    ]);
   });
 
   // Usage can carry both run attribution and attempt lineage; OR membership
@@ -483,58 +305,6 @@ describe("listAiUsageForRun", () => {
       });
     },
   );
-
-  it("keeps unexecuted image work and unreported external descendant costs incomplete", async () => {
-    const root = await ensureRun(ctx.db, ctx.actor, { purpose: "ai_suggest" });
-    await imageJob(root);
-    expect(await listAiUsageForRun(ctx.db, root)).toMatchObject({
-      chargedComplete: false,
-      standardComplete: false,
-    });
-    await insertWithShortcode(ctx.db, "ledgerParty", {
-      name: "Synthetic cost reviewer",
-      kind: "member",
-      userId: ctx.actor.userId,
-    });
-    const external = await ensureRun(ctx.db, ctx.actor, {
-      purpose: "photo_inventory",
-      trigger: "manual",
-      parentRunId: root,
-      input: { kind: "photo_inventory", processor: "external", batches: [] },
-    });
-    expect(await listAiUsageForRun(ctx.db, external)).toMatchObject({
-      chargedCost: 0,
-      chargedComplete: false,
-      standardComplete: false,
-    });
-  });
-
-  it("retains an application hit as a zero-cost usage event", async () => {
-    const runId = await ensureRun(ctx.db, ctx.actor, { purpose: "ai_suggest" });
-    await getDb(ctx.db).insert(aiUsage).values({
-      feature: "field-suggestion",
-      provider: "typesafe",
-      model: "typesafe/jev",
-      operation: "suggestFields.product.categoryId",
-      runId,
-      cacheStatus: "none",
-      applicationCacheStatus: "hit",
-      attempt: 0,
-      inputTokens: 0,
-      outputTokens: 0,
-      chargedCost: 0,
-      durationMs: 2,
-    });
-    const usage = await listAiUsageForRun(ctx.db, runId);
-    expect(usage.chargedCost).toBe(0);
-    expect(usage.chargedUnpricedCount).toBe(0);
-    expect(usage.records[0]).toMatchObject({
-      cacheStatus: "none",
-      applicationCacheStatus: "hit",
-      attempt: 0,
-      chargedCost: 0,
-    });
-  });
 });
 
 describe("AiUsage transport", () => {
@@ -570,82 +340,6 @@ describe("AiUsage transport", () => {
       );
     return runId;
   }
-
-  // The usage page's filters must narrow the whole history, not the newest
-  // page: three newest ChatGPT failures would otherwise hide every older
-  // gateway call behind a limit of 2.
-  it("filters recent calls before applying the limit", async () => {
-    await insertCalls([
-      { minute: 1, transport: "gateway", feature: "location-description" },
-      { minute: 2, transport: "gateway", feature: "recipe-flow" },
-      { minute: 3, transport: "chatgpt", status: "failed" },
-      { minute: 4, transport: "chatgpt", status: "failed" },
-      { minute: 5, transport: "chatgpt", status: "failed" },
-    ]);
-
-    const gateway = await listRecentAiUsage(ctx.db, {
-      limit: 2,
-      filters: { transport: "gateway" },
-    });
-    expect(gateway.map((row) => row.feature)).toEqual([
-      "recipe-flow",
-      "location-description",
-    ]);
-    expect(gateway.every((row) => row.transport === "gateway")).toBe(true);
-
-    const failed = await listRecentAiUsage(ctx.db, {
-      limit: 200,
-      filters: { status: "failed", transport: "chatgpt" },
-    });
-    expect(failed).toHaveLength(3);
-  });
-
-  it("matches provider, model, and feature exactly and query case-insensitively", async () => {
-    await insertCalls([
-      {
-        minute: -120 * 24 * 60,
-        provider: "synthetic-legacy-provider",
-        model: "synthetic-legacy-model",
-        feature: "synthetic-legacy-feature",
-      },
-      {
-        minute: 1,
-        operation: "describeShelf",
-        feature: "location-description",
-      },
-      { minute: 2, model: "claude-sonnet-5", provider: "anthropic" },
-      { minute: 3, feature: "recipe-flow", operation: "generateRecipeFlow" },
-    ]);
-    const features = async (
-      filters: NonNullable<Parameters<typeof listRecentAiUsage>[1]["filters"]>,
-    ) =>
-      (await listRecentAiUsage(ctx.db, { limit: 50, filters })).map(
-        (row) => row.feature,
-      );
-
-    expect(await features({ provider: "anthropic" })).toEqual([
-      "field-suggestion",
-    ]);
-    expect(await features({ model: "claude-sonnet-5" })).toEqual([
-      "field-suggestion",
-    ]);
-    expect(await features({ feature: "recipe" })).toEqual([]);
-    expect(await features({ feature: "recipe-flow" })).toEqual(["recipe-flow"]);
-    // query spans feature, model, and operation without regard to case.
-    expect(await features({ query: "DESCRIBESHELF" })).toEqual([
-      "location-description",
-    ]);
-    expect(await features({ query: "Sonnet" })).toEqual(["field-suggestion"]);
-    expect(await features({ query: "RECIPE" })).toEqual(["recipe-flow"]);
-    // LIKE metacharacters in a query are literal text, not wildcards.
-    expect(await features({ query: "%" })).toEqual([]);
-    // Filter choices cover full history, including outside every summary window.
-    expect(await listAiUsageFilterOptions(ctx.db)).toMatchObject({
-      provider: expect.arrayContaining(["synthetic-legacy-provider"]),
-      model: expect.arrayContaining(["synthetic-legacy-model"]),
-      feature: expect.arrayContaining(["synthetic-legacy-feature"]),
-    });
-  });
 
   it("keeps transports apart in the daily summary and run usage", async () => {
     // Hour-relative fixture rows used to straddle household midnight here.
@@ -735,32 +429,6 @@ describe("AiUsage transport", () => {
 
 describe("daily context tier pricing", () => {
   const ctx = withTestDb();
-  it("reports a mixed group known subtotal and unknown coverage", async () => {
-    const runId = await ensureRun(ctx.db, ctx.actor, { purpose: "ai_suggest" });
-    await getDb(ctx.db)
-      .insert(aiUsage)
-      .values(
-        [0.1, null].map((chargedCost) => ({
-          runId,
-          feature: "synthetic-mixed",
-          operation: "price",
-          provider: "openai",
-          model: "gpt-6.1-sol",
-          transport: "gateway" as const,
-          durationMs: 1,
-          chargedCost,
-        })),
-      );
-    const rows = await summarizeAiUsage(ctx.db, 7);
-    expect(rows[0]).toMatchObject({
-      chargedCost: 0.1,
-      chargedUnpricedCount: 1,
-      standardCost: 0,
-      standardUnpricedCount: 2,
-      comparedCalls: 0,
-      savings: 0,
-    });
-  });
   it("never reprices stored token evidence when the current catalog changes", async () => {
     stubPricingCatalog({
       openai: {

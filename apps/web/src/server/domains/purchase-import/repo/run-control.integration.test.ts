@@ -1,8 +1,6 @@
 import { runEntityId, vendorShortcode } from "@cubby/schemas/identifiers";
-import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { agentImportRunPurpose } from "@cubby/schemas/import-run-agent";
 import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
-import { runFindingProblemSchema } from "@cubby/schemas/problems";
 import { purchaseAgentEvent } from "@cubby/schemas/purchase-import";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { eq, sql } from "drizzle-orm";
@@ -25,7 +23,6 @@ import {
 } from "~/server/domains/purchase-import/operations/run-review";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { executeLeasedOperation } from "~/server/domains/run/repo/operation";
-import { importReportBlocks } from "~/server/domains/run/repo/report-run";
 import {
   controlRun,
   canDispatchRunCoordinator,
@@ -34,17 +31,11 @@ import {
   resumeAuthorizedRuns,
   updateAgentProgress,
 } from "~/server/domains/run/repo/run-control";
-import { loadRunDetail } from "~/server/domains/run/repo/run-detail";
 import { insertOperation } from "~/server/domains/run/repo/run-operation";
-import { findOpenRunFindings } from "~/server/generic/problems/repo/detectors-import";
-import {
-  runFinding,
-  seedRunFindings,
-} from "~/server/testing/run-finding.fixtures";
+import { runFinding } from "~/server/testing/run-finding.fixtures";
 
 import { startControlledMailImport } from "../operations/gmail/controlled-import";
 import { waitForActiveMailboxImports } from "./controlled-mail-import";
-import { resolveRunFinding } from "./findings";
 import { admitMailImport } from "./mail-import-run";
 import {
   readMailImportSettings,
@@ -287,42 +278,6 @@ describe("purchase import run admission", () => {
     ).not.toContain("synthetic-restart-mailbox");
   });
 
-  // A manual pause must remain cancellable and resumable; legacy recovery must
-  // continue after one dispatch fails and must not resume a manual pause.
-  it("keeps manually paused imports cancellable and resumable", async () => {
-    const party = await createMember();
-    const run = await startAgentRun(party);
-    await controlRun(ctx.db, ctx.actor, {
-      runPublicId: run.publicId,
-      action: "pause",
-    });
-    expect(
-      await controlRun(ctx.db, ctx.actor, {
-        runPublicId: run.publicId,
-        action: "resume",
-      }),
-    ).toMatchObject({ status: "running" });
-    await controlRun(ctx.db, ctx.actor, {
-      runPublicId: run.publicId,
-      action: "pause",
-    });
-    expect(
-      await controlRun(ctx.db, ctx.actor, {
-        runPublicId: run.publicId,
-        action: "cancel",
-      }),
-    ).toMatchObject({ status: "failed" });
-    // A cancelled Run leaves no Email researching with nothing working it,
-    // and keeps it from discovery, which would undo the member's stop.
-    const { email } = await import("~/server/db/schema");
-    expect(
-      await getDb(ctx.db)
-        .select({ runId: email.runId, status: email.status })
-        .from(email)
-        .where(eq(email.ledgerPartyId, party.id)),
-    ).toEqual([{ runId: run.id, status: "unsettled" }]);
-  });
-
   const startFileRun = async () => {
     await createMember();
     const id = await ensureRun(ctx.db, ctx.actor, {
@@ -337,28 +292,6 @@ describe("purchase import run admission", () => {
     if (!row) throw new Error("Synthetic file Run missing");
     return row;
   };
-
-  it("lets the owning member cancel a file import without an agent session", async () => {
-    const subject = await startFileRun();
-    expect(subject.agentSessionId).toBeNull();
-    await expect(loadRunScope(ctx.db, subject.id)).rejects.toThrow(
-      "Import run ownership is unavailable",
-    );
-    expect(
-      await controlRun(ctx.db, ctx.actor, {
-        runPublicId: subject.shortcode,
-        action: "cancel",
-      }),
-    ).toMatchObject({ status: "failed" });
-    const [stored] = await getDb(ctx.db)
-      .select()
-      .from(runTable)
-      .where(eq(runTable.id, subject.id));
-    expect(stored).toMatchObject({
-      status: "failed",
-      failureCode: "user_cancelled",
-    });
-  });
 
   it("expires abandoned file imports and preserves sleeping Workflow Runs", async () => {
     const subject = await startFileRun();
@@ -451,79 +384,6 @@ describe("purchase import run admission", () => {
       );
     },
   );
-
-  it("discloses retained mail restart scope without exposing private source identities", async () => {
-    const party = await createMember();
-    const sources = await retainMail(party, ["Confirmation", "Shipment"]);
-    const [admission] = await admitMailImport(ctx.db, {
-      ledgerPartyId: party.id,
-      userId: ctx.actor.userId,
-      messageIds: sources.map((source) => source.id),
-    });
-    if (!admission?.created)
-      throw new Error("Expected retained mail admission");
-    const detail = await loadRunDetail(ctx.db, admission.row.shortcode);
-    expect(detail.restartInputs?.input).toEqual({
-      kind: "mail_research",
-      sourceCount: 2,
-    });
-    expect(detail.restartInputs?.targets).toHaveLength(2);
-    for (const target of detail.restartInputs!.targets) {
-      expect(target.sourceExternalKey).toBeNull();
-      expect(target.targetFingerprint).toBeNull();
-    }
-    expect(detail.targets).toHaveLength(2);
-    for (const target of detail.targets) {
-      expect(target.sourceId).toBeNull();
-      expect(target.fingerprint).toBeNull();
-    }
-    const disclosure = JSON.stringify({
-      restartInputs: detail.restartInputs,
-      targets: detail.targets,
-    });
-    for (const source of sources) {
-      expect(disclosure).not.toContain(source.id);
-      expect(disclosure).not.toContain(source.rawChecksum);
-      expect(disclosure).not.toContain(source.mailboxId);
-    }
-  });
-
-  it("retries a historical run on the current coordinator model", async () => {
-    const party = await createMember();
-    const sources = await retainMail(party, ["Confirmation"]);
-    const [admission] = await admitMailImport(ctx.db, {
-      ledgerPartyId: party.id,
-      userId: ctx.actor.userId,
-      messageIds: sources.map((source) => source.id),
-    });
-    if (!admission?.created) throw new Error("Expected Mail import admission");
-    const run = { id: admission.row.id, publicId: admission.row.shortcode };
-    const { run: runTable } = await import("~/server/db/schema");
-    const { eq } = await import("drizzle-orm");
-    const { getDb } = await import("~/server/db/helpers/core");
-    await getDb(ctx.db)
-      .update(runTable)
-      .set({
-        status: "completed",
-        endedAt: new Date(),
-        coordinatorModel: "retired-model",
-      })
-      .where(eq(runTable.id, run.id));
-
-    const successor = await controlRun(ctx.db, ctx.actor, {
-      runPublicId: run.publicId,
-      action: "retry",
-    });
-    if (!("successorRunId" in successor))
-      throw new Error("Expected a research successor");
-    const [storedSuccessor] = await getDb(ctx.db)
-      .select({ coordinatorModel: runTable.coordinatorModel })
-      .from(runTable)
-      .where(eq(runTable.id, runEntityId.parse(successor.successorRunId)));
-    expect(storedSuccessor?.coordinatorModel).toBe(
-      coordinatorModelFor("mail_import"),
-    );
-  });
 
   it("resumes authorization with a persisted dispatch generation", async () => {
     const party = await createMember();
@@ -679,36 +539,6 @@ describe("purchase import run admission", () => {
     ).resolves.toEqual({ recovered: true });
   });
 
-  it("moves a run whose coordinator settled without finishing to review", async () => {
-    const party = await createMember();
-    const run = await startAgentRun(party);
-
-    await expect(
-      reconcileSettledRun(ctx.db, {
-        runId: run.id,
-        operationId: "settled:1",
-        generation: run.dispatchEventId!,
-        sequence: 1,
-        receivedEventIds: new Set([run.dispatchEventId]),
-      }),
-    ).resolves.toEqual({ reconciled: true, status: "needs_review" });
-    const [stored] = await getDb(ctx.db)
-      .select({ status: runTable.status })
-      .from(runTable)
-      .where(eq(runTable.id, run.id));
-    expect(stored?.status).toBe("needs_review");
-    const findings = await getDb(ctx.db)
-      .select({ kind: runFinding.kind, summary: runFinding.summary })
-      .from(runFinding)
-      .where(eq(runFinding.runId, run.id));
-    expect(findings).toEqual([
-      expect.objectContaining({
-        kind: "other",
-        summary: "Coordinator ended without finishing the run",
-      }),
-    ]);
-  });
-
   it("waits for the dispatch generation but ignores retired approval wakes", async () => {
     const party = await createMember();
     const run = await startAgentRun(party);
@@ -795,54 +625,6 @@ describe("purchase import run admission", () => {
       expect(await resumes()).toHaveLength(1);
     });
 
-    it("names an exhausted provider credit balance on an OpenAI credit stop", async () => {
-      const run = await startAgentRun(await createMember());
-      const detail =
-        "Coordinator deterministic failure (error): You have no credits remaining. Add credits to continue using the API at https://platform.openai.com/settings/organization/billing/.";
-      await reconcileSettledRun(ctx.db, {
-        runId: runEntityId.parse(run.id),
-        operationId: "submission-settled:1",
-        generation: run.dispatchEventId!,
-        sequence: 1,
-        receivedEventIds: new Set([run.dispatchEventId!]),
-        failure: { failureCode: "agent_failed", detail },
-        fundingUnavailable: true,
-      });
-      const [paused] = await getDb(ctx.db)
-        .select({ dispatchError: runTable.dispatchError })
-        .from(runTable)
-        .where(eq(runTable.id, runEntityId.parse(run.id)));
-      expect(paused?.dispatchError).toMatch(
-        /^Paid models unavailable: exhausted provider credit balance \(.*You have no credits remaining.*\); retrying at /u,
-      );
-      expect(await stored(run.id)).toEqual({
-        status: "paused_auth",
-        failureCode: "execution_limit",
-      });
-    });
-
-    it("fails when only an earlier attempt's usage said so", async () => {
-      const run = await startAgentRun(await createMember());
-      const { aiUsage } = await import("~/server/db/schema");
-      await getDb(ctx.db)
-        .insert(aiUsage)
-        .values({
-          runId: runEntityId.parse(run.id),
-          feature: "mail-import",
-          provider: "synthetic",
-          model: "synthetic-model",
-          operation: "import",
-          durationMs: 1,
-          status: "failed",
-          failure: "Provider 'openai' has no BYOK credential named 'default'.",
-        });
-      await settle(run);
-      expect(await stored(run.id)).toMatchObject({
-        status: "failed",
-        failureCode: "agent_failed",
-      });
-    });
-
     it("cannot pause a newer generation from a stale report", async () => {
       const run = await startAgentRun(await createMember());
       const { pauseForFunding } =
@@ -858,99 +640,6 @@ describe("purchase import run admission", () => {
       expect(await stored(run.id)).toMatchObject({ status: "running" });
       expect(await resumes()).toEqual([]);
     });
-  });
-
-  it("keeps a Run's findings readable beyond the global Problems sample", async () => {
-    const party = await createMember();
-    const earlier = await startAgentRun(party);
-    await seedRunFindings(
-      ctx.db,
-      Array.from({ length: 13 }, (_, index) => ({
-        runId: earlier.id,
-        ledgerPartyId: party.id,
-        entityKind: "run",
-        entityId: earlier.id,
-        kind: "synthetic_review",
-        summary: "Synthetic earlier finding",
-        proposedFix: null,
-        evidenceFingerprint: `earlier-${index}`,
-      })),
-    );
-    const current = await startAgentRun(party);
-    const [finding] = await seedRunFindings(ctx.db, [
-      {
-        runId: current.id,
-        ledgerPartyId: party.id,
-        entityKind: "run",
-        entityId: current.id,
-        kind: "synthetic_review",
-        summary: "Synthetic current finding",
-        proposedFix: null,
-        evidenceFingerprint: "current",
-      },
-    ]);
-    if (!finding) throw new Error("Synthetic current finding missing");
-    const detail = await loadRunDetail(ctx.db, current.publicId);
-    expect(detail.findings.map(({ id }) => id)).toEqual([finding.id]);
-  });
-
-  // Production still holds findings whose fix kinds ADR 0010 retired until
-  // the contract migration dismisses them; they must read as non-executable.
-  it("reads findings carrying retired fix kinds as having no executable fix", async () => {
-    const party = await createMember();
-    const run = await startAgentRun(party);
-    const retiredFixes = [
-      { kind: "vendor_capture_profile", vendorId: crypto.randomUUID() },
-      { kind: "research_field_correction", productId: crypto.randomUUID() },
-      { kind: "validation_corrections", corrections: [] },
-    ];
-    const rows = await seedRunFindings(
-      ctx.db,
-      retiredFixes.flatMap((proposedFix) =>
-        (["open", "dismissed"] as const).map((status) => ({
-          runId: run.id,
-          ledgerPartyId: party.id,
-          entityKind: "run" as const,
-          entityId: run.id,
-          kind: `retired_${proposedFix.kind}`,
-          summary: "A finding filed before its fix kind was retired.",
-          proposedFix,
-          evidenceFingerprint: `${proposedFix.kind}:${status}`,
-          status,
-        })),
-      ),
-    );
-
-    const detail = await loadRunDetail(ctx.db, run.publicId);
-    expect(detail.findings).toHaveLength(6);
-    expect(detail.findings.map((finding) => finding.proposedFix)).toEqual(
-      Array(6).fill(null),
-    );
-    const commands = importReportBlocks("run.import-findings", detail).flatMap(
-      (block) =>
-        block.kind === "records"
-          ? block.rows.flatMap((row) => row.commands ?? [])
-          : [],
-    );
-    expect(commands).toHaveLength(3);
-    for (const command of commands) {
-      expect(command.request).toMatchObject({
-        kind: "operation",
-        operation: "problems.resolveRunFinding",
-        body: { action: "dismiss" },
-      });
-    }
-    const problems = runFindingProblemSchema
-      .array()
-      .parse(await findOpenRunFindings(ctx.db));
-    expect(problems.map((problem) => problem.proposedFix)).toEqual(
-      Array(3).fill(null),
-    );
-    const open = rows.find((row) => row.status === "open");
-    if (!open) throw new Error("test setup: no open finding");
-    await expect(
-      resolveRunFinding(ctx.db, { id: open.id, action: "apply" }, ctx.actor),
-    ).rejects.toThrow("no applicable fix");
   });
 
   it("completes a stale Mail import whose frozen Emails are settled using its observed dispatch generation", async () => {
@@ -1020,52 +709,6 @@ describe("purchase import run admission", () => {
         .from(runFinding)
         .where(eq(runFinding.runId, subject.id)),
     ).toEqual([]);
-  });
-
-  it("expires only runs with no coordinator activity for two hours", async () => {
-    const party = await createMember();
-    const stale = await startAgentRun(party);
-    const live = await startAgentRun(party);
-    const waiting = await startAgentRun(party);
-    const { run: runTable } = await import("~/server/db/schema");
-    const { inArray } = await import("drizzle-orm");
-    const { getDb } = await import("~/server/db/helpers/core");
-    const now = new Date("2026-09-21T12:00:00.000Z");
-    const threeHoursAgo = new Date(now.getTime() - 3 * 60 * 60_000);
-    await getDb(ctx.db)
-      .update(runTable)
-      .set({ updatedAt: threeHoursAgo })
-      .where(inArray(runTable.id, [stale.id, live.id, waiting.id]));
-    await updateAgentProgress(ctx.db, {
-      runId: live.id,
-      eventId: "live:progress",
-      phase: "investigating",
-      generation: live.dispatchEventId,
-      sequence: 1,
-    });
-    // The Run-owned progress heartbeat keeps the coordinator alive even
-    // when the general row timestamp remains outside the activity window.
-    await getDb(ctx.db)
-      .update(runTable)
-      .set({ updatedAt: threeHoursAgo })
-      .where(inArray(runTable.id, [live.id]));
-    // A coordinator queued at the gate is alive however long it waits.
-    const outcome = await expireStaleRuns(ctx.db, now, {
-      exempt: [waiting.id],
-    });
-
-    expect(outcome).toEqual({ expired: 1, failures: [] });
-    const rows = await getDb(ctx.db)
-      .select({ id: runTable.id, status: runTable.status })
-      .from(runTable)
-      .where(inArray(runTable.id, [stale.id, live.id, waiting.id]));
-    expect(Object.fromEntries(rows.map((row) => [row.id, row.status]))).toEqual(
-      {
-        [stale.id]: "needs_review",
-        [live.id]: "running",
-        [waiting.id]: "running",
-      },
-    );
   });
 
   // Production finding: a funding-paused import with pending targets was

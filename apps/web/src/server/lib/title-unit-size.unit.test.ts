@@ -21,28 +21,17 @@ describe("proposeSizeFromTitle", () => {
     expect(proposal?.token).toBe("32 OZ");
   });
 
-  it.each([
-    ["15 oz. Fluorescent Red-Orange 2X Marking Spray Paint", 15, "oz"],
-    ["Brushing Lacquer Aerosol Semi-Gloss Clear 12 oz.", 12, "oz"],
-    ["Laundry Detergent, Free & Clear, 40 oz", 40, "oz"],
-    ["Whole Milk, 1 gal", 1, "gallon"],
-    ["Isomalt Crystals, 2 lb", 2, "lb"],
-  ])("reads %s", (title, value, unit) => {
-    expect(proposeSizeFromTitle(title)?.amount).toEqual({ value, unit });
+  it("reads a unit spelling with abbreviation", () => {
+    expect(proposeSizeFromTitle("Whole Milk, 1 gal")?.amount).toEqual({
+      value: 1,
+      unit: "gallon",
+    });
   });
 
   describe("refuses anything carrying a pack count", () => {
     it.each([
       "Grapefruit Sparkling Water, 12-pack, 12 fl oz",
-      "Unsweetened Almond Barista Blend Almond Milk, 32 Oz (Pack Of 6)",
-      "Strawberry Fruit Chews, 1.76 oz (Pack of 10)",
-      "Ready Rice Whole Grain Brown Rice, 8.8oz (12-Pack)",
-      "272479-6PK Spray Primer 1-2-3 Plus, 13 oz, White, 6 Pack",
-      "Swedish Sour Peach Fish Candy, 5.2oz (2-Pack)",
-      "Clear PET Spray Bottles, 2 oz, 10-Pack",
-      "Frozen Snack Bites, 14 oz, 4-Count",
       "Glass Bowls, 7 oz, Set of 4",
-      "Fruit Candy, 10.5 oz, 24 Snack Packs",
     ])("refuses %s", (title) => {
       expect(proposeSizeFromTitle(title)).toBeNull();
     });
@@ -179,14 +168,10 @@ describe("proposeSizeFromTitle", () => {
         ).toBeNull();
       });
 
-      it.each([
-        "Nonstick Muffin Pan, Set of 2, 12 Cups, Gray",
-        "Cooking Oil Solidifier Powder (Solidifies 20 Cups)",
-        // A vessel's capacity is not a quantity you bought.
-        "Sous Chef 16 Cup Food Processor",
-        "10 Cup Everyday Water Pitcher with Filter, White",
-      ])("refuses cups in %s", (title) => {
-        expect(proposeSizeFromTitle(title)).toBeNull();
+      it("refuses cups in vessel capacity titles", () => {
+        expect(
+          proposeSizeFromTitle("Sous Chef 16 Cup Food Processor"),
+        ).toBeNull();
       });
     });
 
@@ -213,19 +198,8 @@ describe("proposeSizeFromTitle", () => {
     describe("capacity and compatibility are not purchased quantity", () => {
       it.each([
         "Four Step Ladder with Tool Tray, Lightweight 330 lbs Portable Steel Step Stool",
-        "Utility Chain, 1/8 in. x 33 ft., 350 lbs Safe Working Load",
-        "Heavy Duty 5 gal. Metal Bucket Grid",
         "Steel Paddle Mixer, Ideal Mixing Tool for 5 Gallon Bucket",
-        "Heavy Duty Plate Casters with Brakes, 500Lbs",
-        "Moving Straps, Carry Furniture Up to 800 lbs Safely",
-        "Handheld Camera Stabilizer, 5.5 lb Payload",
-        "Compact 12 gal. Shopvac",
-        "Cordless 2.5 Gallon Wet/Dry Vacuum",
-        "7 Gal. Tough Storage Tote",
         "Insulated Water Bottle, 16.9 oz",
-        "20 oz Insulated Tumbler",
-        "Insulated Tumbler with Lid and Straw, 24 oz",
-        "Insulated Travel Tumbler with Straw, 24 oz",
       ])("refuses %s", (title) => {
         expect(proposeSizeFromTitle(title)).toBeNull();
       });

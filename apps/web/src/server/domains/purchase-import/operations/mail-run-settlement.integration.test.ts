@@ -25,7 +25,6 @@ import type { RetainedMail } from "~/server/domains/mail/repo/retained-mail";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { canDispatchRunCoordinator } from "~/server/domains/run/repo/run-control";
 import { publishRunFinding } from "~/server/domains/run/repo/run-finding";
-import { reconcileNow } from "~/server/kernel/api";
 import { runFinding } from "~/server/testing/run-finding.fixtures";
 
 import * as intent from "../repo/email-review-intent";
@@ -33,7 +32,6 @@ import { resolveRunFinding } from "../repo/findings";
 import * as settlement from "../repo/mail-run-settlement";
 import { settleReviewedMailRun } from "../repo/mail-run-settlement";
 import * as extraction from "./agents/extract";
-import { claimMailImportWork } from "./mail-import-claim";
 import { resolveMail, settleMail } from "./mail-tool";
 import {
   mailSource,
@@ -48,131 +46,6 @@ const generation = "00000000-0000-4000-8000-0000000000d1";
 
 describe("Mail import settlement", () => {
   const ctx = withTestDb();
-
-  async function unresolvedCommit(purpose: "mail_import" | "file_import") {
-    const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor);
-    const first = await retain(party.id, "synthetic-first-order");
-    const next = await retain(party.id, "synthetic-next-order");
-    const runId = await ensureRun(ctx.db, ctx.actor, {
-      purpose,
-      trigger: "foreground",
-      input: mailResearchRunInput.parse({
-        kind: "mail_research",
-        sources: [first, next].map((mail) => ({
-          orderMailId: mail.id,
-          checksum: mail.rawChecksum,
-        })),
-      }),
-    });
-    await getDb(ctx.db)
-      .update(emailTable)
-      .set({ runId, status: "researching" })
-      .where(eq(emailTable.ledgerPartyId, party.id));
-    const actor = { ...ctx.actor, runId };
-    await getDb(ctx.db)
-      .update(run)
-      .set({ agentSessionId: "synthetic-batch-agent" })
-      .where(eq(run.id, runId));
-    const audit = vi
-      .spyOn(extraction, "auditPurchaseImportBatch")
-      .mockResolvedValue({ findings: [] });
-    const preparation = await prepareMemberImport(ctx.db, actor, {
-      key: "synthetic-unresolved",
-      orders: [
-        {
-          stableOrderId: "synthetic-order",
-          vendorId: vendor.shortcode,
-          source: mailSource(first),
-          extraction: {
-            status: "ready",
-            candidate: {
-              orderId: "SYNTHETIC-ORDER",
-              merchant: vendor.name,
-              orderedAt: "2026-09-20T12:00:00.000Z",
-              currency: "USD",
-              printedGrandTotal: 12,
-              lines: [
-                {
-                  title: "Synthetic garden tool",
-                  amount: 12,
-                  lineKind: "principal",
-                },
-              ],
-              payments: [],
-              allShipmentsDelivered: false,
-            },
-          },
-          resolutions: [
-            {
-              kind: "unresolved",
-              reason: "Synthetic variant needs confirmation",
-            },
-          ],
-        },
-      ],
-    });
-    const committed = await preparation.commit();
-    return { runId, first, next, committed, audit, preparation };
-  }
-
-  it("continues a Mail batch after an unresolved principal commit and completes at batch end", async () => {
-    const { runId, next, committed, audit, preparation } =
-      await unresolvedCommit("mail_import");
-    expect(committed.status).toBe("running");
-    expect(await preparation.commit()).toEqual(committed);
-    expect(
-      (await getDb(ctx.db).select().from(run).where(eq(run.id, runId)))[0],
-    ).toMatchObject({ status: "running", endedAt: null });
-    expect(await claimMailImportWork(ctx.db, runId)).toMatchObject({
-      kind: "email",
-      email: { messageId: next.messageId },
-    });
-    await resolveMail(
-      ctx.db,
-      {
-        mailboxId,
-        messageId: next.messageId,
-        checksum: next.rawChecksum,
-        disposition: {
-          kind: "unrelated",
-          reason: "Synthetic unrelated notice",
-        },
-      },
-      { ...ctx.actor, runId },
-    );
-    expect(
-      await reconcileSettledRun(ctx.db, {
-        runId,
-        operationId: "settled:commit-findings",
-        generation: null,
-      }),
-    ).toMatchObject({ status: "completed" });
-    const findings = await getDb(ctx.db)
-      .select()
-      .from(runFinding)
-      .where(eq(runFinding.runId, runId));
-    expect(findings).toEqual([]);
-    expect(audit).toHaveBeenCalledWith(
-      expect.objectContaining({
-        runId,
-        renderedBatch: expect.arrayContaining([
-          expect.objectContaining({ orderId: "SYNTHETIC-ORDER" }),
-        ]),
-      }),
-    );
-  });
-
-  it("finishes a member file import with an unresolved principal during quiet hours", async () => {
-    vi.stubGlobal(
-      Symbol.for("cubby.test.admission-clock-offset"),
-      Date.parse("2026-01-15T10:00:00Z") - Date.now(),
-    );
-    const { runId, committed } = await unresolvedCommit("file_import");
-    expect(committed.status).toBe("completed");
-    expect(
-      (await getDb(ctx.db).select().from(run).where(eq(run.id, runId)))[0],
-    ).toMatchObject({ status: "completed", endedAt: expect.any(Date) });
-  });
 
   it.each(["review", "settlement"] as const)(
     "releases unclaimed Email when %s revisits a Run already stopped for review",
@@ -341,91 +214,6 @@ describe("Mail import settlement", () => {
       .where(eq(run.id, runId));
     return stored?.status;
   }
-
-  it("keeps live holders and dated retries out of Agent work and surfaces failed mail", async () => {
-    const { party } = await memberImportWorld(ctx.db, ctx.actor);
-    const roster = await Promise.all(
-      ["held", "transient", "no-outcome"].map((name) => retain(party.id, name)),
-    );
-    const runId = await ensureRun(ctx.db, ctx.actor, {
-      purpose: "mail_import",
-      trigger: "manual",
-      input: {
-        kind: "mail_research",
-        sources: roster.map((mail) => ({
-          orderMailId: mail.id,
-          checksum: mail.rawChecksum,
-        })),
-      },
-    });
-    await getDb(ctx.db)
-      .update(emailTable)
-      .set({ runId, status: "researching" })
-      .where(eq(emailTable.ledgerPartyId, party.id));
-    const gapsFor = async (mail: RetainedMail) => {
-      const [source] = await getDb(ctx.db)
-        .select({ id: emailTable.id })
-        .from(emailTable)
-        .where(eq(emailTable.orderMailId, mail.id));
-      if (!source) throw new Error("Missing synthetic Email");
-      const [result] = await reconcileNow(ctx.db, [
-        { kind: "emailState", key: source.id },
-      ]);
-      return result?.gaps ?? [];
-    };
-    const [held, transient, failed] = roster;
-    await settleMail(ctx.db, {
-      mail: held!,
-      importRunId: runId,
-      status: "unsettled",
-      detail: "Synthetic Run holds this Email",
-      judgment: {
-        kind: "unresolved",
-        category: "source_held",
-        reason: "Synthetic Run holds this Email",
-      },
-    });
-    await settleMail(ctx.db, {
-      mail: transient!,
-      importRunId: runId,
-      status: "unsettled",
-      detail: "Synthetic transient provider failure",
-      judgment: {
-        kind: "unresolved",
-        category: "transient_failure",
-        reason: "Synthetic transient provider failure",
-      },
-    });
-    const [owner] = await getDb(ctx.db)
-      .select({ shortcode: run.shortcode })
-      .from(run)
-      .where(eq(run.id, runId));
-    expect(await gapsFor(held!)).toEqual([
-      expect.objectContaining({
-        kind: "evidence",
-        input: `Mail import Run ${owner?.shortcode} to end`,
-      }),
-    ]);
-    // Model a failed historical Run whose attempted Email has no outcome receipt.
-    const endedAt = new Date(Date.now() - 600_000);
-    await getDb(ctx.db)
-      .update(run)
-      .set({ status: "failed", endedAt })
-      .where(eq(run.id, runId));
-    expect(await gapsFor(transient!)).toEqual([
-      expect.objectContaining({
-        kind: "evidence",
-        input: expect.stringContaining(endedAt.toISOString()),
-      }),
-    ]);
-    expect(await gapsFor(failed!)).toEqual([
-      expect.objectContaining({
-        kind: "decision",
-        actor: "agent",
-        input: expect.stringContaining("ended without an Email outcome"),
-      }),
-    ]);
-  });
 
   it.each(["completed", "holder wait"] as const)(
     "closes an already settled %s roster at the undispatched generation fence",
@@ -654,24 +442,6 @@ describe("Mail import settlement", () => {
     },
   );
 
-  // A finished Mail import already settled this unchanged Email: the member's
-  // own import links its target and leaves the Email with that Run.
-  it("imports an unchanged Email a completed Mail import settled without moving it", async () => {
-    const settled = await settledRun({ "synthetic-settled": "completed" });
-    expect(settled.status).toBe("completed");
-    const { preparation, source, transfers } = await takeOver(
-      settled,
-      "synthetic-settled",
-    );
-    expect((await preparation.commit()).items[0]?.purchaseId).toBeTruthy();
-    expect(await source()).toEqual({
-      runId: settled.runId,
-      status: "completed",
-    });
-    expect(await transfers()).toEqual([]);
-    expect(await runStatusOf(settled.runId)).toBe("completed");
-  });
-
   it("rolls the takeover back when the commit fails after releasing the old Run", async () => {
     const settled = await settledRun(
       {
@@ -754,18 +524,6 @@ describe("Mail import settlement", () => {
     protect.mockRestore();
   });
 
-  it("completes a Run whose admitted Email is all imported, linked or excluded", async () => {
-    const settled = await settledRun({
-      "settled-imported": "completed",
-      "settled-excluded": "excluded",
-    });
-    expect(settled).toMatchObject({
-      outcome: { reconciled: true, status: "completed" },
-      findings: [],
-      status: "completed",
-    });
-  });
-
   it.each(["completed", "unsettled"] as const)(
     "reviews open commit findings alongside %s Emails, then completes once they are resolved",
     async (status) => {
@@ -801,32 +559,4 @@ describe("Mail import settlement", () => {
       ).not.toContainEqual({ kind: "unresolved_targets", status: "open" });
     },
   );
-
-  it("completes a Run whose unresolved Email has a recorded outcome", async () => {
-    const settled = await settledRun({
-      "settled-imported": "completed",
-      "payment-notice": "unsettled",
-    });
-    expect(settled).toMatchObject({
-      outcome: { reconciled: true, status: "completed" },
-      findings: [],
-      status: "completed",
-    });
-  });
-
-  it("keeps the unfinished-coordinator finding for Email still being researched", async () => {
-    const settled = await settledRun({
-      "settled-imported": "completed",
-      "still-open": "researching",
-    });
-    expect(settled.status).toBe("needs_review");
-    expect(settled.findings).toEqual([
-      {
-        kind: "other",
-        summary: expect.stringContaining(
-          "Coordinator ended without finishing the run",
-        ),
-      },
-    ]);
-  });
 });

@@ -49,7 +49,7 @@ export type MailFinancialEventPorts = {
  * Minor units from a copied amount. Grouping and decimal marks are read both
  * ways; a literal whose two readings differ leaves the event unverified.
  */
-export function literalAmountMinor(text: string, currency: string) {
+function literalAmountMinor(text: string, currency: string) {
   const digits = currencyMinorDigits(currency);
   const numbers = text.match(/\d[\d.,\s]*\d|\d/gu) ?? [];
   if (numbers.length !== 1 || !numbers[0]) return null;

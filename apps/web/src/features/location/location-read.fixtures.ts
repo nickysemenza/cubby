@@ -3,27 +3,13 @@ import {
   type LocationDetailOut as InfLocation,
 } from "@cubby/schemas/entities/location";
 import { entityFieldEnvelopeSchemas } from "@cubby/schemas/entity-field-envelopes";
-import {
-  inventoryItemForTree,
-  type LocationType,
-} from "@cubby/schemas/location";
+import { inventoryItemForTree } from "@cubby/schemas/location";
 import { z } from "zod";
 
 import {
   entityReadFixture,
   fieldValueFixture,
 } from "~/entity/fields/field-envelope.fixtures";
-
-export type LocationFixtureOverrides = Omit<Partial<InfLocation>, "fields"> & {
-  fields?: Partial<InfLocation["fields"]>;
-  type?: LocationType | null;
-  product?: unknown;
-  images?: unknown[];
-  displayImages?: unknown[];
-  aiDescription?: unknown;
-  valuation?: unknown;
-  dataQuality?: unknown;
-};
 
 /** Synthetic records specify outcomes independently from ordinary topology. */
 export function locationReadFixture(input: unknown): InfLocation {

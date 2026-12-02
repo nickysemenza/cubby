@@ -541,7 +541,7 @@ type ProjectCardInspection = {
   onRowHoverEnd: () => void;
 };
 
-export function ProjectCard({
+function ProjectCard({
   project,
   coverUrl,
   inspection,

@@ -11,7 +11,7 @@ import type { InfiniteScrollControls } from "../../entity/hooks/use-infinite-tab
  *
  * Runway is two panes of rows, with a 30-row floor.
  */
-export function shouldPrefetchNextPage({
+function shouldPrefetchNextPage({
   lastRenderedIndex,
   rowCount,
   visibleRows,

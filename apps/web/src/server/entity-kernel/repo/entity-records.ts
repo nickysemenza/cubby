@@ -35,7 +35,7 @@ const privateRowSchema = entityRecordSchema
   });
 
 /** Compute costly display fields before paging only when query semantics need them. */
-export async function buildEntityRecordsQuery(
+async function buildEntityRecordsQuery(
   input: EntityRecordsInput,
 ): Promise<SQL> {
   const kinds = shortcodeEntities.filter(

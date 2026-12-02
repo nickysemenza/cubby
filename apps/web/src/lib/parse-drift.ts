@@ -26,7 +26,7 @@ const norm = (s: string) => s.trim().toLowerCase();
  * *legacy* row imported before range support has no `upperValue`, so a ranged line
  * ("2–3 cloves") flags as stale until re-parsed once — a genuine, drainable flag.
  */
-export const amountsEqual = (
+const amountsEqual = (
   persisted: readonly Amount[],
   fresh: readonly WAmount[],
 ): boolean => {

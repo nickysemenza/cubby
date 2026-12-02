@@ -128,7 +128,7 @@ class TransparentOutputMismatchError extends Error {
   }
 }
 
-export function transparentOutputFailure(
+function transparentOutputFailure(
   storedType: string | undefined,
   inspected: {
     detectedContentType: string;

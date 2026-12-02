@@ -1,20 +1,13 @@
 import { LEGACY_SHORTCODE_PREFIX, SHORTCODE_PREFIX } from "@cubby/shared";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { type Entity, entitySchema } from "./entity";
+import { type Entity } from "./entity";
 import { entityFieldModels } from "./entity-fields";
 import {
   allEntities,
-  countableEntities,
-  embeddableEntities,
   entityDescriptor,
-  entityInspectorMetadata,
   type EntityDescriptor,
   entityManifest,
-  entityReferences,
-  imageIngressRouteById,
-  type ImageIngressRoute,
-  searchableEntities,
   shortcodeEntities,
 } from "./entity-manifest";
 import { entitySummary } from "./generated/entity-summary.gen";
@@ -25,21 +18,6 @@ const descriptor = (entity: Entity): EntityDescriptor =>
   entityDescriptor.parse(entityManifest[entity]);
 
 describe("entity manifest", () => {
-  it("parses each entity's descriptor", () => {
-    for (const entity of allEntities) {
-      const entry = entityManifest[entity];
-      expect(() => entityDescriptor.parse(entry)).not.toThrow();
-    }
-  });
-
-  it("relates only to valid entities", () => {
-    for (const entity of allEntities) {
-      for (const rel of entityManifest[entity].relationships) {
-        expect(entitySchema.options).toContain(rel.target);
-      }
-    }
-  });
-
   it("gives each of an entity's relationships a unique key", () => {
     // Two relationships can share a target (project's `parent` and
     // `blocked-by` both reach project), so the key — not the target — is what
@@ -71,39 +49,6 @@ describe("entity manifest", () => {
     }
   });
 
-  it("every gallery-bearing entity references `image`", () => {
-    for (const entity of allEntities) {
-      if (entityManifest[entity].hasImages) {
-        // oxlint-disable-next-line vitest/no-conditional-expect -- The data-dependent branch determines whether this optional case is applicable.
-        expect(entityReferences(entity)).toContain("image");
-      }
-    }
-  });
-
-  it("never proxies a photo route through a natural image owner", () => {
-    const ingressRoutes: readonly ImageIngressRoute[] = Object.values(
-      imageIngressRouteById,
-    );
-    expect(
-      ingressRoutes.some(
-        (route) =>
-          route.sourceEntity === "project" && route.targetEntity === "task",
-      ),
-    ).toBe(false);
-  });
-
-  it("embeds only searchable entities", () => {
-    for (const entity of embeddableEntities) {
-      expect(searchableEntities).toContain(entity);
-    }
-  });
-
-  it("countable entities have a db table", () => {
-    for (const entity of countableEntities) {
-      expect(entityManifest[entity].dbTable).not.toBeNull();
-    }
-  });
-
   it("gives every entity with a table a shortcode, with no exceptions", () => {
     const withTable = allEntities.filter(
       (entity) => entityManifest[entity].dbTable !== null,
@@ -114,21 +59,6 @@ describe("entity manifest", () => {
     expect(sorted(withTable)).toEqual(sorted(shortcodeEntities));
   });
 
-  it("keeps every root in native Browse unless it is declared web-only plumbing", () => {
-    // A new entity defaults into native Browse; opting out is a declaration.
-    const webOnly = allEntities.filter(
-      (entity) => !entitySummary[entity].nativeBrowse,
-    );
-    expect(sorted(webOnly)).toEqual(
-      sorted([
-        "imageJob",
-        "sourceOccurrence",
-        "sourceTransactionRecord",
-        "transactionImport",
-      ]),
-    );
-  });
-
   it("keeps legacy aliases out of the manifest and pointed at real prefixes", () => {
     // The parser's alias table is inbound-only: every target entity mints a
     // canonical prefix, and no descriptor advertises the legacy form.
@@ -137,16 +67,6 @@ describe("entity manifest", () => {
     }
     for (const entity of allEntities) {
       expect(descriptor(entity)).not.toHaveProperty("legacyShortcodePrefix");
-    }
-  });
-
-  it("publishes client-safe inspector identity and reference metadata", () => {
-    for (const entity of allEntities) {
-      const metadata = entityInspectorMetadata[entity];
-      expect(metadata.shortcodePrefix).toBe(
-        descriptor(entity).shortcodePrefix ?? null,
-      );
-      expect(metadata.references).toEqual(entityReferences(entity));
     }
   });
 

@@ -87,7 +87,7 @@ function locationGroup(
   };
 }
 
-export function toolGalleryGroup(
+function toolGalleryGroup(
   candidate: Pick<
     EnrichedCandidate,
     "inventoryEntries" | "brandName" | "trade"
@@ -152,7 +152,7 @@ function compareCandidates(
     : a.productCode.localeCompare(b.productCode);
 }
 
-export function toolGallerySearchText(
+function toolGallerySearchText(
   candidate: Pick<
     EnrichedCandidate,
     | "productName"

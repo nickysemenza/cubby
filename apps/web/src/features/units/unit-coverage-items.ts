@@ -27,28 +27,3 @@ export type UnitCoverageItem =
   | ({ kind: "partial" } & PartialCoverage)
   | ({ kind: "islanded" } & Islanded)
   | ({ kind: "titleSize" } & TitleSize);
-
-/** Concatenate the source arrays into the merged, discriminated list. */
-export function buildUnitCoverageItems(
-  noMappings: readonly NoMappings[],
-  partial: readonly PartialCoverage[],
-  islanded: readonly Islanded[],
-  titleSized: readonly TitleSize[] = [],
-): UnitCoverageItem[] {
-  return [
-    ...noMappings.map((p) => ({ kind: "none" as const, ...p })),
-    ...partial.map((p) => ({ kind: "partial" as const, ...p })),
-    ...islanded.map((p) => ({ kind: "islanded" as const, ...p })),
-    ...titleSized.map((p) => ({ kind: "titleSize" as const, ...p })),
-  ];
-}
-
-/** Subgroup heading for an item — drives the section's `groupBy`. */
-export function unitCoverageGroup(item: UnitCoverageItem): string {
-  if (item.kind === "islanded") return "Disconnected";
-  if (item.kind === "partial") return "Incomplete coverage";
-  if (item.kind === "titleSize") return "Size is in the title";
-  return item.isIngredient
-    ? "No conversions · ingredient"
-    : "No conversions · other";
-}

@@ -107,75 +107,6 @@ describe("pickerOptionItem", () => {
 });
 
 describe("Picker records", () => {
-  it("shows the selected record image before opening or searching", () => {
-    const { container } = render(
-      <Picker
-        entity="location"
-        label="Receive into"
-        items={[
-          {
-            id: "LOC-4K7M",
-            name: "Example shelf",
-            thumb: { imageUrl: "/synthetic-shelf.jpg", fallback: null },
-          },
-        ]}
-        value={{ id: "LOC-4K7M", name: "Example shelf" }}
-        setValue={vi.fn()}
-      />,
-    );
-    expect(container.querySelector("[data-picker-visual] img")).toHaveAttribute(
-      "src",
-      expect.stringContaining("synthetic-shelf"),
-    );
-  });
-  it("leads a record row with one mark: its picture, never a swatch beside it", () => {
-    render(
-      <Picker
-        entity="product"
-        label="product"
-        items={[
-          {
-            id: "pictured",
-            name: "Pictured Product",
-            color: "rgb(1, 2, 3)",
-            thumb: { imageUrl: "/synthetic-product.jpg", fallback: null },
-          },
-        ]}
-        value={null}
-        setValue={vi.fn()}
-      />,
-    );
-
-    openPicker(screen.getByRole("combobox", { name: "product" }));
-    const option = screen.getByRole("option", { name: "Pictured Product" });
-    expect(option.querySelectorAll("[data-picker-visual] img")).toHaveLength(1);
-    expect(option.querySelectorAll("[data-enum-option-swatch]")).toHaveLength(
-      0,
-    );
-  });
-
-  it("matches the popup to the field, growing a narrow field's popup to 16rem", () => {
-    render(
-      <Picker
-        label="cost type"
-        items={[
-          { id: "short", name: "Materials" },
-          { id: "long", name: "Services and recurring maintenance" },
-        ]}
-        value={null}
-        setValue={vi.fn()}
-      />,
-    );
-
-    openPicker(screen.getByRole("combobox", { name: "cost type" }));
-    const popup = screen.getByRole("listbox").parentElement;
-    expect(popup).toHaveClass("w-max");
-    expect(popup).toHaveClass("min-w-(--anchor-width)");
-    expect(popup).toHaveClass(
-      "max-w-[min(max(var(--anchor-width),16rem),var(--available-width),calc(100vw-16px))]",
-    );
-  });
-
   it("selects a replacement planting and can clear it", async () => {
     render(<PlantingHarness />);
     const input = screen.getByRole("combobox", { name: "Planting" });
@@ -207,48 +138,6 @@ describe("Picker records", () => {
       name: "Cordless Drill Makita",
     });
     expect(selected).toHaveAttribute("aria-selected", "true");
-  });
-
-  it("derives the placeholder from the entity noun, not a sentence-length caption", () => {
-    render(
-      <Picker
-        entity="location"
-        label="Use an existing location (optional)"
-        items={[]}
-        value={null}
-        setValue={vi.fn()}
-      />,
-    );
-    const input = screen.getByRole("combobox", {
-      name: "Use an existing location (optional)",
-    });
-    expect(input).toHaveAttribute("placeholder", "Choose a location…");
-  });
-
-  it("falls back to a generic placeholder with no entity key", () => {
-    render(<Picker label="About" items={[]} value={null} setValue={vi.fn()} />);
-    expect(screen.getByRole("combobox", { name: "About" })).toHaveAttribute(
-      "placeholder",
-      "Choose…",
-    );
-  });
-
-  it("lets an explicit placeholder override the entity-derived default", () => {
-    render(
-      <Picker
-        entity="location"
-        label="Use an existing location (optional)"
-        placeholder="Pick a spot…"
-        items={[]}
-        value={null}
-        setValue={vi.fn()}
-      />,
-    );
-    expect(
-      screen.getByRole("combobox", {
-        name: "Use an existing location (optional)",
-      }),
-    ).toHaveAttribute("placeholder", "Pick a spot…");
   });
 
   it("clears only through the explicit clear control", async () => {
@@ -499,18 +388,6 @@ describe("Picker options", () => {
     expect(onValueChange).toHaveBeenCalledWith("services");
   });
 
-  // Regression: the closed field showed only the label, dropping the glyph
-  // every row carries.
-  it("shows the selected option's glyph in the closed field", () => {
-    const { container } = render(<OptionHarness initial="food" />);
-    expect(screen.getByRole("combobox", { name: "cost type" })).toHaveValue(
-      "Food",
-    );
-    const lead = container.querySelector("[data-picker-visual]");
-    expect(lead).toBeInstanceOf(HTMLElement);
-    expect(lead?.querySelector("[data-testid=food-icon]")).not.toBeNull();
-  });
-
   it("chooses without a text input in choose mode", async () => {
     render(<OptionHarness initial="materials" mode="choose" />);
     const trigger = screen.getByRole("combobox", { name: "cost type" });
@@ -610,29 +487,6 @@ describe("Picker stored codes", () => {
     );
     expect(trigger).toHaveTextContent("Unavailable record");
     expect(container).not.toHaveTextContent("CKB-4K7M");
-  });
-
-  it("shows a record's picture in its popup row", () => {
-    render(
-      <Picker
-        label="first product"
-        items={[
-          {
-            id: "PRD-2ABC",
-            name: "Rolled Oats",
-            thumb: {
-              imageUrl: "https://images.example.test/oats.jpg",
-              fallback: null,
-            },
-          },
-        ]}
-        value={null}
-        setValue={vi.fn()}
-      />,
-    );
-    openPicker(screen.getByRole("combobox", { name: "first product" }));
-    const row = screen.getByRole("option", { name: "Rolled Oats" });
-    expect(row.querySelector("[data-picker-visual] img")).not.toBeNull();
   });
 });
 

@@ -40,7 +40,7 @@ export function parseObservedFailure<TError>(error: TError): ObservedFailure {
   return new Error("A non-serializable value was thrown", { cause: error });
 }
 
-export function isObservedCancellation<TError>(error: TError): boolean {
+function isObservedCancellation<TError>(error: TError): boolean {
   const failure = parseObservedFailure(error);
   return (
     (failure instanceof DOMException && failure.name === "AbortError") ||

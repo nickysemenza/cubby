@@ -25,7 +25,7 @@ type ChargeContext = Awaited<ReturnType<typeof expenseChargeContextWorkflow>>;
  * line. Receiving is a deliberate, separate act — linking a product records what was bought and
  * never moves inventory on its own.
  */
-export const composeExpenseSettlementSection = (
+const composeExpenseSettlementSection = (
   expense: Pick<RawExpenseOut, "cost" | "purchaseId" | "productId">,
   context: ChargeContext,
 ) => {

@@ -212,32 +212,6 @@ function readPublicErrorCarrier(error: UnparsedError) {
 }
 
 /**
- * True when an error is a guard REFUSING an operation, rather than the
- * operation failing.
- *
- * The distinction decides how an MCP tool answers: a refusal is a domain
- * answer that belongs inside the tool's declared output schema, while a fault
- * (unresolvable shortcode, missing row, an actual bug) stays an `isError`
- * envelope. Two signals, because the codebase has two vintages of guard:
- * `createBlockedError` attributes the refusal to specific rows, and the older
- * `createAppError` guards say the same thing with a `PRECONDITION_FAILED` code
- * and prose — which is exactly what every one of the 17 blocking dispositions
- * in `operation-preview-parity.integration.test.ts` asserts on the mutation
- * side, so it is the reliable marker and not a guess.
- *
- * A merge refusal is `BAD_REQUEST` and so is NOT recognized here; it does not
- * need to be, because `merge_entity` already reports every cluster failure
- * inside its own result rather than erroring the envelope.
- */
-export function isBlockedRefusal(error: UnparsedError): boolean {
-  const payload = toPublicErrorPayload(error);
-  return (
-    payload.code === "PRECONDITION_FAILED" ||
-    (payload.blockers?.length ?? 0) > 0
-  );
-}
-
-/**
  * True for expected 4xx business errors (NOT_FOUND, UNAUTHORIZED, validation,
  * etc.) — normal responses, not failures. Mirrors the console-logging skip in
  * createAppError. Used to keep these out of Sentry: they have zero user impact

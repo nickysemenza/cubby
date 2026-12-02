@@ -1,4 +1,4 @@
-export const MAX_DATABASE_STATEMENT_LENGTH = 1000;
+const MAX_DATABASE_STATEMENT_LENGTH = 1000;
 
 export type DatabaseStatementInput = string | { readonly text: string };
 

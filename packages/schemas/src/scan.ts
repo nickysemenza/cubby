@@ -41,7 +41,7 @@ import { productFindOrCreateByCodeInput } from "./product";
  * then reject them. A raw `scan` (inherited from the product input) is
  * classified server-side into one of the other three.
  */
-export const scanAtLocationCode = z.union([
+const scanAtLocationCode = z.union([
   productFindOrCreateByCodeInput,
   z.object({ kind: z.literal("product"), value: productShortcode }),
 ]);

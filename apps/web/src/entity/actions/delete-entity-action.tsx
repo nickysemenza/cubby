@@ -22,7 +22,7 @@ import {
 import { useStagedDialogAction } from "./use-staged-dialog-action";
 
 /** The delete dialog depends on this small command surface, not the form kernel. */
-export type DeleteEntityActionCommands = Pick<
+type DeleteEntityActionCommands = Pick<
   EntityCommands<GeneratedBrowserCrudEntity>,
   "isPending" | "remove"
 >;
@@ -33,12 +33,6 @@ function deleteDescription(label: string, count = 1): string {
   const subject =
     count === 1 ? `this ${noun}` : `${count} ${pluralize(noun, count)}`;
   return `This will permanently remove ${subject} from your workspace. This action cannot be undone.`;
-}
-
-export function deleteDescriptionForEntity(
-  entity: GeneratedBrowserCrudEntity,
-): string {
-  return deleteDescription(entityLabel(entity));
 }
 
 /**
@@ -112,7 +106,7 @@ export function DeleteEntityDialog({
  * The dialog owns confirmation and refusal reporting; the command port owns
  * lifecycle guards, cache invalidation, and background-work side effects.
  */
-export function useDeleteEntityAction(
+function useDeleteEntityAction(
   entity: Entity,
   commandOverride?: DeleteEntityActionCommands,
   options?: {

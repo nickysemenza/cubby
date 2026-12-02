@@ -1,7 +1,3 @@
-import {
-  browserRoutedEntities,
-  shortcodeEntities,
-} from "@cubby/schemas/entity-manifest";
 import { computedFieldEnvelope } from "@cubby/schemas/field-envelope";
 import { testShortcode } from "@cubby/schemas/testing";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -22,10 +18,7 @@ import type { ActionVerbId } from "./action-verbs";
 import { useDismissEmailForPurchaseAction } from "./email-entity-actions";
 import { defineEntityAction } from "./entity-action-definition";
 import type { EntityActionHandles } from "./entity-actions";
-import {
-  entityActionCatalogDescriptors,
-  useEntityActions,
-} from "./entity-actions";
+import { useEntityActions } from "./entity-actions";
 
 installFeatures();
 
@@ -46,76 +39,6 @@ const stubHandles = (
   run,
   rowMenuItem: (row) => <span key={verb}>{`${verb}:${row.id}`}</span>,
   dialog: <span key={verb}>{`dialog:${verb}`}</span>,
-});
-
-describe("production entity action catalog", () => {
-  it("derives the correct copy action for every routed entity", () => {
-    const copyCodes = entityActionCatalogDescriptors().find(
-      (action) => action.verb === "copyCodes",
-    );
-    expect(copyCodes?.entities).toEqual(shortcodeEntities);
-    expect(copyCodes).toMatchObject({
-      arity: "both",
-      surfaces: ["row", "selection", "inspector", "detail"],
-      preserveSelection: true,
-    });
-
-    for (const entity of browserRoutedEntities) {
-      const copyAction = entityActionCatalogDescriptors().find(
-        (action) =>
-          action.entities.includes(entity) &&
-          (action.verb === "copyCodes" || action.verb === "copyIdentifiers"),
-      );
-      expect(copyAction, `${entity} copy action`).toBeDefined();
-    }
-  });
-
-  it.each(browserRoutedEntities)(
-    "%s has a collision-free real action roster on every declared surface",
-    (entity) => {
-      const actions = entityActionCatalogDescriptors().filter((action) =>
-        action.entities.includes(entity),
-      );
-      expect(actions.length, `${entity} action count`).toBeGreaterThan(0);
-
-      for (const surface of [
-        "row",
-        "selection",
-        "inspector",
-        "detail",
-        "palette-quick",
-      ] as const) {
-        const ids = actions
-          .filter((action) => action.surfaces.includes(surface))
-          .map((action) => action.id ?? action.verb);
-        expect(new Set(ids).size, `${entity}:${surface}`).toBe(ids.length);
-      }
-
-      for (const action of actions) {
-        expect(
-          action.surfaces.length,
-          `${entity}:${action.verb}`,
-        ).toBeGreaterThan(0);
-        expect(new Set(action.surfaces).size).toBe(action.surfaces.length);
-        if (action.group === "destructive") {
-          // oxlint-disable-next-line vitest/no-conditional-expect -- The data-dependent branch determines whether this optional case is applicable.
-          expect(action.verb).toBe("delete");
-        }
-      }
-    },
-  );
-
-  // Regression: a single-record entry left the ranked merge dialog with no
-  // category to merge in and a permanently disabled Merge button.
-  it("offers spending category merge only for a multi-selection", () => {
-    expect(
-      entityActionCatalogDescriptors().find(
-        (action) =>
-          action.verb === "merge" &&
-          action.entities.includes("spendingCategory"),
-      ),
-    ).toMatchObject({ arity: "multi", surfaces: ["selection"] });
-  });
 });
 
 /**

@@ -49,7 +49,7 @@ export const recipeTopLevel = withFieldEnvelopes(
 // ingredient in multiple sections. Carries the per-usage provenance (raw imported
 // line, parser-derived modifier) and amounts so ingredient/product detail pages
 // can show usage and surface parser drift.
-export { recipeUsageOut, type RecipeUsage } from "./recipe-fields";
+export { type RecipeUsage } from "./recipe-fields";
 const recipeSectionOut =
   recipeFieldEnvelopeSchemas.output.shape.sections.element;
 export const sectionIngredientOut = recipeSectionOut.shape.ingredients.element;
@@ -89,7 +89,6 @@ export const cookbookFilterFields = {
   ...auditDateFilterFields,
   ...generatedCookbookFilterFields,
 };
-export type CookbookFilters = z.infer<z.ZodObject<typeof cookbookFilterFields>>;
 
 export const cookbookUpdateInput = z.object(
   generatedCookbookFieldSchemas.update,

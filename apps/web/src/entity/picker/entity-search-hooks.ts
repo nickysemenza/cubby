@@ -286,7 +286,7 @@ const resolveSearchPath = (
  * on every `group.id` transition, `Picker`) would repeat. Leaves
  * ungrouped items untouched and preserves each group's internal order.
  */
-export function stabilizeGroupOrder<TId extends string>(
+function stabilizeGroupOrder<TId extends string>(
   items: readonly ComboboxItem<TId>[],
 ): ComboboxItem<TId>[] {
   const orderByGroupId = new Map<string, number>();

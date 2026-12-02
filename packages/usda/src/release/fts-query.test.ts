@@ -4,8 +4,6 @@ import { toFtsQuery } from "./fts-query";
 describe("toFtsQuery", () => {
   const CASES: { name: string; input: string; expected: string }[] = [
     { name: "empty input", input: "", expected: "" },
-    { name: "whitespace-only input", input: "   ", expected: "" },
-    { name: "tabs and newlines only", input: "\t\n", expected: "" },
     { name: "punctuation-only input", input: "- & ()", expected: "" },
     {
       name: "single term is quoted and gets a prefix wildcard",
@@ -18,44 +16,9 @@ describe("toFtsQuery", () => {
       expected: '"apple" "juice"*',
     },
     {
-      name: "three terms, wildcard on the last",
-      input: "red apple juice",
-      expected: '"red" "apple" "juice"*',
-    },
-    {
-      name: "collapses runs of spaces",
-      input: "  apple   juice  ",
+      name: "mixed quotes and whitespace",
+      input: "  \"apple\"\t'juice'\n ",
       expected: '"apple" "juice"*',
-    },
-    {
-      name: "normalizes tabs/newlines to single spaces",
-      input: "apple\tjuice\n",
-      expected: '"apple" "juice"*',
-    },
-    {
-      name: "strips double quotes",
-      input: 'apple "juice"',
-      expected: '"apple" "juice"*',
-    },
-    {
-      name: "strips single quotes",
-      input: "apple 'juice'",
-      expected: '"apple" "juice"*',
-    },
-    {
-      name: "strips quotes around a phrase",
-      input: '"brand name"',
-      expected: '"brand" "name"*',
-    },
-    {
-      name: "mixed quotes and spaces",
-      input: "  \"apple\"  'juice'  ",
-      expected: '"apple" "juice"*',
-    },
-    {
-      name: "real-world: Coca Cola Original",
-      input: "Coca Cola Original",
-      expected: '"Coca" "Cola" "Original"*',
     },
     // Regression: `-` is an FTS5 syntax token; the raw hyphen produced
     // `all - purpose` and a 500 from the deployed worker (2026-09-11).

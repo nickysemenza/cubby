@@ -685,9 +685,9 @@ function MobileSearchResults({
   );
 }
 
-export type SearchResultsFeedbackState = "loading" | "error" | "empty";
+type SearchResultsFeedbackState = "loading" | "error" | "empty";
 
-export function getSearchResultsFeedback({
+function getSearchResultsFeedback({
   isLoading,
   error,
   resultCount,
@@ -701,7 +701,7 @@ export function getSearchResultsFeedback({
   return resultCount === 0 ? "empty" : null;
 }
 
-export function SearchResultsFeedback({
+function SearchResultsFeedback({
   state,
   error,
   onRetry,

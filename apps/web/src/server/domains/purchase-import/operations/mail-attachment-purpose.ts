@@ -58,7 +58,7 @@ const promotesDocument = (result: DecisionChoiceResult) =>
     "purchase_document";
 
 /** Share email preparation and cache/model admission without changing attachment evidence. */
-export async function shouldPromoteMailAttachments(
+async function shouldPromoteMailAttachments(
   mail: Pick<RetainedMail, "sender" | "subject" | "content" | "rawChecksum">,
   attachments: readonly AttachmentEvidence[],
   usage: AiRunContext,

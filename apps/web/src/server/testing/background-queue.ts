@@ -209,13 +209,6 @@ export async function drainRecipeRefreshJobs(
   });
 }
 
-/** Exercise broad catch-up: mark every stored value, then drain. */
-export async function reconcileDerivedRefreshInputs(
-  db: Database,
-): Promise<void> {
-  await drainDerivedRefreshFrontier(db);
-}
-
 /** Permits wake the kernel; persisted Ask and Pass rows own work. */
 export function captureBackgroundQueue() {
   const messages: BackgroundTaskMessage[] = [];

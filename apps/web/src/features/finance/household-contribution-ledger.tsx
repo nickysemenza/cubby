@@ -93,7 +93,7 @@ function AccountingChecks({ data }: { data: HouseholdContributionLedgerOut }) {
   );
 }
 
-export function HouseholdContributionLedgerReport({
+function HouseholdContributionLedgerReport({
   data,
 }: {
   data: HouseholdContributionLedgerOut;

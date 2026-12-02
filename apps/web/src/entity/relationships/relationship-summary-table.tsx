@@ -71,7 +71,7 @@ interface RelationshipSummaryTableProps {
   operations?: RelationshipSummaryOperations;
 }
 
-export interface RelationshipSummaryOperations {
+interface RelationshipSummaryOperations {
   summary: typeof relatedData.summary;
 }
 

@@ -74,14 +74,6 @@ export const impliedProductFeature = (evidence: {
   );
 };
 
-const productBulkStockTrackedInput = z.object({
-  ids: z.array(productShortcode).min(1),
-  stockTracked: z.boolean().nullable(),
-});
-export type ProductBulkStockTrackedInput = z.infer<
-  typeof productBulkStockTrackedInput
->;
-
 const PRODUCT_QUANTITY_SUMMARY_BATCH_MAX = 5_000;
 
 const productIdsBatchInput = z.object({

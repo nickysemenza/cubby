@@ -1,5 +1,3 @@
-import { z } from "zod";
-
 import { plantingShortcode } from "./identifiers";
 import { oneOrMany } from "./pagination";
 import { gardenEntryFilterFields as gardenEntryBaseFilterFields } from "@cubby/schemas/entities/gardenEntry";
@@ -12,5 +10,3 @@ export const gardenEntryFilterFields = {
    */
   journalPlantingId: oneOrMany(plantingShortcode).optional(),
 };
-const gardenEntryFiltersSchema = z.object(gardenEntryFilterFields);
-export type GardenEntryFilters = z.infer<typeof gardenEntryFiltersSchema>;

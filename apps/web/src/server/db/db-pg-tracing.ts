@@ -168,7 +168,7 @@ export const createObservedQuery = (
  * `pool.query()`. The callback may run much later under another async owner,
  * but the checkout itself always happens before `pool.query()` returns.
  */
-export const createPoolQueryOwnershipBoundary = () => {
+const createPoolQueryOwnershipBoundary = () => {
   let poolQueryDepth = 0;
   return {
     runPoolQuery<T>(run: () => T): T {
@@ -350,20 +350,12 @@ const serializeQueries = (
   return queryBridge(implementation);
 };
 
-/** Testable promise/callback tracing contract before pg overload restoration. */
-export const createTracedQuery = (
-  run: PgQueryImplementation,
-  getTransaction: () => boolean,
-  role: RequestDbRole,
-): PgQueryImplementation =>
-  queryImplementationFor(traceQuery(queryBridge(run), getTransaction, role));
-
-export interface AcquiredPgQueryClient {
+interface AcquiredPgQueryClient {
   query(...args: PromiseQueryArguments): Promise<QueryResponse>;
   release(error?: Error): void;
 }
 
-export const createPoolQueryAdapter =
+const createPoolQueryAdapter =
   (
     rawQuery: PgQueryImplementation,
     acquire: (inTransaction: boolean) => Promise<AcquiredPgQueryClient>,
@@ -403,7 +395,7 @@ export const createPoolQueryAdapter =
     });
   };
 
-export const createPoolConnectAdapter =
+const createPoolConnectAdapter =
   (
     rawConnect: PgPoolConnectImplementation,
     acquire: (inTransaction: boolean) => Promise<pg.PoolClient>,

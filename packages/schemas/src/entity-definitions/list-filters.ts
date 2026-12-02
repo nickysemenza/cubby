@@ -741,27 +741,6 @@ export function filterGetterFromSearch<TSearch extends {}>(
   return (columnId) => decoded.get(columnId);
 }
 
-/**
- * Options for a relation-presence filter: pages map the selected value
- * ("has" | "none") to the entity's `*PresenceFilter` field, resolved
- * server-side as an exists / is-null condition. Clearing it means "any".
- *
- * Lives here rather than with the column helpers so the manifest can build its
- * specs without a runtime import of the column layer (which drags in the whole
- * entity/rendering graph, WASM included).
- *
- * `meta: true` matches `nullableSentinelOptions` — both are predicates about
- * the data ("Has X" / "(none)"), not roster values, so both render in the
- * eyebrow register (mono/uppercase, rule beneath) rather than looking like an
- * ordinary picklist entry.
- */
-export const presenceFilterOptions = (
-  label: string,
-): Array<{ value: string; label: string; meta: true }> => [
-  { value: "has", label: `Has ${label}`, meta: true },
-  { value: "none", label: "(none)", meta: true },
-];
-
 //
 // Same shape as the filter round-trip above and, like it, needed by two callers
 // that must agree: `useTableState` owns the live table state, and the tab-title

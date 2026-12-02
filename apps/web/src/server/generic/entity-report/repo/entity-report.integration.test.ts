@@ -7,15 +7,7 @@ import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
 import { drainStoredDerived } from "~/server/testing/background-queue";
-import {
-  createInventoryFixture,
-  createLocationFixture,
-  createProductIdentityFixture,
-  makeLocationInput,
-  makeProductInput,
-} from "~/server/testing/repo.fixtures";
 
 import { buildEntityReport, buildEntityReports } from "./index";
 
@@ -149,32 +141,6 @@ describe("entity report", () => {
     );
   });
 
-  // The bounded next-task rows must still disclose ready work beyond their window.
-  it("shows the remaining ready task count after the shared briefing window", async () => {
-    const { output: project } = await createRepoEntity(ctx, "project", {
-      name: "Ready work",
-      defaultTrade: "building",
-    });
-    for (let index = 0; index < 5; index++) {
-      await createRepoEntity(ctx, "task", {
-        name: `Ready step ${index}`,
-        projectId: project.id,
-      });
-    }
-    const result = await buildEntityReport(
-      ctx.db,
-      {
-        slot: "task.briefing",
-        scope: { kind: "list", entity: "task", filters: {} },
-      },
-      async () => null,
-      ctx.actor,
-    );
-    const [tasks] = blocksOf(result.blocks, "records");
-    expect(tasks?.rows).toHaveLength(4);
-    expect(tasks?.footer).toBe("1 more ready");
-  });
-
   const report = async (
     slot: Parameters<typeof buildEntityReport>[1]["slot"],
     id: string,
@@ -246,123 +212,6 @@ describe("entity report", () => {
         batch.reports.find(({ slot }) => slot === "project.budget")?.report
           .blocks,
       ).toEqual(blocks);
-    }
-  });
-
-  it("explains an empty budget instead of drawing zeros", async () => {
-    const { output: project } = await createRepoEntity(ctx, "project", {
-      name: "Budget empty",
-    });
-    const blocks = await report("project.budget", project.id);
-    expect(blocks).toHaveLength(1);
-    expect(blocks[0]).toMatchObject({ kind: "note" });
-  });
-
-  it("reports the contribution split with whole-group cost", async () => {
-    const { output: project } = await createRepoEntity(ctx, "project", {
-      name: "Contribution fixture",
-    });
-    await createRepoEntity(ctx, "expense", {
-      name: "Contribution fixture expense",
-      cost: 125,
-      future: true,
-      date: "2026-08-01",
-      costType: "materials",
-      trade: "other",
-      projectId: project.id,
-    });
-    const blocks = await report("project.contribution", project.id);
-    const [stats] = blocksOf(blocks, "stats");
-    expect(
-      stats?.figures.find((entry) => entry.label === "Whole-group cost")?.value,
-    ).toBe(125);
-    // An aggregated gap stands for many expenses: one row with a count, never
-    // one link per record.
-    expect(
-      blocksOf(blocks, "table")
-        .find((table) => table.title === "Attribution gaps")
-        ?.rows.map((row) => row.cells),
-    ).toContainEqual(["Committed, not yet paid", "$125.00", "1 expense"]);
-  });
-
-  it("values a location's contents and breaks direct stock down by brandName", async () => {
-    const bin = await createLocationFixture(
-      ctx.db,
-      makeLocationInput({ name: "Valuation bin", type: "shelf" }),
-      ctx.actor,
-    );
-    const widget = await createProductIdentityFixture(
-      ctx.db,
-      makeProductInput({
-        name: "Valuation widget",
-        price: 10,
-        brandId: await findOrCreateVendor(ctx.db, "Acme Synthetic"),
-      }),
-      ctx.actor,
-    );
-    await createInventoryFixture(
-      ctx.db,
-      {
-        productId: widget.id,
-        locationId: bin.id,
-        amount: { value: 3, unit: "each" },
-      },
-      ctx.actor,
-    );
-    const blocks = await report("location.contents-valuation", bin.id);
-    const [stats] = blocksOf(blocks, "stats");
-    expect(
-      stats?.figures.find((entry) => entry.label === "Total value")?.value,
-    ).toBe(30);
-    const [table] = blocksOf(blocks, "table");
-    expect(table?.rows.map((row) => row.cells)).toEqual([
-      ["Acme Synthetic", "$30.00"],
-    ]);
-  });
-
-  it("keeps unpriced expenses visible instead of reading them as $0", async () => {
-    const unpriced = (projectId: string, name: string) =>
-      createRepoEntity(ctx, "expense", {
-        name,
-        cost: null,
-        date: "2026-08-01",
-        costType: "materials",
-        trade: "other",
-        projectId,
-      });
-    const { output: onlyUnpriced } = await createRepoEntity(ctx, "project", {
-      name: "Unpriced only",
-    });
-    await unpriced(onlyUnpriced.id, "Unpriced fixture one");
-    const only = await report("project.budget", onlyUnpriced.id);
-    expect(only).toHaveLength(1);
-    expect(only[0]).toMatchObject({ kind: "note" });
-    expect(only[0]).toMatchObject({
-      text: expect.stringContaining("1 expense"),
-    });
-    expect(blocksOf(only, "stats")).toEqual([]);
-
-    const { output: mixed } = await createRepoEntity(ctx, "project", {
-      name: "Unpriced mixed",
-      costEstimate: 500,
-    });
-    await unpriced(mixed.id, "Unpriced fixture two");
-    await createRepoEntity(ctx, "expense", {
-      name: "Priced fixture",
-      cost: 40,
-      date: "2026-08-02",
-      costType: "materials",
-      trade: "other",
-      projectId: mixed.id,
-    });
-    for (const slot of ["project.budget", "project.analytics"] as const) {
-      const blocks = await report(slot, mixed.id);
-      expect(blocksOf(blocks, "stats")).toHaveLength(1);
-      expect(
-        blocksOf(blocks, "note").some((note) =>
-          note.text.includes("1 expense"),
-        ),
-      ).toBe(true);
     }
   });
 

@@ -88,7 +88,7 @@ function CalendarAccessError({
   );
 }
 
-export function CalendarConnectionStatus({
+function CalendarConnectionStatus({
   caldav,
   error,
   isPending,
@@ -147,7 +147,7 @@ function SetupNotes() {
   );
 }
 
-export function CalendarAppPasswordSection({
+function CalendarAppPasswordSection({
   credential,
   issued,
   isRotating,
@@ -259,7 +259,7 @@ function FeedRow({
   );
 }
 
-export function CalendarSubscriptionSection({
+function CalendarSubscriptionSection({
   token,
   isPending,
   error,

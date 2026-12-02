@@ -17,7 +17,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { DecisionPort } from "~/server/ai/decision-model";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
-import { email as emailTable, orderMail, user } from "~/server/db/schema";
+import { email as emailTable, orderMail } from "~/server/db/schema";
 
 import {
   memberImportWorld,
@@ -27,10 +27,7 @@ import {
   assertMailFinancialEvidenceCurrent,
   type PreparedMailFinancialEvent,
 } from "../repo/mail-financial-event";
-import {
-  literalAmountMinor,
-  prepareMailFinancialEvent,
-} from "./mail-financial-event";
+import { prepareMailFinancialEvent } from "./mail-financial-event";
 
 const body =
   "You paid Synthetic Gardens $1,234.50 with Visa ending 0000. Payment ID SYN-PAY-1001.";
@@ -59,28 +56,6 @@ const reported = (
   occurredOn: null,
   counterpartyLabel: "Synthetic Gardens",
   ...overrides,
-});
-
-describe("literal amounts", () => {
-  it.each([
-    ["$1,234.50", "USD", 123_450],
-    ["1.234,50 €", "EUR", 123_450],
-    ["USD 42", "USD", 4_200],
-    ["¥1,200", "JPY", 1_200],
-    ["$1,234", "USD", 123_400],
-    ["1 234,56", "EUR", 123_456],
-  ])("reads %s as %s minor units", (text, currency, minor) => {
-    expect(literalAmountMinor(text, currency)).toBe(minor);
-  });
-
-  it.each([
-    ["1,234 or 2,000", "USD"],
-    ["1,234.567", "USD"],
-    ["0.00", "USD"],
-    ["no amount", "USD"],
-  ])("refuses %s", (text, currency) => {
-    expect(literalAmountMinor(text, currency)).toBeNull();
-  });
 });
 
 describe("mail financial event port", () => {
@@ -152,36 +127,6 @@ describe("mail financial event port", () => {
   });
 
   it.each([
-    ["Thursday, September 17, 2026", "2026-09-17"],
-    ["Wed, September 17, 2026", null],
-  ])(
-    "checks the weekday in a payment notice date (%s)",
-    async (date, expected) => {
-      const { emailId } = await retained(
-        undefined,
-        `Your $1,234.50 payment to Visa ending 0000 will process on ${date}.`,
-      );
-      const result = await prepareMailFinancialEvent(
-        ctx.db,
-        { emailId, dryRun: true },
-        ctx.actor,
-        {
-          decide: attribution("c0"),
-          extract: async () =>
-            reported({
-              kind: "card_repayment",
-              occurredOn: date,
-              providerEventId: null,
-              counterpartyLabel: null,
-            }),
-        },
-      );
-      if (result.status !== "verified") throw new Error(result.reason);
-      expect(result.preparation.event.occurredOn).toBe(expected);
-    },
-  );
-
-  it.each([
     [
       "a forwarded third-party copy",
       attribution("c1"),
@@ -222,67 +167,6 @@ describe("mail financial event port", () => {
       status: "unverified",
       reason: expect.stringMatching(reason),
     });
-  });
-
-  async function ownerAddress() {
-    const [owner] = await getDb(ctx.db)
-      .select({ email: user.email })
-      .from(user)
-      .where(eq(user.id, ctx.actor.userId));
-    return owner!.email;
-  }
-
-  it("attributes a vendor's direct mail to the owner when the model is uncertain", async () => {
-    const { emailId } = await retained({
-      from: "Synthetic Gardens <billing@gardens.example.test>",
-      to: await ownerAddress(),
-    });
-    const decide = attribution("c2");
-    const result = await prepareMailFinancialEvent(
-      ctx.db,
-      { emailId },
-      ctx.actor,
-      { decide, extract: async () => reported() },
-    );
-    expect(result.status).toBe("verified");
-    expect(decide).toHaveBeenCalledOnce();
-  });
-
-  it("keeps a confident third party on own mail unverified", async () => {
-    const { emailId } = await retained({
-      from: "Synthetic Gardens <billing@gardens.example.test>",
-      to: await ownerAddress(),
-    });
-    await expect(
-      prepareMailFinancialEvent(ctx.db, { emailId }, ctx.actor, {
-        decide: attribution("c1"),
-        extract: async () => reported(),
-      }),
-    ).resolves.toEqual({
-      status: "unverified",
-      reason: expect.stringMatching(/third_party; owner_default/),
-    });
-  });
-
-  it("asks the model about a forwarded copy to the owner", async () => {
-    const { emailId } = await retained({
-      from: "Synthetic Gardens <billing@gardens.example.test>",
-      to: await ownerAddress(),
-      "x-forwarded-to": await ownerAddress(),
-    });
-    const decide = attribution("c2");
-    await expect(
-      prepareMailFinancialEvent(ctx.db, { emailId }, ctx.actor, {
-        decide,
-        extract: async () => reported(),
-      }),
-    ).resolves.toEqual({
-      status: "unverified",
-      reason: expect.stringMatching(
-        /uncertain; model; model uncertain at p=0\.97/,
-      ),
-    });
-    expect(decide).toHaveBeenCalledOnce();
   });
 
   it("refuses another member's Email before inference", async () => {

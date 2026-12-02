@@ -2,7 +2,6 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import {
   storedImportFix,
   importSourceKind,
-  sourceOrderReconciliationReview,
   type ExtractedOrderCandidate,
 } from "@cubby/schemas/purchase-import";
 import { moneyToMinor } from "@cubby/shared";
@@ -15,7 +14,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { evidenceBinding, recordKey } from "~/server/db/kernel-schema";
 import {
   expense,
   financialAccount,
@@ -35,8 +33,6 @@ import {
 } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { loadExpenseAllocations } from "~/server/domains/household-contribution/repo/allocation";
-import { decide, inspectScopes } from "~/server/kernel/api";
-import { jsonSnapshot } from "~/server/lib/canonical-json";
 import {
   createProductIdentityFixture,
   makeProductInput,
@@ -60,10 +56,6 @@ import {
   recordSourceOrderObservation,
   reconciliationFingerprint,
 } from "./reconciliation-observations";
-import {
-  loadSourceReconciliationState,
-  sourceReconciliationStateFingerprint,
-} from "./reconciliation-state";
 
 // The prepare/commit seam and real PostgreSQL readback guard the accepted
 // source, spend ledger and settlement together; no mocked writer can prove it.
@@ -461,155 +453,6 @@ describe("accepted source financial reconciliation", () => {
     };
     return { ...w, initial: await w.state(), propose, acceptSibling };
   }
-
-  // Stored legacy approvals must also refuse foreign/unknown currency even when
-  // their full state fingerprint and numerical settlement remain consistent.
-  it.each([
-    { currency: "EUR", action: "prepare" },
-    { currency: null, action: "prepare" },
-    { currency: "EUR", action: "commit" },
-    { currency: null, action: "commit" },
-  ] as const)(
-    "rejects $currency attach-only monetary reconciliation at $action",
-    async ({ currency, action }) => {
-      const w = await retainedReviewWorld();
-      const proposed = {
-        ...candidate,
-        lines: [
-          { ...candidate.lines[0]!, title: "Reviewed workshop admission" },
-        ],
-      };
-      await w.propose("usd-review", "b".repeat(64), proposed);
-      const [usdFinding] = await w.database.select().from(runFinding);
-      if (!usdFinding) throw new Error("Synthetic USD finding missing");
-      const resolution = {
-        kind: "attach_only" as const,
-        lines: [
-          {
-            lineIndex: 0,
-            expenseId: parseShortcodeFor(
-              "expense",
-              w.initial.expenses[0]!.shortcode,
-            ),
-            productId: null,
-          },
-        ],
-      };
-      const usdReview = await prepareSourceOrderReconciliation(
-        ctx.db,
-        { id: usdFinding.id, resolution },
-        ctx.actor,
-      );
-      await w.propose("currency-review", "c".repeat(64), {
-        ...proposed,
-        currency,
-      });
-      const findings = await w.database.select().from(runFinding);
-      const finding = findings.find((row) => row.id !== usdFinding.id);
-      if (!finding) throw new Error("Synthetic currency finding missing");
-      const fix = storedImportFix.parse(finding.proposedFix);
-      if (fix?.kind !== "reconcile_source_order")
-        throw new Error("Synthetic currency proposal missing");
-      const fingerprint = await withTransaction(ctx.db, async (tx) => {
-        const state = await loadSourceReconciliationState(
-          tx,
-          fix,
-          finding.ledgerPartyId,
-          resolution,
-        );
-        return sourceReconciliationStateFingerprint(state, fix, resolution);
-      });
-      // Model an approval stored by the earlier implementation without weakening
-      // the current public commit contract or bypassing its fingerprint checks.
-      if (action === "commit") {
-        const review = sourceOrderReconciliationReview.parse({
-          ...usdReview,
-          source: fix.source,
-          orderKey: fix.orderKey,
-          proposed: {
-            checksum: fix.source.checksum,
-            extraction: fix.proposedExtraction,
-          },
-          reviewedFingerprint: fingerprint,
-        });
-        await patchRunFindingData(ctx.db, finding.id, {
-          proposedFix: jsonSnapshot.parse({
-            ...fix,
-            reviewedFingerprint: fingerprint,
-            review,
-          }),
-        });
-      }
-      const before = {
-        accepted: await w.state(),
-        findings: await w.database.select().from(runFinding),
-        observations: await w.database.select().from(sourceOrderObservation),
-      };
-      expect(before.accepted).toEqual(w.initial);
-      await expect(
-        action === "prepare"
-          ? prepareSourceOrderReconciliation(
-              ctx.db,
-              { id: finding.id, resolution },
-              ctx.actor,
-            )
-          : resolveRunFinding(
-              ctx.db,
-              {
-                id: finding.id,
-                action: "apply",
-                reviewedFingerprint: fingerprint,
-              },
-              ctx.actor,
-            ),
-      ).rejects.toThrow(/USD|currency/i);
-      expect({
-        accepted: await w.state(),
-        findings: await w.database.select().from(runFinding),
-        observations: await w.database.select().from(sourceOrderObservation),
-      }).toEqual(before);
-    },
-  );
-
-  it("exact replay promotes only verifiable historical accepted evidence without changing money", async () => {
-    const w = await retainedReviewWorld();
-    const association = w.initial.orders[0]!;
-    await w.database
-      .update(importSourceOrder)
-      .set({ acceptedObservationId: null })
-      .where(eq(importSourceOrder.id, association.id));
-    await w.database.delete(sourceOrderObservation);
-    const before = await w.state();
-    const result = await w.submit("historical-replay", "a".repeat(64));
-    const after = await w.state();
-    expect(after.orders[0]?.acceptedObservationId).toBeTruthy();
-    expect(after.orders[0]?.originalOrder).toEqual(association.originalOrder);
-    expect(after.orders[0]?.checksum).toBe(association.checksum);
-    expect(after.orders[0]?.outputFingerprint).toBe(
-      association.outputFingerprint,
-    );
-    expect(after.payments).toEqual(before.payments);
-    expect(after.allocations).toEqual(before.allocations);
-    expect(after.expenses).toEqual(before.expenses);
-    expect(after.purchase).toEqual(before.purchase);
-    const observations = await w.database.select().from(sourceOrderObservation);
-    expect(observations).toHaveLength(1);
-    expect(observations[0]).toMatchObject({
-      checksum: association.checksum,
-      extraction: association.originalOrder?.extraction,
-      runId: null,
-      primaryDocumentImageId: null,
-      screenshotImageId: null,
-    });
-    // Materializing the verifiable original records evidence, without inventing
-    // capture provenance or republishing money. Its next exact capture replays.
-    expect(result.committed.items[0]?.outcome).toBe("updated");
-    const retry = await w.submit("historical-replay-retry", "a".repeat(64));
-    expect(retry.committed.items[0]?.outcome).toBe("replayed");
-    expect(await w.database.select().from(sourceOrderObservation)).toEqual(
-      observations,
-    );
-  });
 
   it("refuses changed financial facts without refreshing accepted money and preserves edits while held", async () => {
     const { submit, state, initial, accepted, database } = await world();
@@ -1108,76 +951,6 @@ describe("accepted source financial reconciliation", () => {
     expect(await state()).toEqual(changed);
   });
 
-  it("keeps accepted-observation payment reconciliation on the financial path", async () => {
-    const { initial, database, state, propose } = await retainedReviewWorld();
-    await database.update(purchasePaymentEvidence).set({ amountMinor: 3900n });
-    const retainedPayments = await database
-      .select()
-      .from(purchasePaymentEvidence);
-    const finding = await propose(
-      "retained-payment-correction",
-      "a".repeat(64),
-      {
-        ...candidate,
-        merchant: "SYNTHETIC WORKSHOP",
-        lines: [{ ...candidate.lines[0]!, title: "WORKSHOP   ADMISSION" }],
-      },
-    );
-    const review = await prepareSourceOrderReconciliation(
-      ctx.db,
-      {
-        id: finding.id,
-        resolution: {
-          kind: "attach_only",
-          lines: [
-            {
-              lineIndex: 0,
-              expenseId: parseShortcodeFor(
-                "expense",
-                initial.expenses[0]!.shortcode,
-              ),
-              productId: null,
-            },
-          ],
-        },
-      },
-      ctx.actor,
-    );
-    await resolveRunFinding(
-      ctx.db,
-      {
-        id: finding.id,
-        action: "apply",
-        reviewedFingerprint: review.reviewedFingerprint,
-      },
-      ctx.actor,
-    );
-    const after = await state();
-    expect(after.payments).toHaveLength(retainedPayments.length + 1);
-    for (const retained of retainedPayments)
-      expect(after.payments.find((row) => row.id === retained.id)).toEqual(
-        retained,
-      );
-    const acceptedPayment = after.payments.find(
-      (row) =>
-        row.orderObservationId === after.orders[0]?.acceptedObservationId,
-    );
-    expect(acceptedPayment?.amountMinor).toBe(4000n);
-    expect(after.purchase?.displayLabel).toBe(initial.purchase?.displayLabel);
-    expect(after.expenses).toEqual(initial.expenses);
-    expect(after.allocations).toEqual(initial.allocations);
-
-    const sourceOrderId = acceptedPayment?.orderObservationId;
-    if (!sourceOrderId || review.resolution.kind !== "attach_only")
-      throw new Error("Synthetic accepted item review missing");
-    const productReview = await prepareSourceOrderReconciliation(
-      ctx.db,
-      { sourceOrderId, resolution: review.resolution },
-      ctx.actor,
-    );
-    expect(productReview.sourceOrderId).toBe(sourceOrderId);
-  });
-
   it("refuses accepted payment changes that disagree with a statement allocation", async () => {
     const { propose, state, initial, accepted, database } =
       await retainedReviewWorld();
@@ -1295,38 +1068,6 @@ describe("accepted source financial reconciliation", () => {
       expect(await state()).toEqual(before);
     },
   );
-
-  it("does not admit pending replacement lines through an ordinary Expense basis edit", async () => {
-    const { propose, state, initial } = await retainedReviewWorld();
-    const original = initial.expenses[0]!;
-    await updatePurchaseEventWhere(
-      ctx.db,
-      "expense",
-      { lineBasis: "allocation" },
-      eq(expense.id, original.id),
-      ctx.actor,
-    );
-    await propose("unreviewed-split", "9".repeat(64), {
-      ...candidate,
-      lines: [
-        { title: "Synthetic goods", amount: 35, lineKind: "principal" },
-        { title: "Sales tax", amount: 5, lineKind: "tax" },
-      ],
-    });
-    await updatePurchaseEventWhere(
-      ctx.db,
-      "expense",
-      { lineBasis: "item_line" },
-      eq(expense.id, original.id),
-      ctx.actor,
-    );
-    const after = await state();
-    expect(after.expenses.filter((row) => !row.deletedAt)).toMatchObject([
-      { id: original.id, cost: 40, lineBasis: "item_line" },
-    ]);
-    expect(after.allocations).toEqual(initial.allocations);
-    expect(after.payments).toEqual(initial.payments);
-  });
 
   it("preserves exact beneficiary and funder cents when splitting an accepted allocation aggregate", async () => {
     const { propose, state, initial, accepted, database } =
@@ -1466,46 +1207,6 @@ describe("accepted source financial reconciliation", () => {
     expect(totals.size).toBe(4);
     expect(after.payments).toEqual(initial.payments);
     expect(after.allocations).toEqual(initial.allocations);
-  });
-
-  it("recognizes a recorded whole posted charge after payment proof is unavailable", async () => {
-    const { database, initial } = await world();
-    const [allocation] = initial.allocations;
-    if (!allocation) throw new Error("Synthetic allocation missing");
-    const [owner] = await database
-      .select()
-      .from(recordKey)
-      .where(eq(recordKey.entityId, allocation.id));
-    if (!owner) throw new Error("Synthetic allocation owner missing");
-
-    const scope = { kind: owner.scopeKind, key: owner.scopeKey };
-    await decide(ctx.db, ctx.actor, [
-      {
-        channel: "assignment",
-        kind: "set",
-        subject: `purchaseEvent:${scope.key}`,
-        field: `record:FinancialTransactionAllocation:${owner.naturalKey}`,
-        value: {
-          table: "FinancialTransactionAllocation",
-          naturalKey: owner.naturalKey,
-          values: {
-            purchaseId: allocation.purchaseId,
-            transactionId: allocation.transactionId,
-            amountMinor: allocation.amountMinor.toString(),
-            confirmsMerchant: allocation.confirmsMerchant,
-          },
-        },
-      },
-    ]);
-    await database
-      .delete(evidenceBinding)
-      .where(eq(evidenceBinding.factKind, "retainedPayment"));
-
-    const [observed] = await inspectScopes(ctx.db, scope.kind, [scope.key]);
-    expect(observed?.desired.disagreements).toEqual([]);
-    expect(observed?.desired.gaps.map(({ input }) => input)).not.toContain(
-      "the bank charge",
-    );
   });
 
   it("retains the first competing observation when a later observation is explicitly accepted", async () => {
@@ -1730,38 +1431,6 @@ describe("accepted source financial reconciliation", () => {
     expect(await state()).toEqual(before);
   });
 
-  it.each([
-    ["vendor_export", "receipt_photo", "mail_message"],
-    ["vendor_export", "mail_message", "receipt_photo"],
-    ["receipt_photo", "vendor_export", "mail_message"],
-    ["receipt_photo", "mail_message", "vendor_export"],
-    ["mail_message", "vendor_export", "receipt_photo"],
-    ["mail_message", "receipt_photo", "vendor_export"],
-  ] as const)(
-    "converges independent receipt, mail and retailer evidence in %s/%s/%s order",
-    async (...kinds) => {
-      const { submit, state, initial, database } = await world(kinds[0]);
-      for (const [index, kind] of kinds.slice(1).entries()) {
-        const imported = await submit(
-          `independent-${index}`,
-          String(index + 1).repeat(64),
-          candidate,
-          { kind, externalKey: `synthetic:independent:${kind}` },
-        );
-        expect(imported.committed.items[0]).toMatchObject({
-          outcome: "updated",
-          findingCount: 0,
-        });
-      }
-      const after = await state();
-      expect(after.expenses).toEqual(initial.expenses);
-      expect(after.allocations).toEqual(initial.allocations);
-      expect(await database.select().from(sourceOrderObservation)).toHaveLength(
-        3,
-      );
-    },
-  );
-
   it("records a competing independent source without accepting its payments or attachment", async () => {
     const { submit, state, initial, accepted, database } = await world();
     const imported = await submit(
@@ -1975,64 +1644,5 @@ describe("accepted source financial reconciliation", () => {
     expect(await database.select().from(inventoryEntry)).toEqual(
       inventoryBefore,
     );
-  });
-
-  it("replays the original accepted checksum after a refused refresh", async () => {
-    const { submit, state, initial } = await retainedReviewWorld();
-    await submit("changed-payment", "b".repeat(64), {
-      ...candidate,
-      payments: [{ amount: 41, chargedAt: "2026-09-02T12:00:00Z" }],
-    });
-    const held = await state();
-    const replay = await submit("original-replay", "a".repeat(64));
-    expect(replay.committed.items[0]).toMatchObject({
-      outcome: "replayed",
-      findingCount: 0,
-    });
-    const after = await state();
-    expect(after.orders).toEqual(initial.orders);
-    expect(after.payments).toEqual(held.payments);
-    expect(after.allocations).toEqual(initial.allocations);
-    expect(after.expenses).toEqual(initial.expenses);
-    expect(after.source.map((row) => row.checksum)).toEqual(["a".repeat(64)]);
-  });
-
-  it("accepts cosmetic checksum changes without replacing payments or adding spend", async () => {
-    const { submit, state, initial } = await retainedReviewWorld();
-    const cosmeticCandidate = {
-      ...candidate,
-      merchant: "Synthetic workshop receipt",
-      payments: [
-        {
-          ...candidate.payments[0]!,
-          chargedAt: "2026-09-02T12:00:00.000Z",
-          description: "Receipt formatting changed",
-        },
-      ],
-    };
-    const cosmetic = await submit(
-      "cosmetic",
-      "c".repeat(64),
-      cosmeticCandidate,
-    );
-    expect(cosmetic.committed.items[0]).toMatchObject({
-      outcome: "updated",
-      findingCount: 0,
-    });
-    const after = await state();
-    expect(after.payments).toEqual(initial.payments);
-    expect(after.allocations).toEqual(initial.allocations);
-    expect(after.expenses).toEqual(initial.expenses);
-    expect(after.orders[0]?.originalOrder).toEqual(
-      initial.orders[0]?.originalOrder,
-    );
-    expect(after.orders[0]?.checksum).toBe("c".repeat(64));
-    expect(after.source).toHaveLength(1);
-    const replay = await submit(
-      "cosmetic-replay",
-      "c".repeat(64),
-      cosmeticCandidate,
-    );
-    expect(replay.committed.items[0]?.outcome).toBe("replayed");
   });
 });

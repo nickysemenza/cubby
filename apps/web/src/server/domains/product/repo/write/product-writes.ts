@@ -26,7 +26,6 @@ import { eq, and } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { uniq } from "es-toolkit";
 
-import type { ListReadRow } from "~/entity/model/list-read-fields";
 import { operationDefinition } from "~/lib/operation-observability";
 import { deleteStoredObjects } from "~/server/clients/s3";
 import type { UsdaFoodLookupPort } from "~/server/clients/usda";
@@ -47,7 +46,6 @@ import {
   type UsdaFoodBatchPort,
 } from "~/server/domains/usda-food/repo/usda-helpers";
 import { createAppError } from "~/server/errors/app-error";
-import { selectListReadFields } from "~/server/generic/list/repo/list-read-schema";
 import {
   resolveAllOrThrow,
   resolveOrThrow,
@@ -96,33 +94,6 @@ const readProductMutationSnapshot = async (
       current.ingredient && !current.ingredient.deletedAt
         ? { id: ingredientShortcode.parse(current.ingredient.shortcode) }
         : null,
-  };
-};
-
-/** The write already computed authoritative quality and external identifiers.
- * Recipe recomputation independently needs the current ingredient identity. */
-export const readProductMutationFields = async (
-  db: Database,
-  usdaClient: UsdaFoodLookupPort,
-  product: RawProductOutput,
-  id: ProductId,
-  fields: readonly string[],
-): Promise<ListReadRow & ProductMutationSnapshot> => {
-  if (
-    fields.some(
-      (field) => !["id", "name", "externalIds", "dataQuality"].includes(field),
-    )
-  ) {
-    const full = await getProductWithFood(db, usdaClient, id);
-    return {
-      ...selectListReadFields(full, fields),
-      id: full.id,
-      ingredient: full.ingredient,
-    };
-  }
-  return {
-    ...selectListReadFields(product, fields),
-    ...(await readProductMutationSnapshot(db, id)),
   };
 };
 
@@ -367,21 +338,6 @@ export const updateProductWithFood = (
   updateProductWithOutput(db, id, data, actor, (_, id) =>
     getProductWithFood(db, usdaClient, id),
   );
-
-export const createProductReadActions = <
-  TOutput extends ProductMutationSnapshot,
->(
-  db: Database,
-  usdaClient: UsdaFoodLookupPort,
-  readOutput: (product: RawProductOutput, id: ProductId) => Promise<TOutput>,
-): ProductWriteActions<TOutput> => ({
-  getProductByID: (id) => getProductWithFood(db, usdaClient, id),
-  getProductMutationSnapshot: (id) => readProductMutationSnapshot(db, id),
-  createProduct: (data, actor) =>
-    createProductWithOutput(db, data, actor, readOutput),
-  updateProduct: (id, data, actor) =>
-    updateProductWithOutput(db, id, data, actor, readOutput),
-});
 
 export const createProductWriteActions = (
   db: Database,

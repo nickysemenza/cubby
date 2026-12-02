@@ -328,7 +328,7 @@ export function useClientEntityList<TData extends BaseListRow>({
 }
 
 /** Apply a caller-owned primary search before the table performs pagination. */
-export function filterClientRows<T>(
+function filterClientRows<T>(
   rows: readonly T[],
   query: string | undefined,
   matchesSearch?: (row: T, query: string) => boolean,

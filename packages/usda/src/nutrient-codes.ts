@@ -151,7 +151,7 @@ export function getNutrientUnitString(key: NutrientKey): string {
  * kcal's 2000 is the label footnote reference amount, not a %DV. Every TIER1
  * nutrient has an official 2016-rule DV, so this is a total `Record` — no
  * `Partial` needed. */
-export const DAILY_VALUES = {
+const DAILY_VALUES = {
   protein: 50,
   fat: 78,
   carbs: 275,

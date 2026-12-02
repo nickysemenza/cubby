@@ -95,7 +95,7 @@ function upstreamStatusOf(error: UnparsedError) {
   )?.status;
 }
 
-export interface UsdaMatchPorts<TDatabase> {
+interface UsdaMatchPorts<TDatabase> {
   suggest: (
     service: UsdaLookupPort,
     database: TDatabase,
@@ -156,9 +156,7 @@ async function suggestUsdaFoodBatchWithPorts<TDatabase>(
   return out;
 }
 
-export function createUsdaMatchService<TDatabase>(
-  ports: UsdaMatchPorts<TDatabase>,
-) {
+function createUsdaMatchService<TDatabase>(ports: UsdaMatchPorts<TDatabase>) {
   return {
     suggestUsdaFoodBatch: (
       service: UsdaLookupPort,

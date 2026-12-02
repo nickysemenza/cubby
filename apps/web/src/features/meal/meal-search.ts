@@ -1,4 +1,4 @@
-import { addDays, format, isValid, parseISO, startOfWeek } from "date-fns";
+import { addDays, format, startOfWeek } from "date-fns";
 import { z } from "zod";
 
 import { urlStringParam } from "~/lib/search-params";
@@ -63,16 +63,6 @@ export const mealSuggestionsSearchDefaults = { filter: undefined } as const;
 
 const getCurrentWeekStart = (referenceDate = new Date()) =>
   startOfWeek(referenceDate, { weekStartsOn: 0 });
-
-export const parseWeekStart = (week?: string, referenceDate = new Date()) => {
-  if (!week) return getCurrentWeekStart(referenceDate);
-  const parsed = parseISO(week);
-  return isValid(parsed)
-    ? startOfWeek(parsed, { weekStartsOn: 0 })
-    : getCurrentWeekStart(referenceDate);
-};
-
-export const formatWeekSearch = (date: Date) => format(date, "yyyy-MM-dd");
 
 export const getDefaultShoppingRange = (referenceDate = new Date()) => {
   const weekStart = getCurrentWeekStart(referenceDate);

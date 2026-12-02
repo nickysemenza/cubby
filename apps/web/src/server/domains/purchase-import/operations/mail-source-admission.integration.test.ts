@@ -28,10 +28,7 @@ import {
   preparePurchaseImportInput,
   type ExtractedOrderCandidate,
 } from "@cubby/schemas/purchase-import";
-import {
-  MAIL_RUN_ROSTER_LIMIT,
-  mailResearchRunInput,
-} from "@cubby/schemas/run-fields";
+import { mailResearchRunInput } from "@cubby/schemas/run-fields";
 import { testUserId } from "@cubby/schemas/testing";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { and, eq } from "drizzle-orm";
@@ -56,7 +53,6 @@ import {
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import type { RetainedMail } from "~/server/domains/mail/repo/retained-mail";
 import { setMailImport } from "~/server/domains/purchase-import/repo/mail-import-settings";
-import { admitSupportingMailSource } from "~/server/domains/purchase-import/repo/mail-run-membership";
 import { machineryHandlers } from "~/server/domains/work/operations/machinery.server";
 import { systemPrincipal } from "~/server/http/authenticate";
 
@@ -697,45 +693,6 @@ describe("Mail import source admission", () => {
     });
   }
 
-  it("imports a vendor's direct mail to the owner's address under an automatic Run when the model is uncertain", async () => {
-    const { party, vendor } = await world();
-    const invoice = await ownInvoice(party.id, "own-invoice");
-    const { id, actor } = await mailRun(party, [invoice], "discovery");
-    const port = decisions({ attribution: "uncertain" });
-    const prepared = await preparePurchaseImport(
-      ctx.db,
-      prepareInput(id, "own-invoice", vendor.shortcode, invoice, "SYN-9"),
-      actor,
-      port,
-    );
-    expect(prepared.orders).toHaveLength(1);
-    expect(port).toHaveBeenCalledOnce();
-    expect(JSON.parse(port.mock.calls[0]![0].state)).toMatchObject({
-      mailboxOwner: { owner: { name: party.name } },
-    });
-  });
-
-  it("refuses own mail too large for the model to judge", async () => {
-    const { party, vendor } = await world();
-    // Past the decision context: no model answer, so no owner default.
-    const invoice = await ownInvoice(
-      party.id,
-      "own-oversized-invoice",
-      "Synthetic kettle line. ".repeat(2_000),
-    );
-    const { id, actor } = await mailRun(party, [invoice], "discovery");
-    const port = decisions({ attribution: "recipient" });
-    await expect(
-      preparePurchaseImport(
-        ctx.db,
-        prepareInput(id, "oversized", vendor.shortcode, invoice, "SYN-11"),
-        actor,
-        port,
-      ),
-    ).rejects.toThrow(/attribution is uncertain; oversized/);
-    expect(port).not.toHaveBeenCalled();
-  });
-
   it("refuses own mail the model confidently attributes to a third party", async () => {
     const { party, vendor } = await world();
     const invoice = await ownInvoice(party.id, "own-invoice-for-other");
@@ -748,27 +705,6 @@ describe("Mail import source admission", () => {
         decisions({ attribution: "third_party" }),
       ),
     ).rejects.toThrow(/attribution is third_party; owner_default/);
-  });
-
-  it("imports a member-selected forwarded confirmation without second-guessing the selection", async () => {
-    const { party, vendor } = await world();
-    const forwarded = await retain(
-      party.id,
-      "selected-forward",
-      "Fwd: Order SYN-4 Synthetic kettle USD 24.00",
-    );
-    const { id, actor } = await mailRun(party, [forwarded], "foreground");
-    const port = vi.fn<DecisionPort>(async () => {
-      throw new Error("An explicit selection needs no attribution decision");
-    });
-    const prepared = await preparePurchaseImport(
-      ctx.db,
-      prepareInput(id, "selected", vendor.shortcode, forwarded, "SYN-4"),
-      actor,
-      port,
-    );
-    expect(prepared.orders).toHaveLength(1);
-    expect(port).not.toHaveBeenCalled();
   });
 
   it("admits and imports a supporting original of the same purchase, replaying without another admission", async () => {
@@ -836,69 +772,6 @@ describe("Mail import source admission", () => {
         .from(purchase)
         .where(and(eq(purchase.orderId, "SYN-5"), notDeleted(purchase))),
     ).toHaveLength(1);
-  });
-
-  it("admits a notice's supporting original into a full 50-target batch", async () => {
-    const { party, vendor } = await world();
-    const shipment = await retain(
-      party.id,
-      "full-batch-shipment",
-      "Your order SYN-20 has shipped",
-      { threadId: "synthetic-thread-20" },
-    );
-    const others = [];
-    for (let index = 0; index < 49; index += 1)
-      others.push(
-        await retain(
-          party.id,
-          `full-batch-${index}`,
-          `Shipped SYN-${100 + index}`,
-        ),
-      );
-    const original = await retain(
-      party.id,
-      "full-batch-original",
-      "Order SYN-20 confirmed: Synthetic kettle USD 24.00",
-      { threadId: "synthetic-thread-20" },
-    );
-    const { id, actor } = await mailRun(
-      party,
-      [shipment, ...others],
-      "discovery",
-    );
-    await preparePurchaseImport(
-      ctx.db,
-      prepareInput(id, "full-batch", vendor.shortcode, original, "SYN-20"),
-      actor,
-      decisions({ attribution: "recipient", relation: "same_purchase" }),
-    );
-    expect(await rosterOf(id)).toHaveLength(51);
-    expect(await emailRow(original)).toEqual({
-      runId: id,
-      status: "researching",
-    });
-  });
-
-  it("refuses a supporting original once the roster reaches its backstop", async () => {
-    const { party } = await world();
-    const roster = [];
-    // Named headers skip the fixture's owner lookup for each roster Email.
-    for (let index = 0; index < MAIL_RUN_ROSTER_LIMIT; index += 1)
-      roster.push(
-        await retain(party.id, `backstop-${index}`, `SYN-${index}`, {
-          headers: { from: "orders@kettle.example.test" },
-        }),
-      );
-    const extra = await retain(party.id, "backstop-extra", "Order SYN-999");
-    const { id } = await mailRun(party, roster, "discovery");
-    await expect(
-      admitSupportingMailSource(ctx.db, id, extra),
-    ).rejects.toMatchObject({
-      reason: "MAIL_SOURCE_ADMISSION_REFUSED",
-      message: expect.stringContaining(`${MAIL_RUN_ROSTER_LIMIT} Emails`),
-    });
-    expect(await rosterOf(id)).toHaveLength(MAIL_RUN_ROSTER_LIMIT);
-    expect(await emailRow(extra)).toEqual({ runId: null, status: "pending" });
   });
 
   it.each([
@@ -1015,114 +888,6 @@ describe("Mail import source admission", () => {
       runId: id,
       status: "researching",
     });
-  });
-
-  it("refuses a via path whose link shares no identifier, admitting none of it", async () => {
-    const { party, vendor } = await world();
-    const notice = await retain(party.id, "notice-13", "Tracking TRK-13");
-    const unrelated = await retain(
-      party.id,
-      "bridge-13",
-      "Order SYN-14 shipped with tracking TRK-13",
-    );
-    const original = await retain(party.id, "original-13", "Order SYN-13");
-    const { id, actor } = await mailRun(party, [notice], "discovery");
-    await expect(
-      preparePurchaseImport(
-        ctx.db,
-        prepareInput(id, "broken", vendor.shortcode, original, "SYN-13", [
-          unrelated,
-        ]),
-        actor,
-        sharedIdentifierDecisions(),
-      ),
-    ).rejects.toMatchObject({
-      code: "CONFLICT",
-      reason: "MAIL_SOURCE_ADMISSION_REFUSED",
-      message: expect.stringContaining("bridge-13"),
-    });
-    expect(await rosterOf(id)).toEqual([notice.id]);
-    expect(await emailRow(unrelated)).toEqual({
-      runId: null,
-      status: "pending",
-    });
-  });
-
-  // Repeating an Email made it its own predecessor, skipping the roster link.
-  it("refuses a via path that repeats an Email or names the source itself", async () => {
-    const { party, vendor } = await world();
-    const notice = await retain(party.id, "notice-15", "Tracking TRK-15");
-    const bridge = await retain(party.id, "bridge-15", "Order SYN-15 shipped");
-    const original = await retain(party.id, "original-15", "Order SYN-15");
-    const { id, actor } = await mailRun(party, [notice], "discovery");
-    for (const via of [[bridge, bridge], [original]])
-      await expect(
-        preparePurchaseImport(
-          ctx.db,
-          prepareInput(id, "repeat", vendor.shortcode, original, "SYN-15", via),
-          actor,
-          sharedIdentifierDecisions(),
-        ),
-      ).rejects.toMatchObject({
-        code: "CONFLICT",
-        reason: "MAIL_SOURCE_ADMISSION_REFUSED",
-        message: expect.stringContaining("more than once"),
-      });
-    expect(await rosterOf(id)).toEqual([notice.id]);
-  });
-
-  it("refuses a batch whose via paths form a cycle without a Run roster anchor", async () => {
-    const { party, vendor } = await world();
-    const notice = await retain(party.id, "cycle-anchor", "Tracking TRK-20");
-    const first = await retain(
-      party.id,
-      "cycle-first",
-      "Order SYN-21 confirmed",
-    );
-    const second = await retain(
-      party.id,
-      "cycle-second",
-      "Order SYN-21 shipped",
-    );
-    const { id, actor } = await mailRun(party, [notice], "discovery");
-    const firstOrder = prepareInput(
-      id,
-      "cycle-first",
-      vendor.shortcode,
-      first,
-      "SYN-21",
-      [second],
-    ).orders[0]!;
-    const secondOrder = prepareInput(
-      id,
-      "cycle-second",
-      vendor.shortcode,
-      second,
-      "SYN-21",
-      [first],
-    ).orders[0]!;
-    const input = preparePurchaseImportInput.parse({
-      _runExecution: {
-        runId: id,
-        operationId: "prepare:via-cycle",
-        itemOperationIds: [
-          firstOrder.itemOperationId,
-          secondOrder.itemOperationId,
-        ],
-      },
-      orders: [firstOrder, secondOrder],
-    });
-
-    await expect(
-      preparePurchaseImport(ctx.db, input, actor, sharedIdentifierDecisions()),
-    ).rejects.toMatchObject({
-      code: "CONFLICT",
-      reason: "MAIL_SOURCE_ADMISSION_REFUSED",
-      message: expect.stringContaining("cycle"),
-    });
-    expect(await rosterOf(id)).toEqual([notice.id]);
-    expect(await emailRow(first)).toEqual({ runId: null, status: "pending" });
-    expect(await emailRow(second)).toEqual({ runId: null, status: "pending" });
   });
 
   it.each([

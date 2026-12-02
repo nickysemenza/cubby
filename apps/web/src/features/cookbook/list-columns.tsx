@@ -115,9 +115,7 @@ const overrides = createCubbyColumnCollection<CookbookSummary>((add) => {
 });
 
 /** Every subject across the household's books, most-used first, with its book count. */
-export const subjectOptions = (
-  rows: readonly Pick<CookbookSummary, "subjects">[],
-) => {
+const subjectOptions = (rows: readonly Pick<CookbookSummary, "subjects">[]) => {
   const counts = new Map<string, number>();
   for (const row of rows)
     for (const subject of new Set(row.subjects))

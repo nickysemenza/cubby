@@ -66,13 +66,6 @@ const typeToGroup = {
   planter: "containers",
 } satisfies Record<LocationType, LocationTypeGroup>;
 
-/**
- * Get the group for a location type (useful for logic based on grouping)
- */
-export const getLocationTypeGroup = (
-  type: LocationType | null,
-): LocationTypeGroup => (type ? typeToGroup[type] : "containers");
-
 // Exhaustive at construction: a new LocationType without a key here is a compile
 // error (replaces the old assertNever default-case guarantee).
 const locationIcons = {

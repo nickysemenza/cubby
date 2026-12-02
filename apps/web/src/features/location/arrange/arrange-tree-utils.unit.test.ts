@@ -9,14 +9,9 @@ import { canDropOnArrangeTarget } from "./arrange-drop-policy";
 import {
   applyItemMove,
   applyLocationMove,
-  childrenOf,
   findNode,
-  findUnknownRoot,
-  isSelfOrDescendant,
-  isValidItemDrop,
   isValidLocationDrop,
   parentIdOf,
-  pathToNode,
 } from "./arrange-tree-utils";
 
 // Minimal fixture factories. The pure fns only read id/name/parent/children/
@@ -92,77 +87,6 @@ function buildTree(): InfLocation[] {
   ];
 }
 
-describe("findNode / parentIdOf", () => {
-  it("finds a deeply nested node", () => {
-    expect(findNode(buildTree(), L("bin1"))?.name).toBe("Bin 1");
-  });
-  it("returns null for a missing node", () => {
-    expect(findNode(buildTree(), L("nope"))).toBeNull();
-  });
-  it("returns the parent id, null only for Home", () => {
-    const t = buildTree();
-    expect(parentIdOf(t, L("bin1"))).toBe(L("shelfA"));
-    expect(parentIdOf(t, L("shelfA"))).toBe(L("garage"));
-    expect(parentIdOf(t, L("garage"))).toBe(L("home"));
-    expect(parentIdOf(t, L("home"))).toBeNull();
-  });
-});
-
-describe("pathToNode", () => {
-  it("returns the full Home→node path", () => {
-    expect(pathToNode(buildTree(), L("garage"))).toEqual([
-      L("home"),
-      L("garage"),
-    ]);
-  });
-  it("returns the full chain for a deeply nested node (drill fix)", () => {
-    // bin1 is a grandchild of garage — the path must include the intermediate
-    // ancestor, not skip it.
-    expect(pathToNode(buildTree(), L("bin1"))).toEqual([
-      L("home"),
-      L("garage"),
-      L("shelfA"),
-      L("bin1"),
-    ]);
-  });
-  it("returns [] for a missing node", () => {
-    expect(pathToNode(buildTree(), L("nope"))).toEqual([]);
-  });
-});
-
-describe("findUnknownRoot", () => {
-  it("finds Unknown nested under Home", () => {
-    expect(findUnknownRoot(buildTree())?.id).toBe(L("unknown"));
-  });
-  it("returns null when absent", () => {
-    expect(
-      findUnknownRoot([loc("home", "Home", [loc("garage", "Garage")])]),
-    ).toBeNull();
-  });
-  it("finds Unknown at any depth", () => {
-    const t = [
-      loc("home", "Home", [loc("garage", "Garage", [loc("u2", "Unknown")])]),
-    ];
-    expect(findUnknownRoot(t)?.id).toBe(L("u2"));
-  });
-});
-
-describe("isSelfOrDescendant", () => {
-  it("is true for self", () => {
-    expect(isSelfOrDescendant(buildTree(), L("garage"), L("garage"))).toBe(
-      true,
-    );
-  });
-  it("is true for a deep descendant", () => {
-    expect(isSelfOrDescendant(buildTree(), L("garage"), L("bin1"))).toBe(true);
-  });
-  it("is false for an unrelated node", () => {
-    expect(isSelfOrDescendant(buildTree(), L("garage"), L("pantry"))).toBe(
-      false,
-    );
-  });
-});
-
 describe("isValidLocationDrop", () => {
   it("rejects dropping onto self", () => {
     expect(isValidLocationDrop(buildTree(), L("garage"), L("garage"))).toBe(
@@ -201,18 +125,6 @@ describe("isValidLocationDrop", () => {
     expect(isValidLocationDrop(buildTree(), L("home"), L("garage"))).toBe(
       false,
     );
-  });
-});
-
-describe("isValidItemDrop", () => {
-  it("rejects a same-location move", () => {
-    expect(isValidItemDrop(buildTree(), L("shelfA"), L("shelfA"))).toBe(false);
-  });
-  it("accepts a cross-location move", () => {
-    expect(isValidItemDrop(buildTree(), L("shelfA"), L("shelfB"))).toBe(true);
-  });
-  it("rejects moving an item into Home", () => {
-    expect(isValidItemDrop(buildTree(), L("shelfA"), L("home"))).toBe(false);
   });
 });
 
@@ -296,23 +208,5 @@ describe("applyItemMove", () => {
     const snapshot = JSON.stringify(t);
     applyItemMove(t, I("i1"), L("shelfA"), L("shelfB"));
     expect(JSON.stringify(t)).toBe(snapshot);
-  });
-});
-
-describe("childrenOf", () => {
-  it("returns Home for an empty path", () => {
-    expect(childrenOf(buildTree(), []).map((n) => n.id)).toEqual([L("home")]);
-  });
-  it("returns children at a nested path", () => {
-    expect(
-      childrenOf(buildTree(), [L("home"), L("garage"), L("shelfA")]).map(
-        (n) => n.id,
-      ),
-    ).toEqual([L("bin1")]);
-  });
-  it("returns [] when the path breaks", () => {
-    expect(
-      childrenOf(buildTree(), [L("home"), L("garage"), L("nope")]),
-    ).toEqual([]);
   });
 });

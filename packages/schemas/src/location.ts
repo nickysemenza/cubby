@@ -92,7 +92,6 @@ export type LocationValuationSummaryOut = z.infer<
   typeof locationValuationSummaryOut
 >;
 
-export { locationListRefOut } from "./location-fields";
 export type LocationListRefOut = z.infer<typeof locationListRefOut>;
 
 const locationAncestorOut = locationListRefOut;

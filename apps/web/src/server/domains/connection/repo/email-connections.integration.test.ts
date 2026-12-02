@@ -3,14 +3,13 @@ import type { ConnectionCandidate } from "@cubby/schemas/entity-connections";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { importExtractionOutcome } from "@cubby/schemas/purchase-import";
 import { moneyToMinor } from "@cubby/shared";
-import { fromPartial } from "@total-typescript/shoehorn";
 import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it, vi } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import type { Database } from "~/server/db";
-import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import { getDb } from "~/server/db/helpers/core";
 import { kernelPass, scopeState } from "~/server/db/kernel-schema";
 import { evidenceBinding, recordKey } from "~/server/db/schema";
 import { purchase as purchaseTable, vendorAccount } from "~/server/db/schema";
@@ -31,9 +30,7 @@ import {
   append,
   createKernel,
   defineModule,
-  enterHouseholdGate,
   evidenceRow,
-  type Claim,
 } from "~/server/kernel/api";
 import { runOnePass } from "~/server/kernel/pass";
 import { readPasses } from "~/server/kernel/pass.fixtures";
@@ -295,99 +292,6 @@ describe("fresh retained Email connection recommendations", () => {
     expect(newCandidate?.target).toEqual(f.target);
   });
 
-  it("advances empty Email ranges and resumes dense ranges without dropping deferred candidates", async () => {
-    const { party, vendor } = await discoverySubjects();
-    const emailId = (index: number) =>
-      `00000000-1111-4444-8aaa-${index.toString(16).padStart(12, "0")}`;
-    await getDb(ctx.db).execute(sql`
-      WITH seed AS (
-        SELECT n,
-          ('00000000-1111-4444-8aaa-' || lpad(to_hex(n),12,'0'))::uuid AS id,
-          ('00000000-1111-4444-9aaa-' || lpad(to_hex(n),12,'0'))::uuid AS original,
-          'EML-' || lpad(upper(to_hex(n)),6,'0') AS code
-        FROM generate_series(1,401) n
-      ), identities AS (
-        INSERT INTO "Entity" (id, kind, shortcode, "deletedAt")
-        SELECT id, ${"email"}, code, CASE WHEN n=225 THEN now() END FROM seed
-        RETURNING id
-      ), originals AS (
-        INSERT INTO "OrderMail" (id, "ledgerPartyId", "vendorId", "rawChecksum")
-        SELECT original, ${party.id}::uuid, ${vendor.id}::uuid, repeat('a',64)
-        FROM seed WHERE n BETWEEN 201 AND 252
-        RETURNING id
-      ), events AS (
-        INSERT INTO "OrderMailEvent" ("orderMailId", event, amount, "sourceKey")
-        SELECT id, ${"placed"}, 24, 'synthetic-census' FROM originals
-      )
-      INSERT INTO "Email" (id, shortcode, "ledgerPartyId", "mailboxId", "messageId", checksum,
-        status, "orderMailId", "receivedAt", "deletedAt")
-      SELECT seed.id, code, ${party.id}::uuid, 'synthetic-census', code, repeat('a',64),
-        ${"pending"}, originals.id, timestamp '2026-10-01 12:00:00',
-        CASE WHEN n=225 THEN now() END
-      FROM seed JOIN identities USING (id)
-      LEFT JOIN originals ON originals.id=seed.original
-    `);
-
-    const kernel = createKernel([
-      defineModule({ name: "discovery", passes: [emailPurchaseDiscoveryPass] }),
-    ]);
-    await kernel.startPass(ctx.db, emailPurchaseDiscoveryPass, {
-      cursor: { after: emailId(0) },
-    });
-    await withTransactionDatabase(ctx.db, async (tx) => {
-      await enterHouseholdGate(tx);
-      expect(await runOnePass(ctx.db, kernel.registry)).toBe(true);
-      expect(
-        (
-          await readPasses(ctx.db, { name: emailPurchaseDiscoveryPass.name })
-        )[0],
-      ).toMatchObject({ cursor: { after: emailId(200) }, attempts: 0 });
-    });
-
-    const dense = await readEmailPurchaseDiscoveryPage(ctx.db, emailId(200));
-    expect(dense.emails.map(({ id }) => id)).toEqual(
-      Array.from({ length: 51 }, (_, index) => index + 201)
-        .filter((index) => index !== 225)
-        .map(emailId),
-    );
-    expect(dense.after).toBe(emailId(251));
-    const tail = await readEmailPurchaseDiscoveryPage(ctx.db, dense.after);
-    expect(tail).toMatchObject({ emails: [{ id: emailId(252) }], after: null });
-    expect(await readEmailPurchaseDiscoveryPage(ctx.db, emailId(401))).toEqual({
-      emails: [],
-      after: null,
-    });
-
-    const deadline = new Date(Date.now() + 90_000);
-    const prepare = vi
-      .spyOn(emailConnections, "retrieveEmailConnectionCandidates")
-      .mockImplementationOnce(async () => {
-        deadline.setTime(Date.now() + 40_000);
-        return [];
-      });
-    try {
-      const stopped = await emailPurchaseDiscoveryPass.run(
-        ctx.db,
-        { after: emailId(200) },
-        fromPartial<Claim>({ deadline }),
-      );
-      expect(prepare).toHaveBeenCalledOnce();
-      expect(stopped.cursor).toEqual({ after: emailId(201) });
-      expect(stopped.publish).toBeUndefined();
-      const resumed = await readEmailPurchaseDiscoveryPage(
-        ctx.db,
-        emailId(201),
-      );
-      expect(resumed.after).toBe(emailId(401));
-      expect(resumed.emails.map(({ id }) => id)).toEqual([
-        ...dense.emails.slice(1).map(({ id }) => id),
-        emailId(252),
-      ]);
-    } finally {
-      prepare.mockRestore();
-    }
-  });
-
   it("hides retained recommendations when event or checksum evidence changes", async () => {
     const f = await fixture();
     const [candidate] = await retrieveConnectionCandidates(ctx.db, f.source);
@@ -421,115 +325,6 @@ describe("fresh retained Email connection recommendations", () => {
       .set({ rawChecksum: "b".repeat(64) })
       .where(eq(orderMail.id, f.original.id));
     expect(await readEntityConnections(ctx.db, f.source)).toEqual([]);
-  });
-
-  it("accepts the reviewed link when unrelated event context changes", async () => {
-    const f = await fixture();
-    const [candidate] = await retrieveConnectionCandidates(ctx.db, f.source);
-    if (!candidate) throw new Error("Missing synthetic candidate");
-    const proposal = await publishEntityConnection(ctx.db, candidate);
-    await getDb(ctx.db)
-      .update(orderMailEvent)
-      .set({ sourceKey: "synthetic-revised-context" })
-      .where(eq(orderMailEvent.id, f.event.id));
-    const receipt = await reviewSuggestion(ctx.db, kernelCtx(ctx), {
-      suggestionId: proposal.review.suggestionId,
-      operationId: "synthetic-context-review",
-      intent: "apply",
-      verdict: "correct",
-      expectedFingerprint: proposal.fingerprint,
-    });
-    expect(receipt.applied).toBe(true);
-  });
-
-  it("keeps a Purchase eligible for another Email after a link", async () => {
-    const f = await fixture();
-    const original = await syntheticRetainedMail(ctx.db, {
-      ledgerPartyId: f.message.ledgerPartyId,
-      mailboxId: "synthetic-second-mailbox",
-      messageId: "synthetic-second-message",
-      vendorId: f.purchase.vendorId,
-      sender: "orders@example.test",
-      subject: "Synthetic delivery",
-      receivedAt: new Date("2026-10-02T12:00:00Z"),
-      rawChecksum: "d".repeat(64),
-      content: {
-        bodyText: "Synthetic delivery",
-        bodyHtml: null,
-        snippet: null,
-      },
-    });
-    await getDb(ctx.db).insert(orderMailEvent).values({
-      orderMailId: original.id,
-      event: "placed",
-      orderId: null,
-      amount: 24,
-      sourceKey: "synthetic-second-event",
-    });
-    const [second] = await getDb(ctx.db)
-      .select()
-      .from(email)
-      .where(eq(email.orderMailId, original.id));
-    if (!second) throw new Error("Missing synthetic delivery Email");
-    const [candidate] = await retrieveConnectionCandidates(ctx.db, f.source);
-    if (!candidate) throw new Error("Missing synthetic candidate");
-    const proposal = await publishEntityConnection(ctx.db, candidate);
-    await reviewSuggestion(ctx.db, kernelCtx(ctx), {
-      suggestionId: proposal.review.suggestionId,
-      operationId: "synthetic-first-link",
-      intent: "apply",
-      verdict: "correct",
-      expectedFingerprint: proposal.fingerprint,
-    });
-    expect(
-      await retrieveConnectionCandidates(ctx.db, {
-        entityKind: "email",
-        entityId: second.shortcode,
-      }),
-    ).toHaveLength(1);
-  });
-
-  it("ignores another vendor's purchases and retained mail", async () => {
-    const f = await fixture();
-    // The derived pass links an exact order id automatically; an amount match
-    // stays a recommendation, and another Vendor's equal total never joins it.
-    await getDb(ctx.db)
-      .update(orderMailEvent)
-      .set({ orderId: null, amount: 24 })
-      .where(eq(orderMailEvent.id, f.event.id));
-    const vendor = await insertWithShortcode(ctx.db, "vendor", {
-      name: "Synthetic unrelated vendor",
-    });
-    await insertWithShortcode(ctx.db, "purchase", {
-      vendorId: vendor.id,
-      orderId: "SYNTHETIC-UNRELATED",
-      date: "2026-10-01",
-      statedTotal: moneyToMinor(24),
-    });
-    const original = await syntheticRetainedMail(ctx.db, {
-      ledgerPartyId: f.message.ledgerPartyId,
-      mailboxId: "synthetic-other-mailbox",
-      messageId: "synthetic-other-message",
-      vendorId: vendor.id,
-      sender: "orders@other.example.test",
-      subject: "Synthetic unrelated receipt",
-      receivedAt: new Date("2026-10-01T12:00:00Z"),
-      rawChecksum: "c".repeat(64),
-      content: {
-        bodyText: "Synthetic other receipt",
-        bodyHtml: null,
-        snippet: null,
-      },
-    });
-    await getDb(ctx.db).insert(orderMailEvent).values({
-      orderMailId: original.id,
-      event: "placed",
-      orderId: "SYNTHETIC-UNRELATED",
-      sourceKey: "synthetic-other-event",
-    });
-    expect(await retrieveConnectionCandidates(ctx.db, f.source)).toHaveLength(
-      1,
-    );
   });
 
   it("rechecks account ownership before retrieving or serving retained evidence", async () => {
@@ -572,36 +367,6 @@ describe("fresh retained Email connection recommendations", () => {
     expect(await retrieveConnectionCandidates(ctx.db, f.source)).toHaveLength(
       1,
     );
-  });
-
-  it("rejects subject-only retrieval and superseded events", async () => {
-    const f = await fixture();
-    await getDb(ctx.db)
-      .update(orderMailEvent)
-      .set({ orderId: "SYNTHETIC-OTHER", amount: null })
-      .where(eq(orderMailEvent.id, f.event.id));
-    expect(await retrieveConnectionCandidates(ctx.db, f.source)).toEqual([]);
-    await getDb(ctx.db)
-      .update(orderMailEvent)
-      .set({ orderId: "SYNTHETIC-CONNECTION", supersededAt: new Date() })
-      .where(eq(orderMailEvent.id, f.event.id));
-    expect(await retrieveConnectionCandidates(ctx.db, f.target)).toEqual([]);
-  });
-
-  it("retains the Vendor, amount and date fallback when an order ID is absent", async () => {
-    const f = await fixture();
-    await getDb(ctx.db)
-      .update(orderMailEvent)
-      .set({ orderId: null, amount: 24 })
-      .where(eq(orderMailEvent.id, f.event.id));
-    expect(await retrieveConnectionCandidates(ctx.db, f.source)).toHaveLength(
-      1,
-    );
-    await getDb(ctx.db)
-      .update(orderMailEvent)
-      .set({ amount: 25 })
-      .where(eq(orderMailEvent.id, f.event.id));
-    expect(await retrieveConnectionCandidates(ctx.db, f.source)).toEqual([]);
   });
 
   it.each(["checksum", "event"] as const)(

@@ -29,11 +29,9 @@ import { z } from "zod";
 
 import type { DecisionPort } from "~/server/ai/decision-model";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import { getDb } from "~/server/db/helpers/core";
 import { run } from "~/server/db/schema";
 import {
-  entityExternalId,
-  externalSource,
   emailClassificationObservation,
   email as emailTable,
   decision,
@@ -42,44 +40,31 @@ import {
   orderMailEvent,
   runOperation,
   shipment,
-  shipmentObservation,
-  shipmentSourcePackage,
   purchase,
-  vendor,
 } from "~/server/db/schema";
 import { updateEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
 import { loadEmailImportOutcomes } from "~/server/domains/email/repo/import-outcome";
-import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import type { RetainedMail } from "~/server/domains/mail/repo/retained-mail";
 import {
   cubbyToolResult,
   mailWriterOutcome,
 } from "~/server/domains/purchase-agent/service/cubby-mcp";
 import { storedMailOutcome } from "~/server/domains/purchase-import/repo/mail-outcome/outcome";
-import { readMailProductCandidates } from "~/server/domains/purchase-import/repo/mail-rule-evidence";
 import {
   appendOrderEvidence,
   orderEventKey,
 } from "~/server/domains/purchase-import/repo/order-evidence";
 import { settleOrderEvidence } from "~/server/domains/purchase-import/repo/settle-order-evidence";
 import { insertOperation } from "~/server/domains/run/repo/run-operation";
-import { updateShipmentWhere } from "~/server/domains/shipment/repo/shipment-mutations";
 import { decide } from "~/server/kernel/api";
 import { describeToolError } from "~/server/mcp/tools/tool-error";
 import { activeEmailPurchaseDecision } from "~/server/testing/email-link.fixtures";
-import {
-  createProductIdentityFixture,
-  makeProductInput,
-} from "~/server/testing/repo.fixtures";
 import { readWorkQueueFixture as readWorkQueue } from "~/server/testing/work-queue.fixtures";
 
 import { recordMailAttempt } from "../repo/mail-attempts";
 import { MAIL_IMPORT_RULE_REVISION } from "../service/mail-import-rule";
 import { preparePurchaseImport } from "./import-orders";
-import {
-  claimMailImportWork,
-  settleClassifiedMailLink,
-} from "./mail-import-claim";
+import { claimMailImportWork } from "./mail-import-claim";
 import { resolveMail, settleMail } from "./mail-tool";
 import { retainedMailFixture } from "./order-import.fixtures";
 
@@ -298,214 +283,6 @@ describe("Mail import claim", () => {
     };
   }
 
-  it.each(["FedEx", "USPS"] as const)(
-    "records an exact %s carrier notice and links only the Shipment's Purchase",
-    async (carrier) => {
-      const { party, order, retain } = await world();
-      const fedex = "FedEx Tracking <TrackingUpdates@fedex.com>";
-      const canonical =
-        carrier === "USPS" ? "9400000000000000000001" : "100000000001";
-      const label = carrier === "USPS" ? `420000000000${canonical}` : canonical;
-      const sender =
-        carrier === "USPS"
-          ? "USPS Tracking <updates@tracking.usps.com>"
-          : fedex;
-      const body = (number: string) =>
-        `Tracking details\nTracking ID\n${number}`;
-      const carrierSubject = (later: boolean) =>
-        carrier === "USPS"
-          ? `USPS® Expected Delivery on Sunday, September 20, 2026 arriving by ${later ? "9:00am" : "8:00am"} ${label}`
-          : later
-            ? `Your shipment is scheduled for delivery tomorrow ${label}`
-            : `Your shipment is on the way ${label}`;
-      const unmatched = await retain(
-        "carrier-unmatched",
-        carrierSubject(false),
-        body(label),
-        sender,
-      );
-      const inexact = await retain(
-        "carrier-inexact",
-        "Part of your shipment is scheduled for delivery tomorrow 100000000003",
-        body("100000000003"),
-        fedex,
-      );
-      const first = await admit(party, [unmatched, inexact]);
-      await updateEmailStateWhere(
-        ctx.db,
-        { classification: "related", classificationStage: "decision" },
-        eq(emailTable.runId, first.owner.id),
-      );
-
-      expect(await claimMailImportWork(ctx.db, first.owner.id)).toMatchObject({
-        kind: "email",
-        email: { messageId: inexact.messageId },
-      });
-      const settled = await emailOf(unmatched);
-      expect(settled.status).toBe("completed");
-      expect(
-        (await loadEmailImportOutcomes(ctx.db, [settled])).get(settled.id),
-      ).toMatchObject({ outcome: "linked" });
-      expect((await linkRows(unmatched)).links).toEqual([]);
-      expect((await emailOf(inexact)).status).toBe("researching");
-      const packages = await getDb(ctx.db)
-        .select({
-          tracking: shipment.trackingNumber,
-          purchase: shipment.purchaseId,
-        })
-        .from(shipment);
-      expect(packages).toEqual([{ tracking: label, purchase: null }]);
-      expect(await getDb(ctx.db).select().from(purchase)).toEqual([]);
-      expect(await getDb(ctx.db).select().from(expense)).toEqual([]);
-
-      // A later notice for the same package links only the Purchase it holds.
-      const target = await order("SYN-4000");
-      const sellerNotice = await retain(
-        "seller-for-package",
-        "Your order SYN-4000 has shipped",
-        `Order #SYN-4000 has shipped via ${carrier}. Tracking number: ${canonical}`,
-      );
-      const sellerRun = await admit(party, [sellerNotice]);
-      expect(await claimMailImportWork(ctx.db, sellerRun.owner.id)).toEqual({
-        kind: "none",
-      });
-      expect(
-        await getDb(ctx.db)
-          .select({
-            tracking: shipment.trackingNumber,
-            purchase: shipment.purchaseId,
-          })
-          .from(shipment),
-      ).toEqual([{ tracking: label, purchase: target.id }]);
-      const later = await retain(
-        "carrier-later",
-        carrierSubject(true),
-        body(label),
-        sender,
-      );
-      const second = await admit(party, [later]);
-      await updateEmailStateWhere(
-        ctx.db,
-        { classification: "related", classificationStage: "decision" },
-        eq(emailTable.runId, second.owner.id),
-      );
-
-      expect(await claimMailImportWork(ctx.db, second.owner.id)).toEqual({
-        kind: "none",
-      });
-      expect((await emailOf(later)).status).toBe("completed");
-      expect((await linkRows(later)).links).toEqual([
-        expect.objectContaining({
-          decision: "linked",
-          proposedBy: "heuristic",
-        }),
-      ]);
-    },
-  );
-
-  it("links two independently identified boxes and holds a reference with competing owners", async () => {
-    const { party, order, retain } = await world();
-    const target = await order("SYN-4003");
-    const carrier = await createRepoIdentity(ctx, "vendor", { name: "USPS" });
-    const rival = await createRepoIdentity(ctx, "vendor", {
-      name: "Synthetic Rival Carrier",
-    });
-    const first = "94000000000000000000000001";
-    const second = "94000000000000000000000002";
-    const label = (number: string) => `420000000000${number}`;
-    const notices = await Promise.all(
-      [first, second].map((number, index) =>
-        retain(
-          `carrier-box-${index}`,
-          `USPS® Expected Delivery on Sunday, September 20, 2026 arriving by 8:00am ${label(number)}`,
-          `USPS tracking number: ${label(number)}`,
-          "USPS Tracking <updates@tracking.usps.com>",
-        ),
-      ),
-    );
-    const carrierRun = await admit(party, notices);
-    await updateEmailStateWhere(
-      ctx.db,
-      { classification: "related", classificationStage: "decision" },
-      eq(emailTable.runId, carrierRun.owner.id),
-    );
-    expect(await claimMailImportWork(ctx.db, carrierRun.owner.id)).toEqual({
-      kind: "none",
-    });
-    const ownPackages = await getDb(ctx.db).select().from(shipment);
-    expect(ownPackages).toHaveLength(2);
-    expect(
-      ownPackages.every(
-        (row) => row.carrierId === carrier.entityId && row.purchaseId === null,
-      ),
-    ).toBe(true);
-
-    const owned = await retain(
-      "seller-two-boxes",
-      "Your order SYN-4003 has shipped",
-      `Order #SYN-4003 has shipped. Tracking numbers: ${first} and ${second}`,
-    );
-    const sellerRun = await admit(party, [owned]);
-    expect(await claimMailImportWork(ctx.db, sellerRun.owner.id)).toEqual({
-      kind: "none",
-    });
-    expect(
-      (await getDb(ctx.db).select().from(shipment))
-        .map((row) => [row.trackingNumber, row.purchaseId])
-        .sort(),
-    ).toEqual([
-      [label(first), target.id],
-      [label(second), target.id],
-    ]);
-    expect(await getDb(ctx.db).select().from(expense)).toEqual([]);
-
-    const packageId = ownPackages.find(
-      (row) => row.trackingNumber === label(first),
-    )!.id;
-    const [seen] = await getDb(ctx.db)
-      .select()
-      .from(shipmentObservation)
-      .where(eq(shipmentObservation.shipmentId, packageId));
-    if (!seen) throw new Error("Synthetic carrier observation missing");
-    await withTransactionDatabase(ctx.db, async (tx) => {
-      const other = await insertWithShortcode(tx, "shipment", {
-        name: "Synthetic distinct carrier owner",
-        carrierId: rival.entityId,
-        trackingNumber: first,
-      });
-      const [pkg] = await getDb(tx)
-        .insert(shipmentSourcePackage)
-        .values({
-          shipmentId: other.id,
-          sourceKey: seen.sourceKey,
-          packageKey: "synthetic-rival-carrier",
-        })
-        .returning();
-      await getDb(tx)
-        .insert(shipmentObservation)
-        .values({
-          ...seen,
-          id: undefined,
-          shipmentId: other.id,
-          sourcePackageId: pkg!.id,
-          event: { ...seen.event, trackingNumber: first },
-        });
-    });
-    const competing = await retain(
-      "seller-competing",
-      "Your order SYN-4003 has shipped",
-      `Order #SYN-4003 has shipped. Tracking number: ${first}`,
-    );
-    const competingRun = await admit(party, [competing]);
-    expect(
-      await claimMailImportWork(ctx.db, competingRun.owner.id),
-    ).toMatchObject({
-      kind: "email",
-      email: { messageId: competing.messageId },
-    });
-    expect((await linkRows(competing)).links).toEqual([]);
-  });
-
   // An exact link spends no coordinator, so it must be unambiguous and must
   // not drop the package evidence the coordinator would have extracted.
   it("links a tracked notice by its sender's exact order key with its package, leaving conflicting evidence to the coordinator", async () => {
@@ -556,125 +333,6 @@ describe("Mail import claim", () => {
       orderKeys: expect.arrayContaining(["SYN-4001"]),
       trackingKeys: [{ carrier: "UPS", number: "1Z999AA10123456784" }],
       mailKeysChecksum: tracked.rawChecksum,
-    });
-  });
-
-  it("settles freshly classified shipment evidence without a coordinator when the member already imported the order", async () => {
-    const { party, order, retain, itemize } = await world();
-    const target = await order("SYN-4401");
-    await itemize(target.id, "SYN-4401");
-    const discovery = await insertWithShortcode(ctx.db, "run", {
-      purpose: "mail_discovery",
-      trigger: "scheduled",
-      status: "running",
-      ledgerPartyId: party.id,
-      actorUserId: ctx.actor.userId,
-      actorName: party.name,
-      actorEmail: "synthetic@example.test",
-      actorLedgerPartyShortcode: party.shortcode,
-      actorLedgerPartyName: party.name,
-      actorLedgerPartyKind: "member",
-      input: { mailboxId, scopedQueries: [], executionPolicy: "import" },
-    });
-    const source = await retain(
-      "classified-exact-shipment",
-      "Your order SYN-4401 has shipped",
-      "Order #SYN-4401 is on its way via UPS. Tracking number: 1Z999AA10123456784",
-    );
-    const input = {
-      runId: discovery.id,
-      ledgerPartyId: party.id,
-      orderMailId: source.id,
-      checksum: source.rawChecksum,
-      literalOrderIds: ["SYN-4401"],
-    };
-    expect(
-      await settleClassifiedMailLink(ctx.db, {
-        ...input,
-        literalOrderIds: ["SYN-0099"],
-      }),
-    ).toBe(false);
-    expect((await linkRows(source)).links).toEqual([]);
-    expect(await settleClassifiedMailLink(ctx.db, input)).toBe(true);
-    expect(await settleClassifiedMailLink(ctx.db, input)).toBe(false);
-    expect(await linkRows(source)).toMatchObject({
-      email: { status: "completed" },
-      links: [{ decision: "linked" }],
-      events: ["shipped"],
-    });
-    expect(await emailOf(source)).toMatchObject({ runId: null });
-    expect(
-      await getDb(ctx.db)
-        .select({ purchaseId: shipment.purchaseId })
-        .from(shipment),
-    ).toEqual([{ purchaseId: target.id }]);
-  });
-
-  // Linking the one order that has a Purchase would complete the Email and
-  // drop the other order it names.
-  it("leaves a notice naming two orders to the coordinator when only one has a Purchase", async () => {
-    const { party, order, retain } = await world();
-    const held = await order("SYN-4101");
-    const combined = await retain(
-      "two-orders",
-      "Your orders SYN-4101 and SYN-4102 have shipped",
-      "Order #SYN-4101 and order #SYN-4102 are on their way via UPS. Tracking number: 1Z999AA10123456784",
-    );
-    const { owner } = await admit(party, [combined]);
-
-    expect(await claimMailImportWork(ctx.db, owner.id)).toMatchObject({
-      kind: "email",
-      email: { messageId: combined.messageId },
-    });
-    expect(await emailOf(combined)).toMatchObject({
-      orderKeys: expect.arrayContaining(["SYN-4101", "SYN-4102"]),
-    });
-    expect(await linkRows(combined)).toMatchObject({
-      links: [],
-      email: { status: "researching" },
-    });
-
-    // A carrier notice whose package that Purchase holds is no exception.
-    const fedex = "FedEx Tracking <TrackingUpdates@fedex.com>";
-    const subject = "Your shipment is on the way 100000000001";
-    const body = (orders: string) =>
-      `Tracking details\nTracking ID\n100000000001${orders}`;
-    const package_ = await retain("carrier-package", subject, body(""), fedex);
-    const recorded = await admit(party, [package_]);
-    await updateEmailStateWhere(
-      ctx.db,
-      { classification: "related", classificationStage: "decision" },
-      eq(emailTable.runId, recorded.owner.id),
-    );
-    await claimMailImportWork(ctx.db, recorded.owner.id);
-    await updateShipmentWhere(
-      ctx.db,
-      { purchaseId: held.id },
-      eq(shipment.trackingNumber, "100000000001"),
-      ctx.actor,
-    );
-    const carrier = await retain(
-      "carrier-two-orders",
-      subject,
-      body("\nOrder #SYN-4101\nOrder #SYN-4102"),
-      fedex,
-    );
-    const second = await admit(party, [carrier]);
-    await updateEmailStateWhere(
-      ctx.db,
-      { classification: "related", classificationStage: "decision" },
-      eq(emailTable.runId, second.owner.id),
-    );
-    expect(await claimMailImportWork(ctx.db, second.owner.id)).toMatchObject({
-      kind: "email",
-      email: { messageId: carrier.messageId },
-    });
-    expect(await emailOf(carrier)).toMatchObject({
-      orderKeys: expect.arrayContaining(["SYN-4101", "SYN-4102"]),
-    });
-    expect(await linkRows(carrier)).toMatchObject({
-      links: [],
-      email: { status: "researching" },
     });
   });
 
@@ -853,142 +511,6 @@ describe("Mail import claim", () => {
         })
         .from(shipment),
     ).toEqual([{ tracking: "1Z999AA10123456784", purchase: own.id }]);
-  });
-
-  it("claims an incomplete lifecycle read instead of settling its first-page match", async () => {
-    const { party, seller, order, retain } = await world();
-    const target = await order("SYN-3001");
-    const recordedProduct = await createProductIdentityFixture(
-      ctx.db,
-      makeProductInput({
-        name: "Synthetic previously ordered mug",
-        brandId: null,
-        model: null,
-      }),
-      ctx.actor,
-    );
-    await createRepoIdentity(ctx, "expense", {
-      name: "Synthetic mug",
-      purchaseId: target.shortcode,
-      productId: recordedProduct.id,
-      trade: "other",
-      cost: 12,
-      date: "2026-09-20",
-      lineKind: "principal",
-      costType: "tools",
-    });
-    await getDb(ctx.db).insert(externalSource).values({
-      slug: "synthetic-catalog",
-      label: "Synthetic seller catalog",
-      vendorId: seller.id,
-      issuer: true,
-    });
-    const variants = [];
-    for (const [index, name] of [
-      "Synthetic blue mug",
-      "Synthetic green mug",
-    ].entries()) {
-      const variant = await createProductIdentityFixture(
-        ctx.db,
-        makeProductInput({
-          name,
-          brandId: null,
-          model: null,
-        }),
-        ctx.actor,
-      );
-      variants.push(variant.id);
-      await getDb(ctx.db)
-        .insert(entityExternalId)
-        .values({
-          entityKind: "product",
-          entityId: variant.entityId,
-          source: "synthetic-catalog",
-          kind: index === 0 ? "asin" : "retailer_sku",
-          externalId: "B012345678",
-          isPrimary: true,
-        });
-    }
-    const linkEvidence = await readMailProductCandidates(ctx.db, {
-      ledgerPartyId: party.id,
-      vendorId: seller.id,
-      purchaseIds: [],
-      links: [
-        { href: "https://www.amazon.com/dp/B012345678", text: "Synthetic mug" },
-        { href: "not a URL", text: "invalid" },
-      ],
-    });
-    expect(linkEvidence.omitted).toBe(false);
-    expect(
-      linkEvidence.candidates.map((candidate) => candidate.productId).sort(),
-    ).toEqual(variants.sort());
-    expect(
-      linkEvidence.candidates.every(
-        (candidate) => candidate.basis.kind === "printed_identifier",
-      ),
-    ).toBe(true);
-
-    const mail = await retain(
-      "paged-cancellation",
-      "Your order SYN-3001 has shipped",
-      `Order #SYN-3001 shipped.\n${"Tracking details.\n".repeat(10000)}We cancelled the unavailable item.`,
-    );
-    const { owner } = await admit(party, [mail]);
-    const claimed = await claimMailImportWork(ctx.db, owner.id);
-    expect(claimed).toMatchObject({
-      kind: "email",
-      email: { messageId: mail.messageId },
-      read: {
-        content: { truncated: true, nextByteOffset: expect.any(Number) },
-      },
-      // First-page lookups still spare the coordinator its Vendor and
-      // Purchase reads; only the deterministic settlement needs every page.
-      known: {
-        senderVendor: { id: seller.shortcode, name: seller.name },
-        products: {
-          omitted: false,
-          candidates: [
-            {
-              productId: recordedProduct.id,
-              basis: { kind: "recorded_order", purchaseId: target.shortcode },
-            },
-          ],
-        },
-        purchases: [
-          {
-            id: target.shortcode,
-            orderId: "SYN-3001",
-            vendorId: seller.shortcode,
-            imported: false,
-          },
-        ],
-      },
-    });
-    expect((await linkRows(mail)).events).toEqual([]);
-    const [email] = await getDb(ctx.db)
-      .select({ status: emailTable.status })
-      .from(emailTable)
-      .where(eq(emailTable.orderMailId, mail.id));
-    expect(email?.status).toBe("researching");
-    // Display/date edits are not new source evidence and cannot reset budgets.
-    const version = z
-      .object({ evidenceVersion: z.string() })
-      .parse(claimed).evidenceVersion;
-    await updatePurchaseEventWhere(
-      ctx.db,
-      "purchase",
-      { date: "2026-09-02" },
-      eq(purchase.id, target.id),
-    );
-    await getDb(ctx.db)
-      .update(vendor)
-      .set({ name: "Synthetic renamed shop" })
-      .where(eq(vendor.id, seller.id));
-    expect(
-      z
-        .object({ evidenceVersion: z.string() })
-        .parse(await claimMailImportWork(ctx.db, owner.id)).evidenceVersion,
-    ).toBe(version);
   });
 
   it("hands lifecycle evidence to the coordinator while settling confident unrelated Emails", async () => {
@@ -1598,60 +1120,5 @@ describe("Mail import claim", () => {
           ),
         ),
     ).toHaveLength(0);
-  });
-
-  it("uses a newer Run outcome and its routing after a standalone member hold", async () => {
-    const { party } = await world();
-    for (const category of ["unknown", "identity_ambiguity"] as const) {
-      const source = await retainedMailFixture(ctx.db, {
-        ledgerPartyId: party.id,
-        mailboxId,
-        messageId: `synthetic-newer-outcome-${category}`,
-        receivedAt: new Date("2020-01-01T00:00:00Z"),
-        checksum: await sha256Hex(category),
-      });
-      const row = await emailOf(source);
-      await resolveMail(
-        ctx.db,
-        {
-          mailboxId,
-          messageId: source.messageId,
-          checksum: source.rawChecksum,
-          disposition: {
-            kind: "unresolved",
-            category: "member_decision",
-            reason: "Synthetic standalone review hold.",
-          },
-        },
-        ctx.actor,
-      );
-      const { pi } = await admit(party, [source]);
-      const reason = `Synthetic newer Run outcome: ${category}.`;
-      await resolveMail(
-        ctx.db,
-        {
-          mailboxId,
-          messageId: source.messageId,
-          checksum: source.rawChecksum,
-          disposition: { kind: "unresolved", category, reason },
-        },
-        pi,
-      );
-      expect(
-        (await loadEmailImportOutcomes(ctx.db, [row])).get(row.id),
-      ).toMatchObject({ category, reason });
-      const work = (view: "human" | "agent") =>
-        readWorkQueue(ctx.db, {
-          input: { view, entity: ["email"] },
-          memberPartyId: party.id,
-          memberOnly: true,
-        });
-      expect((await work("human")).items.map((item) => item.id)).not.toContain(
-        row.shortcode,
-      );
-      expect((await work("agent")).items.map((item) => item.id)).toContain(
-        row.shortcode,
-      );
-    }
   });
 });

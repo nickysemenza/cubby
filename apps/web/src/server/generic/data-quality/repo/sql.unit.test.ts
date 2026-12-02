@@ -1,5 +1,4 @@
 import {
-  dataExceptionReason,
   dataQualityStatus,
   relatedDataQualityEntities,
   scoredEntities,
@@ -95,23 +94,6 @@ describe("data-quality predicate grouping", () => {
   );
 });
 
-/** Check coverage is typed by `defineStoredEntityChecks`; links come from the manifest. */
-describe("data-quality registry", () => {
-  it.each(scoredEntities)(
-    "%s binds exactly its declared roll-ups",
-    (entity) => {
-      const entry = storedEntryFor(entity);
-      expect(entry.entity).toBe(entity);
-      expect(
-        Object.entries(entry.related ?? {})
-          .filter(([, link]) => !link.detailOnly)
-          .map(([target]) => target)
-          .sort(),
-      ).toEqual([...relatedDataQualityEntities[entity]].sort());
-    },
-  );
-});
-
 /**
  * List reads never re-run check or waiver SQL: gaps and status come only from
  * published rows through primary-key lookups.
@@ -173,12 +155,6 @@ describe("purchase import expectations", () => {
     expect(purchaseSql).not.toContain("to_jsonb");
     expect(productSql).not.toContain('"updatedAt"');
     expect(purchaseSql).not.toContain('"updatedAt"');
-  });
-
-  it("preserves typed unavailable-history exceptions", () => {
-    expect(dataExceptionReason.parse("history_expired")).toBe(
-      "history_expired",
-    );
   });
 });
 

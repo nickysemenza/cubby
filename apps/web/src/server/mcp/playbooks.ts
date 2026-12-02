@@ -5,7 +5,7 @@ import {
 } from "~/server/generated/playbooks.gen";
 
 /** Above this size an unsectioned read returns the outline, not the text. */
-export const PLAYBOOK_READ_LIMIT = 40_000;
+const PLAYBOOK_READ_LIMIT = 40_000;
 
 const HEADING = /^(#{1,6})\s+(.+?)\s*#*\s*$/u;
 
@@ -31,7 +31,7 @@ function headings(lines: readonly string[]) {
 }
 
 /** One section by anchor slug or heading text, through its last subsection. */
-export function markdownSection(markdown: string, heading: string) {
+function markdownSection(markdown: string, heading: string) {
   const lines = markdown.split("\n");
   const all = headings(lines);
   const wanted = headingSlug(heading.replace(/^#/u, ""));

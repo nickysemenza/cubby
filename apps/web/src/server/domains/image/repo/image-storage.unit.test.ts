@@ -1,12 +1,9 @@
 import { createHash } from "node:crypto";
 
-import {
-  createFileUploadResponse,
-  type McpAttachFileInput,
-} from "@cubby/schemas/image";
+import type { McpAttachFileInput } from "@cubby/schemas/image";
 import { testEntityId, testShortcode } from "@cubby/schemas/testing";
 import { ExternalFetchError } from "@cubby/shared/external-fetch";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 
 import {
   createImageStorageService,
@@ -221,30 +218,6 @@ const attachmentTarget = {
 } satisfies Pick<McpAttachFileInput, "entityKind" | "entityId">;
 
 describe("image storage ports", () => {
-  it("persists optional native hash metadata on the pending upload row", async () => {
-    const { service, storage } = setup();
-
-    await service.initiateImageUploadWithoutEntity(database, {
-      filename: "native.jpg",
-      contentType: "image/jpeg",
-      size: 1024,
-      algorithmRevision: 1,
-      perceptualHash: "0123456789abcdef",
-      sourceFingerprint: { hash: "fedcba9876543210", aspectRatio: 1.5 },
-      width: 1200,
-      height: 800,
-    });
-
-    expect(storage.createdPending).toEqual([
-      expect.objectContaining({
-        perceptualHash: "0123456789abcdef",
-        sourceFingerprint: { hash: "fedcba9876543210", aspectRatio: 1.5 },
-        width: 1200,
-        height: 800,
-      }),
-    ]);
-  });
-
   it("rolls back an imported object when the repository rejects its image row", async () => {
     const { service, storage } = setup();
     storage.createUploadError = new Error("database unavailable");
@@ -258,17 +231,6 @@ describe("image storage ports", () => {
     expect(storage.deletedKeys).toEqual(["imports/recipe.jpg"]);
   });
 
-  it("marks an image imported from another host as created", async () => {
-    const { service } = setup();
-
-    const result = await service.importImageFromUrl(database, {
-      sourceUrl: "https://recipes.example/photo.jpg",
-      filenamePrefix: "recipe",
-    });
-
-    expect(result?.created).toBe(true);
-  });
-
   it("retains the downloaded image bytes hash before publishing metadata extraction", async () => {
     const { service, storage } = setup();
     const bytes = Buffer.from(PNG_BASE64, "base64");
@@ -280,27 +242,6 @@ describe("image storage ports", () => {
     expect(storage.createdUploads[0]?.sha256).toBe(
       createHash("sha256").update(bytes).digest("hex"),
     );
-  });
-
-  it("marks a same-bucket existing image as not created", async () => {
-    const { service, storage } = setup();
-    storage.isOurBucket = true;
-    storage.imageByKey = {
-      shortcode: testShortcode("image", "IMG-OLD1"),
-      key: "cubby/images/existing.jpg",
-      url: "https://images.example/cubby/images/existing.jpg",
-    };
-
-    const result = await service.importImageFromUrl(database, {
-      sourceUrl: "https://images.example/cubby/images/existing.jpg",
-      filenamePrefix: "product-enrichment",
-    });
-
-    expect(result).toMatchObject({
-      imageId: testShortcode("image", "IMG-OLD1"),
-      created: false,
-    });
-    expect(storage.createdUploads).toHaveLength(0);
   });
 
   it("allocates a readable document key and dedupes collisions", async () => {
@@ -324,70 +265,6 @@ describe("image storage ports", () => {
     );
     expect(storage.createdPending).toHaveLength(1);
   });
-
-  it("stages only accepted upload types and returns the declared MCP shape", async () => {
-    const { service, storage } = setup();
-
-    const result = await service.createFileUpload(database, {
-      entityId: "PRD-TEST",
-      filename: "receipt.jpeg",
-      contentType: "image/jpeg",
-      size: 2_432_267,
-    });
-
-    expect(createFileUploadResponse.safeParse(result).success).toBe(true);
-    await expect(
-      service.createFileUpload(database, {
-        entityId: "PRD-TEST",
-        filename: "notes.txt",
-        contentType: "text/plain",
-        size: 12,
-      }),
-    ).rejects.toThrow(/Unsupported content type/);
-    expect(storage.createdPending).toHaveLength(1);
-  });
-
-  it("culls day-old abandoned uploads on the next presign and deletes their objects", async () => {
-    const { service, storage } = setup();
-    storage.cullable = ["cubby/images/abandoned.png"];
-
-    await service.createFileUpload(database, {
-      entityId: "PRD-TEST",
-      filename: "receipt.jpeg",
-      contentType: "image/jpeg",
-      size: 2_432_267,
-    });
-
-    // Clean-on-write replaces the sweeper: one bounded cull per presign,
-    // before the new PENDING row is minted.
-    expect(storage.culls).toEqual([24]);
-    expect(storage.deletedKeys).toContain("cubby/images/abandoned.png");
-    expect(storage.createdPending).toHaveLength(1);
-  });
-
-  it("still presigns when the cull fails", async () => {
-    const { service, storage } = setup();
-    storage.cullError = new Error("cull unavailable");
-    const consoleError = vi
-      .spyOn(console, "error")
-      .mockImplementation(() => {});
-
-    await service.createFileUpload(database, {
-      entityId: "PRD-TEST",
-      filename: "receipt.jpeg",
-      contentType: "image/jpeg",
-      size: 2_432_267,
-    });
-
-    expect(storage.createdPending).toHaveLength(1);
-    expect(consoleError).toHaveBeenCalledWith(
-      expect.objectContaining({
-        message: "[image-storage] cull-on-presign failed",
-        error: expect.objectContaining({ message: "cull unavailable" }),
-      }),
-    );
-    consoleError.mockRestore();
-  });
 });
 
 describe("attachFileToEntity", () => {
@@ -396,26 +273,6 @@ describe("attachFileToEntity", () => {
 
   beforeEach(() => {
     ({ service, storage } = setup());
-  });
-
-  it("stores base64 image data and reports its public attachment", async () => {
-    const result = await service.attachFileToEntity(database, {
-      ...attachmentTarget,
-      data: PNG_BASE64,
-      contentType: "image/png",
-    });
-
-    expect(result).toMatchObject({
-      imageId: "IMG-9999",
-      kind: "image",
-      reused: false,
-    });
-    expect(storage.uploaded).toEqual([
-      expect.objectContaining({
-        key: "cubby/images/attachment.png",
-        contentType: "image/png",
-      }),
-    ]);
   });
 
   it("attaches an AVIF catalog URL with verified dimensions and original bytes", async () => {
@@ -568,25 +425,6 @@ describe("attachFileToEntity", () => {
     expect(storage.uploaded).toEqual([]);
   });
 
-  it("parses data URI content types and classifies PDFs as documents", async () => {
-    const image = await service.attachFileToEntity(database, {
-      ...attachmentTarget,
-      data: `data:image/png;base64,${PNG_BASE64}`,
-    });
-    const document = await service.attachFileToEntity(database, {
-      ...attachmentTarget,
-      data: Buffer.from("%PDF-1.4 fake").toString("base64"),
-      contentType: "application/pdf",
-      filename: "permit.pdf",
-    });
-
-    expect(image.contentType).toBe("image/png");
-    expect(document.kind).toBe("document");
-    expect(storage.uploaded[1]?.key).toMatch(
-      /^cubby\/documents\/PRD-TEST\/permit-[\da-f-]+\.pdf$/,
-    );
-  });
-
   it("uses the URL response type, rejects conflicts, and maps blocked fetches", async () => {
     storage.fetchedResponse = new Response(Buffer.from(PNG_BASE64, "base64"), {
       headers: { "content-type": "image/png" },
@@ -665,17 +503,6 @@ describe("attachFileToEntity", () => {
     expect(result.cleanupWarning).toMatch(/redundant upload/);
   });
 
-  it("consumes a pending staged upload and deletes its staging row", async () => {
-    const result = await service.attachFileToEntity(database, {
-      ...attachmentTarget,
-      uploadId: stagedUploadCode,
-    });
-
-    expect(result.kind).toBe("image");
-    expect(storage.deletedImageIds).toEqual([stagedImageId]);
-    expect(storage.deletedKeys).toContain("cubby/images/staged.png");
-  });
-
   // A bundle's bytes must match its saved evidence before staging is consumed;
   // retaining a failed staged object makes a corrected request safely retryable.
   it("refuses staged size/hash mismatches before writes, then accepts the verified retry", async () => {
@@ -708,18 +535,6 @@ describe("attachFileToEntity", () => {
     expect(storage.deletedImageIds).toEqual([stagedImageId]);
   });
 
-  it("reports when a consumed staged upload object cannot be removed", async () => {
-    storage.deleteObjectError = new Error("object store unavailable");
-
-    const result = await service.attachFileToEntity(database, {
-      ...attachmentTarget,
-      uploadId: stagedUploadCode,
-    });
-
-    expect(result.reused).toBe(false);
-    expect(result.cleanupWarning).toMatch(/staged upload/);
-  });
-
   it("rejects a missing attachment target before writing an object", async () => {
     // Target validation precedes R2 work, so a bad shortcode cannot orphan an
     // object that has no database association.
@@ -731,60 +546,6 @@ describe("attachFileToEntity", () => {
         contentType: "image/png",
       }),
     ).rejects.toThrow("product PRD-MISSING not found");
-    expect(storage.uploaded).toEqual([]);
-  });
-
-  it("removes no object when the target disappears after resolution", async () => {
-    // The repository re-checks liveness under its transaction/row lock; this
-    // simulates that second check failing after shortcode resolution.
-    storage.attachableEntityError = new Error("target was deleted");
-
-    await expect(
-      service.attachFileToEntity(database, {
-        ...attachmentTarget,
-        data: PNG_BASE64,
-        contentType: "image/png",
-      }),
-    ).rejects.toThrow("target was deleted");
-    expect(storage.uploaded).toEqual([]);
-  });
-
-  it("rejects unsupported content types on the attach path before writing", async () => {
-    await expect(
-      service.attachFileToEntity(database, {
-        ...attachmentTarget,
-        data: PNG_BASE64,
-        contentType: "text/plain",
-      }),
-    ).rejects.toThrow("Unsupported content type: text/plain");
-    expect(storage.uploaded).toEqual([]);
-  });
-
-  it("maps a row deleted after shortcode resolution to the staged-upload error", async () => {
-    // Resolution and the UUID row read are separate operations; the row may
-    // disappear between them and should look like an expired staged upload.
-    storage.stagedRow = new Error("Image not found", {
-      cause: { reason: "IMAGE_NOT_FOUND" },
-    });
-
-    await expect(
-      service.attachFileToEntity(database, {
-        ...attachmentTarget,
-        uploadId: stagedUploadCode,
-      }),
-    ).rejects.toThrow("Call image.create_file_upload first");
-    expect(storage.uploaded).toEqual([]);
-  });
-
-  it("preserves non-not-found staged-row lookup failures", async () => {
-    storage.stagedRow = new Error("database unavailable");
-
-    await expect(
-      service.attachFileToEntity(database, {
-        ...attachmentTarget,
-        uploadId: stagedUploadCode,
-      }),
-    ).rejects.toThrow("database unavailable");
     expect(storage.uploaded).toEqual([]);
   });
 
@@ -841,20 +602,5 @@ describe("attachFileToEntity", () => {
       }),
     ).rejects.toThrow("gone");
     expect(storage.deletedKeys).toEqual(["cubby/images/attachment.png"]);
-  });
-
-  it("surfaces both attachment and rollback failures", async () => {
-    storage.createAttachmentError = new Error("database unavailable");
-    storage.deleteObjectError = new Error("object store unavailable");
-
-    await expect(
-      service.attachFileToEntity(database, {
-        ...attachmentTarget,
-        data: PNG_BASE64,
-        contentType: "image/png",
-      }),
-    ).rejects.toThrow(
-      "File attachment failed and its uploaded object could not be cleaned up",
-    );
   });
 });

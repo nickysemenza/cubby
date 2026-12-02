@@ -45,7 +45,7 @@ import { liveAliasSqlText } from "~/server/lib/live-row";
 
 export type QuantityLedger = ProductQuantityLedgerOut;
 
-export const EMPTY_QUANTITY_LEDGER: QuantityLedger = {
+const EMPTY_QUANTITY_LEDGER: QuantityLedger = {
   acquiredUnits: 0,
   exitedUnits: 0,
   expectedQuantity: 0,
@@ -400,7 +400,7 @@ export const enrichProductRowsWithQuantityLedger = async <
   }));
 };
 
-export interface ProductPickerQuantity {
+interface ProductPickerQuantity {
   quantityLedger: QuantityLedger;
   onHand: ProductPickerOnHandOut;
 }
@@ -410,7 +410,7 @@ export interface ProductPickerQuantity {
  * product graph. It preserves the list/detail rules for live locations,
  * location-as-product ownership, and incompatible mixed inventory units.
  */
-export const loadProductPickerQuantities = async (
+const loadProductPickerQuantities = async (
   db: Database | DrizzleTransaction,
   ids: readonly ProductId[],
 ): Promise<Map<ProductId, ProductPickerQuantity>> => {

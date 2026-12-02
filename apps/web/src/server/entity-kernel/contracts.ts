@@ -290,16 +290,6 @@ export const entityMcpReadCommandSchema = z.union([
   entityMcpSearchCommandSchema,
 ]);
 
-export const entityMcpCommandSchema = z.union([
-  entityMcpReadCommandSchema,
-  entityMcpCreateCommandSchema,
-  entityMcpUpdateCommandSchema,
-  entityMcpDeleteCommandSchema,
-  entityMcpBulkUpdateCommandSchema,
-  entityMcpRelationCommandSchema,
-  entityMcpMergeCommandSchema,
-]);
-
 export type EntityQueryCommand = z.infer<typeof entityQueryCommandSchema>;
 export type EntityMutationCommand = z.infer<
   typeof entityBrowserMutationCommandSchema

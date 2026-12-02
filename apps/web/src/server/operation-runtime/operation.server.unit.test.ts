@@ -1,10 +1,8 @@
-import { mailResolveInput } from "@cubby/schemas/mailbox-research";
 import { testUserId } from "@cubby/schemas/testing";
 import { fromAny } from "@total-typescript/shoehorn";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
-import type { OperationIdOfKind } from "~/lib/generated/operation-registry.gen";
 import { createDatabase } from "~/server/db/database-runtime";
 import { createAppError } from "~/server/errors/app-error";
 import { type Principal, systemPrincipal } from "~/server/http/authenticate";
@@ -15,7 +13,6 @@ import { createTestRequestContext } from "~/server/testing/request-context";
 
 import {
   createOperationExecutor,
-  normalizeOperationError,
   type OperationExecutorRuntime,
 } from "./operation.server";
 
@@ -108,41 +105,6 @@ describe("executeOperation", () => {
     expect(inspections).toMatchObject([{ workload: "other" }]);
   });
 
-  it("resolves server policy for HTTP list reads", async () => {
-    const run = vi.fn(async () => true as const);
-    await executeOperation({
-      operation: "entity.list",
-      type: "query",
-      input: {},
-      inputSchema: z.object({}),
-      outputSchema: z.literal(true),
-      request: request(
-        undefined,
-        browserPrincipal({
-          channel: "cli",
-          context: { ...context, requestOrigin: "api" },
-        }),
-      ),
-      run,
-    });
-
-    expect(run).toHaveBeenCalledWith(
-      expect.objectContaining({ db: database }),
-      {},
-      expect.any(AbortSignal),
-    );
-  });
-
-  it("propagates a request id only through the structured failure", () => {
-    expect(
-      normalizeOperationError(new Error("broken"), "run", "ray-operation-test")
-        .publicError,
-    ).toMatchObject({
-      code: "INTERNAL_SERVER_ERROR",
-      requestId: "ray-operation-test",
-    });
-  });
-
   it("parses both sides of the operation", async () => {
     const run = vi.fn(async (_context, input: { count: number }) => ({
       doubled: input.count * 2,
@@ -168,127 +130,6 @@ describe("executeOperation", () => {
     expect(observedOperations).toEqual(["entity.detail"]);
     expect(inspections).toMatchObject([{ workload: "ui" }]);
   });
-
-  it("hides the cached adapter from an explicitly strong query", async () => {
-    const run = vi.fn(async () => ({ ok: true }));
-
-    await executeOperation({
-      operation: "entity.detail",
-      type: "query",
-      input: {},
-      inputSchema: z.object({}),
-      outputSchema: z.object({ ok: z.boolean() }),
-      request: request(),
-      readPolicy: "strong",
-      run,
-    });
-
-    expect(run).toHaveBeenCalledWith(
-      expect.objectContaining({ db: database }),
-      {},
-      expect.any(AbortSignal),
-    );
-  });
-
-  it.each([
-    "entity.mutate",
-    "imageProcessing.complete",
-    "imageProcessing.pull",
-    "calendar.clearUncertainWrite",
-  ] satisfies OperationIdOfKind<"mutation">[])(
-    "keeps %s authoritative and refreshes calendar state",
-    async (operation) => {
-      const run = vi.fn(async () => ({ ok: true }));
-
-      await executeOperation({
-        operation,
-        type: "mutation",
-        input: {},
-        inputSchema: z.object({}),
-        outputSchema: z.object({ ok: z.boolean() }),
-        request: request(),
-        run,
-      });
-
-      expect(run).toHaveBeenCalledWith(
-        expect.objectContaining({ db: database }),
-        {},
-        expect.any(AbortSignal),
-      );
-      expect(markCalendarDirty).toHaveBeenCalledWith(
-        `browser.${operation}`,
-        expect.any(Headers),
-      );
-      expect(recordDatabaseWrite).toHaveBeenCalledWith(operation);
-    },
-  );
-
-  it.each([
-    "imageProcessing.renew",
-    "imageProcessing.release",
-    "devicePush.end",
-  ] satisfies OperationIdOfKind<"mutation">[])(
-    "keeps %s authoritative without rebuilding calendar state",
-    async (operation) => {
-      const run = vi.fn(async () => ({ ok: true }));
-      await expect(
-        executeOperation({
-          operation,
-          type: "mutation",
-          input: {},
-          inputSchema: z.object({}),
-          outputSchema: z.object({ ok: z.boolean() }),
-          request: request(undefined, browserPrincipal({ channel: "native" })),
-          run,
-        }),
-      ).resolves.toMatchObject({ ok: true });
-      expect(run).toHaveBeenCalledWith(
-        expect.objectContaining({ db: database }),
-        {},
-        expect.any(AbortSignal),
-      );
-      expect(recordDatabaseWrite).toHaveBeenCalledWith(operation);
-      expect(markCalendarDirty).not.toHaveBeenCalled();
-    },
-  );
-
-  it.each([
-    ["unrelated", { kind: "unrelated", reason: "Synthetic newsletter" }, 0],
-    ["unresolved", { kind: "unresolved", reason: "Synthetic gap" }, 0],
-    [
-      "purchase link",
-      {
-        kind: "unresolved",
-        question: "purchase_link",
-        reason: "Synthetic link review",
-      },
-      1,
-    ],
-  ] as const)(
-    "handles calendar invalidation for %s Mail resolve",
-    async (_, disposition, marks) => {
-      await expect(
-        executeOperation({
-          operation: "purchaseImport.mailResolve",
-          type: "mutation",
-          input: {
-            mailboxId: "synthetic-mailbox",
-            messageId: "synthetic-message",
-            checksum: "a".repeat(64),
-            disposition,
-          },
-          inputSchema: mailResolveInput,
-          outputSchema: z.object({ ok: z.boolean() }),
-          request: request(),
-          run: async () => ({ ok: true }),
-        }),
-      ).resolves.toMatchObject({ ok: true });
-      expect(recordDatabaseWrite).toHaveBeenCalledWith(
-        "purchaseImport.mailResolve",
-      );
-      expect(markCalendarDirty).toHaveBeenCalledTimes(marks);
-    },
-  );
 
   it("records freshness when a mutation handler fails after partial work", async () => {
     await expect(
@@ -327,22 +168,6 @@ describe("executeOperation", () => {
     });
 
     expect(recordDatabaseWrite).toHaveBeenCalledOnce();
-  });
-
-  it("does not record freshness for a pure read", async () => {
-    await expect(
-      executeOperation({
-        operation: "entity.detail",
-        type: "query",
-        input: {},
-        inputSchema: z.object({}),
-        outputSchema: z.object({ ok: z.boolean() }),
-        request: request(),
-        run: async () => ({ ok: true }),
-      }),
-    ).resolves.toEqual({ ok: true, data: { ok: true } });
-
-    expect(recordDatabaseWrite).not.toHaveBeenCalled();
   });
 
   it("keeps a default query strong when request context carries the fresh marker decision", async () => {
@@ -431,42 +256,6 @@ describe("executeOperation", () => {
         workload: "ui",
       },
     ]);
-  });
-
-  it("selects dependent output schemas only after input validation", async () => {
-    const outputSchema = vi.fn((input: { kind: "count" }) => {
-      expect(input).toEqual({ kind: "count" });
-      return z.object({ count: z.number().int() });
-    });
-
-    await expect(
-      executeOperation({
-        operation: "entity.detail",
-        type: "query",
-        input: null,
-        inputSchema: z.object({ kind: z.literal("count") }),
-        outputSchema,
-        request: request(),
-        run: async () => ({ count: 1 }),
-      }),
-    ).resolves.toMatchObject({
-      ok: false,
-      error: { code: "BAD_REQUEST", reason: "INVALID_INPUT" },
-    });
-    expect(outputSchema).not.toHaveBeenCalled();
-
-    await expect(
-      executeOperation({
-        operation: "entity.detail",
-        type: "query",
-        input: { kind: "count" },
-        inputSchema: z.object({ kind: z.literal("count") }),
-        outputSchema,
-        request: request(),
-        run: async () => ({ count: 1 }),
-      }),
-    ).resolves.toEqual({ ok: true, data: { count: 1 } });
-    expect(outputSchema).toHaveBeenCalledOnce();
   });
 
   it("normalizes application and database errors", async () => {

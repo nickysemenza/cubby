@@ -13,10 +13,10 @@ import { useHydrated } from "~/ui/hooks/use-hydrated";
 import { Section } from "~/ui/layout/section";
 import { CurrencyValue } from "~/ui/values/currency-value";
 
-import { getHomeAsOfWindow, type HomeAsOfWindow } from "./home-as-of-window";
+import type { HomeAsOfWindow } from "./home-as-of-window";
 import { HomeLedgerLine, HomeList, HomeRowsLoading } from "./home-list";
 
-export function fillRecordedSpendMonths(
+function fillRecordedSpendMonths(
   monthly: ExpenseMonthlyAggregate[],
   months: string[],
 ): ExpenseMonthlyAggregate[] {
@@ -34,12 +34,7 @@ export function fillRecordedSpendMonths(
   );
 }
 
-/** Backwards-compatible projection used by the focused home-signal checks. */
-export function getRecordedSpendWindow(now: Date) {
-  return getHomeAsOfWindow(now).spend;
-}
-
-export function describeRecordedSpendChange(
+function describeRecordedSpendChange(
   current: ExpenseMonthlyAggregate | undefined,
   previous: ExpenseMonthlyAggregate | undefined,
 ) {

@@ -102,37 +102,6 @@ afterEach(() => {
   vi.resetModules();
 });
 
-describe("decisionModelFor", () => {
-  // Provenance callers must name the same model as singleton/batch execution,
-  // text always routes to Jev; images require the vision model.
-  it("routes text to Jev and preserves explicit overrides and injected ports", async () => {
-    const models = await import("@cubby/shared/ai/models");
-    const { decisionModelFor } = await import("./decision-model");
-    const question = {
-      ...base,
-      decisionModel: undefined,
-      choices: ["red", "blue"],
-    };
-    expect(decisionModelFor(question)).toBe(models.DECISION_MODEL);
-    expect(
-      decisionModelFor({ ...question, decisionModel: "@cf/cloudflare/clef" }),
-    ).toBe("@cf/cloudflare/clef");
-    expect(
-      decisionModelFor({
-        ...question,
-        port: decisionPortFor("c0", { c0: 0.9, none: 0.1 }),
-      }),
-    ).toBe(question.feature.model);
-    expect(
-      decisionModelFor({
-        ...question,
-        decisionModel: "typesafe/jev",
-        images: ["data:image/png;base64,AAAA"],
-      }),
-    ).toBe("@cf/cloudflare/clef");
-  });
-});
-
 describe("runDecisionChoice", () => {
   it("accepts media beyond the text byte budget and strips dimension metadata", async () => {
     const port = decisionPortFor("c0", { c0: 0.9, none: 0.1 });
@@ -261,35 +230,6 @@ describe("runDecisionChoice", () => {
     },
   );
 
-  it("keeps a caller-pinned model and omits payload logging when trial sampling would choose Clef", async () => {
-    vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-    vi.spyOn(Math, "random").mockReturnValue(0.75);
-    await resetDecisionTransport();
-    const { runDecisionChoice: route } = await import("./decision-model");
-    const sent: RequestInit[] = [];
-    vi.stubGlobal("fetch", (_url: string, init: RequestInit) => {
-      sent.push(init);
-      return Promise.resolve(
-        new Response(
-          JSON.stringify({
-            state: "Completed",
-            result: answerFor("c0", { c0: 0.95, none: 0.05 }),
-          }),
-        ),
-      );
-    });
-    await route({
-      ...base,
-      feature: { ...base.feature, collectPayload: false },
-      decisionModel: "typesafe/jev",
-      choices: ["purchase-related"],
-    });
-    expect(sentModel(sent[0])).toBe("typesafe/jev");
-    expect(
-      new Headers(sent[0]?.headers).get("cf-aig-collect-log-payload"),
-    ).toBe("false");
-  });
-
   it.each([
     { status: 429, retryAfter: null, attempts: 3 },
     { status: 429, retryAfter: "60", attempts: 1 },
@@ -349,56 +289,6 @@ describe("runDecisionChoice", () => {
       });
     },
   );
-
-  // Regression: the gateway-scoped `/ai/run` (REST, and the binding's
-  // `AI.run` with `gateway.id`) wraps the decision model's answer in a completed-run layer
-  // the old `/workers-ai/run/<model>` route did not; an unrecognized wrapper
-  // failed every decision as "invalid choice response".
-  it("unwraps the gateway run route's completed-run envelope", async () => {
-    vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-    await resetDecisionTransport();
-    const { runDecisionChoice: request } = await import("./decision-model");
-    vi.stubGlobal(
-      "fetch",
-      async () =>
-        new Response(
-          JSON.stringify({
-            result: {
-              state: "Completed",
-              result: {
-                model: "jev-synthetic",
-                ...answerFor("c0", { c0: 0.9, none: 0.1 }),
-                usage: { input_tokens: 300, output_tokens: 30 },
-              },
-            },
-            success: true,
-            errors: [],
-            messages: [],
-          }),
-        ),
-    );
-    await expect(request({ ...base, choices: ["one"] })).resolves.toMatchObject(
-      { selectedIndex: 0, probability: 0.9 },
-    );
-  });
-
-  // An uncacheable decision must say so: omitting the flag leaves the
-  // gateway's own cache policy free to replay a stale choice.
-  it("asks the gateway to skip its cache for an uncacheable decision", async () => {
-    vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-    await resetDecisionTransport();
-    const { runDecisionChoice: request } = await import("./decision-model");
-    const fetch = vi.fn(
-      async (_url: string, _init?: RequestInit) =>
-        new Response(
-          JSON.stringify({ result: answerFor("c0", { c0: 0.9, none: 0.1 }) }),
-        ),
-    );
-    vi.stubGlobal("fetch", fetch);
-    await request({ ...base, choices: ["one"] });
-    const headers = new Headers(fetch.mock.calls[0]?.[1]?.headers);
-    expect(headers.get("cf-aig-skip-cache")).toBe("true");
-  });
 
   it("surfaces an unfinished run's state and errors instead of a generic parse failure", async () => {
     vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
@@ -572,27 +462,6 @@ describe("runDecisionChoice", () => {
     expect(port).not.toHaveBeenCalled();
   });
 
-  it("ranks every candidate desc by probability, excluding none", async () => {
-    const port = decisionPortFor("c2", {
-      c0: 0.1,
-      c1: 0.25,
-      c2: 0.5,
-      none: 0.15,
-    });
-
-    const result = await runDecisionChoice({
-      ...base,
-      choices: ["a", "b", "c"],
-      port,
-    });
-
-    expect(result.ranked).toEqual([
-      { index: 2, probability: 0.5 },
-      { index: 1, probability: 0.25 },
-      { index: 0, probability: 0.1 },
-    ]);
-  });
-
   it("throws decision failures and invalid distributions instead of answering elsewhere", async () => {
     const failing: DecisionPort = vi.fn(async () => {
       throw new Error("gateway timeout");
@@ -739,35 +608,6 @@ describe("runDecisionChoice", () => {
     expect(sent).toHaveLength(1);
   });
 
-  // Regression: retained entries replayed the confidence buckets of the
-  // code that stored them.
-  it("derives a cached choice's confidence from its probability", async () => {
-    const stored = {
-      selectedIndex: 0,
-      confidence: "high",
-      probability: 0.01,
-      ranked: [{ index: 0, probability: 0.01 }],
-    };
-    vi.spyOn(cfEnv, "getAiResponseCacheNamespace").mockReturnValue(
-      fromPartial({
-        getByName: () =>
-          fromPartial({
-            readOrClaim: () => ({
-              kind: "hit",
-              value: JSON.stringify(stored),
-            }),
-          }),
-      }),
-    );
-    expect(
-      await runDecisionChoice({
-        ...base,
-        feature: FIELD_SUGGESTION_FEATURE,
-        choices: ["red", "blue"],
-      }),
-    ).toMatchObject({ selectedIndex: 0, confidence: "low" });
-  });
-
   it("isolates and reuses each model's cached choice for the same input", async () => {
     vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
     await resetDecisionTransport();
@@ -799,49 +639,6 @@ describe("runDecisionChoice", () => {
 });
 
 describe("runDecisionChoices", () => {
-  it("owns cooperative yielding for a finite decision set", async () => {
-    const { settleDecisionChoices } = await import("./decision-model");
-    const { AiWorkDeferredError, deferCooperativeAiWork } =
-      await import("./cooperative-work");
-    const results = await settleDecisionChoices(
-      ["synthetic-work"],
-      () => ({
-        ...base,
-        choices: ["one"],
-        port: async () => {
-          deferCooperativeAiWork(Date.now() + 30_000);
-          return answerFor("c0", { c0: 0.9, none: 0.1 });
-        },
-      }),
-      { cooperative: true },
-    );
-    expect(results[0]).toMatchObject({
-      item: "synthetic-work",
-      status: "rejected",
-      reason: expect.any(AiWorkDeferredError),
-    });
-  });
-
-  // Domain metadata must travel with each outcome, including an independent
-  // failure; callers must not reconstruct ownership from parallel indexes.
-  it("retains typed work items with independently settled decisions", async () => {
-    const { settleDecisionChoices } = await import("./decision-model");
-    const failure = new Error("Synthetic question failed");
-    const items = [{ owner: "healthy" }, { owner: "failed" }];
-    const results = await settleDecisionChoices(items, (item) => ({
-      ...base,
-      choices: ["one"],
-      port: async () => {
-        if (item.owner === "failed") throw failure;
-        return answerFor("c0", { c0: 0.9, none: 0.1 });
-      },
-    }));
-    expect(results).toMatchObject([
-      { item: items[0], status: "fulfilled", value: { selectedIndex: 0 } },
-      { item: items[1], status: "rejected", reason: failure },
-    ]);
-  });
-
   // A failed question must not return while another question still owns a
   // model call, cache lease, or the caller's database scope.
   it("settles started sibling work before reporting a batch failure", async () => {

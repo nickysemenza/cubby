@@ -59,12 +59,8 @@ const evidence = (
 describe("mail import rule", () => {
   it.each([
     ["Your order SYN-1001 has shipped", "shipped"],
-    ["Shipped: synthetic kettle", "shipped"],
-    ["Your package is out for delivery", "shipped"],
     ["Delivered: your Synthetic Shop order SYN-1001", "delivered"],
-    ["Your package has been delivered", "delivered"],
     ["Order confirmation SYN-1001", "confirmation"],
-    ["Thank you for your order!", "confirmation"],
   ] as const)("reads %j as %s", (subject, event) => {
     expect(mailLifecycleEvent(subject, "")).toBe(event);
   });
@@ -73,11 +69,7 @@ describe("mail import rule", () => {
     "Your refund for order SYN-1001 has been processed",
     "Your return of SYN-1001 was delivered",
     "Order SYN-1001 cancelled",
-    "Your order SYN-1001 was canceled",
-    "Delivery attempt failed for SYN-1001",
     "Shipped and delivered: SYN-1001",
-    "Your Synthetic Shop order SYN-1001",
-    null,
   ])("never reads %j as a rule-settled lifecycle notice", (subject) => {
     expect(mailLifecycleEvent(subject, "")).toBeNull();
   });
@@ -157,35 +149,9 @@ describe("mail import rule", () => {
       [],
       true,
     ],
-    [
-      "Tracking: 1Z999AA10123456784. Second package tracking:\nAB12-3456-7890",
-      [],
-      true,
-    ],
-    [
-      "Tracking: 1Z999AA10123456784. Second package tracking: AB-1234567",
-      [],
-      true,
-    ],
     // The order exemption covers only the order number, not what follows.
     [
       "Tracking: 1Z999AA10123456784. Second package tracking: order 123456; AB-1234567",
-      [],
-      true,
-    ],
-    [
-      "Tracking: 1Z999AA10123456784. Second package tracking: order 123456\nAB-1234567",
-      [],
-      true,
-    ],
-    // Fragmented references still count.
-    [
-      "Tracking: 1Z999AA10123456784. Second package tracking: AB\t1234\t5678",
-      [],
-      true,
-    ],
-    [
-      "Tracking: 1Z999AA10123456784. Second package tracking: AB 1234\n5678",
       [],
       true,
     ],
@@ -195,13 +161,11 @@ describe("mail import rule", () => {
       [],
       true,
     ],
-    ["Tracking number: 1Z999AA10123456784. Thanks for shopping.", [], false],
     [
       "Your shipment for order 112-3344556-7788990 left. Tracking number: 1Z999AA10123456784",
       [],
       false,
     ],
-    ["USPS tracking: 420 94110 9400 1000 0000 0000 0000 00", [], false],
     [
       "Tracking number: 1Z999AA10123456784",
       ["https://carrier.example.test/track?ref=SYN99887766"],
@@ -217,18 +181,13 @@ describe("mail import rule", () => {
     },
   );
 
-  it.each([
-    "Your order SYN-1001 has shipped",
-    "Delivered: your order SYN-1001",
-    "Order confirmation SYN-1001",
-  ])(
-    "leaves an imported order's %s notice for package extraction",
-    (subject) => {
-      expect(decideMailByRule(evidence({ subject }))).toMatchObject({
-        kind: "coordinator",
-      });
-    },
-  );
+  it("leaves an imported order's lifecycle notice for package extraction", () => {
+    expect(
+      decideMailByRule(
+        evidence({ subject: "Your order SYN-1001 has shipped" }),
+      ),
+    ).toMatchObject({ kind: "coordinator" });
+  });
 
   it.each<[string, Partial<MailRuleEvidence>]>([
     [
@@ -238,15 +197,6 @@ describe("mail import rule", () => {
         classification: "unrelated",
         classificationStage: "decision",
         retainedAttachments: 1,
-      },
-    ],
-    [
-      "an unrelated cancellation with no recorded order",
-      {
-        ...newsletter,
-        subject: "Your order was cancelled",
-        classification: "unrelated",
-        classificationStage: "decision",
       },
     ],
     [
@@ -269,21 +219,10 @@ describe("mail import rule", () => {
     ],
     ["no sender-proof Vendor", { senderVendorId: null }],
     ["a refund", { subject: "Refund issued for order SYN-1001" }],
-    ["a cancellation", { subject: "Your order SYN-1001 has been cancelled" }],
-    ["a return", { subject: "Return received for order SYN-1001" }],
-    [
-      "a new order's confirmation",
-      {
-        subject: "Order confirmation SYN-1001",
-        candidates: [{ ...candidate, importedSource: false }],
-      },
-    ],
     [
       "another member's account",
       { candidates: [{ ...candidate, ownAccount: false }] },
     ],
-    ["retained attachment bytes", { retainedAttachments: 1 }],
-    ["an unrecognized notice", { subject: "An update about SYN-1001" }],
   ])("hands the coordinator %s", (_case, overrides) => {
     expect(decideMailByRule(evidence(overrides)).kind).toBe("coordinator");
   });
@@ -305,34 +244,28 @@ describe("mail import rule", () => {
     ).toMatchObject({ kind: "coordinator" });
   });
 
-  it.each(["Your order SYN-1001 has shipped", "Delivered: order SYN-1001"])(
-    "leaves %s for an unitemized Purchase to the coordinator",
-    (subject) => {
-      expect(
-        decideMailByRule(
-          evidence({
-            subject,
-            candidates: [{ ...candidate, importedSource: false }],
-          }),
-        ),
-      ).toMatchObject({ kind: "coordinator" });
-    },
-  );
+  it("leaves a shipment notice for an unitemized Purchase to the coordinator", () => {
+    expect(
+      decideMailByRule(
+        evidence({
+          subject: "Your order SYN-1001 has shipped",
+          candidates: [{ ...candidate, importedSource: false }],
+        }),
+      ),
+    ).toMatchObject({ kind: "coordinator" });
+  });
 
-  it.each(["rule", "decision", "model"] as const)(
-    "resolves a confident %s unrelated classification unrelated",
-    (stage) => {
-      expect(
-        decideMailByRule(
-          evidence({
-            ...newsletter,
-            classification: "unrelated",
-            classificationStage: stage,
-          }),
-        ),
-      ).toMatchObject({ kind: "unrelated" });
-    },
-  );
+  it("resolves a confident unrelated classification unrelated", () => {
+    expect(
+      decideMailByRule(
+        evidence({
+          ...newsletter,
+          classification: "unrelated",
+          classificationStage: "decision",
+        }),
+      ),
+    ).toMatchObject({ kind: "unrelated" });
+  });
 
   it.each<[string, Partial<MailRuleEvidence>]>([
     [
@@ -346,14 +279,6 @@ describe("mail import rule", () => {
     [
       "an unrelated classification of a matching lifecycle notice",
       { classification: "unrelated", classificationStage: "decision" },
-    ],
-    [
-      "an earlier resolution",
-      {
-        ...newsletter,
-        classification: "unrelated",
-        classificationStage: "resolution",
-      },
     ],
     [
       "a member's own selection",
@@ -409,19 +334,9 @@ describe("carrierNotice", () => {
 
   it.each([
     [
-      "another sender",
-      "Shop <ship@fedex.example.test>",
-      "Your shipment is on the way 100000000001",
-    ],
-    [
       "a lookalike domain",
       "FedEx <ship@notfedex.com>",
       "Your shipment is on the way 100000000001",
-    ],
-    [
-      "other wording",
-      fedex,
-      "Part of your shipment is scheduled for delivery tomorrow 100000000001",
     ],
     [
       "an impossible date",

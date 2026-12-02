@@ -8,7 +8,6 @@ import {
   prepareSearchDocuments,
   publishPreparedSearchDocuments,
 } from "~/server/generic/search/repo/search-document";
-import { drainDerivedRefreshFrontier } from "~/server/testing/background-queue";
 import {
   enqueueEmbeddingRefs,
   type EmbeddingRefreshPort,
@@ -89,9 +88,4 @@ export async function embedFixtures(
       return uniqueRefs;
   }
   throw new Error("Synthetic embedding drain did not settle its work items");
-}
-
-/** Search projection publication admits embedding items from the derived drain. */
-export async function settleEmbeddingProjectionJobs(db: Database) {
-  await drainDerivedRefreshFrontier(db);
 }

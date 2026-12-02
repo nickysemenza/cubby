@@ -10,7 +10,7 @@ import { formatCount } from "~/lib/number-format";
 
 const localCountKeys = dashboardLocalCounts.keyof();
 
-export function navigationCount(
+function navigationCount(
   counts: Partial<DashboardCountsOut> | undefined,
   entity: BrowserRoutedEntity | undefined,
 ): number | undefined {

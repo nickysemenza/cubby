@@ -31,7 +31,6 @@ export {
 } from "./generated/data-quality-checks.gen";
 export { qualityStatusOf, type QualityTerm } from "./data-quality-score";
 export {
-  dataExceptionReason,
   dataExceptionReasonLabel,
   dataQuality,
   dataQualityException,

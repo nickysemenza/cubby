@@ -51,7 +51,7 @@ const splitList = (value: string | undefined): string[] =>
 const joinList = (values: ReadonlySet<string>): string | undefined =>
   values.size > 0 ? [...values].join(",") : undefined;
 
-export type DateRangeBounds = {
+type DateRangeBounds = {
   /** Inclusive `YYYY-MM-DD` bounds — compare plain-date strings lexicographically. */
   from: string;
   to: string;
@@ -66,7 +66,7 @@ export const DATE_RANGE_PRESETS = [
 /** Resolve a dateRange filter key to inclusive plain-date bounds. `today` is
  * injectable so this stays pure/testable — callers pass the real `new
  * Date()` at the call site; there is no module-level "now" constant. */
-export function dateRangeBounds(
+function dateRangeBounds(
   key: string,
   today = new Date(),
 ): DateRangeBounds | null {

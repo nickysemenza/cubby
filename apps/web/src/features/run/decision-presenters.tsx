@@ -324,7 +324,7 @@ const BLOCKER_EXPLANATION = {
   cash_leg_missing: "The cash side has not been recorded.",
 } satisfies Record<TransferPairBlocker, string>;
 
-export function decisionExplanation(row: RunDecision): string {
+function decisionExplanation(row: RunDecision): string {
   if (row.status === "applied")
     return "Recorded as a transfer. This recommendation has already been applied; no further apply is needed.";
   const facet = transferFacet(row);

@@ -48,17 +48,6 @@ export function labeledFieldProvenance(
   };
 }
 
-/** Name a Cubby entity source that has no executable owning-record relation. */
-export function entityFieldProvenance(
-  entity: Entity,
-  kind: "derived" | "reference" = "derived",
-): EntityFieldProvenance {
-  return {
-    kind,
-    sources: [{ entity, label: null, relation: null }],
-  };
-}
-
 /** Direct references keep their own links and pickers; only relationship-backed
  * projections and managed inputs open the generic related-record workbench. */
 export function isInspectableFieldProvenance(

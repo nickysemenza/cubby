@@ -29,7 +29,7 @@ export interface UsdaLookupPort {
  * empties dropped, deduped case-insensitively; the head noun is dropped
  * outright when it is 2 characters or shorter (too short to search on).
  */
-export function usdaQueryVariants(name: string): string[] {
+function usdaQueryVariants(name: string): string[] {
   const parsedName = wasm.parse_ingredient(name).name;
   const { segments } = wasm.decompose_ingredient(name);
   const nameText = segments

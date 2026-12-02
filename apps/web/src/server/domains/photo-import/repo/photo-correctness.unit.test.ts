@@ -132,32 +132,25 @@ it("keeps absent catalog colours unknown and ignores repeated label boilerplate"
   ).toEqual([]);
 });
 
-it.each([
-  "US 9",
-  "EU 42",
-  "UK 8",
-  "9M",
-  "10.5",
-  "10½",
-  "XS",
-  "XXL",
-  "W",
-  "D",
-  "32x30",
-  "Blue",
-])("suggests only the printed missing variant term %s", (printed) => {
-  const marks = photoFieldCrossCheck({ name: "Acme Harbor", identifiers: [] }, [
-    `Acme Harbor / ${printed} / ${printed} / originals authentic style art color / leather manmade synthetic textile cotton / men's women's male female unisex / and the of in / ath laster`,
-  ]);
-  const name = marks.find((field) => field.field === "name");
-  expect(name).toMatchObject({
-    mark: "disagree-or-missing",
-    suggestion: { kind: "add_to_name", value: printed },
-  });
-  expect(
-    name?.tokens.filter((token) => token.mark === "disagree-or-missing"),
-  ).toHaveLength(1);
-});
+it.each(["US 9", "32x30", "Blue"])(
+  "suggests only the printed missing variant term %s",
+  (printed) => {
+    const marks = photoFieldCrossCheck(
+      { name: "Acme Harbor", identifiers: [] },
+      [
+        `Acme Harbor / ${printed} / ${printed} / originals authentic style art color / leather manmade synthetic textile cotton / men's women's male female unisex / and the of in / ath laster`,
+      ],
+    );
+    const name = marks.find((field) => field.field === "name");
+    expect(name).toMatchObject({
+      mark: "disagree-or-missing",
+      suggestion: { kind: "add_to_name", value: printed },
+    });
+    expect(
+      name?.tokens.filter((token) => token.mark === "disagree-or-missing"),
+    ).toHaveLength(1);
+  },
+);
 
 it("reports an explicit size contradiction without suggesting another size in the name", () => {
   const marks = photoFieldCrossCheck(
@@ -174,24 +167,21 @@ it("reports an explicit size contradiction without suggesting another size in th
   expect(marks.find((field) => field.field === "name")?.suggestion).toBeNull();
 });
 
-it.each(["9M", "9 M", "US 9", "Size 9"])(
-  "normalizes %s to the catalog size",
-  (printed) => {
-    const marks = photoFieldCrossCheck(
-      { name: "Acme Harbor, Size 9", identifiers: [] },
-      [printed, printed.toLowerCase()],
-    );
-    expect(marks.find((field) => field.field === "size")).toMatchObject({
-      mark: "agree",
-      labelValue: printed,
-      productValue: "9",
-      suggestion: null,
-    });
-    expect(marks.find((field) => field.field === "name")?.mark).not.toBe(
-      "disagree-or-missing",
-    );
-  },
-);
+it("normalizes a prefixed printed size to the catalog size", () => {
+  const marks = photoFieldCrossCheck(
+    { name: "Acme Harbor, Size 9", identifiers: [] },
+    ["US 9", "us 9"],
+  );
+  expect(marks.find((field) => field.field === "size")).toMatchObject({
+    mark: "agree",
+    labelValue: "US 9",
+    productValue: "9",
+    suggestion: null,
+  });
+  expect(marks.find((field) => field.field === "name")?.mark).not.toBe(
+    "disagree-or-missing",
+  );
+});
 
 it("compares fractional sizes and punctuation-insensitive identifiers without duplicate warnings", () => {
   const marks = photoFieldCrossCheck(

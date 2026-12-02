@@ -40,7 +40,7 @@ type ChargeContextQuery = ReturnType<
   typeof expenseOperations.chargeContext.queryOptions
 >;
 
-export interface ExpensePurchaseOperations {
+interface ExpensePurchaseOperations {
   chargeContext: (expenseId: ExpenseOut["id"]) => ChargeContextQuery;
 }
 

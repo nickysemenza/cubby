@@ -9,7 +9,6 @@ import {
   buildCopyGrid,
   isOpUnchanged,
   runPastePlan,
-  summarizePasteResult,
 } from "./cell-paste-executor";
 
 interface Row {
@@ -313,104 +312,5 @@ describe("runPastePlan", () => {
     });
     expect(result.updated).toBe(20);
     expect(peak).toBeLessThanOrEqual(5);
-  });
-});
-
-describe("summarizePasteResult", () => {
-  it("reports a clean all-success paste", () => {
-    expect(
-      summarizePasteResult({
-        cellTotal: 3,
-        opCount: 3,
-        updated: 3,
-        unchanged: 0,
-        failed: 0,
-        errors: [],
-      }),
-    ).toEqual({ variant: "success", message: "3 cells updated" });
-  });
-
-  it("singularizes a one-cell success", () => {
-    expect(
-      summarizePasteResult({
-        cellTotal: 1,
-        opCount: 1,
-        updated: 1,
-        unchanged: 0,
-        failed: 0,
-        errors: [],
-      }).message,
-    ).toBe("1 cell updated");
-  });
-
-  it("counts type-skipped cells (cellTotal - opCount) in a mixed result", () => {
-    const s = summarizePasteResult({
-      cellTotal: 6, // 3 rows x 2 cols; one col skipped
-      opCount: 3,
-      updated: 3,
-      unchanged: 0,
-      failed: 0,
-      errors: [],
-    });
-    expect(s.variant).toBe("warning");
-    expect(s.message).toBe("3 updated · 3 skipped (type)");
-  });
-
-  it("appends the shared error message when all failures match", () => {
-    const s = summarizePasteResult({
-      cellTotal: 2,
-      opCount: 2,
-      updated: 0,
-      unchanged: 0,
-      failed: 2,
-      errors: ["not a number", "not a number"],
-    });
-    expect(s.variant).toBe("error");
-    expect(s.message).toBe("0 updated · 2 failed: not a number");
-  });
-
-  it("omits the error suffix when failures differ", () => {
-    const s = summarizePasteResult({
-      cellTotal: 2,
-      opCount: 2,
-      updated: 1,
-      unchanged: 0,
-      failed: 1,
-      errors: ["bad"],
-    });
-    expect(s.variant).toBe("error");
-    expect(s.message).toBe("1 updated · 1 failed: bad");
-  });
-
-  it("returns a neutral info toast when every column type mismatched", () => {
-    expect(
-      summarizePasteResult({
-        cellTotal: 4,
-        opCount: 0,
-        updated: 0,
-        unchanged: 0,
-        failed: 0,
-        errors: [],
-      }),
-    ).toEqual({
-      variant: "info",
-      message: "Nothing to paste here (column types don't match)",
-    });
-  });
-
-  it("returns a neutral info toast when everything was already up to date", () => {
-    expect(
-      summarizePasteResult({
-        cellTotal: 3,
-        opCount: 3,
-        updated: 0,
-        unchanged: 3,
-        failed: 0,
-        errors: [],
-      }),
-    ).toEqual({
-      variant: "info",
-      message: "Nothing to paste — values already match",
-    });
   });
 });

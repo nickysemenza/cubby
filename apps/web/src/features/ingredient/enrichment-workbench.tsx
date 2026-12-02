@@ -107,7 +107,7 @@ const ENRICHMENT_TABLE_STATE = {
 // where every other merge affordance uses `Merge`.
 const { icon: MergeIcon, label: mergeLabel } = verbDef("merge");
 
-export function canMarkAllSelectedNoUsda(
+function canMarkAllSelectedNoUsda(
   rows: readonly { hasProduct: boolean; hasUsdaLink: boolean }[],
 ): boolean {
   return (
@@ -203,19 +203,6 @@ function WorkbenchFilterToolbar({
       />
     </Row>
   );
-}
-
-/** Keep query recovery and the successful empty state mutually exclusive. */
-export function shouldShowEnrichmentEmptyState({
-  isLoading,
-  hasError,
-  rowCount,
-}: {
-  isLoading: boolean;
-  hasError: boolean;
-  rowCount: number;
-}): boolean {
-  return !isLoading && !hasError && rowCount === 0;
 }
 
 /**

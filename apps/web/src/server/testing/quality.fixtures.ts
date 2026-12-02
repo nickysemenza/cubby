@@ -64,20 +64,3 @@ export async function storedQuality(
     .parse(result);
   return row?.value;
 }
-
-/** Ids with stored quality of `kind`, for publication assertions. */
-export async function storedQualityIds(
-  db: Database,
-  kind?: ScoredEntity,
-): Promise<string[]> {
-  const result = await unwrapDb(db).execute(
-    kind
-      ? sql`SELECT "entityId"::text AS id FROM "QualitySnapshot" WHERE kind = ${kind} ORDER BY 1`
-      : sql`SELECT "entityId"::text AS id FROM "QualitySnapshot" ORDER BY 1`,
-    "objects",
-  );
-  return z
-    .array(z.object({ id: z.string() }))
-    .parse(result)
-    .map((row) => row.id);
-}
