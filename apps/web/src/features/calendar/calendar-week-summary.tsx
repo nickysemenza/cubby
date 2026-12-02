@@ -4,7 +4,6 @@ import { format } from "date-fns";
 
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatCurrency } from "~/lib/number-format";
-import { aggregateTotals } from "~/lib/nutrition-estimates";
 import { formatEstimate } from "~/lib/nutrition-format";
 
 import { householdCalendarDate } from "./calendar-period";
@@ -12,11 +11,8 @@ import { householdCalendarDate } from "./calendar-period";
 const EMPTY_DAY_SUMMARY: CalendarDaySummary = {
   actualSpend: 0,
   plannedSpend: 0,
-  mealTotals: aggregateTotals([]),
+  mealKcal: { status: "unavailable", reason: "empty" },
   taskCount: 0,
-  expenseCount: 0,
-  mealCount: 0,
-  projectCount: 0,
   itemIds: [],
 };
 
@@ -40,7 +36,7 @@ function WeekSummaryGrid({
         const summary = summaries[day] ?? EMPTY_DAY_SUMMARY;
         const date = householdCalendarDate(day);
         const isToday = day === today;
-        const kcal = summary.mealTotals.nutrition.kcal;
+        const kcal = summary.mealKcal;
         // Counts that are zero or unknown say nothing; the date row keeps money.
         const counts = [
           summary.taskCount

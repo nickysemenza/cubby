@@ -38,7 +38,7 @@ import {
   mealTypeRank,
 } from "@cubby/schemas/meal-classification";
 import { rawMealOutput } from "@cubby/schemas/meal-raw-read";
-import type { NutritionTotals } from "@cubby/schemas/nutrition";
+import type { MeasureEstimate } from "@cubby/schemas/nutrition";
 import {
   type RawCalendarScheduleOut,
   rawExpenseOut,
@@ -60,7 +60,7 @@ import {
 } from "drizzle-orm";
 
 import { shiftPlainDate } from "~/lib/household-date";
-import { aggregateTotals } from "~/lib/nutrition-estimates";
+import { aggregateEstimates } from "~/lib/nutrition-estimates";
 import { effectiveTaskDueDate } from "~/lib/task-dates";
 import type { Database } from "~/server/db";
 import { expenseCostDollarsSql } from "~/server/db/computed/expense-aggregate-sql";
@@ -83,7 +83,7 @@ import {
 import { expenseScaffold } from "~/server/domains/expense/repo/lookup";
 import {
   plantingScaffold,
-  readPlantingById,
+  readPlantingsByIds,
 } from "~/server/domains/garden/repo/garden";
 import { mealScaffold } from "~/server/domains/meal/repo/crud";
 import { projectScaffold } from "~/server/domains/project/repo/lookup";
@@ -105,14 +105,13 @@ import {
   mapPlantingItems,
 } from "./calendar-plantings";
 
+const NO_MEALS: MeasureEstimate = { status: "unavailable", reason: "empty" };
+
 const emptyDaySummary = (): CalendarDaySummary => ({
   actualSpend: 0,
   plannedSpend: 0,
-  mealTotals: aggregateTotals([]),
+  mealKcal: NO_MEALS,
   taskCount: 0,
-  expenseCount: 0,
-  mealCount: 0,
-  projectCount: 0,
   itemIds: [],
 });
 
@@ -388,7 +387,7 @@ const mapMealItems = async (
     sortOrder: meal.sortOrder,
     source: rawCalendarMealSource.parse(meal),
     displayImages: [],
-    mealTotals: meal.totals,
+    mealTotals: { cost: meal.totals.cost, kcal: meal.totals.nutrition.kcal },
   }));
 };
 
@@ -505,14 +504,14 @@ const summarizeCalendarDays = (
   items: CalendarItem[],
 ) => {
   const days: Record<string, CalendarDaySummary> = {};
-  const mealTotalsByDay: Record<string, NutritionTotals[]> = {};
+  const mealKcalByDay: Record<string, MeasureEstimate[]> = {};
   for (
     let day = input.startDate;
     day < input.endDateExclusive;
     day = shiftPlainDate(day, 1)
   ) {
     days[day] = emptyDaySummary();
-    mealTotalsByDay[day] = [];
+    mealKcalByDay[day] = [];
   }
   for (const item of items) {
     const firstDay =
@@ -529,25 +528,18 @@ const summarizeCalendarDays = (
       const summary = days[day];
       if (!summary) continue;
       summary.itemIds.push(calendarItemKey(item));
-      if (item.kind === "meal") {
-        summary.mealCount += 1;
-        mealTotalsByDay[day]?.push(item.mealTotals);
-      } else if (item.kind === "task") summary.taskCount += 1;
+      if (item.kind === "meal") mealKcalByDay[day]?.push(item.mealTotals.kcal);
+      else if (item.kind === "task") summary.taskCount += 1;
       else if (item.kind === "expense") {
-        summary.expenseCount += 1;
         if (item.future) summary.plannedSpend += item.cost ?? 0;
         else summary.actualSpend += item.cost ?? 0;
-      } else if (item.kind === "purchase") {
-        summary.expenseCount += 1;
+      } else if (item.kind === "purchase")
         summary.actualSpend += item.ledgerAmount;
-      } else if (item.kind === "project") summary.projectCount += 1;
-      // Plantings are a read-only calendar decoration, not a planning-load
-      // signal — the day summary intentionally has no plantingCount.
     }
   }
-  for (const [day, totals] of Object.entries(mealTotalsByDay)) {
+  for (const [day, kcal] of Object.entries(mealKcalByDay)) {
     const summary = days[day];
-    if (summary) summary.mealTotals = aggregateTotals(totals);
+    if (summary && kcal.length) summary.mealKcal = aggregateEstimates(kcal);
   }
   return days;
 };
@@ -957,10 +949,9 @@ export async function getCalendarSchedule(
       db,
       taskIds.map((row) => row.id),
     ),
-    Promise.all(
-      plantingIds.map((row) =>
-        readPlantingById(db, parseEntityId("planting", row.id)),
-      ),
+    readPlantingsByIds(
+      db,
+      plantingIds.map((row) => parseEntityId("planting", row.id)),
     ),
   ]);
   tasks.sort(

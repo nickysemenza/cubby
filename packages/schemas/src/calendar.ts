@@ -39,7 +39,7 @@ import {
 import { mealFilterFields } from "./meal";
 import { plantingFilterFields } from "./planting";
 import { mealKindSchema, mealTypeSchema } from "./meal-classification";
-import { nutritionTotals } from "./nutrition";
+import { measureEstimate } from "./nutrition";
 import { plantingOut } from "@cubby/schemas/entities/planting";
 import {
   plainDate,
@@ -177,6 +177,12 @@ export const calendarPlantingSource = withFieldEnvelopes(
   { displayImages: null },
 );
 
+/** The two figures a calendar meal shows; the full totals stay on the meal. */
+const calendarMealTotals = z.object({
+  cost: measureEstimate,
+  kcal: measureEstimate,
+});
+
 export const calendarMealItem = z.object({
   kind: z.literal("meal"),
   id: mealShortcode,
@@ -186,7 +192,7 @@ export const calendarMealItem = z.object({
   interaction: z.literal("move"),
   sortOrder: z.number().int().nullable(),
   source: calendarMealSource,
-  mealTotals: nutritionTotals,
+  mealTotals: calendarMealTotals,
 });
 
 export const calendarTaskItem = z.object({
@@ -439,11 +445,9 @@ export type CalendarRangeInput = z.infer<typeof calendarRangeInput>;
 export const calendarDaySummary = z.object({
   actualSpend: money,
   plannedSpend: money,
-  mealTotals: nutritionTotals,
+  /** The day's meals' combined calories. */
+  mealKcal: measureEstimate,
   taskCount: z.number().int(),
-  expenseCount: z.number().int(),
-  mealCount: z.number().int(),
-  projectCount: z.number().int(),
   /** Every item (any kind, plantings included) whose span covers this day. */
   itemIds: z.array(z.string()),
 });

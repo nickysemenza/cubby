@@ -106,7 +106,7 @@ function MealCalories({ item }: { item: CalendarItem }) {
   if (item.kind !== "meal") return null;
   // Like the meal's cost, an unavailable kcal figure is left to the
   // inspector; a pending one still says so.
-  const kcal = item.mealTotals.nutrition.kcal;
+  const kcal = item.mealTotals.kcal;
   if (kcal.status === "unavailable") return null;
   return (
     <span title={estimateStatusText(kcal) ?? undefined}>

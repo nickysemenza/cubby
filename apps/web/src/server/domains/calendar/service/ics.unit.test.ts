@@ -5,7 +5,6 @@ import {
   calendarPlantingItem,
   calendarTaskItem,
 } from "@cubby/schemas/calendar";
-import { buildNutrition } from "@cubby/schemas/nutrition";
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vitest";
 
@@ -54,16 +53,12 @@ const meal = (overrides: DeepPartial<MealItem> = {}): MealItem =>
           upper: null,
           coverage: { covered: 1, total: 1 },
         },
-        nutrition: buildNutrition((key) =>
-          key === "kcal"
-            ? {
-                status: "complete",
-                lower: 820,
-                upper: null,
-                coverage: { covered: 1, total: 1 },
-              }
-            : { status: "unavailable", reason: "no_data" },
-        ),
+        kcal: {
+          status: "complete",
+          lower: 820,
+          upper: null,
+          coverage: { covered: 1, total: 1 },
+        },
       },
       // Pinned, not generated: `mock` would otherwise pick a random slot/kind
       // per seed, and a non-cooked kind adds a DESCRIPTION line that every

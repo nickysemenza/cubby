@@ -404,6 +404,5 @@ describe("calendar day membership", () => {
     ]);
     // The end date is inclusive for a task, so the day after is empty.
     expect(range.days["2026-09-23"]?.itemIds).toEqual([]);
-    expect(range.days["2026-09-21"]?.mealCount).toBe(1);
   });
 });

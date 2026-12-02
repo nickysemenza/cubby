@@ -1,5 +1,4 @@
 import type { CalendarDaySummary } from "@cubby/schemas/calendar";
-import { buildNutrition, withMacros } from "@cubby/schemas/nutrition";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
@@ -8,23 +7,13 @@ import { WeekSummaryGrid } from "./calendar-week-summary";
 const summary: CalendarDaySummary = {
   actualSpend: 1299,
   plannedSpend: 4200,
-  mealTotals: withMacros({
-    cost: { status: "unavailable", reason: "no_data" },
-    nutrition: buildNutrition((key) =>
-      key === "kcal"
-        ? {
-            status: "partial",
-            lower: 1875.4,
-            upper: null,
-            coverage: { covered: 2, total: 3 },
-          }
-        : { status: "unavailable", reason: "no_data" },
-    ),
-  }),
+  mealKcal: {
+    status: "partial",
+    lower: 1875.4,
+    upper: null,
+    coverage: { covered: 2, total: 3 },
+  },
   taskCount: 3,
-  expenseCount: 1,
-  mealCount: 2,
-  projectCount: 0,
   itemIds: [],
 };
 

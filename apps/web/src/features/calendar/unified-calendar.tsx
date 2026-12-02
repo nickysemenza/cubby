@@ -1132,13 +1132,9 @@ function CalendarDaySheet({
               summary.taskCount
                 ? `${summary.taskCount} ${summary.taskCount === 1 ? "task" : "tasks"}`
                 : null,
-              summary.mealTotals.nutrition.kcal.status === "unavailable"
+              summary.mealKcal.status === "unavailable"
                 ? null
-                : formatEstimate(
-                    summary.mealTotals.nutrition.kcal,
-                    "kcal",
-                    "kcal",
-                  ),
+                : formatEstimate(summary.mealKcal, "kcal", "kcal"),
             ]
               .filter(Boolean)
               .join(" · ")
