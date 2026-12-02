@@ -554,6 +554,101 @@ const summarizeCalendarDays = (
   return days;
 };
 
+/** Lines, category allocations and beneficiary envelopes of the range's spending lines. */
+const loadSpendingContext = async (
+  db: Database,
+  codes: readonly string[],
+  contexts: ReadonlyMap<ShortcodeEntity, PageFieldReadContexts>,
+) => {
+  const spendingRows = codes.length
+    ? await getDb(db)
+        .select({
+          shortcode: expense.shortcode,
+          name: expense.name,
+          expenseId: expense.id,
+          cost: expenseCostDollarsSql(),
+          projectName: project.name,
+          productName: product.name,
+          productCategoryShortcode: productCategory.shortcode,
+          productCategoryName: productCategory.name,
+          productCategoryEmoji: productCategory.emoji,
+        })
+        .from(expense)
+        .leftJoin(
+          project,
+          and(eq(project.id, expense.projectId), notDeleted(project)),
+        )
+        .leftJoin(
+          product,
+          and(eq(product.id, expense.productId), notDeleted(product)),
+        )
+        .leftJoin(
+          productCategory,
+          and(
+            eq(productCategory.id, product.categoryId),
+            notDeleted(productCategory),
+          ),
+        )
+        .where(and(inArray(expense.shortcode, [...codes]), notDeleted(expense)))
+    : [];
+  const [allocations, beneficiaries] = await Promise.all([
+    spendingRows.length
+      ? loadExpenseSpendingAllocations(
+          db,
+          spendingRows.map((row) => row.expenseId),
+        )
+      : new Map<ExpenseId, ExpenseSpendingAllocationRow[]>(),
+    publicFieldEnvelopeBatch({
+      db,
+      contexts,
+      reads: spendingRows.map((row) => ({
+        entity: "expense" as const,
+        schema: calendarBeneficiarySource,
+        row: {
+          id: row.shortcode,
+          name: row.name,
+          effectiveBeneficiaries: null,
+        },
+      })),
+    }),
+  ]);
+  const allocatedCategoryIds = [
+    ...new Set(
+      [...allocations.values()].flatMap((rows) =>
+        rows.flatMap((row) =>
+          row.spendingCategoryId ? [row.spendingCategoryId] : [],
+        ),
+      ),
+    ),
+  ];
+  const spendingCategoryEmoji = new Map(
+    (allocatedCategoryIds.length
+      ? await getDb(db)
+          .select({ id: spendingCategory.id, emoji: spendingCategory.emoji })
+          .from(spendingCategory)
+          .where(inArray(spendingCategory.id, allocatedCategoryIds))
+      : []
+    ).map((row) => [row.id, row.emoji]),
+  );
+  const spendingByLine = new Map<string, typeof spendingRows>();
+  for (const row of spendingRows) {
+    const rows = spendingByLine.get(row.shortcode) ?? [];
+    rows.push(row);
+    spendingByLine.set(row.shortcode, rows);
+  }
+  return {
+    spendingByLine,
+    allocations,
+    spendingCategoryEmoji,
+    beneficiarySources: new Map(
+      spendingRows.flatMap((row, index) => {
+        const source = beneficiaries[index];
+        return source ? [[row.shortcode, source] as const] : [];
+      }),
+    ),
+  };
+};
+
 /**
  * One bounded read for the unified planning calendar. Date-only comparisons
  * stay as YYYY-MM-DD strings; ReUI Date conversion is a client boundary.
@@ -625,78 +720,27 @@ async function getCalendarItems(
       ),
     ),
   ];
-  const [spendingRows, covers] = await Promise.all([
-    spendingLineCodes.length
-      ? getDb(db)
-          .select({
-            shortcode: expense.shortcode,
-            name: expense.name,
-            expenseId: expense.id,
-            cost: expenseCostDollarsSql(),
-            projectName: project.name,
-            productName: product.name,
-            productCategoryShortcode: productCategory.shortcode,
-            productCategoryName: productCategory.name,
-            productCategoryEmoji: productCategory.emoji,
-          })
-          .from(expense)
-          .leftJoin(
-            project,
-            and(eq(project.id, expense.projectId), notDeleted(project)),
-          )
-          .leftJoin(
-            product,
-            and(eq(product.id, expense.productId), notDeleted(product)),
-          )
-          .leftJoin(
-            productCategory,
-            and(
-              eq(productCategory.id, product.categoryId),
-              notDeleted(productCategory),
-            ),
-          )
-          .where(
-            and(
-              inArray(expense.shortcode, spendingLineCodes),
-              notDeleted(expense),
-            ),
-          )
-      : [],
+  // The source reads above already loaded these rows' field facts.
+  const contexts = new Map<ShortcodeEntity, PageFieldReadContexts>(
+    (
+      [
+        ["meal", mealPage.fieldReads],
+        ["task", taskPage.fieldReads],
+        ["expense", expensePage.fieldReads],
+      ] as const
+    ).flatMap(([kind, reads]) => (reads ? [[kind, reads] as const] : [])),
+  );
+  // The image query is the range's slowest statement; spending reads run beside it.
+  const [
+    { spendingByLine, allocations, spendingCategoryEmoji, beneficiarySources },
+    covers,
+  ] = await Promise.all([
+    loadSpendingContext(db, spendingLineCodes, contexts),
     resolvePublicEntityDisplayImageLists(
       db,
       items.map((item) => ({ entityKind: item.kind, entityId: item.id })),
     ),
   ]);
-  const allocations = spendingRows.length
-    ? await loadExpenseSpendingAllocations(
-        db,
-        spendingRows.map((row) => row.expenseId),
-      )
-    : new Map<ExpenseId, ExpenseSpendingAllocationRow[]>();
-  const allocatedCategoryIds = [
-    ...new Set(
-      [...allocations.values()].flatMap((rows) =>
-        rows.flatMap((row) =>
-          row.spendingCategoryId ? [row.spendingCategoryId] : [],
-        ),
-      ),
-    ),
-  ];
-  const spendingCategoryEmoji = new Map(
-    (allocatedCategoryIds.length
-      ? await getDb(db)
-          .select({ id: spendingCategory.id, emoji: spendingCategory.emoji })
-          .from(spendingCategory)
-          .where(inArray(spendingCategory.id, allocatedCategoryIds))
-      : []
-    ).map((row) => [row.id, row.emoji]),
-  );
-  const spendingByLine = new Map<string, typeof spendingRows>();
-  for (const row of spendingRows) {
-    const rows = spendingByLine.get(row.shortcode) ?? [];
-    rows.push(row);
-    spendingByLine.set(row.shortcode, rows);
-  }
   type SpendingParty = NonNullable<
     Extract<CalendarItem, { kind: "expense" }>["spendingContext"]
   >["parties"][number];
@@ -708,46 +752,19 @@ async function getCalendarItems(
     project: calendarProjectSource,
     planting: calendarPlantingSource,
   };
-  // The source reads above already loaded these rows' field facts.
-  const contexts = new Map<ShortcodeEntity, PageFieldReadContexts>(
-    (
-      [
-        ["meal", mealPage.fieldReads],
-        ["task", taskPage.fieldReads],
-        ["expense", expensePage.fieldReads],
-      ] as const
-    ).flatMap(([kind, reads]) => (reads ? [[kind, reads] as const] : [])),
-  );
   const sources = await publicFieldEnvelopeBatch({
     db,
     contexts,
-    reads: [
-      ...items.map((item) => ({
-        entity: item.kind,
-        schema: sourceSchemas[item.kind],
-        row: {
-          ...("source" in item ? item.source : undefined),
-          id: item.id,
-          displayImages: covers.get(entityRefKey(item.kind, item.id)) ?? [],
-        },
-      })),
-      ...spendingRows.map((row) => ({
-        entity: "expense" as const,
-        schema: calendarBeneficiarySource,
-        row: {
-          id: row.shortcode,
-          name: row.name,
-          effectiveBeneficiaries: null,
-        },
-      })),
-    ],
+    reads: items.map((item) => ({
+      entity: item.kind,
+      schema: sourceSchemas[item.kind],
+      row: {
+        ...("source" in item ? item.source : undefined),
+        id: item.id,
+        displayImages: covers.get(entityRefKey(item.kind, item.id)) ?? [],
+      },
+    })),
   });
-  const beneficiarySources = new Map(
-    spendingRows.map((row, index) => [
-      row.shortcode,
-      calendarBeneficiarySource.parse(sources[items.length + index]),
-    ]),
-  );
   const hydrated = items.map((item, index) => {
     const rows = (
       item.kind === "expense"
