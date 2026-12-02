@@ -45,14 +45,12 @@ it("bounds a Runs quality page independently of unrelated Expense history", asyn
       INSERT INTO "Purchase" (id, shortcode, "vendorId") SELECT id, shortcode, ${vendor.id} FROM ids RETURNING id, shortcode
     ) INSERT INTO "RecordKey" ("scopeKind","scopeKey",entity,"naturalKey","entityId")
       SELECT 'purchaseEvent', shortcode, ${entitySchema.enum.purchase}, shortcode, id FROM orders`);
-    const expenses =
-      await db.execute(sql`WITH ids AS (${identities("expense", 20000)})
+    await db.execute(sql`WITH ids AS (${identities("expense", 20000)})
       INSERT INTO "Expense" (id, shortcode, name, "costType", "purchaseId")
       SELECT ids.id, ids.shortcode, 'Synthetic line', ${costTypeSchema.enum.tools}, p.id
       FROM generate_series(1,20000) i JOIN ids ON ids.shortcode='EXP-' || ${code(sql`i`)}
       JOIN "Purchase" p ON p.shortcode='PUR-' || ${code(sql`(i-1)/4+1`)}`);
-    expect(expenses.rowCount).toBe(20000);
-    const observations = await db.execute(sql`WITH observations AS (
+    await db.execute(sql`WITH observations AS (
       INSERT INTO "SourceOrderObservation" ("orderKey", "runId", "vendorId", "ledgerPartyId", checksum, extraction, "productBindings", "contentFingerprint")
       SELECT p.shortcode, r.id, ${vendor.id}, ${party.id}, repeat(md5(r.shortcode), 2), '{}'::jsonb,
         jsonb_build_array(jsonb_build_object('lineIndex', 0, 'legacyExpenseId', e.id)), r.shortcode
@@ -60,7 +58,6 @@ it("bounds a Runs quality page independently of unrelated Expense history", asyn
       JOIN "Purchase" p ON p.id=e."purchaseId" RETURNING id, "orderKey"
     ) INSERT INTO "EvidenceBinding" ("factKind","factId",basis,"eventKey","scopeKind","scopeKey")
       SELECT 'orderObservation', id::text, ${bindingBasis.enum.baseline}, "orderKey", 'purchaseEvent', "orderKey" FROM observations`);
-    expect(observations.rowCount).toBe(320);
   });
   await db.execute(sql`INSERT INTO "QualitySnapshot" ("entityId",kind,"rulesVersion",checks)
     SELECT id, kind, 1, CASE WHEN kind=${entitySchema.enum.run} THEN '{"run_attribution":"pass"}'::jsonb
@@ -69,6 +66,17 @@ it("bounds a Runs quality page independently of unrelated Expense history", asyn
   await db.execute(
     sql`ANALYZE "Run", "Expense", "Purchase", "SourceOrderObservation", "QualitySnapshot", "RecordKey", "EvidenceBinding"`,
   );
+  const population = await db.execute(
+    sql`SELECT
+    (SELECT count(*)::int FROM "Run") AS runs,
+    (SELECT count(*)::int FROM "Purchase") AS purchases,
+    (SELECT count(*)::int FROM "Expense") AS expenses,
+    (SELECT count(*)::int FROM "SourceOrderObservation") AS observations`,
+    "objects",
+  );
+  expect(population).toEqual([
+    { runs: 320, purchases: 5000, expenses: 20000, observations: 320 },
+  ]);
   const start = performance.now();
   const page = await expectStatementBudget(
     () =>
