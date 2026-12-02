@@ -1,9 +1,11 @@
 import { suggestionStatus } from "@cubby/schemas/ai";
+import { entitySchema } from "@cubby/schemas/entity";
 import { productId } from "@cubby/schemas/identifiers";
 import {
   suggestionFamily,
   suggestionJudgments,
 } from "@cubby/schemas/suggestion";
+import { suggestionStrength } from "@cubby/schemas/suggestion-list";
 import { productPairSuggestionRow } from "@cubby/schemas/suggestion-list";
 import { suggestionReviewFamilies } from "@cubby/schemas/suggestion-review-family";
 import { inArray, sql } from "drizzle-orm";
@@ -33,9 +35,18 @@ import {
   one,
   declareAffectedRecords,
 } from "~/server/generic/suggestions/repo/suggestion-record-discovery";
+import { isoText } from "~/server/kernel/sql-time";
 
 const actionable = sql`s.judgment->'actionable' = 'true'::jsonb`;
 
+const conflict = sql`COALESCE((s.judgment->>${suggestionJudgments.product_pair.keyof().enum.conflict})::boolean,false)`;
+const productPairAdmission = (
+  query: SuggestionFamilyQuery,
+) => sql`s.family = ${suggestionFamily.enum.product_pair} AND s.active AND s.status = ${suggestionStatus.enum.pending} AND s.suppression IS NULL AND ${actionable}
+      AND ${suggestionIdScope(query.suggestionIds, sql`s.id`)}
+      ${query.filters.runId ? sql`AND s."runId" = (SELECT id FROM "Run" WHERE shortcode = ${query.filters.runId})` : sql``}
+      AND ${currentProductPairPolicySql(sql`s.producer`)} AND EXISTS (SELECT 1 FROM "Product" p WHERE p.id = s."recordId" AND ${notDeleted("p")})
+      AND EXISTS (SELECT 1 FROM "Product" p WHERE p.id::text = s.data->>'otherId' AND ${notDeleted("p")})`;
 async function storedKeys(
   db: Database,
   query: SuggestionFamilyQuery,
@@ -48,13 +59,9 @@ async function storedKeys(
     conflict: boolean;
   }>(
     sql`
-    SELECT s.id, s.fingerprint, s."createdAt", COALESCE((s.judgment->>${suggestionJudgments.product_pair.keyof().enum.conflict})::boolean, false) AS conflict
+    SELECT s.id, s.fingerprint, s."createdAt", ${conflict} AS conflict
     FROM "Suggestion" s
-    WHERE s.family = ${suggestionFamily.enum.product_pair} AND s.active AND s.status = ${suggestionStatus.enum.pending} AND s.suppression IS NULL AND ${actionable}
-      AND ${suggestionIdScope(query.suggestionIds, sql`s.id`)}
-      ${query.filters.runId ? sql`AND s."runId" = (SELECT id FROM "Run" WHERE shortcode = ${query.filters.runId})` : sql``}
-      AND ${currentProductPairPolicySql(sql`s.producer`)} AND EXISTS (SELECT 1 FROM "Product" p WHERE p.id = s."recordId" AND ${notDeleted("p")})
-      AND EXISTS (SELECT 1 FROM "Product" p WHERE p.id::text = s.data->>'otherId' AND ${notDeleted("p")})`,
+    WHERE ${productPairAdmission(query)}`,
     "objects",
   );
   return rows.map((row) => ({
@@ -81,6 +88,19 @@ export const product_pairFamily: SuggestionFamilyDeclaration<"product_pair"> = {
     candidateKey: `${subject.recordId}|${subject.otherId}`,
     error: "Suppression differs from the canonical Product pair",
   }),
+  facts: (query) =>
+    query.filters.status === "pending"
+      ? {
+          from: sql`"Suggestion" s`,
+          where: productPairAdmission(query),
+          columns: {
+            strength: sql`CASE WHEN ${conflict} THEN ${suggestionStrength.enum.weak}::text ELSE ${suggestionStrength.enum.medium}::text END`,
+            impact: sql`0`,
+            createdAt: isoText(sql`s."createdAt"`),
+            entityKind: sql`ARRAY[${entitySchema.enum.product}::text]`,
+          },
+        }
+      : null,
   keys: storedKeys,
   rows: async (db, keys) => {
     if (!keys.length) return new Map();

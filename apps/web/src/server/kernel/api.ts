@@ -41,7 +41,8 @@ import type { MachineryListRow } from "./projection";
 import type { OwnedReferenceRepoint } from "./repoint";
 import type { KernelRun } from "./runner";
 import { wakeAfterCommit } from "./wake";
-import type { NeedsYouOptions } from "./work";
+import type { NeedsYouOptions, RunWorkSource } from "./work";
+export { runAskProgress } from "./work";
 
 export {
   defineAsk,
@@ -147,16 +148,27 @@ export { createKernel, type Kernel } from "./kernel";
 export async function scopeGapRecords(
   db: Database,
   memberPartyId: string | null,
-): Promise<import("drizzle-orm").SQL> {
+  workClass?: "agent_work" | "evidence_wait",
+): Promise<{ records: import("drizzle-orm").SQL; incomplete: boolean }> {
   const { scopeGapRecordsSql } = await import("./work");
+  const { readAskRetryWork, unmeteredAskGapsSql } = await import("./ask-gap");
   const { registry } = await productionKernel();
-  return scopeGapRecordsSql(registry, {
-    supplementalAsks: (
-      await (
-        await import("./ask-gap")
-      ).readAskRetryWork(db, registry, memberPartyId)
-    ).other,
-  });
+  const metered =
+    workClass === "agent_work"
+      ? []
+      : (await readAskRetryWork(db, registry, memberPartyId, false)).other;
+  const batchSize = 100;
+  return {
+    records: scopeGapRecordsSql(registry, {
+      workClass,
+      unmeteredAsks:
+        workClass === "evidence_wait"
+          ? undefined
+          : unmeteredAskGapsSql(registry, memberPartyId),
+      supplementalAsks: metered.slice(0, batchSize),
+    }),
+    incomplete: metered.length > batchSize,
+  };
 }
 
 export async function askRetryBatches(
@@ -462,8 +474,12 @@ export async function needsYou(
 }
 
 /** The scopes, asks and Pass instances carrying a Run, from one snapshot. */
-export async function runWork(db: Database, runId: string): Promise<RunWork> {
-  return (await productionKernel()).runWork(db, runId);
+export async function runWork(
+  db: Database,
+  runId: RunWorkSource,
+  page?: { limit?: number; cursor?: string; viewer?: string },
+): Promise<RunWork> {
+  return (await productionKernel()).runWork(db, runId, page);
 }
 
 export {

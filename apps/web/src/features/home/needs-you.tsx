@@ -203,19 +203,19 @@ export function NeedsYouList({
   const navigate = useNavigate();
   const now = useDisplayNow();
   const query = useInfiniteQuery(needsYouQueryOptions(search.kind));
-  const runSuggestions = useQuery({
-    ...suggestions.list.queryOptions({ runId: search.run, limit: 200 }),
-    enabled: search.run !== undefined,
-  });
   const recordCode = parseRecordParam(search.record)?.code;
   const scoped = recordCode !== undefined || search.run !== undefined;
-  // A pair names either record; the record's own Suggestions say which rows are its.
-  const recordSuggestions = useQuery({
-    ...suggestions.list.queryOptions({
-      recordIds: recordCode ? [recordCode] : [],
-      limit: 200,
-    }),
-    enabled: recordCode !== undefined,
+  const proposals = useInfiniteQuery({
+    ...cursorQueryOptions(
+      suggestions.list,
+      {
+        runId: search.run,
+        recordIds: recordCode ? [recordCode] : undefined,
+        limit: 50,
+      },
+      (page) => page.next,
+    ),
+    enabled: scoped,
   });
 
   const first = query.data?.pages[0];
@@ -229,22 +229,17 @@ export function NeedsYouList({
 
   const rows = useMemo(() => {
     const seen = new Set<string>();
-    const inRun = runSuggestions.data
-      ? new Set(runSuggestions.data.items.map((item) => item.suggestionId))
-      : null;
-    const ofRecord = recordSuggestions.data
-      ? {
-          ids: new Set(
-            recordSuggestions.data.items.map((item) => item.suggestionId),
-          ),
-          records: new Set(
-            recordSuggestions.data.items.flatMap((item) => [
-              item.record.id,
-              ...(item.other ? [item.other.id] : []),
-            ]),
-          ),
-        }
-      : null;
+    const scopedProposals =
+      proposals.data?.pages.flatMap((page) => page.items) ?? [];
+    const proposalIds = new Set(
+      scopedProposals.map((item) => item.suggestionId),
+    );
+    const records = new Set(
+      scopedProposals.flatMap((item) => [
+        item.record.id,
+        ...(item.other ? [item.other.id] : []),
+      ]),
+    );
     const loaded = (query.data?.pages ?? [])
       .flatMap((page) => page.rows)
       .filter((row) => {
@@ -256,19 +251,19 @@ export function NeedsYouList({
           row.subject?.id !== recordCode &&
           !(
             "suggestionId" in row.source &&
-            ofRecord?.ids.has(row.source.suggestionId)
+            proposalIds.has(row.source.suggestionId)
           ) &&
           !(
             (row.kind === "transfer_pair" || row.kind === "product_merge") &&
             row.subject &&
-            ofRecord?.records.has(row.subject.id)
+            records.has(row.subject.id)
           )
         )
           return false;
         if (search.run)
           return (
             "suggestionId" in row.source &&
-            (inRun?.has(row.source.suggestionId) ?? false)
+            proposalIds.has(row.source.suggestionId)
           );
         return true;
       });
@@ -280,8 +275,7 @@ export function NeedsYouList({
     ];
   }, [
     query.data,
-    runSuggestions.data,
-    recordSuggestions.data,
+    proposals.data,
     generatedAt,
     settled,
     skipped,
@@ -457,6 +451,16 @@ export function NeedsYouList({
             runId={search.run}
             onClear={(scope) => onSearch({ [scope]: undefined })}
           />
+          {scoped && proposals.hasNextPage ? (
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={proposals.isFetchingNextPage}
+              onClick={() => void proposals.fetchNextPage()}
+            >
+              Load more matching suggestions
+            </Button>
+          ) : null}
           {search.sweep ? (
             <SweepStatusLine
               key={search.sweep}

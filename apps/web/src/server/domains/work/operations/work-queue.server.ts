@@ -9,6 +9,7 @@ import {
   readWorkQueue,
 } from "~/server/domains/work/service/work-queue-read";
 import { readWorkStatus } from "~/server/domains/work/service/work-status";
+import { workRead } from "~/server/generic/work-queue/repo/work-read";
 import { startPass } from "~/server/kernel/api";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 import {
@@ -17,8 +18,10 @@ import {
 } from "~/server/workflows/purchase-discovery-pass";
 
 export const workQueueHandlers = implementOperationDomain(workQueueContract, {
-  diagnostics: (context) =>
-    readKernelDiagnostics(context.db, context.actorContext),
+  diagnostics: (context, input) =>
+    workRead(context.db, (db) =>
+      readKernelDiagnostics(db, context.actorContext, input),
+    ),
   retry: (context, input) => {
     if (
       input.type !== "pass" ||
@@ -33,21 +36,24 @@ export const workQueueHandlers = implementOperationDomain(workQueueContract, {
       return result;
     });
   },
-  status: async (context) => readWorkStatus(context.db, new Date()),
+  status: (context) => readWorkStatus(context.db, new Date()),
   // Browser-only source projection; MCP reads machinery.needsYou.
-  queue: async (context, input) => {
-    const read = {
-      input,
-      memberPartyId: (await context.currentParty())?.id ?? null,
-      memberOnly: false,
-    };
-    return readWorkQueue(context.db, read);
-  },
-  forRecord: async (context, input) =>
-    readRecordWorkQueue(context.db, {
-      id: input.id,
-      memberPartyId: (await context.currentParty())?.id ?? null,
-      memberOnly: false,
-      memberDecision: !context.actorContext.agentId?.startsWith("pi:"),
-    }),
+  queue: (context, input) =>
+    workRead(context.db, async (db) =>
+      readWorkQueue(db, {
+        input,
+        memberPartyId: (await context.currentParty(db))?.id ?? null,
+        memberOnly: false,
+      }),
+    ),
+  forRecord: (context, input) =>
+    workRead(context.db, async (db) =>
+      readRecordWorkQueue(db, {
+        ...input,
+        limit: input.limit ?? 25,
+        memberPartyId: (await context.currentParty(db))?.id ?? null,
+        memberOnly: false,
+        memberDecision: !context.actorContext.agentId?.startsWith("pi:"),
+      }),
+    ),
 });

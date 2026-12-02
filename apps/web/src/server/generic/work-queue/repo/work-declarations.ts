@@ -177,7 +177,10 @@ export const gapPublicationRead = ({
   return {
     filters: otherFilters,
     publication,
-    match: eq(publication.entityId, storedEntryFor(entity).table.id),
+    match: and(
+      eq(publication.entityId, storedEntryFor(entity).table.id),
+      eq(publication.rulesVersion, storedEntryFor(entity).rulesVersion),
+    ),
     columns,
     /** Whether the row fails one check, for per-row executor routing. */
     failed,
@@ -319,22 +322,7 @@ export const entityProblemSources = (
     });
     const routes = new Map<string, string>();
     const columns: Record<string, SQL> = {};
-    const facts: Record<string, SQL> = {};
-    const expressions = new Map<string, string>();
     const dialect = new PgDialect();
-    const factName = `${baseName}_facts`;
-    // Bind values are part of identity: prepared contexts can differ by Problem.
-    const project = (value: SQL): SQL => {
-      const compiled = dialect.sqlToQuery(value);
-      const key = bindIdentity(compiled);
-      let name = expressions.get(key);
-      if (!name) {
-        name = `fact_${expressions.size}`;
-        expressions.set(key, name);
-        facts[name] = value;
-      }
-      return sql`${sql.identifier(factName)}.${sql.identifier(name)}`;
-    };
     for (const { index, filters: problemFilters } of admitted) {
       const filters = read.parseFilters(
         compileProblemFilters(entity, problemFilters),
@@ -349,13 +337,11 @@ export const entityProblemSources = (
         read.scaffold.plan(filters, {
           context,
           membership: "certain",
-          project,
         }).where ?? sql`true`;
       columns[`missing_${index}`] = read.scaffold.hasResultFilters(filters)
         ? (read.scaffold.plan(filters, {
             context,
             membership: "possible",
-            project,
           }).where ?? sql`true`)
         : sql`false`;
     }
@@ -382,13 +368,33 @@ export const entityProblemSources = (
           routes.set(`${index}:${key}`, name);
         }
       }
-    // Materialize facts before testing membership so PostgreSQL cannot inline
-    // their expressions into both the filter and the projected columns.
-    const factRows = getDb(db)
+    const matchName = baseName + "_membership";
+    const window = scope.problemWindow;
+    const possible = window
+      ? // oxlint-disable-next-line cubby/no-record-set-query-expansion -- These are declared Problem sort expressions, independent of the record population.
+        or(
+          ...admitted.map(({ source }) => {
+            const { amount, date } =
+              typeof read.columns === "function"
+                ? read.columns(source)
+                : read.columns;
+            return window({
+              amount,
+              date,
+              entity,
+              key: sql`${source.id + ":"} || ${read.table.shortcode}`,
+            });
+          }),
+        )
+      : undefined;
+    const membership = getDb(db)
       .select({
         code: sql`${read.table.shortcode}`.as("code"),
         ...Object.fromEntries(
-          Object.entries(facts).map(([key, value]) => [key, value.as(key)]),
+          Object.entries(columns).map(([key, value]) => [
+            key,
+            sql`(${value}) IS TRUE`.as(key),
+          ]),
         ),
       })
       .from(read.table)
@@ -396,8 +402,12 @@ export const entityProblemSources = (
         and(
           recordScope(scope, sql`${read.table.shortcode}`),
           notDeleted(getTableName(read.table)),
+          possible,
         ),
       );
+    const membershipFlags = Object.keys(columns).map(
+      (key) => sql`${sql.identifier(matchName)}.${sql.identifier(key)}`,
+    );
     const root = getDb(db)
       .select({
         code: sql`${read.table.shortcode}`.as("code"),
@@ -416,36 +426,33 @@ export const entityProblemSources = (
           ]),
         ),
         ...Object.fromEntries(
-          Object.entries(columns).map(([key, value]) => [
+          Object.keys(columns).map((key) => [
             key,
-            sql`(${value}) IS TRUE`.as(key),
+            sql`${sql.identifier(matchName)}.${sql.identifier(key)}`.as(key),
           ]),
         ),
       })
       .from(read.table)
       .innerJoin(
-        sql`${sql.identifier(factName)}`,
-        sql`${sql.identifier(factName)}.code = ${read.table.shortcode}`,
+        sql`${sql.identifier(matchName)}`,
+        sql`${sql.identifier(matchName)}.code = ${read.table.shortcode}`,
       )
-      // Only possible candidates need labels and routing. Keep unresolved
-      // matches so missing publications still contribute coverage warnings.
       .where(
         and(
           recordScope(scope, sql`${read.table.shortcode}`),
-          or(...Object.values(columns)),
+          or(...membershipFlags),
         ),
       );
     return {
       admitted,
       routes,
       ctes: [
-        ...(read.ctes ?? []),
-        { name: factName, sql: sql`${factRows}` },
-        { name: baseName, sql: sql`${root}` },
+        { name: matchName, sql: sql`${membership}` },
+        { name: baseName, sql: sql`${root}`, inline: true },
       ],
     };
   };
-  const sources: WorkSource[] = definitions.map(({ definition }, index) => {
+  const sources: WorkSource[] = definitions.map(({ definition }) => {
     const source: WorkSource = {
       id: definition.key,
       family: "problem",
@@ -479,70 +486,84 @@ export const entityProblemSources = (
           prepared.set(scope, pending);
         }
         const { admitted, routes, ctes } = await pending;
-        if (typeof read.columns !== "function") {
-          const columns = Object.fromEntries(
-            Object.keys(read.columns).map((key) => [
-              key,
-              sql`base.${sql.identifier(key)}`,
-            ]),
-          );
-          const reasons = admitted.map(
-            ({ definition, source, index }) =>
-              sql`(${source.id}::text, ${definition.title}::text, ${source.executor}::text, base.${sql.identifier(`match_${index}`)}, (base.${sql.identifier(`missing_${index}`)} AND NOT base.${sql.identifier(`match_${index}`)}))`,
-          );
-          const candidates = (missing: boolean) =>
-            selectWorkCandidates(db, source, {
+        const dynamic = typeof read.columns === "function";
+        const keys = Object.keys(
+          typeof read.columns === "function"
+            ? read.columns(source)
+            : read.columns,
+        );
+        const columns = Object.fromEntries(
+          keys.map((key) => [
+            key,
+            dynamic
+              ? sql`reason.${sql.identifier(key)}`
+              : sql`base.${sql.identifier(key)}`,
+          ]),
+        );
+        const reasons = admitted.map(({ definition, source, index }) => {
+          const values = [
+            sql`${source.id}::text`,
+            sql`${definition.title}::text`,
+            sql`${source.executor}::text`,
+            sql`base.${sql.identifier(`match_${index}`)}`,
+            sql`base.${sql.identifier(`missing_${index}`)}`,
+          ];
+          if (dynamic)
+            for (const key of keys) {
+              const route = routes.get(`${index}:${key}`);
+              if (!route)
+                throw new Error(`Unrouted ${entity} Problem column ${key}`);
+              values.push(sql`base.${sql.identifier(route)}`);
+            }
+          return sql`(${sql.join(values, sql`, `)})`;
+        });
+        const fields = [
+          "source_id",
+          "label",
+          "declared_executor",
+          "matched",
+          "missing",
+          ...(dynamic ? keys : []),
+        ];
+        const candidates = (withMissing: boolean) =>
+          selectWorkCandidates(
+            db,
+            source,
+            {
               entity,
               id: sql`base.code`,
               name: sql`base.name`,
               owners: sql`base.owners`,
-              ...columns,
-              executor: sql`reason.executor`,
-              source: sql`reason.source`,
-              key: sql`reason.source || ':' || base.code`,
+              executor: sql`reason.declared_executor`,
+              source: sql`reason.source_id`,
+              key: sql`reason.source_id || ':' || base.code`,
               reason: sql`reason.label`,
-              reasonKeys: sql`ARRAY[reason.source]`,
-            })
-              .from(sql`${sql.identifier(baseName)} base`)
-              .innerJoin(
-                sql`LATERAL (VALUES ${sql.join(reasons, sql`, `)}) reason(source, label, executor, matched, missing)`,
-                sql`true`,
-              )
-              .where(missing ? sql`reason.missing` : sql`reason.matched`);
-          return {
-            query: candidates(false),
-            missingInputs: candidates(true),
-            relationKey: baseName,
-            ctes,
-          };
-        }
-        const sourceKeys = Object.keys(read.columns(source));
-        const routed = (key: string) => {
-          const name = routes.get(`${index}:${key}`);
-          if (!name)
-            throw new Error(`Unrouted ${entity} Problem column ${key}`);
-          return sql`base.${sql.identifier(name)}`;
-        };
-        const candidates = (unresolved: boolean) =>
-          selectWorkCandidates(db, source, {
-            entity,
-            id: sql`base.code`,
-            reason: definition.title,
-            reasonKeys: [definition.key],
-            name: routed("name"),
-            owners: routed("owners"),
-            ...Object.fromEntries(sourceKeys.map((key) => [key, routed(key)])),
-          })
+              reasonKeys: sql`ARRAY[reason.source_id]`,
+              ...columns,
+            },
+            withMissing ? sql<boolean>`NOT reason.matched` : undefined,
+          )
             .from(sql`${sql.identifier(baseName)} base`)
+            .innerJoin(
+              sql`LATERAL (VALUES ${sql.join(reasons, sql`, `)}) reason(${sql.join(
+                fields.map((field) => sql.identifier(field)),
+                sql`, `,
+              )})`,
+              sql`true`,
+            )
             .where(
-              unresolved
-                ? sql`base.${sql.identifier(`missing_${index}`)} AND NOT base.${sql.identifier(`match_${index}`)}`
-                : sql`base.${sql.identifier(`match_${index}`)}`,
+              withMissing
+                ? sql`reason.matched OR reason.missing`
+                : sql`reason.matched`,
             );
         return {
           query: candidates(false),
-          missingInputs: candidates(true),
-          ctes,
+          queryWithMissingInputs: candidates(true),
+          relationKey: baseName,
+          ctes: scope.problemWindow
+            ? read.ctes
+            : [...(read.ctes ?? []), ...ctes],
+          problemCtes: scope.problemWindow ? ctes : undefined,
         };
       },
     };

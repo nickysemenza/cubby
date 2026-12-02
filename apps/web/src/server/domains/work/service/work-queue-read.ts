@@ -1,9 +1,10 @@
+import type { LedgerPartyId } from "@cubby/schemas/identifiers";
+
 import type { Database } from "~/server/db";
-import { PURCHASE_LINK_QUESTION_REASON } from "~/server/domains/email/repo/work-sources";
+import { memberEmailWorkRecords } from "~/server/domains/email/repo/import-work";
+import { PURCHASE_LINK_QUESTION_REASON } from "~/server/domains/email/repo/import-work";
 import { purchaseLinkQuestionActions } from "~/server/domains/purchase-import/repo/email-purchase-decision";
 import {
-  readMemberWorkRecordsWith,
-  readMemberAgentEmailRecordsWith,
   readRecordWorkQueueWith,
   readWorkQueueWith,
 } from "~/server/generic/work-queue/repo/work-queue";
@@ -17,26 +18,16 @@ export const readWorkQueue = async (
 ) => readWorkQueueWith(db, await workQueueComposition(), read);
 
 /** Distinct human Work records and their first reasons in queue order. */
-export const readMemberWorkRecords = async (
+export const readMemberWorkRecords = (
   db: Database,
-  memberPartyId: Parameters<typeof readMemberWorkRecordsWith>[2],
-) =>
-  readMemberWorkRecordsWith(
-    db,
-    await workQueueComposition(),
-    memberPartyId,
-    true,
-  );
+  memberPartyId: LedgerPartyId | null,
+  selection?: Parameters<typeof memberEmailWorkRecords>[3],
+) => memberEmailWorkRecords(db, memberPartyId, "human", selection);
 
-export const readMemberAgentEmailRecords = async (
+export const readMemberAgentEmailRecords = (
   db: Database,
-  memberPartyId: Parameters<typeof readMemberAgentEmailRecordsWith>[2],
-) =>
-  readMemberAgentEmailRecordsWith(
-    db,
-    await workQueueComposition(),
-    memberPartyId,
-  );
+  memberPartyId: LedgerPartyId | null,
+) => memberEmailWorkRecords(db, memberPartyId, "agent");
 
 /** One record's rows of the same sources and routing, evaluated live. */
 export const readRecordWorkQueue = async (

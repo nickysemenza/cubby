@@ -23,10 +23,12 @@ import { pendingSuggestionsWorkSource } from "~/server/domains/work/repo/work-su
 import { diagnosticWorkSources } from "~/server/domains/work/service/work-diagnostics";
 import type { WorkQueueComposition } from "~/server/generic/work-queue/repo/work-queue";
 
-const scopeWorkSource = kernelGapWorkSource(async (db, memberPartyId) => {
-  const { scopeGapRecords } = await import("~/server/kernel/api");
-  return scopeGapRecords(db, memberPartyId);
-});
+const scopeWorkSource = kernelGapWorkSource(
+  async (db, memberPartyId, workClass) => {
+    const { scopeGapRecords } = await import("~/server/kernel/api");
+    return scopeGapRecords(db, memberPartyId, workClass);
+  },
+);
 
 export const workQueueComposition = async (): Promise<WorkQueueComposition> => {
   const context = projectWorkContext();

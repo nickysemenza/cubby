@@ -20,7 +20,7 @@ iOS/macOS, HTTP, MCP connections), so change contracts in place:
   it, so published output schemas are open objects: an added output field is
   safe for an open session, while removing, renaming or retyping one breaks
   it until the client reconnects. A client that cached an older closed schema
-  must reconnect once to load the open schema. Input schemas stay closed.
+  must reconnect once to load the open schema. Mark extensible output vocabularies with `extensibleOutput` on their string enum or literal. MCP publishes those as strings with examples. For an extensible discriminated output union, declare the common JSON Schema properties and required fields in `extensibleEnvelope` on the union. The server validates known values and clients retain the label for unfamiliar ones. A session that cached a closed enum and reports an unknown output value must rediscover `tools/list`. Input schemas stay closed.
 - Household data is real: carry it through a migration that transforms it.
 - An absorbed (merged-away) code resolves to its survivor on reads; writes
   addressed to it are refused and name the survivor. Web, native and MCP

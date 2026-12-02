@@ -75,11 +75,17 @@ export const runFindingColumns = {
 export async function loadRunFindings(
   db: Database,
   runId: RunId,
-): Promise<RunDetail["findings"]> {
-  const findings = await getDb(db)
+  page?: { size: number; after?: [string, string] },
+): Promise<(RunDetail["findings"][number] & { seek?: [string, string] })[]> {
+  const query = getDb(db)
     .select({
       id: runFindingColumns.id,
       kind: runFindingColumns.kind,
+      ...(page && {
+        seek: sql<
+          [string, string]
+        >`jsonb_build_array(${runFinding.createdAt}::text,${runFinding.id}::text)`,
+      }),
       summary: runFindingColumns.summary,
       entityKind: runFindingColumns.entityKind,
       shortcode: entityIdentity.shortcode,
@@ -102,9 +108,13 @@ export async function loadRunFindings(
       and(
         eq(runFinding.runId, runId),
         ne(runFinding.kind, "product_unresolved"),
+        page?.after
+          ? sql`(${runFinding.createdAt},${runFinding.id}) > (${page.after[0]}::timestamp,${page.after[1]}::uuid)`
+          : undefined,
       ),
     )
     .orderBy(asc(runFinding.createdAt), asc(runFinding.id));
+  const findings = await (page ? query.limit(page.size) : query);
   return findings.map(({ entityKind, shortcode, ...finding }) => ({
     ...finding,
     target: shortcode

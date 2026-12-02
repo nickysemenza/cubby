@@ -218,7 +218,7 @@ export const mailResearchRunInput = z.object({
     .optional(),
 });
 type MailResearchRunInput = z.infer<typeof mailResearchRunInput>;
-export const productResearchRunInput = z.object({
+const productResearchRunInput = z.object({
   kind: z.literal("product_research"),
   instructionRevision: z.number().int().positive(),
   products: z
@@ -233,7 +233,7 @@ export const productResearchRunInput = z.object({
 });
 type ProductResearchRunInput = z.infer<typeof productResearchRunInput>;
 /** Purchase validation freezes recorded context and optional original-source preference. */
-export const purchaseValidationResearchRunInput = z.strictObject({
+const purchaseValidationResearchRunInput = z.strictObject({
   kind: z.literal("purchase_validation_research"),
   instructionRevision: z.number().int().positive(),
   purchases: z

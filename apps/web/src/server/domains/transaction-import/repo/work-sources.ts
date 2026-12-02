@@ -29,7 +29,7 @@ const source: WorkSource = {
     },
   ],
   candidates: async (db, scope) => {
-    if (scope.record) return null;
+    if (scope.record || scope.recordRowsOnly) return null;
     const queries = (await findIncompleteTransactionImports(db)).map(
       (incomplete) => {
         const owners = sql`coalesce((

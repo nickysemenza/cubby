@@ -288,7 +288,8 @@ class PurchaseImportRunAgentHost
     if (isMaintenanceMode(this.env)) return maintenanceResponse(request);
     const retired = () =>
       new Response("Import Run coordinator retired.", { status: 410 });
-    const { pathname } = new URL(request.url);
+    const url = new URL(request.url);
+    const { pathname } = url;
     // Only an agent this isolate already constructed for Run work streams
     // live; opening a cold harness resumes its pending tasks, so every other
     // observation stays a snapshot of retained storage.
@@ -308,7 +309,19 @@ class PurchaseImportRunAgentHost
           const { readStoredAgentConversation } =
             await import("../service/agent-transcript");
           return Response.json(
-            readStoredAgentConversation(this.ctx.storage.sql),
+            readStoredAgentConversation(
+              this.ctx.storage.sql,
+              url.searchParams.has("limit")
+                ? {
+                    messages: Number(url.searchParams.get("messages")),
+                    settlements: Number(url.searchParams.get("settlements")),
+                    limit: Math.min(
+                      20,
+                      Math.max(1, Number(url.searchParams.get("limit")) || 5),
+                    ),
+                  }
+                : undefined,
+            ),
           );
         },
         Response.json(

@@ -14,6 +14,7 @@ import { z } from "zod";
 import { machineryContract } from "~/contracts/machinery.contract";
 import type { Database } from "~/server/db/database";
 import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
+import { visibleWorkRunSource } from "~/server/domains/run/repo/work-owners";
 import { runBackgroundWorkNow } from "~/server/domains/work/repo/background-work-control";
 /**
  * The machinery read and the decisions it offers (ADR 0029 section 10). An
@@ -22,14 +23,16 @@ import { runBackgroundWorkNow } from "~/server/domains/work/repo/background-work
  * offers it or when it addresses a field of the record itself.
  */
 import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";
-import { memberNeedsYouAdditional } from "~/server/domains/work/service/member-holds";
-import { readRecordGaps } from "~/server/domains/work/service/record-gaps";
 import {
-  readMemberAgentEmailRecords,
-  readMemberWorkRecords,
-} from "~/server/domains/work/service/work-queue-read";
+  memberNeedsYouAdditional,
+  emailNeedsYouSources,
+} from "~/server/domains/work/service/member-holds";
+import { readRecordGaps } from "~/server/domains/work/service/record-gaps";
+import { readMemberWorkRecords } from "~/server/domains/work/service/work-queue-read";
 import { createAppError } from "~/server/errors/app-error";
 import { authoredFieldWriter } from "~/server/generic/machinery/repo/field-decisions";
+import { workRead } from "~/server/generic/work-queue/repo/work-read";
+import { currentParty } from "~/server/http/request-context";
 import { buildCrudServices } from "~/server/http/request-context";
 import { ASK_BATCH_FIELD } from "~/server/kernel/ask-gap";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
@@ -200,11 +203,9 @@ async function decideForRecord(
           memberPartyId,
           additional:
             input.entity === "email" && memberPartyId
-              ? await memberNeedsYouAdditional(
-                  tx,
-                  memberPartyId,
-                  (row) => row.entity === "email" && row.id === input.id,
-                )
+              ? await memberNeedsYouAdditional(tx, memberPartyId, {
+                  ids: [input.id],
+                })
               : [],
         }),
       ]);
@@ -390,11 +391,9 @@ async function decidePurchaser(
   const kernel = await import("~/server/kernel/api");
   const decisions = await kernel.householdWrite(db, async (tx) => {
     const current = (
-      await memberNeedsYouAdditional(
-        tx,
-        memberPartyId,
-        (row) => row.entity === input.entity && row.id === input.id,
-      )
+      await memberNeedsYouAdditional(tx, memberPartyId, {
+        ids: input.entity === "email" ? [input.id] : [],
+      })
     ).find(
       (row) =>
         row.entity === input.entity &&
@@ -443,11 +442,9 @@ async function decideEmailPurchaseLink(
       "A household member must choose whether this Email links to the Purchase or is distinct.",
     );
   const current = (
-    await memberNeedsYouAdditional(
-      db,
-      memberPartyId,
-      (row) => row.entity === input.entity && row.id === input.id,
-    )
+    await memberNeedsYouAdditional(db, memberPartyId, {
+      ids: input.entity === "email" ? [input.id] : [],
+    })
   ).find(
     (row) =>
       row.entity === input.entity &&
@@ -523,12 +520,11 @@ async function decideCluster(
         entity,
         shortcode: id,
       })),
-      additional: await memberNeedsYouAdditional(tx, memberPartyId, (row) =>
-        input.selected.some(
-          (selected) =>
-            selected.entity === row.entity && selected.id === row.id,
-        ),
-      ),
+      additional: await memberNeedsYouAdditional(tx, memberPartyId, {
+        ids: input.selected
+          .filter((r) => r.entity === "email")
+          .map((r) => r.id),
+      }),
     });
     const selected = input.selected.map((row) => {
       const current = page.items.find(
@@ -593,50 +589,34 @@ async function decideCluster(
 
 export const machineryHandlers = implementOperationDomain(machineryContract, {
   backgroundWork: (context, input) =>
-    readBackgroundWork(context.db, context.actorContext, input),
+    workRead(context.db, (db) =>
+      readBackgroundWork(db, context.actorContext, input),
+    ),
   runNow: (context, input) =>
     runBackgroundWorkNow(context.db, context.actorContext, input.itemId),
   needsYou: async (context, input) => {
     const kernel = await import("~/server/kernel/api");
-    const memberPartyId = (await context.currentParty())?.id ?? null;
-    return kernel.needsYou(context.db, {
-      ...input,
-      memberPartyId,
-      additional:
-        input.actor === "agent"
-          ? (
-              await readMemberAgentEmailRecords(context.db, memberPartyId)
-            ).flatMap(({ entity, id, reason, since }) =>
-              since
-                ? [
-                    {
-                      entity,
-                      shortcode: id,
-                      firstGap: reason,
-                      since,
-                      reconciler: "email:import-gap",
-                      gapKind: "decision" as const,
-                      workClass: "agent_work" as const,
-                      holdKind: null,
-                    },
-                  ]
-                : [],
-            )
-          : input.actor === "evidence"
-            ? []
-            : await memberNeedsYouAdditional(context.db, memberPartyId),
+    return workRead(context.db, async (db) => {
+      const memberPartyId =
+        (await currentParty(db, context.auth.userId))?.id ?? null;
+      return kernel.needsYou(db, {
+        ...input,
+        memberPartyId,
+        ...(await emailNeedsYouSources(db, memberPartyId, input.actor)),
+      });
     });
   },
-  gaps: async (context, input) =>
-    readRecordGaps(
+  gaps: (context, input) =>
+    readRecordGaps(context.db, context.auth.userId, input),
+  runWork: async (context, input) =>
+    (await import("~/server/kernel/api")).runWork(
       context.db,
-      (await context.currentParty())?.id ?? null,
-      input,
+      visibleWorkRunSource(input.runId, context.auth.userId),
+      {
+        ...input,
+        viewer: context.auth.userId,
+      },
     ),
-  runWork: async (context, input) => {
-    const record = await recordOf(context.db, "run", input.runId);
-    return (await import("~/server/kernel/api")).runWork(context.db, record.id);
-  },
   read: async (context, input) => {
     if (!(await machineryCapabilityOf(input.entity)))
       return { machinery: null, absorbed: null };

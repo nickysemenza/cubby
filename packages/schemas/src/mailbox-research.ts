@@ -27,6 +27,8 @@ import {
 import type { MailSearchState } from "./mail-search-fields";
 import { controlledMailDateRange } from "./mail-coverage-control";
 
+export const mailImportQuestion = z.enum(["purchaser", "purchase_link"]);
+
 export const MAILBOX_RESEARCH_VERSION = "2026-10-11.1";
 /** One Reclassify request records at most this many Emails in its Run. */
 export const EMAIL_RECLASSIFY_LIMIT = 200;
@@ -728,8 +730,7 @@ const mailResolveDisposition = z.discriminatedUnion("kind", [
         .describe(
           "What an Evidence wait (missing_evidence) or a held source proves when it arrives, by public code: the bank charge (payment), the Purchase it would itemize or settle, the receipt identity, the order, or the Email. When omitted Cubby names the one order the Email prints; a missing_evidence wait that names nothing refuses.",
         ),
-      question: z
-        .enum(["purchaser", "purchase_link"])
+      question: mailImportQuestion
         .optional()
         .describe(
           "purchaser: with identity_ambiguity, asks which member bought it. purchase_link: asks whether a source belongs to an existing Purchase or is a distinct Purchase. These questions remain member-owned until explicitly answered.",
@@ -939,7 +940,7 @@ export const discoveryEmailReceipt = z.object({
 export const discoveryEmailAuditPage = z.object({
   coverage: z.enum(["complete", "incomplete"]),
   total: z.number().int().nonnegative(),
-  nextCursor: z.number().int().nonnegative().nullable(),
+  nextCursor: z.string().nullable(),
   items: z.array(
     discoveryEmailReceipt.omit({ emailId: true, observationId: true }).extend({
       evidence: z.enum(["observation", "receipt"]),
@@ -993,42 +994,6 @@ export const mailboxDiscoveryProgressSummary = mailboxDiscoveryProgress
         eventCount: z.number().int().nonnegative(),
       })
       .nullable(),
-  });
-
-export const summarizeQueryList = (
-  queries: readonly MailboxScopedQuery[],
-): z.infer<typeof mailboxQueryListSummary> => ({
-  total: queries.length,
-  sample: queries
-    .slice(0, QUERY_SAMPLE)
-    .map(({ key, query }) => ({ key, query })),
-});
-export const summarizeMailboxCoverage = ({
-  scoped,
-  ...coverage
-}: MailboxCoverage): z.infer<typeof mailboxCoverageSummary> => {
-  const pending = scoped.filter((query) => !query.completed);
-  return {
-    ...coverage,
-    scoped: {
-      total: scoped.length,
-      completed: scoped.length - pending.length,
-      pending: pending.length,
-      nextPending: pending.slice(0, QUERY_SAMPLE),
-    },
-  };
-};
-export const summarizeDiscoveryProgress = ({
-  page,
-  ...progress
-}: z.infer<typeof mailboxDiscoveryProgress>): z.infer<
-  typeof mailboxDiscoveryProgressSummary
-> =>
-  mailboxDiscoveryProgressSummary.parse({
-    ...progress,
-    page: page
-      ? { messageCount: page.messageIds.length, eventCount: page.events.length }
-      : null,
   });
 
 export {

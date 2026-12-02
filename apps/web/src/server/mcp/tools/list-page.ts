@@ -87,7 +87,7 @@ function decodeCursor(cursor: string): Position | null {
 const UNPINNED_KEYS = new Set(["cursor", "pageSize", "fields", "resultDetail"]);
 
 /** A short digest of a read's filters, sort and scope, as parsed. */
-function queryOf(input: unknown): string {
+function queryOf(name: string, input: unknown): string {
   const fields = outputObject.safeParse(input).data ?? {};
   const pinned = z
     .json()
@@ -101,7 +101,7 @@ function queryOf(input: unknown): string {
       ),
     );
   return createHash("sha256")
-    .update(canonicalJson(pinned))
+    .update(canonicalJson([name, pinned]))
     .digest("base64url")
     .slice(0, 16);
 }
@@ -422,8 +422,6 @@ function memberNext(
   limit: number | undefined,
   max: number,
 ): Position | "capped" | null {
-  // A page without rows cannot advance an offset, so it ends the read.
-  if (fetched === 0 && paging.kind !== "keyset") return null;
   switch (paging.kind) {
     case "pages": {
       if (!limit) return null;
@@ -431,7 +429,7 @@ function memberNext(
       const more =
         metaOf(output)?.hasNextPage === true ||
         (total !== undefined && at.o + shown < total);
-      return more ? { o: at.o + shown } : null;
+      return more ? { o: at.o + (shown || limit) } : null;
     }
     case "offset": {
       // Linked rows (graph nodes) come from per-branch pages, so only the
@@ -448,12 +446,15 @@ function memberNext(
         );
         return more && limit ? { o: at.o + limit } : null;
       }
-      const next = output.nextOffset ?? output.nextCursor;
-      if (typeof next === "number") return { o: next };
+      const next =
+        "nextOffset" in output ? output.nextOffset : output.nextCursor;
+      if (typeof next === "number") return next > at.o ? { o: next } : null;
       if (next === null) return null;
       const total = totalOf(output);
       if (total !== undefined)
-        return at.o + fetched < total ? { o: at.o + fetched } : null;
+        return at.o + (fetched || limit || 0) < total && (fetched || limit)
+          ? { o: at.o + (fetched || limit || 0) }
+          : null;
       // One offset shared by several branches, each reporting its own next.
       const branched = Object.values(output).some(
         (value) =>
@@ -709,16 +710,21 @@ export function pagedRead(
       next === "capped" ? null : next,
       incomplete,
     );
-    if (bytes(complete) <= MCP_PAGE_MAX_BYTES || selected.length <= 1)
+    if (bytes(complete) <= MCP_PAGE_MAX_BYTES)
       return { fits: true, incomplete, value: complete };
-    if (spec.refetch) return { fits: false, incomplete, value: complete };
-    // The longest prefix under the cap; one row always ships, so paging progresses.
+    if (spec.refetch && (pageSize ?? 1) > 1)
+      return { fits: false, incomplete, value: complete };
+    // Refuse a single oversized row at its current position. It remains available with a narrower field selection.
     const after = (count: number): Position =>
       paging.kind === "keyset" && at.c
         ? { c: at.c, o: at.o + count }
         : { o: at.o + count };
     const fits = (count: number) =>
       bytes(render(count, after(count), true)) <= MCP_PAGE_MAX_BYTES;
+    if (selected.length <= 1 || !fits(1))
+      throw new Error(
+        `${name}: this page exceeds the 100,000-byte limit. Retry this cursor with fewer fields or open the record detail.`,
+      );
     let low = 1;
     let high = selected.length - 1;
     while (low < high) {
@@ -740,7 +746,8 @@ export function pagedRead(
       const { cursor } = input;
       const at = typeof cursor === "string" ? decodeCursor(cursor) : null;
       // Parsed, not constructed: only a thrown parse error is an Error.
-      if (at?.q && at.q !== queryOf(input)) foreignCursor.parse({ cursor });
+      if (at?.q && at.q !== queryOf(name, input))
+        foreignCursor.parse({ cursor });
     },
     read: async (input, raw, fetch) => {
       const { cursor, pageSize, fields, resultDetail } = request.parse(input);
@@ -755,7 +762,7 @@ export function pagedRead(
       const at = cursor === undefined ? { o: 0 } : decodeCursor(cursor);
       // The published schema refuses an undecodable cursor first.
       if (!at) throw new Error(`${name}: undecodable cursor`);
-      const query = queryOf(input);
+      const query = queryOf(name, input);
       const selection = selects
         ? rowSelection(name, row, {
             fields,

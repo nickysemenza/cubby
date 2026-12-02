@@ -3,18 +3,26 @@ import {
   machineryCostLabel,
 } from "@cubby/schemas/field-envelope-presentation";
 import { kernelStage } from "@cubby/schemas/kernel/stage";
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery } from "@tanstack/react-query";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
+import { cursorQueryOptions } from "~/integrations/tanstack-query/cursor-query-options";
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { Disclosure } from "~/ui/layout/disclosure";
+import { Button } from "~/ui/primitives/button";
 import { Skeleton } from "~/ui/primitives/skeleton";
 
 /** The Run workspace's scopes, asks and passes from one kernel snapshot. */
 export function RunMachinery({ record }: { record: DetailRecordOf<"run"> }) {
-  const read = useQuery(machinery.runWork.queryOptions({ runId: record.id }));
+  const read = useInfiniteQuery(
+    cursorQueryOptions(
+      machinery.runWork,
+      { runId: record.id },
+      (page) => page.nextCursor ?? undefined,
+    ),
+  );
   if (read.isPending) return <Skeleton className="h-24 w-full" />;
   if (read.isError)
     return (
@@ -24,7 +32,12 @@ export function RunMachinery({ record }: { record: DetailRecordOf<"run"> }) {
         onRetry={() => void read.refetch()}
       />
     );
-  const work = read.data;
+  const work = {
+    scopes: read.data.pages.flatMap((p) => p.scopes),
+    asks: read.data.pages.flatMap((p) => p.asks),
+    passes: read.data.pages.flatMap((p) => p.passes),
+    totalCostMicros: read.data.pages[0]?.totalCostMicros ?? 0,
+  };
   const rows = [
     ...work.scopes.map((scope) => ({
       key: `scope:${scope.kind}:${scope.key}`,
@@ -95,6 +108,16 @@ export function RunMachinery({ record }: { record: DetailRecordOf<"run"> }) {
           </section>
         ) : null;
       })}
+      {read.hasNextPage && (
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={read.isFetchingNextPage}
+          onClick={() => void read.fetchNextPage()}
+        >
+          Load more work
+        </Button>
+      )}
     </div>
   );
 }

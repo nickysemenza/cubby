@@ -40,6 +40,8 @@ export type SuggestionKey = {
   suggestionId: string;
   status: z.infer<typeof suggestionStatus>;
   fingerprint: string | null;
+  /** Current proposal verified while admitting this page. */
+  preparedConnection?: ConnectionProposal;
   strength: SuggestionStrength;
   impact: SuggestionImpact[];
   createdAt: Date;
@@ -137,6 +139,7 @@ export type SuggestionFamilyPresentation<F extends SuggestionListFamily> = {
     db: Database,
     ids: readonly string[],
     filters: SuggestionListFilters,
+    fieldPlans: ReadonlySet<string>,
   ) => Promise<Map<string, RowOf<F>>>;
   /** Current rows by Suggestion id; a key whose evidence went stale is absent. */
   rows?: (

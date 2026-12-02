@@ -55,32 +55,34 @@ export async function readRunRollups(
 ): Promise<RunRollup[]> {
   if (!ids.length) return [];
   const q = repositoryQueries(db);
-  const [owners, passes, positions, asks] = await Promise.all([
-    q
-      .select({
-        id: run.id,
-        code: run.shortcode,
-        status: run.status,
-        prepared: preparedImportWaitingSql({
-          id: outer(run.id),
-          status: outer(run.status),
-          purpose: outer(run.purpose),
-        }),
-        failureCode: run.failureCode,
-        funding: sql<
-          string | null
-        >`to_char((${fundingWaitUntilSql(sql`${run.id}`)}), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
-        stalled: runStalledSql(now),
-      })
-      .from(run)
-      .where(inArray(run.id, [...ids])),
-    readRunPasses(db, ids),
-    readDuePassPositions(db, ids),
-    q.execute<{ runId: string; state: string; waitCause: string | null }>(sql`
+  const owners = await q
+    .select({
+      id: run.id,
+      code: run.shortcode,
+      status: run.status,
+      prepared: preparedImportWaitingSql({
+        id: outer(run.id),
+        status: outer(run.status),
+        purpose: outer(run.purpose),
+      }),
+      failureCode: run.failureCode,
+      funding: sql<
+        string | null
+      >`to_char((${fundingWaitUntilSql(sql`${run.id}`)}), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+      stalled: runStalledSql(now),
+    })
+    .from(run)
+    .where(inArray(run.id, [...ids]));
+  const passes = await readRunPasses(db, ids);
+  const positions = await readDuePassPositions(db, ids);
+  const asks = await q.execute<{
+    runId: string;
+    state: string;
+    waitCause: string | null;
+  }>(sql`
       SELECT DISTINCT s."runId", a.id, a.state, a."waitCause" FROM "AskScope" s JOIN "Ask" a ON a.id = s."askId"
       WHERE s."runId" = ANY(${textArrayParam(ids)}::uuid[]) AND s."cancelledAt" IS NULL
-        AND a."cancelledAt" IS NULL AND a.state <> ${askState.enum.answered}`),
-  ]);
+        AND a."cancelledAt" IS NULL AND a.state <> ${askState.enum.answered}`);
   return owners.map((owner) => {
     const pass = runPassRollup(passes.get(owner.id), positions.get(owner.id));
     const counts: Partial<Record<WorkWaitingOnReason, number>> = {};

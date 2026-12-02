@@ -139,7 +139,7 @@ describe("photo import finalize", () => {
     const response = await callMcpTool(
       server,
       "run_read",
-      { action: "work_snapshot", runId: run.publicId },
+      { action: "work_snapshot", runId: run.publicId, section: "targets" },
       kernelRequestContext(entityKernel),
       { entityKernel },
     );
@@ -154,14 +154,27 @@ describe("photo import finalize", () => {
           warning: "Too blurry to identify",
         },
       ],
+      findings: [],
+    });
+    const evidence = await callMcpTool(
+      server,
+      "run_read",
+      { action: "work_snapshot", runId: run.publicId, section: "findings" },
+      kernelRequestContext(entityKernel),
+      { entityKernel },
+    );
+    expect(evidence.isError).not.toBe(true);
+    expect(evidence.structuredContent).toMatchObject({
+      targets: [],
       // The finding id is the declared write handle activity.resolve_run_finding takes.
       findings: [{ id: finding?.id, summary: "Synthetic status finding" }],
     });
     const { findings, ...rest } = z
       .looseObject({ findings: z.array(z.looseObject({ id: z.string() })) })
-      .parse(response.structuredContent);
+      .parse(evidence.structuredContent);
     const withoutHandles = {
       ...rest,
+      roster: response.structuredContent,
       findings: findings.map(({ id: _id, ...item }) => item),
     };
     expect(JSON.stringify(withoutHandles)).not.toMatch(
