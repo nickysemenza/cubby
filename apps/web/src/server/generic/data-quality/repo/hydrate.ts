@@ -3,7 +3,6 @@ import {
   dataCheck,
   type DataQuality,
   type DataQualityException,
-  type DataQualityGap,
   dataCheckFacet,
   dataCheckKind,
   dataCheckLabel,
@@ -11,13 +10,14 @@ import {
   dataCheckMessage,
   dataCheckAssessed,
   dataExceptionReasonLabel,
-  relatedDataQualityEntities,
+  scoredEntities,
   type QualityTerm,
   qualityStatusOf,
   type ScoredEntity,
 } from "@cubby/schemas/data-quality";
 import { qualityBreakdown } from "@cubby/schemas/field-explanation";
 import { type EntityId } from "@cubby/schemas/identifiers";
+import { MAX_PAGE_SIZE } from "@cubby/schemas/pagination";
 import { sql } from "drizzle-orm";
 import { uniq, uniqBy } from "es-toolkit";
 import { z } from "zod";
@@ -175,41 +175,6 @@ type Evaluated = ReturnType<typeof evaluateRow>;
 const targetKey = (target: { targetType: string; targetId: string }) =>
   `${target.targetType}:${target.targetId}`;
 
-/** `(ownerId, relatedId)` pairs for every declared roll-up relation. */
-const loadRelatedIds = async (
-  db: Database | DrizzleTransaction,
-  entity: ScoredEntity,
-  ids: readonly string[],
-): Promise<Map<string, Array<{ entity: ScoredEntity; id: string }>>> => {
-  const entry = storedEntryFor(entity);
-  const related = new Map<
-    string,
-    Array<{ entity: ScoredEntity; id: string }>
-  >();
-  for (const target of relatedDataQualityEntities[entity]) {
-    const link = entry.related?.[target];
-    if (!link) throw new Error(`${entity} declares no link to ${target}.`);
-    const t = entry.table;
-    const r = storedEntryFor(target).table;
-    const result = await unwrapDb(db).execute(
-      sql`SELECT
-  ${t.id} AS "ownerId", ${r.id} AS "relatedId"
-FROM ${t}, ${r}
-WHERE ${t.id} = ANY(${uuidArrayParam(ids)}) AND ${liveQualityRow(t)}
-  AND ${liveQualityRow(r)} AND ${link(t, sql`${r.id}`)}`,
-      "objects",
-    );
-    for (const row of z
-      .array(z.object({ ownerId: z.string(), relatedId: z.string() }))
-      .parse(result)) {
-      const list = related.get(row.ownerId) ?? [];
-      list.push({ entity: target, id: row.relatedId });
-      related.set(row.ownerId, list);
-    }
-  }
-  return related;
-};
-
 /**
  * Real, computed `DataQuality` for live rows of one entity, keyed by id. A
  * requested id that is deleted or unknown is absent from the map. Record
@@ -224,44 +189,97 @@ export const loadDataQualities = async <E extends ScoredEntity>(
   source: "stored" | "live" = "live",
 ): Promise<Map<EntityId<E>, DataQuality>> => {
   const uniqueIds = uniq(ids);
-  const result = new Map<EntityId<E>, DataQuality>();
-  if (uniqueIds.length === 0) return result;
-  const [rows, relatedIds] = await Promise.all([
-    loadEvaluations(db, entity, uniqueIds, source),
-    loadRelatedIds(db, entity, uniqueIds),
-  ]);
-  // Roll-ups are one hop (the generator rejects chains): a related row
-  // contributes its own gaps and exceptions, never its own roll-ups.
-  const relatedQualities = new Map<ScoredEntity, Map<string, Evaluated>>();
-  for (const target of relatedDataQualityEntities[entity]) {
-    const targetIds = uniq(
-      [...relatedIds.values()].flatMap((links) =>
-        links.filter((link) => link.entity === target).map((link) => link.id),
-      ),
+  if (!uniqueIds.length) return new Map();
+  const hydrate = (reader: Database | DrizzleTransaction) =>
+    hydrateQualityRows(reader, entity, uniqueIds, source);
+  if (source === "live" && !storedEntryFor(entity).related) return hydrate(db);
+  // Non-paged readers (e.g. the complete member work record export) can
+  // request larger sets. Only page callers enforce a response-size limit.
+  const client = unwrapDb(db);
+  return client.transaction(async (tx) => {
+    const nested = "rollback" in client;
+    const [prior] = await tx.execute<{ previous: string }>(
+      sql`
+      SELECT setting AS previous,
+        set_config('statement_timeout', least(nullif(setting::int, 0), 3000)::text, true)
+      FROM pg_settings WHERE name='statement_timeout'`,
+      "objects",
     );
-    const evaluated = new Map<string, Evaluated>();
-    if (targetIds.length > 0)
-      for (const row of await loadEvaluations(db, target, targetIds, source))
-        evaluated.set(row.id, evaluateRow(target, row));
-    relatedQualities.set(target, evaluated);
-  }
-  for (const row of rows) {
-    const relatedGaps: DataQualityGap[] = [];
-    const relatedExceptions: DataQualityException[] = [];
-    for (const link of relatedIds.get(row.id) ?? []) {
-      const quality = relatedQualities.get(link.entity)?.get(link.id);
-      relatedGaps.push(...(quality?.gaps ?? []));
-      relatedExceptions.push(...(quality?.exceptions ?? []));
+    const result = await hydrate(tx);
+    if (nested && prior)
+      await tx.execute(
+        sql`SELECT set_config('statement_timeout', ${prior.previous}, true)`,
+      );
+    return result;
+  });
+};
+
+export const loadPageDataQualities = <E extends ScoredEntity>(
+  db: Database | DrizzleTransaction,
+  entity: E,
+  ids: readonly EntityId<E>[],
+) => {
+  if (ids.length > MAX_PAGE_SIZE)
+    throw new Error(
+      `Quality hydration exceeds the ${MAX_PAGE_SIZE}-owner page limit`,
+    );
+  return loadDataQualities(db, entity, ids, "stored");
+};
+
+const hydrateQualityRows = async <E extends ScoredEntity>(
+  db: Database | DrizzleTransaction,
+  entity: E,
+  ids: readonly EntityId<E>[],
+  source: "stored" | "live",
+) => {
+  const result = new Map<EntityId<E>, DataQuality>();
+  const rows = await loadEvaluations(db, entity, ids, source);
+  // One hop only. The owner evaluation excludes missing and deleted owners.
+  const ownerIds = rows.map((row) => row.id);
+  const related = new Map<string, Evaluated[]>();
+  const links = storedEntryFor(entity).related;
+  if (links && ownerIds.length)
+    for (const target of scoredEntities) {
+      const link = links[target];
+      if (!link || (link.detailOnly && source === "stored")) continue;
+      const pairs = await unwrapDb(db).execute<{
+        ownerId: string;
+        relatedId: string;
+      }>(
+        link.pairs(
+          (ownerId) => sql`${ownerId} = ANY(${uuidArrayParam(ownerIds)})`,
+        ),
+        "objects",
+      );
+      if (!pairs.length) continue;
+      const evaluations = await loadEvaluations(
+        db,
+        target,
+        uniq(pairs.map((pair) => pair.relatedId)),
+        source,
+      );
+      const byId = new Map(
+        evaluations.map((row) => [row.id, evaluateRow(target, row)]),
+      );
+      for (const pair of pairs) {
+        const quality = byId.get(pair.relatedId);
+        if (!quality) continue;
+        const values = related.get(pair.ownerId) ?? [];
+        values.push(quality);
+        related.set(pair.ownerId, values);
+      }
     }
+  for (const row of rows) {
+    const relatives = related.get(row.id) ?? [];
     // SAFETY: the row was selected by `id = ANY(ids)` from the entity's table.
     result.set(row.id as EntityId<E>, {
       ...evaluateRow(entity, row),
       relatedGaps: uniqBy(
-        relatedGaps,
+        relatives.flatMap((quality) => quality.gaps),
         (gap) => `${targetKey(gap)}:${gap.check}`,
       ),
       relatedExceptions: uniqBy(
-        relatedExceptions,
+        relatives.flatMap((quality) => quality.exceptions),
         (exception) => `${targetKey(exception)}:${exception.check}`,
       ),
     });

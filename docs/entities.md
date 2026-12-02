@@ -2788,7 +2788,11 @@ Declarations in `packages/schemas` own check identity, scoring and placement. A 
 is the list of its unresolved checks; `data-quality-score.ts` owns the status derived from them.
 `qualityCheck.records(entity, table, columns)` owns ordinary loader identity, liveness, bounded ids
 and display-image presence; checks with joins or aggregates keep entity-specific loaders. Checks
-perform no I/O. Related-row facts load once per id page; soft-deleted Recipes, Ingredients, Products,
+perform no I/O. Purchase quality follows its live Expense lines and their live Products.
+Run detail follows its accepted observations to bound Expense lines. Runs and Work lists
+read the Run's own published quality. A related Expense gap does not hold the Run for review.
+List quality hydrates at most one page of returned owners under a three-second statement limit.
+Related-row facts load once per id page; soft-deleted Recipes, Ingredients, Products,
 Purchases, attachments and Images never count. Cookbook covers, Vendor logos and Location description
 prerequisites use the shared displayability predicate. Meal cost completeness reads recipe totals and
 Location descriptions read AI analyses as declared inputs. Immutable scored entities without soft

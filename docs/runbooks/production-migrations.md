@@ -92,7 +92,10 @@ minutes; the Deploy job's 25-minute timeout bounds the whole run.
 The runner retries the whole transaction on deadlock (`40P01`) or lock timeout
 (`55P03`), up to six attempts 15 seconds apart; each attempt rolls back every
 pending migration and receipt. Any other error, or a sixth failure, stops the
-Deploy with nothing applied.
+Deploy with nothing applied. During the pending chain a second connection samples
+the waiting backend’s blockers every five seconds. On contention the runner logs
+the last observed blocker PIDs, states, transaction ages, query prefixes,
+waited-on relations and sample time before retrying.
 
 The up-front lock set is wide and the running Worker's queue traffic touches it
 continuously. The runner waits for in-flight statements instead of needing an

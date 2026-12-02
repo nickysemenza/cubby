@@ -77,7 +77,7 @@ export const acceptedOrdersBoundToSql = (
 )`;
 
 const acceptedOrderLinesFrom = (acceptedOrdersSql: SQL) => sql`(
- SELECT accepted.id AS "sourceOrderId", accepted."boundPurchaseId"::uuid AS "purchaseId",
+ SELECT accepted.id AS "sourceOrderId", accepted."runId", accepted."boundPurchaseId"::uuid AS "purchaseId",
    coalesce(binding->>'stableLineId',binding->>'lineIndex') AS "lineKey",
    (binding->>'lineIndex')::int AS "lineIndex", (binding->>'productId')::uuid AS "productId",
    CASE WHEN choice.kind=${sqlEnumConstant(decisionKind, decisionKind.enum.none)} THEN owned."entityId"::uuid

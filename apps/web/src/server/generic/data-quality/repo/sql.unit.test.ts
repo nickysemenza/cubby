@@ -102,9 +102,12 @@ describe("data-quality registry", () => {
     (entity) => {
       const entry = storedEntryFor(entity);
       expect(entry.entity).toBe(entity);
-      expect(Object.keys(entry.related ?? {}).sort()).toEqual(
-        [...relatedDataQualityEntities[entity]].sort(),
-      );
+      expect(
+        Object.entries(entry.related ?? {})
+          .filter(([, link]) => !link.detailOnly)
+          .map(([target]) => target)
+          .sort(),
+      ).toEqual([...relatedDataQualityEntities[entity]].sort());
     },
   );
 });
@@ -155,8 +158,8 @@ describe("aliased evaluation", () => {
 
   it("rolls a related check up through the owner's link predicate", () => {
     const rendered = render(relatedGapCondition("purchase", "product_image"));
-    expect(rendered).toContain('FROM "Product" "dq_r"');
-    expect(rendered).toContain('dq_pe."purchaseId" = "Purchase"."id"');
+    expect(rendered).toContain('JOIN "Product" p');
+    expect(rendered).toContain('line."purchaseId" = "Purchase"."id"');
   });
 });
 
@@ -191,7 +194,7 @@ describe("dataQualityFilterPredicates", () => {
     const gaps = render(predicates[1]!);
     expect(gaps).toContain('"QualitySnapshot"');
     expect(gaps).not.toContain('"Purchase"."orderId" IS NULL');
-    expect(gaps).toContain('FROM "Product" "dq_r"');
+    expect(gaps).toContain('JOIN "Product" p');
     expect(gaps).not.toContain("not_a_check");
   });
 
