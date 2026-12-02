@@ -15,6 +15,7 @@ import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted, actualExpenseSql } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { purchase, vendor } from "~/server/db/schema";
+import { emailLinkDecisionsForPurchasesSql } from "~/server/domains/email/repo/email-decision-sql";
 import {
   outstandingSettlementSql,
   postedRefundPredicate,
@@ -34,7 +35,6 @@ import {
 } from "~/server/domains/purchase/repo/purchase-evidence-policy";
 import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";
 import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
-import { purchaseQualityLinkDecisionsSql } from "~/server/generic/data-quality/repo/checks/purchase-link-decisions";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 /** Bump when the rules or their declared scoring metadata change. */
@@ -199,7 +199,7 @@ async function loadPurchaseQualityRecords(
   `);
   const links = client.$with("quality_linked_mail", {}).as(sql`
     SELECT link."purchaseId", link."emailId", link."eventId"
-    FROM ${purchaseQualityLinkDecisionsSql(sql`
+    FROM ${emailLinkDecisionsForPurchasesSql(sql`
       SELECT id FROM ${waiting} UNION SELECT id FROM ${missingMember}
     `)} link
     WHERE link.active AND link.decision = ${emailPurchaseLinkState.enum.linked}

@@ -38,10 +38,12 @@ import { householdDaySqlText, uuidArrayParam } from "~/server/db/helpers/query";
 import { type RepositoryQueryTransaction as DrizzleTransaction } from "~/server/db/repository-access.boundary";
 import { repositoryQueries as unwrapDb } from "~/server/db/repository-access.boundary";
 import {
+  emailAutomaticBindingsSql,
   emailLinkDecisionsForEmailsSql,
   emailLinkDecisionsForOrderMailSql,
 } from "~/server/domains/email/repo/email-decision-sql";
 import { emailAcceptedEvidenceSql } from "~/server/domains/email/repo/email-sql";
+import { normalizeOrderKey } from "~/server/domains/purchase-import/policy/order-identity";
 import { acceptedOrders } from "~/server/domains/purchase-import/repo/accepted-order-read";
 import { matchingOrderIdSql } from "~/server/domains/purchase-import/repo/order-identity-sql";
 import type { PageStoredMeta } from "~/server/generic/derived/repo/read-context";
@@ -55,6 +57,19 @@ export type EmailPurchaseScope =
   | { kind: "purchase"; purchaseId: PurchaseId }
   | { kind: "vendor"; vendorId: VendorId }
   | { kind: "vendorAccount"; vendorId: VendorId; ownerId: LedgerPartyId };
+
+const LINK_GROUP_PREFIX = "emailLinkGroup:";
+
+export const emailLinkGroup = (
+  partyId: string,
+  vendorId: string | null | undefined,
+  orderId: string | null,
+) => {
+  const key = orderId ? normalizeOrderKey(orderId) : null;
+  return key && vendorId
+    ? `${LINK_GROUP_PREFIX}${partyId}/${vendorId}/${key}`
+    : null;
+};
 
 const livePurchase = alias(purchase, "p");
 const liveAccount = alias(vendorAccount, "account");
@@ -73,7 +88,7 @@ const SUGGESTION_WINDOW_DAYS = 45;
  * order matching: suggestions and automatic exact links both read it.
  */
 const exactOrderPurchasesSql = (purchaseIds?: SQL): SQL => sql`
-    SELECT p."id", p."vendorAccountId", p."deletedAt", p."purchaserOverrideId" FROM "Purchase" p
+    SELECT p."id", p."vendorId", p."vendorAccountId", p."deletedAt", p."purchaserOverrideId" FROM "Purchase" p
     WHERE p."orderId" = event."orderId"
       AND ${matchingOrderIdSql(sql`p."orderId"`, sql`event."orderId"`)}
       ${purchaseIds ? sql`AND p."id" IN (${purchaseIds})` : sql``}
@@ -118,6 +133,13 @@ export const emailPurchaseEvidenceSql = (
     AND (event."supersededAt" IS NULL OR decision.authority=${feedbackAuthority.enum.member})
     AND ${accountOwnerScope === "respect" ? sql`(account."ledgerPartyId" IS NULL OR account."ledgerPartyId" = "Email"."ledgerPartyId")` : sql`true`}
   UNION ALL
+  SELECT bound."purchaseId", bound."eventId", NULL::uuid, ${KIND.linked}, false, ${PROPOSER.heuristic}
+  FROM ${emailAutomaticBindingsSql(sql`binding."scopeKey" = "Email".id::text`)} bound
+  JOIN "Purchase" p ON p.id=bound."purchaseId" AND ${notDeleted(livePurchase)}
+  LEFT JOIN "VendorAccount" account ON account.id=p."vendorAccountId" AND ${notDeleted(liveAccount)}
+  WHERE ${accountOwnerScope === "respect" ? sql`(account."ledgerPartyId" IS NULL OR account."ledgerPartyId"="Email"."ledgerPartyId")` : sql`true`}
+    ${purchaseIds ? sql`AND p.id IN (${purchaseIds})` : sql``}
+  UNION ALL
   ${emailSuggestedEvidenceSql(accountOwnerScope, purchaseIds, linkDecisions)}
 `;
 
@@ -134,7 +156,7 @@ export const emailSuggestedEvidenceSql = (
   INNER JOIN LATERAL (
     ${exactOrderPurchasesSql(purchaseIds)}
     UNION ALL
-    SELECT p."id", p."vendorAccountId", p."deletedAt", p."purchaserOverrideId" FROM "Purchase" p
+    SELECT p."id", p."vendorId", p."vendorAccountId", p."deletedAt", p."purchaserOverrideId" FROM "Purchase" p
     WHERE p."vendorId" = original."vendorId"
         ${purchaseIds ? sql`AND p."id" IN (${purchaseIds})` : sql``}
         AND (event."orderId" IS NULL OR p."orderId" IS NULL)
@@ -184,7 +206,13 @@ export type ExactOrderLinkCandidate = z.infer<typeof exactOrderLinkCandidate>;
  */
 export async function readExactOrderLinkCandidates(
   db: Database | DrizzleTransaction,
-  scope: { emailIds: readonly string[] } | { purchaseIds: readonly string[] },
+  scope:
+    | {
+        emailIds: readonly string[];
+        order?: { vendorId: string; orderId: string };
+      }
+    | { purchaseIds: readonly string[] },
+  acceptance: "new" | "same-event" = "new",
 ): Promise<ExactOrderLinkCandidate[]> {
   const scoped =
     "emailIds" in scope
@@ -196,6 +224,7 @@ export async function readExactOrderLinkCandidates(
             WHERE scoped."id" = ANY(${uuidArrayParam(scope.purchaseIds)}) AND scoped."orderId" IS NOT NULL)`
         : null;
   if (!scoped) return [];
+  const order = "emailIds" in scope ? scope.order : undefined;
   // Both reads below name an event of the row's original: an Email scope's
   // decisions sit on its own subjects and events; a Purchase scope reads the
   // original's links per row, since an event's link to any Purchase counts.
@@ -221,14 +250,23 @@ export async function readExactOrderLinkCandidates(
     -- A member's dismissal or distinct choice for this Email and Purchase wins.
     LEFT JOIN LATERAL (
       SELECT 1 AS "found" FROM ${decisions} decided
-      INNER JOIN "OrderMailEvent" decided_event ON decided_event."id" = decided."eventId"
-      WHERE decided_event."orderMailId" = original."id" AND decided."purchaseId" = p."id"
+      WHERE decided."emailId" = "Email"."id" AND decided."purchaseId" = p."id"
         AND decided."decision" IN (${KIND.dismissed}, ${KIND.distinct})
         AND decided.authority = ${feedbackAuthority.enum.member} AND decided.active
       LIMIT 1
     ) dismissed ON true
     WHERE ${notDeleted("Email")} AND ${scoped}
+      ${
+        order
+          ? sql`AND p."vendorId" = ${order.vendorId}::uuid
+        AND ${matchingOrderIdSql(sql`event."orderId"`, sql`${order.orderId}::text`)}`
+          : sql``
+      }
       AND coalesce(p."purchaserOverrideId", account."ledgerPartyId") = "Email"."ledgerPartyId"
+      AND NOT EXISTS (
+        SELECT 1 FROM (${exactOrderPurchasesSql()}) rival
+        WHERE rival.id <> p.id AND ${notDeleted("rival")}
+      )
       AND EXISTS (
         SELECT 1 FROM ${acceptedOrders}
         WHERE "accepted_orders"."purchaseId" = p."id"
@@ -237,6 +275,12 @@ export async function readExactOrderLinkCandidates(
       AND NOT EXISTS (
         SELECT 1 FROM ${decisions} decided
         WHERE decided."eventId" = event."id" AND decided.active
+          ${
+            acceptance === "same-event"
+              ? sql`AND (decided.authority=${feedbackAuthority.enum.member}
+            OR decided."purchaseId"<>p.id)`
+              : sql``
+          }
       )
       AND NOT EXISTS (${emailAcceptedEvidenceSql()})
     GROUP BY "Email"."id", original."id", event."id", party."userId"
@@ -357,7 +401,17 @@ export function emailPurchaseChoiceBasis(input: {
   purchaseId: string;
   eventId: string | null;
   decisionId?: string | null;
+  frontier?: readonly z.output<typeof emailPurchaseFact>[];
 }) {
+  const competingLinks = (input.frontier ?? [])
+    .filter(
+      (link) =>
+        link.eventId === input.eventId &&
+        link.kind === "linked" &&
+        link.purchaseId !== input.purchaseId,
+    )
+    .map((link) => [link.purchaseId, link.decisionId ?? null])
+    .sort((left, right) => String(left[0]).localeCompare(String(right[0])));
   return `v1:${createHash("sha256")
     .update(
       JSON.stringify([
@@ -365,6 +419,7 @@ export function emailPurchaseChoiceBasis(input: {
         input.purchaseId,
         input.eventId,
         input.decisionId ?? null,
+        ...competingLinks,
       ]),
     )
     .digest("hex")}`;
@@ -376,6 +431,7 @@ export async function readEmailPurchaseEvidence(
   emailIds: readonly EmailId[],
   scope: EmailPurchaseScope | null,
   accountOwnerScope: "respect" | "ignore" = "respect",
+  source: "stored" | "live" = "stored",
 ): Promise<EvidenceRow[]> {
   if (emailIds.length === 0) return [];
   const result = await unwrapDb(db).execute(
@@ -385,11 +441,17 @@ export async function readEmailPurchaseEvidence(
       evidence."changed", evidence."proposedBy"
     FROM "Email"
     CROSS JOIN LATERAL (
-      SELECT * FROM (${cachedEmailPurchaseEvidenceSql(accountOwnerScope)}) cached
-      WHERE ${emailRelationshipResultExistsSql}
-      UNION ALL
-      SELECT * FROM (${emailPurchaseEvidenceSql(accountOwnerScope)}) pending
-      WHERE NOT ${emailRelationshipResultExistsSql}
+      ${
+        source === "live"
+          ? emailPurchaseEvidenceSql(accountOwnerScope)
+          : sql`
+        SELECT * FROM (${cachedEmailPurchaseEvidenceSql(accountOwnerScope)}) cached
+        WHERE ${emailRelationshipResultExistsSql}
+        UNION ALL
+        SELECT * FROM (${emailPurchaseEvidenceSql(accountOwnerScope)}) pending
+        WHERE NOT ${emailRelationshipResultExistsSql}
+      `
+      }
     ) evidence
     INNER JOIN "Purchase" p ON p."id" = evidence."purchaseId"
     WHERE "Email"."id" = ANY(${uuidArrayParam(emailIds)})
@@ -408,9 +470,7 @@ const statePriority = {
 } as const;
 
 /** Folds one Email's event-level evidence into its pairs, strongest first. */
-export function foldPurchaseLinks(
-  rows: readonly EvidenceRow[],
-): EmailPurchaseLink[] {
+function foldPurchaseLinks(rows: readonly EvidenceRow[]): EmailPurchaseLink[] {
   const byPurchase = new Map<string, EvidenceRow[]>();
   for (const row of rows) {
     const group = byPurchase.get(row.purchaseId) ?? [];
@@ -465,6 +525,7 @@ export function foldPurchaseLinks(
             purchaseId: deciding[0].purchaseId,
             eventId: deciding[0].eventId,
             decisionId: deciding[0].decisionId,
+            frontier: deciding[0].kind === "suggested" ? rows : undefined,
           })
         : null,
       label: emailPurchaseLinkLabel(purchaseCode, state),

@@ -75,11 +75,7 @@ export async function startMailCheck(db: Database, check: MailCheck) {
       ) {
         for (const pass of [runsReconcilePass, retentionPass])
           await startPass(tx, pass, { revive: true });
-        for (const pass of [
-          NEEDS_YOU_DECIDE,
-          purchaseDiscoveryPass,
-          "email.purchase-discovery",
-        ])
+        for (const pass of [NEEDS_YOU_DECIDE, purchaseDiscoveryPass])
           await startPass(tx, pass);
         await requestDerivedRebuild(tx, { force: false });
       }

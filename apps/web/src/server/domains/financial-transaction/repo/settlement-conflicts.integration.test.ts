@@ -28,7 +28,6 @@ import { startImportRunFixture } from "~/server/domains/purchase-import/service/
 import { readPurchase as readPurchaseByShortcode } from "~/server/domains/purchase/repo/purchase";
 import { purchasePaymentAccountsRelationAdapter } from "~/server/domains/purchase/repo/purchase-payment-accounts";
 import { listPurchaseSettlementCandidates } from "~/server/domains/purchase/repo/purchase-settlement-candidates";
-import { purchaseQualityLinkDecisionsSql } from "~/server/generic/data-quality/repo/checks/purchase-link-decisions";
 import { householdWrite } from "~/server/kernel/api";
 import { canonicalJson } from "~/server/lib/canonical-json";
 import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
@@ -363,12 +362,11 @@ describe("settlement conflicts", () => {
       .where(eq(purchase.id, predecessor.id));
     const requested = sql`SELECT id FROM unnest(${uuidArrayParam([mailed.id, asserted.id])}) AS requested(id)`;
     const projection = (
-      links: ReturnType<typeof purchaseQualityLinkDecisionsSql>,
+      links: ReturnType<typeof emailLinkDecisionsForPurchasesSql>,
     ) =>
       sql`SELECT id, "purchaseId", "eventId", "emailId", decision, active
           FROM ${links} projected ORDER BY id, "eventId"`;
-    const previous = projection(emailLinkDecisionsForPurchasesSql(requested));
-    const scoped = projection(purchaseQualityLinkDecisionsSql(requested));
+    const scoped = projection(emailLinkDecisionsForPurchasesSql(requested));
     type LinkFact = {
       id: string;
       purchaseId: string;
@@ -378,7 +376,6 @@ describe("settlement conflicts", () => {
       active: boolean | null;
     };
     const links = (await q.execute<LinkFact>(scoped)).rows;
-    expect(links).toEqual((await q.execute<LinkFact>(previous)).rows);
     expect(links).toContainEqual(
       expect.objectContaining({
         id: link.id,

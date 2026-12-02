@@ -272,7 +272,7 @@ export const projectNameOptions = async (
 
 /** `projectNameOptions` once per excluded Expense, sharing one roster read
  * and one allocation pass across the set. */
-export const projectNameOptionsExcluding = async (
+const projectNameOptionsExcluding = async (
   db: Database,
   excludeExpenseIds: readonly ExpenseId[],
 ): Promise<Map<ExpenseId, ProjectOptionsOut[]>> => {

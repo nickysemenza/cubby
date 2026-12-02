@@ -5,26 +5,28 @@ import {
   type EmailId,
   type PurchaseId,
 } from "@cubby/schemas/identifiers";
-import { and, desc, eq, inArray, isNull, like, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
-import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { decision as storedDecision } from "~/server/db/kernel-schema";
 import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";
 import {
   email,
-  emailPurchaseDecision,
+  orderMail,
   orderMailEvent,
+  purchase,
 } from "~/server/db/retained-tables";
 import {
   emailLinkDecisionsReadForDecision,
   emailLinkDecisionsReadForEmail,
 } from "~/server/domains/email/repo/email-decision-sql";
+import type { emailLinkProjection } from "~/server/domains/email/repo/email-link-decision";
+import { emailLinkGroup } from "~/server/domains/email/repo/email-purchase-links";
 import { decide, householdWrite, recordSubject } from "~/server/kernel/api";
 
-type Decision = typeof emailPurchaseDecision.$inferSelect;
+type Decision = typeof emailLinkProjection.$inferSelect;
 
-/** A reviewed Email link is a root decision so later extraction events cannot replace it. */
+/** Store the choice against the retained event and exact Purchase. */
 export async function publishEmailLinkDecision(
   db: Database,
   input: {
@@ -47,12 +49,19 @@ export async function publishEmailLinkDecision(
         emailId: email.id,
         originalId: orderMailEvent.orderMailId,
         checksum: email.checksum,
+        originalChecksum: orderMail.rawChecksum,
+        partyId: email.ledgerPartyId,
+        vendorId: orderMail.vendorId,
+        orderId: orderMailEvent.orderId,
       })
       .from(orderMailEvent)
       .innerJoin(email, eq(email.orderMailId, orderMailEvent.orderMailId))
+      .innerJoin(orderMail, eq(orderMail.id, orderMailEvent.orderMailId))
       .where(
         and(
           eq(orderMailEvent.id, input.eventId),
+          isNull(orderMailEvent.supersededAt),
+          eq(orderMail.ledgerPartyId, email.ledgerPartyId),
           input.emailId ? eq(email.id, input.emailId) : undefined,
           isNull(email.deletedAt),
         ),
@@ -61,7 +70,8 @@ export async function publishEmailLinkDecision(
       .limit(2);
     if (
       subjects.length !== 1 ||
-      subjects[0]!.checksum !== input.evidenceChecksum
+      subjects[0]!.checksum !== input.evidenceChecksum ||
+      subjects[0]!.originalChecksum !== input.evidenceChecksum
     )
       throw new Error("Email evidence changed; refresh before deciding");
     const subject = subjects[0]!;
@@ -91,7 +101,9 @@ export async function publishEmailLinkDecision(
     // The resolved uuid, not the caller's spelling: scoped reads compare the
     // stored `eventId` to OrderMailEvent ids as exact text.
     const eventId = subject.eventId;
-    const previous = current.find((row) => row.purchaseId === input.purchaseId);
+    const previous = current.find(
+      (row) => row.purchaseId === input.purchaseId && row.eventId === eventId,
+    );
     if (
       previous &&
       previous.eventId === eventId &&
@@ -116,80 +128,99 @@ export async function publishEmailLinkDecision(
         (["dismissed", "distinct"].includes(row.decision) ||
           row.eventId === eventId),
     );
-    if (authority === "automatic" && memberChoice) return memberChoice;
+    if (authority === "automatic") {
+      if (memberChoice) return memberChoice;
+      if (
+        current.some(
+          (link) =>
+            link.eventId === eventId &&
+            link.decision === "linked" &&
+            link.authority === "member",
+        )
+      )
+        throw new Error("A member decision protects this Email link");
+    }
     const root = recordSubject("email", subject.emailId);
-    const value = { ...input, eventId, originalId: subject.originalId };
-    // A member changes the canonical target's choice, including choices made
-    // before a merge. Automatic publishers must preserve those older choices.
-    const aliases =
-      authority === "member"
-        ? await q
-            .select({ field: storedDecision.field })
-            .from(storedDecision)
-            .innerJoin(
-              entityIdentity,
-              sql`${storedDecision.field} = 'link:' || ${entityIdentity.id}::text`,
-            )
-            .where(
-              and(
-                eq(storedDecision.subject, root),
-                eq(storedDecision.channel, "assignment"),
-                eq(entityIdentity.mergedIntoId, input.purchaseId),
-              ),
-            )
-        : [];
+    const value = {
+      ...input,
+      emailId: subject.emailId,
+      eventId,
+      originalId: subject.originalId,
+    };
+    const fieldsToClear = await readLinkFields(
+      database,
+      current
+        .filter(
+          (link) =>
+            link.eventId === eventId &&
+            (link.purchaseId === input.purchaseId ||
+              (input.decision === "linked" && link.decision === "linked")),
+        )
+        .map((link) => link.id),
+    );
+    const field = `link:${input.purchaseId}:${eventId}`;
+    const scopes = [{ kind: "emailState", key: subject.emailId }];
     const actor = buildActorContext(
       userId.parse(input.decidedByUserId),
       authority === "member" ? "web" : "system",
     );
-    if (aliases.length)
-      await decide(
-        database,
-        actor,
-        [...new Set(aliases.map((row) => row.field!))].map((field) => ({
-          channel: "assignment",
-          kind: "none",
-          subject: root,
-          field,
-          scopes: [{ kind: "emailState", key: subject.emailId }],
-        })),
-      );
-
-    const [ref] = await decide(
-      database,
-      buildActorContext(
-        userId.parse(input.decidedByUserId),
-        authority === "member" ? "web" : "system",
-      ),
-      [
-        {
-          channel: "assignment",
-          kind: "set",
-          subject: root,
-          field: `link:${input.purchaseId}`,
-          value,
-          scopes: [{ kind: "emailState", key: subject.emailId }],
-        },
-        ...(input.decision === "linked"
-          ? [
-              {
-                channel: "assignment" as const,
-                kind: "set" as const,
-                subject: root,
-                field: "purchaseId",
-                value: input.purchaseId,
-              },
-              {
-                channel: "assignment" as const,
-                kind: "set" as const,
-                subject: `emailEvent:${eventId}`,
-                field: "purchaseId",
-                value: input.purchaseId,
-              },
-            ]
-          : []),
-      ],
+    const [target] =
+      authority === "member"
+        ? await q
+            .select({ vendorId: purchase.vendorId, orderId: purchase.orderId })
+            .from(purchase)
+            .where(eq(purchase.id, input.purchaseId))
+        : [];
+    const eventGroup = emailLinkGroup(
+      subject.partyId,
+      subject.vendorId,
+      subject.orderId,
     );
+    const group =
+      input.decision !== "dismissed" &&
+      target &&
+      eventGroup &&
+      emailLinkGroup(subject.partyId, target.vendorId, target.orderId) ===
+        eventGroup
+        ? eventGroup
+        : null;
+    const [ref] = await decide(database, actor, [
+      {
+        channel: "assignment",
+        kind: "set",
+        subject: root,
+        field,
+        value,
+        scopes,
+      },
+      ...(group
+        ? [
+            {
+              channel: "assignment" as const,
+              kind: "set" as const,
+              subject: group,
+              field:
+                input.decision === "linked"
+                  ? "purchaseId"
+                  : `distinct:${input.purchaseId}`,
+              value,
+              scopes,
+            },
+          ]
+        : []),
+      ...fieldsToClear
+        .filter(
+          (previous) => previous.field !== field || previous.subject !== root,
+        )
+        .map((previous) => ({
+          channel: "assignment" as const,
+          kind: "none" as const,
+          subject: previous.subject,
+          field: previous.field,
+          value: { ...value, purchaseId: previous.field.split(":")[1]! },
+          scopes,
+        })),
+    ]);
     const [row] = await q.select().from(links).where(eq(links.id, ref!.id));
     if (!row) throw new Error("Email link decision returned no row");
     const { reconcileEmailAcceptedAssociationFindings } =
@@ -213,7 +244,6 @@ export async function retractAutomaticEmailLinks(
     const [owner] = await q
       .select({
         id: email.id,
-        originalId: email.orderMailId,
         checksum: email.checksum,
       })
       .from(email)
@@ -223,18 +253,6 @@ export async function retractAutomaticEmailLinks(
       throw new Error(
         "Email evidence changed; refresh before correcting links",
       );
-    const siblings = owner.originalId
-      ? await q
-          .select({ id: email.id })
-          .from(email)
-          .where(
-            and(
-              eq(email.orderMailId, owner.originalId),
-              isNull(email.deletedAt),
-            ),
-          )
-      : [{ id: owner.id }];
-    const siblingIds = siblings.map((row) => row.id);
     const emailLinks = emailLinkDecisionsReadForEmail(
       sql`${input.emailId}::uuid`,
     );
@@ -257,140 +275,48 @@ export async function retractAutomaticEmailLinks(
       throw new Error(
         "A member or non-Agent decision protects this Email link",
       );
-    const [rawLinks, siblingRawLinks] = await Promise.all([
-      q
-        .select({ id: storedDecision.id, field: storedDecision.field })
-        .from(storedDecision)
-        .where(
-          inArray(
-            storedDecision.id,
-            current.map((row) => row.id),
-          ),
-        ),
-      q
-        .selectDistinctOn([storedDecision.subject, storedDecision.slot], {
-          subject: storedDecision.subject,
-          field: storedDecision.field,
-          value: storedDecision.value,
-          kind: storedDecision.kind,
-        })
-        .from(storedDecision)
-        .where(
-          and(
-            inArray(
-              storedDecision.subject,
-              siblingIds
-                .filter((id) => id !== input.emailId)
-                .map((id) => `email:${id}`),
-            ),
-            eq(storedDecision.channel, "assignment"),
-            like(storedDecision.field, "link:%"),
-          ),
-        )
-        .orderBy(
-          storedDecision.subject,
-          storedDecision.slot,
-          desc(storedDecision.at),
-          desc(storedDecision.id),
-        ),
-    ]);
-    if (rawLinks.length !== current.length)
+    const fields = await readLinkFields(
+      database,
+      current.map((row) => row.id),
+    );
+    if (fields.length !== current.length)
       throw new Error(
         "Email link decisions changed; refresh before correcting",
       );
-    const root = recordSubject("email", input.emailId);
-    const clears = rawLinks.map((row) => ({
+    const scopes = [{ kind: "emailState", key: input.emailId }];
+    const clears = fields.map(({ subject, field }) => ({
       channel: "assignment" as const,
       kind: "none" as const,
-      subject: root,
-      field: row.field!,
-      scopes: [{ kind: "emailState" as const, key: input.emailId }],
+      subject,
+      field,
+      value: {
+        emailId: input.emailId,
+        purchaseId: field.split(":")[1]!,
+        eventId: field.split(":")[2]!,
+      },
+      scopes,
     }));
-    clears.push({
-      channel: "assignment",
-      kind: "none",
-      subject: root,
-      field: "purchaseId",
-      scopes: [{ kind: "emailState", key: input.emailId }],
-    });
-    const eventIds = [
-      ...new Set(current.flatMap((row) => (row.eventId ? [row.eventId] : []))),
-    ];
-    for (const eventId of eventIds) {
-      const siblingUsesEvent = siblingRawLinks.some(
-        (row) =>
-          row.value &&
-          typeof row.value === "object" &&
-          row.kind === "set" &&
-          row.field?.startsWith("link:") &&
-          "eventId" in row.value &&
-          row.value.eventId === eventId &&
-          "decision" in row.value &&
-          row.value.decision === "linked",
-      );
-      if (siblingUsesEvent) continue;
-      const [pointerRow] = await q
-        .select({
-          id: storedDecision.id,
-          value: storedDecision.value,
-          kind: storedDecision.kind,
-        })
-        .from(storedDecision)
-        .where(
-          and(
-            eq(storedDecision.subject, `emailEvent:${eventId}`),
-            eq(storedDecision.channel, "assignment"),
-            eq(storedDecision.field, "purchaseId"),
-          ),
-        )
-        .orderBy(desc(storedDecision.at), desc(storedDecision.id))
-        .limit(1);
-      const pointedId =
-        typeof pointerRow?.value === "string"
-          ? pointerRow.value
-          : pointerRow?.value &&
-              typeof pointerRow.value === "object" &&
-              "id" in pointerRow.value
-            ? pointerRow.value.id
-            : null;
-      const [pointerTarget] = pointedId
-        ? await q
-            .select({
-              id: entityIdentity.id,
-              mergedIntoId: entityIdentity.mergedIntoId,
-            })
-            .from(entityIdentity)
-            .where(eq(entityIdentity.id, sql`${pointedId}::uuid`))
-            .limit(1)
-        : [];
-      const canonicalPointer =
-        pointerTarget?.mergedIntoId ?? pointerTarget?.id ?? pointedId;
-      if (
-        pointerRow?.kind === "set" &&
-        current.some((row) => row.purchaseId === canonicalPointer)
-      )
-        clears.push({
-          channel: "assignment",
-          kind: "none",
-          subject: `emailEvent:${eventId}`,
-          field: "purchaseId",
-          scopes: [{ kind: "emailState", key: input.emailId }],
-        });
-    }
     await decide(
       database,
       buildActorContext(userId.parse(input.decidedByUserId), "system"),
       clears,
     );
     const { reconcileNow } = await import("~/server/kernel/api");
-    await reconcileNow(
-      database,
-      siblingIds.map((key) => ({ kind: "emailState" as const, key })),
-    );
+    await reconcileNow(database, scopes);
     const { reconcileEmailAcceptedAssociationFindings } =
       await import("~/server/domains/purchase-import/repo/gmail/observations");
-    for (const id of siblingIds)
-      await reconcileEmailAcceptedAssociationFindings(database, id);
-    return siblingIds;
+    await reconcileEmailAcceptedAssociationFindings(database, input.emailId);
+    return [input.emailId];
   });
+}
+
+async function readLinkFields(db: Database, ids: readonly string[]) {
+  if (!ids.length) return [];
+  const rows = await getDb(db)
+    .select({ field: storedDecision.field, subject: storedDecision.subject })
+    .from(storedDecision)
+    .where(inArray(storedDecision.id, [...ids]));
+  return rows.flatMap(({ field, subject }) =>
+    field ? [{ field, subject }] : [],
+  );
 }

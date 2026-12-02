@@ -75,9 +75,7 @@ export function suggestionStateAdmission(
   return and(
     inArray(
       s.family,
-      eligibility.families.filter(
-        (family) => family !== "field" && family !== "recommendation",
-      ),
+      eligibility.families.filter((family) => family !== "field"),
     ),
     eq(s.status, eligibility.status),
     eligibility.status === suggestionStatus.enum.pending ? s.active : undefined,

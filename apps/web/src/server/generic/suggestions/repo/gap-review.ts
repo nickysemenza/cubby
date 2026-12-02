@@ -10,7 +10,6 @@ import type { Database } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb } from "~/server/db/helpers/core";
 import { ask, answer, decision } from "~/server/db/kernel-schema";
-import { decideConnection } from "~/server/domains/connection/repo/entity-connections";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { authoredFieldWriter } from "~/server/generic/machinery/repo/field-decisions";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -36,11 +35,10 @@ export async function reviewGap(
     .select({
       id: decision.id,
       proposalHash: decision.proposalHash,
-      subject: decision.subject,
     })
     .from(decision)
     .where(
-      sql`left(${decision.proposalHash}, 64)=${operationKey} AND ${decision.actorId}=${context.actorContext.agentId ?? context.actorContext.userId}`,
+      sql`${decision.subject} NOT LIKE 'connection/%' AND left(${decision.proposalHash}, 64)=${operationKey} AND ${decision.actorId}=${context.actorContext.agentId ?? context.actorContext.userId}`,
     )
     .limit(1);
   if (replayed && replayed.proposalHash !== proposalHash)
@@ -49,9 +47,7 @@ export async function reviewGap(
     return {
       suggestionId: input.suggestionId,
       feedbackId: replayed.id,
-      status: replayed.subject.startsWith("connection/")
-        ? "decided"
-        : "waiting",
+      status: "waiting",
       applied: true,
     };
   const [stored] = await getDb(db)
@@ -150,23 +146,5 @@ export async function reviewGap(
       };
     });
   }
-  if (input.correction.present) return null;
-  if (!["correct", "wrong", "dismissed"].includes(input.verdict))
-    throw new Error("Choose a connection action");
-  if (input.verdict === "correct" && input.intent !== "apply")
-    throw new Error("Link through its apply action");
-  const connection = await decideConnection(db, context.actorContext, {
-    id: input.suggestionId,
-    fingerprint: input.expectedFingerprint ?? "",
-    accept: input.verdict === "correct",
-    operationId: proposalHash,
-  });
-  return connection
-    ? {
-        suggestionId: input.suggestionId,
-        feedbackId: connection.id,
-        status: "decided",
-        applied: true,
-      }
-    : null;
+  return null;
 }

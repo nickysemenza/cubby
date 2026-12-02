@@ -19,7 +19,6 @@ import {
   inventoryEntry,
   product as productTable,
 } from "~/server/db/schema";
-import { readEntityConnections } from "~/server/domains/connection/repo/entity-connections";
 import { createInventoryEntry } from "~/server/domains/inventory/repo/crud";
 import { createLedgerParty } from "~/server/domains/ledger-party/repo/ledger-party";
 import { productPairFingerprint } from "~/server/domains/product/repo/match/product-identity-snapshot";
@@ -38,6 +37,7 @@ import { kernelCtx } from "~/server/domains/run/service/suggestion-sweep.fixture
 import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { reviewSuggestion } from "~/server/generic/suggestions/repo/review";
+import { listSuggestionPage } from "~/server/generic/suggestions/repo/suggestion-list";
 import { createMcpServer } from "~/server/mcp/server";
 import { callMcpTool } from "~/server/testing/mcp-test-utils";
 import {
@@ -585,36 +585,28 @@ describe("product match review surfaces", () => {
       { productIds: [anchor.id, hidden!.id] },
       kernelCtx(ctx),
     );
-    const proposals = await readEntityConnections(ctx.db, {
-      entityKind: "product",
-      entityId: anchor.id,
+    const proposals = await listSuggestionPage(ctx.db, {
+      family: "product_pair",
+      recordIds: [anchor.id],
     });
     const byOther = new Map(
-      proposals.map((proposal) => [
-        proposal.source.entityId === anchor.id
-          ? proposal.target.entityId
-          : proposal.source.entityId,
-        proposal,
-      ]),
+      proposals.items.flatMap((proposal) => {
+        if (proposal.family !== "product_pair") return [];
+        const other =
+          proposal.record.id === anchor.id ? proposal.other : proposal.record;
+        return other ? [[other.id, proposal.evidence] as const] : [];
+      }),
     );
     expect([...byOther.keys()].sort()).toEqual(
       [conflicting!.id, weak!.id].sort(),
     );
-    expect(byOther.get(conflicting!.id)).toMatchObject({
-      relation: "product-identity",
-      integration: { kind: "product-pair-review" },
-      review: { family: "product_pair" },
-      evidence: {
-        contradictions: [
-          "Synthetic GTIN 00000000000017 conflicts with 00000000000024",
-        ],
-      },
+    expect(byOther.get(conflicting!.id)?.facts).toContainEqual({
+      label: "Identity conflict",
+      value: "Synthetic GTIN 00000000000017 conflicts with 00000000000024",
     });
-    expect(byOther.get(weak!.id)?.evidence).toMatchObject({
-      reasons: ["Synthetic similar titles only"],
-      contradictions: [],
-      unknowns: [expect.stringMatching(/^Not actionable/)],
-    });
+    expect(byOther.get(weak!.id)?.description).toBe(
+      "Synthetic similar titles only",
+    );
     // PostgreSQL accepts braced UUID input, but the historical text join did not.
     await getDb(ctx.db)
       .update(suggestionTable)
@@ -632,11 +624,11 @@ describe("product match review surfaces", () => {
     if (!primaryProduct) throw new Error("Synthetic primary Product missing");
     expect(
       (
-        await readEntityConnections(ctx.db, {
-          entityKind: "product",
-          entityId: primaryProduct.id,
+        await listSuggestionPage(ctx.db, {
+          family: "product_pair",
+          recordIds: [primaryProduct.id],
         })
-      ).map((proposal) => proposal.review.suggestionId),
+      ).items.map((proposal) => proposal.suggestionId),
     ).not.toContain(weakPublication.id);
   });
 

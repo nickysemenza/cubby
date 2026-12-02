@@ -36,8 +36,8 @@ import {
 } from "~/server/domains/email/repo/email-purchase-links";
 import { writeEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
 import { reopenMissingOriginalResearchForOrders } from "~/server/domains/email/repo/missing-original-disposition";
+import { currentPurchaseLinkWait } from "~/server/domains/email/repo/purchase-link-choice";
 import { reconcileEmailAcceptedAssociationFindings } from "~/server/domains/purchase-import/repo/gmail/observations";
-import { currentPurchaseLinkWait } from "~/server/domains/purchase-import/repo/purchase-link-choice";
 import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -121,6 +121,8 @@ export async function decideEmailPurchase(
       database,
       [parseEntityId("email", mail.row.id)],
       null,
+      "respect",
+      "live",
     );
     const currentBasisMatch = currentEvidence.find(
       (link) =>
@@ -132,26 +134,7 @@ export async function decideEmailPurchase(
           purchaseId: link.purchaseId,
           eventId: link.eventId,
           decisionId: link.decisionId,
-        }) === input.choiceBasis,
-    );
-    const candidateEvents = mail.row.orderMailId
-      ? await q
-          .select({ id: orderMailEvent.id })
-          .from(orderMailEvent)
-          .where(
-            and(
-              eq(orderMailEvent.orderMailId, mail.row.orderMailId),
-              isNull(orderMailEvent.supersededAt),
-            ),
-          )
-      : [];
-    const currentEventMatch = candidateEvents.find(
-      (event) =>
-        emailPurchaseChoiceBasis({
-          emailId: mail.row.id,
-          purchaseId,
-          eventId: event.id,
-          decisionId: null,
+          frontier: link.kind === "suggested" ? currentEvidence : undefined,
         }) === input.choiceBasis,
     );
     const selectedHistoryLink = basisMatches[0] ?? null;
@@ -161,6 +144,7 @@ export async function decideEmailPurchase(
             (link) =>
               link.emailId === mail.row.id &&
               link.purchaseId === purchaseId &&
+              link.eventId === selectedHistoryLink.eventId &&
               link.evidenceChecksum === input.expectedChecksum,
           )
           .sort(
@@ -179,10 +163,7 @@ export async function decideEmailPurchase(
         "A newer Purchase-link choice exists; refresh before deciding.",
       );
     const selectedEventId =
-      selectedHistoryLink?.eventId ??
-      currentBasisMatch?.eventId ??
-      currentEventMatch?.id ??
-      null;
+      selectedHistoryLink?.eventId ?? currentBasisMatch?.eventId ?? null;
     if (
       !selectedEventId ||
       (options.eventId && options.eventId !== selectedEventId)
@@ -191,6 +172,16 @@ export async function decideEmailPurchase(
         "MAIL_EVIDENCE_STALE",
         "The Email's Purchase-link choice changed; read it again before deciding.",
       );
+    if (
+      currentEvidence.some(
+        (link) => link.kind === "accepted" && link.purchaseId === purchaseId,
+      )
+    ) {
+      throw createAppError(
+        "MAIL_REQUEST_REFUSED",
+        "An accepted import source must be corrected through its Purchase evidence.",
+      );
+    }
     if (input.decision === "distinct") {
       const currentChoice =
         Boolean(currentBasisMatch) || selectedHistoryLink?.active === true;
@@ -594,7 +585,7 @@ async function republishEmailRelationship(db: Database, emailId: string) {
 }
 
 /** Exact links are derived from evidence; this entry point only dirties and settles their scopes. */
-export async function linkExactOrderEmails(
+export async function reconcileEmailOrderInputs(
   db: Database,
   scope: { emailIds: readonly string[] } | { purchaseIds: readonly string[] },
 ): Promise<number> {

@@ -307,6 +307,7 @@ function chosenOrderScope(input: PaymentMatchInput, order: Order, c: Pure) {
 }
 
 const emailEventLink = z.object({
+  eventId: z.string(),
   decision: z.enum(["linked", "dismissed"]),
   active: z.boolean().optional(),
 });
@@ -971,11 +972,6 @@ export const paymentMatching: Pick<
           ]),
         ),
     );
-    emailRostersOf.forEach((rosters, index) => {
-      for (const roster of rosters.values())
-        for (const event of roster.events)
-          subjectsOf[index]!.add(`emailEvent:${event.id}`);
-    });
     const eventsOf = closures.map(
       (closure) => new Set(closure.orders.map(orderEventKey)),
     );
@@ -1015,11 +1011,6 @@ export const paymentMatching: Pick<
           : [];
       }),
     );
-    const assignments = new Map(
-      choices
-        .filter((row) => row.channel === "assignment" && row.field)
-        .map((row) => [`${row.subject}:${row.field}`, row]),
-    );
     const emailPurchaseChoicesOf = closures.map(({ orders }, index) => {
       const chosen = new Map<string, string>();
       for (const order of orders) {
@@ -1050,37 +1041,28 @@ export const paymentMatching: Pick<
             ? samePrintedOrder(event.orderId)
             : roster.events.length === 1 && singleCaptureOrder,
         );
+        const ids = new Set(matched.map((event) => event.id));
         const targets = new Set<string>();
-        let reviewedEvent = false;
-        for (const event of matched) {
-          const pointer = assignments.get(`emailEvent:${event.id}:purchaseId`);
-          if (!pointer) continue;
-          reviewedEvent = true;
-          if (pointer.kind !== "set" || typeof pointer.value !== "string")
-            continue;
-          const link = assignments.get(`${root}:link:${pointer.value}`);
-          const evidence = emailEventLink.safeParse(link?.value);
+        for (const choice of choices) {
           if (
-            link?.kind === "set" &&
+            choice.subject !== root ||
+            choice.kind !== "set" ||
+            !choice.field?.startsWith("link:")
+          )
+            continue;
+          const evidence = emailEventLink.safeParse(choice.value);
+          if (
             evidence.success &&
             evidence.data.decision === "linked" &&
-            evidence.data.active !== false
-          )
-            targets.add(pointer.value);
+            evidence.data.active !== false &&
+            ids.has(evidence.data.eventId)
+          ) {
+            const target = choice.field.split(":")[1];
+            if (target) targets.add(target);
+          }
         }
-        if (reviewedEvent) {
-          if (targets.size === 1) chosen.set(order.id, [...targets][0]!);
-          continue;
-        }
-        if (!singleCaptureOrder || matched.length !== roster.events.length)
-          continue;
-        const pointer = assignments.get(`${root}:purchaseId`);
-        if (pointer?.kind !== "set" || typeof pointer.value !== "string")
-          continue;
-        // The Email-wide pointer predates event choices. A current event link
-        // or dismissal must never regain authority through the legacy slot.
-        if (!assignments.has(`${root}:link:${pointer.value}`))
-          chosen.set(order.id, pointer.value);
+        const [only] = targets;
+        if (only && targets.size === 1) chosen.set(order.id, only);
       }
       return chosen;
     });
@@ -1089,6 +1071,7 @@ export const paymentMatching: Pick<
         row.channel === decisionChannel.enum.assignment &&
         row.field === "purchaseId" &&
         row.kind === "set" &&
+        !row.subject.startsWith("email:") &&
         subjects.has(row.subject) &&
         typeof row.value === "string"
           ? [row.value]
@@ -1781,7 +1764,8 @@ export async function orderProofDependencies(
         AND k."rejectedAt" IS NULL AND k."mergedAt" IS NULL)`;
   const namesAnotherPurchase = sql`d.kind = ${decisionKind.enum.set} AND NOT EXISTS (
     SELECT 1 FROM "Purchase" p
-    WHERE (p.id::text = lower(d.value #>> '{}') OR p.shortcode = upper(d.value #>> '{}'))
+    WHERE (p.id::text = lower(coalesce(d.value->>'purchaseId', d.value #>> '{}'))
+      OR p.shortcode = upper(d.value #>> '{}'))
       AND ${notDeleted("p")} AND ${destinationPurchase(sql`p.id`)})`;
   const rows = await q.execute<z.input<typeof orderProofRow>>(sql`
     SELECT c.id,
@@ -1851,12 +1835,13 @@ export async function orderProofDependencies(
           ELSE d.kind = ${decisionKind.enum.same} AND (d.subject LIKE ${recordSubject("financialTransaction", "%")}
             OR d.other LIKE ${recordSubject("financialTransaction", "%")}) END)
       OR EXISTS (SELECT 1 FROM "Decision" d
-        WHERE d.channel = ${decisionChannel.enum.assignment} AND d.slot = 'purchaseId'
-          AND d."actorKind" <> ${decisionActorKind.enum.system} AND ${namesAnotherPurchase}
-          AND (d.subject = 'email:' || o."emailId" OR d.subject IN (
-            SELECT 'emailEvent:' || event.id FROM "Email" mail
-            JOIN "OrderMailEvent" event ON event."orderMailId" = mail."orderMailId"
-            WHERE mail.id = o."emailId" AND ${notDeleted("mail")}))) AS overridden
+        WHERE d.channel = ${decisionChannel.enum.assignment} AND d.field LIKE 'link:%'
+          AND d.subject = 'email:' || o."emailId"
+          AND d."actorKind" <> ${decisionActorKind.enum.system}
+          AND d.kind=${"set"} AND d.value->>'decision'=${"linked"}
+          AND ${namesAnotherPurchase}
+          AND NOT EXISTS (SELECT 1 FROM "Decision" newer WHERE newer.subject=d.subject
+            AND newer.channel=d.channel AND newer.slot=d.slot AND (newer.at,newer.id)>(d.at,d.id))) AS overridden
     FROM (SELECT f.id, f.destination, f.event, f.printed, f.ordered::date AS ordered,
         ${recordSubject("financialTransaction", "")} || f.destination AS posting
       FROM jsonb_to_recordset(${JSON.stringify(facts)}::jsonb)

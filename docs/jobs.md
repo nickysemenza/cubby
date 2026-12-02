@@ -94,7 +94,6 @@ starts before the queued census begins share that census. An active
 | `retention`                  | `default`   | Bounded pruning of execution rows, with immediate image-event pages until the cursor wraps                                                                                                                                                                                |
 | `fields.reconcile`           | Request key | Admit a requested fields scope and attribute its model Asks to the requesting Run                                                                                                                                                                                         |
 | `location.inventory`         | Location id | Requested inventory-evidence publication; each model turn is an Ask                                                                                                                                                                                                       |
-| `email.purchase-discovery`   | `default`   | Retained Email purchase-link suggestions. Each page scans up to 200 UUIDs and prepares up to 50 candidates. The checkpoint preserves deferred candidates, and pages without proposals settle without the household write gate.                                            |
 | `calendar.invalidate`        | origin      | Retries an idempotent dirty mark after the post-commit fast path failed                                                                                                                                                                                                   |
 
 Retained admission caps statements at 3 seconds after the household gate.
@@ -271,11 +270,11 @@ backoff while attempts remain. An explicit rebuild clears snapshot backoff
 and makes the retained page due now.
 
 The daytime mail check revives spent `runs.reconcile` and `retention` Passes.
-It starts `purchase.discovery` and `email.purchase-discovery` without revival.
+It starts `purchase.discovery` without revival.
 Spent discovery Passes stay Stuck in Work until a member retries them.
 A Work retry of `purchase.discovery` resumes the retained census at its saved
-cursor and requests Gmail mailbox planning in the same transaction. A Work
-retry of `email.purchase-discovery` resumes only its Email suggestion scan.
+cursor and requests Gmail mailbox planning in the same transaction.
+Email links reconcile from changes to the affected Email and order evidence.
 A `maintenance.purchase-discovery` task requests mailbox planning only if its
 census start leaves the census with attempts remaining. A member can also
 request mailbox discovery directly. Each purchase census page requests Run

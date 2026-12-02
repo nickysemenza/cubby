@@ -1,5 +1,4 @@
 import { fieldsKernelModule } from "~/server/ai/fields/module";
-import { connectionKernelModule } from "~/server/domains/connection/repo/connection-kernel";
 import { financialTransactionKernelModule } from "~/server/domains/financial-transaction/service/financial-kernel";
 /**
  * Every domain module the kernel runs, one import line per module. A domain
@@ -21,7 +20,6 @@ import type { DomainModule } from "./define";
 export const KERNEL_MODULES: readonly DomainModule[] = [
   imageKernelModule,
   embeddingKernelModule,
-  connectionKernelModule,
   runKernelModule,
   shipmentKernelModule,
   financialTransactionKernelModule,

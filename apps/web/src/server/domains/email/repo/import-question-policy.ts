@@ -185,11 +185,14 @@ export async function readPublishedEmailImportHold(
       AND offered.gap @> '{"workClass":"member_hold","holdKind":"identity_ambiguity"}'::jsonb
   `);
   if (!rows.length) return null;
+  const gaps = rows.flatMap((row) => {
+    const parsed = kernelGap.safeParse(row.gap);
+    return parsed.success ? [parsed.data] : [];
+  });
+  const link = gaps.find((gap) => gap.input === PURCHASE_LINK_QUESTION_REASON);
+  if (link) return link;
   const [question] = await readEmailImportQuestionReasons(db, {
     ids: [rows[0]!.id],
   });
-  const gap = rows
-    .map((row) => kernelGap.parse(row.gap))
-    .find((g) => g.input === question?.reason);
-  return gap?.since ? { input: gap.input, since: gap.since } : null;
+  return gaps.find((gap) => gap.input === question?.reason) ?? null;
 }

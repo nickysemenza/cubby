@@ -1092,14 +1092,11 @@ walker, delete policy and FK manifest test skip it. Purchase, Vendor and Vendor 
 `linkState`: accepted import sources and reviewed links are Linked, then live suggestions (an exact
 order id, or a matching total within 45 household days when either side lacks an order id — never a
 nearby date alone), then Dismissed; a Vendor's sender-proof mail with no Purchase reads "No Purchase
-match". An undecided current order event whose order id names exactly one live Purchase on the
-owner's account links automatically (`linkExactOrderEmails`: proposer `heuristic`, authority
-`automatic`, producer rule `EXACT_ORDER_LINK_REVISION`) and appears in automatic decision history,
-whose "Dismiss link" correction records a member dismissal it never overrides. Any active decision on
-the event, a member dismissal of that Purchase on another of the Email's events, an accepted import
-source, a second equal-order Purchase on any account, or an amount match keeps the pair a
-suggestion. Purchase create, order id or Vendor edits and import writes link inline; the scheduled pass
-catches up the rest.
+match". The Email owner links a uniquely supported order event automatically when its
+current original and accepted order prove the same purchaser and identity. A competing
+candidate, missing identity evidence, or a member decision can keep a candidate from
+qualifying. A link retains its exact event and evidence revision. The owner rechecks only
+the affected Email when relevant evidence or decisions change.
 
 The section sorts by link state, newest first; a single included link-state filter fixes the rank,
 so ordering reuses that constant with date and stable ties. Inside a Purchase's section the row menu's
@@ -3249,11 +3246,10 @@ independently of Email review or import status, without duplicate rows. Product 
 context follows `expenses → project`, so a sibling product on the same order cannot lend its project;
 multiple projects are reported together.
 
-The only connection discovery is the Email purchase link; the
-[entity connections guide](guide/entity-connections.md) owns its deterministic drain and acceptance.
-Work queue reads count stored active pending connection state without rebuilding evidence; opening
-evidence and applying a Suggestion keep their current-evidence checks, fenced in the domain
-transaction, and no queue read starts discovery or model work.
+Email Purchase links are offered by the Email owner. The
+[entity connections guide](guide/entity-connections.md) describes their review entry points.
+The graph and relationship tables read published evidence. Scoped Suggestions retain their
+own field and Product pair review actions.
 
 FinancialTransaction Product connections follow confirmed purchase allocations through itemized
 Expenses or explicit purchase–Product links, with inverse paths for Product navigation. A split
@@ -3692,7 +3688,6 @@ Field review reads the current gap and evidence, fences the source, and appends 
 as any authored domain write. It never grades an Answer into operational authority. A corrected null
 is an explicit None. Exact command replay returns the original result; conflicting operation-id reuse
 is refused. Replayed Answers acquire an AskScope link for every requesting Run.
-Connection candidates retain their evidence; Link and Dismiss use the existing suggestion and import writers.
 
 A form prediction changes only its draft. Saving uses the ordinary entity writer, which records the
 chosen assignment. Saved field guesses are accepted through their Decision action; rejecting a saved
@@ -3797,7 +3792,7 @@ detail. Field rows offer Keep and "Wrong, clear it" (`suggestion.fieldAuthority`
 value there is the correction. Email relevance, automatic Email links,
 mail-import outcomes and automatic-rule receipts enter through declarations; member-made Email link
 decisions stay ordinary history. Mail decisions read from `EmailClassificationObservation`,
-`EmailPurchaseDecision` and the `target_outcome` RunOperation. Report incorrect records Wrong feedback
+event-scoped `Decision` receipts and the `target_outcome` RunOperation. Report incorrect records Wrong feedback
 through the family path (an `EmailReview` for mail) without applying a correction or pausing
 automation; applied effects remain, and affected records link to their domain actions. Wrong and
 corrected decisions stay in the audit. Email predictions with `application` `unverified` appear as
@@ -3943,7 +3938,7 @@ A Reconciliation Sweep Run revisits only the selected record scopes and
 previews material changes under the usual review rules. Interactive form
 predictions use the unsaved basis and schedule no automatic writes.
 
-Field and connection review lists read undecided gaps from ScopeState, with
+Field review lists read undecided gaps from ScopeState, with
 Answers and source evidence providing their proposals. Review appends an
 assignment or veto Decision. The two channels remain independent. Their decided
 history reads Decisions rather than mutable Suggestion rows. Stored money

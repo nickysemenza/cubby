@@ -15,7 +15,6 @@ import {
   suggestionBasisLabels,
 } from "~/entity/suggestions/suggestion-body";
 import { formatCurrency } from "~/lib/number-format";
-import { EmptyState } from "~/ui/feedback/empty-state";
 import { Facts, FactsDensityProvider } from "~/ui/records/facts";
 import { RecordList, RecordRow } from "~/ui/records/record-list";
 import { DateDisplay } from "~/ui/values/date-display";
@@ -147,50 +146,6 @@ function AppliedFieldEvidence({ row }: { row: FieldRow }) {
             ],
           ]}
         />
-      </EvidenceBox>
-    </div>
-  );
-}
-
-type ConnectionRow = Extract<SuggestionListRow, { family: "recommendation" }>;
-
-function ConnectionEvidence({ row }: { row: ConnectionRow }) {
-  const proposal = row.evidence;
-  if ("kind" in proposal) return <DeclaredEvidence evidence={proposal} />;
-  const lines = [
-    ...proposal.evidence.reasons.map((text) => ({ text, tone: "" })),
-    ...proposal.evidence.contradictions.map((text) => ({
-      text: `Conflict: ${text}`,
-      tone: "text-destructive",
-    })),
-    ...proposal.evidence.unknowns.map((text) => ({
-      text: `Unknown: ${text}`,
-      tone: "text-muted-foreground",
-    })),
-  ];
-  return (
-    <div className="grid grid-cols-1 gap-2 md:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)]">
-      <EvidenceBox title={proposal.label}>
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs">
-          <RecordLink record={row.record} />
-          <span aria-hidden className="text-muted-foreground">
-            →
-          </span>
-          {row.other ? <RecordLink record={row.other} /> : null}
-        </div>
-      </EvidenceBox>
-      <EvidenceBox title="Basis">
-        {lines.length ? (
-          <ul className="flex flex-col gap-0.5 text-xs">
-            {lines.map((line) => (
-              <li key={line.text} className={line.tone}>
-                {line.text}
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <EmptyState size="inline">No stated basis.</EmptyState>
-        )}
       </EvidenceBox>
     </div>
   );
@@ -382,9 +337,6 @@ export function SuggestionEvidence({ row }: { row: SuggestionListRow }) {
             <AppliedFieldEvidence row={field} />
           ),
         )
-        .with({ family: "recommendation" }, (connection) => (
-          <ConnectionEvidence row={connection} />
-        ))
         .with({ family: "transfer_pair" }, (pair) => (
           <TransferPairEvidence row={pair} />
         ))

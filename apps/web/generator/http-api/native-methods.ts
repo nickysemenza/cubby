@@ -50,8 +50,6 @@ export const CLIENT_PASSTHROUGH_METHODS = {
   "ai.describeLocation": { method: "describeLocation", doc: null },
   "suggestion.review": { method: "reviewSuggestion", doc: null },
   "suggestion.reviewBatch": { method: "reviewSuggestions", doc: null },
-  "connection.read": { method: "readConnections", doc: null },
-  "connection.discover": { method: "discoverConnections", doc: null },
   "image.attachExisting": { method: "attachExistingImage", doc: null },
   "ai.detectInventoryItems": { method: "detectInventoryItems", doc: null },
   "ai.approveDetectedInventoryItem": {

@@ -408,7 +408,6 @@ const EVIDENCE_OBSERVATIONS = new Map<string, readonly string[] | "*">(
       "createdAt",
     ],
     Decision: "*",
-    ConnectionCandidateEvidence: "*",
     PhotoInventoryEvidence: "*",
     ImageEvidence: "*",
     SourceOccurrence: [

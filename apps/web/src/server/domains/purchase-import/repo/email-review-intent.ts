@@ -2,7 +2,6 @@ import {
   emailProtectingIntentFrontier,
   type EmailProtectingIntentFrontier,
 } from "@cubby/schemas/email-observations";
-import { connectionCandidate } from "@cubby/schemas/entity-connections";
 import { emailId } from "@cubby/schemas/identifiers";
 import {
   suggestionFamily,
@@ -18,10 +17,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam } from "~/server/db/helpers/query";
 import { decision } from "~/server/db/kernel-schema";
 import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";
-import {
-  email,
-  connectionCandidateEvidence,
-} from "~/server/db/retained-tables";
+import { email } from "~/server/db/retained-tables";
 import {
   emailReviewsRead,
   emailReviewsForIntentSql,
@@ -68,9 +64,9 @@ export function emailHasProtectingIntentSql(id: SQL, originalId: SQL) {
     WHERE ${subject} AND ((${emailReviewsRead.authority} = ${"member"}
       AND (${kind} IS NULL OR NOT (${kind} = ANY(${textArrayParam(correctionAuthorityReceiptKinds.options)}))))
       OR ${kind} IN (${"email_resolution"}, ${"email_link"}))) OR EXISTS (
-      SELECT 1 FROM ${decision} d JOIN ${connectionCandidateEvidence} e ON d.subject='connection/' || e."scopeKey"
-      WHERE d.channel=${"assignment"} AND d.field=${"link"} AND d.kind=${"set"} AND d."actorKind"=${"member"}
-        AND ((e."sourceEntity"=${"email"} AND e."sourceId"=${id}) OR (e."targetEntity"=${"email"} AND e."targetId"=${id}))))`;
+      SELECT 1 FROM ${decision} d
+      WHERE d.channel=${"assignment"} AND (d.field LIKE 'link:%' OR d.field LIKE 'link-receipt:%') AND d."actorKind"=${"member"}
+        AND (d.subject='email:'||${id} OR d.subject='mailOriginal:'||${originalId})))`;
 }
 
 /** Retained subjects and all checksums matter; active projections are not an intent history. */
@@ -80,7 +76,6 @@ export async function readEmailProtectingIntent(
 ): Promise<EmailProtectingIntentFrontier> {
   const [mail] = await getDb(db)
     .select({
-      code: email.shortcode,
       originalId: email.orderMailId,
     })
     .from(email)
@@ -123,50 +118,23 @@ export async function readEmailProtectingIntent(
       };
     feedbackIds.push(row.id);
   }
-  const connections = await getDb(db)
-    .select({
-      id: decision.id,
-      candidate: connectionCandidateEvidence.candidate,
-    })
+  const links = await getDb(db)
+    .select({ id: decision.id })
     .from(decision)
-    .innerJoin(
-      connectionCandidateEvidence,
-      sql`${decision.subject}='connection/' || ${connectionCandidateEvidence.scopeKey}`,
-    )
     .where(
       and(
-        eq(decision.actorKind, "member"),
         eq(decision.channel, "assignment"),
-        eq(decision.field, "link"),
-        eq(decision.kind, "set"),
+        eq(decision.actorKind, "member"),
+        sql`(${decision.field} LIKE 'link:%' OR ${decision.field} LIKE 'link-receipt:%')`,
         or(
-          and(
-            eq(connectionCandidateEvidence.sourceEntity, "email"),
-            eq(connectionCandidateEvidence.sourceId, id),
-          ),
-          and(
-            eq(connectionCandidateEvidence.targetEntity, "email"),
-            eq(connectionCandidateEvidence.targetId, id),
-          ),
+          eq(decision.subject, `email:${id}`),
+          mail.originalId
+            ? eq(decision.subject, `mailOriginal:${mail.originalId}`)
+            : undefined,
         ),
       ),
     );
-  for (const row of connections) {
-    const candidate = connectionCandidate.safeParse(row.candidate);
-    if (
-      !candidate.success ||
-      candidate.data.source.entityKind !== "email" ||
-      candidate.data.source.entityId !== mail.code ||
-      candidate.data.target.entityKind !== "purchase"
-    )
-      return {
-        status: "held",
-        emailId: id,
-        reason:
-          "Retained Email connection intent has incomplete endpoint proof",
-      };
-    feedbackIds.push(row.id);
-  }
+  feedbackIds.push(...links.map((link) => link.id));
   return emailProtectingIntentFrontier.parse({
     status: "captured",
     emailId: id,

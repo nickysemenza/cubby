@@ -1,6 +1,5 @@
 import { humanize } from "@cubby/shared";
 import type { z } from "zod";
-import { connectionRelation } from "./entity-connections";
 import { shortcodeEntities } from "./generated/entity-roster.gen";
 import { entityRoster } from "./generated/entity-roster.gen";
 
@@ -88,22 +87,6 @@ const filters = {
     strength,
   ],
 
-  recommendation: [
-    {
-      columnId: "relation",
-      label: "Relation",
-      kind: "multiselect",
-      options: options(connectionRelation.options),
-    },
-    {
-      columnId: "entityKind",
-      label: "Record kinds",
-      kind: "multiselect",
-      array: true,
-      options: entities,
-    },
-    strength,
-  ],
   transfer_pair: [
     date,
     { ...account, array: true },
@@ -158,7 +141,6 @@ const suggestionRelationLists = {
   all: declare(filters.all),
   field: declare(filters.field),
 
-  recommendation: declare(filters.recommendation),
   transfer_pair: declare(filters.transfer_pair),
 };
 

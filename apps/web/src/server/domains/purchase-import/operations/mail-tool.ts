@@ -36,7 +36,6 @@ import {
   type MailResolveInput,
   type MailSearchInput,
 } from "@cubby/schemas/mailbox-research";
-import { importExtractionOutcome } from "@cubby/schemas/purchase-import";
 import { runTargetOutcomeReceipt } from "@cubby/schemas/run-fields";
 import { mailImportOutcome } from "@cubby/schemas/suggestion";
 import { sha256Hex } from "@cubby/shared/sha256";
@@ -88,9 +87,15 @@ import {
   readEmailAcceptedSourceOrders,
   readEmailPurchaseAssociations,
 } from "~/server/domains/email/repo/email-purchase-associations";
+import { readExactOrderLinkCandidates } from "~/server/domains/email/repo/email-purchase-links";
 import { writeUnreconciledEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
 import { loadEmailImportOutcomes } from "~/server/domains/email/repo/import-outcome";
 import { reopenMissingOriginalResearch } from "~/server/domains/email/repo/missing-original-disposition";
+import {
+  currentPurchaseLinkWait,
+  hasAmbiguousMailOutcomeOrder,
+  mailOutcomeHistory,
+} from "~/server/domains/email/repo/purchase-link-choice";
 import { attachFileToEntity } from "~/server/domains/image/repo/image-storage";
 import {
   readRetainedMail,
@@ -99,7 +104,6 @@ import {
   type RetainedMail,
 } from "~/server/domains/mail/repo/retained-mail";
 import { normalizeOrderKey } from "~/server/domains/purchase-import/policy/order-identity";
-import { acceptedOrders } from "~/server/domains/purchase-import/repo/accepted-order-read";
 import { controlledMailScopeForRun } from "~/server/domains/purchase-import/repo/controlled-mail-import";
 import { GmailApiError } from "~/server/domains/purchase-import/repo/gmail/types";
 import { isClosedMailSearch } from "~/server/domains/purchase-import/repo/gmail/vendor-mail-scope";
@@ -110,11 +114,6 @@ import {
   mailHolderColumns,
   mailHolderOut,
 } from "~/server/domains/purchase-import/repo/mail-run-membership";
-import {
-  currentPurchaseLinkWait,
-  hasAmbiguousMailOutcomeOrder,
-  mailOutcomeHistory,
-} from "~/server/domains/purchase-import/repo/purchase-link-choice";
 import { learnAcceptedSender } from "~/server/domains/purchase-import/repo/sender-attribution";
 import { readSenderAttributions } from "~/server/domains/purchase-import/repo/sender-attribution-read";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
@@ -2578,15 +2577,18 @@ async function assertPurchaseLinkQuestion(
       ? wait.latest.judgment.waitingOn
       : null;
   if (waitingOn?.kind === "order" && waitingOn.vendorId) {
-    const exact = await exactAcceptedOrderPurchase(db, {
-      mail: input.mail,
-      orderId: waitingOn.orderId,
-      vendorId: waitingOn.vendorId,
-    });
+    const exact = await readExactOrderLinkCandidates(
+      db,
+      {
+        emailIds: [input.mail.emailId],
+        order: { vendorId: waitingOn.vendorId, orderId: waitingOn.orderId },
+      },
+      "same-event",
+    );
     if (
-      exact &&
+      exact.length === 1 &&
       input.purchaseIds.length === 1 &&
-      input.purchaseIds[0] === exact
+      input.purchaseIds[0] === exact[0]!.purchaseId
     )
       return;
   }
@@ -2683,49 +2685,6 @@ async function assertNoMemberDistinctForTargets(
       "MAIL_MEMBER_DECISION_REQUIRED",
       "A member marked this Email distinct from the selected Purchase; research it as a separate order or ask the member to change the choice.",
     );
-}
-
-/** An editable Purchase.orderId is only an index; accepted source evidence proves identity. */
-async function exactAcceptedOrderPurchase(
-  db: Database,
-  input: { mail: RetainedMail; orderId: string; vendorId: VendorId },
-) {
-  const rows = await getDb(db)
-    .select({
-      purchaseId: acceptedOrders.purchaseId,
-      purchaserId: sql<LedgerPartyId | null>`coalesce(${purchase.purchaserOverrideId}, ${vendorAccount.ledgerPartyId})`,
-      extraction: acceptedOrders.extraction,
-    })
-    .from(acceptedOrders)
-    .innerJoin(purchase, eq(purchase.id, acceptedOrders.purchaseId))
-    .leftJoin(
-      vendorAccount,
-      and(
-        eq(vendorAccount.id, purchase.vendorAccountId),
-        notDeleted(vendorAccount),
-      ),
-    )
-    .where(
-      and(
-        eq(purchase.vendorId, input.vendorId),
-        eq(acceptedOrders.ledgerPartyId, input.mail.ledgerPartyId),
-        notDeleted(purchase),
-      ),
-    );
-  const matches = new Set(
-    rows.flatMap((row) => {
-      const candidate = importExtractionOutcome.safeParse(row.extraction);
-      const orderId = candidate.success
-        ? candidate.data.candidate?.orderId
-        : null;
-      return orderId &&
-        row.purchaserId === input.mail.ledgerPartyId &&
-        normalizeOrderKey(orderId) === normalizeOrderKey(input.orderId)
-        ? [row.purchaseId]
-        : [];
-    }),
-  );
-  return matches.size === 1 ? [...matches][0]! : null;
 }
 
 /**

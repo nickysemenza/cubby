@@ -26,10 +26,10 @@ import {
   emailLinkDecisionsReadForOrderMail,
 } from "~/server/domains/email/repo/email-decision-sql";
 import { publishEmailLinkDecision } from "~/server/domains/email/repo/email-link-write";
+import { decideEmailPurchase } from "~/server/domains/email/repo/email-purchase-decision";
 import { emailPurchaseChoiceBasis } from "~/server/domains/email/repo/email-purchase-links";
 import { emailPredictionEvidence } from "~/server/domains/email/repo/email-state";
 import { setMemberLoginParty } from "~/server/domains/ledger-party/repo/member-login";
-import { decideEmailPurchase } from "~/server/domains/purchase-import/repo/email-purchase-decision";
 import { emitEmailRunAssignment } from "~/server/domains/purchase-import/repo/mail-run-kernel";
 import { syntheticRetainedMail } from "~/server/domains/purchase-import/service/gmail/retained-mail.fixtures";
 import {
@@ -435,8 +435,13 @@ describe("Email Purchase link decisions", () => {
         channel: "assignment",
         kind: "set",
         subject: recordSubject("email", second.id),
-        field: `link:${f.purchase.id}`,
-        value: { decision: "dismissed", eventId: f.event.id },
+        field: `link:${f.purchase.id}:${f.event.id}`,
+        value: {
+          decision: "dismissed",
+          eventId: f.event.id,
+          originalId: f.original.id,
+          evidenceChecksum: f.checksum,
+        },
       },
     ]);
     expect((await dirty()).sort()).toEqual([f.mail.id, second.id].sort());
@@ -444,8 +449,7 @@ describe("Email Purchase link decisions", () => {
       ctx.db,
       keys.map((key) => ({ kind: "emailState", key })),
     );
-    // Moving that dismissal to the other Email's replacement original
-    // supersedes the slot this Email read, though it names another event.
+    // An independent event uses its own link slot.
     const [replacement] = await getDb(ctx.db)
       .insert(orderMailEvent)
       .values({
@@ -460,8 +464,13 @@ describe("Email Purchase link decisions", () => {
         channel: "assignment",
         kind: "set",
         subject: recordSubject("email", second.id),
-        field: `link:${f.purchase.id}`,
-        value: { decision: "dismissed", eventId: replacement!.id },
+        field: `link:${f.purchase.id}:${replacement!.id}`,
+        value: {
+          decision: "dismissed",
+          eventId: replacement!.id,
+          originalId: other.id,
+          evidenceChecksum: second.checksum,
+        },
       },
     ]);
     expect((await dirty()).sort()).toEqual([f.mail.id, second.id].sort());
@@ -532,8 +541,13 @@ describe("Email Purchase link decisions", () => {
         channel: "assignment",
         kind: "set",
         subject: `email:${f.mail.id.toUpperCase()}`,
-        field: `link:${second.id.toUpperCase()}`,
-        value: { ...input, eventId: event!.id, purchaseId: second.id },
+        field: `link:${second.id.toUpperCase()}:${event!.id.toUpperCase()}`,
+        value: {
+          ...input,
+          eventId: event!.id,
+          purchaseId: second.id,
+          originalId: f.original.id,
+        },
       },
     ]);
     expect(
@@ -541,7 +555,12 @@ describe("Email Purchase link decisions", () => {
         .select({ subject: decision.subject, field: decision.field })
         .from(decision)
         .where(eq(decision.id, ref!.id)),
-    ).toEqual([{ subject: `email:${f.mail.id}`, field: `link:${second.id}` }]);
+    ).toEqual([
+      {
+        subject: `email:${f.mail.id}`,
+        field: `link:${second.id}:${event!.id}`,
+      },
+    ]);
     await expectScopedLinksMatch();
     await getDb(ctx.db)
       .update(email)

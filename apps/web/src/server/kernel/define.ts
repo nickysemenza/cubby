@@ -365,6 +365,8 @@ export type ColumnRef = {
   readonly table: PgTable;
   /** A rebuildable snapshot row or derived columns on an existing record. */
   readonly projection?: "row" | "columns";
+  /** The evidence kind whose bindings this scope may own. */
+  readonly bindingKind?: string;
   readonly name: string;
   readonly columns: readonly string[];
   /** Authored catalog values supplied on creation; never owned or re-derived. */
