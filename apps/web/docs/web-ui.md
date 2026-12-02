@@ -581,7 +581,7 @@ never call `PageWrapper` directly. Detail bodies use `DetailSections`
   reading order, the `glance` figures, the `needs` bar, the fact bands
   (`factBands`: each declared `fields` section, then recorded prose), the
   connection map (`connectionMapBand`, `#relations`), every other declared
-  section in declared order, then Images and Documents. J/K order is that
+  section in declared order, then Similar, Images and Documents. J/K order is that
   order. `SectionBands` draws them as flat keyed siblings on a 12-track grid;
   `bandSpans` decides each band's span (`full`, `half` for a small band
   paired with its small neighbour in reading order, `ghost` for a known-empty

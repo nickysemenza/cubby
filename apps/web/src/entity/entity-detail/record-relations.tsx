@@ -1,64 +1,45 @@
-import type { ConnectedRecordsPreviewOutput } from "@cubby/schemas/connected-records";
+import type {
+  ConnectedPathNode,
+  ConnectedRecordsPreviewOutput,
+} from "@cubby/schemas/connected-records";
+import type { Entity } from "@cubby/schemas/entity";
 import type { CompiledEntityPresentation } from "@cubby/schemas/entity-definitions/definition";
-import { entityRoster } from "@cubby/schemas/entity-roster";
 import { embeddableEntitySchema } from "@cubby/schemas/search";
-import { ArrowRightIcon } from "@phosphor-icons/react/dist/csr/ArrowRight";
-import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
-import {
-  type QueryClient,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
-import {
-  Fragment,
-  lazy,
-  type ReactNode,
-  Suspense,
-  useCallback,
-  useState,
-} from "react";
+import { ArrowDownIcon } from "@phosphor-icons/react/dist/csr/ArrowDown";
+import { ArrowUpRightIcon } from "@phosphor-icons/react/dist/csr/ArrowUpRight";
+import { type QueryClient, useQuery } from "@tanstack/react-query";
+import { Link, useNavigate } from "@tanstack/react-router";
+import { cn } from "cn";
+import { Fragment, lazy, Suspense } from "react";
 
-import { EntityDisplayImagesProvider } from "~/entity/entity-media/entity-display-images";
-import { useEntityMetadata } from "~/entity/metadata";
-import {
-  ambiguousConnectionLabels,
-  connectionRefs,
-  ConnectionPaths,
-  ConnectionRecordLink,
-} from "~/entity/relationships/connection-paths";
+import type { RelatednessInput } from "~/contracts/relatedness.contract";
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { EntityIcon, entityLabel, entityPluralLabel } from "~/entity/entities";
+import { entityMetadata } from "~/entity/metadata";
+import { ambiguousConnectionLabels } from "~/entity/relationships/connection-paths";
 import { supportsEntityGraph } from "~/entity/relationships/entity-relations";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
-import { formatCount, formatCurrency } from "~/lib/number-format";
-import { Picker } from "~/ui/combobox/picker";
+import { relatedness } from "~/integrations/tanstack-query/generated/domains/relatedness.gen";
+import { formatCount } from "~/lib/number-format";
+import {
+  useBand,
+  useSectionCount,
+  useSectionEmpty,
+} from "~/ui/data-table/detail-section-state";
 import type { IndexedSection } from "~/ui/data-table/indexed-sections";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
+import { Panel } from "~/ui/layout/panel";
 import { Button } from "~/ui/primitives/button";
-import { Skeleton } from "~/ui/primitives/skeleton";
-import { RecordList, RecordRow } from "~/ui/records/record-list";
 
 import type { GenericDetailEntity } from "./detail-record";
-import {
-  EntityRelationTable,
-  type EntityRelationTableOperations,
-  planRelationSection,
-  type RelationSectionPlan,
-  type RelationSummary,
-  useRelationCreateDialog,
-} from "./entity-relation-table";
 
 const RelatednessRail = lazy(() =>
   import("~/entity/relatedness/relatedness-rail").then((module) => ({
     default: module.RelatednessRail,
   })),
 );
-const EntityRelations = lazy(() =>
-  import("~/entity/relationships/entity-relations").then((module) => ({
-    default: module.EntityRelations,
-  })),
-);
 
-/** Rows each group previews; "All N →" opens the rest. */
+/** Records each linked kind names; its "+N" opens the rest. */
 const PREVIEW_ROWS = 3;
 
 /** One compiled relation section of the record's declaration. */
@@ -67,441 +48,391 @@ type RecordRelationSection = Extract<
   { kind: "relation" }
 >;
 
-export interface RecordRelationsProps {
-  entity: GenericDetailEntity;
-  recordId: string;
-  /**
-   * The record's web relation sections except the lead, in declared order.
-   * Declared sections draw before derived ones.
-   */
-  relations: readonly RecordRelationSection[];
-  /**
-   * Relation keys the page already lists (the lead); their connected-records
-   * views are not repeated.
-   */
-  listedRelations?: readonly string[];
-  /** The page's batched relation counts; undefined is unknown and the group loads its rows. */
-  relationCount?: (relation: string) => number | undefined;
-  /** Test seams; production uses the generated operations. */
-  operations?: {
-    list?: EntityRelationTableOperations;
-    connectedRecordsPreview?: typeof entityGraph.connectedRecordsPreview;
+type ConnectedView = ConnectedRecordsPreviewOutput["views"][number];
+/** One witnessed route from the record to a connected record. */
+type ConnectionRoute = readonly ConnectedPathNode[];
+
+/**
+ * The record's one connections read: a view per linked kind
+ * (`entity:<kind>`). The connection map and the glance read it with these
+ * exact options, so they share one request and one count.
+ */
+export const connectionsPreviewOptions = (
+  entity: GenericDetailEntity,
+  recordId: string,
+) =>
+  entityGraph.connectedRecordsPreview.queryOptions({
+    source: { entityKind: entity, entityId: recordId },
+    limit: PREVIEW_ROWS,
+  });
+
+/** A view's distinct routes over its loaded records, shortest first. */
+function routesOf(view: ConnectedView): ConnectionRoute[] {
+  const routes = new Map<string, ConnectionRoute>();
+  for (const item of view.items)
+    for (const path of item.paths) {
+      // Routes through different records along the same steps are one route.
+      const steps = path
+        .slice(1)
+        .map((node) => `${node.entityKind}:${node.via?.label ?? ""}`)
+        .join(">");
+      if (!routes.has(steps)) routes.set(steps, path);
+    }
+  return [...routes.values()].sort((left, right) => left.length - right.length);
+}
+
+/**
+ * The route's relationship steps: the nodes a declared relationship arrives
+ * at. Records a relationship's storage passes through carry no step.
+ */
+const relationSteps = (route: ConnectionRoute) =>
+  route.slice(1).filter((node) => node.via !== undefined);
+
+/**
+ * How the record reaches a kind, from its shortest route: "via <kind>" through
+ * another kind, "as <step>" for the record's own relationship when its name
+ * says more than either kind's, then the number of distinct routes.
+ */
+function edgeOf(view: ConnectedView, routes: readonly ConnectionRoute[]) {
+  const [shortest] = routes;
+  if (!shortest) return undefined;
+  const steps = relationSteps(shortest);
+  const through = steps.at(-2);
+  const step = steps.at(-1)?.via?.label;
+  const source = shortest[0]?.entityKind;
+  // An inverse step is named for the record's own kind ("Purchases" on a
+  // Purchase's Accounts); it says nothing the row does not.
+  const named = [
+    view.title,
+    entityPluralLabel(view.targetEntity),
+    source ? entityPluralLabel(source) : view.title,
+  ].map((name) => name.toLocaleLowerCase());
+  const lead = through
+    ? `via ${entityPluralLabel(through.entityKind)}`
+    : step && !named.includes(step.toLocaleLowerCase())
+      ? `as ${step}`
+      : undefined;
+  const parts = [
+    ...(lead ? [lead] : []),
+    ...(routes.length > 1 ? [`${formatCount(routes.length)} paths`] : []),
+  ];
+  if (parts.length === 0) return undefined;
+  return {
+    label: parts.join(" · "),
+    route: steps
+      .flatMap((node) => (node.via ? [node.via.label] : []))
+      .join(" → "),
   };
 }
 
-type View = "list" | "map";
-const VIEW_OPTIONS = [
-  { value: "list", label: "List" },
-  { value: "map", label: "Map" },
-] as const;
-
-type ConnectedView = ConnectedRecordsPreviewOutput["views"][number];
-
-/** Each connected record once, in the first view that lists it. */
-function dedupeConnected(views: readonly ConnectedView[]) {
-  const seen = new Set<string>();
-  return views.map((view) => ({
-    ...view,
-    items: view.items.filter((item) => {
-      const key = `${item.target.entityKind}:${item.target.entityId}`;
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    }),
-  }));
+interface MapRow {
+  view: ConnectedView;
+  nested: boolean;
+  edge: ReturnType<typeof edgeOf>;
+  /** The declared relation band that lists these records. */
+  anchor: RecordRelationSection | undefined;
 }
 
 /**
- * The record page's one Relations band: declared relations, derived
- * relations, connected records reached through other records, then Similar.
- * Each group with records shows its count, money total, create action, first
- * rows and a link to all of them; groups with none fold into one
- * "Nothing in: …" line whose names keep their create action. Map swaps the
- * groups for the graph explorer.
+ * One row per linked kind, in the preview's order. A kind every loaded route
+ * reaches through one other linked kind's relationship follows that kind, one
+ * level in; the record's own relationships stay at the top.
  */
-export function RecordRelations({
+function mapRows(
+  linked: readonly ConnectedView[],
+  relations: readonly RecordRelationSection[],
+): MapRow[] {
+  const routes = new Map<Entity, ConnectionRoute[]>(
+    linked.map((view) => [view.targetEntity, routesOf(view)] as const),
+  );
+  const throughKind = (target: Entity): Entity | undefined => {
+    const kinds = new Set(
+      (routes.get(target) ?? []).map(
+        (route) => relationSteps(route).at(-2)?.entityKind,
+      ),
+    );
+    const [kind] = kinds;
+    return kinds.size === 1 &&
+      kind !== undefined &&
+      kind !== target &&
+      routes.has(kind)
+      ? kind
+      : undefined;
+  };
+  const parentOf = new Map<Entity, Entity>();
+  for (const view of linked) {
+    const parent = throughKind(view.targetEntity);
+    if (parent !== undefined && throughKind(parent) === undefined)
+      parentOf.set(view.targetEntity, parent);
+  }
+  const row = (view: ConnectedView): MapRow => {
+    const viewRoutes = routes.get(view.targetEntity) ?? [];
+    // A band of the same kind through another relationship lists other
+    // records (a Product's seller Vendors are not its Brand), so the jump
+    // needs the relationship the loaded routes start with.
+    const first = new Set(
+      viewRoutes.map((route) => relationSteps(route)[0]?.via?.relationshipKey),
+    );
+    return {
+      view,
+      nested: parentOf.has(view.targetEntity),
+      edge: edgeOf(view, viewRoutes),
+      anchor: relations.find(
+        (section) =>
+          section.plan?.target === view.targetEntity &&
+          first.has(section.relation),
+      ),
+    };
+  };
+  return linked.flatMap((view) =>
+    parentOf.has(view.targetEntity)
+      ? []
+      : [
+          row(view),
+          ...linked
+            .filter(
+              (child) => parentOf.get(child.targetEntity) === view.targetEntity,
+            )
+            .map(row),
+        ],
+  );
+}
+
+/**
+ * The record's connection map: a small card for the record beside a tree of
+ * the kinds it links to, each one row (its count, first records, how they
+ * connect and a jump to the band that lists them), then the kinds it has
+ * nothing in as ghost chips. Kinds come from the one connections read, so a
+ * kind is drawn once.
+ */
+function ConnectionMap({
   entity,
   recordId,
   relations,
-  listedRelations = [],
-  relationCount,
-  operations,
-}: RecordRelationsProps) {
-  const queryClient = useQueryClient();
-  const metadata = useEntityMetadata(entity);
-  const [view, setView] = useState<View>("list");
-  const [resolved, setResolved] = useState<ReadonlyMap<string, number>>(
-    () => new Map(),
-  );
-  const report = useCallback((relation: string, count: number) => {
-    setResolved((current) =>
-      current.get(relation) === count
-        ? current
-        : new Map(current).set(relation, count),
+}: {
+  entity: GenericDetailEntity;
+  recordId: string;
+  relations: readonly RecordRelationSection[];
+}) {
+  const navigate = useNavigate();
+  const query = useQuery(connectionsPreviewOptions(entity, recordId));
+  const views = query.data?.views ?? [];
+  const linked = views.filter((view) => view.totalCount > 0);
+  useSectionCount(query.data ? linked.length : undefined);
+  useSectionEmpty(query.isSuccess && linked.length === 0);
+  if (query.isError)
+    return (
+      <ErrorDisplay
+        title="connections"
+        error={query.error}
+        onRetry={() => void query.refetch()}
+      />
     );
-  }, []);
-  const planned = [
-    ...relations.filter((section) => !section.derived),
-    ...relations.filter((section) => section.derived),
-  ].map((section) => ({
-    section,
-    plan: planRelationSection(queryClient, entity, section),
-  }));
-  const countOf = (relation: string) =>
-    relationCount?.(relation) ?? resolved.get(relation);
-  const shown = planned.filter(
-    ({ section }) => countOf(section.relation) !== 0,
-  );
-  const emptyRelations = planned.filter(
-    ({ section }) => countOf(section.relation) === 0,
-  );
-
-  const connectedQuery = useQuery(
-    (
-      operations?.connectedRecordsPreview ?? entityGraph.connectedRecordsPreview
-    ).queryOptions({
-      source: { entityKind: entity, entityId: recordId },
-      limit: PREVIEW_ROWS,
-    }),
-  );
-  const listed = new Set(
-    [...listedRelations, ...relations.map((section) => section.relation)].map(
-      (relation) => `relation:${relation}`,
-    ),
-  );
-  const connected = dedupeConnected(
-    (connectedQuery.data?.views ?? []).filter(
-      (candidate) => !listed.has(candidate.viewKey),
-    ),
-  );
-  const connectedFound = connected.filter((group) => group.totalCount > 0);
-  const connectedEmpty = connected.filter((group) => group.totalCount === 0);
-
-  const similar = embeddableEntitySchema.safeParse(entity);
-  const hasSimilar =
-    similar.success && metadata.descriptor.relatednessSignals.length > 0;
-  const hasMap = supportsEntityGraph(entity);
-
+  if (query.isPending)
+    return <output className="text-xs text-muted-foreground">Loading…</output>;
+  const unlinked = views.filter((view) => view.totalCount === 0);
+  const jump = (id: string) =>
+    void navigate({
+      to: ".",
+      search: true,
+      hash: id,
+      resetScroll: false,
+      hashScrollIntoView: false,
+    });
   return (
-    <div className="grid min-w-0 gap-4">
-      {hasMap ? (
-        <div className="flex justify-end">
-          <Picker
-            mode="segmented"
-            label="Show relations as"
-            options={VIEW_OPTIONS}
-            value={view}
-            onValueChange={(value) => setView(value === "map" ? "map" : "list")}
-          />
-        </div>
-      ) : null}
-      {view === "map" && hasMap ? (
-        <Suspense fallback={<Skeleton className="h-64 w-full" />}>
-          <EntityRelations
-            entity={entity}
-            sourceId={recordId}
-            placement="detail"
-          />
-        </Suspense>
-      ) : (
-        <>
-          {shown.map(({ section, plan }) => (
-            <RelationGroup
-              key={section.id}
-              section={section}
-              plan={plan}
+    <div className="grid min-w-0 gap-y-1.5 @min-[47.5rem]/record:grid-cols-[8rem_minmax(0,1fr)] @min-[47.5rem]/record:gap-x-3">
+      <Panel
+        tone="muted"
+        aria-hidden
+        className="relative hidden flex-col self-center px-2 py-1 after:absolute after:top-1/2 after:-right-3 after:w-3 after:border-t after:border-hairline-strong after:content-[''] @min-[47.5rem]/record:flex"
+      >
+        <span className="flex min-w-0 items-center gap-1 font-mono text-xs font-semibold text-foreground-strong">
+          <EntityIcon entity={entity} className="size-3 shrink-0" />
+          <span className="truncate">{recordId}</span>
+        </span>
+        <span className="truncate text-xs text-muted-foreground">
+          This {entityLabel(entity).toLocaleLowerCase()}
+        </span>
+      </Panel>
+      {linked.length > 0 ? (
+        <ul className="relative min-w-0 pl-4 before:absolute before:top-2.75 before:bottom-2.75 before:left-0 before:border-l before:border-hairline-strong before:content-['']">
+          {mapRows(linked, relations).map((row) => (
+            <ConnectionRow
+              key={row.view.viewKey}
+              row={row}
+              entity={entity}
               recordId={recordId}
-              count={countOf(section.relation)}
-              onCount={report}
-              operations={operations?.list}
+              onJump={jump}
             />
           ))}
-          {connectedQuery.isError ? (
-            <ErrorDisplay
-              title="connected records"
-              error={connectedQuery.error}
-              onRetry={() => void connectedQuery.refetch()}
-            />
-          ) : connectedQuery.isPending ? (
-            <Skeleton className="h-16 w-full" />
-          ) : (
-            <EntityDisplayImagesProvider
-              refs={connectedFound.flatMap((group) => [
-                ...group.items.map((item) => item.target),
-                ...connectionRefs(group.items),
-              ])}
+        </ul>
+      ) : null}
+      {unlinked.length > 0 ? (
+        <div className="flex min-w-0 flex-wrap items-center gap-1 @min-[47.5rem]/record:col-start-2">
+          <span className="mr-1 text-xs font-medium text-muted-foreground">
+            Not linked
+          </span>
+          {unlinked.map((view) => (
+            <span
+              key={view.viewKey}
+              className="inline-flex h-4.5 items-center gap-1 rounded-sm border border-dashed border-hairline-strong px-1.5 text-xs text-muted-foreground"
             >
-              {connectedFound.map((group) => (
-                <ConnectedGroup
-                  key={group.viewKey}
-                  group={group}
-                  entity={entity}
-                  recordId={recordId}
-                />
-              ))}
-            </EntityDisplayImagesProvider>
-          )}
-          {hasSimilar && similar.success ? (
-            <section aria-label="Similar" className="grid min-w-0 gap-2">
-              <GroupHeading title="Similar" />
-              <Suspense fallback={<Skeleton className="h-12 w-full" />}>
-                <RelatednessRail entity={similar.data} id={recordId} />
-              </Suspense>
-            </section>
-          ) : null}
-          <NothingIn
-            relations={emptyRelations}
-            connected={connectedEmpty}
-            recordId={recordId}
-          />
-        </>
-      )}
+              {view.title}
+              <span className="font-mono tabular-nums">0</span>
+            </span>
+          ))}
+        </div>
+      ) : null}
     </div>
   );
 }
 
-function GroupHeading({
-  title,
-  count,
-  total,
-  action,
-}: {
-  title: string;
-  count?: number;
-  total?: number;
-  action?: ReactNode;
-}) {
-  return (
-    <div className="flex min-w-0 items-center gap-2">
-      <h3 className="text-sm font-semibold">{title}</h3>
-      {count !== undefined ? (
-        <span className="text-xs text-muted-foreground tabular-nums">
-          {formatCount(count)}
-        </span>
-      ) : null}
-      {total !== undefined ? (
-        <span className="font-mono text-xs text-muted-foreground tabular-nums">
-          {formatCurrency(total)}
-        </span>
-      ) : null}
-      <span className="ml-auto">{action}</span>
-    </div>
-  );
-}
-
-function AllLink({
-  count,
-  search,
-}: {
-  count: number;
-  search: { source: RelationSectionPlan["source"]; id: string; view: string };
-}) {
-  return (
-    <Link
-      to="/connections"
-      search={{ ...search, mode: "records" }}
-      className="inline-flex items-center gap-0.5 text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
-    >
-      All {formatCount(count)}
-      <ArrowRightIcon aria-hidden className="size-3" />
-    </Link>
-  );
-}
-
-function RelationGroup({
-  section,
-  plan,
+/**
+ * One linked kind on one 22px line. Below 30rem of pane the edge label drops
+ * and the kind column narrows; names always truncate on the line.
+ */
+function ConnectionRow({
+  row: { view, nested, edge, anchor },
+  entity,
   recordId,
-  count,
-  onCount,
-  operations,
+  onJump,
 }: {
-  section: RecordRelationSection;
-  plan: RelationSectionPlan;
+  row: MapRow;
+  entity: GenericDetailEntity;
   recordId: string;
-  count: number | undefined;
-  onCount: (relation: string, count: number) => void;
-  operations?: EntityRelationTableOperations;
+  onJump: (id: string) => void;
 }) {
-  const [summary, setSummary] = useState<RelationSummary>();
-  const onSummary = useCallback(
-    (next: RelationSummary) => {
-      setSummary(next);
-      onCount(section.relation, next.count);
-    },
-    [onCount, section.relation],
+  const ambiguous = ambiguousConnectionLabels(
+    view.items.map((item) => item.target),
   );
-  const total = summary?.count ?? count;
-  const { setCreating, dialog } = useRelationCreateDialog(plan, recordId);
-  const { singular } = entityRoster[plan.target];
+  const more = view.totalCount - view.items.length;
   return (
-    <section
-      id={section.id}
-      aria-label={section.title}
-      className="grid min-w-0 scroll-mt-16 gap-2"
+    <li
+      className={cn(
+        "relative grid h-5.5 min-w-0 grid-cols-[minmax(0,8.5rem)_minmax(0,1fr)_1rem] items-center gap-x-2.5 border-b border-hairline-soft text-sm @min-[30rem]/record:grid-cols-[minmax(0,10.5rem)_minmax(0,1fr)_auto_1rem]",
+        !nested &&
+          "before:absolute before:top-2.75 before:-left-4 before:w-3 before:border-t before:border-hairline-strong before:content-['']",
+      )}
     >
-      <GroupHeading
-        title={section.title}
-        count={total}
-        total={summary?.total}
-        action={
-          plan.seed !== null ? (
-            <Button
-              variant="ghost"
-              size="sm"
-              aria-label={
-                section.createLabel ?? `New ${singular.toLocaleLowerCase()}`
-              }
-              onClick={() => setCreating(true)}
-            >
-              <PlusIcon />
-              {section.createLabel ?? "Add"}
-            </Button>
-          ) : null
-        }
-      />
-      <EntityRelationTable
-        plan={{ ...plan, limit: PREVIEW_ROWS, pageSize: PREVIEW_ROWS }}
-        recordId={recordId}
-        title={section.title}
-        expectedRows={count}
-        emptyLabel={section.empty ?? undefined}
-        onSummary={onSummary}
-        operations={operations}
-      />
-      {total !== undefined && total > PREVIEW_ROWS ? (
-        <AllLink
-          count={total}
-          search={{
-            source: plan.source,
-            id: recordId,
-            view: `relation:${plan.relation}`,
-          }}
+      <span
+        className={cn(
+          "flex min-w-0 items-center gap-1.5",
+          nested &&
+            "relative pl-4.5 before:absolute before:-top-1.5 before:left-1.5 before:h-3 before:w-2 before:border-b before:border-l before:border-hairline-strong before:content-['']",
+        )}
+      >
+        <EntityIcon
+          entity={view.targetEntity}
+          aria-hidden
+          className="size-3.5 shrink-0"
         />
-      ) : null}
-      {dialog}
-    </section>
+        <span className="truncate">{view.title}</span>
+        <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">
+          {formatCount(view.totalCount)}
+        </span>
+      </span>
+      <span className="flex min-w-0 items-center overflow-hidden whitespace-nowrap">
+        {view.items.map((item, index) => (
+          <Fragment key={`${item.target.entityKind}:${item.target.entityId}`}>
+            {index > 0 ? (
+              <span className="shrink-0 text-muted-foreground">,&nbsp;</span>
+            ) : null}
+            {/* Later names give way first, so the first reads whole. */}
+            <span
+              className={cn(
+                "flex min-w-0",
+                index === 0 && "max-w-full shrink-0",
+              )}
+            >
+              <EntityRefLink
+                entity={item.target.entityKind}
+                id={item.target.entityId}
+                name={
+                  ambiguous.has(item.target.label)
+                    ? `${item.target.label} · ${item.target.entityId}`
+                    : item.target.label
+                }
+                bare
+              />
+            </span>
+          </Fragment>
+        ))}
+        {more > 0 ? (
+          <Link
+            to="/connections"
+            search={{
+              source: entity,
+              id: recordId,
+              view: view.viewKey,
+              mode: "records",
+            }}
+            aria-label={`All ${formatCount(view.totalCount)} ${view.title.toLocaleLowerCase()}`}
+            className="ml-1.5 shrink-0 font-mono text-xs text-muted-foreground tabular-nums hover:text-link"
+          >
+            +{formatCount(more)}
+          </Link>
+        ) : null}
+      </span>
+      <span
+        title={edge?.route || undefined}
+        className="hidden max-w-56 truncate text-right text-xs text-muted-foreground @min-[30rem]/record:block"
+      >
+        {edge?.label}
+      </span>
+      {anchor ? (
+        <a
+          href={`#${anchor.id}`}
+          title={`Jump to ${anchor.title}`}
+          aria-label={`Jump to ${anchor.title}`}
+          className="grid size-4 place-items-center rounded-sm text-muted-foreground outline-none hover:text-link focus-visible:ring-2 focus-visible:ring-ring"
+          onClick={(event) => {
+            event.preventDefault();
+            onJump(anchor.id);
+          }}
+        >
+          <ArrowDownIcon aria-hidden className="size-3" />
+        </a>
+      ) : (
+        <span aria-hidden />
+      )}
+    </li>
   );
 }
 
-function ConnectedGroup({
-  group,
+/** The band's command: the record's whole graph. A ghost band has none. */
+function GraphLink({
   entity,
   recordId,
 }: {
-  group: ConnectedView;
   entity: GenericDetailEntity;
   recordId: string;
 }) {
-  const ambiguous = ambiguousConnectionLabels(
-    group.items.map((item) => item.target),
-  );
+  const band = useBand();
+  if (band?.empty === true) return null;
   return (
-    <section aria-label={group.title} className="grid min-w-0 gap-2">
-      <GroupHeading title={group.title} count={group.totalCount} />
-      {group.items.length > 0 ? (
-        <RecordList
-          aria-label={group.title}
-          columns={[{ id: "via", label: "Via" }]}
-        >
-          {group.items.map((item) => (
-            <RecordRow
-              key={item.target.entityId}
-              primary={
-                <ConnectionRecordLink
-                  node={item.target}
-                  disambiguate={ambiguous.has(item.target.label)}
-                />
-              }
-              clip={false}
-              facts={[
-                {
-                  id: "via",
-                  label: "Via",
-                  value: <ConnectionPaths paths={item.paths} compact />,
-                },
-              ]}
-            />
-          ))}
-        </RecordList>
-      ) : null}
-      {group.totalCount > group.items.length ? (
-        <AllLink
-          count={group.totalCount}
-          search={{ source: entity, id: recordId, view: group.viewKey }}
+    <Button
+      variant="ghost"
+      size="sm"
+      nativeButton={false}
+      render={
+        <Link
+          to="/connections"
+          search={{ source: entity, id: recordId }}
+          aria-label="Open the connections graph"
         />
-      ) : null}
-    </section>
-  );
-}
-
-/** The zero-count groups as one line; a relation name with a create intent opens it. */
-function NothingIn({
-  relations,
-  connected,
-  recordId,
-}: {
-  relations: readonly {
-    section: RecordRelationSection;
-    plan: RelationSectionPlan;
-  }[];
-  connected: readonly ConnectedView[];
-  recordId: string;
-}) {
-  if (relations.length === 0 && connected.length === 0) return null;
-  const names = [
-    ...relations.map(({ section, plan }) => (
-      <EmptyRelationName
-        key={section.id}
-        section={section}
-        plan={plan}
-        recordId={recordId}
-      />
-    )),
-    ...connected.map((group) => <span key={group.viewKey}>{group.title}</span>),
-  ];
-  return (
-    <p className="text-xs text-muted-foreground">
-      Nothing in:{" "}
-      {names.map((name, index) => (
-        <Fragment key={name.key}>
-          {index > 0 ? ", " : null}
-          {name}
-        </Fragment>
-      ))}
-    </p>
-  );
-}
-
-function EmptyRelationName({
-  section,
-  plan,
-  recordId,
-}: {
-  section: RecordRelationSection;
-  plan: RelationSectionPlan;
-  recordId: string;
-}) {
-  const { setCreating, dialog } = useRelationCreateDialog(plan, recordId);
-  if (plan.seed === null) return <span id={section.id}>{section.title}</span>;
-  return (
-    <span id={section.id}>
-      <button
-        type="button"
-        className="underline-offset-2 hover:text-foreground hover:underline"
-        aria-label={section.createLabel ?? `Add to ${section.title}`}
-        onClick={() => setCreating(true)}
-      >
-        {section.title}
-      </button>
-      {dialog}
-    </span>
+      }
+    >
+      Graph
+      <ArrowUpRightIcon />
+    </Button>
   );
 }
 
 /**
- * The record's connection map as its band; null for an entity without a
- * graph. Placeholder until the connection map replaces the groups above.
+ * The record's connection map as its band, the reserved `relations` anchor:
+ * its count is the number of linked kinds. Null for an entity without a
+ * graph. `relations` are the record's declared web relation sections in
+ * declared order; a kind one of them lists jumps to it.
  */
 export function connectionMapBand(
   _queryClient: QueryClient,
@@ -517,15 +448,62 @@ export function connectionMapBand(
 ): IndexedSection | null {
   if (!supportsEntityGraph(entity)) return null;
   return {
-    id: "connections",
+    id: "relations",
     title: "Connections",
+    headerAction: <GraphLink entity={entity} recordId={recordId} />,
     content: (
-      <RecordRelations
+      <ConnectionMap
         entity={entity}
         recordId={recordId}
-        relations={[]}
-        listedRelations={relations.map((section) => section.relation)}
+        relations={relations}
       />
     ),
+  };
+}
+
+/**
+ * Similar records by embedding. The count waits for a ready index, so an
+ * index still to build keeps its command visible.
+ */
+function SimilarRecords({
+  entity,
+  recordId,
+}: {
+  entity: RelatednessInput["entity"];
+  recordId: string;
+}) {
+  const query = useQuery(
+    relatedness.forEntity.queryOptions({ entity, id: recordId }),
+  );
+  useSectionCount(
+    query.data?.status === "ready" ? query.data.items.length : undefined,
+  );
+  return (
+    <Suspense
+      fallback={
+        <output className="text-xs text-muted-foreground">Loading…</output>
+      }
+    >
+      <RelatednessRail entity={entity} id={recordId} />
+    </Suspense>
+  );
+}
+
+/** The record's Similar band; null for an entity without relatedness signals. */
+export function similarBand(
+  queryClient: QueryClient,
+  { entity, recordId }: { entity: GenericDetailEntity; recordId: string },
+): IndexedSection | null {
+  const similar = embeddableEntitySchema.safeParse(entity);
+  if (
+    !similar.success ||
+    entityMetadata(queryClient, entity).descriptor.relatednessSignals.length ===
+      0
+  )
+    return null;
+  return {
+    id: "similar",
+    title: "Similar",
+    content: <SimilarRecords entity={similar.data} recordId={recordId} />,
   };
 }

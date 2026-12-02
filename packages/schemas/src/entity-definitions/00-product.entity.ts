@@ -1257,10 +1257,10 @@ export const { definition, readSchemas } = defineEntityModel(
             slot: "product.sellers",
           },
           {
-            kind: "report",
-            id: "purchase-pricing",
+            kind: "records",
+            id: "purchases",
             title: "Purchases",
-            slot: "product.pricing-summary",
+            viewKey: "relation:purchases",
           },
         ],
 

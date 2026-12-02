@@ -93,7 +93,7 @@ import {
   RecordMachineryStrip,
 } from "./record-machinery-column";
 import { QualitySectionChecks, RecordQualityProvider } from "./record-quality";
-import { connectionMapBand } from "./record-relations";
+import { connectionMapBand, similarBand } from "./record-relations";
 import { RecordGlance, RecordNeedsBar } from "./record-signals";
 
 /** A fine-pointer desktop edits properties in place; a phone opens the form. */
@@ -453,8 +453,8 @@ export function GenericEntityDetail<E extends GenericDetailEntity>(
 }
 
 /**
- * The record's declared bands in reading order, then the generic Images and
- * Documents every record carries, each knowing its batched count and carrying
+ * The record's declared bands in reading order, then Similar and the generic
+ * Images and Documents every record carries, each knowing its batched count and carrying
  * the quality results its evidence owns.
  */
 function useRecordSections<E extends GenericDetailEntity>(
@@ -487,6 +487,8 @@ function useRecordSections<E extends GenericDetailEntity>(
     operations,
     relationCounts.count,
   );
+  const similar = similarBand(queryClient, { entity, recordId: bag.id });
+  if (similar) sections.push(similar);
   const imageChain = (
     <RecordImageChain
       entity={entity}

@@ -1342,15 +1342,13 @@ const buildProductDetailReads = () =>
       ],
       "product.use-summary": [note("Not used in any recipe.")],
       "product.sellers": [note("Sample Supply Co.")],
-      "product.pricing-summary": [
-        stats([
-          { label: "Purchases", value: 1, format: "count" },
-          { label: "Spent", value: 34.99, format: "money" },
-        ]),
-      ],
       "product.evidence-summary": [note("1 receipt · 1 photo")],
     },
     {
+      "relation:purchases": {
+        entity: "purchase",
+        records: [["PUR-2345", "Sample Supply Co. · Sep 2"]],
+      },
       "purchase-projects": {
         entity: "project",
         records: [["PRJ-3GHT", "Kitchen refresh"]],

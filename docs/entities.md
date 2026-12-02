@@ -720,8 +720,9 @@ including same-type relationships, plus curated multi-step routes). Each node is
 kind with its count, its first records, its edge label and a jump to the declared band that lists
 it; kinds with nothing linked appear once as ghost nodes on a "Not linked" line. Declared relation
 tables keep their rows in their own bands. The glance's records cells read the same counts. The
-map's gutter links the graph explorer on the Connections page. Similar is the `hasRelatedness`
-capability, which only Product and Recipe declare (`relatednessSignals`). Curated route keys stay
+map's gutter links the graph explorer on the Connections page. Similar is its own band after the
+declared ones, the `hasRelatedness` capability, which only Product and Recipe declare
+(`relatednessSignals`). Curated route keys stay
 addressable aliases and a real section id wins over a matching alias. Apple draws the same groups in
 one Relations section and hosts Connections in the shared workspace; the Run evidence pilot opens
 the hosted Run page at `#evidence` in its isolated hosted surface. Durable transcripts and
@@ -778,7 +779,9 @@ keeps one order. Entries have stable `id` and `title` and one of four kinds:
 
 - `fields` names one readable field key, drawn with the record's effective value and renderer.
 - `records` names a declared connected view or `relation:<key>`, showing its complete count and the
-  first names from the connected-records read. Web cells always show a count/link when
+  first names from the connected-records read. A `relation:<key>` cell whose relation is the
+  record's only route to that kind reads the record's connections preview instead, the read the
+  connection map draws, so the cell and the map share one count. Web cells always show a count/link when
   populated; a relation with a matching web section links to that section's id (from an inspector it
   opens the full record there), others to Connections. Empty relations keep their count/link;
   unknown or failed reads never claim an empty count.
