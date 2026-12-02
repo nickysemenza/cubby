@@ -1,18 +1,19 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { runShortcode, type RunId } from "@cubby/schemas/identifiers";
-import { runStatus } from "@cubby/schemas/run-fields";
+import { importOperationStatusOut } from "@cubby/schemas/purchase-import";
+import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { and, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { run, runOperation, runStep } from "~/server/db/schema";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import {
   completeOperation,
   insertOperation,
-  setOperationResult,
 } from "~/server/domains/run/repo/run-operation";
 import { createAppError } from "~/server/errors/app-error";
 import { householdWrite, resolveForRead } from "~/server/kernel/api";
@@ -65,12 +66,12 @@ export async function startMemberSession(
   records: string[],
   eligible: (tx: Database, id: string) => Promise<boolean>,
   now = Date.now(),
-  routine?: { cause: string; basis: string },
+  routine?: { cause: string; basis: string; work?: z.JSONType[] },
 ) {
   if (
     actor.runId ||
     !records.length ||
-    (routine && records.length > 20) ||
+    (routine && records.length > 5) ||
     new Set(records).size !== records.length
   )
     throw createAppError(
@@ -171,7 +172,12 @@ export async function startMemberSession(
         kind: "agent_work_cohort",
         inputFingerprint: routine.basis,
         state: "completed",
-        result: { cause: routine.cause },
+        result: {
+          kind: "agent_work",
+          cause: routine.cause,
+          records,
+          work: routine.work ?? [],
+        },
       });
       await dispatchStartedRun(tx, {
         id: runId,
@@ -185,6 +191,66 @@ export async function startMemberSession(
       expiresAt: new Date(now + LEASE_MS).toISOString(),
     };
   });
+}
+
+/** Only live leases can be renewed. A stalled dispatch cannot reclaim a member's record. */
+export async function renewCohortLeases(db: Database, runId: RunId) {
+  await householdWrite(
+    db,
+    async (tx) => {
+      await getDb(tx)
+        .execute(sql`UPDATE "RunOperation" a SET "updatedAt"=clock_timestamp()
+      FROM "Run" r WHERE r.id=${runId} AND r.purpose=${runPurpose.enum.agent_work} AND r.status=${runStatus.enum.running}
+      AND r."retiredAt" IS NULL AND ${notDeleted("r")} AND a."runId"=r.id
+      AND a.kind='member_session_assignment' AND a.state=${importOperationStatusOut.shape.state.enum.started}
+      AND a."updatedAt" > clock_timestamp() - interval '30 minutes'`);
+    },
+    { mode: "queued" },
+  );
+}
+
+/** One read for the startup signal. Only the still-leased part of the saved offer is visible. */
+export async function readCohortBrief(db: Database, runId: RunId) {
+  const [row] = await getDb(db)
+    .select({
+      run: run.shortcode,
+      metadata: runOperation.result,
+      leased: sql<
+        string[]
+      >`ARRAY(SELECT a.result->>'record' FROM "RunOperation" a WHERE a."runId"=${run.id}
+      AND a.kind='member_session_assignment' AND a.state=${importOperationStatusOut.shape.state.enum.started} AND a."updatedAt" > clock_timestamp() - interval '30 minutes')`,
+    })
+    .from(run)
+    .innerJoin(
+      runOperation,
+      and(
+        eq(runOperation.runId, run.id),
+        eq(runOperation.operationId, "cohort"),
+      ),
+    )
+    .where(
+      and(
+        eq(run.id, runId),
+        eq(run.purpose, "agent_work"),
+        eq(run.status, "running"),
+        isNull(run.retiredAt),
+        isNull(run.deletedAt),
+      ),
+    );
+  if (!row) return null;
+  const metadata = z
+    .object({
+      cause: z.string(),
+      work: z
+        .array(z.object({ record: z.string() }).catchall(z.json()))
+        .default([]),
+    })
+    .parse(row.metadata);
+  return {
+    run: row.run,
+    cause: metadata.cause,
+    work: metadata.work.filter((item) => row.leased.includes(item.record)),
+  };
 }
 
 /** A lost session cannot renew after its lease: another session may own it. */
@@ -216,8 +282,6 @@ export async function heartbeatMemberSession(
       );
     const assignments = await q
       .select({
-        operationId: runOperation.operationId,
-        result: runOperation.result,
         updatedAt: runOperation.updatedAt,
       })
       .from(runOperation)
@@ -236,11 +300,15 @@ export async function heartbeatMemberSession(
         "MACHINERY_DECISION_NOT_OFFERED",
         "This session's assignments expired. Start a new session for current work.",
       );
-    for (const item of assignments)
-      await setOperationResult(
-        q,
-        { runId: session.id, operationId: item.operationId },
-        item.result,
+    await q
+      .update(runOperation)
+      .set({ updatedAt: new Date(now) })
+      .where(
+        and(
+          eq(runOperation.runId, session.id),
+          eq(runOperation.kind, KIND),
+          eq(runOperation.state, "started"),
+        ),
       );
     return {
       expiresAt: new Date(now + LEASE_MS).toISOString(),
@@ -380,6 +448,36 @@ export async function completeMemberSessionAssignment(
     }
     return { completed: true, runCompleted: !remaining };
   });
+}
+
+/** Consume committed outcomes outside the writer. The lease, receipt and concurrent
+ * record writes are fenced again in the short completion transaction. */
+export async function cohortOutcomeAssignments(
+  db: Database,
+  runId: RunId,
+  includeChildSweep = false,
+) {
+  const q = getDb(db);
+  return q
+    .select({
+      userId: run.actorUserId,
+      party: run.ledgerPartyId,
+      code: run.shortcode,
+      target: runOperation.result,
+    })
+    .from(runOperation)
+    .innerJoin(run, eq(run.id, runOperation.runId))
+    .where(
+      and(
+        eq(run.id, runId),
+        eq(run.purpose, "agent_work"),
+        eq(run.status, "running"),
+        eq(runOperation.kind, KIND),
+        eq(runOperation.state, "started"),
+        gt(runOperation.updatedAt, new Date(Date.now() - LEASE_MS)),
+        includeChildSweep ? undefined : completed,
+      ),
+    );
 }
 
 export async function readMemberSession(

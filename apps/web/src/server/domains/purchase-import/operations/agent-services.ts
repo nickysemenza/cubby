@@ -289,10 +289,16 @@ export function runServicesFor(
         const { assertRetirableRun } = await import("../repo/run-retirement");
         return assertRetirableRun(db, runId);
       }),
-    loadScope: () =>
+    loadScope: (includeCohort) =>
       withDatabase(async (db, service) => {
         const scope = await service.loadRunScope(db, runId);
         return {
+          ...(includeCohort &&
+            scope.public.purpose === "agent_work" && {
+              cohort: await (
+                await import("~/server/domains/run/repo/member-session")
+              ).readCohortBrief(db, runId),
+            }),
           purpose: agentImportRunPurpose.parse(scope.public.purpose),
           // A retired historical model name keeps the purpose's manifest model.
           coordinatorModel: supportedChatModelSchema.safeParse(
@@ -409,27 +415,10 @@ export function runServicesFor(
                 return (
                   await import("~/server/domains/photo-import/repo/run/photo-run")
                 ).claimPhotoInventoryWork(db, runId);
-              case "agent_work": {
-                const { readMemberSession, heartbeatMemberSession } =
-                  await import("~/server/domains/run/repo/member-session");
-                const { buildActorContext } =
-                  await import("@cubby/schemas/context");
-                const actor = buildActorContext(scope.actorUserId, "system", {
-                  runId,
-                  agentId: `pi:${scope.public.coordinatorModel}`,
-                });
-                const session = await readMemberSession(
-                  db,
-                  actor,
-                  scope.public.shortcode,
+              case "agent_work":
+                throw new Error(
+                  "The dispatch already supplied this Run's leased records.",
                 );
-                const records = session.assignments
-                  .filter((row) => row.state === "claimed")
-                  .map((row) => row.record);
-                if (!records.length) return { kind: "done" };
-                await heartbeatMemberSession(db, actor, session.run);
-                return { kind: "agent_work", run: session.run, records };
-              }
             }
           },
         );

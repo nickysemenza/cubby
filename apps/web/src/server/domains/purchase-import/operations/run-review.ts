@@ -68,7 +68,10 @@ import {
   publishRunFinding,
   updateRunFinding,
 } from "~/server/domains/run/repo/run-finding";
-import { failOperationsForRun } from "~/server/domains/run/repo/run-operation";
+import {
+  failOperation,
+  failOperationsForRun,
+} from "~/server/domains/run/repo/run-operation";
 import { recordChange } from "~/server/generic/changes/repo/change";
 
 import {
@@ -335,18 +338,31 @@ async function reconcileSettledRunOnce(
       return { reconciled: status === "needs_review", status };
     }
   }
+  if (scope.public.purpose === "agent_work" && !input.staleBefore) {
+    const { settleCohortReceipts } =
+      await import("~/server/domains/run/operations/agent-work");
+    await settleCohortReceipts(db, input.runId, true);
+    if ((await loadRunScope(db, input.runId)).public.status === "completed")
+      return { reconciled: true as const, status: "completed" as const };
+  }
   await stopRunForReview(db, {
     runId: input.runId,
     operationId: input.operationId,
     kind:
       scope.public.purpose === "agent_work" ? "unresolved_targets" : "other",
     dispatchEventId: input.generation,
-    summary: input.detail ?? "Coordinator ended without finishing the run",
+    summary:
+      input.detail ??
+      (scope.public.purpose === "agent_work"
+        ? "Waiting for a verified outcome for the assigned gap"
+        : "Coordinator ended without finishing the run"),
+    cohortFinished: scope.public.purpose === "agent_work" && !input.staleBefore,
     staleBefore: input.staleBefore,
   });
   const settledStatus = (await loadRunScope(db, input.runId)).public.status;
   return {
-    reconciled: settledStatus === "needs_review",
+    reconciled:
+      settledStatus === "needs_review" || settledStatus === "completed",
     status: settledStatus,
   };
 }
@@ -663,6 +679,7 @@ export async function auditAllImportBatches(
 async function stopRunForReviewOnce(
   db: Database,
   input: {
+    cohortFinished?: boolean;
     runId: RunId;
     operationId: string;
     kind: string;
@@ -713,6 +730,8 @@ async function stopRunForReviewOnce(
         failureCode: runTable.failureCode,
         purpose: runTable.purpose,
         input: runTable.input,
+        notes: runTable.notes,
+        progress: runTable.progressHistory,
       })
       .from(runTable)
       .where(eq(runTable.id, runId))
@@ -730,24 +749,59 @@ async function stopRunForReviewOnce(
       !(await staleRunStillEligible(tx, runId, input.staleBefore))
     )
       return { findingId: null };
-    const finding = cohort
-      ? await publishCohortWait(
-          databaseForTransaction(tx),
+    const database = databaseForTransaction(tx);
+    let finding;
+    if (cohort) {
+      const remaining = await tx
+        .select({
+          operationId: runOperation.operationId,
+          result: runOperation.result,
+        })
+        .from(runOperation)
+        .where(
+          and(
+            eq(runOperation.runId, runId),
+            eq(runOperation.kind, "member_session_assignment"),
+            eq(runOperation.state, "started"),
+          ),
+        );
+      for (const item of remaining) {
+        const { record } = z.object({ record: z.string() }).parse(item.result);
+        const detail =
+          current.progress
+            ?.slice()
+            .reverse()
+            .find(
+              (event) =>
+                event.phase === "record_wait" && event.currentItem === record,
+            )?.detail ??
+          `${summary}. New source evidence for ${current.notes ?? "the assigned gap"} reopens this record.`;
+        const reason = `${record}: ${detail}`.slice(0, 1000);
+        finding = await publishCohortWait(
+          database,
           runId,
           scope.ledgerPartyId,
-          summary,
-          "unsupported",
-        )
-      : await publishRunFinding(tx, {
-          runId: runId,
-          ledgerPartyId: scope.ledgerPartyId,
-          entityKind: "run",
-          entityId: runId,
-          kind,
-          summary,
-          proposedFix: null,
-          evidenceFingerprint: await sha256Hex(`${kind}:${summary}`),
-        });
+          reason,
+          record,
+        );
+        await failOperation(
+          tx,
+          { runId, operationId: item.operationId },
+          reason,
+        );
+      }
+    } else {
+      finding = await publishRunFinding(tx, {
+        runId,
+        ledgerPartyId: scope.ledgerPartyId,
+        entityKind: "run",
+        entityId: runId,
+        kind,
+        summary,
+        proposedFix: null,
+        evidenceFingerprint: await sha256Hex(`${kind}:${summary}`),
+      });
+    }
     await tx
       .update(photoRunImage)
       .set({ state: "unresolved", outcome: null, updatedAt: new Date() })
@@ -764,7 +818,7 @@ async function stopRunForReviewOnce(
     const [stopped] = await tx
       .update(runTable)
       .set({
-        status: "needs_review",
+        status: cohort && input.cohortFinished ? "completed" : "needs_review",
         auditedAt,
         endedAt: new Date(),
         updatedAt: new Date(),
@@ -795,14 +849,14 @@ async function stopRunForReviewOnce(
         tx,
         (await releaseUnsettledMailRunSources(tx, runId)).map((row) => row.id),
       );
-    if (cohort && stopped && finding.created) {
+    if (cohort && stopped) {
       const { agentAdmissionPass } =
         await import("~/server/workflows/purchase-discovery-pass");
       await (
         await import("~/server/kernel/api")
       ).startPass(databaseForTransaction(tx), agentAdmissionPass);
     }
-    return { findingId: finding.open ? finding.id : null };
+    return { findingId: finding?.open ? finding.id : null };
   });
 }
 

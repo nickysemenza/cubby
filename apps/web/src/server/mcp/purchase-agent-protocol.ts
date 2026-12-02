@@ -6,7 +6,7 @@ import { eq } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers/core";
+import { getDb, runAfterCommit } from "~/server/db/helpers/core";
 import {
   PiCohortEvidenceWait,
   PiEvidenceHold,
@@ -69,7 +69,16 @@ export async function inPurchaseAgentTransaction<T>(
         },
         transactionDb,
       ),
-    { mode: "background" },
+    {
+      mode: "queued",
+      onAdmissionBusy: (error) => {
+        throw createAppError(
+          "DATABASE_WRITE_BUSY",
+          "Cubby is applying other changes. Retry the unchanged operation with the same operation ID.",
+          error,
+        );
+      },
+    },
   );
 }
 
@@ -112,6 +121,28 @@ export async function executePurchaseAgentMutation<T>(input: {
     runId: run.id,
     operationId: input.execution.operationId,
   };
+  // Calendar verification reads and refreshes the feed Durable Object. Its exact
+  // marker and commit receipt fence the remote publication. Keep network time
+  // out of the household gate and retain its result across ledger retries.
+  let calendarCheck: { value: T } | undefined;
+  if (
+    run.purpose === "agent_work" &&
+    input.toolName === "maintenance.clear_uncertain_write" &&
+    !(await readOperation(getDb(input.principal.context.db), operationKey))
+  ) {
+    const { executeLeasedOperation } =
+      await import("~/server/domains/run/repo/operation");
+    calendarCheck = await executeLeasedOperation(
+      input.principal.context.db,
+      {
+        runId: run.id,
+        operationId: `calendar-verify:${await sha256Hex(operationKey.operationId)}`,
+        kind: "calendar_verification",
+        payload: args,
+      },
+      async () => ({ value: await input.run(input.principal) }),
+    );
+  }
   const outcome = await inPurchaseAgentTransaction<
     { value: T } | { refusal: string }
   >(input.principal, async (transactional, transactionDb) => {
@@ -162,7 +193,18 @@ export async function executePurchaseAgentMutation<T>(input: {
       },
     });
     try {
-      const result = await input.run(transactional);
+      if (calendarCheck) {
+        const { assertPiWriteScope } = await import("./pi-write-scope");
+        await assertPiWriteScope(
+          transactionDb,
+          input.delegation,
+          input.toolName,
+          z.looseObject({}).parse(input.args),
+        );
+      }
+      const result = calendarCheck
+        ? calendarCheck.value
+        : await input.run(transactional);
       if (run.purpose === "agent_work") {
         const calendar = input.toolName === "maintenance.clear_uncertain_write";
         if (calendar) {
@@ -304,5 +346,12 @@ export async function executePurchaseAgentMutation<T>(input: {
   });
   if ("refusal" in outcome)
     throw createAppError("MACHINERY_DECISION_NOT_OFFERED", outcome.refusal);
+  if (run.purpose === "agent_work" && run.party && run.actorUserId) {
+    const { settleCohortReceipts } =
+      await import("~/server/domains/run/operations/agent-work");
+    await runAfterCommit(input.principal.context.db, (db) =>
+      settleCohortReceipts(db, run.id),
+    );
+  }
   return outcome.value;
 }

@@ -442,6 +442,8 @@ export async function markRunFailed(
         ledgerPartyId: runTable.ledgerPartyId,
       });
     if (!failed) return failed;
+    if (failed.purpose === "agent_work")
+      await failOperationsForRun(tx, runId, input.detail ?? input.failureCode);
     await kernel.emitWrites(databaseForTransaction(tx), write);
     await recordChange(tx, {
       kind: "source",

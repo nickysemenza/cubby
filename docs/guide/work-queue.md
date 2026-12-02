@@ -250,9 +250,9 @@ settle it.
 A mail check or purchase discovery request starts Agent admission independently
 of the purchase census. During the day, a dispatch that releases its slot on completion, a funding wait
 or a settled failure also triggers admission. Admission ranks causes with known counts
-and selects up to 20 available records from one cause. It can use returned
+and selects up to five records with a supported action from one cause. It can use returned
 records while another source is incomplete. If no cohort can be formed and a
-source is incomplete, its Pass retries outside quiet hours. The admission Pass
+source is incomplete, its Pass retries outside quiet hours. Two consecutive cohorts with zero settled records stop automatic admission for the rest of the Pacific calendar day. The admission Pass
 cursor keeps the latest result across restarts. Read `agentAdmissionReason` with
 `cubby call workQueue.diagnostics --json-body '{}'`. Workers Logs records each
 check under `Agent work admission`. When a member cancels a cohort, its cause and unfinished

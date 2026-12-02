@@ -180,7 +180,12 @@ export async function assertPiWriteScope(
     .where(
       and(
         eq(runOperation.runId, id),
-        eq(runOperation.kind, "claim_next_work"),
+        eq(
+          runOperation.kind,
+          owner.purpose === "agent_work"
+            ? "agent_work_cohort"
+            : "claim_next_work",
+        ),
         eq(runOperation.state, "completed"),
       ),
     )
@@ -475,7 +480,6 @@ async function checkCohortScope(
     })
     .safeParse(result);
   if (!claim.success) throw notAssigned();
-  if (action === "maintenance.clear_uncertain_write") return; // The calendar owner resolves the retained marker and checks its record lease.
   const selected = new Set(claim.data.records);
   const { assertPiRecordLeases } =
     await import("~/server/domains/run/repo/member-session");
@@ -483,16 +487,16 @@ async function checkCohortScope(
     requireAssigned(records.every((row) => selected.has(row.id)));
     await assertPiRecordLeases(db, id, owner.userId, records);
   }
-  if (
-    action === "run.member_session_heartbeat" ||
-    action === "run.member_session_complete"
-  ) {
-    requireAssigned(
-      args.run === owner.shortcode &&
-        (action === "run.member_session_heartbeat" ||
-          selected.has(String(args.record))),
-    );
-    return;
+  if (action === "maintenance.clear_uncertain_write") {
+    const input = z
+      .object({ record: z.string(), collection: z.enum(["meals", "tasks"]) })
+      .parse(args);
+    return assigned([
+      {
+        entity: input.collection === "meals" ? "meal" : "task",
+        id: input.record,
+      },
+    ]);
   }
   if (action === "entity.merge") {
     requireProof(args.entity === "product");

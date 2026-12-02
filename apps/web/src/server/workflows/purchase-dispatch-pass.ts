@@ -52,12 +52,33 @@ export const purchaseDispatchPass = definePass({
     const coordinator = host.coordinator(
       importRunAgentIdentity(cursor.runId, scope.purpose),
     );
+    let renewAssignmentsAt = 0;
+    async function renewAssignments() {
+      if (
+        scope.purpose !== "agent_work" ||
+        quietHoursEnd() ||
+        Date.now() < renewAssignmentsAt
+      )
+        return;
+      renewAssignmentsAt = Date.now() + 10 * 60_000;
+      const { renewCohortLeases } =
+        await import("~/server/domains/run/repo/member-session");
+      await renewCohortLeases(db, runId);
+    }
     const heartbeat = setInterval(() => {
-      void claim.renew().catch(() => {
-        // SILENT: the next fence reports lost ownership.
-      });
+      void claim
+        .renew()
+        .then(async (live) => {
+          if (live) await renewAssignments();
+        })
+        .catch(() => {
+          // SILENT: the next dispatch fence checks ownership.
+          renewAssignmentsAt = 0;
+        });
     }, 30_000);
     try {
+      await claim.fence(db);
+      await renewAssignments();
       for (const event of cursor.events) {
         await claim.fence(db);
         await deliverPurchaseDispatch(event, host);

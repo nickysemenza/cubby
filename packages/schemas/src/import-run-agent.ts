@@ -58,6 +58,7 @@ const RESEARCH_WEB_TOOL = "research_web";
 export type ImportRunAgentToolName =
   | (typeof RUN_AGENT_TOOLS)[number]
   | typeof ESCALATE_TOOL
+  | "record_wait"
   | typeof EXTRACT_ORDER_TOOL
   | typeof RESEARCH_WEB_TOOL;
 
@@ -92,7 +93,7 @@ export const importRunAgentManifest = {
     model: FAST_MODEL,
     effort: "low",
     readCode: false,
-    agentTools: RUN_AGENT_TOOLS,
+    agentTools: ["record_wait"],
     workItemContext: "current",
   },
   photo_inventory: {

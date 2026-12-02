@@ -28,7 +28,7 @@ import { insertOperation } from "./run-operation";
 
 describe("Member session assignments", () => {
   const ctx = withTestDb();
-  async function cohortCaller(runCode: string, code: string) {
+  async function cohortCaller(runCode: string) {
     const grant = await (
       await import("./agent-auth")
     ).findActivePurchaseAgentGrant(ctx.db, ctx.actor.userId);
@@ -42,14 +42,6 @@ describe("Member session assignments", () => {
     await getDb(ctx.db).execute(
       sql`UPDATE "Pass" SET "claimToken"=${passToken}::uuid, "claimDeadline"=now()+interval '5 minutes' WHERE name='purchase.dispatch' AND key=${parent.id}`,
     );
-    await insertOperation(getDb(ctx.db), {
-      runId: parent.id,
-      operationId: "claim-synthetic",
-      kind: "claim_next_work",
-      state: "completed",
-      inputFingerprint: "synthetic",
-      result: { kind: "agent_work", records: [code] },
-    });
     const auth = requireActor(
       createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
     );
@@ -355,10 +347,17 @@ describe("Member session assignments", () => {
         .select()
         .from(run)
         .where(and(eq(run.purpose, "agent_work"), eq(run.status, "running")));
-      const { call, delegation } = await cohortCaller(
-        continued!.shortcode,
-        file.shortcode,
-      );
+      const { readCohortBrief } = await import("./member-session");
+      expect(await readCohortBrief(ctx.db, continued!.id)).toMatchObject({
+        work: [
+          {
+            record: file.shortcode,
+            action: "run.commit_prepared",
+            prepareOperationId: prep.operationId,
+          },
+        ],
+      });
+      const { call, delegation } = await cohortCaller(continued!.shortcode);
       const { assertPiWriteScope } =
         await import("~/server/mcp/pi-write-scope");
       for (const [action, args] of [
@@ -384,6 +383,29 @@ describe("Member session assignments", () => {
           assertPiWriteScope(ctx.db, delegation, action, args),
         ).rejects.toThrow("not assigned");
       }
+      const { recordRunProgress } = await import("./run-progress");
+      await recordRunProgress(ctx.db, {
+        runId: continued!.id,
+        generation: continued!.dispatchEventId!,
+        sequence: 1,
+        eventId: "synthetic-refusal",
+        phase: "tool_error",
+        currentItem: "machinery",
+        detail: "This write is outside the lease.",
+      });
+      expect(
+        (
+          await (
+            await import("./run-detail")
+          ).loadRunLog(ctx.db, continued!.shortcode)
+        ).entries,
+      ).toContainEqual(
+        expect.objectContaining({
+          state: "failed",
+          event: "tool.refusal:machinery",
+          error: "This write is outside the lease.",
+        }),
+      );
       const committed = await call(
         "run",
         "commit_prepared",
@@ -398,16 +420,10 @@ describe("Member session assignments", () => {
       expect(committed.structuredContent ?? committed.content).toMatchObject({
         items: [{ outcome: "created" }],
       });
-      const done = await call(
-        "run",
-        "member_session_complete",
-        { run: continued!.shortcode, record: file.shortcode },
-        "complete:synthetic",
-      );
-      expect(done.structuredContent ?? done.content).toMatchObject({
-        completed: true,
-        runCompleted: true,
-      });
+      expect(
+        (await readMemberSession(ctx.db, ctx.actor, continued!.shortcode))
+          .assignments,
+      ).toMatchObject([{ record: file.shortcode, state: "completed" }]);
       const crash = await startMemberSession(
         ctx.db,
         ctx.actor,
@@ -444,6 +460,38 @@ describe("Member session assignments", () => {
             .where(eq(run.id, orphan!.id))
         )[0]?.status,
       ).toBe("needs_review");
+      const log = await (
+        await import("./run-detail")
+      ).loadRunLog(ctx.db, crash.run);
+      expect(
+        log.entries.find(
+          (entry) => entry.event === "tool.member_session_assignment",
+        )?.state,
+      ).toBe("failed");
+      expect(
+        await getDb(ctx.db)
+          .select({
+            entity: runFinding.entityKind,
+            target: runFinding.entityId,
+          })
+          .from(runFinding)
+          .where(eq(runFinding.runId, orphan!.id)),
+      ).toEqual([{ entity: "run", target: orphan!.id }]);
+      const second = await startMemberSession(
+        ctx.db,
+        ctx.actor,
+        [file.shortcode],
+        async () => true,
+        Date.now(),
+        { cause: "Another empty cause", basis: "different" },
+      );
+      await controlRun(ctx.db, ctx.actor, {
+        runPublicId: second.run,
+        action: "cancel",
+      });
+      expect((await admitAgentWork(ctx.db)).reason).toBe(
+        "Two consecutive cohorts settled no records today",
+      );
     } finally {
       daylight.mockRestore();
     }
@@ -472,7 +520,7 @@ describe("Member session assignments", () => {
       Date.now(),
       { cause: "Uncertain calendar write", basis: "synthetic-calendar" },
     );
-    const { call, parent } = await cohortCaller(cohort.run, code);
+    const { call, parent } = await cohortCaller(cohort.run);
     for (const operationId of ["verify-first", "verify-second"]) {
       const response = await call(
         "maintenance",

@@ -98,7 +98,7 @@ An unknown sent call requires an explicit outcome decision before another send.
 
 ## Runs and Burn-down
 
-A routine `agent_work` Run claims up to 20 records with a shared cause. Delegated mutations use the Run's signed model identity, dispatch generation and current record leases. A field Answer records that model. Completion requires an outcome for that record in the same Run and a fresh read of its outstanding work.
+A routine `agent_work` Run claims up to five records with a shared cause. Delegated mutations use the Run's signed model identity, dispatch generation and current record leases. A field Answer records that model. Completion requires an outcome for that record in the same Run and a fresh read of its outstanding work.
 
 For `maintenance.clear_uncertain_write`, a Pi cohort can confirm a retained CalDAV task or meal marker only after the calendar owner verifies its exact database commit receipt and publishes the matching calendar identity. An unreadable outcome waits for feed or receipt publication. A member owns recovery when the original write cannot be verified.
 
