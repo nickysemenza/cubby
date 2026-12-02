@@ -304,7 +304,12 @@ export const { definition, readSchemas } = defineEntityModel({
           kind: "fields",
           id: "overview",
           title: "Record",
-          fields: ["vendorId", "ledgerPartyId", "inventoryOwnerDefaultEnabled"],
+          fields: [
+            "vendorId",
+            "ledgerPartyId",
+            "inventoryOwnerDefaultEnabled",
+            "standingMailPurchaser",
+          ],
         },
         {
           kind: "fields",
@@ -389,6 +394,18 @@ export const { definition, readSchemas } = defineEntityModel({
         },
       },
       {
+        key: "standingMailPurchaser",
+        kind: "boolean",
+        label: "Standing purchaser for own mail",
+        control: { kind: "checkbox" },
+        display: { list: false },
+        validation: {
+          read: z.boolean(),
+          create: z.boolean().default(false),
+          update: z.boolean().optional(),
+        },
+      },
+      {
         display: { detail: false, list: false },
         key: "cursor",
         kind: "json",
@@ -464,6 +481,7 @@ export const { definition, readSchemas } = defineEntityModel({
         key: "inventoryOwnerDefaultEnabled",
         defaultValue: false,
       },
+      { key: "standingMailPurchaser", defaultValue: false },
       {
         key: "cursor",
         defaultValue:
@@ -486,7 +504,12 @@ export const { definition, readSchemas } = defineEntityModel({
     intents: {
       fields: {
         capture: ["vendorId", "ledgerPartyId"],
-        full: ["vendorId", "ledgerPartyId", "inventoryOwnerDefaultEnabled"],
+        full: [
+          "vendorId",
+          "ledgerPartyId",
+          "inventoryOwnerDefaultEnabled",
+          "standingMailPurchaser",
+        ],
         identity: ["vendorId", "ledgerPartyId"],
       },
       create: ["capture", "full"],

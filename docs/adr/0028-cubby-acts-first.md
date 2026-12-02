@@ -52,7 +52,7 @@ asked where they do not apply (a grocery asked which plant it grows).
    clear it" empties the field, rules the value out and lets Cubby try again.
    "Let Cubby decide" hands a person's value back. An import's replacement is
    evidence, not a grade.
-5. **Corrections are learned through precedents, not rules.** A saved record's
+5. **Field prompts learn from corrections.** A saved record's
    prompt carries up to eight values people set for the same field on records
    sharing a parent, corrections first. Cubby's own unreviewed values are never
    precedents. After a member's correction, Cubby rechecks at most 25 similar

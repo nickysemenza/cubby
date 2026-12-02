@@ -2306,6 +2306,12 @@ value matches a row in the shared `EXISTS` whose column is NULL, or a record wit
 condition in the group asks for No value. Match all gives each picked value its own `EXISTS`
 carrying the group's other conditions.
 
+A source account's provider ID is opaque. A standing source alias for that
+ID carries the group even when the provider changes its display name. A
+descriptor-only alias belongs to a separate key. Its comparison normalizes
+Unicode whitespace and case. In-force card endings help retrieve candidates
+and a shared ending requires an exact account choice.
+
 A text filter over a row set may declare `terms: "<key>"`, an entry of `listTermExpanders`
 (`server/generic/list/repo/terms.ts`) that turns the input into ORed contains-matches; product
 `upcFilter` names `productCode`, every barcode encoding of the typed digits. The key union is

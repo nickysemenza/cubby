@@ -40,6 +40,7 @@ import type { Binding, ScopeReads } from "~/server/kernel/api";
 import { decisionKey, rowKey } from "~/server/kernel/keys";
 
 import {
+  accountCore,
   expenseAttributions,
   orderPayments,
   purchaseAllocations,
@@ -50,6 +51,7 @@ import {
   purchaseShipments,
   unlinkedProductExpenses,
   purchasePayments,
+  vendorIdentityRows,
 } from "./money-read-indexes";
 
 type BankInput = Omit<
@@ -445,10 +447,10 @@ export async function loadOrderPurchaseInput(
     ...transactions.values(),
   ]);
   const [accounts, vendors, categories] = await Promise.all([
-    reads.rows(financialAccount, [
+    reads.lookup(financialAccount, accountCore, [
       ...new Set(allTransactions.map((row) => row.accountId)),
     ]),
-    reads.rows(vendor, [
+    reads.lookup(vendor, vendorIdentityRows, [
       ...new Set([
         ...observations.map((row) => row.vendorId),
         ...allPurchases.flatMap((row) => (row.vendorId ? [row.vendorId] : [])),

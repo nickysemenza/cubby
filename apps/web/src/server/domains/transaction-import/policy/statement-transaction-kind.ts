@@ -312,8 +312,25 @@ const words = (text: string) =>
     .replace(/[^a-z0-9]+/g, " ")
     .trim()} `;
 
-export const statementMayNameOwnAccount = (descriptor: string) =>
+const statementMayNameOwnAccount = (descriptor: string) =>
   MOVE_WORDS.test(words(descriptor));
+
+export const ownAccountNameKey = (name: string) => words(name).trim();
+
+/** Every complete normalized phrase that can appear in the existing matcher. */
+export function ownAccountNameCandidates(descriptor: string): string[] {
+  if (!statementMayNameOwnAccount(descriptor)) return [];
+  const tokens = ownAccountNameKey(descriptor).split(" ");
+  const values = new Set<string>();
+  for (const [start, token] of tokens.entries()) {
+    let phrase = token;
+    for (let end = start; end < tokens.length; end++) {
+      if (end > start) phrase += ` ${tokens[end]}`;
+      if (phrase.length >= 3) values.add(phrase);
+    }
+  }
+  return [...values];
+}
 
 /**
  * The member's own balance account a cash-out or funding descriptor names,

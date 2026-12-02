@@ -113,3 +113,16 @@ export function providerIdentityClaims(
     ),
   };
 }
+
+/** Recover a missing structured id from one consistent Monarch identity claim. */
+export function statementProviderAccountId(
+  source: string,
+  id: string | null | undefined,
+  providerData: unknown,
+): string | null {
+  if (id) return id;
+  if (source !== "monarch") return null;
+  const claims = providerIdentityClaims(z.json().safeParse(providerData).data);
+  const accounts = new Set(claims.accounts.filter(Boolean));
+  return !claims.malformed && accounts.size === 1 ? [...accounts][0]! : null;
+}

@@ -480,12 +480,12 @@ describe("member prepare and commit identity fences", () => {
           .where(eq(emailTable.orderMailId, mail.id));
         const { purchaserQuestionActions } =
           await import("~/server/domains/purchase-import/repo/purchaser-evidence");
-        const { applyGapAction } = await import("~/server/kernel/api");
+        const { decide } = await import("~/server/kernel/api");
         const [answer] =
           (await purchaserQuestionActions(ctx.db, [row!.shortcode])).get(
             row!.shortcode,
           ) ?? [];
-        await applyGapAction(ctx.db, ctx.actor, answer!);
+        await decide(ctx.db, ctx.actor, [answer!]);
         await memberImport(ctx.db, ctx.actor, {
           key,
           orders: [

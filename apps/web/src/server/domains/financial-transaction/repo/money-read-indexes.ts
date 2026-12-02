@@ -1,14 +1,13 @@
 import { statementMerchantKey } from "@cubby/schemas/statement-answers";
-import { getTableName, sql, type SQL } from "drizzle-orm";
-import { z } from "zod";
+import { sql, type SQL } from "drizzle-orm";
 
 import {
   columnArrayParam,
   textArrayParam,
 } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
+  financialAccount,
   financialTransaction,
   sourceOccurrence,
   financialTransactionAllocation,
@@ -20,10 +19,52 @@ import {
   entityExternalId,
   entityLink,
   shipment,
-  sourceTransactionRecord,
   vendor,
 } from "~/server/db/schema";
-import { defineReadIndex, type IndexChange } from "~/server/kernel/api";
+import {
+  descriptionAlias,
+  externalAlias,
+} from "~/server/domains/financial-transaction/policy/statement-account";
+import { defineReadIndex } from "~/server/kernel/api";
+
+export const accountAliases = defineReadIndex(financialAccount, {
+  name: "financialAccount.statementAlias",
+  standing: true,
+  values: (account) =>
+    account.deletedAt
+      ? []
+      : account.sourceAliases.map((alias) =>
+          alias.externalAccountId
+            ? externalAlias(alias.source, alias.externalAccountId)
+            : descriptionAlias(alias.source, alias.alias),
+        ),
+  project: () => null,
+  where: () => notDeleted(financialAccount),
+});
+
+export const accountCoreColumns = [
+  "name",
+  "identity",
+  "cardNumbers",
+  "fundingPeriods",
+  "primaryCardholderId",
+  "primaryCardholderMode",
+  "authorizedUsers",
+  "providerVendorId",
+  "ledgerPartyId",
+  "deletedAt",
+] as const;
+
+export const accountCore = defineReadIndex(financialAccount, {
+  name: "financialAccount.statementCore",
+  values: (row) => (row.deletedAt ? [] : [row.id, row.shortcode]),
+  project: (row) =>
+    JSON.stringify(accountCoreColumns.map((field) => row[field])),
+  where: (
+    values,
+  ) => sql`(${financialAccount.id}::text = ANY(${textArrayParam(values)})
+    OR ${financialAccount.shortcode} = ANY(${textArrayParam(values)})) AND ${notDeleted(financialAccount)}`,
+});
 
 /** One lookup value per transaction: its absolute amount and effective day. */
 export const amountDayValue = (amount: bigint, date: string) =>
@@ -78,157 +119,6 @@ export const acceptedOccurrences = defineReadIndex(sourceOccurrence, {
   where: (values) =>
     sql`${sourceOccurrence.acceptedTransactionId} = ANY(${columnArrayParam(values)})`,
 });
-const descriptorPair = z.tuple([z.string(), z.string()]);
-/** One lookup value per source and exact account descriptor. */
-export const descriptorValue = (source: string, descriptor: string) =>
-  JSON.stringify([source, descriptor]);
-
-/** The live transaction a live occurrence headed by observation `id` accepted. */
-const acceptedBy = (id: SQL) => sql`
-  SELECT t.id, t."accountId" FROM "SourceOccurrence" o
-  JOIN "FinancialTransaction" t ON t.id = o."acceptedTransactionId" AND ${notDeleted("t")}
-  WHERE o."currentObservationId" = ${id} AND ${notDeleted("o")}
-    AND o."withdrawnAt" IS NULL AND o."supersededByOccurrenceId" IS NULL`;
-
-/**
- * One accepted transaction per account among the live occurrences headed by
- * an observation of this exact source, descriptor and provider account id;
- * at most one row per account, so a long-lived descriptor reads only its
- * distinct accounts.
- */
-export const descriptorAcceptedTransactions = (
-  source: string,
-  descriptor: string,
-  /** Observations under the same provider account id; a missing id teaches nothing. */
-  providerAccountId: string,
-) => sql`${financialTransaction.id} IN (
-  SELECT DISTINCT ON (accepted."accountId") accepted.id
-  FROM "SourceTransactionRecord" r CROSS JOIN LATERAL (${acceptedBy(sql`r.id`)}) accepted
-  WHERE r.source = ${source} AND r."accountDescriptor" = ${descriptor} AND ${notDeleted("r")}
-    AND r."providerAccountId" = ${providerAccountId})`;
-
-const changed = (change: IndexChange, columns: readonly string[]) =>
-  !change.before ||
-  !change.after ||
-  columns.some(
-    (column) =>
-      String(change.before![column] ?? null) !==
-      String(change.after![column] ?? null),
-  );
-
-/**
- * Observations heading an accepted occurrence, by source and descriptor: a
- * held statement row learns its account from them. Membership follows the
- * observation, its occurrence's acceptance and head, and the accepted
- * transaction's account.
- */
-export const acceptedDescriptorObservations = defineReadIndex(
-  sourceTransactionRecord,
-  {
-    name: "observation.acceptedDescriptor",
-    values: (row) => [descriptorValue(row.source, row.accountDescriptor)],
-    where: (values) =>
-      sql`EXISTS (SELECT 1 FROM jsonb_to_recordset(${JSON.stringify(
-        values.map((value) => {
-          const [source, descriptor] = descriptorPair.parse(JSON.parse(value));
-          return { source, descriptor };
-        }),
-      )}::jsonb) AS wanted(source text, descriptor text)
-        WHERE wanted.source = ${sourceTransactionRecord.source} AND wanted.descriptor = ${sourceTransactionRecord.accountDescriptor})
-        AND ${notDeleted(sourceTransactionRecord)}
-        AND EXISTS (${acceptedBy(sql`${sourceTransactionRecord.id}`)})`,
-    related: {
-      tables: [sourceTransactionRecord, sourceOccurrence, financialTransaction],
-      async load(db, changes) {
-        const observations = new Set<string>();
-        const before = new Map<string, string>();
-        const transactions: string[] = [];
-        // A new observation, or a new occurrence that accepted nothing, heads
-        // no accepted occurrence yet: the acceptance or head change that
-        // would make it one arrives as its own occurrence change.
-        for (const change of changes) {
-          if (change.table === getTableName(sourceTransactionRecord)) {
-            if (
-              !change.before ||
-              !changed(change, [
-                "source",
-                "accountDescriptor",
-                "deletedAt",
-                "occurrenceId",
-              ])
-            )
-              continue;
-            observations.add(change.id);
-            const prior = change.before;
-            if (
-              typeof prior?.source === "string" &&
-              typeof prior.accountDescriptor === "string"
-            )
-              before.set(
-                change.id,
-                descriptorValue(prior.source, prior.accountDescriptor),
-              );
-          } else if (change.table === getTableName(sourceOccurrence)) {
-            if (
-              (!change.before && !change.after?.acceptedTransactionId) ||
-              !changed(change, [
-                "acceptedTransactionId",
-                "currentObservationId",
-                "deletedAt",
-                "withdrawnAt",
-                "supersededByOccurrenceId",
-              ])
-            )
-              continue;
-            for (const image of [change.before, change.after])
-              if (typeof image?.currentObservationId === "string")
-                observations.add(image.currentObservationId);
-          } else if (
-            change.table === getTableName(financialTransaction) &&
-            change.before &&
-            changed(change, ["accountId", "deletedAt"])
-          )
-            transactions.push(change.id);
-        }
-        const q = repositoryQueries(db);
-        if (transactions.length) {
-          const heads = await q.execute<{ id: string }>(sql`
-            SELECT "currentObservationId" AS id FROM "SourceOccurrence"
-            WHERE "acceptedTransactionId" = ANY(${columnArrayParam(transactions)}::uuid[])
-              AND "currentObservationId" IS NOT NULL`);
-          for (const row of heads.rows) observations.add(row.id);
-        }
-        if (!observations.size) return [];
-        const rows = await q.execute<{
-          id: string;
-          source: string;
-          accountDescriptor: string;
-          matches: boolean;
-        }>(sql`
-          SELECT r.id, r.source, r."accountDescriptor",
-            (${notDeleted("r")} AND EXISTS (${acceptedBy(sql`r.id`)})) AS matches
-          FROM "SourceTransactionRecord" r
-          WHERE r.id = ANY(${columnArrayParam([...observations])}::uuid[])`);
-        const found = new Set(rows.rows.map((row) => row.id));
-        return [
-          ...rows.rows.map((row) => ({
-            id: row.id,
-            values: [
-              ...new Set([
-                descriptorValue(row.source, row.accountDescriptor),
-                ...(before.has(row.id) ? [before.get(row.id)!] : []),
-              ]),
-            ],
-            matches: row.matches,
-          })),
-          ...[...before]
-            .filter(([id]) => !found.has(id))
-            .map(([id, value]) => ({ id, values: [value], matches: false })),
-        ];
-      },
-    },
-  },
-);
 export const transactionAllocations = defineReadIndex(
   financialTransactionAllocation,
   {
@@ -341,18 +231,29 @@ export const merchantNameCandidatesSql = (
 const vendorNamesLike = (values: readonly string[]) =>
   sql`EXISTS (SELECT 1 FROM unnest(array_prepend(${vendor.name}, ${vendor.aliases})) alias
     WHERE ${merchantNameCandidatesSql(sql`alias`, values)})`;
-export const vendorNames = defineReadIndex(vendor, {
-  name: "vendor.name",
-  values: (row) =>
-    [row.name, ...row.aliases].map((name) => name.trim().toLowerCase()),
-  where: vendorNamesLike,
+/** Merchant-independent Vendor metadata consulted by name candidates and explicit references. */
+export const vendorIdentityRows = defineReadIndex(vendor, {
+  name: "vendor.identityRow",
+  values: (row) => (row.deletedAt ? [] : [row.id]),
+  project: (row) =>
+    JSON.stringify([row.name, row.itemizationExpectation, row.orderEvidence]),
+  where: (values) =>
+    sql`${vendor.id} = ANY(${columnArrayParam(values)}) AND ${vendor.deletedAt} IS NULL`,
 });
+
 /** Vendor names and aliases by statement merchant key; an empty key is never read. */
 export const vendorMerchants = defineReadIndex(vendor, {
   name: "vendor.merchant",
+  standing: true,
   values: (row) =>
-    [...new Set([row.name, ...row.aliases].map(statementMerchantKey))].filter(
-      Boolean,
-    ),
+    row.deletedAt
+      ? []
+      : [
+          ...new Set([row.name, ...row.aliases].map(statementMerchantKey)),
+        ].filter(Boolean),
+  project: (row, key) =>
+    row.aliases.some((alias) => statementMerchantKey(alias) === key)
+      ? "alias"
+      : null,
   where: vendorNamesLike,
 });

@@ -17,15 +17,11 @@ import {
   repositoryQueries,
   repositoryTransactionDatabase,
 } from "~/server/db/repository-access.boundary";
-import {
-  financialAccount,
-  financialTransaction,
-  vendor,
-} from "~/server/db/schema";
+import { financialAccount, vendor } from "~/server/db/schema";
 import { withinPostingDateWindow } from "~/server/domains/financial-transaction/policy/settlement-window";
 import { matchStatementAccount } from "~/server/domains/financial-transaction/policy/statement-account";
-import { descriptorAcceptedTransactions } from "~/server/domains/financial-transaction/repo/money-read-indexes";
 import { FUNDED_STATEMENT_SPENDING } from "~/server/domains/financial-transaction/repo/purchase-event";
+import { statementProviderAccountId } from "~/server/domains/transaction-import/policy/source-transaction-record-identity";
 import { statementAcceptance } from "~/server/domains/transaction-import/repo/statement-decisions";
 import { createAppError } from "~/server/errors/app-error";
 import {
@@ -64,6 +60,7 @@ type HistoryRow = {
   source: string;
   descriptor: string;
   provider: string | null;
+  providerData: unknown;
   date: string;
   amount: string;
   inRange: boolean;
@@ -91,7 +88,7 @@ export async function acceptPage(
     ${history.to ? sql`AND r."statementDate" <= ${history.to}::date` : sql``}`;
   const readRows = (filter: SQL) =>
     q.execute<HistoryRow>(sql`
-    SELECT o.id, o.shortcode, r.id AS head, r.source, r."accountDescriptor" AS descriptor,r."providerAccountId" AS provider,r."statementDate" AS date, abs(r."providerAmountMinor")::text AS amount, (${selectedDates}) AS "inRange",
+    SELECT o.id, o.shortcode, r.id AS head, r.source, r."accountDescriptor" AS descriptor,r."providerAccountId" AS provider, r."providerData" AS "providerData",r."statementDate" AS date, abs(r."providerAmountMinor")::text AS amount, (${selectedDates}) AS "inRange",
       p.cursor ? 'stoppedError' AND o.id::text > p.cursor->>'drained' AS stopped,
       coalesce((p.cursor->'failed') ? o.id::text,false) AS failed,
       CASE WHEN account.id IS NULL THEN o."accountId"::text ELSE account.value #>> '{}' END AS account,
@@ -113,8 +110,8 @@ export async function acceptPage(
     LEFT JOIN LATERAL (SELECT d.kind, d.value FROM "Decision" d WHERE d.subject='bank:' || o.id
       AND d.channel=${"assignment"} AND d.slot=${"accept"} ORDER BY d.at DESC,d.id DESC LIMIT 1) accepted ON true
     LEFT JOIN "Pass" p ON p.name=${CLASSIFY_HISTORY} AND p.key=accepted.value->>'selection'
-    LEFT JOIN LATERAL (SELECT d.id,d.value FROM "Decision" d WHERE d.subject IN ('bank:' || o.id,'sourceOccurrence:' || o.id)
-       AND d.channel=${"assignment"} AND d.slot='accountId' ORDER BY d.at DESC,d.id DESC LIMIT 1) account ON true
+    LEFT JOIN LATERAL (SELECT d.id,d.value,d.kind FROM "Decision" d WHERE d.subject IN ('bank:' || o.id,'sourceOccurrence:' || o.id)
+       AND d.channel=${"assignment"} AND d.slot='accountId' ORDER BY d.at DESC,d.id DESC LIMIT 1) account ON account.kind <> ${"release"}
     WHERE ${notDeleted("o")} AND o."createdAt" <= ${through}::timestamp AND (r.id IS NULL OR r."createdAt" <= ${through}::timestamp)
     ${filter}`);
   const rows =
@@ -153,7 +150,7 @@ export async function acceptPage(
     amount: string;
   }[] = [];
   let alreadyBooked = request.totals.alreadyBooked;
-  async function resolveAccount(row: HistoryRow) {
+  function resolveAccount(row: HistoryRow) {
     let account = roster.find(
       (a) => a.id === row.account || a.shortcode === row.account,
     );
@@ -161,27 +158,16 @@ export async function acceptPage(
       const evidence = {
         source: row.source,
         descriptor: row.descriptor,
-        providerAccountId: row.provider,
+        providerAccountId: statementProviderAccountId(
+          row.source,
+          row.provider,
+          row.providerData,
+        ),
         date: row.date,
       };
-      let match = matchStatementAccount(evidence, roster);
-      if (match.kind === "none" && match.learnable && row.provider) {
-        const learned = await q
-          .select({ id: financialTransaction.accountId })
-          .from(financialTransaction)
-          .where(
-            descriptorAcceptedTransactions(
-              row.source,
-              row.descriptor,
-              row.provider,
-            ),
-          );
-        match = matchStatementAccount(
-          evidence,
-          roster,
-          learned.map((a) => a.id),
-        );
-      }
+      const match = matchStatementAccount(evidence, roster, {
+        recoverDescriptor: true,
+      });
       if (match.kind === "matched") account = match.account;
     }
     return account;
@@ -197,7 +183,7 @@ export async function acceptPage(
     return row.reason;
   }
   for (const row of page) {
-    const account = await resolveAccount(row);
+    const account = resolveAccount(row);
     if ("accountId" in history && account?.shortcode !== history.accountId)
       continue;
     if (
@@ -272,7 +258,7 @@ export async function acceptPage(
     const peers = [];
     for (const row of nearby.rows) {
       if (!row.head || row.booked) continue;
-      const account = await resolveAccount(row);
+      const account = resolveAccount(row);
       if (!account) continue;
       const pending =
         row.reason === "already_accepted" &&

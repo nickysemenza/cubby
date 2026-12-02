@@ -84,10 +84,15 @@ export async function readScopeHistory(
           coalesce((entry->>'missing')::boolean, false) AS missing
         FROM jsonb_array_elements(s.inputs) entry WHERE entry->>'kind' = ${"answer" satisfies ScopeInputRef["kind"]}
         UNION ALL
-        SELECT a."inputHash", 2, true, result."inputHash" IS NULL OR result."createdAt" > s."reconciledAt"
+        SELECT a."inputHash", 2, true, (result."inputHash" IS NULL OR result."createdAt" > s."reconciledAt")
+          AND (s."reconciledAt" IS NULL OR EXISTS (
+            SELECT 1 FROM jsonb_array_elements(s.inputs) entry
+            WHERE entry->>'inputHash' = a."inputHash" AND entry->>'missing' = 'true'
+          ))
         FROM "AskScope" l JOIN "Ask" a ON a.id = l."askId"
         LEFT JOIN "Answer" result ON result."inputHash" = a."inputHash"
         WHERE (l."scopeKind", l."scopeKey") = (wanted.kind, wanted.key)
+          AND l."cancelledAt" IS NULL
       ) used
       JOIN "Ask" a ON a."inputHash" = used.hash
       LEFT JOIN "Answer" result ON result."inputHash" = used.hash

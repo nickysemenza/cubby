@@ -1,7 +1,11 @@
 /** Batched reads for Needs you and the work carrying a Run. */
 import { entitySchema } from "@cubby/schemas/entity";
 import { passWork, type PassWork } from "@cubby/schemas/kernel/machinery";
-import { gapWorkClass, kernelGap } from "@cubby/schemas/kernel/stage";
+import {
+  GROUP_ANSWER_FIELD,
+  gapWorkClass,
+  kernelGap,
+} from "@cubby/schemas/kernel/stage";
 import {
   needsYouPage,
   runWork,
@@ -27,9 +31,20 @@ import { readAskRetryWork } from "./ask-gap";
 import { passOrder } from "./claim";
 import { machineryErrorText } from "./error-presentation";
 import { classifiedGapSql, gapSinceSql } from "./held-gap";
-import { clusterKeySql } from "./precedent";
 import type { KernelRegistry } from "./registry";
 import { ASK, STAGE } from "./vocab";
+
+/** The cluster key of a member gap; Needs you groups and filters on it. */
+const clusterKeySql = (entity: SQL, scopeKind: SQL, gap: SQL) => sql`coalesce(
+  (SELECT action->'value'->>'groupKey' FROM jsonb_array_elements(coalesce((${gap})->'actions', '[]'::jsonb)) action
+    WHERE action->>'field' = ${GROUP_ANSWER_FIELD} LIMIT 1),
+  md5((
+  jsonb_build_array(${entity}::text, ${scopeKind}::text, (${gap})->>'kind', (${gap})->>${"input"},
+    (SELECT coalesce(jsonb_agg(jsonb_build_array(a->>'channel', a->>'kind', a->>${"field"}, a->>${"label"})
+        ORDER BY a->>'channel', a->>'kind', a->>${"field"}, a->>${"label"}), '[]'::jsonb)
+      FROM jsonb_array_elements(coalesce((${gap})->'actions', '[]'::jsonb)) a))
+  || CASE WHEN (${gap})->'actions' @> '[{"field":"approval"}]'::jsonb
+    THEN jsonb_build_array((${gap})->>'holdKind') ELSE '[]'::jsonb END)::text))`;
 
 const publicEntity = alias(entityIdentity, "e");
 
@@ -189,12 +204,11 @@ export function scopeGapRecordsSql(
         AND detail.gap->>${"inputHash"} IS NULL
         ${options.workClass === "member_hold" ? sql`AND s.gaps @> '[{"actor":"you"}]'::jsonb` : sql``}
     ), actionable AS MATERIALIZED (
-      SELECT * FROM member_scopes m WHERE ${
-        options.excludeDirty
-          ? sql`NOT EXISTS (SELECT 1 FROM "ScopeDirty" d
-              WHERE d."scopeKind" = m."scopeKind" AND d."scopeKey" = m."scopeKey")`
-          : sql`true`
-      }
+      SELECT * FROM member_scopes m WHERE NOT EXISTS (
+        SELECT 1 FROM "ScopeDirty" d
+        WHERE d."scopeKind" = m."scopeKind" AND d."scopeKey" = m."scopeKey"
+          AND (${!!options.excludeDirty} OR m.gap->'actions' @> ${JSON.stringify([{ field: GROUP_ANSWER_FIELD }])}::jsonb)
+      )
     ), scope_records AS (
       SELECT DISTINCT ON (entity, shortcode, cluster) entity, shortcode, id, "scopeKind", "scopeKey",
         since, severity, cluster, "firstGap", gap
@@ -276,7 +290,7 @@ export async function readNeedsYou(
   }>(sql`
     WITH eligible AS MATERIALIZED (
       ${scopeGapRecordsSql(registry, { workClass, ...options, excludeDirty: !!options.cluster })}
-    ), combined AS (
+    ), candidates AS (
       SELECT *, 0::bigint AS ordinal FROM eligible
       UNION ALL
       SELECT extra.item->>'entity', extra.item->>${"shortcode"}, NULL::uuid,
@@ -291,7 +305,10 @@ export async function readNeedsYou(
         'workClass', extra.item->>'workClass', 'holdKind', extra.item->>'holdKind',
         'actions', coalesce(extra.item->'actions', '[]'::jsonb)
       ) AS gap) detail
-        ), clustered AS MATERIALIZED (
+    ), combined AS (
+      SELECT DISTINCT ON (entity, shortcode, cluster) * FROM candidates
+      ORDER BY entity, shortcode, cluster, ordinal, since NULLS LAST
+    ), clustered AS MATERIALIZED (
       SELECT combined.*,
         count(*) OVER (PARTITION BY cluster) AS cluster_count,
         row_number() OVER (PARTITION BY cluster

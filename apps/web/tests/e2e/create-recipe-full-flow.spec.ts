@@ -55,14 +55,15 @@ test.describe("Create Recipe - Full Flow", () => {
       page.getByRole("heading", { name: recipeName, level: 1 }),
     ).toBeVisible({ timeout: 10000 });
 
-    const ingredientsSection = page.getByRole("region", {
-      name: "Ingredients",
-      exact: true,
+    const ingredientRow = page.getByRole("listitem").filter({
+      has: page.getByRole("button", {
+        name: `Cross off ${ingredientName}`,
+        exact: true,
+      }),
     });
-    const ingredientRow = ingredientsSection.getByRole("listitem").filter({
-      has: page.getByRole("link", { name: ingredientName, exact: true }),
-    });
-    await expect(ingredientRow).toBeVisible();
+    await expect(
+      ingredientRow.getByRole("link", { name: ingredientName, exact: true }),
+    ).toBeVisible();
 
     // Switch to the Data view (table sub-mode) for cost/weight verification.
     // Exact match avoids colliding with the "Data" nav-group dropdown trigger.

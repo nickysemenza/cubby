@@ -8,8 +8,13 @@ test("a member claims and ends a session for an Agent record", async ({
   await ensureMemberParty(page, "Synthetic session member");
   const name = `Synthetic session vendor ${Date.now()}`;
   await createEntityFixture(page, "vendor", { name, website: null });
-  await gotoAuthenticatedPage(page, "/work/queue?view=agent&layout=table");
-  const row = page.getByRole("row").filter({ hasText: name }).first();
+  await gotoAuthenticatedPage(
+    page,
+    `/work/queue?view=agent&layout=table&query=${encodeURIComponent(name)}`,
+  );
+  const row = page.getByRole("row").filter({
+    has: page.getByRole("link", { name, exact: true }),
+  });
   await expect(row).toBeVisible();
   await row.getByRole("checkbox", { name: "Select row" }).click();
   await page.getByRole("button", { name: "Start Member session" }).click();

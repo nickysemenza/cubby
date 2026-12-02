@@ -25,6 +25,7 @@ import {
   type MailSearchState,
 } from "@cubby/schemas/mailbox-research";
 import { itemizationExpectation } from "@cubby/schemas/purchase-evidence-policy";
+import { statementMerchantKey } from "@cubby/schemas/statement-answers";
 import type {
   VendorMergePreviewOut,
   VendorMergeSummaryOut,
@@ -148,7 +149,6 @@ import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { loadVendorPurchaseEvidence } from "~/server/generic/field-explanation/repo/field-explanation-evidence";
 import { listPrepare } from "~/server/generic/list/repo/field-compiler";
 import { declaredRollup } from "~/server/generic/list/repo/field-compiler";
-import { canonicalLabelKeyOf } from "~/server/generic/list/repo/label-canonical";
 import { listScaffold } from "~/server/generic/list/repo/list";
 import {
   finalizeMerge,
@@ -592,8 +592,7 @@ export const resolveVendorNames = async (
 /**
  * Live Vendors that are the same seller as `name`/`website` by identity, not
  * spelling similarity: the same registrable website domain (shared platform
- * and mail domains never count) or the same normalized spelling key of a name
- * or alias (`canonicalLabelKey`, the duplicate-Vendor review's key).
+ * and mail domains never count) or the same merchant key of a name or alias.
  */
 export async function vendorIdentityMatches(
   db: Database | DrizzleTransaction,
@@ -611,7 +610,7 @@ export async function vendorIdentityMatches(
       ? domain
       : null;
   const keys = new Set(
-    input.names.map(canonicalLabelKeyOf).filter((key) => key.length > 0),
+    input.names.map(statementMerchantKey).filter((key) => key.length > 0),
   );
   if (!site && !keys.size) return [];
   const rows = await unwrapDb(db)
@@ -630,7 +629,7 @@ export async function vendorIdentityMatches(
     if (excluded.has(row.id)) return [];
     const sameSite = site !== null && vendorWebsiteDomain(row.website) === site;
     const sameKey = [row.name, ...row.aliases].some((value) =>
-      keys.has(canonicalLabelKeyOf(value)),
+      keys.has(statementMerchantKey(value)),
     );
     return sameSite || sameKey
       ? [
@@ -678,6 +677,18 @@ export const findOrCreateVendor = async (
   // The gate, the creation and its key report commit together.
   return withTransactionOn(db, async (tx) => {
     await enterVendorNameWrite(tx);
+    const [current] = await resolveNames(tx, "vendor", [{ name: trimmed }], {
+      create: false,
+    });
+    if (current?.row) {
+      const match = vendorNameMatch(trimmed, current.row, current.candidates);
+      if (!match)
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          `Vendor name "${trimmed}" has competing owners.`,
+        );
+      return match.id;
+    }
     if (identity) {
       const cleared = new Set(identity.distinctFrom ?? []);
       const matches = (

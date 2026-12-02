@@ -4,13 +4,13 @@ Work is the household's operational entry point, the Work hub at `/work`. Its
 Overview tab shows the Kernel work
 health verdict and stuck records, followed by Needs you grouped by cause.
 Each cause names the reconciler, gap kind, hold kind, oldest date and record
-count. Its cluster key includes the entity, reconciler, gap and offered
-actions. A paid retry appears as one batch with its estimated price and
-actions to retry or give up.
-Home, Work, sidebar and MCP read that population directly; each row links its
-oldest record and carries the offered actions. A cluster opens its individual
-records; a bulk answer applies only to explicitly selected records on that page.
-Eligible answers can also be saved as a precedent for later matching records.
+count. A standing identity question shows one answer for all descendants of
+the same source account, merchant, or mailbox owner and Vendor. Expand it to
+inspect the records. The answer saves a source alias, Vendor alias, or standing
+purchaser on a Vendor Account. Edit that fact from the owning record to correct
+the group. Exact bulk answers apply to the records selected on the page.
+A paid retry appears as one batch with its price and its own retry action.
+Home, Work, sidebar and MCP read the same population.
 Approving a change to
 accepted records is per record and applies the exact proposal shown.
 Proposals follow changed inputs or an explicit Sweep. From an eligible

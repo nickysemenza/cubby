@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "6580affc-9793-4eb3-8785-458027e367d0",
+  "prevIds": [
+    "5cf5ce35-bb5e-4bb1-b031-8cb59e0dc94f"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "VendorAccount",
+        "standingMailPurchaser"
+      ],
+      "writes": [
+        "s|col|public.VendorAccount.standingMailPurchaser",
+        "n|col|public.VendorAccount.standingMailPurchaser",
+        "e|col|public.VendorAccount.standingMailPurchaser"
+      ],
+      "reads": [
+        "n|tbl|public.VendorAccount",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "VendorAccount",
+        "name": "standingMailPurchaser",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

@@ -43,3 +43,10 @@ _Avoid_: Hold, held for review
 **Needs you**:
 The single list of decisions waiting on a member, answered one at a time in place; a record shows the part of it that concerns that record.
 _Avoid_: Inbox, triage, review queue, Pending
+
+**Standing fact**:
+An alias or purchaser assertion stored on the record it identifies.
+
+**Group answer**:
+A choice in Needs you that saves one standing fact for all records with the
+same retained identity key.

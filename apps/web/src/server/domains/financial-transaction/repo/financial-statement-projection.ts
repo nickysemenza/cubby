@@ -9,6 +9,7 @@ import {
   financialTransactionStatus,
 } from "@cubby/schemas/financial-transaction";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { statementMerchantKey } from "@cubby/schemas/statement-answers";
 import { cents } from "@cubby/shared";
 import { uniqBy } from "es-toolkit";
 
@@ -19,10 +20,7 @@ import {
   matchStatementAccount,
   networkFromDescriptor,
 } from "~/server/domains/financial-transaction/policy/statement-account";
-import {
-  normalizeMerchant,
-  type merchantVendorInferences,
-} from "~/server/domains/vendor/repo/merchant-vendor-inference";
+import { type merchantVendorInferences } from "~/server/domains/vendor/repo/merchant-vendor-inference";
 
 import type {
   FinancialPreviewLoaded,
@@ -70,7 +68,7 @@ function nearbyStatementCandidate(
   // Providers such as Monarch MCP supply no statement text or merchant;
   // two empty values are absent evidence, not a match (#3396).
   const description = canonicalDescriptor(row.description ?? "");
-  const merchant = row.merchant ? normalizeMerchant(row.merchant) : "";
+  const merchant = row.merchant ? statementMerchantKey(row.merchant) : "";
   return (
     // A settled tip or other amount correction without a provider ID
     // is a review candidate only with matching source description.
@@ -79,7 +77,7 @@ function nearbyStatementCandidate(
       canonicalDescriptor(transaction.rawDescription ?? "") === description) ||
     (merchant !== "" &&
       transaction.merchant !== null &&
-      normalizeMerchant(transaction.merchant) === merchant)
+      statementMerchantKey(transaction.merchant) === merchant)
   );
 }
 
@@ -173,11 +171,10 @@ export function financialRowAccounts(
         date: row.date,
       },
       parsedAccounts,
-      [],
-      { descriptorFallback: true },
+      { recoverDescriptor: true },
     );
     if (match.kind === "matched") return match.account;
-    if (match.kind === "ambiguous" || !match.learnable) return null;
+    if (match.kind === "ambiguous" || match.conflict) return null;
     const settledAccount = options.settlementAccountHints?.get(row.key);
     return settledAccount
       ? (parsedAccounts.find((account) => account.id === settledAccount) ??
@@ -506,7 +503,7 @@ export function finishFinancialPreview(
       options.includeVendorInference !== false &&
       row.proposed.merchant &&
       (row.status === "ready_to_create" || row.status === "unresolved_account")
-        ? (inferences.get(normalizeMerchant(row.proposed.merchant)) ?? {
+        ? (inferences.get(statementMerchantKey(row.proposed.merchant)) ?? {
             status: "none" as const,
             candidates: [],
           })

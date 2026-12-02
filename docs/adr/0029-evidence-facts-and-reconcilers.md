@@ -854,18 +854,14 @@ A detail header is three lines: the stage line, the first gap as one sentence
 with its action, and a count line that opens the panel. Everything else,
 including Cubby's routine work, is in the panel.
 
-Needs you is the set of answerable Member holds, read one row per
-cluster: the same entity, scope kind, gap and offered action templates
-(channel, kind, field and label, without the item's own subject or value). A
-member selects up to 50 displayed records in a cluster
-(`machinery.decideCluster`). In one transaction the writer checks each
-displayed question and its offered answers, then applies the selected action
-to each record. A member can explicitly retain an eligible answer as a
-precedent Decision (subject `precedent:<cluster>`); the routine
-`needs-you.decide` Pass applies it to later eligible items until released.
-Merges, rejections, identity decisions, Drift approvals and picks among more
-than two actions are ineligible. Drift approvals verify each record's proposal
-hash individually. The same read with actor `agent` lists the
+Needs you shows answerable Member holds. A standing identity answer writes the
+canonical alias or purchaser fact on its target record. The question carries
+the group identity and its descendant count. The apply checks current retained
+evidence and target liveness under the household gate. Member, Pi and Member
+session actions retain their actual authors. Exact bulk answers check and
+apply each selected record's current action. The routine `needs-you.decide`
+Pass applies Cubby's checked Drift rewrites. Member Drift approvals verify
+each record's proposal hash individually. The same read with actor `agent` lists the
 research Cubby routes out of Needs you. A Run is the set of
 facts and Asks that carry its `runId`. Its page summarizes those scopes and
 offers their record-level actions. Runs stay as cost evidence and as the workspace for Sweeps and photo
@@ -874,6 +870,9 @@ review.
 ### 11. Changes that would rewrite history
 
 Accepted records keep their values, ownership and bindings across releases.
+A standing alias or purchaser fact is a per-record accepted input. A changed
+key admits the records that read it and can authorize the field it governs.
+Other material changes follow the owning reconciler's review policy.
 A new reconciler version or producer policy changes the rules used for the next
 eligible reconciliation. It creates no dirty scopes, proposals or producer
 work. An independently dirtied scope records the current rules and version

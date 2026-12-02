@@ -1,3 +1,4 @@
+import { statementMerchantKey } from "@cubby/schemas/statement-answers";
 type VendorRead = { id: string; shortcode: string; created?: boolean };
 type ResolutionRead = {
   row: VendorRead | null | undefined;
@@ -31,7 +32,7 @@ export function bookingVendorCreations(
     !booking.selectedCode && !booking.vendorId ? [index] : [],
   );
   const folded = creating.map((index) =>
-    bookings[index]!.name.trim().toLowerCase(),
+    statementMerchantKey(bookings[index]!.name),
   );
   if (new Set(folded).size !== folded.length)
     return {
