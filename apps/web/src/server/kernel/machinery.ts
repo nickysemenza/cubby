@@ -52,7 +52,6 @@ import { MAX_SCOPE_ATTEMPTS } from "./claim";
 import { computeBatch } from "./compute";
 import {
   evidenceVisibleTo,
-  isIncludedAskRoute,
   type ColumnValues,
   type Json,
   type ScopeRef,
@@ -64,7 +63,7 @@ import { recordSubject } from "./keys";
 import { memberActionScopes } from "./projection";
 import { idColumn, KernelContractError } from "./reads";
 import { bindingWrites, type KernelRegistry } from "./registry";
-import { ASK, RECORD_WAITER } from "./vocab";
+import { noCostAskRoute, ASK, RECORD_WAITER } from "./vocab";
 import { loadRunPasses } from "./work";
 
 type Q = Pick<RepositoryQueryClient, "execute" | "select">;
@@ -513,7 +512,7 @@ export async function machinery(
           row,
           registry.asks.get(row.feature)?.label ?? row.feature,
           row.createdAt,
-          isIncludedAskRoute(row.includedRoute),
+          noCostAskRoute(row.includedRoute) !== null,
         );
         if (gap)
           settled.set(row.inputHash, {
@@ -533,7 +532,7 @@ export async function machinery(
               ask,
               registry.asks.get(ask.feature)?.label ?? gap.input,
               ask.sentAt ?? ask.createdAt,
-              isIncludedAskRoute(ask.includedRoute),
+              noCostAskRoute(ask.includedRoute) !== null,
             )) ??
           gap
         );
@@ -552,7 +551,7 @@ export async function machinery(
                 row,
                 label,
                 row.sentAt ?? row.createdAt,
-                isIncludedAskRoute(row.includedRoute),
+                noCostAskRoute(row.includedRoute) !== null,
               ) ?? {
                 kind: "answer" as const,
                 input: label,

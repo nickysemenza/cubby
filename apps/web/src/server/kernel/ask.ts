@@ -51,7 +51,7 @@ import {
   WorkRetryableError,
 } from "~/server/kernel/work-errors";
 
-import { unknownAskRetry, type AskOutcome } from "./ask-gap";
+import { ASK_OUTCOME_FIELD, unknownAskRetry, type AskOutcome } from "./ask-gap";
 import {
   claimAsks,
   claimAsk,
@@ -67,7 +67,6 @@ import {
   type ClaimedAsk,
 } from "./claim";
 import { routineGate } from "./context";
-import { isIncludedAskRoute } from "./define";
 import type {
   AskKind,
   IncludedAskRoute,
@@ -83,7 +82,13 @@ import { answerKey } from "./keys";
 import { rejectsContent, runProduce } from "./produce-ledger";
 import { KernelContractError } from "./reads";
 import type { KernelRegistry } from "./registry";
-import { ASK, PASS_WAITER, RECORD_WAITER, RUN_WAITER } from "./vocab";
+import {
+  noCostAskRoute,
+  ASK,
+  PASS_WAITER,
+  RECORD_WAITER,
+  RUN_WAITER,
+} from "./vocab";
 import { wakeAfterCommit, wakeAtDeadline, wakeClaimRecovery } from "./wake";
 
 type Q = Pick<RepositoryQueryClient, "execute" | "insert" | "select">;
@@ -419,7 +424,8 @@ export async function settleAskOutcome(
   const updated = await q.execute<{ id: string }>(
     outcome === "retry"
       ? sql`UPDATE "Ask" SET state = ${ASK.queued}, attempts = 0, "cancelledAt" = NULL, "sentAt" = NULL, "includedRoute" = CASE WHEN ${!paidBatchAuthorized} THEN "includedRoute" END,
-            "claimToken" = NULL, "claimDeadline" = NULL, "waitCause" = NULL, "availableAt" = now()
+            "claimToken" = NULL, "claimDeadline" = NULL, "waitCause" = NULL, "availableAt" = now(),
+            executor = CASE WHEN feature <> ALL(${textArrayParam(runnerAskKinds(registry).map((kind) => kind.feature))}) THEN executor END
           WHERE "inputHash" = ANY(${textArrayParam(inputHashes)})
             AND ((state = ${ASK.unknown} AND ("cancelledAt" IS NULL OR ${retry === "included"}) AND ${canRetryUnknown}) OR (state = ${ASK.queued}
               AND ("cancelledAt" IS NOT NULL OR attempts >= "maxAttempts")))
@@ -607,6 +613,12 @@ async function publishAnswer(
   }
 }
 
+/** An unsent replacement still owes the pin of its earlier ambiguous send.
+ * A caller's explicit retry resets attempts and keeps its Decision receipt. */
+const retryRouteAfterRefusal = sql`CASE WHEN "includedRoute" IS NOT NULL AND
+  (attempts > 0 OR EXISTS (SELECT 1 FROM "Decision" d WHERE d.subject = 'ask:' || "Ask"."inputHash"
+    AND d.slot = ${ASK_OUTCOME_FIELD} AND d.value = '"retry"'::jsonb)) THEN "includedRoute" END`;
+
 /**
  * Settle a call that failed after it was marked `sent`. A failure the produce
  * ledger proves unsent (a declared refusal and no request on the wire) is
@@ -636,7 +648,7 @@ async function settleSent(
     const q = repositoryQueries(tx);
     if (unsent || rejected) {
       const requeued = await q.execute<{ id: string }>(sql`
-        UPDATE "Ask" SET state = ${ASK.queued}, "sentAt" = NULL, "includedRoute" = CASE WHEN attempts > 0 THEN "includedRoute" END
+        UPDATE "Ask" SET state = ${ASK.queued}, "sentAt" = NULL, "includedRoute" = ${retryRouteAfterRefusal}
         WHERE id = ${ask.id}::uuid AND state = ${ASK.sent} AND "claimToken" = ${ask.token}::uuid
         RETURNING id`);
       if (!requeued.rows.length) return;
@@ -694,7 +706,9 @@ type ClaimedEntry = {
 function includedRouteOf({ kind, input }: ClaimedEntry) {
   if (!kind.includedRoute) return null;
   const parsed = kind.input.safeParse(input);
-  return parsed.success ? kind.includedRoute(parsed.data) : null;
+  return parsed.success
+    ? noCostAskRoute(kind.includedRoute(parsed.data))
+    : null;
 }
 
 /**
@@ -828,32 +842,14 @@ async function executeClaimedCalls(
         await askResponseClaims.release(ask.inputHash, cacheToken);
         // A declaration can change while an included replay is in backoff.
         // Return its original uncertain send to pricing before any transport.
-        const repriced = await repositoryTransactionDatabase(db, async (tx) => {
-          const result = await repositoryQueries(tx).execute<{
-            id: string;
-          }>(sql`
-            UPDATE "Ask" SET "includedRoute" = NULL
-            WHERE id = ${ask.id}::uuid AND state = ${ASK.queued} AND "claimToken" = ${ask.token}::uuid
-              AND "cancelledAt" IS NULL AND "includedRoute" IS NOT NULL AND "includedRoute" IS DISTINCT FROM ${includedRouteOf(entry)}
-            RETURNING id`);
-          return (
-            result.rows.length > 0 &&
-            settleUncertainSends(
-              tx,
-              registry,
-              sql`a.id = ${ask.id}::uuid AND a."claimToken" = ${ask.token}::uuid`,
-              rawError(new Error("The included retry route is unavailable")),
-            )
-          );
-        });
+        const repriced = await repriceUnavailableRoute(
+          db,
+          ask,
+          includedRouteOf(entry),
+          registry,
+        );
         if (repriced) {
-          results[index] = {
-            status: "failed",
-            error: new AskUnknownError(
-              "The included retry route is unavailable",
-              ask.inputHash,
-            ),
-          };
+          results[index] = { status: "failed", error: repriced };
           return;
         }
         results[index] = {
@@ -1292,7 +1288,7 @@ async function settleUncertainSends(
   if (!candidates.rows.length) return false;
   const ids = candidates.rows.map((row) => row.id);
   const includedIds = candidates.rows
-    .filter((row) => isIncludedAskRoute(row.includedRoute))
+    .filter((row) => noCostAskRoute(row.includedRoute) !== null)
     .map((row) => row.id);
   const result = await q.execute<{
     id: string;
@@ -1442,7 +1438,6 @@ export async function claimExternalAsk<I, O>(
     id: string;
     executor: string;
     leaseMs: number;
-    reclaimExpired?: boolean;
     takeDeviceOpportunity?: boolean;
   },
 ): Promise<ExternalAskClaim<I> | null> {
@@ -1482,12 +1477,45 @@ export async function activateExternalAsk(
   return result.rows.length > 0;
 }
 
+/** The replacement claim has not sent anything. Retire it before pricing the original send. */
+async function repriceUnavailableRoute(
+  db: Database,
+  claim: { id: string; token: string },
+  route: IncludedAskRoute | null,
+  registry?: KernelRegistry,
+): Promise<AskUnknownError | null> {
+  return repositoryTransactionDatabase(db, async (tx) => {
+    const { rows } = await repositoryQueries(tx).execute<{
+      inputHash: string;
+    }>(sql`
+      UPDATE "Ask" SET "includedRoute" = NULL, executor = NULL
+      WHERE id = ${claim.id}::uuid AND state = ${ASK.queued} AND "claimToken" = ${claim.token}::uuid
+        AND "claimDeadline" > clock_timestamp() AND "cancelledAt" IS NULL
+        AND "includedRoute" IS NOT NULL AND "includedRoute" IS DISTINCT FROM ${route}
+      RETURNING "inputHash"`);
+    if (!rows[0]) return null;
+    const error = new AskUnknownError(
+      "The included retry route is unavailable",
+      rows[0].inputHash,
+    );
+    await settleUncertainSends(
+      tx,
+      registry ??
+        (await (await import("./kernel")).productionKernel()).registry,
+      sql`a.id = ${claim.id}::uuid AND a."claimToken" = ${claim.token}::uuid`,
+      rawError(error),
+    );
+    return error;
+  });
+}
+
 /** Fence a producer's handoff to transport after its local preparation and admission. */
 export async function markExternalAskSent(
   db: Database,
   claim: Pick<ExternalAskClaim<unknown>, "id" | "token">,
-  includedRoute: IncludedAskRoute | null,
+  route: IncludedAskRoute | null,
 ): Promise<void> {
+  const includedRoute = noCostAskRoute(route);
   const result = await repositoryQueries(db).execute<{ id: string }>(sql`
     UPDATE "Ask" SET state=${ASK.sent}, "sentAt"=coalesce("sentAt",now()),
       "includedRoute"=CASE WHEN "sentAt" IS NULL OR (attempts > 0 AND "includedRoute" IS NOT NULL) THEN ${includedRoute}
@@ -1495,9 +1523,14 @@ export async function markExternalAskSent(
     WHERE id=${claim.id}::uuid AND "claimToken"=${claim.token}::uuid
       AND executor IS NOT NULL AND "claimDeadline">clock_timestamp()
       AND "cancelledAt" IS NULL AND state IN (${ASK.queued},${ASK.sent})
-      AND (attempts = 0 OR "includedRoute" IS NULL OR ${includedRoute}::text IS NOT NULL)
+      AND ("includedRoute" IS NULL OR "includedRoute" = ${includedRoute})
     RETURNING id`);
-  if (!result.rows.length) throw new ClaimLapsedError();
+  if (!result.rows.length) {
+    throw (
+      (await repriceUnavailableRoute(db, claim, includedRoute)) ??
+      new ClaimLapsedError()
+    );
+  }
 }
 
 /** A heartbeat accepts an expired but unchanged device claim, matching late result adoption. */
@@ -1531,7 +1564,7 @@ export async function releaseExternalAsk(
   } = {},
 ): Promise<boolean> {
   const result = await repositoryQueries(db).execute<{ id: string }>(sql`
-    UPDATE "Ask" SET state=${ASK.queued}, "sentAt"=NULL, "includedRoute"=CASE WHEN attempts > 0 THEN "includedRoute" END, "claimToken"=NULL, "claimDeadline"=NULL,
+    UPDATE "Ask" SET state=${ASK.queued}, "sentAt"=NULL, "includedRoute"=${retryRouteAfterRefusal}, "claimToken"=NULL, "claimDeadline"=NULL,
       executor=CASE WHEN ${options.runnerOwned ?? false} THEN NULL ELSE executor END,
       attempts=attempts+${options.spendAttempt ? 1 : 0},
       "waitCause"=${options.waitCause ?? null},

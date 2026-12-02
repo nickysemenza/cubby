@@ -1,3 +1,4 @@
+import { BACKGROUND_TASK_MESSAGE_VERSION } from "@cubby/schemas/queue-messages";
 import * as Sentry from "@sentry/tanstackstart-react";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -219,7 +220,17 @@ describe("Worker event composition", () => {
     });
     const batch = {
       queue: "cubby-background",
-      messages: [{ body: {}, ack, retry }],
+      messages: [
+        {
+          body: {
+            version: BACKGROUND_TASK_MESSAGE_VERSION,
+            queueType: "background",
+            admitted: true,
+          },
+          ack,
+          retry,
+        },
+      ],
     };
     await handleQueueInvocation(batch, env, context);
     expect(retry).toHaveBeenCalledWith({ delaySeconds: 30 });

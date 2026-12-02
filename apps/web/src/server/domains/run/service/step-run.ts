@@ -177,9 +177,7 @@ async function planForRun(
 }
 
 /**
- * How long a step waiting on Asks waits when no Answer wakes it: an Ask that
- * spent its attempts or whose outcome became unknown raises no wake, and
- * neither does one filed after the step last linked them.
+ * Initial recovery interval for a page with runnable Asks. Their settlement can wake it sooner.
  */
 const ANSWER_WAIT_RECOVERY_SECONDS = 15 * 60;
 

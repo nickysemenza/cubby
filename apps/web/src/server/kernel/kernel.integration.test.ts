@@ -3945,6 +3945,44 @@ describe("evidence-facts kernel", () => {
     expect(calls).toBe(2);
   });
 
+  it("settles retained unknown pins once on expiry and prices credits", async () => {
+    const { kernel, fixture } = kernelWith();
+    const q = repositoryQueries(ctx.db);
+    for (const route of ["workers_ai", "subscriber_credit", "openai_credit"]) {
+      const id = await queueAsk(ctx.db, fixture.categorize, {
+        merchant: route,
+      });
+      await q.execute(
+        sql`UPDATE "Ask" SET state=${ASK.unknown}, "includedRoute"=${route} WHERE id=${id}::uuid`,
+      );
+    }
+    await Promise.all([
+      expireAsks(ctx.db, kernel.registry),
+      expireAsks(ctx.db, kernel.registry),
+    ]);
+    expect(
+      (
+        await q.execute<{
+          state: string;
+          attempts: number;
+          route: string | null;
+        }>(sql`
+      SELECT state, attempts, "includedRoute" AS route FROM "Ask" ORDER BY state`)
+      ).rows,
+    ).toEqual([
+      { state: "queued", attempts: 1, route: "workers_ai" },
+      { state: "unknown", attempts: 0, route: null },
+      { state: "unknown", attempts: 0, route: null },
+    ]);
+    expect(
+      (
+        await q.execute<{ n: number }>(
+          sql`SELECT count(*)::int AS n FROM "Decision" WHERE slot='includedRetry'`,
+        )
+      ).rows,
+    ).toEqual([{ n: 1 }]);
+  });
+
   it("stops uncertain included sends at the retained attempt limit", async () => {
     const timeout = vi.fn().mockRejectedValue(new Error("Synthetic timeout"));
     const { kernel, fixture } = kernelWith({ categorize: timeout });
@@ -3968,6 +4006,44 @@ describe("evidence-facts kernel", () => {
         )
       ).rows,
     ).toEqual([{ n: 1 }]);
+    const { inputHash } = (
+      await q.execute<{ inputHash: string }>(sql`SELECT "inputHash" FROM "Ask"`)
+    ).rows[0]!;
+    const agentId = "member-session:synthetic-agent";
+    await kernel.decide(ctx.db, { ...ctx.actor, channel: "mcp", agentId }, [
+      {
+        channel: "assignment",
+        kind: "set",
+        subject: `ask:${inputHash}`,
+        field: "outcome",
+        value: "retry",
+      },
+    ]);
+    expect(
+      (
+        await q.execute<{ actorKind: string; actorId: string }>(sql`
+      SELECT "actorKind", "actorId" FROM "Decision" WHERE subject=${`ask:${inputHash}`} AND value='"retry"'::jsonb`)
+      ).rows,
+    ).toEqual([{ actorKind: "agent", actorId: agentId }]);
+    timeout.mockImplementationOnce(() => {
+      throw refusedBeforeSending(
+        new WorkDeferredError(
+          "Synthetic funding wait",
+          new Date(Date.now() + 3600_000),
+          "ai_funding_window",
+        ),
+      );
+    });
+    await expect(kernel.withAsk(ctx.db, kind, input)).rejects.toThrow(
+      "Synthetic funding wait",
+    );
+    expect(
+      (
+        await q.execute<{ route: string | null }>(
+          sql`SELECT "includedRoute" AS route FROM "Ask"`,
+        )
+      ).rows,
+    ).toEqual([{ route: "workers_ai" }]);
   });
 
   it("returns an included replay to pricing if its producer loses the pin", async () => {

@@ -8,6 +8,15 @@ import { kernelStage } from "@cubby/schemas/kernel/stage";
 
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 
+import { isIncludedAskRoute } from "./define";
+
+/** Only these transports can repeat a send without spending money or prepaid credit. */
+export const noCostAskRoute = (route: string | null) =>
+  isIncludedAskRoute(route) &&
+  (route === "apple_device" || route === "workers_ai")
+    ? route
+    : null;
+
 export const ASK = {
   queued: sqlEnumConstant(askState, "queued"),
   sent: sqlEnumConstant(askState, "sent"),

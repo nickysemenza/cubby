@@ -40,7 +40,7 @@ import { getVerifiedImageRendition } from "~/server/domains/image/repo/image-ide
 import { readAutomaticAiStop } from "~/server/domains/run/repo/automatic-ai-stop";
 import { readImageWorkRequester } from "~/server/domains/run/repo/execution-context";
 import { readPaidGrant } from "~/server/domains/run/repo/paid-grant";
-import { markExternalAskSent } from "~/server/kernel/api";
+import { AskUnknownError, markExternalAskSent } from "~/server/kernel/api";
 import {
   WorkDeferredError,
   WorkPausedError,
@@ -152,7 +152,7 @@ export async function dispatchImageProcessingWakeup(
   const attempt = { jobId: claimed.id, attemptId: claimed.attemptId };
   const requester = async () => readImageWorkRequester(db, claimed.runId);
   let funding: InferenceFunding | null = null;
-  let paidSent = false;
+  let meteredSent = false;
   const stopped = async () =>
     !(await requester()).memberStarted && !!(await readAutomaticAiStop(db));
   const fence = {
@@ -164,10 +164,9 @@ export async function dispatchImageProcessingWakeup(
       const owner = await requester();
       if (owner.cancelled) throw new WorkSupersededError();
       if (
-        funding === "paid" &&
-        (paidSent ||
-          !owner.activeRunId ||
-          !(await readPaidGrant(db, owner.activeRunId)))
+        meteredSent ||
+        (funding === "paid" &&
+          (!owner.activeRunId || !(await readPaidGrant(db, owner.activeRunId))))
       )
         throw new WorkSupersededError();
       await markExternalAskSent(
@@ -179,7 +178,7 @@ export async function dispatchImageProcessingWakeup(
             ? null
             : funding,
       );
-      paidSent = funding === "paid";
+      meteredSent = claimed.kind === "describe_image";
     },
   };
   return withExecutionFence(fence, async () => {
@@ -239,7 +238,25 @@ export async function dispatchImageProcessingWakeup(
         ? "completed"
         : "skipped";
     } catch (error) {
-      if (paidSent) return "failed";
+      if (
+        findErrorCause(
+          error,
+          (cause): cause is AskUnknownError => cause instanceof AskUnknownError,
+        )
+      )
+        return "deferred";
+      const refusal =
+        funding &&
+        funding !== "paid" &&
+        describeErrorCauses(error).causes.some(({ status, message }) =>
+          classifyFundingRefusal({
+            status,
+            text: message,
+            funding: funding ?? "openai_credit",
+          }),
+        );
+      // A definite funding refusal can switch rungs. An uncertain metered send waits for expiry and pricing.
+      if (meteredSent && !refusal) return "failed";
       if (
         error instanceof WorkSupersededError ||
         (await requester()).cancelled
@@ -262,16 +279,6 @@ export async function dispatchImageProcessingWakeup(
         (cause): cause is WorkDeferredError =>
           cause instanceof WorkDeferredError,
       );
-      const refusal =
-        funding &&
-        funding !== "paid" &&
-        describeErrorCauses(error).causes.some(({ status, message }) =>
-          classifyFundingRefusal({
-            status,
-            text: message,
-            funding: funding ?? "openai_credit",
-          }),
-        );
       const rateLimitDelay = aiGatewayRateLimitDelayMs(error);
       if (paused || deferred || refusal || rateLimitDelay !== null) {
         await deferImageProcessingJob(db, {
@@ -296,12 +303,7 @@ export async function dispatchImageProcessingWakeup(
       const retryable =
         !(error instanceof UnsupportedImageError) &&
         cloudFailureRetryable(error);
-      if (
-        !paidSent &&
-        retryable &&
-        retryDelay !== undefined &&
-        options.runnerClaim
-      ) {
+      if (retryable && retryDelay !== undefined && options.runnerClaim) {
         await deferImageProcessingJob(db, {
           ...attempt,
           reason: diagnostic,

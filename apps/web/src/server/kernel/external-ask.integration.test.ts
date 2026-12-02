@@ -13,6 +13,7 @@ import {
   evidenceRow,
 } from "./api";
 import {
+  AskUnknownError,
   queueAsk,
   claimExternalAsk,
   renewExternalAsk,
@@ -22,13 +23,7 @@ import {
   expireAsks,
   markExternalAskSent,
 } from "./ask";
-import {
-  ClaimLapsedError,
-  nextWakeSql,
-  claimAsk,
-  claimPass,
-  releaseClaim,
-} from "./claim";
+import { nextWakeSql, claimAsk, claimPass, releaseClaim } from "./claim";
 import {
   fixtureModule,
   chargeEvidence,
@@ -165,15 +160,19 @@ describe("external Ask lifecycle", () => {
       const replacement = immediate ?? (await claim());
       if (!replacement) throw new Error("Expected replacement claim");
       expect(replacement.token).not.toBe(first.token);
-      const metered = await markExternalAskSent(ctx.db, replacement, null).then(
-        () => true,
-        (error) => {
-          if (error instanceof ClaimLapsedError) return false;
+      const repriced = await markExternalAskSent(
+        ctx.db,
+        replacement,
+        null,
+      ).then(
+        () => false,
+        (error: unknown) => {
+          if (error instanceof AskUnknownError) return true;
           throw error;
         },
       );
-      expect(metered).toBe(route === null);
-      if (route) await markExternalAskSent(ctx.db, replacement, route);
+      expect(repriced).toBe(route !== null);
+      expect(await claim()).toBeNull();
     },
   );
 

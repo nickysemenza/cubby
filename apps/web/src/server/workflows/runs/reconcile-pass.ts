@@ -140,7 +140,7 @@ export async function reconcileRunPasses(
   // outstanding producer, revisit its step under the ordinary Pass claim.
   await runTransaction(async (tx) => {
     await repositoryQueries(tx).execute(sql`
-    UPDATE "Pass" p SET "availableAt" = now(), "waitCause" = NULL,
+    UPDATE "Pass" p SET "availableAt" = now(), "waitCause" = NULL, "admittedAt" = NULL,
       "wakeVersion" = p."wakeVersion" + 1
     WHERE p.name = ${RUN_EXECUTE_PASS} AND p."waitCause" = ${kernelWaitCause.enum.in_flight}
       AND p."availableAt" = 'infinity' AND p."claimToken" IS NULL

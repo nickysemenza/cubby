@@ -45,6 +45,7 @@ import {
   cancelWork,
   definePass,
   registerUnknownAskWait,
+  runAnswerRecovery,
   startPass,
   type Claim,
   type PassResult,
@@ -277,18 +278,26 @@ async function advanceSteps(
     return { cursor, done: true };
   }
   const seconds = next.waitSeconds ?? 0;
-  if (seconds > 0) {
-    const until = new Date(Date.now() + seconds * 1000);
-    // The kernel holds an Answer's wake to this wait's page floor. A step's
-    // own pacing between pages is a deadline, not a provider wait.
+  if (next.awaitsAnswers && seconds > 0) {
+    const { availableAt, answerWait } = await runAnswerRecovery(
+      db,
+      passTarget(runId),
+      seconds,
+      cursor.answerWait,
+    );
     return {
-      cursor,
+      cursor: { ...cursor, answerWait },
       done: false,
-      availableAt: until,
-      ...(next.awaitsAnswers && { waitCause: "in_flight" as const }),
+      availableAt,
+      waitCause: "in_flight",
     };
   }
-  return { cursor, done: false };
+  delete cursor.answerWait;
+  return {
+    cursor,
+    done: false,
+    ...(seconds > 0 && { availableAt: new Date(Date.now() + seconds * 1000) }),
+  };
 }
 
 /** A failure that spends this Pass's last attempt fails its Run promptly. */

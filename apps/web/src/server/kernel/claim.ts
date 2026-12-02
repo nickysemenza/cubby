@@ -605,7 +605,6 @@ export async function claimExternalAskRow(
     id: string;
     executor: string;
     leaseMs: number;
-    reclaimExpired?: boolean;
     takeDeviceOpportunity?: boolean;
   },
 ): Promise<{
@@ -632,15 +631,11 @@ export async function claimExternalAskRow(
         UPDATE "Ask" SET "admittedAt"=coalesce("admittedAt",now()), state=${ASK.queued}, "sentAt"=NULL,
           "claimToken"=${token}::uuid,
           "claimPartition"=${kind.claimLimit?.partition ?? null},
-          attempts=attempts+CASE WHEN state<>${ASK.queued} THEN 1 ELSE 0 END,
           "claimDeadline"=clock_timestamp()+${leaseInterval(options.leaseMs)}, executor=${options.executor}, "waitCause"=NULL
         WHERE id=${options.id}::uuid AND feature=${kind.feature} AND "cancelledAt" IS NULL
           AND "waitCause" IS DISTINCT FROM ${kernelWaitCause.enum.stopped}
-          AND ("availableAt"<=clock_timestamp() OR (${options.takeDeviceOpportunity === true} AND "includedRoute" IS NULL AND ("waitCause" IS NULL OR "waitCause" = ${kernelWaitCause.enum.device}))) AND attempts + (state<>${ASK.queued})::int < "maxAttempts"
-          AND ((state=${ASK.queued} AND ("claimDeadline" IS NULL OR "claimDeadline"<=clock_timestamp())) OR
-            (state=${ASK.sent} AND "claimDeadline"<=clock_timestamp() AND "includedRoute" IS NOT NULL) OR
-            (${options.reclaimExpired === true} AND "claimToken" IS NOT NULL AND
-              ((state=${ASK.sent} AND "claimDeadline"<=clock_timestamp()) OR state=${ASK.unknown})))
+          AND ("availableAt"<=clock_timestamp() OR (${options.takeDeviceOpportunity === true} AND "includedRoute" IS NULL AND ("waitCause" IS NULL OR "waitCause" = ${kernelWaitCause.enum.device}))) AND attempts < "maxAttempts"
+          AND state=${ASK.queued} AND ("claimDeadline" IS NULL OR "claimDeadline"<=clock_timestamp())
         RETURNING id, input, ${isoText(sql`"claimDeadline"`)} AS deadline`);
       return result.rows[0] ?? null;
     },
@@ -815,7 +810,7 @@ export const askRoutineSql = (
 const coalesceAskAvailability = (a: SQL): SQL =>
   sql`coalesce(${freeAt(a)}, ${a}."availableAt")`;
 
-const askEligibleAt = (a: SQL): SQL =>
+export const askEligibleAt = (a: SQL): SQL =>
   firstStartAtSql(coalesceAskAvailability(a), askRoutineSql(a));
 
 /** The Pass name each isolate served last; the next claim starts after it. */

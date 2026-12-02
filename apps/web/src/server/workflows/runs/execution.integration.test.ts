@@ -2,7 +2,7 @@ import { askState, kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import { mailReclassifyRunInput } from "@cubby/schemas/run-fields";
 import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
@@ -20,6 +20,7 @@ import {
   defineAsk,
   defineModule,
   queueAsk,
+  runAnswerRecovery,
 } from "~/server/kernel/api";
 import { expireAsks } from "~/server/kernel/ask";
 import { claimPass } from "~/server/kernel/claim";
@@ -135,6 +136,98 @@ describe("Workflow effect admission", () => {
     expect(await advanceRunPass(ctx.db)).toBe(true);
     expect(await readRunPass(ctx.db, runId)).toMatchObject({ state: "done" });
     expect((await readRun(ctx.db, runId))?.status).toBe("completed");
+  });
+
+  it("parks a 22:30 routine field Sweep until its 40 Asks can start at 07:00 Pacific", async () => {
+    const clock = Symbol.for("cubby.test.admission-clock-offset");
+    const pacific = (utc: string) =>
+      vi.stubGlobal(clock, Date.parse(utc) - Date.now());
+    try {
+      pacific("2026-01-15T06:30:00Z");
+      const runId = await ensureRun(ctx.db, ctx.actor, {
+        purpose: "sweep",
+        trigger: "scheduled",
+        input: {
+          kind: "sweep",
+          families: [
+            {
+              family: "field",
+              scope: {
+                targets: [
+                  { entity: "product", fields: ["categoryId"], filters: {} },
+                ],
+              },
+            },
+          ],
+        },
+      });
+      const kind = defineAsk({
+        feature: "synthetic.overnight-fields",
+        producer: "model",
+        promptVersion: "1",
+        input: z.number(),
+        output: z.string(),
+      });
+      for (let i = 0; i < 40; i++) await queueAsk(ctx.db, kind, i, { runId });
+      const db = getDb(ctx.db);
+      await db.execute(
+        sql`UPDATE "Ask" SET "availableAt" = now() + interval '8 hours 30 minutes' WHERE feature=${kind.feature}`,
+      );
+      for (let page = 0; page < 5; page++) {
+        if ((await readRunPass(ctx.db, runId))?.waitCause === "in_flight")
+          break;
+        expect(await advanceRunPass(ctx.db)).toBe(true);
+      }
+      expect(
+        (
+          await db.execute<{
+            minutes: number;
+            pending: number;
+            admitted: boolean;
+          }>(sql`
+        SELECT round(extract(epoch FROM ("availableAt"-now()))/60)::int AS minutes, (cursor->'answerWait'->>'pending')::int AS pending,
+          "admittedAt" IS NOT NULL AS admitted FROM "Pass" WHERE key=${runId}`)
+        ).rows,
+      ).toEqual([{ minutes: 510, pending: 40, admitted: false }]);
+      const recovery = () =>
+        runAnswerRecovery(ctx.db, { name: RUN_EXECUTE_PASS, key: runId }, 900, {
+          pending: 40,
+          seconds: 900,
+        });
+      await db.execute(
+        sql`UPDATE "Ask" SET "availableAt"=now() WHERE feature=${kind.feature}`,
+      );
+      const paced = await recovery();
+      expect(paced.answerWait.seconds).toBe(1800);
+      // The doubled interval would end at 23:00, so it also lands at 07:00.
+      expect(
+        Math.round((paced.availableAt!.getTime() - Date.now()) / 60000),
+      ).toBe(510);
+      await db.execute(
+        sql`UPDATE "Ask" SET "waitCause"=${kernelWaitCause.enum.funding}, "availableAt"='infinity' WHERE feature=${kind.feature}`,
+      );
+      expect((await recovery()).availableAt).toBeNull();
+      await db.execute(
+        sql`UPDATE "Ask" SET "availableAt"=now()+interval '2 days' WHERE feature=${kind.feature} AND input->>'input'='0'`,
+      );
+      expect(
+        Math.round(
+          ((await recovery()).availableAt!.getTime() - Date.now()) / 60000,
+        ),
+      ).toBe(2880);
+      // Even a settlement bringing the checkpoint forward cannot admit routine work overnight.
+      await db.execute(
+        sql`UPDATE "Pass" SET "availableAt"=now() WHERE key=${runId}`,
+      );
+      for (const utc of ["07:00", "09:00", "12:00", "14:59"]) {
+        pacific(`2026-01-15T${utc}:00Z`);
+        expect(await claimPass(ctx.db, [runExecutePass])).toBeNull();
+      }
+      pacific("2026-01-15T15:00:00Z");
+      expect(await claimPass(ctx.db, [runExecutePass])).toBeTruthy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("brings a Pass waiting on its Run's Asks forward on an Answer, no sooner than its page floor", async () => {

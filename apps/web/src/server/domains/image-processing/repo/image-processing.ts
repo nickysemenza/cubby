@@ -787,7 +787,6 @@ export async function claimImageProcessingJob(
             id,
             executor,
             leaseMs: input.leaseMs,
-            reclaimExpired: devicePull || candidate.kind === "identify_image",
             takeDeviceOpportunity: candidate.kind === "subject_lift",
           });
       if (!claim) return null;
