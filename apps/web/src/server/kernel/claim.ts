@@ -40,6 +40,7 @@ import {
   backoffInterval,
   backoffMs,
   memberRunForPassSql,
+  PASS_DEPLOY_FENCE,
   PASS_MEMBER_KEY,
   passUnpromotedSql,
   passFreeAt,
@@ -968,8 +969,9 @@ async function claimPassGroup(
         routine: boolean;
       }>(sql`
     WITH picked AS (
-      SELECT name, key, attempts + ("claimToken" IS NOT NULL)::int AS spent,
-        "claimToken" IS NOT NULL AS lapsed, "maxAttempts",
+      SELECT name, key,
+        attempts + ("claimToken" IS NOT NULL AND "claimPartition" IS DISTINCT FROM ${PASS_DEPLOY_FENCE})::int AS spent,
+        "claimToken" IS NOT NULL AND "claimPartition" IS DISTINCT FROM ${PASS_DEPLOY_FENCE} AS lapsed, "maxAttempts",
         ${passRoutineSql(sql`"Pass"`)} AS routine
       FROM "Pass"
       WHERE ${runnerPass(sql`"Pass"`, [pass])} AND ${matches} AND ${passFreeAt(sql`"Pass"`)} <= now() AND ${firstStartAllowed(passRoutineSql(sql`"Pass"`))}

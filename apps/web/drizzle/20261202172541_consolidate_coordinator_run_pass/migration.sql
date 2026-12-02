@@ -3,16 +3,20 @@
 LOCK TABLE "Pass", "AskScope" IN SHARE ROW EXCLUSIVE MODE;
 --> statement-breakpoint
 -- Keep unfinished rows outside the old Worker's claim window during deploy.
-UPDATE "Pass"
+WITH deploy AS (SELECT clock_timestamp() + interval '10 minutes' AS until)
+UPDATE "Pass" p
 SET name = 'run.execute',
-    cursor = coalesce(nullif(cursor, 'null'::jsonb), '{}'::jsonb) || '{"coordinator":true}'::jsonb,
-    "claimToken" = NULL,
-    "claimDeadline" = NULL,
-    "claimPartition" = NULL,
-    "availableAt" = CASE WHEN "doneAt" IS NULL AND "cancelledAt" IS NULL
-      THEN greatest("availableAt", clock_timestamp() + interval '10 minutes')
-      ELSE "availableAt" END
-WHERE name = 'purchase.dispatch';
+    cursor = coalesce(nullif(p.cursor, 'null'::jsonb), '{}'::jsonb) || '{"coordinator":true}'::jsonb,
+    "claimToken" = CASE WHEN p."doneAt" IS NULL AND p."cancelledAt" IS NULL
+      THEN gen_random_uuid() END,
+    "claimDeadline" = CASE WHEN p."doneAt" IS NULL AND p."cancelledAt" IS NULL
+      THEN deploy.until END,
+    "claimPartition" = CASE WHEN p."doneAt" IS NULL AND p."cancelledAt" IS NULL
+      THEN 'migration.coordinator-pass' END,
+    "availableAt" = CASE WHEN p."doneAt" IS NULL AND p."cancelledAt" IS NULL
+      THEN greatest(p."availableAt", deploy.until) ELSE p."availableAt" END
+FROM deploy
+WHERE p.name = 'purchase.dispatch';
 --> statement-breakpoint
 UPDATE "AskScope"
 SET "scopeKey" = 'run.execute:' || substr("scopeKey", length('purchase.dispatch:') + 1)

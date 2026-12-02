@@ -34,6 +34,7 @@ import {
 } from "~/server/db/repository-access.boundary";
 import {
   memberRunForPassSql,
+  PASS_DEPLOY_FENCE,
   passFreeAt,
   passEligibleAt,
   passRoutineSql,
@@ -143,7 +144,7 @@ export async function readRunPasses(
     WITH selected AS MATERIALIZED (
       SELECT name, key, cursor, "availableAt", "waitCause", ${passEligibleAt(sql`"Pass"`)} AS "eligibleAt", ${passFreeAt(sql`"Pass"`)} AS "freeAt", attempts, "maxAttempts",
         "transientFailures", "lastError", "claimDeadline", "updatedAt", "doneAt",
-        "cancelledAt", "claimToken"
+        "cancelledAt", "claimToken", "claimPartition"
       FROM "Pass"
       WHERE name = ${RUN_EXECUTE_PASS} AND key = ANY(${textArrayParam(runIds)})
     ), medians AS MATERIALIZED (
@@ -161,7 +162,7 @@ export async function readRunPasses(
       CASE WHEN "claimDeadline" IS NULL THEN NULL ELSE ${iso("claimDeadline")} END AS "claimDeadline",
       ${iso("updatedAt")} AS "updatedAt",
       "doneAt" IS NOT NULL AS done, "cancelledAt" IS NOT NULL AS cancelled,
-      ("claimToken" IS NOT NULL AND "claimDeadline" > now()) AS working,
+      ("claimToken" IS NOT NULL AND "claimDeadline" > now() AND "claimPartition" IS DISTINCT FROM ${PASS_DEPLOY_FENCE}) AS working,
       "eligibleAt" <= now() AS due
     FROM selected LEFT JOIN medians USING (name)`);
   return new Map(
