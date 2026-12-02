@@ -159,8 +159,8 @@ export function PendingImageUpload({
 
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const uploadDraftsRef = useRef(uploadDrafts);
-  const abandonedDraftIdsRef = useRef(new Set<string>());
-  const activeDraftIdsRef = useRef(new Set<string>());
+  // In-flight uploads by draft id; removing a draft aborts its PUT.
+  const uploadAbortsRef = useRef(new Map<string, AbortController>());
   const [viewing, setViewing] = useState<PreviewSelection | null>(null);
   uploadDraftsRef.current = uploadDrafts;
 
@@ -270,7 +270,7 @@ export function PendingImageUpload({
   }, [autoImportUrl, autoImported, importUrl]);
 
   const uploadFile = useCallback(
-    async (file: File): Promise<PendingImage> => {
+    async (file: File, signal: AbortSignal): Promise<PendingImage> => {
       if (!file) {
         throw new Error("No file to upload");
       }
@@ -290,7 +290,9 @@ export function PendingImageUpload({
         source,
       });
 
-      await putPresignedObject(initResult.uploadUrl, file, contentType.data);
+      await putPresignedObject(initResult.uploadUrl, file, contentType.data, {
+        signal,
+      });
 
       return {
         id: initResult.imageId,
@@ -305,12 +307,9 @@ export function PendingImageUpload({
 
   const runUpload = useCallback(
     async (draftId: string, file: File) => {
-      if (
-        activeDraftIdsRef.current.has(draftId) ||
-        abandonedDraftIdsRef.current.has(draftId)
-      )
-        return;
-      activeDraftIdsRef.current.add(draftId);
+      if (uploadAbortsRef.current.has(draftId)) return;
+      const controller = new AbortController();
+      uploadAbortsRef.current.set(draftId, controller);
       setUploadDrafts((drafts) =>
         drafts.map((draft) =>
           draft.id === draftId
@@ -319,8 +318,8 @@ export function PendingImageUpload({
         ),
       );
       try {
-        const uploaded = await uploadFile(file);
-        if (abandonedDraftIdsRef.current.has(draftId)) return;
+        const uploaded = await uploadFile(file, controller.signal);
+        if (controller.signal.aborted) return;
         setUploadDrafts((drafts) => {
           const completed = drafts.find((draft) => draft.id === draftId);
           if (completed) URL.revokeObjectURL(completed.url);
@@ -333,6 +332,7 @@ export function PendingImageUpload({
         );
         toast.success("Photo added.");
       } catch (error) {
+        if (controller.signal.aborted) return;
         const message = getErrorMessage(error);
         setUploadDrafts((drafts) =>
           drafts.map((draft) =>
@@ -343,7 +343,7 @@ export function PendingImageUpload({
         );
         showErrorToast(error, "Upload failed");
       } finally {
-        activeDraftIdsRef.current.delete(draftId);
+        uploadAbortsRef.current.delete(draftId);
       }
     },
     [replacePendingImages, uploadFile],
@@ -353,7 +353,6 @@ export function PendingImageUpload({
     (file: File) => {
       const suffix = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}`;
       const id = `${file.name}-${suffix}`;
-      abandonedDraftIdsRef.current.delete(id);
       const draft: UploadDraft = {
         id,
         file,
@@ -423,7 +422,7 @@ export function PendingImageUpload({
   );
 
   const removeUploadDraft = useCallback((draftId: string) => {
-    abandonedDraftIdsRef.current.add(draftId);
+    uploadAbortsRef.current.get(draftId)?.abort();
     setUploadDrafts((drafts) => {
       const draft = drafts.find((item) => item.id === draftId);
       if (draft) URL.revokeObjectURL(draft.url);

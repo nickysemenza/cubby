@@ -2,7 +2,7 @@ import { getErrorMessage } from "@cubby/shared";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
-import type { BulkProgressEvent } from "~/lib/bulk-progress";
+import { type BulkProgressEvent, collectBulkStream } from "~/lib/bulk-progress";
 import { type UnparsedError } from "~/lib/error-utils";
 import { showErrorToast } from "~/ui/feedback/error-details";
 
@@ -26,6 +26,8 @@ interface BulkStreamHandlers<Item, Result> {
   successToast?: (result: Result) => string | null;
   /** Error-toast text; defaults to `getErrorMessage(error)`. */
   errorToast?: (error: UnparsedError) => string;
+  /** The caller's cancel; aborting it ends the run silently, like `reset`. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -73,33 +75,35 @@ export function useBulkStream<Item = unknown, Result = unknown>() {
       const controller = new AbortController();
       abortRef.current = controller;
       setState({ progress: null, running: true, error: null, result: null });
+      const signal = handlers.signal
+        ? AbortSignal.any([controller.signal, handlers.signal])
+        : controller.signal;
       try {
-        const iterable = await open(controller.signal);
-        for await (const event of iterable) {
+        const result = await collectBulkStream(await open(signal), (event) => {
           if (runIdRef.current !== runId) return; // superseded by a newer run/reset
-          if (event.type === "progress") {
-            setState((s) => ({
-              ...s,
-              progress: { done: event.done, total: event.total },
-            }));
-            handlers.onProgress?.(event.done, event.total);
-            if (event.item !== undefined) handlers.onItem?.(event.item);
-          } else {
-            if (abortRef.current === controller) abortRef.current = null;
-            setState((s) => ({ ...s, running: false, result: event.result }));
-            handlers.onDone?.(event.result);
-            const msg = handlers.successToast?.(event.result);
-            if (msg) toast.success(msg);
-          }
-        }
+          setState((s) => ({
+            ...s,
+            progress: { done: event.done, total: event.total },
+          }));
+          handlers.onProgress?.(event.done, event.total);
+          if (event.item !== undefined) handlers.onItem?.(event.item);
+        });
+        if (runIdRef.current !== runId) return;
+        if (abortRef.current === controller) abortRef.current = null;
+        setState((s) => ({ ...s, running: false, result }));
+        handlers.onDone?.(result);
+        const msg = handlers.successToast?.(result);
+        if (msg) toast.success(msg);
       } catch (error) {
-        if (controller.signal.aborted) return;
-        if (runIdRef.current === runId) {
-          const customMessage = handlers.errorToast?.(error);
-          const message = customMessage ?? getErrorMessage(error);
-          setState((s) => ({ ...s, running: false, error: message }));
-          showErrorToast(error, customMessage);
+        if (controller.signal.aborted || runIdRef.current !== runId) return;
+        if (handlers.signal?.aborted) {
+          setState((s) => ({ ...s, running: false }));
+          return;
         }
+        const customMessage = handlers.errorToast?.(error);
+        const message = customMessage ?? getErrorMessage(error);
+        setState((s) => ({ ...s, running: false, error: message }));
+        showErrorToast(error, customMessage);
       }
     },
     [],

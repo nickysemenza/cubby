@@ -232,6 +232,7 @@ export function CookbookImport({
       try {
         await putPresignedObject(init.uploadUrl, buf, mime, { signal });
       } catch (error) {
+        signal?.throwIfAborted();
         throw new Error(
           `Storage error (${error instanceof PresignedUploadError ? error.status : "unknown"})`,
           { cause: error },
@@ -848,8 +849,8 @@ export function CookbookImport({
           return;
         }
         setPhotoResult(book.source, id, { status: "pending" });
+        const signal = bundleUploadsRef.current.get(book.source)?.signal;
         try {
-          const signal = bundleUploadsRef.current.get(book.source)?.signal;
           signal?.throwIfAborted();
           const bytes = await worker.readImage(photo.path);
           if (!isAllowedImageType(photo.mime))
@@ -883,7 +884,9 @@ export function CookbookImport({
         } catch (error) {
           setPhotoResult(book.source, id, {
             status: "error",
-            message: getErrorMessage(error),
+            message: signal?.aborted
+              ? "Photo upload cancelled"
+              : getErrorMessage(error),
           });
         }
         return;
@@ -1006,10 +1009,11 @@ export function CookbookImport({
             );
           } catch (error) {
             coverFailed = true;
-            showErrorToast(
-              error,
-              "Cover upload failed; retry the import to add it",
-            );
+            if (!controller.signal.aborted)
+              showErrorToast(
+                error,
+                "Cover upload failed; retry the import to add it",
+              );
           }
         } else coverFailed = true;
       }
@@ -1019,10 +1023,12 @@ export function CookbookImport({
             book.cover.bytes,
             book.cover.mime,
             `${bookName}-cover.${book.cover.mime.split("/")[1] ?? "jpg"}`,
+            controller.signal,
           );
         } catch (error) {
           coverFailed = true;
-          showErrorToast(error, "Cover upload failed");
+          if (!controller.signal.aborted)
+            showErrorToast(error, "Cover upload failed");
         }
       }
       return { coverUploadId, coverFailed };
@@ -1137,9 +1143,10 @@ export function CookbookImport({
           (signal) =>
             recipeStreams.importCookbookStream.open(
               { cookbookId, recipeIds: orderedIds },
-              { signal: AbortSignal.any([signal, controller.signal]) },
+              { signal },
             ),
           {
+            signal: controller.signal,
             onItem: (item) => {
               if (item.ok) {
                 persistedRecipeIds.set(item.sourceRecipeId, {

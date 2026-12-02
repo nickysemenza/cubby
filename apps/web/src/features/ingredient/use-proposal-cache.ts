@@ -1,5 +1,5 @@
 import { entityIdSchema, parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { aiStreams } from "~/integrations/tanstack-query/generated/domains/aiStreams.gen";
 import type { EnrichmentProposal } from "~/server/ai/enrichment/proposals";
@@ -56,7 +56,8 @@ const PAGE_SIZE = 5;
  * request at a time drains pages of {@link PAGE_SIZE}, writing each settled
  * proposal into the cache so the card it belongs to is ready before the user
  * reaches it. Pausing stops opening new pages (the current one finishes — it's
- * cheap and read-only). Nothing here writes/links/merges.
+ * cheap and read-only); unmounting aborts the current page. Nothing here
+ * writes/links/merges.
  */
 export function useProposalCache() {
   const [cache, setCache] = useState<Map<string, EnrichmentProposal>>(
@@ -70,6 +71,8 @@ export function useProposalCache() {
   const [running, setRunning] = useState(false);
   const [paused, setPausedState] = useState(false);
   const [requested, setRequested] = useState(0);
+  const [controller] = useState(() => new AbortController());
+  useEffect(() => () => controller.abort(), [controller]);
 
   const pump = useCallback(async () => {
     if (runningRef.current || pausedRef.current) return;
@@ -78,9 +81,10 @@ export function useProposalCache() {
     runningRef.current = true;
     setRunning(true);
     try {
-      const iterable = await aiStreams.precomputeEnrichmentProposals.open({
-        items: page,
-      });
+      const iterable = await aiStreams.precomputeEnrichmentProposals.open(
+        { items: page },
+        { signal: controller.signal },
+      );
       for await (const ev of iterable) {
         if (ev.type === "progress" && ev.item) {
           const item = ev.item;
@@ -93,7 +97,8 @@ export function useProposalCache() {
         }
       }
     } catch (err) {
-      // Page failed (network/abort): unmark so a later ensure() retries it.
+      if (controller.signal.aborted) return;
+      // Page failed: unmark so a later ensure() retries it.
       for (const it of page) requestedRef.current.delete(it.id);
       setRequested(requestedRef.current.size);
       showErrorToast(err, "Proposal prefetch failed");
@@ -102,7 +107,7 @@ export function useProposalCache() {
       setRunning(false);
     }
     void pump();
-  }, []);
+  }, [controller]);
 
   /** Enqueue any not-yet-requested ingredients, in the order given (priority first). */
   const ensure = useCallback(
