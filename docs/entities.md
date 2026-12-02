@@ -2362,7 +2362,7 @@ Product service Cost reads its declared ProductCostView, so charge edits affect 
 ordering immediately; it keeps the positive actual-charge selection, averaging, rounding and
 latest-charge evidence, beside the positive charge total its explanation reads. Project effective
 start reads ProjectStartDateView: an explicit start comes from the Project; otherwise the view reuses
-the `rollups.dateWindow.derivedStart` fact in each work window (the derived side, so clearing an
+the `rollups.dateWindow.derivedStart` fact on each snapshot cycle (the derived side, so clearing an
 override cannot reuse it). An unpublished rollup stays missing, not a successful empty date. The pass
 skips declared views. View explanations compare the displayed decision, not the view query time, so
 an unchanged live value is never reported as superseded.
@@ -2481,7 +2481,7 @@ identities, with adapters declaring a smaller `preparationBatchSize` (default
 publication and cursor advancement in one transaction. Its page writes queue
 for the household write gate (Pass `gate: "queued"`: up to 15 seconds, inside
 the page's transaction budget) rather than failing at a member's 2-second
-limit, so a cycle finishes inside routine windows that import Passes crowd.
+limit, so an import and a snapshot can each make progress.
 
 A page records its cursor attempt before compute, so isolate termination
 shrinks the next attempt after three tries, down to one identity. Repeated
@@ -2496,12 +2496,10 @@ so a failed page cannot leave partial values or effects.
 
 The last three pass summaries keep processed-record and failed-page counts and duration.
 `finishedAt` records completion even with errors; `cleanAt` advances only for a pass with no
-failures. Interrupted passes resume their committed cursor across work windows. An opening that
-resumes a started cycle also requests one fresh cycle, so records behind the saved cursor are
-revisited. Further openings coalesce until that cycle starts. A completed pass with no requested
-cycle waits for the next opening. Only a healthy cycle clears failures. A manual request joins an
-active cycle without resetting its cursor. Queue continuations and the window opening enter the
-kernel; an interrupted isolate's duplicate delivery waits out the shared claim.
+failures. Interrupted passes resume their committed cursor. A daytime check during a cycle requests
+one fresh cycle to revisit records behind the cursor. Only a healthy cycle clears failures.
+A manual request joins an active cycle without resetting its cursor. A duplicate delivery waits
+for the shared claim.
 Pass errors schedule a retry without blocking purchase dispatch reconciliation. Search
 publication uses a sorted upsert, retires missing documents in the same transaction, and re-marks
 a revision-keyed `vectorize.sync` Pass only for changed embeddable documents. Each revision
@@ -2788,7 +2786,11 @@ Declarations in `packages/schemas` own check identity, scoring and placement. A 
 is the list of its unresolved checks; `data-quality-score.ts` owns the status derived from them.
 `qualityCheck.records(entity, table, columns)` owns ordinary loader identity, liveness, bounded ids
 and display-image presence; checks with joins or aggregates keep entity-specific loaders. Checks
-perform no I/O. Related-row facts load once per id page; soft-deleted Recipes, Ingredients, Products,
+perform no I/O. Purchase quality follows its live Expense lines and their live Products.
+Run detail follows its accepted observations to bound Expense lines. Runs and Work lists
+read the Run's own published quality. A related Expense gap does not hold the Run for review.
+List quality hydrates at most one page of returned owners under a three-second statement limit.
+Related-row facts load once per id page; soft-deleted Recipes, Ingredients, Products,
 Purchases, attachments and Images never count. Cookbook covers, Vendor logos and Location description
 prerequisites use the shared displayability predicate. Meal cost completeness reads recipe totals and
 Location descriptions read AI analyses as declared inputs. Immutable scored entities without soft

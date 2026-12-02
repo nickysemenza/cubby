@@ -34,7 +34,10 @@ import { getDb } from "~/server/db/helpers/core";
 import { ilikeContains, notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam } from "~/server/db/helpers/query";
 import { resolvePublicEntityDisplayImageLists } from "~/server/entity-kernel/repo/entity-display-image";
-import { loadDataQualities } from "~/server/generic/data-quality/repo/hydrate";
+import {
+  loadDataQualities,
+  loadPageDataQualities,
+} from "~/server/generic/data-quality/repo/hydrate";
 import { readSnapshotState } from "~/server/generic/derived/repo/snapshot-state";
 import {
   compileDeclaredFilters,
@@ -92,12 +95,13 @@ const memberWorkRecords = z
     id: workQueueRowFields.id.unwrap(),
     reason: workQueueRowFields.reason,
     family: workQueueRowFields.family,
+    source: z.string(),
     since: z.iso.datetime().nullable(),
   })
   .array();
 type MemberWorkRecord = Omit<
   z.output<typeof memberWorkRecords>[number],
-  "family"
+  "family" | "source"
 >;
 type WorkQualityRow = Pick<WorkQueueRow, "entity" | "id" | "family" | "reason">;
 type SetRowQuality<Row> = (
@@ -499,6 +503,10 @@ async function queryWorkQueue(
     )`;
   const eligible = sql`SELECT * FROM filtered ${selectedView ? sql`WHERE ${selectedView}` : sql``}`;
 
+  const sourceById = new Map(
+    composition.sources.map((source) => [source.id, source]),
+  );
+
   if (projection === "member-records") {
     const rows = await getDb(db).execute(
       sql`${populationCtes}
@@ -523,7 +531,12 @@ async function queryWorkQueue(
       if (!distinct.has(key)) distinct.set(key, record);
     }
     const records = [...distinct.values()];
-    await stateRowQualities(db, records.filter(rowGapView));
+    await stateRowQualities(
+      db,
+      records.filter(
+        (row) => rowGapView(row) && !sourceById.get(row.source)?.preserveReason,
+      ),
+    );
     return records.map(({ entity, id, reason, since }) => ({
       entity,
       id,
@@ -633,9 +646,6 @@ async function queryWorkQueue(
     })
     .parse(result[0]);
 
-  const sourceById = new Map(
-    composition.sources.map((source) => [source.id, source]),
-  );
   const preservedReasons = new Map(
     row.items.flatMap(({ source, key, reason, reasonKeys }) =>
       sourceById.get(source)?.preserveReason
@@ -750,12 +760,10 @@ async function stateRowQuality<
     record?.entity === entity && record.quality
       ? ids.get(record.id)
       : undefined;
-  const qualities = await loadDataQualities(
-    db,
-    entity,
-    [...ids.values()].filter((id) => id !== liveId),
-    "stored",
-  );
+  const requested = [...ids.values()].filter((id) => id !== liveId);
+  const qualities = setQuality
+    ? await loadPageDataQualities(db, entity, requested)
+    : await loadDataQualities(db, entity, requested, "stored");
   if (liveId && record?.quality) qualities.set(liveId, record.quality);
   for (const item of rows) {
     const id = item.id ? ids.get(item.id) : undefined;

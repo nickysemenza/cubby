@@ -209,9 +209,11 @@ describe("Run Pass admission", () => {
       const until = await claim.owned(() =>
         resumeClaimedWorkflowRun(ctx.db, params, "mail_admission"),
       );
-      expect(until?.getTime()).toBeGreaterThanOrEqual(at + minutes * 60_000);
+      expect(until?.getTime()).toBeGreaterThanOrEqual(
+        at + minutes * 60_000 * 0.9 - 1,
+      );
       expect(until?.getTime()).toBeLessThanOrEqual(
-        Date.now() + minutes * 60_000,
+        Date.now() + minutes * 60_000 * 1.1,
       );
       expect(
         mailboxDiscoveryProgress.parse((await read()).progress),

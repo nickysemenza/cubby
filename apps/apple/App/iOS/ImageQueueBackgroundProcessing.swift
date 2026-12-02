@@ -2,7 +2,21 @@ import BackgroundTasks
 import CubbyKit
 import Foundation
 
-/// The overnight charging window uses the companion's shared slots, outbox and cancellation path.
+/// A background launch may arrive hours after its requested earliest date.
+enum BackgroundQuietHours {
+    static func end(at date: Date = .now) -> Date? {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: SharedConstants.householdTimeZoneIdentifier)!
+        let hour = calendar.component(.hour, from: date)
+        guard hour < SharedConstants.quietHoursEnd || hour >= SharedConstants.quietHoursStart else {
+            return nil
+        }
+        return calendar.nextDate(
+            after: date, matching: DateComponents(hour: SharedConstants.quietHoursEnd, minute: 0),
+            matchingPolicy: .nextTime)
+    }
+}
+
 @MainActor
 final class ImageQueueBackgroundProcessing {
     static let shared = ImageQueueBackgroundProcessing()
@@ -21,8 +35,12 @@ final class ImageQueueBackgroundProcessing {
             BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: overnightIdentifier)
             return
         }
+        submit(earliest: earliestBeginDate ?? .now)
+    }
+
+    private static func submit(earliest: Date) {
         let request = BGProcessingTaskRequest(identifier: overnightIdentifier)
-        request.earliestBeginDate = earliestBeginDate
+        request.earliestBeginDate = BackgroundQuietHours.end(at: earliest) ?? earliest
         request.requiresExternalPower = true
         request.requiresNetworkConnectivity = true
         do { try BGTaskScheduler.shared.submit(request) } catch {
@@ -31,6 +49,11 @@ final class ImageQueueBackgroundProcessing {
     }
 
     private func handle(_ task: BGTask) async {
+        if let morning = BackgroundQuietHours.end() {
+            Self.submit(earliest: morning)
+            task.setTaskCompleted(success: true)
+            return
+        }
         guard !isRunning, let model = AppModel.active else {
             task.setTaskCompleted(success: false)
             return
@@ -48,7 +71,6 @@ final class ImageQueueBackgroundProcessing {
         let more = await worker.value
         task.expirationHandler = nil
         task.setTaskCompleted(success: !worker.isCancelled && !more)
-        Self.scheduleIfNeeded(
-            model: model, earliestBeginDate: Date.now.addingTimeInterval(more ? 3600 : 12 * 3600))
+        if more { Self.scheduleIfNeeded(model: model, earliestBeginDate: .now.addingTimeInterval(3600)) }
     }
 }

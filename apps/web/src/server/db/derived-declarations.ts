@@ -1,4 +1,4 @@
-/** Manifest-owned typed results and ordering for the hourly deterministic pass. */
+/** Manifest-owned typed results and ordering for the derived snapshot Pass. */
 import { entitySchema, type Entity } from "@cubby/schemas/entity";
 import { storedDerivedManifest } from "@cubby/schemas/entity-stored-derived";
 import { z } from "zod";
@@ -11,6 +11,14 @@ const storedEntry = z.object({
   publishes: z.enum(["derivedValue", "ownTable"]),
   stored: z.object({
     compute: z.string(),
+    inputs: z
+      .array(
+        z.object({
+          table: z.string(),
+          columns: z.array(z.string()).optional(),
+        }),
+      )
+      .optional(),
     reconciler: z.string().optional(),
     rebuildPhase: z
       .enum(["facts", "quality", "search", "diagnostics"])
@@ -58,6 +66,7 @@ export type EntityStoredDerivedDeclaration = Pick<
   readonly compute: string;
   readonly reconciler?: string;
   readonly rebuildPhase: NonNullable<StoredEntry["stored"]["rebuildPhase"]>;
+  readonly inputs: NonNullable<StoredEntry["stored"]["inputs"]>;
   readonly snapshotSource: StoredEntry["stored"]["snapshotSource"];
   readonly recordSource: NonNullable<
     StoredEntry["stored"]["recordSource"]
@@ -84,6 +93,7 @@ const manifestDeclarations = (): EntityStoredDerivedDeclaration[] =>
               publishes: entry.publishes,
               recordSource: entry.stored.recordSource ?? null,
               snapshotSource: entry.stored.snapshotSource,
+              inputs: entry.stored.inputs ?? [],
               sort: sortTypeOf(entry.type),
               dependsOn: entry.stored.dependsOn ?? [],
             },

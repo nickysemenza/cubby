@@ -72,9 +72,9 @@ Postgres kernel claims own background execution;
 [ADR 0029](adr/0029-evidence-facts-and-reconcilers.md) the coordination decision. The infrastructure it depends on:
 
 - `cubby-background` carries wake permits. Up to eight queued permits share a delivery with zero collection delay. Each admitted batch invokes the kernel runner within a bounded time budget, then schedules the next durable deadline. A database or transport failure retries the delivery.
-- Before sending an immediate kernel or device-ring permit, the producer arms an alarm in the household `DB_FRESHNESS` Durable Object. The consumer acknowledges that permit’s token after processing the batch and offering successor deadlines. The alarm resends outstanding permits with bounded backoff and preserves each device-ring flag and delayed deadline. Routine permits recover at a work window.
+- Before sending an immediate kernel or device-ring permit, the producer arms an alarm in the household `DB_FRESHNESS` Durable Object. The consumer acknowledges that permit’s token after processing the batch and offering successor deadlines. The alarm retries an outstanding permit four times with backoff, then retains it for a daytime check.
 - Telemetry has its separate `cubby-telemetry` queue.
-- The 07:00 and 19:00 Pacific work windows admit routine Passes and recover missed routine work. Member requests and time-sensitive deliveries can wake the kernel between windows.
+- At 07:00 and 19:00 Pacific Cubby checks for mail and recovers pending work. New automatic work waits from 23:00 to 07:00 Pacific. Member requests, admitted work and time-sensitive deliveries can wake the kernel overnight.
 
 ### Worker startup
 
@@ -184,8 +184,10 @@ background configuration explains slow connect startup: measure connect
 startup, origin admission and SQL execution separately. Telemetry concurrency
 remains 1.
 
-Each HTTP invocation lazily opens at most two strong and two cached database
-sockets, so ordinary browser reads can overlap page enrichment. Its pools close
+An MCP invocation opens at most one strong and one cached connection. Both capped
+pools time out a connection checkout after three seconds. The cached binding serves
+bounded-stale reads. Other HTTP invocations can open two connections on each binding
+so ordinary browser reads can overlap page enrichment. Its pools close
 once the response body finishes (or the handler throws, without delaying the
 error) and every `waitUntil` task it registered has settled (`withRequestDb`);
 an upgraded socket keeps pg's idle timeout. Four database sockets leave two of
@@ -221,7 +223,7 @@ Before opening Postgres, the consumer admits that replay round once, drops
 settled copies, and lets a delayed batch claim outstanding tokens. A successful drain acknowledges only the tokens in its replay round.
 Original permits carry their own intent and can still drain when the recovery
 owner is unavailable. Recovery preserves pending deadline markers and rings
-device work once per delivered group.
+device work once per delivered group. Four unacknowledged replay rounds back off for 1, 2, 4 and 5 minutes before parking until a daytime check. A due row that no worker claims gets four jittered retries over at most 281.25 seconds.
 
 Every background invocation that accesses Postgres holds exactly one shared
 two-socket pool on `HYPERDRIVE_BACKGROUND` (`withInvocationDb`); both database roles

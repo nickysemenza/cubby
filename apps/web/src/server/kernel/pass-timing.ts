@@ -2,6 +2,7 @@ import { runCause, runTrigger } from "@cubby/schemas/run-fields";
 import { sql, type SQL } from "drizzle-orm";
 
 import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { firstStartAtSql } from "~/server/kernel/quiet-hours";
 
 /**
  * A Pass waiting `in_flight` on its Asks pages at most this often: an Answer
@@ -65,3 +66,14 @@ export const passUnpromotedSql = (p: SQL): SQL =>
 
 export const runOwnedPassRoutineSql = (p: SQL): SQL =>
   sql`(NOT ${memberRunForPassSql(p)} AND ${passUnpromotedSql(p)})`;
+
+/** A no-cost refusal retains the previous delay in its timestamps. Jitter avoids simultaneous rechecks. */
+export function contentionBackoff(table: SQL): SQL {
+  return sql`make_interval(secs => least(3600, greatest(15,
+    2 * extract(epoch FROM (${table}."availableAt" - ${table}."updatedAt")))) * (0.8 + random() * 0.4))`;
+}
+
+export const passRoutineSql = (p: SQL): SQL =>
+  sql`(${p}."admittedAt" IS NULL AND ${runOwnedPassRoutineSql(p)})`;
+export const passEligibleAt = (p: SQL): SQL =>
+  firstStartAtSql(passFreeAt(p), passRoutineSql(p));

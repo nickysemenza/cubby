@@ -1,11 +1,11 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { WORK_WINDOW_SCHEDULE } from "@cubby/schemas/kernel/work-windows";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
 import {
   statementMerchantKey,
   statementMerchantSupportInput,
 } from "@cubby/schemas/statement-answers";
 import { statementDecisionInput } from "@cubby/schemas/statement-decision";
+import { HISTORY_ROWS_PER_DAY } from "@cubby/shared/client-constants";
 import { eq, inArray, sql } from "drizzle-orm";
 import { createEntity } from "tooling/factories/create";
 import { createRepoIdentity } from "tooling/factories/repo";
@@ -14,6 +14,7 @@ import { expectStatementBudget } from "tooling/statement-budget";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it, vi } from "vitest";
 
+import { householdLocalDate } from "~/lib/household-date";
 import { shiftPlainDate } from "~/lib/household-date";
 import { setAiBudget } from "~/server/ai/budget";
 import { modelInput } from "~/server/ai/model-asks";
@@ -86,7 +87,6 @@ import { askEnvelope, inputHashOf } from "~/server/kernel/envelope";
 import { productionKernel } from "~/server/kernel/kernel";
 import { runOnePass } from "~/server/kernel/pass";
 import { createReads, KeyLedger } from "~/server/kernel/reads";
-import { withWorkScheduleReader } from "~/server/kernel/work-schedule-context";
 import { updateThroughKernel } from "~/server/testing/entity-kernel";
 
 import { recordSourceTransactionRecords } from "./source-transaction-record";
@@ -813,9 +813,9 @@ describe("statement spending review and re-import", () => {
         model: "synthetic",
       },
     });
-  it("paces retained bank history over routine windows and stops filing classifications when funding is spent", async () => {
+  it("paces new history rows during daylight and stops filing classifications when funding is spent", async () => {
     const history = await retainedHistory("pacing", 2);
-    const clock = Symbol.for("cubby.kernel.work-window");
+    const clock = Symbol.for("cubby.test.admission-clock-offset");
     const call = answerHistory().mockImplementation(async () => {
       await recordFeatureUsage(
         { model: "gpt-6-luna", feature: statementAsks.historyAsk.feature },
@@ -835,7 +835,7 @@ describe("statement spending review and re-import", () => {
       };
     });
     try {
-      vi.stubGlobal(clock, () => null);
+      vi.stubGlobal(clock, Date.parse("2026-01-15T10:00:00Z") - Date.now());
       await setAiBudget(ctx.db, { planLimitUsd: 0, paidLimitUsd: 0.1 });
       expect(await history.accept()).toMatchObject({ accepted: 2 });
       expect(await history.page()).toBe(false);
@@ -866,7 +866,7 @@ describe("statement spending review and re-import", () => {
               },
             }),
           ],
-          workClass: "routine",
+          workClass: "immediate",
         }),
       );
       // Move the synthetic usage and its wait into the previous funding period.
@@ -876,10 +876,9 @@ describe("statement spending review and re-import", () => {
       await getDb(ctx.db).execute(
         sql`UPDATE "Pass" SET "availableAt"=now() WHERE name=${CLASSIFY_HISTORY} AND "waitCause"=${"funding"}`,
       );
-      vi.stubGlobal(clock, () => null);
-      expect(await history.page()).toBe(false);
-      vi.unstubAllGlobals();
+      vi.stubGlobal(clock, Date.parse("2026-01-15T10:00:00Z") - Date.now());
       expect(await history.page()).toBe(true);
+      vi.unstubAllGlobals();
       while (await history.page()) {
         /* Drain admitted Pass continuations. */
       }
@@ -938,190 +937,177 @@ describe("statement spending review and re-import", () => {
       call.mockRestore();
     }
   });
-  it("drains one selection across windows at the household row pace", async () => {
+  it("drains a paged selection at the household daily pace", async () => {
     const history = await retainedHistory("selection", 33);
     const failed = [...history.rows].sort((a, b) =>
       a.id.localeCompare(b.id),
     )[0]!;
     const call = answerHistory();
     try {
-      await withWorkScheduleReader(
-        async () => ({
-          version: 1,
-          windows: WORK_WINDOW_SCHEDULE,
-          historyRowsPerWindow: 32,
-        }),
-        async () => {
-          await decide(
-            ctx.db,
-            ctx.actor,
-            history.rows.slice(0, -1).map((row) => ({
-              channel: "assignment",
-              kind: "set",
-              subject: `bank:${row.id}`,
-              field: "kind",
-              value: "purchase",
-            })),
-          );
-          const [prior] = await getDb(ctx.db)
-            .select()
-            .from(sourceTransactionRecord)
-            .where(
-              eq(sourceTransactionRecord.occurrenceId, history.rows.at(-1)!.id),
-            );
-          const question = JSON.stringify({
-            descriptor: prior!.rawDescription,
-            merchant: prior!.merchant,
-            category: prior!.sourceCategory,
-            date: prior!.statementDate,
-            amount: Number(-prior!.providerAmount) / 100,
-            status: prior!.providerStatus,
-            accountKind: "credit_card",
-          });
-          for (const [kind, feature, choice] of [
-            [
-              statementAsks.statementKindAsk,
-              STATEMENT_TRANSACTION_KIND_FEATURE,
-              "purchase",
-            ],
-            [
-              statementAsks.counterpartyAsk,
-              STATEMENT_COUNTERPARTY_FEATURE,
-              "business",
-            ],
-          ] as const) {
-            const request = statementAsks.choiceRequest(feature, question);
-            const choices: readonly string[] = feature.choices;
-            await getDb(ctx.db)
-              .insert(answer)
-              .values({
-                inputHash: await inputHashOf(askEnvelope(kind, request)),
-                feature: kind.feature,
-                producer: kind.producer,
-                promptVersion: kind.promptVersion,
-                output: {
-                  value: {
-                    selectedIndex: choices.indexOf(choice),
-                    confidence: "high",
-                  },
-                  model: "synthetic",
-                },
-              });
-          }
-          const preview = await acceptStatementHistory(ctx.db, ctx.actor, {
-            accounts: "all",
-            preview: true,
-          });
-          expect(
-            preview.preview?.accounts[history.setup.account.output.id],
-          ).toMatchObject({ wouldAccept: 32, newBookings: 32 });
-          expect(
-            await getDb(ctx.db)
-              .select()
-              .from(kernelPass)
-              .where(eq(kernelPass.name, CLASSIFY_HISTORY)),
-          ).toHaveLength(0);
-          const lastPreview = await acceptStatementHistory(ctx.db, ctx.actor, {
-            accounts: "all",
-            preview: true,
-            previewAfter: preview.preview!.nextAfter!,
-          });
-          expect(
-            lastPreview.preview?.accounts[history.setup.account.output.id],
-          ).toMatchObject({ wouldAccept: 1, newBookings: 1 });
-          expect(lastPreview.preview?.nextAfter).toBeNull();
-          await decide(ctx.db, ctx.actor, [
-            {
-              channel: "assignment",
-              kind: "set",
-              subject: `bank:${failed.id}`,
-              field: "rawDescription",
-              value: "Synthetic rejected value",
-            },
-          ]);
-          await getDb(ctx.db).execute(
-            sql`ALTER TABLE "FinancialTransaction" ADD CONSTRAINT synthetic_history_row CHECK ("rawDescription" <> 'Synthetic rejected value')`,
-          );
-          const first = await history.accept();
-          expect(first.accepted).toBe(32);
-          await reconcileNow(
-            ctx.db,
-            history.rows
-              .filter((row) => row.shortcode <= preview.preview!.nextAfter!)
-              .map((row) => ({ kind: "bankEvent", key: row.id })),
-          );
-          expect((await ledgerRows()).transactions).toHaveLength(0);
-          while (await history.page()) {
-            /* Run until the pace parks the selection. */
-          }
-          expect((await ledgerRows()).transactions).toHaveLength(31);
-          const work = await readBackgroundWork(ctx.db, ctx.actor, {});
-          expect(work.groups).toContainEqual(
-            expect.objectContaining({
-              reason: expect.stringContaining("synthetic_history_row"),
-              samples: [
-                expect.objectContaining({
-                  record: { entity: "sourceOccurrence", id: failed.shortcode },
-                }),
-              ],
-            }),
-          );
-          expect(
-            await acceptStatementHistory(ctx.db, ctx.actor, {
-              continuation: first.continuation!,
-            }),
-          ).toMatchObject({ accepted: 33, continuation: null });
-          const [pass] = await getDb(ctx.db)
-            .select()
-            .from(kernelPass)
-            .where(eq(kernelPass.name, CLASSIFY_HISTORY));
-          expect(pass?.doneAt).toBeNull();
-          vi.stubGlobal(Symbol.for("cubby.kernel.work-window"), () => ({
-            occurrence: "next-window",
-            start: new Date("2000-01-01"),
-            end: new Date("2100-01-01"),
-            admitUntil: new Date("2100-01-01"),
-            opens: [],
-          }));
-          await getDb(ctx.db).execute(
-            sql`UPDATE "Pass" SET "availableAt"=now() WHERE name=${CLASSIFY_HISTORY}`,
-          );
-          while (await history.page()) {
-            /* Resume the same cursor. */
-          }
-          expect((await ledgerRows()).transactions).toHaveLength(32);
-          expect(call).not.toHaveBeenCalled();
-          expect(
-            await getDb(ctx.db)
-              .select()
-              .from(kernelPass)
-              .where(eq(kernelPass.name, CLASSIFY_HISTORY)),
-          ).toEqual([
-            expect.objectContaining({
-              key: pass!.key,
-              cursor: expect.objectContaining({
-                failed: {
-                  [failed.id]: expect.stringContaining("synthetic_history_row"),
-                },
-              }),
-              doneAt: expect.any(Date),
-            }),
-          ]);
-          await getDb(ctx.db).execute(
-            sql`ALTER TABLE "FinancialTransaction" DROP CONSTRAINT synthetic_history_row`,
-          );
-          const retry = await history.accept();
-          while (await history.page()) {
-            /* finish the retry selection */
-          }
-          expect(
-            await acceptStatementHistory(ctx.db, ctx.actor, {
-              continuation: retry.continuation!,
-            }),
-          ).toMatchObject({ accepted: 1, alreadyBooked: 32 });
-          expect((await ledgerRows()).transactions).toHaveLength(33);
-        },
+      await decide(
+        ctx.db,
+        ctx.actor,
+        history.rows.slice(0, -1).map((row) => ({
+          channel: "assignment",
+          kind: "set",
+          subject: `bank:${row.id}`,
+          field: "kind",
+          value: "purchase",
+        })),
       );
+      const [prior] = await getDb(ctx.db)
+        .select()
+        .from(sourceTransactionRecord)
+        .where(
+          eq(sourceTransactionRecord.occurrenceId, history.rows.at(-1)!.id),
+        );
+      const question = JSON.stringify({
+        descriptor: prior!.rawDescription,
+        merchant: prior!.merchant,
+        category: prior!.sourceCategory,
+        date: prior!.statementDate,
+        amount: Number(-prior!.providerAmount) / 100,
+        status: prior!.providerStatus,
+        accountKind: "credit_card",
+      });
+      for (const [kind, feature, choice] of [
+        [
+          statementAsks.statementKindAsk,
+          STATEMENT_TRANSACTION_KIND_FEATURE,
+          "purchase",
+        ],
+        [
+          statementAsks.counterpartyAsk,
+          STATEMENT_COUNTERPARTY_FEATURE,
+          "business",
+        ],
+      ] as const) {
+        const request = statementAsks.choiceRequest(feature, question);
+        const choices: readonly string[] = feature.choices;
+        await getDb(ctx.db)
+          .insert(answer)
+          .values({
+            inputHash: await inputHashOf(askEnvelope(kind, request)),
+            feature: kind.feature,
+            producer: kind.producer,
+            promptVersion: kind.promptVersion,
+            output: {
+              value: {
+                selectedIndex: choices.indexOf(choice),
+                confidence: "high",
+              },
+              model: "synthetic",
+            },
+          });
+      }
+      const preview = await acceptStatementHistory(ctx.db, ctx.actor, {
+        accounts: "all",
+        preview: true,
+      });
+      expect(
+        preview.preview?.accounts[history.setup.account.output.id],
+      ).toMatchObject({ wouldAccept: 32, newBookings: 32 });
+      expect(
+        await getDb(ctx.db)
+          .select()
+          .from(kernelPass)
+          .where(eq(kernelPass.name, CLASSIFY_HISTORY)),
+      ).toHaveLength(0);
+      const lastPreview = await acceptStatementHistory(ctx.db, ctx.actor, {
+        accounts: "all",
+        preview: true,
+        previewAfter: preview.preview!.nextAfter!,
+      });
+      expect(
+        lastPreview.preview?.accounts[history.setup.account.output.id],
+      ).toMatchObject({ wouldAccept: 1, newBookings: 1 });
+      expect(lastPreview.preview?.nextAfter).toBeNull();
+      await decide(ctx.db, ctx.actor, [
+        {
+          channel: "assignment",
+          kind: "set",
+          subject: `bank:${failed.id}`,
+          field: "rawDescription",
+          value: "Synthetic rejected value",
+        },
+      ]);
+      await getDb(ctx.db).execute(
+        sql`ALTER TABLE "FinancialTransaction" ADD CONSTRAINT synthetic_history_row CHECK ("rawDescription" <> 'Synthetic rejected value')`,
+      );
+      const first = await history.accept();
+      expect(first.accepted).toBe(32);
+      await getDb(ctx.db).execute(sql`UPDATE "Pass" SET cursor = cursor ||
+            jsonb_build_object('day', ${householdLocalDate()}::text, 'used', ${HISTORY_ROWS_PER_DAY - 32}::int)
+            WHERE name=${CLASSIFY_HISTORY}`);
+      await reconcileNow(
+        ctx.db,
+        history.rows
+          .filter((row) => row.shortcode <= preview.preview!.nextAfter!)
+          .map((row) => ({ kind: "bankEvent", key: row.id })),
+      );
+      expect((await ledgerRows()).transactions).toHaveLength(0);
+      while (await history.page()) {
+        /* Run until the pace parks the selection. */
+      }
+      expect((await ledgerRows()).transactions).toHaveLength(31);
+      const work = await readBackgroundWork(ctx.db, ctx.actor, {});
+      expect(work.groups).toContainEqual(
+        expect.objectContaining({
+          reason: expect.stringContaining("synthetic_history_row"),
+          samples: [
+            expect.objectContaining({
+              record: { entity: "sourceOccurrence", id: failed.shortcode },
+            }),
+          ],
+        }),
+      );
+      expect(
+        await acceptStatementHistory(ctx.db, ctx.actor, {
+          continuation: first.continuation!,
+        }),
+      ).toMatchObject({ accepted: 33, continuation: null });
+      const [pass] = await getDb(ctx.db)
+        .select()
+        .from(kernelPass)
+        .where(eq(kernelPass.name, CLASSIFY_HISTORY));
+      expect(pass?.doneAt).toBeNull();
+      await getDb(ctx.db).execute(
+        sql`UPDATE "Pass" SET "availableAt"=now(), cursor=cursor || '{"day":null,"used":0}'::jsonb WHERE name=${CLASSIFY_HISTORY}`,
+      );
+      while (await history.page()) {
+        /* Resume the same cursor. */
+      }
+      expect((await ledgerRows()).transactions).toHaveLength(32);
+      expect(call).not.toHaveBeenCalled();
+      expect(
+        await getDb(ctx.db)
+          .select()
+          .from(kernelPass)
+          .where(eq(kernelPass.name, CLASSIFY_HISTORY)),
+      ).toEqual([
+        expect.objectContaining({
+          key: pass!.key,
+          cursor: expect.objectContaining({
+            failed: {
+              [failed.id]: expect.stringContaining("synthetic_history_row"),
+            },
+          }),
+          doneAt: expect.any(Date),
+        }),
+      ]);
+      await getDb(ctx.db).execute(
+        sql`ALTER TABLE "FinancialTransaction" DROP CONSTRAINT synthetic_history_row`,
+      );
+      const retry = await history.accept();
+      while (await history.page()) {
+        /* finish the retry selection */
+      }
+      expect(
+        await acceptStatementHistory(ctx.db, ctx.actor, {
+          continuation: retry.continuation!,
+        }),
+      ).toMatchObject({ accepted: 1, alreadyBooked: 32 });
+      expect((await ledgerRows()).transactions).toHaveLength(33);
     } finally {
       vi.unstubAllGlobals();
       call.mockRestore();
@@ -1188,7 +1174,7 @@ describe("statement spending review and re-import", () => {
     }
     expect((await ledgerRows()).transactions).toHaveLength(6);
   });
-  it("admits merchant identity and support only with funding and an open window after history booking", async () => {
+  it("admits merchant identity and support only with funding and an admitted row after history booking", async () => {
     const history = await retainedHistory("follow-on");
     const twin = await createRepoIdentity(ctx, "financialTransaction", {
       accountId: history.setup.account.output.id,
@@ -1264,7 +1250,10 @@ describe("statement spending review and re-import", () => {
         sql`UPDATE "Pass" SET "availableAt"=now() WHERE name=${CLASSIFY_HISTORY}`,
       );
       await history.page();
-      vi.stubGlobal(Symbol.for("cubby.kernel.work-window"), () => null);
+      vi.stubGlobal(
+        Symbol.for("cubby.test.admission-clock-offset"),
+        Date.parse("2026-01-15T10:00:00Z") - Date.now(),
+      );
       await reconcileNow(ctx.db, [{ kind: "purchaseEvent", key: charge!.id }]);
       expect(merchant).toHaveBeenCalledOnce();
       expect(support).not.toHaveBeenCalled();
@@ -1282,7 +1271,7 @@ describe("statement spending review and re-import", () => {
       await getDb(ctx.db).execute(
         sql`UPDATE "Pass" SET "availableAt"=now() WHERE name=${CLASSIFY_HISTORY}`,
       );
-      expect(await history.page()).toBe(false);
+      expect(await history.page()).toBe(true);
       vi.unstubAllGlobals();
       await history.page();
       expect(support).toHaveBeenCalledOnce();
@@ -1296,12 +1285,15 @@ describe("statement spending review and re-import", () => {
       support.mockRestore();
     }
   });
-  it("files the two immediate Asks for a single member acceptance outside a routine window", async () => {
+  it("files the two immediate Asks for a single member acceptance during quiet hours", async () => {
     const history = await retainedHistory("single-member");
     const [observation] = await getDb(ctx.db)
       .select()
       .from(sourceTransactionRecord);
-    vi.stubGlobal(Symbol.for("cubby.kernel.work-window"), () => null);
+    vi.stubGlobal(
+      Symbol.for("cubby.test.admission-clock-offset"),
+      Date.parse("2026-01-15T10:00:00Z") - Date.now(),
+    );
     try {
       const result = await decideStatement(
         ctx.db,

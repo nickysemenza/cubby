@@ -15,6 +15,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
+import { quietHoursEnd } from "~/lib/household-date";
 import { analysisImageUrl, transformWidth } from "~/lib/image-url";
 import { formatCurrency } from "~/lib/number-format";
 import { getApnsCredentials } from "~/server/cf-env";
@@ -57,6 +58,7 @@ type PushPorts = {
   expectedRegistration?: string;
 };
 const claimRow = z.object({
+  ageMs: z.number(),
   id: z.uuid(),
   deviceId: z.uuid().transform((id) => parseEntityId("device", id)),
   auditId: z.uuid(),
@@ -65,7 +67,7 @@ const claimRow = z.object({
 });
 
 /** Session and current owner must still match the login which registered the credential. */
-export async function livePushDevice(db: Database, id: DeviceId) {
+async function livePushDevice(db: Database, id: DeviceId) {
   const [row] = await getDb(db)
     .select()
     .from(device)
@@ -292,7 +294,8 @@ export async function dispatchBackgroundAlerts(
         FROM candidate c WHERE a."deviceId" = c.id AND a."acceptedAt" IS NULL
           AND ((a."batchId" = (SELECT "batchId" FROM first_batch)) OR ((SELECT "batchId" FROM first_batch) IS NULL AND a."batchId" IS NULL AND a."createdAt" <= (SELECT cutoff FROM first_batch)))
           AND NOT EXISTS (SELECT 1 FROM "DeviceAlertDelivery" busy WHERE busy."deviceId" = c.id AND busy."claimToken" IS NOT NULL AND busy."availableAt" > now() AND busy."acceptedAt" IS NULL)
-        RETURNING a.id, a."deviceId", a."auditId", a."batchId", a.registration`);
+        RETURNING a.id, a."deviceId", a."auditId", a."batchId", a.registration,
+          (1000 * extract(epoch from now() - a."createdAt"))::float8 AS "ageMs"`);
       return z.array(claimRow).parse(result.rows);
     });
     const first = claimed[0];
@@ -328,7 +331,13 @@ export async function dispatchBackgroundAlerts(
       .set({
         claimToken: null,
         lastError: outcome.error,
-        availableAt: new Date(Date.now() + 60_000),
+        availableAt:
+          (first.ageMs >= 10 * 60_000 ? quietHoursEnd() : null) ??
+          new Date(
+            Date.now() +
+              Math.min(10 * 60_000, Math.max(60_000, first.ageMs)) *
+                (0.75 + Math.random() / 2),
+          ),
         ...(outcome.accepted ? { acceptedAt: new Date() } : {}),
       })
       .where(

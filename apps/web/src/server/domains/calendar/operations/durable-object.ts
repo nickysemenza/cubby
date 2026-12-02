@@ -2,6 +2,7 @@ import type { DurableObjectState } from "@cloudflare/workers-types";
 import { userId, type UserId } from "@cubby/schemas/identifiers";
 import { sha256Hex } from "@cubby/shared/sha256";
 
+import { quietHoursEnd } from "~/lib/household-date";
 import { httpRouteTemplate } from "~/lib/http-route-template";
 import { runWithExecutionCtx, withCfEnv } from "~/server/cf-env";
 import { recordDatabaseWrite } from "~/server/db/freshness/client";
@@ -206,6 +207,16 @@ export class CalendarFeedDurableObject
         const meta = this.store.meta();
         // A cold-started alarm may have re-armed itself during construction.
         if (!meta.origin || !meta.dirtyReason) return;
+        const morning = quietHoursEnd();
+        if (
+          morning &&
+          !meta.refreshFailedAt &&
+          !this.store.uncertainWrites().length &&
+          !(await this.ctx.storage.get("publicationInProgress"))
+        ) {
+          await this.ctx.storage.setAlarm(morning);
+          return;
+        }
         try {
           await this.refreshNow(meta.dirtyReason ?? "reconcile", meta.origin);
         } catch (error) {
@@ -236,7 +247,10 @@ export class CalendarFeedDurableObject
   }
   private async refresh(origin: string, reason: string) {
     try {
-      return await this.publishProjection(origin, reason);
+      await this.ctx.storage.put("publicationInProgress", true);
+      const result = await this.publishProjection(origin, reason);
+      await this.ctx.storage.delete("publicationInProgress");
+      return result;
     } catch (error) {
       this.store.refreshFailed();
       throw error;

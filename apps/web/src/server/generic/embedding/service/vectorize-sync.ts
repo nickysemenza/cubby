@@ -33,8 +33,8 @@ export async function syncVectorize(
     return {
       cursor: raw,
       done: false,
-      availableAt: new Date(Date.now() + 3600000),
-      waitCause: "provider_capacity",
+      availableAt: null,
+      waitCause: "configuration",
     };
   if (cursor) {
     const doc = await loadVectorDocument(db, cursor);
@@ -100,8 +100,8 @@ export async function syncVectorize(
           return {
             cursor: raw,
             done: false,
-            availableAt: new Date(Date.now() + 3600000),
-            waitCause: "provider_capacity",
+            availableAt: null,
+            waitCause: "configuration",
           };
       }
       const values = await withAsk(
@@ -149,8 +149,8 @@ export async function syncVectorize(
           return {
             cursor: raw,
             done: false,
-            availableAt: new Date(Date.now() + 5000),
-            waitCause: "provider_capacity",
+            availableAt: null,
+            waitCause: "configuration",
           };
         await claim.fenced((tx) => selectVisibleVector(tx, doc, artifact.id));
       }

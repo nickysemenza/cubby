@@ -597,23 +597,6 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
     readBackgroundWork(context.db, context.actorContext, input),
   runNow: (context, input) =>
     runBackgroundWorkNow(context.db, context.actorContext, input.itemId),
-  workSchedule: async () =>
-    (await import("~/server/kernel/work-schedule")).readWorkSchedule(),
-  updateWorkSchedule: async (context, input) => {
-    if (context.actorContext.runId || !(await context.currentParty()))
-      throw createAppError(
-        "HOUSEHOLD_MEMBER_REQUIRED",
-        "A household member must edit the work schedule.",
-      );
-    return (await import("~/server/kernel/work-schedule")).editWorkSchedule(
-      input,
-    );
-  },
-  openWorkWindow: async (context, input) =>
-    (await import("~/server/kernel/work-schedule")).openWorkWindowNow(
-      context,
-      input,
-    ),
   needsYou: async (context, input) => {
     const kernel = await import("~/server/kernel/api");
     const memberPartyId = (await context.currentParty())?.id ?? null;

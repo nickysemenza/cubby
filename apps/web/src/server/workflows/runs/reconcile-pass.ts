@@ -35,9 +35,6 @@ import { announceMailDiscoveryVacancy } from "./lifecycle";
 
 const RUNS_RECONCILE_PASS = "runs.reconcile";
 
-const ACTIVE_RECHECK_MS = 15 * 60_000;
-const IDLE_RECHECK_MS = 60 * 60_000;
-
 const storedCauses = z.object({
   causes: z.array(
     z.object({
@@ -142,32 +139,17 @@ export async function reconcileRunPasses(
   return changed;
 }
 
-async function executedRunsActive(db: Database) {
-  const result = await repositoryQueries(db).execute<{ active: boolean }>(sql`
-    SELECT EXISTS (SELECT 1 FROM "Pass" p WHERE p.name = ${RUN_EXECUTE_PASS}
-      AND p."doneAt" IS NULL AND p."cancelledAt" IS NULL) AS active`);
-  return result.rows[0]?.active ?? false;
-}
-
 export const runsReconcilePass = definePass({
   name: RUNS_RECONCILE_PASS,
-  window: "routine",
   async run(db, cursor) {
     await reconcileRunPasses(db);
-    const wait = (await executedRunsActive(db))
-      ? ACTIVE_RECHECK_MS
-      : IDLE_RECHECK_MS;
-    return {
-      cursor,
-      done: false,
-      availableAt: new Date(Date.now() + wait),
-    };
+    return { cursor, done: true };
   },
 });
 
 /**
  * Bring the reconciler forward, for a Pass about to spend its last attempt.
- * For immediate work (a member's Run) it runs outside work windows too.
+ * For immediate work (a member's Run) it runs during quiet hours.
  */
 export const scheduleRunsReconcile = (
   db: Database,

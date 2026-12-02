@@ -10,7 +10,6 @@ import type {
  * uses the same Pass claim and retains its provider-page checkpoint.
  */
 import { askState, kernelWaitCause } from "@cubby/schemas/kernel/machinery";
-import type { WorkWindow } from "@cubby/schemas/kernel/work-windows";
 import { importOperationStatusOut } from "@cubby/schemas/purchase-import";
 import {
   isExecutedRunPurpose,
@@ -19,9 +18,15 @@ import {
   type ExecutedRunPurpose,
   type RunPurpose,
 } from "@cubby/schemas/run-fields";
+import { QUIET_HOURS_END } from "@cubby/shared/client-constants";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
+import {
+  householdDateTime,
+  householdLocalDate,
+  quietHoursEnd,
+} from "~/lib/household-date";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import {
   repositoryQueries,
@@ -30,6 +35,8 @@ import {
 import {
   memberRunForPassSql,
   passFreeAt,
+  passEligibleAt,
+  passRoutineSql,
   runOwnedPassRoutineSql,
 } from "~/server/kernel/pass-timing";
 
@@ -136,7 +143,7 @@ export async function readRunPasses(
   if (!runIds.length) return new Map();
   const result = await repositoryQueries(db).execute<PassRow>(sql`
     WITH selected AS MATERIALIZED (
-      SELECT name, key, cursor, "availableAt", "waitCause", attempts, "maxAttempts",
+      SELECT name, key, cursor, "availableAt", "waitCause", ${passEligibleAt(sql`"Pass"`)} AS "eligibleAt", ${passFreeAt(sql`"Pass"`)} AS "freeAt", attempts, "maxAttempts",
         "transientFailures", "lastError", "claimDeadline", "updatedAt", "doneAt",
         "cancelledAt", "claimToken"
       FROM "Pass"
@@ -150,14 +157,14 @@ export async function readRunPasses(
       WHERE (sample->>'at')::timestamptz > now() - interval '7 days'
       GROUP BY history.name
     )
-    SELECT name, key AS "runId", cursor, ${iso("availableAt")} AS "availableAt", "waitCause",
+    SELECT name, key AS "runId", cursor, ${iso("eligibleAt")} AS "availableAt", CASE WHEN "eligibleAt" > "freeAt" THEN ${"quiet_hours"} ELSE "waitCause" END AS "waitCause",
       attempts, "maxAttempts", "transientFailures", "lastError",
       "medianPageMs",
       CASE WHEN "claimDeadline" IS NULL THEN NULL ELSE ${iso("claimDeadline")} END AS "claimDeadline",
       ${iso("updatedAt")} AS "updatedAt",
       "doneAt" IS NOT NULL AS done, "cancelledAt" IS NOT NULL AS cancelled,
       ("claimToken" IS NOT NULL AND "claimDeadline" > now()) AS working,
-      "availableAt" <= now() AS due
+      "eligibleAt" <= now() AS due
     FROM selected LEFT JOIN medians USING (name)`);
   return new Map(
     result.rows.map((row) => {
@@ -220,24 +227,30 @@ export const runPassStalled = (
   runId: SQL,
   now: Date,
   stallMs: number,
-  window: WorkWindow | null,
 ): SQL<boolean> => {
   const cutoff = new Date(now.getTime() - stallMs);
   const p = sql`p`;
-  const canStall =
-    window && window.start <= cutoff
-      ? sql`true`
-      : sql`NOT ${runOwnedPassRoutineSql(p)}`;
+  const morning = householdDateTime(
+    householdLocalDate(now),
+    QUIET_HOURS_END * 60,
+  );
+  const automaticHadTime = !quietHoursEnd(now) && cutoff >= morning;
+  const canStall = passFreeAt(p);
   return sql<boolean>`EXISTS (
     SELECT 1 FROM "Pass" p WHERE p.name = ANY(${textArrayParam(RUN_PASSES)}) AND p.key = (${runId})::text
       AND p."doneAt" IS NULL AND p."cancelledAt" IS NULL AND p.attempts < p."maxAttempts"
-      AND ${passFreeAt(p)} <= ${cutoff.toISOString()}::timestamp AND ${canStall})`;
+      AND (${automaticHadTime} OR NOT ${passRoutineSql(p)}) AND ${canStall} <= ${cutoff.toISOString()}::timestamp)`;
 };
 
 const PASS_GROUP_REASON = {
   funding: "ai_funding_window",
   provider_capacity: "provider_capacity",
-  in_flight: "provider_capacity",
+  in_flight: "dependency",
+  stopped: "stopped",
+  configuration: "configuration",
+  rendition: "rendition",
+  sweep_turn: "sweep_turn",
+  quiet_hours: "quiet_hours",
   rate_limit: "rate_limit",
   device: "device",
 } as const satisfies Record<string, RunWaitGroup["reason"]>;
@@ -271,7 +284,7 @@ export function runPassRollup(
   if (pass.state === "working")
     return { reason: "leased", group: null, perMinute: null };
   if (pass.state !== "due" && pass.state !== "waiting") return null;
-  if (!pass.availableAt)
+  if (!pass.availableAt && !pass.waitCause)
     return { reason: "paused", group: null, perMinute: null };
   const cause =
     // SAFETY: the `in` check narrows the stored cause to a declared key.
@@ -318,7 +331,7 @@ export async function readDuePassPositions(
       SELECT name, key, row_number() OVER (ORDER BY ${memberRunForPassSql(sql`"Pass"`)} DESC, "availableAt", "createdAt", name, key)::int AS position,
         count(*) OVER ()::int AS total
       FROM "Pass"
-      WHERE "doneAt" IS NULL AND "cancelledAt" IS NULL AND ${passFreeAt(sql`"Pass"`)} <= now()
+      WHERE "doneAt" IS NULL AND "cancelledAt" IS NULL AND ${passEligibleAt(sql`"Pass"`)} <= now()
         AND attempts < "maxAttempts" AND ("claimToken" IS NULL OR attempts + 1 < "maxAttempts")
     ) ranked
     WHERE ranked.name = ANY(${textArrayParam(RUN_PASSES)}) AND ranked.key = ANY(${textArrayParam(runIds)})`);

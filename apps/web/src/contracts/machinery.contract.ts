@@ -15,12 +15,6 @@ import {
   recordGapsPage,
   runWork,
 } from "@cubby/schemas/kernel/work";
-import {
-  editWorkScheduleSchema,
-  openWorkWindowInputSchema,
-  openWorkWindowResultSchema,
-  workScheduleSchema,
-} from "@cubby/schemas/kernel/work-windows";
 import { z } from "zod";
 
 import { ENTITY_ROOT_TAGS } from "~/contracts/cache-policy";
@@ -97,28 +91,6 @@ export const machineryContract = defineContract(
       input: z.strictObject({ itemId: z.string().regex(/^[0-9a-f]{32}$/) }),
       output: z.object({ started: z.boolean() }),
       invalidates: ["runOnly"],
-    }),
-    workSchedule: query({
-      exposure: "internal",
-      description: "Read the household’s routine work windows in Pacific time.",
-      input: z.strictObject({}),
-      output: workScheduleSchema,
-      cache: { tags: [] },
-    }),
-    updateWorkSchedule: mutation({
-      exposure: "internal",
-      description: "Save the household’s routine work windows in Pacific time.",
-      input: editWorkScheduleSchema,
-      output: workScheduleSchema,
-      invalidates: [],
-    }),
-    openWorkWindow: mutation({
-      exposure: "capability",
-      description:
-        "Open one bounded routine work window now (at most 40 minutes, `mail.new` by default) for this household, without changing the daily schedule. Refused for an agent inside a Run; reports `opened: false` when a window already admits routine work.",
-      input: openWorkWindowInputSchema,
-      output: openWorkWindowResultSchema,
-      invalidates: [],
     }),
     needsYou: query({
       exposure: "capability",

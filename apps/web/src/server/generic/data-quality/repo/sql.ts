@@ -13,15 +13,11 @@ import {
   type ScoredEntity,
 } from "@cubby/schemas/data-quality";
 import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
-import { getTableName, type SQL, sql } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
+import { type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { sqlEnumConstant } from "~/server/db/sql-enum";
-import {
-  liveQualityRow,
-  type ScoredTable,
-} from "~/server/generic/data-quality/repo/registry";
+import type { ScoredTable } from "~/server/generic/data-quality/repo/registry";
 
 import { storedEntryFor } from "./entry";
 import { storedCheckStateSql, storedGapCountSql } from "./stored-sql";
@@ -141,14 +137,7 @@ export const statusCondition = (
   t: ScoredTable = storedEntryFor(entity).table,
 ): SQL => group(sql`${statusSql(entity, t)} = ${status}`);
 
-/** The alias a related row is evaluated under inside a roll-up subquery. */
-const RELATED_ALIAS = "dq_r";
-
-/**
- * A related entity's gap, rolled up: exists a live related row linked to `t`
- * that has the gap. The related table is aliased so its own bindings render
- * against `"dq_r"` — the same SQL the related entity's list filter uses.
- */
+/** Test the same live relationship used by hydration against published gaps. */
 export const relatedGapCondition = (
   entity: ScoredEntity,
   check: DataCheck,
@@ -156,20 +145,13 @@ export const relatedGapCondition = (
 ): SQL => {
   const target = dataCheckEntity[check];
   const link = storedEntryFor(entity).related?.[target];
-  if (!link)
-    throw new Error(`${entity} does not roll up ${target} data quality.`);
-  const targetTable = storedEntryFor(target).table;
-  const aliased: unknown = alias(targetTable, RELATED_ALIAS);
-  // SAFETY: alias preserves the scored table's id, shortcode, and tombstone columns.
-  const related = aliased as ScoredTable;
-  // A raw `${related}` renders only the alias; the FROM needs both names.
-  const from = sql.raw(`"${getTableName(targetTable)}" "${RELATED_ALIAS}"`);
+  if (!link || link.detailOnly)
+    throw new Error(`${entity} does not roll up ${target} list quality.`);
   return group(sql`EXISTS (
-  SELECT 1 FROM ${from}
-  WHERE ${liveQualityRow(related)}
-    AND ${link(t, sql`${related.id}`)}
-    AND ${gapCondition(target, check, related)}
-)`);
+    SELECT 1 FROM (${link.pairs((ownerId) => sql`${ownerId} = ${t.id}`)}) pairs
+    JOIN "QualitySnapshot" dq ON dq."entityId" = pairs."relatedId" AND dq.kind = ${target}
+    WHERE dq.checks->>${check} = ${state("gap")}
+  )`);
 };
 
 /** Own checks first, then each related entity's, matching the filter options. */

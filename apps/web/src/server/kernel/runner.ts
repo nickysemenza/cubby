@@ -3,7 +3,7 @@ import { systemActor } from "@cubby/schemas/context";
 /**
  * The kernel runner (ADR 0029 section 7): drains dirty scopes in batches,
  * kinds taking turns in claim order; runs queued asks; runs due passes; and
- * expires lapsed ask claims. Queue permits and work window openings wake it.
+ * expires lapsed ask claims. Queue permits and daytime checks wake it.
  * A delivery offers the earliest eligible deadline for each work class.
  */
 import { kernelLane } from "@cubby/schemas/kernel/machinery";

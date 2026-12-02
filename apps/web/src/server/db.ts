@@ -82,6 +82,7 @@ const createPoolRuntime = (
     new pg.Pool({
       connectionString,
       max,
+      ...(max === 1 && { connectionTimeoutMillis: 3_000 }),
       ...(idleTimeoutMillis !== undefined && { idleTimeoutMillis }),
       Client: createDatabaseClientConstructor(role, nextClientOrdinal),
     }),
@@ -128,8 +129,10 @@ export const withRequestDb = async (
   }
   if (response.status === 101) return response;
   const finished = Promise.withResolvers<void>();
-  if (!afterExecutionTasks(finished.promise, () => closeScope(holder)))
+  if (!afterExecutionTasks(finished.promise, () => closeScope(holder))) {
+    await closeScope(holder);
     return response;
+  }
   return observeResponseBody(response, () => finished.resolve());
 };
 
@@ -202,9 +205,9 @@ const strongDatabase = createDatabase(() => runtimeResolver.resolve("strong"));
 export const db = strongDatabase;
 
 /** Explicitly approved briefly stale reads use the request's stale binding. */
-export const boundedStaleDb = isCFWorkers
-  ? createDatabase(() => runtimeResolver.resolve("bounded-stale"))
-  : strongDatabase;
+export const boundedStaleDb = createDatabase(() =>
+  runtimeResolver.resolve("bounded-stale"),
+);
 
 /**
  * Better Auth needs Drizzle's query-builder methods at configuration time.

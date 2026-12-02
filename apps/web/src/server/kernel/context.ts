@@ -27,8 +27,7 @@ export const withPassPage = <T>(
   routine: boolean,
   failures: number,
   work: () => Promise<T>,
-) =>
-  passPage.run({ routine, failures }, () => withScopeWorkClass(routine, work));
+) => passPage.run({ routine, failures }, () => withScopeWorkClass(false, work));
 export const routineGate = () =>
   isRoutineScopeWork() || passPage.getStore()?.routine === true;
 export const passPageLimit = (limit: number) =>

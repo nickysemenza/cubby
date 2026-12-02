@@ -90,7 +90,6 @@ export {
   rethrowPassPageControl,
   runClaimedPages,
   withPassPageTransaction,
-  openWorkWindowOnce,
   type PassPageTransaction,
 } from "./pass";
 export type { DecisionWriters, StoredDecision } from "./decide";

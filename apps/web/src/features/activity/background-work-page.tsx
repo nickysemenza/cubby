@@ -1,8 +1,7 @@
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import type { BackgroundWork } from "@cubby/schemas/kernel/background-work";
-import { editWorkScheduleSchema } from "@cubby/schemas/kernel/work-windows";
 import { countLabel } from "@cubby/shared/pluralize";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 
@@ -15,11 +14,9 @@ import {
   type StaticTableColumn,
 } from "~/ui/data-table/static-table";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { NumberInput } from "~/ui/forms/number-input";
 import { useDisplayNow } from "~/ui/hooks/use-display-now";
 import { Section } from "~/ui/layout/section";
 import { Button } from "~/ui/primitives/button";
-import { Input } from "~/ui/primitives/input";
 
 import {
   BackgroundWorkSummary,
@@ -185,7 +182,7 @@ function GroupItems({
               {at(item.eligibleAt)}
             </>
           ) : (
-            "No scheduled opportunity"
+            "No time set"
           )
         ) : null,
     },
@@ -216,7 +213,7 @@ function GroupItems({
         <p className="mb-1 text-sm text-muted-foreground">
           {baseline.nextEligibleAt
             ? `Earliest opportunity ${at(baseline.nextEligibleAt)}`
-            : "No scheduled opportunity"}
+            : "No time set"}
         </p>
       ) : null}
       <StaticTable
@@ -261,234 +258,6 @@ function GroupItems({
         </div>
       ) : null}
     </div>
-  );
-}
-
-function ScheduleEditor({
-  schedule,
-  onSaved,
-  onReload,
-}: {
-  schedule: BackgroundWork["schedule"];
-  onSaved: () => void;
-  onReload: () => void;
-}) {
-  const queryClient = useQueryClient();
-  const [draftVersion, setDraftVersion] = useState(schedule.version);
-  const staleDraft = draftVersion !== schedule.version;
-  const [windows, setWindows] = useState(
-    schedule.windows.map((window) => ({
-      ...window,
-      editorId: crypto.randomUUID(),
-    })),
-  );
-  const [validationError, setValidationError] = useState<Error | null>(null);
-  const save = useMutation(
-    machinery.updateWorkSchedule.mutationOptions({
-      onError: onReload,
-      onSuccess: (saved) => {
-        queryClient.setQueryData(machinery.workSchedule.queryKey({}), saved);
-        onSaved();
-      },
-    }),
-  );
-  return (
-    <form
-      className="mt-3 flex flex-col gap-3"
-      onSubmit={(event) => {
-        event.preventDefault();
-        const parsed = editWorkScheduleSchema.safeParse({
-          expectedVersion: draftVersion,
-          windows: windows.map(({ editorId: _editorId, ...window }) => window),
-        });
-        setValidationError(parsed.success ? null : parsed.error);
-        if (parsed.success && !staleDraft) save.mutate(parsed.data);
-      }}
-    >
-      <p className="text-sm text-muted-foreground">
-        Daily windows use Pacific time, including daylight saving time. Daily
-        maintenance includes scheduled upkeep and backfill.
-      </p>
-      {windows.map((window, index) => (
-        <div key={window.editorId} className="flex flex-wrap items-end gap-3">
-          <label
-            htmlFor={`window-time-${window.editorId}`}
-            className="flex flex-col gap-1"
-          >
-            Start time
-            <Input
-              id={`window-time-${window.editorId}`}
-              type="time"
-              required
-              value={`${String(window.startHour).padStart(2, "0")}:${String(window.startMinute).padStart(2, "0")}`}
-              onChange={(event) => {
-                const [startHour, startMinute] = event.target.value
-                  .split(":")
-                  .map(Number);
-                if (startHour !== undefined && startMinute !== undefined)
-                  setWindows(
-                    windows.map((entry, position) =>
-                      position === index
-                        ? { ...entry, startHour, startMinute }
-                        : entry,
-                    ),
-                  );
-              }}
-            />
-          </label>
-          <label
-            htmlFor={`window-duration-${window.editorId}`}
-            className="flex w-28 flex-col gap-1"
-          >
-            Minutes
-            <NumberInput
-              id={`window-duration-${window.editorId}`}
-              min={2}
-              max={1440}
-              step={1}
-              inputMode="numeric"
-              required
-              value={window.durationMinutes}
-              onValueChange={(value) =>
-                setWindows(
-                  windows.map((entry, position) =>
-                    position === index
-                      ? {
-                          ...entry,
-                          durationMinutes: value ?? Number.NaN,
-                        }
-                      : entry,
-                  ),
-                )
-              }
-            />
-          </label>
-          <label className="flex min-h-11 items-center gap-2">
-            <input
-              type="checkbox"
-              checked={window.opens.includes("maintenance.daily")}
-              onChange={(event) =>
-                setWindows(
-                  windows.map((entry, position) =>
-                    position === index
-                      ? {
-                          ...entry,
-                          opens: event.target.checked
-                            ? [...entry.opens, "maintenance.daily"]
-                            : entry.opens.filter(
-                                (value) => value !== "maintenance.daily",
-                              ),
-                        }
-                      : entry,
-                  ),
-                )
-              }
-            />
-            Daily maintenance
-          </label>
-          <label className="flex min-h-11 items-center gap-2">
-            <input
-              type="checkbox"
-              checked={window.opens.includes("mail.new")}
-              onChange={(event) =>
-                setWindows(
-                  windows.map((entry, position) =>
-                    position === index
-                      ? {
-                          ...entry,
-                          opens: event.target.checked
-                            ? [...entry.opens, "mail.new"]
-                            : entry.opens.filter(
-                                (value) => value !== "mail.new",
-                              ),
-                        }
-                      : entry,
-                  ),
-                )
-              }
-            />
-            Check new mail
-          </label>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            disabled={windows.length === 1}
-            onClick={() =>
-              setWindows(windows.filter((_, position) => position !== index))
-            }
-          >
-            Remove window
-          </Button>
-        </div>
-      ))}
-      <div>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={windows.length >= 48}
-          onClick={() =>
-            setWindows([
-              ...windows,
-              {
-                editorId: crypto.randomUUID(),
-                startHour: 12,
-                startMinute: 0,
-                durationMinutes: 30,
-                opens: ["mail.new"],
-              },
-            ])
-          }
-        >
-          Add window
-        </Button>
-      </div>
-      {validationError ? (
-        <ErrorDisplay title="schedule" error={validationError} live="alert" />
-      ) : null}
-      {save.isError ? (
-        <ErrorDisplay
-          title="saving schedule"
-          error={save.error}
-          live="alert"
-          onRetry={onReload}
-        />
-      ) : null}
-      {staleDraft ? (
-        <div className="flex flex-wrap items-center gap-3">
-          <output>
-            <span>
-              Another member saved a newer schedule. Your draft is preserved.
-              Load the saved settings before editing again.
-            </span>
-          </output>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              setWindows(
-                schedule.windows.map((window) => ({
-                  ...window,
-                  editorId: crypto.randomUUID(),
-                })),
-              );
-              setDraftVersion(schedule.version);
-              setValidationError(null);
-              save.reset();
-            }}
-          >
-            Load saved settings
-          </Button>
-        </div>
-      ) : null}
-      <div>
-        <Button type="submit" size="sm" disabled={save.isPending || staleDraft}>
-          {save.isPending ? "Saving…" : "Save schedule"}
-        </Button>
-      </div>
-    </form>
   );
 }
 
@@ -555,7 +324,6 @@ function GroupTargets({
 export function BackgroundWorkPage() {
   const [filter, setFilter] = useState<BackgroundWorkFilter | null>(null);
   const [expandedGroups, setExpandedGroups] = useState<string[]>([]);
-  const [editingSchedule, setEditingSchedule] = useState(false);
   const query = useQuery({
     ...machinery.backgroundWork.queryOptions({ limit: PAGE_SIZE }),
     staleTime: Infinity,
@@ -582,10 +350,6 @@ export function BackgroundWorkPage() {
   const groups =
     data?.groups.filter((group) => workGroupMatchesFilter(group, filter)) ?? [];
   const matchingCount = groups.reduce((count, group) => count + group.count, 0);
-  const nextMinutes =
-    data?.nextRelevantAt && now
-      ? Math.max(0, Math.ceil((Date.parse(data.nextRelevantAt) - now) / 60_000))
-      : null;
   const age =
     data && now
       ? Math.max(0, Math.floor((now - Date.parse(data.observedAt)) / 60_000))
@@ -698,58 +462,10 @@ export function BackgroundWorkPage() {
         ) : null}
         {data ? (
           <>
-            <Section headingAs="h2" title="Schedule">
-              <div className="flex flex-wrap items-center gap-x-6 gap-y-1">
-                <ul className="flex flex-wrap gap-x-6 gap-y-1">
-                  {data.schedule.windows.map((window) => (
-                    <li
-                      key={`${window.startHour}:${window.startMinute}`}
-                      className="tabular-nums"
-                    >
-                      {window.startHour % 12 || 12}:
-                      {String(window.startMinute).padStart(2, "0")}{" "}
-                      {window.startHour < 12 ? "a.m." : "p.m."} Pacific ·{" "}
-                      {window.durationMinutes} minutes
-                      {window.opens.includes("maintenance.daily")
-                        ? " · Daily maintenance"
-                        : ""}
-                    </li>
-                  ))}
-                </ul>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setEditingSchedule(!editingSchedule)}
-                >
-                  {editingSchedule ? "Cancel editing" : "Edit schedule"}
-                </Button>
-              </div>
-              {editingSchedule ? (
-                <ScheduleEditor
-                  schedule={data.schedule}
-                  onReload={() => void query.refetch()}
-                  onSaved={() => {
-                    setEditingSchedule(false);
-                    void query.refetch();
-                  }}
-                />
-              ) : null}
-              <p className="font-medium">
-                {data.schedule.current
-                  ? `Window open until ${at(data.schedule.current.end)} Pacific`
-                  : `Next window ${at(data.schedule.next.start)} Pacific`}
-                {nextMinutes !== null ? (
-                  <span className="font-normal text-muted-foreground">
-                    {" · "}Next eligibility change{" "}
-                    {nextMinutes === 0
-                      ? "now"
-                      : `in ${Math.floor(nextMinutes / 60) ? `${Math.floor(nextMinutes / 60)} hr ` : ""}${nextMinutes % 60} min`}
-                  </span>
-                ) : null}
-              </p>
-              <p className="text-muted-foreground">
-                Manual work and time-sensitive deliveries run when needed.
-                Eligibility gives the earliest opportunity to start.
+            <Section headingAs="h2" title="Background work">
+              <p>
+                Automatic work starts between 7 AM and 11 PM Pacific. Started
+                work can finish at any hour.
               </p>
               <p className="text-muted-foreground">
                 Claimed means a live worker lease. This snapshot contains open

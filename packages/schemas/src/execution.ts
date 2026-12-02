@@ -187,7 +187,17 @@ function describeWorkRollup(
 }
 
 /** A failed page waits `baseMs · 2^(failures - 1)`, capped at `maxMs`. */
-const workQueueWaitReason = z.enum([...executionWaitReasons, "retry", "turn"]);
+const workQueueWaitReason = z.enum([
+  ...executionWaitReasons,
+  "retry",
+  "turn",
+  "quiet_hours",
+  "stopped",
+  "configuration",
+  "dependency",
+  "rendition",
+  "sweep_turn",
+]);
 export { runWaitingOn, type RunWaitingOn } from "./run-waiting-on";
 export type RunWaitGroup = {
   kind: string;
@@ -202,11 +212,18 @@ export type RunWaitGroup = {
   /** Due claims of the kind; null while none of the Run's is due. */
   total: number | null;
   /** The earliest `availableAt` among this Run's claims in the group. */
-  nextAt: Date;
+  nextAt: Date | null;
   errorClass: string | null;
 };
 
 const GROUP_REASON = {
+  quiet_hours: "quiet_hours",
+  stopped: "stopped",
+  configuration: "configuration",
+  dependency: "dependency",
+  rendition: "rendition",
+  sweep_turn: "sweep_turn",
+
   ai_funding_window: "funding",
   provider_capacity: "model_capacity",
   rate_limit: "rate_limit",
@@ -229,6 +246,13 @@ const COUNT_REASON: readonly [WorkWaitingOnReason, RunWaitReason][] = [
 
 /** Each wait in the stage words (ADR 0029 section 10): Waiting, Working or Stuck, then the input. */
 const RUN_WAIT_TEXT = {
+  quiet_hours: "Waiting until quiet hours end",
+  stopped: "Waiting for automatic AI to resume",
+  configuration: "Waiting for provider configuration",
+  dependency: "Waiting for an answer",
+  rendition: "Waiting for an image rendition",
+  sweep_turn: "Waiting for the preceding Sweep",
+
   funding: "Waiting for AI funding",
   model_capacity: "Waiting for model capacity",
   rate_limit: "Waiting for a provider rate limit",
@@ -303,7 +327,7 @@ export function describeRunWait(
     parts.push(`${ordinalText(wait.position)} of ${wait.total}`);
   const eta = wait.etaAt ? new Date(wait.etaAt) : null;
   const left = eta ? eta.getTime() - now.getTime() : 0;
-  if (wait.reason === "funding") {
+  if (wait.reason === "funding" || wait.reason === "quiet_hours") {
     if (eta && left > 0) parts.push(`resumes ${formatTime(eta)}`);
   } else if (wait.reason === "retry") {
     if (eta && left > 0) parts.push(`next try in ${aboutSpanText(left)}`);

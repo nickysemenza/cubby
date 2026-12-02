@@ -10,7 +10,6 @@ import type { CoordinatorModels } from "@cubby/schemas/coordinator-models";
  * anything else (apps/web/src/server/domains/purchase-import/service/README.md#trust-boundary).
  */
 import type { AgentImportRunPurpose } from "@cubby/schemas/import-run-agent";
-import type { WorkClass } from "@cubby/schemas/kernel/work-windows";
 import type {
   AgentProgressEvent,
   AgentUsageEvent,
@@ -19,6 +18,7 @@ import type {
   reconcileSettledRunInput,
   stopForReviewInput,
 } from "@cubby/schemas/purchase-agent-services";
+import type { WorkClass } from "@cubby/schemas/run-fields";
 import type { AiGatewayEnvironment } from "@cubby/shared/ai/gateway-metadata";
 import type {
   ChatGptInference,

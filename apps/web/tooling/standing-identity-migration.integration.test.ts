@@ -73,7 +73,9 @@ it("promotes agreeing account answers and preserves conflicts, money and ownersh
         .then(({ rows }) => rows);
     const before = await preserved();
     const dirty = (await client.query('SELECT * FROM "ScopeDirty"')).rows;
-    await migrateDatabase(db);
+    await migrateDatabase(db, {
+      through: "20261202004012_standing_identity_answers",
+    });
     expect(await preserved()).toEqual(before);
     expect((await client.query('SELECT * FROM "ScopeDirty"')).rows).toEqual(
       dirty,

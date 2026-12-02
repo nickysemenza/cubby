@@ -3,6 +3,7 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { defineContract, mutation, query } from "~/contracts/define";
+import { boundedStaleDb } from "~/server/db";
 import { systemPrincipal } from "~/server/http/authenticate";
 import {
   createRequestContext,
@@ -74,7 +75,7 @@ describe("implementOperationDomain", () => {
 
     expect(seen.input).toEqual({ start: "2026-08-25" });
     expect(seen.context?.signal).toBe(request.signal);
-    expect(seen.context?.db).toBe(baseContext.db);
+    expect(seen.context?.db).toBe(boundedStaleDb);
     expect(seen.context?.currentParty).toEqual(expect.any(Function));
     await expect(
       handlers.operations.range({ data: { start: 3 }, request }),

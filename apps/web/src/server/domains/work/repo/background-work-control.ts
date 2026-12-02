@@ -33,7 +33,7 @@ export function runBackgroundWorkNow(
             SELECT "scopeKind", "scopeKey" FROM "ScopeDirty"
             WHERE md5('scope:' || "scopeKind" || ':' || "scopeKey") = ${itemId} LIMIT 2
           )
-          UPDATE "ScopeDirty" d SET routine = false FROM candidate c
+          UPDATE "ScopeDirty" d SET "admittedAt" = now() FROM candidate c
           WHERE (SELECT count(*) FROM candidate) = 1 AND d."scopeKind" = c."scopeKind" AND d."scopeKey" = c."scopeKey"
             AND ${scopeCanRunNow(sql`d`, sql`now()`)}
           RETURNING 1 AS promoted`)

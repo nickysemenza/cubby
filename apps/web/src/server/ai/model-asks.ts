@@ -10,6 +10,7 @@ import {
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { nextMailCheck } from "~/lib/household-date";
 import { AiBudgetExhaustedError } from "~/server/ai/budget";
 import { decisionImageSchema } from "~/server/ai/policy/decision-choice";
 import {
@@ -138,8 +139,9 @@ export async function admitModel(
   )
     throw new (await import("~/server/kernel/work-errors")).WorkDeferredError(
       "Automatic AI work is stopped",
-      new Date(Date.now() + 60_000),
+      nextMailCheck(),
       "provider_capacity",
+      "stopped",
     );
   if (tier === "decision" || tier === "embedding") return;
   const status = await (await import("./funding")).readAiFundingStatus(db);

@@ -50,7 +50,7 @@ const workerQueueNames = {
   telemetry: identityName(workerIdentity.queues.telemetry),
 };
 const workerCronSchedules = {
-  workWindows: identityName(workerIdentity.crons.workWindows),
+  mailCheck: identityName(workerIdentity.crons.mailCheck),
 };
 
 // Existing names and lifecycle tombstones preserve stored Durable Object namespaces.
@@ -95,10 +95,10 @@ export const productionWorker = defineWorker({
   },
   domains: ["cubby.nickysemenza.com"],
   // Background delivery wakes durable Jobs; other queues own their payloads.
-  // The minute cron is the timer and the backstop for a lost wake.
+  // The hourly tick checks for an owed daytime mail check or maintenance launch.
   triggers: [
     triggers.scheduled({
-      schedule: workerCronSchedules.workWindows,
+      schedule: workerCronSchedules.mailCheck,
     }),
 
     triggers.queue({

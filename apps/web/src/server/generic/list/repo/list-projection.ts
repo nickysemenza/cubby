@@ -33,7 +33,10 @@ import {
   type EntityDisplayMedia,
   withDisplayImages,
 } from "~/server/entity-kernel/repo/entity-display-image";
-import { loadDataQualities } from "~/server/generic/data-quality/repo/hydrate";
+import {
+  loadDataQualities,
+  loadPageDataQualities,
+} from "~/server/generic/data-quality/repo/hydrate";
 import {
   loadStoredDerived,
   loadStoredFieldProjections,
@@ -77,7 +80,6 @@ type ListIdPage = {
 /** Id-only page loads started before the rows arrive; see `prefetch`. */
 export type ListPagePrefetch = {
   page: ListIdPage;
-  qualities?: ReturnType<typeof loadDataQualities>;
   media?: Promise<EntityDisplayMedia | EntityDisplayCovers>;
 };
 
@@ -563,7 +565,6 @@ export function listReadPlan<Row>(
     db: Database | DrizzleTransaction,
     ids: readonly string[],
     projection: ListProjection,
-    qualitySource: "stored" | "live" = "stored",
     scope: "list" | "detail" = "list",
     context = ListContext.empty,
     stored?: Promise<PageStoredMeta>,
@@ -596,17 +597,6 @@ export function listReadPlan<Row>(
           settled(binding.prefetch(page));
     return {
       page,
-      qualities:
-        isScored(entity) && wanted(projection, "dataQuality") && ids.length
-          ? settled(
-              loadDataQualities(
-                db,
-                entity,
-                ids.map((id) => parseEntityId(entity, id)),
-                qualitySource,
-              ),
-            )
-          : undefined,
       media:
         resolvesDisplayImages(projection) && ids.length
           ? settled(
@@ -693,7 +683,6 @@ export function listReadPlan<Row>(
           db,
           sources.map(({ identity }) => identity.id),
           projection,
-          qualitySource,
           scope,
           context,
         );
@@ -752,8 +741,16 @@ export function listReadPlan<Row>(
         },
         { concurrency: 2 },
       );
+      const readQualities =
+        qualitySource === "stored" ? loadPageDataQualities : loadDataQualities;
       const [qualities, media, links] = await Promise.all([
-        early.qualities,
+        isScored(entity) && wanted(projection, "dataQuality")
+          ? readQualities(
+              db,
+              entity,
+              sources.map(({ identity }) => parseEntityId(entity, identity.id)),
+            )
+          : undefined,
         early.media,
         pMap(
           references,

@@ -35,14 +35,7 @@ const earliestOf = (times: readonly (Date | null)[]) =>
  */
 const DUE_UNCLAIMED_RETRY_MS = 15_000;
 
-/**
- * The kernel rows own retries. A permit runs the kernel, then offers each
- * class's next deadline through that class's pending wake (`offerWake`):
- * immediate work through `KernelWake.at`, routine work (ADR 0030), which
- * counts only inside the admitting work window, through `routineAt`. Any
- * permit, tagged, untagged or from an older deploy, drains every claimable
- * row, so a mixed batch recovers both classes.
- */
+/** An admitted deadline owns the singleton wake. Independent first starts use daytime permits. */
 export async function handleBackgroundQueueBatch(
   db: Database,
   batch: BackgroundQueueBatch,
@@ -57,19 +50,10 @@ export async function handleBackgroundQueueBatch(
     const bodies = batch.messages.map(
       (message) => backgroundTaskMessageSchema.safeParse(message.body).data,
     );
-    if (bodies.some((body) => body?.opening)) {
-      const { admittingWorkWindow } =
-        await import("~/server/kernel/work-window");
-      const window = await admittingWorkWindow();
-      if (
-        window &&
-        bodies.some((body) => body?.opening === window.occurrence)
-      ) {
-        const { startWindowPasses } =
-          await import("~/server/worker/window-opening");
-        await startWindowPasses(db, window);
-      }
-    }
+    const emptyTurns = Math.max(
+      0,
+      ...bodies.map((body) => body?.emptyTurns ?? 0),
+    );
     const recoveryBatches = bodies.flatMap((body) =>
       body?.recoveryBatch ? [body.recoveryBatch] : [],
     );
@@ -78,11 +62,6 @@ export async function handleBackgroundQueueBatch(
       ...bodies.flatMap((body) => (body?.at && !body.routine ? [body.at] : [])),
       ...replayed.flatMap((wake) => (wake.at ? [wake.at] : [])),
     ]);
-    await clearDeliveredWakes(
-      db,
-      bodies.flatMap((body) => (body?.at && body.routine ? [body.at] : [])),
-      { routine: true },
-    );
     if (bodies.some((body) => body?.ring) || replayed.some((wake) => wake.ring))
       await (
         await import("~/server/domains/image-processing/repo/image-processing-ring")
@@ -98,7 +77,7 @@ export async function handleBackgroundQueueBatch(
         alertAt = await dispatchBackgroundAlerts(db);
       } catch (error) {
         ports.captureException(error);
-        alertAt = new Date(Date.now() + 60_000);
+        alertAt = null; // The next daytime check retries dispatch after a failed scan.
       }
       return { ran, exhausted, alertAt };
     });
@@ -133,12 +112,17 @@ export async function handleBackgroundQueueBatch(
       else if (result.exhausted) {
         if (!isRoutine || !continuing)
           await wakeKernel({ source: "kernel.continuation", ...options });
-      } else
+      } else if (result.ran || emptyTurns < 4)
         await offerWake(
           db,
-          new Date(now + DUE_UNCLAIMED_RETRY_MS),
+          new Date(
+            now +
+              DUE_UNCLAIMED_RETRY_MS *
+                2 ** (result.ran ? 0 : emptyTurns) *
+                (0.75 + Math.random() / 2),
+          ),
           "kernel.due-unclaimed",
-          options,
+          { ...options, emptyTurns: result.ran ? 1 : emptyTurns + 1 },
         );
     }
     const recovery = bodies.flatMap((body) =>

@@ -11,6 +11,7 @@ import {
 } from "~/server/domains/image-processing/module";
 import { defineModule, definePass } from "~/server/kernel/api";
 const metadataPass = definePass({
+  continuation: true,
   name: "image.metadata",
   async run(db, cursor, claim) {
     const { parseEntityId } = await import("@cubby/schemas/identifiers");
@@ -32,8 +33,8 @@ const metadataPass = definePass({
         return {
           cursor,
           done: false,
-          availableAt: new Date(Date.now() + 21600000),
-          waitCause: "provider_capacity",
+          availableAt: null,
+          waitCause: "in_flight",
         };
       throw error;
     }

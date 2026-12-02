@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 
 import { sql } from "drizzle-orm";
@@ -245,6 +246,60 @@ async function lockPendingTables(
     );
 }
 
+// PostgreSQL removes the wait edge when it raises 55P03. Sample it from a
+// second connection while the transaction is waiting, then report on failure.
+async function withLockDiagnostics(
+  db: NodePgDatabase,
+  migratePending: Parameters<NodePgDatabase["transaction"]>[0],
+) {
+  const stop = new AbortController();
+  let sample: Promise<void> | undefined;
+  let blockers: object[] = [];
+  let diagnosticError: unknown;
+  let contention = false;
+  async function observe(pid: number) {
+    while (!stop.signal.aborted) {
+      await delay(5000, undefined, { signal: stop.signal });
+      const snapshot = await db.execute(
+        sql`
+        SELECT b.pid, a.state, (clock_timestamp() - a.xact_start)::text AS "transactionAge",
+          left(a.query, 120) AS query, w.relation::regclass::text AS relation,
+          clock_timestamp() AS "sampledAt"
+        FROM pg_locks w CROSS JOIN LATERAL unnest(pg_blocking_pids(w.pid)) b(pid)
+        LEFT JOIN pg_stat_activity a ON a.pid=b.pid
+        WHERE w.pid=${pid} AND NOT w.granted`,
+        "objects",
+      );
+      if (snapshot.length) blockers = snapshot;
+    }
+  }
+  try {
+    await db.transaction(async (tx) => {
+      const { rows } = await tx.execute<{ pid: number }>(
+        sql`SELECT pg_backend_pid() AS pid`,
+      );
+      if (rows[0])
+        sample = observe(rows[0].pid).catch((error: unknown) => {
+          if (!stop.signal.aborted) diagnosticError = error;
+        });
+      await migratePending(tx);
+    });
+  } catch (error) {
+    contention = isLockContention(error);
+    throw error;
+  } finally {
+    stop.abort();
+    await sample;
+    if (contention)
+      console.warn(
+        "[db-migrate] lock contention",
+        blockers.length
+          ? blockers
+          : (diagnosticError ?? "No blocking session sampled"),
+      );
+  }
+}
+
 /** Advance through an inclusive migration boundary; omitted means every pending migration. */
 export async function migrateDatabase(
   db: NodePgDatabase,
@@ -287,12 +342,13 @@ export async function migrateDatabase(
   const pending = migrations
     .slice(0, boundary + 1)
     .filter((entry) => !applied.has(entry.name));
+  if (!pending.length) return;
   // All pending DDL, retained data and receipts share one rollback boundary.
   // Historical files used concurrent indexes and repeatable batches. Keep their
   // immutable hashes while building indexes transactionally and draining batches.
   await retryingLockContention(
     () =>
-      db.transaction(async (tx) => {
+      withLockDiagnostics(db, async (tx) => {
         // Background work touches these tables continuously, so a short wait
         // never finds them idle. A queued ACCESS EXCLUSIVE request holds back
         // new lockers and is granted once the in-flight statements finish.

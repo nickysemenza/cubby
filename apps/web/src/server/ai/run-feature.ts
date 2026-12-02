@@ -54,6 +54,7 @@ import {
 import { z } from "zod";
 
 import type { UnparsedError } from "~/lib/error-utils";
+import { nextMailCheck } from "~/lib/household-date";
 import { analysisImageUrl, originalImageUrl } from "~/lib/image-url";
 import {
   chatCompletionOptionsFor,
@@ -133,7 +134,7 @@ export interface AiRunContext<T = unknown> extends Pick<
    * kernel Ask claims its `inputHash` on the same response cache.
    */
   applicationCache?: boolean;
-  /** The caller already owns durable Ask settlement for this structured call. */
+  /** The caller already owns durable Ask settlement for this inference. */
   ownAsk?: boolean;
   /** Admit one funding source for the whole claim. */
   funding?: GatewayCallOptions["funding"];
@@ -523,9 +524,10 @@ async function resolveImageContent(
       // not pay for an unsupported request or repeatedly ask the refusing edge.
       if (!retained && inspected.detectedContentType === "image/avif")
         throw new WorkDeferredError(
-          "AI image is waiting for device JPEG normalization",
-          new Date(Date.now() + 15 * 60_000),
+          `AI image is waiting for device JPEG normalization (${inspected.sha256})`,
+          nextMailCheck(),
           "device",
+          "rendition",
         );
       const url = retained
         ? getR2PublicUrl(retained.key)

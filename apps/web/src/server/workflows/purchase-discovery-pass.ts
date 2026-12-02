@@ -15,7 +15,6 @@ const PURCHASE_CENSUS_RESTART_FLOOR_MS = 15 * 60_000;
 /** One bounded admission page; domain repositories retain eligibility and evidence. */
 export const purchaseDiscoveryPass = definePass({
   name: "purchase.discovery",
-  window: "routine",
   activeStart: "restart",
   restartFloorMs: PURCHASE_CENSUS_RESTART_FLOOR_MS,
   async run(db, raw, claim) {
@@ -27,7 +26,6 @@ export const purchaseDiscoveryPass = definePass({
 /** Mailbox admission is independent of either retained census cursor. */
 export const mailboxDiscoveryPass = definePass({
   name: "purchase.mailbox-discovery",
-  window: "routine",
   activeStart: "restart",
   async run(db, cursor, claim) {
     const { gmailOAuthConfigured } =

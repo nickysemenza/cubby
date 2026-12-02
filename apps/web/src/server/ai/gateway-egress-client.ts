@@ -13,6 +13,7 @@ import { sleep } from "@cubby/shared/retry";
 
 import { findErrorCause } from "~/lib/error-diagnostics";
 import type { UnparsedError } from "~/lib/error-utils";
+import { nextMailCheck } from "~/lib/household-date";
 import {
   markTransmitted,
   recordProviderResponse,
@@ -47,7 +48,7 @@ export const isGatewayAdmissionWait = (error: UnparsedError) =>
  * The provider needs funding or configuration; wait without exhausting
  * targets. A funding stop is a funding wait (`fundingResumeAt`): while the
  * egress Durable Object holds the refusal an earlier probe is refused locally
- * anyway. A configuration stop probes again in 15 minutes.
+ * anyway. A configuration stop parks until the daytime check.
  */
 export class GatewayProviderStopError extends WorkDeferredError {
   constructor(
@@ -57,12 +58,11 @@ export class GatewayProviderStopError extends WorkDeferredError {
   ) {
     super(
       `Decision request failed (${status}): ${body}`,
-      kind === "funding"
-        ? fundingResumeAt()
-        : new Date(Date.now() + 15 * 60_000),
+      kind === "funding" ? fundingResumeAt() : nextMailCheck(),
       kind === "funding"
         ? executionWaitReason.enum.ai_funding_window
         : executionWaitReason.enum.provider_capacity,
+      kind === "configuration" ? "configuration" : undefined,
     );
   }
 }

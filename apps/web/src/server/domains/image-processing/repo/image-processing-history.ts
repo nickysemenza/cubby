@@ -414,8 +414,12 @@ export async function deferImageProcessingJob(
     const stillStopped =
       input.waitCause === "stopped" &&
       (await readAutomaticAiStop(transactionDb, true));
-    const waitCause = stillStopped
-      ? "stopped"
+    const parked =
+      !!stillStopped ||
+      input.waitCause === "configuration" ||
+      input.waitCause === "rendition";
+    const waitCause = parked
+      ? input.waitCause
       : input.waitReason === "ai_funding_window"
         ? "funding"
         : input.waitReason;
@@ -465,7 +469,12 @@ export async function deferImageProcessingJob(
     )
       return false;
     // Parked device work waits out the deferral; the ring covers its end.
-    if (row.lane === "device") await ringDeviceWorkAt(tx, input.until);
+    if (parked)
+      await tx.execute(
+        sql`UPDATE "Ask" SET "availableAt"='infinity'::timestamp WHERE id=${held.id}::uuid`,
+      );
+    if (!parked && row.lane === "device")
+      await ringDeviceWorkAt(tx, input.until);
     const currentReceipt = latestImageExecutionReceipt(row.id, input.attemptId);
     const [receipt] = await tx
       .select({ id: currentReceipt.id })

@@ -1,5 +1,7 @@
 # One view of the work
 
+Automatic work starts between 07:00 and 23:00 Pacific. Work shows the next eligible time or the dependency that must change. Member requests and work already in progress can continue overnight.
+
 Work is the household's operational entry point, the Work hub at `/work`. Its
 Overview tab shows the Kernel work
 health verdict and stuck records, followed by Needs you grouped by cause.
@@ -335,7 +337,7 @@ recovery and ordinary waits stay in each record's machinery; stopped work
 appears under Kernel work ([execution](../jobs.md#wakes-and-progress)).
 All Work queue executor views remain available at `/work/queue`.
 History opens retained Runs and audit changes; it is not a second completed-task
-ledger. Settings → Maintenance holds the nightly pass and one-off repairs.
+ledger. Settings → Maintenance holds the daily pass and one-off repairs.
 Recipe re-parsing previews a bounded
 Current/Proposed sample before application; the server recomputes eligibility
 at execution, so preview is not a record lock or a frozen write promise.

@@ -11,7 +11,6 @@ const memberControls = new Set<string>([
   "ai_funding.set_budget",
   "ai_funding.reset_funding_refusal",
   "ai.resume_automatic_work",
-  "machinery.open_work_window",
   "run.sweep",
   "run.retry_step",
   "run.discover_mail",

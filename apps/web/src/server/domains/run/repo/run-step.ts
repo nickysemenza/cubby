@@ -1,4 +1,5 @@
 import { type RunId } from "@cubby/schemas/identifiers";
+import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import {
   isMemberStartedRun,
   runPurpose,
@@ -34,6 +35,7 @@ import { run, runStep } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { RUN_EXECUTE_PASS } from "~/server/domains/run/repo/run-execution";
 import { recordChange } from "~/server/generic/changes/repo/change";
+import { passEligibleAt } from "~/server/kernel/pass-timing";
 import { passUnpromotedSql } from "~/server/kernel/pass-timing";
 import { wakeAfterCommit } from "~/server/kernel/wake";
 import {
@@ -387,8 +389,8 @@ export async function scheduledSweepAhead(db: Database, runId: RunId) {
       WHERE own.id = ${runId}::uuid AND own.trigger = ${SCHEDULED} AND ${notDeleted("own")}
         AND ${liveScheduledSweep("other", "p")}
         AND (((other."createdAt", other.id) < (own."createdAt", own.id)
-            AND ${passUnpromotedSql(sql`op`)} AND p."availableAt" <= now())
-          OR p."claimDeadline" > now())
+            AND ${passUnpromotedSql(sql`op`)} AND (p."claimDeadline" IS NULL OR p."claimDeadline" <= now()) AND ${passEligibleAt(sql`p`)} <= now())
+          OR (p."claimDeadline" > now() AND (op."claimDeadline" IS NULL OR (p."claimDeadline", other.id) < (op."claimDeadline", own.id))))
     ) AS ahead`);
   return result.rows[0]?.ahead ?? false;
 }
@@ -399,17 +401,18 @@ export async function scheduledSweepAhead(db: Database, runId: RunId) {
  * checking its turn right now from replacing this wake with its recheck.
  */
 export async function wakeNextScheduledSweep(db: Database, finished: RunId) {
-  const woken = await getDb(db).execute<{ key: string }>(sql`
+  const woken = await getDb(db).execute<{ automatic: boolean }>(sql`
     UPDATE "Pass" SET "availableAt" = least("availableAt", now()),
-      "wakeVersion" = "wakeVersion" + 1, "updatedAt" = now()
-    WHERE name = ${RUN_EXECUTE_PASS} AND "waitCause" IS NULL AND "lastError" IS NULL AND "transientFailures" = 0 AND ${livePass("Pass")}
+      "waitCause" = NULL, "wakeVersion" = "wakeVersion" + 1, "updatedAt" = now()
+    WHERE name = ${RUN_EXECUTE_PASS} AND ("waitCause" IS NULL OR "waitCause" = ${kernelWaitCause.enum.sweep_turn}) AND "lastError" IS NULL AND "transientFailures" = 0 AND ${livePass("Pass")}
       AND ("availableAt" > now() OR "claimToken" IS NOT NULL)
       AND key = (
         SELECT r.id::text FROM "Run" r JOIN ${runPass("r", "p")}
-        WHERE ${liveScheduledSweep("r", "p")} AND p."waitCause" IS NULL AND p."lastError" IS NULL AND p."transientFailures" = 0 AND r.id <> ${finished}::uuid
+        WHERE ${liveScheduledSweep("r", "p")} AND (p."waitCause" = ${kernelWaitCause.enum.sweep_turn} OR (p."waitCause" IS NULL AND p."claimToken" IS NOT NULL)) AND p."lastError" IS NULL AND p."transientFailures" = 0 AND r.id <> ${finished}::uuid
         ORDER BY r."createdAt", r.id LIMIT 1)
-    RETURNING key`);
-  if (woken.rows.length) await wakeAfterCommit(db);
+    RETURNING "admittedAt" IS NULL AS automatic`);
+  if (woken.rows[0])
+    await wakeAfterCommit(db, { routine: woken.rows[0].automatic });
 }
 
 /**

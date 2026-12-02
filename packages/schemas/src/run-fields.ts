@@ -1,4 +1,4 @@
-import type { WorkClass } from "./kernel/work-windows";
+export type WorkClass = "routine" | "immediate";
 import type { RunWorkSamples } from "./run-work-progress";
 import {
   type AiRefreshRunInput,

@@ -174,6 +174,7 @@ async function dispatchHttp(
     });
   return withRequestDb(
     {
+      mcp: classifyHttpWorkload(url.pathname) === "mcp",
       strong: env.HYPERDRIVE.connectionString,
       boundedStale: env.HYPERDRIVE_CACHED.connectionString,
       poolIdleTimeoutMs: testDurationOverrideMs(

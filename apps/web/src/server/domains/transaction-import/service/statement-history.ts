@@ -1,7 +1,16 @@
 import { buildActorContext } from "@cubby/schemas/context";
-import { DEFAULT_HISTORY_ROWS_PER_WINDOW } from "@cubby/schemas/kernel/work-windows";
 import { getErrorMessage } from "@cubby/shared";
+import {
+  HISTORY_ROWS_PER_DAY,
+  QUIET_HOURS_END,
+} from "@cubby/shared/client-constants";
 
+import {
+  quietHoursEnd,
+  householdLocalDate,
+  householdDateTime,
+  shiftPlainDate,
+} from "~/lib/household-date";
 import { admitModel } from "~/server/ai/model-asks";
 import { historyFeatures } from "~/server/ai/policy/features";
 import type { Database } from "~/server/db";
@@ -11,7 +20,7 @@ import {
   acceptPage,
   nextHistoryOccurrence,
   historyTransaction,
-  historyWindowUsage,
+  historyDayUsage,
   remainingHistoryWork,
 } from "~/server/domains/transaction-import/repo/statement-history";
 import {
@@ -24,8 +33,6 @@ import {
   type Claim,
   type ScopeRef,
 } from "~/server/kernel/api";
-import { readWorkSchedule } from "~/server/kernel/work-schedule-context";
-import { admittingWorkWindow } from "~/server/kernel/work-window";
 
 /** A committed answer can expose a new input, such as support for the
  * merchant identity just returned. Every call shares the row's slot. */
@@ -36,7 +43,6 @@ async function settleScope(
   selection: string,
 ) {
   for (;;) {
-    if (claim.windowClosed?.() || !(await admittingWorkWindow())) return false;
     const [result] = await inspectScopes(db, scope.kind, [scope.key]);
     const call = result!.hosted.find(({ kind }) =>
       historyFeatures.some((feature) => feature.feature === kind.feature),
@@ -57,7 +63,6 @@ async function settleScope(
     }
     if (!(await claim.renew())) return false;
     await admitModel(db, "fast", undefined, true);
-    if (claim.windowClosed?.() || !(await admittingWorkWindow())) return false;
     await withAsk(db, call.kind, call.input, {
       pass: { name: CLASSIFY_HISTORY, key: selection },
     });
@@ -67,7 +72,6 @@ async function settleScope(
 export const historyPasses = [
   definePass({
     name: CLASSIFY_HISTORY,
-    window: "routine",
     gate: "queued",
     claimLimit: { partition: CLASSIFY_HISTORY, slots: 1 },
     run(db, cursor, claim) {
@@ -93,13 +97,15 @@ export const historyPasses = [
             return { done: !after && !accepted, cursor: next };
           });
         }
-        const window = await admittingWorkWindow();
-        if (!window)
-          return {
-            done: false,
-            cursor,
-            availableAt: new Date(Date.now() + 1000),
-          };
+        const now = new Date();
+        const day = householdLocalDate(now);
+        const tomorrow = householdDateTime(
+          shiftPlainDate(day, 1),
+          QUIET_HOURS_END * 60,
+        );
+        const morning = quietHoursEnd();
+        if (!cursor.active && morning)
+          return { done: false, cursor, availableAt: morning };
         let id = cursor.active ?? (await nextHistoryOccurrence(db, cursor));
         if (!id) {
           const remaining = await remainingHistoryWork(db, cursor);
@@ -108,20 +114,16 @@ export const historyPasses = [
             return {
               done: false,
               cursor: { ...cursor, evidenceWait: true },
-              availableAt: window.end,
+              availableAt: tomorrow,
             };
           id = remaining.id;
         }
         cursor.evidenceWait = false;
-        if (!cursor.active || cursor.window !== window.occurrence) {
-          const pace =
-            (await readWorkSchedule()).historyRowsPerWindow ??
-            DEFAULT_HISTORY_ROWS_PER_WINDOW;
-          if ((await historyWindowUsage(db, window.occurrence)) >= pace)
-            return { done: false, cursor, availableAt: window.end };
-          cursor.used =
-            cursor.window === window.occurrence ? cursor.used + 1 : 1;
-          cursor.window = window.occurrence;
+        if (!cursor.active) {
+          if ((await historyDayUsage(db, day)) >= HISTORY_ROWS_PER_DAY)
+            return { done: false, cursor, availableAt: tomorrow };
+          cursor.used = cursor.day === day ? cursor.used + 1 : 1;
+          cursor.day = day;
           cursor.active = id;
           await claim.fenced((tx) => claim.checkpoint!(tx, cursor));
         }
@@ -157,7 +159,8 @@ export const historyPasses = [
           return {
             done: false,
             cursor,
-            availableAt: new Date(Date.now() + 1000),
+            availableAt: new Date(),
+            waitCause: "provider_capacity",
           };
         const next = {
           ...cursor,

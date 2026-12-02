@@ -160,7 +160,11 @@ describe("Mail import settlement", () => {
     );
   });
 
-  it("keeps a member file import's unresolved principal commit terminal", async () => {
+  it("finishes a member file import with an unresolved principal during quiet hours", async () => {
+    vi.stubGlobal(
+      Symbol.for("cubby.test.admission-clock-offset"),
+      Date.parse("2026-01-15T10:00:00Z") - Date.now(),
+    );
     const { runId, committed } = await unresolvedCommit("file_import");
     expect(committed.status).toBe("completed");
     expect(

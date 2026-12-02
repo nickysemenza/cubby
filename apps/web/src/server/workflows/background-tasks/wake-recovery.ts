@@ -33,6 +33,7 @@ export async function armWakeRecovery(input: {
           .getByName("household", { locationHint: "wnam" })
           .armWakeRecovery({
             token,
+            admitted: true,
             at: input.at?.toISOString() ?? null,
             ...(input.ring ? { ring: input.ring } : {}),
           }),

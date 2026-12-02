@@ -115,24 +115,13 @@ Object.assign(globalThis, {
   [Symbol.for("cubby.database.runtime")]: moduleDatabase.runtime,
 });
 
-/**
- * Database time is real, so routine kernel work would claim only during
- * household work windows. Tests see one window that is always open; window
- * tests replace `globalThis[Symbol.for("cubby.kernel.work-window")]`.
- */
-const ALWAYS_OPEN_WINDOW = {
-  start: new Date("2000-01-01T00:00:00Z"),
-  end: new Date("2100-01-01T00:00:00Z"),
-  admitUntil: new Date("2100-01-01T00:00:00Z"),
-  householdDate: "2000-01-01",
-  occurrence: "2000-01-01T00",
-  opens: [],
-};
-const installAlwaysOpenWindow = () =>
+// Keep the kernel's civil clock at Pacific midday while Postgres leases use real elapsed time.
+const installDaytime = () =>
   Object.assign(globalThis, {
-    [Symbol.for("cubby.kernel.work-window")]: () => ALWAYS_OPEN_WINDOW,
+    [Symbol.for("cubby.test.admission-clock-offset")]:
+      Date.parse("2026-01-15T20:00:00Z") - Date.now(),
   });
-installAlwaysOpenWindow();
+installDaytime();
 
 /**
  * File-level teardown for the integration project (a vitest `setupFiles`
@@ -151,7 +140,7 @@ afterAll(async () => {
 });
 
 afterEach(() => {
-  installAlwaysOpenWindow();
+  installDaytime();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();

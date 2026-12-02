@@ -18,6 +18,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import type { RepositoryQueryInput } from "~/server/db/repository-access.boundary";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { promotedPassCursorSql } from "~/server/kernel/claim";
+import { passRoutineSql } from "~/server/kernel/pass-timing";
 import { wakeAfterCommit } from "~/server/kernel/wake";
 
 import { runPurposeLifecycle } from "./purpose-lifecycle";
@@ -33,11 +34,13 @@ async function dispatchRunEvent(
   const event = purchaseAgentEvent.parse(submitted);
   const promote = (cursor: SQL) =>
     memberRequested ? promotedPassCursorSql(cursor) : cursor;
-  await repositoryQueries(db)
-    .execute(sql`INSERT INTO "Pass" (name, key, "runId", cursor)
-    VALUES ('purchase.dispatch', ${event.runId}, ${event.runId}::uuid,
+  const started = await repositoryQueries(db).execute<{
+    automatic: boolean;
+  }>(sql`INSERT INTO "Pass" (name, key, "runId", "admittedAt", cursor)
+    VALUES ('purchase.dispatch', ${event.runId}, ${event.runId}::uuid, CASE WHEN ${memberRequested || event.type !== "start_or_resume"} THEN now() END,
       ${promote(sql`${JSON.stringify({ runId: event.runId, events: [event] })}::jsonb`)})
     ON CONFLICT (name, key) DO UPDATE SET
+      "admittedAt" = coalesce(excluded."admittedAt", CASE WHEN "Pass"."doneAt" IS NULL AND "Pass"."cancelledAt" IS NULL THEN "Pass"."admittedAt" END),
       cursor = ${promote(sql`coalesce("Pass".cursor, '{}'::jsonb)`)} || jsonb_build_object('runId', excluded.key, ${EVENT_QUEUE}::text,
         CASE WHEN "Pass"."doneAt" IS NOT NULL OR "Pass"."cancelledAt" IS NOT NULL THEN excluded.cursor->${EVENT_QUEUE}::text
           WHEN coalesce("Pass".cursor->${EVENT_QUEUE}::text, '[]'::jsonb) @> (excluded.cursor->${EVENT_QUEUE}::text) THEN "Pass".cursor->${EVENT_QUEUE}::text
@@ -45,14 +48,16 @@ async function dispatchRunEvent(
       "claimToken" = CASE WHEN "Pass"."cancelledAt" IS NOT NULL THEN NULL ELSE "Pass"."claimToken" END,
       "claimDeadline" = CASE WHEN "Pass"."cancelledAt" IS NOT NULL THEN NULL ELSE "Pass"."claimDeadline" END,
       "doneAt" = NULL, "cancelledAt" = NULL, "availableAt" = now(), attempts = 0, "transientFailures" = 0,
-      "waitCause" = NULL, "wakeVersion" = "Pass"."wakeVersion" + 1, "updatedAt" = now()`);
-  await runAfterCommit(db, (committed) => wakeAfterCommit(committed));
+      "waitCause" = NULL, "wakeVersion" = "Pass"."wakeVersion" + 1, "updatedAt" = now() RETURNING ${passRoutineSql(sql`"Pass"`)} AS automatic`);
+  await runAfterCommit(db, (committed) =>
+    wakeAfterCommit(committed, { routine: started.rows[0]!.automatic }),
+  );
 }
 
 export async function dispatchStartedRun(
   db: RepositoryQueryInput,
   run: { id: RunId; eventId: string; purpose: string },
-  /** The Run inherits a member's request: its Pass runs outside work windows. */
+  /** The Run inherits a member's request: its Pass runs during quiet hours. */
   memberRequested = false,
 ): Promise<"running"> {
   await dispatchRunEvent(

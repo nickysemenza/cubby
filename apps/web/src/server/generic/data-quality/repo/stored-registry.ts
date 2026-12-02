@@ -30,7 +30,7 @@ export interface StoredEntityChecks<
     db: Database | DrizzleTransaction,
     ids: readonly string[],
   ): Promise<QualityEvaluation[]>;
-  related?: RelatedQualityLinks<T>;
+  related?: RelatedQualityLinks;
 }
 
 /** A loader owns all source reads for its ID page; functions only inspect its records. */
@@ -44,7 +44,7 @@ export function defineStoredEntityChecks<
   rulesVersion: number;
   load(db: Database | DrizzleTransaction, ids: readonly string[]): Promise<R[]>;
   checks: { readonly [C in DataCheckOf<E>]: QualityCheck<R> };
-  related?: RelatedQualityLinks<T>;
+  related?: RelatedQualityLinks;
 }): StoredEntityChecks<E, T> {
   return {
     entity: entry.entity,

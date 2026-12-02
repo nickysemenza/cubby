@@ -4,14 +4,10 @@ import {
   type BackgroundWork,
 } from "@cubby/schemas/kernel/background-work";
 import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
-import {
-  eligibleAt,
-  resolveWorkWindows,
-  WORK_WINDOW_TIME_ZONE,
-} from "@cubby/schemas/kernel/work-windows";
 import { RUN_ASK_OUTCOME_WAIT } from "@cubby/schemas/run-fields";
 import { getTableColumns, getTableName, sql } from "drizzle-orm";
 
+import { quietHoursEnd } from "~/lib/household-date";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -31,16 +27,14 @@ import { askRejectedSql } from "~/server/kernel/ask-rejection";
 import {
   freeAt,
   MAX_SCOPE_ATTEMPTS,
-  passRoutineSql,
   runnerAsk,
   runnerAskKinds,
   runWaiterImmediateSql,
 } from "~/server/kernel/claim";
 import { evidenceVisibleTo } from "~/server/kernel/define";
 import { productionKernel } from "~/server/kernel/kernel";
-import { passFreeAt } from "~/server/kernel/pass-timing";
+import { passFreeAt, passRoutineSql } from "~/server/kernel/pass-timing";
 import { isoText } from "~/server/kernel/sql-time";
-import { readWorkSchedule } from "~/server/kernel/work-schedule-context";
 
 /** Metadata only. Frozen provider inputs, cursors and raw failures stay in their owning reads. */
 export async function readBackgroundWork(
@@ -54,9 +48,8 @@ export async function readBackgroundWork(
   },
   now: Date = new Date(),
 ): Promise<BackgroundWork> {
-  const [kernel, schedule, controller] = await Promise.all([
+  const [kernel, controller] = await Promise.all([
     productionKernel(),
-    readWorkSchedule(),
     viewer.runId ? undefined : loadRunController(db, viewer),
   ]);
   const viewerCanRunNow = Boolean(controller);
@@ -71,11 +64,8 @@ export async function readBackgroundWork(
   const runnerFeatures = runnerAskKinds(kernel.registry).map(
     (kind) => kind.feature,
   );
-  const windows = resolveWorkWindows(now, schedule);
-  const routineAdmissionOpen =
-    eligibleAt(now, "routine", schedule).getTime() === now.getTime();
-  const routineAdmitUntil = windows.current?.admitUntil.toISOString() ?? null;
-  const passRoutine = passRoutineSql(sql`p`, kernel.registry.passes.values());
+  const routineAdmissionOpen = !quietHoursEnd(now);
+  const passRoutine = passRoutineSql(sql`p`);
   const protectedFacts = [...kernel.registry.evidence.values()]
     .filter((evidence) => evidence.ownership)
     .map((evidence) => {
@@ -143,7 +133,7 @@ export async function readBackgroundWork(
   }>(sql`
     WITH consumers AS (SELECT * FROM jsonb_to_recordset(${JSON.stringify(consumerScopes)}::jsonb) c(kind text, entity text)),
     open_asks AS MATERIALIZED (
-      SELECT id, feature, state, hosted, executor, "cancelledAt", "availableAt", "claimDeadline",
+      SELECT id, feature, state, hosted, executor, "admittedAt", "cancelledAt", "availableAt", "claimDeadline",
         "claimToken", "waitCause", attempts, "maxAttempts", "createdAt", "lastError" IS NOT NULL AS retrying
       FROM "Ask"
       WHERE state IN (${"queued"}::text, ${"sent"}::text, ${"unknown"}::text) AND "cancelledAt" IS NULL ${askItem}
@@ -265,7 +255,7 @@ export async function readBackgroundWork(
       SELECT ${"scope"}::text AS kind, d."scopeKind" AS name, d."scopeKey" AS key,
         ${"Record reconciliation"}::text AS label, nullif(${freeAt(sql`d`)}, 'infinity'::timestamp) AS "availableAt", d."claimDeadline", d."claimToken", d."waitCause", d.attempts,
         ${MAX_SCOPE_ATTEMPTS}::int AS maximum, false AS uncertain, NULL::uuid AS "runId",
-        d."scopeKind", d."scopeKey", d."createdAt", d.routine AS routine, true AS runnable, false AS settling,
+        d."scopeKind", d."scopeKey", d."createdAt", d."admittedAt" IS NULL AS routine, true AS runnable, false AS settling,
         d."lastError" IS NOT NULL AS retrying, (${viewerCanRunNow} AND ${scopeCanRunNow(sql`d`, sql`now()`)}) AS "actionable"
       FROM "ScopeDirty" d JOIN kinds ON kinds.kind=d."scopeKind" WHERE true ${scopeItem}
         AND NOT EXISTS (SELECT 1 FROM history_rows h WHERE d."scopeKind"='bankEvent' AND d."scopeKey"=h.id::text)
@@ -292,7 +282,7 @@ export async function readBackgroundWork(
       UNION ALL
       SELECT ${"ask"}::text, a.feature, a.id::text, asks.label, CASE WHEN a.state=${"sent"}::text THEN a."claimDeadline" ELSE nullif(${freeAt(sql`a`)}, 'infinity'::timestamp) END, a."claimDeadline", a."claimToken", a."waitCause", a.attempts,
         a."maxAttempts", a.state=${"unknown"}::text, a."runId", a."scopeKind", a."scopeKey", a."createdAt",
-        a.runnable AND NOT a.immediate,
+        a.runnable AND NOT a.immediate AND a."admittedAt" IS NULL,
         a.runnable, a.state=${"sent"}::text, a.retrying, false
       FROM visible_asks a JOIN asks ON asks.feature=a.feature
       UNION ALL
@@ -326,6 +316,9 @@ export async function readBackgroundWork(
           WHEN "waitCause" IS NOT NULL AND ("availableAt" IS NULL OR "availableAt">${observed}) THEN
             CASE "waitCause" WHEN 'fresh_acceptance' THEN 'Waiting for fresh acceptance of the current observation'
               WHEN 'statement_evidence' THEN 'Waiting for statement evidence or a duplicate decision'
+              WHEN ${kernelWaitCause.enum.sweep_turn} THEN 'Waiting for the preceding Sweep'
+              WHEN ${kernelWaitCause.enum.configuration} THEN 'Waiting for configuration to change'
+              WHEN ${kernelWaitCause.enum.rendition} THEN 'Waiting for a device JPEG'
               WHEN ${"in_flight"}::text THEN 'Waiting for its answers'
               ELSE 'Waiting for ' || replace("waitCause", '_', ' ') END
           WHEN kind=${"run"}::text THEN ${PREPARED_IMPORT_WAIT}
@@ -335,8 +328,8 @@ export async function readBackgroundWork(
           WHEN "availableAt" IS NULL THEN 'Waiting for a dependency'
           WHEN "availableAt">${observed} AND (attempts>0 OR retrying) THEN 'Retry backoff'
           WHEN routine AND state=${"waiting"}::text AND (
-            NOT ${routineAdmissionOpen} OR "availableAt">=${routineAdmitUntil}::timestamp
-          ) THEN 'Waiting for a routine work window'
+            NOT ${routineAdmissionOpen}
+          ) THEN 'Waiting for quiet hours to end'
           WHEN state=${"eligible"}::text THEN 'Ready to start' ELSE 'Waiting until eligible' END AS reason,
         coalesce("actionable" AND
           ((kind=${"scope"}::text AND "recordCode" IS NOT NULL AND "recordKind"<>${"run"}::text)
@@ -402,29 +395,15 @@ export async function readBackgroundWork(
         ${"run"}::text, CASE WHEN "runCode" IS NULL THEN NULL ELSE jsonb_build_object(${"entity"}::text, ${"run"}::text, ${"id"}::text, "runCode") END
       ) ORDER BY CASE state WHEN ${"active"}::text THEN 0 WHEN ${"eligible"}::text THEN 1 ELSE 2 END, "availableAt", "createdAt", kind, name, key) FROM page), '[]'::jsonb) AS items
   `);
+  const eligibleAt = (at: Date, workClass: string) =>
+    workClass === "routine" ? (quietHoursEnd(at) ?? at) : at;
   const snapshot = backgroundWork.parse({
     observedAt,
-    schedule: {
-      timeZone: WORK_WINDOW_TIME_ZONE,
-      current: windows.current
-        ? {
-            start: windows.current.start.toISOString(),
-            end: windows.current.end.toISOString(),
-          }
-        : null,
-      next: {
-        start: windows.next.start.toISOString(),
-        end: windows.next.end.toISOString(),
-      },
-      version: schedule.version,
-      windows: schedule.windows,
-    },
     items: read.rows[0]?.items ?? [],
     groups: read.rows[0]?.groups ?? [],
     count: read.rows[0]?.count ?? 0,
     nextRelevantAt:
       [
-        windows.current?.end.toISOString() ?? windows.next.start.toISOString(),
         read.rows[0]?.nextAt,
         read.rows[0]?.nextRoutineAt
           ? eligibleAt(
@@ -432,7 +411,6 @@ export async function readBackgroundWork(
                 Math.max(Date.parse(read.rows[0].nextRoutineAt), now.getTime()),
               ),
               "routine",
-              schedule,
             ).toISOString()
           : null,
       ]
@@ -451,7 +429,6 @@ export async function readBackgroundWork(
               : Date.parse(at),
           ),
           workClass,
-          schedule,
         ).toISOString()
       : null;
   return {

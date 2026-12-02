@@ -71,7 +71,6 @@ import {
   WorkEvidenceObsoleteError,
   WorkRetryableError,
 } from "~/server/kernel/work-errors";
-import { admittingWorkWindow } from "~/server/kernel/work-window";
 import * as backgroundTasks from "~/server/workflows/background-tasks/publish";
 
 import {
@@ -121,7 +120,6 @@ import {
 } from "./claim";
 import * as kernelClaim from "./claim";
 import { computeBatch } from "./compute";
-import { withScopeWorkClass, isRoutineScopeWork } from "./context";
 import type { Reconciler } from "./define";
 import { markDirty } from "./dirty";
 import { approveByCubby } from "./drift";
@@ -312,128 +310,6 @@ describe("evidence-facts kernel", () => {
         )
       ).rows,
     ).toEqual([{ later: true }]);
-  });
-  it("parks routine scope work, preserves immediate dirties and caps routine claims at the window", async () => {
-    const loaded: Array<{ key: string; routine: boolean }> = [];
-    const reconciler = defineReconciler<string>({
-      scope: "synthetic.windowed",
-      lane: "money",
-      version: 1,
-      reads: [],
-      writes: [],
-      load: async (_reads, keys) => {
-        loaded.push(
-          ...keys.map((key) => ({ key, routine: isRoutineScopeWork() })),
-        );
-        return new Map(keys.map((key) => [key, key]));
-      },
-      reconcile: (_key, c) => c.done(),
-    });
-    const q = repositoryQueries(ctx.db);
-    const dirties = (keys: string[], source = q) =>
-      markDirty(source, kernel.registry, {
-        keys: [],
-        discovers: keys.map((key) => ({ kind: reconciler.scope, key })),
-        reason: "synthetic-window",
-      });
-    const pass = definePass({
-      name: "fixture.windowed-scope",
-      window: "routine",
-      async run() {
-        expect(await dirties(["parked"])).toEqual({ count: 1, routine: true });
-        return {
-          done: true,
-          cursor: null,
-          async publish(tx) {
-            expect(await dirties(["mixed"], repositoryQueries(tx))).toEqual({
-              count: 1,
-              routine: true,
-            });
-          },
-        };
-      },
-    });
-    const kernel = createKernel([
-      defineModule({
-        name: "scope-window",
-        reconcilers: [reconciler],
-        passes: [pass],
-      }),
-    ]);
-    await seedPass(ctx.db, { name: pass.name, key: "default" });
-    expect(await runOnePass(ctx.db, kernel.registry)).toBe(true);
-
-    const next = async () =>
-      (
-        await q.execute<{ at: Date | null }>(
-          sql`SELECT ${await nextWakeSql(kernel.registry, { window: null })} AS at`,
-        )
-      ).rows[0]?.at;
-    expect(await next()).toBeNull();
-    expect(await claimScopeBatch(q, [reconciler], 10, undefined, null)).toEqual(
-      [],
-    );
-
-    expect(await dirties(["mixed"])).toEqual({ count: 1, routine: false });
-    expect(await withScopeWorkClass(true, () => dirties(["mixed"]))).toEqual({
-      count: 1,
-      routine: false,
-    });
-    expect(await next()).not.toBeNull();
-    const immediate = await claimScopeBatch(
-      q,
-      [reconciler],
-      10,
-      undefined,
-      null,
-    );
-    expect(immediate.map(({ key, routine }) => [key, routine])).toEqual([
-      ["mixed", false],
-    ]);
-    await runClaimedScopes(ctx.db, kernel.registry, reconciler, immediate, {
-      mode: "background",
-      releaseBaseline: false,
-    });
-    expect(await next()).toBeNull();
-
-    const open = (await admittingWorkWindow())!;
-    const windowEnd = new Date(Date.now() + 45_000);
-    const window = {
-      ...open,
-      end: windowEnd,
-      admitUntil: new Date(Date.now() + 30_000),
-    };
-    const slots = await q.execute<{
-      immediate: Date | null;
-      routine: Date | null;
-    }>(sql`
-      SELECT ${await nextWakeSql(kernel.registry, { window, only: "immediate" })} AS immediate,
-        ${await nextWakeSql(kernel.registry, { window, only: "routine" })} AS routine`);
-    expect(slots.rows[0]?.immediate).toBeNull();
-    expect(slots.rows[0]?.routine).not.toBeNull();
-    const routine = await claimScopeBatch(
-      q,
-      [reconciler],
-      10,
-      undefined,
-      window,
-    );
-    expect(
-      routine.map(({ key, routine, deadline }) => [key, routine, deadline]),
-    ).toEqual([["parked", true, windowEnd]]);
-    await renewScopeClaims(q, routine);
-    const renewed = await q.execute<{ capped: boolean }>(sql`
-      SELECT "claimDeadline" = ${windowEnd.toISOString()}::timestamp AS capped
-      FROM "ScopeDirty" WHERE "scopeKind" = ${reconciler.scope} AND "scopeKey" = 'parked'`);
-    expect(renewed.rows).toEqual([{ capped: true }]);
-    await runClaimedScopes(ctx.db, kernel.registry, reconciler, routine, {
-      mode: "background",
-      releaseBaseline: false,
-    });
-    expect(loaded).toEqual([
-      { key: "mixed", routine: false },
-      { key: "parked", routine: true },
-    ]);
   });
 
   it("parks unregistered work as Stuck, keeps a dirty scope claimable, and excludes it from the next wake", async () => {
@@ -2806,7 +2682,7 @@ describe("evidence-facts kernel", () => {
           shortRetry: boolean;
         }>(sql`SELECT cursor, attempts, "transientFailures",
         "claimToken" IS NULL AS released, "doneAt" IS NOT NULL AS done,
-        "availableAt" <= now() + interval '5 seconds' AS "shortRetry"
+        "availableAt" BETWEEN now() AND now() + interval '18 seconds' AS "shortRetry"
         FROM "Pass" WHERE name = ${name}`)
       ).rows[0];
 
@@ -4728,8 +4604,8 @@ describe("evidence-facts kernel", () => {
       expect(await dirtyForApproval()).toEqual([]);
 
       await q.execute(sql`
-        INSERT INTO "ScopeDirty" ("scopeKind", "scopeKey", lane, seq, reason, routine)
-        VALUES (${approvalScope.kind}, ${approvalScope.key}, ${next.registry.laneOf(approvalScope.kind)}, 9, 'synthetic independent work', true)`);
+        INSERT INTO "ScopeDirty" ("scopeKind", "scopeKey", lane, seq, reason, "admittedAt")
+        VALUES (${approvalScope.kind}, ${approvalScope.key}, ${next.registry.laneOf(approvalScope.kind)}, 9, 'synthetic independent work', NULL)`);
       const independentlyPending = await dirtyForApproval();
       expect(independentlyPending).toHaveLength(1);
       await expect(approveCurrent()).resolves.toBe("stale");

@@ -22,7 +22,7 @@ import { Section } from "~/ui/layout/section";
 import { Button } from "~/ui/primitives/button";
 import { RecordList, RecordRow } from "~/ui/records/record-list";
 
-import { useRunPolling } from "./run-polling";
+import { runPollInterval } from "./run-polling";
 
 /** "about 12 min", "about 3 h", "under a minute". */
 function formatMinutesLeft(minutes: number) {
@@ -93,7 +93,6 @@ function OutcomeGlyph({ outcome }: { outcome: Outcome }) {
  * turned into. A discovery pass also shows its walk through every record.
  */
 export function RunEvaluations({ record }: { record: EvaluationRun }) {
-  const { runPollInterval } = useRunPolling();
   const [failedOnly, setFailedOnly] = useState(false);
   const result = useQuery({
     ...runDetail.evaluations.queryOptions({ runId: record.id, failedOnly }),

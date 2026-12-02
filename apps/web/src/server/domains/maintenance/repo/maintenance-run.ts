@@ -41,7 +41,7 @@ export async function readRunShortcode(db: Database, runId: RunId) {
 
 /**
  * Ends a pass that is still waiting out an AI budget window so the next
- * nightly pass can start; its free backlogs would otherwise wait behind paid
+ * daily pass can start; its free backlogs would otherwise wait behind paid
  * image work for as long as that backlog lasts.
  */
 async function endBudgetPausedPass(db: Database, runId: RunId) {
@@ -61,7 +61,7 @@ async function endBudgetPausedPass(db: Database, runId: RunId) {
       endedAt: new Date(),
       failureCode: "superseded_by_next_pass",
       dispatchError:
-        "Ended while paused for the AI budget; the next nightly pass continues every backlog.",
+        "Ended while paused for the AI budget; the next daily pass continues every backlog.",
     })
     .where(
       and(
@@ -76,7 +76,7 @@ async function endBudgetPausedPass(db: Database, runId: RunId) {
 }
 
 /**
- * Admit a pass in one transaction, or find what stands in its way. A nightly admission
+ * Admit a pass in one transaction, or find what stands in its way. A daily admission
  * names its household date, which admits one pass: an advisory lock serializes that date's
  * check with its insert across overlapping invocations. `status` is null for a new pass.
  */
