@@ -151,7 +151,11 @@ function RowEditor<E extends GenericDetailEntity>({
       data-row-editor
       className="group/row-editor flex min-w-0 flex-1 items-start gap-1.5"
     >
-      <span className="min-w-0 flex-1">{children}</span>
+      {/* A structured renderer draws nothing for an empty value: the row still
+          says so in words beside its editor. */}
+      <span className="min-w-0 flex-1 empty:text-muted-foreground empty:before:content-['Not_recorded']">
+        {children}
+      </span>
       <Button
         variant="ghost"
         size="icon-xs"

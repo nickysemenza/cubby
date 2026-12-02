@@ -15,6 +15,7 @@ import { readRecordField } from "~/entity/entity-references";
 import {
   MachineryStage,
   RecordMachinery,
+  RecordMachineryPanel,
   useMachinery,
 } from "~/entity/machinery/record-machinery";
 import { entityMetadata } from "~/entity/metadata";
@@ -231,8 +232,9 @@ function RecordProvenance<E extends GenericDetailEntity>({
 
 /**
  * The machinery column: the record's state and what it waits on, its inputs,
- * asks, decisions and cost, the machinery panel, every quality check, its
- * provenance and its full activity, top to bottom with nothing folded.
+ * asks, decisions and cost, every quality check, its provenance, its full
+ * activity, then the machinery panel's inputs and decisions, top to bottom
+ * with nothing folded.
  * Pinned beside the bands on a wide pane, where it scrolls on its own; after
  * the facts on a narrow one.
  */
@@ -262,6 +264,7 @@ export function RecordMachineryColumn<E extends GenericDetailEntity>({
         entity={entity}
         id={record.id}
         fallback={<DeclaredState entity={entity} record={record} />}
+        panel={false}
       />
       <RecordQualityChecks />
       <RecordProvenance entity={entity} record={record} />
@@ -280,6 +283,7 @@ export function RecordMachineryColumn<E extends GenericDetailEntity>({
           <DetailActivity entity={entity} id={record.id} />
         </section>
       ) : null}
+      <RecordMachineryPanel entity={entity} id={record.id} />
     </div>
   );
 }

@@ -297,10 +297,13 @@ export function RecordMachinery({
   entity,
   id,
   fallback = null,
+  panel = true,
 }: {
   entity: Entity;
   id: string;
   fallback?: ReactNode;
+  /** False where `RecordMachineryPanel` draws the panel further down. */
+  panel?: boolean;
 }) {
   const target = { entity, id };
   const read = useMachinery(target);
@@ -322,9 +325,26 @@ export function RecordMachinery({
     <>
       <MachineryState target={target} read={machinery} />
       <MachineryCounts read={machinery} />
-      <MachineryPanelFor target={target} read={machinery} scope="record" />
+      {panel ? (
+        <MachineryPanelFor target={target} read={machinery} scope="record" />
+      ) : null}
     </>
   );
+}
+
+/** The record's machinery panel on its own: the same read, drawn lower. */
+export function RecordMachineryPanel({
+  entity,
+  id,
+}: {
+  entity: Entity;
+  id: string;
+}) {
+  const target = { entity, id };
+  const machinery = useMachinery(target).data?.machinery;
+  return machinery ? (
+    <MachineryPanelFor target={target} read={machinery} scope="record" />
+  ) : null;
 }
 
 /**

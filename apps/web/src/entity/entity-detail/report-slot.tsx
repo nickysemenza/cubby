@@ -250,10 +250,9 @@ function TableCellValue({
           ))}
         </Row>
         {presentation.note ? (
-          <details className="text-xs text-muted-foreground">
-            <summary className="cursor-pointer">Selection criteria</summary>
-            <p className="mt-1 max-w-prose">{presentation.note}</p>
-          </details>
+          <p className="max-w-prose text-xs text-muted-foreground">
+            Selection criteria: {presentation.note}
+          </p>
         ) : null}
       </Stack>
     );

@@ -49,8 +49,9 @@ type KeyNumbersProps = {
   /** Strip only: placeholder cells while the figures load. */
   loadingCount?: number;
   /**
-   * Strip only: a record's glance. Every cell on one row from 62rem of the
-   * strip's own width, three to a row from 40rem, else two.
+   * Strip only: a record's glance at the record's 15px figure size. Every
+   * cell on one row from 52rem of the strip's own width, three to a row from
+   * 26rem, else two: a narrower cell breaks money mid-figure.
    */
   glance?: boolean;
   className?: string;
@@ -130,13 +131,17 @@ export function KeyNumbers({
         className={cn(
           "-mt-px -ml-px grid",
           glance
-            ? "grid-cols-2 @min-[40rem]/numbers:grid-cols-3 @min-[62rem]/numbers:grid-cols-(--glance-columns)"
+            ? "grid-cols-2 @min-[26rem]/numbers:grid-cols-3 @min-[52rem]/numbers:grid-cols-(--glance-columns)"
             : "grid-cols-[repeat(auto-fit,minmax(8.5rem,1fr))]",
         )}
         style={glance ? glanceColumns : undefined}
       >
         {items.map((item) => (
-          <StripNumber key={item.id ?? item.label} item={item} />
+          <StripNumber
+            key={item.id ?? item.label}
+            item={item}
+            glance={glance}
+          />
         ))}
         {Array.from({ length: placeholders }, (_, index) => (
           <div key={index} className={CELL_CLASS}>
@@ -163,7 +168,7 @@ const CELL_CLASS = "min-w-0 border-t border-l border-border px-3 py-2.5";
 
 /** One-line labels keep values aligned across a row; values and context wrap
  * so no figure or qualifier is hidden. */
-function StripNumber({ item }: { item: KeyNumber }) {
+function StripNumber({ item, glance }: { item: KeyNumber; glance: boolean }) {
   const labelId = useId();
   return (
     <div
@@ -177,7 +182,8 @@ function StripNumber({ item }: { item: KeyNumber }) {
       </dt>
       <dd
         className={cn(
-          "min-w-0 text-xl/7 font-semibold break-words text-foreground-strong tabular-nums [&_*]:text-inherit",
+          "min-w-0 font-semibold break-words text-foreground-strong tabular-nums [&_*]:text-inherit",
+          glance ? "text-lg/5" : "text-xl/7",
           item.tone && TONE_TEXT[item.tone],
           item.active && "text-link",
         )}
