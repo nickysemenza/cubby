@@ -87,6 +87,7 @@ import {
   effectiveBindings,
   recordSubject,
   rowKey,
+  scopeOwnerKey,
   source,
   type Binding,
   type Pure,
@@ -480,7 +481,8 @@ function paymentChoices(
         !movement.vendors.has(order.vendorId)
       )
         continue;
-      // A member's recorded allocation is an accepted input, never spare capacity.
+      // Member allocations and settlements on other Purchases reserve the movement.
+      // The bank scope's own provisional Purchase can still be itemized by its order.
       let allocation = allocations.get(transaction.id);
       if (!allocation) {
         recordedRows ??= allocationRows(input, c);
@@ -1258,8 +1260,8 @@ export const paymentMatching: Pick<
           ]);
         }),
       ),
-      // Each scope fences the owners of the Purchases it can choose by their
-      // owner keys, raised whenever a RecordKey naming them changes.
+      // Fence both selected Purchases and the candidate movements' provisional
+      // Purchases, including earlier bookings whose ids came from a legacy key.
       reads.selectEach(
         recordKey,
         new Map(
@@ -1267,16 +1269,29 @@ export const paymentMatching: Pick<
             const { owned, fenced } = purchasesOf[index]!;
             return [
               closure.key,
-              [...new Set([...owned, ...fenced])].map((id) =>
-                ownerKey("purchase", id),
-              ),
+              [
+                ...[...new Set([...owned, ...fenced])].map((id) =>
+                  ownerKey("purchase", id),
+                ),
+                ...transactionsOf[index]!.map(({ id }) =>
+                  scopeOwnerKey({ kind: "purchaseEvent", key: id }),
+                ),
+              ],
             ];
           }),
         ),
         sql`${recordKey.scopeKind} = 'purchaseEvent' AND ${recordKey.entity} = ${"purchase"}
-          AND ${recordKey.entityId} = ANY(${uuidArrayParam(purchasesOf.flatMap((row) => row.owned))})`,
+          AND (
+            ${recordKey.entityId} = ANY(${uuidArrayParam(purchasesOf.flatMap((row) => row.owned))})
+            OR ${recordKey.scopeKey} = ANY(${textArrayParam(transactionsOf.flatMap((rows) => rows.map((row) => row.id)))})
+          )`,
       ),
     ]);
+    const provisionalPurchases = new Set(
+      owners
+        .filter((row) => !row.rejectedAt && !row.mergedAt)
+        .map((row) => `${row.scopeKey}:${row.entityId}`),
+    );
     return new Map(
       closures.map(({ key, orders, payments }, index) => {
         const transactions = transactionsOf[index]!;
@@ -1347,7 +1362,12 @@ export const paymentMatching: Pick<
             vendors,
             manuals,
             recordDecisions: recorded,
-            recordedAllocations,
+            recordedAllocations: recordedAllocations.filter(
+              (row) =>
+                !provisionalPurchases.has(
+                  `${row.transactionId}:${row.purchaseId}`,
+                ),
+            ),
             bindings,
             emailPurchaseChoices: emailPurchaseChoicesOf[index]!,
             totals,
