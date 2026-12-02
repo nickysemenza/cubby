@@ -198,6 +198,9 @@ diagnostics remain in workflow logs; cancellation and lease loss still stop
 that invocation instead of creating new demand.
 
 Mailbox coverage advances only after every batch and history event is handled.
+Each provider page commits its child dispatch intents before its coverage
+checkpoint. Admission packs the mailbox into batches of up to 50, with mail
+from the same sender kept adjacent.
 
 - A retained automatic history page can settle against a newer completed
   history cursor under the same baseline when its numeric ID covers the entire

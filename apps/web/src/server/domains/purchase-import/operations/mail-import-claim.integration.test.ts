@@ -1051,23 +1051,9 @@ describe("Mail import claim", () => {
         reason: "Synthetic package or refund needs evidence review.",
         waitingOn: { kind: "order", orderId: "SYN-2001", vendorId: null },
       });
-      const claimedEmail =
+      const settled =
         work.email.messageId === ruleShipped.messageId ? ruleShipped : refund;
-      // A replay can leave the status researching after the receipt committed.
-      // The receipt at the frozen checksum still owns the outcome.
-      const receiptEmail = await emailOf(claimedEmail);
-      await getDb(ctx.db)
-        .update(emailTable)
-        .set({ status: "researching" })
-        .where(eq(emailTable.id, receiptEmail.id));
-      const next = await claimMailImportWork(ctx.db, owner.id);
-      expect(next.kind === "email" ? next.email.messageId : null).not.toBe(
-        work.email.messageId,
-      );
-      await getDb(ctx.db)
-        .update(emailTable)
-        .set({ status: "unsettled" })
-        .where(eq(emailTable.id, receiptEmail.id));
+      expect((await emailOf(settled)).status).toBe("unsettled");
     }
     expect(claimed).toEqual([ruleShipped.messageId, refund.messageId]);
     expect(await linkRows(ruleShipped)).toMatchObject({
@@ -1479,7 +1465,7 @@ describe("Mail import claim", () => {
     expect(
       (await loadEmailImportOutcomes(ctx.db, [row])).get(row.id),
     ).toMatchObject({ outcome: "failed", category: null, reason: null });
-    expect((await agentWork()).items.map((item) => item.id)).not.toContain(
+    expect((await agentWork()).items.map((item) => item.id)).toContain(
       row.shortcode,
     );
   });

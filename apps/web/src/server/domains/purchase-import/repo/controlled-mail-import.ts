@@ -312,6 +312,7 @@ export async function waitForMailImportPermission(
   if (
     !owner ||
     owner.purpose !== "mail_import" ||
+    owner.status !== "running" ||
     owner.trigger !== "discovery" ||
     owner.coordinatorStartedAt
   )

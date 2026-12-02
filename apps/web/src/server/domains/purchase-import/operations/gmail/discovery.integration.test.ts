@@ -14,6 +14,7 @@ import {
   mailboxDiscoveryInput,
   mailboxDiscoveryProgress,
 } from "@cubby/schemas/mailbox-research";
+import { mailResearchRunInput } from "@cubby/schemas/run-fields";
 import { eq, sql } from "drizzle-orm";
 import { buildKernelContext } from "tooling/scenarios/context";
 import { withTestDb } from "tooling/test-setup";
@@ -1215,7 +1216,7 @@ describe("scheduled Gmail discovery", () => {
         kind: "listed",
         more: true,
       });
-      await saveMailDiscoveryBatch(ctx.db, search, 0, seam, undefined, true);
+      await saveMailDiscoveryBatch(ctx.db, search, 0, seam);
       expect(await listMailDiscovery(ctx.db, search, seam)).toEqual({
         kind: "listed",
         more: false,
@@ -1231,10 +1232,10 @@ describe("scheduled Gmail discovery", () => {
       });
       expect(searchPages).toEqual([undefined, "synthetic-page-two"]);
       expect(historyStarts).toEqual(["110"]);
-      expect(research).toHaveBeenCalledTimes(2);
+      expect(research).toHaveBeenCalledTimes(3);
       expect(
         research.mock.calls.map(([, input]) => input.memberRequested),
-      ).toEqual([member, member]);
+      ).toEqual([member, member, member]);
       const [cursor] = await getDb(ctx.db).select().from(mailboxCursor);
       expect(cursor?.coverage).toMatchObject({
         broad: { pageToken: null, completed: false },
@@ -1649,6 +1650,62 @@ describe("scheduled Gmail discovery", () => {
         .pageToken,
     ).toBeNull();
     expect(await getDb(ctx.db).select().from(orderMail)).toEqual([]);
+  });
+  it("commits mixed-sender admission before checkpointing a cancellable continuation", async () => {
+    const state = await seed({ targeted: false });
+    const provider = gmail({
+      listMessages: async () => ({}),
+      listHistory: async () => ({
+        historyId: "130",
+        nextPageToken: "page-two",
+        history: [
+          {
+            id: "120",
+            messagesAdded: ["first-sender", "other-sender"].map((id) => ({
+              message: { id },
+            })),
+          },
+        ],
+      }),
+      getMessage: async (id) => ({
+        id,
+        internalDate: "1788220800000",
+        payload: {
+          mimeType: "text/plain",
+          body: {
+            data: Buffer.from("Synthetic order information").toString(
+              "base64url",
+            ),
+          },
+          headers: [{ name: "From", value: `${id}@example.test` }],
+        },
+      }),
+    });
+    const { startMailImport } =
+      await import("~/server/domains/purchase-import/repo/mail-import-run");
+    const seam = { ...ports(provider), research: startMailImport };
+    expect(await listMailDiscovery(ctx.db, state.params, seam)).toMatchObject({
+      more: true,
+    });
+    await saveMailDiscoveryBatch(ctx.db, state.params, 0, seam);
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "failed", failureCode: "run_cancelled" })
+      .where(eq(run.id, runEntityId.parse(state.params.runId)));
+    const children = await getDb(ctx.db)
+      .select()
+      .from(run)
+      .where(eq(run.parentRunId, runEntityId.parse(state.params.runId)));
+    expect(children).toHaveLength(1);
+    expect(mailResearchRunInput.parse(children[0]?.input).sources).toHaveLength(
+      2,
+    );
+    expect((await readRun(state.params.runId)).progress).toMatchObject({
+      pagesDone: 1,
+    });
+    expect(await listMailDiscovery(ctx.db, state.params, seam)).toEqual({
+      kind: "stopped",
+    });
   });
   it.each([true, false])(
     "only continues unfinished approved scans and recovers each durable continuation once (scan pending: %s)",

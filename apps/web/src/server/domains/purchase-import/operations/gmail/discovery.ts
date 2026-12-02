@@ -706,7 +706,6 @@ export async function saveMailDiscoveryBatch(
   index: number,
   ports: DiscoveryPorts = {},
   begun?: ClaimedDiscovery,
-  morePages?: boolean,
 ): Promise<{ kind: "stopped" } | { kind: "more" } | { kind: "done" }> {
   const claimed = begun ?? (await claimDiscovery(db, params));
   if (!claimed) return { kind: "stopped" };
@@ -794,7 +793,6 @@ export async function saveMailDiscoveryBatch(
       importing && !more
         ? [
             ...new Set([
-              ...(claimed.progress.pendingImportOrderMailIds ?? []),
               ...retained,
               ...(claimed.input.controlled && index === 0
                 ? await retainedControlledMailIds(db, claimed.row.id)
@@ -802,10 +800,8 @@ export async function saveMailDiscoveryBatch(
             ]),
           ]
         : [];
-    // Flush early on long histories to bound progress and the age of the oldest batch.
-    const flush =
-      importMailIds.length > 0 && (!morePages || importMailIds.length >= 50);
-    if (flush) {
+    // Admission must be durable before provider coverage can pass this page.
+    if (importMailIds.length) {
       const memberRequested = await runPassMemberRequested(db, claimed.row.id);
       for (const messageIds of await mailAdmissionBatches(
         db,
@@ -914,8 +910,6 @@ export async function saveMailDiscoveryBatch(
         deleted: batchProgress.deleted + removed.size,
         events: current.events + events.saved,
         droppedEvents: current.droppedEvents + events.dropped,
-        pendingImportOrderMailIds:
-          flush || !importMailIds.length ? undefined : importMailIds,
       };
       delete progress.page;
       await getDb(tx)
@@ -956,21 +950,20 @@ async function mailAdmissionBatches(
         notDeleted(emailTable),
       ),
     );
-  const senders = new Map(
-    rows.map(({ id, sender }) => [id, sender ? senderAddress(sender) : null]),
-  );
-  const groups = new Map<string, string[]>();
-  for (const id of ids) {
-    if (!senders.has(id)) continue;
-    const key = senders.get(id) ?? id;
-    const group = groups.get(key);
-    if (group) group.push(id);
-    else groups.set(key, [id]);
-  }
-  return [...groups.values()].flatMap((group) =>
-    Array.from({ length: Math.ceil(group.length / 50) }, (_, index) =>
-      group.slice(index * 50, index * 50 + 50),
-    ),
+  const order = new Map(ids.map((id, index) => [id, index]));
+  const packed = rows
+    .flatMap(({ id, sender }) =>
+      id ? [{ id, sender: senderAddress(sender ?? "") ?? "" }] : [],
+    )
+    .sort(
+      (a, b) =>
+        a.sender.localeCompare(b.sender) ||
+        (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0),
+    )
+    .map(({ id }) => id);
+  // Pack the mailbox first so a page of distinct senders cannot split its roster.
+  return Array.from({ length: Math.ceil(packed.length / 50) }, (_, index) =>
+    packed.slice(index * 50, index * 50 + 50),
   );
 }
 
@@ -1185,7 +1178,6 @@ export async function advanceMailDiscoveryPage(
     cursor.index,
     ports,
     begun,
-    cursor.more,
   );
   if (saved.kind === "stopped") return stopDiscoveryPage(db, params);
   if (saved.kind === "more") return { done: false, cursor };

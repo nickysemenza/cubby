@@ -23,7 +23,9 @@ import {
 } from "~/server/db/schema";
 import type { RetainedMail } from "~/server/domains/mail/repo/retained-mail";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
+import { canDispatchRunCoordinator } from "~/server/domains/run/repo/run-control";
 import { publishRunFinding } from "~/server/domains/run/repo/run-finding";
+import { reconcileNow } from "~/server/kernel/api";
 import { runFinding } from "~/server/testing/run-finding.fixtures";
 
 import * as intent from "../repo/email-review-intent";
@@ -32,7 +34,7 @@ import * as settlement from "../repo/mail-run-settlement";
 import { settleReviewedMailRun } from "../repo/mail-run-settlement";
 import * as extraction from "./agents/extract";
 import { claimMailImportWork } from "./mail-import-claim";
-import { resolveMail } from "./mail-tool";
+import { resolveMail, settleMail } from "./mail-tool";
 import {
   mailSource,
   memberImportWorld,
@@ -339,6 +341,158 @@ describe("Mail import settlement", () => {
       .where(eq(run.id, runId));
     return stored?.status;
   }
+
+  it("keeps live holders and dated retries out of Agent work and surfaces failed mail", async () => {
+    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const roster = await Promise.all(
+      ["held", "transient", "no-outcome"].map((name) => retain(party.id, name)),
+    );
+    const runId = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "mail_import",
+      trigger: "manual",
+      input: {
+        kind: "mail_research",
+        sources: roster.map((mail) => ({
+          orderMailId: mail.id,
+          checksum: mail.rawChecksum,
+        })),
+      },
+    });
+    await getDb(ctx.db)
+      .update(emailTable)
+      .set({ runId, status: "researching" })
+      .where(eq(emailTable.ledgerPartyId, party.id));
+    const gapsFor = async (mail: RetainedMail) => {
+      const [source] = await getDb(ctx.db)
+        .select({ id: emailTable.id })
+        .from(emailTable)
+        .where(eq(emailTable.orderMailId, mail.id));
+      if (!source) throw new Error("Missing synthetic Email");
+      const [result] = await reconcileNow(ctx.db, [
+        { kind: "emailState", key: source.id },
+      ]);
+      return result?.gaps ?? [];
+    };
+    const [held, transient, failed] = roster;
+    await settleMail(ctx.db, {
+      mail: held!,
+      importRunId: runId,
+      status: "unsettled",
+      detail: "Synthetic Run holds this Email",
+      judgment: {
+        kind: "unresolved",
+        category: "source_held",
+        reason: "Synthetic Run holds this Email",
+      },
+    });
+    await settleMail(ctx.db, {
+      mail: transient!,
+      importRunId: runId,
+      status: "unsettled",
+      detail: "Synthetic transient provider failure",
+      judgment: {
+        kind: "unresolved",
+        category: "transient_failure",
+        reason: "Synthetic transient provider failure",
+      },
+    });
+    const [owner] = await getDb(ctx.db)
+      .select({ shortcode: run.shortcode })
+      .from(run)
+      .where(eq(run.id, runId));
+    expect(await gapsFor(held!)).toEqual([
+      expect.objectContaining({
+        kind: "evidence",
+        input: `Mail import Run ${owner?.shortcode} to end`,
+      }),
+    ]);
+    // Model a failed historical Run whose attempted Email has no outcome receipt.
+    const endedAt = new Date(Date.now() - 600_000);
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "failed", endedAt })
+      .where(eq(run.id, runId));
+    expect(await gapsFor(transient!)).toEqual([
+      expect.objectContaining({
+        kind: "evidence",
+        input: expect.stringContaining(endedAt.toISOString()),
+      }),
+    ]);
+    expect(await gapsFor(failed!)).toEqual([
+      expect.objectContaining({
+        kind: "decision",
+        actor: "agent",
+        input: expect.stringContaining("ended without an Email outcome"),
+      }),
+    ]);
+  });
+
+  it.each(["completed", "holder wait"] as const)(
+    "closes an already settled %s roster at the undispatched generation fence",
+    async (disposition) => {
+      const { party } = await memberImportWorld(ctx.db, ctx.actor);
+      const mail = await retain(party.id, "settled-before-dispatch");
+      const runId = await ensureRun(ctx.db, ctx.actor, {
+        purpose: "mail_import",
+        trigger: "manual",
+        input: {
+          kind: "mail_research",
+          sources: [{ orderMailId: mail.id, checksum: mail.rawChecksum }],
+        },
+      });
+      await getDb(ctx.db)
+        .update(run)
+        .set({
+          status: "running",
+          dispatchEventId: generation,
+          clientKey: "synthetic-empty-roster",
+        })
+        .where(eq(run.id, runId));
+      await getDb(ctx.db)
+        .update(emailTable)
+        .set({
+          runId,
+          status: disposition === "completed" ? "completed" : "researching",
+        })
+        .where(eq(emailTable.orderMailId, mail.id));
+      if (disposition === "holder wait") {
+        await settleMail(ctx.db, {
+          mail,
+          importRunId: runId,
+          status: "unsettled",
+          detail: "Synthetic import holder",
+          judgment: {
+            kind: "unresolved",
+            category: "source_held",
+            reason: "Synthetic import holder",
+          },
+        });
+      }
+      const audit = vi.spyOn(extraction, "auditPurchaseImportBatch");
+      expect(
+        await canDispatchRunCoordinator(ctx.db, { runId, eventId: generation }),
+      ).toBe(false);
+      expect(await runStatusOf(runId)).toBe("completed");
+      const [finished] = await getDb(ctx.db)
+        .select({ clientKey: run.clientKey })
+        .from(run)
+        .where(eq(run.id, runId));
+      expect(finished?.clientKey).toBe(
+        disposition === "completed" ? "synthetic-empty-roster" : null,
+      );
+      const [email] = await getDb(ctx.db)
+        .select({ status: emailTable.status, runId: emailTable.runId })
+        .from(emailTable)
+        .where(eq(emailTable.orderMailId, mail.id));
+      expect(email).toEqual(
+        disposition === "completed"
+          ? { status: "completed", runId }
+          : { status: "pending", runId: null },
+      );
+      expect(audit).not.toHaveBeenCalled();
+      audit.mockRestore();
+    },
+  );
 
   /** A member's own import of an Email its ended Mail import held. */
   async function takeOver(

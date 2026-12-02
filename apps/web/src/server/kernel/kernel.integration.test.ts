@@ -2849,6 +2849,39 @@ describe("evidence-facts kernel", () => {
     ).resolves.toBeUndefined();
   });
 
+  it("reacquires a parked Pass with a fresh fence after another Pass uses its slot", async () => {
+    const pass = definePass({
+      name: "fixture.reacquire",
+      claimLimit: { partition: "synthetic.reacquire", slots: 1 },
+      run: async (_db, cursor) => ({ cursor, done: true }),
+    });
+    const kernel = createKernel([
+      defineModule({ name: "reacquire", passes: [pass] }),
+    ]);
+    const q = repositoryQueries(ctx.db);
+    await kernel.startPass(ctx.db, pass);
+    const prior = await claimPass(ctx.db, [pass]);
+    if (!prior) throw new Error("No initial Pass claim");
+    const target = { table: "Pass", name: pass.name, key: "default" } as const;
+    await q.execute(
+      sql`UPDATE "Pass" SET "availableAt" = now() + interval '1 hour' WHERE name = ${pass.name}`,
+    );
+    await releaseClaim(q, target, prior.token);
+    await kernel.startPass(ctx.db, pass, { key: "other" });
+    const other = await claimPass(ctx.db, [pass]);
+    if (!other) throw new Error("Parked Pass kept its partition slot");
+    await releaseClaim(q, { ...target, key: "other" }, other.token);
+    await q.execute(
+      sql`UPDATE "Pass" SET "availableAt" = CASE WHEN key = ${target.key} THEN now() ELSE now() + interval '1 hour' END WHERE name = ${pass.name}`,
+    );
+    const resumed = await claimPass(ctx.db, [pass]);
+    if (!resumed) throw new Error("No reacquired Pass claim");
+    await expect(fenceClaim(q, target, prior.token)).rejects.toBeInstanceOf(
+      ClaimLapsedError,
+    );
+    await expect(fenceClaim(q, target, resumed.token)).resolves.toBeUndefined();
+  });
+
   it("keeps the latest Pass durations only from live settlements without a publish callback", async () => {
     const name = "fixture.pass-duration";
     const at = "2026-01-01T00:00:00.000Z";

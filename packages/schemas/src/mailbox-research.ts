@@ -243,7 +243,6 @@ export const mailboxDiscoveryProgress = z.object({
   phase: z.enum(["listing", "fetching", "completed", "failed", "paused"]),
   pagesDone: z.number().int().nonnegative().default(0),
   page: mailboxPage.optional(),
-  pendingImportOrderMailIds: z.array(z.string().min(1)).optional(),
   saved: z.number().int().nonnegative().default(0),
   deleted: z.number().int().nonnegative().default(0),
   excluded: z.number().int().nonnegative().default(0),

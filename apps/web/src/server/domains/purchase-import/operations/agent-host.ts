@@ -569,6 +569,9 @@ class PurchaseImportRunAgentHost
         const wake = await agent.wake();
         if (wake.active) return true;
         await this.clearAdmission(claim.token);
+        this.claimToken = undefined;
+        // The dispatch Pass owns this deadline, including recovery after claim expiry.
+        if (wake.at !== undefined) await this.ctx.storage.deleteAlarm();
         return wake.at === undefined ? false : { availableAt: wake.at };
       },
       false,

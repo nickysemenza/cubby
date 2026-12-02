@@ -1,6 +1,7 @@
 import { runEntityId } from "@cubby/schemas/identifiers";
 import { importRunAgentIdentity } from "@cubby/schemas/import-run-agent";
 import { purchaseAgentEvent } from "@cubby/schemas/purchase-import";
+import { runStatusEnded } from "@cubby/schemas/run-work-progress";
 import { z } from "zod";
 
 import { quietHoursEnd } from "~/lib/household-date";
@@ -65,6 +66,12 @@ export const purchaseDispatchPass = definePass({
       for (;;) {
         if (!(await claim.renew())) throw new ClaimLapsedError();
         const current = await readRun(db, runId);
+        if (current && runStatusEnded(current.status))
+          return {
+            cursor: { runId: cursor.runId, events: [] },
+            done: true,
+            publish: signalDaytimeAgentAdmission,
+          };
         if (
           current?.status === "paused_auth" &&
           current.failureCode === "execution_limit"
@@ -97,29 +104,31 @@ export const purchaseDispatchPass = definePass({
             done: false,
             availableAt: quietHoursEnd() ?? new Date(),
           };
-        if (typeof working === "object")
-          return {
-            cursor: { ...cursor, events: [] },
-            done: false,
-            availableAt: new Date(working.availableAt),
-            waitCause: "in_flight",
-          };
-        if (!working) {
+        if (working !== true) {
           const stopped = await readRun(db, runId);
+          const nextCursor = { runId: cursor.runId, events: [] };
           if (
             stopped?.status === "paused_auth" &&
             stopped.failureCode === "execution_limit"
           )
             return {
-              cursor: { runId: cursor.runId, events: [] },
+              cursor: nextCursor,
               done: false,
               availableAt:
                 (await pendingFundingResumeAt(db, runId)) ?? new Date(),
               waitCause: "funding",
               publish: signalDaytimeAgentAdmission,
             };
+          if (typeof working === "object")
+            return {
+              cursor: nextCursor,
+              done: false,
+              availableAt: new Date(working.availableAt),
+              waitCause: "in_flight",
+              publish: signalDaytimeAgentAdmission,
+            };
           return {
-            cursor: { runId: cursor.runId, events: [] },
+            cursor: nextCursor,
             done: true,
             publish: signalDaytimeAgentAdmission,
           };
