@@ -2399,10 +2399,17 @@ describe("statement spending review and re-import", () => {
     "undated payment",
     "fully settled bank copy",
     "proven new order after a settled undated payment",
+    "single exact Purchase missing a posted statement",
+    "single exact Purchase missing a payment date",
   ])("checks settlement against a %s", async (kind) => {
     const newOrder =
       kind === "proven new order after a settled undated payment";
-    const amount = newOrder ? 50 : 60;
+    const missingStatement =
+      kind === "single exact Purchase missing a posted statement";
+    const missingPayment =
+      kind === "single exact Purchase missing a payment date";
+    const proveOrder = newOrder || missingStatement || missingPayment;
+    const amount = proveOrder ? 50 : 60;
     const setup = await fixture(
       null,
       "member",
@@ -2410,7 +2417,7 @@ describe("statement spending review and re-import", () => {
       true,
       undefined,
       "posted",
-      newOrder ? "posted" : null,
+      missingStatement ? "pending" : proveOrder ? "posted" : null,
     );
     const partial = kind === "older open remainder";
     const copy = kind === "fully settled bank copy";
@@ -2441,8 +2448,9 @@ describe("statement spending review and re-import", () => {
     let target = code;
     if (newOrder || kind === "undated payment")
       await payment(code, BigInt(amount * 100), null);
-    if (newOrder) {
-      await payment(code, 3000n, new Date("2026-04-01T19:00:00Z"), 1);
+    if (proveOrder) {
+      if (newOrder)
+        await payment(code, 3000n, new Date("2026-04-01T19:00:00Z"), 1);
       const buyer = await insertWithShortcode(ctx.db, "ledgerParty", {
         kind: "member",
         name: "Synthetic later buyer",
@@ -2458,7 +2466,11 @@ describe("statement spending review and re-import", () => {
         orderId: "SYN-LATER-50",
         purchaserOverrideId: buyer.shortcode,
       });
-      await payment(target, 5000n, new Date("2026-05-04T19:00:00Z"));
+      await payment(
+        target,
+        5000n,
+        missingPayment ? null : new Date("2026-05-04T19:00:00Z"),
+      );
     }
     const before = await liveMoney();
     // The booked leg is a separate retained transaction, with no provider proof
@@ -2471,15 +2483,22 @@ describe("statement spending review and re-import", () => {
       [{ kind: "purchaseEvent", key: charge!.id }],
       { sweep: true },
     );
-    const gaps = outcome?.gaps.map(({ actor, input, actions }) => [
-      actor,
-      input,
-      actions.some(
-        ({ channel, kind }) => channel === "identity" && kind === "distinct",
-      ),
-    ]);
-    const namedAgentGap = ["agent", expect.stringContaining(code), true];
-    expect(gaps).toEqual(newOrder ? [] : [namedAgentGap]);
+    const agentGap = expect.objectContaining({
+      actor: "agent",
+      input: expect.stringContaining(code),
+      actions: expect.arrayContaining([
+        expect.objectContaining({ channel: "identity", kind: "distinct" }),
+      ]),
+    });
+    const evidenceGap = expect.objectContaining({
+      kind: "evidence",
+      input: missingStatement
+        ? `a posted bank statement confirming the charge for Purchase ${target}`
+        : `dated payment evidence confirming the charge for Purchase ${target}`,
+    });
+    const expectedGap =
+      missingStatement || missingPayment ? evidenceGap : agentGap;
+    expect(outcome?.gaps).toEqual(newOrder ? [] : [expectedGap]);
     const targetIdentity = await resolveForRead(ctx.db, target);
     const allocations = (await ledgerRows()).allocations
       .filter((row) => row.transactionId === charge!.id)
@@ -2498,6 +2517,23 @@ describe("statement spending review and re-import", () => {
     await addSpending(setup, "2026-05-03", 40, [10]);
     const first = await addSpending(setup, "2026-05-03", 52.5, [10]);
     const second = await addSpending(setup, "2026-05-05", 42.5);
+    const far = await addSpending(setup, "2026-05-14", 110);
+    const splitTarget = await addSpending(setup, "2026-05-04", 80);
+    const middle = await addSpending(setup, "2026-05-10", 90);
+    const ranked = [splitTarget, middle, far];
+    const [roomyPurchase] = await getDb(ctx.db)
+      .select({ id: purchaseTable.id })
+      .from(purchaseTable)
+      .where(eq(purchaseTable.shortcode, splitTarget));
+    await getDb(ctx.db)
+      .insert(purchasePaymentEvidence)
+      .values({
+        purchaseId: roomyPurchase!.id,
+        amountMinor: 4250n,
+        chargedAt: new Date("2026-05-04T19:00:00Z"),
+        tender: "card",
+        evidenceIndex: 0,
+      });
     expect((await applyKernelCharge(setup)).status).toBe("waiting");
     const [charge] = await getDb(ctx.db)
       .select()
@@ -2554,9 +2590,57 @@ describe("statement spending review and re-import", () => {
     expect(outcome?.gaps).toContainEqual(
       expect.objectContaining({
         actor: "agent",
-        input: expect.stringContaining(first),
+        input: expect.stringContaining(
+          `matches Purchase ${first}; verify the matching purchaser and account`,
+        ),
       }),
     );
+    await deletePurchases(ctx.db, [first], ctx.actor);
+    const unbooked = await liveMoney();
+    const [split] = await reconcileNow(ctx.db, [scope], { sweep: true });
+    expect(split?.gaps).toEqual([
+      expect.objectContaining({
+        actor: "agent",
+        input: `whether this charge is a split payment toward one of 3 Purchases with room. Candidates by order date: ${ranked.join(", ")} (nearest order date: ${splitTarget})`,
+        actions: ranked.flatMap((id) => [
+          expect.objectContaining({
+            channel: "identity",
+            kind: "same",
+            label: `Same Purchase: ${id}`,
+          }),
+          expect.objectContaining({
+            channel: "identity",
+            kind: "distinct",
+            label: `Distinct Purchase: ${id}`,
+          }),
+        ]),
+      }),
+    ]);
+    expect(await sameActions()).toEqual([]);
+    expect(await liveMoney()).toEqual(unbooked);
+
+    const conflicting = split!.gaps[0]!.actions.filter(
+      (action) => action.kind === "same",
+    ).slice(0, 2);
+    await decide(
+      ctx.db,
+      ctx.actor,
+      conflicting.map(({ subject, field }) => ({
+        channel: "identity",
+        kind: "same",
+        subject,
+        field,
+      })),
+    );
+    const [review] = await reconcileNow(ctx.db, [scope], { sweep: true });
+    expect(review?.gaps).toContainEqual(
+      expect.objectContaining({
+        actor: "you",
+        holdKind: "duplicate",
+        input: "which Purchase to keep after conflicting charge matches",
+      }),
+    );
+    expect(await liveMoney()).toEqual(unbooked);
   });
 
   it("honours a recorded split when its kernel charge is rerun", async () => {

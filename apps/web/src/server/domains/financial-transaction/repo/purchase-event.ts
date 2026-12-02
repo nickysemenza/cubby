@@ -467,13 +467,105 @@ function distinctBankEvents(
   );
 }
 
+type StatementCharge = ChargeRoutingInput["transactions"][number];
+
+function statementHeadProof(
+  input: ChargeRoutingInput,
+  charge: StatementCharge,
+) {
+  const liveHeads = input.statementOwners.filter(
+    (owner) =>
+      !owner.deletedAt &&
+      !owner.withdrawnAt &&
+      !owner.supersededByOccurrenceId &&
+      !owner.replacementObservationId &&
+      owner.disposition !== "ignored",
+  );
+  if (!liveHeads.length) return "missing";
+  const heads = liveHeads.map((owner) =>
+    owner.reviewState === "ready" &&
+    owner.disposition === "open" &&
+    (owner.accountId === null || owner.accountId === charge.accountId)
+      ? input.statementHeads.find(
+          (head) =>
+            head.id === owner.currentObservationId &&
+            !head.deletedAt &&
+            head.amount === charge.amount &&
+            (head.statementDate === charge.transactionDate ||
+              head.statementDate === charge.postedDate),
+        )
+      : undefined,
+  );
+  if (heads.some((head) => !head)) return "conflicting";
+  return heads.every((head) => head?.providerStatus === "posted")
+    ? "posted"
+    : "missing";
+}
+
+const orderPurchaser = (
+  input: ChargeRoutingInput,
+  row: Pick<
+    ChargeRoutingInput["purchases"][number],
+    "vendorAccountId" | "vendorId" | "purchaserOverrideId"
+  >,
+) =>
+  row.purchaserOverrideId ??
+  input.vendorAccounts.find(
+    (account) =>
+      account.id === row.vendorAccountId &&
+      account.vendorId === row.vendorId &&
+      !account.deletedAt,
+  )?.ledgerPartyId;
+
+type KeyedProofPreview =
+  | { fact: "posted statement" }
+  | { fact: "dated payment"; purchaseId: string; day: string };
+
+const KEYED_PAYMENT_DAYS = 3;
+
+type ChargeAccount = ChargeRoutingInput["accounts"][number];
+
+function accountSupportsPurchaser(
+  account: ChargeAccount | undefined,
+  purchaser: string,
+  day: string,
+): account is ChargeAccount {
+  return (
+    account?.ledgerPartyId === purchaser &&
+    (!account.primaryCardholderId ||
+      account.primaryCardholderId === purchaser) &&
+    ![...account.authorizedUsers, ...account.fundingPeriods].some(
+      (period) =>
+        period.ledgerPartyId !== purchaser &&
+        (!period.validFrom || period.validFrom <= day) &&
+        (!period.validTo || period.validTo >= day),
+    )
+  );
+}
+
+function paymentFitsAccount(
+  payment: ChargeRoutingInput["payments"][number] | undefined,
+  account: ChargeAccount,
+  day: string,
+) {
+  return (
+    (payment?.tender !== "stored_value" ||
+      account.identity.kind === "stored_value") &&
+    (payment?.tender !== "card" || account.identity.kind === "credit_card") &&
+    (!payment?.cardLastFour ||
+      cardLastFoursOn(account.cardNumbers, day).includes(payment.cardLastFour))
+  );
+}
+
 /** The same amount/date edges drive discovery in both directions. */
 function keyedPurchase(
   input: ChargeRoutingInput,
   c: Pure,
-  charge: ChargeRoutingInput["transactions"][number],
+  charge: StatementCharge,
   vendorId: string,
   purchaser: string,
+  // Counterfactuals classify a gap only. The allocation caller supplies no preview.
+  preview?: KeyedProofPreview,
 ) {
   const vendor = input.vendors.find(
     (row) => row.id === vendorId && !row.deletedAt,
@@ -483,36 +575,14 @@ function keyedPurchase(
     !date ||
     !vendor ||
     charge.kind !== "purchase" ||
-    charge.status !== "posted" ||
+    (charge.status !== "posted" && preview?.fact !== "posted statement") ||
     charge.amount <= 0n ||
     input.bookedExpenses.length
   )
     return null;
-  const liveHeads = input.statementOwners.filter(
-    (owner) =>
-      !owner.deletedAt &&
-      !owner.withdrawnAt &&
-      !owner.supersededByOccurrenceId &&
-      !owner.replacementObservationId &&
-      owner.disposition !== "ignored",
-  );
   if (
-    !liveHeads.length ||
-    !liveHeads.every(
-      (owner) =>
-        owner.reviewState === "ready" &&
-        owner.disposition === "open" &&
-        (owner.accountId === null || owner.accountId === charge.accountId) &&
-        input.statementHeads.some(
-          (head) =>
-            head.id === owner.currentObservationId &&
-            head.providerStatus === "posted" &&
-            !head.deletedAt &&
-            head.amount === charge.amount &&
-            (head.statementDate === charge.transactionDate ||
-              head.statementDate === charge.postedDate),
-        ),
-    )
+    preview?.fact !== "posted statement" &&
+    statementHeadProof(input, charge) !== "posted"
   )
     return null;
   const sameSeller = (row: typeof charge) =>
@@ -536,14 +606,7 @@ function keyedPurchase(
     input.accounts.find((row) => row.id === peer.accountId && !row.deletedAt);
   const orders = input.purchases.flatMap((row) => {
     if (row.deletedAt || row.vendorId !== vendorId || !row.orderId) return [];
-    const account = input.vendorAccounts.find(
-      (account) =>
-        account.id === row.vendorAccountId &&
-        account.vendorId === vendorId &&
-        !account.deletedAt,
-    );
-    if ((row.purchaserOverrideId ?? account?.ledgerPartyId) !== purchaser)
-      return [];
+    if (orderPurchaser(input, row) !== purchaser) return [];
     const capacity = graph(input, row.id);
     if (
       availableSpendingMinor(capacity, charge.amount) !== charge.amount ||
@@ -556,23 +619,26 @@ function keyedPurchase(
       (payment) => payment.purchaseId === row.id,
     );
     const [payment] = payments;
+    const paymentDay = payment?.chargedAt
+      ? householdLocalDate(payment.chargedAt)
+      : preview?.fact === "dated payment" && preview.purchaseId === row.id
+        ? preview.day
+        : null;
     if (
       payment &&
       (payments.length !== 1 ||
         payment.amountMinor !== charge.amount ||
-        !payment.chargedAt)
+        !paymentDay)
     )
       return [];
-    const day = payment?.chargedAt
-      ? householdLocalDate(payment.chargedAt)
-      : row.date;
+    const day = payment ? paymentDay : row.date;
     return day ? [{ row, day, payment }] : [];
   });
   const eligible = (order: (typeof orders)[number], peer: typeof charge) => {
     const day = peer.transactionDate ?? peer.postedDate;
     if (
       !day ||
-      Math.abs(plainDateDaysBetween(order.day, day)) > 3 ||
+      Math.abs(plainDateDaysBetween(order.day, day)) > KEYED_PAYMENT_DAYS ||
       c.decision(
         "identity",
         recordSubject("financialTransaction", peer.id),
@@ -581,33 +647,9 @@ function keyedPurchase(
     )
       return false;
     const account = accountOf(peer);
-    if (
-      account?.ledgerPartyId !== purchaser ||
-      (account.primaryCardholderId &&
-        account.primaryCardholderId !== purchaser) ||
-      [...account.authorizedUsers, ...account.fundingPeriods].some(
-        (period) =>
-          period.ledgerPartyId !== purchaser &&
-          (!period.validFrom || period.validFrom <= day) &&
-          (!period.validTo || period.validTo >= day),
-      )
-    )
-      return false;
-    if (
-      order.payment?.tender === "stored_value" &&
-      account.identity.kind !== "stored_value"
-    )
-      return false;
-    if (
-      order.payment?.tender === "card" &&
-      account.identity.kind !== "credit_card"
-    )
-      return false;
     return (
-      !order.payment?.cardLastFour ||
-      cardLastFoursOn(account.cardNumbers, day).includes(
-        order.payment.cardLastFour,
-      )
+      accountSupportsPurchaser(account, purchaser, day) &&
+      paymentFitsAccount(order.payment, account, day)
     );
   };
   const distance = (order: (typeof orders)[number], peer: typeof charge) =>
@@ -645,6 +687,131 @@ function keyedPurchase(
     (peer) => distance(candidate, peer),
   );
   return peer?.id === charge.id ? candidate.row : null;
+}
+
+/** Check that supplying one missing fact can complete the unchanged proof. */
+function exactPurchaseEvidenceWait(
+  input: ChargeRoutingInput,
+  c: Pure,
+  charge: StatementCharge,
+  candidate: ChargeRoutingInput["purchases"][number],
+  purchaser: string,
+  day: string,
+) {
+  const vendorId = candidate.vendorId;
+  if (!vendorId) return null;
+  const completesProof = (preview: KeyedProofPreview) =>
+    keyedPurchase(input, c, charge, vendorId, purchaser, preview)?.id ===
+    candidate.id;
+  if (
+    statementHeadProof(input, charge) === "missing" &&
+    completesProof({ fact: "posted statement" })
+  )
+    return {
+      input: "a posted bank statement confirming the charge",
+      actor: sourceActor("the bank"),
+    };
+  if (
+    input.payments.some(
+      (payment) => payment.purchaseId === candidate.id && !payment.chargedAt,
+    ) &&
+    Array.from({ length: KEYED_PAYMENT_DAYS * 2 + 1 }, (_, offset) =>
+      shiftPlainDate(day, offset - KEYED_PAYMENT_DAYS),
+    ).some((paymentDay) =>
+      completesProof({
+        fact: "dated payment",
+        purchaseId: candidate.id,
+        day: paymentDay,
+      }),
+    )
+  )
+    return {
+      input: "dated payment evidence confirming the charge",
+      actor: sourceActor("the merchant"),
+    };
+  return null;
+}
+
+type ResearchCandidate = Pick<
+  ChargeRoutingInput["purchases"][number],
+  | "id"
+  | "shortcode"
+  | "date"
+  | "orderId"
+  | "vendorAccountId"
+  | "vendorId"
+  | "purchaserOverrideId"
+>;
+
+function missingExactPurchaseProof(
+  input: ChargeRoutingInput,
+  charge: StatementCharge,
+  candidate: ResearchCandidate,
+  purchaser: string | null,
+  rawResolved: boolean,
+  date: string,
+) {
+  const missing: string[] = [];
+  if (
+    charge.status !== "posted" ||
+    statementHeadProof(input, charge) !== "posted"
+  )
+    missing.push("a matching posted statement head");
+  const account = input.accounts.find(
+    (row) => row.id === charge.accountId && !row.deletedAt,
+  );
+  if (
+    !purchaser ||
+    orderPurchaser(input, candidate) !== purchaser ||
+    !accountSupportsPurchaser(account, purchaser, date)
+  )
+    missing.push("the matching purchaser and account");
+  if (!rawResolved) missing.push("the statement merchant identity");
+  const payments = input.payments.filter(
+    (payment) => payment.purchaseId === candidate.id,
+  );
+  const [payment] = payments;
+  const paidDay = payment
+    ? payment.chargedAt && householdLocalDate(payment.chargedAt)
+    : candidate.date;
+  if (
+    !candidate.orderId ||
+    !paidDay ||
+    Math.abs(plainDateDaysBetween(paidDay, date)) > KEYED_PAYMENT_DAYS ||
+    (payment &&
+      (payments.length !== 1 ||
+        payment.amountMinor !== charge.amount ||
+        !account ||
+        !paymentFitsAccount(payment, account, date)))
+  )
+    missing.push("verified order and payment evidence");
+  return (
+    missing.join(", ") ||
+    "the unique charge-to-Purchase match and its payment evidence"
+  );
+}
+
+/** Presentation order only. Neither date preference nor this roster feeds settlement. */
+function rankedPurchaseResearch(
+  fitting: readonly ResearchCandidate[],
+  date: string,
+) {
+  const distance = (candidate: ResearchCandidate) =>
+    candidate.date
+      ? Math.abs(plainDateDaysBetween(candidate.date, date))
+      : Infinity;
+  const ranked = [...fitting].sort((a, b) => distance(a) - distance(b));
+  const [nearest, runnerUp] = ranked;
+  const highlight =
+    nearest?.date &&
+    runnerUp?.date &&
+    distance(runnerUp) - distance(nearest) > 3
+      ? ` (nearest order date: ${nearest.shortcode})`
+      : "";
+  return {
+    ranked,
+    roster: `Candidates by order date: ${ranked.map(({ shortcode }) => shortcode).join(", ")}${highlight}`,
+  };
 }
 
 /** One economic purchase event; a source charge is an event until an identity decision joins it. */
@@ -2111,6 +2278,9 @@ export function createPurchaseEvent({
         ({ decision }) => decision?.kind === "same",
       );
       const fitting = candidates.filter(({ fits }) => fits);
+      const exact = fitting.filter(
+        ({ remaining }) => remaining === transaction.amount,
+      );
       const explicitPurchase =
         typeof value("purchaseId") === "string"
           ? c.reference("purchase", String(value("purchaseId")))
@@ -2158,20 +2328,26 @@ export function createPurchaseEvent({
         return c.done();
       }
       const hardBlock = candidates.find((candidate) => candidate.hardBlock);
-      const automatic =
+      const matchingPurchaser =
+        purchaserChoice &&
+        accountParty?.id === purchaserChoice &&
+        accountParty.kind === "member" &&
+        !accountParty.deletedAt &&
+        accountParty.userId
+          ? purchaserChoice
+          : null;
+      const keyedPurchaser =
         !hardBlock &&
         !recorded.length &&
         !existingPurchase &&
         !same.length &&
         value("purchaseId") === undefined &&
-        !!purchaserChoice &&
-        accountParty?.id === purchaserChoice &&
-        accountParty.kind === "member" &&
-        !accountParty.deletedAt &&
-        accountParty.userId &&
         rawResolved
-          ? keyedPurchase(input, c, transaction, vendorRow.id, purchaserChoice)
+          ? matchingPurchaser
           : null;
+      const automatic = keyedPurchaser
+        ? keyedPurchase(input, c, transaction, vendorRow.id, keyedPurchaser)
+        : null;
       if (automatic) {
         record(
           c,
@@ -2206,6 +2382,7 @@ export function createPurchaseEvent({
         explicitPurchase ?? (same.length === 1 ? same[0]!.id : null);
       const evidence =
         hardBlock ??
+        exact[0] ??
         fitting[0] ??
         (same.length > 1 ? same[0] : undefined) ??
         candidates.find(
@@ -2225,23 +2402,35 @@ export function createPurchaseEvent({
               ?.some((owner) => owner.currentObservationId === head.id),
         );
         const purchaseLabel = `Purchase ${evidence.shortcode}`;
+        const conflicting = same.length > 1;
         if (
           !hardBlock &&
-          fitting.length >= 2 &&
-          (same.length > 1 ||
-            heads.some((head) => head.providerStatus !== "pending"))
+          (conflicting ||
+            (exact.length >= 2 &&
+              heads.some((head) => head.providerStatus !== "pending")))
         ) {
+          const choices = conflicting
+            ? candidates.filter(
+                (candidate) => candidate.fits || same.includes(candidate),
+              )
+            : exact;
           c.gap.choose(
-            `whether this charge matches one of ${fitting.length} candidate Purchases`,
+            conflicting
+              ? "which Purchase to keep after conflicting charge matches"
+              : `whether this charge matches one of ${exact.length} candidate Purchases`,
             {
               holdKind: "duplicate",
-              actions: fitting.flatMap((candidate) =>
-                identityActions(candidate, ["same", "distinct"]),
+              actions: choices.flatMap((candidate) =>
+                identityActions(
+                  candidate,
+                  candidate.fits ? ["same", "distinct"] : ["distinct"],
+                ),
               ),
               cohort: JSON.stringify([vendorRow.shortcode, account.shortcode]),
             },
           );
         } else if (
+          (hardBlock || exact.length > 1 || !fitting.length) &&
           heads.length &&
           heads.every((head) => head.providerStatus === "pending")
         ) {
@@ -2249,7 +2438,7 @@ export function createPurchaseEvent({
             `the bank posting for the charge that may match ${purchaseLabel}`,
             sourceActor("the bank"),
           );
-        } else {
+        } else if (hardBlock || !fitting.length) {
           c.gap.agent(
             `whether this charge duplicates spending on ${purchaseLabel}`,
             {
@@ -2259,6 +2448,34 @@ export function createPurchaseEvent({
               ),
             },
           );
+        } else {
+          const wait =
+            exact.length === 1 && keyedPurchaser
+              ? exactPurchaseEvidenceWait(
+                  input,
+                  c,
+                  transaction,
+                  evidence,
+                  keyedPurchaser,
+                  date,
+                )
+              : null;
+          if (wait) {
+            c.gap.evidence(`${wait.input} for ${purchaseLabel}`, wait.actor);
+          } else {
+            const { ranked, roster } = rankedPurchaseResearch(fitting, date);
+            const question =
+              exact.length === 1
+                ? `whether this charge matches ${purchaseLabel}; verify ${missingExactPurchaseProof(input, transaction, evidence, matchingPurchaser, rawResolved, date)}`
+                : exact.length === 0
+                  ? `whether this charge is a split payment toward one of ${ranked.length} Purchases with room`
+                  : "whether this charge matches a candidate Purchase";
+            c.gap.agent(`${question}. ${roster}`, {
+              actions: ranked.flatMap((candidate) =>
+                identityActions(candidate, ["same", "distinct"]),
+              ),
+            });
+          }
         }
         retained(c);
         return c.done();
