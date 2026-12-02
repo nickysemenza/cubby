@@ -24,6 +24,7 @@ import {
 } from "drizzle-orm";
 import type { z } from "zod";
 
+import { nextMailCheck } from "~/lib/household-date";
 import { householdLocalDate } from "~/lib/household-date";
 import { senderAddress } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db/database";
@@ -345,9 +346,10 @@ export async function waitForMailImportPermission(
     )
       continue;
     throw new WorkDeferredError(
-      "Automatic Mail import is paused for this mailbox",
-      new Date(Date.now() + 60_000),
+      `Automatic Mail import is paused for mailbox ${source.mailboxId}`,
+      nextMailCheck(),
       "provider_capacity",
+      "configuration",
     );
   }
 }

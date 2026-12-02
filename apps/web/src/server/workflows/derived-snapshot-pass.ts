@@ -4,12 +4,10 @@ import { definePass, runClaimedPages } from "~/server/kernel/api";
 
 import { derivedComputes } from "./derived-computes";
 
-// The publication cursor continues across windows. Each claim runs pages
-// until its lease or admitting window runs short.
+// Each claim advances the publication cursor until its lease runs short.
 export const derivedSnapshotPass = definePass({
   name: DERIVED_SNAPSHOT_PASS,
   activeStart: "restart",
-  window: "routine",
   gate: "queued",
   routinePriority: true,
   run: (db, cursor, claim) =>

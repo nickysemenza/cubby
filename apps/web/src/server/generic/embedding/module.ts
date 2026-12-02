@@ -88,6 +88,7 @@ export const embeddingAsk = defineAsk({
 
 export const vectorizeSync = definePass({
   name: "vectorize.sync",
+  continuation: true,
   async run(db, cursor, claim) {
     try {
       return await (
@@ -101,8 +102,8 @@ export const vectorizeSync = definePass({
         return {
           cursor,
           done: false,
-          availableAt: new Date(Date.now() + 21600000),
-          waitCause: "provider_capacity",
+          availableAt: null,
+          waitCause: "in_flight",
         };
       throw error;
     }

@@ -236,6 +236,14 @@ async function changeMailImport(
   await withTransactionDatabase(context.db, async (tx) => {
     if (change.kind === "switch") await setMailImport(tx, change);
     else await resumeControlledMailImport(tx, change.mailboxId);
+    if (change.kind === "resume" || change.enabled)
+      await (
+        await import("~/server/kernel/claim")
+      ).releaseParkedProbes(
+        tx,
+        ["configuration"],
+        `paused for mailbox ${change.mailboxId}`,
+      );
     await (
       await import("~/server/workflows/background-tasks/publish")
     ).publishBackgroundTasks(
@@ -416,11 +424,9 @@ export const runHandlers = implementOperationDomain(runContract, {
     );
     const run = await loadRunDetail(context.db, input.runId);
     const runId = await resolveOrThrow(context.db, "run", input.runId);
-    const [workProgress, steps, [rollup]] = await Promise.all([
-      getRunWorkProgress(context.db, input.runId),
-      readRunSteps(context.db, runId),
-      readRunRollups(context.db, [runId]),
-    ]);
+    const workProgress = await getRunWorkProgress(context.db, input.runId);
+    const steps = await readRunSteps(context.db, runId);
+    const [rollup] = await readRunRollups(context.db, [runId]);
     if (!workProgress) throw new Error("Run progress was not found");
     return {
       runId: input.runId,

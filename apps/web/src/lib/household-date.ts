@@ -1,4 +1,8 @@
-import { HOUSEHOLD_TIMEZONE } from "@cubby/shared/client-constants";
+import {
+  HOUSEHOLD_TIMEZONE,
+  QUIET_HOURS_START,
+  QUIET_HOURS_END,
+} from "@cubby/shared/client-constants";
 import { TZDate } from "@date-fns/tz";
 import { addMonths } from "date-fns";
 
@@ -144,4 +148,37 @@ export function plainDateDaysBetween(from: string, to: string): number {
     return Date.UTC(year, month - 1, day);
   };
   return Math.round((toUtcDay(to) - toUtcDay(from)) / (24 * 60 * 60 * 1000));
+}
+
+/** First local 07:00 after a closed night, including both DST changes. */
+export function admissionClockOffset(): number {
+  const key = Symbol.for("cubby.test.admission-clock-offset");
+  // SAFETY: the test harness alone installs this offset to exercise real SQL across midnight.
+  return (globalThis as { [key]?: number })[key] ?? 0;
+}
+export function quietHoursEnd(instant?: Date): Date | null {
+  const offset = instant ? 0 : admissionClockOffset();
+  const at = instant ?? new Date(Date.now() + offset);
+  const day = householdLocalDate(at);
+  const morning = householdDateTime(day, QUIET_HOURS_END * 60);
+  if (at < morning) return new Date(morning.getTime() - offset);
+  if (at >= householdDateTime(day, QUIET_HOURS_START * 60))
+    return new Date(
+      householdDateTime(
+        shiftPlainDate(day, 1),
+        QUIET_HOURS_END * 60,
+      ).getTime() - offset,
+    );
+  return null;
+}
+
+/** Daytime mail checks also inspect obligations without a releasing writer. */
+export function nextMailCheck(now = new Date()): Date {
+  const morning = quietHoursEnd(now);
+  if (morning) return morning;
+  const day = householdLocalDate(now);
+  const evening = householdDateTime(day, 19 * 60);
+  return now < evening
+    ? evening
+    : householdDateTime(shiftPlainDate(day, 1), QUIET_HOURS_END * 60);
 }

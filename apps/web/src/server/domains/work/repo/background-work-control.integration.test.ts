@@ -122,11 +122,11 @@ it("promotes the chosen record scope and preserves its sibling and attempt histo
         lane: "catalog",
         reason: "synthetic test",
         attempts: 1,
-        routine: true,
+        admittedAt: null,
       })
       .onConflictDoUpdate({
         target: [scopeDirty.scopeKind, scopeDirty.scopeKey],
-        set: { routine: true, attempts: 1 },
+        set: { admittedAt: null, attempts: 1 },
       });
     products.push({ code: product.id, key });
   }
@@ -142,7 +142,10 @@ it("promotes the chosen record scope and preserves its sibling and attempt histo
   });
   const row = (key: string) =>
     db
-      .select({ routine: scopeDirty.routine, attempts: scopeDirty.attempts })
+      .select({
+        routine: sql<boolean>`${scopeDirty.admittedAt} IS NULL`,
+        attempts: scopeDirty.attempts,
+      })
       .from(scopeDirty)
       .where(
         and(eq(scopeDirty.scopeKind, "fields"), eq(scopeDirty.scopeKey, key)),

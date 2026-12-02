@@ -3,16 +3,6 @@ import type {
   WebSocket as CfWebSocket,
 } from "@cloudflare/workers-types";
 import {
-  editWorkScheduleSchema,
-  openWorkWindowInputSchema,
-  resolveWorkWindows,
-  ROUTINE_ADMISSION_MARGIN_MS,
-  WORK_WINDOW_SCHEDULE,
-  type OpenWorkWindowInput,
-  type WorkSchedule,
-  type EditWorkSchedule,
-} from "@cubby/schemas/kernel/work-windows";
-import {
   BACKGROUND_TASK_MESSAGE_VERSION,
   WAKE_RECOVERY_BATCH_SIZE,
   type BackgroundTaskMessageInput,
@@ -21,7 +11,7 @@ import { createLogger } from "@cubby/worker-tracing";
 import { z } from "zod";
 
 import { doorbellRing, type DatabaseChanges } from "~/lib/doorbell";
-import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
+import { nextMailCheck, quietHoursEnd } from "~/lib/household-date";
 import { SqlDurableObject } from "~/server/durable-sql-object";
 import {
   acceptDoorbell,
@@ -29,19 +19,13 @@ import {
   ringDoorbell,
 } from "~/server/lib/doorbell-socket";
 
-import type {
-  DatabaseFreshnessRpc,
-  OneOffWindowResult,
-  ScheduleEditResult,
-} from "./rpc";
+import type { DatabaseFreshnessRpc } from "./rpc";
 
 const RECOVERY_TOKEN_PREFIX = "wake-recovery:token:";
 const RECOVERY_DUE_PREFIX = "wake-recovery:due:";
 const RECOVERY_GRACE_MS = 60_000;
 const RECOVERY_MAX_BACKOFF_MS = 5 * 60_000;
 const log = createLogger("wake-recovery");
-
-type StoredSchedule = WorkSchedule & { acknowledged?: string[] };
 
 type RecoveryWake = Parameters<DatabaseFreshnessRpc["armWakeRecovery"]>[0] & {
   nextAttemptAt: number;
@@ -57,136 +41,15 @@ export class DatabaseFreshnessDurableObject
   extends SqlDurableObject
   implements DatabaseFreshnessRpc
 {
-  private async storedSchedule(): Promise<StoredSchedule> {
-    return (
-      (await this.ctx.storage.get<StoredSchedule>("work-schedule")) ?? {
-        version: 1,
-        windows: WORK_WINDOW_SCHEDULE,
-      }
-    );
+  async lastMailCheck(): Promise<string | undefined> {
+    return this.ctx.storage.get<string>("mail-check");
   }
 
-  async readWorkSchedule(): Promise<WorkSchedule> {
-    const { acknowledged: _receipts, ...schedule } =
-      await this.storedSchedule();
-    return schedule;
-  }
-
-  async scheduledOpening(
-    tick: number,
-  ): ReturnType<DatabaseFreshnessRpc["scheduledOpening"]> {
-    const { acknowledged, ...schedule } = await this.storedSchedule();
-    const window = resolveWorkWindows(new Date(tick), schedule).current;
-    const now = Date.now();
-    if (
-      !window ||
-      now < window.start.getTime() ||
-      now >= window.admitUntil.getTime() ||
-      acknowledged?.includes(window.occurrence)
-    )
-      return null;
-    return { window, schedule };
-  }
-
-  /**
-   * Open one routine window now, unless a window already admits routine
-   * work. It ends before the next scheduled window starts, so it never
-   * shares an occurrence or a start receipt with one. One-offs that ended
-   * two days ago are dropped.
-   */
-  async addOneOffWindow(
-    input: OpenWorkWindowInput,
-  ): Promise<OneOffWindowResult> {
-    const { durationMinutes, opens } = openWorkWindowInputSchema.parse(input);
-    return this.ctx.storage.transaction(async (storage) => {
-      const { acknowledged, ...current } = (await storage.get<StoredSchedule>(
-        "work-schedule",
-      )) ?? {
-        version: 1,
-        windows: WORK_WINDOW_SCHEDULE,
-      };
-      const now = new Date();
-      const state = resolveWorkWindows(now, current);
-      if (state.current && now < state.current.admitUntil)
-        return { kind: "open", window: state.current, schedule: current };
-      const end = Math.min(
-        now.getTime() + durationMinutes * 60_000,
-        state.next.start.getTime(),
-      );
-      const minutes = Math.floor((end - now.getTime()) / 60_000);
-      if (minutes * 60_000 <= ROUTINE_ADMISSION_MARGIN_MS || minutes < 2)
-        return { kind: "too_close", next: state.next };
-      const retained = now.getTime() - 2 * 86_400_000;
-      const saved: WorkSchedule = {
-        ...current,
-        version: current.version + 1,
-        oneOff: [
-          ...(current.oneOff ?? []).filter(
-            (window) =>
-              Date.parse(window.start) + window.durationMinutes * 60_000 >
-              retained,
-          ),
-          { start: now.toISOString(), durationMinutes: minutes, opens },
-        ].slice(-16),
-      };
-      await storage.put("work-schedule", { ...saved, acknowledged });
-      const window = resolveWorkWindows(now, saved).current;
-      if (!window) throw new Error("The one-off work window did not resolve");
-      return { kind: "opened", window, schedule: saved };
-    });
-  }
-
-  async acknowledgeOpening(occurrence: string, version: number): Promise<void> {
-    // PG owns the idempotent effects. The receipt suppresses subsequent ticks
-    // only after all opening jobs succeeded, even across edits and eviction.
+  async acknowledgeMailCheck(key: string): Promise<void> {
     await this.ctx.storage.transaction(async (storage) => {
-      const current = (await storage.get<StoredSchedule>("work-schedule")) ?? {
-        version: 1,
-        windows: WORK_WINDOW_SCHEDULE,
-      };
-      if (current.version !== version) return;
-      const recent = shiftPlainDate(householdLocalDate(new Date()), -2);
-      const acknowledged = new Set(
-        current.acknowledged?.filter((key) => key >= recent),
-      );
-      acknowledged.add(occurrence);
-      await storage.put("work-schedule", {
-        ...current,
-        acknowledged: [...acknowledged],
-      });
-    });
-  }
-
-  async editWorkSchedule(input: EditWorkSchedule): Promise<ScheduleEditResult> {
-    const { expectedVersion, windows, historyRowsPerWindow } =
-      editWorkScheduleSchema.parse(input);
-    return this.ctx.storage.transaction(async (storage) => {
-      const current = (await storage.get<StoredSchedule>("work-schedule")) ?? {
-        version: 1,
-        windows: WORK_WINDOW_SCHEDULE,
-      };
-      if (expectedVersion !== current.version) return { kind: "conflict" };
-      const saved: WorkSchedule = {
-        version: current.version + 1,
-        windows,
-        historyRowsPerWindow:
-          historyRowsPerWindow ?? current.historyRowsPerWindow,
-        ...(current.oneOff ? { oneOff: current.oneOff } : {}),
-      };
-      const now = new Date();
-      const before = resolveWorkWindows(now, current).current;
-      const after = resolveWorkWindows(now, saved).current;
-      // Extending a closed occurrence admits parked work again. The kernel
-      // drains it, while PG's occurrence key keeps its original Pass starts.
-      const reopened =
-        after &&
-        now < after.admitUntil &&
-        (before?.occurrence !== after.occurrence || now >= before.admitUntil);
-      const acknowledged = reopened
-        ? current.acknowledged?.filter((k) => k !== after.occurrence)
-        : current.acknowledged;
-      await storage.put("work-schedule", { ...saved, acknowledged });
-      return { kind: "saved", schedule: saved };
+      const previous = await storage.get<string>("mail-check");
+      if (!previous || previous < key) await storage.put("mail-check", key);
+      await storage.delete("work-schedule");
     });
   }
 
@@ -209,9 +72,10 @@ export class DatabaseFreshnessDurableObject
     const token = z.uuid().parse(input.token);
     const at = input.at === null ? null : z.iso.datetime().parse(input.at);
     const ring = z.literal(true).optional().parse(input.ring);
-    const nextAttemptAt =
-      Math.max(Date.now(), at ? Date.parse(at) : Date.now()) +
-      RECOVERY_GRACE_MS;
+    const nextAttemptAt = Math.max(
+      Date.now() + RECOVERY_GRACE_MS,
+      at ? Date.parse(at) + RECOVERY_GRACE_MS : 0,
+    );
     await this.ctx.storage.transaction(async (storage) => {
       const tokenKey = RECOVERY_TOKEN_PREFIX + token;
       const indexedAt = await storage.get<number>(tokenKey);
@@ -222,6 +86,7 @@ export class DatabaseFreshnessDurableObject
         return;
       const wake: RecoveryWake = {
         token,
+        ...(input.admitted && { admitted: true as const }),
         at,
         ...(ring ? { ring } : {}),
         nextAttemptAt,
@@ -334,6 +199,22 @@ export class DatabaseFreshnessDurableObject
           await storage.delete(key);
           continue;
         }
+        if (
+          wake.attempts >= 4 ||
+          (!wake.admitted && !wake.ring && quietHoursEnd(new Date(now)))
+        ) {
+          const at = nextMailCheck(new Date(now)).getTime();
+          await storage.delete(key);
+          await storage.put({
+            [RECOVERY_TOKEN_PREFIX + wake.token]: at,
+            [recoveryDueKey(at, wake.token)]: {
+              ...wake,
+              nextAttemptAt: at,
+              attempts: 0,
+            },
+          });
+          continue;
+        }
         wakes.push(wake);
       }
       // Reserve each next retry before publishing. A crash or an uncertain send
@@ -365,6 +246,9 @@ export class DatabaseFreshnessDurableObject
           body: {
             version: BACKGROUND_TASK_MESSAGE_VERSION,
             queueType: "background",
+            ...(ready.every((wake) => !wake.admitted && !wake.ring)
+              ? { routine: true as const }
+              : {}),
             recoveryBatch: {
               id,
               wakes: ready.map((wake) => ({

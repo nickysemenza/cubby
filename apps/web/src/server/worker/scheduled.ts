@@ -1,108 +1,22 @@
 import { systemActor } from "@cubby/schemas/context";
-import type { WorkWindow } from "@cubby/schemas/kernel/work-windows";
-import { retryWithBackoff } from "@cubby/shared/retry";
 import { createLogger } from "@cubby/worker-tracing";
 import * as Sentry from "@sentry/cloudflare";
 
+import {
+  householdDateTime,
+  householdLocalDate,
+  quietHoursEnd,
+} from "~/lib/household-date";
 import { TELEMETRY_SCHEMA_VERSION } from "~/lib/http-cache";
 import { withCfEnv } from "~/server/cf-env";
 import { db, withInvocationDb } from "~/server/db";
 import { isMaintenanceMode } from "~/server/http/maintenance";
-import { setWorkScheduleSnapshot } from "~/server/kernel/work-schedule-context";
 import { withInvocationTrace, withTrace } from "~/server/observability/tracing";
 import { CRON_SCHEDULES } from "~/server/worker-identity";
 
 import { forwardToPlaced } from "./placed";
 
 const cronLog = createLogger("cron");
-
-/** Waits between attempts to open a window occurrence, well inside its admission. */
-const OPENING_RETRY_DELAYS_MS = [1_000, 5_000, 15_000];
-
-/**
- * Open a work window: start its scheduled Passes once per occurrence, then
- * run the kernel and send one queue wake, which also recovers wakes lost
- * since the last window. A duplicate invocation of the occurrence only
- * drains; a retry after a failed opening starts everything afresh.
- */
-async function openWorkWindow(
-  env: Env,
-  window: WorkWindow,
-): Promise<{ failed: false } | { failed: true; error: unknown }> {
-  try {
-    await withInvocationDb(
-      env.HYPERDRIVE_BACKGROUND.connectionString,
-      async () => {
-        const [
-          { wakeKernel },
-          { ringDueDeviceWork },
-          { runProductionKernel },
-          { startWindowPasses },
-          { classifyWorkFailure },
-        ] = await Promise.all([
-          import("~/server/workflows/background-tasks/publish"),
-          import("~/server/domains/image-processing/repo/image-processing-ring"),
-          import("~/server/kernel/api"),
-          import("./window-opening"),
-          import("~/server/kernel/failure"),
-        ]);
-        await withTrace(
-          "cf.scheduled.job",
-          async (span) => {
-            const errors: unknown[] = [];
-            // The opening is atomic, so a transient failure retries whole;
-            // the cron itself is never redelivered.
-            const opened = await retryWithBackoff(
-              () => startWindowPasses(db, window),
-              {
-                delayFor: (outcome, attempt) =>
-                  outcome.ok ||
-                  classifyWorkFailure(outcome.error).kind !== "transient"
-                    ? null
-                    : (OPENING_RETRY_DELAYS_MS[attempt] ?? null),
-              },
-            ).catch((error: unknown) => {
-              errors.push(error);
-              return false;
-            });
-            span.setAttribute("cubby.work_window.opened", opened);
-            await ringDueDeviceWork(db).catch((error: unknown) =>
-              errors.push(error),
-            );
-            await runProductionKernel(db, { budgetMs: 20_000 }).catch(
-              (error: unknown) => errors.push(error),
-            );
-            await (
-              await import("~/server/generic/push/repo/delivery")
-            )
-              .dispatchBackgroundAlerts(db)
-              .catch((error: unknown) => errors.push(error));
-            await wakeKernel({ source: "cron.window", routine: true }).catch(
-              (error: unknown) => errors.push(error),
-            );
-            if (errors.length)
-              throw new AggregateError(errors, "Work window opening failed");
-          },
-          {
-            "cubby.scheduled.job": "work-window",
-            "cubby.work_window.occurrence": window.occurrence,
-          },
-        );
-      },
-    );
-    return { failed: false };
-  } catch (error) {
-    Sentry.captureException(error);
-    const { wakeKernel } =
-      await import("~/server/workflows/background-tasks/publish");
-    await wakeKernel({
-      source: "cron.window.retry",
-      routine: true,
-      opening: window.occurrence,
-    });
-    return { failed: true, error };
-  }
-}
 
 type ScheduledController = { scheduledTime: number; cron: string };
 
@@ -135,17 +49,23 @@ async function runScheduledInvocation(
           cronLog.warn("skipped: maintenance mode");
           return;
         }
-        if (controller.cron !== CRON_SCHEDULES.workWindows)
+        if (controller.cron !== CRON_SCHEDULES.mailCheck)
           throw new Error(`Unexpected cron trigger: ${controller.cron}`);
-        // Closed windows and already-acknowledged openings end at the DO.
-        // A missed tick or partial opening can retry while the window admits.
+        const now = new Date();
+        const tick = new Date(controller.scheduledTime);
+        const day = householdLocalDate(now);
+        if (
+          quietHoursEnd(now) ||
+          quietHoursEnd(tick) ||
+          householdLocalDate(tick) !== day
+        )
+          return;
+        const hour = tick >= householdDateTime(day, 19 * 60) ? 19 : 7;
+        const key = day + (hour === 7 ? "/07" : "/19");
         const owner = env.DB_FRESHNESS.getByName("household", {
           locationHint: "wnam",
         });
-        const opening = await owner.scheduledOpening(controller.scheduledTime);
-        if (!opening) return;
-        const { window, schedule } = opening;
-        setWorkScheduleSnapshot(schedule);
+        if (((await owner.lastMailCheck()) ?? "") >= key) return;
         if (
           !placed &&
           (await forwardToPlaced(env, {
@@ -155,12 +75,14 @@ async function runScheduledInvocation(
           }))
         )
           return;
-        const backstop = await openWorkWindow(env, window);
-        if (!window.opens.includes("maintenance.daily")) {
-          if (backstop.failed) throw backstop.error;
-          await owner.acknowledgeOpening(window.occurrence, schedule.version);
-          return;
-        }
+        await withInvocationDb(
+          env.HYPERDRIVE_BACKGROUND.connectionString,
+          async () => {
+            const { startMailCheck } = await import("./mail-check");
+            await startMailCheck(db, key);
+          },
+        );
+        let waitingForEarlierPass = false;
         const daily = async () => {
           // The cron only launches the pass; its steps drain each backlog
           // page by page through the run.execute Pass, one active pass at a time.
@@ -179,8 +101,10 @@ async function runScheduledInvocation(
                     const launched = await launchMaintenanceRun(
                       db,
                       systemActor(),
-                      { householdDate: window.householdDate },
+                      { householdDate: day },
                     );
+                    waitingForEarlierPass =
+                      launched.waitingForEarlierPass === true;
                     span.setAttributes({
                       "cubby.maintenance.run": launched.runId,
                       "cubby.maintenance.existing": launched.existing,
@@ -202,17 +126,16 @@ async function runScheduledInvocation(
             },
           );
         };
-        // A member can move maintenance from early morning to late evening.
-        // Monitor elapsed time across that transition and either DST change.
-        await Sentry.withMonitor("daily-maintenance", daily, {
-          schedule: { type: "interval", value: 1, unit: "day" },
-          checkinMargin: 25 * 60,
-          maxRuntime: 30,
-          failureIssueThreshold: 1,
-          recoveryThreshold: 1,
-        });
-        if (backstop.failed) throw backstop.error;
-        await owner.acknowledgeOpening(window.occurrence, schedule.version);
+        // Catch up a missed morning at the evening mail check.
+        if (hour === 7 || !(await owner.lastMailCheck())?.startsWith(day))
+          await Sentry.withMonitor("daily-maintenance", daily, {
+            schedule: { type: "interval", value: 1, unit: "day" },
+            checkinMargin: 25 * 60,
+            maxRuntime: 30,
+            failureIssueThreshold: 1,
+            recoveryThreshold: 1,
+          });
+        if (!waitingForEarlierPass) await owner.acknowledgeMailCheck(key);
       },
       {
         "cubby.workload": placed ? "scheduled.placed" : "scheduled",

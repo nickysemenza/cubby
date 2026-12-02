@@ -1229,7 +1229,7 @@ use the original retention cutoff and recheck the selected head under the money
 gate. Each eligible head receives its own bank acceptance. One routine Pass per
 selection scans and drains its members from a durable cursor. If a duplicate
 decision allows a later booking, its selection resumes the spending questions
-in a routine window. Background Work
+during daytime hours. Background Work
 reports window and funding waits. A changed head requires fresh acceptance.
 
 Set `history.preview` to `true` for read-only per-account counts of eligible
@@ -1254,8 +1254,7 @@ The budgeted fast tier supplies missing classification votes together and
 answers the spending questions a booking actually needs: merchant identity,
 support for a proposed business and escrow on a loan. A member-assigned kind
 or a stored pair of classification Answers avoids the combined call. One
-household slot admits up to `historyRowsPerWindow` rows, default 200, per
-routine window across all selections. Every model call checks plan and paid
+household slot admits up to 400 rows per Pacific calendar day across all selections. Every model call checks plan and paid
 admission before filing and sending and accounts each attempt before the next
 call. Unsupported votes keep the transaction unbooked.
 

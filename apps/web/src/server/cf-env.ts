@@ -2,8 +2,6 @@ import { AsyncLocalStorage } from "node:async_hooks";
 
 import { CUBBY_AI_GATEWAY_ID } from "@cubby/shared/ai/gateway-metadata";
 
-import { withWorkScheduleReader } from "~/server/kernel/work-schedule-context";
-
 import type { VectorizeIndexBinding } from "./generic/embedding/service/semantic/vector-store";
 import type { TelemetryQueueProducer } from "./observability/telemetry-queue-types";
 import type { BackgroundQueueProducer } from "./workflows/background-queue-types";
@@ -98,15 +96,7 @@ const currentEnv = (): Env | undefined =>
   environmentStore.getStore() ?? fallbackEnv;
 
 export const withCfEnv = <T>(env: Env, run: () => Promise<T>): Promise<T> =>
-  environmentStore.run(env, () =>
-    withWorkScheduleReader(
-      () =>
-        env.DB_FRESHNESS.getByName("household", {
-          locationHint: "wnam",
-        }).readWorkSchedule(),
-      run,
-    ),
-  );
+  environmentStore.run(env, run);
 
 /** The deployed Worker version, recorded on each background execution. */
 export const getWorkerVersion = (): string | null =>

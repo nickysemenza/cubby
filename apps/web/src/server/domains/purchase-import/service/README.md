@@ -117,14 +117,14 @@ Mailbox discovery admits at most four independent targeted searches per member
 and mailbox. Each Run freezes the complete query roster and a stable selected
 query resource. One Run pages through its search until the search completes;
 a search the roster revised or retired ends with the page in hand. Planning,
-which a work window's opening, a mailbox change or a member's request starts,
+which a daytime mail check, a mailbox change or a member's request starts,
 checks for new mail before any search: its new-mail Run owns the whole mailbox,
 running searches yield to it, and its completion continues the searches still
 pending. A search page does not request a new-mail check. A discovery Run
 that runs on a member's request, by its own origin or a member's retry of its
 Pass, passes that request to the searches its completion continues and to the
-Mail imports its pages start: they keep their scheduled origin and run outside
-work windows. A paid grant stays with the Run it was given to. A completed ordinary Run with no Ask scope or step keeps only
+Mail imports its pages start: they keep their scheduled origin and run during
+quiet hours. A paid grant stays with the Run it was given to. A completed ordinary Run with no Ask scope or step keeps only
 the query it searched once its continuation has fanned out; controlled Runs
 keep their roster as coverage evidence. History and controlled scans own the
 whole mailbox.

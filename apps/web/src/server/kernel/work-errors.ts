@@ -9,11 +9,28 @@ export class WorkPausedError extends Error {}
 export class WorkTargetError extends Error {}
 /** Retryable external failure governed by the claim's transient backoff. */
 export class WorkRetryableError extends Error {}
+/**
+ * Wake owners
+ *
+ * | Class | Producers | Release |
+ * | --- | --- | --- |
+ * | Deadline | Funded Ask, agent turn, semantic embedding, image description, AI egress, Run funding | Budget reset or recorded funding time |
+ * | Deadline | Gmail throttling, provider retry-after, live Ask or claim | Provider reset or ownership expiry |
+ * | Deadline | Device opportunity, published result alert, scheduled calendar refresh | Opportunity expiry, delivery deadline or calendar alarm |
+ * | Bounded retry | Transient Pass, Ask, scope or coordinator failure | Claim attempt ladder |
+ * | Bounded retry | Household gate, partition, cached response producer, mailbox owner, fields conflict, history row, Run progress | Active holder or growing contention delay |
+ * | Bounded retry | Freshness replay and empty queue delivery | Four deliveries before daylight recovery |
+ * | Parked probe | Automatic AI stop, controlled mailbox pause, gateway configuration, AVIF rendition | Member change, verified rendition or daytime check |
+ * | Parked probe | Unknown Ask, pending answers, Vectorize visibility, queued Sweep | Settlement, daytime visibility check or preceding Sweep |
+ * | Parked probe | Snapshot, Needs you, mail census, import-completion Sweep, history selection | First daytime admission |
+ */
 export class WorkDeferredError extends Error {
   constructor(
     message: string,
     readonly until: Date,
     readonly reason: ExecutionWaitReason,
+    /** A parked probe has no retry clock. The owning writer or daytime check releases it. */
+    readonly probe?: "stopped" | "configuration" | "rendition",
   ) {
     super(message);
   }

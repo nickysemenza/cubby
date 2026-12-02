@@ -40,31 +40,37 @@ describe("DatabaseRuntimeResolver", () => {
     boundedStale: "postgresql://stale.example/cubby",
   };
 
-  it("lazily creates and caches independent strong and stale http runtimes", () => {
-    const { calls, resolver } = resolverFor({
-      kind: "http",
-      connections,
-      runtimes: {},
-    });
-    expect(calls).toEqual([]);
-    const strong = resolver.resolve("strong");
-    expect(resolver.resolve("strong")).toBe(strong);
-    const stale = resolver.resolve("bounded-stale");
-    expect(resolver.resolve("bounded-stale")).toBe(stale);
-    expect(stale).not.toBe(strong);
-    expect(calls).toEqual([
-      {
-        connectionString: connections.strong,
-        maxConnections: 2,
-        role: "strong",
-      },
-      {
-        connectionString: connections.boundedStale,
-        maxConnections: 2,
-        role: "bounded-stale",
-      },
-    ]);
-  });
+  it.each([
+    [false, 2],
+    [true, 1],
+  ] as const)(
+    "routes both HTTP bindings independently with MCP=%s and a cap of %i",
+    (mcp, max) => {
+      const { calls, resolver } = resolverFor({
+        kind: "http",
+        connections: { ...connections, mcp },
+        runtimes: {},
+      });
+      expect(calls).toEqual([]);
+      const strong = resolver.resolve("strong");
+      expect(resolver.resolve("strong")).toBe(strong);
+      const stale = resolver.resolve("bounded-stale");
+      expect(resolver.resolve("bounded-stale")).toBe(stale);
+      expect(stale).not.toBe(strong);
+      expect(calls).toEqual([
+        {
+          connectionString: connections.strong,
+          maxConnections: max,
+          role: "strong",
+        },
+        {
+          connectionString: connections.boundedStale,
+          maxConnections: max,
+          role: "bounded-stale",
+        },
+      ]);
+    },
+  );
 
   it("shares one two-socket pool between both roles in a background invocation", () => {
     const { calls, resolver } = resolverFor({

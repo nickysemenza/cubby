@@ -16,14 +16,11 @@ export const backgroundTaskMessageSchema = z.strictObject({
   ring: z.literal(true).optional(),
   /** The pending `KernelWake.at` a delayed permit was sent for; absent on immediate and ring permits. */
   at: z.iso.datetime().optional(),
-  /**
-   * A routine permit (ADR 0030): its `at` is `KernelWake.routineAt`, never
-   * the immediate slot. A batch of only routine permits delivered while no
-   * work window admits routine claims ends without opening Postgres.
-   */
+  /** A new automatic start can end at the edge during quiet hours. */
   routine: z.literal(true).optional(),
-  /** Retry the atomic starts for this Pacific window occurrence. */
-  opening: z.string().optional(),
+  /** Admitted work can continue even if the recovery owner was unavailable. */
+  admitted: z.literal(true).optional(),
+  emptyTurns: z.number().int().min(1).max(4).optional(),
   /** An opaque urgent lost-wake recovery token; only immediate permits carry one. */
   recovery: recoveryToken.optional(),
   /** Grouped urgent replay; marker and ring intent also survive an admission RPC outage. */

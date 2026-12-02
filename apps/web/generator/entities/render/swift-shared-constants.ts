@@ -5,6 +5,8 @@ import {
   DISTINCT_FROM_QUOTE_MAX,
   DISTINCT_FROM_URL_MAX,
   HOUSEHOLD_TIMEZONE,
+  QUIET_HOURS_START,
+  QUIET_HOURS_END,
   IMAGE_WIDTHS,
   PHOTO_RUN_IMAGE_LIMIT,
   PRODUCT_DECISION_REASON_MAX,
@@ -191,6 +193,8 @@ ${Object.entries(APPLE_BACKGROUND_TASK_IDENTIFIERS)
         `    public static let appleMarketingVersion = ${swiftString(APPLE_MARKETING_VERSION)}\n` +
         "    /// The household's IANA time zone (`HOUSEHOLD_TIMEZONE`).\n" +
         `    public static let householdTimeZoneIdentifier = ${swiftString(HOUSEHOLD_TIMEZONE)}\n` +
+        `    public static let quietHoursStart = ${QUIET_HOURS_START}\n` +
+        `    public static let quietHoursEnd = ${QUIET_HOURS_END}\n` +
         "    /// The task board lane for tasks with no project (`TASK_BOARD_INBOX_LABEL`).\n" +
         `    public static let taskBoardInboxLabel = ${swiftString(TASK_BOARD_INBOX_LABEL)}\n` +
         "    /// A board lane's title for a project with no name (`TASK_BOARD_UNTITLED_PROJECT_LABEL`).\n" +

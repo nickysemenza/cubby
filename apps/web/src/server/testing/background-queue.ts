@@ -24,7 +24,7 @@ import {
   derivedSink,
   isDerivedSink,
 } from "~/server/generic/derived/repo/compute";
-import { readSnapshotState as readDerivedRebuildStatus } from "~/server/generic/derived/repo/snapshot-state";
+import { requestDerivedRebuild } from "~/server/generic/derived/repo/rebuild";
 import { runSnapshotPage } from "~/server/generic/derived/snapshot.fixtures";
 import { prepareProductConversionCoverage } from "~/server/generic/problems/service/problems.service";
 import { derivedComputes } from "~/server/workflows/derived-computes";
@@ -103,21 +103,12 @@ export async function drainStoredDerived(
   maxPages = 1_000,
   computes: DerivedComputes = fixtureComputes,
 ): Promise<void> {
-  // Finish an interrupted fixture cycle, then rebuild current inputs from its first phase.
-  const rounds = (await readDerivedRebuildStatus(db)).running ? 2 : 1;
-  for (let round = 0; round < rounds; round++) {
-    let finished = false;
-    for (let page = 0; page < maxPages; page++) {
-      if (!(await runSnapshotPage(db, computes, { force: page === 0 }))) {
-        finished = true;
-        break;
-      }
-    }
-    if (!finished)
-      throw new Error(
-        `Deterministic fixture rebuild exceeded ${maxPages} pages`,
-      );
+  // A partial cycle retains one owed restart. An unstarted cycle already covers these inputs.
+  await requestDerivedRebuild(db, { force: false });
+  for (let page = 0; page < maxPages; page++) {
+    if (!(await runSnapshotPage(db, computes, { force: page === 0 }))) return;
   }
+  throw new Error(`Deterministic fixture rebuild exceeded ${maxPages} pages`);
 }
 
 /** A source edit during preparation may publish mixed-age output; the next pass repairs it. */

@@ -20,6 +20,7 @@ const WORKER_REQUEST_CONNECTIONS = {
 const BACKGROUND_CONNECTIONS = 2;
 
 export interface RequestDbConnections {
+  mcp?: boolean;
   strong: string;
   boundedStale: string;
   /**
@@ -86,7 +87,9 @@ export class DatabaseRuntimeResolver {
         connectionString,
         scope.kind === "background"
           ? BACKGROUND_CONNECTIONS
-          : WORKER_REQUEST_CONNECTIONS[role],
+          : scope.connections.mcp
+            ? 1
+            : WORKER_REQUEST_CONNECTIONS[role],
         role,
         () => (scope.clientOrdinal = (scope.clientOrdinal ?? 0) + 1),
         scope.connections.poolIdleTimeoutMs,

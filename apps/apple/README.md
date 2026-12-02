@@ -184,7 +184,7 @@ Activity. User-started work keeps first priority.
 On iOS the same queue activity appears on the Lock Screen and Dynamic Island
 with its local counts. It ends when processing stops. A Live Activity
 only displays progress; it grants no background execution. Image processing requires
-the foreground or the opportunistic overnight charging window described below.
+the foreground or a charging background task outside quiet hours.
 
 Local work and photo-import Runs use the same `DeviceWorkWidget` presentation,
 with a symbol for the work kind and an attention symbol in every Dynamic Island
@@ -264,15 +264,14 @@ reloads every 15 s while on screen. The household job queue is web's
 ([Work hands off household diagnostics](DESIGN.md#work-hands-off-household-diagnostics)).
 
 On iOS, a `BGProcessingTaskRequest` (`com.nickysemenza.cubby.image-queue`)
-requires external power and network connectivity for opportunistic overnight
-work. The window uses the shared slot setting, renews every 15 s, and retains
+requires external power and network connectivity. An automatic launch from 23:00 to 07:00 Pacific reschedules before restoring the session. An empty queue ends the task without a periodic resubmit. The window uses the shared slot setting, renews every 15 s, and retains
 undelivered results in the same outbox as the resident worker. A foreground subscription settles and
 releases its claims before a system window starts, then resumes when the
 window ends if the app is active. Library sync retains its concurrent companion pass, so that window still processes
 image work alongside photo matching and metadata sync. Overlapping windows use the
 same worker; expiration cancels only the pass owned by that window.
 The OS chooses charging-window timing; a physical iPhone must verify system
-cancellation and overnight scheduling without a debugger.
+cancellation and background scheduling without a debugger.
 Identifiers/background modes come from `project.yml`.
 macOS keeps its existing awake/background behavior.
 

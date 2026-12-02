@@ -23,6 +23,7 @@ enum PhotoBackgroundProcessing {
         // At most one pending request for the resumable scan.
         BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: identifier)
         let request = BGProcessingTaskRequest(identifier: identifier)
+        request.earliestBeginDate = model.hasPendingPhotoImports ? nil : BackgroundQuietHours.end()
         request.requiresNetworkConnectivity = true
         do {
             try BGTaskScheduler.shared.submit(request)
@@ -40,6 +41,16 @@ enum PhotoBackgroundProcessing {
             task.setTaskCompleted(success: false)
             return
         }
+        if !model.hasPendingPhotoImports && BackgroundQuietHours.end() != nil {
+            let request = BGProcessingTaskRequest(identifier: identifier)
+            request.earliestBeginDate = BackgroundQuietHours.end()
+            request.requiresNetworkConnectivity = true
+            do { try BGTaskScheduler.shared.submit(request) } catch {
+                Diagnostics.report(error, context: "photos.background.schedule")
+            }
+            task.setTaskCompleted(success: true)
+            return
+        }
         if model.phase == .restoring { await model.restoreSession() }
         guard model.phase == .signedIn, (model.participation.automaticWork || model.hasPendingPhotoImports)
         else {
@@ -48,6 +59,12 @@ enum PhotoBackgroundProcessing {
         }
         let checkedBefore = model.photoLibrary.checked.count
         model.continuePhotoImports()
+        if BackgroundQuietHours.end() != nil {
+            await model.waitForPhotoImports()
+            if model.photoLibrary.hasPendingMatching { scheduleIfNeeded(model: model) }
+            task.setTaskCompleted(success: true)
+            return
+        }
         let worker = Task { @MainActor in
             await model.startAutomaticPhotoMatching()
             await model.photoLibrary.waitForMatching()
@@ -87,9 +104,14 @@ enum LibrarySyncBackgroundProcessing {
     static func scheduleIfNeeded(model: AppModel) {
         guard model.phase == .signedIn, (model.participation.automaticWork || model.hasPendingPhotoImports)
         else { return }
+        submit(memberRequested: model.hasPendingPhotoImports)
+    }
+
+    private static func submit(memberRequested: Bool) {
         BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: identifier)
         let request = BGProcessingTaskRequest(identifier: identifier)
-        request.requiresExternalPower = !model.hasPendingPhotoImports
+        request.requiresExternalPower = !memberRequested
+        request.earliestBeginDate = memberRequested ? nil : BackgroundQuietHours.end()
         request.requiresNetworkConnectivity = true
         do {
             try BGTaskScheduler.shared.submit(request)
@@ -103,6 +125,11 @@ enum LibrarySyncBackgroundProcessing {
             task.setTaskCompleted(success: false)
             return
         }
+        if !model.hasPendingPhotoImports && BackgroundQuietHours.end() != nil {
+            submit(memberRequested: false)
+            task.setTaskCompleted(success: true)
+            return
+        }
         if model.phase == .restoring { await model.restoreSession() }
         guard model.phase == .signedIn, (model.participation.automaticWork || model.hasPendingPhotoImports)
         else {
@@ -112,7 +139,7 @@ enum LibrarySyncBackgroundProcessing {
         model.continuePhotoImports()
         let worker = Task { @MainActor in
             async let imports: Void = model.waitForPhotoImports()
-            guard model.participation.automaticWork else {
+            guard model.participation.automaticWork, BackgroundQuietHours.end() == nil else {
                 await imports
                 return model.hasPendingPhotoImports
             }

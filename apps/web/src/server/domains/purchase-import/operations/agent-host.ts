@@ -7,10 +7,6 @@ import {
   importRunAgentManifest,
   importRunIdFromAgentIdentity,
 } from "@cubby/schemas/import-run-agent";
-import {
-  routineEligibleAt,
-  type WorkClass,
-} from "@cubby/schemas/kernel/work-windows";
 import { aiGatewayId } from "@cubby/shared/ai/gateway-metadata";
 import { createLogger } from "@cubby/worker-tracing";
 /**
@@ -29,6 +25,7 @@ import { createLogger } from "@cubby/worker-tracing";
  */
 import * as Sentry from "@sentry/cloudflare";
 
+import { quietHoursEnd } from "~/lib/household-date";
 import { connectedChatGptInference } from "~/server/ai/chatgpt/client";
 import { gatewayEnvironment } from "~/server/ai/gateway";
 import {
@@ -67,7 +64,6 @@ import {
   agentModelTurn,
 } from "./agent-services";
 type HostContext = { waitUntil(promise: Promise<unknown>): void };
-const scheduleLog = createLogger("work-schedule");
 const retirementLog = createLogger("purchase-agent.retirement");
 
 /**
@@ -168,7 +164,6 @@ const RETIREMENT_FENCE = "cubby_retirement_fence";
 /** Prompts wait in the coordinator's durable storage until its Pass holds a slot. */
 const PROMPT_PREFIX = "cubby_pending_prompt:";
 const ABORT_PENDING = "cubby_abort_pending";
-const WORK_CLASS = "cubby_work_class";
 
 type RunAgent =
   import("~/server/domains/purchase-agent/service/run-agent").PurchaseImportRunAgent;
@@ -202,7 +197,6 @@ class PurchaseImportRunAgentHost
   private liveUntil = 0;
   private readonly admitted = new Set<Promise<unknown>>();
   private claimToken: string | undefined;
-  private workClass: WorkClass | undefined;
 
   private async executionFence(): Promise<void> {
     if (!this.claimToken) throw new Error("Coordinator has no Pass claim");
@@ -451,44 +445,19 @@ class PurchaseImportRunAgentHost
       await this.ctx.storage.setAlarm(Date.now() + 300_000);
       return;
     }
-    const deferred = await this.routineAlarmDeferral();
-    if (deferred) {
+    const deferred = quietHoursEnd();
+    if (
+      deferred &&
+      !(await this.ctx.storage.get("cubby_admitted")) &&
+      !(await this.ctx.storage.get(ABORT_PENDING)) &&
+      !(await this.ctx.storage.list({ prefix: PROMPT_PREFIX, limit: 1 })).size
+    ) {
       await this.ctx.storage.setAlarm(deferred);
       return;
     }
     if (await this.fenced()) return;
     // Lifecycle alarms remain durable; loading or resuming Pi requires a Pass slot.
     await wakeWaitingDispatch(this.env, this.ctx, this.runId());
-  }
-
-  /**
-   * When a routine Run's lifecycle alarm should fire instead of now: the
-   * start of the next work window, while none admits routine work. Its Pass
-   * is not claimed before then, so the alarm moves there without opening the
-   * database. A member's Run, a pending member prompt or abort, and a Run
-   * whose class no Pass has reported yet keep the immediate wake.
-   */
-  private async routineAlarmDeferral(): Promise<Date | null> {
-    const now = new Date();
-    this.workClass ??= await this.ctx.storage.get<WorkClass>(WORK_CLASS);
-    if (this.workClass !== "routine") return null;
-    if (await this.ctx.storage.get(ABORT_PENDING)) return null;
-    const prompts = await this.ctx.storage.list({
-      prefix: PROMPT_PREFIX,
-      limit: 1,
-    });
-    if (prompts.size) return null;
-    const schedule = await this.env.DB_FRESHNESS.getByName("household", {
-      locationHint: "wnam",
-    })
-      .readWorkSchedule()
-      .catch((error: unknown) => {
-        scheduleLog.warn("routine alarm schedule unavailable", { error });
-        return null;
-      });
-    if (!schedule) return new Date(now.getTime() + 60_000);
-    const eligible = routineEligibleAt(now, schedule);
-    return eligible > now ? eligible : null;
   }
 
   private runUnderClaim<T>(
@@ -498,14 +467,11 @@ class PurchaseImportRunAgentHost
   ): Promise<T> {
     return this.admit(
       () =>
-        withScopeWorkClass(claim.workClass === "routine", async () => {
+        withScopeWorkClass(false, async () => {
           if (await this.fenced()) return refused;
           await fenceDispatch(this.env, this.ctx, this.runId(), claim.token);
+          await this.ctx.storage.put("cubby_admitted", claim.token);
           this.claimToken = claim.token;
-          if (this.workClass !== claim.workClass) {
-            await this.ctx.storage.put(WORK_CLASS, claim.workClass);
-            this.workClass = claim.workClass;
-          }
           return work();
         }),
       refused,
@@ -551,10 +517,19 @@ class PurchaseImportRunAgentHost
           await this.ctx.storage.delete(key);
         }
         await agent.alarm();
-        return agent.working();
+        const working = await agent.working();
+        if (!working) await this.clearAdmission(claim.token);
+        return working;
       },
       false,
     );
+  }
+
+  private async clearAdmission(token: string) {
+    await this.ctx.storage.transaction(async (tx) => {
+      if ((await tx.get("cubby_admitted")) === token)
+        await tx.delete("cubby_admitted");
+    });
   }
 
   async dispatch(
@@ -570,7 +545,10 @@ class PurchaseImportRunAgentHost
           async () => {
             const agent = await this.loaded();
             await agent.__unsafe_ensureInitialized();
-            return agent.dispatch(input);
+            const result = await agent.dispatch(input);
+            if (!result.accepted && !(await agent.working()))
+              await this.clearAdmission(claim.token);
+            return result;
           },
           { accepted: false },
         ),

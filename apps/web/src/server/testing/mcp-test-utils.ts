@@ -8,6 +8,10 @@ import { Client } from "@modelcontextprotocol/client";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { fromAny } from "@total-typescript/shoehorn";
+import {
+  mcpFixtureRoot,
+  withMcpRequestDatabase,
+} from "tooling/mcp-request-database";
 import type { z } from "zod";
 
 import { mutation, query } from "~/contracts/define";
@@ -265,6 +269,7 @@ export function mcpTestPrincipal(
       headers: new Headers(),
       requestOrigin: "mcp",
       ...merged,
+      ...(merged.db ? { db: mcpFixtureRoot(merged.db) } : {}),
       actorContext,
     }),
     client: null,
@@ -310,7 +315,10 @@ export async function withTestClient<T>(
     client.connect(clientTransport),
   ]);
   try {
-    return await request(client);
+    return await withMcpRequestDatabase(
+      requestContext.db ?? extra.entityKernel?.db,
+      () => request(client),
+    );
   } finally {
     await Promise.allSettled([client.close(), server.close()]);
   }

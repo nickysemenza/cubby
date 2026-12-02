@@ -21,7 +21,12 @@ import {
  */
 export type WorkFailure =
   | { kind: "paused"; error: WorkPausedError }
-  | { kind: "deferred"; until: Date; reason: ExecutionWaitReason }
+  | {
+      kind: "deferred";
+      until: Date;
+      reason: ExecutionWaitReason;
+      probe?: WorkDeferredError["probe"];
+    }
   /** Ownership is gone: stop the invocation; never retry an item for it. */
   | { kind: "interrupted" }
   /** The item's own data: roll back, split the chunk, settle the item alone. */
@@ -65,7 +70,12 @@ export function classifyWorkFailure(
     return { kind: "paused", error: paused };
   const deferred = chain.find((cause) => cause instanceof WorkDeferredError);
   if (deferred instanceof WorkDeferredError)
-    return { kind: "deferred", until: deferred.until, reason: deferred.reason };
+    return {
+      kind: "deferred",
+      until: deferred.until,
+      reason: deferred.reason,
+      ...(deferred.probe && { probe: deferred.probe }),
+    };
   if (chain.some((cause) => cause instanceof WorkSupersededError))
     return { kind: "interrupted" };
   if (

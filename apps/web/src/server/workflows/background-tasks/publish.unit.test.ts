@@ -33,7 +33,7 @@ describe("Job wake transport", () => {
     const sendBatch = vi.fn().mockResolvedValue(undefined);
     await wakeKernel({ source: "synthetic-test", queue: { sendBatch } });
     expect(sendBatch).toHaveBeenCalledWith([
-      { body: { version: 3, queueType: "background" } },
+      { body: { version: 3, queueType: "background", admitted: true } },
     ]);
   });
 

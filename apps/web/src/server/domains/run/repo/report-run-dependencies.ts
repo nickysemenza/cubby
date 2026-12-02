@@ -8,7 +8,6 @@ import {
   isExecutedRunPurpose,
   runPurpose,
   runStatus,
-  runWorkClass,
   isStepRunPurpose,
 } from "@cubby/schemas/run-fields";
 import { and, eq, sql } from "drizzle-orm";
@@ -53,7 +52,6 @@ import { runId } from "~/server/generic/entity-report/repo/record-dependencies";
 import { lookupEntityLabels } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { suggestionCountsByFamily } from "~/server/generic/suggestions/repo/suggestion-list";
 import { runWork } from "~/server/kernel/api";
-import { admittingWorkWindow } from "~/server/kernel/work-window";
 
 const PAGE_SIZE = 25;
 
@@ -122,8 +120,6 @@ const runBase = reportDependency(async (execution) => {
     status: runStatus.parse((detail ?? header).status),
     purpose: (detail ?? header).purpose,
     input: header.input,
-    immediate:
-      header.passMemberRequested || runWorkClass(header) === "immediate",
   };
 });
 
@@ -176,13 +172,11 @@ function runSlot(
   ) => Promise<Pick<EntityReportOut, "blocks" | "nextCursor">>,
 ) {
   return reportDependency(async (execution): Promise<EntityReportOut> => {
-    const { status, immediate } = await execution.read(runBase);
+    const { status } = await execution.read(runBase);
     return {
       ...(await blocks(execution)),
       status,
-      live:
-        status === "running" &&
-        (immediate || Boolean(await admittingWorkWindow())),
+      live: status === "running",
     };
   });
 }

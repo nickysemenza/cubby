@@ -6,6 +6,7 @@ import { z } from "zod";
 import type { Database } from "~/server/db";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { appSettings } from "~/server/db/schema";
+import { wakeAfterCommit } from "~/server/kernel/wake";
 
 const SETTINGS_ID = "00000000-0000-4000-8000-000000000080";
 const automaticAiStop = z.object({
@@ -39,8 +40,18 @@ export async function resumeAutomaticAi(db: Database) {
     await getDb(tx).delete(appSettings).where(eq(appSettings.id, SETTINGS_ID));
     const resumed = await getDb(tx).execute<{ id: string }>(sql`
       UPDATE "Ask" SET "waitCause" = CASE WHEN feature = 'image.process.lift' THEN ${kernelWaitCause.enum.device} END,
-        "availableAt" = CASE WHEN feature = 'image.process.lift' THEN greatest("availableAt", now() + interval '24 hours') ELSE now() END
+        "availableAt" = CASE WHEN feature = 'image.process.lift' THEN greatest(nullif("availableAt", 'infinity'::timestamp), now() + interval '24 hours') ELSE now() END
       WHERE "waitCause" = ${kernelWaitCause.enum.stopped} AND "cancelledAt" IS NULL RETURNING id`);
-    return { resumed: resumed.rows.length };
+    const passes = await getDb(tx).execute<{
+      name: string;
+    }>(sql`UPDATE "Pass" SET "availableAt" = now(), "waitCause" = NULL, "wakeVersion" = "wakeVersion" + 1
+      WHERE "waitCause" = ${kernelWaitCause.enum.stopped} AND "doneAt" IS NULL AND "cancelledAt" IS NULL RETURNING name`);
+    const scopes = await getDb(tx).execute<{
+      seq: number;
+    }>(sql`UPDATE "ScopeDirty" SET "availableAt" = now(), "waitCause" = NULL
+      WHERE "waitCause" = ${kernelWaitCause.enum.stopped} RETURNING seq`);
+    const count = resumed.rows.length + passes.rows.length + scopes.rows.length;
+    if (count) await wakeAfterCommit(tx);
+    return { resumed: count };
   });
 }

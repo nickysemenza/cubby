@@ -18,6 +18,7 @@ import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { outer, related } from "~/server/db/helpers/related";
 import { ledgerParty, runStep, run as runTable } from "~/server/db/schema";
 import { workflowRunControlledBy } from "~/server/domains/run/repo/control-scope";
+import { wakeNextScheduledSweep } from "~/server/domains/run/repo/run-step";
 import { reopenRunStep } from "~/server/domains/run/repo/run-step";
 import { runControlRefusal } from "~/server/domains/run/run-control-rules";
 import { createAppError } from "~/server/errors/app-error";
@@ -85,6 +86,7 @@ export async function controlWorkflowRun(
         .set({ status: "paused" })
         .where(eq(runTable.id, row.id));
       await cancelRunPass(tx, row.id);
+      if (purpose === "sweep") await wakeNextScheduledSweep(tx, row.id);
     });
     return;
   }
@@ -188,6 +190,7 @@ export async function controlWorkflowRun(
       );
     await kernel.emitWrites(tx, write);
     await cancelRunPass(tx, row.id);
+    if (purpose === "sweep") await wakeNextScheduledSweep(tx, row.id);
     // Cancellation ends execution, without inventing item failures or losing its retry cursor.
     await database
       .update(runStep)

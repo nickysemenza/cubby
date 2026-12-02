@@ -23,7 +23,7 @@ import type {
   KernelGapAction,
   MemberHoldKind,
 } from "@cubby/schemas/kernel/stage";
-import type { WorkClass } from "@cubby/schemas/kernel/work-windows";
+import type { WorkClass } from "@cubby/schemas/run-fields";
 import type { ShortcodeType } from "@cubby/shared";
 import type { InferInsertModel, InferSelectModel } from "drizzle-orm";
 import { getTableName, sql, type SQL } from "drizzle-orm";
@@ -719,12 +719,6 @@ export type Claim = {
   /** A transaction that commits only while this claim is live. */
   fenced<T>(work: (tx: Database) => Promise<T>): Promise<T>;
   /**
-   * True once the work window that admitted a routine page has closed.
-   * Renewal still extends the claim so an admitted step settles; a page that
-   * loops past its step checkpoints and returns, resuming next window.
-   */
-  windowClosed?(): boolean;
-  /**
    * Store a Pass page's cursor inside a `fenced` transaction, keeping the
    * kernel's own cursor keys, so the next page of the same claim resumes
    * from it ({@link runClaimedPages}).
@@ -748,44 +742,23 @@ export type PassResult = {
   onPublicationRetry?(): Promise<void>;
 };
 
-/**
- * `routine`: every instance waits for a work window. `run`: an instance waits
- * unless its Run was requested by a member, who keeps priority across pages.
- */
-export type PassWindow = "routine" | "run";
-
 export type Pass = {
   readonly type: "pass";
   readonly claimLimit?: ClaimLimit;
   readonly name: string;
   readonly activeStart?: "restart";
   readonly restartFloorMs?: number;
-  readonly window?: PassWindow;
+  /** A child of the current admitted operation, including inline member writes. */
+  readonly continuation?: true;
   readonly gate?: "queued";
   readonly routinePriority?: true;
+  /** Release work waiting on a failed page in its settlement transaction. */
+  afterFailure?(tx: Database, cursor: Json | null): Promise<void>;
   readonly key?: (input: Json) => string;
   run(db: Database, cursor: Json | null, claim: Claim): Promise<PassResult>;
 };
 
-export function definePass(spec: {
-  name: string;
-  claimLimit?: ClaimLimit;
-  /** How a start affects an unfinished instance instead of waking its current page. */
-  activeStart?: "restart";
-  /** Minimum time between starts, measured from the first claim of a census. */
-  restartFloorMs?: number;
-  /** Claim pages only inside work windows (ADR 0030); absent runs immediately. */
-  window?: PassWindow;
-  /**
-   * `queued`: page writes wait their turn for the household write gate within
-   * the page budget instead of failing at a member's 2 s limit.
-   */
-  gate?: "queued";
-  /** A window publisher can claim ahead of other routine work, then yields their next turn. */
-  routinePriority?: true;
-  key?(input: Json): string;
-  run(db: Database, cursor: Json | null, claim: Claim): Promise<PassResult>;
-}): Pass {
+export function definePass(spec: Omit<Pass, "type">): Pass {
   return { type: "pass", ...spec };
 }
 

@@ -585,15 +585,13 @@ and keeps the latest twelve on the Pass row. Pass names take turns: a member's
 Run first, then each due name after the one served last, and within a name
 rows claim oldest first, so one name's backlog cannot hold the others back. A
 bulk Pass may run several pages in one claim, each published with its cursor
-in its own fenced transaction, until the claim nears its deadline or its
-window closes; the kernel settles the last page. The wake version governs cursor
-and completion updates in both cases. Queue permits wake eligible work. The scheduled window opening recovers routine work (ADR 0030). A
+in its own fenced transaction, until the claim nears its deadline; the kernel settles the last page. The wake version governs cursor
+and completion updates in both cases. Queue permits wake eligible work. The daytime mail check recovers automatic work (ADR 0030). A
 permit is sent only for claimable work: runner-claimable work that is due now
 or falls due at a known time. The next wake is the least time a runner claim
 could select a row, read with the claim statements' own predicates; exhausted,
 hosted, externally executed, unregistered, cancelled and finished rows never
-count. The singleton `KernelWake` row stores an immediate-work deadline in `at` and a routine-work deadline in `routineAt`. An offer sends a permit when its slot is empty, due or later than the new deadline. Delivery clears its own matching slot and recomputes deadlines using the claim predicates. Device rings and alerts use immediate delivery. A routine-only batch received after admission closes exits before opening Postgres. A wake for a deadline is classified as due or
-future only after the caller's commit, and the offer is one statement after
+count. The singleton `KernelWake.at` retains the earliest admitted deadline. Automatic permits defer overnight. The kernel offers a future wake only after the caller's commit, and the offer is one statement after
 that commit, never inside a gated transaction. Immediate commit wakes and
 device ring wakes do not touch the row. A delivery whose runner stopped on its
 budget with work due sends an immediate continuation; one whose runner found
@@ -611,7 +609,7 @@ claim; a prepared rendition that brings device-waiting image work forward;
 A writer outside one transaction registers the wake right after its first
 durable write, so a later failure cannot skip it. A `startPass` for a Pass that spent its attempts sends none, because no
 runner claims it until a member retries it or a scheduled start revives it.
-Each scheduled work window revives spent `runs.reconcile` and `retention` Passes with a
+Each daytime mail check revives spent `runs.reconcile` and `retention` Passes with a
 fresh attempt budget, keeping their cursor and last error. It starts
 `purchase.discovery` and `email.purchase-discovery` without revival. Spent
 discovery Passes stay Stuck in Work until a member retries them. A Work retry

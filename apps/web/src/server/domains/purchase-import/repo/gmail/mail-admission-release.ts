@@ -57,6 +57,7 @@ export async function releaseMailDiscoveryAdmission(
 
 /** A durable announcement only exists after an occupancy-changing write. */
 export const mailAdmissionReleasePass = definePass({
+  continuation: true,
   name: "mail.admission-release",
   activeStart: "restart",
   async run(db, cursor, claim) {
