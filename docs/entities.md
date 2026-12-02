@@ -1273,10 +1273,11 @@ FinancialTransaction's images through the accepted-settlement relation, includin
 Vendor fallbacks; when those yield nothing, a unique supported merchant inference may supply the
 Vendor logo as a decorative fallback (ambiguous history never does, and it accepts no match).
 Display-image quality presence uses the same paths. MCP Product projections expose the same cover
-URL; owned gallery cover flags identify a match rather than choosing another image. Calendar range
-items and Location trees carry the same `displayImages`. Picker cover/logo URLs serialize the
-resolver's result. Internal one-cover readers use the cover query instead of full arrays; gallery
-and image-chain readers keep complete arrays. Presence checks keep their inline existence path.
+URL; owned gallery cover flags identify a match rather than choosing another image. Location trees
+carry the same `displayImages`; Calendar range items carry only its cover. Picker cover/logo URLs
+serialize the resolver's result. Internal one-cover readers use the cover query instead of full
+arrays; gallery and image-chain readers keep complete arrays. Presence checks keep their inline
+existence path.
 
 The exclusions in `packages/schemas/src/image.ts` own file displayability; the in-memory predicate
 and aliased repository SQL compile the same declaration. Attachment liveness and purpose stay

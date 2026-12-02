@@ -1,15 +1,21 @@
 import {
   calendarItemKey,
   calendarSourceEntity,
-  type CalendarSourceKind,
   type CalendarDaySummary,
   type CalendarItem,
   type CalendarItemKind,
+  type CalendarRangeInput,
+  type CalendarSourceKind,
 } from "@cubby/schemas/calendar";
 import type { EntityRef } from "@cubby/schemas/entity";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useQuery,
+  useQueryClient,
+  useSuspenseQuery,
+} from "@tanstack/react-query";
+import { CatchBoundary } from "@tanstack/react-router";
 import { addDays } from "date-fns";
 import type { ComponentProps } from "react";
 import {
@@ -38,7 +44,8 @@ import { useHouseholdToday } from "~/lib/use-household-today";
 import { Picker } from "~/ui/combobox/picker";
 import { showErrorToast } from "~/ui/feedback/error-details";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { useHydratedLoading } from "~/ui/hooks/use-hydrated";
+import { ListLoadingSkeleton } from "~/ui/feedback/loading-skeletons";
+import { QuerySection } from "~/ui/feedback/query-section";
 import { useIsMobile } from "~/ui/hooks/use-mobile";
 import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
@@ -47,7 +54,6 @@ import { Overlay } from "~/ui/overlays/overlay";
 import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
 import { Button } from "~/ui/primitives/button";
 import { createPopoverHandle, PopoverTrigger } from "~/ui/primitives/popover";
-import { Spinner } from "~/ui/primitives/spinner";
 import { KeyNumbers } from "~/ui/records/key-numbers";
 import {
   EventCalendarGrid,
@@ -56,6 +62,7 @@ import {
 } from "~/ui/reui/event-calendar/event-calendar";
 import type {
   CalendarEvent,
+  CalendarPeriod,
   EventCalendarProposedUpdate,
 } from "~/ui/reui/event-calendar/event-calendar-types";
 import { Description } from "~/ui/text/description";
@@ -81,8 +88,16 @@ import {
   shiftCalendarPeriod,
   type CalendarViewPeriod,
 } from "./calendar-period";
-import { CalendarPlanner } from "./calendar-planner";
-import { calendarRead, prefetchCalendarRead } from "./calendar-read";
+import {
+  CalendarPlanner,
+  CalendarPlannerPlaceholder,
+} from "./calendar-planner";
+import {
+  calendarRead,
+  calendarReadKey,
+  type CalendarRead,
+  prefetchCalendarRead,
+} from "./calendar-read";
 import { CalendarSchedule } from "./calendar-schedule";
 
 const CALENDAR_ACTIVATION = {
@@ -97,7 +112,8 @@ function defaultCreateKind(source?: CalendarSourceKind): CreatableKind {
   return entity === "planting" ? "task" : entity;
 }
 const NO_ITEMS: CalendarItem[] = [];
-const NO_DAY_SUMMARIES: Record<string, CalendarDaySummary> = {};
+const NO_EVENTS: CalendarEvent<CalendarItem>[] = [];
+const ignoreEvents = () => {};
 const EMPTY_DAY_SUMMARY: CalendarDaySummary = {
   actualSpend: 0,
   plannedSpend: 0,
@@ -261,30 +277,36 @@ function CalendarGridEvent({
   );
 }
 
-const useScheduleQuery = (read: ReturnType<typeof calendarRead>) =>
-  useQuery({
-    ...calendar.schedule.queryOptions(read.input),
-    enabled: read.kind === "schedule",
-  });
+type ActivePeriod = {
+  start: Date;
+  end: Date;
+  startDate: string;
+  endDateExclusive: string;
+};
 
-function CalendarScheduleRead({
-  query,
-  window,
-}: {
-  query: ReturnType<typeof useScheduleQuery>;
-  window: { startDate: string; endDate: string };
-}) {
-  const { data, isPending, isError, error, refetch } = query;
-  const loading = useHydratedLoading(isPending);
-  if (loading) return <CalendarLoading label="Loading schedule…" />;
-  return (
-    <>
-      {isError && (
-        <CalendarRangeError error={error} onRetry={() => void refetch()} />
-      )}
-      {data && <CalendarSchedule data={data} window={window} />}
-    </>
-  );
+/** The renderer a period paints with, picked by the period and the viewport. */
+type CalendarSurface =
+  | { kind: "grid"; period: CalendarPeriod }
+  | { kind: "agenda"; period: CalendarPeriod }
+  | { kind: "planner" }
+  | { kind: "schedule" };
+
+function calendarSurface(
+  period: CalendarViewPeriod,
+  isMobile: boolean,
+): CalendarSurface {
+  if (period === "schedule") return { kind: "schedule" };
+  if (period === "quarter" || period === "half-year" || period === "year")
+    return { kind: "planner" };
+  return isMobile ? { kind: "agenda", period } : { kind: "grid", period };
+}
+
+/** The neighbouring periods load once this one has, so stepping is instant. */
+function usePrefetchNeighbours(neighbours: readonly CalendarRead[]) {
+  const queryClient = useQueryClient();
+  useEffect(() => {
+    for (const read of neighbours) void prefetchCalendarRead(queryClient, read);
+  }, [neighbours, queryClient]);
 }
 
 export function UnifiedCalendar({
@@ -300,48 +322,32 @@ export function UnifiedCalendar({
   periodActions,
 }: UnifiedCalendarProps) {
   const isMobile = useIsMobile();
-  const queryClient = useQueryClient();
   const period =
     isMobile && isLongCalendarPeriod(requestedPeriod)
       ? "month"
       : requestedPeriod;
-  const longPeriod = isLongCalendarPeriod(period);
+  const surface = calendarSurface(period, isMobile);
   const { inspectRow, PreviewSheet } = useEntityPreview();
   const today = householdLocalDate();
   useHouseholdToday(today);
   const anchorDate = date ?? today;
   const anchor = useMemo(() => householdCalendarDate(anchorDate), [anchorDate]);
-  const periodRange = useMemo(
-    () => getCalendarPeriodRange(anchor, period),
-    [anchor, period],
-  );
-  const activePeriod = useMemo(() => {
+  const activePeriod = useMemo<ActivePeriod>(() => {
+    const range = getCalendarPeriodRange(anchor, period);
     return {
-      start: periodRange.activeStart,
-      end: periodRange.activeEnd,
-      startDate: formatPlainDate(periodRange.activeStart),
-      endDateExclusive: formatPlainDate(periodRange.activeEnd),
+      start: range.activeStart,
+      end: range.activeEnd,
+      startDate: formatPlainDate(range.activeStart),
+      endDateExclusive: formatPlainDate(range.activeEnd),
     };
-  }, [periodRange]);
-  const visibleStartDate = formatPlainDate(periodRange.visibleStart);
+  }, [anchor, period]);
   const read = useMemo(
     () => calendarRead({ period, anchorDate, filters, lockedKinds }),
     [period, anchorDate, filters, lockedKinds],
   );
-  const rangeQuery = useQuery({
-    ...calendar.range.queryOptions(read.input),
-    enabled: read.kind === "range",
-  });
-  const scheduleQuery = useScheduleQuery(read);
-  const { data, isPending, isError, error, refetch } = rangeQuery;
-  const settled =
-    read.kind === "range" ? !rangeQuery.isPending : !scheduleQuery.isPending;
-  // The neighbouring periods load once this one has, so stepping is instant.
-  useEffect(() => {
-    if (!settled) return;
-    for (const direction of [-1, 1] as const) {
-      void prefetchCalendarRead(
-        queryClient,
+  const neighbours = useMemo(
+    () =>
+      ([-1, 1] as const).map((direction) =>
         calendarRead({
           period,
           anchorDate: formatPlainDate(
@@ -350,14 +356,308 @@ export function UnifiedCalendar({
           filters,
           lockedKinds,
         }),
+      ),
+    [anchorDate, filters, lockedKinds, period],
+  );
+  // Query keys own date/filter scope: a new scope mounts a fresh boundary, so
+  // another range never masquerades as the newly selected calendar.
+  const readKey = calendarReadKey(read);
+
+  const [internalDay, setInternalDay] = useState<string>();
+  const selectedDay = day ?? internalDay;
+  const setSelectedDay = useCallback(
+    (nextDay?: string) => {
+      if (onDayChange) onDayChange(nextDay);
+      else setInternalDay(nextDay);
+    },
+    [onDayChange],
+  );
+  const [createKind, setCreateKind] = useState<CreateKind>(null);
+  const onCreateOpenChange = useCallback((open: boolean) => {
+    if (!open) setCreateKind(null);
+  }, []);
+  const periodTitle = formatCalendarPeriodTitle(
+    period === "month" ? anchor : activePeriod.start,
+    period,
+    activePeriod.end,
+  );
+  const shiftAnchor = (direction: -1 | 1) =>
+    onDateChange(
+      formatPlainDate(
+        shiftCalendarPeriod(parsePlainDate(anchorDate), period, direction),
+      ),
+    );
+
+  return (
+    <>
+      <Stack gap="sm">
+        <Row align="center" wrap gap="xs">
+          <PrevNextButtons
+            previous={{
+              label: `Previous ${PERIOD_NOUNS[period]}`,
+              onClick: () => shiftAnchor(-1),
+            }}
+            next={{
+              label: `Next ${PERIOD_NOUNS[period]}`,
+              onClick: () => shiftAnchor(1),
+            }}
+          >
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              className="text-xs"
+              onClick={() => onDateChange(undefined)}
+            >
+              Today
+            </Button>
+          </PrevNextButtons>
+          <h2 className="font-heading text-lg font-semibold">{periodTitle}</h2>
+          {surface.kind !== "schedule" && (
+            <CalendarPeriodTotals
+              key={readKey}
+              input={read.input}
+              activePeriod={activePeriod}
+            />
+          )}
+          <Row align="center" gap="xs" className="ml-auto">
+            {filterBar}
+            <PeriodActions render={periodActions} range={activePeriod} />
+            <div className="w-28 shrink-0">
+              <Picker
+                mode="choose"
+                label="Calendar period"
+                options={
+                  lockedKinds
+                    ? GRID_PERIOD_OPTIONS
+                    : isMobile
+                      ? PERIOD_OPTIONS.filter(
+                          (option) => !isLongCalendarPeriod(option.value),
+                        )
+                      : PERIOD_OPTIONS
+                }
+                value={period}
+                onValueChange={(v) => {
+                  const next = PERIOD_OPTIONS.find(
+                    (option) => option.value === v,
+                  );
+                  if (next) onPeriodChange(next.value);
+                }}
+              />
+            </div>
+          </Row>
+        </Row>
+
+        <QuerySection
+          key={readKey}
+          title="the calendar"
+          fallback={
+            <CalendarPeriodPlaceholder
+              surface={surface}
+              anchor={anchor}
+              activePeriod={activePeriod}
+            />
+          }
+        >
+          {surface.kind === "schedule" ? (
+            <CalendarScheduleRead input={read.input} neighbours={neighbours} />
+          ) : (
+            <CalendarRangeRead
+              surface={surface}
+              input={read.input}
+              neighbours={neighbours}
+              anchor={anchor}
+              activePeriod={activePeriod}
+              today={today}
+              selectedDay={selectedDay}
+              onDayChange={setSelectedDay}
+              onCreate={setCreateKind}
+              defaultCreate={defaultCreateKind(
+                (lockedKinds ?? filters?.kinds)?.[0],
+              )}
+              onInspect={(item) =>
+                inspectRow({ original: { id: item.id, entityKind: item.kind } })
+              }
+            />
+          )}
+        </QuerySection>
+      </Stack>
+
+      <PreviewSheet />
+
+      {createKind ? (
+        <Suspense fallback={null}>
+          <LazyCalendarCreateDialog
+            kind={createKind}
+            date={selectedDay}
+            onOpenChange={onCreateOpenChange}
+          />
+        </Suspense>
+      ) : null}
+    </>
+  );
+}
+
+/** Each surface's own frame while its period streams, never another period's records. */
+function CalendarPeriodPlaceholder({
+  surface,
+  anchor,
+  activePeriod,
+}: {
+  surface: CalendarSurface;
+  anchor: Date;
+  activePeriod: ActivePeriod;
+}) {
+  switch (surface.kind) {
+    case "grid":
+      return (
+        <div className="flex min-w-0 flex-col border" aria-busy="true">
+          <EventCalendarGrid<CalendarItem>
+            period={surface.period}
+            events={NO_EVENTS}
+            date={anchor}
+            timeZone={HOUSEHOLD_TIMEZONE}
+            loading
+            renderEvent={CalendarGridEvent}
+            onEventsChange={ignoreEvents}
+            className="border-0"
+          />
+        </div>
       );
-    }
-  }, [anchorDate, filters, lockedKinds, period, queryClient, settled]);
-  // Query keys own date/filter scope. Same-scope refetches retain their data;
-  // another range must never masquerade as the newly selected calendar.
-  const isLoading = useHydratedLoading(isPending);
-  const items = (isLoading ? undefined : data?.items) ?? NO_ITEMS;
-  const summaries = (isLoading ? undefined : data?.days) ?? NO_DAY_SUMMARIES;
+    case "planner":
+      return (
+        <CalendarPlannerPlaceholder
+          start={activePeriod.startDate}
+          end={activePeriod.endDateExclusive}
+        />
+      );
+    case "agenda":
+      return <ListLoadingSkeleton label="Loading calendar…" />;
+    case "schedule":
+      return <ListLoadingSkeleton label="Loading schedule…" />;
+  }
+}
+
+/**
+ * The period's inline totals stream with its read. A failed read is reported
+ * and retried by the body's section; its next success re-arms the totals.
+ */
+function CalendarPeriodTotals({
+  input,
+  activePeriod,
+}: {
+  input: CalendarRangeInput;
+  activePeriod: ActivePeriod;
+}) {
+  const options = calendar.range.queryOptions(input);
+  const { dataUpdatedAt } = useQuery({ ...options, enabled: false });
+  return (
+    <CatchBoundary getResetKey={() => dataUpdatedAt} errorComponent={NoTotals}>
+      <Suspense fallback={null}>
+        <PeriodTotals options={options} activePeriod={activePeriod} />
+      </Suspense>
+    </CatchBoundary>
+  );
+}
+
+const NoTotals = () => null;
+
+function PeriodTotals({
+  options,
+  activePeriod,
+}: {
+  options: ReturnType<typeof calendar.range.queryOptions>;
+  activePeriod: ActivePeriod;
+}) {
+  const { data } = useSuspenseQuery(options);
+  const spend = periodSpendOf(activePeriod, data.days);
+  if (!spend.actual && !spend.planned) return null;
+  return (
+    <KeyNumbers
+      layout="inline"
+      label="Spend this period"
+      items={[
+        {
+          label: "recorded",
+          value: formatCurrency(spend.actual),
+          money: true,
+        },
+        ...(spend.planned
+          ? [
+              {
+                label: "planned",
+                value: formatCurrency(spend.planned),
+                money: true,
+                tone: "warning" as const,
+              },
+            ]
+          : []),
+      ]}
+    />
+  );
+}
+
+function CalendarScheduleRead({
+  input,
+  neighbours,
+}: {
+  input: CalendarRangeInput;
+  neighbours: readonly CalendarRead[];
+}) {
+  const { data, isError, error, refetch } = useSuspenseQuery(
+    calendar.schedule.queryOptions(input),
+  );
+  usePrefetchNeighbours(neighbours);
+  return (
+    <>
+      {isError && (
+        <CalendarRangeError error={error} onRetry={() => void refetch()} />
+      )}
+      <CalendarSchedule
+        data={data}
+        window={{
+          startDate: input.startDate,
+          endDate: formatPlainDate(
+            addDays(parsePlainDate(input.endDateExclusive), -1),
+          ),
+        }}
+      />
+    </>
+  );
+}
+
+/** One period's records on the grid, the planner or the phone agenda. */
+function CalendarRangeRead({
+  surface,
+  input,
+  neighbours,
+  anchor,
+  activePeriod,
+  today,
+  selectedDay,
+  onDayChange,
+  onCreate,
+  defaultCreate,
+  onInspect,
+}: {
+  surface: Exclude<CalendarSurface, { kind: "schedule" }>;
+  input: CalendarRangeInput;
+  neighbours: readonly CalendarRead[];
+  anchor: Date;
+  activePeriod: ActivePeriod;
+  today: string;
+  selectedDay?: string;
+  onDayChange: (day?: string) => void;
+  onCreate: (kind: CreatableKind) => void;
+  /** The kind an empty agenda's "Add something" creates. */
+  defaultCreate: CreatableKind;
+  onInspect: (item: CalendarItem) => void;
+}) {
+  const { data, isError, error, refetch } = useSuspenseQuery(
+    calendar.range.queryOptions(input),
+  );
+  usePrefetchNeighbours(neighbours);
+  const { items, days: summaries } = data;
   const imageRefs = useMemo<EntityRef[]>(
     () => items.map((item) => ({ entityKind: item.kind, entityId: item.id })),
     [items],
@@ -470,19 +770,6 @@ export function UnifiedCalendar({
     [editorHandle],
   );
 
-  const [internalDay, setInternalDay] = useState<string>();
-  const selectedDay = day ?? internalDay;
-  const setSelectedDay = useCallback(
-    (nextDay?: string) => {
-      if (onDayChange) onDayChange(nextDay);
-      else setInternalDay(nextDay);
-    },
-    [onDayChange],
-  );
-  const [createKind, setCreateKind] = useState<CreateKind>(null);
-  const onCreateOpenChange = useCallback((open: boolean) => {
-    if (!open) setCreateKind(null);
-  }, []);
   // Which items a day holds is the server's `days[day].itemIds`, not a span
   // comparison here — native renders the same buckets.
   const itemIncludesDay = useCallback(
@@ -506,16 +793,10 @@ export function UnifiedCalendar({
     () => items.filter((item) => !isOngoingItem(item)),
     [items],
   );
-  const periodSpend = useMemo(() => {
-    const days: string[] = [];
-    for (
-      let cursor = activePeriod.start;
-      cursor < activePeriod.end;
-      cursor = addDays(cursor, 1)
-    )
-      days.push(formatPlainDate(cursor));
-    return sumSpend(days, summaries);
-  }, [activePeriod, summaries]);
+  const periodSpend = useMemo(
+    () => periodSpendOf(activePeriod, summaries),
+    [activePeriod, summaries],
+  );
   const renderDayMeta = useCallback(
     (day: Date) => {
       const summary = summaries[formatPlainDate(day)];
@@ -536,235 +817,103 @@ export function UnifiedCalendar({
     [items, summaries],
   );
   const showWeekRail = periodSpend.actual !== 0 || periodSpend.planned !== 0;
-  const periodTitle = formatCalendarPeriodTitle(
-    period === "month" ? anchor : activePeriod.start,
-    period,
-    activePeriod.end,
-  );
-  const shiftAnchor = (direction: -1 | 1) =>
-    onDateChange(
-      formatPlainDate(
-        shiftCalendarPeriod(parsePlainDate(anchorDate), period, direction),
-      ),
-    );
-  const gridPeriod =
-    period === "week" || period === "fortnight" || period === "month"
-      ? period
-      : null;
 
   return (
     <EntityDisplayImagesProvider refs={imageRefs} seeded={seededImages}>
-      <Stack gap="sm">
-        <Row align="center" wrap gap="xs">
-          <PrevNextButtons
-            previous={{
-              label: `Previous ${PERIOD_NOUNS[period]}`,
-              onClick: () => shiftAnchor(-1),
-            }}
-            next={{
-              label: `Next ${PERIOD_NOUNS[period]}`,
-              onClick: () => shiftAnchor(1),
-            }}
-          >
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              className="text-xs"
-              onClick={() => onDateChange(undefined)}
-            >
-              Today
-            </Button>
-          </PrevNextButtons>
-          <h2 className="font-heading text-lg font-semibold">{periodTitle}</h2>
-          {period !== "schedule" && data && showWeekRail && (
-            <KeyNumbers
-              layout="inline"
-              label="Spend this period"
-              items={[
-                {
-                  label: "recorded",
-                  value: formatCurrency(periodSpend.actual),
-                  money: true,
-                },
-                ...(periodSpend.planned
-                  ? [
-                      {
-                        label: "planned",
-                        value: formatCurrency(periodSpend.planned),
-                        money: true,
-                        tone: "warning" as const,
-                      },
-                    ]
-                  : []),
-              ]}
-            />
-          )}
-          <Row align="center" gap="xs" className="ml-auto">
-            {filterBar}
-            <PeriodActions render={periodActions} range={activePeriod} />
-            <div className="w-28 shrink-0">
-              <Picker
-                mode="choose"
-                label="Calendar period"
-                options={
-                  lockedKinds
-                    ? GRID_PERIOD_OPTIONS
-                    : isMobile
-                      ? PERIOD_OPTIONS.filter(
-                          (option) => !isLongCalendarPeriod(option.value),
-                        )
-                      : PERIOD_OPTIONS
-                }
-                value={period}
-                onValueChange={(v) => {
-                  const next = PERIOD_OPTIONS.find(
-                    (option) => option.value === v,
-                  );
-                  if (next) onPeriodChange(next.value);
-                }}
+      {isError && (
+        <CalendarRangeError error={error} onRetry={() => void refetch()} />
+      )}
+      {surface.kind !== "agenda" && items.length === 0 && (
+        <output className="text-sm text-muted-foreground">
+          No events in this period.
+        </output>
+      )}
+      {surface.kind === "agenda" ? (
+        <Stack gap="xs">
+          {ongoingItems.length > 0 && (
+            <div className="border border-b-0">
+              <CalendarOngoingStrip
+                items={ongoingItems}
+                viewStart={activePeriod.startDate}
+                today={today}
+                handle={editorHandle}
               />
             </div>
-          </Row>
-        </Row>
-
-        {period === "schedule" ? (
-          <CalendarScheduleRead
-            query={scheduleQuery}
-            window={{
-              startDate: read.input.startDate,
-              endDate: formatPlainDate(
-                addDays(parsePlainDate(read.input.endDateExclusive), -1),
-              ),
-            }}
-          />
-        ) : (
-          <>
-            {isError && (
-              <CalendarRangeError
-                error={error}
-                onRetry={() => void refetch()}
-              />
+          )}
+          <CalendarAgenda
+            items={agendaItems}
+            includesDay={itemIncludesDay}
+            range={activePeriod}
+            today={today}
+            showAllDays={surface.period !== "month"}
+            onDayClick={onDayChange}
+            renderDayMeta={(agendaDay) => (
+              <DaySpend summary={summaries[agendaDay]} />
             )}
-            {!isMobile && !isLoading && data && items.length === 0 && (
-              <output className="text-sm text-muted-foreground">
-                No events in this period.
-              </output>
-            )}
-            {isMobile ? (
-              isLoading ? (
-                <CalendarLoading label="Loading calendar…" />
-              ) : (
-                data && (
-                  <Stack gap="xs">
-                    {ongoingItems.length > 0 && (
-                      <div className="border border-b-0">
-                        <CalendarOngoingStrip
-                          items={ongoingItems}
-                          viewStart={activePeriod.startDate}
-                          today={today}
-                          handle={editorHandle}
-                        />
-                      </div>
-                    )}
-                    <CalendarAgenda
-                      items={agendaItems}
-                      includesDay={itemIncludesDay}
-                      range={activePeriod}
-                      today={today}
-                      showAllDays={period !== "month"}
-                      onDayClick={setSelectedDay}
-                      renderDayMeta={(agendaDay) => (
-                        <DaySpend summary={summaries[agendaDay]} />
-                      )}
-                      renderItem={renderAgendaItem}
-                      emptyMessage={
-                        <Description>
-                          Nothing planned this {PERIOD_NOUNS[period]}.{" "}
-                          <button
-                            type="button"
-                            className="inline-flex min-h-11 items-center underline hover:text-primary md:min-h-0"
-                            onClick={() =>
-                              setCreateKind(
-                                defaultCreateKind(
-                                  (lockedKinds ?? filters?.kinds)?.[0],
-                                ),
-                              )
-                            }
-                          >
-                            Add something
-                          </button>
-                          .
-                        </Description>
-                      }
-                    />
-                  </Stack>
-                )
-              )
-            ) : longPeriod ? (
-              <CalendarPlanner
-                start={activePeriod.startDate}
-                end={activePeriod.endDateExclusive}
-                items={items}
-                summaries={summaries}
-                today={today}
-                selectedDay={selectedDay}
-                onDayChange={setSelectedDay}
-                onInspect={(item) =>
-                  inspectRow({
-                    original: { id: item.id, entityKind: item.kind },
-                  })
-                }
-              />
-            ) : (
-              gridPeriod && (
-                // The frame paints while the read is pending: dates, headers
-                // and the strip's place hold still when the events arrive.
-                <div
-                  className="flex min-w-0 flex-col border"
-                  aria-busy={isLoading || undefined}
+            renderItem={renderAgendaItem}
+            emptyMessage={
+              <Description>
+                Nothing planned this {PERIOD_NOUNS[surface.period]}.{" "}
+                <button
+                  type="button"
+                  className="inline-flex min-h-11 items-center underline hover:text-primary md:min-h-0"
+                  onClick={() => onCreate(defaultCreate)}
                 >
-                  <CalendarOngoingStrip
-                    items={ongoingItems}
-                    viewStart={visibleStartDate}
-                    today={today}
-                    handle={editorHandle}
-                  />
-                  <EventCalendarGrid<CalendarItem>
-                    period={gridPeriod}
-                    events={events}
-                    date={anchor}
-                    timeZone={HOUSEHOLD_TIMEZONE}
-                    activation={CALENDAR_ACTIVATION}
-                    loading={isLoading}
-                    renderEvent={CalendarGridEvent}
-                    renderEventRoot={renderEventRoot}
-                    renderDayMeta={renderDayMeta}
-                    renderWeekRail={showWeekRail ? renderWeekRail : undefined}
-                    onEventsChange={onEventsChange}
-                    onEventUpdate={persistMove}
-                    canDropEvent={canDropCalendarEvent}
-                    onSlotClick={(slot) =>
-                      setSelectedDay(formatPlainDate(slot.date))
-                    }
-                    className="border-0"
-                  />
-                </div>
-              )
-            )}
-          </>
-        )}
-      </Stack>
+                  Add something
+                </button>
+                .
+              </Description>
+            }
+          />
+        </Stack>
+      ) : surface.kind === "planner" ? (
+        <CalendarPlanner
+          start={activePeriod.startDate}
+          end={activePeriod.endDateExclusive}
+          items={items}
+          summaries={summaries}
+          today={today}
+          selectedDay={selectedDay}
+          onDayChange={onDayChange}
+          onInspect={onInspect}
+        />
+      ) : (
+        // Dates, headers and the strip's place match the placeholder grid.
+        <div className="flex min-w-0 flex-col border">
+          <CalendarOngoingStrip
+            items={ongoingItems}
+            viewStart={input.startDate}
+            today={today}
+            handle={editorHandle}
+          />
+          <EventCalendarGrid<CalendarItem>
+            period={surface.period}
+            events={events}
+            date={anchor}
+            timeZone={HOUSEHOLD_TIMEZONE}
+            activation={CALENDAR_ACTIVATION}
+            renderEvent={CalendarGridEvent}
+            renderEventRoot={renderEventRoot}
+            renderDayMeta={renderDayMeta}
+            renderWeekRail={showWeekRail ? renderWeekRail : undefined}
+            onEventsChange={onEventsChange}
+            onEventUpdate={persistMove}
+            canDropEvent={canDropCalendarEvent}
+            onSlotClick={(slot) => onDayChange(formatPlainDate(slot.date))}
+            className="border-0"
+          />
+        </div>
+      )}
 
-      {gridPeriod && data && (
+      {surface.kind !== "planner" && (
         <CalendarDaySheet
           day={selectedDay}
           items={selectedItems}
           summary={selectedSummary}
           onOpenChange={(open) => {
-            if (!open) setSelectedDay(undefined);
+            if (!open) onDayChange(undefined);
           }}
-          onCreate={setCreateKind}
+          onCreate={onCreate}
           renderItem={(item) => (
             <PopoverTrigger
               handle={editorHandle}
@@ -772,7 +921,7 @@ export function UnifiedCalendar({
               className={calendarDayLineClassName}
               onClick={() => {
                 // Close the day sheet after the editor popover has anchored to this trigger.
-                requestAnimationFrame(() => setSelectedDay(undefined));
+                requestAnimationFrame(() => onDayChange(undefined));
               }}
             >
               <CalendarItemPresentation item={item} variant="row" />
@@ -782,20 +931,23 @@ export function UnifiedCalendar({
       )}
 
       <CalendarItemInspector handle={editorHandle} />
-      <PreviewSheet />
-
-      {createKind ? (
-        <Suspense fallback={null}>
-          <LazyCalendarCreateDialog
-            kind={createKind}
-            date={selectedDay}
-            onOpenChange={onCreateOpenChange}
-          />
-        </Suspense>
-      ) : null}
     </EntityDisplayImagesProvider>
   );
 }
+
+const periodSpendOf = (
+  period: Pick<ActivePeriod, "start" | "end">,
+  summaries: Record<string, CalendarDaySummary>,
+) => {
+  const days: string[] = [];
+  for (
+    let cursor = period.start;
+    cursor < period.end;
+    cursor = addDays(cursor, 1)
+  )
+    days.push(formatPlainDate(cursor));
+  return sumSpend(days, summaries);
+};
 
 const sumSpend = (
   days: readonly string[],
@@ -921,18 +1073,6 @@ function WeekSpendRail({
         </ul>
       )}
     </div>
-  );
-}
-
-function CalendarLoading({ label }: { label: string }) {
-  return (
-    <output
-      className="flex min-h-64 items-center justify-center gap-2 text-sm text-muted-foreground"
-      aria-live="polite"
-    >
-      <Spinner aria-hidden="true" className="motion-reduce:animate-none" />
-      {label}
-    </output>
   );
 }
 

@@ -47,6 +47,7 @@ import type {
   EventCalendarDateRange,
   EventCalendarDragState,
 } from "~/ui/reui/event-calendar/event-calendar-types";
+import { Skeleton } from "~/ui/primitives/skeleton";
 import { cn } from "cn";
 
 // Layout-effect on the client (restore focus before paint), plain effect on
@@ -425,6 +426,7 @@ function EventCalendarMonthCell({
   const dayMeta = useEventCalendarMonthSlots().renderDayMeta?.(day) ?? null;
   const { segments, isToday, isOutside } = useEventCalendarDay(day);
   const period = useEventCalendarSelector((state) => state.period);
+  const loading = useEventCalendarSelector((state) => state.loading);
 
   const dayStart = zonedStartOfDay(day, settings.timeZone);
   const dayEnd = addDays(toZoned(dayStart, settings.timeZone), 1);
@@ -579,6 +581,7 @@ function EventCalendarMonthCell({
             className="shrink-0"
           />
         ))}
+        {loading && <Skeleton className="h-9 shrink-0 rounded-sm" />}
         {inlineDrop && (
           <EventCalendarDropPlaceholder
             color={inlineDrop.color}

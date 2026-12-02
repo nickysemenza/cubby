@@ -77,6 +77,7 @@ interface UseEventCalendarStateOptions<TData> extends EventCalendarCallbacks<TDa
   period: CalendarPeriod;
   events: CalendarEvent<TData>[];
   date: Date;
+  /** The period's events are still loading: each day draws a placeholder box. */
   loading?: boolean;
   timeZone?: string;
   locale?: Locale;

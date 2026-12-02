@@ -2,7 +2,7 @@ import type {
   CalendarRangeInput,
   CalendarSourceKind,
 } from "@cubby/schemas/calendar";
-import type { QueryClient } from "@tanstack/react-query";
+import { hashKey, type QueryClient } from "@tanstack/react-query";
 
 import { calendar } from "~/integrations/tanstack-query/generated/domains/calendar.gen";
 import { formatPlainDate } from "~/lib/plain-date";
@@ -73,4 +73,9 @@ function prefetchCalendarRead(queryClient: QueryClient, read: CalendarRead) {
     : queryClient.prefetchQuery(calendar.range.queryOptions(read.input));
 }
 
-export { calendarRead, prefetchCalendarRead };
+/** The read's query scope; a new scope mounts a fresh loading boundary. */
+const calendarReadKey = (read: CalendarRead) =>
+  hashKey(calendar[read.kind].queryKey(read.input));
+
+export { calendarRead, calendarReadKey, prefetchCalendarRead };
+export type { CalendarRead };

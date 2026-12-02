@@ -19,6 +19,7 @@ import {
   PopoverTitle,
   PopoverTrigger,
 } from "~/ui/primitives/popover";
+import { Skeleton } from "~/ui/primitives/skeleton";
 
 import { CalendarDayList, isOngoingItem } from "./calendar-day-list";
 import {
@@ -228,6 +229,79 @@ function fitNames(items: readonly CalendarItem[], budget: number) {
     used += name.length + 3;
   }
   return { names, rest: items.length - names.length };
+}
+
+/** The planner's months and weekday rows, with static boxes for its figures. */
+export function CalendarPlannerPlaceholder({
+  start,
+  end,
+}: {
+  start: string;
+  end: string;
+}) {
+  const { months } = plannerLayout({
+    start,
+    end,
+    items: [],
+    summaries: {},
+    today: "",
+  });
+  return (
+    <div
+      aria-busy="true"
+      className="grid min-w-0 border text-xs"
+      style={{
+        gridTemplateColumns: `repeat(${months.length}, minmax(0, 1fr))`,
+      }}
+    >
+      {months.map((month, monthIndex) => (
+        <section
+          key={month.key}
+          aria-label={month.label}
+          className={cn(
+            "min-w-0",
+            monthIndex < months.length - 1 && "border-e",
+          )}
+        >
+          <header className="flex h-10 min-w-0 flex-col justify-center gap-1 border-b px-2">
+            <span className="truncate text-sm font-semibold">
+              {month.label}
+            </span>
+            <Skeleton className="h-3 w-28 max-w-full" />
+          </header>
+          {Array.from({ length: PLANNER_ROWS }, (_, row) => {
+            const day = month.days[row - month.offset];
+            return (
+              <div
+                key={row}
+                aria-hidden
+                className={cn(
+                  "grid h-[17px] min-w-0 items-center gap-x-1 border-s-2 border-s-transparent",
+                  row % 7 === 0 && "border-t",
+                )}
+                style={{
+                  gridTemplateColumns: `${MAX_RAILS * 5 + 3}px 12px 18px minmax(0, 1fr)`,
+                }}
+              >
+                <span />
+                <span className="text-muted-foreground/60">
+                  {WEEKDAY_LETTERS[row % 7]}
+                </span>
+                {day && (
+                  <>
+                    <span className="text-right font-mono font-semibold tabular-nums">
+                      {day.dayOfMonth}
+                    </span>
+                    <Skeleton className="h-1.5 w-3/5" />
+                  </>
+                )}
+              </div>
+            );
+          })}
+        </section>
+      ))}
+    </div>
+  );
 }
 
 /**

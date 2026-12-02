@@ -333,7 +333,7 @@ export const calendarPlantingItem = z.object({
   interaction: z.literal("read-only"),
 });
 
-export const calendarItem = z.discriminatedUnion("kind", [
+const calendarItem = z.discriminatedUnion("kind", [
   calendarMealItem,
   calendarTaskItem,
   calendarExpenseItem,
