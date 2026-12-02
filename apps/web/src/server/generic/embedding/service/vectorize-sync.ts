@@ -1,12 +1,14 @@
 import { embeddingArtifactState } from "@cubby/schemas/derived-refresh";
 import { z } from "zod";
 
+import { nextMailCheck } from "~/lib/household-date";
 import type { Database } from "~/server/db/database";
 import { vectorPayloadHash } from "~/server/generic/embedding/repo/embedding-artifact";
 import { recordEmbeddingDeletions } from "~/server/generic/embedding/repo/embedding-cleanup";
 import { embeddingTextHash } from "~/server/generic/embedding/repo/semantic/hash";
 import {
   loadVectorDocument,
+  settleCoveredVectorPasses,
   retainedVectorArtifact,
   lockVectorDocument,
   stageVectorArtifact,
@@ -15,7 +17,13 @@ import {
   retiredVectorIds,
   vectorLookupClaim,
 } from "~/server/generic/embedding/repo/vectorize-sync";
-import type { Claim, Pass, PassResult } from "~/server/kernel/api";
+import {
+  withPassPageTransaction,
+  type Claim,
+  type Pass,
+  type PassResult,
+} from "~/server/kernel/api";
+import { WorkDeferredError } from "~/server/kernel/work-errors";
 import { productionEmbeddingRefreshPort } from "~/server/workflows/background-tasks/embedding";
 
 const syncCursor = z
@@ -34,14 +42,31 @@ export async function syncVectorize(
   port = productionEmbeddingRefreshPort,
 ): Promise<PassResult> {
   const cursor = syncCursor.parse(raw);
-  if (!port.configured()) return { cursor: raw, done: true };
+  if (!port.configured())
+    throw new WorkDeferredError(
+      "Semantic embeddings and Vectorize must be configured",
+      nextMailCheck(),
+      "provider_capacity",
+      "configuration",
+    );
   if (cursor) {
     const config = port.config();
     const current = await loadVectorDocument(db, cursor, config);
-    if (!current) return { cursor: raw, done: true };
+    if (!current || (current.selected && !cursor.verifySelected)) {
+      await withPassPageTransaction(
+        db,
+        async (tx) => {
+          await claim.fence(tx);
+          await settleCoveredVectorPasses(tx, config);
+        },
+        claim,
+        1_000,
+        2_000,
+      );
+      return { cursor: raw, done: true };
+    }
     const { doc, selected } = current;
     if (selected) {
-      if (!cursor.verifySelected) return { cursor: raw, done: true };
       const [remote] = await port.vectorStore.getByIds([selected.id]);
       if (
         remote &&

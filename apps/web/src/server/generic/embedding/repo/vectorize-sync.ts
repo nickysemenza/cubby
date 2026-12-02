@@ -1,6 +1,7 @@
 import { embeddingArtifactState } from "@cubby/schemas/derived-refresh";
 import { askState } from "@cubby/schemas/kernel/machinery";
 import { and, eq, isNotNull, sql, type SQL } from "drizzle-orm";
+import { z } from "zod";
 
 import { normalizeSearchTextSql } from "~/server/db/computed/search-normalization";
 import type { Database } from "~/server/db/database";
@@ -9,6 +10,8 @@ import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { entityEmbedding, searchDocument } from "~/server/db/retained-tables";
+import { passRoutineSql, passUnpromotedSql } from "~/server/kernel/pass-timing";
+import { workAdmissionQuietHoursEnd } from "~/server/kernel/quiet-hours";
 
 type Document = typeof searchDocument.$inferSelect;
 type Artifact = typeof entityEmbedding.$inferSelect;
@@ -66,6 +69,42 @@ export async function loadVectorDocument(
     .leftJoin(entityEmbedding, matchingSelectedVector(config))
     .where(eq(entityIdentity.id, cursor.entityId));
   return current;
+}
+
+const uuidPattern = z.regexes.uuid().source;
+
+/** A selected vector or superseded revision owes no remote work. */
+export async function settleCoveredVectorPasses(db: Database, config: Config) {
+  const pass = sql`"Pass"`;
+  await repositoryQueries(db).execute(sql`
+    WITH picked AS MATERIALIZED (
+      SELECT key, cursor FROM "Pass"
+      WHERE name = ${"vectorize.sync"} AND "doneAt" IS NULL AND "cancelledAt" IS NULL
+        AND "claimToken" IS NULL AND "claimDeadline" IS NULL AND "claimPartition" IS NULL
+        AND "waitCause" IS NULL AND attempts < "maxAttempts" AND "availableAt" <= now()
+        AND "runId" IS NULL AND ${passUnpromotedSql(pass)}
+        ${workAdmissionQuietHoursEnd() ? sql`AND NOT ${passRoutineSql(pass)}` : sql``}
+        AND jsonb_typeof(cursor) = 'object'
+        AND NOT (cursor ?| ARRAY['verifySelected', 'visibilityChecks', 'restartCursor'])
+        AND jsonb_typeof(cursor->'entityId') = 'string' AND cursor->>'entityId' ~ ${uuidPattern}
+        AND jsonb_typeof(cursor->'sourceHash') = 'string'
+        AND key = (cursor->>'entityId') || ':' || (cursor->>'sourceHash')
+      ORDER BY "availableAt", "createdAt", key
+      LIMIT 63
+      FOR UPDATE SKIP LOCKED
+    ), covered AS (
+      SELECT picked.key FROM picked
+      LEFT JOIN ${entityIdentity} ON ${entityIdentity.id} = (picked.cursor->>'entityId')::uuid
+      LEFT JOIN ${searchDocument} ON ${vectorDocumentForIdentity(sql`picked.cursor->>'sourceHash'`)}
+      LEFT JOIN ${entityEmbedding} ON ${matchingSelectedVector(config)}
+      WHERE ${searchDocument.id} IS NULL OR ${entityEmbedding.id} IS NOT NULL
+    )
+    UPDATE "Pass" p SET
+      "doneAt" = now(), "admittedAt" = NULL, "availableAt" = now(), "updatedAt" = now(),
+      "claimToken" = NULL, "claimDeadline" = NULL, "claimPartition" = NULL,
+      "waitCause" = NULL, "lastError" = NULL, attempts = 0, "transientFailures" = 0
+    FROM covered WHERE p.name = ${"vectorize.sync"} AND p.key = covered.key
+  `);
 }
 export async function retainedVectorArtifact(
   db: Database,

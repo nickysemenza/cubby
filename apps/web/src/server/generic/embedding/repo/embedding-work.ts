@@ -48,6 +48,7 @@ export async function markEmbeddingRefresh(
     await startPass(db, vectorizeSync, {
       key: `${doc.entityId}:${doc.sourceHash}`,
       cursor: automatic ? doc : { ...doc, verifySelected: true },
+      memberRequested: !automatic,
     });
   return docs.length;
 }
