@@ -136,6 +136,14 @@ const scriptedReads: ScriptStep[] = readCode
         code: 'await tools.mcp__cubby__ai({action:"resume_automatic_work",input:{}});',
       }),
       { check: "script-member-control", includes: "member" },
+      call("script-funding-control", "codemode", {
+        code: 'await tools.mcp__cubby__ai_funding({action:"set_budget",input:{paidLimitUsd:9,planLimitUsd:2}});',
+      }),
+      { check: "script-funding-control", includes: "member" },
+      call("script-deletion", "codemode", {
+        code: 'await tools.mcp__cubby__entity({action:"delete",entity:"product",ids:["PRD-2ABC"]});',
+      }),
+      { check: "script-deletion", includes: "member" },
       call("load-reads", "tool_search", { query: "entity_read", limit: 1 }),
       mcpRead("read-code-recovery", "entity_read", {
         action: "resolve",

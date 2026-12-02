@@ -303,6 +303,23 @@ export async function executePurchaseAgentMutation<T>(input: {
           targets.add(
             z.object({ purchaseId: z.string() }).parse(input.args).purchaseId,
           );
+        // Each of these scoped writers requires a real change under the same
+        // gate. Assignment completion separately checks for remaining work.
+        if (input.toolName === "data_exception.set_exception")
+          targets.add(
+            z.object({ entityId: z.string() }).parse(input.args).entityId,
+          );
+        if (input.toolName === "ai.apply_finance_category_suggestion")
+          targets.add(
+            z
+              .object({ entity: z.literal("expense"), entityId: z.string() })
+              .parse(result).entityId,
+          );
+        if (input.toolName === "entity.confirm_ownership")
+          targets.add(
+            z.object({ entries: z.tuple([z.string()]) }).parse(result)
+              .entries[0],
+          );
         if (input.toolName === "shipments.associate")
           targets.add(
             z.object({ shipmentId: z.string() }).parse(result).shipmentId,

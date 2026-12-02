@@ -209,6 +209,7 @@ export async function assertPiWriteScope(
       (action === "finance.converge" ||
         action === "finance.allocate_settlement" ||
         action === "entity.bulkUpdate" ||
+        action === "entity.confirm_ownership" ||
         action === "data_exception.set_exception" ||
         action === "shipments.associate" ||
         action === "nutrition.recompute_one" ||
@@ -782,6 +783,12 @@ async function checkCohortFieldEdit(
  * boundary checks any further records the domain is actually about to affect. */
 function publicationRoot(action: string, args: AgentToolArguments) {
   switch (action) {
+    case "entity.confirm_ownership":
+      requireProof(args.quantity === undefined);
+      return {
+        entity: "inventory",
+        id: z.string().parse(args.inventoryEntryId),
+      } as const;
     case "data_exception.set_exception":
       requireProof(
         args.check === "email_original_missing" &&

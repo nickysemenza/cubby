@@ -41,10 +41,10 @@ describe("fresh paid grant lineage reads", () => {
       provider: "openai",
       inputTokens: 100,
       outputTokens: 10,
-      maxCostUsd: 1,
+      maxCostUsd: 0.495,
     });
     try {
-      const send = (input = "first synthetic request") =>
+      const send = (input = "first synthetic request", tier = "default") =>
         admitAgentPaidSend(
           ctx.db,
           runId,
@@ -54,16 +54,25 @@ describe("fresh paid grant lineage reads", () => {
             input: "https://synthetic.invalid",
             init: undefined,
             signal: undefined,
-            query: async () => ({ model, input }),
+            query: async () => ({
+              model,
+              input,
+              service_tier: tier,
+              tools: [{ type: "web_search" }],
+              max_tool_calls: 1,
+            }),
           },
           actor,
         );
+      await expect(send("synthetic premium tier", "priority")).rejects.toThrow(
+        "no verified maximum price",
+      );
       quote.mockResolvedValueOnce({
         model,
         provider: "openai",
         inputTokens: 100,
         outputTokens: 10,
-        maxCostUsd: 0.99,
+        maxCostUsd: 0.49,
       });
       await expect(send("synthetic sub-dollar batch")).resolves.toBeUndefined();
       quote.mockResolvedValueOnce({
@@ -71,7 +80,7 @@ describe("fresh paid grant lineage reads", () => {
         provider: "openai",
         inputTokens: 100,
         outputTokens: 10,
-        maxCostUsd: 0.99,
+        maxCostUsd: 0.49,
       });
       await expect(send("synthetic sub-dollar batch")).rejects.toThrow(
         "provider outcome",

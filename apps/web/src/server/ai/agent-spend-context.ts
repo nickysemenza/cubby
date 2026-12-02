@@ -41,6 +41,16 @@ export async function checkAgentPaidSend(request: GatewayFetchRequest) {
 
 export const hasAgentSpendContext = () => caller.getStore() !== undefined;
 
+// The catalog prices standard inference. A faster service tier or a separately
+// priced modality needs its own enforceable quote before a provider can see it.
+const pricedChatOptions = z.looseObject({
+  service_tier: z.enum(["default", "standard_only", "flex"]).nullish(),
+  speed: z.literal("standard").nullish(),
+  prompt_cache_retention: z.literal("in_memory").nullish(),
+  modalities: z.tuple([z.literal("text")]).optional(),
+  audio: z.never().optional(),
+});
+
 export async function admitAgentPaidSend(
   db: Database,
   runId: RunId,
@@ -90,7 +100,10 @@ export async function admitAgentPaidSend(
           .tuple([z.strictObject({ type: z.literal("web_search") })])
           .safeParse(body.tools).success;
   const modelQuote =
-    provider && typeof body.model === "string" && (localTools || singleSearch)
+    provider &&
+    typeof body.model === "string" &&
+    pricedChatOptions.safeParse(body).success &&
+    (localTools || singleSearch)
       ? await quoteAiChatRequestUsd({ provider, model: body.model })
       : null;
   const quote =

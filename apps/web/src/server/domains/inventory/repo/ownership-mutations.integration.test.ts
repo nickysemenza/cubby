@@ -20,6 +20,7 @@ import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { amountFromColumns } from "~/server/db/helpers/transform";
+import { withPiPublicationCheck } from "~/server/db/pi-write-context";
 import {
   expense,
   financialAccount,
@@ -763,13 +764,23 @@ describe("inventory ownership mutations", () => {
     );
     expect(inferred?.effectiveOwner?.id).toBe(firstOwner.output.id);
     expect(inferred?.source).toBe("inherited_beneficiary");
-    await confirmInventoryOwnership(
-      ctx.db,
-      subject.entryId,
-      inferred!.evidenceFingerprint,
-      undefined,
-      TEST_ACTOR,
-    );
+    const scopedConfirm = (quantity?: number) =>
+      withPiPublicationCheck(
+        async (records) => {
+          expect(records).toContain(subject.entryId);
+          expect(records).toHaveLength(2);
+        },
+        () =>
+          confirmInventoryOwnership(
+            ctx.db,
+            subject.entryId,
+            inferred!.evidenceFingerprint,
+            quantity,
+            TEST_ACTOR,
+          ),
+      );
+    await expect(scopedConfirm(1)).rejects.toThrow("intact");
+    await scopedConfirm();
     await addPurchase({
       label: "second acquisition",
       lines: [
