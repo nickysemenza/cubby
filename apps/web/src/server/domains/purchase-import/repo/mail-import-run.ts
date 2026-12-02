@@ -1382,12 +1382,20 @@ const newestUnresolvedAnyRun = newestUnresolvedOf(sql`true`);
  * A member's purchaser answer for the Email at its current checksum, as
  * wait evidence: `purchaser:<decision id>`, at the answer's time.
  */
-const purchaserAnsweredSql = sql`SELECT d.at, 'purchaser:' || d.id::text AS evidence
+const purchaserAnsweredSql = sql`SELECT * FROM (
+  SELECT d.at, 'purchaser:' || d.id::text AS evidence
   FROM "Decision" d
   WHERE d.subject = 'email:' || ${emailTable.id}::text AND d.channel = ${"assignment"}
     AND d.slot = ${"purchaser"} AND d.kind = ${"set"} AND d."actorKind" = ${"member"}
     AND d.value->>'checksum' = ${emailTable.checksum}
-  ORDER BY d.at DESC, d.id DESC LIMIT 1`;
+  UNION ALL
+  SELECT account."updatedAt" AS at, 'standing-purchaser:' || account.id::text || ':' || account."updatedAt"::text AS evidence
+  FROM "VendorAccount" account
+  WHERE account."ledgerPartyId" = ${emailTable.ledgerPartyId}
+    AND account."ledgerPartyId"::text = newest.result #>> '{mailOutcome,purchaserGroup,partyId}'
+    AND account."vendorId"::text = newest.result #>> '{mailOutcome,purchaserGroup,vendorId}'
+    AND account."standingMailPurchaser" AND ${notDeleted("account")}
+  ) matched ORDER BY at DESC, evidence DESC LIMIT 1`;
 
 /** No live Mail import holds the Email: its stamp names none, or an ended one. */
 const noLiveMailImportHolder = sql`NOT EXISTS (SELECT 1 FROM "Run" holder
@@ -1876,7 +1884,7 @@ export async function importPendingEmails(
                 noLiveMailImportHolder,
                 notDeleted(emailTable),
                 retainedEmailImportContentCondition(),
-                sql`settled.at > newest."completedAt"`,
+                sql`settled.at > newest."completedAt" OR starts_with(settled.evidence, ${"standing-purchaser:"})`,
                 unattemptedSenderMapping(waitRecheckRevisionSql),
               ),
             )

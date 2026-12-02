@@ -13,6 +13,11 @@ import type {
 export const canonicalDescriptor = (value: string) =>
   value.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
 
+export const externalAlias = (source: string, id: string) =>
+  JSON.stringify(["external", source, id]);
+export const descriptionAlias = (source: string, label: string) =>
+  JSON.stringify(["descriptor", source, canonicalDescriptor(label)]);
+
 /** The descriptor's last standalone four digits, never the tail of a longer number. */
 export const descriptorLast4 = (descriptor: string) =>
   descriptor.match(/(?<!\d)(\d{4})(?!.*\d)/)?.[1] ?? null;
@@ -47,12 +52,12 @@ export type StatementAccountMatch<A> =
   | {
       kind: "matched";
       account: A;
-      rule: "account_alias" | "card_last_four" | "learned";
+      rule: "account_alias" | "card_last_four";
+      aliasKey?: string;
     }
   /** Two or more accounts fit the strongest rule that matched: a member decides. */
   | { kind: "ambiguous"; candidates: A[] }
-  /** `learnable`: accepted transactions on the same descriptor may still decide it. */
-  | { kind: "none"; learnable: boolean };
+  | { kind: "none"; conflict?: true };
 
 /**
  * The live account a statement row names, from the first rule that finds any
@@ -60,9 +65,8 @@ export type StatementAccountMatch<A> =
  * 1. A source alias carrying the row's provider account id. An alias with
  *    another provider id claiming the row's descriptor stops automatic
  *    resolution.
- * 2. A source alias equal to the canonical descriptor: for a row without a
- *    provider account id, or, with \`descriptorFallback\` (the statement
- *    preview), a unique such alias for a row whose id no alias carries.
+ * 2. A source alias bound to the descriptor alone. An unregistered provider
+ *    id requires an explicit answer to establish its own alias.
  * 3. The descriptor's last four on a card the account carried on the row's
  *    date, excluding cards of another named network. It decides only with
  *    account-type and institution evidence too: a credit card of the
@@ -70,8 +74,6 @@ export type StatementAccountMatch<A> =
  *    names. For a sender-proven payment notice, the issuer already identifies
  *    the institution: the ending must be unique among its compatible cards.
  *    Otherwise its holders are candidates a member chooses among.
- * 4. \`learned\`: the accounts of the descriptor's accepted transactions under
- *    the row's provider account id. A row without one learns nothing.
  */
 export function matchStatementAccount<A extends StatementAccountCandidate>(
   row: {
@@ -84,12 +86,19 @@ export function matchStatementAccount<A extends StatementAccountCandidate>(
     date: string | null;
   },
   accounts: readonly A[],
-  learned: readonly string[] = [],
-  options: { descriptorFallback?: boolean } = {},
+  options: { recoverDescriptor?: true } = {},
 ): StatementAccountMatch<A> {
-  const decide = (candidates: A[]): StatementAccountMatch<A> | null =>
+  const decide = (
+    candidates: A[],
+    aliasKey: string,
+  ): StatementAccountMatch<A> | null =>
     candidates.length === 1
-      ? { kind: "matched", account: candidates[0]!, rule: "account_alias" }
+      ? {
+          kind: "matched",
+          account: candidates[0]!,
+          rule: "account_alias",
+          aliasKey,
+        }
       : candidates.length
         ? { kind: "ambiguous", candidates }
         : null;
@@ -120,9 +129,12 @@ export function matchStatementAccount<A extends StatementAccountCandidate>(
       candidates.filter((account) =>
         sourceAlias(
           account,
-          (alias) => canonicalDescriptor(alias.alias) === descriptor,
+          (alias) =>
+            alias.externalAccountId === null &&
+            canonicalDescriptor(alias.alias) === descriptor,
         ),
       ),
+      descriptionAlias(row.source, descriptor),
     );
   const sourceAlias = (
     account: A,
@@ -139,6 +151,7 @@ export function matchStatementAccount<A extends StatementAccountCandidate>(
           (alias) => alias.externalAccountId === row.providerAccountId,
         ),
       ),
+      externalAlias(row.source, row.providerAccountId),
     );
     if (scoped) return scoped;
     if (
@@ -151,11 +164,7 @@ export function matchStatementAccount<A extends StatementAccountCandidate>(
         ),
       )
     )
-      return { kind: "none", learnable: false };
-    if (options.descriptorFallback) {
-      const aliased = descriptorAlias();
-      if (aliased?.kind === "matched") return aliased;
-    }
+      return { kind: "none", conflict: true };
   } else if (!row.issuerVendorId || !last4) {
     const aliased = descriptorAlias();
     if (aliased) return aliased;
@@ -178,13 +187,22 @@ export function matchStatementAccount<A extends StatementAccountCandidate>(
           return institution.length > 0 && descriptor.includes(institution);
         })));
   const [holder] = holders;
-  if (holder && holders.length === 1 && evidenced(holder))
+  if (
+    holder &&
+    holders.length === 1 &&
+    evidenced(holder) &&
+    !row.providerAccountId
+  )
     return { kind: "matched", account: holder, rule: "card_last_four" };
-  if (holders.length) return { kind: "ambiguous", candidates: holders };
-  const taught = [...new Set(learned)];
-  const live = accounts.filter((account) => taught.includes(account.id));
-  if (taught.length === 1 && live.length === 1)
-    return { kind: "matched", account: live[0]!, rule: "learned" };
-  if (taught.length > 1) return { kind: "ambiguous", candidates: live };
-  return { kind: "none", learnable: true };
+  if (holders.length > 1 || (holders.length && !options.recoverDescriptor))
+    return { kind: "ambiguous", candidates: holders };
+  const recovery = row.providerAccountId ? descriptorAlias() : null;
+  if (recovery?.kind === "matched" && !options.recoverDescriptor)
+    return { kind: "ambiguous", candidates: [recovery.account] };
+  return (
+    recovery ??
+    (holders.length
+      ? { kind: "ambiguous", candidates: holders }
+      : { kind: "none" })
+  );
 }

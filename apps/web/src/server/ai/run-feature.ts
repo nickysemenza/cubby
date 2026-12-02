@@ -134,7 +134,7 @@ export interface AiRunContext<T = unknown> extends Pick<
    * kernel Ask claims its `inputHash` on the same response cache.
    */
   applicationCache?: boolean;
-  /** The caller already owns durable Ask settlement for this structured call. */
+  /** The caller already owns durable Ask settlement for this inference. */
   ownAsk?: boolean;
   /** Admit one funding source for the whole claim. */
   funding?: GatewayCallOptions["funding"];

@@ -8,16 +8,15 @@ import { useHydrated } from "~/ui/hooks/use-hydrated";
 import { useIsMobile } from "~/ui/hooks/use-mobile";
 
 import type { InfiniteScrollControls } from "../../entity/hooks/use-infinite-table-list";
-import { priorityDroppedColumns } from "./column-kind-widths";
 import {
   columnWidthVariables,
   emptyColumnIds,
-  isLockedColumn,
-  resolvedTableColumnWidths,
+  TABLE_CUE_WIDTH_VARIABLE,
 } from "./column-layout";
 import { rowDensity, type RowLines, useRowDensity } from "./density";
 import { useTableVirtualizer } from "./hooks/use-table-virtualizer";
 import { useInfinitePrefetch } from "./infinite-prefetch";
+import { publishColumnCue } from "./table-column-cue";
 import type { CubbyTable as ITable, CubbyRow as Row } from "./table-features";
 import { useCellSelection } from "./use-cell-selection";
 import { useDesktopGroupedRows } from "./use-desktop-grouped-rows";
@@ -28,13 +27,41 @@ import {
 } from "./use-rendered-column-widths";
 
 /**
+ * The unpinned header cells past the pane's visible end, or under the
+ * end-pinned columns or the cue drawn over the header row's end: what
+ * "+N columns ›" counts.
+ */
+function columnsPastEnd(pane: HTMLElement) {
+  const headers = pane.querySelectorAll<HTMLElement>(
+    "thead tr:first-child > th[data-column-id]",
+  );
+  let pinned = 0;
+  for (const header of headers)
+    if (header.dataset.pinned === "end") pinned += header.offsetWidth;
+  const cue =
+    Number.parseFloat(pane.style.getPropertyValue(TABLE_CUE_WIDTH_VARIABLE)) ||
+    0;
+  const end = pane.getBoundingClientRect().right - Math.max(pinned, cue);
+  let count = 0;
+  for (const header of headers)
+    if (
+      header.dataset.pinned === undefined &&
+      header.getBoundingClientRect().right > end + 1
+    )
+      count += 1;
+  return count;
+}
+
+/**
  * Marks which edges of the pane have columns scrolled past them; `table.css`
- * draws the pinned boundary and edge shadow from that. Written straight to the
- * DOM so horizontal scrolling never re-renders the table.
+ * draws the pinned boundary and edge shadow from that, and the column cue
+ * counts the columns past the end. Written straight to the DOM (and the cue's
+ * store) so horizontal scrolling never re-renders the table.
  */
 function useScrollEdges(
   pane: React.RefObject<HTMLElement | null>,
   enabled: boolean,
+  table: WeakKey,
 ) {
   useEffect(() => {
     const element = pane.current;
@@ -52,6 +79,10 @@ function useScrollEdges(
       element.parentElement?.toggleAttribute("data-scroll-edge-end", end);
       element.toggleAttribute("data-scroll-edge-start", start);
       element.toggleAttribute("data-scroll-edge-end", end);
+      publishColumnCue(table, {
+        pane: element,
+        after: end ? columnsPastEnd(element) : 0,
+      });
     };
     update();
     element.addEventListener("scroll", update, { passive: true });
@@ -64,13 +95,14 @@ function useScrollEdges(
     return () => {
       element.removeEventListener("scroll", update);
       observer?.disconnect();
+      publishColumnCue(table, { pane: null, after: 0 });
     };
-  }, [pane, enabled]);
+  }, [pane, enabled, table]);
 }
 
 export function useDataTableController<TItem extends RowData>({
   table,
-  foldColumns = true,
+  embedded = false,
   infiniteScroll,
   groupConfig,
   detailRowIds,
@@ -79,8 +111,8 @@ export function useDataTableController<TItem extends RowData>({
   onRowClick,
   rowLines = "single",
 }: {
-  /** Page lists fold all-empty and grouped columns away; a record's own tables keep them for reading and inline edits. */
-  foldColumns?: boolean;
+  /** A table inside a record page: single-line rows, grouped column kept. */
+  embedded?: boolean;
   table: ITable<TItem>;
   infiniteScroll?: InfiniteScrollControls;
   groupConfig?: GroupConfig;
@@ -101,7 +133,7 @@ export function useDataTableController<TItem extends RowData>({
   // empty/data state and mismatch SSR (CUBBY-3J / CUBBY-3). Keep showing the
   // loading row until hydrated so the first client render matches SSR.
   const hydrated = useHydrated();
-  const dConfig = useRowDensity({ lines: rowLines, embedded: !foldColumns });
+  const dConfig = useRowDensity({ lines: rowLines, embedded });
 
   const hasNextPage = infiniteScroll?.hasNextPage ?? false;
   const isFetchingNextPage = infiniteScroll?.isFetchingNextPage ?? false;
@@ -124,10 +156,9 @@ export function useDataTableController<TItem extends RowData>({
     () => new Set(),
   );
   const measuredEmptyColumns = useMemo(
-    () => (foldColumns ? emptyColumnIds(table, rows) : new Set<string>()),
+    () => emptyColumnIds(table, rows),
     // oxlint-disable-next-line react/exhaustive-deps -- fitScope and the content version stand in for the table and row state emptiness reads
     [
-      foldColumns,
       table,
       rows,
       fitScope,
@@ -162,20 +193,29 @@ export function useDataTableController<TItem extends RowData>({
           .map((column) => column.id)
           .join(",")
       : "";
-  // Painted nowhere: the empty columns, those section headers already state,
-  // and those a two-line row draws on its second line.
-  const foldedColumns = useMemo<ReadonlySet<string>>(
+  // Painted nowhere: the empty columns, those a page list's section headers
+  // already state, and those a two-line row draws on its second line. A
+  // record's own grouped table keeps its grouped column to edit in place.
+  const unpaintedColumns = useMemo<ReadonlySet<string>>(
     () =>
       new Set([
         ...emptyColumns,
-        ...(foldColumns && groupedKey ? groupedKey.split(",") : []),
+        ...(!embedded && groupedKey ? groupedKey.split(",") : []),
         ...(secondLineKey ? secondLineKey.split(",") : []),
       ]),
-    [emptyColumns, foldColumns, groupedKey, secondLineKey],
+    [emptyColumns, embedded, groupedKey, secondLineKey],
   );
   const revealEmptyColumns = useCallback((columnIds: readonly string[]) => {
     setRevealedEmpty((previous) => new Set([...previous, ...columnIds]));
   }, []);
+  const resetRevealedEmpty = useCallback(() => setRevealedEmpty(new Set()), []);
+  useEffect(() => {
+    publishColumnCue(table, {
+      empty: emptyColumns,
+      reveal: revealEmptyColumns,
+      reset: resetRevealedEmpty,
+    });
+  }, [table, emptyColumns, revealEmptyColumns, resetRevealedEmpty]);
 
   // Desktop group detection (server trusts ordering)
   const groupedItems = useDesktopGroupedRows(rows, groupConfig, detailRowIds);
@@ -257,76 +297,16 @@ export function useDataTableController<TItem extends RowData>({
     return () => observer.disconnect();
   }, [isMobile, tableContainerRef]);
 
-  // A narrow page pane drops low-priority columns instead of truncating
-  // every column; a column the member showed in this session stays.
   const renderedWidths = useRenderedColumnWidths(
     table,
     tableContainerRef,
     fitScope,
     !isMobile && hydrated,
   );
-  const visibilityKey = JSON.stringify(table.state.columnVisibility ?? {});
   const columnSizesKey = table
     .getVisibleLeafColumns()
     .map((column) => `${column.id}:${column.getSize()}`)
     .join(",");
-  const droppedKey = useMemo(() => {
-    if (!foldColumns || isMobile) return "";
-    const defaults = table.options.meta?.defaultLayout?.columnVisibility ?? {};
-    const sized = new Set(userSizedKey ? userSizedKey.split(",") : []);
-    const columns = table
-      .getVisibleLeafColumns()
-      .filter((column) => !foldedColumns.has(column.id));
-    const { widths } = resolvedTableColumnWidths(
-      columns,
-      tableContainerWidth,
-      sized,
-      renderedWidths,
-    );
-    return [
-      ...priorityDroppedColumns(
-        columns.map((column) => {
-          return {
-            id: column.id,
-            width: widths[column.id] ?? column.getSize(),
-            // Structural and custom columns without a field keep their place.
-            priority: column.columnDef.meta?.priority ?? "essential",
-            kept:
-              isLockedColumn(column) ||
-              column.columnDef.meta?.entityColumnRole === "identity" ||
-              Boolean(column.getIsPinned()) ||
-              Boolean(column.getIsSorted()) ||
-              column.getIsFiltered() ||
-              sized.has(column.id) ||
-              defaults[column.id] === false,
-          };
-        }),
-        tableContainerWidth,
-      ),
-    ]
-      .sort()
-      .join(",");
-    // oxlint-disable-next-line react/exhaustive-deps -- scalar signatures stand in for TanStack's fresh column array
-  }, [
-    foldColumns,
-    isMobile,
-    foldedColumns,
-    tableContainerWidth,
-    renderedWidths,
-    userSizedKey,
-    visibilityKey,
-    columnSizesKey,
-    table.state.sorting,
-    table.state.columnFilters,
-    table.state.columnPinning,
-  ]);
-  const unpaintedColumns = useMemo<ReadonlySet<string>>(
-    () =>
-      droppedKey
-        ? new Set([...foldedColumns, ...droppedKey.split(",")])
-        : foldedColumns,
-    [droppedKey, foldedColumns],
-  );
 
   // Spreadsheet-style cell selection (desktop only). Maps a flat row index into
   // the virtualizer's index space before scrolling — grouped tables interleave
@@ -373,7 +353,7 @@ export function useDataTableController<TItem extends RowData>({
     .map((c) => c.id)
     .join(",");
   const desktopLayout = !isMobile && hydrated;
-  useScrollEdges(tableContainerRef, desktopLayout);
+  useScrollEdges(tableContainerRef, desktopLayout, table);
   const columnSizeVars = useMemo(
     () =>
       // Columns a person resized (or a saved view sized) keep exactly that
@@ -413,9 +393,6 @@ export function useDataTableController<TItem extends RowData>({
   return {
     scrollToFlatRow,
     cellSelectionContainerProps,
-    emptyColumns,
-    revealEmptyColumns,
-    resetRevealedEmpty: () => setRevealedEmpty(new Set()),
     unpaintedColumns,
     colSpan,
     columnsKey,

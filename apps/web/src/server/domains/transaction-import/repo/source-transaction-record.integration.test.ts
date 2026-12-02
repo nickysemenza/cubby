@@ -1,5 +1,6 @@
 import type { sourceTransactionRecordRawOut } from "@cubby/schemas/entity-contracts/sourceTransactionRecord";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { GROUP_ANSWER_FIELD } from "@cubby/schemas/kernel/stage";
 import {
   sourceIdentityResolution,
   sourceOccurrenceClosure,
@@ -36,6 +37,7 @@ import {
   drift,
   evidenceBinding,
   recordKey,
+  scopeDirty,
 } from "~/server/db/kernel-schema";
 import {
   sourceOccurrence,
@@ -49,13 +51,17 @@ import {
   auditLog,
   financialEvidenceAlias,
 } from "~/server/db/schema";
+import { updateFinancialAccount } from "~/server/domains/financial-account/repo/financial-account";
+import { updateLedgerParty } from "~/server/domains/ledger-party/repo/ledger-party";
 import {
   sourceObservations,
   sourceObservationsForPage,
   sourceObservationField,
 } from "~/server/domains/transaction-import/repo/source-observation-state";
+import { machineryHandlers } from "~/server/domains/work/operations/machinery.server";
 import { selectedListProjection } from "~/server/generic/list/repo/list-projection";
-import { reconcileNow } from "~/server/kernel/api";
+import { systemPrincipal } from "~/server/http/authenticate";
+import { decide, needsYou, reconcileNow } from "~/server/kernel/api";
 import { createMcpServer } from "~/server/mcp/server";
 import {
   deleteThroughKernel,
@@ -149,6 +155,193 @@ describe("statement row ledger", () => {
       inputFor(rows, overrides),
       ctx.actor,
     );
+
+  it("answers one source-account group and replays only its accepted descendants after correction", async () => {
+    const alphaParty = await createRepoEntity(ctx, "ledgerParty", {
+      name: "Synthetic Alpha owner",
+      kind: "household",
+    });
+    const betaParty = await createRepoEntity(ctx, "ledgerParty", {
+      name: "Synthetic Beta owner",
+      kind: "member",
+    });
+    const alpha = await createRepoEntity(ctx, "financialAccount", {
+      name: "Synthetic Alpha",
+      ledgerPartyId: alphaParty.output.id,
+    });
+    const beta = await createRepoEntity(ctx, "financialAccount", {
+      name: "Synthetic Beta",
+      ledgerPartyId: betaParty.output.id,
+      sourceAliases: [
+        {
+          source: "monarch",
+          alias: "Synthetic Beta",
+          externalAccountId: "beta-id",
+        },
+      ],
+    });
+    const gamma = await createRepoEntity(ctx, "financialAccount", {
+      name: "Synthetic Gamma",
+      ledgerPartyId: alphaParty.output.id,
+    });
+    const observed = (id: string, provider: string, providerAmount: number) =>
+      providerRow({
+        providerTransactionId: id,
+        providerAccountId: provider,
+        providerAmount,
+        providerData: { id, account_id: provider },
+      });
+    await record(
+      [
+        observed("alpha-first", "alpha-id", -12),
+        observed("alpha-second", "alpha-id", -23),
+        observed("beta-first", "beta-id", -34),
+      ],
+      { fingerprint: "synthetic-standing-group" },
+    );
+    const q = getDb(ctx.db);
+    const occurrences = await q.select().from(sourceOccurrence);
+    const groupIds = occurrences
+      .filter((row) => row.providerIdentity !== "beta-first")
+      .map((row) => row.id);
+    const scopes = occurrences.map(({ id }) => ({
+      kind: "bankEvent",
+      key: id,
+    }));
+    await decide(
+      ctx.db,
+      ctx.actor,
+      occurrences.map(({ id }) => ({
+        channel: "assignment",
+        kind: "set",
+        subject: `bank:${id}`,
+        field: "kind",
+        value: "purchase",
+      })),
+    );
+    expect(await reconcileNow(ctx.db, scopes)).not.toBeNull();
+    const work = await needsYou(ctx.db, { limit: 50 });
+    const group = work.items.find((row) =>
+      row.actions.some((action) => action.field === GROUP_ANSWER_FIELD),
+    );
+    const action = group?.actions.find(
+      (action) =>
+        action.field === GROUP_ANSWER_FIELD &&
+        action.label.includes("Synthetic Alpha"),
+    );
+    if (!group || !action)
+      throw new Error("Expected a synthetic account group answer");
+    expect(group.cluster.count).toBe(2);
+    const result = await machineryHandlers.operations.decide({
+      data: {
+        entity:
+          group.entity === "financialTransaction"
+            ? "financialTransaction"
+            : "sourceOccurrence",
+        id: group.shortcode,
+        decisions: [
+          {
+            channel: action.channel,
+            kind: action.kind,
+            subject: action.subject,
+            field: action.field,
+            value: action.value,
+          },
+        ],
+      },
+      request: {
+        principal: systemPrincipal({
+          ...buildKernelContext(ctx.db, ctx.actor.userId),
+          actorContext: ctx.actor,
+        }),
+        headers: new Headers(),
+        signal: new AbortController().signal,
+      },
+    });
+    if (!result.ok) throw new Error(result.error.message);
+    const dirty = async () =>
+      (
+        await q
+          .select({ key: scopeDirty.scopeKey })
+          .from(scopeDirty)
+          .where(eq(scopeDirty.scopeKind, "bankEvent"))
+      )
+        .map(({ key }) => key)
+        .sort();
+    expect(await dirty()).toEqual([...groupIds].sort());
+    await reconcileNow(
+      ctx.db,
+      scopes.filter((scope) => groupIds.some((id) => id === scope.key)),
+    );
+    expect(
+      (await q.select().from(financialTransaction)).filter(
+        (row) => row.accountId === alpha.entityId,
+      ),
+    ).toHaveLength(2);
+    await updateFinancialAccount(
+      ctx.db,
+      beta.output.id,
+      { name: "Synthetic Beta renamed" },
+      ctx.actor,
+    );
+    const betaOccurrence = occurrences.find(
+      (row) => row.providerIdentity === "beta-first",
+    );
+    expect(await dirty()).toEqual([betaOccurrence?.id]);
+    await reconcileNow(
+      ctx.db,
+      scopes.filter((scope) => scope.key === betaOccurrence?.id),
+    );
+    await updateLedgerParty(
+      ctx.db,
+      betaParty.output.id,
+      { name: "Synthetic Beta owner renamed" },
+      ctx.actor,
+    );
+    expect(await dirty()).toEqual([betaOccurrence?.id]);
+    await reconcileNow(
+      ctx.db,
+      scopes.filter((scope) => scope.key === betaOccurrence?.id),
+    );
+    await updateFinancialAccount(
+      ctx.db,
+      alpha.output.id,
+      { sourceAliases: [] },
+      ctx.actor,
+    );
+    await updateFinancialAccount(
+      ctx.db,
+      gamma.output.id,
+      {
+        sourceAliases: [
+          {
+            source: "monarch",
+            alias: "Synthetic card",
+            externalAccountId: "alpha-id",
+          },
+        ],
+      },
+      ctx.actor,
+    );
+    expect(await dirty()).toEqual([...groupIds].sort());
+    await reconcileNow(
+      ctx.db,
+      scopes.filter((scope) => groupIds.some((id) => id === scope.key)),
+    );
+    const transactions = await q.select().from(financialTransaction);
+    expect(
+      transactions
+        .filter((row) => row.accountId === gamma.entityId)
+        .map((row) => String(row.amount))
+        .sort(),
+    ).toEqual(["1200", "2300"]);
+    expect(
+      transactions.filter((row) => row.accountId === beta.entityId),
+    ).toHaveLength(1);
+    expect(
+      await q.select().from(drift).where(eq(drift.scopeKind, "bankEvent")),
+    ).toEqual([]);
+  });
 
   it("records distinct identical physical positions and replays the exact collection without effects", async () => {
     const input = inputFor([rowInput(), rowInput()]);

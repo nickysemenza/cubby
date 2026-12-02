@@ -87,6 +87,7 @@ export async function reindexRows(
   table: string,
   ids: readonly string[],
   rows: readonly ColumnValues[],
+  beforeRows: readonly ColumnValues[] = [],
 ): Promise<Key[]> {
   if (!ids.length || !plainIndexes(registry, table).length) return [];
   const previous = await replaceFactKeys(
@@ -96,10 +97,35 @@ export async function reindexRows(
     indexFacts(registry, table, rows),
     ids,
   );
-  return [
-    ...previous,
-    ...rows.flatMap((row) => rowIndexKeys(registry, table, row)),
-  ];
+  const before = new Map(beforeRows.map((row) => [String(row.id), row]));
+  const after = new Map(rows.map((row) => [String(row.id), row]));
+  const indexes = plainIndexes(registry, table);
+  const changed = new Set<Key>();
+  const known = new Set<Key>();
+  for (const id of ids) {
+    const oldRow = before.get(id);
+    const newRow = after.get(id);
+    for (const index of indexes) {
+      const oldValues = new Set(oldRow ? index.values(oldRow) : []);
+      const newValues = new Set(newRow ? index.values(newRow) : []);
+      for (const value of new Set([...oldValues, ...newValues])) {
+        const key = indexKey(index.name, value);
+        if (oldValues.has(value)) known.add(key);
+        if (
+          !index.project ||
+          !oldRow ||
+          !newRow ||
+          !oldValues.has(value) ||
+          !newValues.has(value) ||
+          index.project(oldRow, value) !== index.project(newRow, value)
+        )
+          changed.add(key);
+      }
+    }
+  }
+  for (const key of previous)
+    if (!known.has(key) || ids.some((id) => !before.has(id))) changed.add(key);
+  return [...changed];
 }
 
 /** Joined-predicate memberships of the changed rows, read from the committed graph. */

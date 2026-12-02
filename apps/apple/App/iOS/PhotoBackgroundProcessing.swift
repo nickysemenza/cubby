@@ -45,8 +45,9 @@ enum PhotoBackgroundProcessing {
             let request = BGProcessingTaskRequest(identifier: identifier)
             request.earliestBeginDate = BackgroundQuietHours.end()
             request.requiresNetworkConnectivity = true
-            do { try BGTaskScheduler.shared.submit(request) }
-            catch { Diagnostics.report(error, context: "photos.background.schedule") }
+            do { try BGTaskScheduler.shared.submit(request) } catch {
+                Diagnostics.report(error, context: "photos.background.schedule")
+            }
             task.setTaskCompleted(success: true)
             return
         }

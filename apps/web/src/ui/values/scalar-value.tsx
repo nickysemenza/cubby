@@ -6,7 +6,6 @@ import { z } from "zod";
 
 import { formatCount } from "~/lib/number-format";
 import { useCellSurface } from "~/ui/data-table/cell-surface";
-import { Disclosure } from "~/ui/layout/disclosure";
 import {
   Popover,
   PopoverContent,
@@ -98,11 +97,9 @@ function StructuredValue({
     return surface === "detail" ? "Not recorded" : <NoneValue />;
   if (surface === "detail")
     return (
-      <Disclosure summary={summary} className="max-w-full">
-        <div className="max-h-80 max-w-full overflow-auto text-xs">
-          <JsonRenderer input={value.raw} />
-        </div>
-      </Disclosure>
+      <div className="max-h-80 max-w-full overflow-auto text-xs">
+        <JsonRenderer input={value.raw} />
+      </div>
     );
   return (
     <Popover>

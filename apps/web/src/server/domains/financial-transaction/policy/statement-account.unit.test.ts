@@ -51,8 +51,7 @@ const outcome = (match: ReturnType<typeof matchStatementAccount>) =>
 
 describe("matchStatementAccount", () => {
   it("decides only a unique account and holds a last four two members share", () => {
-    // NFKC folds the no-break space. A row with a provider account id no
-    // alias carries is named by a unique descriptor alias only in preview.
+    // NFKC folds the no-break space, including the narrow variant.
     expect(
       outcome(
         matchStatementAccount(row(`Sample${NBSP}Rewards (...7001)`), accounts),
@@ -61,7 +60,7 @@ describe("matchStatementAccount", () => {
     expect(
       outcome(
         matchStatementAccount(
-          row(`Sample${NBSP}Rewards (...7001)`, "p-1"),
+          row("Sample\u202FRewards (...7001)", "p-1"),
           accounts,
         ),
       ),
@@ -74,29 +73,43 @@ describe("matchStatementAccount", () => {
     expect(
       outcome(matchStatementAccount(row("Other Card ...7001"), accounts)),
     ).toEqual(["alex-card", "sam-card"]);
+    const identified = [
+      account("alex-card", "7001", [
+        {
+          source: "monarch",
+          alias: "Sample Rewards (...7001)",
+          externalAccountId: "p-1",
+        },
+      ]),
+      account("sam-card", "7001", [
+        {
+          source: "monarch",
+          alias: "Sample Rewards (...7001)",
+          externalAccountId: "p-2",
+        },
+      ]),
+    ];
     expect(
       outcome(
-        matchStatementAccount(row("CREDIT CARD"), accounts, ["sam-card"]),
+        matchStatementAccount(
+          row("Sample Rewards (...7001)", "p-1"),
+          identified,
+        ),
+      ),
+    ).toBe("alex-card");
+    expect(
+      outcome(
+        matchStatementAccount(
+          row("Sample Rewards (...7001)", "p-2"),
+          identified,
+        ),
       ),
     ).toBe("sam-card");
     expect(
       outcome(
-        matchStatementAccount(row("CREDIT CARD"), accounts, [
-          "sam-card",
-          "alex-card",
-        ]),
+        matchStatementAccount(row("Sample Rewards (...7001)"), identified),
       ),
     ).toEqual(["alex-card", "sam-card"]);
-    expect(
-      outcome(
-        matchStatementAccount(
-          row(`Sample${NBSP}Rewards (...7001)`, "p-1"),
-          accounts,
-          [],
-          { descriptorFallback: true },
-        ),
-      ),
-    ).toBe("alex-card");
   });
 
   // A new unregistered card ending 4321 must not land on the only stored

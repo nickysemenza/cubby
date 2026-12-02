@@ -24,7 +24,11 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import { vendorAccountLabelSql } from "~/server/db/computed/vendor-account-label";
 import { DECLARED_EDGE_MERGE_POLICIES } from "~/server/db/generated/declared-edges.gen";
 import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/db/generated/declared-edges.gen";
-import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
+import {
+  databaseForTransaction,
+  unwrapDb,
+  withTransaction,
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { ledgerParty, purchase, run, vendorAccount } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
@@ -104,6 +108,13 @@ export async function foldVendorAccountsInto(
         .update(vendorAccount)
         .set({ vendorId: args.keepVendorId })
         .where(eq(vendorAccount.id, account.id));
+      const { emitWrites } = await import("~/server/kernel/api");
+      await emitWrites(databaseForTransaction(tx), {
+        table: vendorAccount,
+        ids: [account.id],
+        columns: ["vendorId"],
+        before: [account],
+      });
       await logAuditEntry(tx, args.actor, {
         entityKind: "vendorAccount",
         entityId: account.id,
@@ -145,7 +156,17 @@ export async function foldVendorAccountsInto(
     const inventoryOwnerDefaultEnabled =
       survivor.inventoryOwnerDefaultEnabled ||
       account.inventoryOwnerDefaultEnabled;
+    const standingMailPurchaser =
+      survivor.standingMailPurchaser || account.standingMailPurchaser;
     const survivorChanges = {
+      ...(standingMailPurchaser !== survivor.standingMailPurchaser
+        ? {
+            standingMailPurchaser: {
+              from: survivor.standingMailPurchaser,
+              to: standingMailPurchaser,
+            },
+          }
+        : {}),
       mergedFrom: { from: null, to: [account.id] },
       ...(cursor !== survivor.cursor
         ? { cursor: { from: survivor.cursor, to: cursor } }
@@ -161,12 +182,13 @@ export async function foldVendorAccountsInto(
     };
     await tx
       .update(vendorAccount)
-      .set({ cursor, inventoryOwnerDefaultEnabled })
+      .set({ cursor, inventoryOwnerDefaultEnabled, standingMailPurchaser })
       .where(eq(vendorAccount.id, survivor.id));
     survivors.set(account.ledgerPartyId, {
       ...survivor,
       cursor,
       inventoryOwnerDefaultEnabled,
+      standingMailPurchaser,
     });
     await finalizeMerge(tx, {
       entity: "vendorAccount",
@@ -343,6 +365,7 @@ export const createVendorAccount = defineMutationWriter({
       const row = await insertWithShortcode(tx, "vendorAccount", {
         ...refs,
         inventoryOwnerDefaultEnabled: data.inventoryOwnerDefaultEnabled,
+        standingMailPurchaser: data.standingMailPurchaser,
       });
       await logAuditEntry(tx, actor, {
         entityKind: "vendorAccount",
@@ -355,7 +378,7 @@ export const createVendorAccount = defineMutationWriter({
   },
 });
 
-const updateVendorAccount = defineMutationWriter({
+export const updateVendorAccount = defineMutationWriter({
   entity: "vendorAccount",
   read: async (
     receipt: MutationReceipt<"vendorAccount">,
@@ -384,6 +407,7 @@ const updateVendorAccount = defineMutationWriter({
     }
     const patch = {
       inventoryOwnerDefaultEnabled: data.inventoryOwnerDefaultEnabled,
+      standingMailPurchaser: data.standingMailPurchaser,
       ...refs,
     };
     await withTransaction(db, async (tx) => {

@@ -9,8 +9,9 @@ type TableProps = React.ComponentProps<"table"> & {
   containerClassName?: string;
 };
 
-// Header and cell geometry match RTable's rows, so a read-only table
-// reads as the same family as the interactive ones.
+// Header and cell geometry match RTable's rows (one row height, 8px side
+// padding, hairline row rules), so a read-only table reads as the same
+// family as the interactive ones.
 // `table-fixed` makes columns share the available width and truncate, so the
 // table always fits its container instead of growing and forcing horizontal
 // scroll. Pair with `min-w-0` cells (the default below) for clean truncation.
@@ -54,7 +55,7 @@ function TableFooter({ className, ...props }: React.ComponentProps<"tfoot">) {
     <tfoot
       data-slot="table-footer"
       className={cn(
-        "border-t font-medium [&>tr]:last:border-b-0",
+        "border-t border-hairline-strong font-medium [&>tr]:last:border-b-0",
         className,
       )}
       {...props}
@@ -71,7 +72,7 @@ function TableRow({ className, ...props }: React.ComponentProps<"tr">) {
         // must drive something other than the row's own background — currently
         // VendorMark's desaturate-at-rest logo. Named so it can't be captured by
         // an unrelated `group` nested inside a cell.
-        "group/row hover:bg-muted/60 data-[state=selected]:bg-[var(--row-selected)] border-b transition-colors duration-100",
+        "group/row hover:bg-muted/60 data-[state=selected]:bg-[var(--row-selected)] border-b border-hairline-soft transition-colors duration-100",
         className,
       )}
       {...props}
@@ -106,7 +107,7 @@ function TableCell({
     <td
       data-slot="table-cell"
       className={cn(
-        "min-w-0 px-2 py-1.5 align-middle whitespace-nowrap tabular-nums [&:has([role=checkbox])]:pr-0",
+        "h-(--table-row-height) min-w-0 px-2 py-0.5 align-middle whitespace-nowrap tabular-nums [&:has([role=checkbox])]:pr-0",
         className,
       )}
       {...props}

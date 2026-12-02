@@ -1,7 +1,6 @@
 import {
   dataCheck,
   dataCheckPresentation,
-  dataChecksByEntity,
   scoredEntities,
   type ScoredEntity,
 } from "@cubby/schemas/data-quality";
@@ -13,16 +12,9 @@ import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
 import { MinusCircleIcon } from "@phosphor-icons/react/dist/csr/MinusCircle";
 import { WarningCircleIcon } from "@phosphor-icons/react/dist/csr/WarningCircle";
 import { useQuery } from "@tanstack/react-query";
-import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
-import {
-  createContext,
-  useContext,
-  useEffect,
-  useId,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { Link, useNavigate } from "@tanstack/react-router";
+import { cn } from "cn";
+import { createContext, useContext, useId, type ReactNode } from "react";
 
 import { WhyValue } from "~/entity/fields/explanation/why-value";
 import { recordSuggestionScope } from "~/entity/suggestions/queue/record-scope";
@@ -30,7 +22,6 @@ import { fieldExplanation } from "~/integrations/tanstack-query/generated/domain
 import { suggestions } from "~/integrations/tanstack-query/generated/domains/suggestions.gen";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { useHydrated } from "~/ui/hooks/use-hydrated";
-import { Disclosure } from "~/ui/layout/disclosure";
 import { Button } from "~/ui/primitives/button";
 import { Ledger, LedgerCell, LedgerRow } from "~/ui/records/ledger";
 
@@ -52,7 +43,17 @@ const placementOf = (check: RecordQualityCheck) => {
   return parsed.success ? dataCheckPresentation[parsed.data].placement : null;
 };
 
-export function QualityResult({ check }: { check: RecordQualityCheck }) {
+/**
+ * One check's result. `aside` sets an open check's state at the row's end
+ * instead of after its label.
+ */
+export function QualityResult({
+  check,
+  aside = false,
+}: {
+  check: RecordQualityCheck;
+  aside?: boolean;
+}) {
   const Icon =
     check.state === "satisfied"
       ? CheckIcon
@@ -67,22 +68,33 @@ export function QualityResult({ check }: { check: RecordQualityCheck }) {
       : check.kind === "defect"
         ? "text-destructive"
         : "text-warning-ink";
+  const state =
+    check.state === "excepted"
+      ? "Accepted exception"
+      : check.state === "gap"
+        ? check.stateLabel
+        : null;
   return (
     <span
       data-quality-state={check.state}
-      className={`inline-flex min-w-0 items-start gap-1 text-xs ${tone}`}
+      className={cn(
+        "min-w-0 items-start gap-1 text-xs",
+        aside ? "flex w-full" : "inline-flex",
+        tone,
+      )}
       title={`${check.label} · ${check.stateLabel}`}
     >
       <Icon aria-hidden className="mt-0.5 size-3.5 shrink-0" />
-      <span data-quality-label>
+      <span data-quality-label className={aside ? "min-w-0 flex-1" : undefined}>
         {check.label}
-        {check.state === "excepted"
-          ? " · Accepted exception"
-          : check.state === "gap"
-            ? ` · ${check.stateLabel}`
-            : null}
+        {!aside && state ? ` · ${state}` : null}
         <span className="sr-only"> · {check.stateLabel}</span>
       </span>
+      {aside && state ? (
+        <span aria-hidden className="shrink-0">
+          {state}
+        </span>
+      ) : null}
     </span>
   );
 }
@@ -90,21 +102,6 @@ export function QualityResult({ check }: { check: RecordQualityCheck }) {
 export function useFieldQuality(entity: Entity, id: string | undefined) {
   const context = useContext(QualityContext);
   return context?.entity === entity && context.id === id ? context : null;
-}
-
-/**
- * The fields the entity's declared checks place a result on. Read from the
- * declarations, not the record's quality read, so a fact placed by it never
- * moves when that read lands after the member opened its editor.
- */
-export function qualityCheckedFields(entity: Entity): ReadonlySet<string> {
-  if (!isScored(entity)) return new Set();
-  return new Set(
-    dataChecksByEntity[entity].options.flatMap((check) => {
-      const placement = dataCheckPresentation[check].placement;
-      return "field" in placement ? [placement.field] : [];
-    }),
-  );
 }
 
 export function fieldQualityChecks(
@@ -155,8 +152,8 @@ function QualityCheckRows({
 
 /**
  * A section's failing checks and accepted exceptions, beside the evidence the
- * section owns. Satisfied checks read behind the Properties rail's quality
- * line.
+ * section owns. Every check, satisfied ones included, also reads in the
+ * machinery column.
  */
 export function QualitySectionChecks({ section }: { section: string }) {
   const context = useContext(QualityContext);
@@ -168,19 +165,6 @@ export function QualitySectionChecks({ section }: { section: string }) {
       );
     }) ?? EMPTY_CHECKS;
   return <QualityCheckRows checks={checks} />;
-}
-
-/** Sections the record's evaluated checks place, in check order. */
-export function useQualityCheckSections() {
-  const context = useContext(QualityContext);
-  return [
-    ...new Set(
-      (context?.checks ?? EMPTY_CHECKS).flatMap((check) => {
-        const placement = placementOf(check);
-        return placement && "section" in placement ? [placement.section] : [];
-      }),
-    ),
-  ];
 }
 
 /** Enough rows to cover one record's pending Suggestions, impact first. */
@@ -240,7 +224,7 @@ type RecordQualityProps = {
   renderedSections?: readonly string[];
 };
 
-/** What the record's quality read says, for Needs you and the quality line. */
+/** The record's quality read, for Needs you and the machinery column. */
 interface QualityAssessment {
   entity: Entity;
   id: string;
@@ -301,7 +285,7 @@ export function QualityIssueLink({
 }
 
 /**
- * The record's quality read for Needs you and the quality line; null on an
+ * The record's quality read for Needs you and the machinery column; null on an
  * entity whose records carry no checks.
  */
 export function useQualityAssessment() {
@@ -309,13 +293,13 @@ export function useQualityAssessment() {
 }
 
 /**
- * The counts, how the record is assessed, and the Suggestions that would fix
- * its open checks.
+ * How the record is assessed and the Suggestions that would fix its open
+ * checks; the heading above carries the counts.
  */
 function QualityStatusLine() {
   const assessment = useContext(AssessmentContext);
   if (!assessment) return null;
-  const { entity, id, query, all, unresolved, attention } = assessment;
+  const { entity, id, query, attention } = assessment;
   if (query.isPending)
     return (
       <output className="text-xs text-muted-foreground">
@@ -339,11 +323,9 @@ function QualityStatusLine() {
   if (!breakdown) return null;
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-      <span>
-        {breakdown.status === "not_assessed"
-          ? "Quality not assessed"
-          : `${all.filter((check) => check.state === "satisfied").length} satisfied · ${unresolved.length} unresolved · ${all.filter((check) => check.state === "excepted").length} accepted exceptions`}
-      </span>
+      {breakdown.status === "not_assessed" ? (
+        <span>Quality not assessed</span>
+      ) : null}
       <WhyValue
         entity={entity}
         id={id}
@@ -355,24 +337,6 @@ function QualityStatusLine() {
         <SuggestionsImpactLink entity={entity} id={id} failing={attention} />
       ) : null}
     </div>
-  );
-}
-
-/**
- * The sections holding an open check (a gap of any weight), which open as
- * cards: the section a check is placed in on this surface.
- */
-export function useQualityGapSections() {
-  const assessment = useContext(AssessmentContext);
-  return new Set(
-    (assessment?.unresolved ?? EMPTY_CHECKS).flatMap((check) => {
-      const placement = placementOf(check);
-      return placement &&
-        "section" in placement &&
-        assessment?.checks.includes(check)
-        ? [placement.section]
-        : [];
-    }),
   );
 }
 
@@ -445,81 +409,105 @@ function AssessedRecordQuality({
 }
 
 /**
- * Open state for a closed disclosure that holds anchors: it opens when the
- * URL hash names an element inside it, so a link to a folded check or
- * property lands on it. The body stays mounted so those anchors exist.
+ * Satisfied checks of every evaluated check, and the open gaps; null until
+ * the record is assessed.
  */
-export function useOpenForHash<T extends HTMLElement>() {
-  const ref = useRef<T>(null);
-  const [open, setOpen] = useState(false);
-  const hash = useRouterState({ select: (state) => state.location.hash });
-  useEffect(() => {
-    if (!hash || !ref.current) return;
-    if (ref.current.querySelector(`[id="${CSS.escape(hash)}"]`)) setOpen(true);
-  }, [hash]);
-  return { ref, open, setOpen };
+export function useQualityTally() {
+  const assessment = useContext(AssessmentContext);
+  const breakdown = assessment?.query.data?.qualityBreakdown;
+  if (
+    !assessment ||
+    !breakdown ||
+    breakdown.status === "not_assessed" ||
+    assessment.all.length === 0
+  )
+    return null;
+  return {
+    satisfied: assessment.all.filter((check) => check.state === "satisfied")
+      .length,
+    total: assessment.all.length,
+    gaps: assessment.unresolved.length,
+    asking: assessment.attention.length > 0,
+  };
 }
 
+/** "Quality 11/12 · 1 gap": the column's heading and the narrow strip's. */
+export function QualityTally() {
+  const tally = useQualityTally();
+  return (
+    <span className="inline-flex min-w-0 flex-wrap items-baseline gap-x-1.5">
+      Quality
+      {tally ? (
+        <>
+          <span className="font-mono font-normal text-muted-foreground tabular-nums">
+            {tally.satisfied}/{tally.total}
+          </span>
+          {tally.gaps > 0 ? (
+            <span
+              className={cn(
+                "font-normal",
+                tally.asking ? "text-warning-ink" : "text-muted-foreground",
+              )}
+            >
+              · {countLabel(tally.gaps, "gap")}
+            </span>
+          ) : null}
+        </>
+      ) : null}
+    </span>
+  );
+}
+
+const STATE_ORDER = { gap: 0, excepted: 1, satisfied: 2 } as const;
+
 /**
- * "Quality 86 · 12 checks" at the foot of Properties: closed, it is one line;
- * open, it lists every check with its result, then the counts and how the
- * record is assessed. Failing checks and accepted exceptions also read beside
- * their field or section. Absent on an entity whose records carry no checks.
+ * Every check the read evaluated, open ones first and satisfied ones
+ * included, each with its state at the row's end; then how the record is
+ * assessed. Failing checks and accepted exceptions also read beside their
+ * field or section. Absent on an entity whose records carry no checks.
  */
-export function RecordQualityLine() {
+export function RecordQualityChecks() {
   const assessment = useContext(AssessmentContext);
-  const disclosure = useOpenForHash<HTMLDivElement>();
+  const heading = useId();
   if (!assessment) return null;
-  const { all, checks, attention, query, anchor } = assessment;
+  const { all, checks, attention, anchor } = assessment;
   const placed = new Set(checks);
   const asked = new Set(attention);
-  // A result drawn nowhere else keeps its anchor here: a satisfied section
-  // check, and a check this surface places nowhere that Needs you does not
-  // list. A field's check anchors to the field's row.
+  // A result drawn nowhere else keeps its anchor here, so Needs you links and
+  // fragments land on it: a satisfied section check, and a check this surface
+  // places nowhere that Needs you does not list. A field's check anchors to
+  // the field's row.
   const anchoredHere = (check: RecordQualityCheck) =>
     placed.has(check)
       ? check.state === "satisfied" && !anchor(check).includes("-field-")
       : !asked.has(check);
-  const score = query.data?.qualityBreakdown?.score;
+  const ordered = [...all].sort(
+    (a, b) => STATE_ORDER[a.state] - STATE_ORDER[b.state],
+  );
   return (
-    <div ref={disclosure.ref} data-record-quality className="min-w-0 text-xs">
-      <Disclosure
-        keepMounted
-        open={disclosure.open}
-        onOpenChange={disclosure.setOpen}
-        summary={
-          <span className="inline-flex items-center gap-1 text-xs font-normal text-muted-foreground">
-            {query.isPending ? (
-              "Loading quality checks…"
-            ) : (
-              <>
-                Quality
-                {typeof score === "number" ? (
-                  <span className="font-mono text-foreground tabular-nums">
-                    {Math.round(score)}
-                  </span>
-                ) : null}
-                <span aria-hidden>·</span>
-                <span>{countLabel(all.length, "check")}</span>
-              </>
-            )}
-          </span>
-        }
-      >
-        <ul className="min-w-0 py-1">
-          {all.map((check) => (
+    <section
+      aria-labelledby={heading}
+      data-record-quality
+      className="grid min-w-0 gap-1"
+    >
+      <h3 id={heading} className="text-xs font-medium">
+        <QualityTally />
+      </h3>
+      {ordered.length > 0 ? (
+        <ul className="grid min-w-0 gap-0.5">
+          {ordered.map((check) => (
             <li
               key={check.check}
               id={anchoredHere(check) ? anchor(check) : undefined}
-              className="py-0.5"
+              className="min-w-0"
             >
-              <QualityResult check={check} />
+              <QualityResult check={check} aside />
             </li>
           ))}
         </ul>
-        <QualityStatusLine />
-      </Disclosure>
-    </div>
+      ) : null}
+      <QualityStatusLine />
+    </section>
   );
 }
 

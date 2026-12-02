@@ -4,6 +4,7 @@ import type {
   DistinctFromVendor,
   PreparedVendorCandidate,
 } from "@cubby/schemas/purchase-import";
+import { statementMerchantKey } from "@cubby/schemas/statement-answers";
 import { and, eq, ilike, sql } from "drizzle-orm";
 
 import {
@@ -31,7 +32,6 @@ import { resolveNames } from "~/server/entity-kernel/resolve";
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import { matchesNameOrAlias } from "~/server/lib/name-alias-match";
 
 type Db = Database | DrizzleTransaction;
 
@@ -52,12 +52,18 @@ const SIMILAR_NAME_REASON =
 const SAME_DOMAIN_REASON =
   "Same website domain as the order Email's sender, shared by several Vendors.";
 
+const exactName = (
+  row: { name: string; aliases: readonly string[] },
+  name: string,
+) =>
+  [row.name, ...row.aliases].some(
+    (value) => statementMerchantKey(value) === statementMerchantKey(name),
+  );
+
 const words = (value: string) =>
-  value
-    .toLowerCase()
+  statementMerchantKey(value)
     .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim();
-
 /** One name is the other, or a whole-word run inside it, apart from punctuation. */
 const similarName = (left: string, right: string) => {
   const [a, b] = [words(left), words(right)];
@@ -98,11 +104,7 @@ export async function importVendorCandidates(
         vendorId: parseShortcodeFor("vendor", row.shortcode),
         name: row.name,
         website: row.website,
-        exactNameMatch: matchesNameOrAlias({
-          name: row.name.trim(),
-          aliases: row.aliases.map((value) => value.trim()),
-          query: name,
-        }),
+        exactNameMatch: exactName(row, name),
         websiteDomainMatch:
           domain !== null &&
           site === domain &&
@@ -159,7 +161,7 @@ async function learnSenderAlias(
   actor: ActorContext,
 ) {
   const { name, address } = input;
-  if (matchesNameOrAlias({ ...owner, query: name })) return owner.id;
+  if (exactName(owner, name)) return owner.id;
   // Sender identity never takes a name another Vendor already answers to: that
   // alias would make the name ambiguous (or misroute it) for every later lookup.
   const [named] = await resolveNames(db, "vendor", [{ name }], {
@@ -305,7 +307,7 @@ export async function resolveImportVendor(
     (!SHARED_PLATFORM_DOMAINS.has(
       vendorWebsiteDomain(`https://${proof.address.split("@").at(-1)}`) ?? "",
     ) ||
-      matchesNameOrAlias({ ...proof.vendor, query: name }))
+      exactName(proof.vendor, name))
   )
     return learnSenderAlias(
       db,
@@ -318,14 +320,15 @@ export async function resolveImportVendor(
   const platformAlias = candidates.find(
     ({ candidate, sharedPlatform }) =>
       candidate.exactNameMatch &&
-      candidate.name.toLowerCase() !== name.toLowerCase() &&
+      statementMerchantKey(candidate.name) !== statementMerchantKey(name) &&
       sharedPlatform,
   );
   if (platformAlias) {
     // Retain historical data, but do not let an alias learned by an older
     // sender-proof policy silently attribute another merchant to a platform.
     const canonical = candidates.filter(
-      ({ candidate }) => candidate.name.toLowerCase() === name.toLowerCase(),
+      ({ candidate }) =>
+        statementMerchantKey(candidate.name) === statementMerchantKey(name),
     );
     if (canonical.length === 1 && canonical[0]) return canonical[0].id;
     throw createAppError(

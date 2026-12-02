@@ -1,5 +1,4 @@
 import type { EntityReportOut } from "@cubby/schemas/entity-report";
-import { ChartBarIcon } from "@phosphor-icons/react/dist/csr/ChartBar";
 
 import { ReportBlocks } from "~/entity/entity-detail/report-slot";
 import { IndexedSections } from "~/ui/data-table/indexed-sections";
@@ -40,8 +39,6 @@ export function ProjectPortfolioAnalyticsView({
               title: "Portfolio analytics",
               sections: data.blocks.map((block, index) => ({
                 id: `portfolio-${index}`,
-                icon: ChartBarIcon,
-                overflowVisible: true,
                 title:
                   "title" in block ? (block.title ?? "Portfolio") : "Portfolio",
                 content: (

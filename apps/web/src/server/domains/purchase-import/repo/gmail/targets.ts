@@ -1,6 +1,7 @@
 import { parseBankDescriptor } from "@cubby/schemas/financial-transaction-fields";
 import type { SenderAttribution } from "@cubby/schemas/mail-coverage";
 import type { MailboxScopedQuery } from "@cubby/schemas/mailbox-research";
+import { statementMerchantKey } from "@cubby/schemas/statement-answers";
 import { and, eq, isNotNull, isNull, or } from "drizzle-orm";
 
 import { senderAddress, distinctSenderDomain } from "~/lib/vendor/domains";
@@ -111,7 +112,7 @@ export function chargeSearchKey(charge: {
   merchant: string | null;
   rawDescription: string | null;
 }): `merchant:${string}` | `descriptor:${string}` | null {
-  const merchant = charge.merchant?.trim().replace(/\s+/gu, " ").toLowerCase();
+  const merchant = charge.merchant ? statementMerchantKey(charge.merchant) : "";
   if (merchant) return `merchant:${merchant}`;
   const descriptor = parseBankDescriptor(charge.rawDescription).merchant;
   return descriptor ? `descriptor:${descriptor}` : null;

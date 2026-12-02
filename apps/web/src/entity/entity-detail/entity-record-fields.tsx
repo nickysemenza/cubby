@@ -24,12 +24,10 @@ import { useEntityFieldSave } from "~/entity/hooks/use-update-mutation";
 import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
 import { isReferencePickerEntity } from "~/ui/combobox/reference-picker-entities";
 import { Button } from "~/ui/primitives/button";
-import { FoldedFacts } from "~/ui/records/facts";
 
 import { readPathValue } from "../read-path";
 import { detailEditOverrideFor } from "./detail-edit-overrides";
 import type { DetailRecordOf, GenericDetailEntity } from "./detail-record";
-import { qualityCheckedFields } from "./record-quality";
 
 type Field = EntityFieldModel["fields"][number];
 
@@ -153,7 +151,11 @@ function RowEditor<E extends GenericDetailEntity>({
       data-row-editor
       className="group/row-editor flex min-w-0 flex-1 items-start gap-1.5"
     >
-      <span className="min-w-0 flex-1">{children}</span>
+      {/* A structured renderer draws nothing for an empty value: the row still
+          says so in words beside its editor. */}
+      <span className="min-w-0 flex-1 empty:text-muted-foreground empty:before:content-['Not_recorded']">
+        {children}
+      </span>
       <Button
         variant="ghost"
         size="icon-xs"
@@ -268,11 +270,8 @@ function useDetailFieldOverrides<E extends GenericDetailEntity>(
 }
 
 /**
- * A property group: recorded facts as rows, and the absent ones folded into
- * one "+ N not recorded" line whose body keeps their Add controls. A field a
- * declared quality check is placed on, or one its record requires, stays a
- * visible row. The split reads only the record and declarations: a fact that
- * moved between the rows and the fold would remount its open editor.
+ * A fact group: every named field as a row, an unrecorded one with its quiet
+ * Add, so the same facts keep the same place on every record of the type.
  */
 export function EntityRecordFields<E extends GenericDetailEntity>({
   entity,
@@ -286,47 +285,18 @@ export function EntityRecordFields<E extends GenericDetailEntity>({
   /** The heading above: a lone prose field needn't say its name twice. */
   sectionTitle?: string;
 }) {
-  const queryClient = useQueryClient();
   const overrides = useDetailFieldOverrides(entity, record, fields);
-  const checked = qualityCheckedFields(entity);
-  const model: readonly Field[] = entityMetadata(queryClient, entity).fields
-    .fields;
-  const folded = fields.flatMap((key) => {
-    const field = model.find((candidate) => candidate.key === key);
-    if (
-      !field ||
-      fieldRecorded(entity, record, field) ||
-      field.requiredOnCreate ||
-      checked.has(key)
-    )
-      return [];
-    return [field];
-  });
-  const foldedKeys = new Set(folded.map((field) => field.key));
-  const shown = fields.filter((key) => !foldedKeys.has(key));
-  const pick = (keys: readonly string[]) =>
-    Object.fromEntries(
-      Object.entries(overrides).filter(([key]) => keys.includes(key)),
-    );
   return (
     <div data-facts-group className="grid min-w-0 gap-1">
-      {shown.length > 0 ? (
+      {fields.length > 0 ? (
         <EntityBasicInfo
           entity={entity}
-          fields={shown}
+          fields={fields}
           record={record}
-          overrides={pick(shown)}
+          overrides={overrides}
           sectionTitle={sectionTitle}
         />
       ) : null}
-      <FoldedFacts labels={folded.map((field) => field.label)}>
-        <EntityBasicInfo
-          entity={entity}
-          fields={[...foldedKeys]}
-          record={record}
-          overrides={pick([...foldedKeys])}
-        />
-      </FoldedFacts>
     </div>
   );
 }

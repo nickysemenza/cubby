@@ -44,15 +44,21 @@ const lineSchema = z.object({
   r: z.object({ ok: z.literal(true), value: z.unknown() }),
 });
 
-/** `operation`'s successful result in this response, parsed by `schema`. */
+/**
+ * `operation`'s successful result in this response, parsed by `schema`; in a
+ * batch carrying it several times, the first call `matches` picks.
+ */
 export async function operationResult<Schema extends z.ZodType>(
   response: Response,
   operation: string,
   schema: Schema,
+  matches: (item: DispatchedOperation) => boolean = () => true,
 ): Promise<z.output<Schema>> {
   const envelope = z.object({ ok: z.literal(true), data: z.unknown() });
   const operations = dispatchOperations(response.request());
-  const index = operations.findIndex((item) => item.operation === operation);
+  const index = operations.findIndex(
+    (item) => item.operation === operation && matches(item),
+  );
   if (index === -1) throw new Error(`${operation} was not dispatched here`);
   if (!(response.headers()["content-type"] ?? "").includes("x-ndjson"))
     return schema.parse(envelope.parse(await response.json()).data);

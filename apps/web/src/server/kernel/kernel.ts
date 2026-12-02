@@ -11,7 +11,6 @@ import {
   type MachineryCapability,
 } from "@cubby/schemas/kernel/capability";
 import type { Machinery } from "@cubby/schemas/kernel/machinery";
-import type { KernelGapAction } from "@cubby/schemas/kernel/stage";
 import type { NeedsYouPage, RunWork } from "@cubby/schemas/kernel/work";
 import { getTableName, inArray } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
@@ -44,24 +43,18 @@ import {
   type ScopeRef,
 } from "./define";
 import { markDirty, replaceFactKeys, type DirtiedScopes } from "./dirty";
-import { approveDrift, approveDriftClass, type ApprovalOutcome } from "./drift";
+import {
+  approveDrift,
+  approveDriftClass,
+  needsYouDecidePass,
+  type ApprovalOutcome,
+} from "./drift";
 import { enterHouseholdGate, householdWrite } from "./gate";
 import { mergeRecords, type MergeVerdict } from "./identity";
-import {
-  membershipKeys,
-  reindexRows,
-  relatedMemberships,
-  rowIndexKeys,
-} from "./index-keys";
+import { membershipKeys, reindexRows, relatedMemberships } from "./index-keys";
 import { rowKey, tableKey, columnKey } from "./keys";
 import { machinery } from "./machinery";
 import { startPass } from "./pass";
-import {
-  applyGapAction,
-  needsYouDecidePass,
-  recordPrecedent,
-  type ActionTemplate,
-} from "./precedent";
 import { loadMachineryRows, type MachineryListRow } from "./projection";
 import { idColumn } from "./reads";
 import { buildRegistry, ownedColumns, type KernelRegistry } from "./registry";
@@ -183,20 +176,6 @@ export type Kernel = {
     kind: string,
     proposalHash: string,
   ): Promise<Record<ApprovalOutcome, number>>;
-  /** Apply one offered gap action: a Drift approval, or the Decision it names. */
-  applyGapAction(
-    db: Database,
-    actor: ActorContext,
-    action: KernelGapAction,
-    writers?: (tx: Database) => DecisionWriters,
-  ): Promise<ApprovalOutcome>;
-  /** Keep a member's cluster answer for later items of the cluster. */
-  recordPrecedent(
-    db: Database,
-    actor: ActorContext,
-    clusterKey: string,
-    template: ActionTemplate,
-  ): Promise<void>;
   startPass(
     db: Database,
     pass: Pass,
@@ -411,6 +390,7 @@ export function createKernel(modules: readonly DomainModule[]): Kernel {
             name,
             write.ids,
             rows,
+            write.before,
           )),
           ...membershipKeys(
             await relatedMemberships(
@@ -435,8 +415,6 @@ export function createKernel(modules: readonly DomainModule[]): Kernel {
           ),
         );
       }
-      for (const row of write.before ?? [])
-        evidenceKeys.push(...rowIndexKeys(bound, name, row));
       if (!read && !discovers.length && !evidenceKeys.length) return 0;
       const dirtied = await markDirty(repositoryQueries(db), bound, {
         keys: [
@@ -481,10 +459,6 @@ export function createKernel(modules: readonly DomainModule[]): Kernel {
       approveDrift(db, bound, actor, scope, proposalHash),
     approveDriftClass: (db, actor, kind, proposalHash) =>
       approveDriftClass(db, bound, actor, kind, proposalHash),
-    applyGapAction: (db, actor, action, writers) =>
-      applyGapAction(db, bound, actor, action, writers),
-    recordPrecedent: (db, actor, clusterKey, template) =>
-      recordPrecedent(db, bound, actor, clusterKey, template),
     startPass,
     repointOwnedReference: (tx, request) =>
       [...bound.reconcilers.values()].some(

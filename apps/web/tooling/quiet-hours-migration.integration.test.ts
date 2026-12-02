@@ -8,7 +8,7 @@ it("carries live, member and queued obligations through the quiet-hours cutover"
   await withMigrationDatabase(async (client) => {
     const db = drizzle({ client, paramsInErrors: true });
     await migrateDatabase(db, {
-      through: "20261201222035_image_processing_asks",
+      through: "20261202004012_standing_identity_answers",
     });
     await client.query(`
       INSERT INTO "ScopeDirty" ("scopeKind", "scopeKey", lane, reason, routine)

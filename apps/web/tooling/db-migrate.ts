@@ -293,7 +293,10 @@ export async function migrateDatabase(
   await retryingLockContention(
     () =>
       db.transaction(async (tx) => {
-        await tx.execute(sql`SET LOCAL lock_timeout = '2s'`);
+        // Background work touches these tables continuously, so a short wait
+        // never finds them idle. A queued ACCESS EXCLUSIVE request holds back
+        // new lockers and is granted once the in-flight statements finish.
+        await tx.execute(sql`SET LOCAL lock_timeout = '30s'`);
         await lockPendingTables(
           tx,
           pending.flatMap((migration) => migration.sql),

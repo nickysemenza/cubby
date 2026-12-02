@@ -28,6 +28,7 @@ import {
   keyRev,
   recordKey,
   scopeState,
+  scopeDirty,
 } from "~/server/db/kernel-schema";
 import { registerOwnedColumns } from "~/server/db/owned-columns";
 import {
@@ -5328,7 +5329,7 @@ describe("evidence-facts kernel", () => {
 
   // A member approves exact proposals; a remembered cluster answer must never
   // approve a later money change the conservation check left to a member.
-  it("never replays a Drift approval as a cluster precedent onto a later held change", async () => {
+  it("exposes a Member hold only with its current offered approval", async () => {
     // Needs you names a record: the held scope reads as a Vendor here.
     const orderRef = crypto.randomUUID();
     await repositoryQueries(ctx.db).insert(entityIdentity).values({
@@ -5390,26 +5391,6 @@ describe("evidence-facts kernel", () => {
       .where(selectedScope);
     expect((await later.needsYou(ctx.db, {})).items).toEqual([]);
     await q.update(scopeState).set({ gaps: state!.gaps }).where(selectedScope);
-
-    // A member's remembered approval for this cluster, as an earlier
-    // harmless correction would have left it.
-    await later.recordPrecedent(ctx.db, ctx.actor, held!.cluster.key, {
-      channel: "assignment",
-      kind: "set",
-      field: "approval",
-      label: "Approve the change",
-    });
-    await settle(later);
-    expect(
-      (await purchases(ctx.db)).find((row) => row.orderRef === orderRef)
-        ?.merchant,
-    ).toBe("Synthetic Grocer");
-    expect(
-      await repositoryQueries(ctx.db)
-        .select({ key: drift.scopeKey })
-        .from(drift)
-        .where(eq(drift.scopeKey, orderRef)),
-    ).toHaveLength(1);
   });
 
   // A recompute that drops a scope's last link to a queued Ask deletes that
@@ -5420,6 +5401,7 @@ describe("evidence-facts kernel", () => {
         insertWithShortcode(ctx.db, "vendor", { name: `Synthetic ${name}` }),
       ),
     );
+    const duplicate = new Set<string>();
     const named = defineAsk({
       feature: "fixture.strandedName",
       producer: "model",
@@ -5427,6 +5409,26 @@ describe("evidence-facts kernel", () => {
       input: z.object({ name: z.string() }),
       output: z.object({ value: z.string() }),
       policy: { tier: "fast" },
+      async produce({ name }) {
+        const output = { value: "Synthetic Answer" };
+        if (duplicate.has(name)) {
+          const q = repositoryQueries(ctx.db);
+          const [pending] = await q
+            .select()
+            .from(askTable)
+            .where(sql`${askTable.input}->'input'->>'name' = ${name}`);
+          if (!pending) throw new Error("Missing in-flight fixture Ask");
+          await q.insert(answer).values({
+            inputHash: pending.inputHash,
+            feature: pending.feature,
+            promptVersion: pending.promptVersion,
+            producer: pending.producer,
+            output,
+            askId: pending.id,
+          });
+        }
+        return { output };
+      },
     });
     const kernel = createKernel([
       defineModule({
@@ -5473,7 +5475,8 @@ describe("evidence-facts kernel", () => {
       INSERT INTO "AskScope" ("askId", "scopeKind", "scopeKey", "cancelledAt")
       VALUES (${runLinked}::uuid, ${"run"}, ${crypto.randomUUID()}, now())`);
     await repositoryQueries(ctx.db).execute(sql`
-      UPDATE "Ask" SET "claimToken" = gen_random_uuid(), "claimDeadline" = now() + interval '5 minutes'
+      UPDATE "Ask" SET "claimToken" = gen_random_uuid(), "claimDeadline" = now() + interval '5 minutes',
+        state = ${ASK.sent}, "sentAt" = now()
       WHERE id = ${claimed}::uuid`);
     await householdWrite(ctx.db, (tx) =>
       withKernelApply(null, async () => {
@@ -5498,6 +5501,20 @@ describe("evidence-facts kernel", () => {
     expect(remaining.has(runLinked)).toBe(true);
     expect(remaining.has(claimed)).toBe(true);
     expect(remaining.size).toBe(5);
+    const q = repositoryQueries(ctx.db);
+    expect(
+      (
+        await q.execute<{ scopeKey: string }>(sql`
+      SELECT "scopeKey" FROM "AskScope" WHERE "askId" = ${claimed}::uuid
+    `)
+      ).rows,
+    ).toEqual([]);
+    const name = "Synthetic claimed renamed";
+    duplicate.add(name);
+    const dirty = () => q.select().from(scopeDirty);
+    const before = await dirty();
+    await kernel.withAsk(ctx.db, named, { name });
+    expect(await dirty()).toEqual(before);
   });
 
   it("prices a Drift proposal's asks from answer history and marks a missing history unknown", async () => {

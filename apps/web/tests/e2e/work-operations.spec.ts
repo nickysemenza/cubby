@@ -1,12 +1,17 @@
 import { buildEntity } from "#web/tooling/factories/build.ts";
 import { ingredientShortcode } from "@cubby/schemas/identifiers";
 import { workQueueOutSchema } from "@cubby/schemas/work-queue";
+import type { Response } from "@playwright/test";
 import { z } from "zod";
 
 import { entityApi } from "./support/entity-api";
 import { gotoAuthenticatedPage } from "./support/e2e-helpers";
 import { expect, test } from "./support/e2e-test";
-import { dispatchesOperation, operationResult } from "./support/dispatch-wire";
+import {
+  type DispatchedOperation,
+  dispatchesOperation,
+  operationResult,
+} from "./support/dispatch-wire";
 
 const createdIdentity = z.object({ item: z.object({ id: z.string() }) });
 /** A records page filtered by Reason, as a summary or pivot drill requests it. */
@@ -79,6 +84,19 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
 
   // Overview counts open the same full population in Records, then the
   // shared pivot narrows it by Type without dropping the Reason predicate.
+  // Every reason's band reads its records in place as the Summary loads.
+  const reasonReads: Response[] = [];
+  const collectReasonRead = (response: Response) => {
+    if (
+      dispatchesOperation(
+        response.request(),
+        "workQueue.queue",
+        ({ input }) => drilledPage.safeParse(input).success,
+      )
+    )
+      reasonReads.push(response);
+  };
+  page.on("response", collectReasonRead);
   await workPages.getByRole("link", { name: "Queue" }).click();
   const summary = page
     .locator('[data-detail-section][id^="work-reason-"]')
@@ -89,34 +107,44 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
     fullPage: true,
   });
   const expectedCount = Number(
-    (await summary.locator(".record-ledger-figure").innerText()).replaceAll(
+    (await summary.locator(".record-band-count").innerText()).replaceAll(
       ",",
       "",
     ),
   );
-  // A reason opens in place and reads its full population; Open in Records
-  // shows the same read as a table.
-  const drilled = page.waitForResponse((response) =>
-    dispatchesOperation(
-      response.request(),
-      "workQueue.queue",
-      ({ input }) => drilledPage.safeParse(input).success,
-    ),
+  // The band's own read covers its reason's full population.
+  const bandId = await summary.getAttribute("id");
+  const readsBand = ({ input }: DispatchedOperation) => {
+    const parsed = drilledPage.safeParse(input);
+    return (
+      parsed.success &&
+      `work-reason-${(parsed.data.reason[0] ?? "").replaceAll(/[^\w-]/gu, "-")}` ===
+        bandId
+    );
+  };
+  await expect
+    .poll(() =>
+      reasonReads.some((response) =>
+        dispatchesOperation(response.request(), "workQueue.queue", readsBand),
+      ),
+    )
+    .toBe(true);
+  page.off("response", collectReasonRead);
+  const bandRead = reasonReads.find((response) =>
+    dispatchesOperation(response.request(), "workQueue.queue", readsBand),
   );
-  await summary
-    .getByRole("heading")
-    .first()
-    .getByRole("button", { expanded: false })
-    .click();
+  if (!bandRead) throw new Error(`No records read for ${bandId}`);
   expect(
     (
       await operationResult(
-        await drilled,
+        bandRead,
         "workQueue.queue",
         workQueueOutSchema,
+        readsBand,
       )
     ).meta.totalCount,
   ).toBe(expectedCount);
+  // Open in Records shows the same reason as a table.
   await summary.getByRole("button", { name: "Open in Records" }).click();
   await expect(page).toHaveURL(/layout=table/);
   await expect

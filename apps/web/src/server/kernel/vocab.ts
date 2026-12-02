@@ -27,6 +27,9 @@ export const STAGE = {
 /** The `AskScope` kind of a Run that waits on an ask with no scope. */
 export const RUN_WAITER = "run";
 
+/** Diagnostic written when a Worker cannot dispatch a stored Ask feature. */
+export const UNREGISTERED_ASK_KIND = "Unregistered Ask kind: ";
+
 /** The `AskScope` kind of a record that waits on an ask outside any scope. */
 export const RECORD_WAITER = "record";
 

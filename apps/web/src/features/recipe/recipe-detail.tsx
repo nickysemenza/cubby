@@ -29,8 +29,6 @@ import type { PickerOption } from "~/ui/combobox/picker-option";
 import { SimpleLoading } from "~/ui/feedback/loading-skeletons";
 import { useDebug } from "~/ui/hooks/use-debug";
 import { useWakeLock } from "~/ui/hooks/use-wake-lock";
-import { Disclosure } from "~/ui/layout/disclosure";
-import { Panel } from "~/ui/layout/panel";
 import { Row } from "~/ui/layout/row";
 import { Section } from "~/ui/layout/section";
 import { Stack } from "~/ui/layout/stack";
@@ -582,16 +580,12 @@ function RecipeWorkflowSupplemental({
     <>
       <RecipeReaderImages viewMode={viewMode} images={recipeImages} />
       {nutritionEstimates ? (
-        <Panel tone="muted" className="print:hidden">
-          <Disclosure summary="Nutrition">
-            <div className="pt-2">
-              <NutritionLabel
-                estimates={nutritionEstimates}
-                servingLabel={nutritionServingLabel}
-              />
-            </div>
-          </Disclosure>
-        </Panel>
+        <Section headingAs="h2" title="Nutrition" className="print:hidden">
+          <NutritionLabel
+            estimates={nutritionEstimates}
+            servingLabel={nutritionServingLabel}
+          />
+        </Section>
       ) : null}
       {isDebugEnabled ? <RecipeCostingDebugCard recipeId={recipeId} /> : null}
     </>

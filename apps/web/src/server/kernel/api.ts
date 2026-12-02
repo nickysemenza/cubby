@@ -6,7 +6,6 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import type { MachineryCapability } from "@cubby/schemas/kernel/capability";
 import type { Machinery } from "@cubby/schemas/kernel/machinery";
-import type { KernelGapAction } from "@cubby/schemas/kernel/stage";
 import type { NeedsYouPage, RunWork } from "@cubby/schemas/kernel/work";
 import type { PgTable } from "drizzle-orm/pg-core";
 
@@ -38,7 +37,6 @@ import type {
 import type { ApprovalOutcome } from "./drift";
 import type { MergeVerdict } from "./identity";
 import { productionKernel } from "./kernel";
-import type { ActionTemplate } from "./precedent";
 import type { MachineryListRow } from "./projection";
 import type { OwnedReferenceRepoint } from "./repoint";
 import type { KernelRun } from "./runner";
@@ -374,31 +372,6 @@ export async function approveDriftClass(
     actor,
     kind,
     proposalHash,
-  );
-}
-
-/** Apply the current action offered with a gap. */
-export async function applyGapAction(
-  db: Database,
-  actor: ActorContext,
-  action: KernelGapAction,
-  writers?: (tx: Database) => DecisionWriters,
-): Promise<ApprovalOutcome> {
-  return (await productionKernel()).applyGapAction(db, actor, action, writers);
-}
-
-/** Keep a member's cluster answer for later items of the cluster. */
-export async function recordPrecedent(
-  db: Database,
-  actor: ActorContext,
-  clusterKey: string,
-  template: ActionTemplate,
-): Promise<void> {
-  return (await productionKernel()).recordPrecedent(
-    db,
-    actor,
-    clusterKey,
-    template,
   );
 }
 

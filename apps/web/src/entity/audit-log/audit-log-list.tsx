@@ -13,10 +13,7 @@ import { authClient } from "~/lib/auth-client";
 import { formatInstant } from "~/lib/date-format";
 import { householdLocalDate } from "~/lib/household-date";
 import { formatCount } from "~/lib/number-format";
-import {
-  useSectionDigest,
-  useSectionEmpty,
-} from "~/ui/data-table/detail-section-state";
+import { useSectionEmpty } from "~/ui/data-table/detail-section-state";
 import { EmptyState } from "~/ui/feedback/empty-state";
 import { useHydrated } from "~/ui/hooks/use-hydrated";
 import { Row } from "~/ui/layout/row";
@@ -256,11 +253,6 @@ export function AuditLogList({
       ? result.map((day) => ({ ...day, items: foldCubbyRuns(day.items) }))
       : result;
   }, [entries, extraRows, hasNextPage, peopleShown, cubbyFolded]);
-  useSectionDigest(
-    entries.length
-      ? `${entries.length}${hasNextPage ? "+" : ""} ${entries.length === 1 ? "change" : "changes"}`
-      : undefined,
-  );
   useSectionEmpty(
     data !== undefined &&
       !isError &&
@@ -321,7 +313,7 @@ export function AuditLogList({
       );
     return (
       <EmptyState
-        size="page"
+        size={record ? "inline" : "page"}
         icon={PulseIcon}
         description="Actions you take will appear here"
       >

@@ -85,8 +85,7 @@ export function assertPiControl(action: string, args: AgentToolArguments) {
     (action === "entity.merge" && args.entity === "ingredient") ||
     (action === "run.lifecycle" && args.controlAction !== "cancel") ||
     Object.hasOwn(args, "paidAllowed") ||
-    Object.hasOwn(args, "paidOverBudgetUsd") ||
-    args.remember === true
+    Object.hasOwn(args, "paidOverBudgetUsd")
   )
     throw memberControlRequired();
 }

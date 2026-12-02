@@ -28,8 +28,7 @@ test("a large planting branch stays collapsed until requested", async ({
     })),
   );
 
-  await gotoAuthenticatedPage(page, `/tasks/${task.id}#relations`);
-  await page.getByRole("button", { name: "Map", exact: true }).click();
+  await gotoAuthenticatedPage(page, `/connections?source=task&id=${task.id}`);
 
   await page
     .getByRole("button", { name: "Expand Plantings (13)", exact: true })

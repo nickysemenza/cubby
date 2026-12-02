@@ -51,6 +51,7 @@ import type { DetailRecordOf, GenericDetailEntity } from "./detail-record";
 import { detailSlotsFor } from "./detail-slots";
 import { SummarySlotBody } from "./detail-summary";
 import { QualityIssueLink, useQualityAssessment } from "./record-quality";
+import { connectionsPreviewOptions } from "./record-relations";
 
 const RecordProposals = lazy(() =>
   import("~/entity/suggestions/queue/record-proposals").then((module) => ({
@@ -173,7 +174,7 @@ const webSections = (
 
 /**
  * The section that holds a glance cell's whole story: the property group of a
- * field, the relation a records cell counts (else the Relations band), or the
+ * field, the relation a records cell counts (else the connection map), or the
  * slot section a report repeats. Undefined when the page draws none.
  */
 function cellAnchor<E extends GenericDetailEntity>(
@@ -190,7 +191,10 @@ function cellAnchor<E extends GenericDetailEntity>(
           (section) =>
             section.kind === "fields" &&
             slot.fields.some((key) => section.fields.includes(key)),
-        )?.id ?? "properties"
+        )?.id ??
+        // A fact no section names joins the first fact band.
+        sections.find((section) => section.kind === "fields")?.id ??
+        "record-facts"
       );
     case "records":
       return (
@@ -248,20 +252,57 @@ function ReportFigure({
   );
 }
 
+/**
+ * The connections view a `relation:<key>` cell repeats: the record's view of
+ * the relation's kind when that relation is its only route.
+ */
+function sharedViewKey(
+  queryClient: QueryClient,
+  entity: GenericDetailEntity,
+  viewKey: string,
+): string | undefined {
+  if (!viewKey.startsWith("relation:")) return undefined;
+  const relation = viewKey.slice("relation:".length);
+  const views: readonly {
+    key: string;
+    routes: readonly (readonly string[])[];
+  }[] = [...entityMetadata(queryClient, entity).connections.views];
+  return views.find((view) => {
+    const [route, ...others] = view.routes;
+    return others.length === 0 && route?.length === 1 && route[0] === relation;
+  })?.key;
+}
+
+/**
+ * A records cell's count and first names. A cell that repeats a connections
+ * view reads the record's connections preview, the read the connection map
+ * draws, so the two share one request and one count; other views read their
+ * own page.
+ */
 function useGlanceRecords(
   entity: GenericDetailEntity,
   id: string,
   viewKey: string,
 ) {
   const hydrated = useHydrated();
-  return useQuery({
+  const shared = sharedViewKey(useQueryClient(), entity, viewKey);
+  const preview = useQuery({
+    ...connectionsPreviewOptions(entity, id),
+    enabled: hydrated && shared !== undefined,
+  });
+  const own = useQuery({
     ...entityGraph.connectedRecords.queryOptions({
       source: { entityKind: entity, entityId: id },
       viewKey,
       limit: 2,
     }),
-    enabled: hydrated,
+    enabled: hydrated && shared === undefined,
   });
+  if (shared === undefined) return { isPending: own.isPending, data: own.data };
+  return {
+    isPending: preview.isPending,
+    data: preview.data?.views.find((view) => view.viewKey === shared),
+  };
 }
 
 function RecordsFigure({
@@ -283,7 +324,8 @@ function RecordsFigure({
     ) : (
       formatCount(total)
     );
-  const names = query.data?.items.map((item) => item.target.label) ?? [];
+  const names =
+    query.data?.items.slice(0, 2).map((item) => item.target.label) ?? [];
   if (names.length === 0) return null;
   const more = total - names.length;
   return `${names.join(" · ")}${more > 0 ? ` · +${formatCount(more)}` : ""}`;

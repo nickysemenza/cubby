@@ -33,3 +33,20 @@ export function tableMoneyTotals<TData extends RowData>(
       : [];
   });
 }
+
+/**
+ * Whether a table scoped to one record may total this column. A value the
+ * row derives from its own relations (a Product's lifetime expense total)
+ * also counts records outside that host, so summing it there overstates the
+ * host: a $24 Purchase's Products would total $84. The field's declared
+ * provenance decides it, so every host-scoped total agrees.
+ */
+export function additiveForRecord<TData extends RowData>(
+  column: CubbyColumn<TData, unknown>,
+) {
+  const provenance = column.columnDef.meta?.provenance;
+  return !(
+    provenance?.kind === "derived" &&
+    provenance.sources.some((source) => source.relation !== null)
+  );
+}

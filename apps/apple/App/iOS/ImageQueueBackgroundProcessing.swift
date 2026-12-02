@@ -8,8 +8,12 @@ enum BackgroundQuietHours {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: SharedConstants.householdTimeZoneIdentifier)!
         let hour = calendar.component(.hour, from: date)
-        guard hour < SharedConstants.quietHoursEnd || hour >= SharedConstants.quietHoursStart else { return nil }
-        return calendar.nextDate(after: date, matching: DateComponents(hour: SharedConstants.quietHoursEnd, minute: 0), matchingPolicy: .nextTime)
+        guard hour < SharedConstants.quietHoursEnd || hour >= SharedConstants.quietHoursStart else {
+            return nil
+        }
+        return calendar.nextDate(
+            after: date, matching: DateComponents(hour: SharedConstants.quietHoursEnd, minute: 0),
+            matchingPolicy: .nextTime)
     }
 }
 

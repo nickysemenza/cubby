@@ -170,6 +170,10 @@ The verified upload transaction files a current identification, description
 and cutout Ask. The kernel claims immediate image work using eight shared
 identification and description slots and four cutout slots. A source-bound
 receipt outlives its claim, and search reads the current accepted evidence.
+The identification Ask owns the retry budget for its model calls. Retention
+refiles current, unsent image Asks quarantined as unregistered, with a new input
+hash and a fresh attempt budget. Cancelled Asks, uncertain sends and terminal
+job diagnostics are retained.
 
 Cutouts can be claimed by a capable companion immediately. A cutout still
 unclaimed after 24 hours ends with `device_unavailable`. A capable device

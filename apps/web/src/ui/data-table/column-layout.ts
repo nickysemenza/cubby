@@ -1,3 +1,4 @@
+import { fieldEnvelopeFor, fieldValueOf } from "@cubby/schemas/field-envelope";
 import { closestCenter, type KeyboardCoordinateGetter } from "@dnd-kit/core";
 import { arrayMove } from "@dnd-kit/sortable";
 import type {
@@ -509,14 +510,14 @@ function isFlexibleColumn(column: TableWidthColumn) {
 
 /**
  * The widest a fitted column paints, by what it holds: a record title stops
- * at 240px, free text at 160px, a column of links to one entity at 120px and a
- * code at 96px; clipped values spill over on hover (`useCellSpill`).
+ * at 240px, a column of links to one entity at 168px, free text at 160px and
+ * a code at 96px; clipped values spill over on hover (`useCellSpill`).
  * Quantities, money, dates and enum labels keep their natural width, so an enum
  * label is never clipped. A person's resize still reaches `maxSize`.
  */
 const IDENTITY_FIT_MAX = 240;
 const TEXT_FIT_MAX = 160;
-const LINK_FIT_MAX = 120;
+const LINK_FIT_MAX = 168;
 const CODE_FIT_MAX = 96;
 const PROSE_FIT_MAX = 480;
 
@@ -540,7 +541,11 @@ function columnFitMax(column: TableWidthColumn) {
 
 /** Trailing gutter width variable; it takes whatever the columns cannot use. */
 const SPACER_WIDTH_VARIABLE: ColumnWidthVariable = "--cubby-column-spacer";
-export const spacerWidthValue = `var(${SPACER_WIDTH_VARIABLE}, 0px)`;
+/** The header-row column cue's width, set on the scroll pane while it shows. */
+export const TABLE_CUE_WIDTH_VARIABLE = "--table-cue-width";
+// The gutter is never narrower than the cue, so the last column scrolls out
+// from under it.
+export const spacerWidthValue = `max(var(${SPACER_WIDTH_VARIABLE}, 0px), var(${TABLE_CUE_WIDTH_VARIABLE}, 0px))`;
 
 /**
  * Shares `slack` across `candidates` in proportion to configured width, each
@@ -551,8 +556,8 @@ function distributeSlack(
   candidates: readonly TableWidthColumn[],
   slack: number,
   cap: (column: TableWidthColumn) => number,
-  weight: (column: TableWidthColumn) => number = (column) => column.getSize(),
 ) {
+  const weight = (column: TableWidthColumn) => column.getSize();
   let remaining = slack;
   let pool = candidates;
   while (remaining > 0 && pool.length > 0) {
@@ -588,6 +593,17 @@ function isEmptyValue(value: unknown) {
 }
 
 /**
+ * A stored null that the cell paints as its field's effective value (an
+ * inherited or derived Category) is not empty.
+ */
+function paintsEffectiveValue(record: unknown, columnId: string) {
+  const envelope =
+    fieldEnvelopeFor(record, columnId) ??
+    fieldEnvelopeFor(record, `${columnId}Id`);
+  return envelope !== undefined && !isEmptyValue(fieldValueOf(envelope));
+}
+
+/**
  * Columns with no value in any loaded row. They leave the painted grid so a
  * sparse roster stops spending width on blank cells, and the footer's "+N empty"
  * names them. A column the person sized, sorted, filtered or pinned stays as they
@@ -617,7 +633,10 @@ export function emptyColumnIds<TData extends RowData>(
     const blank = column.columnDef.meta?.rendersBlank;
     if (
       rows.every(
-        (row) => isEmptyValue(row.getValue(column.id)) || blank?.(row.original),
+        (row) =>
+          (isEmptyValue(row.getValue(column.id)) &&
+            !paintsEffectiveValue(row.original, column.id)) ||
+          blank?.(row.original),
       )
     )
       empty.add(column.id);
@@ -653,17 +672,14 @@ function pinnedIdentityCap(
   );
 }
 
-/** The slack, as a share of the painted columns, a table is justified across. */
-const JUSTIFY_SLACK_SHARE = 0.5;
-
 /**
  * Resolves the widths the browser should paint without mutating TanStack's own
  * column-sizing state. A user's deliberate resize remains the source of truth
  * (`userSized` and pinned columns never receive slack). A measured width
  * stops at the column's fit maximum. Pane slack goes first to the record
- * identity, up to its whole measured title. What is left justifies the
- * unpinned columns when it is at most half their painted width, and otherwise
- * goes to the trailing spacer.
+ * identity, up to its whole measured title. What is left goes to the
+ * trailing spacer, so row rules reach the pane's edge and no fact column
+ * stretches away from its neighbours.
  *
  * Regressions: all slack used to go to one column past its maxSize, so a
  * three-column table (Product Categories) painted a 1200px name beside
@@ -732,31 +748,7 @@ export function resolvedTableColumnWidths(
         Math.max(columnFitMax(column), measured[column.id] ?? 0),
       ),
   );
-  // A table that nearly fills its pane is justified to it: the unpinned columns
-  // share the last of the slack in proportion. More slack than that stays in
-  // the spacer, so a small table keeps its columns together.
-  const painted = Object.values(widths).reduce(
-    (total, width) => total + width,
-    0,
-  );
-  if (remaining <= 0 || remaining > painted * JUSTIFY_SLACK_SHARE)
-    return { widths, spacer: Math.max(0, remaining) };
-  const fitted = { ...widths };
-  const spacer = distributeSlack(
-    widths,
-    columns.filter(
-      (column) =>
-        !isLockedColumn(column) &&
-        !column.getIsPinned?.() &&
-        !userSized.has(column.id) &&
-        !collapsed.has(column.id),
-    ),
-    remaining,
-    (column) =>
-      Math.floor((fitted[column.id] ?? 0) * (1 + JUSTIFY_SLACK_SHARE)),
-    (column) => fitted[column.id] ?? 0,
-  );
-  return { widths, spacer: Math.max(0, spacer) };
+  return { widths, spacer: Math.max(0, remaining) };
 }
 
 export function columnWidthVariables(

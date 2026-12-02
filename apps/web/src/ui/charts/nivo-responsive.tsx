@@ -6,7 +6,7 @@ import type { ResponsiveSankey as NivoResponsiveSankey } from "@nivo/sankey";
 import type { ResponsiveSunburst as NivoResponsiveSunburst } from "@nivo/sunburst";
 import type { ResponsiveTree as NivoResponsiveTree } from "@nivo/tree";
 import type { ResponsiveTreeMap as NivoResponsiveTreeMap } from "@nivo/treemap";
-import type { ComponentType } from "react";
+import type { ComponentProps, ComponentType } from "react";
 
 import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
 
@@ -26,9 +26,19 @@ function ChartBox() {
 function browserOnlyChart<Chart>(
   load: (() => Promise<{ default: ComponentType<object> }>) | null,
 ): Chart {
+  const Lazy = browserOnlyLazy(load, ChartBox);
+  // nivo re-measures after a resize, so one frame can still draw at the old
+  // width; clipping sideways keeps that frame from widening the page.
+  function ClippedChart(props: ComponentProps<typeof Lazy>) {
+    return (
+      <div style={{ width: "100%", height: "100%", overflowX: "clip" }}>
+        <Lazy {...props} />
+      </div>
+    );
+  }
   // SAFETY: the wrapper forwards props unchanged to the chart `load` resolves,
   // whose real (generic) signature is `Chart`; `browserOnlyLazy` only erases it.
-  return browserOnlyLazy(load, ChartBox) as Chart;
+  return ClippedChart as Chart;
 }
 
 export const ResponsiveBar = browserOnlyChart<typeof NivoResponsiveBar>(

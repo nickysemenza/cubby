@@ -66,7 +66,8 @@ const DocumentViewer: FC<{
 
   return (
     <Stack gap="xs" ref={containerRef} className="scroll-mt-16">
-      <Row align="center" gap="sm" className="min-w-0">
+      {/* A clipped file name spills on hover or focus. */}
+      <Row align="center" gap="sm" className="min-w-0" data-spill-root="">
         <span className="min-w-0 flex-1 truncate text-sm font-medium">
           {doc.filename}
         </span>

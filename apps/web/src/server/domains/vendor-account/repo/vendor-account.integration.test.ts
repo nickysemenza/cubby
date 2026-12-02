@@ -252,6 +252,7 @@ describe("vendor account creation persistence", () => {
         vendorId: parseShortcodeFor("vendor", vendor.shortcode),
         ledgerPartyId: parseShortcodeFor("ledgerParty", party.shortcode),
         inventoryOwnerDefaultEnabled: true,
+        standingMailPurchaser: false,
       },
     });
 

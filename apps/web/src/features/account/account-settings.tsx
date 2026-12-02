@@ -23,7 +23,6 @@ import { oauth } from "~/integrations/tanstack-query/generated/domains/oauth.gen
 import { authClient } from "~/lib/auth-client";
 import { hasGmailReadonlyScope } from "~/lib/google-auth";
 import { GMAIL_READONLY_SCOPE } from "~/lib/google-auth-constants";
-import { useSectionDigest } from "~/ui/data-table/detail-section-state";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { FormFieldGroup } from "~/ui/forms/form-field-group";
 import { Row } from "~/ui/layout/row";
@@ -142,7 +141,6 @@ function ProfileSettings() {
     },
   });
 
-  useSectionDigest(user ? `${user.name} · ${user.email}` : undefined);
   if (!user) return null;
   return (
     <Row align="start" gap="lg" className="max-md:flex-col">
@@ -186,14 +184,6 @@ function ProfileSettings() {
 
 function SignInSettings() {
   const accounts = useQuery(authAccountsQuery);
-  const methods = (accounts.data ?? []).flatMap((account) =>
-    account.providerId === "google"
-      ? ["Google"]
-      : account.providerId === "credential"
-        ? ["Password"]
-        : [],
-  );
-  useSectionDigest(accounts.data ? methods.join(" · ") : undefined);
   if (accounts.isError)
     return (
       <ErrorDisplay

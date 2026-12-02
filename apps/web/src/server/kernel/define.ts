@@ -252,6 +252,9 @@ export type ReadIndex = {
   readonly table: KeyedTable;
   readonly name: string;
   values(row: ColumnValues): string[];
+  /** Stable content consumed per membership, for narrow authored invalidations. */
+  project?(row: ColumnValues, value: string): string | null;
+  readonly standing?: true;
   where(values: readonly string[]): SQL;
   /** A joined predicate publishes membership from the complete committed graph. */
   related?: {
@@ -268,12 +271,19 @@ export function defineReadIndex<T extends KeyedTable>(
   spec: {
     name: string;
     values(row: InferSelectModel<T>): string[];
+    project?(row: InferSelectModel<T>, value: string): string | null;
+    standing?: true;
     where(values: readonly string[]): SQL;
     related?: ReadIndex["related"];
   },
 ): ReadIndex {
   // SAFETY: the index receives rows selected from its declared table.
-  return { ...spec, table, values: spec.values as ReadIndex["values"] };
+  return {
+    ...spec,
+    table,
+    values: spec.values as ReadIndex["values"],
+    project: spec.project as ReadIndex["project"],
+  };
 }
 
 /** A declared read: a table's columns, an evidence kind, or the kernel's bindings. */
@@ -748,7 +758,7 @@ export type Pass = {
   run(db: Database, cursor: Json | null, claim: Claim): Promise<PassResult>;
 };
 
-export function definePass<T extends Omit<Pass, "type">>(spec: T): Pass {
+export function definePass(spec: Omit<Pass, "type">): Pass {
   return { type: "pass", ...spec };
 }
 

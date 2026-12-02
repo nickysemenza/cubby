@@ -9,7 +9,6 @@ import { dispatchesOperation } from "./support/dispatch-wire";
 import {
   gotoAuthenticatedPage,
   openWholeRecordEditor,
-  showAllFacts,
   uniqueName,
   waitForAppHydration,
 } from "./support/e2e-helpers";
@@ -104,7 +103,6 @@ test("source evidence uses generic records while provider facts remain immutable
   await expect(dialog).toBeHidden();
   await page.reload();
   await waitForAppHydration(page);
-  await showAllFacts(page);
   await expect(
     page
       .getByText("Synthetic judgment reviewed against source", { exact: true })

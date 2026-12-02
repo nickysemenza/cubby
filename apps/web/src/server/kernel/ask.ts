@@ -460,7 +460,7 @@ async function commitAnswer(
           AND "claimDeadline" > now() AND "cancelledAt" IS NULL FOR UPDATE`);
       if (!held.rows.length) return false;
     }
-    await q
+    const inserted = await q
       .insert(answer)
       .values({
         inputHash: ask.inputHash,
@@ -475,21 +475,24 @@ async function commitAnswer(
         askId: ask.id,
         runId,
       })
-      .onConflictDoNothing();
+      .onConflictDoNothing()
+      .returning({ inputHash: answer.inputHash });
     await recordAnswerReceipts(q, ask.id, ask.inputHash);
     // A late receipt may settle the attempt; applies still fence on their inputs.
     await q.execute(sql`
       UPDATE "Ask" SET state = ${ASK.answered}, "answeredAt" = now(), "claimToken" = NULL,
         "claimDeadline" = NULL, "waitCause" = NULL, "lastError" = NULL
       WHERE id = ${ask.id}::uuid`);
-    const dirtied = await markDirty(q, registry, {
-      keys: [answerKey(ask.inputHash)],
-      discovers: await waitingScopes(q, ask.id),
-      reason: `answer:${kind.feature}`,
-      routine: false,
-    });
+    const dirtied =
+      inserted.length &&
+      (await markDirty(q, registry, {
+        keys: [answerKey(ask.inputHash)],
+        discovers: await waitingScopes(q, ask.id),
+        reason: `answer:${kind.feature}`,
+        routine: false,
+      }));
     const passes = await wakeWaitingPasses(q, ask.id);
-    if (dirtied.count || passes) await wakeAfterCommit(tx);
+    if ((dirtied && dirtied.count) || passes) await wakeAfterCommit(tx);
     return true;
   });
 }

@@ -139,6 +139,7 @@ export async function identifyOriginalImage(
   const usage: AiRunContext = {
     db,
     runId: input.runId,
+    ownAsk: true,
     operation: "imageIdentification",
     job: { kind: "image_processing_attempt", id: input.attemptId },
     entity: { entityKind: "image", entityId: source.id },

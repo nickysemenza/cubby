@@ -73,16 +73,6 @@ describe("structured scalar presentation", () => {
     fireEvent.click(screen.getByRole("button", { name: /1 item/i }));
     expect(await screen.findByText(/ABC-123/)).toBeVisible();
   });
-
-  it("collapses generic detail JSON until requested", () => {
-    render(<>{renderScalarValue({ kind: "json", raw: data }, "detail")}</>);
-    const trigger = screen.getByRole("button", { name: /1 item/i });
-    expect(trigger).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByText(/ABC-123/)).toBeNull();
-    fireEvent.click(trigger);
-    expect(trigger).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByText(/ABC-123/)).toBeVisible();
-  });
 });
 
 // Cached records need no query rerender at midnight or on wake. Isolating the

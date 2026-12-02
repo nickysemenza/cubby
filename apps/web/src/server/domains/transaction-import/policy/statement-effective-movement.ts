@@ -1,4 +1,5 @@
 import { liveHouseholdLoan } from "~/server/domains/financial-account/policy/purchaser";
+import { canonicalDescriptor } from "~/server/domains/financial-transaction/policy/statement-account";
 
 type StatementMovementClass =
   | "standard"
@@ -22,9 +23,6 @@ export type StatementMovementInput = {
   /** `proven: false` is a live household loan whose source/account binding did not verify. */
   loan: { providerVendorNames: readonly string[]; proven: boolean } | null;
 };
-
-const normalizeStatementAccount = (value: string) =>
-  value.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
 
 export type StatementLoanAccount = NonNullable<
   Parameters<typeof liveHouseholdLoan>[0]
@@ -73,8 +71,8 @@ export function statementLoanInput(
       candidate.sourceAliases.some(
         (alias) =>
           alias.source === row.source &&
-          normalizeStatementAccount(alias.alias) ===
-            normalizeStatementAccount(row.account) &&
+          canonicalDescriptor(alias.alias) ===
+            canonicalDescriptor(row.account) &&
           alias.externalAccountId !== null &&
           alias.externalAccountId !== row.providerAccountId,
       ),
@@ -87,8 +85,8 @@ export function statementLoanInput(
         candidate.sourceAliases.some(
           (alias) =>
             alias.source === row.source &&
-            normalizeStatementAccount(alias.alias) ===
-              normalizeStatementAccount(row.account) &&
+            canonicalDescriptor(alias.alias) ===
+              canonicalDescriptor(row.account) &&
             (!row.providerAccountId ||
               !alias.externalAccountId ||
               alias.externalAccountId === row.providerAccountId),
@@ -119,9 +117,7 @@ export function statementEffectiveMovement(
       movementClass: "loan_unknown",
       reviewReason: "Loan account binding requires review.",
     };
-  const text = normalizeStatementAccount(
-    input.description ?? input.merchant ?? "",
-  );
+  const text = canonicalDescriptor(input.description ?? input.merchant ?? "");
   const interest =
     text === "interest on esc" || /\bescrow interest\b/.test(text);
   const refund = text === "escrow refund";
@@ -139,7 +135,7 @@ export function statementEffectiveMovement(
     ].includes(text) ||
     (text !== "" &&
       input.loan.providerVendorNames.some(
-        (name) => normalizeStatementAccount(name) === text,
+        (name) => canonicalDescriptor(name) === text,
       ) &&
       !/\b(refund|interest|disbursement)\b/.test(text));
   // Recognize contradictory class words even when the phrase is not itself an exact class.

@@ -718,6 +718,10 @@ describe("statement spending review and re-import", () => {
     ).toContain("merchant-identity");
     await runQueuedAsks(ctx.db, registry, 4);
     expect(called).toContain("merchant-identity");
+    // Apply the newly published Answer before comparing unchanged visits.
+    await reconcileNow(ctx.db, [
+      { kind: "purchaseEvent", key: transaction!.id },
+    ]);
     await expectFixedPoint();
   });
   async function retainedHistory(
@@ -1107,7 +1111,9 @@ describe("statement spending review and re-import", () => {
       call.mockRestore();
     }
   });
-  it("stops after five consecutive row failures and leaves the unprocessed occurrence available for retry", async () => {
+  it("stops after five consecutive row failures and leaves the unprocessed occurrence available for retry", async ({
+    onTestFinished,
+  }) => {
     const history = await retainedHistory("failed selection", 6);
     await decide(
       ctx.db,
@@ -1123,6 +1129,11 @@ describe("statement spending review and re-import", () => {
     await getDb(ctx.db).execute(
       sql`ALTER TABLE "FinancialTransaction" ADD CONSTRAINT synthetic_selection_failure CHECK (false) NOT VALID`,
     );
+    onTestFinished(async () => {
+      await getDb(ctx.db).execute(
+        sql`ALTER TABLE "FinancialTransaction" DROP CONSTRAINT IF EXISTS synthetic_selection_failure`,
+      );
+    });
     expect(await history.accept()).toMatchObject({ accepted: 6 });
     while (await history.page()) {
       /* drain through the fifth failure */

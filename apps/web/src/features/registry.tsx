@@ -106,7 +106,6 @@ const isLiveRun = (run: { status: string }) =>
 const runReportSlot = (
   report: RunReportSlotId,
   applies?: (run: RunOut) => boolean,
-  collapsed = false,
 ): PresentationCoverage<DetailSlot<"run">> =>
   slot(
     () =>
@@ -114,17 +113,15 @@ const runReportSlot = (
         default: m.runReportSlots[report],
       })),
     applies,
-    collapsed,
   );
 
 type SlotModule<T> = Promise<{ default: T }>;
 const slot = <E extends GenericDetailEntity>(
   load: () => SlotModule<DetailSlotComponent<E>>,
   applies?: (record: DetailRecordOf<E>) => boolean,
-  collapsed = false,
   indexTitle?: string,
 ): PresentationCoverage<DetailSlot<E>> =>
-  implemented({ component: lazy(load), applies, collapsed, indexTitle });
+  implemented({ component: lazy(load), applies, indexTitle });
 
 /** Reports share one renderer on every entity; only the declared slot changes. */
 const reportSlot = <E extends GenericDetailEntity>(report: ReportSlot) =>
@@ -180,7 +177,6 @@ const detailSlots = {
     workflow: slot(
       () => named(import("~/features/recipe/slots"), "RecipeWorkflow"),
       undefined,
-      false,
       "Ingredients & method",
     ),
   },
@@ -300,7 +296,6 @@ const detailSlots = {
     steps: slot(
       () => named(import("~/features/run/run-detail"), "RunStepsDetail"),
       (run) => isStepRunPurpose(run.purpose),
-      true,
     ),
     decisions: slot(
       () => named(import("~/features/run/run-detail"), "RunDecisions"),
@@ -309,7 +304,7 @@ const detailSlots = {
     diagnostics: slot(() =>
       named(import("~/features/run/run-detail"), "RunDiagnostics"),
     ),
-    // This mounted report owns status synchronization even while diagnostics are folded.
+    // This mounted report owns status synchronization.
     "live-progress": runReportSlot("live-progress"),
     "import-controls": slot(
       () =>
@@ -319,11 +314,10 @@ const detailSlots = {
         ),
       isImportRun,
     ),
-    "import-stats": runReportSlot("import-stats", isImportRun, true),
+    "import-stats": runReportSlot("import-stats", isImportRun),
     "import-progress-live": runReportSlot(
       "import-progress-live",
       (run) => isImportRun(run) && isLiveRun(run),
-      true,
     ),
     "import-agent-live": slot(
       () =>
@@ -346,7 +340,6 @@ const detailSlots = {
     "import-progress-stopped": runReportSlot(
       "import-progress-stopped",
       (run) => isImportRun(run) && !isLiveRun(run),
-      true,
     ),
     "import-agent-stopped": slot(
       () =>
@@ -355,9 +348,8 @@ const detailSlots = {
           "RunImportAgentStopped",
         ),
       isImportRun,
-      true,
     ),
-    "import-timeline": runReportSlot("import-timeline", undefined, true),
+    "import-timeline": runReportSlot("import-timeline"),
     // Web interleaves the system and agent log into `changes`; native draws
     // this section on its own.
     "import-debug-log": slot(
@@ -379,7 +371,7 @@ const detailSlots = {
         ),
       (run) => run.purpose === "photo_inventory",
     ),
-    "ai-usage": runReportSlot("ai-usage", undefined, true),
+    "ai-usage": runReportSlot("ai-usage"),
     changes: slot(() => named(import("~/features/run/slots"), "RunChanges")),
   },
   image: {

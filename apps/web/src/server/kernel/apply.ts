@@ -393,7 +393,21 @@ async function updateRecords(q: Q, updates: Difference["updates"]) {
   }
 }
 
-/** A new record whose supplied values all cite current Decisions. */
+/** An explicit standing input can authorize only the field that cites it. */
+function standingAuthority(computed: Computed, ref: string): boolean {
+  return (
+    computed.localKeys.has(ref) &&
+    computed.reconciler.reads.some(
+      (source) =>
+        source.type === "table" &&
+        source.indexes?.some(
+          (index) => index.standing && ref.startsWith(`index:${index.name}:`),
+        ),
+    )
+  );
+}
+
+/** A new record whose supplied values all carry current field authority. */
 function citesDecisions(
   computed: Computed,
   insert: Difference["inserts"][number],
@@ -408,9 +422,10 @@ function citesDecisions(
   );
   return (
     !!record &&
-    Object.keys(record.values).every((field) =>
-      decisionIds.has(record.provenance[field] ?? ""),
-    )
+    Object.keys(record.values).every((field) => {
+      const ref = record.provenance[field] ?? "";
+      return decisionIds.has(ref) || standingAuthority(computed, ref);
+    })
   );
 }
 
@@ -424,6 +439,8 @@ function holdsBaseline(
   const decisionIds = new Set(
     computed.decisions.map((decision) => decision.id),
   );
+  const fieldAuthorized = (ref: string) =>
+    decisionIds.has(ref) || standingAuthority(computed, ref);
   return (
     desired.disagreements.length > 0 ||
     // A stored proposal holds the scope, baseline or not, while anything it
@@ -465,7 +482,7 @@ function holdsBaseline(
             );
             return (
               !update.target.projection &&
-              !decisionIds.has(
+              !fieldAuthorized(
                 desiredRecord?.provenance[field] ??
                   patch?.provenance[field] ??
                   "",
@@ -526,7 +543,8 @@ function decisionUpdates(computed: Computed, proposed: Difference): Difference {
           Object.hasOwn(record.values, field) &&
           canonicalJson(record.values[field]) ===
             canonicalJson(update.set[field]) &&
-          decisionIds.has(record.provenance[field] ?? ""),
+          (decisionIds.has(record.provenance[field] ?? "") ||
+            standingAuthority(computed, record.provenance[field] ?? "")),
       ),
     );
     if (!fields.length) continue;
@@ -1010,23 +1028,29 @@ async function fileBatchAsks(q: Q, plans: readonly Plan[]) {
   // it and no waiter reads it. Delete it while nothing started it; cancelling
   // would read as a member's abandonment once it is filed again. Any link,
   // a cancelled Run's included, keeps it for that Run's retry.
+  const retained = active.flatMap(({ computed }) =>
+    [...computed.missing, ...computed.answers].map(({ inputHash }) => ({
+      scopeKind: computed.scope.kind,
+      scopeKey: computed.scope.key,
+      inputHash,
+    })),
+  );
   await q.execute(sql`
     WITH unlinked AS (
       DELETE FROM "AskScope" links USING unnest(${orderedTextArrayParam(active.map((plan) => plan.computed.scope.kind))}, ${orderedTextArrayParam(active.map((plan) => plan.computed.scope.key))}) AS scopes(kind, key)
       WHERE links."scopeKind" = scopes.kind AND links."scopeKey" = scopes.key
         AND links."runId" IS NULL
-        AND EXISTS (SELECT 1 FROM "Ask" a WHERE a.id = links."askId"
-          AND a.state = ${ASK.queued} AND a.attempts = 0 AND a."claimToken" IS NULL
-          AND a.executor IS DISTINCT FROM ${"external"} AND NOT a.hosted
-          AND a."sentAt" IS NULL AND a."cancelledAt" IS NULL)
         AND NOT EXISTS (
-          SELECT 1 FROM "Ask" a JOIN jsonb_to_recordset(${JSON.stringify(wanted)}::jsonb) AS w("scopeKind" text, "scopeKey" text, "inputHash" text) ON a."inputHash" = w."inputHash"
+          SELECT 1 FROM "Ask" a JOIN jsonb_to_recordset(${JSON.stringify(retained)}::jsonb) AS w("scopeKind" text, "scopeKey" text, "inputHash" text) ON a."inputHash" = w."inputHash"
           WHERE a.id = links."askId" AND w."scopeKind" = scopes.kind AND w."scopeKey" = scopes.key
         )
       RETURNING links."askId", links."scopeKind", links."scopeKey"
     )
     DELETE FROM "Ask" a WHERE a.id IN (SELECT "askId" FROM unlinked)
       AND ${strandedAsk(sql`a`)}
+      AND a.attempts = 0 AND a."claimToken" IS NULL
+      AND a.executor IS DISTINCT FROM ${"external"} AND NOT a.hosted
+      AND a."sentAt" IS NULL AND a."cancelledAt" IS NULL
       AND NOT EXISTS (SELECT 1 FROM "AskScope" s WHERE s."askId" = a.id
         AND NOT EXISTS (SELECT 1 FROM unlinked u WHERE u."askId" = s."askId"
           AND u."scopeKind" = s."scopeKind" AND u."scopeKey" = s."scopeKey"))`);

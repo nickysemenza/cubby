@@ -1,12 +1,13 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { EntityDisplayImagesProvider } from "~/entity/entity-media/entity-display-images";
 import { ConnectionPaths } from "~/entity/relationships/connection-paths";
-import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
-import { RecordRelations } from "./record-relations";
+import {
+  connectionMapBand,
+  connectionsPreviewOptions,
+} from "./record-relations";
 
 describe("record connection evidence", () => {
   let harness: ReturnType<typeof createBrowserTestHarness>;
@@ -17,7 +18,7 @@ describe("record connection evidence", () => {
     harness.dispose();
   });
 
-  it("keeps distinct records with equal labels visibly identifiable and linked", async () => {
+  it("maps each kind once and keeps distinct records with equal labels identifiable and linked", async () => {
     const source = { entityKind: "email", entityId: "EML-TEST" } as const;
     const targets = ["SHIP-ONE", "SHIP-TWO"].map(
       (entityId) =>
@@ -27,10 +28,7 @@ describe("record connection evidence", () => {
           label: "Synthetic parcel",
         }) as const,
     );
-    const query = entityGraph.connectedRecordsPreview.queryOptions({
-      source,
-      limit: 3,
-    });
+    const query = connectionsPreviewOptions("email", "EML-TEST");
     harness.queryClient.setQueryDefaults(query.queryKey, {
       staleTime: Infinity,
     });
@@ -48,20 +46,22 @@ describe("record connection evidence", () => {
             paths: [[{ ...source, label: "Synthetic email" }, target]],
           })),
         },
+        {
+          viewKey: "entity:purchase",
+          title: "Purchases",
+          targetEntity: "purchase",
+          totalCount: 0,
+          evidence: false,
+          items: [],
+        },
       ],
     });
     render(
-      <EntityDisplayImagesProvider
-        refs={[]}
-        seeded={Object.fromEntries(
-          [source, ...targets].map((ref) => [
-            `${ref.entityKind}:${ref.entityId}`,
-            null,
-          ]),
-        )}
-      >
-        <RecordRelations entity="email" recordId="EML-TEST" relations={[]} />
-      </EntityDisplayImagesProvider>,
+      connectionMapBand(harness.queryClient, {
+        entity: "email",
+        recordId: "EML-TEST",
+        relations: [],
+      })?.content,
       { wrapper: harness.wrapper },
     );
     expect(
@@ -70,6 +70,8 @@ describe("record connection evidence", () => {
     expect(
       screen.getByRole("link", { name: "Synthetic parcel · SHIP-TWO" }),
     ).toHaveAttribute("href", "/shipments/SHIP-TWO");
+    // A kind with nothing linked is one ghost chip, never a second row.
+    expect(screen.getAllByText("Purchases")).toHaveLength(1);
   });
 
   it("links the shortest witnessed route and expands other routes", () => {

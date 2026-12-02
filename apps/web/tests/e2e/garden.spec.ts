@@ -43,20 +43,15 @@ test("location relation sections create a planting and list both plantings", asy
 }) => {
   const { crop, cropName, growingBed } = await seedGarden(page);
   // Section ids are stable manifest ids (`04-location.entity.ts`); the
-  // heading text itself gains a live row count once data loads
-  // (`SectionCard`), so the id is the precise handle for "is this section
+  // band's gutter gains a live row count once data loads, so the id is the precise handle for "is this section
   // showing at all" rather than its content.
   const plantingsSection = page.locator("#plantings");
   const gardenEntriesSection = page.locator("#garden-entries");
 
-  await gotoAuthenticatedPage(page, `/locations/${growingBed.id}#relations`);
+  await gotoAuthenticatedPage(page, `/locations/${growingBed.id}#plantings`);
   await expect(plantingsSection).toBeVisible();
-  // A relation known to be empty folds into the Relations band's
-  // "Nothing in: …" line, which keeps its anchor.
-  await expect(gardenEntriesSection).toBeVisible();
-  await expect(
-    page.getByText(/^Nothing in:/).filter({ has: gardenEntriesSection }),
-  ).toBeVisible();
+  // A relation known to be empty is a ghost cell that keeps its anchor.
+  await expect(gardenEntriesSection).toHaveAttribute("data-band", "ghost");
 
   // Create a second planting through the section's own generic create
   // dialog — seeded with this location via the direct `locationId` create
@@ -127,7 +122,10 @@ test("a planting journal entry persists and appears in its location relation", a
   ).toBeVisible();
   // The entry it just logged (`locationId: growingBed`) is a garden entry
   // for the bed too, so its Garden entries section now shows the entry.
-  await gotoAuthenticatedPage(page, `/locations/${growingBed.id}#relations`);
+  await gotoAuthenticatedPage(
+    page,
+    `/locations/${growingBed.id}#garden-entries`,
+  );
   const gardenEntries = (
     await showDetailSection(page, "garden-entries")
   ).getByRole("table", { name: "Garden log" });

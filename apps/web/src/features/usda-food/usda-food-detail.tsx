@@ -1,11 +1,5 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { FoodSummaryWithLinkedProducts } from "@cubby/schemas/usda";
-import { BowlFoodIcon } from "@phosphor-icons/react/dist/csr/BowlFood";
-import { ForkKnifeIcon } from "@phosphor-icons/react/dist/csr/ForkKnife";
-import { InfoIcon } from "@phosphor-icons/react/dist/csr/Info";
-import { LinkIcon } from "@phosphor-icons/react/dist/csr/Link";
-import { ScalesIcon } from "@phosphor-icons/react/dist/csr/Scales";
-import { ScrollIcon } from "@phosphor-icons/react/dist/csr/Scroll";
 import { useMemo } from "react";
 
 import { ListRefLink } from "~/entity/components/ref-link/list";
@@ -17,14 +11,12 @@ import {
   servingBasisUnit,
   unitMappingsFromFood,
 } from "~/lib/unit-mapping-utils";
+import type { IndexedSection } from "~/ui/data-table/indexed-sections";
 import { StaticTable } from "~/ui/data-table/static-table";
-import { Stack } from "~/ui/layout/stack";
+import { type Fact, Facts } from "~/ui/records/facts";
 
 import { EntityActionButtons } from "../../entity/actions/entity-actions";
-import {
-  type DetailSection,
-  DetailSections,
-} from "../../entity/table/detail-page";
+import { DetailSections } from "../../entity/table/detail-page";
 import { FullNutrientBreakdown } from "../nutrition/full-nutrient-breakdown";
 import { NutrientDensityStats } from "../nutrition/nutrient-density-stats";
 import { NutritionLabel } from "../nutrition/nutrition-label";
@@ -111,171 +103,174 @@ export const USDAFoodDetail: React.FC<{
     [pricedProduct, food],
   );
 
-  const foodInfoSection = (
-    <div>
-      <div className="mb-2">FDC ID: {fdc_id}</div>
-      <div>type: {foodInfo.data_type}</div>
+  const identityFacts: Fact[] = [
+    {
+      id: "brand",
+      label: "Brand",
+      value: brandedFoodInfo?.brand_name,
+    },
+    {
+      id: "manufacturer",
+      label: "Manufacturer",
+      value: brandedFoodInfo?.brand_owner,
+    },
+    {
+      id: "category",
+      label: "Category",
+      value: brandedFoodInfo?.branded_food_category,
+    },
+    {
+      id: "upc",
+      label: "UPC",
+      value: brandedFoodInfo?.gtin_upc,
+      className: "font-mono tabular-nums",
+    },
+  ].filter((fact) => fact.value != null && fact.value !== "");
 
-      {legacyFoodInfo && <div>NDB: {legacyFoodInfo.ndb_number}</div>}
+  const serving = brandedFoodInfo?.serving;
+  const servingFacts: Fact[] = [
+    {
+      id: "serving-size",
+      label: "Serving size",
+      value:
+        serving?.serving_size && serving.serving_size_unit
+          ? `${serving.serving_size} ${serving.serving_size_unit}`
+          : undefined,
+    },
+    {
+      id: "household-serving",
+      label: "Household serving",
+      value: serving?.household_serving_fulltext,
+    },
+  ].filter((fact) => fact.value != null && fact.value !== "");
 
-      {brandedFoodInfo && (
-        <Stack gap="sm">
-          {brandedFoodInfo.brand_name && (
-            <div>Brand: {brandedFoodInfo.brand_name}</div>
-          )}
-          {brandedFoodInfo.brand_owner && (
-            <div>Manufacturer: {brandedFoodInfo.brand_owner}</div>
-          )}
-          {brandedFoodInfo.branded_food_category && (
-            <div>Category: {brandedFoodInfo.branded_food_category}</div>
-          )}
-          {brandedFoodInfo.gtin_upc && (
-            <div>UPC: {brandedFoodInfo.gtin_upc}</div>
-          )}
-        </Stack>
-      )}
-    </div>
-  );
-
-  const ingredientsSection = brandedFoodInfo?.ingredients ? (
-    <div className="text-sm whitespace-pre-wrap">
-      {brandedFoodInfo.ingredients}
-    </div>
-  ) : (
-    <div className="text-muted-foreground">
-      No ingredients information available
-    </div>
-  );
-
-  const servingInfoSection = (
-    <div>
-      {brandedFoodInfo?.serving && (
-        <Stack gap="sm">
-          {brandedFoodInfo.serving.serving_size &&
-            brandedFoodInfo.serving.serving_size_unit && (
-              <div>
-                Serving size: {brandedFoodInfo.serving.serving_size}{" "}
-                {brandedFoodInfo.serving.serving_size_unit}
-              </div>
-            )}
-          {brandedFoodInfo.serving.household_serving_fulltext && (
-            <div>
-              Household serving:{" "}
-              {brandedFoodInfo.serving.household_serving_fulltext}
-            </div>
-          )}
-        </Stack>
-      )}
-      {portionInfoRaw.length > 0 && (
-        <div className="mt-4">
-          <h4 className="mb-2 font-heading font-medium">Portion Information</h4>
-          <StaticTable
-            className="table-auto"
-            rows={portionInfoRaw}
-            rowKey={(portion) =>
-              `${portion.amount}-${portion.modifier ?? "default"}-${portion.gram_weight}`
-            }
-            columns={[
-              {
-                id: "column-0",
-                header: "Amount",
-                cell: (portion) => portion.amount,
-              },
-              {
-                id: "column-1",
-                header: "Portion",
-                cell: (portion) => portion.modifier || "portion",
-              },
-              {
-                id: "column-2",
-                header: "Grams",
-                cell: (portion) => <> {portion.gram_weight}g </>,
-              },
-            ]}
-          />
-        </div>
-      )}
-    </div>
-  );
+  const portions =
+    portionInfoRaw.length > 0 ? (
+      <StaticTable
+        className="table-auto"
+        rows={portionInfoRaw}
+        rowKey={(portion) =>
+          `${portion.amount}-${portion.modifier ?? "default"}-${portion.gram_weight}`
+        }
+        columns={[
+          {
+            id: "column-0",
+            header: "Amount",
+            cell: (portion) => portion.amount,
+          },
+          {
+            id: "column-1",
+            header: "Portion",
+            cell: (portion) => portion.modifier || "portion",
+          },
+          {
+            id: "column-2",
+            header: "Grams",
+            cell: (portion) => <> {portion.gram_weight}g </>,
+          },
+        ]}
+      />
+    ) : null;
 
   const nutrientBasis = servingBasisUnit(food);
 
-  const nutritionSection = (
-    <Stack gap="sm">
-      <NutritionLabel
-        estimates={sourceNutritionEstimate(nutritionInfo.nutrientsPer100)}
-        servingLabel={`per 100 ${nutrientBasis === "ml" ? "mL" : "g"}`}
-      />
-      {/* An unlinked food has no price — gate on a linked product existing at
-          all, per the linkedProducts.length check below. */}
-      <FoodNutrientDensity
-        food={food}
-        linkedProducts={linkedProducts}
-        pricedProduct={pricedProduct}
-        mappings={nutrientDensityMappings}
-      />
-      <FullNutrientBreakdown nutritionInfo={nutritionInfo} />
-    </Stack>
-  );
-
-  const unitMappingsSection = (
-    <UnitMappingDisplay mappings={mappings} title="" kinds={USDA_KINDS} />
-  );
-
-  const linkedProductsSection = (
-    <div>
-      {linkedProducts.length === 0 ? (
-        <div className="text-muted-foreground">
-          No associated products found
-        </div>
-      ) : (
-        <ListRefLink entity="product" items={linkedProducts} />
-      )}
-    </div>
-  );
-
-  const sections: DetailSection[] = [
-    {
-      id: "food-information",
-      title: "Food Information",
-      icon: InfoIcon,
-      group: "card",
-      content: foodInfoSection,
-    },
+  const sections: IndexedSection[] = [
     {
       id: "associated-products",
-      title: "Associated Products",
-      icon: LinkIcon,
-      group: "card",
-      content: linkedProductsSection,
+      title: "Associated products",
+      pairs: "one-row",
+      count: linkedProducts.length,
+      content: <ListRefLink entity="product" items={linkedProducts} />,
     },
     {
       id: "nutrition-information",
-      title: "Nutrition Information",
-      icon: BowlFoodIcon,
-      group: "card",
-      content: nutritionSection,
+      title: "Nutrition",
+      content: (
+        <div className="grid min-w-0 gap-3">
+          <NutritionLabel
+            estimates={sourceNutritionEstimate(nutritionInfo.nutrientsPer100)}
+            servingLabel={`per 100 ${nutrientBasis === "ml" ? "mL" : "g"}`}
+          />
+          {/* An unlinked food has no price; a linked product gates it. */}
+          <FoodNutrientDensity
+            food={food}
+            linkedProducts={linkedProducts}
+            pricedProduct={pricedProduct}
+            mappings={nutrientDensityMappings}
+          />
+          <FullNutrientBreakdown nutritionInfo={nutritionInfo} />
+        </div>
+      ),
     },
     {
       id: "serving-information",
-      title: "Serving Information",
-      icon: ForkKnifeIcon,
-      group: "card",
-      content: servingInfoSection,
+      title: "Portions",
+      empty: portions === null,
+      content: portions,
     },
     {
       id: "branded-ingredients",
-      title: "Branded Food Ingredients",
-      icon: ScrollIcon,
-      group: "card",
-      content: ingredientsSection,
+      title: "Ingredients",
+      empty: !brandedFoodInfo?.ingredients,
+      content: (
+        <p className="record-prose text-sm whitespace-pre-wrap">
+          {brandedFoodInfo?.ingredients}
+        </p>
+      ),
     },
     {
       id: "unit-conversions",
-      title: "Unit Conversions",
-      icon: ScalesIcon,
-      group: "card",
-      content: unitMappingsSection,
+      title: "Unit conversions",
+      empty: mappings.length === 0,
+      content: (
+        <UnitMappingDisplay mappings={mappings} title="" kinds={USDA_KINDS} />
+      ),
+    },
+  ];
+
+  const facts: IndexedSection[] = [
+    {
+      id: "food-information",
+      title: "Food",
+      pairs: "always",
+      empty: identityFacts.length === 0,
+      content: <Facts layout="list" facts={identityFacts} />,
+    },
+    {
+      id: "serving",
+      title: "Serving",
+      pairs: "always",
+      empty: servingFacts.length === 0,
+      content: <Facts layout="list" facts={servingFacts} />,
+    },
+  ];
+
+  // A USDA food is reference data: its machinery is where the record came
+  // from, never a Cubby workflow.
+  const provenance: Fact[] = [
+    { id: "source", label: "Source", value: "USDA FoodData Central" },
+    {
+      id: "fdc-id",
+      label: "FDC ID",
+      value: String(fdc_id),
+      className: "font-mono tabular-nums",
+    },
+    { id: "data-type", label: "Data type", value: foodInfo.data_type },
+    ...(legacyFoodInfo
+      ? [
+          {
+            id: "ndb",
+            label: "NDB",
+            value: legacyFoodInfo.ndb_number,
+            className: "font-mono tabular-nums",
+          },
+        ]
+      : []),
+    {
+      id: "linked",
+      label: "Linked products",
+      value: String(linkedProducts.length),
+      className: "font-mono tabular-nums",
     },
   ];
 
@@ -301,7 +296,29 @@ export const USDAFoodDetail: React.FC<{
         ),
       }}
     >
-      <DetailSections sections={sections} rawData={food} />
+      <DetailSections
+        facts={facts}
+        sections={sections}
+        rawData={food}
+        machinery={
+          <section aria-labelledby="usda-provenance" className="grid gap-1">
+            <h2
+              id="usda-provenance"
+              className="text-xs font-semibold text-foreground-strong"
+            >
+              Provenance
+            </h2>
+            <Facts layout="list" facts={provenance} />
+          </section>
+        }
+        strip={
+          <span className="text-muted-foreground">
+            USDA FoodData Central ·{" "}
+            <span className="font-mono tabular-nums">FDC {fdc_id}</span> ·{" "}
+            {foodInfo.data_type}
+          </span>
+        }
+      />
     </Page>
   );
 };

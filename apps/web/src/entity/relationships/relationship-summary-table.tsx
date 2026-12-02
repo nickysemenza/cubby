@@ -240,7 +240,9 @@ export const RelationshipSummaryTable: FC<RelationshipSummaryTableProps> = ({
             ...helper.accessor((row) => row.target, {
               id: "target",
               header: COLUMN_LABELS.target,
-              meta: { className: "min-w-0 w-48" },
+              // The row's identity: it never folds, so a null bucket keeps
+              // its label.
+              meta: { className: "min-w-0 w-48", entityColumnRole: "identity" },
               cell: (info) => {
                 const target = info.getValue();
                 if (!target) {

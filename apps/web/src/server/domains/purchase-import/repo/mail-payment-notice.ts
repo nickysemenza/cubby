@@ -78,7 +78,7 @@ export async function exactPaymentNotice(
     (resolved?.kind !== "matched" || otherMatches.length)
   )
     throw issuerRefusal();
-  if (resolved?.kind !== "matched" || resolved.rule === "learned")
+  if (resolved?.kind !== "matched")
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
       "The notice label and verified issuer must identify one account by an issuer-scoped alias or a unique active card ending consistent with any printed network.",

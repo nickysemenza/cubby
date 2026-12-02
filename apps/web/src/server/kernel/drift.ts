@@ -24,6 +24,8 @@ import { CLAIM_LEASE_MS, type ClaimedScope } from "./claim";
 import { computeBatch, recordEntity, type Computed } from "./compute";
 import { decide } from "./decide";
 import {
+  definePass,
+  type Pass,
   type ColumnRef,
   type Json,
   type Reconciler,
@@ -52,13 +54,13 @@ import {
   hashCanonical,
   recordSubject,
 } from "./keys";
-import { startPass } from "./pass";
+import { checkPassPageTime, startPass } from "./pass";
 import type { KernelRegistry } from "./registry";
 import { wakeAfterCommit } from "./wake";
 
 type Q = Pick<RepositoryQueryClient, "execute" | "insert" | "select">;
 
-/** Cubby's routine decisions on Needs you: its own rewrites and member precedents. */
+/** Cubby's routine rewrite approvals. */
 export const NEEDS_YOU_DECIDE = "needs-you.decide";
 export async function startCubbyDriftDecisions(
   tx: Database,
@@ -66,6 +68,40 @@ export async function startCubbyDriftDecisions(
 ): Promise<void> {
   const pass = registry.passes.get(NEEDS_YOU_DECIDE);
   if (pass) await startPass(tx, pass);
+}
+
+const PAGE = 20;
+
+/** Runs Cubby's checked rewrite approvals in routine windows. */
+export function needsYouDecidePass(registry: () => KernelRegistry): Pass {
+  return definePass({
+    name: NEEDS_YOU_DECIDE,
+    async run(db, _cursor, claim) {
+      try {
+        const pending = await repositoryQueries(db).execute<{
+          kind: string;
+          key: string;
+          proposalHash: string;
+        }>(sql`
+          SELECT p."scopeKind" AS kind, p."scopeKey" AS key, p."proposalHash"
+          FROM "Drift" p JOIN "ScopeState" s USING ("scopeKind", "scopeKey")
+          WHERE s.gaps @> ${JSON.stringify([{ input: CUBBY_DRIFT_CHECK_INPUT }])}::jsonb
+          ORDER BY p."scopeKind", p."scopeKey" LIMIT ${PAGE}`);
+        for (const row of pending.rows) {
+          checkPassPageTime(claim);
+          await approveByCubby(
+            db,
+            registry(),
+            { kind: row.kind, key: row.key },
+            row.proposalHash,
+          );
+        }
+        return { cursor: null, done: !pending.rows.length };
+      } finally {
+        await wakeAfterCommit(db);
+      }
+    },
+  });
 }
 
 type DriftPair = { visible: Computed; hidden: Computed };

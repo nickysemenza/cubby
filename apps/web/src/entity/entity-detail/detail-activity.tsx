@@ -9,7 +9,6 @@ import { formatInstant } from "~/lib/date-format";
 import { householdLocalDate } from "~/lib/household-date";
 import { formatCurrency } from "~/lib/number-format";
 import { useHydrated } from "~/ui/hooks/use-hydrated";
-import { VisibleContent } from "~/ui/hooks/visible-content";
 import {
   RecordHeading,
   RecordList,
@@ -80,21 +79,10 @@ function ActivityRecordRow({ event }: { event: DetailActivityEvent }) {
 /**
  * One newest-first timeline: the record's own change history with the dated
  * records from the entity's declared activity relations merged in by time.
+ * It reads as soon as it mounts; the machinery column supplies the Activity
+ * heading and `#activity` anchor.
  */
 export function DetailActivity({ entity, id }: { entity: Entity; id: string }) {
-  // The workspace band supplies the Activity heading and `#activity` anchor.
-  return (
-    <VisibleContent
-      fallback={
-        <RecordList aria-label="Activity" state={{ status: "pending" }} />
-      }
-    >
-      <DetailActivityContent entity={entity} id={id} />
-    </VisibleContent>
-  );
-}
-
-function DetailActivityContent({ entity, id }: { entity: Entity; id: string }) {
   const hydrated = useHydrated();
   const activity = useDetailActivity(
     { source: { entityKind: entity, entityId: id }, limit: 50 },
@@ -147,15 +135,13 @@ function DetailActivityContent({ entity, id }: { entity: Entity; id: string }) {
       </EntityDisplayImagesProvider>
     );
   // An entity without a change history lists its dated records by day.
-  return activity.isError || activity.isPending ? (
+  return activity.isError ? (
     <RecordList
       aria-label="Activity"
-      state={
-        activity.isError
-          ? { status: "error", error: activity.error, title: "activity" }
-          : { status: "pending" }
-      }
+      state={{ status: "error", error: activity.error, title: "activity" }}
     />
+  ) : activity.isPending ? (
+    <output className="text-xs text-muted-foreground">Loading activity…</output>
   ) : records.length === 0 ? (
     <RecordList aria-label="Activity" empty="No activity yet." />
   ) : (

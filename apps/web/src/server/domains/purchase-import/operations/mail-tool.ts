@@ -1252,13 +1252,25 @@ export async function settleMail(
         );
       const emailId = settledEmails[0]!.id;
       const now = new Date();
+      const judgment = assertNamedWait(
+        await withAwaitedOrder(tx, originalEmail, settledMailJudgment(input)),
+        input.namedWait,
+      );
+      const purchaserGroup =
+        judgment.kind === "unresolved" && judgment.question === "purchaser"
+          ? await (
+              await import("~/server/domains/purchase-import/repo/purchaser-evidence")
+            ).readPurchaserGroup(
+              databaseForTransaction(tx),
+              parseEntityId("email", emailId),
+              input.mail.rawChecksum,
+            )
+          : undefined;
       const mailOutcome = await mailOutcomeSnapshotFor({
         runId: outcomeRunId,
         checksum: input.mail.rawChecksum,
-        judgment: assertNamedWait(
-          await withAwaitedOrder(tx, originalEmail, settledMailJudgment(input)),
-          input.namedWait,
-        ),
+        judgment,
+        purchaserGroup,
         ruleRevision: input.ruleRevision,
         createdAt: now,
       });

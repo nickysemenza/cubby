@@ -1,5 +1,6 @@
 import { type Entity, entitySchema } from "@cubby/schemas/entity";
 import { kernelStageLabel } from "@cubby/schemas/field-envelope-presentation";
+import { GROUP_ANSWER_FIELD } from "@cubby/schemas/kernel/stage";
 import type { NeedsYouPage } from "@cubby/schemas/kernel/work";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -8,7 +9,7 @@ import { useState } from "react";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { entityLabel, entityPluralLabel } from "~/entity/entities";
 import {
-  RecordMachineryHeader,
+  RecordMachinery,
   useMachineryActions,
 } from "~/entity/machinery/record-machinery";
 import { Picker } from "~/entity/picker/picker";
@@ -72,11 +73,16 @@ function NeedsYouCluster({
   const actions = useMachineryActions({ entity, id: item.shortcode });
   const decision = useMutation(machinery.decide.mutationOptions());
   const [choice, setChoice] = useState("");
-  const offered = individual || item.actions.length <= 2 ? item.actions : [];
+  const groupActions = item.actions.filter(
+    (action) => action.field === GROUP_ANSWER_FIELD,
+  );
+  const offered =
+    individual || item.actions.length <= 2 ? item.actions : groupActions;
   // A Drift approval approves one exact proposal: never a whole cluster.
   const many =
     !individual &&
     item.cluster.count > 1 &&
+    !groupActions.length &&
     !offered.some((action) => action.field === "approval");
   const inline =
     !many &&
@@ -217,7 +223,6 @@ export function ClusterRecords({ cluster }: { cluster: string }) {
   const [offset, setOffset] = useState(0);
   const [selected, setSelected] = useState<NeedsYouItem[]>([]);
   const [choice, setChoice] = useState("");
-  const [remember, setRemember] = useState(false);
   const bulk = useMutation(machinery.decideCluster.mutationOptions());
   const read = useQuery(
     machinery.needsYou.queryOptions({ cluster, limit: PAGE_SIZE, offset }),
@@ -244,7 +249,6 @@ export function ClusterRecords({ cluster }: { cluster: string }) {
             onClick={() => {
               setSelected([]);
               setChoice("");
-              setRemember(false);
               setOffset(0);
             }}
           >
@@ -257,7 +261,8 @@ export function ClusterRecords({ cluster }: { cluster: string }) {
   const options =
     (chosen[0]?.actions.length ?? 0) <= 2
       ? (chosen[0]?.actions ?? []).filter(
-          (action) => action.field !== "approval",
+          (action) =>
+            action.field !== "approval" && action.field !== GROUP_ANSWER_FIELD,
         )
       : [];
   const action = choice === "" ? undefined : options[Number(choice)];
@@ -274,11 +279,6 @@ export function ClusterRecords({ cluster }: { cluster: string }) {
             candidate.label === action.label,
         ),
     );
-  const canRemember =
-    action &&
-    (action.channel === "assignment" || action.channel === "veto") &&
-    action.field !== "purchaser" &&
-    action.field !== "approval";
   return (
     <Stack gap="xs">
       {chosen.length ? (
@@ -305,19 +305,16 @@ export function ClusterRecords({ cluster }: { cluster: string }) {
                     actions: item.actions,
                   },
                 })),
-                remember: Boolean(canRemember && remember),
               },
               {
                 onSuccess: () => {
                   setSelected([]);
                   setChoice("");
-                  setRemember(false);
                   void read.refetch();
                 },
                 onError: () => {
                   setSelected([]);
                   setChoice("");
-                  setRemember(false);
                   void read.refetch();
                 },
               },
@@ -335,19 +332,12 @@ export function ClusterRecords({ cluster }: { cluster: string }) {
             value={choice}
             onValueChange={(value) => {
               setChoice(value ?? "");
-              setRemember(false);
             }}
             options={options.map((item, index) => ({
               value: String(index),
               label: item.label,
             }))}
           />
-          {canRemember ? (
-            <label className="inline-flex items-center gap-2 text-xs">
-              <Checkbox checked={remember} onCheckedChange={setRemember} />{" "}
-              Apply this answer to future matching records
-            </label>
-          ) : null}
           <Button
             type="submit"
             size="xs"
@@ -380,7 +370,12 @@ export function ClusterRecords({ cluster }: { cluster: string }) {
               cell: (item) => (
                 <Checkbox
                   aria-label={`Select ${item.shortcode}`}
-                  disabled={item.holdKind === "paid_spend"}
+                  disabled={
+                    item.holdKind === "paid_spend" ||
+                    item.actions.some(
+                      (action) => action.field === GROUP_ANSWER_FIELD,
+                    )
+                  }
                   checked={selected.some(
                     (row) => row.shortcode === item.shortcode,
                   )}
@@ -393,7 +388,6 @@ export function ClusterRecords({ cluster }: { cluster: string }) {
                           ),
                     );
                     setChoice("");
-                    setRemember(false);
                   }}
                 />
               ),
@@ -418,7 +412,9 @@ export function ClusterRecords({ cluster }: { cluster: string }) {
               cellClassName: "whitespace-normal",
               cell: (item) => (
                 <Disclosure summary="Inspect evidence and effects">
-                  <RecordMachineryHeader entity={entity} id={item.shortcode} />
+                  <div className="grid min-w-0 gap-2 text-xs">
+                    <RecordMachinery entity={entity} id={item.shortcode} />
+                  </div>
                 </Disclosure>
               ),
             },
@@ -452,7 +448,6 @@ export function ClusterRecords({ cluster }: { cluster: string }) {
             onClick={() => {
               setSelected([]);
               setChoice("");
-              setRemember(false);
               setOffset(Math.max(0, offset - PAGE_SIZE));
             }}
           >
@@ -465,7 +460,6 @@ export function ClusterRecords({ cluster }: { cluster: string }) {
             onClick={() => {
               setSelected([]);
               setChoice("");
-              setRemember(false);
               setOffset(offset + PAGE_SIZE);
             }}
           >

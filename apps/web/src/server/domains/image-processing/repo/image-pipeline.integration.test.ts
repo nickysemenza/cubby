@@ -1,5 +1,4 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
-import { imageIdentificationResult } from "@cubby/schemas/image-identification";
 import {
   imageProcessingJobKind,
   imageProcessingJobState,
@@ -9,15 +8,13 @@ import pg from "pg";
 import { withTestDb } from "tooling/test-setup";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import * as funding from "~/server/ai/funding";
 import { getDb } from "~/server/db/helpers/core";
-import { ask } from "~/server/db/kernel-schema";
+import { answer, ask } from "~/server/db/kernel-schema";
 import { aiAnalysis, imageProcessingJob } from "~/server/db/schema";
 import { imageProcessAsk } from "~/server/domains/image-processing/module";
+import { syntheticImageProviders } from "~/server/domains/image-processing/repo/image-pipeline.fixtures";
 import * as imageJobs from "~/server/domains/image-processing/repo/image-processing";
 import { createUploadedImageRecord } from "~/server/domains/image/repo/image";
-import * as descriptions from "~/server/domains/image/service/image-description.service";
-import * as identification from "~/server/domains/image/service/image-identification.service";
 import {
   resumeAutomaticAi,
   stopAutomaticAi,
@@ -30,7 +27,6 @@ import {
 } from "~/server/kernel/ask";
 import { claimAsks } from "~/server/kernel/claim";
 import { productionKernel } from "~/server/kernel/kernel";
-import { recordWorkflowSend } from "~/server/workflows/runs/execution";
 
 describe("work admitted by a verified image upload", () => {
   const ctx = withTestDb();
@@ -48,70 +44,6 @@ describe("work admitted by a verified image upload", () => {
     return parseEntityId("image", id);
   }
 
-  function syntheticProviders(creditUsable = true) {
-    const read = funding.readAiFundingStatus;
-    vi.spyOn(funding, "readAiFundingStatus").mockImplementation(
-      async (...args) => {
-        const status = await read(...args);
-        return {
-          ...status,
-          openaiCredit: {
-            ...status.openaiCredit,
-            availability: {
-              ...status.openaiCredit.availability,
-              usable: creditUsable,
-            },
-          },
-          credit: {
-            ...status.credit,
-            availability: { ...status.credit.availability, usable: false },
-          },
-          plan: {
-            ...status.plan,
-            availability: { ...status.plan.availability, usable: false },
-          },
-          paid: {
-            ...status.paid,
-            availability: { ...status.paid.availability, usable: true },
-          },
-        };
-      },
-    );
-    const identify = vi
-      .spyOn(identification, "identifyOriginalImage")
-      .mockImplementation(async () => {
-        await recordWorkflowSend();
-        return {
-          fingerprint: JSON.stringify({ sourceContentHash: hash }),
-          cached: false,
-          result: imageIdentificationResult.parse({
-            subject: "single_object",
-            category: null,
-            outcome: "no_candidates",
-            candidates: [],
-            considered: 0,
-            truncated: false,
-          }),
-        };
-      });
-    const describeImage = vi
-      .spyOn(descriptions, "describeOriginalImage")
-      .mockImplementation(async () => {
-        await recordWorkflowSend();
-        return {
-          result: {
-            description: "A synthetic object.",
-            claims: [],
-            cutoutEligibility: "eligible",
-          },
-          cached: false,
-          fingerprint: JSON.stringify({ sourceContentHash: hash }),
-          model: "gpt-6-luna",
-        };
-      });
-    return { identify, describeImage };
-  }
-
   async function drain() {
     const { registry } = await productionKernel();
     for (let i = 0; i < 15; i++)
@@ -125,7 +57,7 @@ describe("work admitted by a verified image upload", () => {
       .where(eq(imageProcessingJob.imageId, id));
 
   it("keeps a long automatic stop parked and settles all steps after resume without a device", async () => {
-    const ports = syntheticProviders();
+    const ports = syntheticImageProviders(hash);
     const id = await upload();
     const { registry } = await productionKernel();
     expect(await runQueuedAsks(ctx.db, registry, 1)).toBe(1);
@@ -168,11 +100,36 @@ describe("work admitted by a verified image upload", () => {
   });
 
   it("does not fall through to paid while identification still runs on its approved route", async () => {
-    const ports = syntheticProviders(false);
-    await upload();
+    const ports = syntheticImageProviders(hash, false);
+    const id = await upload();
+    const identify = (await jobs(id)).find(
+      (job) => job.kind === "identify_image",
+    );
+    if (!identify?.askId) throw new Error("Missing identification Ask");
+    const [queued] = await getDb(ctx.db)
+      .select()
+      .from(ask)
+      .where(eq(ask.id, identify.askId));
+    expect(queued).toMatchObject({
+      state: "queued",
+      attempts: 0,
+      maxAttempts: 4,
+    });
     await drain();
     expect(ports.identify).toHaveBeenCalledOnce();
     expect(ports.describeImage).not.toHaveBeenCalled();
+    expect(
+      (await jobs(id)).find((job) => job.id === identify.id),
+    ).toMatchObject({
+      state: "ready",
+      askId: identify.askId,
+    });
+    expect(
+      await getDb(ctx.db)
+        .select()
+        .from(answer)
+        .where(eq(answer.askId, identify.askId)),
+    ).toHaveLength(1);
     const [held] = await getDb(ctx.db)
       .select()
       .from(ask)
@@ -182,7 +139,7 @@ describe("work admitted by a verified image upload", () => {
   });
 
   it("reclaims a lapsed included send and retains one result", async () => {
-    syntheticProviders();
+    syntheticImageProviders(hash);
     const id = await upload();
     const { registry } = await productionKernel();
     const claims = await claimAsks(ctx.db, [imageProcessAsk], 2);
@@ -214,7 +171,7 @@ describe("work admitted by a verified image upload", () => {
   it.skipIf(process.env.CUBBY_IMAGE_THROUGHPUT !== "1")(
     "measures synthetic identification throughput and publication latency",
     async () => {
-      const ports = syntheticProviders();
+      const ports = syntheticImageProviders(hash);
       const operation = ports.identify.getMockImplementation();
       if (!operation) throw new Error("Missing synthetic provider");
       let sent = 0;

@@ -132,6 +132,24 @@
 }
 
 /*
+  A record chip in a cell rests flat (mark and name); its outline returns on
+  the hovered or focused row, where it reads as the link it is.
+*/
+@media (min-width: 48rem) {
+  :root:not([data-hosted-workspace]) {
+    [data-slot="table"] tr[data-cell-row] [data-entity-pill] {
+      border-color: transparent;
+      transition: border-color var(--brand-motion-fast);
+    }
+    [data-slot="table"]
+      tr[data-cell-row]:is(:hover, :focus-within, [data-row-focused])
+      [data-entity-pill] {
+      border-color: var(--border);
+    }
+  }
+}
+
+/*
   Pinned boundaries appear only while something scrolls beneath them, and the
   edge shadow is the scroller's cue that more columns sit that way. The pane sets
   these attributes from its own scroll position (`useScrollEdges`).
@@ -185,15 +203,19 @@
 [data-row-focused] > td:first-child {
   border-inline-start: 2px solid var(--ring);
 }
+/* Columns have no vertical rules: the resize guide shows on its header only. */
 .table-resize-handle::after {
   content: "";
   position: absolute;
   inset-block: 0;
   left: 50%;
   width: 1px;
-  background: var(--hairline-soft);
+  background: transparent;
   transition-property: background-color;
   transition-duration: var(--brand-motion-fast);
+}
+th:hover > .table-resize-handle::after {
+  background: var(--hairline-soft);
 }
 .table-resize-handle:hover::after,
 .table-resize-handle[data-dragging]::after {

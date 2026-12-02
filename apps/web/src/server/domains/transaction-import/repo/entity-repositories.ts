@@ -2,6 +2,7 @@ import type { ActorContext } from "@cubby/schemas/context";
 import { sourceTransactionRecordUpdateData } from "@cubby/schemas/entities/sourceTransactionRecord";
 import { sourceTransactionRecordRawOut as rawSourceTransactionRecordOut } from "@cubby/schemas/entity-contracts/sourceTransactionRecord";
 import type { ShortcodeFor } from "@cubby/schemas/identifiers";
+import { statementMerchantKey } from "@cubby/schemas/statement-answers";
 import { minorToMoney } from "@cubby/shared";
 import { getTableColumns, inArray, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -24,10 +25,7 @@ import {
   sourceObservationField,
   sourceObservationColumns,
 } from "~/server/domains/transaction-import/repo/source-observation-state";
-import {
-  merchantVendorInferences,
-  normalizeMerchant,
-} from "~/server/domains/vendor/repo/merchant-vendor-inference";
+import { merchantVendorInferences } from "~/server/domains/vendor/repo/merchant-vendor-inference";
 import {
   asActor,
   createEntityReader,
@@ -186,7 +184,7 @@ const sourceRead = {
             loaded.states.get(row.id)?.matchState === "unmatched" &&
             row.merchant
               ? rawSourceTransactionRecordOut.shape.vendorInference.parse(
-                  loaded.inferences.get(normalizeMerchant(row.merchant)) ?? {
+                  loaded.inferences.get(statementMerchantKey(row.merchant)) ?? {
                     status: "none",
                     candidates: [],
                   },
