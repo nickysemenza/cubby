@@ -4,8 +4,7 @@ import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { entityEmbedding, searchDocument } from "~/server/db/retained-tables";
-
-import { matchingSelectedVector } from "./vectorize-sync";
+import { matchingSelectedVector } from "~/server/generic/embedding/repo/vectorize-sync";
 
 /** A document revision owes one kernel pass; repeated admission reuses its Answer. */
 export async function markEmbeddingRefresh(
