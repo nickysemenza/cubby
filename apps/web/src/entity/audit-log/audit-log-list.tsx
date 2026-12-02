@@ -201,11 +201,7 @@ function RuleHistory({
     else byRule.set(rule, [entry]);
   }
   return (
-    <RecordList
-      variant="timeline"
-      aria-label="Changes by Cubby"
-      footer={footer}
-    >
+    <RecordList variant="timeline" aria-label="Activity" footer={footer}>
       {[...byRule].map(([rule, changes]) => (
         <Fragment key={rule}>
           <RecordHeading label={changeRuleLabel(rule)} />

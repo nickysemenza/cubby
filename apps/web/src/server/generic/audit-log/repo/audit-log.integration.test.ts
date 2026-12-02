@@ -11,6 +11,7 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import { withTransaction } from "~/server/db/helpers/core";
 import { insertAndReturn } from "~/server/db/helpers/crud";
 import { auditLog, product } from "~/server/db/schema";
+import { retainedMailFixture } from "~/server/domains/purchase-import/operations/order-import.fixtures";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
 import { listAuditLog } from "~/server/generic/audit-log/operations/audit-log.server";
@@ -97,6 +98,44 @@ describe("getAuditLog — channel + time window", () => {
     expect(entries).toHaveLength(2);
     const returnedTimes = entries.map((e) => e.createdAt.toISOString()).sort();
     expect(returnedTimes).toEqual([day1.toISOString(), day2.toISOString()]);
+  });
+
+  it("shows a paid mail retry receipt only to the mailbox owner", async () => {
+    const owner = await insertWithShortcode(ctx.db, "ledgerParty", {
+      kind: "member",
+      name: "Synthetic mailbox owner",
+      userId: ctx.actor.userId,
+    });
+    const other = await insertWithShortcode(ctx.db, "ledgerParty", {
+      kind: "member",
+      name: "Synthetic other member",
+    });
+    const mail = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: owner.id,
+      messageId: "synthetic-private-retry",
+      checksum: "a".repeat(64),
+    });
+    await insertAndReturn(ctx.db, auditLog, {
+      entityKind: "email",
+      entityId: mail.emailId,
+      action: "update",
+      channel: "system",
+      userId: ctx.actor.userId,
+      provenance: {
+        scope: { kind: "ask-retry", key: "synthetic-paid-quote" },
+        version: 0,
+        rule: "paid-retry-under-one-dollar",
+        inputs: ["synthetic-ask"],
+      },
+    });
+    const filter = { entityKind: "email", limit: 50 } as const;
+    expect(
+      (await listAuditLog(ctx.db, filter, owner.id)).entries,
+    ).toMatchObject([{ provenance: { rule: "paid-retry-under-one-dollar" } }]);
+    expect(await listAuditLog(ctx.db, filter, other.id)).toEqual({
+      entries: [],
+    });
+    expect(await listAuditLog(ctx.db, filter)).toEqual({ entries: [] });
   });
 
   it("omits rows whose subject is not an audit entity", async () => {

@@ -15,6 +15,7 @@ import {
 } from "@cubby/schemas/entity-manifest";
 import {
   type DeviceId,
+  type LedgerPartyId,
   type RunId,
   parseEntityRef,
   parseShortcodeFor,
@@ -39,6 +40,7 @@ import { oauthClient } from "~/server/db/auth.schema";
 import { EDGE_KEY_TARGET_ENTITY } from "~/server/db/entity-incoming-edges";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { unwrapDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { eqAny } from "~/server/db/helpers/query";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { auditLog } from "~/server/db/schema";
@@ -172,6 +174,8 @@ export async function getAuditLog(
      * on the browser/MCP audit input, whose subject is a single shortcode.
      */
     entityIds?: readonly string[];
+    /** Mail and owned Run receipts follow the source record's member. */
+    memberPartyId?: LedgerPartyId | null;
     channel?: AuditChannel | AuditChannel[];
     action?: AuditLogAction | AuditLogAction[];
     oauthClientId?: string;
@@ -189,7 +193,19 @@ export async function getAuditLog(
   const conditions: SQL[] = [
     inArray(auditLog.entityKind, auditEntitySchema.options),
     sql`(${auditLog.entityKind} <> ALL(${textArrayParam(paidRetryAuditSubjects)})
-      OR ${auditLog.provenance}->>'rule' = 'paid-retry-under-one-dollar')`,
+      OR (${auditLog.provenance}->>'rule' = 'paid-retry-under-one-dollar' AND (
+        ${auditLog.entityKind} = ${"imageJob"}
+        OR (${auditLog.entityKind} = ${"email"} AND EXISTS (
+          SELECT FROM "Email" mail WHERE mail.id = ${auditLog.entityId}
+            AND mail."ledgerPartyId" = ${params.memberPartyId ?? null}::uuid
+            AND ${notDeleted("mail")}
+        ))
+        OR (${auditLog.entityKind} = ${"run"} AND EXISTS (
+          SELECT FROM "Run" owner WHERE owner.id = ${auditLog.entityId}
+            AND (owner."ledgerPartyId" IS NULL OR owner."ledgerPartyId" = ${params.memberPartyId ?? null}::uuid)
+            AND ${notDeleted("owner")}
+        ))
+      )))`,
   ];
 
   if (params.entityKind) {
