@@ -187,7 +187,7 @@ export async function publishQualitySnapshots(
     ) SELECT "entityId" FROM written UNION ALL SELECT "entityId" FROM removed`,
     "objects",
   );
-  if (kind === "email" || kind === "product") {
+  if (kind === "email" || kind === "product" || kind === "expense") {
     const qualityKeys = ids.map((id) => `${kind}:${id}`);
     await publishDerivedWorkGaps(
       unwrapDb(db),

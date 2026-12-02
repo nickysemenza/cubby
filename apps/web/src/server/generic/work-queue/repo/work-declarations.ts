@@ -269,10 +269,11 @@ export const selectWorkGapCandidates = (
 /** Work admission starts from the quality publisher's indexed open scopes. */
 export const selectPublishedQualityWork = (
   db: Database,
-  entity: "email" | "product",
+  entity: "email" | "product" | "expense",
   source: Pick<WorkSource, "id" | "family" | "executor">,
   table: PgTable,
   columns: Omit<WorkCandidateColumns, "reason" | "reasonKeys">,
+  ctes?: WorkCandidates["ctes"],
 ): WorkCandidates => {
   const name = sql.identifier(getTableName(table));
   const checks = workQueueGapChecks(gapView(entity));
@@ -312,7 +313,7 @@ export const selectPublishedQualityWork = (
         sql`NOT EXISTS (SELECT 1 FROM "QualitySnapshot" q WHERE q."entityId" = ${name}.id AND q.kind = ${entity})`,
       ),
     );
-  return { query: projection, missingInputs };
+  return { query: projection, missingInputs, ctes };
 };
 
 export const recordScope = (

@@ -10,21 +10,35 @@ import {
   purchase,
   vendorAccount,
 } from "~/server/db/schema";
-import { acceptedOrderPurchasesSql } from "~/server/domains/purchase-import/repo/accepted-order-read";
+import {
+  acceptedOrderPurchasesSql,
+  acceptedOrdersBoundToSql,
+} from "~/server/domains/purchase-import/repo/accepted-order-read";
 import { workRunOwners } from "~/server/domains/run/repo/work-owners";
 import type { WorkCte } from "~/server/generic/work-queue/repo/work-source";
 
 /** Shared by Work sources that route accepted Purchase evidence. */
-export const workAcceptedOrderOwners = {
+const acceptedOrderOwners = (observations: SQL): WorkCte => ({
   name: "work_accepted_order_owners",
   sql: sql`SELECT jsonb_object_agg(owners."boundPurchaseId", owners.parties) AS by_purchase
     FROM (
       SELECT "boundPurchaseId", jsonb_agg(DISTINCT "ledgerPartyId") AS parties
-      FROM ${acceptedOrderPurchasesSql} accepted
+      FROM ${observations} accepted
       WHERE "boundPurchaseId" IS NOT NULL
       GROUP BY "boundPurchaseId"
     ) owners`,
-} satisfies WorkCte;
+});
+export const workAcceptedOrderOwners = acceptedOrderOwners(
+  acceptedOrderPurchasesSql,
+);
+
+/** Resolve accepted-order evidence only for the Purchases named by the Work cause. */
+export const workAcceptedOrderOwnersFor = (purchases: SQL) =>
+  acceptedOrderOwners(
+    acceptedOrdersBoundToSql(
+      (purchaseId) => sql`${purchaseId} IN (${purchases})`,
+    ),
+  );
 
 /** Original item evidence follows current source accounts; a payment does not establish access. */
 export const workPurchaseSourceOwners = (id: SQL): SQL => sql`ARRAY(

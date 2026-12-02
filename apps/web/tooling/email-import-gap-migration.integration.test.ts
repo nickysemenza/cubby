@@ -95,6 +95,19 @@ it("preserves research age and fences unfinished Email identity questions from o
         SELECT id, 'partial', 2, 'conversion-coverage-v1', now()
         FROM "Product" WHERE shortcode = 'PRD-GAP1';
     `);
+    await migrateDatabase(migrationDb, {
+      through: "20261202084736_publish_agent_work_gaps",
+    });
+    await client.query(`
+      UPDATE "ScopeState" s SET gaps = '[]', stage = 'done', "nextActor" = NULL, "firstGap" = NULL
+      FROM "Email" e WHERE e.shortcode = 'EML-GAP1' AND s."scopeKind" = 'emailState' AND s."scopeKey" = e.id::text;
+      INSERT INTO "Entity" (id, kind, shortcode) VALUES (gen_random_uuid(), 'expense', 'EXP-GAP1');
+      INSERT INTO "Expense" (id, shortcode, name, "costType")
+        SELECT id, shortcode, 'Synthetic Expense', 'materials' FROM "Entity" WHERE shortcode = 'EXP-GAP1';
+      INSERT INTO "QualitySnapshot" ("entityId", kind, "rulesVersion", checks, "computedAt")
+        SELECT id, 'expense', 1, '{"expense_product_resolution":"waived","expense_spending_category":"gap"}', '2026-09-02 03:04:05.006'
+        FROM "Expense" WHERE shortcode = 'EXP-GAP1';
+    `);
     await migrateDatabase(migrationDb);
     const { rows: published } = await client.query(`
       SELECT s."scopeKind" AS kind, gap->>'cohort' AS cause, gap->>'since' AS since
@@ -110,6 +123,11 @@ it("preserves research age and fences unfinished Email identity questions from o
       },
       { kind: "productConversion", cause: "ingredientsWithPartialCoverage" },
       { kind: "productConversion", cause: "productsWithIslandedMappings" },
+      {
+        kind: "quality",
+        cause: "expense_spending_category",
+        since: "2026-09-02T03:04:05.006Z",
+      },
       {
         kind: "quality",
         cause: "product_category",

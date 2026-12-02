@@ -31,10 +31,25 @@ const empty = {
   cursorAttempts: 0,
   passFailures: 0,
 };
+export const workInputPublishers = [
+  "quality.email",
+  "quality.expense",
+  "product.price",
+  "product.conversionCoverage",
+  "quality.product",
+] as const;
+
 const cursorSchema = snapshotProgress.omit({ running: true }).extend({
   afterId: z.uuid().nullable(),
   cursorAttempts: z.int().nonnegative(),
   passFailures: z.int().nonnegative(),
+  workInputCatchUp: z
+    .object({
+      publisher: z.enum(workInputPublishers),
+      afterId: z.uuid().nullable(),
+    })
+    .nullable()
+    .optional(),
 });
 export type SnapshotCursor = z.infer<typeof cursorSchema>;
 

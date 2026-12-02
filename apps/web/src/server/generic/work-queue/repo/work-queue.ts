@@ -551,6 +551,11 @@ function causeFilters(
         AND ${resolvedOwners} AND NOT EXISTS (
           SELECT FROM unnest(owners) owner WHERE owner IS DISTINCT FROM ${read.memberPartyId}::uuid)))`
       : undefined,
+    !read.memberOnly
+      ? sql`(source NOT IN (${"kernel-gap"}, ${"research:expense"}) OR shared OR NOT (${resolvedOwners})
+        OR ${read.memberPartyId}::uuid = ANY(owners)
+        OR EXISTS (SELECT FROM unnest(owners) owner WHERE owner IS DISTINCT FROM owners[1]))`
+      : undefined,
     owners?.length && input.ownerPresence === undefined
       ? sql`(shared OR exclusive_owner IS NULL OR exclusive_owner IN (
           SELECT member.id FROM members member WHERE member.shortcode = ANY(${textArrayParam(owners)})))`
@@ -653,9 +658,14 @@ const summaryCursor = jsonCursor(
 
 type CauseDescriptor = z.infer<typeof workCause>;
 type CauseCounts = z.infer<typeof causeStats>;
+// A single quality census can spend most of a warm slice checking publication.
+const separatelyCountedSources = new Set(["email:email", "research:product"]);
+
 // Order source families by the warm plans and the cost of their preparation.
 const summaryOrder = (source: WorkSource) => {
-  if (source.listCauses) return 6;
+  if (source.listCauses) return 8;
+  if (source.id === "email:email") return 7;
+  if (source.id === "research:product") return 6;
   if (source.id === "research:expense" || source.id === "research:purchase")
     return 5;
   if (
@@ -829,6 +839,12 @@ async function acceptCause(
     });
 }
 
+const summarySliceFull = (attempted: number, exclusive: boolean) =>
+  attempted > 0 &&
+  (attempted >= (exclusive ? 1 : 4) ||
+    (workStatementsLeft() ?? 6) < 1 ||
+    (remainingWorkReadMs() ?? Infinity) < causeWorkAllowance);
+
 const readFingerprint = (input: CauseInput, read: CauseRead) => {
   const { cursor: _cursor, limit: _limit, ...filter } = input;
   return createHash("sha256")
@@ -859,16 +875,13 @@ async function readCauseSummary(
   const incompleteSources: NonNullable<WorkCoverage["incompleteSources"]> = [];
   let continuation: { source: string; after?: string } | undefined;
   let attempted = 0;
+  let isolated = false;
   // One source at a time. A source's own preparation can use both strong
   // leases. Shared checkout, authority, and preparation count toward the cap.
   for (const source of ordered.slice(start)) {
     let after = source.id === cursor?.source ? cursor.after : undefined;
-    if (
-      attempted &&
-      (attempted >= 4 ||
-        (workStatementsLeft() ?? 6) < 1 ||
-        (remainingWorkReadMs() ?? Infinity) < causeWorkAllowance)
-    ) {
+    const exclusive = separatelyCountedSources.has(source.id);
+    if (summarySliceFull(attempted, isolated || exclusive)) {
       continuation = { source: source.id, after };
       break;
     }
@@ -887,12 +900,7 @@ async function readCauseSummary(
     }
     for (const descriptor of descriptors) {
       if (after && descriptor.key.localeCompare(after) <= 0) continue;
-      if (
-        attempted &&
-        (attempted >= 4 ||
-          (workStatementsLeft() ?? 6) < 1 ||
-          (remainingWorkReadMs() ?? Infinity) < causeWorkAllowance)
-      ) {
+      if (summarySliceFull(attempted, exclusive)) {
         continuation = { source: source.id, after };
         break;
       }
@@ -929,6 +937,7 @@ async function readCauseSummary(
           causes.push(partial);
       }
       attempted += 1;
+      isolated ||= exclusive;
       after = descriptor.key;
     }
     if (continuation) break;
@@ -1052,7 +1061,7 @@ async function hydrateCausePage(
   rows: z.output<typeof causePageItem>[],
   memberOnly: boolean,
 ) {
-  const items = rows.map((row) =>
+  let items = rows.map((row) =>
     workQueueOutSchema.shape.items.element.parse({
       ...row,
       gaps: source.reasons.flatMap((reason) =>
@@ -1068,6 +1077,31 @@ async function hydrateCausePage(
       ),
     }),
   );
+  if (!memberOnly && source.id === "research:expense") {
+    const { liveFailingChecks } =
+      await import("~/server/generic/data-quality/repo/stored");
+    const live = await liveFailingChecks(
+      db,
+      items.flatMap((row) =>
+        row.id ? [{ entity: "expense", shortcode: row.id }] : [],
+      ),
+    );
+    items = items.flatMap((row) => {
+      const failing = row.id ? live.get(row.id) : undefined;
+      if (!failing) return [row];
+      const gaps = row.gaps.filter((gap) => failing.has(gap.check));
+      return gaps.length
+        ? [
+            {
+              ...row,
+              gaps,
+              reasonKeys: gaps.map((gap) => gap.check),
+              reason: gaps.map((gap) => gap.message).join(" "),
+            },
+          ]
+        : [];
+    });
+  }
   if (!memberOnly) await attachDisplayImages(db, items);
   return items;
 }
@@ -1101,22 +1135,6 @@ export async function readWorkCausesWith(
   if (input.cause) {
     const [matched] = matching;
     if (!matched) return { ...emptyCauseRead(), reasons };
-    if (read.recordsOnly && matched.id === "research:expense")
-      return {
-        ...emptyCauseRead(),
-        reasons,
-        partialReason: "time_budget",
-        coverage: {
-          incompleteSources: [
-            {
-              source: input.cause,
-              label: "Expense research",
-              count: null,
-              message: "Expense research pages exceed the Work read budget.",
-            },
-          ],
-        },
-      };
     const source = await prepareCause(db, matched, scope);
     if (!source) return { ...emptyCauseRead(), reasons };
     const page = await selectCausePage(db, source, filters, input, read);

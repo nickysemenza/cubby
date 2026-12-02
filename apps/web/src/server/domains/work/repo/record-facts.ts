@@ -1,4 +1,4 @@
-import type { Entity } from "@cubby/schemas/entity";
+import { entitySchema, type Entity } from "@cubby/schemas/entity";
 import { gapWorkClass } from "@cubby/schemas/kernel/stage";
 import { workExecutor } from "@cubby/schemas/work-queue";
 import { sql, type SQL } from "drizzle-orm";
@@ -15,10 +15,11 @@ import {
   run,
 } from "~/server/db/schema";
 import { financialTransactionWorkFacts } from "~/server/domains/financial-transaction/repo/work-facts";
-import { workAcceptedOrderOwners } from "~/server/domains/purchase/repo/work-owners";
+import { workAcceptedOrderOwnersFor } from "~/server/domains/purchase/repo/work-owners";
 import { workRecordAuthority } from "~/server/domains/work/repo/record-owners";
 import {
   selectWorkCandidates,
+  type WorkCte,
   type WorkScope,
   type WorkSource,
 } from "~/server/generic/work-queue/repo/work-source";
@@ -115,8 +116,24 @@ export const kernelGapWorkSource = (
     const workClass = sql`kernel_gap.gap->>'workClass'`;
     const gapIsWaiting = sql`(${workClass}) = ${gapWorkClass.enum.evidence_wait}`;
     const facts = workRecordFacts(entity, id);
+    const kernelRecords: WorkCte = {
+      name: "kernel_work_records",
+      sql: records,
+    };
+    const { owners, shared } = workRecordAuthority(entity, id);
+    const acceptedOwners = workAcceptedOrderOwnersFor(sql`
+      SELECT k.id FROM kernel_work_records k WHERE k.entity = ${entitySchema.enum.purchase}
+      UNION ALL
+      SELECT e."purchaseId" FROM kernel_work_records k
+      JOIN "Expense" e ON e.id = k.id AND ${notDeleted("e")}
+      WHERE k.entity = ${entitySchema.enum.expense}
+      UNION ALL
+      SELECT a."entityId" FROM kernel_work_records k
+      JOIN "EntityAttachment" a ON a."imageId" = k.id AND ${notDeleted("a")}
+      WHERE k.entity = ${entitySchema.enum.image} AND a."entityKind" = ${entitySchema.enum.purchase}
+    `);
     return {
-      ctes: [workAcceptedOrderOwners],
+      ctes: [kernelRecords, acceptedOwners],
       query: selectWorkCandidates(
         db,
         { id: "kernel-gap", family: "reconciliation", executor: "dynamic" },
@@ -128,7 +145,8 @@ export const kernelGapWorkSource = (
           reason: sql`kernel_gap."firstGap"`,
           reasonKeys: sql`ARRAY[CASE WHEN ${gapIsWaiting} THEN ${waiting} ELSE ${agent} END]`,
           executor: sql`CASE WHEN ${gapIsWaiting} THEN ${workExecutor.enum.external} ELSE ${workExecutor.enum.agent} END`,
-          ...workRecordAuthority(entity, id),
+          owners: sql`authority.owners`,
+          shared,
           ...facts,
           date: sql`coalesce(${facts.date}, ${householdDaySql(sql`kernel_gap.since::timestamp`)})`,
           cause: sql`jsonb_build_object(
@@ -136,8 +154,10 @@ export const kernelGapWorkSource = (
           'workClass', ${workClass}, 'holdKind', NULL, 'since', kernel_gap.since
         )`,
         },
-      ).from(sql`(${records}) kernel_gap`)
-        .where(sql`NOT (kernel_gap."scopeKind" = 'emailState'
+      ).from(sql`kernel_work_records kernel_gap`).crossJoinLateral(sql`(
+          SELECT CASE WHEN ${shared} THEN ARRAY[]::uuid[] ELSE ${owners} END AS owners
+          OFFSET 0
+        ) authority`).where(sql`NOT (kernel_gap."scopeKind" = 'emailState'
           AND kernel_gap.gap->>'cohort' IS NOT DISTINCT FROM 'email:import-gap')`),
     };
   },
