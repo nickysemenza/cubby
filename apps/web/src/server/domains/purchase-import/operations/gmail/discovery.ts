@@ -369,6 +369,8 @@ export type DiscoveryPorts = {
   triage?: MailTriage;
   relevance?: MailRelevance;
   research?: typeof startMailImport;
+  /** The Pass claim's signal: a lapsed page stops its Gmail reads. */
+  signal?: AbortSignal;
 };
 const attemptIs = (attempt: number) => {
   const execution = currentRunExecution();
@@ -613,7 +615,10 @@ export async function listMailDiscovery(
   try {
     const provider = await (
       ports.providerForUser ??
-      ((id) => gmailProviderForUser(db, id, claimed.input.mailboxId))
+      ((id) =>
+        gmailProviderForUser(db, id, claimed.input.mailboxId, {
+          signal: ports.signal,
+        }))
     )(claimed.row.actorUserId);
     let { coverage } = await loadGmailCursor(db, {
       ledgerPartyId: claimed.ledgerPartyId,
@@ -727,7 +732,10 @@ export async function saveMailDiscoveryBatch(
   try {
     const provider = await (
       ports.providerForUser ??
-      ((id) => gmailProviderForUser(db, id, claimed.input.mailboxId))
+      ((id) =>
+        gmailProviderForUser(db, id, claimed.input.mailboxId, {
+          signal: ports.signal,
+        }))
     )(claimed.row.actorUserId);
     const removed = new Map(
       (page?.events ?? [])

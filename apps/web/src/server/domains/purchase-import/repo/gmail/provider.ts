@@ -44,7 +44,7 @@ export async function gmailProviderForUser(
   db: Database,
   userId: UserId | string,
   expectedMailboxId?: string,
-  options: { readOnly?: boolean } = {},
+  options: { readOnly?: boolean; signal?: AbortSignal } = {},
 ): Promise<GmailProvider> {
   const worker = getGmailOAuthCredentials();
   const clientId = worker?.clientId ?? env.GOOGLE_CLIENT_ID;
@@ -56,6 +56,7 @@ export async function gmailProviderForUser(
     clientId,
     clientSecret,
     readOnly: options.readOnly,
+    signal: options.signal,
     ...localGmailEndpoints(),
   })(userId);
   const identity = { userId, mailboxId: expectedMailboxId };

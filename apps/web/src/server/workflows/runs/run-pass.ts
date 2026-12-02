@@ -16,6 +16,7 @@ import {
   mailboxDiscoveryProgress,
 } from "@cubby/schemas/mailbox-research";
 import { RUN_ASK_OUTCOME_WAIT, RUN_KINDS } from "@cubby/schemas/run-fields";
+import { renewEvery } from "@cubby/shared/retry";
 import { and, eq, sql } from "drizzle-orm";
 
 import { findErrorCause } from "~/lib/error-diagnostics";
@@ -58,7 +59,7 @@ import {
   WorkSupersededError,
 } from "~/server/kernel/work-errors";
 
-import { renewRunClaim, runCoordinatorPage } from "./coordinator-page";
+import { runCoordinatorPage } from "./coordinator-page";
 import { withWorkflowExecution } from "./execution";
 import {
   announceMailDiscoveryVacancy,
@@ -230,7 +231,9 @@ async function advance(
   if (cursor.purpose === "mail_discovery") {
     const page = await (
       await import("~/server/domains/purchase-import/operations/gmail/discovery")
-    ).advanceMailDiscoveryPage(db, params, cursor.page ?? null);
+    ).advanceMailDiscoveryPage(db, params, cursor.page ?? null, {
+      signal: claim.signal,
+    });
     return {
       cursor: { ...cursor, ...(page.cursor ? { page: page.cursor } : {}) },
       done: page.done,
@@ -396,7 +399,7 @@ export const runExecutePass = definePass({
     }
     const cursor = runPassCursor.parse(raw);
     const runId = runEntityId.parse(cursor.runId);
-    const stopRenewing = renewRunClaim(claim);
+    const stopRenewing = renewEvery(30_000, () => claim.renew());
     const handoff = (result: PassResult) => {
       if (
         cursor.purpose === "sweep" &&
@@ -481,7 +484,7 @@ export const runExecutePass = definePass({
       await reconcileIfLastAttempt(db, runId, failure.kind);
       throw error;
     } finally {
-      stopRenewing();
+      await stopRenewing();
     }
   },
 });

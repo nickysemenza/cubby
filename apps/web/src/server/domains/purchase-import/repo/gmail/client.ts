@@ -18,6 +18,15 @@ import {
 
 const MAX_GMAIL_RESPONSE_BYTES = 36 * 1024 * 1024;
 const DEFAULT_BASE_URL = "https://gmail.googleapis.com/gmail/v1";
+// Covers one request and its body, up to the response cap; a hung call fails
+// here instead of holding sync until the invocation limit.
+const GMAIL_REQUEST_TIMEOUT_MS = 60_000;
+
+/** One Gmail or token request's signal: its timeout, and the caller's when given. */
+export const gmailRequestSignal = (signal?: AbortSignal): AbortSignal => {
+  const timeout = AbortSignal.timeout(GMAIL_REQUEST_TIMEOUT_MS);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+};
 
 export type GmailFetcher = (
   input: RequestInfo | URL,
@@ -29,6 +38,8 @@ export type GmailApiClientOptions = {
   baseUrl?: string;
   fetcher?: GmailFetcher;
   sleep?: (ms: number) => Promise<void>;
+  /** Aborts every request, such as once the caller's claim lapses. */
+  signal?: AbortSignal;
 };
 
 const gmailErrorBody = z
@@ -90,6 +101,7 @@ export const createGmailApiClient = ({
   baseUrl = DEFAULT_BASE_URL,
   fetcher = fetch,
   sleep = defaultSleep,
+  signal,
 }: GmailApiClientOptions): GmailProvider => {
   if (!accessToken.trim()) throw new Error("Gmail access token is required");
 
@@ -107,6 +119,7 @@ export const createGmailApiClient = ({
             accept: "application/json",
             authorization: `Bearer ${accessToken}`,
           },
+          signal: gmailRequestSignal(signal),
         });
         return previous;
       },

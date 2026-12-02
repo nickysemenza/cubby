@@ -44,7 +44,10 @@ import {
 import { readEmailMailKeys } from "~/server/domains/purchase-import/repo/mail-rule-evidence";
 import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/server/domains/purchase-import/repo/mail-source-identity";
 import { AskAbandonedError, AskRejectedError } from "~/server/kernel/api";
-import { WorkDeferredError } from "~/server/kernel/work-errors";
+import {
+  WorkDeferredError,
+  WorkSupersededError,
+} from "~/server/kernel/work-errors";
 
 import {
   deferClassificationRefresh,
@@ -471,7 +474,8 @@ async function fetchObservedMessage(
   } catch (error) {
     if (
       isGmailAuthorizationFailure(error) ||
-      error instanceof WorkDeferredError
+      error instanceof WorkDeferredError ||
+      error instanceof WorkSupersededError
     )
       throw error;
     // A first 404 must mint its diagnostic owner inside fenced publication.

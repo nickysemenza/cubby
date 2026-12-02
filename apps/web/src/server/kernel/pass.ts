@@ -265,7 +265,7 @@ function passClaim(db: Database, claimed: ClaimedPass, mode: WriteMode): Claim {
         target,
         claimed.token,
       );
-      if (!held) controller.abort();
+      if (!held) controller.abort(new ClaimLapsedError());
       return held;
     },
     fence: (tx) => fenceClaim(repositoryQueries(tx), target, claimed.token),

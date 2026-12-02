@@ -6,7 +6,11 @@ import {
   type GmailProvider,
 } from "~/server/domains/purchase-import/repo/gmail/types";
 
-import { createGmailApiClient, type GmailFetcher } from "./client";
+import {
+  createGmailApiClient,
+  gmailRequestSignal,
+  type GmailFetcher,
+} from "./client";
 
 const GOOGLE_TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token";
 const DEFAULT_REFRESH_SKEW_MS = 60_000;
@@ -149,6 +153,7 @@ export const createGmailAccessTokenResolver = (
         grant_type: "refresh_token",
         refresh_token: account.refreshToken,
       }).toString(),
+      signal: gmailRequestSignal(),
     });
     const body = await parseRefreshResponse(response);
     if (!isUsableToken(body.access_token)) {
@@ -173,6 +178,7 @@ export const createGmailAccessTokenResolver = (
 
 export type GmailProviderFactoryOptions = GmailTokenResolverOptions & {
   gmailBaseUrl?: string;
+  signal?: AbortSignal;
 };
 
 export const createGmailProviderFactory = (
@@ -184,5 +190,6 @@ export const createGmailProviderFactory = (
       accessToken: (await resolveAccessToken(userId)).accessToken,
       baseUrl: options.gmailBaseUrl,
       fetcher: options.fetcher,
+      signal: options.signal,
     });
 };

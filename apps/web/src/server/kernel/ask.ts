@@ -20,6 +20,7 @@ import {
   MACHINERY_RESPONSE_BYTES,
 } from "@cubby/schemas/kernel/machinery";
 import type { DecisionActorKind } from "@cubby/schemas/kernel/stage";
+import { renewEvery } from "@cubby/shared/retry";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
@@ -900,18 +901,13 @@ async function executeClaimedCalls(
         return;
       }
       const controller = new AbortController();
-      const heartbeat = setInterval(() => {
-        void Promise.all([
+      const stopRenewing = renewEvery(RENEW_EVERY_MS, async () => {
+        const [held, cached] = await Promise.all([
           renewClaim(q, { table: "Ask", id: ask.id }, ask.token),
           askResponseClaims.renew(ask.inputHash, cacheToken),
-        ])
-          .then(([held, cached]) => {
-            if (!held || !cached) controller.abort();
-          })
-          .catch(() => {
-            // SILENT: a failed renewal lets the claim lapse; expiry settles it.
-          });
-      }, RENEW_EVERY_MS);
+        ]);
+        if (!held || !cached) controller.abort();
+      });
       const outcome = await runProduce(() =>
         kind.produce!(entry.input, {
           db,
@@ -938,7 +934,7 @@ async function executeClaimedCalls(
               : outcome.value.costMicros,
         };
       } catch (error) {
-        clearInterval(heartbeat);
+        await stopRenewing();
         await askResponseClaims
           .release(ask.inputHash, cacheToken)
           // SILENT: an unreleased cache claim lapses on its own lease.
@@ -1020,7 +1016,7 @@ async function executeClaimedCalls(
           uncertain: !cached,
         };
       } finally {
-        clearInterval(heartbeat);
+        await stopRenewing();
       }
     }),
   );

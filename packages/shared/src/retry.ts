@@ -129,3 +129,32 @@ export async function pollUntil<T>(
   }
   throw new Error(`Timed out waiting for ${label}`, { cause: failure });
 }
+
+/**
+ * Call `renew` every `everyMs` until the returned stop is awaited. A tick
+ * while a renewal is in flight is skipped, so renewals never overlap, and
+ * stopping waits for the one in flight.
+ */
+export function renewEvery(
+  everyMs: number,
+  renew: () => Promise<boolean | void>,
+): () => Promise<void> {
+  let inFlight: Promise<void> | undefined;
+  const timer = setInterval(() => {
+    inFlight ??= renew()
+      .then(
+        () => undefined,
+        () => {
+          // SILENT: a failed renewal lets the lease lapse; its owner's fence
+          // or expiry settles the work.
+        },
+      )
+      .finally(() => {
+        inFlight = undefined;
+      });
+  }, everyMs);
+  return async () => {
+    clearInterval(timer);
+    await inFlight;
+  };
+}
