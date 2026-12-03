@@ -15,6 +15,7 @@ import { sql } from "drizzle-orm";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import type { RepositoryQueryClient } from "~/server/db/repository-access.boundary";
 import { isResearchWaitReason } from "~/server/generic/data-quality/repo/exception-reasons";
+import { RESEARCH_EVIDENCE_ACTOR } from "~/server/kernel/work-publication";
 
 type WorkQualityKind = (typeof workQueueGapViews)[number]["entity"];
 
@@ -28,8 +29,8 @@ export const qualityWorkGaps = (
     .filter(({ reason }) => isResearchWaitReason(reason))
     .map(({ check, reason }) => ({
       kind: "evidence",
-      input: `${dataExceptionReasonLabel[reason]}. Waiting for new evidence on this record. ${dataCheckMessage[check]}`,
-      actor: "source:record evidence",
+      input: `${dataExceptionReasonLabel[reason]}. Reopens on new evidence for this record. ${dataCheckMessage[check]}`,
+      actor: RESEARCH_EVIDENCE_ACTOR,
       workClass: "evidence_wait",
       since: null,
       until: null,

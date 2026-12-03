@@ -9,6 +9,7 @@ import {
   type BackgroundWork,
 } from "@cubby/schemas/kernel/background-work";
 import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
+import { gapWorkClass } from "@cubby/schemas/kernel/stage";
 import { MAIL_DISCOVERY_ADMISSION_WAIT } from "@cubby/schemas/mailbox-research";
 import { RUN_ASK_OUTCOME_WAIT } from "@cubby/schemas/run-fields";
 import { getTableColumns, getTableName, sql } from "drizzle-orm";
@@ -47,7 +48,14 @@ import { evidenceVisibleTo } from "~/server/kernel/define";
 import { productionKernel } from "~/server/kernel/kernel";
 import { passEligibleAt, passFreeAt } from "~/server/kernel/pass-timing";
 import { isoText } from "~/server/kernel/sql-time";
+import { RESEARCH_EVIDENCE_ACTOR } from "~/server/kernel/work-publication";
 import { jsonCursor } from "~/server/lib/json-cursor";
+
+const researchEvidence = {
+  actor: RESEARCH_EVIDENCE_ACTOR,
+  workClass: gapWorkClass.enum.evidence_wait,
+};
+const RESEARCH_WAIT_LABEL = "Research evidence";
 
 const groupCursor = jsonCursor(
   z.object({ group: z.string(), after: z.string() }),
@@ -162,6 +170,7 @@ export async function readBackgroundWork(
   ];
   // A targeted control lookup resolves the same visibility rules for just its candidate.
   const itemId = input.itemId;
+  const researchKey = sql`s."scopeKey" || ':' || md5(gap->>'input')`;
   const recovering = sql`"waitCause" IN ('late_answer_check', 'late_answer_cache')`;
   const waitingOnRun = sql`"waitCause" IN ('run_paused', 'run_mail_capacity', 'run_mail_cursor', 'run_mail_outcome', 'run_mail_database_retry')`;
   const visibleEligibility = sql`(${recovering} OR ${waitingOnRun}
@@ -231,11 +240,25 @@ export async function readBackgroundWork(
           )))
         ${itemId ? sql`AND md5('scope:bankEvent:' || s."scopeKey")=${itemId}` : sql``}
       ORDER BY s."scopeKey", (s."scopeKind" = ${STATEMENT_HISTORY_FAILURE_SCOPE}) DESC
+    ), research_waits AS MATERIALIZED (
+      SELECT DISTINCT s."scopeKey", ${researchKey} AS key, gap->>'input' AS reason,
+        coalesce((gap->>'since')::timestamptz AT TIME ZONE 'UTC', s."reconciledAt") AS at
+      FROM "ScopeState" s
+      JOIN "Entity" live ON live.id = CASE WHEN pg_input_is_valid(split_part(s."scopeKey", ':', 2), ${"uuid"})
+        THEN split_part(s."scopeKey", ':', 2)::uuid END
+        AND s."scopeKey" = live.kind || ':' || live.id::text
+        AND live.kind IN (${"product"}, ${"vendor"}) AND ${notDeleted("live")} AND live."mergedIntoId" IS NULL
+      CROSS JOIN LATERAL jsonb_array_elements(s.gaps) stored(gap)
+      WHERE s."scopeKind" = ${"quality"} AND s.rules = 'derived-work' AND s."mergedIntoKey" IS NULL
+        AND s.gaps @> ${JSON.stringify([researchEvidence])}::jsonb
+        AND gap @> ${JSON.stringify(researchEvidence)}::jsonb
+        ${itemId ? sql`AND md5('scope:quality:' || ${researchKey})=${itemId}` : sql``}
     ), candidate_scopes AS MATERIALIZED (
       SELECT name AS "scopeKind", key AS "scopeKey" FROM kernel_work WHERE type = ${"scope"}
       UNION SELECT "scopeKind", "scopeKey" FROM candidate_ask_links
       UNION SELECT "scopeKind", "scopeKey" FROM pass_targets
       UNION SELECT 'bankEvent',id::text FROM history_rows
+      UNION SELECT 'quality',"scopeKey" FROM research_waits
     ), candidate_evidence AS MATERIALIZED (
       SELECT DISTINCT input->${"fact"}::text->>${"kind"}::text AS kind, input->${"fact"}::text->>${"id"}::text AS id
       FROM candidate_scopes c JOIN LATERAL (
@@ -362,6 +385,10 @@ export async function readBackgroundWork(
         NULL,NULL,h.reason,0,1,
         false,NULL,'bankEvent',h.id,h.at,true,false,false,false,false FROM history_rows h
       UNION ALL
+      SELECT ${"scope"}::text,${"quality"}::text,w.key,${RESEARCH_WAIT_LABEL},NULL,
+        NULL,NULL,w.reason,0,1,
+        false,NULL,'quality',w."scopeKey",w.at,false,false,false,false,false FROM research_waits w
+      UNION ALL
       SELECT ${"pass"}::text::text, p.name, p.key,
         CASE WHEN p.name='fields.reconcile' AND target."scopeKey" LIKE 'run:%' THEN 'Run summary'
           WHEN p.name='fields.reconcile' AND target."scopeKey" LIKE 'location:%' THEN 'Location description'
@@ -442,7 +469,7 @@ export async function readBackgroundWork(
           WHEN uncertain THEN coalesce("waitCause", 'Retry state is being published')
           WHEN settling THEN 'Waiting for an answer or claim recovery'
           WHEN kind = ${"finding"}::text THEN 'Attempt limit reached · ' || "waitCause"
-          WHEN label = 'Accepted bank history' THEN "waitCause"
+          WHEN label IN ('Accepted bank history', ${RESEARCH_WAIT_LABEL}) THEN "waitCause"
           WHEN attempts>=maximum THEN 'Attempt limit reached'
           WHEN "waitCause" = ${kernelWaitCause.enum.stopped} THEN 'Automatic AI work is stopped'
           WHEN kind=${"run"}::text THEN "waitCause"

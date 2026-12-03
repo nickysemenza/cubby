@@ -1,3 +1,4 @@
+import { dataExceptionReasonLabel } from "@cubby/schemas/data-quality";
 import { entitySummary } from "@cubby/schemas/entity-summary";
 import { productFiltersSchema } from "@cubby/schemas/product";
 import { workQueueInput } from "@cubby/schemas/work-queue";
@@ -19,8 +20,11 @@ import {
   attachProductComponents,
   detachProductComponents,
 } from "~/server/domains/product/repo/product-components";
+import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";
+import { readRecordGaps } from "~/server/domains/work/service/record-gaps";
 import { readRecordWorkQueue } from "~/server/domains/work/service/work-queue-read";
 import { compileProblemFilters } from "~/server/generic/problems/repo/problem-filter-semantics";
+import { listWorkCauseKeys } from "~/server/kernel/api";
 import { drainStoredDerived } from "~/server/testing/background-queue";
 import {
   createImageFixture,
@@ -178,6 +182,51 @@ describe("stored Product quality", () => {
       ctx.db,
       { ...outcome, checkedAt: await checkedAt() },
       ctx.actor,
+    );
+    expect(await listWorkCauseKeys(ctx.db, null)).toContainEqual({
+      reconciler: "quality",
+      gapKind: "evidence",
+    });
+    const wait = "Reopens on new evidence for this record.";
+    const researchGaps = {
+      entity: ["product"],
+      order: "oldest",
+      limit: 10,
+    } as const;
+    const work = await readRecordGaps(ctx.db, null, {
+      ...researchGaps,
+      workClass: "evidence_wait",
+      cause: "kernel-gap/quality/evidence/evidence_wait",
+    });
+    expect(work.items).toMatchObject([
+      { shortcode: item.id, reason: expect.stringContaining(wait) },
+    ]);
+    expect(work.items[0]?.reason).toContain(
+      dataExceptionReasonLabel[outcome.reason],
+    );
+    expect(
+      (
+        await readRecordGaps(ctx.db, null, {
+          ...researchGaps,
+          cause: "kernel-gap/quality/evidence/agent_work",
+        })
+      ).items,
+    ).toEqual([]);
+    const backlog = await readBackgroundWork(ctx.db, ctx.actor, {
+      summary: true,
+    });
+    expect(backlog.groups).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          label: "Research evidence",
+          state: "waiting",
+          reason: expect.stringContaining(wait),
+          count: 1,
+          nextEligibleAt: null,
+          canRunNowCount: 0,
+          actor: null,
+        }),
+      ]),
     );
     const offersCategory = async () =>
       (
