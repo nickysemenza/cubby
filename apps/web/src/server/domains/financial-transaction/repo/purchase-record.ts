@@ -1,7 +1,7 @@
 import { restorePurchaseValues } from "~/server/domains/financial-transaction/repo/purchase-event-records";
 import { recordSubject, type ColumnRef, type Pure } from "~/server/kernel/api";
 
-function decidedValues(
+export function purchaseValuesWithDecisions(
   c: Pure,
   target: ColumnRef,
   id: string,
@@ -39,8 +39,6 @@ function decidedValues(
     if (typeof reference === "string")
       desired[field] = c.reference(entity, reference);
   }
-  if ("productId" in desired && !desired.productId)
-    desired.productQuantity = null;
   return desired;
 }
 
@@ -53,7 +51,15 @@ export function recordPurchaseValue(
   authored = false,
 ) {
   const identity = c.identity(target, naturalKey);
-  const desired = decidedValues(c, target, identity.id, values, provenance);
+  const desired = purchaseValuesWithDecisions(
+    c,
+    target,
+    identity.id,
+    values,
+    provenance,
+  );
+  if ("productId" in desired && !desired.productId)
+    desired.productQuantity = null;
   return c.record(target, naturalKey, desired, { provenance, authored });
 }
 
@@ -66,7 +72,15 @@ export function retainPurchaseValue(
   const identity = c.identity(target, naturalKey);
   if (c.existing(target).includes(naturalKey)) {
     const provenance: Record<string, string> = {};
-    const values = decidedValues(c, target, identity.id, {}, provenance);
+    const values = purchaseValuesWithDecisions(
+      c,
+      target,
+      identity.id,
+      {},
+      provenance,
+    );
+    if ("productId" in values && !values.productId)
+      values.productQuantity = null;
     if (Object.keys(values).length)
       c.patch(target, identity.id, values, { provenance });
   }

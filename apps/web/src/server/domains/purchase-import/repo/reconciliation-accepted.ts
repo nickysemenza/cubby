@@ -51,6 +51,7 @@ import {
 import {
   isLiveSourceOrder,
   readImportSourceClaimFamily,
+  readOwnedSourceOrder,
   readSourceFamilyOrder,
 } from "~/server/domains/purchase-import/repo/source-claim-family";
 import { unpricedForeignExpenseSql } from "~/server/domains/purchase-import/repo/writer-policy";
@@ -116,22 +117,7 @@ async function acceptedObservation(
     typeof importSourceClaim.$inferSelect,
     "kind" | "externalKey"
   > | null = null;
-  const [alias] = await q
-    .select({ association: importSourceOrder, claim: importSourceClaim })
-    .from(importSourceOrder)
-    .innerJoin(
-      importSourceClaim,
-      eq(importSourceClaim.id, importSourceOrder.sourceClaimId),
-    )
-    .innerJoin(
-      ledgerParty,
-      and(
-        eq(ledgerParty.id, importSourceClaim.ledgerPartyId),
-        eq(ledgerParty.userId, actor.userId),
-        notDeleted(ledgerParty),
-      ),
-    )
-    .where(eq(importSourceOrder.id, id));
+  const alias = await readOwnedSourceOrder(q, id, actor.userId);
   if (alias) {
     if (!isLiveSourceOrder(alias.association))
       throw new Error(

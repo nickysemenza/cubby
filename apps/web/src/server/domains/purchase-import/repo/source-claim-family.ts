@@ -1,3 +1,4 @@
+import type { UserId } from "@cubby/schemas/identifiers";
 import { and, asc, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
@@ -9,6 +10,7 @@ import {
 import {
   importSourceClaim,
   importSourceOrder,
+  ledgerParty,
   entityIdentity,
   purchase,
 } from "~/server/db/retained-tables";
@@ -41,6 +43,30 @@ function assertWritableIdentity(input: FamilyIdentity) {
     throw new Error(
       "Historical Gmail per-order keys are read-only; verify the canonical original source identity.",
     );
+}
+
+export async function readOwnedSourceOrder(
+  db: Reader,
+  sourceOrderId: string,
+  userId: UserId,
+) {
+  const [row] = await db
+    .select({ association: importSourceOrder, claim: importSourceClaim })
+    .from(importSourceOrder)
+    .innerJoin(
+      importSourceClaim,
+      eq(importSourceClaim.id, importSourceOrder.sourceClaimId),
+    )
+    .innerJoin(
+      ledgerParty,
+      and(
+        eq(ledgerParty.id, importSourceClaim.ledgerPartyId),
+        eq(ledgerParty.userId, userId),
+        notDeleted(ledgerParty),
+      ),
+    )
+    .where(eq(importSourceOrder.id, sourceOrderId));
+  return row;
 }
 
 export async function readImportSourceClaimFamily(

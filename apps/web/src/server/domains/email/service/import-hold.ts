@@ -32,17 +32,11 @@ export async function hydrateEmailImportHolds(
       })
     ).map(({ shortcode, reason }) => [shortcode, reason] as const),
   );
-  const codes = (matches: (reason: string) => boolean) =>
-    holds
-      .filter(
-        (item) =>
-          current.get(item.shortcode) === item.firstGap &&
-          matches(item.firstGap),
-      )
-      .map((item) => item.shortcode);
   const purchasers = await purchaserQuestionActions(
     db,
-    codes((reason) => reason.startsWith(PURCHASER_QUESTION_REASON)),
+    holds
+      .filter((item) => current.get(item.shortcode) === item.firstGap)
+      .map((item) => item.shortcode),
   );
   const removed = new Map<string, Set<string>>();
   const items = page.items.flatMap((item) => {
