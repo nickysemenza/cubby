@@ -2,7 +2,7 @@ import { z } from "zod";
 import { plainDate } from "./base-entity";
 import { money, moneyNullable } from "./money";
 
-export const projectDateSourceSchema = z.enum(["explicit", "derived", "none"]);
+const projectDateSourceSchema = z.enum(["explicit", "derived", "none"]);
 
 export const projectDateWindow = z.object({
   derivedStart: plainDate.nullable(),

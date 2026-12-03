@@ -278,10 +278,6 @@ export const { definition, readSchemas } = defineEntityModel(
             },
           },
         ],
-        links: [
-          { label: "Equivalences", path: "/ingredients/equivalences" },
-          { label: "Workbench", path: "/ingredients/workbench" },
-        ],
       },
     },
     model: {

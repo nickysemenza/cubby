@@ -54,16 +54,6 @@ interface ViewProblem {
   emptyMessage: string;
 }
 
-/**
- * A guided pass a view leads into, offered beside the view in the saved-views
- * menu. A declaration, not a route: the menu owns the mapping from `kind` to
- * a typed link.
- */
-interface ViewFlow {
-  kind: "shelf-triage";
-  label: string;
-}
-
 export interface ViewDefinition {
   /** Alarm count derived from the declared Problems classification. */
   tone?: "destructive" | "warning";
@@ -71,8 +61,6 @@ export interface ViewDefinition {
   label: string;
   description: string;
   filters: ViewFilter[];
-  /** The guided pass this view's rows can be worked through. */
-  flow?: ViewFlow;
   sort?: Array<{ id: string; desc: boolean }>;
   /** Optional curated layout. Applying it replaces every layout slice after
    * normalization against the table's current code-defined columns. */
@@ -111,7 +99,6 @@ export const toViewDefinition = (view: DeclaredView): ViewDefinition => {
       value: typeof value === "string" ? value : [...value],
     })),
   };
-  if (view.flow) definition.flow = { ...view.flow };
   if (view.sort) definition.sort = view.sort.map((entry) => ({ ...entry }));
   if (view.layout)
     definition.layout = {

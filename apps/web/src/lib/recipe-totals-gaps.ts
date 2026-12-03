@@ -1,6 +1,5 @@
 import { match } from "ts-pattern";
 
-import type { BaseKind, ConversionCoverage } from "~/lib/conversion-coverage";
 import type { RecipeCostingIngredient } from "~/lib/recipe-costing";
 import type { RecipeCosting } from "~/lib/recipe-costing";
 import { unitKindOrNull } from "~/lib/wasm";
@@ -15,7 +14,7 @@ import { unitKindOrNull } from "~/lib/wasm";
  * directly, but can't reach a *weight/volume* line ("1 tsp cumin"), which needs
  * a purchase mapping that bridges weight<->money (e.g. "4 oz = $5.99").
  */
-export type IngredientTotalsGapKind =
+type IngredientTotalsGapKind =
   | "no-product"
   | "link-usda"
   | "set-per-item-price"
@@ -30,7 +29,7 @@ type RecipeTotalsGapKind =
   | "fix-subrecipe-totals";
 
 /** What kind of measurement the recipe line uses, for tailoring price copy. */
-export type LineKind = "count" | "weight" | "volume";
+type LineKind = "count" | "weight" | "volume";
 
 type MissingTotals = {
   price: boolean;
@@ -253,43 +252,6 @@ const classifyKind = (acc: FixInputs): IngredientTotalsGapKind | "done" => {
   if (acc.missing.weight) return "add-weight-mapping";
   if (acc.missing.volume) return "add-volume-mapping";
   return "done";
-};
-
-/**
- * The global (non-recipe) twin of {@link classifyKind}: the single
- * highest-leverage fix for an ingredient, graded from its products' aggregate
- * conversion coverage instead of a specific recipe line. `"done"` means the
- * coverage graph is complete — nothing left to suggest. Used by the enrichment
- * workbench, which has no recipe context, only the ingredient's own products.
- *
- * Reads `coverage.covered` (not "has a price"): an islanded per-each price on a
- * weight-used food has money present but unreachable from a measure, so it's
- * still a gap (add-weight-mapping), exactly as the per-recipe path treats it.
- */
-export const classifyIngredientFix = (input: {
-  products: RecipeCostingIngredient["product"];
-  coverage: ConversionCoverage;
-  /** Kinds graded against (gradedKinds) — an N/A volume is excluded here. */
-  applicable: readonly BaseKind[];
-  sampleLineKind: LineKind;
-}): IngredientTotalsGapKind | "done" => {
-  if (input.products.length === 0) return "no-product";
-  if (input.coverage.tier === "complete") return "done";
-
-  const covered = input.coverage.covered;
-  // Only treat volume as a gap when it's applicable to this ingredient — a count
-  // item the user opted out of (naKinds) shouldn't be told to "Add volume".
-  const volumeApplicable = input.applicable.includes("volume");
-  return classifyKind({
-    products: input.products,
-    missing: {
-      price: !covered.has("money"),
-      weight: !covered.has("weight"),
-      nutrients: !covered.has("calories"),
-      volume: volumeApplicable && !covered.has("volume"),
-    },
-    lineKind: input.sampleLineKind,
-  });
 };
 
 /**

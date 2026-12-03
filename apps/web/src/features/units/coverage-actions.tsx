@@ -24,8 +24,8 @@ export function IslandedMappingsAction(props: WorkActionProps<"item">) {
   );
 }
 
-/** `ingredientsWithPartialCoverage:repair-coverage`: the workbench is the one
- * editor for ingredient enrichment, so the flow hands off to it. */
+/** `ingredientsWithPartialCoverage:repair-coverage`: open the ingredient record
+ * to inspect or add missing unit conversions. */
 export function PartialCoverageAction(props: WorkActionProps<"item">) {
   return (
     <ProblemItemsAction
@@ -40,12 +40,12 @@ export function PartialCoverageAction(props: WorkActionProps<"item">) {
           nativeButton={false}
           render={
             <Link
-              to="/ingredients/workbench"
-              search={{ focus: item.ingredientId }}
+              to="/ingredients/$shortcode"
+              params={{ shortcode: item.ingredientId }}
             />
           }
         >
-          Fix {item.name} in the workbench
+          Open {item.name}
         </Button>
       )}
     </ProblemItemsAction>

@@ -3,15 +3,9 @@ import {
   ingredientDetailOut as ingredientWithFoodOut,
   ingredientFilterFields as ingredientBaseFilterFields,
 } from "@cubby/schemas/entities/ingredient";
-import { withFieldEnvelopes } from "./field-envelope";
-import {
-  ingredientFieldEnvelopeFields,
-  ingredientPublicReadFields,
-} from "./generated/entity-field-envelope-fields.ingredient.gen";
-import { rawIngredientEnrichment } from "./ingredient-raw-read";
 
 import { z } from "zod";
-import { ingredientShortcode, recipeShortcode } from "./identifiers";
+import { ingredientShortcode } from "./identifiers";
 import { presenceFilter } from "./pagination";
 import { recipeUsageOut } from "./recipe-fields";
 
@@ -121,21 +115,6 @@ export type IngredientWithFoodLeanOut = z.output<
 // refs of recipes it appears in. USDA summaries hydrate separately.
 
 /** Generic MCP entity list row with storage-only product child ids removed. */
-
-export const enrichmentRowOut = withFieldEnvelopes(
-  rawIngredientEnrichment,
-  ingredientFieldEnvelopeFields,
-  ingredientPublicReadFields,
-).extend({
-  product: ingredientWithFoodOut.shape.product,
-});
-
-export const enrichmentWorkbenchInput = z
-  .object({
-    recipeId: recipeShortcode.optional(),
-    focusId: ingredientShortcode.optional(),
-  })
-  .optional();
 
 export const ingredientMergeInput = z.object({
   keepId: ingredientShortcode,

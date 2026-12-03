@@ -23,11 +23,9 @@ import type { RawRecipeTopLevel as RecipeTopLevel } from "@cubby/schemas/recipe-
 import {
   and,
   eq,
-  getTableName,
   inArray,
   isNotNull,
   isNull,
-  ne,
   notInArray,
   sql,
 } from "drizzle-orm";
@@ -40,7 +38,6 @@ import { ingredientRepositoryReadSchema } from "~/entity/generated/entity-schema
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { getDb, unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { buildSearchConditions } from "~/server/db/helpers/query";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { recipeSourceRelations } from "~/server/db/helpers/relations";
 import {
@@ -58,7 +55,6 @@ import { foodLookupParamFromProduct } from "~/server/domains/product/repo/helper
 import {
   appearsInRecipesRefsForIngredientSql,
   computeRecipeUsages,
-  cookbookOnlyForIngredientSql,
   dbRecipeToTopLevel,
   liveRecipeCountForIngredientSql,
   ownRecipeCountForIngredientSql,
@@ -69,99 +65,6 @@ import { listScaffold } from "~/server/generic/list/repo/list";
 import { liveAliasSqlText } from "~/server/lib/live-row";
 
 import { buildIngredientWhere } from "./internal-types";
-
-/**
- * Name-search standalone ingredients for the AI merge suggester's `search`
- * tool — excludes the source ingredient and surfaces each candidate's product
- * count so the model can prefer an already-enriched target (merging inherits its
- * products). Light projection (no relations); capped for the agent loop.
- */
-export const searchIngredientsForMerge = async (
-  db: Database,
-  query: string,
-  excludeId: IngredientId,
-  limit = 12,
-): Promise<
-  {
-    id: IngredientId;
-    shortcode: string;
-    name: string;
-    productCount: number;
-  }[]
-> => {
-  const rows = await getDb(db)
-    .select({
-      id: ingredient.id,
-      shortcode: ingredient.shortcode,
-      name: ingredient.name,
-      // ⚠️ `"Ingredient"."id"` hand-qualified, NOT an interpolated
-      // `${ingredient.id}`. For a single-table `select().from(x)` Drizzle's
-      // `buildSelection` rewrites a top-level `PgColumn` chunk inside a `sql`
-      // select field to a BARE identifier, so the interpolated form emitted
-      // `p."ingredientId" = "id"` — which binds to the subquery's own `p.id` and
-      // is never true. This count read 0 for every candidate, silently killing the
-      // merge suggester's "prefer an already-enriched target" signal. Same trap
-      // documented at length in repo/purchase.ts.
-      productCount: sql<number>`(
-        SELECT count(*) FROM "Product" p
-        WHERE p."ingredientId" = "Ingredient"."id" AND ${notDeleted("p")}
-      )`,
-    })
-    .from(ingredient)
-    .where(
-      buildSearchConditions(
-        ingredient,
-        [{ column: ingredient.name, term: query }],
-        [isNull(ingredient.recipeId), ne(ingredient.id, excludeId)],
-      ),
-    )
-    .limit(limit);
-  return rows.map((r) => ({ ...r, productCount: Number(r.productCount) }));
-};
-
-/**
- * Fetch specific ingredients by id for the AI merge suggester's semantic
- * shortlist leg — semantic search returns entity ids (not a name to search
- * on), so this is a by-id counterpart to {@link searchIngredientsForMerge}
- * with the same lean projection and productCount subquery.
- */
-export const getIngredientMergeCandidatesByIds = async (
-  db: Database,
-  ids: IngredientId[],
-  excludeId: IngredientId,
-): Promise<
-  {
-    id: IngredientId;
-    shortcode: string;
-    name: string;
-    productCount: number;
-  }[]
-> => {
-  if (ids.length === 0) return [];
-  const rows = await getDb(db)
-    .select({
-      id: ingredient.id,
-      shortcode: ingredient.shortcode,
-      name: ingredient.name,
-      // ⚠️ `"Ingredient"."id"` hand-qualified verbatim from
-      // `searchIngredientsForMerge` above — see its comment for why an
-      // interpolated `${ingredient.id}` silently self-joins instead.
-      productCount: sql<number>`(
-        SELECT count(*) FROM "Product" p
-        WHERE p."ingredientId" = "Ingredient"."id" AND ${notDeleted("p")}
-      )`,
-    })
-    .from(ingredient)
-    .where(
-      and(
-        inArray(ingredient.id, ids),
-        isNull(ingredient.recipeId),
-        ne(ingredient.id, excludeId),
-        notDeleted(ingredient),
-      ),
-    );
-  return rows.map((r) => ({ ...r, productCount: Number(r.productCount) }));
-};
 
 /** Load costing ingredients through the declared read without recipe bodies. */
 export const getIngredientsByIDsLean = async (
@@ -174,81 +77,6 @@ export const getIngredientsByIDsLean = async (
     ...rawIngredientOutput.parse(row),
     product: rawIngredientList.shape.product.parse(row.product),
   }));
-};
-
-/**
- * Lean fetch for the enrichment workbench: every recipe-used standalone
- * ingredient with its products (mappings / images / external ids) plus two
- * computed scalars — `recipeCount` and `cookbookOnly`. The workbench sizes and
- * filters its worklist from these WITHOUT shipping recipe bodies: the
- * `relations.ingredient.full` path embeds the full Recipe + RecipeSection (jsonb
- * `instructions`/`totals`/`notes`) once per RSI usage — a ~24 MB payload for
- * ~1.4k ingredients that made this query ~40s (transfer + JS marshalling, not
- * Postgres). Recipe usages for the expanded-row footer load on demand via
- * the recipe-usages reader.
- */
-export const enrichmentWorkbenchIngredients = async (
-  db: Database,
-  opts?: { restrictToIds?: IngredientId[] },
-) => {
-  // Recipe-scoped worklist (?recipe=<id>): an empty set means the recipe tree has
-  // no leaf ingredients — return early rather than emit `IN ()`.
-  if (opts?.restrictToIds && opts.restrictToIds.length === 0) return [];
-  // Raw correlated subqueries must use the alias assigned by the RQB callback.
-  const ref = (table: PgTable) => `"${getTableName(table)}"."id"`;
-  const recipeCountSql = (table: PgTable) =>
-    liveRecipeCountForIngredientSql(ref(table));
-  const rows = await getDb(db).query.ingredient.findMany({
-    columns: { id: true, shortcode: true },
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(
-            isNull(ingredient.recipeId),
-            notDeleted(ingredient),
-            sql.raw(`${recipeCountSql(table)} > 0`),
-            opts?.restrictToIds
-              ? inArray(ingredient.id, opts.restrictToIds)
-              : undefined,
-          ),
-        ),
-    },
-    extras: {
-      recipeCount: (table: PgTable) =>
-        relationalSql(
-          table,
-          sql<number>`${sql.raw(recipeCountSql(table))}`.as("recipeCount"),
-        ),
-      cookbookOnly: (table: PgTable) =>
-        relationalSql(
-          table,
-          sql<boolean>`${sql.raw(cookbookOnlyForIngredientSql(ref(table)))}`.as(
-            "cookbookOnly",
-          ),
-        ),
-    },
-    orderBy: (table: PgTable) => [
-      sql.raw(`${recipeCountSql(table)} desc nulls last`),
-    ],
-  });
-  const records = await getIngredientsByIDsLean(
-    db,
-    rows.map((row) => row.id),
-  );
-  const byCode = new Map(records.map((record) => [record.id, record]));
-  return rows.flatMap((row) => {
-    const record = byCode.get(parseShortcodeFor("ingredient", row.shortcode));
-    return record
-      ? [
-          {
-            ...record,
-            recipeCount: Number(row.recipeCount),
-            cookbookOnly: row.cookbookOnly === true,
-          },
-        ]
-      : [];
-  });
 };
 
 /** The standalone ingredient named exactly (name or alias, any case), or null. */

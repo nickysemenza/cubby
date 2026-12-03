@@ -6,7 +6,6 @@ import {
 import {
   type createProjectFromTasksInput,
   LIVE_PROJECT_STATUSES,
-  type projectToolUsageSetInput,
   type repointProjectUsesInput,
 } from "@cubby/schemas/project";
 import { sumBy } from "es-toolkit";
@@ -19,15 +18,11 @@ import { createProjectFromTasks } from "~/server/domains/project/repo/create-fro
 import { projectDashboardSummary } from "~/server/domains/project/repo/dashboard-summary";
 import { getProjectDependencyGraph } from "~/server/domains/project/repo/dependency-graph";
 import { projectPortfolioAnalytics } from "~/server/domains/project/repo/portfolio-analytics";
-import { projectToolGallery } from "~/server/domains/project/repo/tool-gallery";
-import { projectToolMatrix } from "~/server/domains/project/repo/tool-matrix";
 import {
   repointProjectUses,
-  setProjectToolUsage,
   suggestProjectTools,
 } from "~/server/domains/project/repo/tools";
 import { projectTreePage } from "~/server/domains/project/repo/tree";
-import { createAppError } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { readPublicEntityRows } from "~/server/generic/derived/service/public-read";
 import {
@@ -38,7 +33,6 @@ import { implementOperationDomain } from "~/server/operation-runtime/operation-d
 
 type CreateFromTasksInput = z.output<typeof createProjectFromTasksInput>;
 type RepointInput = z.output<typeof repointProjectUsesInput>;
-type ToolUsageInput = z.output<typeof projectToolUsageSetInput>;
 
 export async function projectCreateFromTasksWorkflow(
   db: Database,
@@ -73,33 +67,6 @@ export async function projectRepointUsesWorkflow(
     { fromProductId, toProductId, projectIds },
     actor,
   );
-}
-
-export async function projectSetToolUsageWorkflow(
-  db: Database,
-  input: ToolUsageInput,
-  actor: ActorContext,
-) {
-  const projectId = await resolveOrThrow(db, "project", input.projectId);
-  const [productId] = await resolveAllOrThrow(db, "product", [input.productId]);
-  if (!productId)
-    throw createAppError(
-      "PRODUCT_NOT_FOUND",
-      `Product ${input.productId} not found`,
-    );
-  const usage = await setProjectToolUsage(
-    db,
-    projectId,
-    productId,
-    input.used,
-    actor,
-  );
-  return {
-    projectId: input.projectId,
-    productId: input.productId,
-    used: input.used,
-    changed: usage.changed,
-  };
 }
 
 async function readDashboard(
@@ -179,10 +146,6 @@ export const projectHandlers = implementOperationDomain(projectContract, {
       context.db,
       await resolveOrThrow(context.db, "project", input.projectId),
     ),
-  toolMatrix: (context, input) => projectToolMatrix(context.db, input),
-  toolGallery: (context, input) => projectToolGallery(context.db, input),
-  setToolUsage: (context, input) =>
-    projectSetToolUsageWorkflow(context.db, input, context.actorContext),
   // Mirrors the UI's Overview default (live statuses) rather than the filter
   // schema's "no status condition", so an unscoped call doesn't balloon with
   // completed-project history.

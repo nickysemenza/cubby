@@ -16,18 +16,11 @@ import {
   purchaseFieldEnvelopeFields,
   purchasePublicReadFields,
 } from "./generated/entity-field-envelope-fields.purchase.gen";
-import {
-  rawToolProductIdentity,
-  rawToolGalleryInventoryEntry,
-} from "./project-tool-raw-read";
+import { rawToolProductIdentity } from "./project-tool-raw-read";
 import {
   productFieldEnvelopeFields,
   productPublicReadFields,
 } from "./generated/entity-field-envelope-fields.product.gen";
-import {
-  inventoryFieldEnvelopeFields,
-  inventoryPublicReadFields,
-} from "./generated/entity-field-envelope-fields.inventory.gen";
 import {
   projectFieldEnvelopeFields,
   projectPublicReadFields,
@@ -37,7 +30,6 @@ import { storedDateRangeSchema } from "./date-range";
 import { countLabel } from "@cubby/shared/pluralize";
 import { z } from "zod";
 import { dateTime } from "./codec";
-import { projectDateSourceSchema } from "./project-output-fields";
 export {
   type ProjectDateWindow,
   type ProjectRollup,
@@ -74,7 +66,6 @@ import {
   vendorShortcode,
 } from "./identifiers";
 import {
-  createPaginatedResponseSchema,
   entityFilterList,
   partyFilterList,
   oneOrMany,
@@ -97,7 +88,7 @@ export {
 } from "./project-fields";
 export type { ProjectStatus } from "./project-fields";
 
-export { projectKindSchema, projectKindValues } from "./project-fields";
+export { projectKindSchema } from "./project-fields";
 export type { ProjectKind } from "./project-fields";
 
 export { taskStatusSchema, taskStatusValues } from "./task-fields";
@@ -110,11 +101,8 @@ import { costTypeSchema } from "./expense-fields";
 export { costTypeValues, costTypeSchema } from "./expense-fields";
 export type { CostType } from "./expense-fields";
 
-export { tradeSchema, tradeValues } from "./task-fields";
+export { tradeSchema } from "./task-fields";
 export type { Trade } from "./task-fields";
-
-export const UNASSIGNED_TRADE_LABEL = "No trade signal";
-export const UNKNOWN_MANUFACTURER_LABEL = "Unknown brandName";
 
 export { MAX_PROJECT_TREE_DEPTH } from "./project-fields";
 
@@ -990,9 +978,6 @@ export const projectResourceOut = projectResourceIdentity.extend({
 export type ProjectResourceOut = z.infer<typeof projectResourceOut>;
 
 const projectToolSuggestionLane = z.enum(["purchased_here", "trade_match"]);
-export type ProjectToolSuggestionLane = z.infer<
-  typeof projectToolSuggestionLane
->;
 
 export const projectToolSuggestionOut = projectResourceIdentity.extend({
   coverImageUrl: z.url().nullable(),
@@ -1053,39 +1038,6 @@ export const productProjectUsesOut = projectResourceIdentity.extend({
 export type ProductProjectUsesOut = z.infer<typeof productProjectUsesOut>;
 
 /**
- * Declarative single-pair setter behind every checkbox in the tools matrix and
- * on the product-detail project list. Deliberately NOT `attach`/`detach`: those
- * are verbs, and two racing optimistic toggles resolve to whichever request
- * landed last with no way for the client to converge. `used` is idempotent, so
- * re-issuing the current intent is a guaranteed no-op and a retry or a stale
- * mutation is self-healing.
- *
- * The `project:resources` relation attach/detach remains the right shape for bulk set
- * replacement (the project-detail multi-select), which is why both survive.
- */
-export const projectToolUsageSetInput = z.object({
-  projectId: projectShortcode,
-  productId: productShortcode,
-  used: z.boolean(),
-});
-
-/**
- * Deliberately just the echoed pair plus `changed` — no recomputed economics.
- * A toggle can't be reconciled with a one-row patch anyway: attaching a tool
- * removes it from that column's suggestion pool and moves its lifetime use
- * count, which re-ranks trade matches in every other column, so callers refetch
- * the grid regardless and any returned metrics would be dead payload.
- *
- * `changed` is false when the state already matched — no write, no audit entry.
- */
-export const projectToolUsageSetOut = z.object({
-  projectId: projectShortcode,
-  productId: productShortcode,
-  used: z.boolean(),
-  changed: z.boolean(),
-});
-
-/**
  * Full replacement of the project set for one tool — `[]` clears it. The
  * product-keyed mirror of the project-keyed bulk attach, for editing a tool's
  * history from the tool's own page. N relation attaches can't be
@@ -1131,193 +1083,6 @@ export type ProjectDashboardFilters = z.infer<
 export type ProjectDashboardSummaryInput = ProjectDashboardFilters;
 
 export type ProjectPortfolioAnalyticsInput = ProjectDashboardFilters;
-
-export const toolGalleryGroupBy = z.enum(["location", "brandName", "trade"]);
-export type ToolGalleryGroupBy = z.infer<typeof toolGalleryGroupBy>;
-
-export const toolGalleryInput = z.object({
-  search: z.string().trim().max(200).optional(),
-  groupBy: toolGalleryGroupBy.default("location"),
-  pagination: z
-    .object({
-      pageIndex: z.number().int().nonnegative().default(0),
-      pageSize: z.number().int().min(1).max(100).default(60),
-    })
-    .default({ pageIndex: 0, pageSize: 60 }),
-});
-export type ToolGalleryFilters = z.infer<typeof toolGalleryInput>;
-
-export const toolGalleryInventoryEntryOut = withFieldEnvelopes(
-  rawToolGalleryInventoryEntry.extend({
-    location: rawToolGalleryInventoryEntry.shape.location.extend({
-      ancestors: z.array(
-        rawToolGalleryInventoryEntry.shape.location.shape.ancestors.element.omit(
-          { type: true },
-        ),
-      ),
-    }),
-  }),
-  { amount: inventoryFieldEnvelopeFields.amount },
-  inventoryPublicReadFields,
-);
-export type ToolGalleryInventoryEntryOut = z.infer<
-  typeof toolGalleryInventoryEntryOut
->;
-
-export const toolGalleryItemOut = projectResourceIdentity.extend({
-  model: z.string().nullable(),
-  coverImageUrl: z.url().nullable(),
-  extraImageCount: z.number().int().nonnegative(),
-  inventoryEntries: z.array(toolGalleryInventoryEntryOut).min(1),
-  trade: tradeSchema.nullable(),
-  groupKey: z.string(),
-  groupLabel: z.string(),
-  ...projectToolEconomicsFields,
-});
-export type ToolGalleryItemOut = z.infer<typeof toolGalleryItemOut>;
-
-const toolGalleryGroupOut = z.object({
-  key: z.string(),
-  label: z.string(),
-  itemCount: z.number().int().positive(),
-  startIndex: z.number().int().nonnegative(),
-});
-export type ToolGalleryGroupOut = z.infer<typeof toolGalleryGroupOut>;
-
-export const toolGalleryOut = createPaginatedResponseSchema(
-  toolGalleryItemOut,
-).extend({
-  groups: z.array(toolGalleryGroupOut),
-  totals: z.object({
-    products: z.number().int().nonnegative(),
-    placements: z.number().int().nonnegative(),
-  }),
-});
-export type ToolGalleryOut = z.infer<typeof toolGalleryOut>;
-
-const projectToolMatrixGroupBy = z.enum(["trade", "brandName"]);
-
-const DEFAULT_TOOL_MATRIX_COST_FLOOR = 100;
-const MAX_TOOL_MATRIX_COLUMNS = 40;
-const DEFAULT_TOOL_MATRIX_COLUMNS = 24;
-
-export const projectToolMatrixInput = z.object({
-  ...projectDashboardFilterFields,
-  toolSearch: z.string().optional(),
-  minNetLifetimeCost: positiveMoney.default(DEFAULT_TOOL_MATRIX_COST_FLOOR),
-  groupBy: projectToolMatrixGroupBy.default("trade"),
-  suggestionLanes: z.array(projectToolSuggestionLane).optional(),
-  maxColumns: z
-    .number()
-    .int()
-    .min(1)
-    .max(MAX_TOOL_MATRIX_COLUMNS)
-    .default(DEFAULT_TOOL_MATRIX_COLUMNS),
-  columnPage: z.number().int().positive().default(1),
-});
-export type ProjectToolMatrixFilters = z.infer<typeof projectToolMatrixInput>;
-
-export const projectToolMatrixColumnOut = z.object({
-  projectId: projectShortcode,
-  projectName: z.string(),
-  fields: toolProjectFields.pick({ emoji: true, kind: true }),
-  status: projectStatusSchema,
-  startDate: plainDate.nullable(),
-  endDate: plainDate.nullable(),
-  startSource: projectDateSourceSchema,
-  endSource: projectDateSourceSchema,
-  attachedCount: z.number().int().nonnegative(),
-  suggestedCount: z.number().int().nonnegative(),
-});
-
-export const projectToolMatrixRowOut = projectResourceIdentity.extend({
-  groupKey: z.string(),
-  trade: tradeSchema.nullable(),
-  isInventoried: z.boolean(),
-  /**
-   * Attached cells **in this grid** — distinct from `projectUseCount`, which is
-   * the lifetime count across every project. Showing only the latter next to a
-   * dozen columns of checkmarks reads as a bug.
-   */
-  visibleUseCount: z.number().int().nonnegative(),
-  /**
-   * When we provably owned the tool, derived from quantified ledger movements
-   * (repo/product/ownership.ts). Multiple intervals preserve sell/re-buy gaps;
-   * history at or after `confidenceLostAt` is unknown and never restricts.
-   *
-   * Shipped per row rather than as a per-cell `conflict` state, and this is the
-   * ONE place the grid asks the client to derive something. The reason is
-   * payload size, not preference: for a pre-2023 column 80-99% of the rows are
-   * timeline conflicts, so a dense conflict cell set would be thousands of
-   * objects for a grid that is ~96% empty. `ownership` x `column.start/endDate`
-   * is O(rows + columns), and both sides feed the same shared predicate
-   * (`~/lib/tool-timeline`) the server gates and rejects writes with — so the
-   * client is re-running one pure function, not re-deciding membership.
-   */
-  ownership: z.object({
-    acquiredAt: plainDate.nullable(),
-    intervals: z.array(z.object({ start: plainDate, end: plainDate })),
-    confidenceLostAt: plainDate.nullable(),
-  }),
-  ...projectToolEconomicsFields,
-});
-export type ProjectToolMatrixRowOut = z.infer<typeof projectToolMatrixRowOut>;
-
-const projectToolMatrixCellOut = z.object({
-  projectId: projectShortcode,
-  productId: productShortcode,
-  /**
-   * `purchase_evidence` is a pair with real tool spend on this project that
-   * is not being offered as a suggestion (under
-   * {@link DEFAULT_TOOL_MATRIX_COST_FLOOR}, or the `purchased_here` lane is
-   * switched off). It is emitted anyway — 152 such pairs exist household-wide — because a
-   * purchase Expense charged to this project is proof we owned the tool for it,
-   * and the client must never lock a cell it holds evidence for. Without the
-   * cell the client cannot see that evidence and an explicit window override
-   * would grey out a tool the project demonstrably bought.
-   */
-  state: z.enum(["attached", "suggested", "purchase_evidence"]),
-  lane: projectToolSuggestionLane.nullable(),
-  matchedTrade: tradeSchema.nullable(),
-  projectPurchaseCost: positiveMoney,
-});
-export type ProjectToolMatrixCellOut = z.infer<typeof projectToolMatrixCellOut>;
-
-const projectToolMatrixGroupOut = z.object({
-  key: z.string(),
-  label: z.string(),
-  rowCount: z.number().int().positive(),
-});
-export type ProjectToolMatrixGroupOut = z.infer<
-  typeof projectToolMatrixGroupOut
->;
-
-export const projectToolMatrixOut = z.object({
-  groupBy: projectToolMatrixGroupBy,
-  groups: z.array(projectToolMatrixGroupOut),
-  columns: z.array(projectToolMatrixColumnOut),
-  rows: z.array(projectToolMatrixRowOut),
-  cells: z.array(projectToolMatrixCellOut),
-  columnPagination: z.object({
-    page: z.number().int().positive(),
-    pageSize: z.number().int().positive(),
-    pageCount: z.number().int().nonnegative(),
-  }),
-  filterOptions: z.object({
-    completionYears: z.array(z.string()),
-  }),
-  totals: z.object({
-    matchingProjects: z.number().int().nonnegative(),
-    matchingTools: z.number().int().nonnegative(),
-    attachedCells: z.number().int().nonnegative(),
-    suggestedCells: z.number().int().nonnegative(),
-    timelineConflictCells: z.number().int().nonnegative(),
-  }),
-  truncated: z.object({
-    rows: z.boolean(),
-  }),
-});
-export type ProjectToolMatrixOut = z.infer<typeof projectToolMatrixOut>;
 
 const projectAttentionTypeValues = [
   "overdue_task",

@@ -145,37 +145,6 @@ export const projectContract = defineContract(
         ],
       },
     }),
-    toolMatrix: query({
-      input: schemas.projectToolMatrixInput,
-      output: schemas.projectToolMatrixOut,
-      cache: {
-        tags: [
-          ["project", "toolMatrix"],
-          ["project", "resource"],
-        ],
-      },
-    }),
-    toolGallery: query({
-      input: schemas.toolGalleryInput,
-      output: schemas.toolGalleryOut,
-      cache: {
-        tags: [
-          ["project", "toolGallery"],
-          ["product", "toolGallery"],
-          ["inventory", "toolGallery"],
-          ["location", "toolGallery"],
-          ["image", "toolGallery"],
-          ["expense", "toolGallery"],
-        ],
-      },
-    }),
-    setToolUsage: mutation({
-      note: "entity.link and entity.unlink on project resources",
-      command: { label: "Set tool usage", confirmation: null },
-      input: schemas.projectToolUsageSetInput,
-      output: schemas.projectToolUsageSetOut,
-      invalidates: ["projectResource"],
-    }),
     // Agent-facing (MCP `project_overview`, `entity`).
     /** The dashboard summary scoped to live statuses unless a scope is given. */
     houseStatus: query({

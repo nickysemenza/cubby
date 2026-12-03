@@ -88,21 +88,6 @@ export const SIDEBAR_SECTIONS = [
         entity: "ingredient",
       },
       {
-        label: "Ingredient workbench",
-        route: "/ingredients/workbench",
-        sfSymbol: "checklist",
-      },
-      {
-        label: "Equivalences",
-        route: "/ingredients/equivalences",
-        sfSymbol: "arrow.left.arrow.right",
-      },
-      {
-        label: "Compare recipes",
-        route: "/recipes/compare",
-        sfSymbol: "rectangle.split.2x1",
-      },
-      {
         label: "Import recipes",
         route: "/recipes/import",
         sfSymbol: "book",
@@ -134,16 +119,6 @@ export const SIDEBAR_SECTIONS = [
         label: "Locations",
         route: "/locations",
         entity: "location",
-      },
-      {
-        label: "Shelf triage",
-        route: "/inventory/triage",
-        sfSymbol: "checklist",
-      },
-      {
-        label: "Arrange locations",
-        route: "/locations/arrange",
-        sfSymbol: "building.2",
       },
       {
         label: "Item categories",
@@ -200,11 +175,6 @@ export const SIDEBAR_SECTIONS = [
         label: "Tasks",
         route: "/tasks",
         entity: "task",
-      },
-      {
-        label: "Tools",
-        route: "/tools",
-        sfSymbol: "wrench.and.screwdriver",
       },
     ],
   },

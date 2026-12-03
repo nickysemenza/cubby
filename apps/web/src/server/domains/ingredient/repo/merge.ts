@@ -11,7 +11,7 @@ import {
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
 import { type MergeSummaryOut } from "@cubby/schemas/ingredient";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { uniq } from "es-toolkit";
 
@@ -48,69 +48,6 @@ type IngredientSurvivorChanges = {
 export type MergeSummary = MergeSummaryOut & {
   affectedRecipeIds: RecipeId[];
   deletedEntityIds: IngredientId[];
-};
-
-interface FuzzyMergeCandidate {
-  id: IngredientShortcode;
-  name: string;
-  similarity: number;
-}
-
-/**
- * Trigram (pg_trgm) near-duplicate candidates, keyed by source ingredient — the
- * workbench's inline merge hint. A self-join of the standalone-ingredient table
- * surfaces, for each ingredient, the most similar OTHERS above `threshold`,
- * preferring ones that already have a product (merging inherits enrichment). The
- * caller looks up only the rows it shows. The table is small (~hundreds), so the
- * O(n²) similarity join is cheap and avoids fragile array-parameter binding.
- *
- * Suggestion-only: trigram has real false positives (e.g. "red wine vinegar" ~
- * "white wine vinegar", "firm-ripe pears" ~ "firm ripe peaches"), so the UI must
- * confirm before merging and never auto-apply.
- */
-export const findFuzzyMergeCandidates = async (
-  db: Database,
-  { threshold = 0.5, perRow = 3 }: { threshold?: number; perRow?: number } = {},
-): Promise<Map<IngredientShortcode, FuzzyMergeCandidate[]>> => {
-  type Row = {
-    source_id: string;
-    source_shortcode: string;
-    cand_id: string;
-    cand_shortcode: string;
-    cand_name: string;
-    sim: number;
-    has_product: boolean;
-  };
-  const res = await getDb(db).execute<Row>(sql`
-    SELECT s.id AS source_id, s.shortcode AS source_shortcode, c.id AS cand_id,
-           c.shortcode AS cand_shortcode, c.name AS cand_name,
-           similarity(s.name, c.name) AS sim,
-           EXISTS (
-             SELECT 1 FROM "Product" p
-             WHERE p."ingredientId" = c.id AND ${notDeleted("p")}
-           ) AS has_product
-    FROM ${ingredient} s
-    JOIN ${ingredient} c
-      ON ${notDeleted("c")} AND c."recipeId" IS NULL AND c.id <> s.id
-     AND similarity(s.name, c.name) > ${threshold}
-    WHERE ${notDeleted("s")} AND s."recipeId" IS NULL
-    ORDER BY s.id, has_product DESC, sim DESC
-  `);
-
-  // Already ordered best-first per source; keep the top `perRow` for each.
-  const out = new Map<IngredientShortcode, FuzzyMergeCandidate[]>();
-  for (const r of res.rows) {
-    const key = parseShortcodeFor("ingredient", r.source_shortcode);
-    const arr = out.get(key) ?? [];
-    if (arr.length >= perRow) continue;
-    arr.push({
-      id: parseShortcodeFor("ingredient", r.cand_shortcode),
-      name: r.cand_name,
-      similarity: Number(r.sim),
-    });
-    out.set(key, arr);
-  }
-  return out;
 };
 
 /**

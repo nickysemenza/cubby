@@ -1,7 +1,6 @@
 import {
   aiBackfillLocationDescriptionsEventSchema,
   aiCacheMetadataSchema,
-  aiEnrichmentProposalEventSchema,
   aiLocationIdInput,
   aiUsageFilterOptionsOut,
   aiUsageRecentInput,
@@ -12,21 +11,16 @@ import {
   approveDetectedInventoryItemOut,
   detectedInventorySchema,
   detectInventoryItemsInput,
-  enrichmentProposalPrecomputeInput,
   externalIdKindSuggestionInput,
   financeCategoryApplyInput,
   financeCategoryApplyOut,
   fieldSuggestionsInput,
   fieldSuggestionsOut,
   decisionCatalogOut,
-  ingredientMergeSuggestionBatchInput,
-  ingredientMergeSuggestionBatchOut,
   locationDescriptionSchema,
   productIdentificationInput,
   productIdentificationSchema,
   suggestExternalIdKindOut,
-  usdaFoodSuggestionBatchInput,
-  usdaFoodSuggestionBatchOut,
   usdaFoodSuggestionInput,
   usdaFoodSuggestionOut,
 } from "@cubby/schemas/ai";
@@ -97,16 +91,6 @@ export const aiContract = defineContract(
       input: usdaFoodSuggestionInput,
       output: usdaFoodSuggestionOut,
       invalidates: [],
-    }),
-    suggestUsdaFoodBatch: mutation({
-      input: usdaFoodSuggestionBatchInput,
-      output: usdaFoodSuggestionBatchOut,
-      invalidates: ["ingredient"],
-    }),
-    suggestIngredientMergeBatch: mutation({
-      input: ingredientMergeSuggestionBatchInput,
-      output: ingredientMergeSuggestionBatchOut,
-      invalidates: ["ingredient"],
     }),
     // AI and externally hydrated food reads own authoritative database helpers.
     applyFinanceCategorySuggestion: mutation({
@@ -203,10 +187,6 @@ export const aiStreamsContract = defineContract("ai", {
   backfillLocationDescriptions: subscription({
     input: zod.undefined(),
     event: aiBackfillLocationDescriptionsEventSchema,
-  }),
-  precomputeEnrichmentProposals: subscription({
-    input: enrichmentProposalPrecomputeInput,
-    event: aiEnrichmentProposalEventSchema,
   }),
 });
 

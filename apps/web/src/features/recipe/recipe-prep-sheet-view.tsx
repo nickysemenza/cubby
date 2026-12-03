@@ -1,5 +1,7 @@
 import { countLabel } from "@cubby/shared/pluralize";
-import { memo, useMemo } from "react";
+import { cn } from "cn";
+import { memo, type ReactNode, useMemo } from "react";
+import { match } from "ts-pattern";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { MarkdownText } from "~/entity/prose/markdown";
@@ -37,7 +39,63 @@ import {
   type RecipeTreeRow,
   recipeTreeDisplayImage,
 } from "./recipe-tree";
-import { StepNumberBadge, StubWarning, TreeRowNameLink } from "./spec-markers";
+
+const StepNumberBadge = ({
+  children,
+  className,
+}: {
+  children: ReactNode;
+  className?: string;
+}) => (
+  <span
+    className={cn(
+      "mt-px inline-flex size-[16px] shrink-0 items-center justify-center rounded-full border border-[var(--border)] font-mono text-2xs text-muted-foreground tabular-nums",
+      className,
+    )}
+  >
+    {children}
+  </span>
+);
+
+const StubWarning = ({
+  children,
+  className,
+}: {
+  children: ReactNode;
+  className?: string;
+}) => (
+  <span className={cn("text-xs font-medium text-warning-ink", className)}>
+    {children}
+  </span>
+);
+
+function TreeRowNameLink({ row, name }: { row: RecipeTreeRow; name: string }) {
+  const ref = match(row)
+    .with({ kind: "subrecipe" }, (r) => ({
+      entity: "recipe" as const,
+      id: r.child.recipe.id,
+    }))
+    .with({ kind: "ingredient" }, (r) =>
+      r.row.type === "ingredient"
+        ? { entity: "ingredient" as const, id: r.row.ingredient.id }
+        : null,
+    )
+    .with({ kind: "stub" }, () => null)
+    .exhaustive();
+  if (!ref) return name;
+  return (
+    <EntityRefLink
+      displayImage={
+        row.kind === "subrecipe"
+          ? recipeTreeDisplayImage(row.child.recipe)
+          : null
+      }
+      entity={ref.entity}
+      id={ref.id}
+      name={name}
+    />
+  );
+}
 
 // Prep sheet: the recipe broken into one block per component (every sub-recipe
 // + the root assembly, dependencies first), each an actionable checklist with

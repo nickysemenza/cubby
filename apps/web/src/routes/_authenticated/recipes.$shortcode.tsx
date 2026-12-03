@@ -29,14 +29,7 @@ const searchSchema = z.object({
   nutritionBasis: nutritionBasisSchema.optional().catch(undefined),
   costingGap: z.boolean().optional().catch(undefined),
   edit: z.boolean().optional().catch(undefined),
-  view: z
-    .enum(["read", "spec", "data", "prep", "flow"])
-    .optional()
-    .catch(undefined),
-  flowLayout: z
-    .enum(["walkthrough", "map", "table"])
-    .optional()
-    .catch(undefined),
+  view: z.enum(["standard", "prep"]).optional().catch(undefined),
   // Scaling is purely derived/display state, kept in the URL so a scaled view is
   // shareable and printable. `scale` is the resolved factor (absent = 1×).
   scale: z.number().positive().optional().catch(undefined),
@@ -47,7 +40,6 @@ const searchDefaults = {
   costingGap: undefined,
   edit: undefined,
   view: undefined,
-  flowLayout: undefined,
   scale: undefined,
 } as const;
 

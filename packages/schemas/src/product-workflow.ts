@@ -2,7 +2,6 @@ import { productOut as productTopLevelOut } from "@cubby/schemas/entities/produc
 import { z } from "zod";
 import { optionalAiUnavailableSchema } from "./ai";
 import { batchProgressEvent } from "./batch";
-import { mutationSideEffectsSchema } from "./mutation-side-effects";
 import { generatedEntitySort } from "./generated/entity-sort.gen";
 import {
   createPaginatedResponseSchemaWithContext,
@@ -63,31 +62,8 @@ const productSearchOut = createPaginatedResponseSchemaWithContext(
   productPickerItemOut,
   "product",
 ).extend({ semanticUnavailable: optionalAiUnavailableSchema.optional() });
-const productCreateManyResult = z.object({
-  created: z.number().int().nonnegative(),
-  sideEffects: mutationSideEffectsSchema,
-  failed: z.array(
-    z.object({
-      index: z.number().int().nonnegative(),
-      name: z.string(),
-      error: z.string(),
-    }),
-  ),
-});
-export type CreateManyProductResult = z.output<typeof productCreateManyResult>;
 
 const progressEvent = batchProgressEvent;
-export const productCreateManyEvent = z.discriminatedUnion("type", [
-  progressEvent,
-  z.object({ type: z.literal("done"), result: productCreateManyResult }),
-]);
-export const productMarkUsdaUnavailableEvent = z.discriminatedUnion("type", [
-  progressEvent,
-  z.object({
-    type: z.literal("done"),
-    result: z.object({ updated: z.number().int().nonnegative() }),
-  }),
-]);
 export const productBackfillUpcImagesEvent = z.discriminatedUnion("type", [
   progressEvent,
   z.object({

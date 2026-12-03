@@ -3,12 +3,6 @@ import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vitest";
 
 import {
-  type BaseKind,
-  type ConversionCoverage,
-  type CoverageTier,
-  gradedKinds,
-} from "~/lib/conversion-coverage";
-import {
   costRecipe,
   cups,
   each,
@@ -23,7 +17,6 @@ import {
   type Product,
 } from "~/lib/recipe-costing.fixtures";
 import {
-  classifyIngredientFix,
   deriveRecipeTotalsGaps,
   type RecipeTotalsGap,
 } from "~/lib/recipe-totals-gaps";
@@ -285,54 +278,5 @@ describe("deriveRecipeTotalsGaps — sub-recipes", () => {
       kind: "fix-subrecipe-totals",
       missing: { price: true, weight: false, nutrients: false },
     });
-  });
-});
-
-const cov = (covered: BaseKind[], tier: CoverageTier): ConversionCoverage => ({
-  covered: new Set(covered),
-  kindsCovered: covered.length,
-  pairs: [],
-  tier,
-});
-
-describe("classifyIngredientFix — N/A-aware next fix", () => {
-  it("weight+price covered, volume applicable but missing → add-volume-mapping (never add-weight)", () => {
-    const fix = classifyIngredientFix({
-      products: [prod({ price: 1, fdc: 1234 })],
-      coverage: cov(["weight", "money", "calories"], "good"),
-      applicable: ["weight", "volume", "money", "calories"],
-      sampleLineKind: "weight",
-    });
-    expect(fix).toBe("add-volume-mapping");
-  });
-
-  it("volume marked N/A + the other applicable kinds covered → done (drops off worklist)", () => {
-    const fix = classifyIngredientFix({
-      products: [prod({ price: 1, fdc: 1234 })],
-      coverage: cov(["weight", "money", "calories"], "complete"),
-      applicable: gradedKinds(["volume"]),
-      sampleLineKind: "weight",
-    });
-    expect(fix).toBe("done");
-  });
-
-  it("weight covered, volume N/A, only calories missing → done (not actionable, never add-weight)", () => {
-    const fix = classifyIngredientFix({
-      products: [prod({ price: 1, fdc: 1234 })],
-      coverage: cov(["weight", "money"], "good"),
-      applicable: gradedKinds(["volume"]),
-      sampleLineKind: "weight",
-    });
-    expect(fix).toBe("done");
-  });
-
-  it("weight still missing (USDA-linked, priced) → add-weight-mapping (regression)", () => {
-    const fix = classifyIngredientFix({
-      products: [prod({ price: 1, fdc: 1234 })],
-      coverage: cov(["money", "calories"], "partial"),
-      applicable: ["weight", "volume", "money", "calories"],
-      sampleLineKind: "weight",
-    });
-    expect(fix).toBe("add-weight-mapping");
   });
 });

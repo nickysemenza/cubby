@@ -168,7 +168,7 @@ describe("operation endpoint", () => {
       loadWorkflowStreamHandler,
     });
     const response = await handleOperationRequest(
-      post("product.createMany", { "x-cubby-surface": "browser" }),
+      post("product.backfillUPCImages", { "x-cubby-surface": "browser" }),
     );
 
     expect(response.headers.get("content-type")).toContain(
@@ -188,7 +188,7 @@ describe("operation endpoint", () => {
       },
     ]);
     expect(loadWorkflowStreamHandler).toHaveBeenCalledWith(
-      "product.createMany",
+      "product.backfillUPCImages",
     );
   });
 });

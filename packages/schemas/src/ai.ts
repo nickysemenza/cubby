@@ -25,7 +25,6 @@ import { shortcodeEntities } from "./generated/entity-roster.gen";
 import { anyShortcodeSchema } from "./identifier-fields";
 import {
   runShortcode,
-  ingredientShortcode,
   imageShortcode,
   inventoryShortcode,
   locationShortcode,
@@ -232,59 +231,6 @@ const usdaFoodSuggestionFields = {
 
 export const usdaFoodSuggestionOut = z.object(usdaFoodSuggestionFields);
 
-export const usdaFoodSuggestionBatchInput = z.object({
-  ingredients: z
-    .array(z.object({ id: ingredientShortcode, name: z.string().min(1) }))
-    .min(1)
-    .max(20),
-});
-
-export const usdaFoodSuggestionBatchOut = z.array(
-  z.object({ ...usdaFoodSuggestionFields, name: z.string() }),
-);
-
-const ingredientMergeSuggestionItem = z.object({
-  id: ingredientShortcode,
-  name: z.string().min(1),
-});
-
-export const ingredientMergeSuggestionBatchInput = z.object({
-  ingredients: z.array(ingredientMergeSuggestionItem).min(1).max(20),
-});
-
-const ingredientMergeSuggestionRef = z.object({
-  id: ingredientShortcode,
-  name: z.string(),
-});
-
-export const ingredientMergeSuggestionBatchOut = z.array(
-  z.object({
-    source: ingredientMergeSuggestionRef,
-    semanticUnavailable: optionalAiUnavailableSchema.optional(),
-    target: ingredientMergeSuggestionRef.nullable(),
-    confidence,
-    reasoning: z.string(),
-  }),
-);
-
-export const enrichmentProposalPrecomputeInput = z.object({
-  items: z
-    .array(
-      z.object({
-        // The public id, like every other browser boundary — the workflow resolves
-        // it to a uuid. This took `ingredientId` (a uuid brand) while the only
-        // caller reads `enrichmentRowOut.id`, a shortcode, so every precompute
-        // request failed input validation with "Invalid UUID".
-        id: ingredientShortcode,
-        name: z.string().min(1),
-        wantUsda: z.boolean(),
-        wantMerge: z.boolean(),
-      }),
-    )
-    .min(1)
-    .max(50),
-});
-
 const aiStreamProgressFields = {
   done: z.number().int().nonnegative(),
   total: z.number().int().nonnegative(),
@@ -303,37 +249,6 @@ export const aiBackfillLocationDescriptionsEventSchema = z.discriminatedUnion(
     }),
   ],
 );
-
-export const aiEnrichmentProposalEventSchema = z.discriminatedUnion("type", [
-  z.object({
-    type: z.literal("progress"),
-    ...aiStreamProgressFields,
-    item: z
-      .object({
-        id: z.string(),
-        usda: usdaFoodSuggestionOut,
-        merge: z
-          .object({
-            semanticUnavailable: optionalAiUnavailableSchema.optional(),
-            target: z
-              .object({
-                id: z.string(),
-                shortcode: z.string(),
-                name: z.string(),
-              })
-              .nullable(),
-            confidence,
-            reasoning: z.string(),
-          })
-          .nullable(),
-      })
-      .optional(),
-  }),
-  z.object({
-    type: z.literal("done"),
-    result: z.object({ processed: z.number().int().nonnegative() }),
-  }),
-]);
 
 const aiUsageCacheStatus = z.enum(["hit", "miss", "none"]);
 

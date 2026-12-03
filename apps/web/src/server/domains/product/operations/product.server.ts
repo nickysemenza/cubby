@@ -1,4 +1,3 @@
-import type { IngredientId } from "@cubby/schemas/identifiers";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { imageOut } from "@cubby/schemas/image";
 import { EMPTY_MUTATION_SIDE_EFFECTS } from "@cubby/schemas/mutation-side-effects";
@@ -16,21 +15,15 @@ import type {
   ProductListInventoryEntryOut,
   ProductQuantitySummaryOut,
   productApplyUpcInput,
-  productCreateManyInput,
   productDiscardInput,
   productInventoryEntriesBatchInput,
-  productMarkUsdaUnavailableManyInput,
   productQuantitySummaryBatchInput,
   productQuickCreatePayload,
   productSummariesInput,
 } from "@cubby/schemas/product";
 import { productCategorySummary } from "@cubby/schemas/product-category-fields";
-import {
-  type CreateManyProductResult,
-  productSearchInput,
-} from "@cubby/schemas/product-workflow";
+import { productSearchInput } from "@cubby/schemas/product-workflow";
 import type { productProjectUsesSetInput } from "@cubby/schemas/project";
-import { getErrorMessage } from "@cubby/shared";
 import type { z } from "zod";
 
 import {
@@ -76,11 +69,9 @@ import {
   summarizeUpcImageBackfill,
 } from "~/server/domains/product/repo/write/product-orchestration";
 import {
-  createProductWithFood,
   createProductWriteActions,
   getProductSummaries,
   getProductWithFood,
-  updateProductWithFood,
 } from "~/server/domains/product/repo/write/product-writes";
 import {
   listProductProjectUses,
@@ -364,79 +355,6 @@ export async function discardProductWorkflow(
   };
 }
 
-type CreateProductItem = z.output<typeof productCreateManyInput>[number];
-export function createManyProductsWorkflow(
-  context: ProductWorkflowContext,
-  input: z.output<typeof productCreateManyInput>,
-  signal: AbortSignal = new AbortController().signal,
-) {
-  return streamBulk<
-    CreateProductItem,
-    IngredientId | null,
-    never,
-    CreateManyProductResult
-  >({
-    items: input,
-    signal,
-    onItemError: "continue",
-    runItem: async (item) => {
-      const created = await createProductWithFood(
-        context.db,
-        context.usdaClient,
-        item,
-        context.actorContext,
-      );
-      if (!created.output.ingredient?.id) return null;
-      const id = await resolveLiveShortcode(
-        context.db,
-        created.output.ingredient.id,
-        "ingredient",
-      );
-      return id ? parseEntityId("ingredient", id) : null;
-    },
-    finalize: async ({ succeeded, failed }) => {
-      await context.services.recipeCosting.recomputeForIngredients(
-        succeeded.flatMap(({ result }) => (result ? [result] : [])),
-        { source: "product.createMany" },
-      );
-      return {
-        created: succeeded.length,
-        sideEffects: EMPTY_MUTATION_SIDE_EFFECTS,
-        failed: failed.map(({ index, item, error }) => ({
-          index,
-          name: item.name,
-          error: getErrorMessage(error),
-        })),
-      };
-    },
-  });
-}
-
-export function markProductsUsdaUnavailableWorkflow(
-  context: ProductWorkflowContext,
-  input: z.output<typeof productMarkUsdaUnavailableManyInput>,
-  signal: AbortSignal = new AbortController().signal,
-) {
-  return streamBulk({
-    items: input.ids,
-    signal,
-    onItemError: "stop",
-    runItem: async (shortcode) => {
-      const id = await productShortcodes.one(context.db, shortcode);
-      await updateProductWithFood(
-        context.db,
-        context.usdaClient,
-        id,
-        { usdaUnavailable: true },
-        context.actorContext,
-      );
-    },
-    finalize: ({ succeeded }) => ({
-      updated: succeeded.length,
-    }),
-  });
-}
-
 export async function* backfillProductUpcImagesWorkflow(
   context: ProductWorkflowContext,
   signal?: AbortSignal,
@@ -669,10 +587,6 @@ export const productHandlers = implementOperationDomain(productContract, {
 export const productStreamHandlers = implementSubscriptionDomain(
   productStreamsContract,
   {
-    createMany: (context, input, signal) =>
-      createManyProductsWorkflow(context, input, signal),
-    markUsdaUnavailableMany: (context, input, signal) =>
-      markProductsUsdaUnavailableWorkflow(context, input, signal),
     backfillUPCImages: (context, _input, signal) =>
       backfillProductUpcImagesWorkflow(context, signal),
   },

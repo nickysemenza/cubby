@@ -55,23 +55,6 @@ test.describe("Create Recipe - Full Flow", () => {
       page.getByRole("heading", { name: recipeName, level: 1 }),
     ).toBeVisible({ timeout: 10000 });
 
-    const ingredientRow = page.getByRole("listitem").filter({
-      has: page.getByRole("button", {
-        name: `Cross off ${ingredientName}`,
-        exact: true,
-      }),
-    });
-    await expect(
-      ingredientRow.getByRole("link", { name: ingredientName, exact: true }),
-    ).toBeVisible();
-
-    // Switch to the Data view (table sub-mode) for cost/weight verification.
-    // Exact match avoids colliding with the "Data" nav-group dropdown trigger.
-    await page
-      .getByRole("group", { name: "Recipe view" })
-      .getByRole("button", { name: "Data", exact: true })
-      .click();
-
     const ingredientLink = page
       .getByRole("table", { name: "Recipe Ingredients Table" })
       .getByRole("link", {
@@ -80,6 +63,10 @@ test.describe("Create Recipe - Full Flow", () => {
       });
     await expect(ingredientLink).toBeVisible();
     await expect(ingredientLink).toHaveAttribute("href", /\/ingredients\//);
+
+    await expect(
+      page.getByText(`Whisk the ${ingredientName} until smooth.`),
+    ).toBeVisible();
 
     const summary = page.getByRole("region", { name: "Recipe summary" });
     await expect(

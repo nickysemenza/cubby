@@ -15,11 +15,3 @@ export const formatNumberRange = (
   isRange(lower, upper)
     ? `${fmt(lower)}${RANGE_DASH}${fmt(upper)}`
     : fmt(lower);
-
-/**
- * Midpoint of a range, for use as a single deterministic sort/geometry key.
- * A point value (no upper) returns itself, so ranged and flat values interleave
- * consistently.
- */
-export const rangeMidpoint = (lower: number, upper?: number): number =>
-  upper != null ? (lower + upper) / 2 : lower;

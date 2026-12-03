@@ -318,7 +318,7 @@ const updateProductWithOutput = async <TOutput>(
   };
 };
 
-export const createProductWithFood = (
+const createProductWithFood = (
   db: Database,
   usdaClient: UsdaFoodLookupPort,
   data: ProductCreateInput,
@@ -328,7 +328,7 @@ export const createProductWithFood = (
     getProductWithFood(db, usdaClient, id),
   );
 
-export const updateProductWithFood = (
+const updateProductWithFood = (
   db: Database,
   usdaClient: UsdaFoodLookupPort,
   id: ProductId,

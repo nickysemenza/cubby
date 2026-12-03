@@ -1,6 +1,4 @@
 import { rawRecipeMcpReference } from "./recipe-raw-read";
-import { ingredientShortcode } from "./identifier-fields";
-import { baseKind } from "./problems";
 /** Repository/compiler projections. Public Ingredient reads use generated envelopes. */
 import { readSchemas as definitionSchemas } from "./entity-definitions/02-ingredient.entity";
 import { z } from "zod";
@@ -40,33 +38,3 @@ export type RawIngredientWithRecipesAndProduct = z.output<
 export type RawIngredientWithFoodLean = z.output<
   typeof rawIngredientWithFoodLean
 >;
-
-const enrichmentFixKind = z.enum([
-  "no-product",
-  "link-usda",
-  "set-per-item-price",
-  "add-purchase-mapping",
-  "add-weight-mapping",
-  "add-volume-mapping",
-  "done",
-]);
-
-export const rawIngredientEnrichment = rawIngredientWithFoodLean.extend({
-  recipeCount: z.number().int().nonnegative(),
-  cookbookOnly: z.boolean(),
-  coverage: z.object({
-    covered: z.array(baseKind),
-    applicable: z.array(baseKind),
-    tier: z.enum(["complete", "good", "partial", "none"]),
-  }),
-  recommendedFix: enrichmentFixKind,
-  priceMode: z.enum(["per-each", "package"]),
-  mergeCandidates: z.array(
-    z.object({
-      id: ingredientShortcode,
-      name: z.string(),
-      similarity: z.number(),
-    }),
-  ),
-});
-export type RawIngredientEnrichment = z.output<typeof rawIngredientEnrichment>;

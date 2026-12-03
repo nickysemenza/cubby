@@ -2,7 +2,6 @@ import { countLabel } from "@cubby/shared/pluralize";
 
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import {
-  WorkActionLink,
   WorkActionTrigger,
   type WorkActionProps,
 } from "~/entity/work-queue/work-actions";
@@ -68,15 +67,3 @@ export const UnusedWithoutProductDeleteAction = (props: WorkActionProps) => (
     alsoDeleteProducts={false}
   />
 );
-
-/** `ingredientsWithoutProduct:open-workbench`: the workbench can create the
- * Product; the detail page can't. */
-export function IngredientWorkbenchAction(props: WorkActionProps<"item">) {
-  const id = props.target.row.id;
-  return (
-    <WorkActionLink
-      action={props.action}
-      href={`/ingredients/workbench${id ? `?focus=${id}` : ""}`}
-    />
-  );
-}

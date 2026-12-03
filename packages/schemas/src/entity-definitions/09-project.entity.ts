@@ -590,7 +590,6 @@ export const { definition, readSchemas } = defineEntityModel({
       ],
       viewAliases: { gallery: "shelf" },
       extraActions: ["setStatus"],
-      links: [{ label: "Tools", path: "/tools" }],
     },
   },
   model: {

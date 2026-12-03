@@ -74,7 +74,6 @@ Code, API, MCP, route and database identifiers keep their names.
 | ----------------------- | ------------------------------------------------------------------------- | -------------------- |
 | **People**              | Ledger Parties (`ledgerParty`, `/ledger-parties`)                         | Ledger Parties       |
 | **Garden log**          | Garden Entries; one record is a **Log entry**                             | Garden Entries       |
-| **Tools**               | The tool coverage page (`/tools`)                                         | Tool coverage        |
 | **Print labels**        | The label printing page (`/labels`)                                       | Labels               |
 | **Connections**         | The one surface for how records relate (`/connections`)                   | Graph, Relationships |
 | **Item categories**     | Product Categories (`productCategory`)                                    | Categories           |

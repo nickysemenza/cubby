@@ -62,7 +62,6 @@ const routeIcons = new Map<string, Icon>([
   ["/", SunHorizonIcon],
   ["/calendar", CalendarBlankIcon],
   ["/labels", QrCodeIcon],
-  ["/tools", WrenchIcon],
   ["/entities", NetworkIcon],
   ["/graph", NetworkIcon],
   ["/ai", SparkleIcon],

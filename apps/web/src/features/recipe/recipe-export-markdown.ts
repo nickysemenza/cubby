@@ -1,8 +1,6 @@
 import { formatYield } from "../../entity/presentation/recipe-yield";
-import { formatScalingPct } from "./recipe-scaling-pct";
 import {
   buildIngredientMatrix,
-  firstExpansionRowIds,
   flattenComponents,
   fullBatchNeeds,
   type RecipeTreeNode,
@@ -19,7 +17,7 @@ type RowQuantityText = (
   row: Extract<RecipeTreeRow, { kind: "ingredient" | "subrecipe" }>,
 ) => string;
 
-type MarkdownFlavor = "prep" | "nested" | "matrix";
+type MarkdownFlavor = "prep" | "matrix";
 
 const rowName = (row: RecipeTreeRow): string => {
   if (row.kind === "stub") return row.name;
@@ -90,55 +88,6 @@ const prepMarkdown = (
   return `${lines.join("\n")}\n`;
 };
 
-const nestedMarkdown = (
-  tree: RecipeTreeNode,
-  quantityText: RowQuantityText,
-): string => {
-  const lines: string[] = [`# ${tree.recipe.name}`];
-  const yld = yieldText(tree, 1);
-  if (yld) lines.push(`\n_Yields ${yld}_`);
-  if (tree.recipe.notes) lines.push(headnote(tree));
-  lines.push("");
-
-  // A sub-recipe used in several places is expanded once; later references are
-  // pointer bullets ("see above"). Share the nested view's "which rows expand"
-  // decision so the two surfaces can't disagree on what counts as "first".
-  const expandIds = firstExpansionRowIds(tree);
-  const walk = (node: RecipeTreeNode, indent: string) => {
-    for (const section of node.sections) {
-      for (const row of section.rows) {
-        if (row.kind === "stub") {
-          lines.push(`${indent}- ${rowName(row)} (${row.reason})`);
-          continue;
-        }
-        const qty = quantityText(node, row);
-        const pct = row.pct != null ? ` (${formatScalingPct(row.pct)})` : "";
-        if (row.kind === "subrecipe") {
-          const first = expandIds.has(row.id);
-          lines.push(
-            `${indent}- **${rowName(row)}**${qty ? ` — ${qty}` : ""}${pct}${
-              first ? "" : " — see above"
-            }`,
-          );
-          if (first) {
-            walk(row.child, `${indent}  `);
-          }
-        } else {
-          lines.push(
-            `${indent}- ${rowName(row)}${modifierSuffix(row)}${qty ? ` — ${qty}` : ""}${pct}`,
-          );
-        }
-      }
-      for (const step of section.steps) {
-        lines.push(`${indent}  ${step.n}. ${step.text}`);
-      }
-    }
-  };
-  walk(tree, "");
-
-  return `${lines.join("\n")}\n`;
-};
-
 const matrixMarkdown = (tree: RecipeTreeNode): string => {
   const rows = buildIngredientMatrix(tree);
   const components = flattenComponents(tree);
@@ -175,8 +124,6 @@ export const recipeTreeToMarkdown = (
   switch (opts.flavor) {
     case "prep":
       return prepMarkdown(tree, opts.quantityText);
-    case "nested":
-      return nestedMarkdown(tree, opts.quantityText);
     case "matrix":
       return matrixMarkdown(tree);
   }

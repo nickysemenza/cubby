@@ -55,14 +55,6 @@ export const appearsInRecipesRefsForIngredientSql = (
   `JOIN "Recipe" r ON r."id" = rs."recipeId" AND ${liveAliasSqlText("r")} ` +
   `WHERE rsi."ingredientId" = ${ingredientRef} AND ${liveAliasSqlText("rsi")}) sub)`;
 
-export const cookbookOnlyForIngredientSql = (ingredientRef: string): string =>
-  `(SELECT count(DISTINCT rs."recipeId") > 0 ` +
-  `AND bool_and(r."sourceType" = 'Book' AND (r."cookbookId" IS NOT NULL OR coalesce(r."sourceLabel", '') <> '')) ` +
-  `FROM "RecipeSectionIngredient" rsi ` +
-  `JOIN "RecipeSection" rs ON rs."id" = rsi."recipeSectionId" AND ${liveAliasSqlText("rs")} ` +
-  `JOIN "Recipe" r ON r."id" = rs."recipeId" AND ${liveAliasSqlText("r")} ` +
-  `WHERE rsi."ingredientId" = ${ingredientRef} AND ${liveAliasSqlText("rsi")})`;
-
 // Guard both MealRecipe and Meal liveness; recipeRef is trusted SQL, never input.
 export const liveSectionCountForRecipeSql = (recipeRef: string): string =>
   `(SELECT count(*) FROM "RecipeSection" rsc ` +

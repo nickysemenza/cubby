@@ -78,7 +78,7 @@ export const computeScalingPercentages = (
  * at/above 10. The single rule behind scaling-% labels and the compare grid's
  * gram/baker-% figures.
  */
-export const compactRound = (n: number): number =>
+const compactRound = (n: number): number =>
   n >= 10 ? Math.round(n) : Math.round(n * 10) / 10;
 
 /**

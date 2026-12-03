@@ -237,7 +237,7 @@ export function Image({
   );
 }
 
-export function ImagePreviewPopup({
+function ImagePreviewPopup({
   src,
   alt,
   side = "right",

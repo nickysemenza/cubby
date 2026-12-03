@@ -141,11 +141,9 @@ function RecipeCoveragePlaceholder() {
  * of the card's recipe link, not a child: anchors cannot nest.
  */
 function MissingIngredients({
-  recipeId,
   missing,
   ingredients,
 }: {
-  recipeId: string;
   missing: readonly string[];
   ingredients: RecipeAvailability["ingredients"];
 }) {
@@ -164,8 +162,7 @@ function MissingIngredients({
             {index > 0 && ", "}
             {ingredientId ? (
               <Link
-                to="/ingredients/workbench"
-                search={{ focus: ingredientId, recipe: recipeId }}
+                {...entityDetailLink("ingredient", ingredientId)}
                 className="underline underline-offset-2 hover:text-foreground"
               >
                 {name}
@@ -232,7 +229,6 @@ function RecipeCoverageCard({ recipe }: { recipe: RecipeAvailability }) {
       </Link>
       {recipe.missing.length > 0 && (
         <MissingIngredients
-          recipeId={recipe.recipeId}
           missing={recipe.missing}
           ingredients={recipe.ingredients}
         />

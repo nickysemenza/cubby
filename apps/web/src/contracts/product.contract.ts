@@ -1,11 +1,9 @@
 import { productDetailOut as productWithFoodOut } from "@cubby/schemas/entities/product";
 import { productShortcode } from "@cubby/schemas/identifiers";
 import {
-  productCreateManyInput,
   productExternalIdCollisionInput,
   productExternalIdCollisionsOut,
   productLookupUpcOut,
-  productMarkUsdaUnavailableManyInput,
 } from "@cubby/schemas/product";
 import {
   productCreateWithInventoryInput,
@@ -13,8 +11,6 @@ import {
 } from "@cubby/schemas/product-capture";
 import {
   productBackfillUpcImagesEvent,
-  productCreateManyEvent,
-  productMarkUsdaUnavailableEvent,
   productWorkflowSchemas,
 } from "@cubby/schemas/product-workflow";
 import {
@@ -206,14 +202,6 @@ export const productContract = defineContract(
 );
 
 export const productStreamsContract = defineContract("product", {
-  createMany: subscription({
-    input: productCreateManyInput,
-    event: productCreateManyEvent,
-  }),
-  markUsdaUnavailableMany: subscription({
-    input: productMarkUsdaUnavailableManyInput,
-    event: productMarkUsdaUnavailableEvent,
-  }),
   backfillUPCImages: subscription({
     input: z.undefined(),
     event: productBackfillUpcImagesEvent,

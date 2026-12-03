@@ -380,10 +380,7 @@ export const { definition, readSchemas } = defineEntityModel(
           { kind: "slot", id: "visualizations", label: "Visualizations" },
         ],
         extraActions: ["moveUnder"],
-        links: [
-          { label: "Arrange", path: "/locations/arrange" },
-          { label: "Print labels", path: "/labels" },
-        ],
+        links: [{ label: "Print labels", path: "/labels" }],
       },
     },
     model: {

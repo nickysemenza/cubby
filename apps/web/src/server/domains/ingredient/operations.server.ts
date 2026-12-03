@@ -13,7 +13,6 @@ import type { z } from "zod";
 
 import {
   ingredientContract,
-  ingredientEnrichmentRead,
   ingredientManyRead,
 } from "~/contracts/ingredient.contract";
 import type { Database } from "~/server/db";
@@ -21,10 +20,7 @@ import {
   findUnlinkedProductCandidates,
   readIngredientDetail,
 } from "~/server/domains/ingredient/repo/crud";
-import {
-  enrichmentWorkbench,
-  getIngredientsByIDs,
-} from "~/server/domains/ingredient/repo/ingredient-with-food";
+import { getIngredientsByIDs } from "~/server/domains/ingredient/repo/ingredient-with-food";
 import { getRecipeUsagesForIngredient } from "~/server/domains/ingredient/repo/recipe-usages";
 import {
   findIngredientIdByName,
@@ -43,7 +39,6 @@ import { bindShortcodeResolver } from "~/server/generic/shortcode/repo/shortcode
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
 const ingredients = bindShortcodeResolver("ingredient");
-const recipes = bindShortcodeResolver("recipe");
 
 export async function recipeUsagesWorkflow(
   db: Database,
@@ -173,22 +168,5 @@ export const ingredientHandlers = implementOperationDomain(ingredientContract, {
   recipeUsages: (context, input) => recipeUsagesWorkflow(context.db, input),
   resolveOrCreate: (context, input) =>
     resolveOrCreateIngredients(context, input.names),
-  enrichmentWorkbench: async (context, input) =>
-    publicFieldEnvelopeRows({
-      db: context.db,
-      entity: "ingredient",
-      schema: ingredientEnrichmentRead,
-      rows: await enrichmentWorkbench(context.db, context.usdaClient, {
-        recipeId: input?.recipeId
-          ? await recipes.one(context.db, input.recipeId)
-          : undefined,
-        focusId: input?.focusId
-          ? await ingredients.one(context.db, input.focusId)
-          : undefined,
-        focusShortcode: input?.focusId
-          ? parseShortcodeFor("ingredient", input.focusId)
-          : undefined,
-      }),
-    }),
   merge: (context, input) => mergeWorkflow(context, input),
 });

@@ -496,7 +496,6 @@ simulator captures stay in ignored local artifacts.
 ```sh
 pnpm test:e2e:sim -- --headless --photo --purchase
 pnpm test:e2e photo-group-review.spec.ts
-pnpm test:e2e shelf-triage.spec.ts
 pnpm test:e2e native-fieldwork-api.spec.ts
 pnpm test:e2e gmail.input-first-import.spec.ts
 pnpm test:e2e purchase-split-settlement.spec.ts
