@@ -17,7 +17,6 @@ import { defineContract, mutation, query } from "~/contracts/define";
 const houseStatusProject = projectFieldEnvelopeSchemas.detail.omit({
   notes: true,
   googleDriveFolderUrl: true,
-  notionPageUrl: true,
   childProjectIds: true,
   blockedByIds: true,
   blockingIds: true,

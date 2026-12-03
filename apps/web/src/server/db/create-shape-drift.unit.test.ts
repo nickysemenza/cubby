@@ -97,7 +97,6 @@ const VIRTUAL_CREATE_INPUTS: EntityFieldNotes = {
   project: {
     dates: "stored as the startDate + endDate column pair",
     googleDriveFolderUrl: "writes the (google-drive, folder) EntityExternalId",
-    notionPageUrl: "the url of the (notion, page) EntityExternalId",
   },
   purchase: { pendingImageIds: "writes PurchaseImage rows" },
   recipe: {

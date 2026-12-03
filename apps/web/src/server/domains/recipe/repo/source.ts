@@ -9,8 +9,6 @@ import { match, P } from "ts-pattern";
  * - Website: `sourceUrl`.
  * - Book: the Cookbook row (`cookbookId`) names the book; a book with no
  *   Cookbook row keeps its title in `sourceLabel`.
- * - Notion: stored recipes from the retired Notion import keep their page id
- *   as a `(notion, page)` EntityExternalId.
  * - Other: nothing.
  *
  * Kept in one place so the pairing isn't reconstructed ad hoc across repos.
@@ -22,7 +20,6 @@ type SourceColumns = {
   sourceLabel: string | null;
   cookbookName?: string | null;
   cookbookShortcode?: string | null;
-  notionPageId?: string | null;
 };
 
 // Provenance override for recipes whose source isn't a website URL (e.g. EPUB
@@ -55,14 +52,6 @@ export function webProvenance(url: string | null): RecipeProvenance {
     : { sourceType: "Other", sourceData: null };
 }
 
-/**
- * The public Notion page URL for a page id (dashed or not). Notion accepts the
- * 32-char dashless id in the path, so we normalize to that.
- */
-function notionUrlFromId(pageId: string): string {
-  return `https://www.notion.so/${pageId.replace(/-/g, "")}`;
-}
-
 /** Stored provenance → tagged union. Legacy/ambiguous rows decode to `{ type: "other" }`. */
 export function recipeSourceFromDb({
   sourceType,
@@ -70,10 +59,9 @@ export function recipeSourceFromDb({
   sourceLabel,
   cookbookName,
   cookbookShortcode,
-  notionPageId,
 }: SourceColumns): RecipeSource {
   const book = cookbookName ?? sourceLabel;
-  return match({ sourceType, book, sourceUrl, notionPageId })
+  return match({ sourceType, book, sourceUrl })
     .with(
       { sourceType: "Book", book: P.string.minLength(1) },
       ({ book: title }) => ({
@@ -87,14 +75,6 @@ export function recipeSourceFromDb({
     .with(
       { sourceType: "Website", sourceUrl: P.string.minLength(1) },
       ({ sourceUrl: url }) => ({ type: "website" as const, url }),
-    )
-    .with(
-      { sourceType: "Notion", notionPageId: P.string.minLength(1) },
-      ({ notionPageId: pageId }) => ({
-        type: "notion" as const,
-        pageId,
-        url: notionUrlFromId(pageId),
-      }),
     )
     .otherwise(() => ({ type: "other" as const }));
 }

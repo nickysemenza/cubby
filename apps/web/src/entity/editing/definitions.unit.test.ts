@@ -242,7 +242,6 @@ describe("entity edit definitions", () => {
           "emoji",
           "locations",
           "googleDriveFolderUrl",
-          "notionPageUrl",
           "blockedByIds",
         ],
       ],

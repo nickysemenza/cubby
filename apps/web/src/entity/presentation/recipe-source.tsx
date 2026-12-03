@@ -4,9 +4,9 @@ import { BookOpenIcon } from "@phosphor-icons/react/dist/csr/BookOpen";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import type { MouseEvent } from "react";
-import { match, P } from "ts-pattern";
+import { match } from "ts-pattern";
 
-// One place owns how a recipe's source is presented — the book/website/notion
+// One place owns how a recipe's source is presented — the book/website
 // dispatch, the URL-host parsing, and the icon+link scaffold — so the recipe
 // list, compare grid, hero, and spec footnote can't drift on labels or links.
 
@@ -25,12 +25,12 @@ export const sourceLabel = (
 ): string | null =>
   match(source)
     .with({ type: "book" }, (s) => s.book)
-    .with({ type: P.union("website", "notion") }, (s) => sourceHost(s.url))
+    .with({ type: "website" }, (s) => sourceHost(s.url))
     .otherwise(() => null);
 
 /**
  * The recipe-source link scaffold: a cookbook Link for book sources (a plain
- * span when there's no cookbookId), an external anchor for website/notion.
+ * span when there's no cookbookId), an external anchor for website sources.
  * Renders null for other/absent sources — callers supply their own empty state
  * (guard with {@link sourceLabel}). `text` picks the website label: the host
  * (default) or the full url.
@@ -70,7 +70,7 @@ export function RecipeSourceLink({
         <span className={rowCn}>{body}</span>
       );
     })
-    .with({ type: P.union("website", "notion") }, (s) => (
+    .with({ type: "website" }, (s) => (
       <a
         href={s.url}
         target="_blank"

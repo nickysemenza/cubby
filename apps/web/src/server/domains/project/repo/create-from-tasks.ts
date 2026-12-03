@@ -88,7 +88,6 @@ export async function createProjectFromTasks(
     await fields.settle(tx, actor, created.id);
     await setProjectExternalUrls(tx, created.id, {
       googleDriveFolderUrl: projectInput.googleDriveFolderUrl,
-      notionPageUrl: projectInput.notionPageUrl,
     });
     await logAuditEntry(tx, actor, {
       entityKind: "project",

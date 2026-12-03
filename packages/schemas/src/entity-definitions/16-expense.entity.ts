@@ -117,25 +117,6 @@ export const { definition, readSchemas } = defineEntityModel({
           "Deleting an Expense retires the normalized import references that identify that ledger row.",
       },
     }),
-    fkEdge({
-      column: "EntityExternalId.entityId",
-      from: "row:EntityExternalId",
-      to: "expense",
-      partitioned: true,
-      toEnd: {
-        role: "metadata",
-        label: "external ids",
-        description:
-          "An identifier another system gives this record (an ASIN, a barcode, a settlement reference, a Notion page); says nothing about ownership or spend.",
-      },
-      order: 3,
-      onDelete: {
-        code: "soft-delete-metadata",
-        effect: "soft-delete",
-        description:
-          "Outside identifiers (a Notion page, a Drive folder) are soft-deleted with the record, releasing them to be recorded again.",
-      },
-    }),
   ],
 
   names: { singular: "Expense", plural: "Expenses" },

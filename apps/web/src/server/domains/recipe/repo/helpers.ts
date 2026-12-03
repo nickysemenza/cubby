@@ -144,8 +144,6 @@ const sectionIngredientToAPI = (
 type RecipeProvenanceRow = RecipeSelect & {
   cookbook?: { shortcode: string; name?: string } | null;
   forkedFrom?: { shortcode: string; name: string } | null;
-  /** Live Notion page identifiers (`RECIPE_SOURCE_RELATIONS`). */
-  externalIds?: { externalId: string }[];
 };
 
 export const recipeProvenanceFields = (recipeData: RecipeProvenanceRow) => ({
@@ -160,7 +158,6 @@ export const recipeProvenanceFields = (recipeData: RecipeProvenanceRow) => ({
     sourceLabel: recipeData.sourceLabel,
     cookbookName: recipeData.cookbook?.name ?? null,
     cookbookShortcode: recipeData.cookbook?.shortcode ?? null,
-    notionPageId: recipeData.externalIds?.[0]?.externalId ?? null,
   }),
 });
 

@@ -21,7 +21,7 @@ import { RecipeSourceLink } from "../../entity/presentation/recipe-source";
 import { recipeTimeEntries } from "../../entity/presentation/recipe-utils";
 
 /**
- * The recipe's own source badge(s): where it came from (book/website/notion/
+ * The recipe's own source badge(s): where it came from (book/website/
  * other, via `RecipeSourceLink` + a "show all…" filter link) and, separately,
  * the lineage pointer to the recipe it was forked from. Split out of
  * `RecipeHero` to keep that component's branching under the lint complexity
@@ -55,13 +55,6 @@ function RecipeSourceBadges({ recipe }: { recipe: RecipeOut }) {
           to="/recipes"
           search={{ sourceType: "Website" }}
           label="Show all recipes from websites"
-        />
-      )}
-      {effectiveRecipeSource?.type === "notion" && (
-        <EntityFilterLink
-          to="/recipes"
-          search={{ sourceType: "Notion" }}
-          label="Show all recipes from Notion"
         />
       )}
       {effectiveRecipeSource?.type === "other" && (

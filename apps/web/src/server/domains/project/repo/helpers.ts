@@ -28,7 +28,6 @@ export type ProjectRow = {
   emoji?: string | null;
   notes: string | null;
   googleDriveFolderUrl: string | null;
-  notionPageUrl: string | null;
   createdAt: Date;
   updatedAt: Date;
 };

@@ -25,11 +25,6 @@ const entityExternalIdRelations = (
       to: [r.product.id],
       alias: "productExternalIds",
     }),
-    recipe: r.one.recipe({
-      from: [r.entityExternalId.entityId],
-      to: [r.recipe.id],
-      alias: "recipeExternalIds",
-    }),
     externalSource: r.one.externalSource({
       from: [r.entityExternalId.source],
       to: [r.externalSource.slug],

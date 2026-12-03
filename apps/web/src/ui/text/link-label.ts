@@ -17,8 +17,8 @@ function truncatePath(path: string, max = 24): string {
 }
 
 /**
- * Short display label for a link whose visible text is just its own URL — the
- * `[https://x/y](https://x/y)` shape the Notion import left in project notes.
+ * Short display label for a link whose visible text is just its own URL
+ * (such as `[https://x/y](https://x/y)`).
  *
  * Returns `null` when the text is *not* effectively the same URL as the href
  * (comparison ignores scheme, `www.`, and a trailing slash) — the caller should

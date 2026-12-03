@@ -129,25 +129,6 @@ export const { definition, readSchemas } = defineEntityModel(
             "Image associations are soft-deleted with the recipe, and each file is\n      deleted too unless something else still references it.",
         },
       }),
-      fkEdge({
-        column: "EntityExternalId.entityId",
-        from: "row:EntityExternalId",
-        to: "recipe",
-        partitioned: true,
-        toEnd: {
-          role: "metadata",
-          label: "external ids",
-          description:
-            "An identifier another system gives this record (an ASIN, a barcode, a settlement reference, a Notion page); says nothing about ownership or spend.",
-        },
-        order: 5,
-        onDelete: {
-          code: "soft-delete-metadata",
-          effect: "soft-delete",
-          description:
-            "Outside identifiers (a Notion page, a Drive folder) are soft-deleted with the record, releasing them to be recorded again.",
-        },
-      }),
     ],
 
     names: { singular: "Recipe", plural: "Recipes" },
@@ -279,12 +260,8 @@ export const { definition, readSchemas } = defineEntityModel(
             // The source exclusion is spelled as a POSITIVE list plus the `(none)`
             // sentinel, not as a negation: `sourceType` is nullable, a NULL is a
             // legacy hand-entered recipe that must stay visible, and `!= 'Book'`
-            // would evaluate UNKNOWN against it and drop it. Book and Notion recipes
-            // live elsewhere by design — the text isn't supposed to be here.
-            //
-            // `recipe-source-complement.unit.test.ts` pins the list to the full
-            // enum minus those two, so adding a fifth source can't silently exclude
-            // it from this worklist.
+            // would evaluate UNKNOWN against it and drop it. Book recipes live
+            // elsewhere by design — the text isn't supposed to be here.
             filters: [
               { id: "instructions", value: "none" },
               { id: "sourceType", value: ["Website", "Other", FILTER_NONE] },
@@ -668,8 +645,7 @@ export const { definition, readSchemas } = defineEntityModel(
         {
           output: false,
           display: {},
-          // A Website recipe's page. A Notion recipe's page id is an
-          // EntityExternalId; a cookbook recipe names its Cookbook.
+          // A Website recipe's page; a cookbook recipe names its Cookbook.
           key: "sourceUrl",
           kind: "text",
           nullable: true,
@@ -1051,16 +1027,14 @@ export const { definition, readSchemas } = defineEntityModel(
     },
     storage: {
       indexes: [
-        // Non-cookbook recipes keep a globally-unique name. Cookbook (Book) and
-        // Notion recipes are excluded — they're keyed by (cookbook, name) and by
-        // their Notion page's EntityExternalId — so the same title can appear
-        // across a cookbook, a Notion page, and a web recipe. `IS DISTINCT FROM`
+        // Non-cookbook recipes keep a globally-unique name. Cookbook (Book)
+        // recipes are excluded — they're keyed by (cookbook, name) — so the
+        // same title can appear across a cookbook and a web recipe. `IS DISTINCT FROM`
         // (not NOT IN) keeps NULL-sourceType legacy rows inside the index.
         {
           on: ["name"],
           unique: true,
-          where:
-            "{deletedAt} IS NULL AND {sourceType} IS DISTINCT FROM 'Book' AND {sourceType} IS DISTINCT FROM 'Notion'",
+          where: "{deletedAt} IS NULL AND {sourceType} IS DISTINCT FROM 'Book'",
         },
         // A cookbook recipe's identity is (cookbook, title): unique per book, but
         // the same title may recur across books.
@@ -1095,10 +1069,6 @@ export const { definition, readSchemas } = defineEntityModel(
       ],
       relations: {
         sections: { many: "recipeSection" },
-        externalIds: {
-          many: "entityExternalId",
-          relationName: "recipeExternalIds",
-        },
         pointerIngredient: {
           one: "ingredient",
           field: "id",
@@ -1197,7 +1167,6 @@ export const { definition, readSchemas } = defineEntityModel(
             { value: "Book", label: "Book" },
             { value: "Website", label: "Website" },
             { value: "Other", label: "Other" },
-            { value: "Notion", label: "Notion" },
           ],
           deriveSchema: true,
         },

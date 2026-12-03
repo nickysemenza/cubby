@@ -3,7 +3,7 @@ import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
  * The one seam for `EntityExternalId` and its `ExternalSource` registry.
  *
  * Every identifier an outside system gives an entity is a row here: product
- * identifiers, Notion pages, Drive folders. A row
+ * identifiers, Drive folders. A row
  * names at most one live entity per `(source, kind, externalId)`; rows
  * soft-delete with their entity (the entity's delete policy disposes the
  * `EntityExternalId.entityId` edge), so an identifier can be re-recorded after
@@ -90,11 +90,11 @@ export async function ensureExternalSources(
 }
 
 /** Live identifiers of one kind. */
-export const liveExternalIds = (kind: EntityExternalIdKind): SQL =>
+const liveExternalIds = (kind: EntityExternalIdKind): SQL =>
   sql`(${eq(entityExternalId.kind, kind)} AND ${isNull(entityExternalId.deletedAt)})`;
 
 /**
- * The one live identifier of a single-slot kind (a Notion page, a Drive
+ * The one live identifier of a single-slot kind (such as a Drive
  * folder) on each entity.
  */
 async function singleExternalIds(

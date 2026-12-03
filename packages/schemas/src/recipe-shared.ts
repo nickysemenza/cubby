@@ -17,12 +17,7 @@ export type StoredRecipeInstruction = { text: string };
 export const recipeRefOut = z.object({ id: recipeShortcode, name: z.string() });
 
 // Recipe source values - single source of truth for both Zod and Drizzle
-export const recipeSourceValues = [
-  "Book",
-  "Website",
-  "Other",
-  "Notion",
-] as const;
+export const recipeSourceValues = ["Book", "Website", "Other"] as const;
 
 // Recipe yield schema - what the recipe produces. Reuses `positiveAmount`
 // (value > 0, unit non-empty) rather than hand-rolling `{value, unit}` — that
@@ -225,11 +220,6 @@ export const recipeSource = z.discriminatedUnion("type", [
     cookbookId: cookbookShortcode.nullable(),
   }),
   z.object({ type: z.literal("website"), url: z.url() }),
-  z.object({
-    type: z.literal("notion"),
-    pageId: z.string().min(1),
-    url: z.url(),
-  }),
   z.object({ type: z.literal("other") }),
 ]);
 export type RecipeSource = z.infer<typeof recipeSource>;

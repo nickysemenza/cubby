@@ -176,7 +176,6 @@ export const createProject = defineMutationWriter({
       await fields.settle(tx, actor, created.id);
       await setProjectExternalUrls(tx, created.id, {
         googleDriveFolderUrl: data.googleDriveFolderUrl,
-        notionPageUrl: data.notionPageUrl,
       });
       await logAuditEntry(tx, actor, {
         entityKind: "project",
@@ -349,7 +348,6 @@ export const updateProject = defineMutationWriter({
       await fields.settle(tx, actor, id, before);
       await setProjectExternalUrls(tx, id, {
         googleDriveFolderUrl: data.googleDriveFolderUrl,
-        notionPageUrl: data.notionPageUrl,
       });
       const updated = { ...updatedRow, ...(await projectUrls(tx, id)) };
       if (["defaultTrade", "parentProjectId"].some((key) => key in data))
@@ -411,13 +409,13 @@ type ProjectQueryClient = DrizzleClient | DrizzleTransaction;
 /**
  * Live tasks under `ids`. Used by the delete's PROJECT_HAS_TASKS guard.
  */
-/** A project's Notion and Drive URLs, through the columns list reads declare. */
+/** A project's Drive URL, through the columns list reads declare. */
 const projectUrls = async (dbc: ProjectQueryClient, id: ProjectId) => {
   const [urls] = await dbc
     .select(projectExternalUrlColumns)
     .from(project)
     .where(eq(project.id, id));
-  return urls ?? { googleDriveFolderUrl: null, notionPageUrl: null };
+  return urls ?? { googleDriveFolderUrl: null };
 };
 
 const fetchLiveProjectTasks = (dbc: ProjectQueryClient, ids: ProjectId[]) =>
