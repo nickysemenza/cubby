@@ -39,6 +39,8 @@ import {
   reviewedOrderHead,
   orderSourceHeadField,
 } from "~/server/domains/purchase-import/policy/payment-keys";
+import { hasExclusivePurchaseReviewAuthority } from "~/server/domains/purchase/repo/work-owners";
+import { findingHasExpired } from "~/server/domains/run/repo/finding-expiry";
 import {
   answerImportReview,
   reviseImportReview,
@@ -1402,12 +1404,22 @@ async function applyProvenSourceOrderReview(
   const actor = buildActorContext(userIdSchema.parse(userId), "system");
   return withTransaction(db, async (tx) => {
     await enterWriteTransaction(tx, { lane: "money", mode: "background" });
+    await lockFindingSettlement(tx, id, actor);
     const [finding] = await tx
       .select(importReviewColumns)
       .from(runFinding)
       .where(eq(runFinding.id, id));
-    if (!finding || finding.status !== "open") return false;
-    await lockFindingSettlement(tx, id, actor);
+    if (
+      !finding ||
+      finding.status !== "open" ||
+      findingHasExpired(finding.expiresAt) ||
+      !(await hasExclusivePurchaseReviewAuthority(
+        tx,
+        finding.entityId,
+        finding.ledgerPartyId,
+      ))
+    )
+      return false;
     const fix = storedImportFix.parse(finding.proposedFix);
     if (
       fix?.kind !== "reconcile_source_order" ||

@@ -250,7 +250,7 @@ export async function assertPiWriteScope(
     return checkCohortScope(
       db,
       id,
-      { shortcode: owner.shortcode, userId: owner.userId },
+      { shortcode: owner.shortcode, userId: owner.userId, party: owner.party },
       latest?.result,
       action,
       args,
@@ -586,6 +586,7 @@ async function checkCohortScope(
   owner: {
     shortcode: string;
     userId: NonNullable<typeof run.$inferSelect.actorUserId>;
+    party: typeof run.$inferSelect.ledgerPartyId;
   },
   result: unknown,
   action: string,
@@ -796,6 +797,14 @@ async function checkCohortScope(
       );
     if (!review) throw noProof();
     await unchanged([purchaseId]);
+    const { hasExclusivePurchaseReviewAuthority } =
+      await import("~/server/domains/purchase/repo/work-owners");
+    if (
+      !(await hasExclusivePurchaseReviewAuthority(q, purchaseId, owner.party))
+    )
+      throw new PiCohortEvidenceWait(
+        "Waiting for current source and payment ownership.",
+      );
     return;
   }
   if (action === "run.commit_prepared") {

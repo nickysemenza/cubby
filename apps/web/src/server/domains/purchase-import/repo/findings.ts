@@ -537,6 +537,19 @@ export async function reviewImportEvidence(
         "purchase",
         finding.entityId,
       );
+      const { hasExclusivePurchaseReviewAuthority } =
+        await import("~/server/domains/purchase/repo/work-owners");
+      if (
+        !(await hasExclusivePurchaseReviewAuthority(
+          tx,
+          finding.entityId,
+          finding.ledgerPartyId,
+        ))
+      )
+        throw createAppError(
+          "PURCHASE_IMPORT_REVIEW_STALE",
+          "Waiting for current source and payment ownership.",
+        );
     }
 
     if (

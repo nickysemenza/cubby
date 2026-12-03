@@ -20,7 +20,13 @@ export const agentAdmissionPass = definePass({
   async run(db) {
     const { applyProvenSourceOrderReviews } =
       await import("~/server/domains/purchase-import/repo/reconciliation");
-    const applied = await applyProvenSourceOrderReviews(db);
+    const applied = await applyProvenSourceOrderReviews(db).catch((error) => {
+      // The original gaps stay open if a fresh proof cannot be applied.
+      log.warn("Automatic source approval deferred", {
+        errorType: error instanceof Error ? error.name : "unknown",
+      });
+      return 0;
+    });
     if (applied)
       return {
         cursor: { waitingFor: "Applied source-backed order approvals" },

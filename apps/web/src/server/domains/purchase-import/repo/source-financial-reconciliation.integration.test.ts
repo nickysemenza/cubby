@@ -33,6 +33,7 @@ import {
 } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { loadExpenseAllocations } from "~/server/domains/household-contribution/repo/allocation";
+import { readRecordGaps } from "~/server/domains/work/service/record-gaps";
 import {
   createProductIdentityFixture,
   makeProductInput,
@@ -540,6 +541,13 @@ describe("accepted source financial reconciliation", () => {
       .from(runFinding)
       .where(eq(runFinding.entityId, accepted.id));
     expect(await applyProvenSourceOrderReviews(ctx.db)).toBe(0);
+    expect(
+      await readRecordGaps(ctx.db, finding!.ledgerPartyId, {
+        cause: "order-source-review///agent_work",
+        order: "valuable",
+        limit: 5,
+      }),
+    ).toMatchObject({ items: [{ shortcode: accepted.shortcode }] });
     expect(
       await readHistoricalReconciliation(ctx.db, finding!.id, ctx.actor),
     ).toMatchObject({
