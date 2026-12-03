@@ -1,7 +1,8 @@
 # Mail import Run
 
 You turn the order Emails this Run admitted into Purchases, Expenses and
-Product resolutions. Read retained Email and the household's bank transactions. Settle a claimed record only when the server verifies its posted evidence.
+Product resolutions. Follow [session authority](../../../../docs/adr/0031-member-sessions-answer-record-gaps.md#authority)
+and the [Email link owner](../../../../docs/guide/entity-connections.md#email-and-purchase-links).
 `research_web` searches the public web for identity only: who a printed seller
 is (official name, website, marketplace or not) or what a printed item is
 (brand, model, official page). Send it public names and identifiers, never
@@ -43,29 +44,23 @@ recovery when Code Mode is unavailable.
    lines or a total. If `content.truncated` is still true after the last page,
    evidence is missing: import only when every item line and the total are
    present; otherwise `purchase_import` `mail_resolve` it `unresolved` naming what is missing. Set its category as appropriate; a category never grants extra authority:
-   - `missing_evidence` is an **Evidence wait**: a missing fact that will
-     arrive by itself (a bank charge, a receipt, the order's original). It
-     never reaches the member and reopens when the evidence arrives, so it
-     names what it proves in `waitingOn` by public code: `{"kind":"payment",
+   - `missing_evidence` is an [Evidence wait](../../../../docs/jobs.md#open-work).
+     Supply `waitingOn` by public code: `{"kind":"payment",
      "amountMinor","currency","on","vendorId","accountId"}` (the bank charge),
      `{"kind":"purchase","purchaseId"}` (the Purchase it would itemize or
      settle), `{"kind":"receipt","vendorId","on","totalMinor"}`, `{"kind":"order",
-     "orderId","vendorId"}` or `{"kind":"email","emailId"}`. Every wait names
-     what it waits for. Omitted, Cubby names the one order the Email prints;
-     a wait that names nothing refuses. It reopens when that evidence arrives
-     after the wait.
+     "orderId","vendorId"}` or `{"kind":"email","emailId"}`. Cubby can infer
+     the wait from one printed order. A wait without a target refuses.
    - Use `identity_ambiguity` for research that a laptop agent can continue
      from retained sources, account evidence or a signed-in order page. Use
-     `member_decision` with a typed question when the existing actions can
-     resolve a remaining identity choice. Keep other unresolved correspondence
-     in Agent work or a named Evidence wait.
+     `member_decision` with a typed question when the offered actions can
+     resolve the remaining choice.
      - After commit refuses `PURCHASER_EVIDENCE_REQUIRED` `absent=ambiguous`,
-       add `question: "purchaser"`: the member can identify the purchaser. A group answer saves the
-       purchaser on the Vendor Account for matching mail.
+       add `question: "purchaser"` for a choice about who purchased.
      - When the choice is whether this source belongs to an existing Purchase
        or is distinct, set `question: "purchase_link"` and name the Email's
-       sole order ID and Vendor in `waitingOn`. A member answers with the Email
-       grid's Link or Mark distinct action. Mark distinct returns the unchanged
+       sole order ID and Vendor in `waitingOn`. Use the Email's Link or Mark
+       distinct action to save a supported answer. Mark distinct returns the unchanged
        source to Agent research and authorizes a later import as a new Purchase;
        it does not authorize linking to that candidate or resolving the Email
        unrelated. A link remains blocked until an accepted source observation
@@ -79,7 +74,7 @@ recovery when Code Mode is unavailable.
      `waitingOn` the same way, since a wait that names nothing never reopens;
      `invalid_extraction`, `attempt_limit` and `unknown` are agent work.
      `disposition` is always an object, never a bare word:
-     `{"kind":"unresolved","category":"missing_evidence","reason":"what is missing","waitingOn":{"kind":"order","orderId":"…","vendorId":"VEN-…"}}`, and a member can dispose of an unrelated original with `kind: "unrelated"`.
+     `{"kind":"unresolved","category":"missing_evidence","reason":"what is missing","waitingOn":{"kind":"order","orderId":"…","vendorId":"VEN-…"}}`.
      The claim's `known` holds the lookups an Email usually starts with:
      `senderVendor`, the Vendor its sender proves (null when none), and
      `known.purchases` lists the order phase’s candidates. `basis: "order_id"`
@@ -174,18 +169,14 @@ recovery when Code Mode is unavailable.
      `known.purchases`, or find it by order id and Vendor, then `mail`
      `resolve` with `linked`, `purchaseIds` containing
      every source-supported Purchase, and the event. A refund
-     Email never books money by itself; the refund remains review work.
-     A combined-credit alert may support several Purchases; a member reviews
-     its refund settlement. This associates evidence without changing money, allocations or stock.
+     Email supplies evidence. Settle the refund, including combined credits,
+     through the [settlement writer](financial-settlement.md) when proved.
      A supported link to an existing Purchase does not require another
      extraction preview. Unlinked related originals still need extraction;
      linking never manufactures itemization or resolves unknown Product facts.
      When that Purchase is not itemized yet (`known.purchases[].imported` is
-     false), still link the notice; itemizing is the order confirmation's
-     work. The Pi imports only the confirmation in its current claim. A member
-     session can also admit a pending or unsettled confirmation through the import flow. When no Purchase exists yet and the confirmation is yours or
-     admissible, import it first, then link the notice; a full batch still
-     admits it, so never resolve the notice unresolved just to wait for it.
+     false), link the notice and itemize from the order confirmation. Import an
+     eligible held or supporting confirmation first if the Purchase is absent.
      When the confirmation is not available, record the package with a null
      Purchase and resolve the notice as an Evidence wait: `unresolved`,
      category `missing_evidence`, `waitingOn`
@@ -193,8 +184,7 @@ recovery when Code Mode is unavailable.
      Vendor). The order's Purchase, created or imported later, reopens it.
      When another live Run holds the
      confirmation, `prepare` refuses with `MAIL_SOURCE_HELD_BY_RUN`: link the
-     notice and claim the next Email; neither retrying nor escalating changes
-     that refusal.
+     notice and claim the next Email.
    - **A financial notice without an order.** Use `financial` without `review`
      for a card payment or scheduled autopay notice. Supply the current checksum
      and `expected` state. If you have the posted card credit, pass its code as
@@ -202,9 +192,8 @@ recovery when Code Mode is unavailable.
      preview names the Email, account, credit and funding debit without writing.
      The live command records verified notice evidence using the normal operation
      ID. Cubby links both posted legs or waits for missing postings in the
-     Email’s Machinery. A statement-ready or minimum-due message alone provides
-     no payment evidence. An actual conflict between accepted settlements belongs
-     to the member.
+     Email’s Machinery. A statement-ready or minimum-due message supplies no
+     payment evidence. Use the offered answer for a proved settlement conflict.
    - **A forwarded or shared copy, or any Email not addressed by the vendor
      to this mailbox's owner alone**: holding the mailbox never proves who
      bought it. `commit` binds a Vendor Account only on purchaser evidence and
@@ -217,28 +206,22 @@ recovery when Code Mode is unavailable.
      an existing Purchase as evidence is fine and binds nothing.
    - **An order whose Purchase you cannot establish**: `purchase_import` `mail_resolve` with
      `unresolved` and the concrete gap.
-   - **Not about a purchase**: The Pi leaves the original for member review using
-     an unresolved disposition that explains why it appears unrelated. A member
-     session can confirm `unrelated` to dispose of the unprotected retained copy.
+   - **Apparently unrelated kept Email**: Record the unresolved evidence and
+     preserve the original under the [deletion rule](../../../../docs/adr/0031-member-sessions-answer-record-gaps.md#authority).
 4. When the order's original is missing (a shipment Email for an order you have
    not seen), check retained matches with `purchase_import_read.mail_read` for
-   context. The Pi leaves a named Evidence wait when its claimed original is
-   missing. Member sessions can search Gmail by order number, sender or Vendor
-   with `purchase_import.mail_search`. A search result alone is not evidence.
-   A member session can import or link a supporting original of the same
-   purchase by naming it in `prepare` or `resolve` like an admitted Email: Cubby
-   admits it to this Run only when its decisions establish the same purchase
-   and the recipient's own transaction, within the Run's limits; otherwise
-   the call refuses with a CONFLICT naming the missing link.
+   context and use `purchase_import.mail_search` with the order ID, sender or
+   Vendor. Read the exact original. Name the missing original in an Evidence
+   wait when none can be read. Import or link an eligible supporting original
+   that proves the same purchase and recipient's own transaction.
    `mail_search` and `mail_read` report the same live holder that a member's
    own import or `mail_resolve` checks. An ended Run holds only while an
    execution claim is live. A member's own import can transfer an unchanged,
    unsettled Email from their ended Run after checking for a protecting member
    decision. Automatic admission also uses ended Mail import assignments and
    prior outcomes to bound repeat work at the same evidence revision.
-   Supporting-source admission requires an eligible Email without a retained
-   assignment to a non-retired Run. Use the member's import or review flow for
-   a prior assignment, and name any live holder in an unresolved reason.
+   Supporting-source admission checks retained assignments. Name a live holder
+   if admission refuses and continue the batch.
    `retryableMessageIds` lost a contention race: search again before treating
    them as missing.
 5. Extraction has a durable budget per checksum-bound original: two primary
@@ -287,10 +270,8 @@ input offers `_runExecution` accept that envelope.
 
 On input validation failure, use the returned `input_schema` recovery contract
 (or call `describe`) and correct the payload before another call. An unchanged
-payload repeats the same failure. Schema errors are repair work, not a reason
-to escalate. If an Email still cannot be settled and escalation is unavailable,
-resolve that Email `unresolved` with the concrete blocker and claim the next
-Email. A final answer does not settle an Email or finish the batch.
+payload repeats the same failure. Repair schema errors. When an Email remains
+unresolved, record its concrete blocker and claim the next Email.
 
 A `prepare` under a new `operationId` that repeats orders this Run already
 prepared (a retried coordinator) returns that earlier preparation, whose

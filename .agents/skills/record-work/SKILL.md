@@ -5,20 +5,15 @@ description: Resolve assigned Cubby record gaps or start a Member session for a 
 
 # Work assigned records
 
-For a queue investigation or an interrupted session, follow the [operations procedure](../../../docs/agents/operations.md).
-Use the [Purchase import](../purchase-import/SKILL.md) or [Product enrichment](../product-enrichment/SKILL.md) writer for the evidence on the record.
+Follow [session authority](../../../docs/adr/0031-member-sessions-answer-record-gaps.md#authority) and the [cohort procedure](../../../docs/agents/operations.md#work-a-cohort).
+Use [Purchase import](../purchase-import/SKILL.md) or [Product enrichment](../product-enrichment/SKILL.md) for the evidence on the record.
 
-## 1. Lead a Member session
-
-Read the cause and its records. Claim public codes with `run.member_session_start`.
-Read existing assignments with `run_read.member_session_read`. Renew active
-assignments with `run.member_session_heartbeat` before the 30-minute lease
-expires. If it expires, read the work again before claiming a new selection.
-
-Pass the Run to `suggestions.research` with the current research basis,
-producer identity, confidence and sources. A recorded Answer supplies a receipt.
-For Email, pass the current checksum and the same stable Run operation identity
-to the owning writer. On timeout read `purchase_import_read.operation_status`.
-Complete each assignment through `run.member_session_complete` after reading
-its outcome. Cancel an unfinished session with `run.lifecycle`. Keep private
-findings outside the repository.
+1. Claim the selected record codes with `run.member_session_start`. Resume from
+   `run_read.member_session_read` and renew with `run.member_session_heartbeat`.
+2. Apply proved outcomes through the owning writer. `suggestions.research`
+   records field evidence. For Email classification, read
+   `purchase_import_read.mail_classification_queue`, claim the Email codes and
+   call `purchase_import.classify_mail` with the checksum from `purchase_import_read.mail_read`.
+3. Read back the receipt and call `run.member_session_complete`. Recover a lost
+   import reply through `purchase_import_read.operation_status`. Record any
+   unresolved cause under the [open work rules](../../../docs/jobs.md#open-work).

@@ -1,12 +1,7 @@
 # ADR 0025: Shrink Cubby's machinery in place on Workers and Neon
 
-Status: Superseded in part by [ADR 0029](0029-evidence-facts-and-reconcilers.md). Accepted by the owner 2026-11-04. Supersedes
-[ADR 0015](0015-unified-durable-work-coordination.md) and
-[ADR 0021](0021-derived-values.md), and amends
-[ADR 0016](0016-shared-assessments-and-feedback.md) and
-[ADR 0017](0017-subscription-funded-model-fallback.md). Each superseded mechanism
-stays in force until the change that removes it ships.
-[ADR 0030](0030-bounded-windows-for-routine-background-work.md) governs routine scheduling and recovery.
+Status: Superseded in part by [reconciler ownership](0029-evidence-facts-and-reconcilers.md)
+and [quiet hours](0030-bounded-windows-for-routine-background-work.md).
 
 ## Context
 

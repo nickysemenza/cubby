@@ -12,7 +12,8 @@ member need not supply transaction or account candidates.
 Use `finance.converge` for source-proven genuine purchase payments. Its server
 policy checks identity, money, ownership, funding and accepted lineage; inspect
 its result rather than treating a nearby candidate or model ranking as proof.
-Changed accepted facts and partial/split ambiguity require review. Nonpurchase
+Use [open work](../../../../docs/jobs.md#open-work) for unresolved settlement.
+Nonpurchase
 financial Emails retain their financial association through `purchase_import.mail_resolve`;
 they must not create Purchase spending. Exact aggregate-to-itemized replacement
 uses the reconciliation writer and refreshes the automatic booking fingerprint.
@@ -30,24 +31,11 @@ uses the reconciliation writer and refreshes the automatic booking fingerprint.
 3. For missing or revised statement evidence, use
    [financial-evidence-import](../../financial-evidence-import/SKILL.md).
    Recording evidence lets Cubby's durable work match and book through shared
-   rules or publish unresolved decisions. Inspect the receipts and suggestions;
-   do not orchestrate record/create/reference/book writes in the client.
-4. Report each order's settlement outcome: already matched, awaiting posting,
-   awaiting approval, ambiguous, or source evidence absent. For recent charges,
-   refunds and transfer counterparts, allow two complete Monday–Friday days after the effective transaction
-   date (America/Los_Angeles, no holidays) before investigating absent
-   settlement. Friday evidence is still waiting Tuesday and actionable
-   Wednesday. Use Purchase date without a transaction, and createdAt only
-   for undated evidence; reimports never reset dated age. A provider's pending status
-   or the member's confirmation that a leg has not settled keeps it awaiting
-   posting beyond that window; age alone never establishes a defect. Recheck
-   after posting or when the member requests it, rather than repeatedly asking
-   for evidence during the normal delay. Keep conflicting dispositions and
-   ambiguous allocations reviewable. In the web settlement review, the member
-   can ask for a ranked suggestion across the bounded 20 candidates,
-   including differently named/date alternatives; it never settles, and agents keep the deterministic
-   candidates. An absent charge is a coverage gap unless
-   the source window proves otherwise; an email total alone cannot create one.
+   rules. Inspect receipts and use the owning settlement action for a proved match.
+4. Report settled orders, posting waits, conflicts and coverage gaps. Use the
+   [settlement aging rule](../../../../docs/import-evidence-convergence.md#settlement-aging)
+   before investigating absent postings. Recheck on new evidence. A missing
+   charge remains a coverage gap unless the source window proves absence.
 
 ## Foreign receipts
 
@@ -398,8 +386,8 @@ candidate for review, never a settlement.
   the twin belongs to an order Cubby never booked. When proposing, rank the
   candidate purchase that still carries a shortfall first, then nearest date,
   one charge per purchase; tips skip the shortfall test.
-- Recurring same-price purchases are the whole source of ambiguity; nearest
-  date only orders the proposal, and the reviewer chooses.
+- Use [settlement proof](../../../../docs/import-evidence-convergence.md#settling-existing-purchases-and-refunds)
+  for repeated same-price purchases and charges.
 - Link in batches of 25, not 50 — 50 exceeds the MCP response timeout, and the
   writes still land on a timeout, so re-query before resending. Read existing
   `notes` and append; never write allocations via direct SQL (the write path

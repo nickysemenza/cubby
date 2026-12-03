@@ -104,9 +104,8 @@ use Luna relevance fallback. Unaccepted negatives settle automatically through
 protected original disposal while preserving classification history. Completed
 or researching imports and unreadable refetches of retained evidence report
 `awaiting_acceptance`; accepted associations, member resolutions and independent
-reviews of the same checksum remain protected. Disagreement with
-a member review reports `conflict`. Settled negatives need no member review
-to leave the Work queue; accuracy sampling remains available. Resolve or
+reviews of the same checksum remain protected. A conflicting member review
+reports `conflict`. Accuracy sampling remains available. Resolve or
 correct the Email yourself rather than reclassifying until it agrees.
 
 Preserve explicitly observed order IDs, amounts, currency and event times.
@@ -149,13 +148,9 @@ complete persisted `purchaseIds` and `purchaseAssociations`, each with
 `purchaseDeleted` and `kind`: `accepted` (an import accepted this Email as the
 Purchase's source) or `linked` (a reviewed lifecycle link). Thread context and
 dismissed candidates are excluded. Deleted Purchase identities remain readable
-as history, with disabled links in the Email report. Relevance, Purchase links
-and import outcome are separate facts: a linked Email can still be `uncertain`
-until a member links it, and processing `completed` never means imported —
-read `importOutcome` on the Email. A reviewed link at the current checksum
-reads `linked`, settling an earlier unresolved outcome or an ended import Run
-that recorded none; only an active holder or an accepted source reads first. Compare this readback with a multi-Purchase
-resolution; it creates no ledger or stock changes.
+as history, with disabled links in the Email report. Read `importOutcome` on
+the Email separately from relevance, Purchase links and Run completion. Check
+the read-back for every linked Purchase. See the [Email link owner](../../../../docs/guide/entity-connections.md#email-and-purchase-links).
 
 The same read's `acceptedSourceOrders` separates accepted source orders from
 lifecycle-only links. Each carries its `sourceOrderId` review handle, Purchase

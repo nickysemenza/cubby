@@ -43,8 +43,7 @@ existing photo-created Product: resolve the line straight to that Product
 (`productResolutions` `kind: "existing"`). The commit only adds the vendor's
 identifiers; enrich it in place afterwards — rename to the vendor identity
 with the old descriptive name moved to `aliases`, and attach the vendor's
-catalog image alongside the existing own-item photo. No human review needed; the
-identifier is the proof.
+catalog image alongside the existing own-item photo.
 
 A style, family, or model number shared by several sizes or colors is not
 identity. It ranks candidates, and size, color, or model evidence must
@@ -79,8 +78,7 @@ research notes against the purchased variant before creating. A different title 
 missing identifier alone does not justify another Product. Reuse a candidate
 when brand, item, model, size, color and pack evidence support the same variant
 without contradictions. When identity remains ambiguous, leave the line
-`unresolved` and ask for the missing distinction; create only when the evidence
-supports a separate item. The import writer requires `distinctFrom` evidence
+`unresolved` and record the missing distinction. The import writer requires `distinctFrom` evidence
 for strong live brand/item candidates as well as exact-name candidates.
 Similarity prompts comparison; it never proves identity or authorizes a merge.
 A missing search hit can reflect indexing delay: read live Products through
@@ -99,21 +97,17 @@ Prioritize the exact variant with no own-item photo and no earlier photo-import
 attachment; a vendor-import association is compatible with this candidate.
 Read label position and context before assigning size or fit (a letter beside
 "Loose Fit" may describe fit while a separate boxed letter is the size).
-When brand, garment features, and variant evidence strongly favor one Product,
-propose `existingId` in the photo group with the evidence and uncertainty.
-The human approves that attachment. If two color or size variants remain
-plausible, leave the choice for review. Create a separate photo Product only
-when no existing variant fits; then use `product_enrichment.propose_product_match` if later
-evidence connects two already-created Products.
+Set `existingId` when the evidence proves one variant. Record competing variants
+as unresolved. Create a photo Product when no existing variant fits. Use
+`product_enrichment.propose_product_match` if new evidence connects old Products.
 
 A server detector also surfaces candidate pairs automatically from both
 sides. Agents call `product_enrichment.propose_product_match` themselves when they hold evidence
 the detector lacks — a vendor product page confirmed to match the photo, a
 label transcription, an exact identifier the detector hasn't indexed.
 
-**Merge.** In a member's interactive enrichment session, merge an obvious
-duplicate with `entity.merge product` without another confirmation when all
-of these checks pass:
+**Merge.** Use `entity.merge` for a proved Product duplicate under
+[session authority](../../../../docs/adr/0031-member-sessions-answer-record-gaps.md#authority):
 
 - Original evidence proves the same exact variant: a shared variant identifier,
   or an original order line explicitly bridges the two identifiers (for example,
@@ -127,11 +121,9 @@ of these checks pass:
   quantity or money remains. Record the evidence and verify the survivor,
   identifiers, links, images and unchanged spend/stock after the merge.
 
-Otherwise record the candidate with `product_enrichment.propose_product_match` and ask
-for the unresolved decision. Descriptive-only matches still require human
-confirmation. Agent Runs retain their exact typed approval requirement; this
-interactive rule does not bypass a server refusal or authorize unattended merges.
-For Purchase and Expense duplicates, follow the separate
+Record unresolved pairs with `product_enrichment.propose_product_match`. Use
+[open work](../../../../docs/jobs.md#open-work) to route the unresolved cause.
+For Purchase and Expense duplicates, follow the
 [duplicate bookkeeping rules](../../purchase-import/references/duplicates.md).
 
 Prefer the vendor/purchase Product as `keepId` when it carries stronger
@@ -144,9 +136,8 @@ vendor title is worse.
 
 Never receive a purchase line whose item is already inventoried from photos;
 a merge or later purchase evidence is never another receipt of counted stock.
-Merging two stocked Products sums their quantities, so one shirt would become
-two. If the same item was received twice, ask the human to remove the
-duplicate inventory entry before approving the merge.
+Merging two stocked Products sums their quantities. An accidental double
+receipt needs a separate inventory correction before merging.
 
 Cover order for a household belonging: the owner's own item cutout first, the
 verified catalog image second (only once one is verified — never speculative),

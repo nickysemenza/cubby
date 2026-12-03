@@ -15,9 +15,8 @@ existing local-secret loader. Keep calls sequential and show sample sizes first.
 - Report aggregates only. Record ids, shortcodes, subjects, senders, bodies
   and values never enter the repository, commit messages or PR text; use
   synthetic examples when a failure needs illustrating.
-- Your grade is a strong model's opinion, not ground truth. Keep independent
-  grades in the session; record operational Feedback through
-  `suggestions.review` only after member confirmation.
+- Keep independent model grades in the session. Record durable Feedback for
+  member-confirmed judgments through the owning review command.
 - Grade blind: read the original evidence and lock the grade before opening
   the suggestion, recorded outcome or fresh prediction.
 - Read the retained original body for every Email before locking its grade.
@@ -134,10 +133,8 @@ every Cubby-held value it disagrees with, without review.
    reconstruct historical sampling weights.
 5. After grades are locked, read recorded decisions through
    `purchase_import_read.email_decisions` or the Emails list's Accuracy view.
-   Keep those historical outcomes separate from fresh triage previews. Member-
-   confirmed Feedback uses `purchase_import.review_email_evidence` with the recorded
-   evidence `kind`, `id`, `checksum` and `intent: "history"`; a session grade or fresh preview
-   alone supplies no durable handle and changes no operational state.
+   For durable Feedback use `purchase_import.review_email_evidence` with the
+   recorded evidence `kind`, `id`, `checksum` and `intent: "history"`.
 
 ## Mail import outcomes
 
@@ -188,14 +185,12 @@ every Cubby-held value it disagrees with, without review.
    disagreements, not automatically wrong decisions. Keep unserved candidate
    judgments in the session; production MCP cannot grade disposable database
    handles.
-5. After member confirmation, record each served outcome's grade through
+5. For durable outcome Feedback use
    `purchase_import.review_email_evidence` with `kind: "mail_import_outcome"`,
    the judgment `id`, `checksum`, unique `operationId`, `intent: "history"`, `verdict`, and optional `reason`/`correction`. A correction
    carries the complete outcome, including reason or imported lines/total.
-   Session model opinions remain independent grades until the member confirms
-   them. Outcome Feedback never applies ledger changes; use the owning domain
-   operation for any requested correction. Report aggregate parity, unavailable
-   cases, member grades, context gaps and funding substitutions separately.
+   Feedback leaves the ledger untouched. Use the domain writer for a correction.
+   Report aggregate parity, unavailable cases, grades and funding substitutions.
 
 Keep the configured production Mail import coordinator, escalating to the
 standard tier ([ADR 0027](../../../docs/adr/0027-tier-routed-models-on-a-funding-first-ladder.md)),

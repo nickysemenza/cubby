@@ -403,20 +403,13 @@ complete original has no attachments, names the trade confirmation and
 identifies securities activity in the body. Replies, forwarded subjects and
 messages with purchase evidence continue through normal triage.
 
-Purchases store an extracted order id without its printed `<words> ID:`,
-`number:` or `#` label (case kept), and order lookups compare ids normalized
-(label, case, leading `#`), so one vendor's `Trip ID: X` and `x` reach one
-Purchase; `No. X` without `:` or `#` keeps its words. An id-less source cannot converge by
-order id. Its claim therefore lists existing-order candidates: Purchases linked
-from other Emails in the same mailbox thread, and same-Vendor Purchases near
-the Email date whose only line is an unitemized statement booking. Preparation
-refuses an untargeted mail order while any candidate without a conflicting
-order id (or a lump of its printed total) is not named in
-`distinctFromPurchases`; the guard reads every candidate, not the claim's
-bounded list. A targeted order is not checked against other candidates. Candidates select review; they never merge. A target
-with identical lines replays as no change, different lines file a
-reconciliation finding, and a statement lump of the same total files the
-reviewed aggregate replacement.
+Use the [order key](#prepared-orders-and-source-correspondence) when the
+original prints an ID. Without one, inspect Purchases linked from the same
+mail thread and nearby same-Vendor statement lumps. Untargeted preparation
+checks all eligible nonconflicting candidates, including equal-total lumps,
+against `distinctFromPurchases`. A targeted order replays identical lines,
+routes different lines to reconciliation, and routes an equal-total lump to
+the reviewed aggregate replacement.
 
 Explicit Purchase merges and Vendor folds consolidate booked Expenses only
 when both Purchases have the same normalized order id at the same Vendor
@@ -701,9 +694,8 @@ cannot transitively extend an existing period past 60 days.
 
 Conflicting known carriers, Purchases, multiple candidates, unknown event
 dates and separate-package claims stay unresolved: intake keeps the literal
-capture, returns `unresolvedPackages`, and publishes an Email review finding
-when the source has an owned Email. It creates no speculative Shipment for that
-packet. `distinctPackageEvidence` never bypasses tracked identity matching. A
+capture and returns `unresolvedPackages` for review without creating a
+speculative Shipment. `distinctPackageEvidence` never bypasses tracked identity matching. A
 new Email, item list or status change alone does not establish a separate
 package. A source key is extractor text, so across sources it never establishes
 identity alone.
@@ -802,9 +794,7 @@ The extraction schema accepts optional `allShipmentsDelivered` only to decode
 previously accepted raw extractions without rewriting their literal evidence or
 fingerprints. New model output requires structured `shipments`. No writer or
 reconciliation action reads that boolean to create packages, mark an order
-delivered, file receiving prompts or receive stock. Existing receiving findings
-remain reviewable. A delivered package never establishes that all packages in
-its Purchase were delivered.
+delivered or receive stock. A delivery establishes only its own package's state.
 
 ## Financial mail convergence
 
@@ -1011,8 +1001,7 @@ An explicitly authorized data-only correction uses the
    through the declared edge policies, the Expense removal owner, merge
    finalization and the durable Entity redirect lifecycle. Keep source owners,
    keys, checksums, original extractions, observations, archived rows,
-   documents, shipments, payments and member decisions; do not mark independent
-   reconciliation findings resolved.
+   documents, shipments, payments and member decisions. Preserve independent gaps.
 4. Rehearse the whole procedure in a rolled-back transaction, then apply it.
 5. Verify the exact redundant spending and acquisition reduction, unchanged
    stock, surviving source bindings and unrelated records, with an independent
@@ -1284,17 +1273,15 @@ The budgeted fast tier supplies missing classification votes together and
 answers the spending questions a booking actually needs: merchant identity,
 support for a proposed business and escrow on a loan. A member-assigned kind
 or a stored pair of classification Answers avoids the combined call. One
-household slot drains the accepted selection in 32-row acceptance pages and
-one-occurrence classification pages, bounded by the Pass claim's time slice.
-Plan calls use their window budget. Mail classification, statement history
-and Pi cohorts share a household automatic allowance below $1 per six-hour
-window. When the allowance cannot cover a send, Cubby prices the unanswered
-questions in the selection. Each paid send reserves its verified maximum
-against the approval. A question exposed by an Answer uses any remaining
-approval, and the member sees the price of any additional spend.
-The household Automatic AI setting stops statement-history work. The pricing
-Run answers the selection's paid offer.
-Unsupported votes keep the transaction unbooked.
+household slot drains all eligible rows in 32-row acceptance and single-row
+classification pages within each Pass time slice. Plan calls use their own
+budget. Mail classification, statement history and Pi cohorts share one
+household automatic paid allowance strictly below $1 per six-hour window.
+Beyond it, Cubby quotes the selection's unanswered questions. Each send
+reserves its verified maximum against the approval, including questions exposed
+by earlier Answers. Additional spend needs a new quote. **Run now, paid allowed**
+on the pricing Run resumes its exact selection. Household Automatic AI controls
+execution. Pricing Runs have no pause or cancel. Unsupported votes leave rows unbooked.
 
 A unique cross-source candidate at the same amount on the resolved account
 within three days can attach when the dates match exactly or a normalized
@@ -1515,20 +1502,9 @@ Product-only review records line decisions against the current baseline-bound
 original. It preserves independent payment disagreements and their evidence;
 review does not replace the original with a new payment observation.
 
-When a member binds an accepted line to a Product, the writer closes an open
-source-line Product finding only when its producer fingerprint proves the same
-observation, line and reason and the live Expense still names that Product.
-Replacement findings use their exact Expense identity for the same check.
-An audit finding whose sole effect is a missing Product uses its exact Expense
-identity. The audit preserves separate identity, quantity and package questions;
-binding one Product cannot settle those questions.
-If that Product is later unlinked, a fresh audit can file the missing
-association again. A member's dismissal remains recorded and is not reopened.
-Replay applies the same check without duplicating a resolution. Other findings
-remain open until their own evidence is resolved.
-An older source-wide Product finding closes only when its retained source
-fingerprint matches and every principal line has a distinct current Expense
-with a live Product; one linked line cannot settle another line's question.
+Open Product work follows the [owning gap](jobs.md#open-work). Binding one
+accepted line supplies evidence for that line. Independent quantity, identity
+and package questions and member Decisions remain intact.
 
 Creating a Product for an accepted line reads the line and its candidates from
 the one preparation of the same owner, source, checksum and Vendor whose
@@ -1559,10 +1535,9 @@ unsupported.
 A USD order Email that prints its grand total and item names but no item
 prices is extracted as `needs_review` with reason `unpriced_itemization`: each
 printed item is a line with `amount: null`. Unpriced lines are valid only under
-that reason, which requires USD and a printed total; `sum_mismatch` remains the
-reason for printed item amounts that disagree with the total and still files
-its review finding. The ordinary Mail import tool and the writer accept
-`unpriced_itemization` without a finding: the Purchase header takes the order
+that reason, which requires USD and a printed total. Use `sum_mismatch` when
+printed amounts disagree with the total. For `unpriced_itemization` the Purchase
+header takes the order
 number, date and printed total, one `allocation` Expense carries the total, and
 each item becomes an item-line Expense with `cost: null`, its supported
 quantity and its own Product resolution. No item is priced from the total.

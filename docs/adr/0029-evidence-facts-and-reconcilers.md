@@ -1,6 +1,6 @@
 # ADR 0029: Records are reconciled from evidence, answers and decisions
 
-Status: Accepted
+Status: Accepted. [Kernel work](../jobs.md) owns execution and open work.
 
 ## Decision
 
@@ -54,11 +54,10 @@ cannot publish money without publishing the evidence that accounts for it.
 
 The gate covers the transaction that reads a proposed destructive or financial
 effect as well as the write. A second writer must not slip between that read
-and acceptance. Only member writes wait in PostgreSQL's household gate queue.
-Background writers acquire the gate by probing and yield to queued members.
-A background transaction that already has locks rolls back if its probe fails. A member correction and an automated apply use the same ordering.
-Keep model calls and external I/O outside the gate. Page large independent
-selections so one Run cannot monopolize interactive writes.
+and acceptance. Only member writers queue, for up to 10 seconds within a
+20-second transaction budget. Background writers probe and yield to queued
+members. A failed probe rolls back a background transaction holding locks.
+Finish external awaits before taking the gate.
 
 ### Durable work
 

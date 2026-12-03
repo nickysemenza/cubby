@@ -1,31 +1,30 @@
 # Entity connections
 
-Connections shows the record's actual relationships, their evidence paths and
-scoped Suggestions. The graph and related-records tables share the same
-declared relationships. A graph path explains a connection without authorizing
-a write.
+The graph and related-records tables share declared relationships. Connections
+shows their evidence paths and scoped Suggestions.
 
 ## Email and Purchase links
 
-The Email owner evaluates each retained order event against its original and
-evidence revision. A unique exact order match with accepted Purchase evidence,
-a proven purchaser and no contradictory decision links automatically. Amount
-and date can supply options for review. A member's decision applies to its
-proven order group, and a dismissal suppresses the scope it names.
+The Email owns the Email → Purchase link. Its order event, original checksum,
+accepted Purchase evidence and purchaser establish the match. A unique keyed
+match applies automatically under the owning proof. Amount and date supply
+candidates. [Settlement proof](../import-evidence-convergence.md#settling-existing-purchases-and-refunds)
+owns automatic charge pairing by payment chronology.
 
 Use **Review and import** on the Email or **Emails** on the Purchase to inspect
 the evidence and choose a link or dismissal. Work offers executable choices
 for identity ambiguities. Applying a choice rechecks the event, original,
-current evidence and the member's authority. Accepted import sources retain
-their own evidence and correction path.
+current evidence and actor authority. A dismissal suppresses the scope it names.
+
+### Standing answers
+
+Answer once per cause. Source-account descriptors and statement sellers save
+source or Vendor aliases. Standing purchasers belong to their Vendor Account
+or household cash Account. Follow-ups use stored Answers without sending new
+Asks. [Accepted history](../adr/0032-accepted-history-stands.md) stands.
 
 ## Record proposals
 
-Entity-pair Suggestion families (`entityPairSuggestionFamilies` in
-`packages/schemas/src/suggestion.ts`; today only `product_pair`) still reach
-Relations, so a record with a pending pair shows a compact "Possible match" mark
-that links to its Relationships section. Member Wrong and Dismissed decisions and
-suppression still exclude a pair. Pairs come from deterministic import-time
-matching and the `product_enrichment` propose action.
-
-Product identity pairs compare two live Products; a Product may have multiple possible matches, so they have no exclusive target claim or settlement eligibility. Identity conflicts and merge policy decide whether a pair can apply.
+Relationships marks pending Product pairs as **Possible match**. Import matching
+and `product_enrichment.propose_product_match` supply candidates. The identity
+writer applies merge proof and recorded suppression.

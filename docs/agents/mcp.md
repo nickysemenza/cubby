@@ -90,17 +90,19 @@ reconciler reads the Answer before the decision model, skips it when the
 field's effective source is another record at apply time, and applies it under
 ADR 0028's rules, so it is Cubby's value and never an assignment. The same
 transaction abandons exactly the Asks the token names that are still owed,
-through the ask-outcome decision; a replay completes that set. Authenticated Member sessions and the Pi can record research. A Pi write requires a current claim and records its model as executor. A decided field or connection is
-read from Decisions, and a paid model result is read from Answer. A field Sweep
+through the ask-outcome decision. Reads take field choices from Decisions and
+model results from Answers. A field Sweep
 is a Run, and its AskScope requester links carry that Run even when an Answer
 is replayed. Funding refusal leaves an Ask queued with cause `funding`.
 An unknown sent call requires an explicit outcome decision before another send.
 
 ## Runs and Burn-down
 
-A routine `agent_work` Run claims up to five records with a shared cause. Delegated mutations use the Run's signed model identity, dispatch generation and current record leases. A cohort decision must match the exact action and basis offered at admission and an eligible gap at write time. Member holds require a member session. A field Answer records that model. Completion requires an outcome for that record in the same Run and a fresh read of its outstanding work.
+Delegated writes check the signed Run generation, lease and offered basis.
+See [session authority and assignments](../adr/0031-member-sessions-answer-record-gaps.md).
 
-For `maintenance.clear_uncertain_write`, a Pi cohort can confirm a retained CalDAV task or meal marker only after the calendar owner verifies its exact database commit receipt and publishes the matching calendar identity. An unreadable outcome waits for feed or receipt publication. A member owns recovery when the original write cannot be verified.
+`maintenance.clear_uncertain_write` checks the CalDAV commit receipt and
+matching calendar identity. An unreadable outcome waits for feed or receipt publication.
 
 Authenticated sessions can send an `Idempotency-Key` header on HTTP or MCP writes. A session receipt groups the operation, input fingerprint, executor and returned result. Batch items have separate receipts. A changed request with an existing key is refused. An unfinished external effect requires readback.
 
@@ -137,13 +139,9 @@ load or resume a Workflow. Discovery has no coordinator conversation, so its own
 `run.lifecycle` runs every Run control
 (cancel, retry, restart, approve, reject and the rest). File-import cancellation
 does not require an agent session and retains already committed imports.
-The Pi uses the same generated catalog as a Member session. A Pi mutation
-must fit its signed Run generation, active claim and the owning action's
-proof at write time. A verified browser cookie or native session bearer
-identifies the human; API-key and OAuth Decisions record the session actor.
-Scheduled operations record the system and coordinator Decisions record the
-Pi model. See [delegated authority](../adr/0031-member-sessions-answer-record-gaps.md)
-for member-only choices and [operations](operations.md) for queue reads and receipts.
+Browser and native writes record the authenticated member. API-key and OAuth
+Decisions record the session actor. Scheduled operations record the system,
+and coordinator Decisions record the Pi model.
 
 Photo MCP identifiers follow the same entity boundary: `runId`, `productId`
 and photo `id` values are canonical shortcodes. The one

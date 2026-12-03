@@ -8,8 +8,8 @@ description: Import order Emails, receipts or vendor exports, configure a Vendor
 Use the source-backed import writer for an order. For a bank statement or
 Monarch collection start with [financial evidence import](../financial-evidence-import/SKILL.md).
 For a repayment use the [household ledger](references/household-ledger.md).
-The [convergence rules](../../../docs/import-evidence-convergence.md) own the
-relationship between retained evidence, booked Expenses and bank postings.
+Follow the [convergence rules](../../../docs/import-evidence-convergence.md)
+and [session authority](../../../docs/adr/0031-member-sessions-answer-record-gaps.md#authority).
 
 ## Choose the original
 
@@ -22,13 +22,10 @@ relationship between retained evidence, booked Expenses and bank postings.
 | Possible duplicate order or Expense      | Use the [duplicate review](references/duplicates.md) before proposing a merge.                                                                          |
 | Ownership or payment conflict            | Read the [settlement proof](references/financial-settlement.md). The mailbox, device, Run owner and search rank cannot establish who purchased or paid. |
 
-Read the current Run with `run_read.work_snapshot` before starting or
-resuming it. For a member-requested Vendor mailbox import, check
-`run_read.mail_coverage` and the match preview first. Preserve the selected
-mailbox and Vendor. Read the retained original before interpreting a search
-hit. For missing private source access, name the original and who can read it.
-Use public sources only for product identity. A public listing cannot establish
-what the household bought, the price paid, purchaser, payment or receipt date.
+Read the Run with `run_read.work_snapshot`. For a targeted mailbox import,
+use `run_read.mail_coverage` and `run_read.mail_match_preview`. Use the retained
+original for purchase facts and public sources for catalog identity. Name
+inaccessible originals in the [Evidence wait](../../../docs/jobs.md#open-work).
 
 ## Prepare and commit an order
 
@@ -43,12 +40,10 @@ what the household bought, the price paid, purchaser, payment or receipt date.
    replacement requires evidence that it was free. A trial or an unpriced
    shipment alone establishes neither spending nor stock. Use publication of
    a Purchase header when supported while waiting for money evidence.
-3. Check existing Purchases before creating one. A shared order ID must be
-   scoped to the same Vendor and purchaser. Read the evidence behind a
-   candidate, including an existing statement lump. Supply the existing
-   target when it is the same order; mark it distinct only when the evidence
-   rules it out. Preserve member link or distinct decisions. Use the offered
-   question for an answerable unresolved choice.
+3. Check existing Purchases before creating one. Resolve the printed ID against
+   the [order owner](../../../docs/import-evidence-convergence.md#mail-evidence-admission)
+   and accepted evidence, including a statement lump if present. Use the proved
+   target or record why the source is distinct. Preserve explicit link decisions.
 4. Prepare one extraction per order, with stable line handles and literal
    source references. Batch at most 50 orders. Use the same operation ID to
    recover a request whose outcome is unknown. Examine every line the writer
@@ -65,8 +60,7 @@ what the household bought, the price paid, purchaser, payment or receipt date.
 6. Read the Purchase, Vendor Account, Expenses, linked evidence, quantities
    and payment associations back. Verify conservation and the absence of a
    second order, line or charge. Use the [post-commit audit](references/audit.md).
-   Report verified changes, replayed originals, conflicting candidates, missing
-   evidence and unexamined sources separately. Use public shortcodes.
+   Report receipts, remaining work and unexamined sources by public shortcode.
 
 ## Learn a Vendor
 

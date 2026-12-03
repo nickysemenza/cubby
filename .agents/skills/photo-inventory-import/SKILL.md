@@ -11,7 +11,7 @@ review stop, and run identity used by the import-run agent, Codex, and Claude.
 
 A household member uploads photos through the Cubby iOS/macOS app (the
 `PhotoImportRunUploader` path) into a `photo_inventory` `Run`
-(`RUN-…`) — agents read the run and propose groups for human approval.
+(`RUN-…`). Use the Run's capture intent and the requested apply mode.
 `defaults` carries the capture intent (`receive`, `evidence`, or `historical`) and
 optional storage `locationId` from the native app. A new belongings import defaults
 to `receive`; uploading never receives stock. Read these shared defaults before
@@ -75,15 +75,9 @@ avoid repeating broad catalog reads for every photo of the same item. A
 purchase-created Product without an own photo deserves close inspection even
 when it came from a vendor import. An exact-variant identifier read off a label or box (UPC or a
 per-variant SKU) that matches a candidate supports `existingId`; a style or
-model number shared across sizes or colors only ranks candidates. A strong combination of
-visible brand, garment features, color, and variant evidence may also support
-proposing that existing Product for human approval; explain any unreadable size
-or color in the proposal evidence so the reviewer can switch Products. If
-multiple exact variants remain plausible, ask the reviewer to resolve that
-uncertainty before approval. Create a Product only after the existing catalog
-has been checked and no candidate fits the physical item. The
-recommendations workbench is for reconciling Products already created; it is
-not the purchase-linking step.
+model number shared across sizes or colors only ranks candidates. Visible
+brand, features, color and size can establish a variant together. Record
+competing variants as unresolved. Create a Product when the catalog has no fit.
 
 For apparel specifically, load
 [the Apparel taxonomy](references/apparel.md) before naming or classifying —
@@ -114,7 +108,7 @@ when there is no concern), and `stockIntent`: `evidence`, `counted`, `historical
 `receive`. An unresolved variant has an explicit reason; prose uncertainty
 alone does not block approval. Choosing a catalog Product must not replace the
 observed identity. Unknown brand/model alone need not block a distinct new item.
-Resolve an existing concern only on the member's answer with
+Record the evidence that resolves a concern with
 `run.resolve_concern` `{ runId, groupKey, reply? }`: the original concern
 and resolution provenance remain in `review.resolvedConcerns`. Product/draft
 edits preserve concerns. To record a member's rejected candidate, use
@@ -135,9 +129,7 @@ propose `receive` into that Location for each item, not `evidence`, unless the
 photos or member say it is counted, historical, or only a reference. Historical or sold items and stock
 already counted attach evidence without receiving anything; historical intent
 does not record a sale. If ownership is genuinely ambiguous, retain an explicit `unresolvedReason`.
-A missing receive destination is already a server-projected blocker; the member
-chooses it once on web before approval. A Product with inventory evidence is not
-automatically another physical copy: use `counted` if these photos show the
+Use `counted` if these photos show the
 already-recorded item, and leave an explicit concern when that distinction
 cannot be resolved. Stock is added only for a proposed new physical item.
 Never downgrade an intended receive to `evidence` because an `inventory`
@@ -157,7 +149,6 @@ leave member-reviewed groups and their images intact. A proposal touching a
 protected group or image fails with the conflicting group named; regroup only
 the remaining photos. `committed`/`discarded` groups are frozen and come back
 in `frozenGroupKeys`.
-Then stop and tell the user the groups are ready to review on the run page.
 Read the outcome with `run_read.proposals`: a group left `proposed`
 with `conflict` hit an exact case-insensitive name/alias collision (re-propose
 with that `existingId` or a distinctly different name); `lastError` is a
@@ -194,9 +185,8 @@ journey](../../../docs/guide/product-identity-journey.md). An agent may later fi
 itemized retailer order through connected Gmail or a retailer account, and a
 posted charge through a statement import. Only the order line can establish a
 Purchase-to-Product relationship; the statement can settle that Purchase but
-cannot identify the garment. Propose uncertain Product matches for human
-review, with label, color, size, and source-image provenance visible. Never
-attach a charge to a Product directly.
+cannot identify the garment. Record uncertain Product matches with label,
+color, size and source-image evidence under [open work](../../../docs/jobs.md#open-work).
 
 Candidate purchase lines and eligible unlinked Expenses expose
 `acceptedSourceLines` selectors containing `sourceOrderId` and `lineIndex`.
