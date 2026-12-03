@@ -14,6 +14,10 @@ export type PurchaserProof =
       > | null;
     }
   | undefined;
+/** A declared purchaser for new spending from one household cash account. */
+export const cashPurchaserSubject = (accountId: string) =>
+  `cashPurchaser:${accountId}`;
+
 export const accountPurchaserKey = (accountId: string, date: string | null) =>
   `${accountId}:${date ?? ""}`;
 

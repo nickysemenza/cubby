@@ -182,7 +182,9 @@ export async function readPublishedEmailImportHold(
     CROSS JOIN LATERAL jsonb_array_elements(s.gaps) offered(gap)
     WHERE e.shortcode = ${shortcode} AND e."ledgerPartyId" = ${memberPartyId}::uuid
       AND ${notDeleted("e")} AND s."mergedIntoKey" IS NULL
-      AND offered.gap @> '{"workClass":"member_hold","holdKind":"identity_ambiguity"}'::jsonb
+      AND (offered.gap @> '{"workClass":"member_hold","holdKind":"identity_ambiguity"}'::jsonb
+        OR (offered.gap @> '{"actor":"agent","cohort":"email:import-gap"}'::jsonb
+          AND starts_with(offered.gap->>'input', ${PURCHASER_QUESTION_REASON})))
   `);
   if (!rows.length) return null;
   const gaps = rows.flatMap((row) => {

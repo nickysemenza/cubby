@@ -7,6 +7,7 @@ import {
   vendorShortcode,
   type LedgerPartyId,
 } from "@cubby/schemas/identifiers";
+import { decisionChannel, decisionKind } from "@cubby/schemas/kernel/stage";
 import { ledgerPartyKind } from "@cubby/schemas/ledger-party";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
@@ -18,6 +19,7 @@ import type {
 import type { Database } from "~/server/db/database";
 import { getDb, withHouseholdWriteDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { cashPurchaserSubject } from "~/server/domains/financial-account/policy/purchaser";
 import { updateFinancialAccount } from "~/server/domains/financial-account/repo/financial-account";
 import { updateVendorAccount } from "~/server/domains/vendor-account/repo/vendor-account";
 import { updateVendor } from "~/server/domains/vendor/repo/vendor";
@@ -53,6 +55,21 @@ function rules(member: LedgerPartyId) {
     JOIN "LedgerParty" party ON party.id = account."ledgerPartyId" AND ${notDeleted("party")}
     WHERE account."standingMailPurchaser" AND ${notDeleted("account")}
       AND account."ledgerPartyId" = ${member}::uuid
+    UNION ALL
+    SELECT ${entitySchema.enum.financialAccount}::text, account.id, account.shortcode, account.name,
+      'cashPurchaser', chosen.value, purchaser.name, NULL, NULL
+    FROM "FinancialAccount" account
+    JOIN "LedgerParty" holder ON holder.id = account."ledgerPartyId"
+      AND holder.kind = ${ledgerPartyKind.enum.household} AND ${notDeleted("holder")}
+    JOIN LATERAL (
+      SELECT d.kind, d.value FROM "Decision" d
+      WHERE d.subject = ${cashPurchaserSubject("")} || account.id::text
+        AND d.channel = ${decisionChannel.enum.assignment} AND d.slot = 'purchaserId'
+      ORDER BY d.at DESC, d.id DESC LIMIT 1
+    ) chosen ON chosen.kind = ${decisionKind.enum.set}
+    JOIN "LedgerParty" purchaser ON purchaser.shortcode = chosen.value #>> '{}'
+      AND purchaser.kind = ${ledgerPartyKind.enum.member} AND ${notDeleted("purchaser")}
+    WHERE account.identity->>'kind' = ${"cash"} AND ${notDeleted("account")}
   `;
 }
 
@@ -89,8 +106,12 @@ export async function removeStandingRule(
 ): Promise<boolean> {
   return withHouseholdWriteDatabase(db, async (tx) => {
     const [rule] = (
-      await getDb(tx).execute<{ roster: unknown }>(sql`
-      SELECT CASE WHEN rule.roster IS NULL THEN NULL
+      await getDb(tx).execute<{
+        roster: unknown;
+        field: string;
+        id: string;
+      }>(sql`
+      SELECT rule.field, rule.id, CASE WHEN rule.roster IS NULL THEN NULL
         ELSE (SELECT coalesce(jsonb_agg(item.value ORDER BY item.ordinal), '[]'::jsonb)
           FROM jsonb_array_elements(rule.roster) WITH ORDINALITY item(value, ordinal)
           WHERE item.value <> rule.operand) END AS roster
@@ -101,6 +122,18 @@ export async function removeStandingRule(
     if (!rule) return false;
     switch (ref.entity) {
       case "financialAccount":
+        if (rule.field === "cashPurchaser") {
+          const { decide } = await import("~/server/kernel/api");
+          await decide(tx, actor, [
+            {
+              channel: "assignment",
+              subject: cashPurchaserSubject(rule.id),
+              field: "purchaserId",
+              kind: "none",
+            },
+          ]);
+          break;
+        }
         await updateFinancialAccount(
           tx,
           financialAccountShortcode.parse(ref.target),

@@ -9,6 +9,7 @@ import {
   emailPurchaseFact,
 } from "@cubby/schemas/email-relationship-facts";
 import { entitySchema } from "@cubby/schemas/entity";
+import { GROUP_ANSWER_FIELD } from "@cubby/schemas/kernel/stage";
 import {
   decisionChannel,
   type KernelGapAction,
@@ -64,6 +65,7 @@ import { originalEvents } from "~/server/domains/email/repo/email-read-indexes";
 import {
   EMAIL_IMPORT_RESEARCH,
   PURCHASE_LINK_QUESTION_REASON,
+  PURCHASER_QUESTION_REASON,
   readEmailImportQuestionReasons,
 } from "~/server/domains/email/repo/import-question-policy";
 import {
@@ -256,23 +258,19 @@ type Input = {
   runs: (typeof run.$inferSelect)[];
 };
 
-function outcomeFor(
-  input: Input,
+function latestMailOutcome(
+  operations: Input["operations"],
   row: NonNullable<Input["row"]>,
-  c: Pure,
-  choices: ReturnType<Pure["assignments"]>,
-  classification: NonNullable<Input["row"]>["classification"],
-  accepted: boolean,
-  linked: boolean,
 ) {
   const recorded = z.object({
     target: z.object({ entityId: z.string() }),
     mailOutcome: z.object({
       checksum: z.string(),
       judgment: mailImportOutcome,
+      producer: mailOutcomeSnapshot.shape.producer.optional(),
     }),
   });
-  const operation = input.operations
+  return operations
     .filter((operation) => operation.kind === "target_outcome")
     .sort(
       (a, b) =>
@@ -283,18 +281,43 @@ function outcomeFor(
       return parsed.success &&
         parsed.data.target.entityId === row.id &&
         parsed.data.mailOutcome.checksum === row.checksum
-        ? [{ operation, value: parsed.data.mailOutcome.judgment }]
+        ? [
+            {
+              operation,
+              value: parsed.data.mailOutcome.judgment,
+              producer: parsed.data.mailOutcome.producer,
+            },
+          ]
         : [];
     })[0];
+}
+
+function currentMailOutcomeDecision(
+  row: NonNullable<Input["row"]>,
+  choices: ReturnType<Pure["assignments"]>,
+  operation: ReturnType<typeof latestMailOutcome>,
+) {
   const checksumOutcome = choices.get(`outcome:${row.checksum}`);
   const chosenOutcome = checksumOutcome ?? choices.get("outcome");
-  const selectedOutcome =
-    chosenOutcome?.kind === "set" &&
+  return chosenOutcome?.kind === "set" &&
     (!checksumOutcome ||
       !operation?.operation.completedAt ||
       chosenOutcome.at >= operation.operation.completedAt)
-      ? mailImportOutcome.safeParse(chosenOutcome.value)
-      : null;
+    ? mailImportOutcome.safeParse(chosenOutcome.value)
+    : null;
+}
+
+function outcomeFor(
+  input: Input,
+  row: NonNullable<Input["row"]>,
+  c: Pure,
+  choices: ReturnType<Pure["assignments"]>,
+  classification: NonNullable<Input["row"]>["classification"],
+  accepted: boolean,
+  linked: boolean,
+) {
+  const operation = latestMailOutcome(input.operations, row);
+  const selectedOutcome = currentMailOutcomeDecision(row, choices, operation);
   const judgment = selectedOutcome?.success
     ? selectedOutcome.data
     : operation?.value;
@@ -329,7 +352,7 @@ function outcomeFor(
     outcomeKind === "waiting" &&
     unresolved?.category === "missing_evidence" &&
     !waitingOn;
-  return emailImportOutcomeDetail.parse({
+  const detail = emailImportOutcomeDetail.parse({
     outcome: missingTarget ? "needs_research" : outcomeKind,
     category: unresolved?.category ?? null,
     executor: missingTarget
@@ -347,6 +370,10 @@ function outcomeFor(
         ? c.reference("run", operation.operation.runId, { format: "shortcode" })
         : null),
   });
+  return {
+    ...detail,
+    buyerResearchComplete: operation?.producer?.kind === "agent",
+  };
 }
 
 function resolveWaitingTarget(
@@ -522,6 +549,17 @@ function publishImportQuestion(
     if (question.reason === EMAIL_IMPORT_RESEARCH) {
       if (!outcome.waitingOn || outcome.category === "transient_failure")
         c.gap.agent(question.reason, { since, cohort: "email:import-gap" });
+    } else if (
+      question.reason.startsWith(PURCHASER_QUESTION_REASON) &&
+      !outcome.buyerResearchComplete &&
+      question.actions.length &&
+      !question.actions.some(({ field }) => field === GROUP_ANSWER_FIELD)
+    ) {
+      c.gap.agent(question.reason, {
+        since,
+        cohort: "email:import-gap",
+        actions: question.actions,
+      });
     } else {
       const [first, ...rest] = question.actions;
       if (first)

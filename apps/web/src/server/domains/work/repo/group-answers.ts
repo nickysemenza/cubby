@@ -1,11 +1,14 @@
 import type { ActorContext } from "@cubby/schemas/context";
+import { entitySchema } from "@cubby/schemas/entity";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { GroupAnswer } from "@cubby/schemas/kernel/stage";
 import {
+  STATEMENT_SELLER_UNKNOWN,
   statementMerchantKey,
   statementSellerKey,
+  statementSellerSubject,
 } from "@cubby/schemas/statement-answers";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
 import { getDb } from "~/server/db/helpers/core";
@@ -13,10 +16,12 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   financialAccount,
   financialTransaction,
+  ledgerParty,
   sourceOccurrence,
   sourceTransactionRecord,
   vendor,
 } from "~/server/db/schema";
+import { cashPurchaserSubject } from "~/server/domains/financial-account/policy/purchaser";
 import { updateFinancialAccount } from "~/server/domains/financial-account/repo/financial-account";
 import {
   canonicalDescriptor,
@@ -165,13 +170,23 @@ async function answerAccount(
   );
 }
 
+/** Both standing answers apply to a charge still seeking its first booking. */
+const hasNoAcceptedSpending = sql`
+  NOT EXISTS (SELECT FROM "FinancialTransactionAllocation" a
+    WHERE a."transactionId" = ${financialTransaction.id} AND ${notDeleted("a")})
+  AND NOT EXISTS (SELECT FROM "RecordKey" k
+    WHERE k."scopeKind" = 'purchaseEvent' AND k."scopeKey" = ${financialTransaction.id}::text
+      AND k.entity IN (${entitySchema.enum.purchase}, ${entitySchema.enum.expense}) AND k."mergedAt" IS NULL AND k."rejectedAt" IS NULL)`;
+
 async function answerVendor(
   db: Database,
   actor: ActorContext,
   transactionId: string,
   answer: GroupAnswer,
+  candidates?: readonly string[],
 ) {
-  const [transaction] = await getDb(db)
+  const q = getDb(db);
+  const [transaction] = await q
     .select({
       id: financialTransaction.id,
       rawDescription: financialTransaction.rawDescription,
@@ -182,6 +197,7 @@ async function answerVendor(
       and(
         sql`${financialTransaction.id}::text = ${transactionId}`,
         notDeleted(financialTransaction),
+        hasNoAcceptedSpending,
       ),
     )
     .limit(1);
@@ -189,33 +205,124 @@ async function answerVendor(
   const key = statementSellerKey(
     transaction.rawDescription ?? transaction.merchant,
   );
-  const choice = parseShortcodeFor("vendor", answer.choice);
   if (
     !key ||
     groupAnswerFor(
       "vendor",
       key,
-      choice,
+      answer.choice,
       transaction.id,
       transaction.rawDescription,
       transaction.merchant,
     ).revision !== answer.revision
   )
     throw stale();
-  const [target] = await getDb(db)
+  const noVendor = answer.choice === STATEMENT_SELLER_UNKNOWN;
+  const choices = (noVendor ? [] : (candidates ?? [answer.choice])).map(
+    (candidate) => parseShortcodeFor("vendor", candidate),
+  );
+  const targets = await q
     .select()
     .from(vendor)
-    .where(and(eq(vendor.shortcode, choice), notDeleted(vendor)))
-    .limit(1);
-  if (!target) throw stale();
+    .where(
+      and(
+        inArray(vendor.shortcode, choices),
+        isNull(vendor.systemKey),
+        notDeleted(vendor),
+      ),
+    );
+  if (targets.length !== choices.length) throw stale();
   const owners = await vendorIdentityMatches(db, {
     names: [key],
     website: null,
   });
-  if (owners.some((row) => row.id !== target.id)) throw stale();
+  if (targets.length !== 1) {
+    if (owners.length) throw stale();
+    const { decide } = await import("~/server/kernel/api");
+    await decide(db, actor, [
+      {
+        channel: "assignment",
+        subject: statementSellerSubject(answer.groupKey),
+        field: "candidates",
+        kind: "set",
+        value: noVendor ? STATEMENT_SELLER_UNKNOWN : choices,
+      },
+    ]);
+    return;
+  }
+  const [target] = targets;
+  if (!target || owners.some((row) => row.id !== target.id)) throw stale();
   if (target.aliases.some((alias) => statementMerchantKey(alias) === key))
     return;
-  await updateVendor(db, choice, { aliases: [...target.aliases, key] }, actor);
+  await updateVendor(
+    db,
+    parseShortcodeFor("vendor", target.shortcode),
+    { aliases: [...target.aliases, key] },
+    actor,
+  );
+}
+
+async function answerCashPurchaser(
+  db: Database,
+  actor: ActorContext,
+  transactionId: string,
+  answer: GroupAnswer,
+) {
+  if (actor.runId || actor.agentId?.startsWith("pi:")) throw stale();
+  const q = getDb(db);
+  const [account] = await q
+    .select({ id: financialAccount.id })
+    .from(financialTransaction)
+    .innerJoin(
+      financialAccount,
+      eq(financialTransaction.accountId, financialAccount.id),
+    )
+    .innerJoin(ledgerParty, eq(financialAccount.ledgerPartyId, ledgerParty.id))
+    .where(
+      and(
+        sql`${financialTransaction.id}::text = ${transactionId}`,
+        notDeleted(financialTransaction),
+        notDeleted(financialAccount),
+        notDeleted(ledgerParty),
+        sql`${financialAccount.identity}->>'kind' = ${"cash"} AND ${ledgerParty.kind} = ${"household"}`,
+        hasNoAcceptedSpending,
+      ),
+    )
+    .limit(1);
+  const choice = parseShortcodeFor("ledgerParty", answer.choice);
+  if (
+    !account ||
+    groupAnswerFor(
+      "financialAccount",
+      cashPurchaserSubject(account.id),
+      choice,
+      transactionId,
+    ).revision !== answer.revision
+  )
+    throw stale();
+  const [purchaser] = await q
+    .select({ id: ledgerParty.id })
+    .from(ledgerParty)
+    .where(
+      and(
+        eq(ledgerParty.shortcode, choice),
+        eq(ledgerParty.kind, "member"),
+        sql`${ledgerParty.userId} IS NOT NULL`,
+        notDeleted(ledgerParty),
+      ),
+    )
+    .limit(1);
+  if (!purchaser) throw stale();
+  const { decide } = await import("~/server/kernel/api");
+  await decide(db, actor, [
+    {
+      channel: "assignment",
+      subject: cashPurchaserSubject(account.id),
+      field: "purchaserId",
+      kind: "set",
+      value: choice,
+    },
+  ]);
 }
 
 export async function writeStandingAnswer(
@@ -223,9 +330,20 @@ export async function writeStandingAnswer(
   actor: ActorContext,
   subject: string,
   answer: GroupAnswer,
+  candidates?: readonly string[],
 ) {
   if (answer.answerTarget === "financialAccount" && subject.startsWith("bank:"))
     await answerAccount(db, actor, subject.slice("bank:".length), answer);
+  else if (
+    answer.answerTarget === "financialAccount" &&
+    subject.startsWith("purchaseEvent:")
+  )
+    await answerCashPurchaser(
+      db,
+      actor,
+      subject.slice("purchaseEvent:".length),
+      answer,
+    );
   else if (
     answer.answerTarget === "vendor" &&
     subject.startsWith("purchaseEvent:")
@@ -235,6 +353,7 @@ export async function writeStandingAnswer(
       actor,
       subject.slice("purchaseEvent:".length),
       answer,
+      candidates,
     );
   else if (
     answer.answerTarget === "vendorAccount" &&

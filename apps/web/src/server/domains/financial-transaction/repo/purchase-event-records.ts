@@ -111,6 +111,14 @@ export const bookingVendors = writes(vendor, [], {
   entity: "vendor",
   remove: policyRemoval("vendor"),
   createOnly: ["name", "aliases"],
+  coalesceUpdate: (column, values) =>
+    column === "aliases"
+      ? [
+          ...new Set(
+            values.flatMap((value) => z.array(z.string()).parse(value)),
+          ),
+        ].sort()
+      : undefined,
   coalesceCreation(values) {
     const proposed = values.map((value) => vendorCreation.parse(value));
     const name = proposed[0]!.name;

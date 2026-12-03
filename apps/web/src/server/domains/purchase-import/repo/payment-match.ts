@@ -675,32 +675,69 @@ function chargeChoiceHoldKind(
   return "identity_ambiguity";
 }
 
-function chargeChoiceReason(
+/** An incomplete proof needs new evidence or research before anyone chooses a charge. */
+function singleChargeGap(
   plan: Extract<ReturnType<typeof planOrder>, { kind: "planned" }>,
+  event: string,
+  c: Pure,
 ) {
   const [charge] = plan.candidates;
-  if (!charge || plan.candidates.length !== 1)
-    return "more than one charge could match the retained payment";
+  if (!charge || plan.candidates.length !== 1) return false;
+  const chargeSubject = recordSubject("financialTransaction", charge.id);
+  const options = {
+    relatedSubjects: [chargeSubject],
+    actions: [
+      {
+        channel: "identity" as const,
+        kind: "distinct" as const,
+        subject: event,
+        field: chargeSubject,
+        label: "Different payments",
+      },
+    ],
+  };
   const [payment] = plan.payments;
-  if (!payment || plan.payments.length !== 1)
-    return "the other payments do not have a complete match";
-  if (payment.amountMinor !== charge.amountMinor) return "the amounts differ";
-  if (
+  if (!payment || plan.payments.length !== 1) {
+    c.gap.agent(
+      "Find the other bank charges for the retained order payment set.",
+      options,
+    );
+  } else if (payment.amountMinor !== charge.amountMinor) {
+    c.gap.agent(
+      "Compare the retained payment amount with the bank charge.",
+      options,
+    );
+  } else if (
     (payment.tender === "stored_value" && !charge.storedValue) ||
     (payment.tender === "card" && charge.storedValue)
-  )
-    return "the retained tender differs from the charge account";
-  if (
+  ) {
+    c.gap.agent(
+      "Check the retained payment tender against the charge account.",
+      options,
+    );
+  } else if (
     payment.cardLastFour &&
     !charge.cardLastFours.includes(payment.cardLastFour)
-  )
-    return "the retained card digits are missing from the charge account";
-  if (
+  ) {
+    c.gap.agent(
+      "Find the card digits valid on the charge account on the posting date, or a corrected order payment.",
+      options,
+    );
+  } else if (
     payment.chargedAt &&
     !withinPostingInstantWindow(charge.occurredAt, payment.chargedAt)
-  )
-    return "the charge date is outside the retained payment’s posting window";
-  return "a complete payment identity is missing";
+  ) {
+    c.gap.agent(
+      "Find the bank charge in the retained order payment's posting window.",
+      options,
+    );
+  } else {
+    c.gap.agent(
+      "Find a complete payment identity for the retained order.",
+      options,
+    );
+  }
+  return true;
 }
 
 function contenderReview(input: PaymentMatchInput, c: Pure) {
@@ -1592,9 +1629,11 @@ export const paymentMatching: Pick<
           ),
         );
       if (ambiguous) {
-        const reason = chargeChoiceReason(plan);
-        publishPaymentReview(() =>
-          c.gap.choose(`${PAYMENT_REVIEW_QUESTIONS.chargeChoice}: ${reason}`, {
+        publishPaymentReview(() => {
+          if (singleChargeGap(plan, event, c)) return;
+          // The unsuffixed legacy question is normalized as identity ambiguity.
+          const question = `${PAYMENT_REVIEW_QUESTIONS.chargeChoice}: more than one charge could match the retained payment`;
+          c.gap.choose(question, {
             holdKind: chargeChoiceHoldKind(plan, posted),
             actions: (plan.partial
               ? plan.candidates
@@ -1615,8 +1654,8 @@ export const paymentMatching: Pick<
                 label: "Different payment",
               },
             ]),
-          }),
-        );
+          });
+        });
         continue;
       }
       let competing: "amount" | "identity" | null = null;

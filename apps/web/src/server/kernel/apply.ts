@@ -327,30 +327,48 @@ function insertWaves(inserts: Difference["inserts"]): Difference["inserts"][] {
  * each row updated only while its columns still hold the values the load saw.
  * A row that moved is a conflict.
  */
-async function updateRecords(q: Q, updates: Difference["updates"]) {
+function coalesceUpdates(updates: Difference["updates"]) {
   const tables = new Map<string, Map<string, Difference["updates"][number]>>();
   for (const entry of updates) {
     const rows = tables.get(entry.target.name) ?? new Map();
     const existing = rows.get(entry.id);
     if (existing) {
-      for (const [column, value] of Object.entries(entry.set))
+      const set = { ...existing.set, ...entry.set };
+      for (const [column, value] of Object.entries(entry.set)) {
         if (
-          Object.hasOwn(existing.set, column) &&
-          canonicalJson(existing.set[column]) !== canonicalJson(value)
+          !Object.hasOwn(existing.set, column) ||
+          canonicalJson(existing.set[column]) === canonicalJson(value)
         )
+          continue;
+        const combined = entry.target.coalesceUpdate?.(column, [
+          existing.set[column],
+          value,
+        ]);
+        if (combined === undefined)
           throw new KernelContractError(
             `Conflicting declarations for ${entry.target.name}.${column}`,
           );
+        set[column] = combined;
+      }
       rows.set(entry.id, {
         ...entry,
-        set: { ...existing.set, ...entry.set },
+        set,
         seen: { ...existing.seen, ...entry.seen },
       });
     } else rows.set(entry.id, entry);
     tables.set(entry.target.name, rows);
   }
-  for (const table of tables.values()) {
-    const group = [...table.values()];
+  return [...tables.values()].flatMap((table) => [...table.values()]);
+}
+
+async function updateRecords(q: Q, updates: Difference["updates"]) {
+  const tables = new Map<string, Difference["updates"]>();
+  for (const entry of updates) {
+    const rows = tables.get(entry.target.name) ?? [];
+    rows.push(entry);
+    tables.set(entry.target.name, rows);
+  }
+  for (const group of tables.values()) {
     const target = group[0]!.target;
     const columns = getTableColumns(target.table);
     const props = [
@@ -1555,6 +1573,7 @@ async function applyBatch(
         }
         await insertRows(q, recordKey, recordKeys);
         for (const key of recordOwnerKeys(recordKeys)) changed.add(key);
+        combined.updates = coalesceUpdates(combined.updates);
         await updateRecords(q, combined.updates);
         // Several scopes may set columns of one row; its membership is one row's.
         const published = new Map<string, Map<string, ColumnValues>>();
@@ -2165,7 +2184,17 @@ function ordinaryVisit(options: ApplyOptions, claims: readonly ClaimedScope[]) {
   return {
     followups: new Set(
       claims
-        .filter((claim) => options.followUp || claim.reason === "follow-up")
+        .filter(
+          (claim) =>
+            options.followUp ||
+            claim.reason === "follow-up" ||
+            claim.reason === "stored-answer-follow-up",
+        )
+        .map((claim) => claim.key),
+    ),
+    storedAnswersOnly: new Set(
+      claims
+        .filter((claim) => claim.reason === "stored-answer-follow-up")
         .map((claim) => claim.key),
     ),
   };

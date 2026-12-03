@@ -27,3 +27,38 @@ export const statementEvidence = defineEvidence({
   ],
   discovers: (row) => [{ kind: "bankEvent", key: row.occurrenceId }],
 });
+
+type OccurrenceIdentity = Pick<
+  typeof sourceOccurrence.$inferSelect,
+  | "id"
+  | "source"
+  | "identityKind"
+  | "identityScope"
+  | "providerIdentity"
+  | "physicalImportId"
+  | "physicalPosition"
+>;
+
+/** A provider namespace or an immutable statement positions the two events independently. */
+export function independentBankOccurrences(
+  a: OccurrenceIdentity,
+  b: OccurrenceIdentity,
+): boolean {
+  return (
+    a.id !== b.id &&
+    a.source === b.source &&
+    ((a.identityKind === "provider" &&
+      b.identityKind === "provider" &&
+      a.identityScope === b.identityScope &&
+      a.providerIdentity !== null &&
+      b.providerIdentity !== null &&
+      a.providerIdentity !== b.providerIdentity) ||
+      (a.identityKind === "positioned" &&
+        b.identityKind === "positioned" &&
+        a.physicalImportId !== null &&
+        a.physicalImportId === b.physicalImportId &&
+        a.physicalPosition !== null &&
+        b.physicalPosition !== null &&
+        a.physicalPosition !== b.physicalPosition))
+  );
+}

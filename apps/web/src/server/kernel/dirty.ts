@@ -162,7 +162,7 @@ export async function markDirty(
         seq = "ScopeDirty".seq + 1,
         -- A peer's committed change requires a fresh computation even when
         -- another invalidation joins the same pending visit.
-        reason = CASE WHEN "ScopeDirty".reason = 'follow-up' THEN "ScopeDirty".reason ELSE excluded.reason END,
+        reason = CASE WHEN "ScopeDirty".reason IN ('follow-up', 'stored-answer-follow-up') THEN "ScopeDirty".reason ELSE excluded.reason END,
         "admittedAt" = coalesce("ScopeDirty"."admittedAt", excluded."admittedAt"),
         attempts = 0,
         "lastError" = NULL,

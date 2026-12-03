@@ -14,6 +14,10 @@ import {
   statementMerchantIdentityInput,
   statementMerchantKey,
   statementSellerKey,
+  STATEMENT_SELLER_RESEARCH,
+  STATEMENT_SELLER_UNKNOWN,
+  statementSellerCandidates,
+  statementSellerSubject,
   statementMerchantSupportInput,
   statementEscrowInput,
 } from "@cubby/schemas/statement-answers";
@@ -54,7 +58,10 @@ import {
   vendorAccount,
   email,
 } from "~/server/db/schema";
-import { financialAccountPurchaser } from "~/server/domains/financial-account/policy/purchaser";
+import {
+  cashPurchaserSubject,
+  financialAccountPurchaser,
+} from "~/server/domains/financial-account/policy/purchaser";
 import { allocationSetViolation } from "~/server/domains/financial-transaction/policy/allocation-set";
 import { bookingAction } from "~/server/domains/financial-transaction/policy/booking-action";
 import { statementBookingRows } from "~/server/domains/financial-transaction/policy/booking-rows";
@@ -97,6 +104,7 @@ import {
   postingGraceEndSql,
   purchasePostingStartSql,
 } from "~/server/domains/purchase/repo/settlement-grace";
+import { independentBankOccurrences } from "~/server/domains/transaction-import/repo/statement-evidence";
 import {
   bookingVendorCreations,
   bookingVendorSelection,
@@ -170,6 +178,9 @@ import {
 const PURCHASE_CANDIDATE_DAYS = 14;
 
 type ChargeRoutingInput = Input & {
+  sellerCandidates: readonly string[] | null;
+  sellerConfirmedUnknown: boolean;
+  cashPurchaser: string | null;
   reviewPurchaseIds: ReadonlySet<string>;
   sourcesByTransaction: ReadonlyMap<
     string,
@@ -183,6 +194,13 @@ type ChargeRoutingInput = Input & {
   statementHeads: readonly (typeof sourceTransactionRecord.$inferSelect)[];
   statementOwners: readonly (typeof sourceOccurrence.$inferSelect)[];
 };
+
+function uniqueSellerCandidates(input: ChargeRoutingInput, c: Pure) {
+  const ids = new Set(
+    (input.sellerCandidates ?? []).map((code) => c.reference("vendor", code)),
+  );
+  return input.vendors.filter((row) => !row.deletedAt && ids.has(row.id));
+}
 
 type BankInput = Omit<
   Input,
@@ -444,27 +462,6 @@ function graph(
   };
 }
 
-function distinctBankEvents(
-  own: readonly (typeof sourceOccurrence.$inferSelect)[],
-  other: readonly (typeof sourceOccurrence.$inferSelect)[],
-) {
-  return own.some((a) =>
-    other.some(
-      (b) =>
-        a.id !== b.id &&
-        a.source === b.source &&
-        ((a.identityKind === "provider" &&
-          b.identityKind === "provider" &&
-          a.identityScope === b.identityScope &&
-          a.providerIdentity !== b.providerIdentity) ||
-          (a.identityKind === "positioned" &&
-            b.identityKind === "positioned" &&
-            a.physicalImportId === b.physicalImportId &&
-            a.physicalPosition !== b.physicalPosition)),
-    ),
-  );
-}
-
 type StatementCharge = ChargeRoutingInput["transactions"][number];
 
 function statementHeadProof(
@@ -585,9 +582,10 @@ function blocksAutomaticCharge(
             !date ||
             Math.abs(plainDateDaysBetween(day, date)) <=
               PURCHASE_CANDIDATE_DAYS) &&
-          !distinctBankEvents(
-            input.sourcesByTransaction.get(charge.id) ?? [],
-            input.sourcesByTransaction.get(leg.transactionId) ?? [],
+          !(input.sourcesByTransaction.get(charge.id) ?? []).some((own) =>
+            (input.sourcesByTransaction.get(leg.transactionId) ?? []).some(
+              (other) => independentBankOccurrences(own, other),
+            ),
           )
         );
       })) ||
@@ -838,9 +836,10 @@ function keyedPurchase(
             .slice(index + 1)
             .some(
               (other) =>
-                !distinctBankEvents(
-                  input.sourcesByTransaction.get(peer.id) ?? [],
-                  input.sourcesByTransaction.get(other.id) ?? [],
+                !(input.sourcesByTransaction.get(peer.id) ?? []).some((own) =>
+                  (input.sourcesByTransaction.get(other.id) ?? []).some(
+                    (occurrence) => independentBankOccurrences(own, occurrence),
+                  ),
                 ),
             );
           return (
@@ -1375,8 +1374,7 @@ export function createPurchaseEvent({
         `purchaseEvent:${key}`,
         recordSubject("financialTransaction", key),
       ];
-      const allSubjects = keys.flatMap(subjectsOf);
-      const [transactionRows, manuals, decisions, ownAllocationsByScope] =
+      const [transactionRows, manuals, ownAllocationsByScope] =
         await Promise.all([
           each(async (key, scoped) =>
             (
@@ -1394,16 +1392,6 @@ export function createPurchaseEvent({
                 ])
               ).get(`purchaseEvent:${key}`) ?? [],
           ),
-          reads.selectEach(
-            decision,
-            new Map(keys.map((key) => [key, subjectsOf(key).map(decisionKey)])),
-            sql`${decision.subject} = ANY(${textArrayParam(allSubjects)}) OR ${decision.other} = ANY(${textArrayParam(allSubjects)})
-                OR ${decision.id} IN (SELECT a.id FROM "RecordKey" k CROSS JOIN LATERAL (
-                  SELECT d.id,d.value FROM "Decision" d WHERE d.subject='bank:' || k."scopeKey" AND d.channel=${"assignment"}
-                    AND d.slot=${"accept"} AND d.at <= k."createdAt" ORDER BY d.at DESC,d.id DESC LIMIT 1
-                ) a WHERE k."scopeKind"='bankEvent' AND k.entity=${"financialTransaction"} AND k.minted
-                  AND k."entityId"::text=ANY(${textArrayParam(keys)}) AND a.value ? 'observationId')`,
-          ),
           each((key, scoped) =>
             scoped.lookup(
               financialTransactionAllocation,
@@ -1412,6 +1400,62 @@ export function createPurchaseEvent({
             ),
           ),
         ]);
+      const standingSubjects = new Map<
+        string,
+        { seller: string | null; cash: string | null }
+      >(
+        keys.map((key) => {
+          const charge = transactionRows.get(key);
+          if (
+            !charge ||
+            ownAllocationsByScope.get(key)?.some((row) => !row.deletedAt)
+          )
+            return [key, { seller: null, cash: null }] as const;
+          const sellerKey = statementSellerKey(
+            charge.rawDescription ?? charge.merchant,
+          );
+          return [
+            key,
+            {
+              seller: sellerKey
+                ? statementSellerSubject(
+                    groupAnswerFor(
+                      "vendor",
+                      sellerKey,
+                      STATEMENT_SELLER_RESEARCH,
+                    ).groupKey,
+                  )
+                : null,
+              cash: cashPurchaserSubject(charge.accountId),
+            },
+          ] as const;
+        }),
+      );
+      const standingKeys = new Map(
+        [...standingSubjects].map(([key, refs]) => [
+          key,
+          [refs.seller, refs.cash].flatMap((subject) =>
+            subject ? [subject] : [],
+          ),
+        ]),
+      );
+      const decisionSubjects = (key: string) => [
+        ...subjectsOf(key),
+        ...(standingKeys.get(key) ?? []),
+      ];
+      const allSubjects = [...new Set(keys.flatMap(decisionSubjects))];
+      const decisions = await reads.selectEach(
+        decision,
+        new Map(
+          keys.map((key) => [key, decisionSubjects(key).map(decisionKey)]),
+        ),
+        sql`${decision.subject} = ANY(${textArrayParam(allSubjects)}) OR ${decision.other} = ANY(${textArrayParam(allSubjects)})
+                OR ${decision.id} IN (SELECT a.id FROM "RecordKey" k CROSS JOIN LATERAL (
+                  SELECT d.id,d.value FROM "Decision" d WHERE d.subject='bank:' || k."scopeKey" AND d.channel=${"assignment"}
+                    AND d.slot=${"accept"} AND d.at <= k."createdAt" ORDER BY d.at DESC,d.id DESC LIMIT 1
+                ) a WHERE k."scopeKind"='bankEvent' AND k.entity=${"financialTransaction"} AND k.minted
+                  AND k."entityId"::text=ANY(${textArrayParam(keys)}) AND a.value ? 'observationId')`,
+      );
       // Only the bank scope that minted the charge can confer history funding.
       // Another source attaching a copy cannot change its owner's route.
       const historyBookings = new Set(
@@ -1456,10 +1500,43 @@ export function createPurchaseEvent({
             : value && typeof value === "object"
               ? Object.values(value).flatMap(strings)
               : [];
+      const standingValues = new Map(
+        decisions
+          .filter(
+            (row) =>
+              row.channel === "assignment" &&
+              (row.field === "purchaserId" || row.field === "candidates"),
+          )
+          .sort(
+            (a, b) =>
+              a.at.getTime() - b.at.getTime() || a.id.localeCompare(b.id),
+          )
+          .map((row) => [row.subject, row.kind === "set" ? row.value : null]),
+      );
+      const standingOf = (key: string) => {
+        const refs = standingSubjects.get(key);
+        const purchaser = refs?.cash ? standingValues.get(refs.cash) : null;
+        const seller = refs?.seller ? standingValues.get(refs.seller) : null;
+        return {
+          sellerConfirmedUnknown: seller === STATEMENT_SELLER_UNKNOWN,
+          sellerCandidates:
+            seller === STATEMENT_SELLER_UNKNOWN
+              ? []
+              : refs?.seller
+                ? (statementSellerCandidates.safeParse(
+                    standingValues.get(refs.seller),
+                  ).data ?? null)
+                : null,
+          cashPurchaser: typeof purchaser === "string" ? purchaser : null,
+        };
+      };
       const referencesOf = new Map(
         keys.map((key) => [
           key,
-          choicesOf(key).flatMap((row) => strings(row.value)),
+          [
+            ...choicesOf(key).flatMap((row) => strings(row.value)),
+            ...strings(standingOf(key)),
+          ],
         ]),
       );
       const allReferences = [...new Set([...referencesOf.values()].flat())];
@@ -1485,7 +1562,10 @@ export function createPurchaseEvent({
                 keys.map((key) => [
                   key,
                   referencesOf.get(key)!.length
-                    ? [decisionKey(`purchaseEvent:${key}`)]
+                    ? [
+                        decisionKey(`purchaseEvent:${key}`),
+                        ...(standingKeys.get(key) ?? []).map(decisionKey),
+                      ]
                     : [],
                 ]),
               ),
@@ -2065,7 +2145,12 @@ export function createPurchaseEvent({
                 ? parties.get(account.ledgerPartyId)
                 : null;
               const purchaserChoices =
-                charge && account && (!party || party.kind === "guest")
+                charge &&
+                account &&
+                (!party ||
+                  party.kind === "guest" ||
+                  (party.kind === "household" &&
+                    account.identity.kind === "cash"))
                   ? await scoped.prepare([ledgerParty], async (database) =>
                       repositoryQueries(database)
                         .select()
@@ -2094,6 +2179,7 @@ export function createPurchaseEvent({
                     orderBindings,
                   )),
                   reviewPurchaseIds,
+                  ...standingOf(key),
                   sourcesByTransaction,
                   vendorAccounts: [...vendorAccounts.values()],
                   peerCharges,
@@ -2428,10 +2514,37 @@ export function createPurchaseEvent({
         { ...account, ledgerParty: accountParty },
         { soleAccess, primaryCardholder },
       );
+      const householdCash =
+        account.identity.kind === "cash" &&
+        accountParty?.kind === "household" &&
+        !accountParty.deletedAt;
+      const acceptedPurchase =
+        existingPurchase ??
+        (recorded.length === 1
+          ? input.purchases.find(
+              (row) => row.id === recorded[0]!.purchaseId && !row.deletedAt,
+            )
+          : undefined);
+      const unaccepted = !existingPurchase && !recorded.length;
+      const cashPurchaser =
+        unaccepted && householdCash && input.cashPurchaser
+          ? c.reference("ledgerParty", input.cashPurchaser)
+          : null;
       const purchaserChoice =
         typeof value("purchaserId") === "string"
           ? c.reference("ledgerParty", String(value("purchaserId")))
-          : (purchaser?.id ?? null);
+          : (purchaser?.id ??
+            (acceptedPurchase
+              ? orderPurchaser(input, acceptedPurchase)
+              : null) ??
+            input.parties.find(
+              (party) =>
+                party.id === cashPurchaser &&
+                !party.deletedAt &&
+                party.kind === "member" &&
+                party.userId,
+            )?.id ??
+            null);
       const merchant =
         transaction.merchant?.trim() ||
         transaction.rawDescription?.trim() ||
@@ -2473,15 +2586,10 @@ export function createPurchaseEvent({
           ? indexKey(vendorMerchants.name, sellerKey)
           : undefined;
       const selectedFromDecision = typeof value("vendorId") === "string";
-      const acceptedVendorId =
-        existingPurchase?.vendorId ??
-        (recorded.length === 1
-          ? input.purchases.find((row) => row.id === recorded[0]!.purchaseId)
-              ?.vendorId
-          : null);
+      const acceptedVendorId = acceptedPurchase?.vendorId;
       const selectedId = selectedFromDecision
         ? c.reference("vendor", String(value("vendorId")))
-        : (standing?.id ?? acceptedVendorId);
+        : (acceptedVendorId ?? standing?.id);
       const selected = input.vendors.find(
         (row) => row.id === selectedId && !row.deletedAt,
       );
@@ -2572,34 +2680,29 @@ export function createPurchaseEvent({
       const advice = adviceResult.success ? adviceResult.data : null;
       const cleanName = reviewedName ?? advice?.vendorName ?? merchant;
       const checked = [seller, resolve(cleanName)];
-      if (
-        existingPurchase &&
-        standing &&
-        standingRef &&
-        !selectedFromDecision &&
-        existingPurchase.vendorId !== standing.id
-      ) {
-        if (existingPurchase.vendorAccountId) {
-          c.disagree(
-            "The merchant alias conflicts with the accepted Vendor Account.",
-          );
-          retained(c);
-          return c.done();
-        }
-        c.patch(
-          purchaseRecords,
-          existingPurchase.id,
-          { vendorId: standing.id },
-          {
-            provenance: { vendorId: standingRef },
-          },
-        );
-        retained(c);
-        return c.done();
-      }
+      if (!seller.row && raw.row) checked.push(raw);
       const rawResolved = !!seller.row;
       const resolvedVendor =
-        selected ?? checked.find((result) => result.row)?.row ?? null;
+        selected ??
+        checked.find((result) => result.row)?.row ??
+        raw.row ??
+        null;
+      const descriptorVendor =
+        unaccepted &&
+        sellerKey &&
+        !seller.row &&
+        !seller.candidates.length &&
+        !selectedFromDecision &&
+        !reviewedName &&
+        raw.row?.id === resolvedVendor?.id &&
+        raw.row &&
+        !raw.row.systemKey &&
+        [raw.row.name, ...raw.row.aliases].some(
+          (name) =>
+            statementMerchantKey(name) === statementMerchantKey(merchant),
+        )
+          ? raw.row
+          : null;
       const sources = input.occurrences.filter((row) => !row.deletedAt);
       const blocker = spendingBlocker({
         facts: {
@@ -2638,61 +2741,156 @@ export function createPurchaseEvent({
         ambiguous:
           !selected && checked.some((result) => result.candidates.length > 0),
       });
-      if (blocker) {
-        if (blocker.purchaserRequired) {
-          c.gap.choose(blocker.reason, {
-            holdKind: "identity_ambiguity",
-            actions: input.parties
-              .filter(
-                (party) =>
-                  !party.deletedAt && party.kind === "member" && party.userId,
-              )
-              .map((party) => ({
+      if (descriptorVendor && sellerKey && !blocker) {
+        c.patch(bookingVendors, descriptorVendor.id, {
+          aliases: [...descriptorVendor.aliases, sellerKey],
+        });
+      }
+      if (blocker?.purchaserRequired) {
+        const standingCash = householdCash && unaccepted;
+        c.gap.choose(blocker.reason, {
+          holdKind: "identity_ambiguity",
+          actions: input.parties
+            .filter(
+              (party) =>
+                !party.deletedAt && party.kind === "member" && party.userId,
+            )
+            .flatMap((party): KernelGapAction[] => {
+              const exact: KernelGapAction = {
                 channel: "assignment",
                 kind: "set",
                 subject,
                 field: "purchaserId",
                 value: party.shortcode,
                 label: `Bought by ${party.name}`,
+              };
+              return standingCash
+                ? [
+                    {
+                      ...exact,
+                      field: GROUP_ANSWER_FIELD,
+                      value: groupAnswerFor(
+                        "financialAccount",
+                        cashPurchaserSubject(account.id),
+                        party.shortcode,
+                        transaction.id,
+                      ),
+                      label: `Use ${party.name} for purchases from this cash account`,
+                    },
+                    exact,
+                  ]
+                : [exact];
+            }),
+        });
+        retained(c);
+        return c.done();
+      }
+      if (
+        unaccepted &&
+        sellerKey &&
+        !seller.row &&
+        !seller.candidates.length &&
+        !selectedFromDecision &&
+        !reviewedName &&
+        value("book") !== true &&
+        value("purchaseId") === undefined &&
+        !descriptorVendor &&
+        (blocker?.actor === "agent" ||
+          (!resolvedVendor &&
+            (advice?.counterparty === "person" ||
+              advice?.counterparty === "payment_processor")) ||
+          checked.some(({ candidates }) => candidates.length > 0) ||
+          (!blocker && resolvedVendor))
+      ) {
+        const sellerAction = (
+          choice: string,
+          label: string,
+        ): KernelGapAction => ({
+          channel: "assignment",
+          kind: "set",
+          subject,
+          field: GROUP_ANSWER_FIELD,
+          value: groupAnswerFor(
+            "vendor",
+            sellerKey,
+            choice,
+            transaction.id,
+            transaction.rawDescription,
+            transaction.merchant,
+          ),
+          label,
+        });
+        const candidates = uniqueSellerCandidates(input, c);
+        if (input.sellerCandidates !== null) {
+          if (
+            input.sellerCandidates.length === 0 &&
+            input.sellerConfirmedUnknown
+          ) {
+            c.gap.evidence(
+              "a retained receipt or a supported Vendor alias for this statement seller",
+              sourceActor("the bank"),
+            );
+          } else {
+            c.gap.choose("Which Vendor does this statement seller identify?", {
+              holdKind: "identity_ambiguity",
+              actions: [
+                ...candidates.map((row) =>
+                  sellerAction(row.shortcode, `Use ${row.name}`),
+                ),
+                sellerAction(
+                  STATEMENT_SELLER_UNKNOWN,
+                  "Wait for evidence identifying this seller",
+                ),
+              ],
+            });
+          }
+        } else {
+          c.gap.agent(
+            "Research the statement seller and submit the supported Vendor shortcodes as candidates on this answer.",
+            {
+              actions: [
+                sellerAction(
+                  STATEMENT_SELLER_RESEARCH,
+                  "Record researched Vendors (empty if none fit)",
+                ),
+              ],
+            },
+          );
+        }
+        retained(c);
+        return c.done();
+      }
+      if (blocker) {
+        if (blocker.actor === "agent") {
+          c.gap.agent(blocker.reason);
+        } else {
+          c.gap.choose(blocker.reason, {
+            holdKind: "identity_ambiguity",
+            actions: input.vendors
+              .filter((row) => !row.deletedAt)
+              .map((row) => ({
+                channel: "assignment",
+                kind: "set",
+                subject,
+                field:
+                  sellerKey && !seller.candidates.length
+                    ? GROUP_ANSWER_FIELD
+                    : "vendorId",
+                value:
+                  sellerKey && !seller.candidates.length
+                    ? groupAnswerFor(
+                        "vendor",
+                        sellerKey,
+                        row.shortcode,
+                        transaction.id,
+                        transaction.rawDescription,
+                        transaction.merchant,
+                      )
+                    : row.shortcode,
+                label: `Use ${row.name}`,
               })),
           });
-          retained(c);
-          return c.done();
         }
-        if (
-          blocker.actor === "agent" &&
-          (!sellerKey || !input.vendors.some((row) => !row.deletedAt))
-        ) {
-          c.gap.evidence(blocker.reason, "agent");
-          retained(c);
-          return c.done();
-        }
-        c.gap.choose(blocker.reason, {
-          holdKind: "identity_ambiguity",
-          actions: input.vendors
-            .filter((row) => !row.deletedAt)
-            .map((row) => ({
-              channel: "assignment",
-              kind: "set",
-              subject,
-              field:
-                sellerKey && !seller.candidates.length
-                  ? GROUP_ANSWER_FIELD
-                  : "vendorId",
-              value:
-                sellerKey && !seller.candidates.length
-                  ? groupAnswerFor(
-                      "vendor",
-                      sellerKey,
-                      row.shortcode,
-                      transaction.id,
-                      transaction.rawDescription,
-                      transaction.merchant,
-                    )
-                  : row.shortcode,
-              label: `Use ${row.name}`,
-            })),
-        });
         retained(c);
         return c.done();
       }
@@ -2940,6 +3138,11 @@ export function createPurchaseEvent({
             (remaining !== 0n && remaining < 0n === transaction.amount < 0n),
         );
       if (!targetPurchase && value("purchaseId") !== null && evidence) {
+        if (descriptorVendor)
+          c.emit(
+            { kind: "purchaseEvent", key: transaction.id },
+            { when: "changed" },
+          );
         const heads = input.statementHeads.filter(
           (head) =>
             !head.deletedAt &&
@@ -2952,21 +3155,42 @@ export function createPurchaseEvent({
         );
         const purchaseLabel = `Purchase ${evidence.shortcode}`;
         const conflicting = same.length > 1;
+        const plausible = exact.filter(
+          (candidate) =>
+            (!candidate.orderId ||
+              (keyedPurchaser &&
+                orderPurchaser(input, candidate) === keyedPurchaser &&
+                accountSupportsPurchaser(account, keyedPurchaser, date))) &&
+            ((candidate.date &&
+              Math.abs(plainDateDaysBetween(candidate.date, date)) <=
+                PURCHASE_CANDIDATE_DAYS) ||
+              input.payments.some(
+                (payment) =>
+                  payment.purchaseId === candidate.id &&
+                  payment.chargedAt &&
+                  Math.abs(
+                    plainDateDaysBetween(
+                      householdLocalDate(payment.chargedAt),
+                      date,
+                    ),
+                  ) <= KEYED_PAYMENT_DAYS,
+              )),
+        );
         if (
           !hardBlock &&
           (conflicting ||
-            (exact.length >= 2 &&
+            (plausible.length >= 2 &&
               heads.some((head) => head.providerStatus !== "pending")))
         ) {
           const choices = conflicting
             ? candidates.filter(
                 (candidate) => candidate.fits || same.includes(candidate),
               )
-            : exact;
+            : plausible;
           c.gap.choose(
             conflicting
               ? "which Purchase to keep after conflicting charge matches"
-              : `whether this charge matches one of ${exact.length} candidate Purchases`,
+              : `whether this charge matches one of ${plausible.length} candidate Purchases`,
             {
               holdKind: "duplicate",
               actions: choices.flatMap((candidate) =>

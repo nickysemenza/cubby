@@ -232,7 +232,10 @@ describe("mail research admission", () => {
         row.holdKind === "identity_ambiguity",
     );
     expect(before).toHaveLength(2);
-    const group = before.find((row) => row.descendantCount === 2)!;
+    const group = before.find(({ actions }) =>
+      actions.some(({ field }) => field === "groupAnswer"),
+    );
+    if (!group) throw new Error("Expected the standing purchaser question");
     expect(group.cluster.count).toBe(2);
     const answer = group.actions.find(
       (action) => action.field === "groupAnswer",
@@ -286,7 +289,11 @@ describe("mail research admission", () => {
           row.holdKind === "identity_ambiguity",
       ),
     ).toMatchObject([
-      { entity: "email", descendantCount: null, cluster: { count: 1 } },
+      {
+        actions: expect.arrayContaining([
+          expect.objectContaining({ field: "purchaser" }),
+        ]),
+      },
     ]);
     expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
     const installed = await getDb(ctx.db)
