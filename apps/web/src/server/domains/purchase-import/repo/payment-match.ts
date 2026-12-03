@@ -1988,7 +1988,7 @@ export async function orderProofDependencies(
           usd: candidate?.currency === "USD",
           refund: candidate?.sourceEvent === "refunded",
           orderedOn: candidate?.orderedAt?.slice(0, 10) ?? null,
-          vendorId: order.orderVendorId ?? order.vendorId,
+          vendorId: order.vendorId,
           refEvents: read.purchases.flatMap((purchase) =>
             orderRef && normalizeOrderKey(purchase.orderId) === orderRef
               ? [purchase.event]
