@@ -1,9 +1,9 @@
+import { suggestionFamily } from "@cubby/schemas/suggestion";
 import {
   and,
   eq,
   getTableColumns,
   inArray,
-  notInArray,
   or,
   is,
   sql,
@@ -168,19 +168,23 @@ const retired = {
   suppression: null,
 } satisfies SuggestionStatePatch;
 
-/** Retire current targets across families; immutable subjects and Feedback remain original. */
+const retirableSuggestionFamilies = suggestionFamily.options.filter(
+  (family) => family !== "field" && family !== "recommendation",
+);
+
+/** Retire current targets across active non-field families; retired families and Feedback remain untouched. */
 export async function retireSuggestionTargetsTx(
   tx: DrizzleTransaction,
   entityKind: string,
   entityIds: readonly string[],
 ): Promise<void> {
-  if (!entityIds.length) return;
+  if (!entityIds.length || !retirableSuggestionFamilies.length) return;
   const ids = [...entityIds];
   await transitionSuggestionStates(
     tx,
     and(
       eq(suggestionTable.entity, entityKind),
-      notInArray(suggestionTable.family, ["field", "recommendation"]),
+      inArray(suggestionTable.family, retirableSuggestionFamilies),
       or(
         inArray(suggestionTable.recordId, ids),
         inArray(sql`${suggestionTable.data}->>'otherId'`, ids),
