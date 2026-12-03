@@ -6,6 +6,7 @@ import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
 import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
+import { cn } from "cn";
 import { lazy, useCallback, useEffect, useMemo, useState } from "react";
 import type { ComponentProps, ReactNode } from "react";
 import { z } from "zod";
@@ -68,6 +69,7 @@ import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
 } from "~/ui/data-table/table-features";
+import { useHydrated } from "~/ui/hooks/use-hydrated";
 import { useIsMobile } from "~/ui/hooks/use-mobile";
 import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
@@ -128,6 +130,7 @@ const EntityTimeline = lazy(() =>
 /* -------------------------------------------------------------------------- */
 
 const NO_OVERRIDE: AnyEntityListOverride = { use: () => ({}) };
+const ignoreStatusTarget = () => {};
 const EMBEDDED_CONTEXT = { search: {}, navigate: () => {} };
 const DEFAULT_PREVIEW = { responsiveInspector: true } as const;
 const useNoWorkbenchProps = (
@@ -664,7 +667,10 @@ function ServerListBody({
   const { contextualStatus } = workbenchProps;
   const isMobile = useIsMobile();
   const [statusTarget, setStatusTarget] = useState<HTMLDivElement | null>(null);
+  const hydrated = useHydrated();
   const footerContent = (
+    setTarget: (element: HTMLDivElement | null) => void,
+  ) => (
     <ListFooterContent
       list={list}
       totals={entityMetadata(queryClient, entity).summary.list.totals.map(
@@ -685,16 +691,23 @@ function ServerListBody({
         entityMetadata(queryClient, entity).summary.list.evidenceMetrics
       }
       contextualStatus={contextualStatus}
-      setStatusTarget={setStatusTarget}
+      setStatusTarget={setTarget}
       totalsOverride={parts.footerTotals?.(list)}
     />
   );
-  const footerRow = (
+  // Until hydration `useIsMobile` reads false, so a phone's cards and the
+  // desktop pane both render and CSS shows one; the phone's line renders then
+  // too, or it lands above the cards later and moves them. Only the copy that
+  // stays mounted owns the status target.
+  const footerRow = (phone: boolean) => (
     <div
       data-list-footer=""
-      className="sticky bottom-0 z-10 flex min-h-(--table-row-height) flex-wrap items-center gap-x-3 border-t border-[var(--border)] bg-background px-2 text-xs text-muted-foreground tabular-nums md:px-4"
+      className={cn(
+        "sticky bottom-0 z-10 flex min-h-(--table-row-height) flex-wrap items-center gap-x-3 border-t border-[var(--border)] bg-background px-2 text-xs text-muted-foreground tabular-nums md:px-4",
+        phone && !hydrated && "md:hidden",
+      )}
     >
-      {footerContent}
+      {footerContent(phone && !isMobile ? ignoreStatusTarget : setStatusTarget)}
     </div>
   );
 
@@ -710,7 +723,9 @@ function ServerListBody({
           className="flex min-w-0 border-b border-border px-2 py-1 empty:hidden md:px-4"
         />
         {/* A phone has no pane footer: the same line sits above its cards. */}
-        {isMobile && renderedView === "table" ? footerRow : null}
+        {(isMobile || !hydrated) && renderedView === "table"
+          ? footerRow(true)
+          : null}
         <Stack gap="sm">
           {renderedView !== "table" && (
             <DataTableToolbar
@@ -737,7 +752,9 @@ function ServerListBody({
               rowLines={listRowLines(queryClient, entity, context.search)}
               {...workbenchProps}
               contextualStatus={null}
-              footerContent={isMobile ? undefined : footerContent}
+              footerContent={
+                isMobile ? undefined : footerContent(setStatusTarget)
+              }
             />
           )}
           {(renderedView === "shelf" || renderedView === "contact-sheet") && (
@@ -866,7 +883,7 @@ function ServerListBody({
               context={context}
             />
           )}
-          {renderedView !== "table" ? footerRow : null}
+          {renderedView !== "table" ? footerRow(false) : null}
         </Stack>
       </div>
       {sweep.dialog}

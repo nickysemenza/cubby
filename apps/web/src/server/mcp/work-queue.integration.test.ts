@@ -2069,6 +2069,45 @@ describe("machinery.backgroundWork MCP read", () => {
         },
       });
     }
+    const mailboxRun = seeded.find((entry) => entry.search)!.owner.shortcode;
+    const slotWake = new Date("2026-11-29T15:05:00Z");
+    await getDb(ctx.db)
+      .update(ask)
+      .set({
+        claimPartition: "uncertain-mail",
+        waitCause: "provider_capacity",
+        availableAt: slotWake,
+      })
+      .where(eq(ask.inputHash, "synthetic-class-mail-search"));
+    const mailWait = async () =>
+      (
+        await readBackgroundWork(ctx.db, ctx.actor, { limit: 100 }, now)
+      ).items.find(
+        (item) => item.kind === "ask" && item.run?.id === mailboxRun,
+      );
+    expect(await mailWait()).toMatchObject({
+      reason: "Waiting for the next Cubby slot check",
+      eligibleAt: slotWake.toISOString(),
+    });
+    await getDb(ctx.db)
+      .insert(ask)
+      .values(
+        Array.from({ length: 4 }, (_, index) => ({
+          feature: "uncertain-mail",
+          producer: "model" as const,
+          promptVersion: fieldAsk.promptVersion,
+          inputHash: `synthetic-slotted-ask-${index}`,
+          input: {},
+          state: "queued" as const,
+          claimPartition: "uncertain-mail",
+          claimToken: crypto.randomUUID(),
+          claimDeadline: slotWake,
+        })),
+      );
+    expect(await mailWait()).toMatchObject({
+      reason: "Queued behind 4 running (limit 4)",
+    });
+
     expect(
       snapshot.items.find(
         (item) => item.kind === "scope" && item.record?.id === routineTarget.id,

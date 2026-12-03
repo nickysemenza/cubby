@@ -12,7 +12,7 @@ import {
 } from "@cubby/schemas/mail-coverage";
 import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
 import { countLabel } from "@cubby/shared/pluralize";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { useCallback, useId, useMemo, useState, type ReactNode } from "react";
@@ -34,10 +34,13 @@ import { DatePickerInput } from "~/ui/dates/date-picker-input";
 import { DateRangeShortcuts } from "~/ui/dates/date-range-shortcuts";
 import { EmptyState } from "~/ui/feedback/empty-state";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { useHydratedLoading } from "~/ui/hooks/use-hydrated";
+import { ListLoadingSkeleton } from "~/ui/feedback/loading-skeletons";
+import { QuerySection } from "~/ui/feedback/query-section";
+import { useHydrated } from "~/ui/hooks/use-hydrated";
 import { Disclosure } from "~/ui/layout/disclosure";
 import { SidePanel } from "~/ui/overlays/side-panel";
 import { Button } from "~/ui/primitives/button";
+import { Skeleton } from "~/ui/primitives/skeleton";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "~/ui/primitives/tabs";
 import { Badge } from "~/ui/reui/badge";
 import { Description } from "~/ui/text/description";
@@ -1586,33 +1589,52 @@ function CoverageTable({
   );
 }
 
-export function MailCoveragePage({
-  vendorId,
-  mailboxId,
-  accountId,
-  view = "all",
-  onViewChange,
-}: {
+type MailCoveragePageProps = {
   vendorId?: string;
   mailboxId?: string;
   accountId?: string;
   view?: MailCoverageView;
   onViewChange?: (view: MailCoverageView) => void;
-}) {
-  const query = useQuery({
+};
+
+export function MailCoveragePage(props: MailCoveragePageProps) {
+  return (
+    <QuerySection title="Mail coverage" fallback={<MailCoveragePlaceholder />}>
+      <MailCoverageContent {...props} />
+    </QuerySection>
+  );
+}
+
+/** Mailbox health above the coverage ledger, as static boxes. */
+function MailCoveragePlaceholder() {
+  return (
+    <div className="min-w-0 space-y-3">
+      <div className="flex flex-wrap items-start justify-between gap-2 text-xs">
+        <Skeleton className="h-4 w-72 max-w-full" />
+        <Skeleton className="h-4 w-48" />
+      </div>
+      <ListLoadingSkeleton label="Loading Mail coverage…" />
+    </div>
+  );
+}
+
+function MailCoverageContent({
+  vendorId,
+  mailboxId,
+  accountId,
+  view = "all",
+  onViewChange,
+}: MailCoveragePageProps) {
+  const query = useSuspenseQuery({
     ...run.mailCoverage.queryOptions({}),
     refetchInterval: (current) =>
       mailCoverageRefetchInterval(current.state.data),
   });
-  const loading = useHydratedLoading(query.isPending);
+  const hydrated = useHydrated();
   return (
     <div className="min-w-0 space-y-3">
       <div className="flex flex-wrap items-start justify-between gap-2 text-xs">
-        {query.data ? (
-          <MailboxHealth coverage={query.data} mailboxId={mailboxId} />
-        ) : (
-          <span />
-        )}
+        <MailboxHealth coverage={query.data} mailboxId={mailboxId} />
         <div className="flex flex-wrap items-center gap-2">
           <Button
             variant="ghost"
@@ -1622,7 +1644,9 @@ export function MailCoveragePage({
           >
             {query.isFetching ? "Refreshing…" : "Refresh coverage"}
           </Button>
-          {query.dataUpdatedAt ? (
+          {/* The cache stamps streamed data when the browser receives it, so
+              the server's stamp cannot match the first client render. */}
+          {hydrated ? (
             <span className="text-muted-foreground">
               Updated{" "}
               <DateDisplay
@@ -1632,7 +1656,6 @@ export function MailCoveragePage({
           ) : null}
         </div>
       </div>
-      {loading ? <StatusText>Loading Mail coverage…</StatusText> : null}
       {query.error ? (
         <div className="space-y-2">
           <ErrorDisplay error={query.error} />
@@ -1645,23 +1668,19 @@ export function MailCoveragePage({
           </Button>
         </div>
       ) : null}
-      {query.data ? (
-        <>
-          <Description size="xs">
-            Counts cover mail Cubby holds, not Gmail totals. Order mail is Email
-            Cubby kept as an order; a finished search records what it scanned,
-            not that every order was imported.
-          </Description>
-          <CoverageTable
-            coverage={query.data}
-            vendorId={vendorId}
-            mailboxId={mailboxId}
-            accountId={accountId}
-            view={view}
-            onViewChange={onViewChange}
-          />
-        </>
-      ) : null}
+      <Description size="xs">
+        Counts cover mail Cubby holds, not Gmail totals. Order mail is Email
+        Cubby kept as an order; a finished search records what it scanned, not
+        that every order was imported.
+      </Description>
+      <CoverageTable
+        coverage={query.data}
+        vendorId={vendorId}
+        mailboxId={mailboxId}
+        accountId={accountId}
+        view={view}
+        onViewChange={onViewChange}
+      />
     </div>
   );
 }

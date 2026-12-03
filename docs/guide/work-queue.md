@@ -114,7 +114,25 @@ See [accepted history](../adr/0032-accepted-history-stands.md) and [kernel work]
 
 ## Show the flow and its effects
 
-Open an item in its owning record or Run workspace. Inspection reads evidence
+Open **Work flow** on Background Work to read counts by producer and cause for
+the last seven Pacific calendar days. Routine hours filter to the daytime
+admission schedule. The series counts dated gaps still in the current projection,
+dirty scopes still in the queue, and retained Ask and Pass timestamps. Earlier
+episodes can be missing. The read reports coverage per population and per row.
+Needs you and Agent work include dated gaps that are still open, so their
+resolution counts are null. Background Work reports null resolutions for dirty
+scopes. A zero on an Ask or Pass row counts zero resolutions in the retained
+timestamps for that bucket.
+The same counts are available through `machinery_read.work_flow` or
+`cubby call machinery.workFlow --json-body '{}'`.
+
+Work diagnostics groups stuck work by producer and failure cause. Gate
+diagnostics show current PostgreSQL waiters and the holder's transaction age,
+when visible. Try-lock retries, historical refusals and holder class have no
+complete retained measurement.
+
+Open an item in its owning record or Run workspace. A Background Work item lookup
+links to those owners and names the producer and current wait. Inspection reads evidence
 and retained transcripts. Commands check eligibility on write. Show the
 expected effect before a reviewed action and link the resulting receipt after
 publication. Resolved work leaves actionable views and stays in record history.

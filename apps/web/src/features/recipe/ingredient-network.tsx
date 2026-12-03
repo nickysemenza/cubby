@@ -3,37 +3,56 @@ import type {
   IngredientNode,
 } from "@cubby/schemas/ingredient-cooccurrence";
 import { countLabel } from "@cubby/shared/pluralize";
-import { useQuery } from "@tanstack/react-query";
+import { useSuspenseQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useMemo } from "react";
 
 import { recipe } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
 import { NetworkChart } from "~/ui/charts/network-chart";
+import { QuerySection } from "~/ui/feedback/query-section";
 import { Disclosure } from "~/ui/layout/disclosure";
+import { Skeleton } from "~/ui/primitives/skeleton";
 import {
   Visualization,
   visualizationState,
 } from "~/ui/visualizations/visualization";
 
+export const ingredientNetworkRead =
+  recipe.getIngredientCooccurrence.queryOptions({ minEdgeWeight: 2 });
+
 export default function IngredientNetwork() {
-  const { data, isError, error, isLoading, refetch } = useQuery(
-    recipe.getIngredientCooccurrence.queryOptions({ minEdgeWeight: 2 }),
+  return (
+    <QuerySection
+      title="ingredient connections"
+      fallback={
+        <div className="space-y-2" aria-busy="true">
+          <Skeleton className="h-[400px] w-full" />
+          <Skeleton className="h-3 w-48" />
+        </div>
+      }
+    >
+      <IngredientNetworkRead />
+    </QuerySection>
   );
+}
+
+function IngredientNetworkRead() {
+  const { data, error, refetch } = useSuspenseQuery(ingredientNetworkRead);
 
   return (
     <Visualization
       state={visualizationState({
         data,
-        isLoading,
-        error: isError ? error : null,
-        empty: !data?.nodes.length || !data?.edges.length,
+        isLoading: false,
+        error,
+        empty: !data.nodes.length || !data.edges.length,
         onRetry: () => void refetch(),
       })}
       message="No ingredient relationships to display"
       subMessage="Add more recipes with shared ingredients to see connections"
       height={400}
     >
-      {data && <NetworkGraph nodes={data.nodes} edges={data.edges} />}
+      <NetworkGraph nodes={data.nodes} edges={data.edges} />
     </Visualization>
   );
 }

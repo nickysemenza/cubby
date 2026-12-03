@@ -14,6 +14,7 @@ import {
 } from "~/ui/data-table/table-features";
 import { attachCubbyColumnMeta } from "~/ui/data-table/table-meta";
 import { useLocalTable } from "~/ui/data-table/use-local-table";
+import { useHydrated } from "~/ui/hooks/use-hydrated";
 import { Checkbox } from "~/ui/primitives/checkbox";
 
 import {
@@ -124,6 +125,8 @@ export function ShoppingTable({
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
+  // Streamed rows arrive before their handlers attach.
+  const hydrated = useHydrated();
   const columns = useMemo(
     () =>
       createCubbyColumnCollection<ShoppingRow>((add) => {
@@ -157,6 +160,7 @@ export function ShoppingTable({
               <span className="inline-flex items-center gap-1.5">
                 <button
                   type="button"
+                  disabled={!hydrated}
                   aria-label={`${expanded.has(row.key) ? "Collapse" : "Expand"} ${row.item.name}`}
                   aria-expanded={expanded.has(row.key)}
                   onClick={() =>
@@ -248,7 +252,7 @@ export function ShoppingTable({
           }),
         );
       }),
-    [expanded, onToggleCheck],
+    [expanded, hydrated, onToggleCheck],
   );
   const table = useLocalTable({
     rows,

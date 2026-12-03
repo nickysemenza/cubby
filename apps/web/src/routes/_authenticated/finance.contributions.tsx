@@ -2,9 +2,16 @@ import { createFileRoute } from "@tanstack/react-router";
 
 import { Page } from "~/entity/page/page";
 import { HouseholdContributionLedger } from "~/features/finance/household-contribution-ledger";
+import { householdContribution } from "~/integrations/tanstack-query/generated/domains/householdContribution.gen";
 import { pageTitle } from "~/lib/page-title";
 
 export const Route = createFileRoute("/_authenticated/finance/contributions")({
+  // Starts today's report; the ledger's read picks it up as it streams.
+  loader: ({ context }) => {
+    void context.queryClient.prefetchQuery(
+      householdContribution.ledger.queryOptions({}),
+    );
+  },
   component: HouseholdContributionPage,
   head: () => ({ meta: [{ title: pageTitle("Household Contribution") }] }),
 });

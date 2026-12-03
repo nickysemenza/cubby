@@ -4,7 +4,7 @@ import {
   type SpendingCategoryId,
 } from "@cubby/schemas/identifiers";
 import { moneyToMinor } from "@cubby/shared";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { TEST_ACTOR } from "tooling/test-setup";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
@@ -21,7 +21,7 @@ import {
   spendingCategory,
   vendor,
 } from "~/server/db/schema";
-import { receivableProductIds } from "~/server/domains/inventory/repo/stock-tracking";
+import { purchaseReceivingPendingSql } from "~/server/domains/inventory/repo/stock-tracking";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { findReferentialLivenessViolations } from "~/server/generic/problems/repo/detectors-integrity";
@@ -509,9 +509,13 @@ describe("spending category stock tracking", () => {
       trade: "other",
       spendingCategoryId: child.id,
     });
-    expect(
-      await receivableProductIds(ctx.db, [apples.entityId], order.id),
-    ).toEqual(new Set());
+    const receivingPending = async () => {
+      const result = await unwrapDb(ctx.db).execute<{ pending: boolean }>(
+        sql`SELECT ${purchaseReceivingPendingSql(sql`${order.id}`)} AS pending`,
+      );
+      return result.rows[0]?.pending;
+    };
+    expect(await receivingPending()).toBe(false);
 
     await executeEntity(context(), {
       action: "update",
@@ -525,9 +529,7 @@ describe("spending category stock tracking", () => {
       assignment: { kind: "value", value: true },
       controls: { reset: { kind: "available" } },
     });
-    expect(
-      await receivableProductIds(ctx.db, [apples.entityId], order.id),
-    ).toEqual(new Set([apples.entityId]));
+    expect(await receivingPending()).toBe(true);
 
     await executeEntity(context(), {
       action: "update",

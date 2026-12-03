@@ -52,6 +52,7 @@ import {
   isMaintenanceMode,
   maintenanceResponse,
 } from "~/server/http/maintenance";
+import { HostedAnswerPublicationWait } from "~/server/kernel/ask";
 import { withScopeWorkClass } from "~/server/kernel/context";
 import { refusedBeforeSending } from "~/server/kernel/produce-ledger";
 import { WorkDeferredError } from "~/server/kernel/work-errors";
@@ -121,6 +122,10 @@ function purchaseAgentEnvironment(
           );
         } catch (error) {
           if (error instanceof TurnBoundaryReached) continue;
+          if (error instanceof HostedAnswerPublicationWait) {
+            await beforeTurn(signal, error.until);
+            continue;
+          }
           if (
             error instanceof WorkDeferredError &&
             error.reason === "provider_capacity"

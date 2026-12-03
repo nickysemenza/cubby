@@ -1,10 +1,17 @@
 import { MACHINERY_UNKNOWN_CALL_NOTE } from "@cubby/schemas/field-envelope-presentation";
 import { workRetryTarget, type WorkStatus } from "@cubby/schemas/work-status";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import {
+  type QueryClient,
+  useMutation,
+  useSuspenseQuery,
+} from "@tanstack/react-query";
 import { useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import { NeedsYou } from "~/entity/machinery/needs-you";
+import {
+  NeedsYou,
+  needsYouSummaryQueryOptions,
+} from "~/entity/machinery/needs-you";
 import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
 import { copyTextWithToast } from "~/lib/clipboard";
@@ -13,6 +20,7 @@ import { formatCount } from "~/lib/number-format";
 import { EmptyState } from "~/ui/feedback/empty-state";
 import { showErrorToast } from "~/ui/feedback/error-details";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
+import { QuerySection } from "~/ui/feedback/query-section";
 import { useDisplayNow } from "~/ui/hooks/use-display-now";
 import { Disclosure } from "~/ui/layout/disclosure";
 import { Panel } from "~/ui/layout/panel";
@@ -24,13 +32,29 @@ import { Skeleton } from "~/ui/primitives/skeleton";
 import { RecordPillHost } from "~/ui/records/record-pill";
 import { DateDisplay } from "~/ui/values/date-display";
 
-const useDiagnostics = () => useQuery(workQueue.diagnostics.queryOptions({}));
+const STATUS_INPUT = {};
+const statusQueryOptions = () => ({
+  ...workQueue.status.queryOptions(STATUS_INPUT),
+  refetchInterval: false as const,
+});
+const diagnosticsQueryOptions = () => workQueue.diagnostics.queryOptions({});
+const automaticWorkQueryOptions = () => ai.automaticWork.queryOptions({});
+
+/** The overview's first-screen reads, started by the route loader. */
+export function prefetchWorkPage(queryClient: QueryClient) {
+  return Promise.allSettled([
+    queryClient.prefetchQuery(statusQueryOptions()),
+    queryClient.prefetchQuery(automaticWorkQueryOptions()),
+    queryClient.prefetchQuery(needsYouSummaryQueryOptions()),
+    queryClient.prefetchQuery(diagnosticsQueryOptions()),
+  ]);
+}
+
+const useDiagnostics = () => useSuspenseQuery(diagnosticsQueryOptions());
 type DiagnosticsRead = ReturnType<typeof useDiagnostics>;
-type Diagnostics = NonNullable<DiagnosticsRead["data"]>;
+type Diagnostics = DiagnosticsRead["data"];
 type DiagnosticsGroup = Diagnostics["groups"][number];
 type Failure = Diagnostics["failures"][number];
-
-const STATUS_INPUT = {};
 /** An opened error group lists this many items before Show all. */
 const ITEM_CAP = 10;
 
@@ -69,7 +93,7 @@ function healthSentence(status: WorkStatus, now: number) {
 
 /** Automatic AI work has no Run to stop, so its Stop lives on the health line. */
 function useAutomaticWork() {
-  const state = useQuery(ai.automaticWork.queryOptions({}));
+  const state = useSuspenseQuery(automaticWorkQueryOptions());
   const options = {
     onSuccess: () => void state.refetch(),
     onError: (error: Error) =>
@@ -88,66 +112,70 @@ function useAutomaticWork() {
  * A failed read never claims all clear.
  */
 function HealthLine({ now }: { now: number }) {
-  const status = useQuery({
-    ...workQueue.status.queryOptions(STATUS_INPUT),
-    refetchInterval: false,
-  });
-  const automatic = useAutomaticWork();
-  const data = status.data;
   return (
-    <Stack gap="xs">
-      <Row wrap align="center" gap="sm" className="gap-y-1">
-        {/* oxlint-disable jsx-a11y/prefer-tag-over-role -- The persistent health sentence is a paragraph. */}
-        <p
-          role="status"
-          className="min-h-5.5 text-muted-foreground"
-          data-testid="work-health"
-        >
-          {data
-            ? healthSentence(data, now)
-            : status.isError
-              ? "Couldn't read background status, so this page can't say whether anything is stuck."
-              : "Checking…"}
-        </p>
-        {/* oxlint-enable jsx-a11y/prefer-tag-over-role */}
-        {automatic.stoppedAt ? (
-          <span
-            className="inline-flex flex-wrap items-center gap-x-2 gap-y-1"
-            data-testid="automatic-work-stopped"
-          >
-            <span className="text-foreground-strong">
-              Automatic AI work stopped {ago(automatic.stoppedAt, now)}. Refresh
-              waits until you resume.
-            </span>
-            <Button
-              variant="outline"
-              size="xs"
-              disabled={automatic.resume.isPending}
-              onClick={() => automatic.resume.mutate({})}
-            >
-              {automatic.resume.isPending ? "Resuming…" : "Resume"}
-            </Button>
-          </span>
-        ) : automatic.stoppedAt === null ? (
-          <Button
-            variant="ghost"
-            size="xs"
-            disabled={automatic.stop.isPending}
-            onClick={() => automatic.stop.mutate({})}
-          >
-            {automatic.stop.isPending ? "Stopping…" : "Stop automatic AI work"}
-          </Button>
-        ) : null}
-      </Row>
-      {status.isError && !data ? (
-        <ErrorDisplay
-          error={status.error}
-          title="background status"
-          onRetry={() => void status.refetch()}
-        />
-      ) : null}
-    </Stack>
+    <Row wrap align="center" gap="sm" className="gap-y-1">
+      <QuerySection
+        title="background status"
+        fallback={
+          <p className="flex min-h-5.5 items-center" aria-busy="true">
+            <Skeleton className="h-4 w-96 max-w-full" />
+          </p>
+        }
+      >
+        <HealthSentence now={now} />
+      </QuerySection>
+      <QuerySection title="automatic AI work" fallback={null}>
+        <AutomaticWorkControl now={now} />
+      </QuerySection>
+    </Row>
   );
+}
+
+function HealthSentence({ now }: { now: number }) {
+  const { data } = useSuspenseQuery(statusQueryOptions());
+  /* oxlint-disable jsx-a11y/prefer-tag-over-role -- The persistent health sentence is a paragraph. */
+  return (
+    <p
+      role="status"
+      className="min-h-5.5 text-muted-foreground"
+      data-testid="work-health"
+    >
+      {healthSentence(data, now)}
+    </p>
+  );
+  /* oxlint-enable jsx-a11y/prefer-tag-over-role */
+}
+
+function AutomaticWorkControl({ now }: { now: number }) {
+  const automatic = useAutomaticWork();
+  return automatic.stoppedAt ? (
+    <span
+      className="inline-flex flex-wrap items-center gap-x-2 gap-y-1"
+      data-testid="automatic-work-stopped"
+    >
+      <span className="text-foreground-strong">
+        Automatic AI work stopped {ago(automatic.stoppedAt, now)}. Refresh waits
+        until you resume.
+      </span>
+      <Button
+        variant="outline"
+        size="xs"
+        disabled={automatic.resume.isPending}
+        onClick={() => automatic.resume.mutate({})}
+      >
+        {automatic.resume.isPending ? "Resuming…" : "Resume"}
+      </Button>
+    </span>
+  ) : automatic.stoppedAt === null ? (
+    <Button
+      variant="ghost"
+      size="xs"
+      disabled={automatic.stop.isPending}
+      onClick={() => automatic.stop.mutate({})}
+    >
+      {automatic.stop.isPending ? "Stopping…" : "Stop automatic AI work"}
+    </Button>
+  ) : null;
 }
 
 /** One ledger line of stuck work: a kind, its full stuck count and its loaded items. */
@@ -159,42 +187,29 @@ interface StuckKind {
   failures: Failure[];
 }
 
-/**
- * Counts come from the per-kind groups; items from the 100 oldest failures.
- * An Ask failure names no kind, so several stuck Ask kinds share one line.
- */
+/** Match bounded failure details to the same cause as the full count. */
 function stuckKinds(data: Diagnostics): StuckKind[] {
-  const asks = data.groups.filter((group) => group.type === "ask");
-  const askKey = asks.length === 1 && asks[0] ? `ask:${asks[0].kind}` : "ask:*";
-  const kinds = new Map<string, StuckKind>();
-  const lineFor = (key: string, type: StuckKind["type"], title: string) => {
-    const existing = kinds.get(key);
-    if (existing) return existing;
-    const line: StuckKind = { key, title, type, stuck: 0, failures: [] };
-    kinds.set(key, line);
-    return line;
-  };
-  for (const group of data.groups) {
-    const key = group.type === "ask" ? askKey : `${group.type}:${group.kind}`;
-    const title = key === "ask:*" ? "Answers" : kindLabel(group.kind);
-    lineFor(key, group.type, title).stuck += group.stuck;
-  }
+  const keyFor = (type: string, kind: string, reason: string) =>
+    JSON.stringify([type, kind, reason]);
+  const failures = new Map<string, Failure[]>();
   for (const failure of data.failures) {
-    const target = failure.target;
-    const key =
-      target.type === "ask" ? askKey : `${target.type}:${target.kind}`;
-    const line = lineFor(
-      key,
-      target.type,
-      target.type === "ask" ? failure.label : kindLabel(target.kind),
-    );
-    line.failures.push(failure);
+    const key = keyFor(failure.target.type, failure.kind, failure.reason);
+    const group = failures.get(key) ?? [];
+    group.push(failure);
+    failures.set(key, group);
   }
-  for (const line of kinds.values())
-    line.stuck = Math.max(line.stuck, line.failures.length);
-  return [...kinds.values()].sort(
-    (a, b) => b.stuck - a.stuck || a.title.localeCompare(b.title),
-  );
+  return data.groups
+    .map((group) => {
+      const key = keyFor(group.type, group.kind, group.reason);
+      return {
+        key,
+        title: `${kindLabel(group.kind)} · ${kindLabel(group.reason)}`,
+        type: group.type,
+        stuck: group.count,
+        failures: failures.get(key) ?? [],
+      };
+    })
+    .sort((a, b) => b.stuck - a.stuck || a.title.localeCompare(b.title));
 }
 
 const failureKey = (failure: Failure) => JSON.stringify(failure.target);
@@ -352,9 +367,7 @@ function StuckLine({
   // Failures arrive oldest first, so the first loaded one is the kind's oldest.
   const oldest = line.failures[0]?.at;
   const digest = [
-    line.type === "ask" && line.key !== "ask:*"
-      ? (line.failures[0]?.label ?? TYPE_LABEL.ask)
-      : TYPE_LABEL[line.type],
+    TYPE_LABEL[line.type],
     oldest ? `oldest ${ago(oldest, now)}` : null,
   ]
     .filter(Boolean)
@@ -399,22 +412,25 @@ function StuckLine({
   );
 }
 
+function WorkDiagnostics({ now }: { now: number }) {
+  const diagnostics = useDiagnostics();
+  return (
+    <>
+      <StuckWork read={diagnostics} now={now} />
+      {diagnostics.data ? (
+        <WriteGate gate={diagnostics.data.writeGate} />
+      ) : null}
+    </>
+  );
+}
+
 /** Stuck work by kind; each line opens to its items, their diagnostics and per-item retry. */
 function StuckWork({ read, now }: { read: DiagnosticsRead; now: number }) {
-  const lines = read.data ? stuckKinds(read.data) : [];
+  const lines = stuckKinds(read.data);
   const total = lines.reduce((sum, line) => sum + line.stuck, 0);
   return (
-    <Section
-      headingAs="h2"
-      title="Stuck work"
-      count={read.data ? formatCount(total) : undefined}
-    >
-      {read.isPending ? (
-        <Stack gap="xs" aria-busy="true" aria-label="Loading stuck work">
-          <Skeleton className="h-7 w-full" />
-          <Skeleton className="h-7 w-2/3" />
-        </Stack>
-      ) : read.isError || !read.data ? (
+    <Section headingAs="h2" title="Stuck work" count={formatCount(total)}>
+      {read.isError ? (
         <ErrorDisplay
           error={read.error}
           title="stuck work"
@@ -438,10 +454,34 @@ function StuckWork({ read, now }: { read: DiagnosticsRead; now: number }) {
   );
 }
 
+function WriteGate({ gate }: { gate: Diagnostics["writeGate"] }) {
+  const duration = (ms: number | null) =>
+    ms === null ? "unknown" : `${formatCount(ms)} ms`;
+  return (
+    <Disclosure summary="Household write gate">
+      <p className="text-sm text-muted-foreground">
+        {formatCount(gate.waiting)} database waiters · longest current wait{" "}
+        {duration(gate.longestCurrentWaitMs)} · holder transaction age{" "}
+        {duration(gate.holderTransactionAgeMs)}
+      </p>
+      <p className="text-sm text-muted-foreground">
+        {formatCount(gate.retainedRefusalCount)} open items retain a gate
+        refusal. Historical refusal totals are unknown.
+      </p>
+    </Disclosure>
+  );
+}
+
 /** Kernel health, member gaps and stuck work; the Work tabs reach the queue, research and history. */
-export function WorkPage({ fromRetiredJobs }: { fromRetiredJobs: boolean }) {
-  const now = useDisplayNow() ?? Date.now();
-  const diagnostics = useDiagnostics();
+export function WorkPage({
+  fromRetiredJobs,
+  renderedAt,
+}: {
+  fromRetiredJobs: boolean;
+  /** The loader's clock, so SSR and hydration print the same ages. */
+  renderedAt: number;
+}) {
+  const now = useDisplayNow() ?? renderedAt;
   return (
     <Stack gap="lg">
       <HealthLine now={now} />
@@ -451,7 +491,19 @@ export function WorkPage({ fromRetiredJobs }: { fromRetiredJobs: boolean }) {
         </p>
       ) : null}
       <NeedsYou />
-      <StuckWork read={diagnostics} now={now} />
+      <QuerySection
+        title="stuck work"
+        fallback={
+          <Section headingAs="h2" title="Stuck work">
+            <Stack gap="xs" aria-busy="true" aria-label="Loading stuck work">
+              <Skeleton className="h-7 w-full" />
+              <Skeleton className="h-7 w-2/3" />
+            </Stack>
+          </Section>
+        }
+      >
+        <WorkDiagnostics now={now} />
+      </QuerySection>
     </Stack>
   );
 }

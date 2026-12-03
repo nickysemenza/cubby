@@ -743,6 +743,8 @@ describe("MCP catalog schemas", () => {
       "field_explanation.explain.scope.entityId",
       "field_explanation.image_chain.entityId",
       "maintenance.classify_image_provenance.afterId",
+      // Background Work returns an opaque handle for each work row.
+      "machinery_read.background_work.itemId",
       "nutrition.remove_food.id",
       "nutrition.remove_recipe.id",
       "nutrition.save_food.id",

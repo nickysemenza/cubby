@@ -11,12 +11,14 @@ import { ToolMatrixPage } from "~/features/project/tool-matrix-page";
 import {
   ToolGalleryPage,
   type ToolGalleryPresentation,
+  toolGalleryQueryOptions,
 } from "~/features/tools/tool-gallery-page";
 import {
   matrixSearchFromTools,
   type ToolMatrixSearch,
   toolsSearchSchema,
 } from "~/features/tools/tool-search";
+import { project } from "~/integrations/tanstack-query/generated/domains/project.gen";
 import { pageTitle } from "~/lib/page-title";
 import { Picker } from "~/ui/combobox/picker";
 import type { PickerOption } from "~/ui/combobox/picker-option";
@@ -46,6 +48,22 @@ export const Route = createFileRoute("/_authenticated/tools")({
         page: 1,
       }),
     ],
+  },
+  loaderDeps: ({ search }) => ({
+    view: search.view,
+    q: search.q,
+    galleryGroup: search.galleryGroup,
+  }),
+  // Starts the gallery's first page. Usage builds its filter chrome from its
+  // own read and loads in the browser.
+  loader: ({ context, deps }) => {
+    if (deps.view === "usage") return;
+    void context.queryClient.prefetchInfiniteQuery(
+      toolGalleryQueryOptions(project.toolGallery, {
+        query: deps.q ?? "",
+        groupBy: deps.galleryGroup ?? "location",
+      }),
+    );
   },
   component: ToolsPage,
   head: () => ({ meta: [{ title: pageTitle("Tools") }] }),

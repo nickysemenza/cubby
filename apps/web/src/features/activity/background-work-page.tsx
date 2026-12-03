@@ -15,6 +15,7 @@ import {
 } from "~/ui/data-table/static-table";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { useDisplayNow } from "~/ui/hooks/use-display-now";
+import { Disclosure } from "~/ui/layout/disclosure";
 import { Section } from "~/ui/layout/section";
 import { Button } from "~/ui/primitives/button";
 
@@ -325,7 +326,92 @@ function GroupTargets({
   );
 }
 
+const FLOW_POPULATION_LABEL = {
+  needs_you: "Needs you",
+  agent_work: "Agent work",
+  background: "Background Work",
+} as const;
+
+function WorkFlowTable() {
+  const [routine, setRoutine] = useState(false);
+  const query = useQuery(machinery.workFlow.queryOptions({}));
+  if (query.isPending) return <output>Reading work flow…</output>;
+  if (query.isError)
+    return (
+      <ErrorDisplay
+        title="work flow"
+        error={query.error}
+        onRetry={() => void query.refetch()}
+      />
+    );
+  type FlowRow = (typeof query.data.rows)[number];
+  const columns: StaticTableColumn<FlowRow>[] = [
+    {
+      id: "cause",
+      header: "Cause",
+      rowHeader: true,
+      cell: (row) =>
+        `${FLOW_POPULATION_LABEL[row.population]} · ${row.producer} · ${row.cause.replaceAll("_", " ")}`,
+    },
+    { id: "day", header: "Pacific day", cell: (row) => row.day },
+    {
+      id: "arrived",
+      header: "Arrived",
+      headClassName: "text-right",
+      cellClassName: "text-right tabular-nums",
+      cell: (row) =>
+        (routine ? row.routine : row.daily).arrived.toLocaleString(),
+    },
+    {
+      id: "resolved",
+      header: "Resolved",
+      headClassName: "text-right",
+      cellClassName: "text-right tabular-nums",
+      cell: (row) =>
+        (routine ? row.routine : row.daily).resolved?.toLocaleString() ??
+        "Unknown",
+    },
+  ];
+  return (
+    <div className="flex flex-col gap-2">
+      <p className="text-muted-foreground">
+        Counts cover dated open gaps, dirty scopes, and retained Ask and Pass
+        timestamps. Earlier episodes may be missing.
+      </p>
+      <label className="flex w-fit items-center gap-2">
+        <input
+          type="checkbox"
+          checked={routine}
+          onChange={(event) => setRoutine(event.target.checked)}
+        />
+        Routine hours only
+      </label>
+      {query.data.partial ? (
+        <p>Showing the first 200 cause and day rows.</p>
+      ) : null}
+      {query.data.rows.length ? (
+        <StaticTable
+          rows={query.data.rows}
+          columns={columns}
+          rowKey={(row) =>
+            JSON.stringify([
+              row.population,
+              row.source,
+              row.producer,
+              row.cause,
+              row.day,
+            ])
+          }
+        />
+      ) : (
+        <p>No retained activity in the last seven days.</p>
+      )}
+    </div>
+  );
+}
+
 export function BackgroundWorkPage() {
+  const [showFlow, setShowFlow] = useState(false);
   const [filter, setFilter] = useState<BackgroundWorkFilter | null>(null);
   const [expandedGroups, setExpandedGroups] = useState<string[]>([]);
   const query = useQuery({
@@ -498,6 +584,13 @@ export function BackgroundWorkPage() {
                 , separate from this background snapshot.
               </p>
             </Section>
+            <Disclosure
+              summary="Work flow"
+              open={showFlow}
+              onOpenChange={setShowFlow}
+            >
+              {showFlow ? <WorkFlowTable /> : null}
+            </Disclosure>
             {data.imagesWaitingForDevice ? (
               <Section headingAs="h2" title="Evidence waits">
                 <p>

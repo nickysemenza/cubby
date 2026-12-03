@@ -18,6 +18,7 @@ import {
   recordGapsPage,
   runWork,
 } from "@cubby/schemas/kernel/work";
+import { workFlow } from "@cubby/schemas/kernel/work-flow";
 import { workCauseKey, workCauseOrder } from "@cubby/schemas/work-queue";
 import { z } from "zod";
 
@@ -76,9 +77,13 @@ export const machineryContract = defineContract(
     backgroundWork: query({
       exposure: "capability",
       description:
-        "Read counts of authorized Background Work by state and wait reason. Pass a returned group’s id as groupKey to page through its items. Eligibility uses Pacific time. Partial reads omit the count and identify the requested group when present.",
+        "Read counts of authorized Background Work by state and wait reason. Pass a returned group’s id as groupKey to page through its items. Eligibility uses Pacific time. Pass an itemId from a group or item to read its producer, current wait and linked record or Run. Follow the record’s machinery for its evidence and decisions. Partial reads omit the count and identify the requested group when present.",
       input: z.strictObject({
         groupKey: z
+          .string()
+          .regex(/^[0-9a-f]{32}$/)
+          .optional(),
+        itemId: z
           .string()
           .regex(/^[0-9a-f]{32}$/)
           .optional(),
@@ -87,6 +92,15 @@ export const machineryContract = defineContract(
       }),
       output: backgroundWork,
       cache: { tags: [] },
+    }),
+    workFlow: query({
+      description:
+        "Read retained household work counts by cause for up to seven Pacific days and their routine hours. Gap counts cover still-open dated gaps. Ask and Pass counts use retained creation and completion timestamps. Missing resolution history is null.",
+      input: z.strictObject({
+        days: z.number().int().min(1).max(7).default(7),
+      }),
+      output: workFlow,
+      cache: { tags: [], profile: "live-status" },
     }),
     drainNow: mutation({
       description:

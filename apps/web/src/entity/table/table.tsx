@@ -387,7 +387,6 @@ function TableStatus<TItem extends RowData>({
   table,
   entity,
   isLoading,
-  hydrated,
   error,
   rows,
   emptyState,
@@ -396,10 +395,9 @@ function TableStatus<TItem extends RowData>({
   RTableProps<TItem>,
   "table" | "entity" | "isLoading" | "error" | "emptyState" | "refreshControls"
 > & {
-  hydrated: boolean;
   rows: readonly Row<TItem>[];
 }): ReactNode {
-  if (isLoading || !hydrated) return <QueryRefreshStatus />;
+  if (isLoading) return <QueryRefreshStatus />;
   if (error) {
     return rows.length > 0 ? (
       <QueryRefreshStatus error={error} onRetry={refreshControls?.onRefresh} />
@@ -1452,15 +1450,13 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
       table={table}
       entity={entity}
       isLoading={isLoading}
-      hydrated={hydrated}
       error={error}
       rows={rows}
       emptyState={emptyState}
       refreshControls={refreshControls}
     />
   );
-  const hasStatusContent =
-    !isLoading && hydrated && (Boolean(error) || rows.length === 0);
+  const hasStatusContent = !isLoading && (Boolean(error) || rows.length === 0);
   const entityMediaRefs = collectTableEntityMediaRefs(
     table.getVisibleLeafColumns(),
     rows,
@@ -1488,7 +1484,7 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
   const [rowActivity] = useState(createRowActivityStore);
   const renderTableBody = () => {
     // Keep loaded rows usable after a failed refresh; status lives below the table.
-    if (!hydrated || (isLoading && rows.length === 0))
+    if (isLoading && rows.length === 0)
       return (
         <>
           {Array.from({ length: 10 }, (_, index) => (
@@ -1756,7 +1752,7 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
           )}
           <DesktopTableView
             table={table}
-            isLoading={isLoading || !hydrated}
+            isLoading={isLoading}
             error={error}
             controller={controller}
             entity={entity}
@@ -1786,8 +1782,8 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
           />
 
           {/* Mobile List View. Also rendered pre-hydration (see the desktop
-          wrapper's breakpoint comment) so a phone's first paint is the
-          shape-matched skeleton rather than a clipped desktop table. */}
+          wrapper's breakpoint comment) so a phone's first paint is its own
+          rows rather than a clipped desktop table. */}
           {(isMobile || !hydrated) && (
             <MobileListScreen
               table={table}

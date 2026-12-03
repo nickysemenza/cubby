@@ -28,6 +28,7 @@ export const cohortScriptWrites = new Set<string>([
   "entity.create",
   "entity.resolve",
   "entity.merge",
+  "imports.keep_separate",
   "entity.confirm_ownership",
   "image.attach_existing",
   "shipments.associate",

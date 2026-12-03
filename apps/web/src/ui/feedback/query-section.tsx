@@ -15,14 +15,19 @@ import {
 
 import { ErrorDisplay } from "./error-display";
 
-const SectionErrorContext = createContext({
+const SectionErrorContext = createContext<{
+  title: string;
+  resetQueries: () => void;
+  errorFallback?: (display: ReactNode) => ReactNode;
+}>({
   title: "section",
   resetQueries: () => {},
 });
 
 function SectionError({ error, reset }: ErrorComponentProps) {
-  const { title, resetQueries } = useContext(SectionErrorContext);
-  return (
+  const { title, resetQueries, errorFallback } =
+    useContext(SectionErrorContext);
+  const display = (
     <ErrorDisplay
       error={error}
       title={title}
@@ -32,6 +37,7 @@ function SectionError({ error, reset }: ErrorComponentProps) {
       }}
     />
   );
+  return errorFallback ? errorFallback(display) : display;
 }
 
 /** Independent reads stream without suspending their page or sibling sections. */
@@ -40,16 +46,21 @@ export function QuerySection({
   fallback,
   title,
   resetKey = title,
+  errorFallback,
 }: {
   children: ReactNode;
   fallback: ReactNode;
   title: string;
   resetKey?: string;
+  /** Places the error display inside controls that must survive a failed read. */
+  errorFallback?: (display: ReactNode) => ReactNode;
 }) {
   return (
     <QueryErrorResetBoundary>
       {({ reset }) => (
-        <SectionErrorContext value={{ title, resetQueries: reset }}>
+        <SectionErrorContext
+          value={{ title, resetQueries: reset, errorFallback }}
+        >
           <CatchBoundary
             getResetKey={() => resetKey}
             errorComponent={SectionError}

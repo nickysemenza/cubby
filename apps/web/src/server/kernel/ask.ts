@@ -39,7 +39,7 @@ import {
   repositoryTransactionDatabase,
   type RepositoryQueryClient,
 } from "~/server/db/repository-access.boundary";
-import { findPgError } from "~/server/errors/db-errors";
+import { findPgError, isHouseholdGateRefusal } from "~/server/errors/db-errors";
 import {
   askRecoveryPolicies,
   askFeatureIn,
@@ -57,6 +57,7 @@ import {
   terminalAskRecovery,
   terminalAskRecoveryAt,
 } from "~/server/kernel/ask-rejection";
+import { classifyWorkFailure } from "~/server/kernel/failure";
 import {
   backoffInterval,
   PASS_ANSWER_WAKE_FLOOR_MS,
@@ -97,7 +98,7 @@ import {
   settleFailure,
   type ClaimedAsk,
 } from "./claim";
-import { routineGate, touchDrainWork } from "./context";
+import { kernelSliceExpired, routineGate, touchDrainWork } from "./context";
 import type {
   AskKind,
   IncludedAskRoute,
@@ -600,6 +601,7 @@ async function commitAnswer(
   runId: string | null,
   mode: WriteMode,
   holder?: string,
+  lateHosted = false,
 ): Promise<{ output: Json } | null> {
   return repositoryTransactionDatabase(db, async (tx) => {
     try {
@@ -614,10 +616,16 @@ async function commitAnswer(
       throw error;
     }
     const q = repositoryQueries(tx);
-    // Fence cancellation on every publication, and the live claim on retries.
+    // Fence cancellation on every publication, and the live claim when supplied.
     const held = await q.execute<{ held: number }>(sql`
       SELECT 1 AS held FROM "Ask" WHERE id = ${ask.id}::uuid AND "cancelledAt" IS NULL
-      ${holder ? sql`AND "claimToken" = ${holder}::uuid AND "claimDeadline" > now()` : sql``}
+      ${
+        holder
+          ? lateHosted
+            ? sql`AND ("claimToken" = ${holder}::uuid OR ("claimToken" IS NULL AND state = ${ASK.unknown}))`
+            : sql`AND "claimToken" = ${holder}::uuid AND "claimDeadline" > now()`
+          : sql``
+      }
       FOR UPDATE`);
     if (!held.rows.length) return null;
     const output = kernelJson.parse(produced.output);
@@ -671,16 +679,8 @@ async function commitAnswer(
  */
 const HOSTED_PUBLISH_BUDGET_MS = 20_000;
 
-/**
- * Publish a response already in hand. The in-line host of a hosted Ask retries
- * a publication only the household gate refused, each try a fresh transaction
- * that takes the gate first, never calling the provider again. It renews its
- * claim as soon as a try is refused, before waiting, and each retry checks
- * that claim again under the gate. It stops on a renewal that fails, a claim
- * that moved, or when the budget runs out, rethrowing the first refusal so
- * the caller settles it as any failed publication. Every other publication
- * is tried once.
- */
+/** Retry only gate admission while the host still holds the immutable answer.
+ * Late publication remains fenced by the Ask's identity and cancellation. */
 async function publishAnswer(
   db: Database,
   registry: KernelRegistry,
@@ -691,11 +691,9 @@ async function publishAnswer(
   mode: WriteMode,
 ): Promise<Json> {
   const deadline = Date.now() + HOSTED_PUBLISH_BUDGET_MS;
-  let refused: unknown;
+  let retry = false;
   for (let delay = 250; ; delay = Math.min(delay * 2, 4_000)) {
     try {
-      // The first try is the one every publication makes. A retry also checks
-      // its claim under the gate and publishes nothing once it is lost.
       const published = await commitAnswer(
         db,
         registry,
@@ -704,36 +702,80 @@ async function publishAnswer(
         produced,
         runId,
         kind.hosted ? "background" : mode,
-        refused === undefined ? undefined : ask.token,
+        retry ? ask.token : undefined,
+        retry,
       );
       if (published) return published.output;
-      throw refused ?? new ClaimLapsedError();
+      throw new ClaimLapsedError();
     } catch (error) {
-      if (refused !== undefined && error === refused) throw error;
-      refused ??= error;
-      if (!kind.hosted || !gateRefused(error)) throw error;
-      // The whole of the next try, lock wait included, stays inside the budget.
-      if (Date.now() + delay + BACKGROUND_GATE_WAIT_MS >= deadline)
-        throw refused;
-      // Extend the claim before waiting, at the moment the caller would
-      // otherwise settle the failure, so it cannot lapse during the wait and
-      // let expiry settle a held response as unknown. The token alone decides:
-      // while it is still this caller's nobody else has claimed the Ask, and
-      // the caller's own failure update depends on the same token, so a
-      // refusal here leaves exactly what a single failed attempt leaves.
-      const renewed = await repositoryQueries(db)
-        .execute<{ id: string }>(sql`
+      if (
+        !kind.hosted ||
+        !gateRefused(error) ||
+        Date.now() + delay + BACKGROUND_GATE_WAIT_MS >= deadline
+      )
+        throw error;
+      const { rows } = await repositoryQueries(db)
+        .execute<{ owned: boolean }>(sql`
+        WITH renewed AS (
           UPDATE "Ask" SET "claimDeadline" = now() + make_interval(secs => ${CLAIM_LEASE_MS / 1000})
-          WHERE id = ${ask.id}::uuid AND state = ${ASK.sent}
+          WHERE id = ${ask.id}::uuid AND state IN (${ASK.sent}, ${ASK.queued})
             AND "claimToken" = ${ask.token}::uuid AND "cancelledAt" IS NULL
-          RETURNING id`)
-        .then((result) => result.rows.length > 0)
-        .catch(() => false);
-      if (!renewed) throw refused;
+          RETURNING id
+        )
+        SELECT EXISTS (SELECT FROM renewed) OR EXISTS (
+          SELECT FROM "Ask" WHERE id = ${ask.id}::uuid AND state = ${ASK.unknown}
+            AND "claimToken" IS NULL AND "cancelledAt" IS NULL
+        ) AS owned`)
+        .catch(() => ({ rows: [] }));
+      if (!rows[0]?.owned) throw error;
+      retry = true;
       await new Promise((resolve) => setTimeout(resolve, delay));
-      if (Date.now() + BACKGROUND_GATE_WAIT_MS >= deadline) throw refused;
+      if (Date.now() + BACKGROUND_GATE_WAIT_MS >= deadline) throw error;
     }
   }
+}
+
+/** The host can park without turning publication into a provider retry. */
+export class HostedAnswerPublicationWait extends Error {
+  constructor(readonly until: Date) {
+    super("Waiting to publish the retained model response.");
+  }
+}
+
+/** Keep a transmitted Ask fenced and schedule the expiry owner's next read. */
+async function deferAnswerRecovery(
+  db: Database,
+  ask: { id: string; token: string | null },
+  error: UnparsedError,
+  outcome: "cached" | "unknown" | "invalid",
+  expiring = false,
+): Promise<HostedAnswerPublicationWait | null> {
+  const retryAge = sql`floor(extract(epoch FROM now() - coalesce("sentAt", "createdAt")) / 60) + 1`;
+  const recorded =
+    outcome === "invalid" ? terminalAskError(rawError(error)) : rawError(error);
+  const { rows } = await repositoryQueries(db).execute<{ at: string }>(sql`
+    UPDATE "Ask" SET state = ${ASK.sent},
+      "claimDeadline" = now() + ${backoffInterval(retryAge)},
+      "waitCause" = ${outcome === "cached" ? kernelWaitCause.enum.in_flight : null},
+      "lastError" = CASE WHEN ${settledWithoutAnswerSql(sql`"Ask"`)}
+        THEN "lastError" ELSE ${recorded} END
+    WHERE id = ${ask.id}::uuid AND "claimToken" IS NOT DISTINCT FROM ${ask.token}::uuid
+      AND "cancelledAt" IS NULL
+      AND (state = ${ASK.sent} OR (state = ${ASK.queued} AND "claimToken" IS NOT NULL
+        AND NOT ${settledWithoutAnswerSql(sql`"Ask"`)}))
+      ${expiring ? sql`AND "claimDeadline" <= now()` : sql``}
+    RETURNING ${isoText(sql`"claimDeadline"`)} AS at`);
+  if (!rows[0]) return null;
+  const at = new Date(rows[0].at);
+  await wakeAtDeadline(db, at, "kernel.hosted-answer");
+  return new HostedAnswerPublicationWait(at);
+}
+
+/** A malformed answer is a terminal publication fault. A database outage
+ * leaves the receipt for the ordinary claim-expiry recovery. */
+function invalidAnswerPublication(error: UnparsedError): boolean {
+  const { kind } = classifyWorkFailure(error, { publication: true });
+  return kind === "failed" || kind === "isolated";
 }
 
 /** An unsent replacement still owes the pin of its earlier ambiguous send.
@@ -828,6 +870,11 @@ async function settleSent(
       sql`a.state = ${ASK.sent} AND a.id = ${ask.id}::uuid AND a."claimToken" = ${ask.token}::uuid`,
       rawError(error),
     );
+  }).catch(async (failure: UnparsedError) => {
+    if (!hosted || unsent || rejected || !isHouseholdGateRefusal(failure))
+      throw failure;
+    // The returned response remains observable even if settlement has to wait.
+    await deferAnswerRecovery(db, ask, error, "unknown");
   });
 }
 
@@ -1007,16 +1054,34 @@ async function executeClaimedCalls(
           : null;
       const claim = await askResponseClaims.claim(entry.ask.inputHash);
       if (claim.kind === "hit") {
-        const replay = storedProduced.parse(JSON.parse(claim.value));
-        const output = await publishAnswer(
-          db,
-          registry,
-          entry.kind,
-          entry.ask,
-          replay,
-          requesters.get(entry.ask.id) ?? null,
-          background || routineGate() ? "background" : "member",
-        );
+        const output = await (async () => {
+          const replay = storedProduced.parse(JSON.parse(claim.value));
+          return publishAnswer(
+            db,
+            registry,
+            entry.kind,
+            entry.ask,
+            replay,
+            requesters.get(entry.ask.id) ?? null,
+            background || routineGate() ? "background" : "member",
+          );
+        })().catch(async (error: UnparsedError) => {
+          if (!entry.kind.hosted) throw error;
+          const contention = gateRefused(error);
+          const deferred = await deferAnswerRecovery(
+            db,
+            entry.ask,
+            error,
+            !contention && invalidAnswerPublication(error)
+              ? "invalid"
+              : "cached",
+          );
+          results[index] = {
+            status: "failed",
+            error: contention ? (deferred ?? error) : error,
+          };
+        });
+        if (output === undefined) continue;
         results[index] = {
           status: "answered",
           output: entry.kind.output.parse(output),
@@ -1154,9 +1219,12 @@ async function executeClaimedCalls(
         }
         // Store the completed response before attempting database publication. A
         // database failure must never cause another paid request for this hash.
-        const cached = await askResponseClaims
-          .publish(ask.inputHash, cacheToken, JSON.stringify(produced))
-          .catch(() => false);
+        const receipt = JSON.stringify(produced);
+        const cacheAnswer = (token: string) =>
+          askResponseClaims
+            .publish(ask.inputHash, token, receipt)
+            .catch(() => false);
+        let cached = await cacheAnswer(cacheToken);
         try {
           const output = await publishAnswer(
             db,
@@ -1169,6 +1237,36 @@ async function executeClaimedCalls(
           );
           results[index] = { status: "answered", output };
         } catch (error) {
+          if (kind.hosted) {
+            const contention = gateRefused(error);
+            const invalid = !contention && invalidAnswerPublication(error);
+            if (contention && !cached) {
+              // The original cache write may have timed out after committing or
+              // lost its lease. Try to retain these same bytes before yielding.
+              const receiptClaim = await askResponseClaims
+                .claim(ask.inputHash)
+                .catch(() => null);
+              cached =
+                receiptClaim?.kind === "hit" ||
+                (await cacheAnswer(
+                  receiptClaim?.kind === "claimed"
+                    ? receiptClaim.token
+                    : cacheToken,
+                ));
+            }
+            const deferred = await deferAnswerRecovery(
+              db,
+              ask,
+              error,
+              invalid ? "invalid" : cached ? "cached" : "unknown",
+            );
+            results[index] = {
+              status: "failed",
+              error: contention && cached ? (deferred ?? error) : error,
+              uncertain: !cached && !invalid,
+            };
+            return null;
+          }
           if (!cached) {
             await settleSent(
               db,
@@ -1305,6 +1403,13 @@ export async function withAsk<I, O>(
         `The ${kind.feature} call for ${inputHash} went out and its outcome is unknown.`,
         inputHash,
       );
+    if (
+      kind.hosted &&
+      row.state === "sent" &&
+      row.waitCause === kernelWaitCause.enum.in_flight &&
+      row.claimDeadline
+    )
+      throw new HostedAnswerPublicationWait(new Date(row.claimDeadline));
     if (row.state === "sent")
       throw inFlight(
         "Another worker is placing this call; no duplicate call was placed.",
@@ -1576,20 +1681,30 @@ async function recoverTerminalAsks(
   if (!rows.length) return false;
   const recovery = askRecoveryPolicies(registry.asks.values());
 
-  const cache = await mapConcurrently(rows.slice(0, 64), 4, async (row) => {
-    try {
-      return { row, claim: await askResponseClaims.claim(row.inputHash) };
-    } catch {
-      // Preserve the question if cache recovery was unavailable.
-      return { row, claim: { kind: "busy" as const } };
-    }
-  });
   let settled = false;
   let cacheWake = Infinity;
-  try {
-    // Cache lookup fan-out is separate from publication under the gate.
-    for (let offset = 0; offset < cache.length; offset += 8) {
-      const batch = cache.slice(offset, offset + 8);
+  let checked = 0;
+  const limit = Math.min(rows.length, 64);
+  while (checked < limit && !kernelSliceExpired()) {
+    // Finish publishing each bounded group of cache reads before taking more.
+    const batch = (
+      await mapConcurrently(
+        rows.slice(checked, Math.min(checked + 8, limit)),
+        4,
+        async (row) => {
+          if (kernelSliceExpired()) return null;
+          try {
+            return { row, claim: await askResponseClaims.claim(row.inputHash) };
+          } catch {
+            // Preserve the question if cache recovery was unavailable.
+            return { row, claim: { kind: "busy" as const } };
+          }
+        },
+      )
+    ).filter((entry) => entry !== null);
+    if (!batch.length) break;
+    checked += batch.length;
+    try {
       const published = await repositoryTransactionDatabase(db, async (tx) => {
         const out = repositoryQueries(tx);
         await enterWriteTransaction(out, {
@@ -1745,21 +1860,22 @@ async function recoverTerminalAsks(
         return locked.length > 0;
       });
       settled ||= published;
+    } finally {
+      await mapConcurrently(batch, 4, async ({ row, claim }) => {
+        if (claim.kind === "claimed")
+          await askResponseClaims
+            .release(row.inputHash, claim.token)
+            .catch((error: unknown) =>
+              log.error("Ask recovery cache release deferred to lease expiry", {
+                error: rawError(error),
+              }),
+            );
+      });
     }
-  } finally {
-    await mapConcurrently(cache, 4, async ({ row, claim }) => {
-      if (claim.kind === "claimed")
-        await askResponseClaims
-          .release(row.inputHash, claim.token)
-          .catch((error: unknown) =>
-            log.error("Ask recovery cache release deferred to lease expiry", {
-              error: rawError(error),
-            }),
-          );
-    });
   }
-  const remaining = rows[64];
-  if (settled && remaining) touchDrainWork("ask", "", remaining.id);
+  const remaining = rows[checked];
+  if (remaining && (settled || kernelSliceExpired()))
+    touchDrainWork("ask", "", remaining.id);
   if (Number.isFinite(cacheWake))
     await wakeAtDeadline(
       db,
@@ -1783,7 +1899,8 @@ async function settleUncertainSends(
     id: string;
     includedRoute: string | null;
   }>(sql`
-    SELECT a.id, a."includedRoute" FROM "Ask" a WHERE a."cancelledAt" IS NULL AND ${eligible}
+    SELECT a.id, CASE WHEN NOT ${settledWithoutAnswerSql(sql`a`)} THEN a."includedRoute" END AS "includedRoute"
+    FROM "Ask" a WHERE a."cancelledAt" IS NULL AND ${eligible}
     ORDER BY a.id FOR UPDATE`);
   if (!candidates.rows.length) return false;
   const ids = candidates.rows.map((row) => row.id);
@@ -1803,12 +1920,18 @@ async function settleUncertainSends(
       FROM "Ask" a WHERE a.id = ANY(${uuidArrayParam(ids)})
     ), settled AS (
       UPDATE "Ask" a SET
-        state = CASE WHEN c.answered THEN ${ASK.answered} WHEN c.included THEN ${ASK.queued} ELSE ${ASK.unknown} END,
+        state = CASE WHEN c.answered THEN ${ASK.answered}
+          WHEN c.included OR ${settledWithoutAnswerSql(sql`a`)} THEN ${ASK.queued}
+          ELSE ${ASK.unknown} END,
         "includedRoute" = CASE WHEN c.included THEN a."includedRoute" END,
         "sentAt" = CASE WHEN NOT c.included OR c.answered THEN a."sentAt" END,
-        "lastError" = CASE WHEN NOT c.answered THEN coalesce(CASE WHEN a.state = ${ASK.unknown} THEN a."lastError" END, ${error}) END,
+        "lastError" = CASE WHEN NOT c.answered THEN coalesce(CASE WHEN a.state = ${ASK.unknown} OR a.hosted OR ${settledWithoutAnswerSql(sql`a`)}
+          THEN a."lastError" END, ${error}) END,
         attempts = a.attempts + (c.included AND NOT c.answered)::int,
-        "availableAt" = CASE WHEN c.included AND NOT c.answered THEN now() + ${backoffInterval(sql`a.attempts + 1`)} ELSE a."availableAt" END,
+        "availableAt" = CASE WHEN ${settledWithoutAnswerSql(sql`a`)} THEN 'infinity'
+          WHEN c.included AND NOT c.answered THEN now() + ${backoffInterval(sql`a.attempts + 1`)} ELSE a."availableAt" END,
+        "waitCause" = CASE WHEN a.hosted OR ${settledWithoutAnswerSql(sql`a`)}
+          THEN NULL ELSE a."waitCause" END,
         "claimToken" = CASE WHEN NOT c.answered AND a.executor <> ${RUNNER_ASK_EXECUTOR} THEN a."claimToken" END,
         executor = nullif(a.executor, ${RUNNER_ASK_EXECUTOR}), "claimDeadline" = NULL
       FROM candidates c WHERE a.id = c.id
@@ -1864,15 +1987,20 @@ export async function expireAsks(
         inputHash: string;
         feature: string;
         promptVersion: string;
+        hosted: boolean;
+        token: string | null;
+        waitCause: string | null;
+        lastError: string | null;
       }[];
       terminal: TerminalAsk[];
       expiredPinned: boolean;
       retryCandidates: boolean;
     }>(sql`
     SELECT coalesce((SELECT jsonb_agg(to_jsonb(lapsed)) FROM (
-      SELECT id, "inputHash", feature, "promptVersion" FROM "Ask"
+      SELECT id, "inputHash", feature, "promptVersion", hosted, "claimToken" AS token, "waitCause", "lastError" FROM "Ask"
       WHERE state = ${ASK.sent} AND "claimDeadline" <= now() AND "cancelledAt" IS NULL
         AND NOT (${terminalAskRecovery(sql`"Ask"`, recovery)})
+      ORDER BY "claimDeadline", id LIMIT 64
     ) lapsed), '[]'::jsonb) AS lapsed,
     coalesce((SELECT jsonb_agg(to_jsonb(terminal) ORDER BY terminal.id) FROM (
       SELECT a.id, a."inputHash", a.feature, a.state, a."promptVersion", a."lastError", a."claimToken" AS token
@@ -1900,33 +2028,83 @@ export async function expireAsks(
     );
     return false;
   });
+  const inspected: NonNullable<typeof work>["lapsed"] = [];
   for (const row of work?.lapsed ?? []) {
+    if (kernelSliceExpired()) {
+      touchDrainWork("ask", "", row.id);
+      break;
+    }
+    inspected.push(row);
     const kind = registry.asks.get(row.feature);
-    if (!kind || kind.executeClaim) continue;
-    const cached = await askResponseClaims.claim(row.inputHash);
-    if (cached.kind === "hit")
-      await commitAnswer(
-        db,
-        registry,
-        { ...kind, promptVersion: row.promptVersion },
-        row,
-        storedProduced.parse(JSON.parse(cached.value)),
-        null,
-        "background",
+    if (!kind || kind.executeClaim || settledWithoutAnswer(row.lastError))
+      continue;
+    let cached = false;
+    try {
+      const receipt = await askResponseClaims.claim(row.inputHash);
+      cached = receipt.kind === "hit";
+      if (receipt.kind === "hit")
+        await commitAnswer(
+          db,
+          registry,
+          { ...kind, promptVersion: row.promptVersion },
+          row,
+          storedProduced.parse(JSON.parse(receipt.value)),
+          null,
+          "background",
+        );
+      else if (receipt.kind === "claimed")
+        await askResponseClaims.release(row.inputHash, receipt.token);
+    } catch (error) {
+      const outcome =
+        cached && invalidAnswerPublication(error)
+          ? "invalid"
+          : cached || row.waitCause === kernelWaitCause.enum.in_flight
+            ? "cached"
+            : "unknown";
+      // A failed cache or publication read belongs to this row. Other
+      // expired Asks can still settle even if this row cannot advance.
+      await deferAnswerRecovery(db, row, error, outcome, true).catch(
+        (failure: UnparsedError) => {
+          log.error("Ask recovery could not record its retry", {
+            error: rawError(failure),
+          });
+        },
       );
-    else if (cached.kind === "claimed")
-      await askResponseClaims.release(row.inputHash, cached.token);
+    }
   }
   const expired =
-    work?.lapsed.length || work?.expiredPinned
+    inspected.length || work?.expiredPinned
       ? await repositoryTransactionDatabase(db, async (tx) => {
           await enterHouseholdGate(tx, "background");
           return settleUncertainSends(
             tx,
             registry,
-            sql`NOT (${terminalAskRecovery(sql`a`, recovery)}) AND (a.state = ${ASK.sent} AND a."claimDeadline" <= now() OR (${expiredPinned}))`,
+            sql`NOT (${terminalAskRecovery(sql`a`, recovery)}) AND (
+              (a.id = ANY(${uuidArrayParam(inspected.map(({ id }) => id))})
+                AND a.state = ${ASK.sent} AND a."claimDeadline" <= now())
+              OR (${expiredPinned})
+            )`,
             LAPSED_SEND_ERROR,
           );
+        }).catch(async (error: UnparsedError) => {
+          const hosted = inspected.filter((row) => row.hosted);
+          if (!hosted.length || !isHouseholdGateRefusal(error)) throw error;
+          await mapConcurrently(hosted, 4, async (row) => {
+            await deferAnswerRecovery(
+              db,
+              row,
+              error,
+              row.waitCause === kernelWaitCause.enum.in_flight
+                ? "cached"
+                : "unknown",
+              true,
+            ).catch((failure: UnparsedError) => {
+              log.error("Ask recovery could not record its retry", {
+                error: rawError(failure),
+              });
+            });
+          });
+          return false;
         })
       : false;
   if (work?.retryCandidates)

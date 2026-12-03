@@ -54,6 +54,7 @@ import {
   type Claim,
   type PassResult,
 } from "~/server/kernel/api";
+import { kernelSliceExpired } from "~/server/kernel/context";
 import { classifyWorkFailure, type WorkFailure } from "~/server/kernel/failure";
 import { PASS_TRANSIENT_FAILURES_PER_ATTEMPT } from "~/server/kernel/pass-timing";
 import { WorkSupersededError } from "~/server/kernel/work-errors";
@@ -199,10 +200,8 @@ async function advance(
         cursor,
         done: true,
         publish: async (tx) => {
-          // A settings wake may have raced this claim's final publication.
-          const { readMailImportSettings } =
-            await import("~/server/domains/purchase-import/repo/mail-import-settings");
-          if (!(await readMailImportSettings(tx)).historyEnabledAt) return;
+          // An existing Run can observe the default-off setting before the
+          // next mailbox check. Wake the same planner to park idle peers.
           const { mailboxDiscoveryPass } =
             await import("../purchase-discovery-pass");
           await startPass(tx, mailboxDiscoveryPass, { memberRequested: true });
@@ -424,8 +423,8 @@ export const runExecutePass = definePass({
       "coordinator" in raw &&
       raw.coordinator === true
     ) {
-      const { kernelSliceExpired } = await import("~/server/kernel/runner");
-      if (kernelSliceExpired()) return { cursor: raw, done: false };
+      if (kernelSliceExpired() && !claim.startAfterSlice)
+        return { cursor: raw, done: false };
       return runCoordinatorPage(db, raw, claim);
     }
     const cursor = runPassCursor.parse(raw);

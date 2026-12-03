@@ -94,7 +94,7 @@ import {
   textCellData,
   timestampCellData,
 } from "../../ui/data-table/cell-data";
-import { rowDensity, RowLinesContext } from "../../ui/data-table/density";
+import { RowLinesContext } from "../../ui/data-table/density";
 import { nameLabel } from "../../ui/data-table/name-label";
 import type {
   CubbyCellContext as CellContext,
@@ -601,8 +601,6 @@ export function createImageColumn<T extends object>(
 
   return columnHelper.accessor((row) => getImages(row), {
     id: options.id ?? "image",
-    // The structural divider occupies one pixel beside the full-height cover.
-    size: rowDensity().row + 1,
     header: () => <ImageIcon className="size-3 text-muted-foreground" />,
     enableSorting: false,
     enableHiding: false,

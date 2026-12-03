@@ -13,8 +13,11 @@ owns automatic charge pairing by payment chronology.
 
 Use **Review and import** on the Email or **Emails** on the Purchase to inspect
 the evidence and choose a link or dismissal. Work offers executable choices
-for identity ambiguities. Applying a choice rechecks the event, original,
-current evidence and actor authority. A dismissal suppresses the scope it names.
+for identity ambiguities. Those choices and mail import use the same Email
+decision rules. Applying a choice rechecks the event, original, current evidence
+and actor authority. A member dismissal or distinct answer also blocks the Agent
+from linking the Email to another Purchase. A distinct answer keeps the Email
+open for research and blocks completing it as unrelated.
 
 ### Standing answers
 

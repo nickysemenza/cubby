@@ -4585,9 +4585,22 @@ describe("evidence-facts kernel", () => {
     const mail = makeAsk("synthetic-run-owned", true);
     const field = makeAsk("synthetic-answer");
     const hosted = defineAsk({ ...makeAsk("synthetic-hosted"), hosted: true });
+    const ranPass = vi.fn();
+    const pass = definePass({
+      name: "fixture.ready-pass",
+      async run(_db, cursor, claim) {
+        ranPass(claim.startAfterSlice);
+        return { cursor, done: true };
+      },
+    });
     const kernel = createKernel([
-      defineModule({ name: "synthetic-answer", asks: [mail, field, hosted] }),
+      defineModule({
+        name: "synthetic-answer",
+        asks: [mail, field, hosted],
+        passes: [pass],
+      }),
     ]);
+    await kernel.startPass(ctx.db, pass);
     const q = repositoryQueries(ctx.db);
     const paused = await ensureRun(ctx.db, ctx.actor, {
       purpose: "background",
@@ -4657,25 +4670,36 @@ describe("evidence-facts kernel", () => {
       )
     ).rows;
     const claim = askResponseClaims.claim.bind(askResponseClaims);
+    const now = Date.now.bind(Date);
+    let expiredSlice = false;
+    const clock = vi
+      .spyOn(Date, "now")
+      .mockImplementation(() => now() + (expiredSlice ? RUN.budgetMs : 0));
     const restore = vi
       .spyOn(askResponseClaims, "claim")
-      .mockImplementation((hash) =>
-        hash === receipt?.inputHash
+      .mockImplementation((hash) => {
+        expiredSlice = true;
+        return hash === receipt?.inputHash
           ? Promise.resolve({
               kind: "hit",
               value: '{"output":"Synthetic late answer"}',
             })
-          : claim(hash),
-      );
+          : claim(hash);
+      });
     try {
       await withExplicitDrain(async () => {
         await kernel.run(ctx.db, RUN);
+        expect(ranPass).toHaveBeenCalledExactlyOnceWith(true);
+        expect(restore).toHaveBeenCalledTimes(1);
+        clock.mockRestore();
         expect(
           (await drainWorkState(ctx.db, kernel.registry)).runnable,
         ).toBeGreaterThan(0);
         await kernel.run(ctx.db, RUN);
+        await kernel.run(ctx.db, RUN);
       });
     } finally {
+      clock.mockRestore();
       restore.mockRestore();
     }
     expect(produce).not.toHaveBeenCalled();

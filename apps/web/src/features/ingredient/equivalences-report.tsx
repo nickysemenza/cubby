@@ -1,7 +1,7 @@
 import type { CandidateEquivalence } from "@cubby/schemas/equivalences";
 import { ArrowClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowClockwise";
 import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
-import { useQuery } from "@tanstack/react-query";
+import { useSuspenseQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 
@@ -18,7 +18,8 @@ import {
 } from "~/ui/data-table/table-features";
 import { attachCubbyColumnMeta } from "~/ui/data-table/table-meta";
 import { useLocalTable } from "~/ui/data-table/use-local-table";
-import { useHydrated } from "~/ui/hooks/use-hydrated";
+import { ListLoadingSkeleton } from "~/ui/feedback/loading-skeletons";
+import { QuerySection } from "~/ui/feedback/query-section";
 import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
 import { SidePanel, useTableRowStep } from "~/ui/overlays/side-panel";
@@ -34,9 +35,10 @@ import { StatusText } from "~/ui/text/status-text";
 
 import { equivalenceWorkbenchSearch } from "./equivalence-workbench-link";
 
-// Format a ratio compactly: a few significant figures, no trailing noise.
+// Format a ratio compactly: a few significant figures, no trailing noise. The
+// fixed locale keeps the streamed markup identical on the server and client.
 const fmtRatio = (n: number): string =>
-  n.toLocaleString(undefined, { maximumSignificantDigits: 3 });
+  n.toLocaleString("en-US", { maximumSignificantDigits: 3 });
 
 // "1 cup ≈ 127 g". medianRatio is always unitB per 1 unitA.
 const equivalenceLabel = (c: CandidateEquivalence): string =>
@@ -47,7 +49,7 @@ const equivalenceLabel = (c: CandidateEquivalence): string =>
 const spreadLabel = (c: CandidateEquivalence): string => {
   const { min, max } = c.ratioSpread;
   if (min <= 0 || max === min) return "exact";
-  return `${(max / min).toLocaleString(undefined, { maximumSignificantDigits: 2 })}×`;
+  return `${(max / min).toLocaleString("en-US", { maximumSignificantDigits: 2 })}×`;
 };
 
 /**
@@ -61,27 +63,36 @@ const spreadLabel = (c: CandidateEquivalence): string => {
  * UnitMapping will store it and explicitly saves the write.
  */
 export function EquivalencesReport() {
-  const {
-    data: harvest,
-    isFetching: harvestFetching,
-    error,
-    refetch,
-  } = useQuery({
-    ...recipe.harvestEquivalences.queryOptions(),
-  });
-  // Hydration-stable: the server renders mid-scan with no candidates, while the
-  // client's first render already has the streamed ones — so the scanning
-  // notice, the button's `disabled`, and the summary all have to ignore the
-  // data until hydration finishes. See useHydratedLoading.
-  const hydrated = useHydrated();
-  const data = hydrated ? harvest : undefined;
-  const isFetching = !hydrated || harvestFetching;
+  return (
+    <QuerySection
+      title="recipe-derived equivalences"
+      fallback={
+        <Stack>
+          <Row align="center" gap="sm">
+            <Button variant="outline" disabled>
+              <ArrowClockwiseIcon className="size-4" />
+              Rescan
+            </Button>
+          </Row>
+          <ListLoadingSkeleton label="Scanning recipes…" />
+        </Stack>
+      }
+    >
+      <EquivalencesHarvest />
+    </QuerySection>
+  );
+}
+
+function EquivalencesHarvest() {
+  const { data, isFetching, error, refetch } = useSuspenseQuery(
+    recipe.harvestEquivalences.queryOptions(),
+  );
 
   // Group candidates by ingredient (preserving the server's confidence order, so
   // the highest-signal ingredient leads and its rows stay contiguous).
   const groups = useMemo(() => {
     const byIngredient = new Map<string, CandidateEquivalence[]>();
-    for (const c of data?.candidates ?? []) {
+    for (const c of data.candidates) {
       const arr = byIngredient.get(c.ingredientId);
       if (arr) arr.push(c);
       else byIngredient.set(c.ingredientId, [c]);
@@ -105,6 +116,8 @@ export function EquivalencesReport() {
     [groups],
   );
   const displayImages = useEntityDisplayImages(imageRefs);
+  const flagged = data.candidates.filter((c) => c.existingRatio != null).length;
+  const novel = data.candidates.length - flagged;
 
   return (
     <Stack>
@@ -117,21 +130,12 @@ export function EquivalencesReport() {
           {isFetching ? <Spinner /> : <ArrowClockwiseIcon className="size-4" />}
           {isFetching ? "Scanning…" : "Rescan"}
         </Button>
-        {data &&
-          (() => {
-            const flagged = data.candidates.filter(
-              (c) => c.existingRatio != null,
-            ).length;
-            const novel = data.candidates.length - flagged;
-            return (
-              <Description as="span">
-                {novel} novel
-                {flagged > 0 && ` · ${flagged} flagged (differ from existing)`}
-                {data.hiddenCovered > 0 &&
-                  ` · ${data.hiddenCovered} hidden (already convertible)`}
-              </Description>
-            );
-          })()}
+        <Description as="span">
+          {novel} novel
+          {flagged > 0 && ` · ${flagged} flagged (differ from existing)`}
+          {data.hiddenCovered > 0 &&
+            ` · ${data.hiddenCovered} hidden (already convertible)`}
+        </Description>
       </Row>
 
       {error && (
@@ -140,16 +144,14 @@ export function EquivalencesReport() {
         </StatusText>
       )}
 
-      {isFetching && !data && <Description>Scanning recipes…</Description>}
-
-      {data && data.candidates.length === 0 && !isFetching && (
+      {data.candidates.length === 0 && !isFetching && (
         <Description>
           No novel equivalences found — every harvested pair is either a
           same-dimension conversion or already covered by an existing mapping.
         </Description>
       )}
 
-      {data && data.candidates.length > 0 && (
+      {data.candidates.length > 0 && (
         <EquivalenceRows
           candidates={groups.flat()}
           displayImages={displayImages}

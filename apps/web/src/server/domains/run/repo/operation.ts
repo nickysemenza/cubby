@@ -12,7 +12,11 @@ import {
   readOperation,
   reclaimOperation,
 } from "~/server/domains/run/repo/run-operation";
-import { AppError, createAppError } from "~/server/errors/app-error";
+import { createAppError } from "~/server/errors/app-error";
+import {
+  canRetryGateRefusal,
+  withDatabaseWriteOutcome,
+} from "~/server/errors/db-errors";
 
 /** A `started` row younger than this belongs to a live attempt. */
 const LEASE_MS = 5 * 60_000;
@@ -182,35 +186,32 @@ export async function executeAtomicOperation<T>(
         await insertOperation(client, { ...row, state: "completed", result });
     },
   };
-  if (!operation.recordFailure) return work(ledger);
-  try {
-    return await work(ledger);
-  } catch (error) {
-    if (
-      !started &&
-      error instanceof AppError &&
-      error.reason === "IMPORT_WRITE_BUSY"
-    )
+  return withDatabaseWriteOutcome(async () => {
+    if (!operation.recordFailure) return work(ledger);
+    try {
+      return await work(ledger);
+    } catch (error) {
+      if (!started && canRetryGateRefusal(error)) throw error;
+      const persistFailure = async (tx: Database) => {
+        const recorded = await insertOperation(
+          getDb(tx),
+          {
+            ...row,
+            state: "failed",
+            error: error instanceof Error ? error.message : "unknown",
+            result: operation.retainAttempt
+              ? { attempt: operation.payload }
+              : undefined,
+          },
+          { ifAbsent: true },
+        );
+        if (recorded && typeof operation.recordFailure === "function")
+          await operation.recordFailure(tx);
+      };
+      if (typeof operation.recordFailure === "function")
+        await repositoryTransactionDatabase(db, persistFailure);
+      else await persistFailure(db);
       throw error;
-    const persistFailure = async (tx: Database) => {
-      const recorded = await insertOperation(
-        getDb(tx),
-        {
-          ...row,
-          state: "failed",
-          error: error instanceof Error ? error.message : "unknown",
-          result: operation.retainAttempt
-            ? { attempt: operation.payload }
-            : undefined,
-        },
-        { ifAbsent: true },
-      );
-      if (recorded && typeof operation.recordFailure === "function")
-        await operation.recordFailure(tx);
-    };
-    if (typeof operation.recordFailure === "function")
-      await repositoryTransactionDatabase(db, persistFailure);
-    else await persistFailure(db);
-    throw error;
-  }
+    }
+  });
 }

@@ -1,9 +1,5 @@
-import {
-  isValidElement,
-  useEffect,
-  useState,
-  type ComponentPropsWithoutRef,
-} from "react";
+import { useSuspenseQuery } from "@tanstack/react-query";
+import { isValidElement, type ComponentPropsWithoutRef } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
@@ -87,32 +83,28 @@ function componentsFor(sourcePath: string) {
   };
 }
 
+async function fetchGuide(sourceUrl: string, signal: AbortSignal) {
+  const response = await fetch(sourceUrl, { signal });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.text();
+}
+
 export function GuideDoc({
   sourcePath,
   sourceUrl,
+  serverSource,
 }: {
   sourcePath: string;
   sourceUrl: string;
+  /** The guide's text as a server module; the browser fetches `sourceUrl`. */
+  serverSource?: () => Promise<string>;
 }) {
-  const [markdown, setMarkdown] = useState<string>();
-  const [error, setError] = useState<string>();
-
-  useEffect(() => {
-    const controller = new AbortController();
-    fetch(sourceUrl, { signal: controller.signal })
-      .then(async (response) => {
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        return response.text();
-      })
-      .then(setMarkdown)
-      .catch((reason: Error) => {
-        if (!controller.signal.aborted) setError(reason.message);
-      });
-    return () => controller.abort();
-  }, [sourceUrl]);
-
-  if (error) return <p role="alert">Could not load documentation: {error}</p>;
-  if (markdown === undefined) return <output>Loading documentation…</output>;
+  const { data: markdown } = useSuspenseQuery({
+    queryKey: ["docs-guide", sourcePath],
+    queryFn: ({ signal }) =>
+      serverSource ? serverSource() : fetchGuide(sourceUrl, signal),
+    staleTime: Number.POSITIVE_INFINITY,
+  });
 
   return (
     <Prose>

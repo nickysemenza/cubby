@@ -32,6 +32,7 @@ import {
 } from "~/server/kernel/claim";
 import type { Pass } from "~/server/kernel/define";
 import { machineryErrorText } from "~/server/kernel/error-presentation";
+import { householdGateLock } from "~/server/kernel/gate";
 import { productionKernel } from "~/server/kernel/kernel";
 import { passRoutineSql } from "~/server/kernel/pass-timing";
 import { isoText } from "~/server/kernel/sql-time";
@@ -46,7 +47,7 @@ export function kernelWorkRows(
   itemId?: string,
 ): SQL {
   // Targeted Background Work lookups keep the public item IDs of each kind.
-  const target = (type: string, name: SQL, key: SQL) =>
+  const target = (type: SQL, name: SQL, key: SQL) =>
     itemId
       ? sql`AND md5(${type} || ':' || ${name} || ':' || ${key})=${itemId}`
       : sql``;
@@ -66,21 +67,26 @@ export function kernelWorkRows(
       NULL::uuid AS "runId", NULL::jsonb AS cursor, NULL::timestamp AS "doneAt",
       NULL::timestamp AS "cancelledAt", 0 AS "transientFailures",
       "admittedAt" IS NULL AS routine, ${registeredScope} AS runnable, false AS settled, NULL::text AS "includedRoute"
-    FROM "ScopeDirty" d WHERE true ${target("scope", sql`"scopeKind"`, sql`"scopeKey"`)}
+    FROM "ScopeDirty" d WHERE true ${target(
+      sql`CASE WHEN attempts >= ${MAX_SCOPE_ATTEMPTS} AND NOT (${registeredScope})
+        THEN ${"finding"}::text ELSE ${"scope"}::text END`,
+      sql`"scopeKind"`,
+      sql`"scopeKey"`,
+    )}
     UNION ALL
     SELECT ${"ask"}, a.feature, a."inputHash", a.id, ${shared}, a."maxAttempts",
       a.state, a.hosted, a.executor, a."claimPartition", NULL, NULL, NULL, a."cancelledAt", 0,
       ${askRoutineSql(sql`a`)}, ${runnerAsk(sql`a`, features, recovery)},
       (${askRejectedSql(sql`a`)} OR ${settledWithoutAnswerSql(sql`a`)}), a."includedRoute"
     FROM "Ask" a WHERE ${openAskWorkWhere(sql`a.state`, sql`a."cancelledAt"`)}
-      ${target("ask", sql`a.feature`, sql`a.id::text`)}
+      ${target(sql`${"ask"}::text`, sql`a.feature`, sql`a.id::text`)}
     UNION ALL
     SELECT ${"pass"}, p.name, p.key, NULL, ${timing},
       ${exhaustionWaitCause(sql`p`, sql`p."maxAttempts"`, retriesExhausted)}, p.attempts, p."lastError", p."maxAttempts",
       NULL, false, NULL, p."claimPartition", p."runId", p.cursor, p."doneAt", p."cancelledAt",
       p."transientFailures", ${passRoutineSql(sql`p`)}, true, false, NULL
     FROM "Pass" p WHERE p."doneAt" IS NULL AND p."cancelledAt" IS NULL
-      ${target("pass", sql`p.name`, sql`p.key`)}`;
+      ${target(sql`${"pass"}::text`, sql`p.name`, sql`p.key`)}`;
 }
 
 const stuckReason = sql`CASE WHEN unknown THEN ${"unknown_outcome"}::text
@@ -88,6 +94,9 @@ const stuckReason = sql`CASE WHEN unknown THEN ${"unknown_outcome"}::text
   WHEN "waitCause" = ${"attempt_limit_retrying"} THEN ${"attempt_limit_retrying"}::text
   WHEN attempts>=max AND NOT (type = ${"scope"} AND runnable) AND "waitCause" IS DISTINCT FROM 'pass_retry' THEN ${"attempt_limit"}::text END`;
 const stuck = sql`(${stuckReason}) IS NOT NULL`;
+const stuckGroups = sql`
+  SELECT type, kind, ${stuckReason} AS reason, count(*)::int AS count
+  FROM work WHERE ${stuck} GROUP BY type, kind, reason`;
 const waiting = sql`(attempts<max OR (type = ${"scope"} AND runnable) OR "waitCause" IN ('pass_retry', ${"attempt_limit_retrying"})) AND NOT unknown AND NOT coalesce("claimDeadline">now(),false)`;
 const lastFinished = sql`SELECT max(at) FROM (
   SELECT "reconciledAt" AS at FROM "ScopeState"
@@ -120,10 +129,7 @@ export async function readKernelHealth(db: Database, now: Date) {
   } = await repositoryQueries(db).execute<
     Omit<WorkStatus, "readAt" | "stuckCount">
   >(sql`
-    WITH work AS MATERIALIZED (${work}), stuck_groups AS (
-      SELECT type, kind, ${stuckReason} AS reason, count(*)::int AS count
-      FROM work WHERE ${stuck} GROUP BY type, kind, reason
-    ) SELECT
+    WITH work AS MATERIALIZED (${work}), stuck_groups AS (${stuckGroups}) SELECT
     ${isoText(sql`(${lastFinished})`)} AS "lastFinishedAt",
     coalesce((SELECT jsonb_agg(to_jsonb(g) ORDER BY type, kind, reason) FROM stuck_groups g), '[]'::jsonb) AS "stuckGroups",
     coalesce(min("createdAt") FILTER (WHERE ${waiting} AND runnable AND (NOT routine OR ${!quietHoursEnd(now)})
@@ -151,17 +157,16 @@ export async function readKernelDiagnostics(
 ) {
   const q = repositoryQueries(db);
   const work = await workQueueSql();
-  const [groups, failures, finished, writeFailures] = await Promise.all([
-    q.execute<
-      z.infer<typeof workDiagnostics>["groups"][number]
-    >(sql`WITH work AS (${work}) SELECT type, kind, count(*)::int AS stuck
-      FROM work WHERE ${stuck} GROUP BY type, kind ORDER BY type, kind`),
+  const [groups, failures, finished, writeFailures, gate] = await Promise.all([
+    q.execute<z.infer<typeof workDiagnostics>["groups"][number]>(
+      sql`WITH work AS (${work}) ${stuckGroups} ORDER BY type, kind, reason`,
+    ),
     q.execute<
       z.infer<typeof workDiagnostics>["failures"][number]
     >(sql`WITH work AS (${work}) SELECT
       CASE WHEN type=${"ask"} THEN jsonb_build_object('type',type,'id',id)
         ELSE jsonb_build_object('type',type,${"kind"}::text,kind,'key',key) END AS target,
-      unknown, coalesce(${retainedWriteFailureClass}, (SELECT "errorClass" FROM "ScopeState" s
+      kind, ${stuckReason} AS reason, unknown, coalesce(${retainedWriteFailureClass}, (SELECT "errorClass" FROM "ScopeState" s
         WHERE work.type=${"scope"} AND s."scopeKind"=work.kind AND s."scopeKey"=work.key)) AS "failureClass",
       coalesce("lastError", CASE WHEN unknown THEN 'Execution outcome is unknown' ELSE 'Attempt limit reached' END) AS error, ${isoText(sql`"updatedAt"`)} AS at
       FROM work WHERE ${stuck} ORDER BY "updatedAt" LIMIT 100`),
@@ -179,6 +184,19 @@ export async function readKernelDiagnostics(
       WHERE "lastError" LIKE '{"writeFailure":%'
     ) SELECT class AS "failureClass", count(*)::int AS count FROM failures
       WHERE class IS NOT NULL GROUP BY class ORDER BY class`),
+    q.execute<
+      Omit<z.infer<typeof workDiagnostics>["writeGate"], "retainedRefusalCount">
+    >(sql`
+      SELECT ${isoText(sql`statement_timestamp() AT TIME ZONE 'UTC'`)} AS "observedAt",
+        count(*) FILTER (WHERE NOT l.granted)::int AS waiting,
+        round(extract(epoch FROM max(clock_timestamp() - l.waitstart)
+          FILTER (WHERE NOT l.granted)) * 1000)::int AS "longestCurrentWaitMs",
+        round(extract(epoch FROM max(clock_timestamp() - a.xact_start)
+          FILTER (WHERE l.granted)) * 1000)::int AS "holderTransactionAgeMs",
+        NULL AS "refusalCount"
+      FROM pg_locks l LEFT JOIN pg_stat_activity a USING (pid)
+      WHERE ${householdGateLock}
+        AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())`),
   ]);
   const kernel = await productionKernel();
   const safeFailures = await Promise.all(
@@ -242,8 +260,17 @@ export async function readKernelDiagnostics(
       };
     }),
   );
+  const retainedRefusalCount = writeFailures.rows.reduce(
+    (count, row) =>
+      row.failureClass === "HouseholdWriteBusyError" ||
+      row.failureClass === "QueuedHouseholdGateBusyError"
+        ? count + row.count
+        : count,
+    0,
+  );
   return workDiagnostics.parse({
     groups: groups.rows,
+    writeGate: { ...gate.rows[0], retainedRefusalCount },
     agentAdmissionReason: finished.rows[0]?.agentAdmissionReason ?? null,
     lastFinishedAt: finished.rows[0]?.at ?? null,
     failures: safeFailures,

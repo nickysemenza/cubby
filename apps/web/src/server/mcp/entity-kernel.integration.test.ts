@@ -12,6 +12,7 @@ import { z } from "zod";
 
 import { projectEntityResult } from "~/contracts/mcp-projections";
 import { mock } from "~/lib/test/mock-schema";
+import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import type { USDAClient } from "~/server/clients/usda";
 import { getDb } from "~/server/db/helpers/core";
 import { sourceTransactionRecord } from "~/server/db/schema";
@@ -914,9 +915,10 @@ describe("MCP entity kernel boundary", () => {
     const first = await createVendor("Synthetic First Sharer", [
       "Shared Resolve Label",
     ]);
-    const second = await createVendor("Synthetic Second Sharer", [
-      "Shared Resolve Label",
-    ]);
+    const { shortcode: second } = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Second Sharer",
+      aliases: ["Shared Resolve Label"],
+    });
     const vendorCount = async () =>
       listSummarySchema.parse(
         (await callKernel({ action: "list", entity: "vendor" }, entityKernel))

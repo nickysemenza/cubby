@@ -34,7 +34,7 @@ import {
 } from "@cubby/schemas/purchase-import";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { createLogger } from "@cubby/worker-tracing";
-import { and, asc, count, eq, inArray, or, sql } from "drizzle-orm";
+import { and, asc, count, eq, inArray, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { scrubErrorMessage } from "~/lib/error-diagnostics";
@@ -67,8 +67,10 @@ import {
   vendor,
 } from "~/server/db/schema";
 import { emailLinkDecisionsReadForEmails } from "~/server/domains/email/repo/email-decision-sql";
-import { reconcileEmailOrderInputs } from "~/server/domains/email/repo/email-purchase-decision";
-import { assertMemberDistinctForImport } from "~/server/domains/email/repo/purchase-link-choice";
+import {
+  assertMemberDistinctForImport,
+  reconcileEmailOrderInputs,
+} from "~/server/domains/email/repo/email-purchase-decision";
 import { decideExpenseLineRole } from "~/server/domains/expense/service/expense-line-role";
 import {
   reviewOrderTarget,
@@ -126,7 +128,10 @@ import {
 import { recordRetainedImportAcceptance } from "~/server/domains/purchase-import/repo/source-claim-family";
 import { sourceOrderKey } from "~/server/domains/purchase-import/repo/source-order-key";
 import { actorSnapshot, ensureRun } from "~/server/domains/run/repo/ensure-run";
-import { importReviewGap } from "~/server/domains/run/repo/import-review-read";
+import {
+  importReviewGap,
+  openImportReviewSql,
+} from "~/server/domains/run/repo/import-review-read";
 import { executeAtomicOperation } from "~/server/domains/run/repo/operation";
 import { publishPreparedImport } from "~/server/domains/run/repo/prepared-import-work";
 import {
@@ -724,13 +729,6 @@ function importWrite<T>(
   const delegated = inDelegatedPreparedImport();
   return householdWrite(db, work, {
     mode: delegated ? "queued" : undefined,
-    onAdmissionBusy(cause) {
-      throw createAppError(
-        "IMPORT_WRITE_BUSY",
-        "The household is busy. No import changes were saved by this attempt. Retry with the same operation id.",
-        cause,
-      );
-    },
   });
 }
 
@@ -1364,7 +1362,15 @@ async function finalizeReviewRun(
           ),
         ),
       )
-      .where(eq(importReviewGap.runId, runId))
+      .where(
+        and(
+          eq(importReviewGap.runId, runId),
+          or(
+            ne(importReviewGap.kind, "arrived"),
+            openImportReviewSql(importReviewGap),
+          ),
+        ),
+      )
       .groupBy(purchase.shortcode);
     const reports = new Map(counts.map((row) => [row.purchaseId, row.count]));
     const scopeGaps = new Map(receipt.scopeGapCounts);

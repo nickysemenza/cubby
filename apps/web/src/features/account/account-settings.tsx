@@ -19,7 +19,6 @@ import {
   authSessionsQuery,
   unwrapAuth,
 } from "~/features/account/account-queries";
-import { oauth } from "~/integrations/tanstack-query/generated/domains/oauth.gen";
 import { authClient } from "~/lib/auth-client";
 import { hasGmailReadonlyScope } from "~/lib/google-auth";
 import { GMAIL_READONLY_SCOPE } from "~/lib/google-auth-constants";
@@ -49,7 +48,6 @@ import { DateDisplay } from "~/ui/values/date-display";
  */
 export function useAccountSettingsGroups() {
   const sessions = useQuery(authSessionsQuery);
-  const apps = useQuery(oauth.listConnectedApps.queryOptions(null));
   const apiKeys = useQuery(authApiKeysQuery);
   return [
     {
@@ -92,9 +90,7 @@ export function useAccountSettingsGroups() {
           icon: PlugIcon,
           description:
             "MCP clients you authorized over OAuth. Revoking ends their tokens at once; they can reconnect by signing in again.",
-          count: apps.data?.length,
-          digest: apps.data ? `${apps.data.length} authorized` : undefined,
-          content: <ConnectedAppsSettings apps={apps} />,
+          content: <ConnectedAppsSettings />,
         },
         {
           id: "api-keys",

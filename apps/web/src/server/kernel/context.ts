@@ -6,6 +6,9 @@ const active = new AsyncLocalStorage<boolean>();
 const routineScopeWork = new AsyncLocalStorage<boolean>();
 type DrainWork = { kind: "scope" | "ask" | "pass"; name: string; key: string };
 const explicitDrain = new AsyncLocalStorage<Map<string, DrainWork>>();
+export const kernelSliceDeadline = new AsyncLocalStorage<number>();
+export const kernelSliceExpired = () =>
+  Date.now() >= (kernelSliceDeadline.getStore() ?? Infinity);
 
 export const inExplicitDrain = () => explicitDrain.getStore() !== undefined;
 export const withExplicitDrain = <T>(work: () => Promise<T>) =>

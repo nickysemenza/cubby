@@ -788,6 +788,8 @@ export type Claim = {
   readonly workClass: WorkClass;
   readonly deadline: Date;
   readonly retryingExhausted?: boolean;
+  /** The runner reserved this page when recovery used the rest of its slice. */
+  readonly startAfterSlice?: boolean;
   /**
    * Aborts with `ClaimLapsedError` once `renew` finds the claim lost. External
    * reads the next owner repeats take it; an Ask's paid call keeps its own

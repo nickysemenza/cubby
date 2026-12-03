@@ -7,7 +7,12 @@ import type {
 import { AI_USAGE_TRANSPORT_LABELS as transportLabels } from "@cubby/schemas/telemetry";
 import { mapRecord, parseShortcode, recordKeys } from "@cubby/shared";
 import { useDebouncedValue } from "@tanstack/react-pacer";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import {
+  hashKey,
+  keepPreviousData,
+  useQuery,
+  useSuspenseQuery,
+} from "@tanstack/react-query";
 import type { RowData } from "@tanstack/react-table";
 import { type ReactNode, useId, useMemo, useState } from "react";
 
@@ -16,6 +21,7 @@ import { categoryReference } from "~/entity/presentation/category-reference";
 import RTable from "~/entity/table/table";
 import {
   AiUsageChart,
+  AiUsageChartPlaceholder,
   type UsageChartDimension,
   type UsageChartMeasure,
   type UsageChartSelection,
@@ -37,12 +43,14 @@ import {
   useCubbyTable,
 } from "~/ui/data-table/table-features";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { useHydrated } from "~/ui/hooks/use-hydrated";
+import { QuerySection } from "~/ui/feedback/query-section";
 import { Grid } from "~/ui/layout/grid";
 import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";
+import { Skeleton } from "~/ui/primitives/skeleton";
+import { RecordList } from "~/ui/records/record-list";
 import { Badge } from "~/ui/reui/badge";
 import { AiCost } from "~/ui/values/ai-cost";
 import { DateDisplay } from "~/ui/values/date-display";
@@ -186,7 +194,7 @@ function UsageMetric({
   detail,
 }: {
   label: string;
-  value: string;
+  value: ReactNode;
   detail?: string;
 }) {
   return (
@@ -322,12 +330,10 @@ export function aiUsageSummaryRowId(
 
 function SummaryTable({
   rows,
-  isLoading,
   error,
   onRetry,
 }: {
   rows: AiUsageSummaryRow[] | undefined;
-  isLoading: boolean;
   error: unknown;
   onRetry: () => Promise<void>;
 }) {
@@ -449,7 +455,6 @@ function SummaryTable({
       withoutImages="Rows are usage tallies."
       embedded
       showColumnMenu
-      isLoading={isLoading}
       error={error}
       refreshControls={{ onRefresh: onRetry, isRefreshing: false }}
       emptyState="No AI usage recorded"
@@ -644,8 +649,20 @@ function DimensionSelect({
   );
 }
 
+/** The summary window the Usage tab opens with; the route loader starts it. */
+export const AI_USAGE_DEFAULT_DAYS = 7;
+
+const USAGE_METRICS = [
+  "Calls",
+  "Tokens",
+  "Charged cost",
+  "Standard cost",
+  "Savings",
+  "Provider time",
+] as const;
+
 export function AiUsagePage() {
-  const [days, setDays] = useState(7);
+  const [days, setDays] = useState(AI_USAGE_DEFAULT_DAYS);
   const [recentLimit, setRecentLimit] = useState(50);
   const [filters, setFilters] = useState<Omit<AiUsageRecentFilters, "query">>(
     {},
@@ -658,7 +675,6 @@ export function AiUsagePage() {
   );
   const filtered = Object.values(recentFilters).some(Boolean);
   const filterOptionsQuery = useQuery(ai.usageFilterOptions.queryOptions());
-  const summaryQuery = useQuery(ai.usageSummary.queryOptions({ days }));
   // Filters travel to the server so they apply before the row limit; a local
   // filter over the newest rows would hide older matches.
   const recentQuery = useQuery({
@@ -671,31 +687,12 @@ export function AiUsagePage() {
   const refreshRecent = async () => {
     await Promise.all([recentQuery.refetch(), filterOptionsQuery.refetch()]);
   };
-  // Hydration-stable. Whether a query's data has landed differs between the SSR
-  // render and the first client render — TanStack Start's query stream races
-  // React's hydration and can win in either direction. RTable gates its rows on
-  // hydration itself; the metrics above it gate here so both renders match.
-  const hydrated = useHydrated();
-  const summaryRows = summaryQuery.error ? undefined : summaryQuery.data?.items;
-  const totals = useMemo(
-    () => usageTotals((hydrated ? summaryRows : undefined) ?? []),
-    [hydrated, summaryRows],
-  );
   const [chartDimension, setChartDimension] =
     useState<UsageChartDimension>("feature");
   const [chartMeasure, setChartMeasure] =
     useState<UsageChartMeasure>("charged");
   const [chartSelection, setChartSelection] =
     useState<UsageChartSelection | null>(null);
-  const selectedSummaryRows = useMemo(
-    () =>
-      chartSelection
-        ? summaryRows?.filter(
-            (row) => row[chartSelection.dimension] === chartSelection.value,
-          )
-        : summaryRows,
-    [summaryRows, chartSelection],
-  );
   const setFilter = <K extends keyof typeof filters>(
     key: K,
     value: (typeof filters)[K],
@@ -811,6 +808,78 @@ export function AiUsagePage() {
         </Row>
       </Row>
 
+      {/* A new window mounts a fresh boundary, so the previous window's
+          figures never stand in for the selected one. */}
+      <QuerySection
+        key={hashKey(ai.usageSummary.queryKey({ days }))}
+        title="AI usage summary"
+        fallback={<UsageSummaryPlaceholder />}
+      >
+        <UsageSummary
+          days={days}
+          dimension={chartDimension}
+          onDimensionChange={setChartDimension}
+          measure={chartMeasure}
+          onMeasureChange={setChartMeasure}
+          selection={chartSelection}
+          onSelect={setChartSelection}
+        />
+      </QuerySection>
+
+      <UsageSection title="Recent calls">
+        {filterOptionsQuery.error ? (
+          <ErrorDisplay
+            error={filterOptionsQuery.error}
+            onRetry={async () => {
+              await filterOptionsQuery.refetch();
+            }}
+          />
+        ) : null}
+        <RecentTable
+          rows={recentQuery.error ? undefined : recentQuery.data?.items}
+          isLoading={recentQuery.isLoading}
+          error={recentQuery.error}
+          onRetry={refreshRecent}
+          filtered={filtered}
+          toolbar={recentToolbar}
+        />
+      </UsageSection>
+    </Stack>
+  );
+}
+
+/** The window's figures, daily chart and grouped table, from one summary read. */
+function UsageSummary({
+  days,
+  dimension,
+  onDimensionChange,
+  measure,
+  onMeasureChange,
+  selection,
+  onSelect,
+}: {
+  days: number;
+  dimension: UsageChartDimension;
+  onDimensionChange: (dimension: UsageChartDimension) => void;
+  measure: UsageChartMeasure;
+  onMeasureChange: (measure: UsageChartMeasure) => void;
+  selection: UsageChartSelection | null;
+  onSelect: (selection: UsageChartSelection | null) => void;
+}) {
+  const summaryQuery = useSuspenseQuery(ai.usageSummary.queryOptions({ days }));
+  const summaryRows = summaryQuery.error ? undefined : summaryQuery.data.items;
+  const totals = useMemo(() => usageTotals(summaryRows ?? []), [summaryRows]);
+  const selectedSummaryRows = useMemo(
+    () =>
+      selection
+        ? summaryRows?.filter(
+            (row) => row[selection.dimension] === selection.value,
+          )
+        : summaryRows,
+    [summaryRows, selection],
+  );
+  return (
+    <>
       {!summaryQuery.error ? (
         <Grid cols="summary">
           <UsageMetric label="Calls" value={formatTokens(totals.calls)} />
@@ -865,31 +934,29 @@ export function AiUsagePage() {
           />
         ) : (
           <AiUsageChart
-            rows={hydrated ? (summaryRows ?? []) : []}
+            rows={summaryRows ?? []}
             days={days}
-            loading={!hydrated || summaryQuery.isLoading}
-            dimension={chartDimension}
-            onDimensionChange={setChartDimension}
-            measure={chartMeasure}
-            onMeasureChange={setChartMeasure}
-            selection={chartSelection}
-            onSelect={setChartSelection}
+            dimension={dimension}
+            onDimensionChange={onDimensionChange}
+            measure={measure}
+            onMeasureChange={onMeasureChange}
+            selection={selection}
+            onSelect={onSelect}
           />
         )}
       </UsageSection>
 
       <UsageSection title="Usage by feature / model / day">
-        {chartSelection ? (
+        {selection ? (
           <Row gap="sm" align="center">
             <Badge variant="secondary">
-              {usageChartDimensions[chartSelection.dimension]}:{" "}
-              {chartSelection.value}
+              {usageChartDimensions[selection.dimension]}: {selection.value}
             </Badge>
             <Button
               type="button"
               variant="ghost"
               size="sm"
-              onClick={() => setChartSelection(null)}
+              onClick={() => onSelect(null)}
             >
               Clear
             </Button>
@@ -897,32 +964,38 @@ export function AiUsagePage() {
         ) : null}
         <SummaryTable
           rows={selectedSummaryRows}
-          isLoading={summaryQuery.isLoading}
           error={summaryQuery.error}
           onRetry={async () => {
             await summaryQuery.refetch();
           }}
         />
       </UsageSection>
+    </>
+  );
+}
 
-      <UsageSection title="Recent calls">
-        {filterOptionsQuery.error ? (
-          <ErrorDisplay
-            error={filterOptionsQuery.error}
-            onRetry={async () => {
-              await filterOptionsQuery.refetch();
-            }}
+/** The summary's figure cards, chart frame and table rows as static boxes. */
+function UsageSummaryPlaceholder() {
+  return (
+    <>
+      <Grid cols="summary" aria-busy aria-label="Loading AI usage">
+        {USAGE_METRICS.map((label) => (
+          <UsageMetric
+            key={label}
+            label={label}
+            value={<Skeleton className="my-1 h-6 w-20" />}
           />
-        ) : null}
-        <RecentTable
-          rows={recentQuery.error ? undefined : recentQuery.data?.items}
-          isLoading={recentQuery.isLoading}
-          error={recentQuery.error}
-          onRetry={refreshRecent}
-          filtered={filtered}
-          toolbar={recentToolbar}
+        ))}
+      </Grid>
+      <UsageSection title="Cost by day">
+        <AiUsageChartPlaceholder />
+      </UsageSection>
+      <UsageSection title="Usage by feature / model / day">
+        <RecordList
+          aria-label="Usage by feature, model, and day"
+          state={{ status: "pending", rows: 6 }}
         />
       </UsageSection>
-    </Stack>
+    </>
   );
 }
