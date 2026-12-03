@@ -138,11 +138,43 @@ export async function stageVectorArtifact(
   doc: Document,
   hash: string,
   config: Config,
-): Promise<Artifact | null> {
+): Promise<Artifact | "prior_upload" | null> {
   if (!(await lockVectorDocument(db, doc))) return null;
   const existing = await retainedVectorArtifact(db, doc, hash);
   if (existing) return existing;
-  const [created] = await repositoryQueries(db)
+  const q = repositoryQueries(db);
+  const pending = and(
+    eq(entityEmbedding.entityId, doc.entityId),
+    eq(entityEmbedding.entityKind, doc.entityKind),
+    eq(entityEmbedding.provider, config.provider),
+    eq(entityEmbedding.model, config.model),
+    eq(entityEmbedding.dimensions, config.dimensions),
+    sql`${entityEmbedding.artifactState} IN (${embeddingArtifactState.enum.prepared}, ${embeddingArtifactState.enum.submitting}, ${embeddingArtifactState.enum.submitted})`,
+  );
+  // A prior revision can still be uploading outside Postgres. Once its claim
+  // ends, the document lock prevents it from staging another upload.
+  const prefix = `${doc.entityId}:`;
+  const {
+    rows: [prior],
+  } = await q.execute<{ uploading: boolean }>(sql`
+    SELECT EXISTS (
+      SELECT FROM "Pass" WHERE name = ${"vectorize.sync"}
+        AND starts_with(key, ${prefix})
+        AND key <> ${prefix + doc.sourceHash}
+        AND "claimToken" IS NOT NULL AND "claimDeadline" > now()
+    ) AS uploading
+    FROM ${entityEmbedding} WHERE ${pending} LIMIT 1
+  `);
+  if (prior?.uploading) return "prior_upload";
+  if (prior)
+    await q
+      .update(entityEmbedding)
+      .set({
+        artifactState: embeddingArtifactState.enum.retired,
+        deletedAt: new Date(),
+      })
+      .where(pending);
+  const [created] = await q
     .insert(entityEmbedding)
     .values({
       entityId: doc.entityId,
