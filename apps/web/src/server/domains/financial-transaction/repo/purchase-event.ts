@@ -108,6 +108,7 @@ import {
   defineReconciler,
   indexKey,
   recordSubject,
+  scopeOwnerKey,
   source,
   type ColumnRef,
   type Pure,
@@ -175,6 +176,7 @@ type ChargeRoutingInput = Input & {
   vendorAccounts: readonly (typeof vendorAccount.$inferSelect)[];
   peerCharges: readonly (typeof financialTransaction.$inferSelect)[];
   peerAllocations: readonly (typeof financialTransactionAllocation.$inferSelect)[];
+  peerPurchaseOwners: ReadonlySet<string>;
   bookedExpenses: readonly (typeof expense.$inferSelect)[];
   statementHeads: readonly (typeof sourceTransactionRecord.$inferSelect)[];
   statementOwners: readonly (typeof sourceOccurrence.$inferSelect)[];
@@ -717,7 +719,17 @@ function keyedPurchase(
         payment.amountMinor === charge.amount &&
         !!paymentDay);
     const day = payment ? (paymentDay ?? row.date) : row.date;
-    return day ? [{ row, day, payment, provenPayment }] : [];
+    // The keyed writer checks the whole signed USD roster, including refunds.
+    const signedTotal = input.expenses
+      .filter(
+        (line) =>
+          line.purchaseId === row.id &&
+          !line.deletedAt &&
+          !line.future &&
+          line.economicRole === "vendor",
+      )
+      .reduce((total, line) => total + (line.cost ?? 0n), 0n);
+    return day ? [{ row, day, payment, provenPayment, signedTotal }] : [];
   });
   const eligible = (order: (typeof orders)[number], peer: typeof charge) => {
     const day = peer.transactionDate ?? peer.postedDate;
@@ -810,6 +822,10 @@ function keyedPurchase(
             );
           return (
             peer.status !== "posted" ||
+            order.signedTotal !== peer.amount ||
+            input.peerPurchaseOwners.has(peer.id) ||
+            c.decision("rejection", `purchaseEvent:${peer.id}`)?.kind ===
+              "reject" ||
             !soleKeyedSeller(input, peer, vendorId) ||
             statementHeadProof(input, peer) !== "posted" ||
             input.purchases.some((candidate) => {
@@ -1953,6 +1969,7 @@ export function createPurchaseEvent({
                 peerAllocations,
                 bookedExpenses,
                 peerVendors,
+                peerOwners,
               ] = await Promise.all([
                 scoped.lookup(
                   financialAccount,
@@ -1994,6 +2011,16 @@ export function createPurchaseEvent({
                     }),
                   ),
                 ]),
+                peerCharges.length
+                  ? scoped.select(
+                      recordKey,
+                      peerCharges.map((peer) =>
+                        scopeOwnerKey({ kind: "purchaseEvent", key: peer.id }),
+                      ),
+                      sql`${recordKey.scopeKind} = 'purchaseEvent' AND ${recordKey.scopeKey} = ANY(${textArrayParam(peerCharges.map((peer) => peer.id))})
+                        AND ${recordKey.entity} = ${"purchase"} AND ${recordKey.rejectedAt} IS NULL AND ${recordKey.mergedAt} IS NULL`,
+                    )
+                  : [],
               ]);
               const parties = await scoped.rows(ledgerParty, [
                 ...referenceIdsOf(key, "ledgerParty"),
@@ -2046,6 +2073,9 @@ export function createPurchaseEvent({
                   vendorAccounts: [...vendorAccounts.values()],
                   peerCharges,
                   peerAllocations,
+                  peerPurchaseOwners: new Set(
+                    peerOwners.map((row) => row.scopeKey),
+                  ),
                   bookedExpenses: bookedExpenses.filter(
                     (row) => !row.deletedAt,
                   ),
