@@ -153,7 +153,7 @@ const classificationQuote = () =>
 
 const classificationFundingPolicy = (retryOnly = false) => ({
   automaticLimitCents: AUTOMATIC_PAID_RETRY_LIMIT_CENTS,
-  window: aiBudgetWindow().start.toISOString(),
+  window: () => aiBudgetWindow().start.toISOString(),
   retryOnly,
   fence: assertWorkflowEffect,
   async hasFunding(db: Database, reservedAndRequestedUsd: number) {
@@ -183,7 +183,7 @@ export const uncertainMailAsk = defineAsk({
       const ownerRun = runEntityId.parse(runId);
       const policy = classificationFundingPolicy(true);
       const hasTicket = () =>
-        hasMailClassificationTicket(db, ownerRun, inputHash, policy.window);
+        hasMailClassificationTicket(db, ownerRun, inputHash, policy.window());
       if (await hasTicket()) return null;
       const quote = await classificationQuote();
       if (!quote) throw classificationWait(missingPrice);
@@ -305,7 +305,7 @@ export const uncertainMailAsk = defineAsk({
                   ask.inputHash,
                   quote,
                   {
-                    window: aiBudgetWindow().start.toISOString(),
+                    window: () => aiBudgetWindow().start.toISOString(),
                     fence: assertWorkflowEffect,
                     async checkFunding(tx, allowance, sendUsd) {
                       const matched =
@@ -367,7 +367,9 @@ export async function authorizeUncertainMailFallback(
     owner,
     message: current,
   });
-  if (await hasMailClassificationTicket(db, runId, currentHash, policy.window))
+  if (
+    await hasMailClassificationTicket(db, runId, currentHash, policy.window())
+  )
     return;
   const quote = await classificationQuote();
   if (!quote) throw classificationWait(missingPrice);

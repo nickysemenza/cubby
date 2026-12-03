@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+
 import {
   financialTransactionCreateInput,
   financialTransactionKind,
@@ -17,6 +19,7 @@ import { sql } from "drizzle-orm";
 import { groupBy, pick, uniq } from "es-toolkit";
 
 import { shiftPlainDate } from "~/lib/household-date";
+import type { Database } from "~/server/db";
 import { sourceOccurrenceHasUnresolvedHistory } from "~/server/db/computed/source-occurrence-history-sql";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -89,6 +92,7 @@ import {
   defineReconciler,
   defineReadIndex,
   indexKey,
+  inspectScopes,
   type ScopeReads,
   policyRemoval,
   recordSubject,
@@ -123,6 +127,18 @@ import {
 } from "./work-facts";
 
 const allocationPrefix = "work:financialTransaction:";
+const pricingHistorySelection = new AsyncLocalStorage<string>();
+
+/** The quote can inspect later members of its selection without moving the Pass cursor. */
+export function inspectHistoryBankQuestions(
+  db: Database,
+  selection: string,
+  keys: readonly string[],
+): ReturnType<typeof inspectScopes> {
+  return pricingHistorySelection.run(selection, () =>
+    inspectScopes(db, "bankEvent", keys),
+  );
+}
 const isBankProblemScope = (key: string) =>
   key.startsWith(allocationPrefix) ||
   key.startsWith(refPrefix) ||
@@ -982,7 +998,8 @@ export function createBankEvent({
           AND ${decision.channel}=${"assignment"} AND ${decision.slot}=${"accept"} AND ${decision.value} ? 'selection'
           AND (EXISTS (SELECT 1 FROM "Pass" p WHERE p.name=${STATEMENT_HISTORY_PASS} AND p.key=${decision.value}->>'selection'
             AND ((p.cursor->'failed') ? substr(${decision.subject},6) OR
-            ((p."doneAt" IS NULL OR p.cursor ? 'stoppedError') AND p.cursor->>'active' IS DISTINCT FROM substr(${decision.subject},6)
+            ((p."doneAt" IS NULL OR p.cursor ? 'stoppedError') AND p.key IS DISTINCT FROM ${pricingHistorySelection.getStore() ?? null}
+            AND p.cursor->>'active' IS DISTINCT FROM substr(${decision.subject},6)
             AND substr(${decision.subject},6)>coalesce(p.cursor->>'drained',''))))
           OR EXISTS (SELECT 1 FROM "SourceOccurrence" o WHERE ${notDeleted("o")} AND 'bank:' || o.id=${decision.subject}
             AND (o.disposition<>${"open"} OR o."replacementObservationId" IS NOT NULL OR

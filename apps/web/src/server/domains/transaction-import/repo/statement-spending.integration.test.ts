@@ -5,6 +5,7 @@ import {
   statementMerchantSupportInput,
 } from "@cubby/schemas/statement-answers";
 import { statementDecisionInput } from "@cubby/schemas/statement-decision";
+import type { GatewayFetchRequest } from "@cubby/shared/ai/gateway-request";
 import { eq, inArray, sql } from "drizzle-orm";
 import { createEntity } from "tooling/factories/create";
 import { createRepoIdentity } from "tooling/factories/repo";
@@ -856,7 +857,7 @@ describe("statement spending review and re-import", () => {
       outputTokens: 1,
       maxCostUsd: 0.4,
     });
-    const paidRequest = {
+    const paidRequest: GatewayFetchRequest = {
       endpoint: "/responses",
       headers: new Headers(),
       input: "https://example.test/responses",
@@ -867,12 +868,25 @@ describe("statement spending review and re-import", () => {
     let sends = 0;
     const classify = answerHistory("person").mockImplementation(
       async (_input, { signal, ask }) => {
-        await authorizePaidModelAsk(paidRequest, signal, ask.id).catch(
+        const request = { ...paidRequest };
+        await authorizePaidModelAsk(request, signal, ask.id).catch(
           (error: unknown) => {
             throw refusedBeforeSending(error);
           },
         );
         sends++;
+        const gatewayLogId = `synthetic-history-log-${sends}`;
+        await request.linkPaidUsage?.(gatewayLogId);
+        await recordFeatureUsage(
+          { feature: statementAsks.historyAsk.feature, model: "gpt-6-luna" },
+          { db: ctx.db, operation: statementAsks.historyAsk.feature },
+          {
+            transport: "gateway",
+            durationMs: 1,
+            gatewayLogId,
+            chargedCost: 0.4,
+          },
+        );
         return {
           output: {
             value: { kind: "purchase", counterparty: "person" },
@@ -897,28 +911,51 @@ describe("statement spending review and re-import", () => {
         { model: "gpt-test", maxCostUsd: 0.4 },
         {
           automaticLimitCents: 100,
-          window: aiBudgetWindow().start.toISOString(),
+          window: () => aiBudgetWindow().start.toISOString(),
           fence: async () => undefined,
           hasFunding: async () => true,
         },
       ),
     ).resolves.toBeNull();
     expect(await history.accept()).toMatchObject({ accepted: 1 });
-    expect(await history.page()).toBe(true);
+    while (await history.page()) {
+      /* Settle the wake from the first selection before offering the next. */
+    }
     expect(sends).toBe(1);
     expect(
       (await readAiBudget(ctx.db, new Date(), true)).paid.spentUsd,
     ).toBeCloseTo(0.4);
     expect(await history.accept("2026-05-05")).toMatchObject({ accepted: 2 });
-    expect(await history.page()).toBe(true);
+    while (await history.page()) {
+      /* Advance until the remaining selection reaches its offer. */
+    }
     expect(sends).toBe(1);
     const [owner] = await getDb(ctx.db)
       .select()
       .from(run)
       .where(eq(run.status, "paused_auth"));
-    expect(owner?.dispatchError).toMatch(
-      /remaining statement-history selection for up to \$0\.80/,
+    expect(owner?.dispatchError).toEqual(
+      expect.stringMatching(
+        /remaining statement-history selection for up to \$0\.80/,
+      ),
     );
+    const anotherMail = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "mail_reclassify",
+    });
+    await expect(
+      authorizeMailClassificationBatch(
+        ctx.db,
+        anotherMail,
+        ["synthetic-other-mail-ask"],
+        { model: "gpt-test", maxCostUsd: 0.3 },
+        {
+          automaticLimitCents: 100,
+          window: () => aiBudgetWindow().start.toISOString(),
+          fence: async () => undefined,
+          hasFunding: async () => true,
+        },
+      ),
+    ).resolves.toContain("$0.30");
     const confirm = {
       runPublicId: owner!.shortcode,
       action: "run_now_paid" as const,

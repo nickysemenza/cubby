@@ -197,9 +197,10 @@ describe("scheduled Gmail discovery", () => {
   it("receipts one first-send quote for the mailbox batch and spends each ticket at most once", async () => {
     const { params } = await seed();
     const { id, shortcode } = await readRun(params.runId);
+    const fixedWindow = new Date();
     const policy = {
       automaticLimitCents: 100,
-      window: new Date().toISOString(),
+      window: () => fixedWindow.toISOString(),
       fence: async () => undefined,
       hasFunding: async () => true,
       checkFunding: vi.fn(async () => undefined),
@@ -422,7 +423,7 @@ describe("scheduled Gmail discovery", () => {
     const first = await fallback();
     const fallbackPolicy = {
       ...policy,
-      window: new Date(Date.now() + 21_600_000).toISOString(),
+      window: () => new Date(fixedWindow.getTime() + 21_600_000).toISOString(),
     };
     const sixtyCents = { ...cheap, maxCostUsd: 0.6 };
     await expect(

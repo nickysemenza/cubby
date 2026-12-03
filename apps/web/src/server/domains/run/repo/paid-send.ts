@@ -119,7 +119,8 @@ export async function readClassificationFunding(
     unusedMailUsd: number;
   }>(sql`
     WITH offers AS (
-      SELECT o.result, o.state = ${"started"} AND r.status IN (${"running"},${"paused"},${"paused_auth"})
+      SELECT o.result, o.state = ${"started"} AND (r.status IN (${"running"},${"paused"},${"paused_auth"})
+        OR (r.status=${"completed"} AND r.trigger=${"ephemeral"}))
         AND ${notDeleted("r")} AND r."retiredAt" IS NULL AS live,
         o.result->>'approvedBy' = ${"system"} AS automatic,
         o.result->'batch' AS batch, o.result->'selection' AS selection
@@ -431,7 +432,7 @@ export async function authorizeMailClassificationBatch(
   quote: PaidAskQuote,
   policy: {
     automaticLimitCents: number;
-    window: string;
+    window(): string;
     retryOnly?: boolean;
     fence(db: Database): Promise<void>;
     hasFunding(db: Database, maxCostUsd: number): Promise<boolean>;
@@ -465,6 +466,7 @@ export async function authorizeMailClassificationBatch(
       return "Waiting for the fallback selection's paid offer.";
     await policy.fence(tx);
     await lockClassificationFunding(tx);
+    const window = policy.window();
     const q = getDb(tx);
     const offers = await q
       .select({
@@ -517,8 +519,7 @@ export async function authorizeMailClassificationBatch(
           offerRunId === runId &&
           state.approvedBy &&
           batch.remaining.includes(hash) &&
-          (state.approvedBy !== "system" ||
-            batch.automaticWindow === policy.window),
+          (state.approvedBy !== "system" || batch.automaticWindow === window),
       );
       if (live || spent.length > 1) return false;
       if (spent.length === 1) return eligibility?.retryable.includes(hash);
@@ -534,7 +535,7 @@ export async function authorizeMailClassificationBatch(
           await q.execute<{ cents: number }>(sql`
       SELECT coalesce(sum(CASE
         WHEN o.state = ${"completed"} OR r.status NOT IN (${"running"}, ${"paused"}, ${"paused_auth"})
-          OR (o.result->>'approvedBy' = ${"system"} AND o.result->'batch'->>'automaticWindow' IS DISTINCT FROM ${policy.window})
+          OR (o.result->>'approvedBy' = ${"system"} AND o.result->'batch'->>'automaticWindow' IS DISTINCT FROM ${window})
           THEN ceil((jsonb_array_length(o.result->'batch'->'requests') - jsonb_array_length(o.result->'batch'->'remaining')) *
             (o.result->'batch'->>'maxCostPerRequestUsd')::numeric * 100)
         ELSE (o.result->>'maxCostUsd')::numeric * 100 END), 0)::float8 AS cents
@@ -543,7 +544,7 @@ export async function authorizeMailClassificationBatch(
         AND o.result->'batch'->>'fallbackScope' = ${fallbackScope}`)
         ).rows
       : [];
-    const funding = await readClassificationFunding(tx, policy.window);
+    const funding = await readClassificationFunding(tx, window);
     const automatic =
       (prior?.cents ?? 0) + cents < policy.automaticLimitCents &&
       funding.automaticMicros + cents * 10_000 < 1_000_000;
@@ -570,7 +571,7 @@ export async function authorizeMailClassificationBatch(
           model: quote.model,
           maxCostPerRequestUsd: quote.maxCostUsd,
           ...(fallbackScope && { fallbackScope }),
-          ...(automatic && { automaticWindow: policy.window }),
+          ...(automatic && { automaticWindow: window }),
         },
       },
     });
@@ -632,7 +633,7 @@ export async function consumeMailClassificationTicket(
   hash: string,
   quote: PaidAskQuote,
   policy: {
-    window: string;
+    window(): string;
     fence(db: Database): Promise<void>;
     checkFunding(
       db: Database,
@@ -645,12 +646,8 @@ export async function consumeMailClassificationTicket(
     await lockMailClassifierRun(tx, runId);
     await policy.fence(tx);
     await lockClassificationFunding(tx);
-    const ticket = await findMailClassificationTicket(
-      tx,
-      runId,
-      hash,
-      policy.window,
-    );
+    const window = policy.window();
+    const ticket = await findMailClassificationTicket(tx, runId, hash, window);
     if (
       !ticket ||
       ticket.batch.model !== quote.model ||
@@ -673,7 +670,7 @@ export async function consumeMailClassificationTicket(
     const price = pricedCohort(ticket.batch.maxCostPerRequestUsd);
     if (price.kind === "unknown")
       throw new Error("Invalid mail classification price.");
-    return recordClassificationSend(tx, policy.window, price.micros);
+    return recordClassificationSend(tx, window, price.micros);
   });
 }
 
@@ -725,12 +722,41 @@ async function ensureStatementHistoryRun(db: Database, selection: string) {
   return runId;
 }
 
+async function outstandingHistoryCalls(
+  db: Database,
+  askId: string,
+  hashes: readonly string[],
+) {
+  const {
+    rows: [outstanding],
+  } = await getDb(db).execute<{ n: number }>(sql`
+    SELECT count(*)::int AS n FROM (
+      SELECT unnest(${textArrayParam(hashes)}) AS hash
+      UNION SELECT "inputHash" FROM "Ask" WHERE id=${askId}::uuid
+    ) calls
+    WHERE NOT EXISTS (SELECT FROM "Answer" a WHERE a."inputHash"=calls.hash)
+      AND NOT EXISTS (SELECT FROM "Ask" a WHERE a."inputHash"=calls.hash AND a.id<>${askId}::uuid
+        AND a.state IN (${"sent"},${"unknown"}) AND a."cancelledAt" IS NULL)`);
+  if (!outstanding?.n) throw new WorkSupersededError();
+  return outstanding.n;
+}
+
+function priorAutomaticSpend(
+  selection: z.infer<typeof offerState>["selection"],
+  offerStatus: string | undefined,
+  window: string,
+) {
+  return offerStatus === "started" && selection?.automaticWindow === window
+    ? (selection.automaticMicros ?? 0)
+    : 0;
+}
+
 /** The verified physical send spends its ceiling before transmission. */
 export async function reserveStatementHistoryPaidSend(
   host: StatementHistoryOfferHost,
   askId: string,
   priceMicros: number,
-  window: { start: string; end: Date },
+  currentWindow: () => { start: string; end: Date },
   hasFunding: (
     db: Database,
     maxCostUsd: number,
@@ -742,7 +768,7 @@ export async function reserveStatementHistoryPaidSend(
     if (await readAutomaticAiStop(tx))
       throw new WorkDeferredError(
         "Automatic statement classification is stopped.",
-        window.end,
+        currentWindow().end,
         "provider_capacity",
         "stopped",
       );
@@ -756,6 +782,7 @@ export async function reserveStatementHistoryPaidSend(
     if (!runRow || runRow.deletedAt || runRow.retiredAt)
       throw new WorkSupersededError();
     await lockClassificationFunding(tx);
+    const window = currentWindow();
     const offer = await latestOffer(
       tx,
       runId,
@@ -781,13 +808,11 @@ export async function reserveStatementHistoryPaidSend(
     const next = spentMicros + priceMicros;
     const automatic = !state?.approvedBy || state.approvedBy === "system";
     const funding = await readClassificationFunding(tx, window.start);
-    const ceiling = automatic
-      ? spentMicros + Math.max(0, 999_999 - funding.automaticMicros)
-      : prior!.ceilingMicros;
-    if (
-      next <= ceiling &&
-      (!automatic || funding.automaticMicros + priceMicros < 1_000_000)
-    ) {
+    const ceiling = prior?.ceilingMicros ?? spentMicros;
+    const authorized = automatic
+      ? funding.automaticMicros + priceMicros < 1_000_000
+      : next <= ceiling;
+    if (authorized) {
       const allowance = prior?.allowance;
       if (
         !(await hasFunding(
@@ -807,15 +832,13 @@ export async function reserveStatementHistoryPaidSend(
         selection: {
           key: host.selection,
           ...(prior?.askId && { askId: prior.askId }),
-          ceilingMicros: ceiling,
+          ceilingMicros: automatic ? next : ceiling,
           spentMicros: next,
           ...(automatic && {
             automaticWindow: window.start,
             automaticMicros:
               priceMicros +
-              (prior?.automaticWindow === window.start
-                ? (prior.automaticMicros ?? 0)
-                : 0),
+              priorAutomaticSpend(prior, offer?.state, window.start),
           }),
           ...(allowance && { allowance }),
         },
@@ -838,21 +861,15 @@ export async function reserveStatementHistoryPaidSend(
       return { kind: "reserved", basis, runId } as const;
     }
     if (!remainingHashes) return { kind: "quote" } as const;
-    const {
-      rows: [outstanding],
-    } = await q.execute<{ n: number }>(sql`
-      SELECT count(*)::int AS n FROM (
-        SELECT unnest(${textArrayParam(remainingHashes)}) AS hash
-        UNION SELECT "inputHash" FROM "Ask" WHERE id=${askId}::uuid
-      ) calls
-      WHERE NOT EXISTS (SELECT FROM "Answer" a WHERE a."inputHash"=calls.hash)
-        AND NOT EXISTS (SELECT FROM "Ask" a WHERE a."inputHash"=calls.hash AND a.id<>${askId}::uuid
-          AND a.state IN (${"sent"},${"unknown"}) AND a."cancelledAt" IS NULL)`);
-    if (!outstanding?.n) throw new WorkSupersededError();
+    const outstanding = await outstandingHistoryCalls(
+      tx,
+      askId,
+      remainingHashes,
+    );
     const approvedMicros = automatic ? spentMicros : ceiling;
     const additionalMicros =
       Math.ceil(
-        (spentMicros + priceMicros * outstanding.n - approvedMicros) / 10_000,
+        (spentMicros + priceMicros * outstanding - approvedMicros) / 10_000,
       ) * 10_000;
     const ceilingMicros = approvedMicros + additionalMicros;
     if (!Number.isSafeInteger(ceilingMicros))

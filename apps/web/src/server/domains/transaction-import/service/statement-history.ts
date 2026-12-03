@@ -19,6 +19,7 @@ import { pricedCohort } from "~/server/ai/policy/priced-cohort";
 import { linkPricedResponse } from "~/server/ai/priced-cohort";
 import { quoteAiChatRequestUsd } from "~/server/ai/pricing";
 import type { Database } from "~/server/db";
+import { inspectHistoryBankQuestions } from "~/server/domains/financial-transaction/repo/bank-event";
 import {
   finishStatementHistoryOffer,
   readStatementHistoryPaidAllowance,
@@ -100,12 +101,14 @@ async function reserveHistoryRequest(
     );
   const reserve = (remaining?: string[]) => {
     signal.throwIfAborted();
-    const window = aiBudgetWindow();
     return reserveStatementHistoryPaidSend(
       host,
       askId,
       price.micros,
-      { start: window.start.toISOString(), end: window.end },
+      () => {
+        const window = aiBudgetWindow();
+        return { start: window.start.toISOString(), end: window.end };
+      },
       async (tx, maxCostUsd, allowance) => {
         const { paid } = await readAiBudget(tx, new Date(), true);
         return (
@@ -149,9 +152,9 @@ async function remainingHistoryQuestions(
     checkPassPageTime(claim);
     const batch = remaining.slice(offset, offset + 32);
     const inspected = [
-      ...(await inspectScopes(
+      ...(await inspectHistoryBankQuestions(
         db,
-        "bankEvent",
+        cursor.selection,
         batch.flatMap(({ id, charge }) => (charge ? [] : [id])),
       )),
       ...(await inspectScopes(
