@@ -5,6 +5,7 @@ import {
   statementMerchantSupportInput,
 } from "@cubby/schemas/statement-answers";
 import { statementDecisionInput } from "@cubby/schemas/statement-decision";
+import { HISTORY_ROWS_PER_DAY } from "@cubby/shared/client-constants";
 import { eq, inArray, sql } from "drizzle-orm";
 import { createEntity } from "tooling/factories/create";
 import { createRepoIdentity } from "tooling/factories/repo";
@@ -872,7 +873,7 @@ describe("statement spending review and re-import", () => {
     const first = [...history.rows].sort((a, b) =>
       a.id.localeCompare(b.id),
     )[0]!;
-    expect(active).toMatchObject({ active: first.id });
+    expect(active).toMatchObject({ active: first.id, used: 1 });
     await q.execute(
       sql`UPDATE "Ask" SET "claimDeadline"=now() - interval '1 hour' WHERE id=${sent!.id}::uuid`,
     );
@@ -882,7 +883,7 @@ describe("statement spending review and re-import", () => {
     );
     expect(await history.page()).toBe(true);
     expect(await history.page()).toBe(false);
-    expect((await pass()).cursor).toMatchObject({ active: first.id });
+    expect((await pass()).cursor).toMatchObject({ active: first.id, used: 1 });
     expect(
       (
         await q.execute<{
@@ -945,6 +946,7 @@ describe("statement spending review and re-import", () => {
     }
     expect((await pass()).cursor).toMatchObject({
       active: null,
+      used: 2,
       evidenceWait: true,
       failed: { [unrelated]: failed[unrelated] },
     });
@@ -978,6 +980,7 @@ describe("statement spending review and re-import", () => {
       .where(eq(kernelPass.name, CLASSIFY_HISTORY));
     expect(pass?.cursor).toMatchObject({
       active: history.rows[0]!.id,
+      used: 1,
     });
     expect(pass?.doneAt).toBeNull();
     expect(call).toHaveBeenCalledTimes(1);
@@ -1114,7 +1117,7 @@ describe("statement spending review and re-import", () => {
       call.mockRestore();
     }
   });
-  it("drains a paged selection past historical daily usage", async () => {
+  it("drains a paged selection at the household daily pace", async () => {
     const history = await retainedHistory("selection", 33);
     const failed = [...history.rows].sort((a, b) =>
       a.id.localeCompare(b.id),
@@ -1214,7 +1217,7 @@ describe("statement spending review and re-import", () => {
       const first = await history.accept();
       expect(first.accepted).toBe(32);
       await getDb(ctx.db).execute(sql`UPDATE "Pass" SET cursor = cursor ||
-            jsonb_build_object('day', ${householdLocalDate()}::text, 'used', 400)
+            jsonb_build_object('day', ${householdLocalDate()}::text, 'used', ${HISTORY_ROWS_PER_DAY - 32}::int)
             WHERE name=${CLASSIFY_HISTORY}`);
       await reconcileNow(
         ctx.db,
@@ -1224,9 +1227,9 @@ describe("statement spending review and re-import", () => {
       );
       expect((await ledgerRows()).transactions).toHaveLength(0);
       while (await history.page()) {
-        /* Drain the selection, including the rows past the old daily cap. */
+        /* Run until the pace parks the selection. */
       }
-      expect((await ledgerRows()).transactions).toHaveLength(32);
+      expect((await ledgerRows()).transactions).toHaveLength(31);
       const work = await readBackgroundWork(ctx.db, ctx.actor, {});
       expect(work.groups).toContainEqual(
         expect.objectContaining({
@@ -1247,6 +1250,14 @@ describe("statement spending review and re-import", () => {
         .select()
         .from(kernelPass)
         .where(eq(kernelPass.name, CLASSIFY_HISTORY));
+      expect(pass?.doneAt).toBeNull();
+      await getDb(ctx.db).execute(
+        sql`UPDATE "Pass" SET "availableAt"=now(), cursor=cursor || '{"day":null,"used":0}'::jsonb WHERE name=${CLASSIFY_HISTORY}`,
+      );
+      while (await history.page()) {
+        /* Resume the same cursor. */
+      }
+      expect((await ledgerRows()).transactions).toHaveLength(32);
       expect(call).not.toHaveBeenCalled();
       expect(
         await getDb(ctx.db)
@@ -1317,7 +1328,7 @@ describe("statement spending review and re-import", () => {
     const last = ordered[5]!;
     expect(pass).toMatchObject({
       doneAt: expect.any(Date),
-      cursor: { consecutiveFailures: 5, drained: ordered[4]!.id },
+      cursor: { consecutiveFailures: 5, drained: ordered[4]!.id, used: 5 },
     });
     const work = await readBackgroundWork(ctx.db, ctx.actor, {});
     expect(work.groups).toContainEqual(
@@ -3370,6 +3381,32 @@ describe("statement spending review and re-import", () => {
     await order("SYN-AUG-3", "2026-08-06");
     await order("SYN-JUN-CENT", "2026-06-05", 4_499n);
     await order("SYN-JUL-OWNER", "2026-07-05", 4_500n, false);
+    const laterPayment = await order("SYN-SEP-A", "2026-09-01");
+    const earlierPayment = await order("SYN-SEP-B", "2026-09-02");
+    const splitOrder = await order("SYN-OCT-SPLIT", "2026-10-01", 9_000n);
+    await order("SYN-OCT-A", "2026-10-01");
+    await order("SYN-OCT-B", "2026-10-02");
+    const singleSplit = await order("SYN-NOV-SPLIT", "2026-11-01", 9_000n);
+    await order("SYN-NOV-A", "2026-11-02");
+    await getDb(ctx.db)
+      .insert(purchasePaymentEvidence)
+      .values(
+        (
+          [
+            [laterPayment.id, "2026-09-06", 0],
+            [earlierPayment.id, "2026-09-03", 0],
+            [splitOrder.id, "2026-10-01", 0],
+            [splitOrder.id, "2026-10-02", 1],
+            [singleSplit.id, "2026-11-02", 0],
+          ] as const
+        ).map(([purchaseId, day, evidenceIndex]) => ({
+          purchaseId,
+          chargedAt: new Date(`${day}T19:00:00Z`),
+          evidenceIndex,
+          amountMinor: 4_500n,
+          tender: "card",
+        })),
+      );
     const dates = [
       "2026-04-04",
       "2026-04-05",
@@ -3382,6 +3419,11 @@ describe("statement spending review and re-import", () => {
       "2026-08-04",
       "2026-08-05",
       "2026-08-06",
+      "2026-09-03",
+      "2026-09-06",
+      "2026-10-01",
+      "2026-10-02",
+      "2026-11-02",
     ];
     const sourceIds = dates.map((_, index) => `synthetic-series-${index}`);
     await recordSourceTransactionRecords(
@@ -3468,7 +3510,7 @@ describe("statement spending review and re-import", () => {
     expect(await liveMoney()).toMatchObject({
       cost: before.cost,
       purchases: before.purchases,
-      allocated: 13_500n,
+      allocated: 22_500n,
     });
     const settlements = await getDb(ctx.db)
       .select()
@@ -3481,37 +3523,48 @@ describe("statement spending review and re-import", () => {
         [movements[0]!.id, april.id],
         [movements[1]!.id, mid.id],
         [movements[2]!.id, next.id],
+        [movements[11]!.id, earlierPayment.id],
+        [movements[12]!.id, laterPayment.id],
       ].sort(),
     );
     const readReceipts = async () =>
       (
         await getDb(ctx.db)
-          .select()
+          .select({
+            id: auditLog.entityId,
+            rule: sql<string>`${auditLog.provenance}->>'rule'`,
+          })
           .from(auditLog)
           .where(
-            sql`${auditLog.provenance}->>'rule' = 'unique-charge-settlement'`,
+            sql`${auditLog.provenance}->>'rule' IN ('unique-charge-settlement','date-ordered-charge-settlement')`,
           )
-      )
-        .map((row) => row.entityId)
-        .sort();
-    expect(await readReceipts()).toEqual(
-      movements
-        .slice(0, 3)
-        .map((row) => row.id)
-        .sort(),
+      ).sort((a, b) => a.id.localeCompare(b.id));
+    const receipts = await readReceipts();
+    expect(receipts.map(({ id }) => id)).toEqual(
+      [0, 1, 2, 11, 12].map((index) => movements[index]!.id).sort(),
     );
+    for (const cohort of [movements.slice(0, 3), movements.slice(11, 13)])
+      expect(
+        receipts.some(
+          ({ id, rule }) =>
+            rule === "date-ordered-charge-settlement" &&
+            cohort.some((movement) => movement.id === id),
+        ),
+      ).toBe(true);
     const held = await getDb(ctx.db)
       .select()
       .from(scopeState)
       .where(eq(scopeState.scopeKind, "purchaseEvent"));
-    const unequalOrRefused = movements.filter(
+    const unresolved = movements.filter(
       (row) =>
         row.postedDate?.startsWith("2026-05") ||
-        row.postedDate?.startsWith("2026-08"),
+        row.postedDate?.startsWith("2026-08") ||
+        row.postedDate?.startsWith("2026-10") ||
+        row.postedDate?.startsWith("2026-11"),
     );
     expect(held).toEqual(
       expect.arrayContaining(
-        unequalOrRefused.map((row) =>
+        unresolved.map((row) =>
           expect.objectContaining({
             scopeKey: row.id,
             gaps: expect.arrayContaining([
@@ -3530,7 +3583,7 @@ describe("statement spending review and re-import", () => {
       ),
     );
     await reconcileNow(ctx.db, scopes);
-    expect(await readReceipts()).toHaveLength(3);
+    expect(await readReceipts()).toEqual(receipts);
     await updateFinancialTransaction(
       ctx.db,
       parseShortcodeFor("financialTransaction", movements[0]!.shortcode),
@@ -3540,9 +3593,9 @@ describe("statement spending review and re-import", () => {
     await reconcileNow(ctx.db, [scopes[0]!]);
     expect(await liveMoney()).toMatchObject({
       cost: before.cost,
-      allocated: 9_000n,
+      allocated: 18_000n,
     });
-    expect(await readReceipts()).toHaveLength(3);
+    expect(await readReceipts()).toEqual(receipts);
   });
 
   it("links a charge to an existing Purchase only where its lines leave room", async () => {

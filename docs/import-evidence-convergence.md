@@ -310,10 +310,13 @@ receipt. For an ambiguous group of same-amount charges on one Account and
 same-Vendor orders in the same posting window, compare the complete unsettled
 group. Equal groups with a distinct chronology pair oldest-to-oldest when
 every pair proves exact USD spending, purchaser and account, posted source,
-date, and open settlement capacity. A refused pair, conflicting provenance,
-unequal counts or indeterminate chronology leaves a member question. Each
-automatic allocation uses the ordinary settlement receipt and preserves the
-existing order's spending and attribution.
+date, and open settlement capacity. Use the printed payment day when present
+and the order day for orders without a payment. A larger open order for the
+same purchaser and Vendor in the window can account for a partial charge and
+requires a member decision, including for a single otherwise exact match.
+A refused pair, conflicting provenance, unequal counts or indeterminate
+chronology also leaves a member question. Date-ordered settlements use the
+ordinary settlement write and record the pairing rule on the receipt.
 A complete retained-payment target, like that receipt, settles past weak nearby
 candidates unless the member chose standalone spending; older review-only spending, or a candidate that another charge
 already settles and that may be this same charge, still needs review.
@@ -1272,10 +1275,9 @@ The budgeted fast tier supplies missing classification votes together and
 answers the spending questions a booking actually needs: merchant identity,
 support for a proposed business and escrow on a loan. A member-assigned kind
 or a stored pair of classification Answers avoids the combined call. One
-household slot serializes selections. A selection drains all eligible rows.
-Every model call checks plan and paid admission before filing and sending and
-accounts for each attempt before the next call. Unsupported votes keep the
-transaction unbooked.
+household slot admits up to 400 rows per Pacific calendar day across all selections. Every model call checks plan and paid
+admission before filing and sending and accounts each attempt before the next
+call. Unsupported votes keep the transaction unbooked.
 
 A unique cross-source candidate at the same amount on the resolved account
 within three days can attach when the dates match exactly or a normalized

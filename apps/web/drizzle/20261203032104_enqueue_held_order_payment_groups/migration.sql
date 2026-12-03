@@ -28,14 +28,3 @@ ON CONFLICT ("scopeKind", "scopeKey") DO UPDATE SET
   seq = "ScopeDirty".seq + 1, reason = excluded.reason,
   "availableAt" = greatest("ScopeDirty"."availableAt", excluded."availableAt"),
   "claimToken" = excluded."claimToken", "claimDeadline" = excluded."claimDeadline", "claimedSeq" = NULL;
---> statement-breakpoint
--- Resume only selections parked by the former daily cap. Daylight, funding
--- and evidence waits have their own signals and keep their schedules.
-UPDATE "Pass" SET "availableAt" = least("availableAt", now() + interval '15 minutes'),
-  "wakeVersion" = "wakeVersion" + 1
-WHERE name = 'statement.classify-history' AND "doneAt" IS NULL
-  AND "claimToken" IS NULL AND "admittedAt" IS NOT NULL AND "waitCause" IS NULL
-  AND "availableAt" > now() AND cursor->>'active' IS NULL
-  AND cursor->>'evidenceWait' = 'false'
-  AND cursor ? 'used' AND cursor->>'stoppedError' IS NULL
-  AND (("availableAt" AT TIME ZONE 'UTC') AT TIME ZONE 'America/Los_Angeles')::time = time '07:00';

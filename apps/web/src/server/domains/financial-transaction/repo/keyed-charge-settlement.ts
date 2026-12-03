@@ -10,6 +10,7 @@ import type { DriftPolicy } from "~/server/kernel/api";
 import { purchaseMoneyFacts } from "./purchase-money-facts";
 
 export const chargeSettlementRule = "unique-charge-settlement";
+export const orderedChargeSettlementRule = "date-ordered-charge-settlement";
 
 const settlement = z.object({
   transactionId: z.uuid(),
@@ -23,13 +24,11 @@ export const keyedChargeSettlement: NonNullable<
   DriftPolicy["keyedMatch"]
 > = async (tx, computed, diff) => {
   const [insert] = diff.inserts;
+  const rule = computed.desired?.records.find((row) => row.id === insert?.id)
+    ?.provenance.amountMinor;
   if (
     !insert ||
-    !computed.desired?.records.some(
-      (row) =>
-        row.id === insert.id &&
-        row.provenance.amountMinor === chargeSettlementRule,
-    )
+    (rule !== chargeSettlementRule && rule !== orderedChargeSettlementRule)
   )
     return null;
   if (
@@ -114,7 +113,7 @@ export const keyedChargeSettlement: NonNullable<
       })
     )
       throw new Error(
-        "The unique settlement does not conserve the recorded movement and order",
+        "The charge settlement does not conserve the recorded movement and order",
       );
     return {
       charge: movement.charge,
@@ -128,7 +127,7 @@ export const keyedChargeSettlement: NonNullable<
   };
   const before = await read(false);
   return {
-    rule: chargeSettlementRule,
+    rule,
     receipt: {
       entityKind: "financialTransaction",
       entityId: transactionId,
@@ -140,7 +139,7 @@ export const keyedChargeSettlement: NonNullable<
     async verify() {
       if (JSON.stringify(before) !== JSON.stringify(await read(true)))
         throw new Error(
-          "The unique settlement changed existing spending or its attribution",
+          "The charge settlement changed existing spending or its attribution",
         );
     },
   };

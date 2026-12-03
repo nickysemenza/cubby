@@ -128,6 +128,7 @@ import {
 } from "./financial-reconciliation";
 import {
   chargeSettlementRule,
+  orderedChargeSettlementRule,
   keyedChargeSettlement,
 } from "./keyed-charge-settlement";
 import {
@@ -693,20 +694,35 @@ function keyedPurchase(
     );
   const accountOf = (peer: typeof charge) =>
     input.accounts.find((row) => row.id === peer.accountId && !row.deletedAt);
+  const splitOrders: Array<{
+    row: ChargeRoutingInput["purchases"][number];
+    days: string[];
+  }> = [];
   const orders = input.purchases.flatMap((row) => {
     if (row.deletedAt || row.vendorId !== vendorId || !row.orderId) return [];
     if (orderPurchaser(input, row) !== purchaser) return [];
     const capacity = graph(input, row.id);
+    const remaining = availableSpendingMinor(capacity, charge.amount);
+    const payments = input.payments.filter(
+      (payment) => payment.purchaseId === row.id,
+    );
+    if (remaining !== null && remaining > charge.amount) {
+      const paymentDays = payments.flatMap((payment) =>
+        payment.chargedAt ? [householdLocalDate(payment.chargedAt)] : [],
+      );
+      splitOrders.push({
+        row,
+        days: paymentDays.length ? paymentDays : row.date ? [row.date] : [],
+      });
+      return [];
+    }
     if (
-      availableSpendingMinor(capacity, charge.amount) !== charge.amount ||
+      remaining !== charge.amount ||
       capacity.lines.some(
         (line) => line.bookingTransactionCode || line.economicRole !== "vendor",
       )
     )
       return [];
-    const payments = input.payments.filter(
-      (payment) => payment.purchaseId === row.id,
-    );
     const [payment] = payments;
     const paymentDay = payment?.chargedAt
       ? householdLocalDate(payment.chargedAt)
@@ -765,6 +781,30 @@ function keyedPurchase(
     charge,
     ...input.peerCharges.filter((peer) => peer.id !== charge.id),
   ].filter((peer) => unused(peer) && sameSeller(peer));
+  const splitCandidates = (peers: Iterable<StatementCharge>) => {
+    const charges = [...peers];
+    return splitOrders
+      .filter(({ row, days }) =>
+        charges.some((peer) => {
+          const day = peer.transactionDate ?? peer.postedDate;
+          return (
+            !!day &&
+            days.some(
+              (candidate) =>
+                Math.abs(plainDateDaysBetween(candidate, day)) <=
+                KEYED_PAYMENT_DAYS,
+            ) &&
+            c.decision(
+              "identity",
+              recordSubject("financialTransaction", peer.id),
+              recordSubject("purchase", row.id),
+            )?.kind !== "distinct"
+          );
+        }),
+      )
+      .map(({ row }) => row);
+  };
+  if (preview && splitCandidates([charge]).length) return null;
   if (!preview) {
     const sameAccount = peers.filter(
       (peer) => peer.accountId === charge.accountId,
@@ -795,19 +835,25 @@ function keyedPurchase(
           groupCharges.add(peer);
       changed = size !== groupCharges.size + groupOrders.size;
     }
+    const splits = splitCandidates(groupCharges);
+    if (groupOrders.size && splits.length)
+      return {
+        kind: "review" as const,
+        orders: [...[...groupOrders].map(({ row }) => row), ...splits],
+      };
     if (groupOrders.size && (groupCharges.size > 1 || groupOrders.size > 1)) {
       const charges = [...groupCharges].sort((a, b) =>
         dayOf(a).localeCompare(dayOf(b)),
       );
       const ordered = [...groupOrders].sort((a, b) =>
-        (a.row.date ?? a.day).localeCompare(b.row.date ?? b.day),
+        a.day.localeCompare(b.day),
       );
       const distinctDays = (days: string[]) =>
         new Set(days).size === days.length;
       if (
         charges.length !== ordered.length ||
         !distinctDays(charges.map(dayOf)) ||
-        !distinctDays(ordered.map((order) => order.row.date ?? order.day)) ||
+        !distinctDays(ordered.map((order) => order.day)) ||
         charges.some((peer, index) => {
           const order = ordered[index]!;
           const choices = c.assignments(`purchaseEvent:${peer.id}`);
@@ -890,6 +936,7 @@ function keyedPurchase(
         kind: "matched" as const,
         row: ordered[charges.indexOf(charge)]!.row,
         peers: charges,
+        rule: orderedChargeSettlementRule,
       };
     }
   }
@@ -916,6 +963,7 @@ function keyedPurchase(
     ? {
         kind: "matched" as const,
         row: candidate.row,
+        rule: chargeSettlementRule,
         peers: peers.filter(
           (peer) =>
             Math.abs(
@@ -2901,7 +2949,7 @@ export function createPurchaseEvent({
             amountMinor: transaction.amount,
             confirmsMerchant: true,
           },
-          { amountMinor: chargeSettlementRule },
+          { amountMinor: automatic.rule },
         );
         for (const target of targets)
           if (target !== allocationRecords)
