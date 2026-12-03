@@ -5,7 +5,7 @@ import {
   type ExtractedOrderCandidate,
 } from "@cubby/schemas/purchase-import";
 import { moneyToMinor } from "@cubby/shared";
-import { and, eq, or, inArray } from "drizzle-orm";
+import { and, eq, or, inArray, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test-setup";
@@ -546,7 +546,7 @@ describe("accepted source financial reconciliation", () => {
         order: "valuable",
         limit: 5,
       }),
-    ).toMatchObject({ items: [{ shortcode: accepted.shortcode }] });
+    ).toMatchObject({ items: [] });
     expect(
       await readHistoricalReconciliation(ctx.db, finding!.id, ctx.actor),
     ).toMatchObject({
@@ -1015,7 +1015,20 @@ describe("accepted source financial reconciliation", () => {
     });
     const { keepRecordedOrderReviewPage } =
       await import("./reconciliation-publication");
-    const { scopeDirty } = await import("~/server/db/kernel-schema");
+    const { scopeDirty, scopeState } =
+      await import("~/server/db/kernel-schema");
+    // Older findings can carry a different hash for the same live referents.
+    await database
+      .update(scopeState)
+      .set({
+        gaps: sql`jsonb_set(${scopeState.gaps}, '{0,review,evidenceFingerprint}', to_jsonb(${"f".repeat(64)}::text))`,
+      })
+      .where(
+        and(
+          eq(scopeState.scopeKind, "importReview"),
+          eq(scopeState.scopeKey, `work:import-review:${finding.id}`),
+        ),
+      );
     const before = await database.select().from(scopeDirty);
     await keepRecordedOrderReviewPage(ctx.db);
     await keepRecordedOrderReviewPage(ctx.db);
@@ -1035,7 +1048,7 @@ describe("accepted source financial reconciliation", () => {
         .select()
         .from(runOperation)
         .where(eq(runOperation.kind, "recorded_order_history")),
-    ).toHaveLength(1);
+    ).toMatchObject([{ inputFingerprint: finding.evidenceFingerprint }]);
   });
 
   it("offers one retained-order identity question and remembers the member’s keep answer", async () => {

@@ -46,6 +46,7 @@ import {
   readImportSourceClaimFamily,
   readSourceFamilyOrder,
 } from "~/server/domains/purchase-import/repo/source-claim-family";
+import { firstOrderItemisationSql } from "~/server/domains/purchase-import/repo/work-sources";
 import {
   publishImportReview,
   keepRecordedImportReview,
@@ -188,6 +189,7 @@ async function identityFindings(db: Database, partyId: string) {
     WHERE review.active AND review."ledgerPartyId" = ${partyId}::uuid
       AND review."entityKind" = ${entitySchema.enum.purchase}
       AND review."proposedFix"->>'kind' = 'reconcile_source_order'
+      AND NOT ${firstOrderItemisationSql(sql`target.id`)}
       AND (review."expiresAt" IS NULL OR review."expiresAt" > now() AT TIME ZONE 'UTC')
     ORDER BY review."createdAt", review.id
   `);
@@ -358,6 +360,7 @@ export async function keepRecordedOrderReviewPage(
             !finding ||
             fix?.kind !== "reconcile_source_order" ||
             !fix.observationId ||
+            fix.purchaseId !== finding.entityId ||
             fix.retainedPreparation
           )
             return;
@@ -369,12 +372,21 @@ export async function keepRecordedOrderReviewPage(
                 eq(sourceOrderObservation.id, fix.observationId),
                 eq(sourceOrderObservation.ledgerPartyId, finding.ledgerPartyId),
                 eq(sourceOrderObservation.checksum, fix.source.checksum),
+                eq(sourceOrderObservation.sourceKind, fix.source.kind),
+                eq(
+                  sourceOrderObservation.sourceExternalKey,
+                  fix.source.externalKey,
+                ),
+                eq(sourceOrderObservation.orderKey, fix.orderKey),
               ),
             );
           if (
             !observation ||
-            (await observationFingerprint(observation, finding.entityId)) !==
-              finding.evidenceFingerprint
+            !(await sourceObservationOwnsPurchase(
+              tx,
+              observation,
+              parseEntityId("purchase", finding.entityId),
+            ))
           )
             return;
           const disposition = await recordedOrderDisposition(
@@ -396,6 +408,9 @@ export async function keepRecordedOrderReviewPage(
             tx,
             row.id,
             finding.evidenceFingerprint,
+            undefined,
+            undefined,
+            await observationFingerprint(observation, finding.entityId),
           );
         }),
       );

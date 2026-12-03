@@ -61,13 +61,7 @@ const retainedOrderReviewAvailable = (fix: SQL) => sql`(
   )
 )`;
 
-/** Raw findings stay on their source. Work exposes the owned writer or its missing input. */
-function observationSource(id: keyof typeof workLabel): WorkSource {
-  const sourceOrder = id === "order-source-review";
-  const receiving = id === "import-receiving";
-  const authorityWait = id === "import-review-authority";
-  const proof = retainedOrderReviewAvailable(sql`finding."proposedFix"`);
-  const compatibleIdentity = sql`NOT EXISTS (
+const compatibleIdentity = sql`NOT EXISTS (
     SELECT FROM "SourceOrderObservation" original
     JOIN "Purchase" rival ON rival."vendorId" = original."vendorId"
       AND rival.id <> finding."entityId" AND ${notDeleted("rival")}
@@ -77,9 +71,55 @@ function observationSource(id: keyof typeof workLabel): WorkSource {
       AND original."ledgerPartyId" = finding."ledgerPartyId"
       AND original.checksum = finding."proposedFix"#>>'{source,checksum}'
   )`;
+
+/** A first-order Email awaits itemisation policy even when it prints a rival key. */
+export const firstOrderItemisationSql = (target: SQL) => sql`(
+  (original."emailId" IS NOT NULL OR original."sourceKind" = ${"mail_message"})
+  AND coalesce(original.extraction#>>'{candidate,sourceEvent}', '') NOT IN (${"refunded"}, ${"cancelled"})
+  AND NOT (
+    EXISTS (SELECT FROM jsonb_array_elements(original.extraction#>'{candidate,lines}') item
+      WHERE item->>'lineKind' = ${"other_adjustment"})
+    AND NOT EXISTS (SELECT FROM jsonb_array_elements(original.extraction#>'{candidate,lines}') item
+      WHERE item->>'lineKind' = ${"principal"})
+  )
+  AND NOT EXISTS (SELECT FROM "ImportSourceOrder" accepted WHERE accepted."purchaseId" = ${target})
+  AND NOT EXISTS (
+    SELECT FROM "Expense" line WHERE line."purchaseId" = ${target}
+      AND line."lineBasis" = ${"item_line"} AND ${notDeleted("line")}
+  )
+)`;
+
+const firstOrderPolicyWait = sql`EXISTS (
+  SELECT FROM "SourceOrderObservation" original
+  JOIN "Purchase" p ON p.id = finding."entityId" AND ${notDeleted("p")}
+  WHERE original.id = CASE WHEN pg_input_is_valid(finding."proposedFix"->>'observationId', ${"uuid"})
+    THEN (finding."proposedFix"->>'observationId')::uuid END
+    AND original."ledgerPartyId" = finding."ledgerPartyId"
+    AND original.checksum = finding."proposedFix"#>>'{source,checksum}'
+    AND original."sourceExternalKey" = finding."proposedFix"#>>'{source,externalKey}'
+    AND ${firstOrderItemisationSql(sql`p.id`)}
+)`;
+
+export const recordedPurchaseItemisationWait = (userId: string) => sql`
+  SELECT min(finding."createdAt") AS at,
+    concat('Waiting for a member decision on itemising recorded Purchases from order Emails (', count(*), ' findings)') AS reason
+  FROM ${finding}
+  JOIN "LedgerParty" party ON party.id = finding."ledgerPartyId"
+    AND party."userId" = ${userId} AND ${notDeleted("party")}
+  WHERE ${activeFindingSql("finding")} AND finding."entityKind" = ${entitySchema.enum.purchase}
+    AND finding."proposedFix"->>'kind' = 'reconcile_source_order' AND ${firstOrderPolicyWait}
+  HAVING count(*) > 0
+`;
+
+/** Raw findings stay on their source. Work exposes the owned writer or its missing input. */
+function observationSource(id: keyof typeof workLabel): WorkSource {
+  const sourceOrder = id === "order-source-review";
+  const receiving = id === "import-receiving";
+  const authorityWait = id === "import-review-authority";
+  const proof = retainedOrderReviewAvailable(sql`finding."proposedFix"`);
   const typedOrder = sql`finding."entityKind" = ${entitySchema.enum.purchase} AND finding."proposedFix"->>'kind' = 'reconcile_source_order'`;
   const wait = !sourceOrder;
-  const executor = wait ? workExecutor.enum.external : workExecutor.enum.agent;
+  const executor = wait ? workExecutor.enum.external : workExecutor.enum.human;
   const source: WorkSource = {
     id,
     actions: sourceOrder
@@ -150,10 +190,14 @@ function observationSource(id: keyof typeof workLabel): WorkSource {
                     typedOrder,
                     proof,
                     compatibleIdentity,
+                    sql`NOT ${firstOrderPolicyWait}`,
                     sql`authority.proven`,
                   )
                 : authorityWait
-                  ? and(typedOrder, sql`NOT authority.proven`)
+                  ? and(
+                      typedOrder,
+                      sql`NOT authority.proven AND NOT ${firstOrderPolicyWait}`,
+                    )
                   : id === "import-review-original"
                     ? and(typedOrder, sql`authority.proven AND NOT ${proof}`)
                     : sql`finding."entityKind" = ${entitySchema.enum.purchase} AND finding.kind IN (${"receipt_required"}, ${"missing_line"})

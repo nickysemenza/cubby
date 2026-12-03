@@ -362,6 +362,7 @@ export async function keepRecordedImportReview(
   fingerprint: string,
   actorUserId?: string,
   metadata?: z.infer<ReturnType<typeof z.json>>,
+  canonicalFingerprint = fingerprint,
 ) {
   await lockImportReview(tx, id);
   const gap = await readGap(tx, id);
@@ -376,10 +377,10 @@ export async function keepRecordedImportReview(
         operationId: `recorded-order-history:${id}`,
         kind: "recorded_order_history",
         state: "completed",
-        inputFingerprint: fingerprint,
+        inputFingerprint: canonicalFingerprint,
         result: {
           outcome: "recorded_lines_kept",
-          evidenceFingerprint: fingerprint,
+          evidenceFingerprint: canonicalFingerprint,
         },
       },
       { ifAbsent: true },
@@ -390,7 +391,7 @@ export async function keepRecordedImportReview(
     intent: "history",
     actorUserId: actorUserId ?? null,
     ...(actorUserId === undefined && { authority: "automatic" }),
-    historyFingerprint: fingerprint,
+    historyFingerprint: canonicalFingerprint,
     metadata,
     status: "rejected",
   });

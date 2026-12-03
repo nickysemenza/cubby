@@ -1658,8 +1658,9 @@ A retained observation that disagrees with a Purchase's lines or total keeps
 the recorded ledger when the Purchase has an accepted order or recorded item
 lines and the Email arrived by acceptance. The history receipt names the
 reviewed observation fingerprint. The source stays on its Email and carries
-no new accepted order or payment authority. First-order evidence and Emails
-received after acceptance stay in order review. Competing Purchase keys
+no new accepted order or payment authority. First-order Emails wait together
+in Background Work for the member’s itemisation policy. Emails received after
+acceptance stay in order review. Competing Purchase keys
 present an identity choice in Needs you, remembered for each Email and
 Purchase pair. Refunds, cancellations and adjustments retain their settlement
 owner. Explicit source-order review offers the recorded and
