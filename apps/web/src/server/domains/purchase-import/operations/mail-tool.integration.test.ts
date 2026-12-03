@@ -1361,10 +1361,14 @@ describe("public mail tool", () => {
       ).toMatchObject({ completed: true });
       const linked = await readMail(ctx.db, ref, ctx.actor);
       if (!linked.state) throw new Error("Member-session link state missing");
-      const historyBeforeReopen = await mailOutcomeHistory(
-        ctx.db,
-        source.emailId,
-      );
+      const readLinkHistory = () =>
+        readPurchaseLinkResolutionHistory(ctx.db, source, {
+          kind: "unresolved",
+          category: "identity_ambiguity",
+          question: "purchase_link",
+          reason: "Review the synthetic Purchase link.",
+        });
+      const historyBeforeReopen = await readLinkHistory();
       expect(historyBeforeReopen).toHaveLength(3);
       expect(historyBeforeReopen[0]).toMatchObject({
         judgment: { kind: "linked" },
@@ -1400,14 +1404,7 @@ describe("public mail tool", () => {
         agentActor,
       );
       const reopened = await readMail(ctx.db, ref, ctx.actor);
-      const history = (
-        await readPurchaseLinkResolutionHistory(ctx.db, source, {
-          kind: "unresolved",
-          category: "identity_ambiguity",
-          question: "purchase_link",
-          reason: "Review the synthetic Purchase link.",
-        })
-      ).map((entry) => ({
+      const history = (await readLinkHistory()).map((entry) => ({
         judgment: entry.judgment,
         producer: entry.producer?.kind,
         purpose: entry.purpose,
