@@ -70,6 +70,7 @@ import {
 } from "~/server/domains/financial-transaction/repo/payment-notice";
 import { isTransferPairKind } from "~/server/domains/ledger-transfer/policy/transfer-kind";
 import { paymentAmountKey } from "~/server/domains/purchase-import/policy/payment-keys";
+import { purchaserSender } from "~/server/domains/purchase-import/repo/purchaser-read-indexes";
 import { statementProviderAccountId } from "~/server/domains/transaction-import/policy/source-transaction-record-identity";
 import {
   statementEffectiveMovement,
@@ -960,14 +961,18 @@ export function createBankEvent({
       source.table(ledgerParty, ["kind", "userId", "deletedAt"]),
       source.table(ledgerTransfer, ["deletedAt"]),
       source.table(decision, ["subject", "channel", "kind", "value"]),
-      source.table(vendor, [
-        "name",
-        "aliases",
-        "website",
-        "orderEmailSenders",
-        "orderEmailSenderPolicies",
-        "deletedAt",
-      ]),
+      source.table(
+        vendor,
+        [
+          "name",
+          "aliases",
+          "website",
+          "orderEmailSenders",
+          "orderEmailSenderPolicies",
+          "deletedAt",
+        ],
+        [purchaserSender],
+      ),
       source.table(email, [
         "checksum",
         "sender",

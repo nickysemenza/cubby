@@ -2207,7 +2207,9 @@ function ordinaryVisit(options: ApplyOptions, claims: readonly ClaimedScope[]) {
       claims
         .filter(
           ({ reason }) =>
-            reason?.startsWith("write:") || reason?.startsWith("output:"),
+            reason === "decision" ||
+            reason?.startsWith("write:") ||
+            reason?.startsWith("output:"),
         )
         .map(({ key }) => key),
     ),

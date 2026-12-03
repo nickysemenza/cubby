@@ -9,33 +9,27 @@ import {
   emailPurchaseFact,
 } from "@cubby/schemas/email-relationship-facts";
 import { entitySchema } from "@cubby/schemas/entity";
+import { shortcodeSchema } from "@cubby/schemas/identifiers";
 import { GROUP_ANSWER_FIELD } from "@cubby/schemas/kernel/stage";
 import {
   decisionChannel,
   type KernelGapAction,
 } from "@cubby/schemas/kernel/stage";
 import { sourceActor } from "@cubby/schemas/kernel/stage";
-import { ledgerPartyKind } from "@cubby/schemas/ledger-party-fields";
 import { mailOutcomeSnapshot } from "@cubby/schemas/mail-import-outcome";
 import { runStatusEnded } from "@cubby/schemas/run-work-progress";
 import { mailImportOutcome } from "@cubby/schemas/suggestion";
-import { vendorEmailSenderPolicies } from "@cubby/schemas/vendor-import-fields";
-import { arrayOverlaps, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import { isEqual } from "es-toolkit";
 import { z } from "zod";
 
-import {
-  distinctSenderDomain,
-  senderAddress,
-  vendorWebsiteDomain,
-} from "~/lib/vendor/domains";
+import { distinctSenderDomain, senderAddress } from "~/lib/vendor/domains";
 import { user } from "~/server/db/auth.schema";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
 import {
   columnArrayParam,
   textArrayParam,
 } from "~/server/db/helpers/array-param";
-import { notDeleted } from "~/server/db/helpers/predicates";
 import { canonicalUuids, uuidArrayParam } from "~/server/db/helpers/query";
 import { decision } from "~/server/db/kernel-schema";
 import { recordKey } from "~/server/db/kernel-schema";
@@ -83,6 +77,10 @@ import {
 } from "~/server/domains/purchase-import/repo/order-evidence";
 import { purchaserQuestionActions } from "~/server/domains/purchase-import/repo/purchaser-evidence";
 import {
+  purchaserMembers,
+  purchaserSender,
+} from "~/server/domains/purchase-import/repo/purchaser-read-indexes";
+import {
   purchaserKey,
   standingPurchasers,
 } from "~/server/domains/vendor-account/repo/purchaser-key";
@@ -102,6 +100,7 @@ import {
   type Pure,
   type ScopeReads,
 } from "~/server/kernel/api";
+import { entityShortcodes } from "~/server/kernel/identity-keys";
 import { decisionKey } from "~/server/kernel/keys";
 
 export const emailLinkEventEvidence = defineEvidence({
@@ -154,6 +153,7 @@ const emailLinkGroups = defineReadIndex(decision, {
 });
 
 const linkedEvent = z.object({ eventId: z.string() });
+const purchaseShortcode = shortcodeSchema("purchase");
 const eventLinkDecisions = defineReadIndex(decision, {
   name: "decisionLink.event",
   values: (row) => {
@@ -825,36 +825,6 @@ function publishOrderLinks(
   };
 }
 
-const purchaserMembers = defineReadIndex(ledgerParty, {
-  name: "ledgerParty.purchaserMembers",
-  values: (row) =>
-    row.kind === "member" && row.userId && !row.deletedAt ? ["member"] : [],
-  where: () =>
-    sql`${ledgerParty.kind} = ${ledgerPartyKind.enum.member} AND ${ledgerParty.userId} IS NOT NULL AND ${notDeleted(ledgerParty)}`,
-});
-
-const purchaserSender = defineReadIndex(vendor, {
-  name: "vendor.purchaserSender",
-  values: (row) => {
-    if (row.deletedAt) return [];
-    const domain = vendorWebsiteDomain(row.website);
-    return [
-      ...(row.orderEmailSenders ?? []),
-      ...Object.keys(
-        vendorEmailSenderPolicies.parse(row.orderEmailSenderPolicies ?? {}),
-      ),
-      ...(domain ? [domain] : []),
-    ];
-  },
-  where: (values) => {
-    const names = textArrayParam(values);
-    return sql`${notDeleted(vendor)} AND (
-      ${arrayOverlaps(vendor.orderEmailSenders, [...values])} OR ${vendor.orderEmailSenderPolicies} ?| ${names}
-      OR ${vendor.website} ILIKE ANY(${textArrayParam(values.map((value) => `%${value}%`))})
-    )`;
-  },
-});
-
 async function scopedPurchaserQuestionActions(
   scoped: ScopeReads,
   shortcode: string,
@@ -902,10 +872,23 @@ export const emailState = defineReconciler<Input>({
     source.bindings,
     source.table(
       decision,
-      ["subject", "slot", "field", "kind", "value", "at", "actorKind"],
+      [
+        "subject",
+        "slot",
+        "field",
+        "channel",
+        "kind",
+        "value",
+        "at",
+        "actorKind",
+      ],
       [eventLinkDecisions, emailLinkGroups],
     ),
-    source.table(entityIdentity, ["kind", "deletedAt", "mergedIntoId"]),
+    source.table(
+      entityIdentity,
+      ["kind", "deletedAt", "mergedIntoId", "shortcode"],
+      [entityShortcodes],
+    ),
     source.table(
       ledgerParty,
       ["kind", "userId", "deletedAt", "name", "shortcode"],
@@ -1170,7 +1153,7 @@ export const emailState = defineReconciler<Input>({
           ),
         ]),
     );
-    const linkChoices = await reads.selectEach(
+    const choices = await reads.selectEach(
       decision,
       new Map(
         keys.map((key, index) => [
@@ -1178,8 +1161,42 @@ export const emailState = defineReconciler<Input>({
           [...linkSubjects[index]!].map(decisionKey),
         ]),
       ),
-      sql`${decision.subject}=ANY(${textArrayParam(linkSubjects.flatMap((set) => [...set]))}) AND ${decision.field} LIKE 'link:%'`,
+      sql`${decision.subject}=ANY(${textArrayParam(linkSubjects.flatMap((set) => [...set]))}) AND ${decision.channel} = ${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)}`,
     );
+    await Promise.all(
+      keys.map(async (key, index) => {
+        const scoped = reads.for(key);
+        const tokens = choices
+          .filter((choice) => linkSubjects[index]!.has(choice.subject))
+          .flatMap((choice) => {
+            const value = choice.value;
+            return [
+              ...(typeof value === "string" ? [value] : []),
+              ...(value &&
+              typeof value === "object" &&
+              "purchaseId" in value &&
+              typeof value.purchaseId === "string"
+                ? [value.purchaseId]
+                : []),
+              ...(choice.field?.startsWith("link:")
+                ? [choice.field.split(":")[1]!]
+                : []),
+            ];
+          });
+        const ids = new Set(canonicalUuids(tokens));
+        await Promise.all([
+          scoped.rows(entityIdentity, [...ids]),
+          scoped.lookup(entityIdentity, entityShortcodes, [
+            ...new Set(
+              tokens.filter(
+                (token) => purchaseShortcode.safeParse(token).success,
+              ),
+            ),
+          ]),
+        ]);
+      }),
+    );
+    const linkChoices = choices.filter((row) => row.field?.startsWith("link:"));
     const linkTargets = await Promise.all(
       keys.map((key) => {
         const targets = linkChoices
@@ -1250,36 +1267,77 @@ export const emailState = defineReconciler<Input>({
       UNION SELECT candidate.id FROM "Purchase" candidate
         WHERE candidate."orderId" = ANY(${textArrayParam(named.flatMap((row) => row.orders))})))`,
     );
-    // The search's candidate accounts are unknown before it runs.
-    const suggestions = await reads.prepare(
-      [
-        { table: vendorAccount, columns: ["ledgerPartyId", "deletedAt"] },
-        entityIdentity,
-      ],
-      async (database) => {
-        const result = await repositoryQueries(database).execute<{
-          emailId: string;
-          purchaseId: string;
-          eventId: string;
-        }>(sql`
+    // Account ownership may hide a candidate. Fence those accounts even
+    // when they cannot currently be shown to this Email.
+    const candidates = await reads.prepare([], async (database) => {
+      const result = await repositoryQueries(database).execute<{
+        emailId: string;
+        purchaseId: string;
+        eventId: string;
+        accountId: string | null;
+      }>(sql`
         WITH link_decisions AS MATERIALIZED ${emailLinkDecisionsForEmailsSql(uuidArrayParam(keys))}
-        SELECT "Email".id AS "emailId", matched."purchaseId", matched."eventId"
-        FROM "Email" CROSS JOIN LATERAL (${emailSuggestedEvidenceSql("respect", undefined, sql`link_decisions`)}) matched
-        WHERE "Email".id=ANY(${textArrayParam(keys)}::uuid[])`);
-        const exact = await readExactOrderLinkCandidates(database, {
-          emailIds: keys,
-        });
-        return result.rows.map((row) => ({
-          ...row,
+        SELECT "Email".id AS "emailId", matched."purchaseId", matched."eventId",
+          candidate."vendorAccountId" AS "accountId"
+        FROM "Email" CROSS JOIN LATERAL (${emailSuggestedEvidenceSql("ignore", undefined, sql`link_decisions`)}) matched
+        JOIN "Purchase" candidate ON candidate.id=matched."purchaseId"
+        WHERE "Email".id=ANY(${uuidArrayParam(keys)})`);
+      return result.rows;
+    });
+    const candidateAccounts = await Promise.all(
+      keys.map((key, index) => {
+        const { orders, ids } = named[index]!;
+        const idSet = new Set(ids);
+        const orderSet = new Set(orders);
+        return reads
+          .for(key)
+          .rows(
+            vendorAccount,
+            canonicalUuids([
+              ...candidates.flatMap((candidate) =>
+                candidate.emailId === key && candidate.accountId
+                  ? [candidate.accountId]
+                  : [],
+              ),
+              ...fenced.flatMap((row) =>
+                row.vendorAccountId &&
+                (idSet.has(row.id) ||
+                  (row.orderId && orderSet.has(row.orderId)))
+                  ? [row.vendorAccountId]
+                  : [],
+              ),
+            ]),
+          );
+      }),
+    );
+    const exact = await reads.prepare([], (db) =>
+      readExactOrderLinkCandidates(db, { emailIds: keys }),
+    );
+    const accountsByEmail = new Map(
+      keys.map((key, index) => [key, candidateAccounts[index]!]),
+    );
+    const suggestions = candidates.flatMap(({ accountId, ...candidate }) => {
+      const account =
+        accountId && accountsByEmail.get(candidate.emailId)?.get(accountId);
+      if (
+        account &&
+        !account.deletedAt &&
+        account.ledgerPartyId &&
+        account.ledgerPartyId !== rows.get(candidate.emailId)?.ledgerPartyId
+      )
+        return [];
+      return [
+        {
+          ...candidate,
           automatic: exact.some(
             (match) =>
-              match.emailId === row.emailId &&
-              match.purchaseId === row.purchaseId &&
-              match.eventId === row.eventId,
+              match.emailId === candidate.emailId &&
+              match.purchaseId === candidate.purchaseId &&
+              match.eventId === candidate.eventId,
           ),
-        }));
-      },
-    );
+        },
+      ];
+    });
     // Purchases a subject's assignment decisions name, by shortcode or id.
     const references = await reads.prepare([], (database) =>
       repositoryQueries(database).execute<{ subject: string; id: string }>(sql`
