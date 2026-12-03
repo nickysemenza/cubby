@@ -18,8 +18,8 @@ it("refreshes dirty catalog work with stored answers and keeps exact and accepte
       INSERT INTO "Vendor" (id, shortcode, name) VALUES ('${vendorId}', 'VEN-TEST7', 'Synthetic vendor');
       INSERT INTO "Product" (id, shortcode, name, "brandId")
       VALUES ('${productId}', 'PRD-TEST7', 'Synthetic tool', '${vendorId}');
-      INSERT INTO "ScopeState" ("scopeKind", "scopeKey", version, rules, stage, "reconciliationBasis")
-      VALUES ('fields','product:${productId}',6,'synthetic','done','{"facts":[],"answers":[],"revisions":[]}');
+      INSERT INTO "ScopeState" ("scopeKind", "scopeKey", version, rules, stage, "reconciliationBasis", "reconciledAt")
+      VALUES ('fields','product:${productId}',6,'synthetic','done','{"facts":[],"answers":[],"revisions":[]}', now());
       INSERT INTO "ScopeDep" ("scopeKind","scopeKey",key) VALUES
         ('fields','product:${productId}','column:Vendor:name'),
         ('fields','product:${productId}','row:Product:${productId}'),
@@ -30,10 +30,14 @@ it("refreshes dirty catalog work with stored answers and keeps exact and accepte
         ('emailState','synthetic','money','write:Email'),
         ('fields','product:unaccepted','catalog','write:Product');
       INSERT INTO "Ask" ("inputHash", feature, producer, "promptVersion", input)
-      VALUES ('synthetic-catalog-stale', 'field-suggestion', 'model', 'synthetic', '{}');
+      VALUES ('synthetic-catalog-stale', 'field-suggestion', 'model', 'synthetic', '{}'),
+        ('synthetic-catalog-shared', 'field-suggestion', 'model', 'synthetic', '{}');
       INSERT INTO "AskScope" ("askId", "scopeKind", "scopeKey")
       SELECT id, 'fields', 'product:${productId}'
-      FROM "Ask" WHERE "inputHash" = 'synthetic-catalog-stale';
+      FROM "Ask";
+      INSERT INTO "AskScope" ("askId", "scopeKind", "scopeKey")
+      SELECT id, 'fields', 'product:unaccepted'
+      FROM "Ask" WHERE "inputHash" = 'synthetic-catalog-shared';
     `);
     const states = () =>
       client.query('SELECT * FROM "ScopeState"').then(({ rows }) => rows);
@@ -57,10 +61,10 @@ it("refreshes dirty catalog work with stored answers and keeps exact and accepte
       (
         await client.query(
           `SELECT "cancelledAt" IS NOT NULL AS cancelled FROM "Ask"
-        WHERE "inputHash" = 'synthetic-catalog-stale'`,
+        WHERE "inputHash" LIKE 'synthetic-catalog-%' ORDER BY "inputHash"`,
         )
       ).rows,
-    ).toEqual([{ cancelled: true }]);
+    ).toEqual([{ cancelled: false }, { cancelled: true }]);
     expect(
       (await client.query('SELECT key FROM "ScopeDep" ORDER BY 1')).rows,
     ).toEqual([

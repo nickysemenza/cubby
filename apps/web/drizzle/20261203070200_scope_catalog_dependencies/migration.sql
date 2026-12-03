@@ -7,7 +7,8 @@ WITH converted AS (
   SET reason = 'stored-answer-follow-up', seq = q.seq + 1
   FROM "ScopeState" s
   WHERE (s."scopeKind", s."scopeKey") = (q."scopeKind", q."scopeKey")
-    AND q."scopeKind" = 'fields' AND s."reconciliationBasis" ? 'facts'
+    AND q."scopeKind" = 'fields' AND s."reconciledAt" IS NOT NULL
+    AND s."reconciliationBasis" ? 'facts'
     AND q.reason <> 'stored-answer-follow-up'
   RETURNING q."scopeKind", q."scopeKey"
 ), unlinked AS (

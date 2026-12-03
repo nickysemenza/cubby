@@ -32,6 +32,7 @@ import {
   project,
   vendor,
 } from "~/server/db/schema";
+import { bookingVendors } from "~/server/domains/financial-transaction/repo/purchase-event-records";
 import { kernelCtx } from "~/server/domains/run/service/suggestion-sweep.fixtures";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import {
@@ -51,6 +52,7 @@ import {
   decide,
   defineAsk,
   defineModule,
+  defineReconciler,
   emitWrites,
   reconcileNow,
   startPass,
@@ -964,13 +966,38 @@ describe("fields scope", () => {
       createRepoEntity(ctx, "vendor", { name: "Synthetic Lantern Foundry" }),
     );
     expect(created.filter((key) => key.startsWith("product:"))).toEqual([]);
+    const booking = defineReconciler<string>({
+      scope: "fixture.bookingVendor",
+      lane: "money",
+      version: 1,
+      reads: [],
+      writes: [bookingVendors],
+      load: async (_reads, keys) => new Map(keys.map((key) => [key, key])),
+      reconcile(_key, c) {
+        c.record(bookingVendors, "synthetic-alias-stand", {
+          name: "Synthetic Alias Stand",
+          aliases: ["GossamerZebu"],
+        });
+        return c.done();
+      },
+    });
+    const bookingKernel = createKernel([
+      fieldsKernelModule,
+      embeddingKernelModule,
+      defineModule({ name: "bookingVendor", reconcilers: [booking] }),
+    ]);
     const withAliases = await dirtiedBy(() =>
-      createRepoEntity(ctx, "vendor", {
-        name: "Synthetic Alias Stand",
-        aliases: ["GossamerZebu"],
-      }),
+      bookingKernel.reconcileNow(ctx.db, [
+        { kind: booking.scope, key: "synthetic-booking" },
+      ]),
     );
     expect(withAliases.filter((key) => key.startsWith("product:"))).toEqual([]);
+    expect(
+      await q
+        .select({ aliases: vendor.aliases })
+        .from(vendor)
+        .where(eq(vendor.name, "Synthetic Alias Stand")),
+    ).toEqual([{ aliases: ["GossamerZebu"] }]);
     const selectedNoted = await dirtiedBy(() =>
       executeEntity(kernelCtx(ctx), {
         action: "update",
