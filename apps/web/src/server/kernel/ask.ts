@@ -1845,7 +1845,7 @@ export async function expireAsks(
     SELECT coalesce((SELECT jsonb_agg(to_jsonb(lapsed)) FROM (
       SELECT id, "inputHash", feature, "promptVersion" FROM "Ask"
       WHERE state = ${ASK.sent} AND "claimDeadline" <= now() AND "cancelledAt" IS NULL
-        AND NOT ${terminalAskRecovery(sql`"Ask"`, recovery)}
+        AND NOT (${terminalAskRecovery(sql`"Ask"`, recovery)})
     ) lapsed), '[]'::jsonb) AS lapsed,
     coalesce((SELECT jsonb_agg(to_jsonb(terminal) ORDER BY terminal.id) FROM (
       SELECT a.id, a."inputHash", a.feature, a.state, a."promptVersion", a."lastError", a."claimToken" AS token
