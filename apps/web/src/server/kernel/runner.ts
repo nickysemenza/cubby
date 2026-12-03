@@ -1,5 +1,3 @@
-import { AsyncLocalStorage } from "node:async_hooks";
-
 import { auditEntitySchema } from "@cubby/schemas/audit";
 import { type ActorContext, systemActor } from "@cubby/schemas/context";
 /**
@@ -44,7 +42,12 @@ import {
   stopUnregisteredWork,
   type ClaimedScope,
 } from "./claim";
-import { inExplicitDrain, withWorkContext } from "./context";
+import {
+  inExplicitDrain,
+  kernelSliceDeadline,
+  kernelSliceExpired,
+  withWorkContext,
+} from "./context";
 import { decide } from "./decide";
 import { householdWrite } from "./gate";
 
@@ -56,10 +59,6 @@ import type { KernelRegistry } from "./registry";
 import { wakeAfterCommit, wakeAtDeadline, wakeClaimRecovery } from "./wake";
 
 export const KERNEL_SLICE_MS = 20_000;
-const sliceDeadline = new AsyncLocalStorage<number>();
-
-export const kernelSliceExpired = () =>
-  Date.now() >= (sliceDeadline.getStore() ?? Infinity);
 const SCOPE_BATCH = 64;
 const ASK_BATCH = 4;
 const RETRY_QUOTE_STATEMENT_MS = 1_500;
@@ -218,12 +217,12 @@ export async function runKernel(
   registry: KernelRegistry,
   options: { budgetMs: number },
 ): Promise<KernelRun> {
-  const enclosing = sliceDeadline.getStore();
+  const enclosing = kernelSliceDeadline.getStore();
   const deadline = Math.min(
     Date.now() + options.budgetMs,
     enclosing ?? Infinity,
   );
-  return sliceDeadline.run(deadline, () =>
+  return kernelSliceDeadline.run(deadline, () =>
     withAskRetryPrices(() =>
       collectAskRetryPublications((pending) =>
         withWorkContext(async () => {

@@ -4690,10 +4690,12 @@ describe("evidence-facts kernel", () => {
       await withExplicitDrain(async () => {
         await kernel.run(ctx.db, RUN);
         expect(ranPass).toHaveBeenCalledExactlyOnceWith(true);
+        expect(restore).toHaveBeenCalledTimes(1);
         clock.mockRestore();
         expect(
           (await drainWorkState(ctx.db, kernel.registry)).runnable,
         ).toBeGreaterThan(0);
+        await kernel.run(ctx.db, RUN);
         await kernel.run(ctx.db, RUN);
       });
     } finally {

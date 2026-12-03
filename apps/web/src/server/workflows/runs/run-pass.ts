@@ -55,6 +55,7 @@ import {
   type Claim,
   type PassResult,
 } from "~/server/kernel/api";
+import { kernelSliceExpired } from "~/server/kernel/context";
 import { classifyWorkFailure, type WorkFailure } from "~/server/kernel/failure";
 import { PASS_TRANSIENT_FAILURES_PER_ATTEMPT } from "~/server/kernel/pass-timing";
 import { WorkSupersededError } from "~/server/kernel/work-errors";
@@ -422,7 +423,6 @@ export const runExecutePass = definePass({
       "coordinator" in raw &&
       raw.coordinator === true
     ) {
-      const { kernelSliceExpired } = await import("~/server/kernel/runner");
       if (kernelSliceExpired() && !claim.startAfterSlice)
         return { cursor: raw, done: false };
       return runCoordinatorPage(db, raw, claim);

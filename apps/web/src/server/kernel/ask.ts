@@ -98,7 +98,7 @@ import {
   settleFailure,
   type ClaimedAsk,
 } from "./claim";
-import { routineGate, touchDrainWork } from "./context";
+import { kernelSliceExpired, routineGate, touchDrainWork } from "./context";
 import type {
   AskKind,
   IncludedAskRoute,
@@ -1674,20 +1674,30 @@ async function recoverTerminalAsks(
   if (!rows.length) return false;
   const recovery = askRecoveryPolicies(registry.asks.values());
 
-  const cache = await mapConcurrently(rows.slice(0, 64), 4, async (row) => {
-    try {
-      return { row, claim: await askResponseClaims.claim(row.inputHash) };
-    } catch {
-      // Preserve the question if cache recovery was unavailable.
-      return { row, claim: { kind: "busy" as const } };
-    }
-  });
   let settled = false;
   let cacheWake = Infinity;
-  try {
-    // Cache lookup fan-out is separate from publication under the gate.
-    for (let offset = 0; offset < cache.length; offset += 8) {
-      const batch = cache.slice(offset, offset + 8);
+  let checked = 0;
+  const limit = Math.min(rows.length, 64);
+  while (checked < limit && !kernelSliceExpired()) {
+    // Finish publishing each bounded group of cache reads before taking more.
+    const batch = (
+      await mapConcurrently(
+        rows.slice(checked, Math.min(checked + 8, limit)),
+        4,
+        async (row) => {
+          if (kernelSliceExpired()) return null;
+          try {
+            return { row, claim: await askResponseClaims.claim(row.inputHash) };
+          } catch {
+            // Preserve the question if cache recovery was unavailable.
+            return { row, claim: { kind: "busy" as const } };
+          }
+        },
+      )
+    ).filter((entry) => entry !== null);
+    if (!batch.length) break;
+    checked += batch.length;
+    try {
       const published = await repositoryTransactionDatabase(db, async (tx) => {
         const out = repositoryQueries(tx);
         await enterWriteTransaction(out, {
@@ -1843,21 +1853,22 @@ async function recoverTerminalAsks(
         return locked.length > 0;
       });
       settled ||= published;
+    } finally {
+      await mapConcurrently(batch, 4, async ({ row, claim }) => {
+        if (claim.kind === "claimed")
+          await askResponseClaims
+            .release(row.inputHash, claim.token)
+            .catch((error: unknown) =>
+              log.error("Ask recovery cache release deferred to lease expiry", {
+                error: rawError(error),
+              }),
+            );
+      });
     }
-  } finally {
-    await mapConcurrently(cache, 4, async ({ row, claim }) => {
-      if (claim.kind === "claimed")
-        await askResponseClaims
-          .release(row.inputHash, claim.token)
-          .catch((error: unknown) =>
-            log.error("Ask recovery cache release deferred to lease expiry", {
-              error: rawError(error),
-            }),
-          );
-    });
   }
-  const remaining = rows[64];
-  if (settled && remaining) touchDrainWork("ask", "", remaining.id);
+  const remaining = rows[checked];
+  if (remaining && (settled || kernelSliceExpired()))
+    touchDrainWork("ask", "", remaining.id);
   if (Number.isFinite(cacheWake))
     await wakeAtDeadline(
       db,
@@ -1982,6 +1993,7 @@ export async function expireAsks(
       SELECT id, "inputHash", feature, "promptVersion", hosted, "claimToken" AS token, "waitCause", "lastError" FROM "Ask"
       WHERE state = ${ASK.sent} AND "claimDeadline" <= now() AND "cancelledAt" IS NULL
         AND NOT (${terminalAskRecovery(sql`"Ask"`, recovery)})
+      ORDER BY "claimDeadline", id LIMIT 64
     ) lapsed), '[]'::jsonb) AS lapsed,
     coalesce((SELECT jsonb_agg(to_jsonb(terminal) ORDER BY terminal.id) FROM (
       SELECT a.id, a."inputHash", a.feature, a.state, a."promptVersion", a."lastError", a."claimToken" AS token
@@ -2009,7 +2021,13 @@ export async function expireAsks(
     );
     return false;
   });
+  const inspected: NonNullable<typeof work>["lapsed"] = [];
   for (const row of work?.lapsed ?? []) {
+    if (kernelSliceExpired()) {
+      touchDrainWork("ask", "", row.id);
+      break;
+    }
+    inspected.push(row);
     const kind = registry.asks.get(row.feature);
     if (!kind || kind.executeClaim || settledWithoutAnswer(row.lastError))
       continue;
@@ -2048,17 +2066,21 @@ export async function expireAsks(
     }
   }
   const expired =
-    work?.lapsed.length || work?.expiredPinned
+    inspected.length || work?.expiredPinned
       ? await repositoryTransactionDatabase(db, async (tx) => {
           await enterHouseholdGate(tx, "background");
           return settleUncertainSends(
             tx,
             registry,
-            sql`NOT (${terminalAskRecovery(sql`a`, recovery)}) AND (a.state = ${ASK.sent} AND a."claimDeadline" <= now() OR (${expiredPinned}))`,
+            sql`NOT (${terminalAskRecovery(sql`a`, recovery)}) AND (
+              (a.id = ANY(${uuidArrayParam(inspected.map(({ id }) => id))})
+                AND a.state = ${ASK.sent} AND a."claimDeadline" <= now())
+              OR (${expiredPinned})
+            )`,
             LAPSED_SEND_ERROR,
           );
         }).catch(async (error: UnparsedError) => {
-          const hosted = work.lapsed.filter((row) => row.hosted);
+          const hosted = inspected.filter((row) => row.hosted);
           if (!hosted.length || !isHouseholdGateRefusal(error)) throw error;
           await mapConcurrently(hosted, 4, async (row) => {
             await deferAnswerRecovery(
