@@ -57,13 +57,11 @@ import {
 } from "~/server/db/schema";
 import { publishEmailLinkDecision } from "~/server/domains/email/repo/email-link-write";
 import {
+  assertMemberDistinctForImport,
   decideEmailPurchase,
   purchaseLinkQuestionActions,
 } from "~/server/domains/email/repo/email-purchase-decision";
-import {
-  assertMemberDistinctForImport,
-  mailOutcomeHistory,
-} from "~/server/domains/email/repo/purchase-link-choice";
+import { mailOutcomeHistory } from "~/server/domains/email/repo/import-outcome";
 import { readEmailImportHold } from "~/server/domains/email/service/import-hold";
 import { seedBankTransaction } from "~/server/domains/financial-transaction/repo/bank.fixtures";
 import {

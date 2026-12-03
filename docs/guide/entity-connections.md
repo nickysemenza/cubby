@@ -1,7 +1,7 @@
 # Entity connections
 
-The graph and related-records tables share declared relationships. Connections
-shows their evidence paths and scoped Suggestions.
+The graph and related-records tables show declared relationships, evidence
+paths, and scoped Suggestions.
 
 ## Email and Purchase links
 
@@ -13,8 +13,10 @@ owns automatic charge pairing by payment chronology.
 
 Use **Review and import** on the Email or **Emails** on the Purchase to inspect
 the evidence and choose a link or dismissal. Work offers executable choices
-for identity ambiguities. Applying a choice rechecks the event, original,
-current evidence and actor authority. A dismissal suppresses the scope it names.
+for identity ambiguities. Those choices and mail import use the same Email
+decision rules. Applying a choice rechecks the event, original, current evidence
+and actor authority. A dismissal or distinct answer applies to the target it
+names.
 
 ### Standing answers
 
