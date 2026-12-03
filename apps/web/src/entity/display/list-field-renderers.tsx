@@ -93,7 +93,6 @@ const recipeSourceRenderer: ListRenderer<"recipe"> = (helper) =>
           header: "Source",
           meta: {
             className: "w-44",
-            mobile: { slot: "meta", priority: 30 },
           },
           cell: (info) => {
             const source = fieldValueOf(info.row.original.fields.source);
@@ -146,7 +145,6 @@ export const createDataQualityColumn = <TRow extends object>(
           (missingOf(right.original) ?? 0) - (missingOf(left.original) ?? 0),
         meta: attachCubbyColumnMeta<TRow>({
           className: "w-20",
-          mobile: { slot: "meta", priority: 0, showWhenEmpty: true },
         }),
         cell: (info) => {
           const quality = qualityOf(info.row.original);
@@ -203,7 +201,7 @@ const categorySummaryRenderer = <TRow extends object>(
           id: "spendingCategorySummary",
           header: "Expense categories",
           enableSorting: false,
-          meta: { className: "w-40", mobile: { slot: "meta", priority: 35 } },
+          meta: { className: "w-40" },
           cell: (info) => {
             const summary = readRecordField(
               info.row.original,

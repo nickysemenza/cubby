@@ -19,7 +19,6 @@ const aiCost: ListRenderer<"run"> = (helper) =>
         enableSorting: false,
         meta: attachCubbyColumnMeta<RunRow>({
           className: "w-28",
-          mobile: { slot: "meta", priority: 50 },
         }),
         cell: ({ getValue }) => (
           <span className="tabular-nums">{getValue()}</span>

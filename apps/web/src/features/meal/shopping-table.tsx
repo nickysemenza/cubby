@@ -135,9 +135,7 @@ export function ShoppingTable({
             id: "check",
             header: "Checked",
             size: 60,
-            meta: attachCubbyColumnMeta<ShoppingRow>({
-              mobile: { slot: "trailing", interactive: true, priority: 0 },
-            }),
+            meta: attachCubbyColumnMeta<ShoppingRow>({}),
             cell: ({ row: { original: row } }) =>
               row.item.membership === "buy" ? (
                 <Checkbox
@@ -153,9 +151,7 @@ export function ShoppingTable({
             id: "ingredient",
             header: "Ingredient",
             size: 320,
-            meta: attachCubbyColumnMeta<ShoppingRow>({
-              mobile: { slot: "title", priority: 0 },
-            }),
+            meta: attachCubbyColumnMeta<ShoppingRow>({}),
             cell: ({ row: { original: row } }) => (
               <span className="inline-flex items-center gap-1.5">
                 <button
@@ -204,7 +200,6 @@ export function ShoppingTable({
               header: "Status",
               size: 160,
               meta: attachCubbyColumnMeta<ShoppingRow>({
-                mobile: { slot: "subtitle", priority: 0 },
                 filterConfig: { placeholder: "Filter status" },
               }),
               cell: ({ row: { original: row }, getValue }) => (
@@ -220,7 +215,6 @@ export function ShoppingTable({
             size: 110,
             meta: attachCubbyColumnMeta<ShoppingRow>({
               numeric: true,
-              mobile: { slot: "meta", priority: 0, showWhenEmpty: true },
             }),
             cell: ({ row }) => needText(row.original),
           }),
@@ -232,7 +226,6 @@ export function ShoppingTable({
             size: 110,
             meta: attachCubbyColumnMeta<ShoppingRow>({
               numeric: true,
-              mobile: { slot: "meta", priority: 1, showWhenEmpty: true },
             }),
             cell: ({ row }) => haveText(row.original),
           }),
@@ -244,7 +237,6 @@ export function ShoppingTable({
             size: 110,
             meta: attachCubbyColumnMeta<ShoppingRow>({
               numeric: true,
-              mobile: { slot: "meta", priority: 2, showWhenEmpty: true },
             }),
             cell: ({ row: { original: row } }) => (
               <span className={shortClass(row)}>{shortText(row)}</span>

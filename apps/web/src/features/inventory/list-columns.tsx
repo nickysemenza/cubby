@@ -45,7 +45,6 @@ import {
 import {
   attachCubbyColumnMeta,
   type FilterConfig,
-  type MobileColumnMeta,
   type ColumnExplanation,
 } from "~/ui/data-table/table-meta";
 import { Stack } from "~/ui/layout/stack";
@@ -144,7 +143,6 @@ export const inventoryListOverride = defineListOverride<
                   row.fields.amount.current.controls.kind === "editable",
                 header: "Qty",
                 className: "w-36",
-                mobile: { slot: "trailing", priority: 10 },
                 onSave: async (newAmount, row) => {
                   await updateMutation.mutateAsync({
                     id: row.id,
@@ -188,7 +186,6 @@ export const inventoryListOverride = defineListOverride<
                   "reference",
                 ),
                 className: "min-w-0 w-64",
-                mobile: { slot: "meta", priority: 50 },
                 filterConfig: { placeholder: "Filter product..." },
               },
               cell: (info) => {
@@ -216,7 +213,6 @@ export const inventoryListOverride = defineListOverride<
               {
                 columnGroup: "Stock",
                 className: "min-w-0 w-40 max-w-56",
-                mobile: { slot: "subtitle", priority: 20 },
                 filterConfig: { placeholder: "Filter location..." },
                 provenance: relationshipFieldProvenance(
                   queryClient,
@@ -252,7 +248,6 @@ export const inventoryListOverride = defineListOverride<
                     "product",
                   ),
                   className: "min-w-0 w-40 truncate",
-                  mobile: { slot: "meta", priority: 70 },
                   filterConfig: { placeholder: "Filter by brandName..." },
                 },
                 cell: (info) => info.getValue() || <NoneValue />,
@@ -273,7 +268,6 @@ export const inventoryListOverride = defineListOverride<
                   "product",
                 ),
                 className: "w-32",
-                mobile: { slot: "meta", priority: 75 },
                 filterConfig: {
                   placeholder: "Filter by category...",
                   filterType: "multiselect",
@@ -338,7 +332,6 @@ export function createInventoryEntriesColumn<
     className?: string;
     enableSorting?: boolean;
     layout?: "stacked" | "inline";
-    mobile?: MobileColumnMeta;
     filterConfig?: FilterConfig;
     provenance?: EntityFieldProvenance;
     context?: (row: T) => string | null | undefined;
@@ -381,7 +374,6 @@ export function createInventoryEntriesColumn<
     meta: attachCubbyColumnMeta<T>({
       columnGroup: options?.columnGroup,
       className: options?.className ?? "min-w-0 w-40 max-w-56",
-      mobile: options?.mobile,
       filterConfig: options?.filterConfig,
       provenance: options?.provenance,
       explanation: options?.explanation,

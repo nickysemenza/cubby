@@ -97,7 +97,6 @@ const columns = createCubbyColumnCollection<EntityRecord>((add) => {
       meta: attachCubbyColumnMeta<EntityRecord>({
         entityColumnRole: "image",
         className: "h-px w-16 overflow-hidden px-0 py-0",
-        mobile: { slot: "image", priority: -10 },
       }),
       cell: ({ row }) => (
         <ImageThumbnail
@@ -115,7 +114,6 @@ const columns = createCubbyColumnCollection<EntityRecord>((add) => {
       meta: attachCubbyColumnMeta<EntityRecord>({
         entityColumnRole: "identity",
         className: "w-64",
-        mobile: { slot: "title" },
       }),
       cell: ({ row }) =>
         isBrowserRoutedEntity(row.original.kind) ? (
@@ -139,7 +137,6 @@ const columns = createCubbyColumnCollection<EntityRecord>((add) => {
       header: "Type",
       meta: attachCubbyColumnMeta<EntityRecord>({
         className: "w-32",
-        mobile: { slot: "subtitle" },
       }),
       cell: (info) => (
         <EnumPill icon={<EntityIcon entity={info.getValue()} />}>
@@ -156,7 +153,6 @@ const columns = createCubbyColumnCollection<EntityRecord>((add) => {
         className: "w-32",
         mono: true,
         code: true,
-        mobile: { slot: "meta" },
       }),
     }),
   );
@@ -168,7 +164,6 @@ const columns = createCubbyColumnCollection<EntityRecord>((add) => {
       meta: attachCubbyColumnMeta<EntityRecord>({
         className: "w-20",
         numeric: true,
-        mobile: { slot: "meta" },
         explanation: {
           resolve: (row) => ({
             entity: row.kind,
@@ -202,7 +197,6 @@ const columns = createCubbyColumnCollection<EntityRecord>((add) => {
         header,
         meta: attachCubbyColumnMeta<EntityRecord>({
           widthKind: "activity",
-          mobile: { slot: "meta" },
         }),
         cell: (info) =>
           renderScalarValue({ kind: "timestamp", raw: info.getValue() }),

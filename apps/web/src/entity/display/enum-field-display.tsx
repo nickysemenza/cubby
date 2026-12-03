@@ -11,7 +11,12 @@ import {
   type FieldSuggestionSource,
 } from "~/entity/suggestions/field-suggestion";
 import { suggestTargetsFor } from "~/entity/suggestions/suggestion-targets";
-import type { ScalarDisplayValue } from "~/ui/values/scalar-value";
+import type { PickerOption } from "~/entity/table/editable-cell";
+import { NoneValue } from "~/ui/text/none-value";
+import {
+  renderScalarValue,
+  type ScalarDisplayValue,
+} from "~/ui/values/scalar-value";
 
 import {
   presentEntitySelectOptions,
@@ -85,14 +90,40 @@ export function enumDisplayValue(
   field: EnumField,
   raw: string,
 ): Extract<ScalarDisplayValue, { kind: "enum" }> {
-  const option = enumFieldOption(queryClient, entity, field, raw);
+  return enumOptionValue(raw, enumFieldOption(queryClient, entity, field, raw));
+}
+
+export function renderOptionCell(
+  raw: string | null | undefined,
+  options: readonly PickerOption[],
+) {
+  return raw ? (
+    renderScalarValue(
+      enumOptionValue(
+        raw,
+        options.find((option) => option.value === raw),
+      ),
+      "list",
+    )
+  ) : (
+    <NoneValue />
+  );
+}
+
+function enumOptionValue(
+  raw: string,
+  option: PickerOption | undefined,
+): Extract<ScalarDisplayValue, { kind: "enum" }> {
   return {
     kind: "enum",
     raw,
     label: option?.label ?? raw,
     color: option?.color ?? UNKNOWN_ENUM_COLOR,
     icon: option?.icon,
-    role: option?.role,
+    role:
+      option?.role === "category" || option?.role === "status"
+        ? option.role
+        : undefined,
     stage: option?.stage,
     glyph: option?.glyph,
     description: option?.description,

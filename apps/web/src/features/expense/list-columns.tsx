@@ -156,7 +156,6 @@ export const expenseListOverride = defineListOverride<
               {
                 id: "purchaseId",
                 asPurchase: true,
-                mobile: { slot: "meta", priority: 70, interactive: true },
               },
             ),
           );
@@ -170,7 +169,6 @@ export const expenseListOverride = defineListOverride<
                   data: { orderId },
                 });
               },
-              { mobile: { slot: "meta", priority: 80 } },
             ),
           );
         }),

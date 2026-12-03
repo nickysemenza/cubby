@@ -24,7 +24,7 @@ import { TableCell, TableRow } from "~/ui/primitives/table";
 import { DenseCellContext } from "~/ui/values/stacked-value";
 
 import { CellFrame } from "../../ui/data-table/cell-frame";
-import { columnOffsetValue } from "../../ui/data-table/column-layout";
+import { pinnedColumnPosition } from "../../ui/data-table/column-layout";
 import { DebugDialog } from "../../ui/data-table/debug-dialog";
 import { rowLineClasses, RowLinesContext } from "../../ui/data-table/density";
 import {
@@ -72,29 +72,6 @@ function relationWorkbenchContent(
       summary={rendered}
     />
   );
-}
-
-function cellPresentation<TItem extends RowData>(
-  cell: ReturnType<Row<TItem>["getVisibleCells"]>[number],
-) {
-  const pinned = cell.column.getIsPinned();
-  const columns =
-    pinned === "start"
-      ? cell.getContext().table.getStartVisibleLeafColumns()
-      : pinned === "end"
-        ? cell.getContext().table.getEndVisibleLeafColumns()
-        : [];
-  const index = columns.findIndex((column) => column.id === cell.column.id);
-  const boundary =
-    pinned === "start" && index === columns.length - 1
-      ? "table-pinned-boundary-start"
-      : pinned === "end" && index === 0
-        ? "table-pinned-boundary-end"
-        : undefined;
-  const offset = pinned
-    ? columnOffsetValue(columns, cell.column.id, pinned)
-    : undefined;
-  return { pinned, boundary, offset };
 }
 
 function explainedCellContent<TItem extends RowData>(
@@ -156,14 +133,11 @@ function DesktopDataCell<TItem extends RowData>({
   cell: ReturnType<Row<TItem>["getVisibleCells"]>[number];
   cellClassName: string;
 }) {
-  const { pinned, boundary, offset } = cellPresentation(cell);
+  const { pinned, boundary, inset } = pinnedColumnPosition(
+    cell.getContext().table,
+    cell.column,
+  );
   const queryClient = useQueryClient();
-  const inset =
-    pinned === "start"
-      ? { insetInlineStart: offset }
-      : pinned === "end"
-        ? { insetInlineEnd: offset }
-        : {};
   const rendered = flexRender(cell.column.columnDef.cell, cell.getContext());
   const content = relationWorkbenchContent(
     cell.row.original,

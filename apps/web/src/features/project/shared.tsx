@@ -25,7 +25,6 @@ import {
   type CubbyColumnHelper as ColumnHelper,
   type CubbyFilterFn as FilterFn,
 } from "~/ui/data-table/table-features";
-import { type MobileColumnMeta } from "~/ui/data-table/table-meta";
 import { attachCubbyColumnMeta } from "~/ui/data-table/table-meta";
 import { badgeVariantColor } from "~/ui/reui/badge";
 import { NoneValue } from "~/ui/text/none-value";
@@ -62,7 +61,6 @@ export function expenseVendorColumn(
   save: (vendor: string | null, expense: ExpenseOut) => Promise<void>,
   opts?: {
     id?: string;
-    mobile?: MobileColumnMeta;
     vendorOptions?: PickerOption[];
     /** Render the charge identity/link while retaining vendor editing/filtering. */
     asPurchase?: boolean;
@@ -79,7 +77,6 @@ export function expenseVendorColumn(
       filterFn: vendorIdFilterFn,
       meta: attachCubbyColumnMeta({
         className: opts?.asPurchase ? "w-56" : "w-40",
-        mobile: opts?.mobile,
         filterConfig: manifestFilterConfig(
           queryClient,
           "expense",
@@ -148,13 +145,11 @@ export function expenseOrderIdColumn(
   queryClient: QueryClient,
   helper: ColumnHelper<ExpenseOut>,
   save: (orderId: string | null, expense: ExpenseOut) => Promise<void>,
-  opts?: { mobile?: MobileColumnMeta },
 ) {
   return createTextColumn(helper, "orderId", {
     header: "Order #",
     placeholder: "Vendor order #",
     className: "w-32",
-    mobile: opts?.mobile,
     filterConfig: manifestFilterConfig(queryClient, "expense", "orderId"),
     trigger: "pencil",
     renderValue: (v, expense) => {

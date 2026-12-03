@@ -55,7 +55,6 @@ export const locationListOverride = defineListOverride<
               header: "Children",
               columnGroup: "Hierarchy",
               className: "w-40",
-              mobile: { slot: "meta", priority: 55 },
               provenance: relationshipFieldProvenance(
                 queryClient,
                 "location",
@@ -73,7 +72,6 @@ export const locationListOverride = defineListOverride<
                 header: "Parent",
                 columnGroup: "Hierarchy",
                 className: "w-56",
-                mobile: { slot: "subtitle", priority: 20 },
                 provenance: relationshipFieldProvenance(
                   queryClient,
                   "location",
@@ -103,7 +101,6 @@ export const locationListOverride = defineListOverride<
                 layout: "inline",
                 columnGroup: "Stock",
                 enableSorting: true,
-                mobile: { slot: "meta", priority: 80 },
                 provenance: relationshipFieldProvenance(
                   queryClient,
                   "location",

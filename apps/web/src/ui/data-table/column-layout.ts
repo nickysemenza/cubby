@@ -135,15 +135,20 @@ function contiguousOrder(
   ids: readonly string[],
   groupFor: (id: string) => string | undefined,
 ) {
-  const emitted = new Set<string>();
-  return ids.flatMap((id) => {
-    if (emitted.has(id)) return [];
+  const groups = new Map<string, string[]>();
+  for (const id of ids) {
     const group = groupFor(id);
-    const members = group
-      ? ids.filter((item) => groupFor(item) === group)
-      : [id];
-    members.forEach((item) => emitted.add(item));
-    return members;
+    if (!group) continue;
+    const members = groups.get(group);
+    if (members) members.push(id);
+    else groups.set(group, [id]);
+  }
+  return ids.flatMap((id) => {
+    const group = groupFor(id);
+    if (!group) return [id];
+    const members = groups.get(group);
+    groups.delete(group);
+    return members ?? [];
   });
 }
 
@@ -437,11 +442,52 @@ export function columnOffsetValue(
   variables?: ColumnWidthVariables,
 ) {
   const index = columns.findIndex((column) => column.id === id);
+  return offsetAt(columns, index, side, variables);
+}
+
+function offsetAt(
+  columns: readonly { id: string }[],
+  index: number,
+  side: "start" | "end",
+  variables?: ColumnWidthVariables,
+) {
   const preceding =
     side === "start" ? columns.slice(0, index) : columns.slice(index + 1);
   return preceding.length === 0
     ? "0px"
     : `calc(${preceding.map((column) => columnWidthValue(column.id, variables)).join(" + ")})`;
+}
+
+/** The header, cells, and footer use the same sticky edges. */
+export function pinnedColumnPosition<TData extends RowData>(
+  table: Pick<
+    CubbyTable<TData>,
+    "getStartVisibleLeafColumns" | "getEndVisibleLeafColumns"
+  >,
+  column: { id: string; getIsPinned: () => false | "start" | "end" },
+) {
+  const pinned = column.getIsPinned();
+  if (!pinned) return { pinned };
+  const columns =
+    pinned === "start"
+      ? table.getStartVisibleLeafColumns()
+      : table.getEndVisibleLeafColumns();
+  const index = columns.findIndex((candidate) => candidate.id === column.id);
+  const boundary =
+    pinned === "start" && index === columns.length - 1
+      ? "table-pinned-boundary-start"
+      : pinned === "end" && index === 0
+        ? "table-pinned-boundary-end"
+        : undefined;
+  const offset = offsetAt(columns, index, pinned);
+  return {
+    pinned,
+    boundary,
+    inset:
+      pinned === "start"
+        ? { insetInlineStart: offset }
+        : { insetInlineEnd: offset },
+  };
 }
 
 type TableWidthColumn = {
@@ -472,18 +518,6 @@ const FIXED_WIDTH_KINDS = new Set([
   "money",
   "enum",
 ]);
-
-/**
- * Only the record identity uses pane slack: it starts at its 240px fit and
- * grows to its whole measured title, so the name is the column that widens
- * with the pane. Widening a fact column only moves it away from its
- * neighbours. The identity is pinned by default, so being pinned does not
- * disqualify it.
- */
-function isFlexibleColumn(column: TableWidthColumn) {
-  if (isLockedColumn(column)) return false;
-  return column.columnDef.meta?.entityColumnRole === "identity";
-}
 
 /**
  * The widest a fitted column paints, by what it holds: a record title stops
@@ -609,45 +643,36 @@ export function resolvedTableColumnWidths(
 ) {
   const widths: Record<string, number> = {};
   const narrow = isNarrowTable(availableWidth);
+  const flexible: TableWidthColumn[] = [];
+  let configuredWidth = 0;
   for (const column of columns) {
-    const fit = measured[column.id];
-    // State and progress take their kind's width and fit their content; a
-    // narrow pane also steps other kinded columns down to theirs.
-    const kind = columnKindOf(column.columnDef.meta);
-    const kinded =
-      kind !== null &&
-      columnUsesKindWidth(kind, narrow) &&
-      !isLockedColumn(column) &&
-      !userSized.has(column.id)
-        ? columnKindWidth(kind, narrow)
-        : null;
-    const width = kinded
-      ? fit !== undefined
-        ? Math.min(fit, kinded.fitMax)
-        : kinded.size
-      : !isLockedColumn(column) &&
-          !userSized.has(column.id) &&
-          fit !== undefined
-        ? Math.min(fit, columnFitMax(column))
-        : column.getSize();
-    widths[column.id] = collapsed.has(column.id)
-      ? 0
-      : userSized.has(column.id)
-        ? width
-        : Math.min(width, pinnedIdentityCap(column, columns, availableWidth));
+    const { id, columnDef } = column;
+    if (collapsed.has(id)) {
+      widths[id] = 0;
+      continue;
+    }
+    let width = column.getSize();
+    if (!isLockedColumn(column) && !userSized.has(id)) {
+      const kind = columnKindOf(columnDef.meta);
+      const kindWidth =
+        kind !== null && columnUsesKindWidth(kind, narrow)
+          ? columnKindWidth(kind, narrow)
+          : null;
+      const fit = measured[id];
+      const fitMax = columnFitMax(column);
+      width =
+        fit === undefined
+          ? (kindWidth?.size ?? width)
+          : Math.min(fit, kindWidth?.fitMax ?? fitMax);
+      if (columnDef.meta?.entityColumnRole === "identity") {
+        const cap = pinnedIdentityCap(column, columns, availableWidth);
+        width = Math.min(width, cap);
+        if (cap >= fitMax) flexible.push(column);
+      }
+    }
+    widths[id] = width;
+    configuredWidth += width;
   }
-  const configuredWidth = Object.values(widths).reduce(
-    (total, width) => total + width,
-    0,
-  );
-  const flexible = columns.filter(
-    (column) =>
-      isFlexibleColumn(column) &&
-      !userSized.has(column.id) &&
-      !collapsed.has(column.id) &&
-      pinnedIdentityCap(column, columns, availableWidth) >=
-        columnFitMax(column),
-  );
   // The identity grows to its whole measured title (its kind tag included);
   // only then does the trailing spacer take the rest.
   const remaining = distributeSlack(
@@ -902,6 +927,7 @@ function computeDefaultLayout(
       "dataQuality",
     );
   }
+  const groups = new Map(descriptors.map(({ id, group }) => [id, group]));
   const columnVisibility: ColumnVisibilityState = {};
   for (const id of columnIds) {
     columnVisibility[id] =
@@ -910,10 +936,7 @@ function computeDefaultLayout(
   return {
     columnOrder: [
       ...lockedStart,
-      ...contiguousOrder(
-        rest,
-        (id) => descriptors.find((column) => column.id === id)?.group,
-      ),
+      ...contiguousOrder(rest, (id) => groups.get(id)),
       ...lockedEnd,
     ],
     columnPinning: {
@@ -999,12 +1022,7 @@ export function useRevealTableColumnsOnce(
 
 /** Whether the table's current in-session layout differs from its computed default. */
 export function isTableLayoutCustomized(
-  current: {
-    columnOrder: ColumnOrderState;
-    columnPinning: ColumnPinningState;
-    columnVisibility: ColumnVisibilityState;
-    columnSizing: ColumnSizingState;
-  },
+  current: CubbyDefaultTableLayout,
   defaults: CubbyDefaultTableLayout | undefined,
 ): boolean {
   if (!defaults) return false;

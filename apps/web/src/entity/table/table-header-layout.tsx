@@ -46,7 +46,7 @@ import {
 import { TableHead, TableRow } from "~/ui/primitives/table";
 
 import {
-  columnOffsetValue,
+  pinnedColumnPosition,
   isLockedColumn,
   moveColumn,
   useColumnLayoutDndProps,
@@ -332,23 +332,6 @@ function HeaderMenuCheck() {
   );
 }
 
-function pinBoundaryClass<TData extends RowData>(
-  header: Header<typeof cubbyTableFeatures, TData, unknown>,
-) {
-  const pinned = header.column.getIsPinned();
-  if (!pinned) return undefined;
-  const columns =
-    pinned === "start"
-      ? header.getContext().table.getStartVisibleLeafColumns()
-      : header.getContext().table.getEndVisibleLeafColumns();
-  const index = columns.findIndex((column) => column.id === header.column.id);
-  return pinned === "start" && index === columns.length - 1
-    ? "table-pinned-boundary-start"
-    : pinned === "end" && index === 0
-      ? "table-pinned-boundary-end"
-      : undefined;
-}
-
 /**
  * The hover arrow and source icon, over the header's free edge while it is
  * hovered or focused: the label's end, or a numeric label's start.
@@ -411,7 +394,10 @@ function SortableHeader<TData extends RowData>({
   const sortDirection = header.column.getIsSorted();
   const canSort = header.column.getCanSort();
   const numeric = header.column.columnDef.meta?.numeric ?? false;
-  const pinned = header.column.getIsPinned();
+  const { pinned, boundary, inset } = pinnedColumnPosition(
+    table,
+    header.column,
+  );
   const provenance = header.column.columnDef.meta?.provenance;
   const headerLabel = sortableHeaderLabel(header);
 
@@ -472,7 +458,7 @@ function SortableHeader<TData extends RowData>({
         "font-sans",
         sortDirection && "bg-muted/50",
         pinned && "sticky z-40 bg-card",
-        pinBoundaryClass(header),
+        boundary,
         !locked &&
           "cursor-grab active:cursor-grabbing pointer-coarse:cursor-auto",
         isDragging && "z-50 opacity-70",
@@ -480,23 +466,7 @@ function SortableHeader<TData extends RowData>({
       style={{
         transform: CSS.Translate.toString(transform),
         transition,
-        ...(pinned === "start"
-          ? {
-              insetInlineStart: columnOffsetValue(
-                table.getStartVisibleLeafColumns(),
-                header.column.id,
-                "start",
-              ),
-            }
-          : pinned === "end"
-            ? {
-                insetInlineEnd: columnOffsetValue(
-                  table.getEndVisibleLeafColumns(),
-                  header.column.id,
-                  "end",
-                ),
-              }
-            : {}),
+        ...inset,
       }}
     >
       {/* The whole header drags; the sensors' pointer distance keeps a click a

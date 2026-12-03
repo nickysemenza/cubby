@@ -45,7 +45,7 @@ const tagLinks: ListRenderer<"product"> = (helper) =>
         {
           id: "tags",
           header: "Tags",
-          meta: { className: "w-40", mobile: { slot: "meta", priority: 60 } },
+          meta: { className: "w-40" },
           cell: (info) => {
             const tags = info.getValue();
             if (!tags.length) return <NoneValue />;

@@ -100,7 +100,6 @@ export const productCategoryListOverride = defineListOverride<
                 meta: {
                   provenance: null,
                   numeric: true,
-                  mobile: { slot: "trailing", priority: 10 },
                 },
                 cell: ({ getValue, row }) =>
                   getValue() === null

@@ -20,7 +20,7 @@ const possibleVendor: ListRenderer<"financialTransaction"> = (helper) =>
           id: "vendorInference",
           header: "Statement vendor",
           enableSorting: false,
-          meta: { className: "w-48", mobile: { slot: "hidden" } },
+          meta: { className: "w-48" },
           cell: (info) =>
             info.getValue() ? (
               <PossibleVendor inference={info.getValue()} compact />

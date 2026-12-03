@@ -5,11 +5,7 @@ import {
   entityRefKey,
 } from "@cubby/schemas/entity";
 import type { EntityFieldProvenance } from "@cubby/schemas/entity-fields";
-import {
-  entityMembership,
-  shortcodeEntities,
-  type ShortcodeEntity,
-} from "@cubby/schemas/entity-manifest";
+import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import { fieldEnvelope, fieldValueOf } from "@cubby/schemas/field-envelope";
 import { isDisplayableImageFile } from "@cubby/schemas/image";
@@ -70,10 +66,8 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "~/ui/primitives/tooltip";
-import { EnumPill } from "~/ui/text/enum-pill";
 import { tryFormatAmount } from "~/ui/text/format-amount";
 import { NoneValue } from "~/ui/text/none-value";
-import { CurrencyValue } from "~/ui/values/currency-value";
 import { renderScalarValue } from "~/ui/values/scalar-value";
 
 import type { UnitMappingDisplay } from "../../features/units/unit-mapping-display";
@@ -89,14 +83,13 @@ import type { ColumnExplanation } from "../../ui/data-table/table-meta";
 import {
   attachCubbyColumnMeta,
   type FilterConfig,
-  type MobileColumnMeta,
 } from "../../ui/data-table/table-meta";
-import { isOpenDeadline } from "../display/entity-display";
+import { renderOptionCell } from "../display/enum-field-display";
+import { isOpenDeadline, renderMoneyValue } from "../display/field-value";
 import { useEntityDisplayImage } from "../entity-media/entity-display-images";
 import { serverTreeChildCount } from "../hooks/use-server-tree-children";
 import { buildRecordComboboxItem } from "../picker/combobox-builders";
 import { referenceEntitySearch } from "../picker/reference-entity-search";
-import type { SearchProviderProps } from "../picker/with-search-hook";
 import {
   EditableAmountCell,
   EditableCell,
@@ -240,7 +233,6 @@ export function createNameColumn<T extends BaseRow>(
       /** Stored edit value when the visible identity is a computed title. */
       getValue?: (row: T) => string | null;
     };
-    mobile?: MobileColumnMeta;
     header?: string;
     nameSuffix?: (row: T) => ReactNode;
     namePrefix?: (row: T) => ReactNode;
@@ -271,7 +263,6 @@ export function createNameColumn<T extends BaseRow>(
       className: options?.className ?? "w-60",
       entityColumnRole: "identity",
       filterConfig: options?.filterConfig,
-      mobile: options?.mobile ?? { slot: "title", priority: 0 },
     }),
     footer: (info: {
       table: {
@@ -482,7 +473,6 @@ export function createTimestampColumn<T extends BaseRow>(
     meta: attachCubbyColumnMeta({
       entityColumnRole: "fact",
       widthKind: "activity",
-      mobile: { slot: "hidden" },
     }),
     cell: (info) => {
       const value = info.getValue();
@@ -515,7 +505,6 @@ interface CreateImageColumnOptions<T> {
   /** Custom className for the column (default: "px-0 py-0 h-px") */
   className?: string;
   /** Mobile projection metadata override */
-  mobile?: MobileColumnMeta;
   /** Origin of a projected thumbnail; null marks an ordinary local image. */
   provenance?: EntityFieldProvenance | null;
 }
@@ -584,7 +573,6 @@ export function createImageColumn<T extends object>(
           }
         : undefined,
       className: cn("h-px w-8 overflow-hidden px-0 py-0", options?.className),
-      mobile: options?.mobile ?? { slot: "image", priority: -10 },
     }),
     // Reads `row.original` rather than `info.getValue()` — deliberately, and it
     // is load-bearing whenever `getImages` closes over separately-fetched data
@@ -662,85 +650,45 @@ function RefImageThumbnail({ imageRef }: { imageRef: EntityRef }) {
 // A single relation summary is the source shape for both a lone inline link
 // and a collection of links. Keeping these schemas singular prevents the two
 // renderers from silently accepting different projections for the same entity.
-const ingredientInlineSchema = z.object({ id: z.string(), name: z.string() });
-const productInlineSchema = z.object({
-  id: z.string(),
-  name: z.string(),
-  brandName: z.string().nullable().optional(),
-  fields: z
-    .record(z.string(), fieldEnvelope(z.unknown(), z.unknown()))
-    .optional(),
-});
-const recipeInlineSchema = z.object({ id: z.string(), name: z.string() });
-const locationInlineSchema = z.object({
-  id: z.string(),
-  name: z.string(),
-  type: locationType.nullable().optional(),
-  fields: z
-    .record(z.string(), fieldEnvelope(z.unknown(), z.unknown()))
-    .optional(),
-});
-const usdaFoodInlineSchema = z.object({
-  fdc_id: z.number(),
-  foodInfo: z.object({ description: z.string().nullable() }),
-});
+const namedReference = z.object({ id: z.string(), name: z.string() });
+const inlineReferences = {
+  ingredient: namedReference,
+  recipe: namedReference,
+  product: namedReference.extend({
+    brandName: z.string().nullable().optional(),
+    fields: z
+      .record(z.string(), fieldEnvelope(z.unknown(), z.unknown()))
+      .optional(),
+  }),
+  location: namedReference.extend({
+    type: locationType.nullable().optional(),
+    fields: z
+      .record(z.string(), fieldEnvelope(z.unknown(), z.unknown()))
+      .optional(),
+  }),
+};
+const referenceSchemas = {
+  ...inlineReferences,
+  "usda-food": z.object({
+    fdc_id: z.number(),
+    foodInfo: z.object({ description: z.string().nullable() }),
+  }),
+};
 
-type EntityColumnData =
-  | { entity: "ingredient"; items: { name: string; id: string }[] }
-  | {
-      entity: "product";
-      items: z.output<typeof productInlineSchema>[];
-    }
-  | { entity: "recipe"; items: { name: string; id: string }[] }
-  | {
-      entity: "location";
-      items: z.output<typeof locationInlineSchema>[];
-    };
-
-type EntityColumnItems<TEntity extends EntityColumnData["entity"]> = Extract<
-  EntityColumnData,
-  { entity: TEntity }
->["items"];
+type NamedReference = keyof typeof inlineReferences;
+type InlineReference = NamedReference | "usda-food";
+type InlineReferenceData<TEntity extends NamedReference> = z.output<
+  (typeof inlineReferences)[TEntity]
+>;
 
 type KeysRendering<T, TValue> = {
   [K in keyof T]-?: NonNullable<T[K]> extends TValue ? K : never;
 }[keyof T];
 
-function renderEntityInlineItems<TValue>(
-  entity: EntityColumnData["entity"],
-  value: TValue,
-  dedupe: boolean,
-) {
-  const renderCollection = singleEntityAdapters[entity].renderCollection;
-  if (!renderCollection) {
-    throw new Error(`${entity} does not support collection links`);
-  }
-  return renderCollection(value, dedupe);
-}
-
-function entityInlineItemRefs(
-  entity: EntityColumnData["entity"],
-  value: unknown,
-): EntityRef[] {
-  const items = (() => {
-    switch (entity) {
-      case "ingredient":
-        return z.array(ingredientInlineSchema).parse(value);
-      case "product":
-        return z.array(productInlineSchema).parse(value);
-      case "recipe":
-        return z.array(recipeInlineSchema).parse(value);
-      case "location":
-        return z.array(locationInlineSchema).parse(value);
-    }
-  })();
-  return items.map((item) => ({ entityKind: entity, entityId: item.id }));
-}
-
 export function createEntityInlineLinkColumn<
-  TEntity extends EntityColumnData["entity"],
+  TEntity extends NamedReference,
   T extends object,
-  K extends KeysRendering<T, EntityColumnItems<TEntity>>,
+  K extends KeysRendering<T, InlineReferenceData<TEntity>[]>,
 >(
   columnHelper: ColumnHelper<T>,
   accessor: K,
@@ -752,10 +700,10 @@ export function createEntityInlineLinkColumn<
     filterConfig?: FilterConfig;
     enableSorting?: boolean;
     dedupe?: boolean;
-    mobile?: MobileColumnMeta;
     provenance?: EntityFieldProvenance;
   },
 ) {
+  const itemsSchema = z.array(inlineReferences[entity]);
   return columnHelper.accessor((row: T) => row[accessor], {
     id: String(accessor),
     header: options?.header ?? entityLabel(entity),
@@ -766,17 +714,26 @@ export function createEntityInlineLinkColumn<
         ? `${options.className} overflow-hidden`
         : undefined,
       filterConfig: options?.filterConfig,
-      mobile: options?.mobile,
       provenance: options?.provenance,
       linksTo: entity,
-      entityRefs: (row) => entityInlineItemRefs(entity, row[accessor]),
+      entityRefs: (row) =>
+        itemsSchema.parse(row[accessor]).map(({ id }) => ({
+          entityKind: entity,
+          entityId: id,
+        })),
     }),
-    cell: (info) =>
-      renderEntityInlineItems(
-        entity,
-        info.getValue() ?? [],
-        options?.dedupe ?? false,
-      ),
+    cell: (info) => {
+      const items = itemsSchema.parse(info.getValue() ?? []);
+      return (
+        <ListRefLink
+          entity={entity}
+          items={options?.dedupe ? uniqBy(items, (item) => item.id) : items}
+          maxItems={1}
+          compact
+          resolveImages={false}
+        />
+      );
+    },
   });
 }
 
@@ -870,7 +827,6 @@ export function createActionsColumnBase<T extends RowData>(
       // The cell's inline wrappers shrink to content; aligning the text keeps
       // every row's menu in one place whether or not a quick command shows.
       className: "text-right",
-      mobile: { slot: "actions", priority: 100 },
       rowMenu,
     }),
     cell: (info) => {
@@ -882,11 +838,7 @@ export function createActionsColumnBase<T extends RowData>(
             size="icon-sm"
             onClick={(e) => e.stopPropagation()}
           />
-          {/* The mobile card's row is a click-through to the detail page —
-              without this, an item click (React's synthetic events bubble
-              through the portal's React-tree parent, not just the real DOM)
-              falls through to the row's onClick and navigates away instead
-              of running the action. */}
+          {/* Portal clicks bubble through the React tree to the row. */}
           <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
             {rowMenu(row)}
           </DropdownMenuContent>
@@ -937,6 +889,15 @@ export function createEditableAccessorColumn<T extends RowData, TValue>(
   });
 }
 
+function columnText(row: object, accessor: PropertyKey) {
+  return (
+    z
+      .string()
+      .nullish()
+      .parse(readPathValue(row, String(accessor))) ?? null
+  );
+}
+
 export function createTextColumn<K extends PropertyKey, T extends object>(
   columnHelper: ColumnHelper<T>,
   accessor: K,
@@ -946,7 +907,6 @@ export function createTextColumn<K extends PropertyKey, T extends object>(
     className?: string;
     /** A code or identifier column: see `CubbyColumnMeta.code`. */
     code?: boolean;
-    mobile?: MobileColumnMeta;
     filterConfig?: FilterConfig;
     /**
      * Override the default display (e.g. muted/truncated notes). `row` is
@@ -968,13 +928,8 @@ export function createTextColumn<K extends PropertyKey, T extends object>(
         { kind: "text", raw: v ?? "", label: v ?? "" },
         "list",
       ));
-  const renderRow = (value: string | null, row: T) => renderValue(value, row);
   const editable = options?.editable;
-  const textValue = (row: T): string | null =>
-    z
-      .string()
-      .nullish()
-      .parse(readPathValue(row, String(accessor))) ?? null;
+  const textValue = (row: T) => columnText(row, accessor);
 
   const definition = createEditableAccessorColumn(columnHelper, textValue, {
     id: String(accessor),
@@ -983,10 +938,9 @@ export function createTextColumn<K extends PropertyKey, T extends object>(
       className: options?.className,
       code: options?.code,
       valueKind: "text",
-      mobile: options?.mobile,
       filterConfig: options?.filterConfig,
     },
-    renderValue: (row, value) => renderRow(value(), row),
+    renderValue: (row, value) => renderValue(value(), row),
     renderEditable: editable
       ? (row, value) => (
           <EditableCell
@@ -994,7 +948,7 @@ export function createTextColumn<K extends PropertyKey, T extends object>(
             onSave={(newValue) => editable.onSave(newValue, row)}
             config={{ type: "text", placeholder: options?.placeholder }}
             trigger={options?.trigger}
-            renderValue={(value) => renderRow(value, row)}
+            renderValue={(value) => renderValue(value, row)}
           />
         )
       : undefined,
@@ -1008,7 +962,7 @@ export function createTextColumn<K extends PropertyKey, T extends object>(
   return definition;
 }
 
-/** A string value drawn from a fixed option roster; read-only without `editable`. */
+/** A read-only value drawn from a fixed option roster. */
 export function createSelectColumn<K extends PropertyKey, T extends object>(
   columnHelper: ColumnHelper<T>,
   accessor: K,
@@ -1017,48 +971,22 @@ export function createSelectColumn<K extends PropertyKey, T extends object>(
     header?: string;
     className?: string;
     size?: number;
-    mobile?: MobileColumnMeta;
     filterConfig?: FilterConfig;
-    editable?: {
-      onSave: (newValue: string | null, row: T) => Promise<void>;
-    };
   },
 ) {
-  const roster = options.options;
-  const editable = options.editable;
-  const selectValue = (row: T): string | null =>
-    z
-      .string()
-      .nullish()
-      .parse(readPathValue(row, String(accessor))) ?? null;
-  const definition = createEditableAccessorColumn(columnHelper, selectValue, {
+  return columnHelper.accessor((row: T) => columnText(row, accessor), {
     id: String(accessor),
     header: options.header,
-    meta: {
+    size: options.size,
+    meta: attachCubbyColumnMeta({
       className: options.className,
-      mobile: options.mobile,
       filterConfig: options.filterConfig,
-    },
-    renderValue: (_row, value) => renderOptionCell(value(), roster),
-    renderEditable: editable
-      ? (row, value) => (
-          <EditableCell
-            value={value()}
-            onSave={(newValue) => editable.onSave(newValue, row)}
-            config={{ type: "select", options: roster }}
-            renderValue={(value) => renderOptionCell(value, roster)}
-          />
-        )
-      : undefined,
+    }),
+    cell: (info) => renderOptionCell(info.getValue(), options.options),
+    ...(options.filterConfig?.filterType === "multiselect" && {
+      filterFn: multiSelectFilterFn,
+    }),
   });
-  if (options.size !== undefined)
-    Object.assign(definition, { size: options.size });
-  // A client-side table resolves its filterFn from the ROW value's type, so a
-  // string column handed an array of chosen options would match nothing.
-  if (options.filterConfig?.filterType === "multiselect") {
-    Object.assign(definition, { filterFn: multiSelectFilterFn });
-  }
-  return definition;
 }
 
 export function createCurrencyColumn<
@@ -1070,35 +998,10 @@ export function createCurrencyColumn<
   options?: {
     header?: string;
     className?: string;
-    mobile?: MobileColumnMeta;
-    /**
-     * Render 0 as the muted dash instead of "$0.00". **Defaults false: the dash
-     * means "we don't know", and zero is a known value.**
-     *
-     * This used to default true, on the theory that "a zero price/cost in cubby
-     * means unset, not free". The schema says otherwise — `Expense.cost` books a
-     * broken or gifted item as "cost 0 (never null: `cost IS NULL` is already
-     * the Unclassified predicate)" (schema.ts, `expense.cost`) — so a genuine
-     * $0 (a warranty replacement, a vendor's own $0.00 bundle component row) was
-     * indistinguishable from a cost nobody ever recorded. Six of eleven call
-     * sites had already passed `false` to escape it, the expense *detail* page
-     * rendered the same field as `$0.00`, and the column footer summed the row
-     * as 0 while the cell above claimed the value was unknown.
-     *
-     * Pass true only where zero genuinely encodes "not computable" — and prefer
-     * fixing the source to return null instead, so the dash keeps meaning one
-     * thing.
-     */
+    /** Only use when the source represents an unavailable amount as zero. */
     zeroAsEmpty?: boolean;
-    /** Fraction digits for the displayed value (default 2). Pass 0 for the
-     * whole-dollar density the embedded project tables use. */
+    /** Fraction digits to display. */
     decimals?: number;
-    /**
-     * Tint by sign instead of the flat positive green: a negative value
-     * (a credit/contribution — money in) renders `text-positive`, a positive
-     * value (spend) renders neutral. Default false keeps the flat-green look.
-     */
-    signedTone?: boolean;
     editable?: {
       onSave: (newValue: number | null, row: T) => Promise<void>;
     };
@@ -1106,33 +1009,12 @@ export function createCurrencyColumn<
 ) {
   const zeroAsEmpty = options?.zeroAsEmpty ?? false;
   const decimals = options?.decimals;
-  const signedTone = options?.signedTone ?? false;
   const editable = options?.editable;
-  const isEmpty = (v: number | null | undefined): v is null | undefined | 0 =>
-    v === null || v === undefined || (zeroAsEmpty && v === 0);
-  // Money reads in ink and `CurrencyValue` greens only credits; a sign-tinted
-  // column also weights positive spend.
-  const toneClass = (v: number) =>
-    signedTone && v >= 0 ? "font-medium" : undefined;
-  // Widest realistic formatted value is "-$NNN,NNN.NN" (12 chars, JetBrains
-  // Mono); w-20 (80px) clipped it mid-digit with no ellipsis and no way to
-  // recover the real number short of opening the row (verified P0). w-32
-  // (128px) is the smallest Tailwind step that fits.
-  const defaultClassName = "w-32";
-  // `truncate` adds the ellipsis the shared cell class doesn't: it clips with
-  // `text-overflow: clip`, which silently drops digits with no visual signal.
-  // A `title` on the rendered value is the hover backstop either way.
-  const renderValue = (v: number | null | undefined) =>
-    isEmpty(v) ? (
-      <NoneValue />
-    ) : (
-      <CurrencyValue
-        value={v}
-        decimals={decimals}
-        className={toneClass(v)}
-        interactive={!editable}
-      />
-    );
+  const renderValue = (value: number | null) =>
+    renderMoneyValue(zeroAsEmpty && value === 0 ? null : value, {
+      decimals,
+      interactive: !editable,
+    });
   return createEditableAccessorColumn(
     columnHelper,
     (row: T) => row[accessor] ?? null,
@@ -1142,20 +1024,15 @@ export function createCurrencyColumn<
       meta: {
         numeric: true,
         valueKind: "money",
-        className: cn(options?.className ?? defaultClassName, "truncate"),
-        mobile: options?.mobile,
+        className: cn(options?.className ?? "w-32", "truncate"),
       },
       footer: (info) => {
         // Only a server aggregate can represent the full filtered set.
         const total =
           info.table.options.meta?.serverTotals?.sums?.[info.column.id];
-        if (total === undefined) return null;
-        // Honor signedTone: a net-positive total (spend) stays neutral, a
-        // negative total (net credit) greens — matching the cell values above so
-        // the footer never reads as the wrong sign.
-        return (
-          <span className={cn("tabular-nums", toneClass(total))}>
-            <CurrencyValue value={total} decimals={decimals} />
+        return total === undefined ? null : (
+          <span className="tabular-nums">
+            {renderMoneyValue(total, { decimals })}
           </span>
         );
       },
@@ -1174,241 +1051,22 @@ export function createCurrencyColumn<
   );
 }
 
-type SingleEntityColumnData =
-  | { entity: "ingredient"; data: { name: string; id: string } | null }
-  | {
-      entity: "product";
-      data: z.output<typeof productInlineSchema> | null;
-    }
-  | { entity: "recipe"; data: { name: string; id: string } | null }
-  | {
-      entity: "location";
-      data: z.output<typeof locationInlineSchema> | null;
-    }
-  | {
-      entity: "usda-food";
-      data: {
-        fdc_id: number;
-        foodInfo: { description: string | null };
-      } | null;
-    };
-
-type EditableSingleEntity = Exclude<
-  SingleEntityColumnData["entity"],
-  "usda-food"
->;
-
-type SingleEntityData<TEntity extends SingleEntityColumnData["entity"]> =
-  Extract<SingleEntityColumnData, { entity: TEntity }>["data"];
-
-type CanonicalSingleEntityLinkProps =
-  | {
-      entity: "ingredient";
-      data: NonNullable<SingleEntityData<"ingredient">>;
-    }
-  | {
-      entity: "product";
-      data: NonNullable<SingleEntityData<"product">>;
-    }
-  | {
-      entity: "recipe";
-      data: NonNullable<SingleEntityData<"recipe">>;
-    }
-  | {
-      entity: "location";
-      data: NonNullable<SingleEntityData<"location">>;
-    }
-  | {
-      entity: "usda-food";
-      data: NonNullable<SingleEntityData<"usda-food">>;
-    };
-
-function CanonicalSingleEntityLink({
+function NamedReferenceLink({
   entity,
   data,
-}: CanonicalSingleEntityLinkProps) {
+}: {
+  entity: NamedReference;
+  data: InlineReferenceData<NamedReference>;
+}) {
   const displayImage = useEntityDisplayImage({
     entityKind: entity,
-    entityId: "id" in data ? data.id : "",
+    entityId: data.id,
   });
-  if (entity === "usda-food") {
-    return <EntityRefLink entity="usda-food" data={data} />;
-  }
   return (
     <EntityRefLink displayImage={displayImage} entity={entity} data={data} />
   );
 }
 
-const singleEntitySchemas = {
-  ingredient: ingredientInlineSchema,
-  product: productInlineSchema,
-  recipe: recipeInlineSchema,
-  location: locationInlineSchema,
-  "usda-food": usdaFoodInlineSchema,
-};
-
-type SingleEntityAdapter = {
-  /** Validates a row's relation summary once before constructing its UI data. */
-  parse: (
-    queryClient: QueryClient,
-    value: unknown,
-  ) => { item: ComboboxItem<string> | null; link: ReactNode } | null;
-  /** A collection parser derived from this adapter's singular schema. */
-  renderCollection?: (value: unknown, dedupe: boolean) => ReactNode;
-  SearchProvider?: (props: SearchProviderProps<string>) => ReactNode;
-};
-
-function defineSingleEntityAdapter<TData>(
-  schema: z.ZodType<TData>,
-  options: {
-    buildItem?: (queryClient: QueryClient, data: TData) => ComboboxItem<string>;
-    renderLink: (data: TData) => ReactNode;
-    renderCollection?: (items: TData[]) => ReactNode;
-    collectionId?: (item: TData) => string;
-    SearchProvider?: (props: SearchProviderProps<string>) => ReactNode;
-  },
-): SingleEntityAdapter {
-  const collectionSchema = z.array(schema);
-  return {
-    SearchProvider: options.SearchProvider,
-    parse: (queryClient, value) => {
-      const parsed = schema.safeParse(value);
-      if (!parsed.success) return null;
-      return {
-        item: options.buildItem?.(queryClient, parsed.data) ?? null,
-        link: options.renderLink(parsed.data),
-      };
-    },
-    renderCollection: options.renderCollection
-      ? (value, dedupe) => {
-          const items = collectionSchema.parse(value);
-          return options.renderCollection?.(
-            dedupe && options.collectionId
-              ? uniqBy(items, options.collectionId)
-              : items,
-          );
-        }
-      : undefined,
-  };
-}
-
-/**
- * The complete relation-picker roster. Each entry owns the schema for its
- * projected value, the item converter used by editable cells, its real inline
- * link, and (when this relation can be edited) the deferred search provider.
- * Keeping these together prevents a newly supported target from gaining only
- * one of display, clipboard conversion, or search.
- */
-const singleEntityAdapters = {
-  ingredient: defineSingleEntityAdapter(ingredientInlineSchema, {
-    buildItem: (queryClient, data) =>
-      buildRecordComboboxItem(queryClient, "ingredient", data),
-    renderLink: (data) => (
-      <CanonicalSingleEntityLink entity="ingredient" data={data} />
-    ),
-    renderCollection: (items) => (
-      <ListRefLink
-        entity="ingredient"
-        items={items}
-        maxItems={1}
-        compact
-        resolveImages={false}
-      />
-    ),
-    collectionId: (item) => item.id,
-    SearchProvider: referenceEntitySearch("ingredient"),
-  }),
-  product: defineSingleEntityAdapter(productInlineSchema, {
-    buildItem: (queryClient, data) =>
-      buildRecordComboboxItem(queryClient, "product", data),
-    renderLink: (data) => (
-      <CanonicalSingleEntityLink entity="product" data={data} />
-    ),
-    renderCollection: (items) => (
-      <ListRefLink
-        entity="product"
-        items={items}
-        maxItems={1}
-        compact
-        resolveImages={false}
-      />
-    ),
-    collectionId: (item) => item.id,
-    SearchProvider: referenceEntitySearch("product"),
-  }),
-  recipe: defineSingleEntityAdapter(recipeInlineSchema, {
-    buildItem: (queryClient, data) =>
-      buildRecordComboboxItem(queryClient, "recipe", data),
-    renderLink: (data) => (
-      <CanonicalSingleEntityLink entity="recipe" data={data} />
-    ),
-    renderCollection: (items) => (
-      <ListRefLink
-        entity="recipe"
-        items={items}
-        maxItems={1}
-        compact
-        resolveImages={false}
-      />
-    ),
-    collectionId: (item) => item.id,
-    SearchProvider: referenceEntitySearch("recipe"),
-  }),
-  location: defineSingleEntityAdapter(locationInlineSchema, {
-    buildItem: (queryClient, data) =>
-      buildRecordComboboxItem(queryClient, "location", data),
-    renderLink: (data) => (
-      <CanonicalSingleEntityLink entity="location" data={data} />
-    ),
-    renderCollection: (items) => (
-      <ListRefLink
-        entity="location"
-        items={items}
-        maxItems={1}
-        compact
-        resolveImages={false}
-      />
-    ),
-    collectionId: (item) => item.id,
-    SearchProvider: referenceEntitySearch("location"),
-  }),
-  "usda-food": defineSingleEntityAdapter(usdaFoodInlineSchema, {
-    renderLink: (data) => (
-      <CanonicalSingleEntityLink entity="usda-food" data={data} />
-    ),
-  }),
-} satisfies Record<SingleEntityColumnData["entity"], SingleEntityAdapter>;
-
-function parseSingleEntity(
-  queryClient: QueryClient,
-  entity: SingleEntityColumnData["entity"],
-  data: Exclude<SingleEntityColumnData["data"], null>,
-) {
-  return singleEntityAdapters[entity].parse(queryClient, data);
-}
-
-function buildSingleEntityItem(
-  queryClient: QueryClient,
-  entity: EditableSingleEntity,
-  data: Exclude<SingleEntityColumnData["data"], null>,
-) {
-  return parseSingleEntity(queryClient, entity, data)?.item ?? null;
-}
-
-function renderSingleEntityLink(
-  queryClient: QueryClient,
-  entity: SingleEntityColumnData["entity"],
-  data: Exclude<SingleEntityColumnData["data"], null>,
-) {
-  return parseSingleEntity(queryClient, entity, data)?.link ?? <NoneValue />;
-}
-
-/**
- * Clipboard spec for entity-picker cells. `entity:<name>` kinds deliberately
- * paste across tables (a location copied on the Locations page pastes into
- * any location cell). Text paste is rejected — id resolution by name would be
- * guesswork; server-side validation still applies to the pasted id.
- */
 interface SingleEntityEditableConfig<T> {
   onSave: (newId: string | null, row: T) => Promise<void>;
   clearable?: boolean;
@@ -1427,10 +1085,8 @@ interface SingleEntityEditableConfig<T> {
   suggest?: { entity: ShortcodeEntity; field: string };
 }
 
-const hasShortcodes = entityMembership(shortcodeEntities);
-
 export function createSingleEntityInlineLinkColumn<
-  TEntity extends SingleEntityColumnData["entity"],
+  TEntity extends InlineReference,
   K extends PropertyKey,
   T extends object,
 >(
@@ -1442,19 +1098,18 @@ export function createSingleEntityInlineLinkColumn<
     columnGroup?: string;
     header?: string;
     className?: string;
-    mobile?: MobileColumnMeta;
     filterConfig?: FilterConfig;
     enableSorting?: boolean;
     provenance?: EntityFieldProvenance;
-    editable?: TEntity extends EditableSingleEntity
+    editable?: TEntity extends NamedReference
       ? SingleEntityEditableConfig<T>
       : never;
   },
 ) {
-  const valueFor = (row: T): SingleEntityColumnData["data"] => {
+  const valueFor = (row: T) => {
     const value = readPathValue(row, String(accessor));
     // Parse the declared entity: an identity-only sibling schema strips its content.
-    const parsed = singleEntitySchemas[entity].safeParse(value);
+    const parsed = referenceSchemas[entity].safeParse(value);
     return parsed.success ? parsed.data : null;
   };
 
@@ -1465,31 +1120,37 @@ export function createSingleEntityInlineLinkColumn<
     meta: attachCubbyColumnMeta<T>({
       columnGroup: options?.columnGroup,
       className: options?.className,
-      mobile: options?.mobile,
       filterConfig: options?.filterConfig,
       provenance: options?.provenance,
       linksTo: entity,
       entityRefs: (row) => {
         const item = valueFor(row);
-        return !hasShortcodes.has(entity) || !item || !("id" in item)
+        return entity === "usda-food" || !item || !("id" in item)
           ? []
           : [{ entityKind: entity, entityId: item.id }];
       },
     }),
     cell: (info) => {
       const item = info.getValue();
-      const editable = options?.editable;
+      if (entity === "usda-food") {
+        return item && "fdc_id" in item ? (
+          <EntityRefLink entity={entity} data={item} />
+        ) : (
+          <NoneValue />
+        );
+      }
 
-      if (
-        editable &&
-        hasShortcodes.has(entity) &&
-        (editable.isEditable?.(info.row.original) ?? true)
-      ) {
-        const SearchProvider = singleEntityAdapters[entity].SearchProvider;
-        if (!SearchProvider) return <NoneValue />;
-        const row = info.row.original;
-        const current = item
-          ? buildSingleEntityItem(queryClient, entity, item)
+      const row = info.row.original;
+      const record = item && "id" in item ? item : null;
+      const display = record ? (
+        <NamedReferenceLink entity={entity} data={record} />
+      ) : (
+        <NoneValue />
+      );
+      const editable = options?.editable;
+      if (editable && (editable.isEditable?.(row) ?? true)) {
+        const current = record
+          ? buildRecordComboboxItem(queryClient, entity, record)
           : null;
         const suggestConfig = editable.suggest;
         const suggestRecordId = suggestConfig
@@ -1524,118 +1185,36 @@ export function createSingleEntityInlineLinkColumn<
             }
             onSave={(newId) => editable.onSave(newId, row)}
             suggest={suggest}
-            SearchProvider={SearchProvider}
-            renderValue={(v) => {
-              if (!v) return <NoneValue />;
-              // Keep the real inline link while the display matches the row
-              // data; a transient optimistic value renders as plain text
-              // until the invalidated query restores the relation summary.
-              // (`id in item` is a type guard only — an id-less entity has no
-              // shortcodes, so it can't reach the editable branch.)
-              const currentItem = item
-                ? buildSingleEntityItem(queryClient, entity, item)
-                : null;
-              const currentId = currentItem?.id ?? null;
-              if (item && v.id === currentId) {
-                return renderSingleEntityLink(queryClient, entity, item);
-              }
-              return <span className="truncate">{v.name}</span>;
-            }}
+            SearchProvider={referenceEntitySearch(entity)}
+            renderValue={(next) =>
+              next?.id === current?.id ? (
+                display
+              ) : next ? (
+                <span className="truncate">{next.name}</span>
+              ) : (
+                <NoneValue />
+              )
+            }
           />
         );
       }
 
-      if (!item) return <NoneValue />;
-      return renderSingleEntityLink(queryClient, entity, item);
+      return display;
     },
   });
 }
 
-/**
- * The one way a small-enum / boolean value renders in a table cell: a quiet
- * tinted pill carrying the option's own label.
- *
- * Derived from the column's `selectOptions` roster, which already carries
- * `{ value, label, color }` for the filter control and the inline editor — so
- * the roster is the single source of both the wording and the tone, and a cell
- * cannot disagree with the dropdown that edits it. Before this, the same class
- * of value rendered five different ways across 35 columns (bare string, Badge
- * with a tone map, Badge with an inline ternary, dot + text, icon + text), and
- * several columns printed the raw enum (`needs_data`, `UPLOADED`) because their
- * label lived only in the filter roster the cell never consulted.
- *
- * An unrecognised value falls back to printing itself rather than to `—`:
- * a value the roster forgot is a real stored value, and hiding it behind the
- * unknown-marker is how it would stay forgotten.
- */
-export function renderOptionCell(
-  value: string | null | undefined,
-  options: readonly PickerOption[],
-  /** A measure that qualifies the status (a score), inside the same pill. */
-  detail?: ReactNode,
-): ReactNode {
-  if (value == null || value === "") return <NoneValue />;
-  const option = options.find((o) => o.value === value);
-  return (
-    <EnumPill
-      optionRole={option?.role}
-      stage={option?.stage}
-      glyph={option?.glyph}
-      value={value}
-      icon={option?.icon}
-      color={option?.color ?? "var(--slate)"}
-      description={option?.description}
-    >
-      {option?.label ?? value}
-      {detail != null ? (
-        <span className="ml-1 tabular-nums opacity-70">{detail}</span>
-      ) : null}
-    </EnumPill>
-  );
-}
-
-/**
- * A stored boolean rendered and edited like any other small enum.
- *
- * Booleans were the one column class with no factory, so all seven in the app
- * were hand-rolled — and each one picked its own answer for the false case:
- * plain text, a second Badge, or nothing at all. Rendering nothing is the
- * dangerous one, because `false` then looks exactly like "never decided".
- *
- * **Tri-state is the default reading.** `null` is "we don't know" and renders
- * `—`; `false` is a recorded decision and renders its own label. Pass
- * `undecided` to make null *selectable*, which a nullable column needs if a row
- * is ever to go back into an undecided worklist — `Product.stockTracked` is the
- * motivating case, where `null` is the backlog the saved view filters on.
- */
+/** A boolean keeps its roster label for each decision and a separate unknown state. */
 export function createBooleanColumn<K extends PropertyKey, T extends object>(
   columnHelper: ColumnHelper<T>,
   accessor: K,
   options: {
     header?: string;
     placeholder?: string;
-    /**
-     * The two decided states, as a `{value: "true"|"false", label, color}` roster
-     * — build it with `booleanCellOptions` (~/ui/combobox/select-options).
-     *
-     * A roster rather than a `labels` pair plus built-in tones, because "true" is
-     * not always the good outcome: a planned Expense is amber rather than
-     * green. Hardcoding
-     * positive/slate here made that column's list cell disagree with its own
-     * detail page, and silently turned a deliberately-amber "Planned" expense
-     * green. Passing the roster means the column and every other surface that
-     * renders the field read from one declaration.
-     */
     trueFalseOptions: PickerOption[];
-    /**
-     * Present ⇒ `null` is a real state the editor can return to: the picker
-     * gains its clear affordance, its empty state reads with this label, and the
-     * clear control is announced as "Clear <label>". Absent ⇒ null still renders
-     * `—`, but the editor can only ever move away from it.
-     */
+    /** When present, the editor can return the value to null. */
     undecided?: { label: string };
     className?: string;
-    mobile?: MobileColumnMeta;
     /** `null` opts out of a filter control entirely; omit to derive one. */
     filterConfig?: FilterConfig | null;
     editable?: {
@@ -1690,7 +1269,6 @@ export function createBooleanColumn<K extends PropertyKey, T extends object>(
       enableSorting: false,
       meta: {
         className: options.className,
-        mobile: options.mobile,
         filterConfig,
       },
       renderValue: (_row, value) => renderOptionCell(value(), selectOptions),
@@ -1731,7 +1309,6 @@ export function createExternalLinkColumn<
   options?: {
     header?: string;
     className?: string;
-    mobile?: MobileColumnMeta;
     filterConfig?: FilterConfig;
     /**
      * Rewrite the stored value for display and for the route param — when the
@@ -1763,7 +1340,6 @@ export function createExternalLinkColumn<
       className: options?.className,
       mono: true,
       code: true,
-      mobile: options?.mobile,
       filterConfig: options?.filterConfig,
     },
     renderValue: (_row, value) => renderValue(value()),
@@ -1793,7 +1369,6 @@ export function createEditableAmountColumn<T extends object>(
     className?: string;
     onSave: (newAmount: Amount, row: T) => Promise<void>;
     getUnitMappings?: (row: T) => UnitMapping[];
-    mobile?: MobileColumnMeta;
     renderDisplay?: (content: ReactNode, row: T) => ReactNode;
     /**
      * Per-row gate — see {@link SingleEntityEditableConfig.isEditable}. A false
@@ -1811,7 +1386,6 @@ export function createEditableAmountColumn<T extends object>(
       numeric: true,
       widthKind: "money",
       className: cn("w-40", options.className),
-      mobile: options.mobile,
     }),
     cell: (info) => {
       const amount = info.getValue();
@@ -1858,7 +1432,6 @@ export function createPlainDateColumn<K extends PropertyKey, T extends object>(
   options?: {
     header?: string;
     className?: string;
-    mobile?: MobileColumnMeta;
     filterConfig?: FilterConfig;
     editable?: {
       onSave: (newValue: string | null, row: T) => Promise<void>;
@@ -1886,11 +1459,7 @@ export function createPlainDateColumn<K extends PropertyKey, T extends object>(
   },
 ) {
   const editable = options?.editable;
-  const valueFor = (row: T): string | null =>
-    z
-      .string()
-      .nullish()
-      .parse(readPathValue(row, String(accessor))) ?? null;
+  const valueFor = (row: T) => columnText(row, accessor);
   const renderValue = (value: string | null, row: T, muted?: boolean) =>
     value ? (
       <span className={muted ? "text-muted-foreground" : undefined}>
@@ -1910,7 +1479,6 @@ export function createPlainDateColumn<K extends PropertyKey, T extends object>(
     meta: {
       className: options?.className,
       valueKind: "date",
-      mobile: options?.mobile,
       filterConfig: options?.filterConfig,
     },
     renderValue: (row, value) => {

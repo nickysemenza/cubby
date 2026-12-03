@@ -26,7 +26,6 @@ const taskProgress: ListRenderer<"project"> = (helper) =>
         meta: attachCubbyColumnMeta<ListRowOf<"project">>({
           className: "w-32",
           mono: true,
-          mobile: { slot: "meta", priority: 30 },
         }),
         cell: function TaskProgressCell({ row, getValue }) {
           const dense = useDenseCell();

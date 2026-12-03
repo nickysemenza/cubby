@@ -152,9 +152,7 @@ export function RunTargetsTable({ rows }: { rows: readonly RunTarget[] }) {
             id: "record",
             header: "Record",
             size: 260,
-            meta: attachCubbyColumnMeta<RunTarget>({
-              mobile: { slot: "title", priority: 0, renderTitle: true },
-            }),
+            meta: attachCubbyColumnMeta<RunTarget>({}),
             cell: ({ row }) => <TargetLink target={row.original} />,
           }),
         );
@@ -164,7 +162,6 @@ export function RunTargetsTable({ rows }: { rows: readonly RunTarget[] }) {
             size: 130,
             filterFn: "equals",
             meta: attachCubbyColumnMeta<RunTarget>({
-              mobile: { slot: "trailing", priority: 0 },
               filterConfig: {
                 filterType: "select",
                 placeholder: "Filter status",
@@ -187,9 +184,7 @@ export function RunTargetsTable({ rows }: { rows: readonly RunTarget[] }) {
             id: "outcome",
             header: "Outcome / reason",
             size: 340,
-            meta: attachCubbyColumnMeta<RunTarget>({
-              mobile: { slot: "meta", priority: 1 },
-            }),
+            meta: attachCubbyColumnMeta<RunTarget>({}),
             cell: ({ getValue }) => (
               <span className="block truncate" title={getValue()}>
                 {getValue()}
@@ -207,9 +202,7 @@ export function RunTargetsTable({ rows }: { rows: readonly RunTarget[] }) {
               id: "source",
               header: "Source",
               size: 220,
-              meta: attachCubbyColumnMeta<RunTarget>({
-                mobile: { slot: "meta", priority: 2 },
-              }),
+              meta: attachCubbyColumnMeta<RunTarget>({}),
               cell: ({ getValue }) => (
                 <span className="block truncate" title={getValue()}>
                   {getValue() || "No source selected"}

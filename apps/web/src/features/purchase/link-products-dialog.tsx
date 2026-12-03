@@ -141,7 +141,7 @@ export function LinkProductsDialog({
             header: "Manufacturer",
             meta: {
               className: "w-40",
-              mobile: { slot: "subtitle", label: "Maker" },
+              menuLabel: "Maker",
             },
             cell: (info) => (
               <FieldRecordValue record={info.row.original} field="brandName">
@@ -154,7 +154,7 @@ export function LinkProductsDialog({
           helper.accessor((row) => fieldValueOf(row.fields.price), {
             id: "price",
             header: "Price",
-            meta: { numeric: true, mobile: { slot: "meta", priority: 20 } },
+            meta: { numeric: true },
             cell: (info) => {
               const value = info.getValue();
               return (

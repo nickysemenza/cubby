@@ -136,7 +136,6 @@ function DecisionLedgerBody({
             size: 112,
             filterFn: "equals",
             meta: attachCubbyColumnMeta<RunDecision>({
-              mobile: { slot: "trailing", priority: 0 },
               filterConfig: {
                 filterType: "select",
                 placeholder: "Filter status",
@@ -166,10 +165,6 @@ function DecisionLedgerBody({
               meta: attachCubbyColumnMeta<RunDecision>({
                 className: column.className,
                 numeric: column.align === "right",
-                mobile: {
-                  slot: index === 0 ? "title" : "meta",
-                  priority: index,
-                },
               }),
               cell: ({ row }) => column.cell(row.original),
             }),

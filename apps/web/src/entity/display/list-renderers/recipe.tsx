@@ -91,10 +91,6 @@ const estimateColumn =
             meta: {
               numeric: true,
               className: "w-32",
-              mobile: {
-                slot: "trailing",
-                priority: metric === "cost" ? 5 : 10,
-              },
             },
             sortUndefined: "last",
             cell: (info) => {

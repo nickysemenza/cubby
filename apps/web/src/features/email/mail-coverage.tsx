@@ -1344,9 +1344,7 @@ function CoverageTable({
             id: "vendor",
             header: "Vendor",
             size: 220,
-            meta: attachCubbyColumnMeta<MailCoverageRow>({
-              mobile: { slot: "title", priority: 0, renderTitle: true },
-            }),
+            meta: attachCubbyColumnMeta<MailCoverageRow>({}),
             cell: ({ row: { original: row } }) => (
               <EntityRefLink
                 entity="vendor"
@@ -1361,9 +1359,7 @@ function CoverageTable({
             id: "state",
             header: "State",
             size: 280,
-            meta: attachCubbyColumnMeta<MailCoverageRow>({
-              mobile: { slot: "meta", priority: 0 },
-            }),
+            meta: attachCubbyColumnMeta<MailCoverageRow>({}),
             cell: ({ row }) => <StateCell row={row.original} />,
           }),
         );
@@ -1375,7 +1371,6 @@ function CoverageTable({
             sortDescFirst: true,
             meta: attachCubbyColumnMeta<MailCoverageRow>({
               numeric: true,
-              mobile: { slot: "meta", priority: 1 },
             }),
             cell: ({ row: { original: row } }) =>
               row.linkedPurchases ? (
@@ -1393,7 +1388,6 @@ function CoverageTable({
             sortDescFirst: true,
             meta: attachCubbyColumnMeta<MailCoverageRow>({
               numeric: true,
-              mobile: { slot: "meta", priority: 2 },
             }),
             cell: ({ row: { original: row } }) =>
               row.unlinkedOrderEmails ? (
@@ -1415,7 +1409,6 @@ function CoverageTable({
             sortDescFirst: true,
             meta: attachCubbyColumnMeta<MailCoverageRow>({
               numeric: true,
-              mobile: { slot: "meta", priority: 3 },
             }),
             cell: ({ row: { original: row } }) =>
               row.unallocatedCharges.count ? (
@@ -1434,9 +1427,7 @@ function CoverageTable({
             header: "Search",
             size: 200,
             sortDescFirst: true,
-            meta: attachCubbyColumnMeta<MailCoverageRow>({
-              mobile: { slot: "meta", priority: 4 },
-            }),
+            meta: attachCubbyColumnMeta<MailCoverageRow>({}),
             cell: ({ row }) => <SearchCell row={row.original} />,
           }),
         );
@@ -1446,9 +1437,7 @@ function CoverageTable({
               id: "mailbox",
               header: "Mailbox",
               size: 160,
-              meta: attachCubbyColumnMeta<MailCoverageRow>({
-                mobile: { slot: "meta", priority: 5 },
-              }),
+              meta: attachCubbyColumnMeta<MailCoverageRow>({}),
             }),
           );
       }),

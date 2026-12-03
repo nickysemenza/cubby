@@ -48,6 +48,7 @@ import {
 import { isNarrowTable } from "../../ui/data-table/column-kind-widths";
 import {
   columnOffsetValue,
+  pinnedColumnPosition,
   columnWidthValue,
   pinnedColumnWidthVariables,
   spacerWidthValue,
@@ -157,7 +158,7 @@ export interface RTableProps<TItem extends RowData> {
   error?: unknown;
   ariaLabel?: string;
   timing?: QueryTiming;
-  /** Entity type for mobile card navigation - when provided, cards become clickable */
+  /** Entity owning the table’s query, actions and empty state. */
   entity?: Entity;
   /**
    * The entity each row is *about*, when that differs from `entity` — an
@@ -200,14 +201,13 @@ export interface RTableProps<TItem extends RowData> {
    * while nothing is selected, so they are discoverable at rest.
    */
   bulkActionPreview?: readonly BulkActionPreview[];
-  /** Infinite scroll controls — when provided, mobile hides pagination and auto-loads more */
+  /** Infinite scrolling and the loaded-result count. */
   infiniteScroll?: InfiniteScrollControls;
-  /** Pull-to-refresh controls for mobile list rendering */
+  /** Retry a failed list read. */
   refreshControls?: {
     onRefresh: () => Promise<void>;
-    isRefreshing: boolean;
   };
-  /** The active Group by choice and its server sections (mobile + desktop). */
+  /** The active Group by choice and its server sections. */
   groupConfig?: GroupConfig;
   /**
    * Full-width content beneath each row in `openIds` (desktop), measured
@@ -358,30 +358,24 @@ function TablePrintView<TItem extends RowData>({
 function TableStatus<TItem extends RowData>({
   table,
   entity,
-  isLoading,
   error,
-  rows,
+  hasRows,
   emptyState,
   refreshControls,
 }: Pick<
   RTableProps<TItem>,
-  "table" | "entity" | "isLoading" | "error" | "emptyState" | "refreshControls"
+  "table" | "entity" | "error" | "emptyState" | "refreshControls"
 > & {
-  rows: readonly Row<TItem>[];
+  hasRows: boolean;
 }): ReactNode {
-  if (isLoading) return <QueryRefreshStatus />;
   if (error) {
-    return rows.length > 0 ? (
+    return hasRows ? (
       <QueryRefreshStatus error={error} onRetry={refreshControls?.onRefresh} />
     ) : (
       <ErrorDisplay error={error} onRetry={refreshControls?.onRefresh} />
     );
   }
-  if (rows.length)
-    return <QueryRefreshStatus isRefreshing={refreshControls?.isRefreshing} />;
-  if (emptyState) return emptyState;
-
-  return <TableEmptyState entity={entity} table={table} />;
+  return emptyState || <TableEmptyState entity={entity} table={table} />;
 }
 
 function DesktopTableToolbar<TItem extends RowData>({
@@ -420,17 +414,11 @@ function DesktopTableToolbar<TItem extends RowData>({
   // at both densities, never folded into a menu a caller would have to open
   // to read it. Only the interactive `inspectorToggle`/nested-list toggle
   // move into the page-mode `Actions ▾` menu; embedded keeps them inline too.
-  const switches = presentationSwitches(nestToggle);
-  const groupToggle = embedded
-    ? switches.map((toggle) => (
-        <PresentationToggle key={toggle.id} toggle={toggle} />
-      ))
-    : null;
   const inlineExtras = (
     <div className="flex flex-wrap items-center gap-2">
       {embedded && inspectorToggle}
       {additionalToolbarContent}
-      {groupToggle}
+      {embedded && nestToggle && <NestedListToggle toggle={nestToggle} />}
     </div>
   );
   const actionsMenuExtra = !embedded && (
@@ -440,9 +428,7 @@ function DesktopTableToolbar<TItem extends RowData>({
           {inspectorToggle}
         </div>
       )}
-      {switches.map((toggle) => (
-        <PresentationToggleMenuItem key={toggle.id} toggle={toggle} />
-      ))}
+      {nestToggle && <NestedListMenuItem toggle={nestToggle} />}
       {bulkActionPreview && bulkActionPreview.length > 0 && (
         <DropdownMenuGroup>
           <DropdownMenuLabel>Select rows to</DropdownMenuLabel>
@@ -481,43 +467,16 @@ export interface NestToggle {
   onNestedChange: (nested: boolean) => void;
 }
 
-/** A list presentation that is either on (nested) or flat. */
-interface PresentationSwitch {
-  id: "nested";
-  /** The Actions-menu label. */
-  label: string;
-  /** The inline button's label while flat. */
-  showLabel: string;
-  active: boolean;
-  onChange: (active: boolean) => void;
-}
-
-function presentationSwitches(
-  nestToggle: NestToggle | undefined,
-): PresentationSwitch[] {
-  return nestToggle
-    ? [
-        {
-          id: "nested",
-          label: "Nested",
-          showLabel: "Show nested list",
-          active: nestToggle.nested,
-          onChange: nestToggle.onNestedChange,
-        },
-      ]
-    : [];
-}
-
-function PresentationToggle({ toggle }: { toggle: PresentationSwitch }) {
+function NestedListToggle({ toggle }: { toggle: NestToggle }) {
   return (
     <Button
       variant="ghost"
       size="icon-lg"
       className="shrink-0"
-      onClick={() => toggle.onChange(!toggle.active)}
-      aria-label={toggle.active ? "Show flat list" : toggle.showLabel}
+      onClick={() => toggle.onNestedChange(!toggle.nested)}
+      aria-label={toggle.nested ? "Show flat list" : "Show nested list"}
     >
-      {toggle.active ? (
+      {toggle.nested ? (
         <ListIcon className="size-4" />
       ) : (
         <ListDashesIcon className="size-4" />
@@ -526,19 +485,14 @@ function PresentationToggle({ toggle }: { toggle: PresentationSwitch }) {
   );
 }
 
-/** The page-mode `Actions ▾` menu's equivalent of {@link PresentationToggle}. */
-function PresentationToggleMenuItem({
-  toggle,
-}: {
-  toggle: PresentationSwitch;
-}) {
+function NestedListMenuItem({ toggle }: { toggle: NestToggle }) {
   return (
     <DropdownMenuItem
-      onClick={() => toggle.onChange(!toggle.active)}
-      aria-label={toggle.active ? "Show flat list" : toggle.showLabel}
+      onClick={() => toggle.onNestedChange(!toggle.nested)}
+      aria-label={toggle.nested ? "Show flat list" : "Show nested list"}
     >
-      <CheckIcon className={toggle.active ? "opacity-100" : "opacity-0"} />
-      {toggle.label}
+      <CheckIcon className={toggle.nested ? "opacity-100" : "opacity-0"} />
+      Nested
     </DropdownMenuItem>
   );
 }
@@ -609,40 +563,10 @@ function PinnedFooterCell<TItem extends RowData>({
   >[number]["headers"][number];
   table: ITable<TItem>;
 }) {
-  const pinned = header.column.getIsPinned();
-  const pinnedColumns =
-    pinned === "start"
-      ? table.getStartVisibleLeafColumns()
-      : pinned === "end"
-        ? table.getEndVisibleLeafColumns()
-        : [];
-  const index = pinnedColumns.findIndex(
-    (column) => column.id === header.column.id,
+  const { pinned, boundary, inset } = pinnedColumnPosition(
+    table,
+    header.column,
   );
-  const boundaryClass =
-    pinned === "start" && index === pinnedColumns.length - 1
-      ? "table-pinned-boundary-start"
-      : pinned === "end" && index === 0
-        ? "table-pinned-boundary-end"
-        : undefined;
-  const inset =
-    pinned === "start"
-      ? {
-          insetInlineStart: columnOffsetValue(
-            pinnedColumns,
-            header.column.id,
-            "start",
-          ),
-        }
-      : pinned === "end"
-        ? {
-            insetInlineEnd: columnOffsetValue(
-              pinnedColumns,
-              header.column.id,
-              "end",
-            ),
-          }
-        : {};
   const loaded = table.getFilteredRowModel().rows;
   const additive = additiveForRecord(header.column);
   const money = additive
@@ -676,7 +600,7 @@ function PinnedFooterCell<TItem extends RowData>({
         // Totals end on their figures' edge.
         (header.column.columnDef.meta?.numeric || money) && "text-right",
         pinned && "sticky z-20 bg-card",
-        boundaryClass,
+        boundary,
       )}
       style={inset}
     >
@@ -928,13 +852,11 @@ function DesktopTableView<TItem extends RowData>({
   desktopInspector,
   externalToolbar,
   desktopToolbar,
-  showToolbar,
   infiniteScroll,
   showPagination,
   timing,
   ariaLabel,
   statusContent,
-  hasStatusContent,
   tableBody,
   footerContent,
   rowContextMenu,
@@ -955,10 +877,8 @@ function DesktopTableView<TItem extends RowData>({
   controller: ReturnType<typeof useDataTableController<TItem>>;
   externalToolbar: boolean;
   desktopToolbar: ReactNode;
-  showToolbar: boolean;
   showPagination: boolean;
   statusContent: ReactNode;
-  hasStatusContent: boolean;
   tableBody: ReactNode;
 }) {
   const {
@@ -1018,7 +938,7 @@ function DesktopTableView<TItem extends RowData>({
         )}
         style={paneStyle}
       >
-        {showToolbar && !externalToolbar ? (
+        {desktopToolbar && !externalToolbar ? (
           <div className="shrink-0 border-b border-hairline-soft bg-card">
             {desktopToolbar}
           </div>
@@ -1082,7 +1002,7 @@ function DesktopTableView<TItem extends RowData>({
               />
             )}
           </Table>
-          {hasStatusContent ? (
+          {statusContent ? (
             <div className="sticky left-0 flex min-h-24 w-full items-center justify-center overflow-hidden px-2 py-4">
               {statusContent}
             </div>
@@ -1133,7 +1053,6 @@ function tableChrome<TItem extends RowData>({
   actions,
   bulkActionBar,
   additionalToolbarContent,
-  inspectorToggle,
   toolbarMode,
   hasPageIdentity,
   hasWorkbenchTarget,
@@ -1145,7 +1064,6 @@ function tableChrome<TItem extends RowData>({
   | "actions"
   | "bulkActionBar"
   | "additionalToolbarContent"
-  | "inspectorToggle"
   | "toolbarMode"
 > & {
   hasPageIdentity: boolean;
@@ -1168,7 +1086,6 @@ function tableChrome<TItem extends RowData>({
     showPagination:
       (!embedded && !isUnpaged(table.state.pagination.pageSize)) ||
       table.getPageCount() > 1,
-    topLevelInspectorToggle: embedded ? null : inspectorToggle,
     externalToolbar:
       !embedded &&
       (toolbarMode === "external" ||
@@ -1304,22 +1221,16 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
 
   // Embedded tables drop chrome that would carry no information: a toolbar
   // holding only the View menu + page-size control, and a pager for a list that
-  // fits on one page (the rule mobile already applies to its inline pager).
+  // fits on one page.
   // A table with optional columns or filters needs its toolbar at rest, not
   // only once rows are selected (`bulkActionBar` is null until then).
-  const {
-    showToolbar,
-    showPagination,
-    topLevelInspectorToggle,
-    externalToolbar,
-  } = tableChrome({
+  const { showToolbar, showPagination, externalToolbar } = tableChrome({
     table,
     embedded,
     showColumnMenu,
     actions,
     bulkActionBar,
     additionalToolbarContent,
-    inspectorToggle,
     toolbarMode,
     hasPageIdentity: pageIdentity !== null,
     hasWorkbenchTarget: workbenchTarget !== null,
@@ -1327,18 +1238,17 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
 
   // This deliberately stays outside a full-width table cell: page status is
   // bounded by the scroll pane, not by the table's total scroll width.
-  const statusContent = (
-    <TableStatus
-      table={table}
-      entity={entity}
-      isLoading={isLoading}
-      error={error}
-      rows={rows}
-      emptyState={emptyState}
-      refreshControls={refreshControls}
-    />
-  );
-  const hasStatusContent = !isLoading && (Boolean(error) || rows.length === 0);
+  const statusContent =
+    !isLoading && (Boolean(error) || rows.length === 0) ? (
+      <TableStatus
+        table={table}
+        entity={entity}
+        error={error}
+        hasRows={rows.length > 0}
+        emptyState={emptyState}
+        refreshControls={refreshControls}
+      />
+    ) : null;
   const entityMediaRefs = collectTableEntityMediaRefs(
     table.getVisibleLeafColumns(),
     rows,
@@ -1349,7 +1259,7 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
       table={table}
       entity={entity}
       filterOptionHints={filterOptionHints}
-      inspectorToggle={topLevelInspectorToggle}
+      inspectorToggle={embedded ? null : inspectorToggle}
       additionalToolbarContent={additionalToolbarContent}
       nestToggle={nestToggle}
       actions={actions}
@@ -1455,51 +1365,32 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
           </TableRow>
         );
       }
-      if (item.kind === "add") {
+      if (item.kind === "add" || item.kind === "detail") {
+        const add = item.kind === "add";
+        const detailRow = add ? undefined : rows[item.rowIndex];
+        const key = add
+          ? `add-${item.key}`
+          : `detail-${item.occurrenceKey ?? detailRow?.id}`;
         return (
           <TableRow
-            key={`add-${item.key}`}
-            data-group-add-row=""
+            key={key}
+            ref={add ? undefined : measureElement}
+            data-index={add ? undefined : virtualRow.index}
+            data-group-add-row={add ? "" : undefined}
             className="border-b border-hairline-soft bg-card hover:bg-card"
-            style={{ height: `${virtualRow.size}px` }}
+            style={add ? { height: `${virtualRow.size}px` } : undefined}
           >
-            <TableCell colSpan={colSpan} className="h-full p-0">
-              {/* Pinned to the pane's left edge, like a row detail. */}
+            <TableCell colSpan={colSpan} className={add ? "h-full p-0" : "p-0"}>
+              {/* Pin full-width content to the pane so it stays readable during horizontal scrolling. */}
               <div
-                className="sticky left-0 h-full"
+                className={cn("sticky left-0", add && "h-full")}
                 style={
                   tableContainerWidth
                     ? { width: `${tableContainerWidth}px` }
                     : undefined
                 }
               >
-                {item.content}
-              </div>
-            </TableCell>
-          </TableRow>
-        );
-      }
-      if (item.kind === "detail") {
-        const detailRow = rows[item.rowIndex]!;
-        return (
-          <TableRow
-            key={`detail-${item.occurrenceKey ?? detailRow.id}`}
-            ref={measureElement}
-            data-index={virtualRow.index}
-            className="border-b border-hairline-soft bg-card hover:bg-card"
-          >
-            <TableCell colSpan={colSpan} className="p-0">
-              {/* Pinned to the pane's left edge so a wide table's detail
-                  stays readable without scrolling sideways. */}
-              <div
-                className="sticky left-0"
-                style={
-                  tableContainerWidth
-                    ? { width: `${tableContainerWidth}px` }
-                    : undefined
-                }
-              >
-                {rowDetail?.render(detailRow)}
+                {add ? item.content : detailRow && rowDetail?.render(detailRow)}
               </div>
             </TableCell>
           </TableRow>
@@ -1646,13 +1537,11 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
             }
             externalToolbar={externalToolbar}
             desktopToolbar={desktopToolbar}
-            showToolbar={showToolbar}
             infiniteScroll={infiniteScroll}
             showPagination={showPagination}
             timing={timing}
             ariaLabel={ariaLabel}
             statusContent={statusContent}
-            hasStatusContent={hasStatusContent}
             tableBody={renderTableBody()}
             footerContent={footerContent}
             rowContextMenu={rowContextMenu}

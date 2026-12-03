@@ -481,7 +481,6 @@ export function useStandardColumns<TData extends BaseListRow>({
                 enableSorting: true,
                 meta: {
                   className: "w-52",
-                  mobile: { slot: "meta", priority: 10 },
                 },
                 cell: ({ row }) => {
                   const read = machineryListFields.safeParse(
