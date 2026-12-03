@@ -147,7 +147,10 @@ describe("work admitted by a verified image upload", () => {
         .select()
         .from(ask)
         .where(eq(ask.id, claim.id));
-      expect(settled).toMatchObject({ state: "answered", attempts: 0 });
+      expect(settled).toMatchObject({
+        state: "answered",
+        attempts: held!.maxAttempts - 1,
+      });
       const analyses = await getDb(ctx.db)
         .select()
         .from(aiAnalysis)
