@@ -316,6 +316,15 @@ FROM order_scope_move m JOIN "FactKey" f ON f.key = m.new_key
 WHERE m.mapping_class = 'keyed' AND m.new_key <> m.tuple_key
   AND f."factKind" = 'orderObservation'
 ON CONFLICT DO NOTHING;
+-- Merchant payment lookups can follow the surviving Vendor while accepted
+-- payment scopes retain their independent bank bindings and revision history.
+INSERT INTO "FactKey" (key, "factKind", "factId", "createdAt")
+SELECT 'payment:order:' || substr(m.tuple_key, length('order:vendor:') + 1),
+  f."factKind", f."factId", min(f."createdAt")
+FROM order_scope_move m JOIN "FactKey" f ON f.key = m.new_key
+WHERE m.mapping_class = 'keyed' AND f."factKind" = 'orderObservation'
+GROUP BY m.tuple_key, f."factKind", f."factId"
+ON CONFLICT DO NOTHING;
 -- Only an unsettled collision with live work needs the shared scope at cutover.
 INSERT INTO "ScopeDirty" ("scopeKind","scopeKey",lane,reason,"availableAt","claimToken","claimDeadline")
 SELECT 'purchaseEvent', pending.tuple_key, 'money', 'follow-up',

@@ -692,7 +692,10 @@ export async function reviewOrderTarget(
             null)
           : null;
   const database = getDb(db);
-  const orderKey = sourceOrderKey({ vendorId: input.vendorId, orderId });
+  const orderKey = sourceOrderKey({
+    vendorId: input.vendorId,
+    orderId: input.candidate.orderId,
+  });
   const retained = await resolveImportSourceOrder(
     database,
     {

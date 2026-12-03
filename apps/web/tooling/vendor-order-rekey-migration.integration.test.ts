@@ -64,16 +64,38 @@ it("preserves accepted order ownership when changing keys", async () => {
     const token = "scope-decision:purchaseEvent:";
     const purchaseId = "20000000-0000-4000-8000-000000000011";
     const expenseId = "20000000-0000-4000-8000-000000000012";
+    const accountId = "20000000-0000-4000-8000-000000000014";
+    const chargeId = "20000000-0000-4000-8000-000000000015";
+    const askId = "20000000-0000-4000-8000-000000000018";
     await client.query('DELETE FROM "ScopeState" WHERE "scopeKey" = $1', [
       "order:synthetic-unmapped",
     ]);
     await client.query(`
       INSERT INTO "Entity" (id,kind,shortcode)
       VALUES ('${purchaseId}','purchase','PUR-SYN1'), ('${expenseId}','expense','EXP-SYN1');
+      INSERT INTO "Entity" (id,kind,shortcode) VALUES
+        ('${accountId}','financialAccount','FAC-SYN1'), ('${chargeId}','financialTransaction','FTX-SYN1');
+      INSERT INTO "FinancialAccount" (id,shortcode,name,identity,"ledgerPartyId","createdAt","updatedAt")
+      VALUES ('${accountId}','FAC-SYN1','Synthetic account','{"kind":"cash"}',
+        '20000000-0000-4000-8000-000000000003','2026-06-15','2026-06-15');
+      INSERT INTO "FinancialTransaction" (id,shortcode,"accountId",kind,status,"amountMinor",
+        "transactionDate","postedDate","createdAt","updatedAt")
+      VALUES ('${chargeId}','FTX-SYN1','${accountId}','purchase','posted',4500,
+        '2026-06-15','2026-06-15','2026-06-15','2026-06-15');
       INSERT INTO "Purchase" (id,shortcode,"vendorId","orderId",date,"statedTotalMinor","createdAt","updatedAt")
       VALUES ('${purchaseId}','PUR-SYN1','20000000-0000-4000-8000-000000000001','00102-Z','2026-06-15',4500,'2026-06-15','2026-06-15');
       INSERT INTO "Expense" (id,shortcode,"purchaseId",name,date,"costMinor","costType","createdAt","updatedAt")
       VALUES ('${expenseId}','EXP-SYN1','${purchaseId}','Synthetic line','2026-06-15',4500,'materials','2026-06-15','2026-06-15');
+      INSERT INTO "FinancialTransactionAllocation" (id,"transactionId","purchaseId","amountMinor","createdAt","updatedAt")
+      VALUES ('20000000-0000-4000-8000-000000000016','${chargeId}','${purchaseId}',4500,'2026-06-15','2026-06-15');
+      INSERT INTO "ExpenseAttribution" (id,"expenseId",role,"ledgerPartyId",weight,"createdAt","updatedAt")
+      VALUES ('20000000-0000-4000-8000-000000000017','${expenseId}','beneficiary',
+        '20000000-0000-4000-8000-000000000003',1,'2026-06-15','2026-06-15');
+      INSERT INTO "Ask" (id,"inputHash",feature,producer,"promptVersion",input,state,"sentAt","createdAt","updatedAt")
+      VALUES ('${askId}',repeat('a',64),'synthetic-order','model','fixed',
+        '{"selection":"synthetic","outputRevision":"v1"}','unknown','2026-06-15','2026-06-15','2026-06-15');
+      INSERT INTO "AskScope" ("askId","scopeKind","scopeKey","createdAt")
+      VALUES ('${askId}','purchaseEvent','${legacy}','2026-06-15');
       INSERT INTO "ScopeState" (
         "scopeKind","scopeKey",version,rules,stage,"reconciliationBasis","reconciledAt"
       ) VALUES ('purchaseEvent','${legacy}',1,'synthetic','done',
@@ -95,8 +117,14 @@ it("preserves accepted order ownership when changing keys", async () => {
     const readMoney = async () =>
       (
         await client.query(`
-        SELECT to_jsonb(p) purchase,to_jsonb(e) expense
-        FROM "Purchase" p JOIN "Expense" e ON e."purchaseId"=p.id WHERE p.id='${purchaseId}'
+        SELECT to_jsonb(p) purchase,to_jsonb(e) expense,to_jsonb(t) charge,
+          to_jsonb(a) allocation,to_jsonb(person) attribution,to_jsonb(ask) pending
+        FROM "Purchase" p JOIN "Expense" e ON e."purchaseId"=p.id
+        JOIN "FinancialTransactionAllocation" a ON a."purchaseId"=p.id
+        JOIN "FinancialTransaction" t ON t.id=a."transactionId"
+        JOIN "ExpenseAttribution" person ON person."expenseId"=e.id
+        JOIN "Ask" ask ON ask.id='${askId}'
+        WHERE p.id='${purchaseId}'
       `)
       ).rows;
     const before = await readMoney();
@@ -136,6 +164,14 @@ it("preserves accepted order ownership when changing keys", async () => {
         event: canonical,
       },
     ]);
+    expect(
+      (
+        await client.query(
+          'SELECT "scopeKey" FROM "AskScope" WHERE "askId" = $1',
+          [askId],
+        )
+      ).rows,
+    ).toEqual([{ scopeKey: canonical }]);
     const query = drizzle({ client, relations: relationalSchema });
     const runtime = createDatabase(() => ({
       client: query,
