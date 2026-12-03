@@ -363,7 +363,7 @@ export async function readBackgroundWork(
       FROM open_passes p LEFT JOIN pass_targets target ON target.name=p.name AND target.key=p.key
       WHERE ${JSON.stringify([...kernel.registry.passes.keys()])}::jsonb ? p.name
       UNION ALL
-      SELECT ${"ask"}::text, a.feature, a.id::text, asks.label, CASE WHEN a."lateAnswerCheck" THEN ${terminalAskRecoveryAt(sql`a`)} WHEN a.state=${"sent"}::text THEN a."claimDeadline" WHEN NOT a."runPaused" THEN nullif(${freeAt(sql`a`)}, 'infinity'::timestamp) END, a."claimDeadline", a."claimToken",
+      SELECT ${"ask"}::text, a.feature, a.id::text, asks.label, CASE WHEN a."lateAnswerCheck" THEN ${terminalAskRecoveryAt(sql`a`, observed)} WHEN a.state=${"sent"}::text THEN a."claimDeadline" WHEN NOT a."runPaused" THEN nullif(${freeAt(sql`a`)}, 'infinity'::timestamp) END, a."claimDeadline", a."claimToken",
         CASE WHEN a."lateAnswerCheck" AND a."waitCause" = ${"in_flight"} THEN 'late_answer_cache'
           WHEN a."lateAnswerCheck" THEN 'late_answer_check'
           WHEN a."runPaused" THEN 'run_paused'

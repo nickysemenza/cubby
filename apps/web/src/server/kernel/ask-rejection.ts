@@ -130,7 +130,10 @@ export const terminalAskRecovery = (a: SQL) => sql`
       AND ${askAutomaticRetryRecorded(a)})
   )`;
 
-export const terminalAskRecoveryAt = (a: SQL) => sql`greatest(
-  coalesce(${a}."claimDeadline", now()::timestamp),
-  CASE WHEN ${a}."waitCause" = ${"in_flight"} THEN ${a}."availableAt" ELSE now()::timestamp END
+export const terminalAskRecoveryAt = (
+  a: SQL,
+  now = sql`now()::timestamp`,
+) => sql`greatest(
+  coalesce(${a}."claimDeadline", ${now}),
+  CASE WHEN ${a}."waitCause" = ${"in_flight"} THEN ${a}."availableAt" ELSE ${now} END
 )`;

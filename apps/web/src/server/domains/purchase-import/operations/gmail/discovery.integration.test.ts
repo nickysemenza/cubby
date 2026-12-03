@@ -1658,6 +1658,26 @@ describe("scheduled Gmail discovery", () => {
       .spyOn(provider, "gmailProviderForUser")
       .mockResolvedValue(gmail());
     try {
+      await getDb(ctx.db)
+        .update(run)
+        .set({ status: "running", endedAt: null })
+        .where(eq(run.id, oldRun));
+      await expect(
+        classifySessionMail(ctx.db, ctx.actor, {
+          id: candidate.id,
+          run: session.run,
+          checksum: source.checksum,
+          classification: "related",
+          reason: "The original confirms a subscription renewal.",
+        }),
+      ).rejects.toMatchObject({
+        code: "CONFLICT",
+        reason: "MAIL_SOURCE_HELD_BY_RUN",
+      });
+      await getDb(ctx.db)
+        .update(run)
+        .set({ status: "completed", endedAt: new Date() })
+        .where(eq(run.id, oldRun));
       await expect(
         classifySessionMail(ctx.db, ctx.actor, {
           id: candidate.id,

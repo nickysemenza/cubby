@@ -19,6 +19,7 @@ import { emailMemberClassificationSql } from "~/server/domains/email/repo/email-
 import { writeEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
 import { gmailProviderForUser } from "~/server/domains/purchase-import/repo/gmail/provider";
 import { exactMemberEmail } from "~/server/domains/purchase-import/repo/gmail/real-time";
+import { newestUnresolvedOutcome } from "~/server/domains/purchase-import/repo/mail-import-run";
 import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/server/domains/purchase-import/repo/mail-source-identity";
 import { ingestGmailMessages } from "~/server/domains/purchase-import/service/gmail/ingest";
 import { assertMemberSessionAssignment } from "~/server/domains/run/repo/member-session";
@@ -37,7 +38,9 @@ const classificationPending = () => sql`
   AND (${email.classification} IS NULL OR ${email.classification} = ${"uncertain"})
   AND ${email.classificationStage} IS DISTINCT FROM ${"resolution"}
   AND ${email.classificationVersion} IS DISTINCT FROM ${HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION}
-  AND NOT EXISTS (
+  AND (${emailMemberClassificationSql()}) IS NULL`;
+
+const heldByActiveImport = () => sql`EXISTS (
     SELECT 1 FROM "Run" holder WHERE holder.id = ${email.runId}
       AND holder.purpose <> ${"mail_discovery"} AND ${notDeleted("holder")}
       AND holder."retiredAt" IS NULL
@@ -45,8 +48,7 @@ const classificationPending = () => sql`
         ACTIVE_RUN_STATUSES.map((status) => sql`${status}`),
         sql`, `,
       )})
-  )
-  AND (${emailMemberClassificationSql()}) IS NULL`;
+  )`;
 
 function ownedPendingMail(db: Database, actor: ActorContext) {
   return getDb(db)
@@ -55,6 +57,7 @@ function ownedPendingMail(db: Database, actor: ActorContext) {
       mailboxId: email.mailboxId,
       messageId: email.messageId,
       classification: email.classification,
+      held: sql<boolean>`${heldByActiveImport()}`,
     })
     .from(email)
     .innerJoin(
@@ -85,6 +88,7 @@ export async function mailClassificationQueue(
     .where(
       and(
         classificationPending(),
+        sql`NOT ${heldByActiveImport()}`,
         input.cursor ? gt(email.shortcode, input.cursor) : undefined,
       ),
     )
@@ -92,7 +96,8 @@ export async function mailClassificationQueue(
     .limit(input.pageSize + 1);
   return {
     items: rows.slice(0, input.pageSize).map((row) => ({
-      ...row,
+      mailboxId: row.mailboxId,
+      messageId: row.messageId,
       id: emailShortcode.parse(row.id),
       classification:
         row.classification === "uncertain" ? row.classification : null,
@@ -115,6 +120,7 @@ export async function hasMailClassificationWork(
     .where(
       and(
         classificationPending(),
+        sql`NOT ${heldByActiveImport()}`,
         eq(email.shortcode, record),
         eq(email.ledgerPartyId, ledgerPartyId.parse(partyId)),
       ),
@@ -177,7 +183,12 @@ export async function classifySessionMail(
   if (!candidate)
     throw createAppError(
       "MAIL_EVIDENCE_STALE",
-      "This Email no longer awaits classification or is held by an active import.",
+      "This Email no longer awaits classification.",
+    );
+  if (candidate.held)
+    throw createAppError(
+      "MAIL_SOURCE_HELD_BY_RUN",
+      "An active import holds this Email. Retry when that import finishes.",
     );
   const { email: source } = await exactMemberEmail(db, candidate, actor);
   await assertMemberSessionAssignment(db, actor, runId, "email", source.id);
@@ -199,6 +210,15 @@ export async function classifySessionMail(
         reason: input.reason,
       },
       publish: async (tx, current) => {
+        const [holder] = await getDb(tx)
+          .select({ held: sql<boolean>`${heldByActiveImport()}` })
+          .from(email)
+          .where(eq(email.id, current.id));
+        if (holder?.held)
+          throw createAppError(
+            "MAIL_SOURCE_HELD_BY_RUN",
+            "An active import holds this Email. Retry when that import finishes.",
+          );
         if (
           current.id !== source.id ||
           !(await hasMailClassificationWork(
@@ -225,17 +245,15 @@ export async function classifySessionMail(
             { checksum: input.checksum },
             eq(email.id, current.id),
           );
-        if (
-          current.status === "unsettled" &&
-          input.classification === "related" &&
-          current.runId
-        )
+        if (input.classification === "related" && current.runId)
           await writeEmailStateWhere(
             tx,
             { runId: null },
             and(
               eq(email.id, current.id),
-              sql`EXISTS (SELECT 1 FROM "Run" holder WHERE holder.id = ${current.runId}::uuid AND holder.purpose = ${"mail_import"} AND ${notDeleted("holder")})`,
+              sql`EXISTS (SELECT 1 FROM ${run} WHERE ${run.id} = ${current.runId}::uuid
+                AND ${run.purpose} = ${"mail_import"} AND ${run.status} = ${"completed"} AND ${notDeleted("Run")}
+                AND (${email.status} = ${"unsettled"} OR (${email.status} = ${"pending"} AND EXISTS (${newestUnresolvedOutcome}))))`,
             ),
           );
         await retireObsoleteAsks(

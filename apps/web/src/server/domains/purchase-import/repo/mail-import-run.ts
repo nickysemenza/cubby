@@ -1370,7 +1370,7 @@ const capabilityRevision = () =>
   sha256Hex(JSON.stringify(["importer", MAIL_IMPORT_SKILL_REVISION]));
 
 /** The holder Run's newest outcome for the Email, when it is an unresolved one at the current checksum. */
-const newestUnresolvedOutcome = sql`SELECT o.result, o."completedAt" FROM "RunOperation" o
+export const newestUnresolvedOutcome = sql`SELECT o.result, o."completedAt" FROM "RunOperation" o
   WHERE o."runId" = ${run.id} AND o.kind = ${"target_outcome"} AND o.state = ${runStatus.enum.completed}
     AND (o.result->'mailOutcome') IS NOT NULL
     AND o.result #>> '{target,entityId}' = ${emailTable.id}::text
