@@ -7,7 +7,9 @@ import { getDb } from "~/server/db/helpers/core";
 import { answer, ask } from "~/server/db/kernel-schema";
 import { aiAnalysis, imageProcessingJob } from "~/server/db/schema";
 import { imageProcessAsk } from "~/server/domains/image-processing/module";
+import { queueImageAsk } from "~/server/domains/image-processing/repo/image-asks";
 import { syntheticImageProviders } from "~/server/domains/image-processing/repo/image-pipeline.fixtures";
+import { withdrawUnassignedDeviceImageAsks } from "~/server/domains/image-processing/repo/image-processing";
 import { createUploadedImageRecord } from "~/server/domains/image/repo/image";
 import {
   resumeAutomaticAi,
@@ -52,7 +54,7 @@ describe("work admitted by a verified image upload", () => {
       .from(imageProcessingJob)
       .where(eq(imageProcessingJob.imageId, id));
 
-  it("keeps a long automatic stop parked and settles all steps after resume without a device", async () => {
+  it("drains cloud work after resume and withdraws legacy device Asks without losing cutouts", async () => {
     const ports = syntheticImageProviders(hash);
     const id = await upload();
     const { registry } = await productionKernel();
@@ -68,10 +70,24 @@ describe("work admitted by a verified image upload", () => {
       "ready",
     ]);
     await resumeAutomaticAi(ctx.db);
-    await getDb(ctx.db)
-      .update(ask)
-      .set({ availableAt: new Date(0) })
+    const otherId = await upload();
+    for (const imageId of [id, otherId]) {
+      const cutout = (await jobs(imageId)).find(
+        (job) => job.kind === "subject_lift",
+      );
+      expect(cutout).toMatchObject({ askId: null, state: "pending" });
+      if (!cutout) throw new Error("Missing cutout job");
+      // Seed the unassigned Ask an earlier producer would have filed.
+      await queueImageAsk(ctx.db, cutout);
+    }
+    expect(await withdrawUnassignedDeviceImageAsks(ctx.db, 100)).toBe(2);
+    expect(await withdrawUnassignedDeviceImageAsks(ctx.db, 100)).toBe(0);
+    const remaining = await getDb(ctx.db)
+      .select()
+      .from(ask)
       .where(eq(ask.feature, "image.process.lift"));
+    expect(remaining).toHaveLength(2);
+    expect(remaining.every((row) => row.cancelledAt)).toBe(true);
     await drain();
     expect(
       (await jobs(id)).map(({ kind, state, lastError }) => ({
@@ -85,8 +101,8 @@ describe("work admitted by a verified image upload", () => {
         { kind: "describe_image", state: "ready", lastError: null },
         {
           kind: "subject_lift",
-          state: "failed",
-          lastError: "device_unavailable",
+          state: "pending",
+          lastError: null,
         },
       ]),
     );

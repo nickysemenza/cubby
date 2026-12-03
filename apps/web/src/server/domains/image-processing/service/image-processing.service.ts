@@ -33,7 +33,6 @@ import {
   retireObsoleteImageProcessingJobs,
   SERVER_FAILURE_RETRYABLE,
   retryImageProcessingNow,
-  reopenUnavailableCutouts,
   completeImageProcessingJob,
   getLeasedImageProcessingOutputKey,
   claimImageProcessingOrphans,
@@ -488,8 +487,6 @@ export async function pullCompanionImageProcessing(
     (await readAutomaticAiStop(db))
   )
     return empty;
-  if (capabilities.kinds.includes("subject_lift"))
-    await reopenUnavailableCutouts(db, input.maxCommands ?? 1);
   const { commands, drained } = await claimCompanionImageCommands(db, {
     device: hello,
     userId,
@@ -557,7 +554,7 @@ export async function claimCompanionImageCommands(
         deviceBatch: claimBatch,
       });
       if (!claimed) {
-        drained = true;
+        drained = !claimBatch.refusedClaim;
         break;
       }
       if (

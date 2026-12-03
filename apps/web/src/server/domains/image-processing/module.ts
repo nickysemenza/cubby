@@ -66,7 +66,6 @@ export const imageLiftAsk = defineAsk({
   feature: "image.process.lift",
   maxAttempts: 4,
   claimLimit: { partition: "image.lift", slots: 4 },
-  queuedExternally: true,
 });
 
 export const imageExecutionEvidence = defineEvidence({
