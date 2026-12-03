@@ -1,4 +1,4 @@
-import { defineEdge } from "./edges";
+import { fkEdge } from "./edges";
 import { attachedImageInputs } from "./image-description-inputs";
 import { timestampField, readOnly } from "./field-policy";
 import { withQuiet } from "./select-control-options.js";
@@ -141,22 +141,10 @@ const RUN_STATUS_OPTIONS = [
 export const { definition, readSchemas } = defineEntityModel({
   key: "run",
   edges: [
-    defineEdge({
-      key: "PhotoInventoryEvidence.runId",
+    fkEdge({
+      column: "PhotoInventoryEvidence.runId",
       from: "row:PhotoInventoryEvidence",
       to: "run",
-      cardinality: "one",
-      inverse: {
-        key: "run.incoming.PhotoInventoryEvidence.runId",
-        from: "run",
-        to: "row:PhotoInventoryEvidence",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "PhotoInventoryEvidence.runId",
-        constrained: true,
-      },
       ownership: {
         kind: "excluded",
         reason: "Immutable workflow evidence retains its source references.",
@@ -165,57 +153,17 @@ export const { definition, readSchemas } = defineEntityModel({
         role: "reference",
         label: "source",
         description: "The Run that requested the immutable photo observation.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
       toEnd: {
         role: "history",
         label: "evidence",
         description: "The Run that requested the immutable photo observation.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
       },
     }),
-    defineEdge({
-      key: "MailHandlingReceipt.runId",
+    fkEdge({
+      column: "MailHandlingReceipt.runId",
       from: "row:MailHandlingReceipt",
       to: "run",
-      cardinality: "one",
-      inverse: {
-        key: "run.incoming.MailHandlingReceipt.runId",
-        from: "run",
-        to: "row:MailHandlingReceipt",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "MailHandlingReceipt.runId",
-        constrained: true,
-      },
       ownership: {
         kind: "excluded",
         reason: "Immutable workflow evidence retains its source references.",
@@ -224,190 +172,40 @@ export const { definition, readSchemas } = defineEntityModel({
         role: "reference",
         label: "source",
         description: "The Run that retains the mail handling receipt.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
       toEnd: {
         role: "history",
         label: "evidence",
         description: "The Run that retains the mail handling receipt.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
       },
     }),
 
-    defineEdge({
-      key: "Run.parentRunId",
+    fkEdge({
+      column: "Run.parentRunId",
       from: "run",
       to: "run",
-      cardinality: "one",
-      inverse: {
-        key: "run.incoming.Run.parentRunId",
-        from: "run",
-        to: "run",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "Run.parentRunId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "entity",
-        entity: "run",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
       toEnd: {
         role: "history",
         label: "child runs",
         description:
           "Work caused by this Run, distinct from its retry attempts.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
       },
     }),
-    defineEdge({
-      key: "Email.runId",
+    fkEdge({
+      column: "Email.runId",
       from: "email",
       to: "run",
-      cardinality: "one",
-      inverse: {
-        key: "run.incoming.Email.runId",
-        from: "run",
-        to: "email",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "Email.runId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "entity",
-        entity: "email",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
       toEnd: {
         role: "association",
         label: "mail research assignments",
         description:
           "The durable researcher currently processing a retained mailbox message.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
       },
     }),
-    defineEdge({
-      key: "ImageProcessingJob.runId",
+    fkEdge({
+      column: "ImageProcessingJob.runId",
       from: "imageJob",
       to: "run",
-      cardinality: "one",
-      inverse: {
-        key: "run.incoming.ImageProcessingJob.runId",
-        from: "run",
-        to: "imageJob",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "ImageProcessingJob.runId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "entity",
-        entity: "imageJob",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
       toEnd: {
         role: "history",
         label: "image processing jobs",
@@ -419,56 +217,14 @@ export const { definition, readSchemas } = defineEntityModel({
             "Append-only provenance: a job keeps naming the run that scheduled it.",
         },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-      },
     }),
-    defineEdge({
-      key: "SourceOrderObservation.runId",
+    fkEdge({
+      column: "SourceOrderObservation.runId",
       from: "row:SourceOrderObservation",
       to: "run",
-      cardinality: "one",
-      inverse: {
-        key: "run.incoming.SourceOrderObservation.runId",
-        from: "run",
-        to: "row:SourceOrderObservation",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "SourceOrderObservation.runId",
-        constrained: true,
-      },
       ownership: {
         kind: "excluded",
         reason: "Immutable source extraction history.",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
       toEnd: {
         role: "history",
@@ -481,56 +237,14 @@ export const { definition, readSchemas } = defineEntityModel({
             "Immutable observation history retains its original subject UUID through deletion and merge.",
         },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-      },
     }),
-    defineEdge({
-      key: "EmailCandidateObservation.runId",
+    fkEdge({
+      column: "EmailCandidateObservation.runId",
       from: "row:EmailCandidateObservation",
       to: "run",
-      cardinality: "one",
-      inverse: {
-        key: "run.incoming.EmailCandidateObservation.runId",
-        from: "run",
-        to: "row:EmailCandidateObservation",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "EmailCandidateObservation.runId",
-        constrained: true,
-      },
       ownership: {
         kind: "excluded",
         reason: "Immutable Email candidate history.",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
       toEnd: {
         role: "history",
@@ -543,56 +257,14 @@ export const { definition, readSchemas } = defineEntityModel({
             "Immutable observation history retains its original subject UUID through deletion and merge.",
         },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-      },
     }),
-    defineEdge({
-      key: "EmailClassificationObservation.runId",
+    fkEdge({
+      column: "EmailClassificationObservation.runId",
       from: "row:EmailClassificationObservation",
       to: "run",
-      cardinality: "one",
-      inverse: {
-        key: "run.incoming.EmailClassificationObservation.runId",
-        from: "run",
-        to: "row:EmailClassificationObservation",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "EmailClassificationObservation.runId",
-        constrained: true,
-      },
       ownership: {
         kind: "excluded",
         reason: "Immutable Email classification history.",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
       toEnd: {
         role: "history",
@@ -605,56 +277,14 @@ export const { definition, readSchemas } = defineEntityModel({
             "Immutable observation history retains its original subject UUID through deletion and merge.",
         },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-      },
     }),
-    defineEdge({
-      key: "EmailRetrievalFailure.runId",
+    fkEdge({
+      column: "EmailRetrievalFailure.runId",
       from: "row:EmailRetrievalFailure",
       to: "run",
-      cardinality: "one",
-      inverse: {
-        key: "run.incoming.EmailRetrievalFailure.runId",
-        from: "run",
-        to: "row:EmailRetrievalFailure",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "EmailRetrievalFailure.runId",
-        constrained: true,
-      },
       ownership: {
         kind: "excluded",
         reason: "Immutable Email retrieval history.",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
       toEnd: {
         role: "history",
@@ -667,116 +297,23 @@ export const { definition, readSchemas } = defineEntityModel({
             "Immutable observation history retains its original subject UUID through deletion and merge.",
         },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-      },
     }),
-    defineEdge({
-      key: "PhotoRunImage.runId",
+    fkEdge({
+      column: "PhotoRunImage.runId",
       from: "row:PhotoRunImage",
       to: "run",
-      cardinality: "one",
-      inverse: {
-        key: "run.incoming.PhotoRunImage.runId",
-        from: "run",
-        to: "row:PhotoRunImage",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "PhotoRunImage.runId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "column",
-        column: "PhotoRunImage.runId",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
+      ownership: { kind: "column", column: "PhotoRunImage.runId" },
       toEnd: {
         role: "owned-child",
         label: "photo work",
         description: "The picker and processing membership owned by this Run.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
       },
     }),
-    defineEdge({
-      key: "AuditLog.runId",
+    fkEdge({
+      column: "AuditLog.runId",
       from: "row:AuditLog",
       to: "run",
-      cardinality: "one",
-      inverse: {
-        key: "run.incoming.AuditLog.runId",
-        from: "run",
-        to: "row:AuditLog",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "AuditLog.runId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "excluded",
-        reason: "History attribution.",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
+      ownership: { kind: "excluded", reason: "History attribution." },
       toEnd: {
         role: "history",
         label: "audit entries",
@@ -787,57 +324,12 @@ export const { definition, readSchemas } = defineEntityModel({
             "Append-only provenance: an audit entry keeps naming the run it belonged to.",
         },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-      },
     }),
-    defineEdge({
-      key: "AiUsage.runId",
+    fkEdge({
+      column: "AiUsage.runId",
       from: "row:AiUsage",
       to: "run",
-      cardinality: "one",
-      inverse: {
-        key: "run.incoming.AiUsage.runId",
-        from: "run",
-        to: "row:AiUsage",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "AiUsage.runId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "excluded",
-        reason: "Telemetry attribution.",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
+      ownership: { kind: "excluded", reason: "Telemetry attribution." },
       toEnd: {
         role: "history",
         label: "AI usage",
@@ -848,57 +340,12 @@ export const { definition, readSchemas } = defineEntityModel({
             "Append-only provenance: a usage row keeps naming the run it was billed to.",
         },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-      },
     }),
-    defineEdge({
-      key: "McpToolCall.runId",
+    fkEdge({
+      column: "McpToolCall.runId",
       from: "row:McpToolCall",
       to: "run",
-      cardinality: "one",
-      inverse: {
-        key: "run.incoming.McpToolCall.runId",
-        from: "run",
-        to: "row:McpToolCall",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "McpToolCall.runId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "excluded",
-        reason: "Telemetry attribution.",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
+      ownership: { kind: "excluded", reason: "Telemetry attribution." },
       toEnd: {
         role: "history",
         label: "agent MCP calls",
@@ -910,118 +357,31 @@ export const { definition, readSchemas } = defineEntityModel({
             "Append-only telemetry: a call keeps naming its run until a hard delete nulls it.",
         },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-      },
     }),
-    defineEdge({
-      key: "RunPushRegistration.runId",
+    fkEdge({
+      column: "RunPushRegistration.runId",
       from: "row:RunPushRegistration",
       to: "run",
-      cardinality: "one",
-      inverse: {
-        key: "run.incoming.RunPushRegistration.runId",
-        from: "run",
-        to: "row:RunPushRegistration",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "RunPushRegistration.runId",
-        constrained: true,
-      },
       ownership: {
         kind: "excluded",
         reason:
           "Push delivery state for a device's Run registration, not a relationship.",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
       toEnd: {
         role: "owned-child",
         label: "push registrations",
         description:
           "A device's Live Activity or notification push registration for this Run; deleting the Run removes it.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
       },
     }),
-    defineEdge({
-      key: "Suggestion.runId",
+    fkEdge({
+      column: "Suggestion.runId",
       from: "row:Suggestion",
       to: "run",
-      cardinality: "one",
-      inverse: {
-        key: "run.incoming.Suggestion.runId",
-        from: "run",
-        to: "row:Suggestion",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "Suggestion.runId",
-        constrained: true,
-      },
       ownership: {
         kind: "excluded",
         reason:
           "Workflow evidence about entities, not a relationship between them.",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
       toEnd: {
         role: "history",
@@ -1034,567 +394,126 @@ export const { definition, readSchemas } = defineEntityModel({
             "Field reviews retain execution provenance after archival or deletion.",
         },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-      },
     }),
-    defineEdge({
-      key: "Purchase.runId",
+    fkEdge({
+      column: "Purchase.runId",
       from: "purchase",
       to: "run",
-      cardinality: "one",
-      inverse: {
-        key: "run.incoming.Purchase.runId",
-        from: "run",
-        to: "purchase",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "Purchase.runId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "entity",
-        entity: "purchase",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
       toEnd: {
         role: "history",
         label: "purchases",
         description: "A purchase this run imported or validated.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
       },
     }),
-    defineEdge({
-      key: "Run.predecessorRunId",
+    fkEdge({
+      column: "Run.predecessorRunId",
       from: "run",
       to: "run",
-      cardinality: "one",
-      inverse: {
-        key: "run.incoming.Run.predecessorRunId",
-        from: "run",
-        to: "run",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "Run.predecessorRunId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "entity",
-        entity: "run",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
       toEnd: {
         role: "history",
         label: "successor runs",
         description: "A later run that continued from this one.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
       },
     }),
-    defineEdge({
-      key: "RunStep.runId",
+    fkEdge({
+      column: "RunStep.runId",
       from: "row:RunStep",
       to: "run",
-      cardinality: "one",
-      inverse: {
-        key: "run.incoming.RunStep.runId",
-        from: "run",
-        to: "row:RunStep",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "RunStep.runId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "column",
-        column: "RunStep.runId",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
+      ownership: { kind: "column", column: "RunStep.runId" },
       toEnd: {
         role: "owned-child",
         label: "steps",
         description:
           "One ordered step of this step-ledger Run (a backlog or a Suggestion family); deleting the Run removes it.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
       },
     }),
-    defineEdge({
-      key: "RunOperation.runId",
+    fkEdge({
+      column: "RunOperation.runId",
       from: "row:RunOperation",
       to: "run",
-      cardinality: "one",
-      inverse: {
-        key: "run.incoming.RunOperation.runId",
-        from: "run",
-        to: "row:RunOperation",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "RunOperation.runId",
-        constrained: true,
-      },
       ownership: {
         kind: "excluded",
         reason:
           "Workflow evidence about entities, not a relationship between them.",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
       toEnd: {
         role: "owned-child",
         label: "operations",
         description: "One idempotent operation this run executed.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
       },
     }),
-    defineEdge({
-      key: "RunControlEvent.runId",
+    fkEdge({
+      column: "RunControlEvent.runId",
       from: "row:RunControlEvent",
       to: "run",
-      cardinality: "one",
-      inverse: {
-        key: "run.incoming.RunControlEvent.runId",
-        from: "run",
-        to: "row:RunControlEvent",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "RunControlEvent.runId",
-        constrained: true,
-      },
       ownership: {
         kind: "excluded",
         reason:
           "Workflow evidence about entities, not a relationship between them.",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
       toEnd: {
         role: "owned-child",
         label: "control events",
         description:
           "A prompt, pause, resume, or other control-plane event for this run.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
       },
     }),
-    defineEdge({
-      key: "ImportPreparedOrder.runId",
+    fkEdge({
+      column: "ImportPreparedOrder.runId",
       from: "row:ImportPreparedOrder",
       to: "run",
-      cardinality: "one",
-      inverse: {
-        key: "run.incoming.ImportPreparedOrder.runId",
-        from: "run",
-        to: "row:ImportPreparedOrder",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "ImportPreparedOrder.runId",
-        constrained: true,
-      },
       ownership: {
         kind: "excluded",
         reason:
           "Workflow evidence about entities, not a relationship between them.",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
       toEnd: {
         role: "owned-child",
         label: "prepared orders",
         description: "Immutable prepared order evidence captured by this run.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
       },
     }),
-    defineEdge({
-      key: "PhotoGroupProposal.runId",
+    fkEdge({
+      column: "PhotoGroupProposal.runId",
       from: "row:PhotoGroupProposal",
       to: "run",
-      cardinality: "one",
-      inverse: {
-        key: "run.incoming.PhotoGroupProposal.runId",
-        from: "run",
-        to: "row:PhotoGroupProposal",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "PhotoGroupProposal.runId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "column",
-        column: "PhotoGroupProposal.runId",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
+      ownership: { kind: "column", column: "PhotoGroupProposal.runId" },
       toEnd: {
         role: "owned-child",
         label: "photo group proposals",
         description:
           "A proposed item grouping of this photo-inventory run's images.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
       },
     }),
-    defineEdge({
-      key: "ImportSourceClaim.firstRunId",
+    fkEdge({
+      column: "ImportSourceClaim.firstRunId",
       from: "row:ImportSourceClaim",
       to: "run",
-      cardinality: "one",
-      inverse: {
-        key: "run.incoming.ImportSourceClaim.firstRunId",
-        from: "run",
-        to: "row:ImportSourceClaim",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "ImportSourceClaim.firstRunId",
-        constrained: true,
-      },
       ownership: {
         kind: "excluded",
         reason:
           "Workflow evidence about entities, not a relationship between them.",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
       toEnd: {
         role: "history",
         label: "source claims (first seen)",
         description: "An idempotent source claim first captured by this run.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
       },
     }),
-    defineEdge({
-      key: "ImportSourceClaim.lastRunId",
+    fkEdge({
+      column: "ImportSourceClaim.lastRunId",
       from: "row:ImportSourceClaim",
       to: "run",
-      cardinality: "one",
-      inverse: {
-        key: "run.incoming.ImportSourceClaim.lastRunId",
-        from: "run",
-        to: "row:ImportSourceClaim",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "ImportSourceClaim.lastRunId",
-        constrained: true,
-      },
       ownership: {
         kind: "excluded",
         reason:
           "Workflow evidence about entities, not a relationship between them.",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
       toEnd: {
         role: "history",
         label: "source claims (last seen)",
         description:
           "An idempotent source claim most recently confirmed by this run.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
       },
     }),
   ],

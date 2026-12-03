@@ -1,4 +1,4 @@
-import { defineEdge } from "./edges";
+import { fkEdge } from "./edges";
 import { idField, timestampField } from "./field-policy";
 import { defineEntity, defineEntityModel } from "./definition.js";
 import { selectControlOptions } from "./select-control-options.js";
@@ -9,33 +9,13 @@ import { z } from "zod";
 export const { definition, readSchemas } = defineEntityModel({
   key: "ledgerParty",
   edges: [
-    defineEdge({
-      key: "SourceOrderObservation.ledgerPartyId",
+    fkEdge({
+      column: "SourceOrderObservation.ledgerPartyId",
       from: "row:SourceOrderObservation",
       to: "ledgerParty",
-      cardinality: "one",
-      inverse: {
-        key: "ledgerParty.incoming.SourceOrderObservation.ledgerPartyId",
-        from: "ledgerParty",
-        to: "row:SourceOrderObservation",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "SourceOrderObservation.ledgerPartyId",
-        constrained: true,
-      },
       ownership: {
         kind: "excluded",
         reason: "Immutable source extraction history.",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
       toEnd: {
         role: "history",
@@ -48,1652 +28,550 @@ export const { definition, readSchemas } = defineEntityModel({
             "Immutable observation history retains its original subject UUID through deletion and merge.",
         },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "preserve-source-observation",
-              effect: "preserve",
-              description:
-                "Immutable extraction history retains its original subject UUID and tombstone without being repointed.",
-            },
-            handler: null,
-            order: 1,
-          },
-          merge: {
-            kind: "disposition",
-            disposition: {
-              code: "preserve-source-observation",
-              effect: "preserve",
-              description:
-                "Immutable extraction history retains its original subject UUID and tombstone without being repointed.",
-            },
-            handler: null,
-            order: 1,
-          },
-        },
+      order: 1,
+      onDelete: {
+        code: "preserve-source-observation",
+        effect: "preserve",
+        description:
+          "Immutable extraction history retains its original subject UUID and tombstone without being repointed.",
+      },
+      onMerge: {
+        code: "preserve-source-observation",
+        effect: "preserve",
+        description:
+          "Immutable extraction history retains its original subject UUID and tombstone without being repointed.",
       },
     }),
 
-    defineEdge({
-      key: "InventoryEntry.ownerLedgerPartyId",
+    fkEdge({
+      column: "InventoryEntry.ownerLedgerPartyId",
       from: "inventory",
       to: "ledgerParty",
-      cardinality: "one",
-      inverse: {
-        key: "ledgerParty.incoming.InventoryEntry.ownerLedgerPartyId",
-        from: "ledgerParty",
-        to: "inventory",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "InventoryEntry.ownerLedgerPartyId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "entity",
-        entity: "inventory",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
       toEnd: {
         role: "reference",
         label: "owned inventory entries",
         description:
           "An explicit member or guest owner pinned on a current inventory slot.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "block-inventory-owners",
-              effect: "block",
-              description:
-                "Explicit inventory ownership retains its individual owner.",
-            },
-            handler: null,
-            order: 0,
-          },
-          merge: {
-            kind: "disposition",
-            disposition: {
-              code: "merge-inventory-owners",
-              effect: "move-dedupe",
-              description:
-                "Explicitly owned inventory moves to the surviving person and folds only when the complete raw slot and unit agree.",
-            },
-            handler: {
-              module: "~/server/domains/ledger-party/repo/ledger-party",
-              export: "ledgerPartyMergeEdgeHandlers",
-              member: "moveInventoryOwnership",
-            },
-            order: 0,
-          },
+      order: 0,
+      onDelete: {
+        code: "block-inventory-owners",
+        effect: "block",
+        description:
+          "Explicit inventory ownership retains its individual owner.",
+      },
+      onMerge: {
+        code: "merge-inventory-owners",
+        effect: "move-dedupe",
+        description:
+          "Explicitly owned inventory moves to the surviving person and folds only when the complete raw slot and unit agree.",
+        handler: {
+          module: "~/server/domains/ledger-party/repo/ledger-party",
+          export: "ledgerPartyMergeEdgeHandlers",
+          member: "moveInventoryOwnership",
         },
       },
     }),
-    defineEdge({
-      key: "LedgerTransfer.fromPartyId",
+    fkEdge({
+      column: "LedgerTransfer.fromPartyId",
       from: "ledgerTransfer",
       to: "ledgerParty",
-      cardinality: "one",
-      inverse: {
-        key: "ledgerParty.incoming.LedgerTransfer.fromPartyId",
-        from: "ledgerParty",
-        to: "ledgerTransfer",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "LedgerTransfer.fromPartyId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "entity",
-        entity: "ledgerTransfer",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
       toEnd: {
         role: "ledger",
         label: "outgoing transfers",
         description: "A transfer source endpoint.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "block-outgoing-transfers",
-              effect: "block",
-              description: "Live transfers retain their source party.",
-            },
-            handler: null,
-            order: 1,
-          },
-          merge: {
-            kind: "disposition",
-            disposition: {
-              code: "repoint-outgoing-transfers",
-              effect: "repoint",
-              description: "Transfer source endpoints move to the survivor.",
-            },
-            handler: null,
-            order: 1,
-          },
-        },
+      order: 1,
+      onDelete: {
+        code: "block-outgoing-transfers",
+        effect: "block",
+        description: "Live transfers retain their source party.",
+      },
+      onMerge: {
+        code: "repoint-outgoing-transfers",
+        effect: "repoint",
+        description: "Transfer source endpoints move to the survivor.",
       },
     }),
-    defineEdge({
-      key: "LedgerTransfer.toPartyId",
+    fkEdge({
+      column: "LedgerTransfer.toPartyId",
       from: "ledgerTransfer",
       to: "ledgerParty",
-      cardinality: "one",
-      inverse: {
-        key: "ledgerParty.incoming.LedgerTransfer.toPartyId",
-        from: "ledgerParty",
-        to: "ledgerTransfer",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "LedgerTransfer.toPartyId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "entity",
-        entity: "ledgerTransfer",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
       toEnd: {
         role: "ledger",
         label: "incoming transfers",
         description: "A transfer target endpoint.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "block-incoming-transfers",
-              effect: "block",
-              description: "Live transfers retain their target party.",
-            },
-            handler: null,
-            order: 2,
-          },
-          merge: {
-            kind: "disposition",
-            disposition: {
-              code: "repoint-incoming-transfers",
-              effect: "repoint",
-              description: "Transfer target endpoints move to the survivor.",
-            },
-            handler: null,
-            order: 2,
-          },
-        },
+      order: 2,
+      onDelete: {
+        code: "block-incoming-transfers",
+        effect: "block",
+        description: "Live transfers retain their target party.",
+      },
+      onMerge: {
+        code: "repoint-incoming-transfers",
+        effect: "repoint",
+        description: "Transfer target endpoints move to the survivor.",
       },
     }),
-    defineEdge({
-      key: "Project.assigneeId",
+    fkEdge({
+      column: "Project.assigneeId",
       from: "project",
       to: "ledgerParty",
-      cardinality: "one",
-      inverse: {
-        key: "ledgerParty.incoming.Project.assigneeId",
-        from: "ledgerParty",
-        to: "project",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "Project.assigneeId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "entity",
-        entity: "project",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
       toEnd: {
         role: "reference",
         label: "project assignee defaults",
         description: "An explicit member default for project work.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "block-project-defaults",
-              effect: "block",
-              description:
-                "Live project assignee defaults retain their member.",
-            },
-            handler: null,
-            order: 3,
-          },
-          merge: {
-            kind: "disposition",
-            disposition: {
-              code: "repoint-project-defaults",
-              effect: "repoint",
-              description:
-                "Project assignee defaults move to the surviving member.",
-            },
-            handler: null,
-            order: 3,
-          },
-        },
+      order: 3,
+      onDelete: {
+        code: "block-project-defaults",
+        effect: "block",
+        description: "Live project assignee defaults retain their member.",
+      },
+      onMerge: {
+        code: "repoint-project-defaults",
+        effect: "repoint",
+        description: "Project assignee defaults move to the surviving member.",
       },
     }),
-    defineEdge({
-      key: "Task.assigneeId",
+    fkEdge({
+      column: "Task.assigneeId",
       from: "task",
       to: "ledgerParty",
-      cardinality: "one",
-      inverse: {
-        key: "ledgerParty.incoming.Task.assigneeId",
-        from: "ledgerParty",
-        to: "task",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "Task.assigneeId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "entity",
-        entity: "task",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
       toEnd: {
         role: "reference",
         label: "assigned tasks",
         description: "An explicit member assignee on live work.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "block-assigned-tasks",
-              effect: "block",
-              description: "Live task assignments retain their member.",
-            },
-            handler: null,
-            order: 4,
-          },
-          merge: {
-            kind: "disposition",
-            disposition: {
-              code: "repoint-assigned-tasks",
-              effect: "repoint",
-              description: "Task assignments move to the surviving member.",
-            },
-            handler: null,
-            order: 4,
-          },
-        },
+      order: 4,
+      onDelete: {
+        code: "block-assigned-tasks",
+        effect: "block",
+        description: "Live task assignments retain their member.",
+      },
+      onMerge: {
+        code: "repoint-assigned-tasks",
+        effect: "repoint",
+        description: "Task assignments move to the surviving member.",
       },
     }),
-    defineEdge({
-      key: "Purchase.purchaserOverrideId",
+    fkEdge({
+      column: "Purchase.purchaserOverrideId",
       from: "purchase",
       to: "ledgerParty",
-      cardinality: "one",
-      inverse: {
-        key: "ledgerParty.incoming.Purchase.purchaserOverrideId",
-        from: "ledgerParty",
-        to: "purchase",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "Purchase.purchaserOverrideId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "entity",
-        entity: "purchase",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
       toEnd: {
         role: "reference",
         label: "purchaser overrides",
         description:
           "An explicit purchaser independent of funding and consumption.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "block-purchasers",
-              effect: "block",
-              description: "Purchases retain their explicit purchaser.",
-            },
-            handler: null,
-            order: 5,
-          },
-          merge: {
-            kind: "disposition",
-            disposition: {
-              code: "repoint-purchasers",
-              effect: "repoint",
-              description: "Purchaser overrides move to the surviving member.",
-            },
-            handler: null,
-            order: 5,
-          },
-        },
+      order: 5,
+      onDelete: {
+        code: "block-purchasers",
+        effect: "block",
+        description: "Purchases retain their explicit purchaser.",
+      },
+      onMerge: {
+        code: "repoint-purchasers",
+        effect: "repoint",
+        description: "Purchaser overrides move to the surviving member.",
       },
     }),
-    defineEdge({
-      key: "FinancialAccount.ledgerPartyId",
+    fkEdge({
+      column: "FinancialAccount.ledgerPartyId",
       from: "financialAccount",
       to: "ledgerParty",
-      cardinality: "one",
-      inverse: {
-        key: "ledgerParty.incoming.FinancialAccount.ledgerPartyId",
-        from: "ledgerParty",
-        to: "financialAccount",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "FinancialAccount.ledgerPartyId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "entity",
-        entity: "financialAccount",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
       toEnd: {
         role: "reference",
         label: "financial accounts",
         description:
           "The member or household party an evidence account belongs to.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "block-accounts",
-              effect: "block",
-              description: "Live accounts retain their ledger party.",
-            },
-            handler: null,
-            order: 6,
-          },
-          merge: {
-            kind: "disposition",
-            disposition: {
-              code: "repoint-accounts",
-              effect: "repoint",
-              description: "Accounts move to the surviving party.",
-            },
-            handler: null,
-            order: 6,
-          },
-        },
+      order: 6,
+      onDelete: {
+        code: "block-accounts",
+        effect: "block",
+        description: "Live accounts retain their ledger party.",
+      },
+      onMerge: {
+        code: "repoint-accounts",
+        effect: "repoint",
+        description: "Accounts move to the surviving party.",
       },
     }),
-    defineEdge({
-      key: "FinancialAccount.primaryCardholderId",
+    fkEdge({
+      column: "FinancialAccount.primaryCardholderId",
       from: "financialAccount",
       to: "ledgerParty",
-      cardinality: "one",
-      inverse: {
-        key: "ledgerParty.incoming.FinancialAccount.primaryCardholderId",
-        from: "ledgerParty",
-        to: "financialAccount",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "FinancialAccount.primaryCardholderId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "entity",
-        entity: "financialAccount",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
       toEnd: {
         role: "reference",
         label: "primary cards",
         description: "The member who primarily uses the credit card.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "block-cardholders",
-              effect: "block",
-              description: "Live cards retain their primary cardholder.",
-            },
-            handler: null,
-            order: 7,
-          },
-          merge: {
-            kind: "disposition",
-            disposition: {
-              code: "block-cardholder-merges",
-              effect: "block",
-              description: "Reconcile card access before merging cardholders.",
-            },
-            handler: null,
-            order: 7,
-          },
-        },
+      order: 7,
+      onDelete: {
+        code: "block-cardholders",
+        effect: "block",
+        description: "Live cards retain their primary cardholder.",
+      },
+      onMerge: {
+        code: "block-cardholder-merges",
+        effect: "block",
+        description: "Reconcile card access before merging cardholders.",
       },
     }),
-    defineEdge({
-      key: "Image.capturedByPartyId",
+    fkEdge({
+      column: "Image.capturedByPartyId",
       from: "image",
       to: "ledgerParty",
-      cardinality: "one",
-      inverse: {
-        key: "ledgerParty.incoming.Image.capturedByPartyId",
-        from: "ledgerParty",
-        to: "image",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "Image.capturedByPartyId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "entity",
-        entity: "image",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
       toEnd: {
         role: "reference",
         label: "captured images",
         description:
           "The member an image's capture is derived (or manually confirmed) as belonging to.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "clear-captured-by",
-              effect: "detach",
-              description:
-                "Deleting a member clears the derived capturer on its images rather than blocking the delete — the image survives with no capturer until the next derivation.",
-            },
-            handler: null,
-            order: 8,
-          },
-          merge: {
-            kind: "disposition",
-            disposition: {
-              code: "repoint-captured-by",
-              effect: "repoint",
-              description:
-                "Images derived to a merged member move to the surviving party.",
-            },
-            handler: null,
-            order: 8,
-          },
-        },
+      order: 8,
+      onDelete: {
+        code: "clear-captured-by",
+        effect: "detach",
+        description:
+          "Deleting a member clears the derived capturer on its images rather than blocking the delete — the image survives with no capturer until the next derivation.",
+      },
+      onMerge: {
+        code: "repoint-captured-by",
+        effect: "repoint",
+        description:
+          "Images derived to a merged member move to the surviving party.",
       },
     }),
-    defineEdge({
-      key: "VendorAccount.ledgerPartyId",
+    fkEdge({
+      column: "VendorAccount.ledgerPartyId",
       from: "vendorAccount",
       to: "ledgerParty",
-      cardinality: "one",
-      inverse: {
-        key: "ledgerParty.incoming.VendorAccount.ledgerPartyId",
-        from: "ledgerParty",
-        to: "vendorAccount",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "VendorAccount.ledgerPartyId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "entity",
-        entity: "vendorAccount",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
       toEnd: {
         role: "reference",
         label: "vendor accounts",
         description: "A member-owned login used for vendor import automation.",
-        liveness: {
-          kind: "must-target-live",
+      },
+      order: 9,
+      onDelete: {
+        code: "block-vendor-accounts",
+        effect: "block",
+        description: "Member-owned vendor accounts retain their owner.",
+        before: {
+          module: "~/server/domains/ledger-party/repo/ledger-party",
+          export: "beforeLedgerPartyDeletion",
         },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "block-vendor-accounts",
-              effect: "block",
-              description: "Member-owned vendor accounts retain their owner.",
-            },
-            handler: null,
-            before: {
-              module: "~/server/domains/ledger-party/repo/ledger-party",
-              export: "beforeLedgerPartyDeletion",
-            },
-            order: 9,
-          },
-          merge: {
-            kind: "disposition",
-            disposition: {
-              code: "block-vendor-accounts",
-              effect: "block",
-              description:
-                "Vendor-account ownership must be reconciled before merging members.",
-            },
-            handler: null,
-            order: 9,
-          },
-        },
+      onMerge: {
+        code: "block-vendor-accounts",
+        effect: "block",
+        description:
+          "Vendor-account ownership must be reconciled before merging members.",
       },
     }),
-    defineEdge({
-      key: "Run.ledgerPartyId",
+    fkEdge({
+      column: "Run.ledgerPartyId",
       from: "run",
       to: "ledgerParty",
-      cardinality: "one",
-      inverse: {
-        key: "ledgerParty.incoming.Run.ledgerPartyId",
-        from: "ledgerParty",
-        to: "run",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "Run.ledgerPartyId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "entity",
-        entity: "run",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
       toEnd: {
         role: "history",
         label: "import runs",
         description:
           "The member whose evidence was processed by an import run.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "block-runs",
-              effect: "block",
-              description: "Import provenance retains the member scope.",
-            },
-            handler: null,
-            order: 10,
-          },
-          merge: {
-            kind: "disposition",
-            disposition: {
-              code: "block-runs",
-              effect: "block",
-              description: "Import provenance prevents member merges.",
-            },
-            handler: null,
-            order: 10,
-          },
-        },
+      order: 10,
+      onDelete: {
+        code: "block-runs",
+        effect: "block",
+        description: "Import provenance retains the member scope.",
+      },
+      onMerge: {
+        code: "block-runs",
+        effect: "block",
+        description: "Import provenance prevents member merges.",
       },
     }),
-    defineEdge({
-      key: "Device.ledgerPartyId",
+    fkEdge({
+      column: "Device.ledgerPartyId",
       from: "device",
       to: "ledgerParty",
-      cardinality: "one",
-      inverse: {
-        key: "ledgerParty.incoming.Device.ledgerPartyId",
-        from: "ledgerParty",
-        to: "device",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "Device.ledgerPartyId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "entity",
-        entity: "device",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
       toEnd: {
         role: "reference",
         label: "devices",
         description: "A native companion install owned by this member.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "clear-owner",
-              effect: "detach",
-              description:
-                "Deleting a member clears its devices' owner rather than blocking the delete — a device survives as an unowned install.",
-            },
-            handler: null,
-            order: 11,
-          },
-          merge: {
-            kind: "disposition",
-            disposition: {
-              code: "repoint-devices",
-              effect: "repoint",
-              description:
-                "A merged member's devices move to the surviving party.",
-            },
-            handler: null,
-            order: 11,
-          },
-        },
+      order: 11,
+      onDelete: {
+        code: "clear-owner",
+        effect: "detach",
+        description:
+          "Deleting a member clears its devices' owner rather than blocking the delete — a device survives as an unowned install.",
+      },
+      onMerge: {
+        code: "repoint-devices",
+        effect: "repoint",
+        description: "A merged member's devices move to the surviving party.",
       },
     }),
-    defineEdge({
-      key: "Email.ledgerPartyId",
+    fkEdge({
+      column: "Email.ledgerPartyId",
       from: "email",
       to: "ledgerParty",
-      cardinality: "one",
-      inverse: {
-        key: "ledgerParty.incoming.Email.ledgerPartyId",
-        from: "ledgerParty",
-        to: "email",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "Email.ledgerPartyId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "entity",
-        entity: "email",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
       toEnd: {
         role: "metadata",
         label: "mailbox message status",
         description:
           "Minimal classification and recovery metadata for a member mailbox.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "block-mailbox-messages",
-              effect: "block",
-              description:
-                "Mailbox classification and recovery metadata retain their member scope.",
-            },
-            handler: null,
-            order: 12,
-          },
-          merge: {
-            kind: "disposition",
-            disposition: {
-              code: "block-mailbox-messages",
-              effect: "block",
-              description:
-                "Mailbox classification and recovery metadata prevent member merges.",
-            },
-            handler: null,
-            order: 12,
-          },
-        },
+      order: 12,
+      onDelete: {
+        code: "block-mailbox-messages",
+        effect: "block",
+        description:
+          "Mailbox classification and recovery metadata retain their member scope.",
+      },
+      onMerge: {
+        code: "block-mailbox-messages",
+        effect: "block",
+        description:
+          "Mailbox classification and recovery metadata prevent member merges.",
       },
     }),
-    defineEdge({
-      key: "PhotoGroupProposal.inventoryOwnerPartyId",
+    fkEdge({
+      column: "PhotoGroupProposal.inventoryOwnerPartyId",
       from: "row:PhotoGroupProposal",
       to: "ledgerParty",
-      cardinality: "one",
-      inverse: {
-        key: "ledgerParty.incoming.PhotoGroupProposal.inventoryOwnerPartyId",
-        from: "ledgerParty",
-        to: "row:PhotoGroupProposal",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "PhotoGroupProposal.inventoryOwnerPartyId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "column",
-        column: "PhotoGroupProposal.runId",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
+      ownership: { kind: "column", column: "PhotoGroupProposal.runId" },
       toEnd: {
         role: "metadata",
         label: "photo group proposals",
         description:
           "The member a proposed photo group's inventory will belong to; a merge follows it to the survivor.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "clear-proposal-owner",
-              effect: "detach",
-              description:
-                "Deleting a member clears a photo group proposal's inventory owner; the group can still be approved without one.",
-            },
-            handler: null,
-            order: 13,
-          },
-          merge: {
-            kind: "disposition",
-            disposition: {
-              code: "repoint-proposal-owner",
-              effect: "repoint",
-              description:
-                "A photo group proposed for a merged member is received by the surviving party.",
-            },
-            handler: null,
-            order: 13,
-          },
-        },
+      order: 13,
+      onDelete: {
+        code: "clear-proposal-owner",
+        effect: "detach",
+        description:
+          "Deleting a member clears a photo group proposal's inventory owner; the group can still be approved without one.",
+      },
+      onMerge: {
+        code: "repoint-proposal-owner",
+        effect: "repoint",
+        description:
+          "A photo group proposed for a merged member is received by the surviving party.",
       },
     }),
-    defineEdge({
-      key: "ImportSourceClaim.ledgerPartyId",
+    fkEdge({
+      column: "ImportSourceClaim.ledgerPartyId",
       from: "row:ImportSourceClaim",
       to: "ledgerParty",
-      cardinality: "one",
-      inverse: {
-        key: "ledgerParty.incoming.ImportSourceClaim.ledgerPartyId",
-        from: "ledgerParty",
-        to: "row:ImportSourceClaim",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "ImportSourceClaim.ledgerPartyId",
-        constrained: true,
-      },
       ownership: {
         kind: "excluded",
         reason:
           "Workflow evidence about entities, not a relationship between them.",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
       toEnd: {
         role: "history",
         label: "import source claims",
         description: "The member scope for an idempotent imported source.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "block-import-claims",
-              effect: "block",
-              description: "Import source claims retain the member scope.",
-            },
-            handler: null,
-            order: 14,
-          },
-          merge: {
-            kind: "disposition",
-            disposition: {
-              code: "block-import-claims",
-              effect: "block",
-              description: "Import source identity prevents member merges.",
-            },
-            handler: null,
-            order: 14,
-          },
-        },
+      order: 14,
+      onDelete: {
+        code: "block-import-claims",
+        effect: "block",
+        description: "Import source claims retain the member scope.",
+      },
+      onMerge: {
+        code: "block-import-claims",
+        effect: "block",
+        description: "Import source identity prevents member merges.",
       },
     }),
-    defineEdge({
-      key: "Suggestion.ledgerPartyId",
+    fkEdge({
+      column: "Suggestion.ledgerPartyId",
       from: "row:Suggestion",
       to: "ledgerParty",
-      cardinality: "one",
-      inverse: {
-        key: "ledgerParty.incoming.Suggestion.ledgerPartyId",
-        from: "ledgerParty",
-        to: "row:Suggestion",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "Suggestion.ledgerPartyId",
-        constrained: true,
-      },
       ownership: {
         kind: "excluded",
         reason:
           "Workflow evidence about entities, not a relationship between them.",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
       toEnd: {
         role: "history",
         label: "import findings",
         description: "The member whose import requires review.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "block-import-findings",
-              effect: "block",
-              description: "Import findings retain the member scope.",
-            },
-            handler: null,
-            order: 15,
-          },
-          merge: {
-            kind: "disposition",
-            disposition: {
-              code: "block-import-findings",
-              effect: "block",
-              description: "Import findings prevent member merges.",
-            },
-            handler: null,
-            order: 15,
-          },
-        },
+      order: 15,
+      onDelete: {
+        code: "block-import-findings",
+        effect: "block",
+        description: "Import findings retain the member scope.",
+      },
+      onMerge: {
+        code: "block-import-findings",
+        effect: "block",
+        description: "Import findings prevent member merges.",
       },
     }),
-    defineEdge({
-      key: "MailboxCursor.ledgerPartyId",
+    fkEdge({
+      column: "MailboxCursor.ledgerPartyId",
       from: "row:MailboxCursor",
       to: "ledgerParty",
-      cardinality: "one",
-      inverse: {
-        key: "ledgerParty.incoming.MailboxCursor.ledgerPartyId",
-        from: "ledgerParty",
-        to: "row:MailboxCursor",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "MailboxCursor.ledgerPartyId",
-        constrained: true,
-      },
       ownership: {
         kind: "excluded",
         reason:
           "Workflow evidence about entities, not a relationship between them.",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
       toEnd: {
         role: "metadata",
         label: "mailbox cursors",
         description: "A member mailbox's durable Gmail history cursor.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "block-mailbox-cursor",
-              effect: "block",
-              description: "Mailbox cursors retain their member scope.",
-            },
-            handler: null,
-            order: 17,
-          },
-          merge: {
-            kind: "disposition",
-            disposition: {
-              code: "block-mailbox-cursor",
-              effect: "block",
-              description: "Mailbox identity prevents member merges.",
-            },
-            handler: null,
-            order: 17,
-          },
-        },
+      order: 17,
+      onDelete: {
+        code: "block-mailbox-cursor",
+        effect: "block",
+        description: "Mailbox cursors retain their member scope.",
+      },
+      onMerge: {
+        code: "block-mailbox-cursor",
+        effect: "block",
+        description: "Mailbox identity prevents member merges.",
       },
     }),
-    defineEdge({
-      key: "OrderMail.ledgerPartyId",
+    fkEdge({
+      column: "OrderMail.ledgerPartyId",
       from: "row:OrderMail",
       to: "ledgerParty",
-      cardinality: "one",
-      inverse: {
-        key: "ledgerParty.incoming.OrderMail.ledgerPartyId",
-        from: "ledgerParty",
-        to: "row:OrderMail",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "OrderMail.ledgerPartyId",
-        constrained: true,
-      },
       ownership: {
         kind: "excluded",
         reason:
           "Workflow evidence about entities, not a relationship between them.",
       },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
       toEnd: {
         role: "history",
         label: "order mail",
         description: "Normalized order evidence from a member mailbox.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "block-order-mail",
-              effect: "block",
-              description: "Order mail retains its member scope.",
-            },
-            handler: null,
-            order: 18,
-          },
-          merge: {
-            kind: "disposition",
-            disposition: {
-              code: "block-order-mail",
-              effect: "block",
-              description: "Order mail provenance prevents member merges.",
-            },
-            handler: null,
-            order: 18,
-          },
-        },
+      order: 18,
+      onDelete: {
+        code: "block-order-mail",
+        effect: "block",
+        description: "Order mail retains its member scope.",
+      },
+      onMerge: {
+        code: "block-order-mail",
+        effect: "block",
+        description: "Order mail provenance prevents member merges.",
       },
     }),
-    defineEdge({
-      key: "MealFoodEntry.ledgerPartyId",
+    fkEdge({
+      column: "MealFoodEntry.ledgerPartyId",
       from: "row:MealFoodEntry",
       to: "ledgerParty",
-      cardinality: "one",
-      inverse: {
-        key: "ledgerParty.incoming.MealFoodEntry.ledgerPartyId",
-        from: "ledgerParty",
-        to: "row:MealFoodEntry",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "MealFoodEntry.ledgerPartyId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "column",
-        column: "MealFoodEntry.mealId",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
+      ownership: { kind: "column", column: "MealFoodEntry.mealId" },
       toEnd: {
         role: "association",
         label: "meal food entries",
         description:
           "A product or manual food amount naming this member or guest as its eater.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "block-meal-food-entries",
-              effect: "block",
-              description: "Live meal food entries retain their eater.",
-            },
-            handler: null,
-            order: 19,
-          },
-          merge: {
-            kind: "disposition",
-            disposition: {
-              code: "repoint-meal-food-entries",
-              effect: "repoint",
-              description:
-                "Meal food entries move to the surviving party without changing their recorded amounts.",
-            },
-            handler: null,
-            order: 19,
-          },
-        },
+      order: 19,
+      onDelete: {
+        code: "block-meal-food-entries",
+        effect: "block",
+        description: "Live meal food entries retain their eater.",
+      },
+      onMerge: {
+        code: "repoint-meal-food-entries",
+        effect: "repoint",
+        description:
+          "Meal food entries move to the surviving party without changing their recorded amounts.",
       },
     }),
-    defineEdge({
-      key: "ExpenseAttribution.ledgerPartyId",
+    fkEdge({
+      column: "ExpenseAttribution.ledgerPartyId",
       from: "row:ExpenseAttribution",
       to: "ledgerParty",
-      cardinality: "one",
-      inverse: {
-        key: "ledgerParty.incoming.ExpenseAttribution.ledgerPartyId",
-        from: "ledgerParty",
-        to: "row:ExpenseAttribution",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "ExpenseAttribution.ledgerPartyId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "column",
-        column: "ExpenseAttribution.expenseId",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
+      ownership: { kind: "column", column: "ExpenseAttribution.expenseId" },
       toEnd: {
         role: "ledger",
         label: "beneficiary attributions",
         description:
           "A weighted expense beneficiary or funder share; money remains on the expense itself.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "block-attributions",
-              effect: "block",
-              description: "Live expense shares retain their party.",
-            },
-            handler: null,
-            order: 20,
-          },
-          merge: {
-            kind: "disposition",
-            disposition: {
-              code: "merge-attributions",
-              effect: "move-dedupe",
-              description: "Colliding weighted shares are summed.",
-            },
-            handler: {
-              module: "~/server/domains/ledger-party/repo/ledger-party",
-              export: "ledgerPartyMergeEdgeHandlers",
-              member: "foldWeightedAttributions",
-            },
-            order: 20,
-          },
+      order: 20,
+      onDelete: {
+        code: "block-attributions",
+        effect: "block",
+        description: "Live expense shares retain their party.",
+      },
+      onMerge: {
+        code: "merge-attributions",
+        effect: "move-dedupe",
+        description: "Colliding weighted shares are summed.",
+        handler: {
+          module: "~/server/domains/ledger-party/repo/ledger-party",
+          export: "ledgerPartyMergeEdgeHandlers",
+          member: "foldWeightedAttributions",
         },
       },
     }),
-    defineEdge({
-      key: "MealRecipePortion.ledgerPartyId",
+    fkEdge({
+      column: "MealRecipePortion.ledgerPartyId",
       from: "row:MealRecipePortion",
       to: "ledgerParty",
-      cardinality: "one",
-      inverse: {
-        key: "ledgerParty.incoming.MealRecipePortion.ledgerPartyId",
-        from: "ledgerParty",
-        to: "row:MealRecipePortion",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "MealRecipePortion.ledgerPartyId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "column",
-        column: "MealRecipePortion.mealId",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
+      ownership: { kind: "column", column: "MealRecipePortion.mealId" },
       toEnd: {
         role: "association",
         label: "meal portions",
         description:
           "A planned or confirmed recipe portion naming this member or guest as its eater.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "block-meal-portions",
-              effect: "block",
-              description: "Live meal portions retain their eater.",
-            },
-            handler: null,
-            order: 21,
-          },
-          merge: {
-            kind: "disposition",
-            disposition: {
-              code: "merge-meal-portions",
-              effect: "move-dedupe",
-              description:
-                "Colliding portions for one preparation and target meal are summed when their entered units match; confirmation survives only when every folded portion was confirmed.",
-            },
-            handler: {
-              module: "~/server/domains/ledger-party/repo/ledger-party",
-              export: "ledgerPartyMergeEdgeHandlers",
-              member: "foldPortions",
-            },
-            order: 21,
-          },
+      order: 21,
+      onDelete: {
+        code: "block-meal-portions",
+        effect: "block",
+        description: "Live meal portions retain their eater.",
+      },
+      onMerge: {
+        code: "merge-meal-portions",
+        effect: "move-dedupe",
+        description:
+          "Colliding portions for one preparation and target meal are summed when their entered units match; confirmation survives only when every folded portion was confirmed.",
+        handler: {
+          module: "~/server/domains/ledger-party/repo/ledger-party",
+          export: "ledgerPartyMergeEdgeHandlers",
+          member: "foldPortions",
         },
       },
     }),
-    defineEdge({
-      key: "ImageSighting.ledgerPartyId",
+    fkEdge({
+      column: "ImageSighting.ledgerPartyId",
       from: "row:ImageSighting",
       to: "ledgerParty",
-      cardinality: "one",
-      inverse: {
-        key: "ledgerParty.incoming.ImageSighting.ledgerPartyId",
-        from: "ledgerParty",
-        to: "row:ImageSighting",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "ImageSighting.ledgerPartyId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "column",
-        column: "ImageSighting.imageId",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
+      ownership: { kind: "column", column: "ImageSighting.imageId" },
       toEnd: {
         role: "reference",
         label: "image sightings",
         description:
           "The member whose photo library or cloud account a sighting was reported from.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "block-image-sightings",
-              effect: "block",
-              description:
-                "A sighting's library owner retains its member scope; the reported evidence would be meaningless attached to no one.",
-            },
-            handler: null,
-            order: 22,
-          },
-          merge: {
-            kind: "disposition",
-            disposition: {
-              code: "repoint-image-sightings",
-              effect: "repoint",
-              description:
-                "A merged member's reported image sightings move to the surviving party.",
-            },
-            handler: null,
-            order: 22,
-          },
-        },
+      order: 22,
+      onDelete: {
+        code: "block-image-sightings",
+        effect: "block",
+        description:
+          "A sighting's library owner retains its member scope; the reported evidence would be meaningless attached to no one.",
+      },
+      onMerge: {
+        code: "repoint-image-sightings",
+        effect: "repoint",
+        description:
+          "A merged member's reported image sightings move to the surviving party.",
       },
     }),
   ],

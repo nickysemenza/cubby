@@ -1,4 +1,4 @@
-import { defineEdge } from "./edges";
+import { fkEdge } from "./edges";
 import { readOnly, timestampField } from "./field-policy";
 import { capitalize } from "@cubby/shared/text-case";
 import { z } from "zod";
@@ -9,93 +9,20 @@ import { statementDateKind } from "../source-transaction-record-fields";
 export const { definition, readSchemas } = defineEntityModel({
   key: "transactionImport",
   edges: [
-    defineEdge({
-      key: "SourceTransactionRecord.batchId",
+    fkEdge({
+      column: "SourceTransactionRecord.batchId",
       from: "sourceTransactionRecord",
       to: "transactionImport",
-      cardinality: "one",
-      inverse: {
-        key: "transactionImport.incoming.SourceTransactionRecord.batchId",
-        from: "transactionImport",
-        to: "sourceTransactionRecord",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "SourceTransactionRecord.batchId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "entity",
-        entity: "sourceTransactionRecord",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
       toEnd: {
         role: "history",
         label: "first-ingest provenance",
         description: "The import that first retained a source observation.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
       },
     }),
-    defineEdge({
-      key: "SourceOccurrence.physicalImportId",
+    fkEdge({
+      column: "SourceOccurrence.physicalImportId",
       from: "sourceOccurrence",
       to: "transactionImport",
-      cardinality: "one",
-      inverse: {
-        key: "transactionImport.incoming.SourceOccurrence.physicalImportId",
-        from: "transactionImport",
-        to: "sourceOccurrence",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "SourceOccurrence.physicalImportId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "entity",
-        entity: "sourceOccurrence",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
       toEnd: {
         role: "history",
         label: "physical source identities",
@@ -107,57 +34,11 @@ export const { definition, readSchemas } = defineEntityModel({
             "Collection retirement never releases its original position identities.",
         },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-      },
     }),
-    defineEdge({
-      key: "SourceOccurrence.withdrawalImportId",
+    fkEdge({
+      column: "SourceOccurrence.withdrawalImportId",
       from: "sourceOccurrence",
       to: "transactionImport",
-      cardinality: "one",
-      inverse: {
-        key: "transactionImport.incoming.SourceOccurrence.withdrawalImportId",
-        from: "transactionImport",
-        to: "sourceOccurrence",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "SourceOccurrence.withdrawalImportId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "entity",
-        entity: "sourceOccurrence",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
       toEnd: {
         role: "history",
         label: "withdrawal proofs",
@@ -169,56 +50,14 @@ export const { definition, readSchemas } = defineEntityModel({
             "A retained withdrawal remains evidence after collection retirement.",
         },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-      },
     }),
-    defineEdge({
-      key: "SourceObservationAnnotation.withdrawalImportId",
+    fkEdge({
+      column: "SourceObservationAnnotation.withdrawalImportId",
       from: "row:SourceObservationAnnotation",
       to: "transactionImport",
-      cardinality: "one",
-      inverse: {
-        key: "transactionImport.incoming.SourceObservationAnnotation.withdrawalImportId",
-        from: "transactionImport",
-        to: "row:SourceObservationAnnotation",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "SourceObservationAnnotation.withdrawalImportId",
-        constrained: true,
-      },
       ownership: {
         kind: "column",
         column: "SourceObservationAnnotation.observationId",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
       toEnd: {
         role: "history",
@@ -230,57 +69,12 @@ export const { definition, readSchemas } = defineEntityModel({
           reason: "Historical provenance survives collection retirement.",
         },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-      },
     }),
-    defineEdge({
-      key: "TransactionImportRecord.importId",
+    fkEdge({
+      column: "TransactionImportRecord.importId",
       from: "row:TransactionImportRecord",
       to: "transactionImport",
-      cardinality: "one",
-      inverse: {
-        key: "transactionImport.incoming.TransactionImportRecord.importId",
-        from: "transactionImport",
-        to: "row:TransactionImportRecord",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "TransactionImportRecord.importId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "column",
-        column: "TransactionImportRecord.importId",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
+      ownership: { kind: "column", column: "TransactionImportRecord.importId" },
       toEnd: {
         role: "history",
         label: "received record memberships",
@@ -290,28 +84,6 @@ export const { definition, readSchemas } = defineEntityModel({
           kind: "allow-target-deleted",
           reason:
             "Retained import membership survives retirement of its collection.",
-        },
-      },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
         },
       },
     }),

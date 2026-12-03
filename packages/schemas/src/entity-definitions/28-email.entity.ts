@@ -1,4 +1,4 @@
-import { defineEdge } from "./edges";
+import { fkEdge } from "./edges";
 import { timestampField, readOnly } from "./field-policy";
 import { withQuiet } from "./select-control-options.js";
 import { emailRelationshipResult } from "../email-relationship-facts";
@@ -144,33 +144,13 @@ const importOutcomeOptions = emailImportOutcome.options.map((value) => ({
 export const { definition, readSchemas } = defineEntityModel({
   key: "email",
   edges: [
-    defineEdge({
-      key: "SourceOrderObservation.emailId",
+    fkEdge({
+      column: "SourceOrderObservation.emailId",
       from: "row:SourceOrderObservation",
       to: "email",
-      cardinality: "one",
-      inverse: {
-        key: "email.incoming.SourceOrderObservation.emailId",
-        from: "email",
-        to: "row:SourceOrderObservation",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "SourceOrderObservation.emailId",
-        constrained: true,
-      },
       ownership: {
         kind: "excluded",
         reason: "Immutable source extraction history.",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
       toEnd: {
         role: "history",
@@ -183,60 +163,25 @@ export const { definition, readSchemas } = defineEntityModel({
             "Immutable observation history retains its original subject UUID through deletion and merge.",
         },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "preserve-source-observation",
-              effect: "preserve",
-              description:
-                "Immutable extraction history retains its original subject UUID and tombstone without being repointed.",
-            },
-            handler: null,
-            order: 1,
-          },
-          merge: {
-            kind: "disposition",
-            disposition: {
-              code: "preserve-source-observation",
-              effect: "preserve",
-              description:
-                "Immutable extraction history retains its original subject UUID and tombstone without being repointed.",
-            },
-            handler: null,
-            order: 1,
-          },
-        },
+      order: 1,
+      onDelete: {
+        code: "preserve-source-observation",
+        effect: "preserve",
+        description:
+          "Immutable extraction history retains its original subject UUID and tombstone without being repointed.",
+      },
+      onMerge: {
+        code: "preserve-source-observation",
+        effect: "preserve",
+        description:
+          "Immutable extraction history retains its original subject UUID and tombstone without being repointed.",
       },
     }),
 
-    defineEdge({
-      key: "MailHandlingReceipt.emailId",
+    fkEdge({
+      column: "MailHandlingReceipt.emailId",
       from: "row:MailHandlingReceipt",
       to: "email",
-      cardinality: "one",
-      inverse: {
-        key: "email.incoming.MailHandlingReceipt.emailId",
-        from: "email",
-        to: "row:MailHandlingReceipt",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "MailHandlingReceipt.emailId",
-        constrained: true,
-      },
       ownership: {
         kind: "excluded",
         reason: "Immutable workflow evidence retains its source references.",
@@ -259,65 +204,22 @@ export const { definition, readSchemas } = defineEntityModel({
           reason: "Mail handling receipts retain their original Email.",
         },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            order: 99,
-            handler: null,
-            disposition: {
-              code: "preserve-mailhandlingreceipt",
-              effect: "preserve",
-              description:
-                "Mail handling receipts retain their original Email.",
-            },
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
+      order: 99,
+      onDelete: {
+        code: "preserve-mailhandlingreceipt",
+        effect: "preserve",
+        description: "Mail handling receipts retain their original Email.",
       },
     }),
 
-    defineEdge({
-      key: "ShipmentSourceCapture.emailId",
+    fkEdge({
+      column: "ShipmentSourceCapture.emailId",
       from: "row:ShipmentSourceCapture",
       to: "email",
-      cardinality: "one",
-      inverse: {
-        key: "email.incoming.ShipmentSourceCapture.emailId",
-        from: "email",
-        to: "row:ShipmentSourceCapture",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "ShipmentSourceCapture.emailId",
-        constrained: true,
-      },
       ownership: {
         kind: "excluded",
         reason:
           "Workflow evidence about entities, not a relationship between them.",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
       toEnd: {
         role: "history",
@@ -329,56 +231,14 @@ export const { definition, readSchemas } = defineEntityModel({
             "Shipment provenance retains the Email identity after its removal.",
         },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-      },
     }),
-    defineEdge({
-      key: "EmailCandidateObservation.emailId",
+    fkEdge({
+      column: "EmailCandidateObservation.emailId",
       from: "row:EmailCandidateObservation",
       to: "email",
-      cardinality: "one",
-      inverse: {
-        key: "email.incoming.EmailCandidateObservation.emailId",
-        from: "email",
-        to: "row:EmailCandidateObservation",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "EmailCandidateObservation.emailId",
-        constrained: true,
-      },
       ownership: {
         kind: "excluded",
         reason: "Immutable Email candidate history.",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
       toEnd: {
         role: "history",
@@ -391,56 +251,14 @@ export const { definition, readSchemas } = defineEntityModel({
             "Immutable observation history retains its original subject UUID through deletion and merge.",
         },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-      },
     }),
-    defineEdge({
-      key: "EmailClassificationObservation.emailId",
+    fkEdge({
+      column: "EmailClassificationObservation.emailId",
       from: "row:EmailClassificationObservation",
       to: "email",
-      cardinality: "one",
-      inverse: {
-        key: "email.incoming.EmailClassificationObservation.emailId",
-        from: "email",
-        to: "row:EmailClassificationObservation",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "EmailClassificationObservation.emailId",
-        constrained: true,
-      },
       ownership: {
         kind: "excluded",
         reason: "Immutable Email classification history.",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
       toEnd: {
         role: "history",
@@ -453,56 +271,14 @@ export const { definition, readSchemas } = defineEntityModel({
             "Immutable observation history retains its original subject UUID through deletion and merge.",
         },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-      },
     }),
-    defineEdge({
-      key: "EmailFinancialAssociation.emailId",
+    fkEdge({
+      column: "EmailFinancialAssociation.emailId",
       from: "row:EmailFinancialAssociation",
       to: "email",
-      cardinality: "one",
-      inverse: {
-        key: "email.incoming.EmailFinancialAssociation.emailId",
-        from: "email",
-        to: "row:EmailFinancialAssociation",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "EmailFinancialAssociation.emailId",
-        constrained: true,
-      },
       ownership: {
         kind: "column",
         column: "EmailFinancialAssociation.emailId",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
       toEnd: {
         role: "history",
@@ -515,56 +291,14 @@ export const { definition, readSchemas } = defineEntityModel({
             "A reviewed Email-to-transaction association is append-only history that keeps its original UUIDs through every tombstone.",
         },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-      },
     }),
-    defineEdge({
-      key: "EmailRetrievalFailure.emailId",
+    fkEdge({
+      column: "EmailRetrievalFailure.emailId",
       from: "row:EmailRetrievalFailure",
       to: "email",
-      cardinality: "one",
-      inverse: {
-        key: "email.incoming.EmailRetrievalFailure.emailId",
-        from: "email",
-        to: "row:EmailRetrievalFailure",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "EmailRetrievalFailure.emailId",
-        constrained: true,
-      },
       ownership: {
         kind: "excluded",
         reason: "Immutable Email retrieval history.",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
       toEnd: {
         role: "history",
@@ -575,28 +309,6 @@ export const { definition, readSchemas } = defineEntityModel({
           kind: "allow-target-deleted",
           reason:
             "Immutable observation history retains its original subject UUID through deletion and merge.",
-        },
-      },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
         },
       },
     }),

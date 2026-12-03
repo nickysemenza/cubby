@@ -1,4 +1,4 @@
-import { defineEdge } from "./edges";
+import { fkEdge } from "./edges";
 import { borrowedImagesField } from "./image-fields";
 import { idField, readOnly, timestampField } from "./field-policy";
 import {
@@ -15,146 +15,46 @@ export const { definition, readSchemas } = defineEntityModel(
   {
     key: "cookbook",
     edges: [
-      defineEdge({
-        key: "Recipe.cookbookId",
+      fkEdge({
+        column: "Recipe.cookbookId",
         from: "recipe",
         to: "cookbook",
-        cardinality: "one",
-        inverse: {
-          key: "cookbook.incoming.Recipe.cookbookId",
-          from: "cookbook",
-          to: "recipe",
-          cardinality: "many",
-        },
-        storage: {
-          kind: "foreign-key",
-          column: "Recipe.cookbookId",
-          constrained: true,
-        },
-        ownership: {
-          kind: "entity",
-          entity: "recipe",
-        },
-        fromEnd: {
-          role: "reference",
-          label: "target",
-          description: "The referenced record.",
-          liveness: {
-            kind: "must-target-live",
-          },
-        },
         toEnd: {
           role: "owned-child",
           label: "recipes",
           description:
             "A recipe filed under this cookbook; deleting the cookbook takes its recipes with it.",
-          liveness: {
-            kind: "must-target-live",
-          },
         },
-        policies: {
-          from: {
-            delete: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-            merge: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-          },
-          to: {
-            delete: {
-              kind: "disposition",
-              disposition: {
-                code: "cascade-delete-entity",
-                effect: "soft-delete",
-                description:
-                  "Deleting a cookbook soft-deletes every recipe it produced, along with their sections, images, and meal associations.",
-              },
-              handler: {
-                module: "~/server/domains/cookbook/repo/cookbook",
-                export: "cookbookDeleteEdgeHandlers",
-                member: "cascadeRecipes",
-              },
-              order: 0,
-            },
-            merge: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
+        order: 0,
+        onDelete: {
+          code: "cascade-delete-entity",
+          effect: "soft-delete",
+          description:
+            "Deleting a cookbook soft-deletes every recipe it produced, along with their sections, images, and meal associations.",
+          handler: {
+            module: "~/server/domains/cookbook/repo/cookbook",
+            export: "cookbookDeleteEdgeHandlers",
+            member: "cascadeRecipes",
           },
         },
       }),
-      defineEdge({
-        key: "cookbook/EntityAttachment.entityId",
+      fkEdge({
+        column: "EntityAttachment.entityId",
         from: "row:EntityAttachment",
         to: "cookbook",
-        cardinality: "one",
-        inverse: {
-          key: "cookbook.incoming.EntityAttachment.entityId",
-          from: "cookbook",
-          to: "row:EntityAttachment",
-          cardinality: "many",
-        },
-        storage: {
-          kind: "foreign-key",
-          column: "EntityAttachment.entityId",
-          constrained: true,
-          partition: {
-            column: "EntityAttachment.entityKind",
-            value: "cookbook",
-          },
-        },
-        ownership: {
-          kind: "identity",
-          column: "EntityAttachment.entityId",
-        },
-        fromEnd: {
-          role: "reference",
-          label: "target",
-          description: "The referenced record.",
-          liveness: {
-            kind: "must-target-live",
-          },
-        },
+        partitioned: true,
         toEnd: {
           role: "media",
           label: "cookbook covers",
           description:
             "The cover photo for this cookbook, shown in cookbook lists and detail headers.",
-          liveness: {
-            kind: "must-target-live",
-          },
         },
-        policies: {
-          from: {
-            delete: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-            merge: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-          },
-          to: {
-            delete: {
-              kind: "disposition",
-              disposition: {
-                code: "cascade-delete-attachment",
-                effect: "soft-delete",
-                description:
-                  "The cover association is soft-deleted with the cookbook; the cover image is reaped when nothing else uses it.",
-              },
-              handler: null,
-              order: 1,
-            },
-            merge: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-          },
+        order: 1,
+        onDelete: {
+          code: "cascade-delete-attachment",
+          effect: "soft-delete",
+          description:
+            "The cover association is soft-deleted with the cookbook; the cover image is reaped when nothing else uses it.",
         },
       }),
     ],

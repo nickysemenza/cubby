@@ -10,9 +10,10 @@ and retain their behavior checks; passing the helper's own tests proves only tha
 
 - Capabilities: [what each one declares and needs](../entities.md#entity-capabilities).
 - Declarations: `packages/schemas/src/entity-definitions/*.entity.ts`, source/read
-  construction in `defineEntityModel`, typed relationship factories in
-  `relationships.ts`, common field policy in `field-policy.ts`, compiled by
-  `apps/web/generator/entities/*`. Record and gallery fields come from `idField` and
+  construction in `defineEntityModel`, physical edges via `fkEdge`/`linkEdge` in
+  `edges.ts`, typed relationship factories in `relationships.ts`, common field policy in
+  `field-policy.ts`, compiled by `apps/web/generator/entities/*`. Record and gallery fields
+  come from `idField` and
   `image-fields.ts`, and a record's images relation from `r.images()`. Raw-read facades import named read schemas
   independently of relationship inference. Relation sections consume one compiled
   scope/create/sort/page plan on web and Apple. A field `display` key is declared once in

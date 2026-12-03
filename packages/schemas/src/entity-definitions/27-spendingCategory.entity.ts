@@ -1,4 +1,4 @@
-import { defineEdge } from "./edges";
+import { fkEdge } from "./edges";
 import { aliasList, idField, readOnly, timestampField } from "./field-policy";
 import { productCategoryShortcode } from "../identifier-fields";
 import { recordEmojiField } from "../emoji";
@@ -12,443 +12,140 @@ const expectation = z.enum(["unknown", "required", "not_expected"]);
 export const { definition, readSchemas } = defineEntityModel({
   key: "spendingCategory",
   edges: [
-    defineEdge({
-      key: "Vendor.defaultSpendingCategoryId",
+    fkEdge({
+      column: "Vendor.defaultSpendingCategoryId",
       from: "vendor",
       to: "spendingCategory",
-      cardinality: "one",
-      inverse: {
-        key: "spendingCategory.incoming.Vendor.defaultSpendingCategoryId",
-        from: "spendingCategory",
-        to: "vendor",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "Vendor.defaultSpendingCategoryId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "entity",
-        entity: "vendor",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
       toEnd: {
         role: "reference",
         label: "Merchant spending defaults",
         description:
           "A reviewed merchant context defaults spending to this category.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "block-vendor-defaults",
-              effect: "block",
-              description:
-                "Update merchant spending defaults before deleting their target.",
-            },
-            handler: null,
-            order: 0,
-          },
-          merge: {
-            kind: "disposition",
-            disposition: {
-              code: "repoint-to-survivor",
-              effect: "repoint",
-              description:
-                "Merchant spending defaults move to the surviving category.",
-            },
-            handler: null,
-            order: 0,
-          },
-        },
+      order: 0,
+      onDelete: {
+        code: "block-vendor-defaults",
+        effect: "block",
+        description:
+          "Update merchant spending defaults before deleting their target.",
+      },
+      onMerge: {
+        code: "repoint-to-survivor",
+        effect: "repoint",
+        description:
+          "Merchant spending defaults move to the surviving category.",
       },
     }),
-    defineEdge({
-      key: "Purchase.spendingCategoryId",
+    fkEdge({
+      column: "Purchase.spendingCategoryId",
       from: "purchase",
       to: "spendingCategory",
-      cardinality: "one",
-      inverse: {
-        key: "spendingCategory.incoming.Purchase.spendingCategoryId",
-        from: "spendingCategory",
-        to: "purchase",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "Purchase.spendingCategoryId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "entity",
-        entity: "purchase",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
       toEnd: {
         role: "reference",
         label: "Spending category",
         description: "The spending classification selected for this record.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "block-purchases",
-              effect: "block",
-              description:
-                "Reclassify purchases before deleting their spending category.",
-            },
-            handler: null,
-            order: 1,
-          },
-          merge: {
-            kind: "disposition",
-            disposition: {
-              code: "repoint-to-survivor",
-              effect: "repoint",
-              description: "Purchase defaults move to the surviving category.",
-            },
-            handler: null,
-            order: 1,
-          },
-        },
+      order: 1,
+      onDelete: {
+        code: "block-purchases",
+        effect: "block",
+        description:
+          "Reclassify purchases before deleting their spending category.",
+      },
+      onMerge: {
+        code: "repoint-to-survivor",
+        effect: "repoint",
+        description: "Purchase defaults move to the surviving category.",
       },
     }),
-    defineEdge({
-      key: "FinancialTransaction.spendingCategoryId",
+    fkEdge({
+      column: "FinancialTransaction.spendingCategoryId",
       from: "financialTransaction",
       to: "spendingCategory",
-      cardinality: "one",
-      inverse: {
-        key: "spendingCategory.incoming.FinancialTransaction.spendingCategoryId",
-        from: "spendingCategory",
-        to: "financialTransaction",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "FinancialTransaction.spendingCategoryId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "entity",
-        entity: "financialTransaction",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
       toEnd: {
         role: "reference",
         label: "Spending category",
         description: "The spending classification selected for this record.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "block-transactions",
-              effect: "block",
-              description:
-                "Reclassify transactions before deleting their spending category.",
-            },
-            handler: null,
-            order: 2,
-          },
-          merge: {
-            kind: "disposition",
-            disposition: {
-              code: "repoint-to-survivor",
-              effect: "repoint",
-              description:
-                "Transaction categories move to the surviving category.",
-            },
-            handler: null,
-            order: 2,
-          },
-        },
+      order: 2,
+      onDelete: {
+        code: "block-transactions",
+        effect: "block",
+        description:
+          "Reclassify transactions before deleting their spending category.",
+      },
+      onMerge: {
+        code: "repoint-to-survivor",
+        effect: "repoint",
+        description: "Transaction categories move to the surviving category.",
       },
     }),
-    defineEdge({
-      key: "Expense.spendingCategoryId",
+    fkEdge({
+      column: "Expense.spendingCategoryId",
       from: "expense",
       to: "spendingCategory",
-      cardinality: "one",
-      inverse: {
-        key: "spendingCategory.incoming.Expense.spendingCategoryId",
-        from: "spendingCategory",
-        to: "expense",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "Expense.spendingCategoryId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "entity",
-        entity: "expense",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
       toEnd: {
         role: "reference",
         label: "Spending category",
         description: "The spending classification selected for this record.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "block-expenses",
-              effect: "block",
-              description:
-                "Reclassify expenses before deleting their spending category.",
-            },
-            handler: null,
-            order: 3,
-          },
-          merge: {
-            kind: "disposition",
-            disposition: {
-              code: "repoint-to-survivor",
-              effect: "repoint",
-              description:
-                "Explicit Expense categories move to the surviving category.",
-            },
-            handler: null,
-            order: 3,
-          },
-        },
+      order: 3,
+      onDelete: {
+        code: "block-expenses",
+        effect: "block",
+        description:
+          "Reclassify expenses before deleting their spending category.",
+      },
+      onMerge: {
+        code: "repoint-to-survivor",
+        effect: "repoint",
+        description:
+          "Explicit Expense categories move to the surviving category.",
       },
     }),
-    defineEdge({
-      key: "ProductCategory.spendingCategoryId",
+    fkEdge({
+      column: "ProductCategory.spendingCategoryId",
       from: "productCategory",
       to: "spendingCategory",
-      cardinality: "one",
-      inverse: {
-        key: "spendingCategory.incoming.ProductCategory.spendingCategoryId",
-        from: "spendingCategory",
-        to: "productCategory",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "ProductCategory.spendingCategoryId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "entity",
-        entity: "productCategory",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
       toEnd: {
         role: "reference",
         label: "Product category mappings",
         description:
           "A reviewed Product Category maps spending to this category.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "block-product-mappings",
-              effect: "block",
-              description:
-                "Update Product Category spending mappings before deleting their target.",
-            },
-            handler: null,
-            order: 4,
-          },
-          merge: {
-            kind: "disposition",
-            disposition: {
-              code: "repoint-to-survivor",
-              effect: "repoint",
-              description:
-                "Product Category mappings move to the surviving category.",
-            },
-            handler: null,
-            order: 4,
-          },
-        },
+      order: 4,
+      onDelete: {
+        code: "block-product-mappings",
+        effect: "block",
+        description:
+          "Update Product Category spending mappings before deleting their target.",
+      },
+      onMerge: {
+        code: "repoint-to-survivor",
+        effect: "repoint",
+        description:
+          "Product Category mappings move to the surviving category.",
       },
     }),
-    defineEdge({
-      key: "SpendingCategory.parentId",
+    fkEdge({
+      column: "SpendingCategory.parentId",
       from: "spendingCategory",
       to: "spendingCategory",
-      cardinality: "one",
-      inverse: {
-        key: "spendingCategory.incoming.SpendingCategory.parentId",
-        from: "spendingCategory",
-        to: "spendingCategory",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "SpendingCategory.parentId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "entity",
-        entity: "spendingCategory",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
       toEnd: {
         role: "hierarchy",
         label: "Spending category",
         description: "The spending classification selected for this record.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "block-children",
-              effect: "block",
-              description:
-                "Reparent child categories before deleting their parent.",
-            },
-            handler: null,
-            order: 5,
-          },
-          merge: {
-            kind: "disposition",
-            disposition: {
-              code: "repoint-to-survivor",
-              effect: "repoint",
-              description:
-                "Child categories move under the surviving category.",
-            },
-            handler: null,
-            order: 5,
-          },
-        },
+      order: 5,
+      onDelete: {
+        code: "block-children",
+        effect: "block",
+        description: "Reparent child categories before deleting their parent.",
+      },
+      onMerge: {
+        code: "repoint-to-survivor",
+        effect: "repoint",
+        description: "Child categories move under the surviving category.",
       },
     }),
   ],

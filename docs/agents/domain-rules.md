@@ -170,7 +170,8 @@ credits and reconcile visible breakdowns against totals before shipping a chart.
 Major entities soft-delete. Use `notDeleted`, including `exists`/`notExists`
 subqueries unless an `includes-deleted: <reason>` comment makes the exception
 intentional. Removal paths clean `SearchDocument` and `EntityEmbedding` in the
-same transaction and propagate dependent staleness. Declare each relationship with `defineEdge`, including storage, inverse, ownership, liveness
+same transaction and propagate dependent staleness. Declare each relationship with `fkEdge`,
+`linkEdge`, or `defineEdge`, including storage, inverse, ownership, liveness
 and separate delete/merge policies with named executable hooks. The generator emits
 `ENTITY_EDGES` and `ENTITY_EDGE_OWNERS` from those declarations. Every entity-targeting FK
 needs graph coverage or an explicit non-graph metadata classification; non-entity source tables

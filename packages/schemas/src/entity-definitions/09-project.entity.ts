@@ -1,4 +1,4 @@
-import { defineEdge } from "./edges";
+import { fkEdge } from "./edges";
 import { idField, readOnly, timestampField } from "./field-policy";
 import { workDiagnosticFacts } from "../work-diagnostic-facts";
 import {
@@ -222,419 +222,121 @@ const inheritanceModeSchema = z.enum(["inherit", "explicit"]);
 export const { definition, readSchemas } = defineEntityModel({
   key: "project",
   edges: [
-    defineEdge({
-      key: "Project.parentProjectId",
+    fkEdge({
+      column: "Project.parentProjectId",
       from: "project",
       to: "project",
-      cardinality: "one",
-      inverse: {
-        key: "project.incoming.Project.parentProjectId",
-        from: "project",
-        to: "project",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "Project.parentProjectId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "entity",
-        entity: "project",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
       toEnd: {
         role: "hierarchy",
         label: "sub-projects",
         description:
           "A project nested under this one; sub-project dates and totals roll up into the parent's derived window.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "block-live-child",
-              effect: "block",
-              description:
-                "A project with live sub-projects can't be deleted — delete or reparent them first.",
-            },
-            handler: null,
-            order: 0,
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
+      order: 0,
+      onDelete: {
+        code: "block-live-child",
+        effect: "block",
+        description:
+          "A project with live sub-projects can't be deleted — delete or reparent them first.",
       },
     }),
-    defineEdge({
-      key: "Task.projectId",
+    fkEdge({
+      column: "Task.projectId",
       from: "task",
       to: "project",
-      cardinality: "one",
-      inverse: {
-        key: "project.incoming.Task.projectId",
-        from: "project",
-        to: "task",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "Task.projectId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "entity",
-        entity: "task",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
       toEnd: {
         role: "owned-child",
         label: "tasks",
         description:
           "A task filed under this project; deleting the project takes its tasks with it.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "block-live-task",
-              effect: "block",
-              description:
-                "A project with live tasks can't be deleted — delete or reassign them first.",
-            },
-            handler: {
-              module: "~/server/domains/project/repo/crud",
-              export: "refuseProjectTaskMembership",
-            },
-            order: 1,
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
+      order: 1,
+      onDelete: {
+        code: "block-live-task",
+        effect: "block",
+        description:
+          "A project with live tasks can't be deleted — delete or reassign them first.",
+        handler: {
+          module: "~/server/domains/project/repo/crud",
+          export: "refuseProjectTaskMembership",
         },
       },
     }),
-    defineEdge({
-      key: "Purchase.defaultProjectId",
+    fkEdge({
+      column: "Purchase.defaultProjectId",
       from: "purchase",
       to: "project",
-      cardinality: "one",
-      inverse: {
-        key: "project.incoming.Purchase.defaultProjectId",
-        from: "project",
-        to: "purchase",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "Purchase.defaultProjectId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "entity",
-        entity: "purchase",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
       toEnd: {
         role: "ledger",
         label: "purchase defaults",
         description:
           "The default project inherited by purchase items without an override.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "block-live-purchase-default",
-              effect: "block",
-              description:
-                "A project selected as a live purchase default cannot be deleted until the purchase is reassigned.",
-            },
-            handler: null,
-            order: 2,
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
+      order: 2,
+      onDelete: {
+        code: "block-live-purchase-default",
+        effect: "block",
+        description:
+          "A project selected as a live purchase default cannot be deleted until the purchase is reassigned.",
       },
     }),
-    defineEdge({
-      key: "Expense.projectId",
+    fkEdge({
+      column: "Expense.projectId",
       from: "expense",
       to: "project",
-      cardinality: "one",
-      inverse: {
-        key: "project.incoming.Expense.projectId",
-        from: "project",
-        to: "expense",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "Expense.projectId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "entity",
-        entity: "expense",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
       toEnd: {
         role: "ledger",
         label: "expenses",
         description:
           "A spend-ledger line rolled up under this project — all money lives on Expense, so this is the source of the project's cost total.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "block-live-expense",
-              effect: "block",
-              description:
-                "A project with live expenses can't be deleted — delete or reassign them first.",
-            },
-            handler: {
-              module: "~/server/domains/project/repo/crud",
-              export: "refuseProjectExpenseMembership",
-            },
-            order: 3,
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
+      order: 3,
+      onDelete: {
+        code: "block-live-expense",
+        effect: "block",
+        description:
+          "A project with live expenses can't be deleted — delete or reassign them first.",
+        handler: {
+          module: "~/server/domains/project/repo/crud",
+          export: "refuseProjectExpenseMembership",
         },
       },
     }),
-    defineEdge({
-      key: "project/EntityAttachment.entityId",
+    fkEdge({
+      column: "EntityAttachment.entityId",
       from: "row:EntityAttachment",
       to: "project",
-      cardinality: "one",
-      inverse: {
-        key: "project.incoming.EntityAttachment.entityId",
-        from: "project",
-        to: "row:EntityAttachment",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "EntityAttachment.entityId",
-        constrained: true,
-        partition: {
-          column: "EntityAttachment.entityKind",
-          value: "project",
-        },
-      },
-      ownership: {
-        kind: "identity",
-        column: "EntityAttachment.entityId",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
+      partitioned: true,
       toEnd: {
         role: "media",
         label: "project photos",
         description: "A photo or document attached to this project.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "soft-delete-association",
-              effect: "soft-delete",
-              description:
-                "Image associations are soft-deleted with the project, and each file is\n      deleted too unless something else still references it.",
-            },
-            handler: null,
-            order: 4,
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
+      order: 4,
+      onDelete: {
+        code: "soft-delete-association",
+        effect: "soft-delete",
+        description:
+          "Image associations are soft-deleted with the project, and each file is\n      deleted too unless something else still references it.",
       },
     }),
-    defineEdge({
-      key: "project/EntityExternalId.entityId",
+    fkEdge({
+      column: "EntityExternalId.entityId",
       from: "row:EntityExternalId",
       to: "project",
-      cardinality: "one",
-      inverse: {
-        key: "project.incoming.EntityExternalId.entityId",
-        from: "project",
-        to: "row:EntityExternalId",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "EntityExternalId.entityId",
-        constrained: true,
-        partition: {
-          column: "EntityExternalId.entityKind",
-          value: "project",
-        },
-      },
-      ownership: {
-        kind: "identity",
-        column: "EntityExternalId.entityId",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
+      partitioned: true,
       toEnd: {
         role: "metadata",
         label: "external ids",
         description:
           "An identifier another system gives this record (an ASIN, a barcode, a settlement reference, a Notion page); says nothing about ownership or spend.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "soft-delete-metadata",
-              effect: "soft-delete",
-              description:
-                "Outside identifiers (a Notion page, a Drive folder) are soft-deleted with the record, releasing them to be recorded again.",
-            },
-            handler: null,
-            order: 5,
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
+      order: 5,
+      onDelete: {
+        code: "soft-delete-metadata",
+        effect: "soft-delete",
+        description:
+          "Outside identifiers (a Notion page, a Drive folder) are soft-deleted with the record, releasing them to be recorded again.",
       },
     }),
   ],

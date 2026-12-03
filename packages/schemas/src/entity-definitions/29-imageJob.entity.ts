@@ -1,4 +1,4 @@
-import { defineEdge } from "./edges";
+import { fkEdge } from "./edges";
 import { timestampField, readOnly } from "./field-policy";
 import { withQuiet } from "./select-control-options.js";
 import type { EnumIcon } from "@cubby/shared/enum-palette";
@@ -83,34 +83,11 @@ const stateOptions = [
 export const { definition, readSchemas } = defineEntityModel({
   key: "imageJob",
   edges: [
-    defineEdge({
-      key: "ImageProcessingEvent.jobId",
+    fkEdge({
+      column: "ImageProcessingEvent.jobId",
       from: "row:ImageProcessingEvent",
       to: "imageJob",
-      cardinality: "one",
-      inverse: {
-        key: "imageJob.incoming.ImageProcessingEvent.jobId",
-        from: "imageJob",
-        to: "row:ImageProcessingEvent",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "ImageProcessingEvent.jobId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "column",
-        column: "ImageProcessingEvent.jobId",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
+      ownership: { kind: "column", column: "ImageProcessingEvent.jobId" },
       toEnd: {
         role: "history",
         label: "events",
@@ -121,56 +98,14 @@ export const { definition, readSchemas } = defineEntityModel({
             "Image jobs are never soft-deleted; their attempts, events and memberships are append-only history.",
         },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-      },
     }),
-    defineEdge({
-      key: "ImageProcessingSubmissionJob.jobId",
+    fkEdge({
+      column: "ImageProcessingSubmissionJob.jobId",
       from: "row:ImageProcessingSubmissionJob",
       to: "imageJob",
-      cardinality: "one",
-      inverse: {
-        key: "imageJob.incoming.ImageProcessingSubmissionJob.jobId",
-        from: "imageJob",
-        to: "row:ImageProcessingSubmissionJob",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "ImageProcessingSubmissionJob.jobId",
-        constrained: true,
-      },
       ownership: {
         kind: "column",
         column: "ImageProcessingSubmissionJob.jobId",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
       toEnd: {
         role: "history",
@@ -181,28 +116,6 @@ export const { definition, readSchemas } = defineEntityModel({
           kind: "allow-target-deleted",
           reason:
             "Image jobs are never soft-deleted; their attempts, events and memberships are append-only history.",
-        },
-      },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
         },
       },
     }),

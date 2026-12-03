@@ -1,4 +1,4 @@
-import { defineEdge } from "./edges";
+import { fkEdge } from "./edges";
 import { historicalDateRangePresets } from "../date-range";
 import { idField, readOnly, timestampField } from "./field-policy";
 import {
@@ -34,34 +34,10 @@ export const { definition, readSchemas } = defineEntityModel(
   {
     key: "financialTransaction",
     edges: [
-      defineEdge({
-        key: "SourceOccurrence.acceptedTransactionId",
+      fkEdge({
+        column: "SourceOccurrence.acceptedTransactionId",
         from: "sourceOccurrence",
         to: "financialTransaction",
-        cardinality: "one",
-        inverse: {
-          key: "financialTransaction.incoming.SourceOccurrence.acceptedTransactionId",
-          from: "financialTransaction",
-          to: "sourceOccurrence",
-          cardinality: "many",
-        },
-        storage: {
-          kind: "foreign-key",
-          column: "SourceOccurrence.acceptedTransactionId",
-          constrained: true,
-        },
-        ownership: {
-          kind: "entity",
-          entity: "sourceOccurrence",
-        },
-        fromEnd: {
-          role: "reference",
-          label: "target",
-          description: "The referenced record.",
-          liveness: {
-            kind: "must-target-live",
-          },
-        },
         toEnd: {
           role: "history",
           label: "accepted source reservation",
@@ -73,63 +49,21 @@ export const { definition, readSchemas } = defineEntityModel(
               "A deleted accepted transaction never releases identity for automatic money recreation.",
           },
         },
-        policies: {
-          from: {
-            delete: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-            merge: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-          },
-          to: {
-            delete: {
-              kind: "disposition",
-              disposition: {
-                code: "preserve-accepted-source-reservation",
-                effect: "preserve",
-                description:
-                  "Deleting a transaction keeps its source reservation; it cannot recreate money through replay.",
-              },
-              handler: null,
-              order: 2,
-            },
-            merge: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-          },
+        order: 2,
+        onDelete: {
+          code: "preserve-accepted-source-reservation",
+          effect: "preserve",
+          description:
+            "Deleting a transaction keeps its source reservation; it cannot recreate money through replay.",
         },
       }),
-      defineEdge({
-        key: "FinancialEvidenceAlias.historicalTransactionId",
+      fkEdge({
+        column: "FinancialEvidenceAlias.historicalTransactionId",
         from: "row:FinancialEvidenceAlias",
         to: "financialTransaction",
-        cardinality: "one",
-        inverse: {
-          key: "financialTransaction.incoming.FinancialEvidenceAlias.historicalTransactionId",
-          from: "financialTransaction",
-          to: "row:FinancialEvidenceAlias",
-          cardinality: "many",
-        },
-        storage: {
-          kind: "foreign-key",
-          column: "FinancialEvidenceAlias.historicalTransactionId",
-          constrained: true,
-        },
         ownership: {
           kind: "excluded",
           reason: "Retained financial provenance, never current ownership.",
-        },
-        fromEnd: {
-          role: "reference",
-          label: "target",
-          description: "The referenced record.",
-          liveness: {
-            kind: "must-target-live",
-          },
         },
         toEnd: {
           role: "history",
@@ -141,63 +75,21 @@ export const { definition, readSchemas } = defineEntityModel(
               "Retained provenance names transaction tombstones without establishing current ownership.",
           },
         },
-        policies: {
-          from: {
-            delete: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-            merge: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-          },
-          to: {
-            delete: {
-              kind: "disposition",
-              disposition: {
-                code: "retire-financial-source-provenance",
-                effect: "soft-delete",
-                description:
-                  "Deleting a transaction retires its reference bindings while preserving every alias row and provenance through tombstones. Proven source occurrence reservations remain independent.",
-              },
-              handler: null,
-              order: 3,
-            },
-            merge: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-          },
+        order: 3,
+        onDelete: {
+          code: "retire-financial-source-provenance",
+          effect: "soft-delete",
+          description:
+            "Deleting a transaction retires its reference bindings while preserving every alias row and provenance through tombstones. Proven source occurrence reservations remain independent.",
         },
       }),
-      defineEdge({
-        key: "EmailFinancialAssociation.transactionId",
+      fkEdge({
+        column: "EmailFinancialAssociation.transactionId",
         from: "row:EmailFinancialAssociation",
         to: "financialTransaction",
-        cardinality: "one",
-        inverse: {
-          key: "financialTransaction.incoming.EmailFinancialAssociation.transactionId",
-          from: "financialTransaction",
-          to: "row:EmailFinancialAssociation",
-          cardinality: "many",
-        },
-        storage: {
-          kind: "foreign-key",
-          column: "EmailFinancialAssociation.transactionId",
-          constrained: true,
-        },
         ownership: {
           kind: "column",
           column: "EmailFinancialAssociation.emailId",
-        },
-        fromEnd: {
-          role: "reference",
-          label: "target",
-          description: "The referenced record.",
-          liveness: {
-            kind: "must-target-live",
-          },
         },
         toEnd: {
           role: "history",
@@ -210,115 +102,48 @@ export const { definition, readSchemas } = defineEntityModel(
               "A reviewed Email-to-transaction association is append-only history that keeps its original UUIDs through every tombstone.",
           },
         },
-        policies: {
-          from: {
-            delete: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-            merge: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-          },
-          to: {
-            delete: {
-              kind: "disposition",
-              disposition: {
-                code: "preserve-reviewed-email-association",
-                effect: "preserve",
-                description:
-                  "A reviewed Email association keeps naming the deleted transaction's tombstone; the review is history and is never rewritten.",
-              },
-              handler: null,
-              order: 0,
-            },
-            merge: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-          },
+        order: 0,
+        onDelete: {
+          code: "preserve-reviewed-email-association",
+          effect: "preserve",
+          description:
+            "A reviewed Email association keeps naming the deleted transaction's tombstone; the review is history and is never rewritten.",
         },
       }),
-      defineEdge({
-        key: "FinancialTransactionAllocation.transactionId",
+      fkEdge({
+        column: "FinancialTransactionAllocation.transactionId",
         from: "row:FinancialTransactionAllocation",
         to: "financialTransaction",
-        cardinality: "one",
-        inverse: {
-          key: "financialTransaction.incoming.FinancialTransactionAllocation.transactionId",
-          from: "financialTransaction",
-          to: "row:FinancialTransactionAllocation",
-          cardinality: "many",
-        },
-        storage: {
-          kind: "foreign-key",
-          column: "FinancialTransactionAllocation.transactionId",
-          constrained: true,
-        },
         ownership: {
           kind: "column",
           column: "FinancialTransactionAllocation.transactionId",
-        },
-        fromEnd: {
-          role: "reference",
-          label: "target",
-          description: "The referenced record.",
-          liveness: {
-            kind: "must-target-live",
-          },
         },
         toEnd: {
           role: "composition",
           label: "purchase allocations",
           description:
             "One slice of this transaction's amount, attributed to a single Purchase. The slices are meaningless apart from the charge whose amount they decompose: a transaction has either none of them, or a set that sums to its amount exactly and shares its sign.",
-          liveness: {
-            kind: "must-target-live",
-          },
         },
-        policies: {
-          from: {
-            delete: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-            merge: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
+        order: 1,
+        onDelete: {
+          code: "soft-delete-association",
+          effect: "soft-delete",
+          description:
+            "Deleting a settlement transaction soft-deletes the purchase allocations that decompose it. Those Purchases keep their expenses and their identity; they simply lose this piece of settlement evidence.",
+          before: {
+            module:
+              "~/server/domains/financial-transaction/repo/financial-transaction",
+            export: "refuseTransferEvidence",
           },
-          to: {
-            delete: {
-              kind: "disposition",
-              disposition: {
-                code: "soft-delete-association",
-                effect: "soft-delete",
-                description:
-                  "Deleting a settlement transaction soft-deletes the purchase allocations that decompose it. Those Purchases keep their expenses and their identity; they simply lose this piece of settlement evidence.",
-              },
-              handler: null,
-              before: {
-                module:
-                  "~/server/domains/financial-transaction/repo/financial-transaction",
-                export: "refuseTransferEvidence",
-              },
-              after: {
-                module:
-                  "~/server/domains/financial-transaction/repo/financial-transaction",
-                export: "touchAllocatedPurchases",
-              },
-              beforeLock: {
-                module:
-                  "~/server/domains/financial-transaction/repo/financial-transaction",
-                export: "lockFinancialTransactionDeletion",
-              },
-              order: 1,
-            },
-            merge: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
+          after: {
+            module:
+              "~/server/domains/financial-transaction/repo/financial-transaction",
+            export: "touchAllocatedPurchases",
+          },
+          beforeLock: {
+            module:
+              "~/server/domains/financial-transaction/repo/financial-transaction",
+            export: "lockFinancialTransactionDeletion",
           },
         },
       }),

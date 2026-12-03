@@ -3058,11 +3058,16 @@ keeps its paged contract. Run rows open passive Problems.
 
 ### Relationship authorship
 
-Each relationship has one declaration using `defineEdge` from `entity-definitions/edges.ts`.
-Entity and domain module inputs accept the same `EdgeDefinition` values. A physical edge states
-its endpoints, forward and inverse cardinality, FK column or link kind, ownership, per-end meaning
-and liveness, and separate delete/merge policies. Polymorphic FKs name their entity-kind partition;
-the storage claim includes that partition.
+Each relationship has one declaration from `entity-definitions/edges.ts`: `fkEdge` for physical
+foreign keys, `linkEdge` for generic `EntityLink` kinds, or `defineEdge` for full raw edge shapes.
+`fkEdge` supplies the mechanical defaults (constrained FK storage, `${to}.incoming.${column}`
+inverse, entity ownership for entity sources, `partitioned: true` identity ownership and entity-kind
+partition for polymorphic tables, live reference `fromEnd`, live `toEnd`, and unsupported omitted
+policies); `linkEdge` supplies `EntityLink[<kind>]` identity, inverse, storage, and `link-from`
+ownership defaults. Entity and domain module inputs accept the same `EdgeDefinition` values. A
+physical edge states its endpoints, forward and inverse cardinality, FK column or link kind,
+ownership, per-end meaning and liveness, and separate delete/merge policies. Polymorphic FKs name
+their entity-kind partition; the storage claim includes that partition.
 
 Each executable policy declares its disposition and order. A custom policy names an exported
 function through `handler`; null selects the ordinary disposition executor. Delete policies also name

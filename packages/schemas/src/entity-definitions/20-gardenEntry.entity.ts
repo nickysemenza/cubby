@@ -1,4 +1,4 @@
-import { defineEdge } from "./edges";
+import { fkEdge } from "./edges";
 import { galleryImagesField, galleryWriteFields } from "./image-fields";
 import { idField, readOnly, timestampField } from "./field-policy";
 import { imageDescriptionInputs } from "./image-description-inputs";
@@ -17,74 +17,22 @@ const optionalText = z.string().trim().min(1).nullable();
 export const { definition, readSchemas } = defineEntityModel({
   key: "gardenEntry",
   edges: [
-    defineEdge({
-      key: "gardenEntry/EntityAttachment.entityId",
+    fkEdge({
+      column: "EntityAttachment.entityId",
       from: "row:EntityAttachment",
       to: "gardenEntry",
-      cardinality: "one",
-      inverse: {
-        key: "gardenEntry.incoming.EntityAttachment.entityId",
-        from: "gardenEntry",
-        to: "row:EntityAttachment",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "EntityAttachment.entityId",
-        constrained: true,
-        partition: {
-          column: "EntityAttachment.entityKind",
-          value: "gardenEntry",
-        },
-      },
-      ownership: {
-        kind: "identity",
-        column: "EntityAttachment.entityId",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
+      partitioned: true,
       toEnd: {
         role: "media",
         label: "garden journal photos",
         description: "A photo attached to this garden journal entry.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "soft-delete-association",
-              effect: "soft-delete",
-              description:
-                "Garden entry image associations are removed with the entry.",
-            },
-            handler: null,
-            order: 0,
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
+      order: 0,
+      onDelete: {
+        code: "soft-delete-association",
+        effect: "soft-delete",
+        description:
+          "Garden entry image associations are removed with the entry.",
       },
     }),
   ],
