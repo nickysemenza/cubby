@@ -2,6 +2,7 @@ import { buildActorContext } from "@cubby/schemas/context";
 import type { LedgerPartyId, RunId, UserId } from "@cubby/schemas/identifiers";
 import { PREPARED_IMPORT_SCOPE } from "@cubby/schemas/kernel/background-work";
 import type { NeedsYouPage } from "@cubby/schemas/kernel/work";
+import { preparePurchaseImportOut } from "@cubby/schemas/purchase-import";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { and, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -18,6 +19,7 @@ import {
   runOperation,
 } from "~/server/db/schema";
 import { withWorkStatementLimit } from "~/server/db/work-read-budget";
+import { retainedOrderReviewAvailable } from "~/server/domains/purchase-import/repo/work-sources";
 import { findActivePurchaseAgentGrant } from "~/server/domains/run/repo/agent-auth";
 import { cohortCanDecide } from "~/server/domains/run/repo/agent-capabilities";
 import { readAutomaticAiStop } from "~/server/domains/run/repo/automatic-ai-stop";
@@ -33,6 +35,7 @@ import {
   cohortOutcomeAssignments,
   liveRecordAssignment,
 } from "~/server/domains/run/repo/member-session";
+import { preparedImportReady } from "~/server/domains/run/repo/prepared-import-work";
 import { readRecordGaps } from "~/server/domains/work/service/record-gaps";
 import { AppError } from "~/server/errors/app-error";
 import { workRead } from "~/server/generic/work-queue/repo/work-read";
@@ -50,8 +53,7 @@ type Offer = {
   action:
     | "machinery.decide"
     | "run.commit_prepared"
-    | "purchase_import.prepare_reconciliation"
-    | "entity_read.get";
+    | "purchase_import.prepare_reconciliation";
   reviewIds?: string[];
   workClass?: "agent_work";
   fields?: string[];
@@ -70,7 +72,6 @@ const causePriority = (group: { source: string; workCause: string }) => {
     return 0;
   if (group.source === "order-source-review") return 1;
   if (/\/(purchaseEvent|bankEvent)\//.test(group.workCause)) return 2;
-  if (group.source === "reported-evidence") return 3;
   if (group.source === "email:email") return 4;
   return 5;
 };
@@ -82,14 +83,6 @@ async function cohortOffers(
   source: string,
 ): Promise<Offer[]> {
   if (!rows.length) return [];
-  if (source === "reported-evidence")
-    return rows.map((row) => ({
-      record: row.shortcode,
-      entity: row.entity,
-      gap: row.reason,
-      shared: row.shared ?? false,
-      action: "entity_read.get",
-    }));
   if (source === "order-source-review") {
     const reviews = await getDb(db)
       .select({
@@ -115,6 +108,7 @@ async function cohortOffers(
             rows.map((row) => row.shortcode),
           ),
           sql`${importReviewGap.proposedFix}->>'kind' = ${"reconcile_source_order"}`,
+          retainedOrderReviewAvailable(sql`${importReviewGap.proposedFix}`),
           sql`(${importReviewGap.expiresAt} IS NULL OR ${importReviewGap.expiresAt} > now() AT TIME ZONE 'UTC')`,
         ),
       )
@@ -153,6 +147,7 @@ async function cohortOffers(
       .selectDistinctOn([run.id], {
         record: run.shortcode,
         operation: runOperation.operationId,
+        result: runOperation.result,
       })
       .from(run)
       .innerJoin(runOperation, eq(runOperation.runId, run.id))
@@ -163,6 +158,9 @@ async function cohortOffers(
             prepared.map((row) => row.shortcode),
           ),
           eq(run.actorUserId, scope.userId),
+          eq(run.status, "running"),
+          isNull(run.retiredAt),
+          notDeleted(run),
           eq(runOperation.kind, "prepare_purchase_import"),
           eq(runOperation.state, "completed"),
         ),
@@ -170,7 +168,8 @@ async function cohortOffers(
       .orderBy(run.id, desc(runOperation.completedAt), desc(runOperation.id));
     for (const row of prepared) {
       const receipt = receipts.find((item) => item.record === row.shortcode);
-      if (receipt)
+      const prepared = preparePurchaseImportOut.safeParse(receipt?.result);
+      if (receipt && prepared.success && preparedImportReady(prepared.data))
         offered.push({
           record: row.shortcode,
           entity: row.entity,
@@ -208,6 +207,7 @@ async function cohortOffers(
       (item) =>
         item.shortcode === row.shortcode &&
         item.reconciler === row.cause?.reconciler &&
+        item.gapKind === row.cause?.gapKind &&
         item.workClass === "agent_work" &&
         item.actions.some((action) => cohortCanDecide(row.entity, action)),
     );
@@ -540,6 +540,22 @@ export async function settleCohortReceipts(
   includeChildSweep = false,
   expiry?: { at: Date; generation: string | null },
 ) {
+  const [cohort] = await getDb(db)
+    .select({ result: runOperation.result })
+    .from(runOperation)
+    .where(
+      and(
+        eq(runOperation.runId, runId),
+        eq(runOperation.operationId, "cohort"),
+      ),
+    )
+    .limit(1);
+  const saved = z
+    .object({ workCause: z.string().optional() })
+    .safeParse(cohort?.result);
+  const [source, reconciler, kind] = saved.success
+    ? (saved.data.workCause ?? "").split("/")
+    : [];
   const assignments = await cohortOutcomeAssignments(
     db,
     runId,
@@ -566,17 +582,28 @@ export async function settleCohortReceipts(
       work.meta.incompleteSources?.length ||
       work.meta.incompleteDiagnosticSources?.length ||
       work.meta.incompleteProjectIds?.length ||
-      work.items.some((row) => row.executor === "agent")
+      work.items.some(
+        (row) =>
+          row.executor === "agent" &&
+          (!source || row.reasonKeys.includes(source)),
+      )
     )
       continue;
     if (
       (
         await needsYou(db, {
           actor: "agent",
+          cohortOffers: true,
           memberPartyId: assignment.party,
           selected: [{ entity: entityKind, shortcode: record }],
         })
-      ).items.length
+      ).items.some(
+        (row) =>
+          !source ||
+          (source === "kernel-gap" &&
+            row.reconciler === reconciler &&
+            row.gapKind === kind),
+      )
     )
       continue;
     const actor = buildActorContext(assignment.userId, "system", { runId });

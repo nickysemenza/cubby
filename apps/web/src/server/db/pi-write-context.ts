@@ -1,8 +1,26 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import type { AgentToolArguments } from "@cubby/schemas/import-run-agent";
+import { sql } from "drizzle-orm";
 
 import type { Database } from "./database";
+import { repositoryQueries } from "./repository-access.boundary";
+
+/**
+ * A queued Pi writer keeps the gate's member-priority admission. After
+ * acquisition it has four seconds for fenced reads and publication.
+ */
+export async function setPiWriteBudget(tx: Database) {
+  await repositoryQueries(tx).execute(sql`
+    WITH reset AS MATERIALIZED (
+      SELECT set_config('transaction_timeout', '0', true) AS prior
+    )
+    SELECT set_config('transaction_timeout', '4s', true),
+      set_config('statement_timeout', '3s', true),
+      set_config('idle_in_transaction_session_timeout', '3s', true)
+    FROM reset WHERE prior IS NOT NULL
+  `);
+}
 
 /** Self-governed writers recheck the dispatcher's claim after replay, under their write lock. */
 export type PiWriteScope = (

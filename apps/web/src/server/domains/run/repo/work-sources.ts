@@ -79,6 +79,7 @@ const account: WorkSource = {
   id: "account:run",
   family: "account",
   executor: "dynamic",
+  executors: ["automatic", "external", "human"],
   entity: "run",
   link: { kind: "record" },
   reasons: [{ key: "account:run", label: "Run needs attention" }],
@@ -91,13 +92,12 @@ const account: WorkSource = {
       exclusiveOwner: sql`"Run"."ledgerPartyId"`,
       date: householdDaySql(sql`"Run"."startedAt"`),
       // Photo groups wait on the member's approval; a pause on its cause; a
-      // failure is Background work's, which lists and retries it; any other
-      // stop is an agent's to inspect and settle.
+      // failure is Background Work's. Review requires a separately offered action.
       executor: sql`CASE
         WHEN ${pendingPhotoProposals} THEN ${workExecutor.enum.human}
         WHEN "Run".status IN (${runStatus.enum.paused}, ${runStatus.enum.paused_auth}, ${runStatus.enum.paused_offline}) THEN ${workExecutor.enum.external}
         WHEN "Run".status IN (${runStatus.enum.failed}, ${runStatus.enum.dispatch_failed}) THEN ${workExecutor.enum.automatic}
-        ELSE ${workExecutor.enum.agent} END`,
+        ELSE ${workExecutor.enum.automatic} END`,
       reason: account.reasons[0]!.label,
       reasonKeys: [account.id],
     })
@@ -105,7 +105,7 @@ const account: WorkSource = {
       .where(
         and(
           sql`${notDeleted(alias(run, "Run"))} AND NOT ${memberStoppedRunPredicate(sql`"Run"."failureCode"`)} AND (
-        (NOT ${retiredRunPredicate(sql`"Run"."retiredAt"`)} AND NOT ${historicalRoutineRunPredicate({ id: outer(run.id), purpose: outer(run.purpose), status: outer(run.status), trigger: outer(run.trigger), endedAt: outer(run.endedAt), failureCode: outer(run.failureCode) })} AND NOT ${settledAiRunPredicate({ id: outer(run.id), purpose: outer(run.purpose), status: outer(run.status), failureCode: outer(run.failureCode) })} AND NOT ${queuedMailDiscoveryPredicate({ id: outer(run.id), purpose: outer(run.purpose), status: outer(run.status), failureCode: outer(run.failureCode), progress: outer(run.progress) })} AND ${attentionStatePredicate(sql`"Run".status`)} AND NOT ("Run".status = ${runStatus.enum.needs_review} AND "Run"."failureCode" IS NOT DISTINCT FROM 'execution_limit')
+        (NOT ${retiredRunPredicate(sql`"Run"."retiredAt"`)} AND NOT ${historicalRoutineRunPredicate({ id: outer(run.id), purpose: outer(run.purpose), status: outer(run.status), trigger: outer(run.trigger), endedAt: outer(run.endedAt), failureCode: outer(run.failureCode) })} AND NOT ${settledAiRunPredicate({ id: outer(run.id), purpose: outer(run.purpose), status: outer(run.status), failureCode: outer(run.failureCode) })} AND NOT ${queuedMailDiscoveryPredicate({ id: outer(run.id), purpose: outer(run.purpose), status: outer(run.status), failureCode: outer(run.failureCode), progress: outer(run.progress) })} AND ${attentionStatePredicate(sql`"Run".status`)} AND "Run".status <> ${runStatus.enum.needs_review}
           AND NOT ${openRunImportReviews(sql`"Run".id`)})
         OR ${pendingPhotoProposals}
       )`,

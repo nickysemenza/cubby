@@ -556,7 +556,7 @@ function causeFilters(
     read.recordsOnly ? sql`entity IS NOT NULL AND id IS NOT NULL` : undefined,
     read.memberOnly ? memberWorkFence(read.memberPartyId) : undefined,
     !read.memberOnly
-      ? sql`(source NOT IN (${"kernel-gap"}, ${"research:expense"}) OR shared OR NOT (${resolvedOwners})
+      ? sql`(source <> ${"kernel-gap"} OR shared OR NOT (${resolvedOwners})
         OR ${read.memberPartyId}::uuid = ANY(owners)
         OR EXISTS (SELECT FROM unnest(owners) owner WHERE owner IS DISTINCT FROM owners[1]))`
       : undefined,
@@ -670,8 +670,6 @@ const summaryOrder = (source: WorkSource) => {
   if (source.listCauses) return 8;
   if (source.id === "email:email") return 7;
   if (source.id === "research:product") return 6;
-  if (source.id === "research:expense" || source.id === "research:purchase")
-    return 5;
   if (
     source.id === "reported-evidence" ||
     source.id === "order-source-review" ||
@@ -1069,7 +1067,7 @@ async function hydrateCausePage(
   rows: z.output<typeof causePageItem>[],
   memberOnly: boolean,
 ) {
-  let items = rows.map((row) =>
+  const items = rows.map((row) =>
     workQueueOutSchema.shape.items.element.parse({
       ...row,
       gaps: source.reasons.flatMap((reason) =>
@@ -1085,31 +1083,6 @@ async function hydrateCausePage(
       ),
     }),
   );
-  if (!memberOnly && source.id === "research:expense") {
-    const { liveFailingChecks } =
-      await import("~/server/generic/data-quality/repo/stored");
-    const live = await liveFailingChecks(
-      db,
-      items.flatMap((row) =>
-        row.id ? [{ entity: "expense", shortcode: row.id }] : [],
-      ),
-    );
-    items = items.flatMap((row) => {
-      const failing = row.id ? live.get(row.id) : undefined;
-      if (!failing) return [row];
-      const gaps = row.gaps.filter((gap) => failing.has(gap.check));
-      return gaps.length
-        ? [
-            {
-              ...row,
-              gaps,
-              reasonKeys: gaps.map((gap) => gap.check),
-              reason: gaps.map((gap) => gap.message).join(" "),
-            },
-          ]
-        : [];
-    });
-  }
   if (!memberOnly) await attachDisplayImages(db, items);
   return items;
 }

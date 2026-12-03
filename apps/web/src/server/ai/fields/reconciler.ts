@@ -925,12 +925,8 @@ export function fieldsReconciler(
         });
         if (verdict.kind === "write" && target) {
           const collision = fieldIdentityConflict(input, field, verdict.value);
-          if (collision) {
-            c.gap.unsupported(
-              `Assigning this brand would duplicate another Product (${collision.shortcode}). Review the Products before assigning it.`,
-            );
-            continue;
-          }
+          if (collision) continue;
+
           const supportedFill =
             sourced &&
             currentUndecided &&

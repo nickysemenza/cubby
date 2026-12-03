@@ -1,6 +1,6 @@
 import { entitySchema } from "@cubby/schemas/entity";
 import { workExecutor } from "@cubby/schemas/work-queue";
-import { and, sql } from "drizzle-orm";
+import { and, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -26,7 +26,10 @@ import {
 const finding = importReviewRows("finding");
 const workLabel = {
   "order-source-review": "Review retained order evidence",
-  "reported-evidence": "Investigate retained evidence",
+  "reported-evidence":
+    "Waiting for an itemized order or receipt from the original source",
+  "import-review-original":
+    "Waiting for the retained original for the order review",
   "import-receiving": "Wait for receipt of remaining product lines",
   "import-review-authority": "Wait for current source and payment ownership",
 };
@@ -42,12 +45,29 @@ const findingSources = sql`CASE WHEN finding."proposedFix"->>'kind' = ${"relink_
     WHEN ${entitySchema.enum.run} THEN ${workRunReviewOwners(sql`finding."runId"`)}
     ELSE ARRAY[finding."ledgerPartyId"] END END`;
 
-/** Reports without an independent live owner remain Agent investigations. */
+/** The writer rechecks this source and its current checksum before applying the review. */
+export const retainedOrderReviewAvailable = (fix: SQL) => sql`(
+  EXISTS (
+    SELECT FROM "SourceOrderObservation" obs
+    WHERE obs.id = CASE WHEN pg_input_is_valid((${fix})->>'observationId', ${"uuid"})
+      THEN ((${fix})->>'observationId')::uuid END
+      AND obs.checksum=(${fix})#>>'{source,checksum}'
+  )
+  OR EXISTS (
+    SELECT FROM "ImportSourceOrder" accepted
+    WHERE accepted.id = CASE WHEN pg_input_is_valid((${fix})#>>'{retainedPreparation,sourceOrderId}', ${"uuid"})
+      THEN ((${fix})#>>'{retainedPreparation,sourceOrderId}')::uuid END
+  )
+)`;
+
+/** Raw findings stay on their source. Work exposes the owned writer or its missing input. */
 function observationSource(id: keyof typeof workLabel): WorkSource {
   const sourceOrder = id === "order-source-review";
   const receiving = id === "import-receiving";
   const authorityWait = id === "import-review-authority";
-  const wait = receiving || authorityWait;
+  const proof = retainedOrderReviewAvailable(sql`finding."proposedFix"`);
+  const typedOrder = sql`finding."entityKind" = ${entitySchema.enum.purchase} AND finding."proposedFix"->>'kind' = 'reconcile_source_order'`;
+  const wait = !sourceOrder;
   const executor = wait ? workExecutor.enum.external : workExecutor.enum.agent;
   const source: WorkSource = {
     id,
@@ -114,12 +134,15 @@ function observationSource(id: keyof typeof workLabel): WorkSource {
             activeFindingSql("finding"),
             receiving
               ? sql`finding.kind = ${"arrived"}`
-              : and(
-                  sql`finding.kind <> ${"arrived"} AND authority.proven = ${!authorityWait}`,
-                  authorityWait
-                    ? undefined
-                    : sql`(finding."proposedFix"->>'kind' IS NOT DISTINCT FROM ${"reconcile_source_order"}) = ${sourceOrder}`,
-                ),
+              : sourceOrder
+                ? and(typedOrder, proof, sql`authority.proven`)
+                : authorityWait
+                  ? and(typedOrder, sql`NOT authority.proven`)
+                  : id === "import-review-original"
+                    ? and(typedOrder, sql`authority.proven AND NOT ${proof}`)
+                    : sql`finding."entityKind" = ${entitySchema.enum.purchase} AND finding.kind IN (${"receipt_required"}, ${"missing_line"})
+                        AND finding."proposedFix"->>'kind' IS DISTINCT FROM 'reconcile_source_order'
+                        AND authority.proven`,
             sql`NOT ${obsoleteExecutionFindingSql("finding")}`,
             sql`NOT (finding."entityKind" = ${entitySchema.enum.run} AND finding.kind = ${"unresolved_targets"})`,
             scope.record
@@ -134,6 +157,7 @@ function observationSource(id: keyof typeof workLabel): WorkSource {
 export const reportedWorkSources = [
   observationSource("reported-evidence"),
   observationSource("order-source-review"),
+  observationSource("import-review-original"),
   observationSource("import-receiving"),
   observationSource("import-review-authority"),
 ];

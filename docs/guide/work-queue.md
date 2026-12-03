@@ -250,9 +250,8 @@ Ending the cohort releases any shares it did not send.
 Agent work offers a specific action and a source the assigned agent can read
 with its existing authority. A missing fact with a producer that can supply it
 has a named Evidence wait. Empty optional fields without a source or supported
-action create no Work. Public research waits for web research to be enabled.
-The Pi may
-lease ownerless records under the same proof and receipt rules as owned
+action create no Work. Public research waits for a Member research session.
+The Pi may lease ownerless records under the same proof and receipt rules as owned
 records. Private sources still require the owning member’s authority. A proposed
 change to accepted records requires member attention when it changes money
 facts, identity, ownership or bindings. Money takes precedence when a proposal
@@ -270,8 +269,9 @@ settle it.
 
 A mail check or purchase discovery request starts Agent admission independently
 of the purchase census. An explicit drain also checks cohort admission.
-Admission ranks causes with known counts and selects up to five records with
-a supported action from one cause. It can use returned
+Admission ranks causes with known counts and selects up to 20 records with
+a supported action from one cause. A cohort starts at most once per 15 minutes
+and uses the queued write gate so a waiting member enters first. It can use returned
 records while another source is incomplete. If no cohort can be formed and a
 source is incomplete, its Pass retries outside quiet hours. A completed cohort
 records each unsettled assignment’s missing evidence. That assignment waits

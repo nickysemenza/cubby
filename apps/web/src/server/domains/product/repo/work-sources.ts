@@ -1,4 +1,5 @@
 import { productFiltersSchema } from "@cubby/schemas/product";
+import { MEMBER_RESEARCH_WAIT } from "@cubby/schemas/work-queue-policy";
 import { and, getTableName, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
@@ -28,18 +29,26 @@ import {
   type WorkSource,
 } from "~/server/generic/work-queue/repo/work-source";
 
-const gaps = gapDeclaration("product");
+const gaps = gapDeclaration("product", "external");
 const gapSource: WorkSource = {
   ...gaps,
+  preserveReason: true,
   candidates: async (db, scope) => {
     if (!scope.record)
-      return selectPublishedQualityWork(db, "product", gaps, table, {
-        entity: "product",
-        id: sql`${table.shortcode}`,
-        name: sql`"Product".name`,
-        owners: sql`ARRAY[]::uuid[]`,
-        shared: true,
-      });
+      return selectPublishedQualityWork(
+        db,
+        "product",
+        gaps,
+        table,
+        {
+          entity: "product",
+          id: sql`${table.shortcode}`,
+          name: sql`"Product".name`,
+          owners: sql`ARRAY[]::uuid[]`,
+          shared: true,
+        },
+        MEMBER_RESEARCH_WAIT,
+      );
     const readGap = gapPublicationRead({ scope, entity: "product" });
     if (!readGap) return null;
     const where = await productScaffold.prepareWhere(
@@ -50,6 +59,7 @@ const gapSource: WorkSource = {
     return selectWorkGapCandidates(db, gaps, {
       table,
       readGap,
+      reason: MEMBER_RESEARCH_WAIT,
       where: and(where, recordScope(scope, sql`${table.shortcode}`)),
       columns: {
         entity: "product",

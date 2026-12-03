@@ -10,6 +10,8 @@ import {
 } from "@cubby/schemas/run-fields";
 import type { SweepFamilyScope } from "@cubby/schemas/run-fields";
 import type { SweepStartInput } from "@cubby/schemas/sweep";
+import type { WorkQueueRow } from "@cubby/schemas/work-queue";
+import { MEMBER_RESEARCH_WAIT } from "@cubby/schemas/work-queue-policy";
 import { parseShortcode } from "@cubby/shared";
 import { and, eq, isNull } from "drizzle-orm";
 import type { z } from "zod";
@@ -227,6 +229,10 @@ async function changeMailImport(
   return mailImportStatusFor(context);
 }
 
+const memberCanWork = (row: WorkQueueRow) =>
+  row.executor === "agent" ||
+  (row.executor === "external" && row.reason === MEMBER_RESEARCH_WAIT);
+
 export const runHandlers = implementOperationDomain(runContract, {
   memberSessionStart: async (context, input) => {
     const party = await memberParty(context);
@@ -253,7 +259,7 @@ export const runHandlers = implementOperationDomain(runContract, {
             memberPartyId: party.id,
             memberOnly: true,
           })
-        ).items.some((row) => row.executor === "agent"),
+        ).items.some(memberCanWork),
     );
   },
   memberSessionHeartbeat: (context, input) =>
@@ -293,7 +299,7 @@ export const runHandlers = implementOperationDomain(runContract, {
           work.meta.incompleteSources?.length ||
           work.meta.incompleteDiagnosticSources?.length ||
           work.meta.incompleteProjectIds?.length ||
-          work.items.some((row) => row.executor === "agent"),
+          work.items.some(memberCanWork),
         );
       },
     );

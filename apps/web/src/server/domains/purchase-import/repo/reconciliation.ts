@@ -24,7 +24,13 @@ import { and, eq, sql } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
+import { databaseForTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import {
+  checkPiWriteScope,
+  hasPiWriteScope,
+  setPiWriteBudget,
+} from "~/server/db/pi-write-context";
 import { importSourceOrder, ledgerParty } from "~/server/db/schema";
 import {
   loadExpenseAllocations,
@@ -617,7 +623,8 @@ export async function prepareSourceOrderReconciliation(
   const input = prepareSourceOrderReconciliationInput.parse(rawInput);
   if ("sourceOrderId" in input)
     return prepareAcceptedSourceOrderReconciliation(db, input, actor);
-  const historicalPreview = await withTransaction(
+  await checkPiWriteScope(db);
+  const prepared = await withTransaction(
     db,
     async (tx) => {
       const loaded = await readHistoricalFinding(
@@ -626,87 +633,118 @@ export async function prepareSourceOrderReconciliation(
         actor,
         input.resolution,
       );
-      if (!loaded) return null;
-      if (input.resolution.kind !== "replace_lines")
-        throw createAppError(
-          "PURCHASE_IMPORT_REVIEW_INVALID",
-          "Choose the recorded Expenses for the replacement.",
+      if (loaded) {
+        if (input.resolution.kind !== "replace_lines")
+          throw createAppError(
+            "PURCHASE_IMPORT_REVIEW_INVALID",
+            "Choose the recorded Expenses for the replacement.",
+          );
+        const review = await reviewResolution(
+          tx,
+          loaded.state,
+          loaded.fix,
+          input.resolution,
         );
-      const review = await reviewResolution(
+        return {
+          out: prepareSourceOrderReconciliationOut.options[0].parse({
+            id: input.id,
+            ...review,
+          }),
+        };
+      }
+      const [finding] = await tx
+        .select(importReviewColumns)
+        .from(runFinding)
+        .where(eq(runFinding.id, input.id));
+      if (!finding || finding.status !== importReviewStatus.enum.open)
+        throw createAppError(
+          "PURCHASE_IMPORT_REVIEW_STALE",
+          "This source finding has already been resolved.",
+        );
+      const fix = storedImportFix.parse(finding.proposedFix);
+      if (
+        !fix ||
+        fix.kind !== "reconcile_source_order" ||
+        finding.entityKind !== "purchase" ||
+        finding.entityId !== fix.purchaseId
+      )
+        throw new Error(
+          "This finding has no source-order reconciliation proposal.",
+        );
+      if (fix.retainedPreparation)
+        throw createAppError(
+          "PURCHASE_IMPORT_REVIEW_STALE",
+          "The retained order review changed. Open the current finding.",
+        );
+      const [owner] = await tx
+        .select({ id: ledgerParty.id })
+        .from(ledgerParty)
+        .where(
+          and(
+            eq(ledgerParty.id, finding.ledgerPartyId),
+            eq(ledgerParty.userId, actor.userId),
+            notDeleted(ledgerParty),
+          ),
+        );
+      if (!owner)
+        throw new Error("Import finding owner changed for this member.");
+      const state = await loadSourceReconciliationState(
         tx,
-        loaded.state,
-        loaded.fix,
+        fix,
+        owner.id,
         input.resolution,
+        undefined,
+        actor,
+        false,
       );
-      return prepareSourceOrderReconciliationOut.options[0].parse({
-        id: input.id,
-        ...review,
-      });
+      const review = await reviewResolution(tx, state, fix, input.resolution);
+      return {
+        out: prepareSourceOrderReconciliationOut.options[0].parse({
+          id: input.id,
+          ...review,
+        }),
+        publication: { prior: finding.proposedFix, fix, review },
+      };
     },
     { accessMode: "read only", isolationLevel: "repeatable read" },
   );
-  if (historicalPreview) return historicalPreview;
-  return withTransaction(db, async (tx) => {
-    await enterWriteTransaction(tx, { lane: "money", mode: "member" });
+  const publication = prepared.publication;
+  if (!publication) return prepared.out;
+  await withTransaction(db, async (tx) => {
+    const delegated = hasPiWriteScope();
+    await enterWriteTransaction(tx, {
+      lane: "money",
+      mode: delegated ? "queued" : "member",
+    });
+    const transactionDb = databaseForTransaction(tx);
+    if (delegated) await setPiWriteBudget(transactionDb);
+    await checkPiWriteScope(transactionDb);
     await lockFindingSettlement(tx, input.id, actor);
-    const [finding] = await tx
-      .select(importReviewColumns)
+    const [current] = await tx
+      .select({
+        status: importReviewColumns.status,
+        fix: importReviewColumns.proposedFix,
+      })
       .from(runFinding)
       .where(eq(runFinding.id, input.id));
-    if (!finding || finding.status !== importReviewStatus.enum.open)
-      throw createAppError(
-        "PURCHASE_IMPORT_REVIEW_STALE",
-        "This source finding has already been resolved.",
-      );
-    const fix = storedImportFix.parse(finding.proposedFix);
     if (
-      !fix ||
-      fix.kind !== "reconcile_source_order" ||
-      finding.entityKind !== "purchase" ||
-      finding.entityId !== fix.purchaseId
+      current?.status !== importReviewStatus.enum.open ||
+      canonicalJson(jsonSnapshot.parse(current.fix)) !==
+        canonicalJson(jsonSnapshot.parse(publication.prior))
     )
-      throw new Error(
-        "This finding has no source-order reconciliation proposal.",
-      );
-    if (fix.retainedPreparation)
       throw createAppError(
         "PURCHASE_IMPORT_REVIEW_STALE",
-        "The retained order review changed. Open the current finding.",
+        "The source finding changed while preparing the preview.",
       );
-    const [owner] = await tx
-      .select()
-      .from(ledgerParty)
-      .where(
-        and(
-          eq(ledgerParty.id, finding.ledgerPartyId),
-          eq(ledgerParty.userId, actor.userId),
-          notDeleted(ledgerParty),
-        ),
-      )
-      .for("share");
-    if (!owner)
-      throw new Error("Import finding owner changed for this member.");
-    const state = await loadSourceReconciliationState(
-      tx,
-      fix,
-      finding.ledgerPartyId,
-      input.resolution,
-      undefined,
-      actor,
-    );
-    const review = await reviewResolution(tx, state, fix, input.resolution);
-    await reviseImportReview(tx, finding.id, {
+    await reviseImportReview(tx, input.id, {
       proposedFix: proposedImportFix.parse({
-        ...fix,
-        reviewedFingerprint: review.reviewedFingerprint,
-        review,
+        ...publication.fix,
+        reviewedFingerprint: publication.review.reviewedFingerprint,
+        review: publication.review,
       }),
     });
-    return prepareSourceOrderReconciliationOut.parse({
-      id: finding.id,
-      ...review,
-    });
   });
+  return prepared.out;
 }
 
 /** Approving a source repair accepts a new immutable extraction, then dirties its existing event. */
@@ -724,7 +762,6 @@ export async function commitSourceOrderReconciliation(
     "id" | "reviewedFingerprint" | "reviewedReplacement"
   >,
 ) {
-  const { databaseForTransaction } = await import("~/server/db/helpers/core");
   const { appendOrderPayments, orderEventKey, orderPaymentKeys } =
     await import("~/server/domains/purchase-import/repo/order-evidence");
   const { settleOrderEvidence } =

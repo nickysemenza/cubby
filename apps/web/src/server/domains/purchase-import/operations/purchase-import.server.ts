@@ -1,4 +1,5 @@
 import { purchaseImportContract } from "~/contracts/purchase-import.contract";
+import { runAfterCommit } from "~/server/db/helpers/core";
 import { decideEmailPurchase } from "~/server/domains/email/repo/email-purchase-decision";
 import {
   commitPurchaseImport,
@@ -55,13 +56,11 @@ export const purchaseImportHandlers = implementOperationDomain(
           context.actorContext,
         );
       } finally {
-        const { settleReviewedMailRun } =
-          await import("~/server/domains/purchase-import/repo/mail-run-settlement");
-        await settleReviewedMailRun(
-          context.db,
-          input.id,
-          context.actorContext.userId,
-        );
+        await runAfterCommit(context.db, async (db) => {
+          const { settleReviewedMailRun } =
+            await import("~/server/domains/purchase-import/repo/mail-run-settlement");
+          await settleReviewedMailRun(db, input.id, actor.userId);
+        });
       }
     },
     emailImport: (context, input) =>

@@ -164,15 +164,30 @@ export function databaseWriteFailure(error: UnparsedDatabaseError) {
   };
 }
 
+/** A write's own execution deadline is distinct from lock contention. */
+export function isWriteBudgetTimeout(error: UnparsedDatabaseError): boolean {
+  const pg = findPgError(error);
+  return (
+    isTransactionTimeout(error) ||
+    (pg?.code === "57014" && /statement timeout/iu.test(pg.message ?? ""))
+  );
+}
+
 /** Proxy connection errors can hide the server's fatal SQLSTATE. */
 export function translateDatabaseWriteFailure(
   error: UnparsedDatabaseError,
 ): AppError | null {
   if (appErrorFromUnknown(error)) return null;
-  if (isTransactionTimeout(error) || findPgError(error)?.code === "55P03")
+  if (isWriteBudgetTimeout(error))
+    return createAppError(
+      "DATABASE_WRITE_BUDGET_EXCEEDED",
+      "This write exceeded its execution budget. Split the write or report the failure with its operation ID.",
+      error,
+    );
+  if (findPgError(error)?.code === "55P03")
     return createAppError(
       "DATABASE_WRITE_BUSY",
-      "The database write timed out. Try again in a moment.",
+      "The database lock was busy. Retry with the same operation ID.",
       error,
     );
   const failure = databaseWriteFailure(error);

@@ -12,7 +12,6 @@ import { projectWorkContext } from "~/server/domains/project/repo/work-context";
 import { projectWorkSources } from "~/server/domains/project/repo/work-sources";
 import { reportedWorkSources } from "~/server/domains/purchase-import/repo/work-sources";
 import { plannedPurchaseWorkDeferral } from "~/server/domains/purchase/repo/work-deferral";
-import { purchaseWorkSources } from "~/server/domains/purchase/repo/work-sources";
 import { recipeWorkSources } from "~/server/domains/recipe/repo/work-sources";
 import { cohortWorkWaitDeferral } from "~/server/domains/run/repo/cohort-input";
 import { runWorkSources } from "~/server/domains/run/repo/work-sources";
@@ -43,7 +42,6 @@ export const workQueueComposition = async (): Promise<WorkQueueComposition> => {
     sources: [
       ...(await productWorkSources()),
       ...(await vendorWorkSources()),
-      ...purchaseWorkSources(),
       ...expenseWorkSources(),
       ...(await ingredientWorkSources()),
       ...(await recipeWorkSources()),

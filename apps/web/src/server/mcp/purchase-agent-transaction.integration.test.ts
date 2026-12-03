@@ -109,6 +109,29 @@ describe("purchase-agent transaction", () => {
       }
       expect(await inTransaction(publish)).toBe(true);
       expect(publish).toHaveBeenCalledOnce();
+
+      const scopedWrite = <T>(
+        work: (tx: Parameters<typeof withTransactionDatabase>[0]) => Promise<T>,
+      ) =>
+        inPurchaseAgentTransaction(
+          mcpTestPrincipal(requestContext()),
+          (_principal, tx) => work(tx),
+          true,
+        );
+      await expect(
+        scopedWrite(async (tx) => {
+          const { rows } = await getDb(tx).execute(sql`
+          SELECT current_setting('transaction_timeout') AS budget
+        `);
+          return rows[0];
+        }),
+      ).resolves.toEqual({ budget: "4s" });
+      await expect(
+        scopedWrite(async (tx) => {
+          await getDb(tx).execute(sql`SET LOCAL statement_timeout = '25ms'`);
+          await getDb(tx).execute(sql`SELECT pg_sleep(0.1)`);
+        }),
+      ).rejects.toMatchObject({ reason: "DATABASE_WRITE_BUDGET_EXCEEDED" });
     },
   );
   const seedAliasRecipe = async () => {

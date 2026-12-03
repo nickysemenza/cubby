@@ -283,6 +283,7 @@ export const AppErrors = {
   // A checkout expired before the waiting statement or transaction could start.
   DATABASE_CONNECTION_TIMEOUT: "SERVICE_UNAVAILABLE",
   DATABASE_WRITE_BUSY: "SERVICE_UNAVAILABLE",
+  DATABASE_WRITE_BUDGET_EXCEEDED: "SERVICE_UNAVAILABLE",
 
   // A write COMMITTED but the read that builds its response failed. Its own
   // reason so the message can carry the new id and tell the caller not to

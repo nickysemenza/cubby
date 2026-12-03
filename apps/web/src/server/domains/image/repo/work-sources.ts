@@ -16,6 +16,7 @@ import { type WorkSource } from "~/server/generic/work-queue/repo/work-source";
 export const imageWorkSources = async (): Promise<WorkSource[]> => [
   ...entityProblemSources("image", {
     table,
+    onlyInProblems: ["imageProcessingIssues"],
     ctes: [workAcceptedOrderOwners],
     columns: {
       name: await labelSql("image", `"${getTableName(table)}"`),
