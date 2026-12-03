@@ -363,9 +363,12 @@ export async function readBackgroundWork(
     ),
     asks AS (SELECT * FROM jsonb_to_recordset(${JSON.stringify(asks)}::jsonb) AS a(feature text, label text, partition text, slots int)),
     ask_slot_labels AS MATERIALIZED (
-      SELECT asks.feature, format('Queued behind %s running (limit %s)',
-        ${livePartitionClaims(sql`asks.partition`, observed)}, asks.slots) AS detail
-      FROM asks WHERE EXISTS (
+      SELECT asks.feature, CASE WHEN slots.running >= asks.slots
+        THEN format('Queued behind %s running (limit %s)', slots.running, asks.slots)
+        ELSE 'Waiting for the next Cubby slot check' END AS detail
+      FROM asks CROSS JOIN LATERAL (
+        SELECT ${livePartitionClaims(sql`asks.partition`, observed)} AS running OFFSET 0
+      ) slots WHERE EXISTS (
         SELECT 1 FROM visible_asks a WHERE a.feature=asks.feature AND a."claimPartition"=asks.partition
           AND a."waitCause" = ${kernelWaitCause.enum.provider_capacity} AND NOT a.retrying
       )

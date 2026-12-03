@@ -83,7 +83,8 @@ The household shares those slots across both tables, including inline
 `withAsk` calls. Admission serializes under a short database lock, counts only
 live uncancelled claims, and releases the lock before doing network work. A
 full partition spends no attempt. Background Work shows the active slots and
-limit for a queued Ask. Repeated refusals
+limit while the partition is full. If a slot has opened during the retry delay,
+the Ask shows its next slot check. Repeated refusals
 double the previous delay from a 15-second floor up to one hour, with 20% jitter. Renewals keep a slot; completion, cancellation or expiry frees it.
 All declarations using one partition must use the same slot count.
 
@@ -288,7 +289,11 @@ single pending wake for the earliest admitted deadline. A worker acknowledges a
 late automatic permit before opening Postgres.
 A live claim retains its lease recovery. Empty deliveries back off with jitter
 for up to four retries. Four failed recovery replays leave the work for daylight.
-Paid Ask retry admission and quote publication run after the first claim round.
+Ask expiry and cache recovery stop taking new rows when the slice expires.
+Rows whose cache checks started can finish settling. An ordinary delivery
+still offers one Pass page if recovery used the slice before its first claim
+round. Paid Ask retry admission and quote publication run after the first
+claim round.
 The outer runner owns this check for nested drains and shares each feature's
 price across admission and publication in that invocation. The quote uses the
 latest 25 positive usage samples for that feature. A failed check records its
