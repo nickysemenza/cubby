@@ -29,7 +29,6 @@ import {
   enterVendorNameWrite,
   reportVendorNameWrite,
 } from "~/server/domains/vendor/repo/vendor-name-write";
-import { resolveNames } from "~/server/entity-kernel/resolve";
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { recordChange } from "~/server/generic/changes/repo/change";
@@ -162,21 +161,6 @@ async function learnSenderAlias(
   actor: ActorContext,
 ) {
   const { name, address } = input;
-  if (exactName(owner, name)) return owner.id;
-  // Sender identity never takes a name another Vendor already answers to: that
-  // alias would make the name ambiguous (or misroute it) for every later lookup.
-  const [named] = await resolveNames(db, "vendor", [{ name }], {
-    create: false,
-  });
-  const others = named?.row ? [named.row, ...named.candidates] : [];
-  if (others.length > 0)
-    throw createAppError(
-      "CONSTRAINT_VIOLATION",
-      `The order evidence (${address}) identifies Vendor "${owner.name}", but the merchant name "${name}" belongs to ${others
-        .map(({ shortcode }) => shortcode)
-        .join(", ")}; name the order's vendorId explicitly.`,
-    );
-  const aliases = [...owner.aliases, name];
   const research = `Order Email ${input.evidence ?? "(unknown message)"} (${address}) names the merchant "${name}".`;
   // The gate, the alias write and its key report commit together.
   return withTransactionOn(db, async (tx) => {
@@ -184,7 +168,22 @@ async function learnSenderAlias(
     const [before] = await tx
       .select()
       .from(vendor)
-      .where(eq(vendor.id, owner.id));
+      .where(and(eq(vendor.id, owner.id), notDeleted(vendor)));
+    if (!before)
+      throw createAppError(
+        "VENDOR_IDENTITY_CHANGED",
+        "The sender’s Vendor changed during import.",
+      );
+    if (exactName(before, name)) return before.id;
+    const others = (
+      await vendorIdentityMatches(tx, { names: [name], website: null })
+    ).filter((row) => row.id !== before.id);
+    if (others.length)
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        `The sender identifies a Vendor, but the merchant name belongs to ${others.map(({ shortcode }) => shortcode).join(", ")}. Name the intended Vendor by id.`,
+      );
+    const aliases = [...before.aliases, name];
     await tx
       .update(vendor)
       .set({
@@ -198,7 +197,7 @@ async function learnSenderAlias(
       entityId: owner.id,
       action: "update",
       changes: {
-        aliases: { from: owner.aliases, to: aliases },
+        aliases: { from: before.aliases, to: aliases },
         notes: { from: null, to: null },
       },
     });

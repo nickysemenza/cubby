@@ -5,7 +5,10 @@ import { mergeVendorsOut } from "@cubby/schemas/vendor";
 import { vendorContract } from "~/contracts/vendor.contract";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { setSenderAttribution } from "~/server/domains/purchase-import/repo/sender-attribution";
-import { previewVendorMerge } from "~/server/domains/vendor/repo/vendor";
+import {
+  keepVendorsSeparate,
+  previewVendorMerge,
+} from "~/server/domains/vendor/repo/vendor";
 import { fetchAndAttachVendorLogo } from "~/server/domains/vendor/service/vendor-logo.service";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { executeEntityAs } from "~/server/entity-kernel/execute";
@@ -57,6 +60,10 @@ export const vendorHandlers = implementOperationDomain(vendorContract, {
       );
     });
     return { sender: input.sender, vendorId: input.vendorId };
+  },
+  keepSeparate: async (context, input) => {
+    await keepVendorsSeparate(context.db, input.vendors, context.actorContext);
+    return { recorded: true };
   },
   merge: async (context, input) => {
     const merge = await executeEntityAs(context, "merge", {

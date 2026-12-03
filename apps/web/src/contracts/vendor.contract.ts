@@ -1,4 +1,5 @@
 import { vendorOut } from "@cubby/schemas/entities/vendor";
+import { vendorShortcode } from "@cubby/schemas/identifiers";
 import {
   fetchVendorLogoInput,
   mergeVendorsInput,
@@ -7,6 +8,7 @@ import {
   setVendorSenderOut,
   vendorMergeOrderReviewOut,
 } from "@cubby/schemas/vendor";
+import { z } from "zod";
 
 import { defineContract, mutation, query } from "~/contracts/define";
 
@@ -19,6 +21,12 @@ export const vendorContract = defineContract(
       input: setVendorSenderInput,
       output: setVendorSenderOut,
       invalidates: ["vendor"],
+    }),
+    keepSeparate: mutation({
+      exposure: "view",
+      input: z.strictObject({ vendors: z.array(vendorShortcode).min(2) }),
+      output: z.object({ recorded: z.literal(true) }),
+      invalidates: ["problems"],
     }),
     merge: mutation({
       exposure: "view",

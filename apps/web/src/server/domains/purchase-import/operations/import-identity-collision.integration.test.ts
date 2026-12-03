@@ -23,6 +23,10 @@ import { listProductMatchRows } from "~/server/domains/product/repo/match/produc
 import { syncProductExternalIds } from "~/server/domains/product/repo/update-helpers";
 import { acceptedOrders } from "~/server/domains/purchase-import/repo/accepted-order-read";
 import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
+import {
+  keepVendorsSeparate,
+  vendorIdentityMatches,
+} from "~/server/domains/vendor/repo/vendor";
 import { findDuplicateVendors } from "~/server/generic/problems/repo/detectors-label-variants";
 import {
   createProductFixture,
@@ -620,5 +624,30 @@ describe("purchase import identifier collisions", () => {
         }),
       ]),
     );
+    const [other] = await vendorIdentityMatches(ctx.db, {
+      names: ["Acme Co"],
+      website: null,
+    });
+    if (!other) throw new Error("Prepared Vendor was missing");
+    await keepVendorsSeparate(
+      ctx.db,
+      [
+        parseShortcodeFor("vendor", acme.shortcode),
+        parseShortcodeFor("vendor", other.shortcode),
+      ],
+      ctx.actor,
+    );
+    expect(await findDuplicateVendors(ctx.db)).not.toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ canonicalSampleId: acme.shortcode }),
+      ]),
+    );
+    expect(
+      await vendorIdentityMatches(ctx.db, {
+        names: ["Acme Co"],
+        website: "https://acme.test",
+        excludeIds: [other.id],
+      }),
+    ).toEqual([]);
   });
 });

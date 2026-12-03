@@ -1031,6 +1031,21 @@ async function checkCohortScope(
     ]);
   }
   if (action === "entity.merge") {
+    if (args.entity === "vendor") {
+      const { mergeVendorsInput } = await import("@cubby/schemas/vendor");
+      const input = mergeVendorsInput.parse(args.data);
+      const codes = [input.keepId, ...input.mergeIds];
+      await assigned(codes.map((code) => ({ entity: "vendor", id: code })));
+      await unchanged(
+        await Promise.all(
+          codes.map((code) => resolveOrThrow(db, "vendor", code)),
+        ),
+      );
+      const { previewVendorMerge } =
+        await import("~/server/domains/vendor/repo/vendor");
+      requireProof(!(await previewVendorMerge(db, input)).blockers.length);
+      return;
+    }
     requireProof(args.entity === "product");
     const { keepId, mergeIds } = z
       .object({ keepId: z.string(), mergeIds: z.array(z.string()).length(1) })

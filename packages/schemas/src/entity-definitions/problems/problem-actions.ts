@@ -14,7 +14,12 @@ const action = <const T extends ProblemAction>(capability: T): T => capability;
 
 export const problemActionCapabilities = {
   duplicateProductIdentities: [
-    action({ id: "merge", label: "Merge", scope: "item", target: "item" }),
+    action({
+      id: "merge",
+      label: "Review Vendors",
+      scope: "item",
+      target: "item",
+    }),
   ],
   orphanedProducts: [
     action({

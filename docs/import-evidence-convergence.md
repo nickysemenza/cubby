@@ -131,6 +131,12 @@ purchasers stand. A single charge with missing card digits or a tender, date, or
 payment-set conflict goes to Agent research. The Agent can rule out the charge
 when evidence shows that the payments are distinct.
 
+Vendor creation checks live names and aliases under the household write gate.
+The duplicate review groups shared keys and seller-specific website domains.
+Keep separate records an identity decision for the Vendors shown. A reviewed
+merge uses the same purchase preview and receipt in the app and MCP, and
+retains the retired Vendor’s images on the survivor.
+
 ### Loan effective movement
 
 `statementEffectiveMovement` is the one projection from a row's provider
