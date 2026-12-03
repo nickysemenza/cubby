@@ -857,6 +857,7 @@ async function acquireEligible(
       (await deferClassificationRefresh(db, executionPolicy, prior))) ||
     prior?.classificationVersion === HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION
   ) {
+    if (session) return { kind: "skipped" };
     await publishGmailEvidence(
       db,
       {
@@ -1453,7 +1454,7 @@ export async function ingestGmailMessages(
       beforeFetch?.classificationVersion ===
         HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION
     ) {
-      if (input.runId)
+      if (input.runId && !input.sessionClassification)
         await publishGmailEvidence(
           db,
           {

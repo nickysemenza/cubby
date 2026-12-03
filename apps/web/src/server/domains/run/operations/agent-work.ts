@@ -4,7 +4,17 @@ import { PREPARED_IMPORT_SCOPE } from "@cubby/schemas/kernel/background-work";
 import type { NeedsYouPage } from "@cubby/schemas/kernel/work";
 import { preparePurchaseImportOut } from "@cubby/schemas/purchase-import";
 import { sha256Hex } from "@cubby/shared/sha256";
-import { and, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNull,
+  notExists,
+  sql,
+} from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
 import { quietHoursEnd } from "~/lib/household-date";
@@ -301,6 +311,79 @@ async function memberStops(db: Database) {
     WHERE kind='agent_work_cohort' AND result ? 'memberStopped'`);
   return result.rows;
 }
+const EMPTY_COHORT_RETRY_MS = 60 * 60_000;
+
+async function deferredCohortBases(
+  db: Database,
+  scope: ReadScope,
+  now: number,
+) {
+  const q = getDb(db);
+  const assignment = alias(runOperation, "assignment");
+  const rows = await q
+    .select({ basis: runOperation.inputFingerprint, endedAt: run.endedAt })
+    .from(run)
+    .innerJoin(
+      runOperation,
+      and(
+        eq(runOperation.runId, run.id),
+        eq(runOperation.operationId, "cohort"),
+      ),
+    )
+    .where(
+      and(
+        eq(run.purpose, "agent_work"),
+        eq(run.ledgerPartyId, scope.id),
+        notDeleted(run),
+        inArray(run.status, ["needs_review", "failed", "dispatch_failed"]),
+        gt(run.endedAt, new Date(now - EMPTY_COHORT_RETRY_MS)),
+        notExists(
+          q
+            .select({ id: assignment.id })
+            .from(assignment)
+            .where(
+              and(
+                eq(assignment.runId, run.id),
+                eq(assignment.kind, "member_session_assignment"),
+                eq(assignment.state, "completed"),
+              ),
+            ),
+        ),
+      ),
+    );
+  const deferred = new Map<string, number>();
+  for (const { basis, endedAt } of rows) {
+    if (!endedAt) continue;
+    const retryAt = endedAt.getTime() + EMPTY_COHORT_RETRY_MS;
+    deferred.set(basis, Math.max(retryAt, deferred.get(basis) ?? 0));
+  }
+  return deferred;
+}
+
+async function cohortBasis(
+  db: Database,
+  cause: string,
+  offers: [string, Offer][],
+  previousId?: string,
+) {
+  const changes = await getDb(db)
+    .select({
+      code: entityIdentity.shortcode,
+      inputAt: sql<
+        string | null
+      >`${cohortInputAt(sql`${entityIdentity.id}`, sql`${entityIdentity.kind} || ':' || ${entityIdentity.id}::text`, sql`${previousId ?? null}::uuid`)}::text`,
+    })
+    .from(entityIdentity)
+    .where(
+      inArray(
+        entityIdentity.shortcode,
+        offers.map(([code]) => code),
+      ),
+    )
+    .orderBy(entityIdentity.shortcode);
+  return sha256Hex(JSON.stringify([cause, offers, changes]));
+}
+
 async function selectCohort(
   db: Database,
   scope: ReadScope,
@@ -386,14 +469,8 @@ async function selectCohort(
   const stops = await memberStops(db);
   const stoppedCauses = new Set(stops.map((stop) => stop.cause));
   for (const stop of stops) for (const code of stop.records) held.add(code);
-  let best: {
-    count: number;
-    records: string[];
-    work: Offer[];
-    cause: string;
-    workCause: string;
-    basis: string;
-  } | null = null;
+  const deferred = await deferredCohortBases(db, scope, Date.now());
+  let retryAt = Infinity;
   for (const group of groups.sort(
     (a, b) =>
       causePriority(a) - causePriority(b) ||
@@ -423,45 +500,41 @@ async function selectCohort(
       if (!offers) incomplete = true;
       for (const offer of offers ?? []) available.set(offer.record, offer);
       after = batch.nextCursor;
+      const hasUnavailable = batch.records.some((row) =>
+        unavailable(row.shortcode),
+      );
       if (
-        available.size >= PI_COHORT_RECORD_LIMIT ||
-        batch.partial ||
-        !batch.records.some((row) => unavailable(row.shortcode))
+        after &&
+        !batch.partial &&
+        available.size < PI_COHORT_RECORD_LIMIT &&
+        hasUnavailable
       )
-        break;
+        continue;
+      if (!available.size) break;
+      while (available.size) {
+        const cohort = [...available].slice(0, PI_COHORT_RECORD_LIMIT);
+        const basis = await cohortBasis(db, group.cause, cohort, previousId);
+        const retry = deferred.get(basis);
+        if (!retry)
+          return {
+            best: {
+              records: cohort.map(([id]) => id),
+              work: cohort.map(([, offer]) => offer),
+              cause: group.cause,
+              workCause: group.workCause,
+              basis,
+            },
+            incomplete,
+            retryAt,
+          };
+        retryAt = Math.min(retryAt, retry);
+        for (const [id] of cohort) available.delete(id);
+        if (after && !batch.partial) break;
+      }
+      if (batch.partial) break;
     } while (after);
-    if (!available.size) continue;
-    const cohort = [...available].slice(0, PI_COHORT_RECORD_LIMIT);
-    const changes = await getDb(db)
-      .select({
-        code: entityIdentity.shortcode,
-        inputAt: sql<
-          string | null
-        >`${cohortInputAt(sql`${entityIdentity.id}`, sql`${entityIdentity.kind} || ':' || ${entityIdentity.id}::text`, sql`${previousId ?? null}::uuid`)}::text`,
-      })
-      .from(entityIdentity)
-      .where(
-        inArray(
-          entityIdentity.shortcode,
-          cohort.map(([code]) => code),
-        ),
-      )
-      .orderBy(entityIdentity.shortcode);
-    const basis = await sha256Hex(
-      JSON.stringify([group.cause, cohort, changes]),
-    );
-    const count = after ? group.count : available.size;
-    best = {
-      records: cohort.map(([id]) => id),
-      work: cohort.map(([, offer]) => offer),
-      cause: group.cause,
-      workCause: group.workCause,
-      basis,
-      count,
-    };
-    break;
   }
-  return { best, incomplete };
+  return { best: null, incomplete, retryAt };
 }
 /** Return a daytime deadline only when admission still owes a read. */
 export async function admitAgentWork(db: Database) {
@@ -471,6 +544,7 @@ export async function admitAgentWork(db: Database) {
     return { reason: "Automatic AI work was stopped", at: null };
   const reasons = new Set<string>();
   let partial = false;
+  let nextRetry = Infinity;
   const members = await getDb(db)
     .select({ id: ledgerParty.id, userId: ledgerParty.userId })
     .from(ledgerParty)
@@ -494,18 +568,22 @@ export async function admitAgentWork(db: Database) {
       continue;
     }
     const selectedAt = new Date();
-    const { best: next, incomplete } = await selectCohort(
-      db,
-      scope,
-      previous?.id,
-    );
+    const {
+      best: next,
+      incomplete,
+      retryAt,
+    } = await selectCohort(db, scope, previous?.id);
     partial ||= incomplete;
+    nextRetry = Math.min(nextRetry, retryAt);
     if (!next) {
-      reasons.add(
-        incomplete
-          ? "Waiting for remaining cause counts or record pages"
-          : "No eligible unleased cohort with new work",
-      );
+      if (incomplete)
+        reasons.add("Waiting for remaining cause counts or record pages");
+      if (Number.isFinite(retryAt))
+        reasons.add(
+          "Waiting to retry a cohort that ended without verified outcomes",
+        );
+      if (!incomplete && !Number.isFinite(retryAt))
+        reasons.add("No eligible unleased cohort with new work");
       continue;
     }
     const actor = buildActorContext(scope.userId, "system");
@@ -555,7 +633,10 @@ export async function admitAgentWork(db: Database) {
   }
   const reason = [...reasons].join(". ") || "No eligible member";
   if (partial) {
-    const retry = new Date(Date.now() + 30 * 60_000);
+    nextRetry = Math.min(nextRetry, Date.now() + 30 * 60_000);
+  }
+  if (Number.isFinite(nextRetry)) {
+    const retry = new Date(nextRetry);
     return { reason, at: quietHoursEnd(retry) ?? retry };
   }
   return { reason, at: null };

@@ -323,6 +323,18 @@ describe("Member session assignments", () => {
         (await readMemberSession(ctx.db, ctx.actor, owners[0]!.shortcode))
           .assignments,
       ).toMatchObject([{ record: file.shortcode, state: "claimed" }]);
+      await getDb(ctx.db)
+        .update(run)
+        .set({ status: "failed", endedAt: new Date() })
+        .where(eq(run.id, owners[0]!.id));
+      expect(await admitAgentWork(ctx.db)).toMatchObject({
+        reason: expect.stringContaining("ended without verified outcomes"),
+        at: expect.any(Date),
+      });
+      await getDb(ctx.db)
+        .update(run)
+        .set({ status: "running", endedAt: null })
+        .where(eq(run.id, owners[0]!.id));
       await expect(
         startMemberSession(
           ctx.db,

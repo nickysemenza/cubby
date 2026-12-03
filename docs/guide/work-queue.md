@@ -243,10 +243,10 @@ Needs you admits four answerable hold kinds: duplicate, settlement conflict,
 identity ambiguity and paid spend. Missing facts name their Evidence wait.
 A record cohort’s own turns use included inference. Metered reads and paid
 web search require a member session.
-A Pi cohort may automatically reserve one priced batch when the household’s
-automatic reservations, including that batch, total less than $1 in the current
-six-hour funding window. Larger batches and additional paid work
-need one member answer showing the exact price. Unknown pricing is an Evidence
+For a cohort's separate Ask retries, Cubby may automatically reserve one
+priced batch when household automatic reservations, including that batch,
+total less than $1 in the current six-hour funding window. Larger batches
+need a member answer showing the exact price. Unknown pricing is an Evidence
 wait. An approved retry reserves the quoted roster in its funding window.
 Ending the cohort releases any shares it did not send.
 Agent work offers a specific action and a source the assigned agent can read
@@ -279,6 +279,8 @@ queued write budget. If no cohort can be formed and a source is incomplete, its
 Pass retries outside quiet hours. An unverified reported attempt keeps its stop
 reason in the Run and stays in Agent work. New evidence for that cause makes it
 eligible for another attempt. Untouched assignments can enter the next cohort.
+An identical cohort with no verified outcomes waits one hour before retrying.
+Other records and changed evidence remain eligible during that wait.
 The admission Pass cursor keeps the latest result across restarts. Read `agentAdmissionReason` with
 `cubby call workQueue.diagnostics --json-body '{}'`. Workers Logs records each
 check under `Agent work admission`. When a member cancels a cohort, its cause and unfinished
