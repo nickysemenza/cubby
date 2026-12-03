@@ -265,6 +265,8 @@ export const mailboxDiscoveryProgress = z.object({
   databaseRetry: z
     .object({ failures: z.number().int().positive(), until: z.iso.datetime() })
     .optional(),
+  /** A suspended slot holder waits on its Pass deadline. */
+  slotYield: z.enum(["quiet_hours", "classification", "retry"]).optional(),
   /** Lost-vacancy recovery; does not alter admission priority or frozen work. */
   admissionRecovery: z
     .object({

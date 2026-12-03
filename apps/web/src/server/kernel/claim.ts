@@ -47,10 +47,13 @@ import {
   PASS_TRANSIENT_FAILURES_PER_ATTEMPT,
   backoffInterval,
   backoffMs,
+  askEligibleAt,
+  askRoutineSql,
+  coalesceAskAvailability,
+  freeAt,
   memberRunForPassSql,
   PASS_DEPLOY_FENCE,
   PASS_MEMBER_KEY,
-  passUnpromotedSql,
   passFreeAt,
   passEligibleAt,
   passRoutineSql,
@@ -69,6 +72,12 @@ import type { AskKind, ClaimLimit, Pass, Reconciler } from "./define";
 import type { KernelRegistry } from "./registry";
 import { ASK, UNREGISTERED_ASK_KIND } from "./vocab";
 import { wakeAfterCommit, wakeClaimRecovery } from "./wake";
+
+export {
+  askEligibleAt,
+  askRoutineSql,
+  freeAt,
+} from "~/server/kernel/pass-timing";
 
 type Q = Pick<RepositoryQueryClient, "execute">;
 
@@ -345,15 +354,6 @@ export type ClaimedScope = {
   routine?: boolean;
   reason?: string;
 };
-
-/**
- * When a claim first becomes available: its `availableAt`, or for a held
- * claim the later of that and the claim deadline. A held row without a
- * deadline never frees, so it has no time.
- */
-export const freeAt = (t: SQL): SQL =>
-  sql`CASE WHEN ${t}."claimToken" IS NULL THEN ${t}."availableAt"
-    WHEN ${t}."claimDeadline" IS NOT NULL THEN greatest(${t}."availableAt", ${t}."claimDeadline") END`;
 
 // A held claim without a deadline survives an old Worker's scheduling and
 // dirty upserts. A Worker with the new question owner can take the handoff.
@@ -862,27 +862,6 @@ export {
  */
 
 /** A Run requester is immediate if the member started or promoted its work. */
-export const runWaiterImmediateSql = (waiter: SQL): SQL =>
-  sql`(${memberRunForPassSql(waiter)} OR EXISTS (
-    SELECT 1 FROM "Pass" promoted WHERE promoted."runId" = ${waiter}."runId"
-      AND (promoted."admittedAt" IS NOT NULL OR NOT ${passUnpromotedSql(sql`promoted`)})))`;
-
-/**
- * SQL true when a runner Ask is routine work: every live waiter is an
- * automatic Run whose Pass no member promoted. An Ask a record's scope waits
- * on, or a member's Run, stays immediate.
- */
-export const askRoutineSql = (
-  a: SQL,
-): SQL => sql`(${a}."admittedAt" IS NULL AND NOT EXISTS (
-  SELECT 1 FROM "AskScope" s WHERE s."askId" = ${a}.id AND s."cancelledAt" IS NULL
-    AND (s."runId" IS NULL OR ${runWaiterImmediateSql(sql`s`)})))`;
-
-const coalesceAskAvailability = (a: SQL): SQL =>
-  sql`coalesce(${freeAt(a)}, ${a}."availableAt")`;
-
-export const askEligibleAt = (a: SQL): SQL =>
-  firstStartAtSql(coalesceAskAvailability(a), askRoutineSql(a));
 
 /** The Pass name each isolate served last; the next claim starts after it. */
 let lastPassName: string | undefined;

@@ -307,6 +307,7 @@ export async function readBackgroundWork(
         CASE WHEN r."failureCode"=${MAIL_DISCOVERY_ADMISSION_WAIT}
           AND r.progress #>> '{databaseRetry,until}' > ${isoText(observed)}
           THEN 'database_retry' ELSE r.progress #>> '{admissionRecovery,reason}' END AS "admissionReason",
+        r.progress->>'slotYield' AS "slotYield",
         (r.status=${"paused"}::text AND r."failureCode"=${RUN_ASK_OUTCOME_WAIT}) AS "awaitingOutcome"
       FROM candidate_runs candidate JOIN LATERAL (
         SELECT r.* FROM "Run" r WHERE r.id=candidate.id
@@ -400,6 +401,8 @@ export async function readBackgroundWork(
         CASE WHEN p.name=${CLASSIFY_HISTORY} AND p.cursor->>'evidenceWait'='true' THEN 'statement_evidence'
           WHEN p.name='run.execute' AND owner."admissionReason"='database_retry'
             THEN 'mail_database_retry'
+          WHEN p.name='run.execute' AND p."availableAt" > ${observed} AND owner."slotYield" IS NOT NULL
+            THEN 'mail_slot_' || owner."slotYield"
           ELSE p."waitCause" END, p.attempts,
         p."maxAttempts", false, p."runId",
         target."scopeKind", target."scopeKey",
@@ -481,6 +484,9 @@ export async function readBackgroundWork(
           WHEN "waitCause" IS NOT NULL AND ("availableAt" IS NULL OR "availableAt">${observed}) THEN
             CASE "waitCause" WHEN 'statement_evidence' THEN 'Waiting for statement evidence or a duplicate decision'
               WHEN 'mail_database_retry' THEN 'Waiting to retry a database connection'
+              WHEN 'mail_slot_quiet_hours' THEN 'Waiting for quiet hours to end'
+              WHEN 'mail_slot_classification' THEN 'Waiting for mail classification answers'
+              WHEN 'mail_slot_retry' THEN 'Waiting for the next mail discovery retry'
               WHEN ${kernelWaitCause.enum.sweep_turn} THEN 'Waiting for the preceding Sweep'
               WHEN ${kernelWaitCause.enum.configuration} THEN 'Waiting for configuration to change'
               WHEN ${kernelWaitCause.enum.rendition} THEN 'Waiting for a device JPEG'

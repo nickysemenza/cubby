@@ -30,6 +30,7 @@ import {
   lockMailDiscoveryRunAdmission,
   mailDiscoveryAdmission,
   mailDiscoveryShouldYield,
+  requeueMailDiscoverySlot,
   retainedMailDiscoveryScope,
 } from "~/server/domains/purchase-import/repo/gmail/discovery-admission";
 import {
@@ -221,6 +222,20 @@ function launchWaitsOnAsk(
     );
   return true;
 }
+function launchWaitsOnMail(
+  owner: typeof runTable.$inferSelect,
+  input: LaunchWorkflowRunInput,
+): boolean {
+  return (
+    launchWaitsOnAsk(owner, input.automatic) ||
+    Boolean(
+      input.automatic &&
+      !input.memberRequested &&
+      mailboxDiscoveryProgress.safeParse(owner.progress).data?.slotYield,
+    )
+  );
+}
+
 type LaunchedWorkflowRun = { attempt: number; instanceId: string };
 
 export async function launchWorkflowRun(
@@ -252,7 +267,7 @@ export async function launchWorkflowRun(
       .where(eq(runTable.id, input.runId))
       .for("update");
     if (!owner) throw new Error("Run no longer exists");
-    if (launchWaitsOnAsk(owner, input.automatic)) return null;
+    if (launchWaitsOnMail(owner, input)) return null;
     if (
       input.automatic &&
       owner.purpose === "mail_discovery" &&
@@ -337,7 +352,7 @@ export async function launchWorkflowRun(
         dispatchError: admitted
           ? null
           : "Mail discovery is queued for shared search capacity",
-        progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'fundingReleasedAt' - 'admissionRequestedAt' ${admitted || input.memberRequested || !input.automatic ? sql`- 'admissionRecovery'` : sql``} ${input.memberRequested || !input.automatic ? sql`- 'databaseRetry'` : sql``}) || ${JSON.stringify(admissionProgress)}::jsonb || jsonb_build_object('attempt', ${generation}::int)`,
+        progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'fundingReleasedAt' - 'admissionRequestedAt' ${admitted || input.memberRequested || !input.automatic ? sql`- 'admissionRecovery' - 'slotYield'` : sql``} ${input.memberRequested || !input.automatic ? sql`- 'databaseRetry'` : sql``}) || ${JSON.stringify(admissionProgress)}::jsonb || jsonb_build_object('attempt', ${generation}::int)`,
       })
       .where(eq(runTable.id, input.runId));
     if (!input.automatic) await reviveRunAsks(tx, input.runId);
@@ -485,9 +500,6 @@ export async function yieldClaimedMailDiscovery(
       .from(runTable)
       .where(eq(runTable.id, runId))
       .for("update");
-    const successor = related(runTable, (next) =>
-      eq(next.predecessorRunId, outer(runTable.id)),
-    ).exists();
     if (
       !owner ||
       owner.status !== "running" ||
@@ -512,18 +524,8 @@ export async function yieldClaimedMailDiscovery(
       }))
     )
       return null;
-    const [queued] = await getDb(tx)
-      .update(runTable)
-      .set({
-        status: "paused",
-        failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
-        dispatchError: "Mail discovery is queued for shared search capacity",
-        progress: sql`${runTable.progress} || jsonb_build_object('admissionRequestedAt', ${new Date().toISOString()}::text)`,
-      })
-      .where(and(eq(runTable.id, runId), not(successor)))
-      .returning({ id: runTable.id });
+    if (!(await requeueMailDiscoverySlot(tx, runId))) return null;
     // A concurrent stop, lease loss or new generation rolls back the yield.
-    if (!queued) return null;
     await assertWorkflowEffect(tx);
     // Older waiters own the vacancy; this Run queues behind them.
     await releaseMailDiscoveryAdmission(tx, { ...mailbox, except: runId });
@@ -760,6 +762,7 @@ export async function resumeClaimedWorkflowRun(
               scope,
               runId,
               recovery,
+              claimed: true,
             })
           : "available";
       const decision = admission;
@@ -793,7 +796,7 @@ export async function resumeClaimedWorkflowRun(
             // The attempt names the generation that waits: admission counts
             // a waiter only while its Pass is live at that generation, and one
             // it cannot see has no place in line.
-            progress: sql`coalesce(${runTable.progress}, '{}'::jsonb) || ${JSON.stringify(
+            progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'slotYield') || ${JSON.stringify(
               {
                 discoveryScope: scope,
                 admissionClass: recovery ? "recovery" : "automatic",
@@ -833,7 +836,7 @@ export async function resumeClaimedWorkflowRun(
           endedAt: null,
           failureCode: null,
           dispatchError: null,
-          progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'fundingReleasedAt' - 'admissionRequestedAt' - 'admissionRecovery') || ${JSON.stringify(scope ? { discoveryScope: scope, admissionClass: recovery ? "recovery" : "automatic" } : {})}::jsonb || jsonb_build_object('attempt', ${current.generation}::int) ${retryOverride}`,
+          progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'fundingReleasedAt' - 'admissionRequestedAt' - 'admissionRecovery' - 'slotYield') || ${JSON.stringify(scope ? { discoveryScope: scope, admissionClass: recovery ? "recovery" : "automatic" } : {})}::jsonb || jsonb_build_object('attempt', ${current.generation}::int) ${retryOverride}`,
         })
         .where(
           and(

@@ -22,7 +22,10 @@ import {
   mailDiscoveryAdmission,
   mailDiscoveryWaitersToRelease,
 } from "~/server/domains/purchase-import/repo/gmail/discovery-admission";
-import { mailAdmissionReleasePass } from "~/server/domains/purchase-import/repo/gmail/mail-admission-release";
+import {
+  mailAdmissionReleasePass,
+  releaseMailDiscoveryAdmission,
+} from "~/server/domains/purchase-import/repo/gmail/mail-admission-release";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { pauseForFunding } from "~/server/domains/run/repo/execution-context";
 import { readRunPass } from "~/server/domains/run/repo/run-execution";
@@ -207,7 +210,18 @@ describe("Run Pass admission", () => {
       .update(run)
       .set({ status: "completed" })
       .where(eq(run.id, newMail.id));
+    // An ordinary page-boundary yield publishes an admission recheck, not
+    // a sleeping-owner deadline. An earlier vacancy must still wake it.
+    await getDb(ctx.db)
+      .update(kernelPass)
+      .set({ availableAt: new Date(Date.now() + 5 * 60_000), waitCause: null })
+      .where(eq(kernelPass.key, broad.id));
     await expect(release()).resolves.toEqual([broad.id]);
+    await withTransactionDatabase(ctx.db, async (tx) => {
+      await lockMailDiscoveryAdmission(tx, identity);
+      await releaseMailDiscoveryAdmission(tx, identity);
+    });
+    expect((await readRunPass(ctx.db, broad.id))?.state).toBe("due");
   });
 
   it("backs off denied Mail admission without losing its cursor, priority or vacancy wake", async () => {
