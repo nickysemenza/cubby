@@ -110,8 +110,15 @@ export const declaredListReadProjection: ListReadProjection = (
     ...metadata.fields.output,
     ...metadata.envelopeFields,
   ]);
-  // Standard columns also inject Quality without a declared entity field.
-  if (visibility.dataQuality !== false && readable.has("dataQuality"))
+  // Standard columns also inject Quality without a declared entity field. A
+  // declared `dataQuality.listHidden` starts it hidden, like any column.
+  const quality = metadata.fields.fields.find(
+    (field) => (field.display.columnId ?? field.key) === "dataQuality",
+  );
+  if (
+    (visibility.dataQuality ?? !quality?.display.listHidden) &&
+    readable.has("dataQuality")
+  )
     wanted.add("dataQuality");
   // The record mark leads the locked image column, so it is read with every
   // row although the emoji field itself is not a list column.

@@ -1,6 +1,5 @@
 import { mealShortcode } from "@cubby/schemas/identifiers";
 import type { ShoppingListOut, UnexpandedSubRecipe } from "@cubby/schemas/meal";
-import { useQuery } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
 import { z } from "zod";
 
@@ -9,22 +8,43 @@ import { useLocalStorage } from "~/ui/hooks/use-local-storage";
 
 import { getDefaultShoppingRange } from "./meal-search";
 import {
-  buildShoppingColumns,
   buildShoppingRows,
   SHOPPING_CHECKED_STORAGE_KEY,
+  type ShoppingRow,
   toggleInSet,
 } from "./shopping-model";
 
 /** Module-level so the empty case doesn't allocate a new array each render. */
 const NO_GAPS: UnexpandedSubRecipe[] = [];
+const NO_ROWS: ShoppingRow[] = [];
 /** Stable empty default — a fresh `[]` here would churn every memo downstream. */
 const NO_CHECKED: string[] = [];
 const NO_EXCLUDED: readonly string[] = [];
-const NO_OMITTED: ShoppingListOut["omittedMeals"] = [];
 const checkedKeysSchema = z.array(z.string());
 
 /**
- * The shopping list's query + interaction state, owned above the renderer
+ * The shopping list's read for a range and its excluded meals. The route
+ * loader starts this same read, so the page's query picks it up.
+ */
+export function shoppingListRead(
+  from: string | undefined,
+  to: string | undefined,
+  excluded: readonly string[] = NO_EXCLUDED,
+) {
+  const defaults = getDefaultShoppingRange();
+  const range = { from: from ?? defaults.from, to: to ?? defaults.to };
+  return {
+    range,
+    // Date-only "YYYY-MM-DD" bounds — no timezone conversion.
+    options: meal.getShoppingList.queryOptions({
+      ...range,
+      excludedMealIds: excluded.map((id) => mealShortcode.parse(id)),
+    }),
+  };
+}
+
+/**
+ * The shopping list's read and interaction state, owned above the renderer
  * switch so the table, the mobile cards and the matrix all read the same rows
  * and share one set of check marks.
  */
@@ -36,10 +56,10 @@ export function useShoppingList(
   excluded?: readonly string[],
   onExcludedChange?: (next: ReadonlySet<string>) => void,
 ) {
-  const defaultRange = useMemo(() => getDefaultShoppingRange(), []);
-  const fromStr = from ?? defaultRange.from;
-  const toStr = to ?? defaultRange.to;
-
+  const read = useMemo(
+    () => shoppingListRead(from, to, excluded),
+    [from, to, excluded],
+  );
   const excludedKeys = useMemo(
     () => new Set(excluded ?? NO_EXCLUDED),
     [excluded],
@@ -68,56 +88,38 @@ export function useShoppingList(
     [setCheckedKeys],
   );
 
-  const query = useQuery(
-    // Date-only "YYYY-MM-DD" bounds — no timezone conversion.
-    meal.getShoppingList.queryOptions({
-      from: fromStr,
-      to: toStr,
-      excludedMealIds: (excluded ?? NO_EXCLUDED).map((id) =>
-        mealShortcode.parse(id),
-      ),
-    }),
-  );
-  const { data } = query;
-
-  const rows = useMemo(
-    () => (data ? buildShoppingRows(data.items, checked) : []),
-    [data, checked],
-  );
-
-  const { columns, groups } = useMemo(
-    () =>
-      data
-        ? buildShoppingColumns(data, excludedKeys)
-        : { columns: [], groups: [] },
-    [data, excludedKeys],
-  );
-
-  // Exclusion-aware like `rows` and `columns`: switching a meal off removes its
-  // ingredients from the list, so warning about what that meal couldn't break
-  // down is noise about a gap you can no longer see.
-  const unexpanded = useMemo(
-    () =>
-      data?.unexpanded.filter((u) => !excludedKeys.has(u.mealId)) ?? NO_GAPS,
-    [data, excludedKeys],
-  );
-
   return {
-    ...query,
-    rows,
-    columns,
-    groups,
-    unexpanded,
-    // Not exclusion-aware: these meals were never eligible to be excluded —
-    // the server never offered them as columns in the first place.
-    omittedMeals: data?.omittedMeals ?? NO_OMITTED,
+    ...read,
     excluded: excludedKeys,
     toggleExcluded,
     checked,
     toggleChecked,
     clearChecked,
-    remaining: rows.filter((r) => r.item.membership === "buy" && !r.isChecked)
-      .length,
-    range: { from: fromStr, to: toStr },
+  };
+}
+
+/** One read's rows and sub-recipe gaps, shared by the toolbar and the list. */
+export function useShoppingRows(
+  data: ShoppingListOut | undefined,
+  checked: ReadonlySet<string>,
+  excluded: ReadonlySet<string>,
+) {
+  const rows = useMemo(
+    () => (data ? buildShoppingRows(data.items, checked) : NO_ROWS),
+    [data, checked],
+  );
+  // Exclusion-aware like `rows` and `columns`: switching a meal off removes its
+  // ingredients from the list, so warning about what that meal couldn't break
+  // down is noise about a gap you can no longer see.
+  const unexpanded = useMemo(
+    () => data?.unexpanded.filter((u) => !excluded.has(u.mealId)) ?? NO_GAPS,
+    [data, excluded],
+  );
+  const buyRows = rows.filter((row) => row.item.membership === "buy");
+  return {
+    rows,
+    unexpanded,
+    buyCount: buyRows.length,
+    remaining: buyRows.filter((row) => !row.isChecked).length,
   };
 }

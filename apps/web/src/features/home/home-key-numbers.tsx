@@ -5,8 +5,6 @@ import {
 
 import { cursorQueryOptions } from "~/integrations/tanstack-query/cursor-query-options";
 import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
-import { expense } from "~/integrations/tanstack-query/generated/domains/expense.gen";
-import { location } from "~/integrations/tanstack-query/generated/domains/location.gen";
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount, formatCurrency } from "~/lib/number-format";
@@ -40,8 +38,6 @@ export function HomeKeyNumbers({ asOf }: { asOf: HomeAsOfWindow }) {
     cursorQueryOptions(entityReport.get, taskBriefingReportInput),
   );
   useSuspenseQuery(machinery.needsYou.queryOptions({ summary: true }));
-  useSuspenseQuery(expense.monthlySummary.queryOptions(asOf.spend.filters));
-  useSuspenseQuery(location.valuationSummary.queryOptions());
   const briefing = useTaskBriefing();
   const needsYou = useNeedsYou();
   const spend = useRecordedSpend(asOf);
@@ -85,7 +81,7 @@ export function HomeKeyNumbers({ asOf }: { asOf: HomeAsOfWindow }) {
       label: "Spent this month",
       change: {
         identity: `home:spent:${today.slice(0, 7)}`,
-        value: spend.monthly?.at(-1)?.net,
+        value: spend.monthly.at(-1)?.net,
       },
       value: figure(
         { data: spend.monthly, isError: spend.query.isError },

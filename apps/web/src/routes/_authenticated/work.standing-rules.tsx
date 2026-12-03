@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useSuspenseQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -6,11 +6,17 @@ import { Page } from "~/entity/page/page";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
 import { pageTitle } from "~/lib/page-title";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
+import { QuerySection } from "~/ui/feedback/query-section";
 import { Button } from "~/ui/primitives/button";
 import { RecordList, RecordRow } from "~/ui/records/record-list";
 import { DateDisplay } from "~/ui/values/date-display";
 
 export const Route = createFileRoute("/_authenticated/work/standing-rules")({
+  loader: ({ context }) => {
+    void context.queryClient.prefetchQuery(
+      workQueue.standingRules.queryOptions({}),
+    );
+  },
   head: () => ({ meta: [{ title: pageTitle("Standing rules") }] }),
   component: StandingRulesPage,
 });
@@ -22,8 +28,6 @@ const titles = {
 } as const;
 
 function StandingRulesPage() {
-  const rules = useQuery(workQueue.standingRules.queryOptions({}));
-  const remove = useMutation(workQueue.removeStandingRule.mutationOptions());
   return (
     <Page
       variant="list"
@@ -35,7 +39,21 @@ function StandingRulesPage() {
         Removing a rule leaves settled records alone and applies to future
         questions.
       </p>
-      {rules.isPending ? <RecordList state={{ status: "pending" }} /> : null}
+      <QuerySection
+        title="standing rules"
+        fallback={<RecordList state={{ status: "pending" }} />}
+      >
+        <StandingRules />
+      </QuerySection>
+    </Page>
+  );
+}
+
+function StandingRules() {
+  const rules = useSuspenseQuery(workQueue.standingRules.queryOptions({}));
+  const remove = useMutation(workQueue.removeStandingRule.mutationOptions());
+  return (
+    <>
       {rules.isError ? (
         <ErrorDisplay
           live="alert"
@@ -52,12 +70,11 @@ function StandingRulesPage() {
       {remove.isError ? (
         <ErrorDisplay live="alert" error={remove.error} title="this rule" />
       ) : null}
-      {rules.data?.rules.length === 0 ? (
+      {rules.data.rules.length === 0 ? (
         <p className="text-sm text-muted-foreground">No standing rules.</p>
       ) : null}
       {Object.entries(titles).map(([kind, title]) => {
-        const items =
-          rules.data?.rules.filter((rule) => rule.entity === kind) ?? [];
+        const items = rules.data.rules.filter((rule) => rule.entity === kind);
         if (items.length === 0) return null;
         return (
           <section key={kind} className="grid gap-2 py-3">
@@ -113,6 +130,6 @@ function StandingRulesPage() {
           </section>
         );
       })}
-    </Page>
+    </>
   );
 }

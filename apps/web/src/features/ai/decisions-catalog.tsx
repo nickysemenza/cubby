@@ -1,9 +1,9 @@
 import type { DecisionCatalogRow } from "@cubby/schemas/ai";
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import type { ListGroupSummary } from "@cubby/schemas/pagination";
-import { useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
-import { useMemo, useState } from "react";
+import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
+import { CatchBoundary, Link } from "@tanstack/react-router";
+import { Suspense, useMemo, useState } from "react";
 
 import { EntityIcon } from "~/entity/entities";
 import RTable from "~/entity/table/table";
@@ -18,6 +18,8 @@ import {
 } from "~/ui/data-table/table-features";
 import { attachCubbyColumnMeta } from "~/ui/data-table/table-meta";
 import type { GroupConfig } from "~/ui/data-table/use-grouped-list";
+import { ListLoadingSkeleton } from "~/ui/feedback/loading-skeletons";
+import { QuerySection } from "~/ui/feedback/query-section";
 import { Stack } from "~/ui/layout/stack";
 import { SidePanel, SidePanelLayout } from "~/ui/overlays/side-panel";
 import { Input } from "~/ui/primitives/input";
@@ -44,6 +46,23 @@ const ENTITY_CHOICE: GroupConfig["choice"] = {
   levels: 0,
   levelReason: "Entity is a catalog section, not a hierarchy.",
 };
+
+const catalogQuery = () => ai.decisionCatalog.queryOptions(undefined);
+
+/** Rows whose label, key, scope, model or feature contains the search. */
+function matchingDecisions(
+  rows: readonly DecisionCatalogRow[],
+  query: string,
+): DecisionCatalogRow[] {
+  const needle = query.trim().toLowerCase();
+  return rows.filter(
+    (row) =>
+      !needle ||
+      [row.label, row.key, decisionScope(row), row.model, row.feature].some(
+        (text) => text.toLowerCase().includes(needle),
+      ),
+  );
+}
 
 /** Accepted over reviewed (accepted + Misses); null before any review. */
 function acceptRate(row: DecisionCatalogRow) {
@@ -338,21 +357,106 @@ export function DecisionsCatalog({
   selected: string | undefined;
   onSelect: (key: string | undefined) => void;
 }) {
-  const catalog = useQuery(ai.decisionCatalog.queryOptions(undefined));
   const [query, setQuery] = useState("");
   const [grouped, setGrouped] = useState(true);
+  return (
+    <Stack gap="sm">
+      <div className="flex flex-wrap items-center gap-2">
+        <Input
+          type="search"
+          aria-label="Search decisions"
+          placeholder="Search decisions, entities, models"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          className="h-7 w-64 text-xs"
+        />
+        <Picker
+          mode="segmented"
+          label="Group"
+          options={[
+            { value: "entity", label: "By entity" },
+            { value: "none", label: "No groups" },
+          ]}
+          value={grouped ? "entity" : "none"}
+          onValueChange={(value) => setGrouped(value === "entity")}
+        />
+        <DecisionTotals query={query} />
+      </div>
+      <Description size="xs" className="text-muted-foreground">
+        Jev and Clef return no reasoning, so each decision shows what the model
+        reads and how its suggestions were reviewed.
+      </Description>
+      <QuerySection
+        title="AI decisions"
+        fallback={<ListLoadingSkeleton label="Loading decisions…" />}
+      >
+        <DecisionsTable
+          query={query}
+          grouped={grouped}
+          selected={selected}
+          onSelect={onSelect}
+        />
+      </QuerySection>
+    </Stack>
+  );
+}
+
+/**
+ * The toolbar's totals stream beside the table; a failed read shows once, in
+ * the table's section, and a successful retry re-arms them.
+ */
+function DecisionTotals({ query }: { query: string }) {
+  const { dataUpdatedAt } = useQuery({ ...catalogQuery(), enabled: false });
+  return (
+    <CatchBoundary getResetKey={() => dataUpdatedAt} errorComponent={NoTotals}>
+      <Suspense fallback={null}>
+        <Totals query={query} />
+      </Suspense>
+    </CatchBoundary>
+  );
+}
+
+const NoTotals = () => null;
+
+function Totals({ query }: { query: string }) {
+  const { data } = useSuspenseQuery(catalogQuery());
+  const shown = matchingDecisions(data, query).length;
+  const totals = data.reduce(
+    (sum, row) => ({
+      pending: sum.pending + (row.counts?.pending ?? 0),
+      applied: sum.applied + (row.counts?.applied ?? 0),
+      rejected: sum.rejected + (row.counts?.rejected ?? 0),
+    }),
+    { pending: 0, applied: 0, rejected: 0 },
+  );
+  const reviewed = totals.applied + totals.rejected;
+  return (
+    <span className="ml-auto text-xs text-muted-foreground tabular-nums">
+      {formatCount(shown)} decisions · {formatCount(totals.pending)} pending
+      {reviewed > 0
+        ? ` · ${Math.round((totals.applied / reviewed) * 100)}% accepted`
+        : ""}
+    </span>
+  );
+}
+
+function DecisionsTable({
+  query,
+  grouped,
+  selected,
+  onSelect,
+}: {
+  query: string;
+  grouped: boolean;
+  selected: string | undefined;
+  onSelect: (key: string | undefined) => void;
+}) {
+  const catalog = useSuspenseQuery(catalogQuery());
   const rows = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    const matching = (catalog.data ?? []).filter(
-      (row) =>
-        !needle ||
-        [row.label, row.key, decisionScope(row), row.model, row.feature].some(
-          (text) => text.toLowerCase().includes(needle),
-        ),
-    );
+    const matching = matchingDecisions(catalog.data, query);
     // Sections take consecutive rows, so grouping orders by entity first.
     return grouped
-      ? [...matching].sort((a, b) =>
+      ? matching.sort((a, b) =>
           decisionScope(a).localeCompare(decisionScope(b)),
         )
       : matching;
@@ -418,91 +522,48 @@ export function DecisionsCatalog({
     },
   });
   const current = rows.find((row) => row.key === selected);
-  const totals = (catalog.data ?? []).reduce(
-    (sum, row) => ({
-      pending: sum.pending + (row.counts?.pending ?? 0),
-      applied: sum.applied + (row.counts?.applied ?? 0),
-      rejected: sum.rejected + (row.counts?.rejected ?? 0),
-    }),
-    { pending: 0, applied: 0, rejected: 0 },
-  );
-  const reviewed = totals.applied + totals.rejected;
   const step = (direction: -1 | 1) => {
     const index = rows.findIndex((row) => row.key === selected);
     const next = rows[index + direction];
     if (index >= 0 && next) onSelect(next.key);
   };
   return (
-    <Stack gap="sm">
-      <div className="flex flex-wrap items-center gap-2">
-        <Input
-          type="search"
-          aria-label="Search decisions"
-          placeholder="Search decisions, entities, models"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          className="h-7 w-64 text-xs"
-        />
-        <Picker
-          mode="segmented"
-          label="Group"
-          options={[
-            { value: "entity", label: "By entity" },
-            { value: "none", label: "No groups" },
-          ]}
-          value={grouped ? "entity" : "none"}
-          onValueChange={(value) => setGrouped(value === "entity")}
-        />
-        <span className="ml-auto text-xs text-muted-foreground tabular-nums">
-          {formatCount(rows.length)} decisions · {formatCount(totals.pending)}{" "}
-          pending
-          {reviewed > 0
-            ? ` · ${Math.round((totals.applied / reviewed) * 100)}% accepted`
-            : ""}
-        </span>
-      </div>
-      <Description size="xs" className="text-muted-foreground">
-        Jev and Clef return no reasoning, so each decision shows what the model
-        reads and how its suggestions were reviewed.
-      </Description>
-      <SidePanelLayout
-        title={current?.label ?? "Decision"}
-        onClose={() => onSelect(undefined)}
-        panel={
-          current ? (
-            <SidePanel
-              label="Decision detail"
-              eyebrow="AI decision"
-              title={current.label}
-              code={current.key}
-              onClose={() => onSelect(undefined)}
-              onPrev={() => step(-1)}
-              onNext={() => step(1)}
-            >
-              <div className="p-3">
-                <DecisionDetail row={current} />
-              </div>
-            </SidePanel>
-          ) : null
+    <SidePanelLayout
+      title={current?.label ?? "Decision"}
+      onClose={() => onSelect(undefined)}
+      panel={
+        current ? (
+          <SidePanel
+            label="Decision detail"
+            eyebrow="AI decision"
+            title={current.label}
+            code={current.key}
+            onClose={() => onSelect(undefined)}
+            onPrev={() => step(-1)}
+            onNext={() => step(1)}
+          >
+            <div className="p-3">
+              <DecisionDetail row={current} />
+            </div>
+          </SidePanel>
+        ) : null
+      }
+    >
+      <RTable
+        table={table}
+        ariaLabel="Decisions"
+        withoutImages="Rows are decision families, not records."
+        error={catalog.error}
+        toolbarMode="none"
+        groupConfig={groupConfig}
+        onRowClick={(row) => onSelect(row.original.key)}
+        currentRowId={selected}
+        emptyState={
+          query
+            ? "No decision matches that search."
+            : "No decisions are declared."
         }
-      >
-        <RTable
-          table={table}
-          ariaLabel="Decisions"
-          withoutImages="Rows are decision families, not records."
-          isLoading={catalog.isLoading}
-          error={catalog.error}
-          toolbarMode="none"
-          groupConfig={groupConfig}
-          onRowClick={(row) => onSelect(row.original.key)}
-          currentRowId={selected}
-          emptyState={
-            query
-              ? "No decision matches that search."
-              : "No decisions are declared."
-          }
-        />
-      </SidePanelLayout>
-    </Stack>
+      />
+    </SidePanelLayout>
   );
 }

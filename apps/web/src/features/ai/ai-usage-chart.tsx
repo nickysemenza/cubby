@@ -12,6 +12,7 @@ import { ChartTooltip } from "~/ui/charts/chart-tooltip";
 import { ResponsiveBar } from "~/ui/charts/nivo-responsive";
 import { Picker } from "~/ui/combobox/picker";
 import { Row } from "~/ui/layout/row";
+import { Skeleton } from "~/ui/primitives/skeleton";
 import { Visualization } from "~/ui/visualizations/visualization";
 
 export const usageChartDimensions = {
@@ -144,6 +145,19 @@ function chartData(
   };
 }
 
+/** The chart's controls row, plot and legend line while its summary loads. */
+export function AiUsageChartPlaceholder() {
+  return (
+    <div aria-hidden className="flex flex-col gap-3">
+      <Skeleton className="h-7 w-44" />
+      <Skeleton
+        className="w-full"
+        style={{ height: CHART_HEIGHT + LEGEND_GAP + LEGEND_HEIGHT }}
+      />
+    </div>
+  );
+}
+
 /**
  * Daily AI cost, stacked by one usage dimension (charged cost) or by where
  * the standard comparison went (charged plus each savings reason). Choosing
@@ -152,7 +166,6 @@ function chartData(
 export function AiUsageChart({
   rows,
   days,
-  loading,
   dimension,
   onDimensionChange,
   measure,
@@ -163,7 +176,6 @@ export function AiUsageChart({
   rows: readonly AiUsageSummaryRow[];
   /** The summary window; idle days in it still get a slot. */
   days: number;
-  loading: boolean;
   dimension: UsageChartDimension;
   onDimensionChange: (dimension: UsageChartDimension) => void;
   measure: UsageChartMeasure;
@@ -232,10 +244,10 @@ export function AiUsageChart({
         ) : null}
       </Row>
       {/* Every state keeps the plotted height and a legend line, so the
-          tables below never move when the summary or the chart chunk lands. */}
-      {loading || keys.length === 0 ? (
+          tables below never move when the chart chunk lands. */}
+      {keys.length === 0 ? (
         <Visualization
-          state={loading ? { status: "loading" } : { status: "empty" }}
+          state={{ status: "empty" }}
           height={CHART_HEIGHT + LEGEND_GAP + LEGEND_HEIGHT}
           icon={ChartBarIcon}
           message={

@@ -1,7 +1,6 @@
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import { homePinnedViews } from "@cubby/schemas/entity-roster";
-import { useQueryClient } from "@tanstack/react-query";
-import { useQuery } from "@tanstack/react-query";
+import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 
 import { EntityIcon, isBrowserRoutedEntity } from "~/entity/entities";
@@ -69,7 +68,7 @@ function PinnedViewRow({ entity, view }: PinnedView) {
   const queryClient = useQueryClient();
   useEntityMetadata(entity);
   const search = entityListSearch(queryClient, entity, view);
-  const { data, isLoading } = useQuery(
+  const { data } = useSuspenseQuery(
     entityListFor(entity).queryOptions(
       compileEntityListInput(queryClient, entity, search, {
         pageSize: 1,
@@ -77,7 +76,7 @@ function PinnedViewRow({ entity, view }: PinnedView) {
       }),
     ),
   );
-  const total = data?.meta.totalCount;
+  const total = data.meta.totalCount;
   return (
     <HomeLedgerLine
       name={
@@ -96,15 +95,7 @@ function PinnedViewRow({ entity, view }: PinnedView) {
           </Link>
         </>
       }
-      figure={
-        isLoading ? (
-          <Skeleton className="ml-auto h-4 w-6" />
-        ) : total === undefined ? (
-          "—"
-        ) : (
-          formatCount(total)
-        )
-      }
+      figure={total === undefined ? "—" : formatCount(total)}
     />
   );
 }

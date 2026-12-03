@@ -2,9 +2,9 @@ import { type Entity, entitySchema } from "@cubby/schemas/entity";
 import { kernelStageLabel } from "@cubby/schemas/field-envelope-presentation";
 import { GROUP_ANSWER_FIELD } from "@cubby/schemas/kernel/stage";
 import type { NeedsYouPage } from "@cubby/schemas/kernel/work";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useState } from "react";
+import { startTransition, useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { entityLabel, entityPluralLabel } from "~/entity/entities";
@@ -25,6 +25,7 @@ import {
 } from "~/ui/data-table/static-table";
 import { EmptyState } from "~/ui/feedback/empty-state";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
+import { QuerySection } from "~/ui/feedback/query-section";
 import { Disclosure } from "~/ui/layout/disclosure";
 import { Row } from "~/ui/layout/row";
 import { Section } from "~/ui/layout/section";
@@ -521,9 +522,33 @@ function GapLine({ group }: { group: GapGroup }) {
   );
 }
 
+export const needsYouSummaryQueryOptions = () =>
+  machinery.needsYou.queryOptions({ summary: true });
+
 export function NeedsYou() {
+  return (
+    <QuerySection
+      title="Needs you"
+      fallback={
+        <Section headingAs="h2" title="Needs you">
+          <Stack gap="xs" aria-busy="true" aria-label="Loading Needs you">
+            <Skeleton className="h-7 w-full" />
+            <Skeleton className="h-7 w-full" />
+            <Skeleton className="h-7 w-2/3" />
+          </Stack>
+        </Section>
+      }
+    >
+      <NeedsYouGroups />
+    </QuerySection>
+  );
+}
+
+function NeedsYouGroups() {
   const [offset, setOffset] = useState(0);
-  const read = useQuery(
+  // A transition keeps the shown groups while the next page loads.
+  const page = (next: number) => startTransition(() => setOffset(next));
+  const { data } = useSuspenseQuery(
     machinery.needsYou.queryOptions({
       summary: true,
       ...(offset > 0 && { offset }),
@@ -531,47 +556,31 @@ export function NeedsYou() {
   );
   return (
     <>
-      <Section
-        headingAs="h2"
-        title="Needs you"
-        count={read.data ? formatCount(read.data.count) : undefined}
-      >
-        {read.isPending ? (
-          <Stack gap="xs" aria-busy="true" aria-label="Loading Needs you">
-            <Skeleton className="h-7 w-full" />
-            <Skeleton className="h-7 w-full" />
-            <Skeleton className="h-7 w-2/3" />
-          </Stack>
-        ) : read.isError ? (
-          <ErrorDisplay
-            error={read.error}
-            title="Needs you"
-            onRetry={() => void read.refetch()}
-          />
-        ) : read.data.count === 0 ? (
+      <Section headingAs="h2" title="Needs you" count={formatCount(data.count)}>
+        {data.count === 0 ? (
           <EmptyState size="inline">Nothing needs you.</EmptyState>
         ) : (
           <Stack gap="xs">
             <ul>
-              {read.data.groups?.map((group) => (
+              {data.groups?.map((group) => (
                 <GapLine key={group.key} group={group} />
               ))}
             </ul>
-            {read.data.clusterCount > 5 || offset > 0 ? (
+            {data.clusterCount > 5 || offset > 0 ? (
               <Row gap="sm">
                 <Button
                   size="xs"
                   variant="outline"
                   disabled={offset === 0}
-                  onClick={() => setOffset(Math.max(0, offset - 5))}
+                  onClick={() => page(Math.max(0, offset - 5))}
                 >
                   Previous groups
                 </Button>
                 <Button
                   size="xs"
                   variant="outline"
-                  disabled={offset + 5 >= read.data.clusterCount}
-                  onClick={() => setOffset(offset + 5)}
+                  disabled={offset + 5 >= data.clusterCount}
+                  onClick={() => page(offset + 5)}
                 >
                   Next groups
                 </Button>
@@ -580,10 +589,10 @@ export function NeedsYou() {
           </Stack>
         )}
       </Section>
-      {read.data?.paidRetryGroups?.length ? (
+      {data.paidRetryGroups?.length ? (
         <Section headingAs="h2" title="Paid retry approvals">
           <ul>
-            {read.data.paidRetryGroups.map((group) => (
+            {data.paidRetryGroups.map((group) => (
               <GapLine key={group.key} group={group} />
             ))}
           </ul>

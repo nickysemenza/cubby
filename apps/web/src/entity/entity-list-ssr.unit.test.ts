@@ -229,6 +229,11 @@ describe("ensureEntityListSsr", () => {
         dataQuality: false,
       }),
     ).not.toContain("dataQuality");
+    // A declared `dataQuality.listHidden` starts Quality hidden in the loader
+    // as in the mounted roster, so both read one first page.
+    expect(declaredListReadProjection(metadataClient, "run")).not.toContain(
+      "dataQuality",
+    );
     expect(
       imageListReadProjection(metadataClient, "image", {
         entity: false,

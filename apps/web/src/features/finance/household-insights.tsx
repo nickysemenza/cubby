@@ -5,9 +5,13 @@ import { IngredientUsagePanel } from "~/features/ingredient/ingredient-usage-pan
 import { HierarchySunburst } from "~/features/product-category/hierarchy-view";
 import { CookbookSelect } from "~/features/recipe/cookbook-select";
 import IngredientNetwork from "~/features/recipe/ingredient-network";
+import { QuerySection } from "~/ui/feedback/query-section";
 import { Grid } from "~/ui/layout/grid";
+import { Row } from "~/ui/layout/row";
 import { Section } from "~/ui/layout/section";
 import { Stack } from "~/ui/layout/stack";
+import { Skeleton } from "~/ui/primitives/skeleton";
+import { Visualization } from "~/ui/visualizations/visualization";
 
 /** Exploration-only visualizations of what the household holds and cooks. */
 export function HouseholdInsights() {
@@ -18,7 +22,16 @@ export function HouseholdInsights() {
         title="Which categories hold our products?"
         caption="Distribution across categories; expand counts for record links."
       >
-        <HierarchySunburst entity="productCategory" />
+        {/* The category tree reads entity metadata; its own boundary keeps
+            that read from holding back the page's headings. */}
+        <QuerySection
+          title="product categories"
+          fallback={
+            <Visualization state={{ status: "loading" }} height={360} />
+          }
+        >
+          <HierarchySunburst entity="productCategory" />
+        </QuerySection>
       </Section>
       <Section
         headingAs="h3"
@@ -49,7 +62,18 @@ function IngredientUsageSection() {
   const [cookbookId, setCookbookId] = useState<CookbookShortcode | undefined>();
   return (
     <Stack>
-      <CookbookSelect value={cookbookId} onChange={setCookbookId} />
+      {/* The picker reads cookbook metadata before it renders. */}
+      <QuerySection
+        title="the cookbook picker"
+        fallback={
+          <Row align="center" gap="sm" className="w-fit text-sm">
+            <span className="text-muted-foreground">Cookbook</span>
+            <Skeleton className="h-8 w-48" />
+          </Row>
+        }
+      >
+        <CookbookSelect value={cookbookId} onChange={setCookbookId} />
+      </QuerySection>
       <IngredientUsagePanel cookbookId={cookbookId} limit={12} />
     </Stack>
   );

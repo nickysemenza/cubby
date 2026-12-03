@@ -1,9 +1,14 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
 
+import { entityMetadataQueryOptions } from "~/entity/metadata";
 import { Page } from "~/entity/page/page";
 import { EnrichmentWorkbench } from "~/features/ingredient/enrichment-workbench";
-import { equivalenceDraftFromSearch } from "~/features/ingredient/equivalence-workbench-link";
+import {
+  enrichmentWorkbenchQueryInput,
+  equivalenceDraftFromSearch,
+} from "~/features/ingredient/equivalence-workbench-link";
+import { ingredient } from "~/integrations/tanstack-query/generated/domains/ingredient.gen";
 import { pageTitle } from "~/lib/page-title";
 
 // `focus` is an ingredient id to scroll to + auto-expand on load — set by the
@@ -21,6 +26,25 @@ const workbenchSearch = z.object({
 export const Route = createFileRoute("/_authenticated/ingredients/workbench")({
   component: IngredientWorkbenchPage,
   validateSearch: workbenchSearch,
+  loaderDeps: ({ search }) => search,
+  // The worklist's table reads ingredient metadata after the worklist
+  // resolves; start both so the server render does not wait on them in turn.
+  loader: ({ context, deps }) => {
+    void Promise.allSettled([
+      context.queryClient.prefetchQuery(
+        ingredient.enrichmentWorkbench.queryOptions(
+          enrichmentWorkbenchQueryInput({
+            focus: deps.focus,
+            recipeId: deps.recipe,
+            initialConversion: equivalenceDraftFromSearch(deps),
+          }),
+        ),
+      ),
+      context.queryClient.prefetchQuery(
+        entityMetadataQueryOptions("ingredient"),
+      ),
+    ]);
+  },
   head: () => ({ meta: [{ title: pageTitle("Ingredient workbench") }] }),
 });
 

@@ -33,6 +33,7 @@ import {
   columnUsesKindWidth,
   isNarrowTable,
 } from "./column-kind-widths";
+import { useRowDensity } from "./density";
 import {
   materializeCubbyColumns,
   type CubbyColumnCollection,
@@ -875,20 +876,23 @@ function headerFitWidth(label: string) {
 function normalizedColumnSize<TData extends RowData>(
   definition: MaterializedColumnDef<TData>,
   className: string,
+  rowHeight: number,
 ) {
   // Symbolic manifest width buckets describe text, while measurements retain
   // their natural width. Explicit numeric definitions and user resizing win.
   const kind = definition.meta?.cellData?.kind;
   const measurement = kind === "amount" || kind === "currency";
+  const role = definition.meta?.entityColumnRole;
+  if (role === "image") {
+    // The cover owns its image chain and preview; the column has no rail. It
+    // is as wide as a single-line row is tall, plus the one-pixel structural
+    // divider beside the cover.
+    const fixed = definition.size ?? rowHeight + 1;
+    return { size: fixed, minSize: fixed, maxSize: fixed };
+  }
   const declared =
     definition.size ??
     (measurement ? undefined : tailwindWidth(className, "w"));
-  const role = definition.meta?.entityColumnRole;
-  if (role === "image") {
-    // The cover owns its image chain and preview; the column has no rail.
-    const fixed = declared ?? 32;
-    return { size: fixed, minSize: fixed, maxSize: fixed };
-  }
   // Cell controls (explanation, relation workbench) overlay the active
   // row's cell and reserve no width.
   const size =
@@ -920,19 +924,20 @@ function normalizedColumnSize<TData extends RowData>(
  */
 function normalizeColumnDefinitions<TData extends RowData>(
   columns: MaterializedColumnDef<TData>[],
+  rowHeight: number,
 ): MaterializedColumnDef<TData>[] {
   return columns.map((definition) => {
     if ("columns" in definition && Array.isArray(definition.columns)) {
       return {
         ...definition,
-        columns: normalizeColumnDefinitions(definition.columns),
+        columns: normalizeColumnDefinitions(definition.columns, rowHeight),
       };
     }
     const className = definition.meta?.className ?? "";
     const role = definition.meta?.entityColumnRole;
     const normalized = {
       ...definition,
-      ...normalizedColumnSize(definition, className),
+      ...normalizedColumnSize(definition, className, rowHeight),
     };
     if (isLockedRole(role)) {
       Object.assign(normalized, {
@@ -1036,9 +1041,11 @@ export function useTableColumnLayout<TData extends RowData>({
   columns: CubbyColumnCollection<TData>;
   initialColumnVisibility?: ColumnVisibilityState;
 }): UseTableColumnLayoutResult<TData> {
+  const rowHeight = useRowDensity({}).row;
   const normalizedColumns = useMemo(
-    () => normalizeColumnDefinitions(materializeCubbyColumns(columns)),
-    [columns],
+    () =>
+      normalizeColumnDefinitions(materializeCubbyColumns(columns), rowHeight),
+    [columns, rowHeight],
   );
   const columnDescriptors = useMemo(
     () => columnDescriptorsFromDefs(normalizedColumns),

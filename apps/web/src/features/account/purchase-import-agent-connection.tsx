@@ -1,26 +1,22 @@
 import type { PurchaseAgentConnectionStatus } from "@cubby/schemas/purchase-import-debug";
 import { getErrorMessage } from "@cubby/shared";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useSuspenseQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 
 import { run } from "~/integrations/tanstack-query/generated/domains/run.gen";
-import { formatTimestamp } from "~/lib/date-format";
+import { QuerySection } from "~/ui/feedback/query-section";
 import { Row } from "~/ui/layout/row";
 import { Button } from "~/ui/primitives/button";
+import { Skeleton } from "~/ui/primitives/skeleton";
 import { Description } from "~/ui/text/description";
 import { StatusText } from "~/ui/text/status-text";
+import { DateDisplay } from "~/ui/values/date-display";
 
 export function PurchaseImportAgentConnection({
   feedback,
 }: {
   feedback?: PurchaseAgentConnectionStatus;
 }) {
-  const access = useQuery(run.agentConnection.queryOptions());
-  const disconnect = useMutation(
-    run.disconnectAgent.mutationOptions({
-      onSuccess: () => toast.success("Purchase import agent disconnected"),
-    }),
-  );
   return (
     <div className="space-y-3">
       <Description size="xs">
@@ -47,19 +43,46 @@ export function PurchaseImportAgentConnection({
           the affected run and retry dispatch.
         </StatusText>
       ) : null}
-      {access.isLoading ? (
-        <StatusText>Checking agent access…</StatusText>
-      ) : access.isError ? (
-        <StatusText tone="destructive">
-          {getErrorMessage(access.error)}
-        </StatusText>
-      ) : access.data?.authorized ? (
+      <QuerySection
+        title="Purchase import agent access"
+        fallback={
+          <Row
+            align="center"
+            justify="between"
+            gap="sm"
+            aria-busy
+            aria-label="Checking agent access"
+          >
+            <Skeleton className="h-3 w-32" />
+            <Skeleton className="h-8 w-32" />
+          </Row>
+        }
+      >
+        <AgentAccess />
+      </QuerySection>
+    </div>
+  );
+}
+
+function AgentAccess() {
+  const { data: access } = useSuspenseQuery(run.agentConnection.queryOptions());
+  const disconnect = useMutation(
+    run.disconnectAgent.mutationOptions({
+      onSuccess: () => toast.success("Purchase import agent disconnected"),
+    }),
+  );
+  return (
+    <>
+      {access.authorized ? (
         <Row align="center" justify="between" gap="sm" wrap>
           <span className="text-sm text-muted-foreground">
             Authorized
-            {access.data.expiresAt
-              ? ` until ${formatTimestamp(access.data.expiresAt)}`
-              : ""}
+            {access.expiresAt ? (
+              <>
+                {" until "}
+                <DateDisplay timestamp={access.expiresAt} />
+              </>
+            ) : null}
             .
           </span>
           <Button
@@ -75,6 +98,7 @@ export function PurchaseImportAgentConnection({
         <Row align="center" justify="between" gap="sm" wrap>
           <span className="text-sm text-muted-foreground">Not authorized.</span>
           <Button
+            nativeButton={false}
             render={
               <a
                 href="/api/import/agent/oauth/start"
@@ -91,6 +115,6 @@ export function PurchaseImportAgentConnection({
           {getErrorMessage(disconnect.error)}
         </StatusText>
       ) : null}
-    </div>
+    </>
   );
 }

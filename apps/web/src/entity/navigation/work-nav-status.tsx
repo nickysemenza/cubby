@@ -4,13 +4,17 @@ import { useQuery } from "@tanstack/react-query";
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
 import { formatCount } from "~/lib/number-format";
+import { useHydrated } from "~/ui/hooks/use-hydrated";
 
 /**
  * Quiet by default: healthy work shows nothing at any backlog size, and a failed
  * read claims nothing here because the page itself says the status is unknown.
  * It never polls; this read must not keep a scale-to-zero database awake.
+ * Shell chrome renders before any page loader's reads settle, so the signal
+ * stays empty until hydration even when a page streamed the same reads.
  */
 function useWorkNavStatus() {
+  const hydrated = useHydrated();
   const { data } = useQuery({
     ...workQueue.status.queryOptions({}),
     refetchInterval: false,
@@ -21,11 +25,11 @@ function useWorkNavStatus() {
     refetchInterval: false,
   });
   // The count is the last good publication; Home and Work say how old.
-  const behind = needsYou.isError ? "Read failed" : null;
+  if (!hydrated) return { needsYou: 0, stuck: false, behind: false };
   return {
     needsYou: needsYou.data?.count ?? 0,
     stuck: Boolean(data?.stuckCount),
-    behind: behind !== null,
+    behind: needsYou.isError,
   };
 }
 

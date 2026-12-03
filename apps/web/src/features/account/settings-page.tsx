@@ -3,7 +3,12 @@ import { getErrorMessage } from "@cubby/shared";
 import { ArrowClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowClockwise";
 import { CopyIcon } from "@phosphor-icons/react/dist/csr/Copy";
 import { EnvelopeIcon } from "@phosphor-icons/react/dist/csr/Envelope";
-import { useQueryClient, useMutation, useQuery } from "@tanstack/react-query";
+import {
+  useQueryClient,
+  useMutation,
+  useQuery,
+  useSuspenseQuery,
+} from "@tanstack/react-query";
 import { useSearch } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
@@ -36,11 +41,13 @@ import {
 import type { ComboboxItem } from "~/ui/combobox/combobox-types";
 import { IndexedSections } from "~/ui/data-table/indexed-sections";
 import { showErrorToast } from "~/ui/feedback/error-details";
+import { QuerySection } from "~/ui/feedback/query-section";
 import { Row } from "~/ui/layout/row";
 import { Section } from "~/ui/layout/section";
 import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 import { Spinner } from "~/ui/primitives/spinner";
+import { RecordList } from "~/ui/records/record-list";
 import { Description } from "~/ui/text/description";
 import { StatusText } from "~/ui/text/status-text";
 import { DateDisplay } from "~/ui/values/date-display";
@@ -163,7 +170,30 @@ export function SettingsPage({
 }
 
 function MemberLoginsSettings() {
-  const roster = useQuery(ledgerParty.memberLogins.queryOptions(null));
+  return (
+    <div className="space-y-3">
+      <Description size="xs">
+        Link each signed-in account to the household member it represents.
+      </Description>
+      <QuerySection
+        title="Member logins"
+        fallback={
+          <RecordList
+            aria-label="Member logins"
+            state={{ status: "pending", rows: 2 }}
+          />
+        }
+      >
+        <MemberLogins />
+      </QuerySection>
+    </div>
+  );
+}
+
+function MemberLogins() {
+  const { data: roster } = useSuspenseQuery(
+    ledgerParty.memberLogins.queryOptions(null),
+  );
   const update = useMutation(
     ledgerParty.setMemberLogin.mutationOptions({
       onSuccess: () => toast.success("Member login updated"),
@@ -173,50 +203,34 @@ function MemberLoginsSettings() {
     }),
   );
 
-  return (
-    <div className="space-y-3">
-      <Description size="xs">
-        Link each signed-in account to the household member it represents.
-      </Description>
-
-      {roster.isLoading ? (
-        <StatusText>Loading member logins…</StatusText>
-      ) : roster.isError ? (
-        <StatusText tone="destructive">
-          {getErrorMessage(roster.error)}
-        </StatusText>
-      ) : roster.data?.users.length ? (
-        <Stack gap="sm">
-          {roster.data.users.map((authUser) => (
-            <div
-              key={authUser.id}
-              className="grid gap-2 border-b border-border pb-3 last:border-0 last:pb-0 md:grid-cols-[minmax(0,1fr)_minmax(12rem,0.8fr)] md:items-center"
-            >
-              <div className="min-w-0">
-                <div className="truncate text-sm font-medium">
-                  {authUser.name}
-                </div>
-                <div className="truncate text-sm text-muted-foreground">
-                  {authUser.email}
-                </div>
-              </div>
-              <MemberLoginPicker
-                userId={authUser.id}
-                userName={authUser.name}
-                value={authUser.ledgerParty?.shortcode ?? ""}
-                parties={roster.data.parties}
-                disabled={update.isPending}
-                onChange={(ledgerParty) =>
-                  update.mutate({ userId: authUser.id, ledgerParty })
-                }
-              />
+  return roster.users.length ? (
+    <Stack gap="sm">
+      {roster.users.map((authUser) => (
+        <div
+          key={authUser.id}
+          className="grid gap-2 border-b border-border pb-3 last:border-0 last:pb-0 md:grid-cols-[minmax(0,1fr)_minmax(12rem,0.8fr)] md:items-center"
+        >
+          <div className="min-w-0">
+            <div className="truncate text-sm font-medium">{authUser.name}</div>
+            <div className="truncate text-sm text-muted-foreground">
+              {authUser.email}
             </div>
-          ))}
-        </Stack>
-      ) : (
-        <StatusText>No Better Auth users exist yet.</StatusText>
-      )}
-    </div>
+          </div>
+          <MemberLoginPicker
+            userId={authUser.id}
+            userName={authUser.name}
+            value={authUser.ledgerParty?.shortcode ?? ""}
+            parties={roster.parties}
+            disabled={update.isPending}
+            onChange={(ledgerParty) =>
+              update.mutate({ userId: authUser.id, ledgerParty })
+            }
+          />
+        </div>
+      ))}
+    </Stack>
+  ) : (
+    <StatusText>No Better Auth users exist yet.</StatusText>
   );
 }
 

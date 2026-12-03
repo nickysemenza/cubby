@@ -2,8 +2,12 @@ import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { z } from "zod";
 
 import { Page } from "~/entity/page/page";
-import { AiUsagePage } from "~/features/ai/ai-usage-page";
+import {
+  AI_USAGE_DEFAULT_DAYS,
+  AiUsagePage,
+} from "~/features/ai/ai-usage-page";
 import { DecisionsCatalog } from "~/features/ai/decisions-catalog";
+import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
 import { pageTitle } from "~/lib/page-title";
 import { useTabParam } from "~/ui/hooks/use-tab-param";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "~/ui/primitives/tabs";
@@ -17,6 +21,18 @@ const searchSchema = z.object({
 
 export const Route = createFileRoute("/_authenticated/ai")({
   validateSearch: searchSchema,
+  loaderDeps: ({ search }) => ({ tab: search.tab }),
+  // Starts the open tab's first read; the Usage tab's recent calls stay a
+  // browser read because their search and filters keep previous rows.
+  loader: ({ context, deps }) => {
+    void (deps.tab === "usage"
+      ? context.queryClient.prefetchQuery(
+          ai.usageSummary.queryOptions({ days: AI_USAGE_DEFAULT_DAYS }),
+        )
+      : context.queryClient.prefetchQuery(
+          ai.decisionCatalog.queryOptions(undefined),
+        ));
+  },
   component: AiRoute,
   head: () => ({ meta: [{ title: pageTitle("AI") }] }),
 });

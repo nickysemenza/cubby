@@ -24,6 +24,7 @@ import {
 import { entities, isBrowserRoutedEntity } from "~/entity/entities";
 import { ProposalCount } from "~/entity/suggestions/proposal-counts";
 import { useDebug } from "~/ui/hooks/use-debug";
+import { useHydrated } from "~/ui/hooks/use-hydrated";
 import {
   type LongPressHandlers,
   useLongPress,
@@ -35,7 +36,11 @@ import { DenseCellContext } from "~/ui/values/stacked-value";
 
 import { DebugDialog } from "../../ui/data-table/debug-dialog";
 import { groupRecordIdentity } from "../../ui/data-table/group-record-identity";
-import { stickyHeaderIndex } from "../../ui/data-table/hooks/use-table-virtualizer";
+import {
+  FIRST_PAINT_HEIGHT,
+  stickyHeaderIndex,
+  useScrollRestore,
+} from "../../ui/data-table/hooks/use-table-virtualizer";
 import { SectionHeader } from "../../ui/data-table/section-header";
 import type {
   CubbyRow as Row,
@@ -64,20 +69,72 @@ const isNestedModel = (model: { row: { depth: number } }) =>
 const modelIdentity = (model: { row: { id: string; original: unknown } }) =>
   groupRecordIdentity(model.row);
 
+const FIRST_PAINT_WINDOW = { width: 0, height: FIRST_PAINT_HEIGHT };
+// A count, not a pixel budget — and rows got ~2.5x taller, each carrying
+// several edit-triggers. 8 would now hold far more (and heavier) DOM than it
+// did; 4 still covers ~600px on the dense lists.
+const OVERSCAN = 4;
+
+interface CardItem {
+  index: number;
+  /** Offset from the list's top, plus the layout's `scrollMargin`. */
+  start: number;
+}
+
+/** Where the cards sit: the window virtualizer's range, or the first paint's. */
+interface CardLayout {
+  items: readonly CardItem[];
+  totalSize: number;
+  /** The first card in range, for the pinned section header. */
+  startIndex: number | null;
+  scrollMargin: number;
+  /** Measures a mounted card; the first paint measures nothing. */
+  measureElement?: (element: Element | null) => void;
+}
+
+/**
+ * The cards an unmeasured `FIRST_PAINT_HEIGHT` window at the top shows, from
+ * size estimates, with the virtualizer's range rules. The server and the
+ * hydrating render emit these before the window virtualizer starts.
+ */
+function firstPaintLayout(
+  count: number,
+  estimateSize: (index: number) => number,
+  rangeExtractor: (range: Range) => number[],
+): CardLayout {
+  const starts: number[] = [];
+  let totalSize = 0;
+  // The first card reaching the window's bottom edge, else the last card.
+  let endIndex = -1;
+  for (let index = 0; index < count; index++) {
+    starts.push(totalSize);
+    totalSize += estimateSize(index);
+    if (endIndex < 0 && totalSize >= FIRST_PAINT_HEIGHT) endIndex = index;
+  }
+  if (endIndex < 0) endIndex = count - 1;
+  const indexes =
+    count > 0
+      ? rangeExtractor({ startIndex: 0, endIndex, overscan: OVERSCAN, count })
+      : [];
+  return {
+    items: indexes.map((index) => ({ index, start: starts[index] ?? 0 })),
+    totalSize,
+    startIndex: 0,
+    scrollMargin: 0,
+  };
+}
+
 // Absolutely-positioned virtualizer row wrapper — virtualizer mechanics
 // (measureElement ref + data-index + translateY), shared by all 3 render sites.
-type WindowVirtualizer = ReturnType<typeof useWindowVirtualizer>;
-type VirtualItem = ReturnType<WindowVirtualizer["getVirtualItems"]>[number];
-
 function VirtualRow({
   vi,
-  virtualizer,
+  layout,
   children,
   role,
   sticky = false,
 }: {
-  vi: VirtualItem;
-  virtualizer: WindowVirtualizer;
+  vi: CardItem;
+  layout: CardLayout;
   children: ReactNode;
   role?: "listitem" | "presentation";
   /** The section header pinned under the app chrome while its rows scroll. */
@@ -85,7 +142,7 @@ function VirtualRow({
 }) {
   return (
     <li
-      ref={virtualizer.measureElement}
+      ref={layout.measureElement}
       data-index={vi.index}
       role={role}
       style={
@@ -101,7 +158,7 @@ function VirtualRow({
               top: 0,
               left: 0,
               width: "100%",
-              transform: `translateY(${vi.start - virtualizer.options.scrollMargin}px)`,
+              transform: `translateY(${vi.start - layout.scrollMargin}px)`,
             }
       }
     >
@@ -842,18 +899,36 @@ export function MobileCardView<TItem extends RowData>({
     [groupedItems, mobileRows],
   );
 
-  // Window virtualizer — scrolls against the window, not a container
+  // Window virtualizer — scrolls against the window, not a container.
+  // Attaching writes its offset to the window, and until hydration this list
+  // also renders, hidden, beside the desktop pane. So it starts only once
+  // hydrated (the table keeps this list past hydration on phones alone); before
+  // that the server and the hydrating render lay the first cards out from
+  // estimates, and the offset the browser restored meanwhile is reapplied.
+  const hydrated = useHydrated();
+  const [hydratingOffset] = useState(() =>
+    hydrated ? 0 : (globalThis.window?.scrollY ?? 0),
+  );
   const virtualizer = useWindowVirtualizer({
+    enabled: hydrated,
     count: itemCount,
     getItemKey,
     estimateSize,
-    // A count, not a pixel budget — and rows got ~2.5x taller, each carrying
-    // several edit-triggers. 8 would now hold far more (and heavier) DOM than
-    // it did; 4 still covers ~600px on the dense lists.
-    overscan: 4,
+    initialRect: FIRST_PAINT_WINDOW,
+    overscan: OVERSCAN,
     scrollMargin: listRef.current?.offsetTop ?? 0,
     rangeExtractor,
   });
+  useScrollRestore(virtualizer, hydratingOffset, () => globalThis.window);
+  const layout: CardLayout = hydrated
+    ? {
+        items: virtualizer.getVirtualItems(),
+        totalSize: virtualizer.getTotalSize(),
+        startIndex: virtualizer.range?.startIndex ?? null,
+        scrollMargin: virtualizer.options.scrollMargin,
+        measureElement: virtualizer.measureElement,
+      }
+    : firstPaintLayout(itemCount, estimateSize, rangeExtractor);
 
   const sentinelRef = useInfiniteScrollSentinel(infiniteScroll, "200px");
 
@@ -873,12 +948,12 @@ export function MobileCardView<TItem extends RowData>({
     if (!anySelected) setSelectionArmed(false);
   }, [anySelected]);
 
-  const virtualItems = virtualizer.getVirtualItems();
-  const stickyIndex = virtualizer.range
-    ? stickyHeaderIndex(headerIndexes, virtualizer.range.startIndex)
-    : null;
+  const stickyIndex =
+    layout.startIndex === null
+      ? null
+      : stickyHeaderIndex(headerIndexes, layout.startIndex);
 
-  const renderVirtualItem = (vi: (typeof virtualItems)[number]) => {
+  const renderVirtualItem = (vi: CardItem) => {
     if (groupedItems) {
       const gItem = groupedItems[vi.index];
       if (!gItem) return null;
@@ -888,7 +963,7 @@ export function MobileCardView<TItem extends RowData>({
           <VirtualRow
             key={`header-${gItem.section.key}`}
             vi={vi}
-            virtualizer={virtualizer}
+            layout={layout}
             role="presentation"
             sticky={vi.index === stickyIndex}
           >
@@ -923,7 +998,7 @@ export function MobileCardView<TItem extends RowData>({
   };
 
   const renderRowItem = (
-    vi: (typeof virtualItems)[number],
+    vi: CardItem,
     model: (typeof mobileRows)[number],
     occurrenceKey = model.row.id,
   ) => {
@@ -934,7 +1009,7 @@ export function MobileCardView<TItem extends RowData>({
         <VirtualRow
           key={occurrenceKey}
           vi={vi}
-          virtualizer={virtualizer}
+          layout={layout}
           role="presentation"
         >
           <div className="border-b border-border bg-muted/20 px-4 py-1">
@@ -949,7 +1024,7 @@ export function MobileCardView<TItem extends RowData>({
         <VirtualRow
           key={occurrenceKey}
           vi={vi}
-          virtualizer={virtualizer}
+          layout={layout}
           role="presentation"
         >
           <button
@@ -990,7 +1065,7 @@ export function MobileCardView<TItem extends RowData>({
     );
 
     return (
-      <VirtualRow key={occurrenceKey} vi={vi} virtualizer={virtualizer}>
+      <VirtualRow key={occurrenceKey} vi={vi} layout={layout}>
         {card}
       </VirtualRow>
     );
@@ -1007,12 +1082,12 @@ export function MobileCardView<TItem extends RowData>({
         <div ref={listRef}>
           <div
             style={{
-              height: `${virtualizer.getTotalSize()}px`,
+              height: `${layout.totalSize}px`,
               width: "100%",
               position: "relative",
             }}
           >
-            {virtualItems.map(renderVirtualItem)}
+            {layout.items.map(renderVirtualItem)}
           </div>
 
           {infiniteScroll && (
