@@ -7,9 +7,10 @@ import { sql, type SQL } from "drizzle-orm";
 import { notDeleted } from "~/server/db/helpers/predicates";
 
 /** Timestamp of a new input for a record. Projection and reconciliation audit rows cannot reopen it. */
-export function cohortInputAt(id: SQL, subject: SQL, previous: SQL) {
+export function cohortInputAt(id: SQL, kind: SQL, previous: SQL) {
+  const subject = sql`${kind} || ':' || ${id}::text`;
   return sql`greatest(
-    (select max(a."createdAt") from "AuditLog" a where a."entityId"=${id}::uuid
+    (select max(a."createdAt") from "AuditLog" a where a."entityKind"=${kind} AND a."entityId"=${id}::uuid
       and a.provenance IS NULL and a."runId" IS DISTINCT FROM ${previous}::uuid),
     (select max(d.at) from "Decision" d where d."actorKind"=${decisionActorKind.enum.member} and ${subject} in (d.subject,d.other)),
     (select max(ans."createdAt") from "AskScope" s join "Answer" ans on ans."askId"=s."askId"
@@ -96,11 +97,12 @@ export function currentCohortWaits(record?: SQL) {
         AND ${record ? sql`binding.shortcode = ${record}` : sql`true`}
       OFFSET 0
     ) binding ON true
-    WHERE session.purpose = ${runPurpose.enum.agent_work} AND session.status IN (${runStatus.enum.completed}, ${runStatus.enum.needs_review}, ${runStatus.enum.failed}, ${runStatus.enum.dispatch_failed})
+    -- Both routine values use the leading column of the live Run index.
+    WHERE session.routine IN (true, false) AND session.purpose = ${runPurpose.enum.agent_work} AND session.status IN (${runStatus.enum.completed}, ${runStatus.enum.needs_review}, ${runStatus.enum.failed}, ${runStatus.enum.dispatch_failed})
       AND session."endedAt" IS NOT NULL AND ${notDeleted("session")}
       AND NOT (
         coalesce(assignment.result #>> '{wait,unreported}' = 'true', false) AND
-        coalesce(${cohortInputAt(sql`binding.id`, sql`binding.kind || ':' || binding.id`, sql`session.id`)}
+        coalesce(${cohortInputAt(sql`binding.id`, sql`binding.kind`, sql`session.id`)}
           > assignment."startedAt", false)
       )
       AND NOT EXISTS (
@@ -116,7 +118,7 @@ export function currentCohortWaits(record?: SQL) {
       ) ELSE true END
       AND NOT EXISTS (
         SELECT FROM "AuditLog" a
-        WHERE a."entityId" = binding.id AND a."createdAt" > assignment."startedAt"
+        WHERE a."entityKind" = binding.kind AND a."entityId" = binding.id AND a."createdAt" > assignment."startedAt"
           AND a.provenance IS NULL AND a.channel <> ${"system"}
           AND NOT EXISTS (
             SELECT FROM "Run" writer WHERE writer.id = a."runId" AND ${notDeleted("writer")}

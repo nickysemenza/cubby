@@ -16,6 +16,7 @@ import {
 import type { WorkSource } from "~/server/generic/work-queue/repo/work-source";
 
 const declaration = gapDeclaration("email", "dynamic");
+const relevance = "email_relevance_undecided";
 const route = (relevance: ReturnType<typeof sql>) =>
   sql`CASE WHEN ${relevance} AND ${cohortMailClassificationAvailable()}
     THEN ${"agent"} ELSE ${"external"} END`;
@@ -36,7 +37,7 @@ export const emailWorkSources: WorkSource[] = [
           {
             entity: "email",
             executor: route(
-              sql`${"email_relevance_undecided"} = ANY(published.keys) AND NOT (${"email_original_missing"} = ANY(published.keys))`,
+              sql`${relevance} = ANY(published.keys) AND NOT (${"email_original_missing"} = ANY(published.keys))`,
             ),
             id: sql`${email.shortcode}`,
             name: sql`coalesce("Email".subject, 'Email')`,
@@ -44,7 +45,10 @@ export const emailWorkSources: WorkSource[] = [
             exclusiveOwner: sql`"Email"."ledgerPartyId"`,
             date: householdDaySql(sql`"Email"."receivedAt"`),
           },
-          { eligible: sql`NOT ${historyHeldEmailSql()}` },
+          {
+            eligible: sql`NOT ${historyHeldEmailSql()}`,
+            agentCheck: scope.view === "agent" ? relevance : undefined,
+          },
         );
       const readGap = gapPublicationRead({ scope, entity: "email" });
       if (!readGap) return null;
@@ -64,7 +68,7 @@ export const emailWorkSources: WorkSource[] = [
         columns: {
           entity: "email",
           executor: route(
-            sql`${readGap.failed("email_relevance_undecided")} AND NOT ${readGap.failed("email_original_missing")}`,
+            sql`${readGap.failed(relevance)} AND NOT ${readGap.failed("email_original_missing")}`,
           ),
           id: sql`${email.shortcode}`,
           name: sql`coalesce("Email".subject, 'Email')`,

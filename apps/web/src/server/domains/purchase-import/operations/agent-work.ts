@@ -313,7 +313,7 @@ async function cohortBasis(
       code: entityIdentity.shortcode,
       inputAt: sql<
         string | null
-      >`${cohortInputAt(sql`${entityIdentity.id}`, sql`${entityIdentity.kind} || ':' || ${entityIdentity.id}::text`, sql`${previousId ?? null}::uuid`)}::text`,
+      >`${cohortInputAt(sql`${entityIdentity.id}`, sql`${entityIdentity.kind}`, sql`${previousId ?? null}::uuid`)}::text`,
     })
     .from(entityIdentity)
     .where(
