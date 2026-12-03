@@ -7,9 +7,9 @@ import {
   cashFlowScenarioSchema,
 } from "@cubby/schemas/cash-flow";
 import { ChartBarIcon } from "@phosphor-icons/react/dist/csr/ChartBar";
-import { useQuery } from "@tanstack/react-query";
+import { hashKey, useSuspenseQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useId, useState } from "react";
+import { type ReactNode, useId, useState } from "react";
 
 import { RecordBucketLabel } from "~/entity/components/record-mark";
 import {
@@ -25,16 +25,21 @@ import { monthLabel } from "~/features/project/project-formatting";
 import { cashFlow } from "~/integrations/tanstack-query/generated/domains/cashFlow.gen";
 import { formatCurrency } from "~/lib/number-format";
 import { Picker } from "~/ui/combobox/picker";
-import { IndexedSections } from "~/ui/data-table/indexed-sections";
+import {
+  type IndexedSection,
+  type IndexedSectionGroup,
+  IndexedSections,
+} from "~/ui/data-table/indexed-sections";
 import { StaticTable } from "~/ui/data-table/static-table";
 import { DatePickerInput } from "~/ui/dates/date-picker-input";
+import { QuerySection } from "~/ui/feedback/query-section";
 import { draftNumber, NumberInput, numberDraft } from "~/ui/forms/number-input";
 import { RemoveButton } from "~/ui/forms/remove-button";
-import { useHydrated } from "~/ui/hooks/use-hydrated";
 import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";
+import { Skeleton } from "~/ui/primitives/skeleton";
 import { Switch } from "~/ui/primitives/switch";
 import { KeyNumbers } from "~/ui/records/key-numbers";
 import { Description } from "~/ui/text/description";
@@ -94,14 +99,18 @@ const emptyDraft: ScenarioDraft = {
   until: "",
 };
 
+/** The draft lives with the view, so a projection reload keeps it. */
 function ScenarioEditor({
   scenarios,
   onChange,
+  draft,
+  setDraft,
 }: {
   scenarios: readonly CashFlowScenario[];
   onChange: (next: CashFlowScenario[]) => void;
+  draft: ScenarioDraft;
+  setDraft: (next: ScenarioDraft) => void;
 }) {
-  const [draft, setDraft] = useState(emptyDraft);
   const fieldId = useId();
   const parsed = cashFlowScenarioSchema.safeParse({
     label: draft.label,
@@ -330,6 +339,58 @@ function Legend({ data }: { data: CashFlowProjectionOut }) {
   );
 }
 
+const BREAKDOWN_BANDS = [
+  { id: "baseline", title: "Baseline by spending category" },
+  {
+    id: "scheduled-envelopes",
+    title: "Scheduled envelopes",
+    description: "Counted projects with an estimate and a future end date.",
+  },
+  {
+    id: "unscheduled",
+    title: "Unscheduled",
+    description: "Counted projects with an estimate and no future end date.",
+  },
+] as const;
+
+type BreakdownBand = (typeof BREAKDOWN_BANDS)[number]["id"];
+
+/** The page's bands, shared by the placeholder and the streamed projection. */
+function cashFlowGroups({
+  projection,
+  scenarios,
+  breakdown,
+}: {
+  projection: Pick<IndexedSection, "description" | "content">;
+  scenarios: ReactNode;
+  breakdown: (
+    band: BreakdownBand,
+  ) => Pick<IndexedSection, "count" | "content" | "pending">;
+}): IndexedSectionGroup[] {
+  return [
+    {
+      id: "detail-group-projection",
+      title: "Projection",
+      sections: [
+        {
+          id: "monthly-projection",
+          title: "Monthly projection",
+          ...projection,
+        },
+        { id: "scenarios", title: "Scenarios", content: scenarios },
+      ],
+    },
+    {
+      id: "detail-group-breakdown",
+      title: "Breakdown",
+      sections: BREAKDOWN_BANDS.map((band) => ({
+        ...band,
+        ...breakdown(band.id),
+      })),
+    },
+  ];
+}
+
 /**
  * Forward monthly cash flow (docs/household-finance-analytics.md). Every figure is
  * computed by `cashFlow.projection`; this view only arranges it.
@@ -341,33 +402,22 @@ export function CashFlowView({
   search: CashFlowSearch;
   onSearchChange: (next: Partial<CashFlowSearch>) => void;
 }) {
-  const hydrated = useHydrated();
-  const navigate = useNavigate();
   const notStartedId = useId();
+  const [draft, setDraft] = useState(emptyDraft);
   const input = cashFlowInputFromSearch(search);
-  const query = useQuery(cashFlow.projection.queryOptions(input));
-  const data = hydrated ? query.data : undefined;
-  const state = visualizationState({
-    data,
-    isLoading: !hydrated || query.isLoading,
-    error: hydrated ? query.error : null,
-    empty:
-      data?.months.every(
-        (month) => month.outflow === 0 && month.scenarioInflow === 0,
-      ) ?? false,
-    onRetry: () => void query.refetch(),
-  });
-
-  const open = (target: CashFlowSegmentTarget) =>
-    target.kind === "project"
-      ? void navigate({
-          to: "/projects/$shortcode",
-          params: { shortcode: target.id },
+  const options = cashFlow.projection.queryOptions(input);
+  const scenarios = (
+    <ScenarioEditor
+      scenarios={search.scenarios ?? []}
+      onChange={(next) =>
+        onSearchChange({
+          scenarios: next.length > 0 ? next : undefined,
         })
-      : void navigate({
-          to: "/finance/expenses",
-          search: { ...target.filter, view: "table" },
-        });
+      }
+      draft={draft}
+      setDraft={setDraft}
+    />
+  );
 
   return (
     <Stack gap="lg">
@@ -414,208 +464,253 @@ export function CashFlowView({
         </label>
       </Row>
 
-      {data ? (
+      <QuerySection
+        key={hashKey(options.queryKey)}
+        title="the cash flow projection"
+        fallback={<CashFlowPlaceholder scenarios={scenarios} />}
+        // A scenario that breaks the projection must stay removable.
+        errorFallback={(display) => (
+          <CashFlowPlaceholder scenarios={scenarios} error={display} />
+        )}
+      >
+        <CashFlowProjection options={options} scenarios={scenarios} />
+      </QuerySection>
+    </Stack>
+  );
+}
+
+const PENDING_BAND = { pending: true, content: null } as const;
+
+const FAILED_BAND = { content: "—" } as const;
+
+/** Static figures and pending bands, or a failed read, around the live scenario editor. */
+function CashFlowPlaceholder({
+  scenarios,
+  error,
+}: {
+  scenarios: ReactNode;
+  error?: ReactNode;
+}) {
+  return (
+    <Stack gap="lg">
+      {error ? null : (
         <KeyNumbers
           layout="strip"
           label="Cash flow totals"
-          items={[
-            {
-              label: `Outflow, next ${data.months.length} months`,
-              value: money(data.totals.horizonOutflow),
-              money: true,
-            },
-            {
-              label: "Baseline per month",
-              value: money(data.totals.baselineMonthly),
-              money: true,
-            },
-            {
-              label: "Net after scenarios",
-              value: money(data.totals.netAfterScenarios),
-              money: true,
-            },
-            {
-              label: "Unscheduled remaining",
-              value: money(data.totals.unscheduledTotal),
-              money: true,
-            },
-            {
-              label: "Beyond horizon",
-              value: money(
-                data.totals.beyondHorizon + data.totals.committedBeyondHorizon,
-              ),
-              money: true,
-            },
-          ]}
+          items={[]}
+          loadingCount={5}
         />
-      ) : null}
-
+      )}
       <IndexedSections
-        groups={[
-          {
-            id: "detail-group-projection",
-            title: "Projection",
-            sections: [
-              {
-                id: "monthly-projection",
-                title: "Monthly projection",
-                description: data
-                  ? `Baseline from ${data.baselineWindow.from} to ${data.baselineWindow.to}`
-                  : null,
-                content: (
-                  <Visualization
-                    state={state}
-                    icon={ChartBarIcon}
-                    message="Nothing to project."
-                    subMessage="No landed spend in the last 12 months, no project envelopes, no committed Expenses, and no scenarios."
-                    height={340}
-                  >
-                    {data ? (
-                      <figure
-                        aria-label={chartSummary(data)}
-                        className="m-0 space-y-2"
-                      >
-                        <figcaption className="sr-only">
-                          {chartSummary(data)}
-                        </figcaption>
-                        <CashFlowChart data={data} onOpen={open} />
-                        <Legend data={data} />
-                      </figure>
-                    ) : null}
-                  </Visualization>
-                ),
-              },
-              {
-                id: "scenarios",
-                title: "Scenarios",
-                content: (
-                  <ScenarioEditor
-                    scenarios={search.scenarios ?? []}
-                    onChange={(next) =>
-                      onSearchChange({
-                        scenarios: next.length > 0 ? next : undefined,
-                      })
-                    }
-                  />
-                ),
-              },
-            ],
+        groups={cashFlowGroups({
+          projection: {
+            content: error ?? (
+              <div className="space-y-2" aria-busy="true">
+                <Skeleton className="h-[340px] w-full" />
+                <Skeleton className="h-3 w-64 max-w-full" />
+              </div>
+            ),
           },
-          ...(data
-            ? [
-                {
-                  id: "detail-group-breakdown",
-                  title: "Breakdown",
-                  sections: [
-                    {
-                      id: "baseline",
-                      title: "Baseline by spending category",
-                      count: data.baseline.length,
-                      content: (
-                        <StaticTable
-                          rows={data.baseline}
-                          rowKey={(row) => row.key}
-                          columns={[
-                            {
-                              id: "column-0",
-                              header: "Category",
-                              cell: (row) => (
-                                <>
-                                  <RecordBucketLabel
-                                    entity="spendingCategory"
-                                    id={row.key}
-                                    emoji={row.emoji}
-                                  >
-                                    {row.ledgerFilter ? (
-                                      <Link
-                                        to="/finance/expenses"
-                                        search={{
-                                          ...row.ledgerFilter,
-                                          view: "table",
-                                        }}
-                                        className="underline-offset-4 hover:underline"
-                                      >
-                                        {row.label}
-                                      </Link>
-                                    ) : (
-                                      row.label
-                                    )}
-                                  </RecordBucketLabel>
-                                  {row.irregular ? (
-                                    <span className="ml-2 text-xs text-muted-foreground">
-                                      {row.key === "irregular"
-                                        ? "Categories with spend in fewer than 3 months"
-                                        : "Irregular"}
-                                    </span>
-                                  ) : null}
-                                </>
-                              ),
-                            },
-                            {
-                              id: "column-1",
-                              header: "Months with spend",
-                              headClassName: numeric,
-                              cellClassName: numeric,
-                              cell: (row) => <>{row.activeMonths} of 12</>,
-                            },
-                            {
-                              id: "column-2",
-                              header: "Trailing 12 months",
-                              headClassName: numeric,
-                              cellClassName: numeric,
-                              cell: (row) => formatCurrency(row.trailingTotal),
-                            },
-                            {
-                              id: "column-3",
-                              header: "Per month",
-                              headClassName: numeric,
-                              cellClassName: numeric,
-                              cell: (row) => formatCurrency(row.monthly),
-                            },
-                          ]}
-                        />
-                      ),
-                    },
-                    {
-                      id: "scheduled-envelopes",
-                      title: "Scheduled envelopes",
-                      count: data.envelopes.length,
-                      description:
-                        "Counted projects with an estimate and a future end date.",
-                      content: (
-                        <ProjectTable
-                          rows={data.envelopes.map((row) => ({
-                            ...row,
-                            note:
-                              row.beyondHorizon > 0
-                                ? `${formatCurrency(row.beyondHorizon)} beyond horizon`
-                                : null,
-                          }))}
-                        />
-                      ),
-                    },
-                    {
-                      id: "unscheduled",
-                      title: "Unscheduled",
-                      count: data.unscheduled.length,
-                      description:
-                        "Counted projects with an estimate and no future end date.",
-                      content: (
-                        <ProjectTable
-                          rows={data.unscheduled.map((row) => ({
-                            ...row,
-                            note: null,
-                          }))}
-                        />
-                      ),
-                    },
-                  ],
-                },
-              ]
-            : []),
-        ]}
+          scenarios,
+          breakdown: () => (error ? FAILED_BAND : PENDING_BAND),
+        })}
       />
     </Stack>
+  );
+}
+
+function CashFlowProjection({
+  options,
+  scenarios,
+}: {
+  options: ReturnType<typeof cashFlow.projection.queryOptions>;
+  scenarios: ReactNode;
+}) {
+  const navigate = useNavigate();
+  const { data, error, refetch } = useSuspenseQuery(options);
+  const state = visualizationState({
+    data,
+    isLoading: false,
+    error,
+    empty: data.months.every(
+      (month) => month.outflow === 0 && month.scenarioInflow === 0,
+    ),
+    onRetry: () => void refetch(),
+  });
+
+  const open = (target: CashFlowSegmentTarget) =>
+    target.kind === "project"
+      ? void navigate({
+          to: "/projects/$shortcode",
+          params: { shortcode: target.id },
+        })
+      : void navigate({
+          to: "/finance/expenses",
+          search: { ...target.filter, view: "table" },
+        });
+
+  const breakdown = {
+    baseline: {
+      count: data.baseline.length,
+      content: <BaselineTable rows={data.baseline} />,
+    },
+    "scheduled-envelopes": {
+      count: data.envelopes.length,
+      content: (
+        <ProjectTable
+          rows={data.envelopes.map((row) => ({
+            ...row,
+            note:
+              row.beyondHorizon > 0
+                ? `${formatCurrency(row.beyondHorizon)} beyond horizon`
+                : null,
+          }))}
+        />
+      ),
+    },
+    unscheduled: {
+      count: data.unscheduled.length,
+      content: (
+        <ProjectTable
+          rows={data.unscheduled.map((row) => ({ ...row, note: null }))}
+        />
+      ),
+    },
+  } satisfies Record<BreakdownBand, Pick<IndexedSection, "count" | "content">>;
+
+  return (
+    <Stack gap="lg">
+      <KeyNumbers
+        layout="strip"
+        label="Cash flow totals"
+        items={[
+          {
+            label: `Outflow, next ${data.months.length} months`,
+            value: money(data.totals.horizonOutflow),
+            money: true,
+          },
+          {
+            label: "Baseline per month",
+            value: money(data.totals.baselineMonthly),
+            money: true,
+          },
+          {
+            label: "Net after scenarios",
+            value: money(data.totals.netAfterScenarios),
+            money: true,
+          },
+          {
+            label: "Unscheduled remaining",
+            value: money(data.totals.unscheduledTotal),
+            money: true,
+          },
+          {
+            label: "Beyond horizon",
+            value: money(
+              data.totals.beyondHorizon + data.totals.committedBeyondHorizon,
+            ),
+            money: true,
+          },
+        ]}
+      />
+
+      <IndexedSections
+        groups={cashFlowGroups({
+          projection: {
+            description: `Baseline from ${data.baselineWindow.from} to ${data.baselineWindow.to}`,
+            content: (
+              <Visualization
+                state={state}
+                icon={ChartBarIcon}
+                message="Nothing to project."
+                subMessage="No landed spend in the last 12 months, no project envelopes, no committed Expenses, and no scenarios."
+                height={340}
+              >
+                <figure
+                  aria-label={chartSummary(data)}
+                  className="m-0 space-y-2"
+                >
+                  <figcaption className="sr-only">
+                    {chartSummary(data)}
+                  </figcaption>
+                  <CashFlowChart data={data} onOpen={open} />
+                  <Legend data={data} />
+                </figure>
+              </Visualization>
+            ),
+          },
+          scenarios,
+          breakdown: (band) => breakdown[band],
+        })}
+      />
+    </Stack>
+  );
+}
+
+function BaselineTable({ rows }: { rows: CashFlowProjectionOut["baseline"] }) {
+  return (
+    <StaticTable
+      rows={rows}
+      rowKey={(row) => row.key}
+      columns={[
+        {
+          id: "column-0",
+          header: "Category",
+          cell: (row) => (
+            <>
+              <RecordBucketLabel
+                entity="spendingCategory"
+                id={row.key}
+                emoji={row.emoji}
+              >
+                {row.ledgerFilter ? (
+                  <Link
+                    to="/finance/expenses"
+                    search={{
+                      ...row.ledgerFilter,
+                      view: "table",
+                    }}
+                    className="underline-offset-4 hover:underline"
+                  >
+                    {row.label}
+                  </Link>
+                ) : (
+                  row.label
+                )}
+              </RecordBucketLabel>
+              {row.irregular ? (
+                <span className="ml-2 text-xs text-muted-foreground">
+                  {row.key === "irregular"
+                    ? "Categories with spend in fewer than 3 months"
+                    : "Irregular"}
+                </span>
+              ) : null}
+            </>
+          ),
+        },
+        {
+          id: "column-1",
+          header: "Months with spend",
+          headClassName: numeric,
+          cellClassName: numeric,
+          cell: (row) => <>{row.activeMonths} of 12</>,
+        },
+        {
+          id: "column-2",
+          header: "Trailing 12 months",
+          headClassName: numeric,
+          cellClassName: numeric,
+          cell: (row) => formatCurrency(row.trailingTotal),
+        },
+        {
+          id: "column-3",
+          header: "Per month",
+          headClassName: numeric,
+          cellClassName: numeric,
+          cell: (row) => formatCurrency(row.monthly),
+        },
+      ]}
+    />
   );
 }
 

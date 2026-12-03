@@ -11,15 +11,6 @@ import {
   PopoverTrigger,
 } from "~/ui/primitives/popover";
 
-import { rowDensity } from "./density";
-
-/**
- * The band's fixed height in px at or above `md`, border included. It tracks the
- * row height (`--table-row-height`). The desktop virtualizer budgets this size
- * without measuring, so the band must not grow.
- */
-export const sectionHeaderHeight = () => rowDensity().row;
-
 /** A phase section's square mark: Needs you, Active, Recently finished. */
 export function SectionPhaseMark({
   phase,

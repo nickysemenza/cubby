@@ -4,7 +4,9 @@ import { docSlug } from "./doc-paths";
 
 // This registry is imported by the eager route tree. Keep react-markdown
 // behind lazy imports and emit Markdown as static assets so guide text does
-// not enter executable client chunks or the Worker's global scope.
+// not enter executable client chunks. The server reads the same files as lazy
+// raw modules, so a guide streams as markup and the Worker loads its text only
+// when that guide renders.
 const ConceptsSection = lazy(() =>
   import("./sections/concepts-section").then((m) => ({
     default: m.ConceptsSection,
@@ -44,6 +46,12 @@ const markdownModules = import.meta.glob<string>(
   "../../../../../docs/guide/**/*.md",
   { query: "?url", import: "default" },
 );
+const serverMarkdown = import.meta.env.SSR
+  ? import.meta.glob<string>("../../../../../docs/guide/**/*.md", {
+      query: "?raw",
+      import: "default",
+    })
+  : undefined;
 
 function sectionTitle(filename: string): string {
   const title = filename.replace(/\.md$/i, "");
@@ -75,7 +83,11 @@ const markdownSections: DocSection[] = Object.entries(markdownModules)
       ]);
       return {
         default: () => (
-          <GuideDoc sourcePath={sourcePath} sourceUrl={sourceUrl} />
+          <GuideDoc
+            sourcePath={sourcePath}
+            sourceUrl={sourceUrl}
+            serverSource={serverMarkdown?.[modulePath]}
+          />
         ),
       };
     });

@@ -18,7 +18,7 @@ const DESKTOP_QUERY =
   "(min-width: 48rem) and (hover: hover) and (pointer: fine)";
 
 function desktopDensity() {
-  // The server renders the desktop scale; hydration re-reads the media.
+  // The server renders the desktop scale.
   if (typeof window === "undefined") return true;
   return (
     (window.matchMedia?.(DESKTOP_QUERY).matches ?? true) &&
@@ -50,12 +50,14 @@ export const rowLineClasses = (lines: RowLines) =>
  * A table's row geometry. Embedded tables are always single; `row` is the
  * virtualizer's estimate and `header` the column-head height in px.
  */
-export function rowDensity({
-  lines = "single",
-  embedded = false,
-}: { lines?: RowLines; embedded?: boolean } = {}) {
+export function rowDensity(
+  {
+    lines = "single",
+    embedded = false,
+  }: { lines?: RowLines; embedded?: boolean } = {},
+  desktop = desktopDensity(),
+) {
   const double = lines === "double" && !embedded;
-  const desktop = desktopDensity();
   return {
     lines: double ? ("double" as const) : ("single" as const),
     row: double ? 54 : desktop ? 22 : 32,
@@ -72,14 +74,17 @@ function subscribe(onChange: () => void) {
   return () => query?.removeEventListener("change", onChange);
 }
 
-/** `rowDensity` that re-reads when a window crosses the density breakpoint. */
+/**
+ * `rowDensity` that re-reads when a window crosses the density breakpoint.
+ * The hydrating render keeps the server's desktop scale, so streamed rows
+ * hydrate at the geometry the server laid out; the media applies next render.
+ */
 export function useRowDensity(options: {
   lines?: RowLines;
   embedded?: boolean;
 }): RowDensity {
-  // Subscribed only to re-render on a breakpoint crossing.
-  useSyncExternalStore(subscribe, desktopDensity, () => true);
-  return rowDensity(options);
+  const desktop = useSyncExternalStore(subscribe, desktopDensity, () => true);
+  return rowDensity(options, desktop);
 }
 
 /**

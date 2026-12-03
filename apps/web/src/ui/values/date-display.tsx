@@ -139,7 +139,11 @@ export function DateDisplay(props: DateDisplayProps) {
       <Tooltip open={open} onOpenChange={setOpen}>
         <TooltipTrigger
           render={
-            <button type="button" aria-label={formatTimestamp(date, now)} />
+            <button
+              type="button"
+              aria-label={formatTimestamp(date, now)}
+              suppressHydrationWarning
+            />
           }
           aria-describedby={open ? tooltipId : undefined}
           className={cn(
@@ -185,7 +189,11 @@ export function DateDisplay(props: DateDisplayProps) {
     <Tooltip open={open} onOpenChange={setOpen}>
       <TooltipTrigger
         render={
-          <button type="button" aria-label={formatTimestamp(date, now)} />
+          <button
+            type="button"
+            aria-label={formatTimestamp(date, now)}
+            suppressHydrationWarning
+          />
         }
         aria-describedby={open ? tooltipId : undefined}
         className={cn(

@@ -1,7 +1,12 @@
 import { createFileRoute, redirect } from "@tanstack/react-router";
 
+import { ensureEntityMetadata } from "~/entity/metadata";
 import { getHomeAsOfWindow } from "~/features/home/home-as-of-window";
 import { TodayPage } from "~/features/home/today-page";
+import {
+  runningRunsQueryOptions,
+  workStatusQueryOptions,
+} from "~/features/home/work-status-line";
 import { installFeatures } from "~/features/registry";
 import { cursorQueryOptions } from "~/integrations/tanstack-query/cursor-query-options";
 import { auditLog } from "~/integrations/tanstack-query/generated/domains/auditLog.gen";
@@ -27,6 +32,12 @@ export const Route = createFileRoute("/")({
   loader: ({ context }) => {
     const asOf = getHomeAsOfWindow();
     void Promise.allSettled([
+      context.queryClient.prefetchQuery(workStatusQueryOptions()),
+      ensureEntityMetadata(context.queryClient, "run").then(() =>
+        context.queryClient.prefetchQuery(
+          runningRunsQueryOptions(context.queryClient),
+        ),
+      ),
       context.queryClient.prefetchQuery(
         machinery.needsYou.queryOptions({ summary: true }),
       ),

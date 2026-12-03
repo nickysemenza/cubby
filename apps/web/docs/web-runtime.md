@@ -213,19 +213,50 @@ collections and shared references; do not add another JSON codec.
 
 **Streaming first-screen reads.** TanStack Start's SSR query stream lands in the
 client cache before React hydrates. First-screen protected reads inherit the
-root route's server session guard and use `useSuspenseQuery` /
-`useSuspenseInfiniteQuery` inside independent `QuerySection` boundaries. Home
-starts its shared reads concurrently in its loader without awaiting the
-dashboard. Needs you, What changed, Meals, the key-number strip, detail summary
-cells, the first declared relation and the calendar period stream their real
-data; do not add client-session or hydration gates to them. A section whose
-read changes scope in place (a calendar period or filter) is keyed by the
-read's query key, so the new scope shows its own placeholder, never the
-previous scope's records. Later sections use `VisibleContent`
+root route's server session guard; the route loader starts the ones whose
+input it knows without awaiting, and the page reads them with `useSuspenseQuery` /
+`useSuspenseInfiniteQuery` inside independent `QuerySection` boundaries whose
+fallback is the surface's own static Skeleton frame. A query a loader starts is
+never read with plain `useQuery`: its streamed result is cached before
+hydration, so the first client render would differ from the server's. These
+stream their real data; do not add client-session or hydration gates to them:
+
+- Home: Needs you, the Work line, What changed, Meals, Money, Pantry, Your
+  views and the key-number strip.
+- Work: the overview's health line, Needs you and stuck work, and Standing
+  rules.
+- Finance: the household contribution ledger, the cash flow projection's
+  figures and breakdown, and Insights' ingredient network and ingredient usage
+  (also on a cookbook's Contents).
+- Meals and ingredients: the shopping list's meals and ingredients, recipe
+  suggestions, the ingredient workbench's worklist and the equivalences report.
+- Settings' AI funding, purchase-import agent access, member logins and
+  connected apps; the AI page's decisions catalog and usage summary; the tool
+  gallery's first page; Mail coverage; the documentation guides.
+- Records: detail summary cells, the first declared relation and the calendar
+  period.
+
+A section whose read changes scope in place (a calendar period, filter, date or
+tab) is keyed by the read's query key, so the new scope shows its own
+placeholder, never the previous scope's records. Relative ages in a streamed
+section use a loader-provided clock, or stay hidden, until `useDisplayNow`
+takes over; `dataUpdatedAt` is the browser's arrival time, so a stamp built
+from it renders after hydration. Later sections use `VisibleContent`
 for one-shot viewport admission and stay mounted afterwards. Declared Work slots
 and retained record suggestions mount with the record so review actions and deep
 links work before scrolling. Handwritten generic list routes use the same
 metadata admission and first-page loader as generated routes.
+
+**Generic lists.** A page list's loader awaits its first page during SSR, and
+the mounted list must ask for the same read (`declaredListReadProjection`), so
+the server and the hydrating render hold the same rows. The table and the phone
+list render them without hydration gates; a changed read shows skeleton rows
+under the kept toolbar, never the previous read's rows. The server cannot see
+the viewport, so until hydration both render (CSS shows one), each virtualizer
+lays out an unmeasured `FIRST_PAINT_HEIGHT` viewport from offset 0 and density
+keeps the desktop scale. The measured viewport, phone density and a restored
+scroll offset apply after hydration. An `RTable` caller whose read can settle
+between the server render and hydration passes `useHydratedLoading`.
 
 **Hydration geometry.** Summary disclosure follows declarations through the first
 hydration render: non-field context after the first four slots starts folded.
@@ -234,8 +265,10 @@ which cells fold, disappear or show an error. Adding or removing a Suspense
 boundary from streamed data during the first render discards the server tree.
 
 **Hydration gates.** Interaction-only authenticated reads can use
-`useHydrated() && session`; passive loading branches use `useHydratedLoading` or
-`useHydrated`. Interactive controls in streamed sections and lazy detail slots stay disabled until their own `useHydrated()` is true; shell
+`useHydrated() && session`; passive loading branches for reads no loader starts
+use `useHydratedLoading` or `useHydrated`. Shell chrome that reads a query a
+page streams (the Work signal in the navigation and the Work tabs) stays empty
+until hydration. Interactive controls in streamed sections and lazy detail slots stay disabled until their own `useHydrated()` is true; shell
 hydration does not prove their handlers are attached.
 
 **Routing.** Protected routes are gated server-side at the root route

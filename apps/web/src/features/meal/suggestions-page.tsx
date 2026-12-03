@@ -1,25 +1,43 @@
 import type { RecipeAvailability } from "@cubby/schemas/availability";
-import { useQuery } from "@tanstack/react-query";
+import { hashKey, useSuspenseQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
+import { cn } from "cn";
 
 import { entityDetailLink } from "~/entity/entities";
 import { recipeAvailability } from "~/integrations/tanstack-query/generated/domains/recipeAvailability.gen";
 import { EmptyState } from "~/ui/feedback/empty-state";
-import { SimpleLoading } from "~/ui/feedback/loading-skeletons";
+import { QuerySection } from "~/ui/feedback/query-section";
 import { Grid } from "~/ui/layout/grid";
 import { Panel } from "~/ui/layout/panel";
 import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
+import { Skeleton } from "~/ui/primitives/skeleton";
 import { Badge } from "~/ui/reui/badge";
 import { Description } from "~/ui/text/description";
-import { StatusText } from "~/ui/text/status-text";
 
 import { AddToMeal } from "./add-to-meal";
 import {
   type MealSuggestionFilter,
   mealSuggestionFilters,
 } from "./meal-search";
+
+const PLACEHOLDER_CARDS = 6;
+const NAME_WIDTHS = ["w-3/5", "w-2/5", "w-1/2"];
+
+function activeSuggestionFilter(filter: MealSuggestionFilter) {
+  return (
+    mealSuggestionFilters.find((f) => f.value === filter) ??
+    mealSuggestionFilters[0]
+  );
+}
+
+/** The filter's read; the route loader starts the same one. */
+export function makeableQueryOptions(filter: MealSuggestionFilter) {
+  return recipeAvailability.getMakeable.queryOptions({
+    minCoverage: activeSuggestionFilter(filter).minCoverage,
+  });
+}
 
 interface MealSuggestionsPageProps {
   filter: MealSuggestionFilter;
@@ -30,14 +48,8 @@ export function MealSuggestionsPage({
   filter,
   onFilterChange,
 }: MealSuggestionsPageProps) {
-  const activeFilter =
-    mealSuggestionFilters.find((f) => f.value === filter) ??
-    mealSuggestionFilters[0];
-  const minCoverage = activeFilter.minCoverage;
-
-  const { data, isLoading, error } = useQuery(
-    recipeAvailability.getMakeable.queryOptions({ minCoverage }),
-  );
+  const activeFilter = activeSuggestionFilter(filter);
+  const options = makeableQueryOptions(filter);
 
   return (
     <Stack>
@@ -55,31 +67,71 @@ export function MealSuggestionsPage({
         ))}
       </Row>
 
-      {isLoading ? (
-        <SimpleLoading text="Checking what you can make..." />
-      ) : error ? (
-        <StatusText tone="destructive" className="text-sm">
-          {error.message}
-        </StatusText>
-      ) : !data || data.recipes.length === 0 ? (
-        <EmptyState size="page" description="Try lowering the coverage filter.">
-          No recipes match
-        </EmptyState>
-      ) : (
-        <>
-          <Grid cols="cards3">
-            {data.recipes.map((recipe) => (
-              <RecipeCoverageCard key={recipe.recipeId} recipe={recipe} />
-            ))}
-          </Grid>
-          {data.truncated && (
-            <Description size="xs">
-              Only the first {data.candidateCap} recipes were considered.
-            </Description>
-          )}
-        </>
-      )}
+      {/* Keyed by the read: another filter shows its own placeholder, never
+          the previous filter's recipes. */}
+      <QuerySection
+        key={hashKey(options.queryKey)}
+        title="recipe suggestions"
+        fallback={<RecipeCoveragePlaceholder />}
+      >
+        <RecipeCoverageCards options={options} />
+      </QuerySection>
     </Stack>
+  );
+}
+
+function RecipeCoverageCards({
+  options,
+}: {
+  options: ReturnType<typeof makeableQueryOptions>;
+}) {
+  const { data } = useSuspenseQuery(options);
+  if (data.recipes.length === 0)
+    return (
+      <EmptyState size="page" description="Try lowering the coverage filter.">
+        No recipes match
+      </EmptyState>
+    );
+  return (
+    <>
+      <Grid cols="cards3">
+        {data.recipes.map((recipe) => (
+          <RecipeCoverageCard key={recipe.recipeId} recipe={recipe} />
+        ))}
+      </Grid>
+      {data.truncated && (
+        <Description size="xs">
+          Only the first {data.candidateCap} recipes were considered.
+        </Description>
+      )}
+    </>
+  );
+}
+
+/** Recipe cards as static boxes: name and verdict, coverage, the add action. */
+function RecipeCoveragePlaceholder() {
+  return (
+    <Grid
+      as="section"
+      cols="cards3"
+      aria-busy="true"
+      aria-label="Checking what you can make…"
+    >
+      {Array.from({ length: PLACEHOLDER_CARDS }, (_, index) => (
+        <Panel key={index} tone="default" className="space-y-2 p-3">
+          <Row align="start" justify="between" gap="sm">
+            <Skeleton
+              className={cn("h-4", NAME_WIDTHS[index % NAME_WIDTHS.length])}
+            />
+            <Skeleton className="h-5 w-14" />
+          </Row>
+          <Skeleton className="h-3 w-36" />
+          <Row justify="end">
+            <Skeleton className="h-8 w-28" />
+          </Row>
+        </Panel>
+      ))}
+    </Grid>
   );
 }
 

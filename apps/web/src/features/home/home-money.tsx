@@ -1,5 +1,5 @@
 import type { ExpenseMonthlyAggregate } from "@cubby/schemas/project";
-import { useQuery } from "@tanstack/react-query";
+import { useSuspenseQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { useId, useMemo } from "react";
@@ -8,8 +8,7 @@ import { expense } from "~/integrations/tanstack-query/generated/domains/expense
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount, formatCurrency } from "~/lib/number-format";
 import { EmptyState } from "~/ui/feedback/empty-state";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { useHydrated } from "~/ui/hooks/use-hydrated";
+import { QuerySection } from "~/ui/feedback/query-section";
 import { Section } from "~/ui/layout/section";
 import { CurrencyValue } from "~/ui/values/currency-value";
 
@@ -52,14 +51,11 @@ function describeRecordedSpendChange(
  * share it.
  */
 export function useRecordedSpend(asOf: HomeAsOfWindow) {
-  const query = useQuery(
+  const query = useSuspenseQuery(
     expense.monthlySummary.queryOptions(asOf.spend.filters),
   );
   const monthly = useMemo(
-    () =>
-      query.data === undefined
-        ? undefined
-        : fillRecordedSpendMonths(query.data, asOf.spend.months),
+    () => fillRecordedSpendMonths(query.data, asOf.spend.months),
     [asOf.spend.months, query.data],
   );
   return { query, monthly };
@@ -67,12 +63,6 @@ export function useRecordedSpend(asOf: HomeAsOfWindow) {
 
 /** Home's Money rail: each recent month's recorded spend, newest first. */
 export function HomeMoney({ asOf }: { asOf: HomeAsOfWindow }) {
-  const summaryId = useId();
-  const { query, monthly } = useRecordedSpend(asOf);
-  const current = monthly?.at(-1);
-  // A prefetch can resolve before hydration; the first client render must match
-  // the server's loading rows.
-  const hydrated = useHydrated();
   return (
     <Section
       title="Money"
@@ -80,55 +70,60 @@ export function HomeMoney({ asOf }: { asOf: HomeAsOfWindow }) {
       ruled
       actions={<Link to="/finance/expenses">Ledger</Link>}
     >
-      {query.isError ? (
-        <ErrorDisplay
-          error={query.error}
-          title="recorded spend"
-          onRetry={() => void query.refetch()}
-          className="mt-2"
-        />
-      ) : !hydrated || monthly === undefined ? (
-        <HomeRowsLoading label="Loading recorded spend" />
-      ) : query.data?.length === 0 ? (
-        <EmptyState size="inline" className="mt-2">
-          No recorded expenses in the last six months.
-        </EmptyState>
-      ) : (
-        <>
-          <p id={summaryId} className="sr-only">
-            {describeRecordedSpendChange(current, monthly.at(-2))} Recorded
-            expenses only.
-          </p>
-          <HomeList label="Recorded spend by month">
-            {[...monthly].reverse().map((row) => {
-              const isCurrent = row.month === current?.month;
-              return (
-                <HomeLedgerLine
-                  key={row.month}
-                  name={formatCalendarDay(`${row.month}-01`, "monthShort")}
-                  digest={
-                    isCurrent
-                      ? "This month"
-                      : row.count > 0
-                        ? `${formatCount(row.count)} expenses`
-                        : ""
-                  }
-                  figure={
-                    <CurrencyValue
-                      value={row.net}
-                      // A credit month keeps its sign tone.
-                      className={cn(
-                        "font-mono",
-                        isCurrent && "font-semibold text-foreground-strong",
-                      )}
-                    />
-                  }
-                />
-              );
-            })}
-          </HomeList>
-        </>
-      )}
+      <QuerySection
+        title="recorded spend"
+        fallback={<HomeRowsLoading label="Loading recorded spend" />}
+      >
+        <RecordedSpendMonths asOf={asOf} />
+      </QuerySection>
     </Section>
+  );
+}
+
+function RecordedSpendMonths({ asOf }: { asOf: HomeAsOfWindow }) {
+  const summaryId = useId();
+  const { query, monthly } = useRecordedSpend(asOf);
+  const current = monthly.at(-1);
+  if (query.data.length === 0)
+    return (
+      <EmptyState size="inline" className="mt-2">
+        No recorded expenses in the last six months.
+      </EmptyState>
+    );
+  return (
+    <>
+      <p id={summaryId} className="sr-only">
+        {describeRecordedSpendChange(current, monthly.at(-2))} Recorded expenses
+        only.
+      </p>
+      <HomeList label="Recorded spend by month">
+        {[...monthly].reverse().map((row) => {
+          const isCurrent = row.month === current?.month;
+          return (
+            <HomeLedgerLine
+              key={row.month}
+              name={formatCalendarDay(`${row.month}-01`, "monthShort")}
+              digest={
+                isCurrent
+                  ? "This month"
+                  : row.count > 0
+                    ? `${formatCount(row.count)} expenses`
+                    : ""
+              }
+              figure={
+                <CurrencyValue
+                  value={row.net}
+                  // A credit month keeps its sign tone.
+                  className={cn(
+                    "font-mono",
+                    isCurrent && "font-semibold text-foreground-strong",
+                  )}
+                />
+              }
+            />
+          );
+        })}
+      </HomeList>
+    </>
   );
 }

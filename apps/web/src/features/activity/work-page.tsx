@@ -1,10 +1,17 @@
 import { MACHINERY_UNKNOWN_CALL_NOTE } from "@cubby/schemas/field-envelope-presentation";
 import { workRetryTarget, type WorkStatus } from "@cubby/schemas/work-status";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import {
+  type QueryClient,
+  useMutation,
+  useSuspenseQuery,
+} from "@tanstack/react-query";
 import { useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import { NeedsYou } from "~/entity/machinery/needs-you";
+import {
+  NeedsYou,
+  needsYouSummaryQueryOptions,
+} from "~/entity/machinery/needs-you";
 import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
 import { copyTextWithToast } from "~/lib/clipboard";
@@ -13,6 +20,7 @@ import { formatCount } from "~/lib/number-format";
 import { EmptyState } from "~/ui/feedback/empty-state";
 import { showErrorToast } from "~/ui/feedback/error-details";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
+import { QuerySection } from "~/ui/feedback/query-section";
 import { useDisplayNow } from "~/ui/hooks/use-display-now";
 import { Disclosure } from "~/ui/layout/disclosure";
 import { Panel } from "~/ui/layout/panel";
@@ -24,13 +32,29 @@ import { Skeleton } from "~/ui/primitives/skeleton";
 import { RecordPillHost } from "~/ui/records/record-pill";
 import { DateDisplay } from "~/ui/values/date-display";
 
-const useDiagnostics = () => useQuery(workQueue.diagnostics.queryOptions({}));
+const STATUS_INPUT = {};
+const statusQueryOptions = () => ({
+  ...workQueue.status.queryOptions(STATUS_INPUT),
+  refetchInterval: false as const,
+});
+const diagnosticsQueryOptions = () => workQueue.diagnostics.queryOptions({});
+const automaticWorkQueryOptions = () => ai.automaticWork.queryOptions({});
+
+/** The overview's first-screen reads, started by the route loader. */
+export function prefetchWorkPage(queryClient: QueryClient) {
+  return Promise.allSettled([
+    queryClient.prefetchQuery(statusQueryOptions()),
+    queryClient.prefetchQuery(automaticWorkQueryOptions()),
+    queryClient.prefetchQuery(needsYouSummaryQueryOptions()),
+    queryClient.prefetchQuery(diagnosticsQueryOptions()),
+  ]);
+}
+
+const useDiagnostics = () => useSuspenseQuery(diagnosticsQueryOptions());
 type DiagnosticsRead = ReturnType<typeof useDiagnostics>;
-type Diagnostics = NonNullable<DiagnosticsRead["data"]>;
+type Diagnostics = DiagnosticsRead["data"];
 type DiagnosticsGroup = Diagnostics["groups"][number];
 type Failure = Diagnostics["failures"][number];
-
-const STATUS_INPUT = {};
 /** An opened error group lists this many items before Show all. */
 const ITEM_CAP = 10;
 
@@ -69,7 +93,7 @@ function healthSentence(status: WorkStatus, now: number) {
 
 /** Automatic AI work has no Run to stop, so its Stop lives on the health line. */
 function useAutomaticWork() {
-  const state = useQuery(ai.automaticWork.queryOptions({}));
+  const state = useSuspenseQuery(automaticWorkQueryOptions());
   const options = {
     onSuccess: () => void state.refetch(),
     onError: (error: Error) =>
@@ -88,66 +112,70 @@ function useAutomaticWork() {
  * A failed read never claims all clear.
  */
 function HealthLine({ now }: { now: number }) {
-  const status = useQuery({
-    ...workQueue.status.queryOptions(STATUS_INPUT),
-    refetchInterval: false,
-  });
-  const automatic = useAutomaticWork();
-  const data = status.data;
   return (
-    <Stack gap="xs">
-      <Row wrap align="center" gap="sm" className="gap-y-1">
-        {/* oxlint-disable jsx-a11y/prefer-tag-over-role -- The persistent health sentence is a paragraph. */}
-        <p
-          role="status"
-          className="min-h-5.5 text-muted-foreground"
-          data-testid="work-health"
-        >
-          {data
-            ? healthSentence(data, now)
-            : status.isError
-              ? "Couldn't read background status, so this page can't say whether anything is stuck."
-              : "Checking…"}
-        </p>
-        {/* oxlint-enable jsx-a11y/prefer-tag-over-role */}
-        {automatic.stoppedAt ? (
-          <span
-            className="inline-flex flex-wrap items-center gap-x-2 gap-y-1"
-            data-testid="automatic-work-stopped"
-          >
-            <span className="text-foreground-strong">
-              Automatic AI work stopped {ago(automatic.stoppedAt, now)}. Refresh
-              waits until you resume.
-            </span>
-            <Button
-              variant="outline"
-              size="xs"
-              disabled={automatic.resume.isPending}
-              onClick={() => automatic.resume.mutate({})}
-            >
-              {automatic.resume.isPending ? "Resuming…" : "Resume"}
-            </Button>
-          </span>
-        ) : automatic.stoppedAt === null ? (
-          <Button
-            variant="ghost"
-            size="xs"
-            disabled={automatic.stop.isPending}
-            onClick={() => automatic.stop.mutate({})}
-          >
-            {automatic.stop.isPending ? "Stopping…" : "Stop automatic AI work"}
-          </Button>
-        ) : null}
-      </Row>
-      {status.isError && !data ? (
-        <ErrorDisplay
-          error={status.error}
-          title="background status"
-          onRetry={() => void status.refetch()}
-        />
-      ) : null}
-    </Stack>
+    <Row wrap align="center" gap="sm" className="gap-y-1">
+      <QuerySection
+        title="background status"
+        fallback={
+          <p className="flex min-h-5.5 items-center" aria-busy="true">
+            <Skeleton className="h-4 w-96 max-w-full" />
+          </p>
+        }
+      >
+        <HealthSentence now={now} />
+      </QuerySection>
+      <QuerySection title="automatic AI work" fallback={null}>
+        <AutomaticWorkControl now={now} />
+      </QuerySection>
+    </Row>
   );
+}
+
+function HealthSentence({ now }: { now: number }) {
+  const { data } = useSuspenseQuery(statusQueryOptions());
+  /* oxlint-disable jsx-a11y/prefer-tag-over-role -- The persistent health sentence is a paragraph. */
+  return (
+    <p
+      role="status"
+      className="min-h-5.5 text-muted-foreground"
+      data-testid="work-health"
+    >
+      {healthSentence(data, now)}
+    </p>
+  );
+  /* oxlint-enable jsx-a11y/prefer-tag-over-role */
+}
+
+function AutomaticWorkControl({ now }: { now: number }) {
+  const automatic = useAutomaticWork();
+  return automatic.stoppedAt ? (
+    <span
+      className="inline-flex flex-wrap items-center gap-x-2 gap-y-1"
+      data-testid="automatic-work-stopped"
+    >
+      <span className="text-foreground-strong">
+        Automatic AI work stopped {ago(automatic.stoppedAt, now)}. Refresh waits
+        until you resume.
+      </span>
+      <Button
+        variant="outline"
+        size="xs"
+        disabled={automatic.resume.isPending}
+        onClick={() => automatic.resume.mutate({})}
+      >
+        {automatic.resume.isPending ? "Resuming…" : "Resume"}
+      </Button>
+    </span>
+  ) : automatic.stoppedAt === null ? (
+    <Button
+      variant="ghost"
+      size="xs"
+      disabled={automatic.stop.isPending}
+      onClick={() => automatic.stop.mutate({})}
+    >
+      {automatic.stop.isPending ? "Stopping…" : "Stop automatic AI work"}
+    </Button>
+  ) : null;
 }
 
 /** One ledger line of stuck work: a kind, its full stuck count and its loaded items. */
@@ -384,22 +412,25 @@ function StuckLine({
   );
 }
 
+function WorkDiagnostics({ now }: { now: number }) {
+  const diagnostics = useDiagnostics();
+  return (
+    <>
+      <StuckWork read={diagnostics} now={now} />
+      {diagnostics.data ? (
+        <WriteGate gate={diagnostics.data.writeGate} />
+      ) : null}
+    </>
+  );
+}
+
 /** Stuck work by kind; each line opens to its items, their diagnostics and per-item retry. */
 function StuckWork({ read, now }: { read: DiagnosticsRead; now: number }) {
-  const lines = read.data ? stuckKinds(read.data) : [];
+  const lines = stuckKinds(read.data);
   const total = lines.reduce((sum, line) => sum + line.stuck, 0);
   return (
-    <Section
-      headingAs="h2"
-      title="Stuck work"
-      count={read.data ? formatCount(total) : undefined}
-    >
-      {read.isPending ? (
-        <Stack gap="xs" aria-busy="true" aria-label="Loading stuck work">
-          <Skeleton className="h-7 w-full" />
-          <Skeleton className="h-7 w-2/3" />
-        </Stack>
-      ) : read.isError || !read.data ? (
+    <Section headingAs="h2" title="Stuck work" count={formatCount(total)}>
+      {read.isError ? (
         <ErrorDisplay
           error={read.error}
           title="stuck work"
@@ -442,9 +473,15 @@ function WriteGate({ gate }: { gate: Diagnostics["writeGate"] }) {
 }
 
 /** Kernel health, member gaps and stuck work; the Work tabs reach the queue, research and history. */
-export function WorkPage({ fromRetiredJobs }: { fromRetiredJobs: boolean }) {
-  const now = useDisplayNow() ?? Date.now();
-  const diagnostics = useDiagnostics();
+export function WorkPage({
+  fromRetiredJobs,
+  renderedAt,
+}: {
+  fromRetiredJobs: boolean;
+  /** The loader's clock, so SSR and hydration print the same ages. */
+  renderedAt: number;
+}) {
+  const now = useDisplayNow() ?? renderedAt;
   return (
     <Stack gap="lg">
       <HealthLine now={now} />
@@ -454,10 +491,19 @@ export function WorkPage({ fromRetiredJobs }: { fromRetiredJobs: boolean }) {
         </p>
       ) : null}
       <NeedsYou />
-      <StuckWork read={diagnostics} now={now} />
-      {diagnostics.data ? (
-        <WriteGate gate={diagnostics.data.writeGate} />
-      ) : null}
+      <QuerySection
+        title="stuck work"
+        fallback={
+          <Section headingAs="h2" title="Stuck work">
+            <Stack gap="xs" aria-busy="true" aria-label="Loading stuck work">
+              <Skeleton className="h-7 w-full" />
+              <Skeleton className="h-7 w-2/3" />
+            </Stack>
+          </Section>
+        }
+      >
+        <WorkDiagnostics now={now} />
+      </QuerySection>
     </Stack>
   );
 }

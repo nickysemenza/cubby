@@ -3,7 +3,7 @@ import type { ImageUrlSummary } from "@cubby/schemas/image-summary";
 import type { ReactNode } from "react";
 
 import { EntityCover } from "~/entity/components/entity-cover";
-import { rowDensity } from "~/ui/data-table/density";
+import { useRowDensity } from "~/ui/data-table/density";
 
 interface ImageThumbnailProps {
   images: Array<ImageUrlSummary & { id?: string; filename?: string }>;
@@ -23,6 +23,7 @@ export const ImageThumbnail = ({
   entity,
   fallback,
 }: ImageThumbnailProps) => {
+  const { row } = useRowDensity({});
   // The cover's frame overhangs its cell by a pixel, so spill-over read it as
   // clipped and painted an inert copy over it that swallowed the preview.
   return (
@@ -36,7 +37,7 @@ export const ImageThumbnail = ({
         entity={entity}
         fallback={fallback}
         preview={preview}
-        size={rowDensity().row}
+        size={row}
         className="thumbnail-ring"
       />
     </div>

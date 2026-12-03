@@ -14,7 +14,7 @@ import {
   type ReactNode,
 } from "react";
 
-import { sectionHeaderHeight } from "../section-header";
+import { useHydrated } from "../../hooks/use-hydrated";
 import type { GroupColumnTotal } from "../use-grouped-list";
 
 /**
@@ -53,6 +53,15 @@ type GroupedItem =
 /** First estimate for a row detail; the rendered element is then measured. */
 const ROW_DETAIL_ESTIMATE = 160;
 const TABLE_OVERSCAN = 4;
+
+/**
+ * The viewport height the server lays the first rows out for. Neither the
+ * server nor the hydrating render has measured anything, so both seed this and
+ * emit the same rows; the measured pane or window takes over after mount. The
+ * desktop pane takes the CSS `60vh` bound of it.
+ */
+export const FIRST_PAINT_HEIGHT = 1000;
+const FIRST_PAINT_PANE = { width: 0, height: FIRST_PAINT_HEIGHT * 0.6 };
 
 /**
  * What `virtualRow.index` points at, given the grouped/flat index space.
@@ -173,6 +182,12 @@ interface UseTableVirtualizerArgs {
   groupedItems: GroupedItem[] | null;
   /** Per-row height from the active density config. */
   rowHeight: number;
+  /**
+   * A section header band's fixed height at or above `md`, border included:
+   * the single-line row height (`--table-row-height`). Budgeted without
+   * measuring, so the band must not grow.
+   */
+  headerHeight: number;
   /** Disable measurement/virtualization on mobile (renders a different view). */
   isMobile: boolean;
   /** Add one virtual trailing row for infinite-scroll loading/status. */
@@ -199,8 +214,13 @@ interface UseTableVirtualizerResult {
   paneMaxHeight: number | null;
   /** Rows that fit in the pane's measured height. */
   paneRows: number;
-  /** Current pane offset, including restored navigation position. */
+  /** Current pane offset. */
   scrollOffset: number;
+  /**
+   * The offset paging admits rows for: a pending restore's target until the
+   * pane reaches it, so pages load until the restored offset fits.
+   */
+  pagingOffset: number;
   /** Size of the index space: rows plus any interleaved group headers. */
   virtualRowCount: number;
   virtualRows: VirtualItem[];
@@ -224,6 +244,52 @@ interface UseTableVirtualizerResult {
 }
 
 /**
+ * Applies a restored scroll offset to a virtualized scroller and returns the
+ * offset still pending (0 once applied). `initialOffset` only seeds the
+ * virtualizer, and a hydrating virtualizer lays rows out from estimates;
+ * attaching (again when a Suspense reveal re-runs layout effects) writes its
+ * own offset, corrected for measured rows, to the scroller. The saved offset
+ * was measured, so it is written back. The scroller reaches it only once
+ * enough rows exist, so until then it holds its end, where the rendered range
+ * keeps asking for pages, and paging reads the returned target. The target is
+ * held until the virtualizer reads it back; a person scrolling first wins.
+ */
+export function useScrollRestore(
+  virtualizer: { scrollOffset: number | null; getTotalSize: () => number },
+  offset: number,
+  getScroller: () => HTMLElement | Window | null,
+): number {
+  const [pending, setPending] = useState(offset);
+  const virtualOffset = virtualizer.scrollOffset;
+  const totalSize = virtualizer.getTotalSize();
+  useEffect(() => {
+    const scroller = getScroller();
+    if (!scroller || pending <= 0) return;
+    const cancel = () => setPending(0);
+    const events = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
+    for (const event of events)
+      scroller.addEventListener(event, cancel, { once: true, passive: true });
+    return () => {
+      for (const event of events) scroller.removeEventListener(event, cancel);
+    };
+    // oxlint-disable-next-line react/exhaustive-deps -- Armed once for the mount's restore.
+  }, []);
+  useLayoutEffect(() => {
+    const scroller = getScroller();
+    if (!scroller || pending <= 0) return;
+    const room =
+      "scrollHeight" in scroller
+        ? scroller.scrollHeight - scroller.clientHeight
+        : scroller.document.documentElement.scrollHeight - scroller.innerHeight;
+    scroller.scrollTo({ top: Math.min(pending, room) });
+    if (room >= pending && Math.abs((virtualOffset ?? 0) - pending) < 1.5)
+      setPending(0);
+    // oxlint-disable-next-line react/exhaustive-deps -- Re-checked as rows land and as the virtualizer reads its offset.
+  }, [pending, totalSize, virtualOffset]);
+  return pending;
+}
+
+/**
  * Owns the virtualizer setup for the desktop data table: pane/toolbar refs,
  * toolbar-height measurement, the virtualizer instance, and the grouped-vs-flat
  * index math.
@@ -239,12 +305,14 @@ export function useTableVirtualizer({
   rowKeys,
   groupedItems,
   rowHeight,
+  headerHeight,
   isMobile,
   trailingSentinel = false,
   initialOffset = 0,
   retainedItemKey = null,
 }: UseTableVirtualizerArgs): UseTableVirtualizerResult {
   const tableContainerRef = useRef<HTMLDivElement>(null);
+  const hydrated = useHydrated();
 
   // The pane is bounded to whatever is left of the viewport beneath it, so the
   // rows scroll inside the table instead of the page. Measured from the
@@ -313,11 +381,13 @@ export function useTableVirtualizer({
   );
   const rowVirtualizer = useVirtualizer({
     getScrollElement: () => tableContainerRef.current,
+    initialRect: FIRST_PAINT_PANE,
     // The router restores a tracked element's scrollTop on `onRendered`, which
     // lands before the virtualizer has measured — on a virtualized pane that
     // clamps to 0 because totalSize is still tiny. Seeding the offset here
-    // renders the right window of rows on the first pass instead.
-    initialOffset: isMobile ? 0 : initialOffset,
+    // renders the right window of rows on the first pass instead. A hydrating
+    // pane starts where the server's rows do; `useScrollRestore` moves it.
+    initialOffset: isMobile || !hydrated ? 0 : initialOffset,
     count: virtualizerCount,
     getItemKey,
     estimateSize: (index) => {
@@ -325,7 +395,7 @@ export function useTableVirtualizer({
         return rowHeight;
       }
       const kind = groupedItems?.[index]?.kind;
-      if (kind === "header") return sectionHeaderHeight();
+      if (kind === "header") return headerHeight;
       if (kind === "detail") return ROW_DETAIL_ESTIMATE;
       return rowHeight;
     },
@@ -337,47 +407,29 @@ export function useTableVirtualizer({
   const virtualRows = rowVirtualizer.getVirtualItems();
   const totalSize = rowVirtualizer.getTotalSize();
 
-  // `initialOffset` only seeds the virtualizer. The pane itself can reach that
-  // offset only once enough rows exist — until then the browser clamps it, and
-  // a pane at 0 with a virtualizer at the restored offset renders blank. Apply
-  // the offset to the pane as soon as it fits; a person scrolling first wins.
-  const pendingRestore = useRef(isMobile ? 0 : initialOffset);
-  useEffect(() => {
-    const pane = tableContainerRef.current;
-    if (!pane || pendingRestore.current <= 0) return;
-    const cancel = () => {
-      pendingRestore.current = 0;
-    };
-    const events = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
-    for (const event of events)
-      pane.addEventListener(event, cancel, { once: true, passive: true });
-    return () => {
-      for (const event of events) pane.removeEventListener(event, cancel);
-    };
-  }, []);
-  useLayoutEffect(() => {
-    const pane = tableContainerRef.current;
-    const target = pendingRestore.current;
-    if (!pane || target <= 0) return;
-    if (pane.scrollHeight - pane.clientHeight < target) return;
-    pendingRestore.current = 0;
-    pane.scrollTop = target;
-  }, [totalSize]);
+  const pendingOffset = useScrollRestore(
+    rowVirtualizer,
+    isMobile ? 0 : initialOffset,
+    () => tableContainerRef.current,
+  );
+  const scrollOffset = rowVirtualizer.scrollOffset ?? 0;
 
   return {
     tableContainerRef,
     paneWrapperRef,
     paneMaxHeight,
-    // Virtual-core seeds an unmeasured rect with zero. Estimate paging until
-    // a pane attaches, then honor measured zero-height (hidden) panes too.
+    // An unattached pane reports the first-paint seed. Estimate paging from
+    // the window until a pane attaches, then honor measured zero-height
+    // (hidden) panes too.
     paneRows: Math.ceil(
       (rowVirtualizer.scrollElement
         ? (rowVirtualizer.scrollRect?.height ?? 0)
         : (globalThis.window?.innerHeight ?? 800) * 0.6) / rowHeight,
     ),
-    // Keep virtual-core's seeded offset, not the pane's clamped scrollTop:
-    // pending restoration still needs to admit pages before the offset fits.
-    scrollOffset: rowVirtualizer.scrollOffset ?? initialOffset,
+    scrollOffset,
+    // Not rendered from: the hydrating render reads the browser's restoration
+    // cache, which the server never saw.
+    pagingOffset: pendingOffset > 0 ? pendingOffset : scrollOffset,
     virtualRowCount: baseCount,
     virtualRows,
     lastRangeIndex: rowVirtualizer.range

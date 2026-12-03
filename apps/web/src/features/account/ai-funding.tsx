@@ -9,7 +9,7 @@ import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
 import { CheckCircleIcon } from "@phosphor-icons/react/dist/csr/CheckCircle";
 import { ClockIcon } from "@phosphor-icons/react/dist/csr/Clock";
 import { WarningCircleIcon } from "@phosphor-icons/react/dist/csr/WarningCircle";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import pluralize from "pluralize";
 import { Fragment, useState, type ReactNode } from "react";
@@ -20,6 +20,7 @@ import { formatInstant } from "~/lib/date-format";
 import { formatCurrency } from "~/lib/number-format";
 import { StaticTable } from "~/ui/data-table/static-table";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
+import { QuerySection } from "~/ui/feedback/query-section";
 import { draftNumber, NumberInput, numberDraft } from "~/ui/forms/number-input";
 import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
@@ -34,6 +35,7 @@ import {
   AlertDialogTitle,
 } from "~/ui/primitives/alert-dialog";
 import { Button } from "~/ui/primitives/button";
+import { Skeleton } from "~/ui/primitives/skeleton";
 import {
   CodeBlock,
   CodeBlockContent,
@@ -41,7 +43,6 @@ import {
 } from "~/ui/text/code-block";
 import { Description } from "~/ui/text/description";
 import { EnumPill } from "~/ui/text/enum-pill";
-import { StatusText } from "~/ui/text/status-text";
 
 const clock = (iso: string) => formatInstant(iso, "clock");
 
@@ -169,8 +170,65 @@ export const aiFundingStatusQuery = () => ({
  * behind a disclosure and the row's own recovery action.
  */
 export function AiFundingSettings() {
+  return (
+    <div className="space-y-3">
+      <Description size="xs">
+        Every feature’s frontier AI calls use OpenAI credit first, then Claude
+        credit, then the ChatGPT plan, then paid models. Credits run until the
+        provider refuses. Background work stops drawing the plan at its window
+        budget (its quota is shared with your own use), then pays within the
+        paid budget.
+      </Description>
+      <QuerySection title="AI funding" fallback={<FundingPlaceholder />}>
+        <FundingSources />
+      </QuerySection>
+    </div>
+  );
+}
+
+/** The funding table's rows and controls, with static boxes for its figures. */
+function FundingPlaceholder() {
+  return (
+    <div aria-busy aria-label="Loading AI funding" className="space-y-2">
+      <StaticTable
+        rows={SOURCES}
+        rowKey={(row) => row.id}
+        className="min-w-3xl"
+        columns={[
+          {
+            id: "source",
+            header: "Funding",
+            headClassName: "w-28",
+            rowHeader: true,
+            cell: (row) => row.source,
+          },
+          {
+            id: "status",
+            header: "Status",
+            headClassName: "w-72",
+            cell: () => <Skeleton className="h-5 w-24" />,
+          },
+          {
+            id: "window",
+            header: "This window",
+            headClassName: "w-44",
+            cell: () => <Skeleton className="h-3 w-24" />,
+          },
+          {
+            id: "action",
+            header: <span className="sr-only">Action</span>,
+            cell: () => null,
+          },
+        ]}
+      />
+      <Skeleton className="h-7 w-28" />
+    </div>
+  );
+}
+
+function FundingSources() {
   const queryClient = useQueryClient();
-  const status = useQuery(aiFundingStatusQuery());
+  const { data: budget, error } = useSuspenseQuery(aiFundingStatusQuery());
   const replace = (data: AiFundingStatus) => {
     queryClient.setQueryData(aiFunding.status.queryOptions({}).queryKey, data);
   };
@@ -186,7 +244,6 @@ export function AiFundingSettings() {
     error: "Couldn't clear the refusal",
     onSuccess: replace,
   });
-  const budget = status.data;
   const retryButton = (source: FundingRefusalSource, label: string) => (
     <Button
       type="button"
@@ -239,36 +296,24 @@ export function AiFundingSettings() {
     }),
   });
   return (
-    <div className="space-y-3">
-      <Description size="xs">
-        Every feature’s frontier AI calls use OpenAI credit first, then Claude
-        credit, then the ChatGPT plan, then paid models. Credits run until the
-        provider refuses. Background work stops drawing the plan at its window
-        budget (its quota is shared with your own use), then pays within the
-        paid budget.
-      </Description>
-      <Stack gap="md">
-        {status.isLoading ? <StatusText>Loading AI funding…</StatusText> : null}
-        {status.error ? <ErrorDisplay error={status.error} /> : null}
-        {budget ? (
-          <Stack gap="sm">
-            <FundingBudgetEditor
-              key={`${budget.plan.limitUsd}:${budget.paid.limitUsd}`}
-              budget={budget}
-              pending={setBudget.isPending}
-              onSave={(settings) => setBudget.mutate(settings)}
-              actions={actions(budget)}
-            />
-            <p className="text-xs text-muted-foreground">
-              Budgets reset {clock(budget.windowEnd)}.
-              {budget.waiting.resumeAt
-                ? ` ${waitingText(budget.waiting)} retry ${clock(budget.waiting.resumeAt)}.`
-                : null}
-            </p>
-          </Stack>
-        ) : null}
+    <Stack gap="md">
+      {error ? <ErrorDisplay error={error} /> : null}
+      <Stack gap="sm">
+        <FundingBudgetEditor
+          key={`${budget.plan.limitUsd}:${budget.paid.limitUsd}`}
+          budget={budget}
+          pending={setBudget.isPending}
+          onSave={(settings) => setBudget.mutate(settings)}
+          actions={actions(budget)}
+        />
+        <p className="text-xs text-muted-foreground">
+          Budgets reset {clock(budget.windowEnd)}.
+          {budget.waiting.resumeAt
+            ? ` ${waitingText(budget.waiting)} retry ${clock(budget.waiting.resumeAt)}.`
+            : null}
+        </p>
       </Stack>
-    </div>
+    </Stack>
   );
 }
 

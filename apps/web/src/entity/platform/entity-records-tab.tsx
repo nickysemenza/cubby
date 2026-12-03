@@ -96,6 +96,7 @@ const columns = createCubbyColumnCollection<EntityRecord>((add) => {
     helper.accessor((row) => row.hasImage, {
       id: "hasImage",
       header: "Image",
+      size: 64,
       enableSorting: true,
       enableHiding: false,
       enablePinning: false,

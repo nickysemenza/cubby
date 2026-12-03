@@ -11,6 +11,7 @@ import {
   type UseQueryResult,
   useMutation,
   useQuery,
+  useSuspenseQuery,
 } from "@tanstack/react-query";
 import { type ElementType, useState } from "react";
 import { toast } from "sonner";
@@ -24,6 +25,8 @@ import { OrphanedClientMaintenance } from "~/features/account/orphaned-client-ma
 import { oauth } from "~/integrations/tanstack-query/generated/domains/oauth.gen";
 import { authClient } from "~/lib/auth-client";
 import { copyTextWithToast } from "~/lib/clipboard";
+import { useSectionCount } from "~/ui/data-table/detail-section-state";
+import { QuerySection } from "~/ui/feedback/query-section";
 import { FormFieldGroup } from "~/ui/forms/form-field-group";
 import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
@@ -266,11 +269,24 @@ function hostOf(uri: string | null) {
   }
 }
 
-export function ConnectedAppsSettings({
-  apps,
-}: {
-  apps: UseQueryResult<ConnectedApp[]>;
-}) {
+export function ConnectedAppsSettings() {
+  return (
+    <QuerySection
+      title="Connected apps"
+      fallback={
+        <RecordList aria-label="Connected apps" state={{ status: "pending" }} />
+      }
+    >
+      <ConnectedAppsList />
+    </QuerySection>
+  );
+}
+
+function ConnectedAppsList() {
+  const { data: apps } = useSuspenseQuery(
+    oauth.listConnectedApps.queryOptions(null),
+  );
+  useSectionCount(apps.length);
   const [pending, setPending] = useState<ConnectedApp | null>(null);
   const orphans = useQuery(oauth.countOrphanedClients.queryOptions(null));
   const revoke = useActionMutation({
@@ -288,7 +304,6 @@ export function ConnectedAppsSettings({
     <Stack gap="sm">
       <RecordList
         aria-label="Connected apps"
-        state={listState(apps, "Connected apps could not be loaded")}
         columns={[
           { id: "granted", label: "Granted" },
           { id: "active", label: "Last active" },
@@ -301,7 +316,7 @@ export function ConnectedAppsSettings({
           </>
         }
       >
-        {(apps.data ?? []).map((app) => (
+        {apps.map((app) => (
           <RecordRow
             key={app.consentId}
             leading={<PlugIcon aria-hidden className="size-4" />}
