@@ -247,7 +247,7 @@ export interface EntityMergePort<
   ) => Promise<{
     output: ZodOutput<SOutput>;
     entityId: EntityInternalId<E> | null;
-    detachedImageKeys: string[];
+    detachedImageKeys?: string[];
   }>;
   /**
    * Member-worded refusals this merge plan would raise from the entity's own

@@ -693,7 +693,7 @@ export const { definition, readSchemas } = defineEntityModel({
               code: "carry-logo",
               effect: "repoint",
               description:
-                "A loser's logo becomes the survivor's when the survivor has none; any other loser logo is detached and reaped unless shared.",
+                "The survivor keeps every distinct Vendor image. A retired Vendor’s logo fills an empty logo slot or becomes an attachment.",
             },
             handler: {
               module: "~/server/domains/vendor/repo/vendor",

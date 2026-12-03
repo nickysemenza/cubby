@@ -131,6 +131,15 @@ purchasers stand. A single charge with missing card digits or a tender, date, or
 payment-set conflict goes to Agent research. The Agent can rule out the charge
 when evidence shows that the payments are distinct.
 
+Vendor creation checks live names and aliases under the household write gate.
+An exact-case Vendor name takes precedence over another Vendor’s alias. A new
+seller with a shared website domain can be created with the other Vendors named
+in `distinctFrom`. The duplicate review groups connected identity candidates.
+Keep separate prevents a merge until a member records Same Vendor. Pi can merge
+one assigned pair with a member Same Vendor decision or a shared merchant key.
+Shared orders require member review. Web and MCP use the same merge preview and
+receipt, and the survivor retains the retired Vendor’s images.
+
 ### Loan effective movement
 
 `statementEffectiveMovement` is the one projection from a row's provider

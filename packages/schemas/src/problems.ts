@@ -286,6 +286,15 @@ const duplicateVendorSchema = z.object({
   ...labelVariantFields,
   sampleId: vendorShortcode,
   canonicalSampleId: vendorShortcode,
+  additional: z
+    .array(
+      z.object({
+        value: z.string(),
+        count: z.number().int(),
+        sampleId: vendorShortcode,
+      }),
+    )
+    .optional(),
 });
 
 export const rawProductWithIslandedMappingsSchema = z.object({
