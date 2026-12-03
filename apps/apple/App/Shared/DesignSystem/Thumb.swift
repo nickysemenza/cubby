@@ -30,7 +30,7 @@ struct Thumb: View {
                 } else if let url {
                     LazyImage(request: request(for: url, transformed: !useCanonicalURL)) { state in
                         if let image = state.image {
-                            image.resizable().scaledToFill()
+                            image.resizable().scaledToFit()
                         } else {
                             glyph
                         }
@@ -67,7 +67,10 @@ struct Thumb: View {
         let pixels = size * displayScale
         return ImageRequest(
             url: transformed ? ImageTransform.transformed(url, renderedWidth: size) : url,
-            processors: [ImageProcessors.Resize(size: CGSize(width: pixels, height: pixels))])
+            processors: [
+                ImageProcessors.Resize(
+                    size: CGSize(width: pixels, height: pixels), unit: .pixels, contentMode: .aspectFit)
+            ])
     }
 
     /// The fallback glyph grows with Dynamic Type but stays inside the fixed thumbnail slot.
