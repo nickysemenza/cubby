@@ -1,6 +1,11 @@
 LOCK TABLE "Email", "EvidenceBinding", "FinancialTransaction", "FinancialTransactionAllocation", "RecordKey", "SourceOccurrence" IN SHARE MODE;
 LOCK TABLE "ScopeState" IN SHARE ROW EXCLUSIVE MODE;
 --> statement-breakpoint
+DO $enrollment$
+DECLARE
+  eligible_count integer;
+  newly_queued_count integer;
+BEGIN
 WITH deploy AS (SELECT clock_timestamp() + interval '15 minutes' AS until),
 open_questions AS MATERIALIZED (
   SELECT DISTINCT s."scopeKind", s."scopeKey", gap->>'input' AS question
@@ -37,13 +42,10 @@ open_questions AS MATERIALIZED (
   FROM open_questions q JOIN "Email" e ON e.id::text = q."scopeKey"
   WHERE q."scopeKind" = 'emailState' AND e.status = 'unsettled' AND e."deletedAt" IS NULL
     AND q.question LIKE 'Which member bought this order from %'
-)
-INSERT INTO "ScopeDirty" (
-  "scopeKind", "scopeKey", lane, reason, "availableAt", "admittedAt", "claimToken", "claimDeadline"
-)
-SELECT q."scopeKind", q."scopeKey", 'money', 'follow-up',
-  deploy.until, now(), gen_random_uuid(), deploy.until
-FROM outstanding q CROSS JOIN deploy
+),
+eligible AS MATERIALIZED (
+SELECT q."scopeKind", q."scopeKey"
+FROM outstanding q
 WHERE NOT EXISTS (
   SELECT FROM "RecordKey" k
   WHERE k."scopeKind" = q."scopeKind" AND k."scopeKey" = q."scopeKey"
@@ -55,8 +57,31 @@ AND NOT EXISTS (
   WHERE b."scopeKind" = q."scopeKind" AND b."scopeKey" = q."scopeKey"
     AND b.basis IN ('decision', 'proven')
 )
-ORDER BY q."scopeKind", q."scopeKey"
-ON CONFLICT ("scopeKind", "scopeKey") DO NOTHING;
+),
+enrolled AS (
+  INSERT INTO "ScopeDirty" (
+    "scopeKind", "scopeKey", lane, reason, "availableAt", "admittedAt", "claimToken", "claimDeadline"
+  )
+  SELECT q."scopeKind", q."scopeKey", 'money', 'stored-answer-follow-up',
+    deploy.until, now(), gen_random_uuid(), deploy.until
+  FROM eligible q CROSS JOIN deploy
+  ORDER BY q."scopeKind", q."scopeKey"
+  ON CONFLICT ("scopeKind", "scopeKey") DO NOTHING
+  RETURNING 1
+)
+SELECT (SELECT count(*) FROM eligible), (SELECT count(*) FROM enrolled)
+INTO eligible_count, newly_queued_count;
+-- The retained backlog is exact. Empty databases have no historical member holds.
+IF eligible_count <> 147 AND (
+  eligible_count <> 0 OR EXISTS (
+    SELECT FROM "ScopeState" WHERE stage = 'needs_you'
+  )
+) THEN
+  RAISE EXCEPTION 'Expected 147 outstanding money scopes (tolerance 0), found % (% newly queued)',
+    eligible_count, newly_queued_count;
+END IF;
+END
+$enrollment$;
 --> statement-breakpoint
 -- A payment scope can own other accepted bindings. Refresh its cached question
 -- without making those accepted inputs eligible for a new reconciliation.
@@ -64,16 +89,19 @@ WITH changed AS (
   SELECT s."scopeKey", jsonb_agg(
     CASE WHEN g.input IS NULL THEN gap.value ELSE
       (gap.value - 'holdKind') || jsonb_build_object(
-        'kind', CASE WHEN g.card THEN 'evidence' ELSE 'decision' END,
-        'input', CASE WHEN g.card THEN 'the card digits valid on the charge account on the posting date, or a corrected order payment'
+        'kind', 'decision',
+        'input', CASE WHEN g.card THEN 'Find the card digits valid on the charge account on the posting date, or a corrected order payment.'
           ELSE 'Find complete payment evidence for the retained order and charge.' END,
-        'actor', CASE WHEN g.card THEN 'source:the bank' ELSE 'agent' END,
-        'workClass', CASE WHEN g.card THEN 'evidence_wait' ELSE 'agent_work' END,
+        'actor', 'agent',
+        'workClass', 'agent_work',
         'relatedSubjects', (
           SELECT jsonb_agg(DISTINCT a->>'field') FROM jsonb_array_elements(gap.value->'actions') a
           WHERE a->>'kind' = 'same' AND a->>'channel' = 'identity'
         ),
-        'actions', '[]'::jsonb
+        'actions', (
+          SELECT jsonb_agg(a) FROM jsonb_array_elements(gap.value->'actions') a
+          WHERE a->>'kind' = 'distinct' AND a->>'channel' = 'identity'
+        )
       )
     END ORDER BY gap.ordinal
   ) AS gaps
@@ -83,6 +111,7 @@ WITH changed AS (
     SELECT gap.value->>'input' AS input, (gap.value->>'input') LIKE '%card digits are missing from the charge account' AS card
     WHERE gap.value->>'actor' = 'you'
       AND gap.value->>'input' LIKE 'which bank charge pays this order%'
+      AND gap.value->'actions' @> '[{"kind":"distinct","channel":"identity"}]'
       AND (SELECT count(DISTINCT a->>'field') FROM jsonb_array_elements(gap.value->'actions') a
         WHERE a->>'kind' = 'same' AND a->>'channel' = 'identity') = 1
   ) g ON true

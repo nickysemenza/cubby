@@ -9,7 +9,6 @@ import {
   decisionActorKind,
   decisionChannel,
   decisionKind,
-  sourceActor,
 } from "@cubby/schemas/kernel/stage";
 import { ledgerPartyKind } from "@cubby/schemas/ledger-party";
 import { mailEvent } from "@cubby/schemas/mailbox-research";
@@ -679,12 +678,23 @@ function chargeChoiceHoldKind(
 /** An incomplete proof needs new evidence or research before anyone chooses a charge. */
 function singleChargeGap(
   plan: Extract<ReturnType<typeof planOrder>, { kind: "planned" }>,
+  event: string,
   c: Pure,
 ) {
   const [charge] = plan.candidates;
   if (!charge || plan.candidates.length !== 1) return false;
+  const chargeSubject = recordSubject("financialTransaction", charge.id);
   const options = {
-    relatedSubjects: [recordSubject("financialTransaction", charge.id)],
+    relatedSubjects: [chargeSubject],
+    actions: [
+      {
+        channel: "identity" as const,
+        kind: "distinct" as const,
+        subject: event,
+        field: chargeSubject,
+        label: "Different payments",
+      },
+    ],
   };
   const [payment] = plan.payments;
   if (!payment || plan.payments.length !== 1) {
@@ -709,9 +719,8 @@ function singleChargeGap(
     payment.cardLastFour &&
     !charge.cardLastFours.includes(payment.cardLastFour)
   ) {
-    c.gap.evidence(
-      "the card digits valid on the charge account on the posting date, or a corrected order payment",
-      sourceActor("the bank"),
+    c.gap.agent(
+      "Find the card digits valid on the charge account on the posting date, or a corrected order payment.",
       options,
     );
   } else if (
@@ -1621,7 +1630,7 @@ export const paymentMatching: Pick<
         );
       if (ambiguous) {
         publishPaymentReview(() => {
-          if (singleChargeGap(plan, c)) return;
+          if (singleChargeGap(plan, event, c)) return;
           c.gap.choose(PAYMENT_REVIEW_QUESTIONS.chargeChoice, {
             holdKind: chargeChoiceHoldKind(plan, posted),
             actions: (plan.partial

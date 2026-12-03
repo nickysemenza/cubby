@@ -3,6 +3,7 @@ import { entitySchema } from "@cubby/schemas/entity";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { GroupAnswer } from "@cubby/schemas/kernel/stage";
 import {
+  STATEMENT_SELLER_UNKNOWN,
   statementMerchantKey,
   statementSellerKey,
   statementSellerSubject,
@@ -216,8 +217,9 @@ async function answerVendor(
     ).revision !== answer.revision
   )
     throw stale();
-  const choices = (candidates ?? [answer.choice]).map((candidate) =>
-    parseShortcodeFor("vendor", candidate),
+  const noVendor = answer.choice === STATEMENT_SELLER_UNKNOWN;
+  const choices = (noVendor ? [] : (candidates ?? [answer.choice])).map(
+    (candidate) => parseShortcodeFor("vendor", candidate),
   );
   const targets = await q
     .select()
@@ -234,7 +236,7 @@ async function answerVendor(
     names: [key],
     website: null,
   });
-  if (targets.length > 1) {
+  if (targets.length !== 1) {
     if (owners.length) throw stale();
     const { decide } = await import("~/server/kernel/api");
     await decide(db, actor, [
@@ -243,7 +245,7 @@ async function answerVendor(
         subject: statementSellerSubject(answer.groupKey),
         field: "candidates",
         kind: "set",
-        value: choices,
+        value: noVendor ? STATEMENT_SELLER_UNKNOWN : choices,
       },
     ]);
     return;

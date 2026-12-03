@@ -231,8 +231,10 @@ describe("mail research admission", () => {
         row.reconciler === "emailState" &&
         row.holdKind === "identity_ambiguity",
     );
-    expect(before).toHaveLength(1);
-    const [group] = before;
+    expect(before).toHaveLength(2);
+    const group = before.find(({ actions }) =>
+      actions.some(({ field }) => field === "groupAnswer"),
+    );
     if (!group) throw new Error("Expected the standing purchaser question");
     expect(group.cluster.count).toBe(2);
     const answer = group.actions.find(
@@ -286,7 +288,13 @@ describe("mail research admission", () => {
           row.reconciler === "emailState" &&
           row.holdKind === "identity_ambiguity",
       ),
-    ).toEqual([]);
+    ).toMatchObject([
+      {
+        actions: expect.arrayContaining([
+          expect.objectContaining({ field: "purchaser" }),
+        ]),
+      },
+    ]);
     expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
     const installed = await getDb(ctx.db)
       .select()

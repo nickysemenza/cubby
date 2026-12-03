@@ -612,19 +612,20 @@ describe("Mail import source admission", () => {
       request,
     });
     if (!page.ok) throw new Error(page.error.message);
-    expect(
-      page.data.items.some((item) => item.shortcode === row!.shortcode),
-    ).toBe(false);
+    const question = page.data.items.find(
+      (item) => item.shortcode === row!.shortcode,
+    );
+    if (!question)
+      throw new Error("Expected the researched purchaser question");
     const { needsYou } = await import("~/server/kernel/api");
     const research = await needsYou(ctx.db, {
       actor: "agent",
       memberPartyId: party.id,
       entities: ["email"],
     });
-    const question = research.items.find(
-      (item) => item.shortcode === row!.shortcode,
-    );
-    if (!question) throw new Error("Expected the purchaser research record");
+    expect(
+      research.items.some((item) => item.shortcode === row!.shortcode),
+    ).toBe(false);
     const { label: _label, ...selected } = mine;
     const basis = {
       input: question.firstGap,

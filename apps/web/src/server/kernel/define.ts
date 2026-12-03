@@ -376,6 +376,11 @@ export type ColumnRef = {
   readonly createOnly?: readonly string[];
   /** Equal Catalog natural keys may share one creation in a coherent batch. */
   readonly coalesceCreation?: (values: readonly ColumnValues[]) => ColumnValues;
+  /** Combine additive patches to the same field from one fenced publication. */
+  readonly coalesceUpdate?: (
+    column: string,
+    values: readonly unknown[],
+  ) => Json | undefined;
   /** The manifest entity, when the table is an entity's; drives change records and removal. */
   readonly entity: string | null;
   /** Fact keys of a written row, so downstream readers find it. */
@@ -398,6 +403,7 @@ export function writes<T extends PgTable>(
     projection?: "row" | "columns";
     createOnly?: readonly (keyof T["_"]["columns"] & string)[];
     coalesceCreation?: (values: readonly ColumnValues[]) => ColumnValues;
+    coalesceUpdate?: ColumnRef["coalesceUpdate"];
     entity?: string;
     keys?: (row: InferSelectModel<T>) => Key[];
     discovers?: (row: InferSelectModel<T>) => ScopeRef[];
@@ -423,6 +429,7 @@ export function writes<T extends PgTable>(
     projection: options.projection,
     createOnly: options.createOnly ?? [],
     coalesceCreation: options.coalesceCreation,
+    coalesceUpdate: options.coalesceUpdate,
     // SAFETY: the kernel passes rows read from or written to this table.
     keys: options.keys as ColumnRef["keys"],
     // SAFETY: as above.

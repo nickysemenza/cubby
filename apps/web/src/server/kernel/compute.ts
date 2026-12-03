@@ -153,7 +153,10 @@ export type ComputeMode = ReadMode & {
   /** Assignments treated as released, for a reset preview that writes nothing. */
   released?: readonly { subject: string; field: string }[];
   /** Ordinary claimed visits check accepted inputs before pure reconciliation. */
-  visit?: { followups: ReadonlySet<string> };
+  visit?: {
+    followups: ReadonlySet<string>;
+    storedAnswersOnly?: ReadonlySet<string>;
+  };
 };
 
 /** The record key's entity column: the manifest entity, or the table name. */
@@ -425,6 +428,8 @@ async function computeBatchInPhase(
           ? changesAcceptedEvidence(prior, ledger, scope)
           : null,
         answers,
+        storedAnswersOnly:
+          mode.visit?.storedAnswersOnly?.has(scope.key) ?? false,
         answerText: (envelope) =>
           answerText(envelope, retainedFor(envelope, scope.key)?.inputHash),
         decisions,
@@ -897,6 +902,7 @@ function createPure(
     owned: readonly OwnedRecord[];
     bindings: readonly Binding[];
     evidenceChanged: boolean | null;
+    storedAnswersOnly: boolean;
     answerText(envelope: AskEnvelope): string;
     answers: ReadonlyMap<string, AnswerRead>;
     decisions: ReadonlyMap<string, readonly DecisionRow[]>;
@@ -1159,7 +1165,7 @@ function createPure(
       const untyped: AskKind = kind;
       const envelope = askEnvelope(untyped, input);
       const text = state.answerText(envelope);
-      const request = options?.request !== false;
+      const request = !state.storedAnswersOnly && options?.request !== false;
       const previous = state.tracked.answers.get(text);
       state.tracked.answers.set(text, {
         kind: untyped,
@@ -1250,7 +1256,13 @@ function createPure(
     patch(target, id, values, options) {
       const declared = requireTarget(target);
       for (const column of Object.keys(values))
-        if (!declared.columns.includes(column))
+        if (
+          !declared.columns.includes(column) &&
+          !(
+            declared.createOnly?.includes(column) &&
+            declared.coalesceUpdate?.(column, [values[column]]) !== undefined
+          )
+        )
           throw new KernelContractError(
             `Reconciler ${reconciler.scope} writes undeclared column ${declared.name}.${column}`,
           );

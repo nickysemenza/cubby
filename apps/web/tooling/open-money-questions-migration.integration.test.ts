@@ -8,7 +8,7 @@ it("admits both outstanding charge question shapes and preserves accepted and al
   await withMigrationDatabase(async (client) => {
     const db = drizzle({ client });
     await migrateDatabase(db, {
-      through: "20261203035019_derive_current_work",
+      through: "20261203035837_vendor_order_identity",
     });
     await client.query(`
       INSERT INTO "Entity" (id, kind, shortcode)
@@ -20,6 +20,9 @@ it("admits both outstanding charge question shapes and preserves accepted and al
       INSERT INTO "FinancialAccount" (id, shortcode, name, identity)
       SELECT id, shortcode, 'Synthetic account', '{"kind":"other"}'
       FROM "Entity" WHERE shortcode = 'FAC-TEST2';
+      INSERT INTO "Entity" (id, kind, shortcode)
+      SELECT gen_random_uuid(), 'financialTransaction', 'FTX-T' || lpad(i::text, 4, '0')
+      FROM generate_series(1, 144) i;
       INSERT INTO "Vendor" (id, shortcode, name)
       SELECT id, shortcode, 'Synthetic vendor' FROM "Entity" WHERE shortcode = 'VEN-TEST2';
       INSERT INTO "Purchase" (id, shortcode, "vendorId", date)
@@ -28,7 +31,7 @@ it("admits both outstanding charge question shapes and preserves accepted and al
       INSERT INTO "FinancialTransaction" (id, shortcode, "accountId", kind, status, "amountMinor", "postedDate")
       SELECT e.id, e.shortcode, a.id, 'purchase', 'posted', 4100, '2026-06-09'
       FROM "Entity" e CROSS JOIN "FinancialAccount" a
-      WHERE e.kind = 'financialTransaction' AND e.shortcode LIKE 'FTX-TEST%' AND a.shortcode = 'FAC-TEST2';
+      WHERE e.kind = 'financialTransaction' AND e.shortcode LIKE 'FTX-T%' AND a.shortcode = 'FAC-TEST2';
       INSERT INTO "FinancialTransactionAllocation" ("transactionId", "purchaseId", "amountMinor")
       SELECT c.id, p.id, c."amountMinor" FROM "FinancialTransaction" c CROSS JOIN "Purchase" p
       WHERE c.shortcode = 'FTX-TEST4' AND p.shortcode = 'PUR-TEST2';
@@ -48,8 +51,9 @@ it("admits both outstanding charge question shapes and preserves accepted and al
         jsonb_build_array(jsonb_build_object(
           'actor', 'you', 'kind', 'decision',
           'input', 'which bank charge pays this order: the retained card digits are missing from the charge account',
-          'actions', jsonb_build_array(jsonb_build_object(
-            'channel', 'identity', 'kind', 'same', 'field', 'financialTransaction:' || id::text))
+          'actions', jsonb_build_array(
+            jsonb_build_object('channel', 'identity', 'kind', 'same', 'field', 'financialTransaction:' || id::text),
+            jsonb_build_object('channel', 'identity', 'kind', 'distinct', 'field', 'financialTransaction:' || id::text))
         ))
       FROM "FinancialTransaction" WHERE shortcode = 'FTX-TEST4';
       INSERT INTO "EvidenceBinding" ("factKind", "factId", basis, "eventKey", "scopeKind", "scopeKey")
@@ -70,8 +74,34 @@ it("admits both outstanding charge question shapes and preserves accepted and al
       client
         .query('SELECT * FROM "FinancialTransactionAllocation"')
         .then(({ rows }) => rows);
-    const before = await states();
     const accepted = await allocations();
+    const [synthetic] = (
+      await client.query<{ id: string }>(
+        `SELECT id FROM "FinancialTransaction" WHERE shortcode = 'FTX-T0001'`,
+      )
+    ).rows;
+    if (!synthetic) throw new Error("Missing synthetic migration scope");
+    const hold = await client.query(
+      `DELETE FROM "ScopeState" WHERE "scopeKey" = $1 RETURNING to_jsonb("ScopeState") AS state`,
+      [synthetic.id],
+    );
+    await expect(
+      migrateDatabase(db, {
+        through: "20261203043921_reenqueue_open_money_questions",
+      }),
+    ).rejects.toMatchObject({
+      cause: {
+        code: "P0001",
+        message: expect.stringMatching(
+          /Expected 147 outstanding money scopes.*found 146/,
+        ),
+      },
+    });
+    await client.query(
+      `INSERT INTO "ScopeState" SELECT * FROM jsonb_populate_record(NULL::"ScopeState", $1::jsonb)`,
+      [hold.rows[0]!.state],
+    );
+    const before = await states();
     await migrateDatabase(db, {
       through: "20261203043921_reenqueue_open_money_questions",
     });
@@ -80,7 +110,7 @@ it("admits both outstanding charge question shapes and preserves accepted and al
     expect(
       (
         await client.query(`
-      SELECT s.stage, s.version, s.gaps->0->>'workClass' AS "workClass", s.gaps->0->'actions' AS actions,
+      SELECT s.stage, s.version, s.gaps->0->>'workClass' AS "workClass", s.gaps->0->'actions' @> '[{"channel":"identity","kind":"distinct"}]' AS actionable,
         s.gaps->0->'relatedSubjects' = jsonb_build_array('financialTransaction:' || t.id::text) AS visible
       FROM "ScopeState" s CROSS JOIN "FinancialTransaction" t
       WHERE s."scopeKey" = 'payment:synthetic' AND t.shortcode = 'FTX-TEST4'
@@ -90,8 +120,8 @@ it("admits both outstanding charge question shapes and preserves accepted and al
       {
         stage: "waiting",
         version: 25,
-        workClass: "evidence_wait",
-        actions: [],
+        workClass: "agent_work",
+        actionable: true,
         visible: true,
       },
     ]);
@@ -102,19 +132,19 @@ it("admits both outstanding charge question shapes and preserves accepted and al
       SELECT t.shortcode, d.reason, d.attempts,
         d."claimToken" IS NOT NULL AND d."claimDeadline" = d."availableAt" AND d."availableAt" > now() AS delayed
       FROM "ScopeDirty" d JOIN "FinancialTransaction" t ON t.id::text = d."scopeKey"
-      WHERE d."scopeKind" = 'purchaseEvent' ORDER BY t.shortcode
+      WHERE d."scopeKind" = 'purchaseEvent' AND t.shortcode LIKE 'FTX-TEST%' ORDER BY t.shortcode
     `)
       ).rows,
     ).toEqual([
       {
         shortcode: "FTX-TEST2",
-        reason: "follow-up",
+        reason: "stored-answer-follow-up",
         attempts: 0,
         delayed: true,
       },
       {
         shortcode: "FTX-TEST3",
-        reason: "follow-up",
+        reason: "stored-answer-follow-up",
         attempts: 0,
         delayed: true,
       },

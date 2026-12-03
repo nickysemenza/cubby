@@ -118,16 +118,18 @@ An own-mail purchaser can also come from the live Vendor Account marked as
 standing for that mailbox owner and seller. The current retained original must
 name the owner directly, prove the seller, and support one order. Explicit
 purchaser evidence takes priority. Forwards, shared copies and conflicting
-ownership go to Agent research until their original or order provides purchaser
-proof.
+ownership go to Agent research. When the latest import research still needs a
+purchaser, the member can answer for the current Email.
 
-Unbooked charges with the same unresolved statement seller use one research
-group. One supported Vendor saves the seller as its alias. When research retains
-multiple plausible Vendors, the member selects one Vendor for the alias. The
-alias identifies the seller for matching charges while recorded allocations and
-purchasers stand. A payment with a single candidate and missing card digits
-waits for the dated card evidence or corrected payment. A single candidate with
-a tender, date, or payment-set conflict goes to Agent research.
+An exact, unique merchant-name match can save the statement seller as a Vendor
+alias. Unbooked charges with the same unresolved statement seller use one
+research group. One supported Vendor saves the alias. If research identifies
+several plausible Vendors or finds no supported Vendor, the member answers once
+for the seller. A member can wait for a receipt or a supported alias. The alias
+identifies the seller for matching charges while recorded allocations and
+purchasers stand. A single charge with missing card digits or a tender, date, or
+payment-set conflict goes to Agent research. The Agent can rule out the charge
+when evidence shows that the payments are distinct.
 
 ### Loan effective movement
 

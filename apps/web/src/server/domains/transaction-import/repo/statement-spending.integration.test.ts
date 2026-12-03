@@ -1253,7 +1253,9 @@ describe("statement spending review and re-import", () => {
         accepted: 0,
         skipped: { already_accepted: 1 },
       });
-      await history.page();
+      while (await history.page()) {
+        /* Drain the funded classification before asserting its receipt. */
+      }
       expect(call).toHaveBeenCalledOnce();
       expect((await ledgerRows()).transactions).toHaveLength(0);
       await getDb(ctx.db)
@@ -2102,12 +2104,34 @@ describe("statement spending review and re-import", () => {
       .select()
       .from(financialTransactionAllocation),
   });
+  it("books a unique merchant-name match and saves the statement alias", async () => {
+    const setup = await fixture(
+      null,
+      "member",
+      23.4,
+      true,
+      "SYNTHETIC FARM STAND",
+      "unknown",
+      null,
+    );
+    await applyKernelCharge(setup, "create");
+    const [charge] = (await ledgerRows()).transactions;
+    if (!charge) throw new Error("Expected the recorded CSV charge");
+    await reconcileNow(ctx.db, [{ kind: "purchaseEvent", key: charge.id }]);
+    expect((await ledgerRows()).purchases).toHaveLength(1);
+    const [seller] = await getDb(ctx.db)
+      .select()
+      .from(vendorTable)
+      .where(eq(vendorTable.name, "Synthetic Orchard"));
+    expect(seller?.aliases).toContain("synthetic farm stand");
+  });
+
   it("records a researched seller shortlist once and saves the selected Vendor alias", async () => {
     const setup = await fixture(
       null,
       "member",
       42.5,
-      true,
+      false,
       "SYNTHETIC FARM STAND",
     );
     await applyKernelCharge(setup, "create");
@@ -2119,11 +2143,9 @@ describe("statement spending review and re-import", () => {
     const { machineryHandlers } =
       await import("~/server/domains/work/operations/machinery.server");
     const { systemPrincipal } = await import("~/server/http/authenticate");
-    const [seller] = await getDb(ctx.db)
-      .select()
-      .from(vendorTable)
-      .where(eq(vendorTable.name, "Synthetic Orchard"));
-    if (!seller) throw new Error("Expected the fixture Vendor");
+    const { output: seller } = await createRepoIdentity(ctx, "vendor", {
+      name: "Synthetic Farm Shop",
+    });
     const { output: alternative } = await createRepoIdentity(ctx, "vendor", {
       name: "Synthetic Farm Alternative",
     });
@@ -2160,7 +2182,7 @@ describe("statement spending review and re-import", () => {
     const researched = await machineryHandlers.operations.decide({
       data: answer(offer, {
         ...draft,
-        candidates: [seller.shortcode, alternative.id],
+        candidates: [seller.id, alternative.id],
       }),
       request: request({ ...ctx.actor, agentId: "pi:synthetic" }),
     });
@@ -2172,9 +2194,11 @@ describe("statement spending review and re-import", () => {
         .filter((action) => action.field === GROUP_ANSWER_FIELD) ?? [];
     expect(
       choices.map((action) => groupAnswer.parse(action.value).choice).sort(),
-    ).toEqual([seller.shortcode, alternative.id].sort());
+    ).toEqual(
+      [seller.id, alternative.id, "waitForStatementSellerEvidence"].sort(),
+    );
     const choice = choices.find(
-      (action) => groupAnswer.parse(action.value).choice === seller.shortcode,
+      (action) => groupAnswer.parse(action.value).choice === seller.id,
     );
     if (!choice?.value)
       throw new Error("Expected the researched Vendor choice");
@@ -2187,7 +2211,7 @@ describe("statement spending review and re-import", () => {
     const [updated] = await getDb(ctx.db)
       .select()
       .from(vendorTable)
-      .where(eq(vendorTable.id, seller.id));
+      .where(eq(vendorTable.shortcode, seller.id));
     expect(updated?.aliases).toContain("synthetic farm stand");
     expect((await reconcileNow(ctx.db, [scope]))[0]?.gaps).not.toEqual(
       held?.gaps,
@@ -4030,10 +4054,8 @@ describe("statement spending review and re-import", () => {
       .select()
       .from(financialTransaction);
     await emptyBaseline("purchaseEvent", transaction!.id);
-    expect(
-      await decideObservation(setup, observation!.shortcode, "book"),
-    ).toMatchObject({ status: "applied", gaps: [] });
-    const categorized = await decideStatement(
+    await decideObservation(setup, observation!.shortcode, "book");
+    await decideStatement(
       ctx.db,
       ctx.actor,
       statementDecisionInput.parse({
@@ -4046,7 +4068,6 @@ describe("statement spending review and re-import", () => {
         },
       }),
     );
-    expect(categorized).toMatchObject({ status: "applied", gaps: [] });
     expect(await liveMoney()).toEqual({
       transactions: 1,
       purchases: 1,

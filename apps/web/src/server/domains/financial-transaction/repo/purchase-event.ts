@@ -15,6 +15,7 @@ import {
   statementMerchantKey,
   statementSellerKey,
   STATEMENT_SELLER_RESEARCH,
+  STATEMENT_SELLER_UNKNOWN,
   statementSellerCandidates,
   statementSellerSubject,
   statementMerchantSupportInput,
@@ -177,7 +178,8 @@ import {
 const PURCHASE_CANDIDATE_DAYS = 14;
 
 type ChargeRoutingInput = Input & {
-  sellerCandidates: readonly string[];
+  sellerCandidates: readonly string[] | null;
+  sellerConfirmedUnknown: boolean;
   cashPurchaser: string | null;
   reviewPurchaseIds: ReadonlySet<string>;
   sourcesByTransaction: ReadonlyMap<
@@ -195,7 +197,7 @@ type ChargeRoutingInput = Input & {
 
 function uniqueSellerCandidates(input: ChargeRoutingInput, c: Pure) {
   const ids = new Set(
-    input.sellerCandidates.map((code) => c.reference("vendor", code)),
+    (input.sellerCandidates ?? []).map((code) => c.reference("vendor", code)),
   );
   return input.vendors.filter((row) => !row.deletedAt && ids.has(row.id));
 }
@@ -1514,12 +1516,17 @@ export function createPurchaseEvent({
       const standingOf = (key: string) => {
         const refs = standingSubjects.get(key);
         const purchaser = refs?.cash ? standingValues.get(refs.cash) : null;
+        const seller = refs?.seller ? standingValues.get(refs.seller) : null;
         return {
-          sellerCandidates: refs?.seller
-            ? (statementSellerCandidates.safeParse(
-                standingValues.get(refs.seller),
-              ).data ?? [])
-            : [],
+          sellerConfirmedUnknown: seller === STATEMENT_SELLER_UNKNOWN,
+          sellerCandidates:
+            seller === STATEMENT_SELLER_UNKNOWN
+              ? []
+              : refs?.seller
+                ? (statementSellerCandidates.safeParse(
+                    standingValues.get(refs.seller),
+                  ).data ?? null)
+                : null,
           cashPurchaser: typeof purchaser === "string" ? purchaser : null,
         };
       };
@@ -2511,6 +2518,13 @@ export function createPurchaseEvent({
         account.identity.kind === "cash" &&
         accountParty?.kind === "household" &&
         !accountParty.deletedAt;
+      const acceptedPurchase =
+        existingPurchase ??
+        (recorded.length === 1
+          ? input.purchases.find(
+              (row) => row.id === recorded[0]!.purchaseId && !row.deletedAt,
+            )
+          : undefined);
       const unaccepted = !existingPurchase && !recorded.length;
       const cashPurchaser =
         unaccepted && householdCash && input.cashPurchaser
@@ -2519,7 +2533,10 @@ export function createPurchaseEvent({
       const purchaserChoice =
         typeof value("purchaserId") === "string"
           ? c.reference("ledgerParty", String(value("purchaserId")))
-          : (purchaser?.id ??
+          : ((acceptedPurchase
+              ? orderPurchaser(input, acceptedPurchase)
+              : null) ??
+            purchaser?.id ??
             input.parties.find(
               (party) =>
                 party.id === cashPurchaser &&
@@ -2569,12 +2586,7 @@ export function createPurchaseEvent({
           ? indexKey(vendorMerchants.name, sellerKey)
           : undefined;
       const selectedFromDecision = typeof value("vendorId") === "string";
-      const acceptedVendorId =
-        existingPurchase?.vendorId ??
-        (recorded.length === 1
-          ? input.purchases.find((row) => row.id === recorded[0]!.purchaseId)
-              ?.vendorId
-          : null);
+      const acceptedVendorId = acceptedPurchase?.vendorId;
       const selectedId = selectedFromDecision
         ? c.reference("vendor", String(value("vendorId")))
         : (acceptedVendorId ?? standing?.id);
@@ -2668,9 +2680,26 @@ export function createPurchaseEvent({
       const advice = adviceResult.success ? adviceResult.data : null;
       const cleanName = reviewedName ?? advice?.vendorName ?? merchant;
       const checked = [seller, resolve(cleanName)];
+      if (!seller.row && raw.row) checked.push(raw);
       const rawResolved = !!seller.row;
       const resolvedVendor =
-        selected ?? checked.find((result) => result.row)?.row ?? null;
+        selected ??
+        checked.find((result) => result.row)?.row ??
+        raw.row ??
+        null;
+      const descriptorVendor =
+        unaccepted &&
+        sellerKey &&
+        !seller.row &&
+        !seller.candidates.length &&
+        !selectedFromDecision &&
+        !reviewedName &&
+        raw.row?.id === resolvedVendor?.id &&
+        raw.row &&
+        !raw.row.systemKey &&
+        statementMerchantKey(raw.row.name) === statementMerchantKey(merchant)
+          ? raw.row
+          : null;
       const sources = input.occurrences.filter((row) => !row.deletedAt);
       const blocker = spendingBlocker({
         facts: {
@@ -2709,6 +2738,11 @@ export function createPurchaseEvent({
         ambiguous:
           !selected && checked.some((result) => result.candidates.length > 0),
       });
+      if (descriptorVendor && sellerKey && !blocker) {
+        c.patch(bookingVendors, descriptorVendor.id, {
+          aliases: [...descriptorVendor.aliases, sellerKey],
+        });
+      }
       if (blocker?.purchaserRequired) {
         const standingCash = householdCash && unaccepted;
         c.gap.choose(blocker.reason, {
@@ -2757,7 +2791,13 @@ export function createPurchaseEvent({
         !reviewedName &&
         value("book") !== true &&
         value("purchaseId") === undefined &&
-        (blocker?.actor === "agent" || (!blocker && resolvedVendor))
+        !descriptorVendor &&
+        (blocker?.actor === "agent" ||
+          (!resolvedVendor &&
+            (advice?.counterparty === "person" ||
+              advice?.counterparty === "payment_processor")) ||
+          checked.some(({ candidates }) => candidates.length > 0) ||
+          (!blocker && resolvedVendor))
       ) {
         const sellerAction = (
           choice: string,
@@ -2778,13 +2818,29 @@ export function createPurchaseEvent({
           label,
         });
         const candidates = uniqueSellerCandidates(input, c);
-        if (candidates.length >= 2) {
-          c.gap.choose("Which Vendor does this statement seller identify?", {
-            holdKind: "identity_ambiguity",
-            actions: candidates.map((row) =>
-              sellerAction(row.shortcode, `Use ${row.name}`),
-            ),
-          });
+        if (input.sellerCandidates !== null) {
+          if (
+            input.sellerCandidates.length === 0 &&
+            input.sellerConfirmedUnknown
+          ) {
+            c.gap.evidence(
+              "a retained receipt or a supported Vendor alias for this statement seller",
+              sourceActor("the bank"),
+            );
+          } else {
+            c.gap.choose("Which Vendor does this statement seller identify?", {
+              holdKind: "identity_ambiguity",
+              actions: [
+                ...candidates.map((row) =>
+                  sellerAction(row.shortcode, `Use ${row.name}`),
+                ),
+                sellerAction(
+                  STATEMENT_SELLER_UNKNOWN,
+                  "Wait for evidence identifying this seller",
+                ),
+              ],
+            });
+          }
         } else {
           c.gap.agent(
             "Research the statement seller and submit the supported Vendor shortcodes as candidates on this answer.",
@@ -2792,7 +2848,7 @@ export function createPurchaseEvent({
               actions: [
                 sellerAction(
                   STATEMENT_SELLER_RESEARCH,
-                  "Record researched Vendors",
+                  "Record researched Vendors (empty if none fit)",
                 ),
               ],
             },
@@ -3073,6 +3129,11 @@ export function createPurchaseEvent({
             (remaining !== 0n && remaining < 0n === transaction.amount < 0n),
         );
       if (!targetPurchase && value("purchaseId") !== null && evidence) {
+        if (descriptorVendor)
+          c.emit(
+            { kind: "purchaseEvent", key: transaction.id },
+            { when: "changed" },
+          );
         const heads = input.statementHeads.filter(
           (head) =>
             !head.deletedAt &&
@@ -3180,21 +3241,6 @@ export function createPurchaseEvent({
             });
           }
         }
-        retained(c);
-        return c.done();
-      }
-      if (
-        !targetPurchase &&
-        !evidence &&
-        unaccepted &&
-        transaction.kind === "purchase" &&
-        transaction.status === "observed" &&
-        value("book") !== true
-      ) {
-        c.gap.evidence(
-          "the posted bank charge or a retained order confirming this purchase",
-          sourceActor("the bank"),
-        );
         retained(c);
         return c.done();
       }

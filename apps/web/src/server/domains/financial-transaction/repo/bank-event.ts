@@ -410,6 +410,20 @@ type Account = typeof financialAccount.$inferSelect & {
   /** The issuer a last-four match must see named in the descriptor. */
   institutions: string[];
 };
+function independentBankHeads(
+  left: typeof sourceTransactionRecord.$inferSelect | undefined,
+  right: typeof sourceTransactionRecord.$inferSelect | undefined,
+) {
+  return (
+    !!left &&
+    !!right &&
+    !left.deletedAt &&
+    !right.deletedAt &&
+    left.providerStatus !== "pending" &&
+    right.providerStatus !== "pending"
+  );
+}
+
 type BankInput = {
   key: string;
   occurrence: typeof sourceOccurrence.$inferSelect | null;
@@ -1171,6 +1185,12 @@ export function createBankEvent({
             acceptedOccurrences,
             candidates.map((row) => row.id),
           );
+          const postedHeads = await scoped.rows(
+            sourceTransactionRecord,
+            accepted.flatMap((row) =>
+              row.currentObservationId ? [row.currentObservationId] : [],
+            ),
+          );
           const acceptedTransaction =
             acceptedId && (!own || own === acceptedId)
               ? (stored.get(acceptedId) ?? null)
@@ -1241,19 +1261,23 @@ export function createBankEvent({
                   .map((row) => String(row.acceptedTransactionId)),
               ),
               independentSourceTargets: new Set<string>(
-                accepted.flatMap((row) =>
-                  occurrence &&
-                  row.acceptedTransactionId &&
-                  !row.deletedAt &&
-                  !row.withdrawnAt &&
-                  !row.supersededByOccurrenceId &&
-                  !row.replacementObservationId &&
-                  row.disposition === "open" &&
-                  row.reviewState === "ready" &&
-                  independentBankOccurrences(occurrence, row)
+                accepted.flatMap((row) => {
+                  const other = row.currentObservationId
+                    ? postedHeads.get(row.currentObservationId)
+                    : undefined;
+                  return occurrence &&
+                    row.acceptedTransactionId &&
+                    !row.deletedAt &&
+                    !row.withdrawnAt &&
+                    !row.supersededByOccurrenceId &&
+                    !row.replacementObservationId &&
+                    row.disposition === "open" &&
+                    row.reviewState === "ready" &&
+                    independentBankHeads(current, other) &&
+                    independentBankOccurrences(occurrence, row)
                     ? [row.acceptedTransactionId]
-                    : [],
-                ),
+                    : [];
+                }),
               ),
               acceptedCandidates: new Set(
                 accepted
@@ -1311,6 +1335,12 @@ export function createBankEvent({
             sourceOccurrence,
             occurrenceLinks.map((link) => link.scopeKey),
           );
+          const linkedHeads = await scoped.rows(
+            sourceTransactionRecord,
+            [...linked.values()].flatMap((row) =>
+              row.currentObservationId ? [row.currentObservationId] : [],
+            ),
+          );
           for (const link of occurrenceLinks) {
             const row = linked.get(link.scopeKey);
             if (
@@ -1331,6 +1361,12 @@ export function createBankEvent({
               !row.replacementObservationId &&
               row.disposition === "open" &&
               row.reviewState === "ready" &&
+              independentBankHeads(
+                head,
+                row.currentObservationId
+                  ? linkedHeads.get(row.currentObservationId)
+                  : undefined,
+              ) &&
               independentBankOccurrences(own, row)
             )
               input.independentSourceTargets.add(link.entityId);

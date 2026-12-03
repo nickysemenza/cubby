@@ -15,19 +15,17 @@ import { vendorShortcode } from "./identifier-fields";
 import { groupAnswer } from "./kernel/stage";
 
 export const STATEMENT_SELLER_RESEARCH = "researchStatementSeller";
+export const STATEMENT_SELLER_UNKNOWN = "waitForStatementSellerEvidence";
 export const statementSellerResearch = groupAnswer
   .extend({
     answerTarget: z.literal("vendor"),
     choice: z.literal(STATEMENT_SELLER_RESEARCH),
-    candidates: z.array(vendorShortcode).min(1).max(10),
+    candidates: z.array(vendorShortcode).max(10),
   })
   .strict()
   .refine(({ candidates }) => new Set(candidates).size === candidates.length);
 
-export const statementSellerCandidates = z
-  .array(vendorShortcode)
-  .min(2)
-  .max(10);
+export const statementSellerCandidates = z.array(vendorShortcode).max(10);
 export const statementSellerSubject = (groupKey: string) =>
   `statementSeller:${groupKey}`;
 
