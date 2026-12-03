@@ -22,7 +22,10 @@ import {
 } from "~/server/db/repository-access.boundary";
 import { reconcileCoordinatorDispatches } from "~/server/domains/run/repo/coordinator-dispatch";
 import { RUN_EXECUTE_PASS } from "~/server/domains/run/repo/run-execution";
-import { retireEndedRunPasses } from "~/server/domains/run/repo/run-work-retirement";
+import {
+  requestHostedTurnRetirement,
+  retireEndedRunPasses,
+} from "~/server/domains/run/repo/run-work-retirement";
 import {
   definePass,
   startPass,
@@ -163,7 +166,10 @@ export async function reconcileRunPasses(
   const changed =
     (await runTransaction(reconcileCoordinatorDispatches)) +
     (await runTransaction((tx) => reconcileStuckRunPasses(tx, transaction)));
-  await runTransaction(retireEndedRunPasses);
+  await runTransaction(async (tx) => {
+    await retireEndedRunPasses(tx);
+    await requestHostedTurnRetirement(tx);
+  });
   return changed;
 }
 

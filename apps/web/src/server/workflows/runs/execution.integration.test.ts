@@ -13,6 +13,7 @@ import {
   readRunPass,
   RUN_EXECUTE_PASS,
 } from "~/server/domains/run/repo/run-execution";
+import { HOSTED_TURN_RETIREMENT_PASS } from "~/server/domains/run/repo/run-work-retirement";
 import {
   awaitRunAsks,
   cancelWork,
@@ -284,6 +285,10 @@ describe("Workflow effect admission", () => {
       "waitCause"=${kernelWaitCause.enum.in_flight} WHERE key=${runId}`);
     await park();
     await reconcileRunPasses(ctx.db);
+    const recovery = await getDb(ctx.db).execute<{ found: number }>(sql`
+      SELECT 1 AS found FROM "Pass" WHERE name = ${HOSTED_TURN_RETIREMENT_PASS}
+        AND "doneAt" IS NULL AND "cancelledAt" IS NULL`);
+    expect(recovery.rows).toHaveLength(1);
     expect((await readRunPass(ctx.db, runId))?.state).toBe("waiting");
     await expect(
       kernel.withAsk(ctx.db, ask, "second", { runId }),

@@ -308,7 +308,8 @@ backoff while attempts remain. An explicit rebuild clears snapshot backoff
 and makes the retained page due now.
 
 The daytime mail check revives spent `runs.reconcile`, `runs.retire-hosted-turns` and `retention` Passes.
-It starts `purchase.discovery` without revival.
+Run reconciliation also starts hosted-turn retirement so existing obsolete turns get a cache check.
+The daytime mail check starts `purchase.discovery` without revival.
 Spent discovery Passes stay Stuck in Work until a member retries them.
 A Work retry of `purchase.discovery` resumes the retained census at its saved
 cursor and requests Gmail mailbox planning in the same transaction.
