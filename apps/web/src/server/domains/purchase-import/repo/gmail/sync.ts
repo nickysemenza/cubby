@@ -112,7 +112,13 @@ export function rebaseMailboxPage({
   if (coverage.baselineHistoryId !== page.startCoverage.baselineHistoryId)
     return null;
   const next = mailboxCoverage.parse(coverage);
-  if (page.scopedKey) {
+  if (page.broad) {
+    if (next.broad.completed)
+      return { ...page, startCoverage: coverage, nextCoverage: coverage };
+    if (next.broad.pageToken !== page.startCoverage.broad.pageToken)
+      return null;
+    next.broad = page.nextCoverage.broad;
+  } else if (page.scopedKey) {
     const before = page.startCoverage.scoped.find(
       (query) => query.key === page.scopedKey,
     );
@@ -179,22 +185,27 @@ export async function listGmailPage(
   provider: GmailProvider,
   mailboxId: string,
   startCoverage: MailboxCoverage,
-  discovery: "new_mail" | "targeted" = "new_mail",
+  discovery: "new_mail" | "targeted" | "broad" = "new_mail",
   scopedKeys?: readonly string[],
 ): Promise<MailboxPage> {
   if (!mailboxId.trim() || mailboxId === "me")
     throw new Error("A stable Google account id is required");
   const nextCoverage = mailboxCoverage.parse(startCoverage);
-  if (discovery === "targeted") {
-    const position = nextCoverage.scoped.find(
-      (query) =>
-        !query.completed && (!scopedKeys || scopedKeys.includes(query.key)),
-    );
-    if (!position)
+  if (discovery !== "new_mail") {
+    const scoped =
+      discovery === "targeted"
+        ? nextCoverage.scoped.find(
+            (query) =>
+              !query.completed &&
+              (!scopedKeys || scopedKeys.includes(query.key)),
+          )
+        : undefined;
+    const position = discovery === "broad" ? nextCoverage.broad : scoped;
+    if (!position || position.completed)
       return { messageIds: [], events: [], startCoverage, nextCoverage };
     const request: Parameters<GmailProvider["listMessages"]>[0] = {
-      query: eligibleMailSearchQuery(position.query),
-      maxResults: GMAIL_PAGE_SIZE,
+      query: eligibleMailSearchQuery(scoped?.query ?? ""),
+      maxResults: scoped ? GMAIL_PAGE_SIZE : 100,
     };
     if (position.pageToken) request.pageToken = position.pageToken;
     const page = await provider.listMessages(request);
@@ -209,7 +220,7 @@ export async function listGmailPage(
       events: [],
       startCoverage,
       nextCoverage,
-      scopedKey: position.key,
+      ...(scoped ? { scopedKey: scoped.key } : { broad: true }),
     };
   }
   const position = nextCoverage.history;

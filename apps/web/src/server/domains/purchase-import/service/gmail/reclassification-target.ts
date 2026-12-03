@@ -9,7 +9,11 @@ import type { RunRow } from "~/server/domains/run/repo/ai-work-state";
 import { deferClassificationRefresh } from "../../repo/gmail/admitted-source";
 import { gmailProviderForUser } from "../../repo/gmail/provider";
 import { readReclassifiedEmail } from "../../repo/gmail/reclassification-work";
-import { ingestGmailMessages } from "./ingest";
+import {
+  ingestGmailMessages,
+  isHistoryClassificationAvailable,
+} from "./ingest";
+import { authorizeUncertainMailFallback } from "./uncertain-mail";
 
 export type ReclassificationPorts = Pick<
   Parameters<typeof ingestGmailMessages>[2],
@@ -43,11 +47,33 @@ export async function executeReclassificationTarget(
       "Reclassification Email is outside its member/mailbox roster",
     );
   if (current.checksum !== target.checksum) return result("changed");
+  if (input.fallback && !(await isHistoryClassificationAvailable(db, current)))
+    return result("frozen");
   if (
     current.classificationVersion === HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION ||
     (await deferClassificationRefresh(db, "classification_only", current))
   )
     return result("frozen");
+  if (input.fallback) {
+    if (
+      !target.messageId ||
+      target.messageId !== current.messageId ||
+      !/^[a-f0-9]{64}$/u.test(target.checksum)
+    )
+      return result("changed");
+    await authorizeUncertainMailFallback(
+      db,
+      owner.id,
+      { ledgerPartyId: current.ledgerPartyId, mailboxId: input.mailboxId },
+      { messageId: target.messageId, checksum: target.checksum },
+      () =>
+        input.emails.flatMap(({ messageId, checksum }) =>
+          messageId && /^[a-f0-9]{64}$/u.test(checksum)
+            ? [{ messageId, checksum }]
+            : [],
+        ),
+    );
+  }
   const provider = await gmailProviderForUser(
     db,
     owner.actorUserId,
@@ -60,6 +86,7 @@ export async function executeReclassificationTarget(
     messageIds: [current.messageId],
     runId: owner.id,
     reclassify: true,
+    historyFallback: input.fallback,
   });
   const published = (await readReclassificationReceipts(db, owner.id)).find(
     (row) =>

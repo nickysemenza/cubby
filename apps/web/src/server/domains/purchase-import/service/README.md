@@ -45,14 +45,22 @@ connected mailbox (`-in:spam -in:trash`), freezes each provider page in
 `Run.progress` (its message ids, history events and only the coverage positions
 it advances, never the mailbox's whole query roster), and replays it until its
 page commits; the checkpoint rebases those positions onto the cursor's current
-coverage. `gmail/ingest.ts`
-classifies each message (`gmail/triage.ts` rule/decision model, then
+coverage. A stale page with a conflicting cursor retains saved message
+evidence and relists from current coverage. `gmail/ingest.ts`
+classifies new mail and targeted search matches (`gmail/triage.ts` rule/decision model, then
 `gmail/relevance.ts` for uncertain mail) and records the deciding stage and
 reason on `Email`. Confident positives proceed to extraction/matching; only
 uncertain relevance reaches the relevance fallback. Related originals become
 `OrderMail`; unrelated mail keeps only its provider identity. Coverage is
 checkpointed with a compare-and-swap in the same transaction as the page's
-events (`gmail/persistence.ts`).
+events (`gmail/persistence.ts`). The explicit broad crawl acquires Email
+identities and skips known identities before fetching bodies. Existing uncertain and
+unclassified records remain available on the classification queue. Member
+sessions use their existing record lease and publish a checksum-bound
+classification receipt. The paid fallback uses the reclassification Run
+and one price decision for the remaining selection against cumulative
+fallback spend for the mailbox. Both preserve accepted
+evidence and original content.
 
 Unattended acquisition reuses a terminal verdict for the same bytes.
 An unchanged relevance-model verdict stays in force until its input changes
@@ -111,7 +119,8 @@ Relevance rules:
 
 An unattended retained page whose exact search already completed in newer
 coverage settles its processed messages without rewinding or crediting that
-search twice. Member-controlled scans still refuse changed selected coverage.
+search twice. Member-controlled scans relist their frozen selection when its
+coverage position changes.
 Fresh automatic discovery and its continuations yield the mailbox slot to a
 retained scheduled discovery whose failed execution has a runnable recovery
 Pass. The existing Pass keeps its backoff, frozen scope and evidence; only its
@@ -134,8 +143,9 @@ Pass, passes that request to the searches its completion continues and to the
 Mail imports its pages start: they keep their scheduled origin and run during
 quiet hours. A paid grant stays with the Run it was given to. A completed ordinary Run with no Ask scope or step keeps only
 the query it searched once its continuation has fanned out; controlled Runs
-keep their roster as coverage evidence. History and controlled scans own the
-whole mailbox.
+keep their roster as coverage evidence. Broad, new-mail and controlled scans own the
+whole mailbox. Broad waits behind both new-mail checks and targeted searches,
+and yields at the provider page boundary when either queues.
 Short admission transactions coordinate resource conflicts, and a database
 guard preserves the capacity and exclusion rules. Only current
 connected-mailbox discovery reconciles the canonical query roster; individual
