@@ -157,15 +157,26 @@ describe("Member session assignments", () => {
     const record = await resolveForRead(ctx.db, id);
     if (!session || !record)
       throw new Error("Synthetic session target missing");
+    const readWork = vi.fn(async () => false);
+    await expect(
+      completeMemberSessionAssignment(
+        ctx.db,
+        ctx.actor,
+        winner.value.run,
+        id,
+        readWork,
+      ),
+    ).rejects.toThrow(/assignment is not active/);
     await expect(
       completeMemberSessionAssignment(
         ctx.db,
         ctx.actor,
         replacement.run,
         id,
-        async () => false,
+        readWork,
       ),
     ).rejects.toThrow(/receipt/);
+    expect(readWork).not.toHaveBeenCalled();
     await insertOperation(getDb(ctx.db), {
       runId: session.id,
       operationId: "synthetic-outcome",

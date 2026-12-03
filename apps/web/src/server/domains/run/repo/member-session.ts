@@ -389,11 +389,8 @@ export async function completeMemberSessionAssignment(
       "A matching session receipt and no remaining Agent work are required.",
     );
   const cohort = typeof work === "function" ? undefined : work;
-  if (typeof work === "function" && (await work(db, record)))
-    throw incomplete();
-  return householdWrite(db, async (tx) => {
-    const q = getDb(tx);
-    const [assignment] = await q
+  const requireAssignment = async (source: Database) => {
+    const [assignment] = await getDb(source)
       .select({
         runId: run.id,
         result: runOperation.result,
@@ -426,6 +423,16 @@ export async function completeMemberSessionAssignment(
         "MACHINERY_DECISION_NOT_OFFERED",
         "The assignment is not active. Refresh the session.",
       );
+    return assignment;
+  };
+  if (typeof work === "function") {
+    const assignment = await requireAssignment(db);
+    if ((!actor.runId && !assignment.hasReceipt) || (await work(db, record)))
+      throw incomplete();
+  }
+  return householdWrite(db, async (tx) => {
+    const q = getDb(tx);
+    const assignment = await requireAssignment(tx);
     let receipt = assignment.hasReceipt;
     if (!receipt && actor.runId) {
       // Reconciliation executes in its own child Run. Only a finished successful selection
