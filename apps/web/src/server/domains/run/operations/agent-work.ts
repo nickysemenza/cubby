@@ -19,6 +19,7 @@ import {
   runOperation,
 } from "~/server/db/schema";
 import { withWorkStatementLimit } from "~/server/db/work-read-budget";
+import { readCohortClassifiableMail } from "~/server/domains/purchase-import/repo/gmail/session-classification-read";
 import { retainedOrderReviewAvailable } from "~/server/domains/purchase-import/repo/work-sources";
 import { findActivePurchaseAgentGrant } from "~/server/domains/run/repo/agent-auth";
 import { cohortCanDecide } from "~/server/domains/run/repo/agent-capabilities";
@@ -53,8 +54,10 @@ type Offer = {
   action:
     | "machinery.decide"
     | "run.commit_prepared"
-    | "purchase_import.prepare_reconciliation";
+    | "purchase_import.prepare_reconciliation"
+    | "purchase_import.classify_mail";
   reviewIds?: string[];
+  mail?: { mailboxId: string; messageId: string };
   workClass?: "agent_work";
   fields?: string[];
   input?: {
@@ -83,6 +86,28 @@ async function cohortOffers(
   source: string,
 ): Promise<Offer[]> {
   if (!rows.length) return [];
+  if (source === "email:email") {
+    const eligible = await readCohortClassifiableMail(
+      db,
+      scope.id,
+      rows.map((row) => row.shortcode),
+    );
+    return rows.flatMap((row) => {
+      const mail = eligible.find((value) => value.record === row.shortcode);
+      return mail
+        ? [
+            {
+              record: row.shortcode,
+              entity: row.entity,
+              gap: row.reason,
+              shared: false,
+              action: "purchase_import.classify_mail" as const,
+              mail: { mailboxId: mail.mailboxId, messageId: mail.messageId },
+            },
+          ]
+        : [];
+    });
+  }
   if (source === "order-source-review") {
     const reviews = await getDb(db)
       .select({
@@ -585,7 +610,10 @@ export async function settleCohortReceipts(
       work.items.some(
         (row) =>
           row.executor === "agent" &&
-          (!source || row.reasonKeys.includes(source)),
+          (!source ||
+            row.reasonKeys.includes(
+              source === "email:email" ? "email_relevance_undecided" : source,
+            )),
       )
     )
       continue;

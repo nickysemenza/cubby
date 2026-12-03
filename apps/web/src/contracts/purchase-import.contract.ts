@@ -201,7 +201,7 @@ export const purchaseImportContract = defineContract(
     }),
     classifyMail: mutation({
       description:
-        "Submit a related or unrelated classification for a claimed Gmail Email in your active Member session at the checksum from mail_read. Use only the observed original, with a short evidence reason. Preserves member decisions, accepted sources and retained originals.",
+        "Classify an assigned Gmail Email at the checksum from mail_read. A Member session can submit related or unrelated with a short evidence reason. Pi can submit related only and must use one exact confirmation clause from the original body as the reason. The command preserves member decisions, accepted sources and retained originals.",
       input: sessionMailClassificationInput,
       output: sessionMailClassificationInput.pick({
         id: true,

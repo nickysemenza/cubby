@@ -47,6 +47,7 @@ import { householdWrite } from "~/server/kernel/gate";
 const SELF_GOVERNED_ACTIONS = new Set<string>([
   "purchase_import.mail_search",
   "purchase_import.mail_resolve",
+  "purchase_import.classify_mail",
   "purchase_import.prepare",
   "purchase_import.prepare_reconciliation",
   "purchase_import.commit",

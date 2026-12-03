@@ -288,9 +288,8 @@ export const selectPublishedQualityWork = (
     reason: reason ?? sql`published.reason`,
     reasonKeys: sql`published.keys`,
     executor:
-      source.executor === "dynamic"
-        ? sql`CASE WHEN state."nextActor" = ${"agent"} THEN ${"agent"} ELSE ${"automatic"} END`
-        : source.executor,
+      columns.executor ??
+      (source.executor === "dynamic" ? "external" : source.executor),
   })
     .from(sql`"ScopeState" state`)
     .innerJoin(
@@ -313,7 +312,7 @@ export const selectPublishedQualityWork = (
     ...columns,
     reason: checks.map((check) => dataCheckMessage[check]).join(" "),
     reasonKeys: checks,
-    executor: source.executor === "dynamic" ? "agent" : source.executor,
+    executor: source.executor === "dynamic" ? "external" : source.executor,
   })
     .from(table)
     .where(

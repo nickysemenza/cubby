@@ -1,0 +1,150 @@
+import type { ActorContext } from "@cubby/schemas/context";
+import { emailShortcode, ledgerPartyId } from "@cubby/schemas/identifiers";
+import type {
+  mailClassificationQueueInput,
+  mailClassificationQueueOut,
+} from "@cubby/schemas/mailbox-research";
+import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
+import { and, eq, gt, inArray, sql } from "drizzle-orm";
+import type { z } from "zod";
+
+import type { Database } from "~/server/db";
+import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { account, email, ledgerParty } from "~/server/db/schema";
+import { emailAcceptedAssociationSql } from "~/server/domains/email/repo/email";
+import { emailMemberClassificationSql } from "~/server/domains/email/repo/email-sql";
+import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/server/domains/purchase-import/repo/mail-source-identity";
+
+export const classificationPending = () => sql`
+  ${email.provider} = 'gmail' AND ${notDeleted(email)}
+  AND ${email.status} NOT IN (${"deleted"}, ${"excluded"}, ${"researching"})
+  AND (${email.classification} IS NULL OR ${email.classification} = ${"uncertain"})
+  AND ${email.classificationStage} IS DISTINCT FROM ${"resolution"}
+  AND ${email.classificationVersion} IS DISTINCT FROM ${HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION}
+  AND (${emailMemberClassificationSql()}) IS NULL`;
+
+export const heldByActiveImport = () => sql`EXISTS (
+    SELECT 1 FROM "Run" holder WHERE holder.id = ${email.runId}
+      AND holder.purpose <> ${"mail_discovery"} AND ${notDeleted("holder")}
+      AND holder."retiredAt" IS NULL
+      AND holder.status IN (${sql.join(
+        ACTIVE_RUN_STATUSES.map((status) => sql`${status}`),
+        sql`, `,
+      )})
+  )`;
+
+const classificationAssignable = () =>
+  and(
+    classificationPending(),
+    sql`NOT ${heldByActiveImport()}`,
+    sql`NOT ${emailAcceptedAssociationSql()}`,
+  );
+
+export const cohortMailClassificationAvailable = () => sql`
+  ${classificationAssignable()} AND EXISTS (
+    SELECT FROM "LedgerParty" owner
+    JOIN ${account} connected ON connected.user_id=owner."userId"
+      AND connected.provider_id=${"google"} AND connected.account_id=${email.mailboxId}
+    WHERE owner.id=${email.ledgerPartyId} AND owner.kind=${"member"} AND ${notDeleted("owner")}
+  )
+`;
+
+export async function readCohortClassifiableMail(
+  db: Database,
+  partyId: string,
+  codes: string[],
+) {
+  if (!codes.length) return [];
+  return getDb(db)
+    .select({
+      record: email.shortcode,
+      mailboxId: email.mailboxId,
+      messageId: email.messageId,
+    })
+    .from(email)
+    .where(
+      and(
+        inArray(email.shortcode, codes),
+        eq(email.ledgerPartyId, ledgerPartyId.parse(partyId)),
+        cohortMailClassificationAvailable(),
+      ),
+    );
+}
+
+export function ownedPendingMail(db: Database, actor: ActorContext) {
+  return getDb(db)
+    .select({
+      id: email.shortcode,
+      mailboxId: email.mailboxId,
+      messageId: email.messageId,
+      classification: email.classification,
+      held: sql<boolean>`${heldByActiveImport()}`,
+    })
+    .from(email)
+    .innerJoin(
+      ledgerParty,
+      and(
+        eq(ledgerParty.id, email.ledgerPartyId),
+        eq(ledgerParty.userId, actor.userId),
+        eq(ledgerParty.kind, "member"),
+        notDeleted(ledgerParty),
+      ),
+    )
+    .innerJoin(
+      account,
+      and(
+        eq(account.userId, actor.userId),
+        eq(account.providerId, "google"),
+        eq(account.accountId, email.mailboxId),
+      ),
+    );
+}
+
+export async function mailClassificationQueue(
+  db: Database,
+  actor: ActorContext,
+  input: z.output<typeof mailClassificationQueueInput>,
+): Promise<z.output<typeof mailClassificationQueueOut>> {
+  const rows = await ownedPendingMail(db, actor)
+    .where(
+      and(
+        classificationAssignable(),
+        input.cursor ? gt(email.shortcode, input.cursor) : undefined,
+      ),
+    )
+    .orderBy(email.shortcode)
+    .limit(input.pageSize + 1);
+  return {
+    items: rows.slice(0, input.pageSize).map((row) => ({
+      mailboxId: row.mailboxId,
+      messageId: row.messageId,
+      id: emailShortcode.parse(row.id),
+      classification:
+        row.classification === "uncertain" ? row.classification : null,
+    })),
+    nextCursor:
+      rows.length > input.pageSize
+        ? emailShortcode.parse(rows[input.pageSize - 1]?.id)
+        : null,
+  };
+}
+
+export async function hasMailClassificationWork(
+  db: Database,
+  actor: ActorContext,
+  record: string,
+  partyId: string,
+) {
+  if (!emailShortcode.safeParse(record).success) return false;
+  const [row] = await ownedPendingMail(db, actor)
+    .where(
+      and(
+        classificationAssignable(),
+        eq(email.shortcode, record),
+        eq(email.ledgerPartyId, ledgerPartyId.parse(partyId)),
+      ),
+    )
+    .limit(1);
+  return !!row;
+}

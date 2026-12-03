@@ -4,6 +4,7 @@ import { and, sql } from "drizzle-orm";
 import { householdDaySql } from "~/server/db/helpers/query";
 import { email } from "~/server/db/schema";
 import { emailScaffold } from "~/server/domains/email/repo/email";
+import { cohortMailClassificationAvailable } from "~/server/domains/purchase-import/repo/gmail/session-classification-read";
 import {
   gapDeclaration,
   gapPublicationRead,
@@ -13,17 +14,24 @@ import {
 } from "~/server/generic/work-queue/repo/work-declarations";
 import type { WorkSource } from "~/server/generic/work-queue/repo/work-source";
 
-const declaration = gapDeclaration("email", "external");
+const declaration = gapDeclaration("email", "dynamic");
+const route = (relevance: ReturnType<typeof sql>) =>
+  sql`CASE WHEN ${relevance} AND ${cohortMailClassificationAvailable()}
+    THEN ${"agent"} ELSE ${"external"} END`;
 
 /** Mail import owns Email quality and reads the retained source under mailbox authority. */
 export const emailWorkSources: WorkSource[] = [
   {
     ...declaration,
     preserveReason: true,
+    executors: ["agent", "external"],
     candidates: async (db, scope) => {
       if (!scope.record)
         return selectPublishedQualityWork(db, "email", declaration, email, {
           entity: "email",
+          executor: route(
+            sql`${"email_relevance_undecided"} = ANY(published.keys)`,
+          ),
           id: sql`${email.shortcode}`,
           name: sql`coalesce("Email".subject, 'Email')`,
           owners: sql`ARRAY["Email"."ledgerPartyId"]`,
@@ -43,6 +51,7 @@ export const emailWorkSources: WorkSource[] = [
         where: and(baseWhere, recordScope(scope, sql`${email.shortcode}`)),
         columns: {
           entity: "email",
+          executor: route(readGap.failed("email_relevance_undecided")),
           id: sql`${email.shortcode}`,
           name: sql`coalesce("Email".subject, 'Email')`,
           owners: sql`ARRAY["Email"."ledgerPartyId"]`,

@@ -237,7 +237,7 @@ export const runHandlers = implementOperationDomain(runContract, {
   memberSessionStart: async (context, input) => {
     const party = await memberParty(context);
     const { hasMailClassificationWork } =
-      await import("~/server/domains/purchase-import/operations/gmail/session-classification");
+      await import("~/server/domains/purchase-import/repo/gmail/session-classification-read");
     const { readRecordWorkQueue } =
       await import("~/server/domains/work/service/work-queue-read");
     return (
@@ -270,7 +270,7 @@ export const runHandlers = implementOperationDomain(runContract, {
   memberSessionComplete: async (context, input) => {
     const party = await memberParty(context);
     const { hasMailClassificationWork } =
-      await import("~/server/domains/purchase-import/operations/gmail/session-classification");
+      await import("~/server/domains/purchase-import/repo/gmail/session-classification-read");
     const { readRecordWorkQueue } =
       await import("~/server/domains/work/service/work-queue-read");
     return (
