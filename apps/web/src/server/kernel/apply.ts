@@ -14,7 +14,6 @@ import {
   kernelStage,
 } from "@cubby/schemas/kernel/stage";
 import type { KernelGap } from "@cubby/schemas/kernel/stage";
-import { renewEvery } from "@cubby/shared/retry";
 import { getTableColumns, getTableName, sql, type SQL } from "drizzle-orm";
 import { getTableConfig } from "drizzle-orm/pg-core";
 
@@ -45,6 +44,7 @@ import { recordChange } from "~/server/generic/changes/repo/change";
 import { classifyWorkFailure } from "~/server/kernel/failure";
 import { isoText } from "~/server/kernel/sql-time";
 import { WorkTargetError } from "~/server/kernel/work-errors";
+import { call, leased, runEffect } from "~/server/lib/effect-runtime";
 import { withTrace } from "~/server/observability/tracing";
 
 import {
@@ -2206,17 +2206,18 @@ export async function runClaimedScopes(
   claimedScopes: readonly ClaimedScope[],
   options: ApplyOptions & { mode: WriteMode; hideBaseline?: boolean },
 ): Promise<Outcome[]> {
-  const stopRenewing = renewEvery(20_000, () =>
-    renewScopeClaims(repositoryQueries(db), claimedScopes),
+  return runEffect(
+    leased(
+      20_000,
+      call(() => renewScopeClaims(repositoryQueries(db), claimedScopes)),
+      call(() =>
+        withScopeWorkClass(
+          options.mode === "background" && claimedScopes[0]?.routine === true,
+          () => runHeldScopes(db, registry, reconciler, claimedScopes, options),
+        ),
+      ),
+    ),
   );
-  try {
-    return await withScopeWorkClass(
-      options.mode === "background" && claimedScopes[0]?.routine === true,
-      () => runHeldScopes(db, registry, reconciler, claimedScopes, options),
-    );
-  } finally {
-    await stopRenewing();
-  }
 }
 
 function ordinaryVisit(options: ApplyOptions, claims: readonly ClaimedScope[]) {

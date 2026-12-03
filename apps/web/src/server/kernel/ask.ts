@@ -21,7 +21,6 @@ import {
 } from "@cubby/schemas/kernel/machinery";
 import type { DecisionActorKind } from "@cubby/schemas/kernel/stage";
 import type { GatewayFetchRequest } from "@cubby/shared/ai/gateway-request";
-import { renewEvery } from "@cubby/shared/retry";
 import { createLogger } from "@cubby/worker-tracing";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
@@ -71,6 +70,7 @@ import {
   WorkEvidenceObsoleteError,
   WorkRetryableError,
 } from "~/server/kernel/work-errors";
+import { call, leased, runEffect } from "~/server/lib/effect-runtime";
 
 import {
   ASK_OUTCOME_FIELD,
@@ -1152,8 +1152,8 @@ async function executeClaimedCalls(
     RETURNING a.id`);
   const sent = new Set(marked.rows.map((row) => row.id));
   await Promise.all(
-    ready.map(async (call) => {
-      const { index, cacheToken, route, includedOnly, paidAdmission } = call;
+    ready.map(async (sending) => {
+      const { index, cacheToken, route, includedOnly, paidAdmission } = sending;
       const entry = entries[index]!;
       const { ask, kind } = entry;
       if (!sent.has(ask.id)) {
@@ -1183,10 +1183,126 @@ async function executeClaimedCalls(
         };
         return;
       }
-      const controller = new AbortController();
-      const stopRenewing = renewEvery(RENEW_EVERY_MS, async () => {
-        // One rejection must not end this renewal while the other lease is
-        // still renewing; a false from either still aborts.
+      const lapsed = new AbortController();
+      /** Send the request and publish its answer; returns a failed request. */
+      const send = async () => {
+        const outcome = await runProduce(
+          () =>
+            kind.produce!(entry.input, {
+              db,
+              signal: lapsed.signal,
+              ask: {
+                id: ask.id,
+                inputHash: ask.inputHash,
+                promptVersion: kind.promptVersion,
+              },
+              runId: fundingRuns.get(ask.id) ?? null,
+              attributedRunId: requesters.get(ask.id) ?? null,
+              includedRoute: route,
+            }),
+          includedOnly,
+          paidAdmission,
+        );
+        let produced: Produced<unknown>;
+        try {
+          if (outcome.status === "failed") throw outcome.error;
+          produced = {
+            ...outcome.value,
+            output: kind.output.parse(outcome.value.output),
+            costMicros:
+              outcome.value.costMicros === undefined
+                ? outcome.costMicros
+                : outcome.value.costMicros,
+          };
+        } catch (error) {
+          return { error, outcome };
+        }
+        // Store the completed response before attempting database publication. A
+        // database failure must never cause another paid request for this hash.
+        const receipt = JSON.stringify(produced);
+        const cacheAnswer = (token: string) =>
+          askResponseClaims
+            .publish(ask.inputHash, token, receipt)
+            .catch(() => false);
+        let cached = await cacheAnswer(cacheToken);
+        try {
+          const output = await publishAnswer(
+            db,
+            registry,
+            kind,
+            ask,
+            produced,
+            requesters.get(ask.id) ?? null,
+            background || routineGate() ? "background" : "member",
+          );
+          results[index] = { status: "answered", output };
+        } catch (error) {
+          if (kind.hosted) {
+            const contention = gateRefused(error);
+            const invalid = !contention && invalidAnswerPublication(error);
+            if (contention && !cached) {
+              // The original cache write may have timed out after committing or
+              // lost its lease. Try to retain these same bytes before yielding.
+              const receiptClaim = await askResponseClaims
+                .claim(ask.inputHash)
+                .catch(() => null);
+              cached =
+                receiptClaim?.kind === "hit" ||
+                (await cacheAnswer(
+                  receiptClaim?.kind === "claimed"
+                    ? receiptClaim.token
+                    : cacheToken,
+                ));
+            }
+            const deferred = await deferAnswerRecovery(
+              db,
+              ask,
+              error,
+              invalid ? "invalid" : cached ? "cached" : "unknown",
+            );
+            results[index] = {
+              status: "failed",
+              error: contention && cached ? (deferred ?? error) : error,
+              uncertain: !cached && !invalid,
+            };
+            return null;
+          }
+          if (!cached) {
+            await settleSent(
+              db,
+              registry,
+              ask,
+              error,
+              { unsent: null, rejected: null },
+              kind.hosted ?? false,
+            );
+          } else {
+            await q.execute(sql`
+          UPDATE "Ask" SET state = ${ASK.queued},
+            "sentAt" = NULL,
+            "claimToken" = NULL, "claimDeadline" = NULL,
+            "availableAt" = now() + interval '1 second', "lastError" = ${rawError(error)}
+          WHERE id = ${ask.id}::uuid AND "claimToken" = ${ask.token}::uuid`);
+            await wakeAtDeadline(
+              db,
+              new Date(Date.now() + 1_000),
+              "kernel.ask-requeue",
+            );
+          }
+          results[index] = {
+            status: "failed",
+            error,
+            uncertain: !cached,
+          };
+        }
+        return null;
+      };
+      // Both leases are held while the request is sent and its answer is
+      // published. A failed request leaves them before it is settled. Once
+      // both renewals have settled, one that returned false aborts the signal
+      // with ClaimLapsedError, as a Pass claim's does; a rejected one does not.
+      // Nothing aborts the request, which is still billed.
+      const renew = call(async () => {
         const leases = await Promise.allSettled([
           renewClaim(q, { table: "Ask", id: ask.id }, ask.token),
           askResponseClaims.renew(ask.inputHash, cacheToken),
@@ -1194,154 +1310,45 @@ async function executeClaimedCalls(
         if (
           leases.some((lease) => lease.status === "fulfilled" && !lease.value)
         )
-          controller.abort();
+          lapsed.abort(new ClaimLapsedError());
       });
-      const outcome = await runProduce(
-        () =>
-          kind.produce!(entry.input, {
-            db,
-            signal: controller.signal,
-            ask: {
-              id: ask.id,
-              inputHash: ask.inputHash,
-              promptVersion: kind.promptVersion,
-            },
-            runId: fundingRuns.get(ask.id) ?? null,
-            attributedRunId: requesters.get(ask.id) ?? null,
-            includedRoute: route,
-          }),
-        includedOnly,
-        paidAdmission,
+      const failed = await runEffect(leased(RENEW_EVERY_MS, renew, call(send)));
+      if (!failed) return;
+      const { error, outcome } = failed;
+      await askResponseClaims
+        .release(ask.inputHash, cacheToken)
+        // SILENT: an unreleased cache claim lapses on its own lease.
+        .catch(() => undefined);
+      await settleSent(
+        db,
+        registry,
+        ask,
+        error,
+        outcome.status === "failed"
+          ? outcome
+          : { unsent: null, rejected: null },
+        kind.hosted ?? false,
       );
-      let produced: Produced<unknown>;
-      try {
-        if (outcome.status === "failed") throw outcome.error;
-        produced = {
-          ...outcome.value,
-          output: kind.output.parse(outcome.value.output),
-          costMicros:
-            outcome.value.costMicros === undefined
-              ? outcome.costMicros
-              : outcome.value.costMicros,
-        };
-      } catch (error) {
-        await stopRenewing();
-        await askResponseClaims
-          .release(ask.inputHash, cacheToken)
-          // SILENT: an unreleased cache claim lapses on its own lease.
-          .catch(() => undefined);
-        await settleSent(
-          db,
-          registry,
-          ask,
-          error,
-          outcome.status === "failed"
-            ? outcome
-            : { unsent: null, rejected: null },
-          kind.hosted ?? false,
-        );
-        const rejected =
+      const rejected =
+        outcome.status === "failed" &&
+        !kind.hosted &&
+        rejectsContent(outcome.rejected)
+          ? outcome.rejected
+          : null;
+      results[index] = {
+        status: "failed",
+        error:
+          rejected instanceof Error
+            ? new AskRejectedError(
+                `The ${kind.feature} request is not sent again: ${rejected.message}`,
+                { cause: error },
+              )
+            : error,
+        uncertain: !(
           outcome.status === "failed" &&
-          !kind.hosted &&
-          rejectsContent(outcome.rejected)
-            ? outcome.rejected
-            : null;
-        results[index] = {
-          status: "failed",
-          error:
-            rejected instanceof Error
-              ? new AskRejectedError(
-                  `The ${kind.feature} request is not sent again: ${rejected.message}`,
-                  { cause: error },
-                )
-              : error,
-          uncertain: !(
-            outcome.status === "failed" &&
-            (outcome.unsent || outcome.rejected)
-          ),
-        };
-        return;
-      }
-      // Store the completed response before attempting database publication. A
-      // database failure must never cause another paid request for this hash.
-      const receipt = JSON.stringify(produced);
-      const cacheAnswer = (token: string) =>
-        askResponseClaims
-          .publish(ask.inputHash, token, receipt)
-          .catch(() => false);
-      let cached = await cacheAnswer(cacheToken);
-      try {
-        const output = await publishAnswer(
-          db,
-          registry,
-          kind,
-          ask,
-          produced,
-          requesters.get(ask.id) ?? null,
-          background || routineGate() ? "background" : "member",
-        );
-        results[index] = { status: "answered", output };
-      } catch (error) {
-        if (kind.hosted) {
-          const contention = gateRefused(error);
-          const invalid = !contention && invalidAnswerPublication(error);
-          if (contention && !cached) {
-            // The original cache write may have timed out after committing or
-            // lost its lease. Try to retain these same bytes before yielding.
-            const receiptClaim = await askResponseClaims
-              .claim(ask.inputHash)
-              .catch(() => null);
-            cached =
-              receiptClaim?.kind === "hit" ||
-              (await cacheAnswer(
-                receiptClaim?.kind === "claimed"
-                  ? receiptClaim.token
-                  : cacheToken,
-              ));
-          }
-          const deferred = await deferAnswerRecovery(
-            db,
-            ask,
-            error,
-            invalid ? "invalid" : cached ? "cached" : "unknown",
-          );
-          results[index] = {
-            status: "failed",
-            error: contention && cached ? (deferred ?? error) : error,
-            uncertain: !cached && !invalid,
-          };
-          return;
-        }
-        if (!cached) {
-          await settleSent(
-            db,
-            registry,
-            ask,
-            error,
-            { unsent: null, rejected: null },
-            kind.hosted ?? false,
-          );
-        } else {
-          await q.execute(sql`
-          UPDATE "Ask" SET state = ${ASK.queued},
-            "sentAt" = NULL,
-            "claimToken" = NULL, "claimDeadline" = NULL,
-            "availableAt" = now() + interval '1 second', "lastError" = ${rawError(error)}
-          WHERE id = ${ask.id}::uuid AND "claimToken" = ${ask.token}::uuid`);
-          await wakeAtDeadline(
-            db,
-            new Date(Date.now() + 1_000),
-            "kernel.ask-requeue",
-          );
-        }
-        results[index] = {
-          status: "failed",
-          error,
-          uncertain: !cached,
-        };
-      } finally {
-        await stopRenewing();
-      }
+          (outcome.unsent || outcome.rejected)
+        ),
+      };
     }),
   );
   return results;

@@ -1,5 +1,4 @@
 import { drainProgress } from "@cubby/schemas/kernel/background-work";
-import { renewEvery } from "@cubby/shared/retry";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -18,6 +17,7 @@ import { ClaimLapsedError, drainWorkState } from "~/server/kernel/claim";
 import { touchDrainWork, withExplicitDrain } from "~/server/kernel/context";
 import { definePass } from "~/server/kernel/define";
 import { KERNEL_SLICE_MS } from "~/server/kernel/runner";
+import { call, leased, runEffect } from "~/server/lib/effect-runtime";
 import { startMailCheck } from "~/server/worker/mail-check";
 
 export const DRAIN_PASS = "household.drain";
@@ -42,73 +42,76 @@ export const drainPass = definePass({
   activeStart: "restart-now",
   async run(db, raw, claim) {
     const { pending, ...progress } = cursorSchema.parse(raw);
-    const stopRenewing = renewEvery(30_000, () => claim.renew());
-    try {
-      const { runProductionKernel } = await import("~/server/kernel/api");
-      return await withExplicitDrain(async () => {
-        for (const work of pending ?? [])
-          touchDrainWork(work.kind, work.name, work.key);
-        const { registry } = await (
-          await import("~/server/kernel/kernel")
-        ).productionKernel();
-        if (progress.phase === "admitting") {
-          const requestedAt = new Date(
-            Date.parse(progress.startedAt) + admissionClockOffset(),
-          );
-          const localDay = householdLocalDate(requestedAt);
-          const morning = quietHoursEnd(requestedAt);
-          const day =
-            morning && householdLocalDate(morning) === localDay
-              ? shiftPlainDate(localDay, -1)
-              : localDay;
-          await startMailCheck(db, {
-            day,
-            claim,
-            admitted: (tx) =>
-              claim.checkpoint!(tx, { ...progress, phase: "draining" }),
+    return runEffect(
+      leased(
+        30_000,
+        call(() => claim.renew()),
+        call(async () => {
+          const { runProductionKernel } = await import("~/server/kernel/api");
+          return withExplicitDrain(async () => {
+            for (const work of pending ?? [])
+              touchDrainWork(work.kind, work.name, work.key);
+            const { registry } = await (
+              await import("~/server/kernel/kernel")
+            ).productionKernel();
+            if (progress.phase === "admitting") {
+              const requestedAt = new Date(
+                Date.parse(progress.startedAt) + admissionClockOffset(),
+              );
+              const localDay = householdLocalDate(requestedAt);
+              const morning = quietHoursEnd(requestedAt);
+              const day =
+                morning && householdLocalDate(morning) === localDay
+                  ? shiftPlainDate(localDay, -1)
+                  : localDay;
+              await startMailCheck(db, {
+                day,
+                claim,
+                admitted: (tx) =>
+                  claim.checkpoint!(tx, { ...progress, phase: "draining" }),
+              });
+            }
+            if (!(await claim.renew())) throw new ClaimLapsedError();
+            const result = await runProductionKernel(db, {
+              budgetMs: KERNEL_SLICE_MS,
+            });
+            // Coordinator pages can outlast the drain slice. The ordinary consumer
+            // takes these rows with their own fence and one-shot admission.
+            if (quietHoursEnd()) {
+              await claim.fenced(async (tx) => {
+                await repositoryQueries(tx).execute(sql`
+                  WITH due AS (
+                    SELECT key FROM "Pass" WHERE name=${"run.execute"} AND cursor ? ${"coordinator"}
+                      AND "doneAt" IS NULL AND "cancelledAt" IS NULL
+                      AND attempts < "maxAttempts" AND "claimToken" IS NULL
+                      AND "availableAt" <= now() AND "waitCause" IS DISTINCT FROM ${"stopped"}
+                    FOR UPDATE SKIP LOCKED
+                  )
+                  UPDATE "Pass" p SET "admittedAt"=coalesce(p."admittedAt",now()),
+                    cursor=p.cursor || '{"drainAdmitted":true}'::jsonb
+                  FROM due WHERE p.name=${"run.execute"} AND p.key=due.key`);
+              });
+            }
+            const state = await drainWorkState(db, registry);
+            const next =
+              !result.exhausted && state.at ? new Date(state.at) : undefined;
+            const continuing =
+              result.exhausted || state.runnable > 0 || next !== undefined;
+            return {
+              done: !continuing,
+              ...(continuing &&
+                next && { availableAt: next, waitCause: "in_flight" as const }),
+              cursor: {
+                ...progress,
+                phase: continuing ? "draining" : "idle",
+                processed: progress.processed + result.ran,
+                ...(continuing ? { pending: state.pending } : {}),
+              },
+            };
           });
-        }
-        if (!(await claim.renew())) throw new ClaimLapsedError();
-        const result = await runProductionKernel(db, {
-          budgetMs: KERNEL_SLICE_MS,
-        });
-        // Coordinator pages can outlast the drain slice. The ordinary consumer
-        // takes these rows with their own fence and one-shot admission.
-        if (quietHoursEnd()) {
-          await claim.fenced(async (tx) => {
-            await repositoryQueries(tx).execute(sql`
-              WITH due AS (
-                SELECT key FROM "Pass" WHERE name=${"run.execute"} AND cursor ? ${"coordinator"}
-                  AND "doneAt" IS NULL AND "cancelledAt" IS NULL
-                  AND attempts < "maxAttempts" AND "claimToken" IS NULL
-                  AND "availableAt" <= now() AND "waitCause" IS DISTINCT FROM ${"stopped"}
-                FOR UPDATE SKIP LOCKED
-              )
-              UPDATE "Pass" p SET "admittedAt"=coalesce(p."admittedAt",now()),
-                cursor=p.cursor || '{"drainAdmitted":true}'::jsonb
-              FROM due WHERE p.name=${"run.execute"} AND p.key=due.key`);
-          });
-        }
-        const state = await drainWorkState(db, registry);
-        const next =
-          !result.exhausted && state.at ? new Date(state.at) : undefined;
-        const continuing =
-          result.exhausted || state.runnable > 0 || next !== undefined;
-        return {
-          done: !continuing,
-          ...(continuing &&
-            next && { availableAt: next, waitCause: "in_flight" as const }),
-          cursor: {
-            ...progress,
-            phase: continuing ? "draining" : "idle",
-            processed: progress.processed + result.ran,
-            ...(continuing ? { pending: state.pending } : {}),
-          },
-        };
-      });
-    } finally {
-      await stopRenewing();
-    }
+        }),
+      ),
+    );
   },
 });
 

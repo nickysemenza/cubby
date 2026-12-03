@@ -22,7 +22,7 @@ import {
   imageIdentificationCompositionPrompt,
   imageIdentificationScopePrompt,
 } from "~/server/ai/policy/prompts/image-identification";
-import type { AiRunContext } from "~/server/ai/run-feature";
+import type { AiRunContext } from "~/server/ai/usage";
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
 import { imageAnalysisKey, uploadToS3 } from "~/server/clients/s3";
 import type { Database } from "~/server/db";

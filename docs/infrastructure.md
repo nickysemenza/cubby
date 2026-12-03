@@ -746,10 +746,14 @@ the shared decision runner (`server/ai/decision-model.ts`).
   Waiting on another request's cache lease does not hold up owned misses. A
   wave dispatches once every participant has asked or ended, however long its
   preparation awaits; a delay-window batcher (Effect `RequestResolver`) splits
-  it into separate paid requests. Each
-  upstream batch records usage once and still passes through gateway egress
-  admission. Dependent decision phases wait for their required answers before
-  starting another batch.
+  it into separate paid requests. Decision questions, cache lookups, embedding
+  misses and an item's branches all close through `Wave`
+  (`server/lib/effect-runtime.ts`), which starts the calls inside the last
+  reporter's own call, never interrupts one in flight, and fails only the
+  questions of a request that throws or fails. Each upstream batch records
+  usage once and still passes through gateway egress admission. Dependent
+  decision phases wait for their required answers before starting another
+  batch.
 - Request serialization runs synchronously before entering the async
   transport, so the suspended frame keeps only the body and expected question
   keys. The serialized body is identical across throttled retries; response

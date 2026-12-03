@@ -2,9 +2,9 @@ import {
   type AiAvoidedUsage,
   aiAvoidedUsageSchema,
 } from "@cubby/shared/ai/pricing";
-import { renewEvery, retryWithBackoff, sleep } from "@cubby/shared/retry";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { createLogger } from "@cubby/worker-tracing";
+import { Effect, Schedule } from "effect";
 import { z } from "zod";
 
 import type { UnparsedError } from "~/lib/error-utils";
@@ -12,6 +12,14 @@ import type { AiChatRequest } from "~/server/ai/policy/feature-identity";
 import { getAiResponseCacheNamespace } from "~/server/cf-env";
 import { inWorkContext } from "~/server/kernel/context";
 import { WorkDeferredError } from "~/server/kernel/work-errors";
+import {
+  call,
+  leased,
+  type Rejection,
+  runEffect,
+  Thrown,
+  Wave,
+} from "~/server/lib/effect-runtime";
 
 import {
   AI_RESPONSE_CACHE_BATCH_SIZE,
@@ -218,71 +226,40 @@ export class AiResponseCacheBatch {
     };
   }
 
-  private pending: Set<number>;
-  private requests: {
-    key: string;
-    force: boolean;
-    resolve(value: CacheClaim): void;
-    reject(error: UnparsedError): void;
-  }[] = [];
+  /** One read per shard chunk answers every first lookup of the wave. */
+  private readonly wave: Wave<{ key: string; force: boolean }, CacheClaim>;
 
   constructor(size: number) {
-    this.pending = new Set(Array.from({ length: size }, (_, index) => index));
+    this.wave = new Wave(
+      "ai.cache.wave",
+      size,
+      (lookups) =>
+        call(async () => {
+          const claims = await cacheStore(lookups[0]!.key).readOrClaimMany(
+            lookups.map(({ key, force }) => ({ key, force })),
+          );
+          if (claims.length !== lookups.length)
+            throw new Error(
+              `AI response cache returned ${claims.length} results for ${lookups.length} keys`,
+            );
+          return claims;
+        }),
+      {
+        group: ({ key }) =>
+          getAiResponseCacheNamespace() ? cacheShard(key) : "local",
+        fits: (chunk) => chunk.length < AI_RESPONSE_CACHE_BATCH_SIZE,
+      },
+    );
   }
 
   ready(index: number) {
-    this.pending.delete(index);
-    if (!this.pending.size) this.flush();
+    this.wave.pass(index);
   }
 
   readOrClaim(index: number, key: string, force: boolean): Promise<CacheClaim> {
-    if (!this.pending.has(index))
-      return Promise.resolve(cacheStore(key).readOrClaim(key, force));
-    const result = new Promise<CacheClaim>((resolve, reject) => {
-      this.requests.push({ key, force, resolve, reject });
-    });
-    this.ready(index);
-    return result;
-  }
-
-  private flush() {
-    const groups = new Map<string, typeof this.requests>();
-    for (const request of this.requests) {
-      const shard = getAiResponseCacheNamespace()
-        ? cacheShard(request.key)
-        : "local";
-      const group = groups.get(shard) ?? [];
-      group.push(request);
-      groups.set(shard, group);
-    }
-    this.requests = [];
-    for (const group of groups.values()) {
-      for (
-        let offset = 0;
-        offset < group.length;
-        offset += AI_RESPONSE_CACHE_BATCH_SIZE
-      ) {
-        const chunk = group.slice(
-          offset,
-          offset + AI_RESPONSE_CACHE_BATCH_SIZE,
-        );
-        void Promise.resolve()
-          .then(async () => {
-            const results = await cacheStore(chunk[0]!.key).readOrClaimMany(
-              chunk.map(({ key, force }) => ({ key, force })),
-            );
-            if (results.length !== chunk.length)
-              throw new Error(
-                `AI response cache returned ${results.length} results for ${chunk.length} keys`,
-              );
-            for (const [index, request] of chunk.entries())
-              request.resolve(results[index]!);
-          })
-          .catch((error: unknown) => {
-            for (const request of chunk) request.reject(error);
-          });
-      }
-    }
+    return this.wave.isPreparing(index)
+      ? this.wave.ask(index, { key, force })
+      : Promise.resolve(cacheStore(key).readOrClaim(key, force));
   }
 }
 
@@ -312,144 +289,200 @@ export async function withAiResponseCache<T>(args: {
   const key = await aiResponseCacheKey(args.keyInput);
   const store = cacheStore(key);
   const start = performance.now();
-  const hit = (avoided: AiAvoidedUsage | null) =>
-    args.onHit?.(Math.max(0, Math.round(performance.now() - start)), avoided);
-  const recovered = await publishUnwritten(store, key, args.validate);
-  if (recovered) {
-    args.batch?.batch.ready(args.batch.index);
-    await hit(recovered.avoided);
-    return recovered.result;
-  }
-  const deadline = Date.now() + WAIT_DEADLINE_MS;
-  let force = !!args.force;
-  while (Date.now() < deadline) {
-    let claim: CacheClaim;
-    try {
-      claim = await (args.batch
-        ? args.batch.batch.readOrClaim(args.batch.index, key, force)
-        : store.readOrClaim(key, force));
-    } catch (error) {
-      log.error("lookup failed", { error });
-      throw deferred(
-        "The AI response cache lookup failed; no uncached model call was placed.",
-        error,
-      );
-    }
-    if (claim.kind === "hit") {
-      let result: T;
-      let avoided: AiAvoidedUsage | null;
-      try {
-        const entry = readEntry(claim.value);
-        avoided = entry.usage;
-        result = args.validate(entry.value);
-      } catch (error) {
-        // SILENT: A forced claim replaces an entry this code rejects.
-        log.warn("entry rejected", { error });
-        force = true;
-        continue;
-      }
-      dropUnwritten(key);
-      await hit(avoided);
-      return result;
-    }
-    if (claim.kind === "busy") {
-      args.onWait?.();
-      // Let the owning question dispatch before awaiting a duplicate in this
-      // wave. A sibling's completion is finite and needs no lease polling.
-      const owned = args.batch?.batch.waitForOwned(key);
-      if (owned) {
-        await owned;
-        force = false;
-        continue;
-      }
-      // A job page republishes its cursor instead of polling another invocation.
-      if (inWorkContext())
-        throw deferred(
-          "Another request is computing this AI answer; no duplicate model call was placed.",
+  /** Name how the answer was served; one served without `compute` is a hit. */
+  const served = (outcome: string, avoided?: AiAvoidedUsage | null) =>
+    Effect.annotateCurrentSpan({ outcome }).pipe(
+      Effect.andThen(
+        call(() =>
+          avoided === undefined
+            ? undefined
+            : args.onHit?.(
+                Math.max(0, Math.round(performance.now() - start)),
+                avoided,
+              ),
+        ),
+      ),
+    );
+
+  /**
+   * The answer under this caller's claim: computed unless one was kept, then
+   * written, with the lease held through both. A claim with no answer is
+   * released. A claim whose answer was not written is left to expire, so
+   * another isolate cannot pay for the same answer while this one can still
+   * write it.
+   */
+  const answerUnder = (token: string) =>
+    leased(
+      15_000,
+      call(() => store.renew(key, token)).pipe(
+        Effect.tapError(({ thrown }) =>
+          Effect.sync(() =>
+            log.error("lease renewal failed", { error: thrown }),
+          ),
+        ),
+      ),
+      Effect.gen(function* () {
+        const answer = yield* call(async () => {
+          const kept = keptAnswer(key, args.validate);
+          const usage: AiAvoidedUsage[] = [];
+          const result = kept
+            ? kept.result
+            : args.validate(
+                jsonSchema.parse(
+                  await args.compute("miss", (recorded) =>
+                    usage.push(recorded),
+                  ),
+                ),
+              );
+          const value = kept
+            ? kept.value
+            : JSON.stringify({
+                [ENTRY_MARKER]: ENTRY_VERSION,
+                value: result,
+                usage: usage.length ? sumUsage(usage) : null,
+              });
+          const bytes = new TextEncoder().encode(value).byteLength;
+          if (bytes > MAX_VALUE_BYTES)
+            throw new Error(
+              `AI answer ${key} is ${bytes} bytes, above the ${MAX_VALUE_BYTES}-byte response cache bound; it was not stored.`,
+            );
+          return { result, value, kept };
+        });
+        yield* call(() => store.publish(key, token, answer.value)).pipe(
+          Effect.retry(
+            Schedule.recurs(PUBLISH_ATTEMPTS - 1).pipe(
+              Schedule.addDelay(({ attempt }) => Effect.succeed(250 * attempt)),
+            ),
+          ),
+          Effect.filterOrFail(
+            (written) => written,
+            () =>
+              new Thrown(
+                new Error(
+                  "The cache claim expired before the answer was written.",
+                ),
+              ),
+          ),
+          Effect.mapError(({ thrown }) => {
+            log.error("publish failed", { error: thrown });
+            keepUnwritten(key, token, answer.value);
+            return new Deferral(
+              "The AI answer was not written to the response cache; a retry in this Worker writes it without another model call.",
+              thrown,
+            );
+          }),
         );
-      force = false;
-      await sleep(250);
-      continue;
+        return answer;
+      }),
+    ).pipe(
+      Effect.tapErrorTag("Thrown", () =>
+        Effect.promise(() => releaseClaim(store, key, token)),
+      ),
+    );
+
+  const answered: Effect.Effect<T, Rejection> = Effect.gen(function* () {
+    const recovered = yield* call(() =>
+      publishUnwritten(store, key, args.validate),
+    );
+    if (recovered) {
+      args.batch?.batch.ready(args.batch.index);
+      yield* served("recovered", recovered.avoided);
+      return recovered.result;
     }
-    const token = claim.token;
-    const finish = args.batch?.batch.own(key, token);
-    try {
-      const stopRenewing = renewEvery(15_000, () =>
-        Promise.resolve(store.renew(key, token)).catch((error: unknown) => {
-          log.error("lease renewal failed", { error });
+    const deadline = Date.now() + WAIT_DEADLINE_MS;
+    let force = !!args.force;
+    while (Date.now() < deadline) {
+      const claim = yield* call(() =>
+        args.batch
+          ? args.batch.batch.readOrClaim(args.batch.index, key, force)
+          : store.readOrClaim(key, force),
+      ).pipe(
+        Effect.mapError(({ thrown }) => {
+          log.error("lookup failed", { error: thrown });
+          return new Deferral(
+            "The AI response cache lookup failed; no uncached model call was placed.",
+            thrown,
+          );
         }),
       );
-      let result: T;
-      let value: string;
-      let kept: ReturnType<typeof keptAnswer<T>>;
-      try {
-        kept = keptAnswer(key, args.validate);
-        if (kept) {
-          ({ result, value } = kept);
-        } else {
-          const usage: AiAvoidedUsage[] = [];
-          result = args.validate(
-            jsonSchema.parse(
-              await args.compute("miss", (recorded) => usage.push(recorded)),
+      if (claim.kind === "hit") {
+        let result: T;
+        let avoided: AiAvoidedUsage | null;
+        try {
+          const entry = readEntry(claim.value);
+          avoided = entry.usage;
+          result = args.validate(entry.value);
+        } catch (error) {
+          // SILENT: A forced claim replaces an entry this code rejects.
+          log.warn("entry rejected", { error });
+          force = true;
+          continue;
+        }
+        dropUnwritten(key);
+        yield* served("hit", avoided);
+        return result;
+      }
+      if (claim.kind === "busy") {
+        args.onWait?.();
+        force = false;
+        // Let the owning question dispatch before awaiting a duplicate in this
+        // wave. A sibling's completion is finite and needs no lease polling.
+        const owned = args.batch?.batch.waitForOwned(key);
+        if (owned) yield* Effect.promise(() => owned);
+        // A job page republishes its cursor instead of polling another invocation.
+        else if (inWorkContext())
+          return yield* Effect.fail(
+            new Deferral(
+              "Another request is computing this AI answer; no duplicate model call was placed.",
             ),
           );
-          value = JSON.stringify({
-            [ENTRY_MARKER]: ENTRY_VERSION,
-            value: result,
-            usage: usage.length ? sumUsage(usage) : null,
-          });
-        }
-        const bytes = new TextEncoder().encode(value).byteLength;
-        if (bytes > MAX_VALUE_BYTES)
-          throw new Error(
-            `AI answer ${key} is ${bytes} bytes, above the ${MAX_VALUE_BYTES}-byte response cache bound; it was not stored.`,
-          );
-      } catch (error) {
-        await stopRenewing();
-        await releaseClaim(store, key, token);
-        throw error;
+        else yield* Effect.sleep(250);
+        continue;
       }
-      try {
-        if (!(await publish(store, key, token, value)))
-          throw new Error(
-            "The cache claim expired before the answer was written.",
-          );
-      } catch (error) {
-        // The claim is left to expire so another isolate cannot pay for the
-        // same answer while this one can still write it.
-        log.error("publish failed", { error });
-        keepUnwritten(key, token, value);
-        throw deferred(
-          "The AI answer was not written to the response cache; a retry in this Worker writes it without another model call.",
-          error,
-        );
-      } finally {
-        await stopRenewing();
-      }
-      dropUnwritten(key);
-      if (kept) await hit(kept.avoided);
-      return result;
-    } finally {
-      finish?.();
+      const finish = args.batch?.batch.own(key, claim.token);
+      return yield* answerUnder(claim.token).pipe(
+        Effect.tap(({ kept }) => {
+          dropUnwritten(key);
+          return kept ? served("kept", kept.avoided) : served("miss");
+        }),
+        Effect.map(({ result }) => result),
+        Effect.ensuring(Effect.sync(() => finish?.())),
+      );
     }
-  }
-  throw deferred(
-    "Another request was still computing this AI answer after 5 minutes; no duplicate model call was placed.",
+    return yield* Effect.fail(
+      new Deferral(
+        "Another request was still computing this AI answer after 5 minutes; no duplicate model call was placed.",
+      ),
+    );
+  });
+  return runEffect(
+    answered.pipe(
+      Effect.withSpan("ai.cache", {
+        attributes: {
+          feature: args.keyInput.feature,
+          model: args.keyInput.model,
+        },
+      }),
+    ),
   );
 }
 
 /**
- * A job republishes its page after `until`; an interactive caller surfaces
- * the error. Either way the raw cause stays on its chain.
+ * A wait whose diagnostic is fixed where its cause is known. A job
+ * republishes its page after `until`; an interactive caller surfaces the
+ * error. Either way the raw cause stays on its chain.
  */
-function deferred(message: string, cause?: UnparsedError): WorkDeferredError {
-  const error = new WorkDeferredError(
-    message,
-    new Date(Date.now() + DEFER_MS),
-    "provider_capacity",
-  );
-  if (cause !== undefined) error.cause = cause;
-  return error;
+class Deferral implements Rejection {
+  readonly _tag = "Deferral";
+  readonly thrown: WorkDeferredError;
+  constructor(message: string, cause?: UnparsedError) {
+    this.thrown = new WorkDeferredError(
+      message,
+      new Date(Date.now() + DEFER_MS),
+      "provider_capacity",
+    );
+    if (cause !== undefined) this.thrown.cause = cause;
+  }
 }
 
 /**
@@ -517,15 +550,6 @@ async function publishUnwritten<T>(
   }
   dropUnwritten(key);
   return { result: kept.result, avoided: kept.avoided };
-}
-
-function publish(store: CacheStore, key: string, token: string, value: string) {
-  return retryWithBackoff(async () => store.publish(key, token, value), {
-    delayFor: (outcome, attempt) =>
-      outcome.ok || attempt >= PUBLISH_ATTEMPTS - 1
-        ? null
-        : 250 * (attempt + 1),
-  });
 }
 
 async function releaseClaim(store: CacheStore, key: string, token: string) {

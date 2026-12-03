@@ -1,6 +1,6 @@
 import { sha256Hex } from "@cubby/shared/sha256";
 
-import { mapConcurrently } from "~/lib/concurrency-limiter";
+import { call, Wave } from "~/server/lib/effect-runtime";
 
 import type { DecisionPort } from "./decision-model";
 
@@ -34,129 +34,96 @@ export function decisionInputFitsContext(
   );
 }
 
-type Entry = {
+type Question = {
   index: number;
   group: string;
   input: ChoiceInput;
   execute(input: DecisionQuestionsInput): Promise<DecisionQuestionsResponse>;
-  resolve(value: BatchedChoiceResponse): void;
-  reject(error: unknown): void;
 };
 
-function combine(entries: Entry[]): DecisionQuestionsInput {
-  if (entries.length === 1) return entries[0]!.input;
+function combine(questions: readonly Question[]): DecisionQuestionsInput {
+  const [first] = questions;
+  if (questions.length === 1) return first!.input;
   return {
-    ...(entries[0]!.input.images?.length
-      ? { images: entries[0]!.input.images }
-      : {}),
+    ...(first!.input.images?.length ? { images: first!.input.images } : {}),
     state:
       "Independent decisions. Each question contains its own evidence. Do not use evidence from other questions.",
     questions: Object.fromEntries(
-      entries.map((entry) => [
-        `q${entry.index}`,
+      questions.map((question) => [
+        `q${question.index}`,
         {
-          ...entry.input.questions.selection,
-          instructions: `${entry.input.questions.selection.instructions}\nEvidence for this question only:\n${entry.input.state}`,
+          ...question.input.questions.selection,
+          instructions: `${question.input.questions.selection.instructions}\nEvidence for this question only:\n${question.input.state}`,
         },
       ]),
     ),
   };
 }
 
+/** One paid request answers a whole chunk. */
+const dispatch = (questions: readonly Question[]) =>
+  call(async (): Promise<BatchedChoiceResponse[]> => {
+    const response = await questions[0]!.execute(combine(questions));
+    const answers = questions.map(
+      (question) =>
+        response.answers[
+          questions.length === 1 ? "selection" : `q${question.index}`
+        ],
+    );
+    if (
+      Object.keys(response.answers).length !== questions.length ||
+      answers.some((answer) => !answer)
+    )
+      throw new Error(
+        "The decision model returned an unexpected question set.",
+      );
+    const share = (tokens: number | undefined) =>
+      tokens === undefined ? undefined : Math.round(tokens / questions.length);
+    const questionUsage = response.usage && {
+      input_tokens: share(response.usage.input_tokens),
+      output_tokens: share(response.usage.output_tokens),
+    };
+    return answers.map((answer, index) => ({
+      answers: { selection: answer! },
+      ...(index === 0 && response.usage ? { usage: response.usage } : {}),
+      ...(questionUsage ? { questionUsage } : {}),
+    }));
+  });
+
 /** A finite caller-owned set, not a timer window or a cross-request queue. */
 export class DecisionRequestBatch {
-  private observed = new Set<number>();
-  private entries: Entry[] = [];
+  private readonly wave: Wave<Question, BatchedChoiceResponse>;
 
-  constructor(
-    private readonly count: number,
-    private readonly concurrency = 4,
-  ) {
+  constructor(count: number, concurrency = 4) {
     if (!Number.isInteger(concurrency) || concurrency < 1)
       throw new Error("Decision request concurrency must be positive");
+    this.wave = new Wave("ai.decision.wave", count, dispatch, {
+      group: (question) => question.group,
+      fits: (chunk, next) =>
+        chunk.length < 64 &&
+        decisionInputFitsContext(combine([...chunk, next])),
+      concurrency,
+    });
   }
 
   ready(index: number) {
-    this.observed.add(index);
-    if (this.observed.size === this.count) this.flush();
+    this.wave.pass(index);
   }
 
   async request(
     index: number,
     group: string,
     input: ChoiceInput,
-    execute: Entry["execute"],
+    execute: Question["execute"],
   ): Promise<BatchedChoiceResponse> {
     const media = input.images?.length
       ? await sha256Hex(JSON.stringify(input.images))
       : null;
-    const key = JSON.stringify([group, media]);
-    return new Promise((resolve, reject) => {
-      this.entries.push({ index, group: key, input, execute, resolve, reject });
-      this.ready(index);
+    return this.wave.ask(index, {
+      index,
+      group: JSON.stringify([group, media]),
+      input,
+      execute,
     });
-  }
-
-  private flush() {
-    const groups = new Map<string, Entry[]>();
-    for (const entry of this.entries.splice(0)) {
-      const group = groups.get(entry.group) ?? [];
-      group.push(entry);
-      groups.set(entry.group, group);
-    }
-    const chunks: Entry[][] = [];
-    for (const group of groups.values()) {
-      let chunk: Entry[] = [];
-      for (const entry of group) {
-        const next = [...chunk, entry];
-        if (
-          chunk.length &&
-          (next.length > 64 || !decisionInputFitsContext(combine(next)))
-        ) {
-          chunks.push(chunk);
-          chunk = [];
-        }
-        chunk.push(entry);
-      }
-      if (chunk.length) chunks.push(chunk);
-    }
-    // `dispatch` settles each chunk's entries itself and never rejects.
-    void mapConcurrently(chunks, this.concurrency, (chunk) =>
-      this.dispatch(chunk),
-    );
-  }
-
-  private async dispatch(entries: Entry[]) {
-    try {
-      const response = await entries[0]!.execute(combine(entries));
-      const answers = entries.map(
-        (entry) =>
-          response.answers[
-            entries.length === 1 ? "selection" : `q${entry.index}`
-          ],
-      );
-      if (
-        Object.keys(response.answers).length !== entries.length ||
-        answers.some((answer) => !answer)
-      )
-        throw new Error(
-          "The decision model returned an unexpected question set.",
-        );
-      const share = (tokens: number | undefined) =>
-        tokens === undefined ? undefined : Math.round(tokens / entries.length);
-      const questionUsage = response.usage && {
-        input_tokens: share(response.usage.input_tokens),
-        output_tokens: share(response.usage.output_tokens),
-      };
-      entries.forEach((entry, index) =>
-        entry.resolve({
-          answers: { selection: answers[index]! },
-          ...(index === 0 && response.usage ? { usage: response.usage } : {}),
-          ...(questionUsage ? { questionUsage } : {}),
-        }),
-      );
-    } catch (error) {
-      entries.forEach((entry) => entry.reject(error));
-    }
   }
 }

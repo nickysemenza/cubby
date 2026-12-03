@@ -1,4 +1,3 @@
-import { runEntityId, type RunId } from "@cubby/schemas/identifiers";
 import type { AiUsageTransport } from "@cubby/schemas/telemetry";
 import { getErrorMessage } from "@cubby/shared";
 import { prepareEmbeddingText } from "@cubby/shared/ai/embedding-input";
@@ -58,7 +57,6 @@ import { nextMailCheck } from "~/lib/household-date";
 import { analysisImageUrl, originalImageUrl } from "~/lib/image-url";
 import {
   chatCompletionOptionsFor,
-  cachedCall,
   piCallTarget,
   type AnthropicEffort,
   type FundedCall,
@@ -67,7 +65,11 @@ import {
 } from "~/server/ai/adapters";
 import { withAiBudget, withPlanBudget } from "~/server/ai/budget";
 import { stopForFunding } from "~/server/ai/funding-wait";
-import type { GatewayCallOptions, GatewayMetadata } from "~/server/ai/gateway";
+import {
+  cachedCall,
+  type GatewayCallOptions,
+  type GatewayMetadata,
+} from "~/server/ai/gateway";
 import { wrapAiGatewayError } from "~/server/ai/gateway-error";
 import {
   MODEL_FOR_TIER,
@@ -79,7 +81,6 @@ import {
 } from "~/server/ai/policy/feature-identity";
 import type {
   AiChatFeature,
-  AiFeature,
   AiStructuredFeature,
 } from "~/server/ai/policy/features";
 import {
@@ -88,86 +89,21 @@ import {
   type ApplicationCacheStatus,
   withAiResponseCache,
 } from "~/server/ai/response-cache";
-import { inlineBudgetUsage, recordAiUsage } from "~/server/ai/usage";
+import {
+  type AiRunContext,
+  askUsage,
+  type FeatureUsageOutcome,
+  recordApplicationCacheHit,
+  recordFeatureUsage,
+  type UsageCallContext,
+} from "~/server/ai/usage";
 import type { Database } from "~/server/db";
 import { inspectImageFile } from "~/server/domains/image/repo/image-integrity";
-import type { ProduceContext } from "~/server/kernel/define";
 import { insideProduce } from "~/server/kernel/produce-ledger";
 import { WorkDeferredError } from "~/server/kernel/work-errors";
+import { call, traced, Wave } from "~/server/lib/effect-runtime";
 
 import { isGatewayAdmissionWait } from "./gateway-egress-client";
-
-/** What one call site supplies about *this* call. */
-export interface AiRunContext<T = unknown> extends Pick<
-  GatewayCallOptions,
-  | "subscriptionRequired"
-  | "subscriptionFallback"
-  | "beforePaidRequest"
-  | "beforePlanRequest"
-> {
-  /**
-   * Where the `AiUsage` row is written. Omit to run without usage accounting
-   * (the eval harness and smoke paths that have no database).
-   */
-  db?: Database;
-  /** The member or agent session this call belongs to; automatic work has none. */
-  runId?: RunId;
-  /** The Run recorded on usage when admission belongs to the producer. */
-  attributedRunId?: RunId;
-  /**
-   * With no Run, a member is waiting on this answer. Anything else without a Run is
-   * automatic work, which stops at its window budget (`isAutomaticAiCall`).
-   */
-  interactive?: boolean;
-  /** Use only the household's budgeted plan and paid routes. */
-  planAndPaidOnly?: boolean;
-  /** The code path placing the call — `suggestCategory`, `select`, … */
-  operation: string;
-  /** Correlates calls emitted while one durable job is executing. */
-  job?: { kind: string; id: string } | null;
-  entity?: { entityKind: string; entityId: string } | null;
-  /** Whether the *caller's* own cache (AiAnalysis) hit, for the usage row. */
-  cacheStatus?: "hit" | "miss" | "none";
-  applicationCacheStatus?: ApplicationCacheStatus;
-  /**
-   * `false` when the caller already holds this call's in-flight claim: a
-   * kernel Ask claims its `inputHash` on the same response cache.
-   */
-  applicationCache?: boolean;
-  /** The caller already owns durable Ask settlement for this inference. */
-  ownAsk?: boolean;
-  /** Admit one funding source for the whole claim. */
-  funding?: GatewayCallOptions["funding"];
-  /** Saved artifact metadata covered by the model Ask envelope. */
-  answerRevision?: z.infer<ReturnType<typeof z.json>>;
-  /**
-   * Skip the gateway's response cache despite an identical request body —
-   * what a "regenerate" action needs, since an unchanged prompt would
-   * otherwise return the very answer the user just rejected.
-   */
-  force?: boolean;
-  /**
-   * Reject a structured output the schema alone can't catch — cross-field
-   * invariants like "every operation id a plan references must be defined
-   * in that same plan" (recipe-flow's `assessRecipeFlowCandidate`). When
-   * this rejects the first answer, {@link runStructuredFeature} spends
-   * exactly one repair call before giving up: it appends a follow-up turn
-   * naming the issues and the rejected answer, then validates the retry the
-   * same way. One attempt, not a loop — the old recipe-flow two-pass repair
-   * had the same bound, for the same reason (cost: a validator that never
-   * settles must not be free to keep re-prompting a paid model forever).
-   */
-  validate?: (output: T) => { ok: true } | { ok: false; issues: string[] };
-  /**
-   * Receives the model that produced the returned answer, which the funding
-   * ladder may choose over the feature's declared model. A cache hit reports
-   * the model that originally answered, so stored provenance survives later
-   * ladder changes.
-   */
-  onAnswered?: (model: SupportedChatModel) => void;
-  /** The retained response supplied to the kernel Answer writer. */
-  onProduced?: (details: { raw: string; tier: string }) => void;
-}
 
 interface Answered<T> {
   value: T;
@@ -178,148 +114,8 @@ const answeredEntry = z.object({
   model: supportedChatModelSchema,
 });
 
-/** The call-site fields a usage row takes from an {@link AiRunContext}. */
-/** An ended admitting Run still owns attribution. Only a live Run owns admission. */
-export function askUsage<T>(
-  ctx: AiRunContext<T>,
-  owner: Pick<ProduceContext, "runId" | "attributedRunId">,
-): AiRunContext<T> {
-  const detached = ctx.runId !== undefined && owner.runId === null;
-  return {
-    ...ctx,
-    runId: owner.runId ? runEntityId.parse(owner.runId) : undefined,
-    attributedRunId: owner.attributedRunId
-      ? runEntityId.parse(owner.attributedRunId)
-      : ctx.attributedRunId,
-    ...(detached && {
-      interactive: false,
-      beforePaidRequest: undefined,
-      beforePlanRequest: undefined,
-    }),
-    applicationCache: false,
-  };
-}
-
-type UsageCallContext = Pick<
-  AiRunContext,
-  | "db"
-  | "runId"
-  | "attributedRunId"
-  | "operation"
-  | "job"
-  | "entity"
-  | "cacheStatus"
-  | "planAndPaidOnly"
-  | "funding"
-  | "ownAsk"
->;
-
-/** What one call did; the rest of the row comes from the feature and context. */
-export interface FeatureUsageOutcome {
-  /** What carried the call; `cache` when an answer replayed without one. */
-  transport: AiUsageTransport;
-  durationMs: number;
-  inputTokens?: number | null;
-  outputTokens?: number | null;
-  cacheReadTokens?: number | null;
-  cacheWriteTokens?: number | null;
-  standardCost?: number | null;
-  costEvidence?: AiCostEvidence | null;
-  chargedCost?: number | null;
-  attempt?: number;
-  status?: "succeeded" | "failed";
-  gatewayLogId?: string | null;
-  gatewayCacheStatus?: GatewayResponseInfo["gatewayCacheStatus"];
-  /** A failed call's provider refusal or error. */
-  failure?: string;
-  /** Overrides the context's caller-cache status for this row. */
-  cacheStatus?: "hit" | "miss" | "none";
-  applicationCacheStatus?: ApplicationCacheStatus;
-  avoidedUsage?: AiAvoidedUsage | null;
-}
-
-/**
- * The usage row for a declared feature's call: chat-tier (from the
- * `AssistantMessage` pi-ai returns), the decision model's raw gateway fetch, embeddings, and
- * an answer replayed from the caller's own cache (`AiAnalysis`). Provider
- * comes from the model declaration. Calls outside a feature declaration (the
- * cookbook forwarder, audit recovery, the import agent) call `recordAiUsage`
- * directly; each call is still recorded by exactly one of them.
- */
 function describeResponseFailure(failure: GatewayResponseFailure): string {
   return `HTTP ${failure.status} ${failure.statusText}: ${failure.body}`;
-}
-
-export async function recordFeatureUsage(
-  spec: Pick<AiFeature, "feature" | "model">,
-  ctx: UsageCallContext,
-  outcome: FeatureUsageOutcome,
-): Promise<void> {
-  if (!ctx.db) return;
-  await recordAiUsage(
-    ctx.db,
-    {
-      provider: providerFor(spec.model),
-      model: spec.model,
-      feature: spec.feature,
-      operation: ctx.operation,
-      runId: ctx.attributedRunId ?? ctx.runId,
-      jobKind: ctx.job?.kind ?? null,
-      jobId: ctx.job?.id ?? null,
-      entity: ctx.entity ?? null,
-      inputTokens: outcome.inputTokens ?? null,
-      outputTokens: outcome.outputTokens ?? null,
-      cacheReadTokens: outcome.cacheReadTokens ?? null,
-      cacheWriteTokens: outcome.cacheWriteTokens ?? null,
-      standardCost: outcome.standardCost ?? null,
-      costEvidence:
-        outcome.costEvidence ??
-        ((ctx.funding === "openai_credit" ||
-          ctx.funding === "subscriber_credit") &&
-        outcome.status === "succeeded"
-          ? {
-              standard: null,
-              charged: null,
-              billingReason: "subscriber_credit",
-            }
-          : null),
-      chargedCost: outcome.chargedCost ?? null,
-      attempt: outcome.attempt,
-      status: outcome.status,
-      gatewayLogId: outcome.gatewayLogId ?? null,
-      gatewayCacheStatus: outcome.gatewayCacheStatus ?? null,
-      failure: outcome.failure ?? null,
-      durationMs: outcome.durationMs,
-      cacheStatus: outcome.cacheStatus ?? ctx.cacheStatus ?? "none",
-      applicationCacheStatus: outcome.applicationCacheStatus,
-      transport: outcome.transport,
-      avoidedUsage: outcome.avoidedUsage ?? null,
-    },
-    ctx.planAndPaidOnly || ctx.ownAsk ? inlineBudgetUsage : undefined,
-  );
-}
-
-/**
- * An application response-cache (`withAiResponseCache`) answer: no upstream
- * call, so transport `cache`, no tokens, zero charged cost and attempts. The
- * standard comparison prices the tokens the cached answer originally
- * consumed; an entry published without them leaves it unknown. A Gateway
- * response-cache hit is different — it still went through the gateway.
- */
-export function recordApplicationCacheHit(
-  spec: Pick<AiFeature, "feature" | "model">,
-  ctx: UsageCallContext,
-  durationMs: number,
-  avoidedUsage: AiAvoidedUsage | null,
-): Promise<void> {
-  return recordFeatureUsage(spec, ctx, {
-    transport: "cache",
-    durationMs,
-    inputTokens: 0,
-    outputTokens: 0,
-    applicationCacheStatus: "hit",
-    avoidedUsage,
-  });
 }
 
 /**
@@ -945,11 +741,24 @@ function messageUsage(
  * call — a generic version of the two-pass repair recipe-flow used to run
  * itself — before throwing. See {@link AiRunContext.validate} for the bound.
  */
-export async function runStructuredFeature<T>(
+export function runStructuredFeature<T>(
   spec: AiStructuredFeature<T>,
   request: AiChatRequest,
   ctx: AiRunContext<T>,
   ports: StructuredRunPorts = productionStructuredRunPorts,
+): Promise<T> {
+  return traced(
+    "ai.structured",
+    { feature: spec.feature, operation: ctx.operation },
+    () => structuredFeature(spec, request, ctx, ports),
+  );
+}
+
+async function structuredFeature<T>(
+  spec: AiStructuredFeature<T>,
+  request: AiChatRequest,
+  ctx: AiRunContext<T>,
+  ports: StructuredRunPorts,
 ): Promise<T> {
   const { captureAiInput, preparingAiInputs } =
     await import("./evaluation-inputs");
@@ -1259,19 +1068,21 @@ export async function runStructuredFeature<T>(
           index === 0 ? callContext : { ...callContext, force: true };
         let result: Answered<T>;
         try {
-          result = await placeCall(
-            issues
-              ? {
-                  systemPrompts: media.sent.systemPrompts,
-                  messages: [
-                    ...media.sent.messages,
-                    buildRepairTurn(issues.list, issues.value),
-                  ],
-                }
-              : media.sent,
-            planStructuredRun(attempt, attemptContext),
-            attemptContext,
-            keep,
+          result = await traced("ai.call", { model: attempt.model, tier }, () =>
+            placeCall(
+              issues
+                ? {
+                    systemPrompts: media.sent.systemPrompts,
+                    messages: [
+                      ...media.sent.messages,
+                      buildRepairTurn(issues.list, issues.value),
+                    ],
+                  }
+                : media.sent,
+              planStructuredRun(attempt, attemptContext),
+              attemptContext,
+              keep,
+            ),
           );
         } catch (error) {
           if (last || !(error instanceof Error) || !unusableAnswers.has(error))
@@ -1322,57 +1133,6 @@ export type EmbeddingObservers = Required<
 /** One provider request's vectors, in input order, and its prompt tokens. */
 type PlacedEmbeddings = { vectors: number[][]; inputTokens: number | null };
 
-/** The claimed misses of one finite text set, embedded by one request. */
-class EmbeddingMisses {
-  private observed = new Set<number>();
-  private pending: {
-    index: number;
-    text: string;
-    resolve(value: { vector: number[]; inputTokens: number | null }): void;
-    reject(error: UnparsedError): void;
-  }[] = [];
-
-  constructor(
-    private readonly count: number,
-    private readonly place: (texts: string[]) => Promise<PlacedEmbeddings>,
-  ) {}
-
-  ready(index: number) {
-    this.observed.add(index);
-    if (this.observed.size === this.count) this.flush();
-  }
-
-  request(index: number, text: string) {
-    return new Promise<{ vector: number[]; inputTokens: number | null }>(
-      (resolve, reject) => {
-        this.pending.push({ index, text, resolve, reject });
-        this.ready(index);
-      },
-    );
-  }
-
-  private flush() {
-    const entries = this.pending
-      .splice(0)
-      .sort((left, right) => left.index - right.index);
-    if (!entries.length) return;
-    void this.place(entries.map((entry) => entry.text)).then(
-      ({ vectors, inputTokens }) => {
-        // Each entry keeps its even share: what a later hit on it avoids.
-        const share =
-          inputTokens === null
-            ? null
-            : Math.round(inputTokens / entries.length);
-        for (const [position, entry] of entries.entries())
-          entry.resolve({ vector: vectors[position]!, inputTokens: share });
-      },
-      (error: UnparsedError) => {
-        for (const entry of entries) entry.reject(error);
-      },
-    );
-  }
-}
-
 /**
  * Embed `texts` through the application cache, one entry per distinct text.
  * The misses share one provider request with one usage row; each hit
@@ -1411,11 +1171,32 @@ export async function runEmbeddingFeature(
       `Embedding dimension mismatch: expected ${args.dimensions} values`,
     );
   const cache = new AiResponseCacheBatch(texts.length);
-  const misses = new EmbeddingMisses(texts.length, async (batch) => {
-    const placed = await placeEmbeddings(spec, args, ctx, usageCtx, batch);
-    for (const placedVector of placed.vectors) vector.parse(placedVector);
-    return placed;
-  });
+  // The claimed misses share one request, in text order. Each keeps its even
+  // share of the tokens: what a later hit on it avoids.
+  const misses = new Wave<
+    { index: number },
+    { vector: number[]; inputTokens: number | null }
+  >("ai.embedding.wave", texts.length, (asked) =>
+    call(async () => {
+      const ordered = [...asked].sort(
+        (left, right) => left.index - right.index,
+      );
+      const { vectors, inputTokens } = await placeEmbeddings(
+        spec,
+        args,
+        ctx,
+        usageCtx,
+        ordered.map(({ index }) => texts[index]!),
+      );
+      for (const placedVector of vectors) vector.parse(placedVector);
+      const share =
+        inputTokens === null ? null : Math.round(inputTokens / asked.length);
+      return asked.map((miss) => ({
+        vector: vectors[ordered.indexOf(miss)]!,
+        inputTokens: share,
+      }));
+    }),
+  );
   // Settle every text before throwing: a sibling miss's paid vectors must be
   // stored before a Job defers on a busy key and its Worker ends.
   const settled = await Promise.allSettled(
@@ -1431,9 +1212,9 @@ export async function runEmbeddingFeature(
           embedding: { text, dimensions: args.dimensions },
         },
         validate: (value) => vector.parse(value),
-        onWait: () => misses.ready(index),
+        onWait: () => misses.pass(index),
         onHit: async (durationMs, avoided) => {
-          misses.ready(index);
+          misses.pass(index);
           if (usageCtx)
             await recordApplicationCacheHit(
               spec,
@@ -1443,13 +1224,13 @@ export async function runEmbeddingFeature(
             );
         },
         compute: async (_status, recordUsage) => {
-          const miss = await misses.request(index, text);
+          const miss = await misses.ask(index, { index });
           recordUsage({ inputTokens: miss.inputTokens, outputTokens: null });
           return miss.vector;
         },
       }).finally(() => {
         cache.ready(index);
-        misses.ready(index);
+        misses.pass(index);
       }),
     ),
   );

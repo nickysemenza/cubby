@@ -20,7 +20,7 @@ import type {
 } from "~/contracts/upc.contract";
 import { env } from "~/env";
 import { aiCallOwner } from "~/server/ai/policy/call-owner";
-import type { AiRunContext } from "~/server/ai/run-feature";
+import type { AiRunContext } from "~/server/ai/usage";
 import type { DecideOfferComparability } from "~/server/clients/upc/price";
 import type { ExternalLookupResult } from "~/server/clients/upc/types";
 import { lookupUPCitemdb } from "~/server/clients/upc/upcitemdb";

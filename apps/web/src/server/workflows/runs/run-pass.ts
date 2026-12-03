@@ -16,7 +16,6 @@ import {
   mailboxDiscoveryProgress,
 } from "@cubby/schemas/mailbox-research";
 import { RUN_ASK_OUTCOME_WAIT, RUN_KINDS } from "@cubby/schemas/run-fields";
-import { renewEvery } from "@cubby/shared/retry";
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -59,6 +58,7 @@ import { kernelSliceExpired } from "~/server/kernel/context";
 import { classifyWorkFailure, type WorkFailure } from "~/server/kernel/failure";
 import { PASS_TRANSIENT_FAILURES_PER_ATTEMPT } from "~/server/kernel/pass-timing";
 import { WorkSupersededError } from "~/server/kernel/work-errors";
+import { call, leased, runEffect } from "~/server/lib/effect-runtime";
 
 import { runCoordinatorPage } from "./coordinator-page";
 import { withWorkflowExecution } from "./execution";
@@ -429,7 +429,6 @@ export const runExecutePass = definePass({
     }
     const cursor = runPassCursor.parse(raw);
     const runId = runEntityId.parse(cursor.runId);
-    const stopRenewing = renewEvery(30_000, () => claim.renew());
     const handoff = (result: PassResult) => {
       if (
         cursor.purpose === "mail_discovery" &&
@@ -459,89 +458,98 @@ export const runExecutePass = definePass({
       return result;
     };
     const started = performance.now();
-    try {
-      const withExecution = <T>(work: () => Promise<T>) =>
-        withWorkflowExecution(
-          {
-            runId,
-            attempt: cursor.generation,
-            database: db,
-            recovered: true,
-            claim: passFence(claim),
-            live: passLive(runId, claim.token),
-          },
-          work,
-        );
-      const result = await withExecution(() =>
-        advance(db, claim, cursor).catch(
-          async (error: unknown): Promise<PassResult> => {
-            const deferred =
-              cursor.purpose === "mail_discovery"
-                ? mailDiscoveryBackpressure(error)
-                : undefined;
-            if (!(deferred instanceof MailDiscoveryBackpressureError))
-              throw error;
-            const yielded = await releaseRoutineMailDiscovery(
-              db,
-              { runId, attempt: cursor.generation },
-              deferred,
-              cursor.broadMail,
-            ).catch(() => {
-              // SILENT: if the release transaction cannot commit, retry in place.
-              return null;
+    return runEffect(
+      leased(
+        30_000,
+        call(() => claim.renew()),
+        call(async (): Promise<PassResult> => {
+          try {
+            const withExecution = <T>(work: () => Promise<T>) =>
+              withWorkflowExecution(
+                {
+                  runId,
+                  attempt: cursor.generation,
+                  database: db,
+                  recovered: true,
+                  claim: passFence(claim),
+                  live: passLive(runId, claim.token),
+                },
+                work,
+              );
+            const result = await withExecution(() =>
+              advance(db, claim, cursor).catch(
+                async (error: unknown): Promise<PassResult> => {
+                  const deferred =
+                    cursor.purpose === "mail_discovery"
+                      ? mailDiscoveryBackpressure(error)
+                      : undefined;
+                  if (!(deferred instanceof MailDiscoveryBackpressureError))
+                    throw error;
+                  const yielded = await releaseRoutineMailDiscovery(
+                    db,
+                    { runId, attempt: cursor.generation },
+                    deferred,
+                    cursor.broadMail,
+                  ).catch(() => {
+                    // SILENT: if the release transaction cannot commit, retry in place.
+                    return null;
+                  });
+                  if (yielded === "failed") return { cursor, done: true };
+                  if (cursor.broadMail && deferred.connectionLost)
+                    return {
+                      cursor,
+                      done: false,
+                      availableAt: yielded ?? deferred.until,
+                    };
+                  return yielded && deferred.connectionLost
+                    ? { cursor, done: false, availableAt: yielded }
+                    : waitResult(
+                        cursor,
+                        yielded ?? deferred.until,
+                        "provider_capacity",
+                      );
+                },
+              ),
+            ).catch((error: unknown) => {
+              const ask = findErrorCause(
+                error,
+                (cause): cause is AskUnknownError =>
+                  cause instanceof AskUnknownError,
+              );
+              if (!ask) throw error;
+              return waitForAskOutcome(runId, cursor, ask);
             });
-            if (yielded === "failed") return { cursor, done: true };
-            if (cursor.broadMail && deferred.connectionLost)
+            const publish = result.publish;
+            if (publish)
+              result.publish = (tx) => withExecution(() => publish(tx));
+            handoff(result);
+            if (!result.waitCause && result.availableAt === undefined) {
               return {
-                cursor,
-                done: false,
-                availableAt: yielded ?? deferred.until,
+                ...result,
+                durationSample: {
+                  ms: Math.max(1, performance.now() - started),
+                  at: new Date().toISOString(),
+                },
               };
-            return yielded && deferred.connectionLost
-              ? { cursor, done: false, availableAt: yielded }
-              : waitResult(
-                  cursor,
-                  yielded ?? deferred.until,
-                  "provider_capacity",
-                );
-          },
-        ),
-      ).catch((error: unknown) => {
-        const ask = findErrorCause(
-          error,
-          (cause): cause is AskUnknownError => cause instanceof AskUnknownError,
-        );
-        if (!ask) throw error;
-        return waitForAskOutcome(runId, cursor, ask);
-      });
-      const publish = result.publish;
-      if (publish) result.publish = (tx) => withExecution(() => publish(tx));
-      handoff(result);
-      if (!result.waitCause && result.availableAt === undefined) {
-        return {
-          ...result,
-          durationSample: {
-            ms: Math.max(1, performance.now() - started),
-            at: new Date().toISOString(),
-          },
-        };
-      }
-      return result;
-    } catch (error) {
-      const wait = await asWait(db, claim, runId, error, cursor);
-      if (wait) return handoff(wait);
-      const failure = classifyWorkFailure(
-        mailDiscoveryBackpressure(error) ?? error,
-      );
-      if (failure.kind === "paused") return handoff({ cursor, done: true });
-      if (failure.kind === "deferred" && failure.probe) throw error;
-      if (failure.kind === "deferred")
-        return handoff(waitResult(cursor, failure.until, failure.reason));
-      await reconcileIfLastAttempt(db, runId, failure.kind);
-      throw error;
-    } finally {
-      await stopRenewing();
-    }
+            }
+            return result;
+          } catch (error) {
+            const wait = await asWait(db, claim, runId, error, cursor);
+            if (wait) return handoff(wait);
+            const failure = classifyWorkFailure(
+              mailDiscoveryBackpressure(error) ?? error,
+            );
+            if (failure.kind === "paused")
+              return handoff({ cursor, done: true });
+            if (failure.kind === "deferred" && failure.probe) throw error;
+            if (failure.kind === "deferred")
+              return handoff(waitResult(cursor, failure.until, failure.reason));
+            await reconcileIfLastAttempt(db, runId, failure.kind);
+            throw error;
+          }
+        }),
+      ),
+    );
   },
 });
 

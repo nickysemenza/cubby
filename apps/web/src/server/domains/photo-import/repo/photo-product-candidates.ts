@@ -21,7 +21,7 @@ import { importExtractionOutcome } from "@cubby/schemas/purchase-import";
 import { and, count, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
 
 import { aiCallOwner } from "~/server/ai/policy/call-owner";
-import type { AiRunContext } from "~/server/ai/run-feature";
+import type { AiRunContext } from "~/server/ai/usage";
 import type { Database } from "~/server/db";
 import { expenseCostDollarsSql } from "~/server/db/computed/expense-aggregate-sql";
 import {

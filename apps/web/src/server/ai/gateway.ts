@@ -93,6 +93,31 @@ export interface GatewayCallOptions
   onTransport?: (transport: GatewayTransport) => void;
 }
 
+/**
+ * The one cache lifetime deterministic structured calls get: the gateway's
+ * own maximum (there is no shorter "safe default" worth choosing, and no
+ * purge API to shorten a mistake). The cache key is the exact request body,
+ * so a prompt or model change already mints a new key on its own — there's
+ * nothing a shorter TTL would protect against that the key doesn't already.
+ */
+export const AI_CACHE_TTL_SECONDS = GATEWAY_MAX_CACHE_TTL_SECONDS;
+
+/**
+ * `{metadata, cacheTtlSeconds: AI_CACHE_TTL_SECONDS}` for a deterministic
+ * structured call, or `{metadata, skipCache: true}` when `force` — the
+ * escape hatch for a caller that needs a fresh answer (e.g. a "regenerate"
+ * action) despite an identical request body.
+ */
+export function cachedCall(args: {
+  metadata: GatewayMetadata;
+  force?: boolean;
+}): GatewayCallOptions {
+  const { metadata, force } = args;
+  return force
+    ? { metadata, skipCache: true }
+    : { metadata, cacheTtlSeconds: AI_CACHE_TTL_SECONDS };
+}
+
 export type GatewayTransport = Extract<AiUsageTransport, "gateway" | "chatgpt">;
 
 function validatedCacheTtlSeconds(ttl: number | undefined): number | undefined {

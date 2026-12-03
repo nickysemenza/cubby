@@ -215,17 +215,20 @@ and retain their behavior checks; passing the helper's own tests proves only tha
   receive native errors.
 - Retries and waiting: `sleep`, `retryWithBackoff`, `pollUntil`
   (`@cubby/shared/retry`). `retryAfterMs` parses every received `Retry-After`;
-  callers keep their own default and bounds. Every lease heartbeat uses
-  `renewEvery`: renewals never overlap, a tick that lands during a renewal runs
-  once it settles, and stopping awaits the one in flight; never a hand-rolled
-  `setInterval`. Lazily loaded AI transport
-  (`decision-model.ts`, `gateway-forward.ts`) runs deadlines on Effect, and
-  the Run detail's agent stream (`features/run/agent-observation.ts`)
-  reconnects on an Effect retry over `reconnectDelay`. Effect stays out of the
-  entry chunk and every other route's chunk.
+  callers keep their own default and bounds.
   Provider failures retain HTTP status, full upstream response bodies, and
   original causes after bounded retries. UPC partial failures preserve successful
   lookups while carrying the failed provider diagnostic through the batch error.
+- Effect: `server/lib/effect-runtime.ts` owns finite waves, lease heartbeats
+  and AI spans. `runEffect` rejects with the failure's own `thrown` value;
+  `call` wraps promise code; `traced` and `Effect.withSpan` open Cloudflare
+  spans. Every lease heartbeat is `leased`, never a hand-rolled `setInterval`:
+  renewals keep the start's tick grid and never overlap, leaving awaits the
+  one in flight, and the work is never interrupted. A claim's owner
+  aborts its own signal with `ClaimLapsedError`. `Wave` closes a finite set of
+  participants and places one call per chunk; a failing chunk fails alone. Add
+  no other batcher or heartbeat. Effect stays out of every first-request
+  closure (`check-server-closure`).
 - Bounded concurrency (server and browser): `mapConcurrently` is fail-fast (no
   item starts after a failure; started items settle before it is thrown) and
   `settleConcurrently` runs every item into positional `@cubby/schemas/batch`

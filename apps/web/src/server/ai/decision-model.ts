@@ -21,8 +21,12 @@ import { retryAfterMs } from "@cubby/shared/retry";
 import { Effect } from "effect";
 import { z } from "zod";
 
-import { cachedCall } from "~/server/ai/adapters";
-import { type GatewayMetadata, gatewayFetch } from "~/server/ai/gateway";
+import type { UnparsedError } from "~/lib/error-utils";
+import {
+  cachedCall,
+  type GatewayMetadata,
+  gatewayFetch,
+} from "~/server/ai/gateway";
 import { wrapAiGatewayError } from "~/server/ai/gateway-error";
 import {
   buildChoiceInput,
@@ -43,8 +47,15 @@ import {
   recordApplicationCacheHit,
   askUsage,
   recordFeatureUsage,
-} from "~/server/ai/run-feature";
+} from "~/server/ai/usage";
 import { insideProduce } from "~/server/kernel/produce-ledger";
+import {
+  call,
+  runEffect,
+  Thrown,
+  traced,
+  Wave,
+} from "~/server/lib/effect-runtime";
 
 import { aiWorkDeferral, withCooperativeAiWork } from "./cooperative-work";
 import {
@@ -234,34 +245,57 @@ async function sendDecisionRequest(
     },
   });
 
-  let parsed: DecisionQuestionsResponse | undefined;
   let attempt = 0;
-  let admissionWait = false;
-  try {
-    parsed = await Effect.gen(function* () {
+  /** One usage row per request, unless admission made it wait before any send. */
+  const recordUsage = (parsed?: DecisionQuestionsResponse, waited = false) =>
+    call(async () => {
+      if (!waited || gateway)
+        await recordFeatureUsage(feature, ctx, {
+          transport,
+          inputTokens: parsed?.usage?.input_tokens ?? null,
+          outputTokens: parsed?.usage?.output_tokens ?? null,
+          durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
+          applicationCacheStatus,
+          attempt,
+          status: parsed ? "succeeded" : "failed",
+          gatewayLogId: gateway?.gatewayLogId,
+          gatewayCacheStatus: gateway?.gatewayCacheStatus,
+        });
+    }).pipe(Effect.andThen(Effect.annotateCurrentSpan({ attempt, transport })));
+  const refused = (error: UnparsedError) => Effect.fail(new Thrown(error));
+  return runEffect(
+    Effect.gen(function* () {
       for (;;) {
         attempt += 1;
-        const { response, body } = yield* Effect.promise(async (signal) => {
-          const response = await fetch(
-            `${gatewayBaseURL("workers-ai")}/run/${feature.model}`,
-            {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: requestBody,
-              signal,
-            },
-          );
-          return { response, body: await response.text().catch(() => "") };
+        const { response, body } = yield* Effect.tryPromise({
+          try: async (signal) => {
+            const response = await fetch(
+              `${gatewayBaseURL("workers-ai")}/run/${feature.model}`,
+              {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: requestBody,
+                signal,
+              },
+            );
+            return { response, body: await response.text().catch(() => "") };
+          },
+          catch: (error) => new Thrown(error),
         });
-        if (response.ok) return parseDecisionResponse(body, questionKeys);
+        if (response.ok)
+          return yield* call(() => parseDecisionResponse(body, questionKeys));
         const stopped = gatewayProviderStop(response.status, body);
-        if (stopped) throw stopped;
+        if (stopped) return yield* refused(stopped);
         const elapsedMs = performance.now() - startedAt;
         const delayMs = retryDelay(response, attempt, elapsedMs);
         if (delayMs === null)
-          throw Object.assign(
-            new Error(`Decision request failed (${response.status}): ${body}`),
-            { status: response.status },
+          return yield* refused(
+            Object.assign(
+              new Error(
+                `Decision request failed (${response.status}): ${body}`,
+              ),
+              { status: response.status },
+            ),
           );
         yield* Effect.sleep(delayMs);
       }
@@ -269,41 +303,37 @@ async function sendDecisionRequest(
       Effect.timeoutOrElse({
         duration: DECISION_DEADLINE_MS,
         orElse: () =>
-          Effect.fail(
+          refused(
             new Error("Decision request exceeded its 30-second deadline."),
           ),
       }),
-      Effect.runPromise,
-    );
-    return parsed;
-  } catch (error) {
-    admissionWait =
-      isGatewayAdmissionWait(error) || aiWorkDeferral(error) !== null;
-    throw wrapAiGatewayError(error, {
-      model: feature.model,
-      provider: providerFor(feature.model),
-      route:
-        providerFor(feature.model) === "typesafe"
-          ? "typesafe-byok"
-          : "workers-ai",
-      feature: feature.feature,
-      operation: ctx.operation,
-      gatewayLogId: gateway?.gatewayLogId,
-    });
-  } finally {
-    if (!admissionWait || gateway)
-      await recordFeatureUsage(feature, ctx, {
-        transport,
-        inputTokens: parsed?.usage?.input_tokens ?? null,
-        outputTokens: parsed?.usage?.output_tokens ?? null,
-        durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
-        applicationCacheStatus,
-        attempt,
-        status: parsed ? "succeeded" : "failed",
-        gatewayLogId: gateway?.gatewayLogId,
-        gatewayCacheStatus: gateway?.gatewayCacheStatus,
-      });
-  }
+      Effect.catch(({ thrown }) => {
+        const failure = wrapAiGatewayError(thrown, {
+          model: feature.model,
+          provider: providerFor(feature.model),
+          route:
+            providerFor(feature.model) === "typesafe"
+              ? "typesafe-byok"
+              : "workers-ai",
+          feature: feature.feature,
+          operation: ctx.operation,
+          gatewayLogId: gateway?.gatewayLogId,
+        });
+        return recordUsage(
+          undefined,
+          isGatewayAdmissionWait(thrown) || aiWorkDeferral(thrown) !== null,
+        ).pipe(Effect.andThen(refused(failure)));
+      }),
+      Effect.tap((parsed) => recordUsage(parsed)),
+      Effect.withSpan("ai.decision.request", {
+        attributes: {
+          feature: feature.feature,
+          model: feature.model,
+          questions: questionKeys.length,
+        },
+      }),
+    ),
+  );
 }
 
 /**
@@ -383,26 +413,30 @@ export function settleDecisionWorkItems<T, V>(
   // Nested pair evaluations must join the owning page's wave; opening another
   // batch here dispatches one request per source despite shared usage groups.
   if (decisionWork.getStore()) return Promise.allSettled(items.map(work));
-  return settleDecisionWork<
-    T,
-    {
-      args: DecisionChoiceArgs;
-      run: ReturnType<typeof AsyncLocalStorage.snapshot>;
-    },
-    DecisionChoiceResult,
-    V
-  >(
-    items,
-    (item, ask) =>
-      decisionWork.run(
-        (args) => ask({ args, run: AsyncLocalStorage.snapshot() }),
-        () => work(item),
-      ),
-    (questions) =>
-      settleDecisionChoices(questions, (question) => question.args, {
-        runInContext: (question, execute) => question.run(execute),
-      }),
-    concurrency,
+  // A question runs in the context it was asked in, so the span opens before
+  // any item runs: that context carries it, and the waves nest under it.
+  return traced("ai.decisions", { items: items.length }, () =>
+    settleDecisionWork<
+      T,
+      {
+        args: DecisionChoiceArgs;
+        run: ReturnType<typeof AsyncLocalStorage.snapshot>;
+      },
+      DecisionChoiceResult,
+      V
+    >(
+      items,
+      (item, ask) =>
+        decisionWork.run(
+          (args) => ask({ args, run: AsyncLocalStorage.snapshot() }),
+          () => work(item),
+        ),
+      (questions) =>
+        settleDecisionChoices(questions, (question) => question.args, {
+          runInContext: (question, execute) => question.run(execute),
+        }),
+      concurrency,
+    ),
   );
 }
 
@@ -416,37 +450,28 @@ export async function settleDecisionBranches<A, B>(
   second: () => Promise<B>,
 ): Promise<[A, B]> {
   const ask = preparingAiInputs() ? undefined : decisionWork.getStore();
-  let open = 2;
-  const held: {
-    args: DecisionChoiceArgs;
-    settle(result: Promise<DecisionChoiceResult>): void;
-  }[] = [];
-  const release = () => {
-    if (open || !ask) return;
-    for (const question of held.splice(0)) question.settle(ask(question.args));
-  };
-  const branch = <V>(run: () => Promise<V>) => {
-    if (!ask) return run();
-    let arrived = false;
-    const arrive = () => {
-      if (arrived) return;
-      arrived = true;
-      open--;
-      release();
-    };
-    return decisionWork.run(
-      (args) => {
-        const result = new Promise<DecisionChoiceResult>((resolve) => {
-          held.push({ args, settle: resolve });
-        });
-        arrive();
-        release();
-        return result;
-      },
-      () => run().finally(arrive),
+  // Each held question joins the owning wave on its own, so one refused
+  // question fails alone.
+  const wave =
+    ask &&
+    new Wave<{ args: DecisionChoiceArgs }, DecisionChoiceResult>(
+      "ai.decision.branches",
+      2,
+      ([question]) =>
+        call(() => ask(question!.args)).pipe(Effect.map((result) => [result])),
+      { fits: () => false },
     );
-  };
-  const [a, b] = await Promise.allSettled([branch(first), branch(second)]);
+  const branch = <V>(index: number, run: () => Promise<V>) =>
+    wave
+      ? decisionWork.run(
+          (args) => wave.ask(index, { args }),
+          () => run().finally(() => wave.pass(index)),
+        )
+      : run();
+  const [a, b] = await Promise.allSettled([
+    branch(0, first),
+    branch(1, second),
+  ]);
   if (a.status === "rejected") throw a.reason;
   if (b.status === "rejected") throw b.reason;
   return [a.value, b.value];
@@ -457,7 +482,9 @@ export async function runDecisionChoices(
 ): Promise<DecisionChoiceResult[]> {
   if (decisionWork.getStore() && !preparingAiInputs())
     return Promise.all(args.map(runDecisionChoice));
-  const settled = await settleDecisionChoices(args, (question) => question);
+  const settled = await traced("ai.decisions", { questions: args.length }, () =>
+    settleDecisionChoices(args, (question) => question),
+  );
   const failure = settled.find((result) => result.status === "rejected");
   if (failure) throw failure.reason;
   return settled.flatMap((result) =>
