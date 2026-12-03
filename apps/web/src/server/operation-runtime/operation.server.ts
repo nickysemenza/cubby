@@ -28,6 +28,7 @@ import {
   memberWriteCookie,
 } from "~/server/db/freshness/member-marker";
 import { runAfterCommit } from "~/server/db/helpers/core";
+import { withOperationReadBudget } from "~/server/db/interactive-read-budget";
 import { inputReadPolicy } from "~/server/db/read-policy";
 import {
   calendarFeedOrigin,
@@ -52,7 +53,6 @@ import {
 import { appleClientUpdateError } from "~/server/http/apple-client-gate";
 import type {
   Channel,
-  DeadlineBudget,
   DeadlineClass,
   Principal,
 } from "~/server/http/authenticate";
@@ -364,24 +364,30 @@ export const deadlineExceededError = (name: string, budgetMs: number) =>
 /**
  * Race `work` against the principal's budget. On expiry the work's signal
  * aborts and `expired` answers instead; only work that reads the signal stops
- * (AI and upstream fetches), and Postgres work runs on until it finishes or
- * the request ends. A null budget runs `work` unbounded.
+ * (AI and upstream fetches). Interactive query statements get a separate
+ * PostgreSQL timeout. A null transport budget skips the wall-clock race.
  *
  * Work that holds a transaction open must sit inside one budget, never race
  * one from within the transaction: answering early from inside it would roll
  * back under work still using the connection.
  */
 export async function withinBudget<T>(
-  budget: DeadlineBudget | null,
+  principal: Pick<Principal, "channel" | "budget">,
   deadlineClass: DeadlineClass,
   signal: AbortSignal,
   work: (signal: AbortSignal) => Promise<T>,
   expired: (budgetMs: number) => Promise<T>,
 ): Promise<T> {
-  if (!budget) return work(signal);
-  const budgetMs = budget.ms[deadlineClass];
+  const budgetMs = principal.budget?.ms[deadlineClass];
+  const run = (operationSignal: AbortSignal) =>
+    withOperationReadBudget(
+      principal.channel !== "system" && deadlineClass !== "write",
+      budgetMs,
+      () => work(operationSignal),
+    );
+  if (budgetMs === undefined) return run(signal);
   const deadline = new AbortController();
-  const pending = work(AbortSignal.any([signal, deadline.signal]));
+  const pending = run(AbortSignal.any([signal, deadline.signal]));
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<typeof EXPIRED>((resolve) => {
     timer = setTimeout(() => resolve(EXPIRED), budgetMs);
@@ -419,7 +425,7 @@ export function withinCompositeBudget<T>(options: {
 }): Promise<T> {
   const unbudgeted: Principal = { ...options.principal, budget: null };
   return withinBudget(
-    options.principal.budget,
+    options.principal,
     deadlineClassOf(options.kind, options.modelBacked),
     options.signal,
     (signal) => options.work(unbudgeted, signal),
@@ -835,7 +841,7 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
 
     return await withErrorReporting(async () => {
       const observed = await withinBudget(
-        principal.budget,
+        principal,
         deadlineClassOf(options.type, options.request.modelBacked),
         options.request.signal,
         (signal) =>

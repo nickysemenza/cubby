@@ -2,6 +2,7 @@ import { createLogger } from "@cubby/worker-tracing";
 import pg from "pg";
 
 import { databaseStatementForTrace } from "~/server/db/db-query-telemetry";
+import { interactiveStatementTimeoutMs } from "~/server/db/interactive-read-budget";
 import {
   acquireWithinReadBudget,
   remainingWorkReadMs,
@@ -350,50 +351,99 @@ const serializeQueries = (
   return queryBridge(implementation);
 };
 
-interface AcquiredPgQueryClient {
-  query(...args: PromiseQueryArguments): Promise<QueryResponse>;
-  release(error?: Error): void;
-}
+const currentStatementTimeout = `(extract(epoch FROM current_setting('statement_timeout')::interval) * 1000)::int`;
 
-const createPoolQueryAdapter =
-  (
-    rawQuery: PgQueryImplementation,
-    acquire: (inTransaction: boolean) => Promise<AcquiredPgQueryClient>,
-  ): PgQueryImplementation =>
-  (...args) => {
-    if (isCallbackQuery(args)) return rawQuery(...args);
-    if (isStreamQuery(args)) return rawQuery(...args);
-    spendWorkStatement();
-    return acquire(false).then(async (client) => {
-      let discardConnection: Error | undefined;
+/** Use the origin's existing limit when an operation owner set a shorter one. */
+const limitStatement = (ms: number) =>
+  `SELECT set_config('statement_timeout', least(
+    nullif(${currentStatementTimeout}, 0),
+    ${ms}
+  )::text, true)`;
+
+/**
+ * Run after the per-client queue drains. BEGIN/COMMIT belong to the caller
+ * when it opened a transaction; an autonomous statement owns its own lease.
+ */
+const budgetClientQuery = (
+  client: pg.PoolClient,
+  query: QueryBridge,
+  originStatementTimeoutMs: number,
+) => {
+  let appliedMs: number | undefined;
+  const implementation: PgQueryImplementation = (...args) => {
+    if (isCallbackQuery(args)) return query(...args);
+    if (isStreamQuery(args)) return query(...args);
+    const statement = observableStatement(args[0]) ?? "";
+    const interactive = interactiveStatementTimeoutMs();
+    const remaining = hasWorkStatementBudget()
+      ? remainingWorkReadMs()
+      : undefined;
+    const bounded = remaining !== undefined || interactive !== undefined;
+    if (/^\s*(?:begin|start transaction)\b/iu.test(statement)) {
+      // A query called from an existing write transaction keeps its owner's limits.
+      appliedMs = bounded ? Infinity : undefined;
+      return query(...args);
+    }
+    if (!bounded) return query(...args);
+    const status = client.getTransactionStatus();
+    if (
+      status === "E" ||
+      /^\s*(?:commit|rollback|savepoint|release|end|set transaction)\b/iu.test(
+        statement,
+      )
+    ) {
+      // Rolling back a savepoint can also roll back the setting.
+      if (appliedMs !== undefined) appliedMs = Infinity;
+      return query(...args);
+    }
+    if (remaining !== undefined && remaining < 1)
+      throw new WorkReadSliceExpired();
+    const work =
+      remaining === undefined ? undefined : workStatementTimeoutMs(remaining);
+    const timeoutMs = Math.min(work ?? Infinity, interactive ?? Infinity);
+    if (status === "T") {
+      // The transaction owns its setting through COMMIT, including savepoints.
+      // A timed MCP read can have less time left after earlier statements.
+      if (appliedMs === undefined || appliedMs <= timeoutMs)
+        return query(...args);
+      return query(limitStatement(timeoutMs)).then(() => {
+        appliedMs = timeoutMs;
+        return query(...args);
+      });
+    }
+    appliedMs = undefined;
+    // An origin login with a sufficient default lets Hyperdrive serve the
+    // statement from cache without sending a timeout probe to PostgreSQL.
+    if (
+      work === undefined &&
+      originStatementTimeoutMs > 0 &&
+      originStatementTimeoutMs <= timeoutMs
+    )
+      return query(...args);
+    return (async () => {
       try {
-        const remaining = hasWorkStatementBudget()
-          ? remainingWorkReadMs()
-          : undefined;
-        if (remaining === undefined) return await client.query(...args);
-        if (remaining < 1) throw new WorkReadSliceExpired();
-        // Keep binds on the read and keep SET LOCAL on its own origin lease.
+        // Work reads require a read-only transaction. Other query handlers
+        // can legitimately record usage or populate a cache.
+        await query(
+          `${work === undefined ? "BEGIN" : "BEGIN READ ONLY"}; ${limitStatement(timeoutMs)}`,
+        );
+        const response = await query(...args);
+        await query("COMMIT");
+        return response;
+      } catch (error) {
         try {
-          await client.query(
-            `BEGIN READ ONLY; SET LOCAL statement_timeout = ${workStatementTimeoutMs(remaining)}`,
-          );
-          const response = await client.query(...args);
-          await client.query("COMMIT");
-          return response;
-        } catch (error) {
-          try {
-            await client.query("ROLLBACK");
-          } catch {
-            // SILENT: discard the unusable lease and return the original statement error.
-            discardConnection = new Error("Work read rollback failed");
-          }
-          throw error;
+          await query("ROLLBACK");
+        } catch {
+          // SILENT: discard the unusable lease and return the original error.
+          const release = client.release;
+          client.release = () => release(true);
         }
-      } finally {
-        client.release(discardConnection);
+        throw error;
       }
-    });
+    })();
   };
+  return queryBridge(implementation);
+};
 
 const createPoolConnectAdapter =
   (
@@ -413,22 +463,31 @@ const poolAcquirers = new WeakMap<
   (inTransaction: boolean) => Promise<pg.PoolClient>
 >();
 
-const traceClient = <T extends pg.ClientBase>(
+const traceClient = <T extends pg.PoolClient>(
   client: T,
   role: RequestDbRole,
+  originStatementTimeoutMs: number,
 ): T => {
   if (tracedClients.has(client)) return client;
   const rawQuery = queryBridge(client.query.bind(client));
   // Serialize outside the span so it times execution, not the wait.
   client.query = serializeQueries(
-    traceQuery(rawQuery, () => transactionState.get(client) ?? false, role),
+    budgetClientQuery(
+      client,
+      traceQuery(rawQuery, () => transactionState.get(client) ?? false, role),
+      originStatementTimeoutMs,
+    ),
     role,
   );
   tracedClients.add(client);
   return client;
 };
 
-export const tracePool = (pool: pg.Pool, role: RequestDbRole): pg.Pool => {
+export const tracePool = (
+  pool: pg.Pool,
+  role: RequestDbRole,
+  originStatementTimeoutMs = 0,
+): pg.Pool => {
   const rawQuery = queryBridge(pool.query.bind(pool));
   const rawConnect = connectBridge(pool.connect.bind(pool));
 
@@ -481,7 +540,7 @@ export const tracePool = (pool: pg.Pool, role: RequestDbRole): pg.Pool => {
           log.warn(`transaction=${inTransaction} duration_ms=${durationMs}`);
         }
         transactionState.set(client, inTransaction);
-        return traceClient(client, role);
+        return traceClient(client, role, originStatementTimeoutMs);
       } finally {
         span.setAttribute(
           "db.acquire.duration_ms",
@@ -491,16 +550,18 @@ export const tracePool = (pool: pg.Pool, role: RequestDbRole): pg.Pool => {
       }
     });
 
-  const queryImplementation = createPoolQueryAdapter(
-    queryImplementationFor(rawQuery),
-    async (inTransaction) => {
-      const client = await acquire(inTransaction);
-      return {
-        query: queryBridge(client.query.bind(client)),
-        release: (error) => client.release(error),
-      };
-    },
-  );
+  const queryImplementation: PgQueryImplementation = (...args) => {
+    if (isCallbackQuery(args)) return rawQuery(...args);
+    if (isStreamQuery(args)) return rawQuery(...args);
+    spendWorkStatement();
+    return acquire(false).then(async (client) => {
+      try {
+        return await queryBridge(client.query.bind(client))(...args);
+      } finally {
+        client.release();
+      }
+    });
+  };
   pool.query = queryBridge(queryImplementation);
 
   const connectImplementation = createPoolConnectAdapter(rawConnect, acquire);

@@ -28,6 +28,7 @@ import {
   type RequestDatabaseRuntimeScope,
   type RequestDbConnections,
 } from "./db/db-runtime-resolver";
+import { withOperationReadBudget } from "./db/interactive-read-budget";
 import { relationalSchema } from "./db/schema";
 
 export { Database };
@@ -44,8 +45,9 @@ const runtimeForClient = (client: DatabaseClient): DatabaseRuntime => ({
 const runtimeForPool = (
   pool: pg.Pool,
   role: RequestDbRole,
+  originStatementTimeoutMs?: number,
 ): DatabaseRuntime => {
-  const tracedPool = tracePool(pool, role);
+  const tracedPool = tracePool(pool, role, originStatementTimeoutMs);
   const client = drizzleNodePostgres({
     client: tracedPool,
     relations: relationalSchema,
@@ -78,6 +80,7 @@ const createPoolRuntime = (
   nextClientOrdinal?: () => number,
   idleTimeoutMillis?: number,
   connectionTimeoutMillis?: number,
+  originStatementTimeoutMs?: number,
 ): DatabaseRuntime =>
   runtimeForPool(
     new pg.Pool({
@@ -88,6 +91,7 @@ const createPoolRuntime = (
       Client: createDatabaseClientConstructor(role, nextClientOrdinal),
     }),
     role,
+    originStatementTimeoutMs,
   );
 
 async function closeScope(holder: RequestDatabaseRuntimeScope) {
@@ -150,7 +154,8 @@ export const withInvocationDb = async <T>(
   fn: () => Promise<T>,
 ): Promise<T> => {
   const active = requestDbStore.getStore();
-  if (active && !active.closed) return fn();
+  const run = () => withOperationReadBudget(false, undefined, fn);
+  if (active && !active.closed) return run();
   const invocationConnection =
     getBackgroundDatabaseConnectionString() ?? connectionString;
   const holder: RequestDatabaseRuntimeScope = {
@@ -162,7 +167,7 @@ export const withInvocationDb = async <T>(
     runtimes: {},
   };
   try {
-    return await requestDbStore.run(holder, fn);
+    return await requestDbStore.run(holder, run);
   } finally {
     await closeScope(holder);
   }
