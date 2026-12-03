@@ -17,7 +17,6 @@ const sharedServerModules = new Set([
   "entity-kernel/contracts.ts",
   "observability/tracing.ts",
   "operation-runtime/middleware/entity-server-functions.ts",
-  "ai/enrichment/proposals.ts",
   "ai/response-cache-rpc.ts",
   "ai/chatgpt/rpc.ts",
   "db/freshness/rpc.ts",

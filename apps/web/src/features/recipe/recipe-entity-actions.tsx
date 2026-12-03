@@ -1,4 +1,3 @@
-import { useNavigate } from "@tanstack/react-router";
 import { useCallback } from "react";
 
 import { VerbMenuItem } from "../../entity/actions/action-verb-ui";
@@ -51,23 +50,6 @@ function useDuplicateRecipeEntityAction(): EntityActionHandles {
   };
 }
 
-function useCompareRecipesEntityAction(): EntityActionHandles {
-  const navigate = useNavigate();
-  const run = useCallback(
-    async (rows: readonly EntityActionRow[]) => {
-      if (rows.length < 2) return { success: false };
-      navigate({
-        to: "/recipes/compare",
-        search: { ids: rows.map((row) => row.id).join(",") },
-      });
-      return { success: true };
-    },
-    [navigate],
-  );
-
-  return { run, rowMenuItem: () => null, dialog: null };
-}
-
 export const recipeEntityActionDefinitions = [
   defineEntityAction({
     verb: "duplicate",
@@ -77,15 +59,5 @@ export const recipeEntityActionDefinitions = [
     group: "primary",
     priority: 100,
     use: useDuplicateRecipeEntityAction,
-  }),
-  defineEntityAction({
-    verb: "compare",
-    entities: ["recipe"],
-    arity: "multi",
-    surfaces: ["selection"],
-    group: "organize",
-    priority: 100,
-    preserveSelection: true,
-    use: useCompareRecipesEntityAction,
   }),
 ] as const;

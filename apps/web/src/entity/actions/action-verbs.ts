@@ -19,7 +19,6 @@ import { PencilIcon } from "@phosphor-icons/react/dist/csr/Pencil";
 import { PlayIcon } from "@phosphor-icons/react/dist/csr/Play";
 import { PlusMinusIcon } from "@phosphor-icons/react/dist/csr/PlusMinus";
 import { PrinterIcon } from "@phosphor-icons/react/dist/csr/Printer";
-import { ScalesIcon } from "@phosphor-icons/react/dist/csr/Scales";
 import { SidebarSimpleIcon } from "@phosphor-icons/react/dist/csr/SidebarSimple";
 import { SparkleIcon } from "@phosphor-icons/react/dist/csr/Sparkle";
 import { StackMinusIcon } from "@phosphor-icons/react/dist/csr/StackMinus";
@@ -80,7 +79,6 @@ export const actionVerbs = {
   printLabel: { label: "Print label", icon: PrinterIcon },
   printLabels: { label: "Print labels", icon: PrinterIcon },
   addToInventory: { label: "Add to inventory", icon: PackageIcon },
-  compare: { label: "Compare", icon: ScalesIcon },
   inspect: { label: "Inspect", icon: SidebarSimpleIcon },
 
   // — opens a dialog or picker (trailing `...`) —————————————————————

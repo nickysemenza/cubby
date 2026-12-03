@@ -28,18 +28,6 @@ export const sourceLabel = (
     .with({ type: P.union("website", "notion") }, (s) => sourceHost(s.url))
     .otherwise(() => null);
 
-/** A short italic attribution — MC's footer line: "(from Book)" / "(via host)". */
-export const sourceFootnote = (
-  source: RecipeSource | null | undefined,
-): string | null =>
-  match(source)
-    .with({ type: "book" }, (s) => `(from ${s.book})`)
-    .with({ type: P.union("website", "notion") }, (s) => {
-      const host = sourceHost(s.url);
-      return host ? `(via ${host})` : null;
-    })
-    .otherwise(() => null);
-
 /**
  * The recipe-source link scaffold: a cookbook Link for book sources (a plain
  * span when there's no cookbookId), an external anchor for website/notion.

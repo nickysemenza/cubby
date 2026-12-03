@@ -1,10 +1,8 @@
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
-import { ArrowsLeftRightIcon } from "@phosphor-icons/react/dist/csr/ArrowsLeftRight";
 import { BookOpenTextIcon } from "@phosphor-icons/react/dist/csr/BookOpenText";
 import { ChartBarIcon } from "@phosphor-icons/react/dist/csr/ChartBar";
 import { ChartLineIcon } from "@phosphor-icons/react/dist/csr/ChartLine";
 import { ClockCounterClockwiseIcon } from "@phosphor-icons/react/dist/csr/ClockCounterClockwise";
-import { ColumnsIcon } from "@phosphor-icons/react/dist/csr/Columns";
 import { GearIcon } from "@phosphor-icons/react/dist/csr/Gear";
 import { LightbulbIcon } from "@phosphor-icons/react/dist/csr/Lightbulb";
 import { ListChecksIcon } from "@phosphor-icons/react/dist/csr/ListChecks";
@@ -13,7 +11,6 @@ import { PulseIcon } from "@phosphor-icons/react/dist/csr/Pulse";
 import { ShoppingCartIcon } from "@phosphor-icons/react/dist/csr/ShoppingCart";
 import { SparkleIcon } from "@phosphor-icons/react/dist/csr/Sparkle";
 import { UsersThreeIcon } from "@phosphor-icons/react/dist/csr/UsersThree";
-import { WarehouseIcon } from "@phosphor-icons/react/dist/csr/Warehouse";
 import type { Icon } from "@phosphor-icons/react/lib";
 import type { LinkProps } from "@tanstack/react-router";
 
@@ -128,64 +125,10 @@ export const HUBS: readonly Hub[] = [
     tabs: [
       entityList("recipe", "/recipes"),
       {
-        to: "/recipes/compare",
-        label: "Compare",
-        name: "Compare recipes",
-        icon: ColumnsIcon,
-      },
-      {
         to: "/recipes/import",
         label: "Import",
         name: "Import recipes",
         icon: BookOpenTextIcon,
-      },
-    ],
-  },
-  {
-    id: "ingredients",
-    label: "Ingredients",
-    prefix: "/ingredients",
-    tabs: [
-      entityList("ingredient", "/ingredients"),
-      {
-        to: "/ingredients/workbench",
-        label: "Workbench",
-        name: "Ingredient workbench",
-        icon: ListChecksIcon,
-      },
-      {
-        to: "/ingredients/equivalences",
-        label: "Equivalences",
-        name: "Equivalences",
-        icon: ArrowsLeftRightIcon,
-      },
-    ],
-  },
-  {
-    id: "inventory",
-    label: "Inventory",
-    prefix: "/inventory",
-    tabs: [
-      entityList("inventory", "/inventory"),
-      {
-        to: "/inventory/triage",
-        label: "Triage",
-        name: "Shelf triage",
-        icon: ListChecksIcon,
-      },
-    ],
-  },
-  {
-    id: "locations",
-    label: "Locations",
-    prefix: "/locations",
-    tabs: [
-      entityList("location", "/locations"),
-      {
-        to: "/locations/arrange",
-        label: "Arrange",
-        name: "Arrange locations",
-        icon: WarehouseIcon,
       },
     ],
   },

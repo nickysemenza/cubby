@@ -489,12 +489,6 @@ const unusedWithoutProductDeleteAction = lazy(() =>
     "UnusedWithoutProductDeleteAction",
   ),
 );
-const ingredientWorkbenchAction = lazy(() =>
-  named(
-    import("~/features/ingredient/unused-ingredient-actions"),
-    "IngredientWorkbenchAction",
-  ),
-);
 const partialCoverageAction = lazy(() =>
   named(import("~/features/units/coverage-actions"), "PartialCoverageAction"),
 );
@@ -537,7 +531,6 @@ const workActions: WorkActionTable = {
       delete: unusedWithoutProductDeleteAction,
       "delete-all": unusedWithoutProductDeleteAction,
     },
-    ingredientsWithoutProduct: { "open-workbench": ingredientWorkbenchAction },
     ingredientsWithPartialCoverage: {
       "repair-coverage": partialCoverageAction,
     },

@@ -44,7 +44,6 @@ export const recipeFlowSourceSchema = z.discriminatedUnion("kind", [
     instructionRefs: z.array(recipeFlowInstructionRefSchema).min(1),
   }),
 ]);
-export type RecipeFlowSource = z.infer<typeof recipeFlowSourceSchema>;
 
 /** @public Names a generated native model. */
 export const recipeFlowSetupSchema = z.object({
@@ -75,7 +74,6 @@ export const recipeFlowOperationSchema = z.object({
   instructionRefs: z.array(recipeFlowInstructionRefSchema).min(1),
   annotations: z.array(recipeFlowAnnotationSchema),
 });
-export type RecipeFlowOperation = z.infer<typeof recipeFlowOperationSchema>;
 
 /** @public Names a generated native model. */
 export const recipeFlowWalkthroughStopSchema = z.object({

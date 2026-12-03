@@ -66,14 +66,6 @@ const EntityPreviewContent = browserOnlyLazy<
         })),
 );
 
-/**
- * Plain-text link styling for the dense recipe views (prep/matrix/nested-spec):
- * a dotted underline that turns solid + primary on hover. Mirrors the inline
- * variant's underline treatment so links read consistently app-wide.
- */
-export const dottedEntityLink =
-  "underline decoration-border/70 decoration-dotted underline-offset-2 transition-colors hover:text-primary hover:decoration-primary hover:decoration-solid";
-
 // ── preview ────────────────────────────────────────────────────────────────
 
 type PreviewRefLinkProps = {

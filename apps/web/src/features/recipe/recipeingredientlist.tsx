@@ -152,8 +152,8 @@ export const RecipeIngredientList: React.FC<{
     const label = `Repair ${nutrient.displayName.toLowerCase()} data for ${getIngredientName(row)}`;
     return row.type === "ingredient" ? (
       <Link
-        to="/ingredients/workbench"
-        search={{ focus: row.ingredient.id }}
+        to="/ingredients/$shortcode"
+        params={{ shortcode: row.ingredient.id }}
         aria-label={label}
         title={label}
         className="text-warning-ink underline decoration-dotted underline-offset-2"
@@ -164,7 +164,6 @@ export const RecipeIngredientList: React.FC<{
       <Link
         to="/recipes/$shortcode"
         params={{ shortcode: row.recipe.id }}
-        search={{ view: "data" }}
         aria-label={label}
         title={label}
         className="text-warning-ink underline decoration-dotted underline-offset-2"

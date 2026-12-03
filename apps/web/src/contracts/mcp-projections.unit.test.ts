@@ -11,10 +11,7 @@ import {
   recipeMcpOut as recipeMcpEntityOut,
 } from "@cubby/schemas/entities/recipe";
 import { entityFieldEnvelopeSchemas } from "@cubby/schemas/entity-field-envelopes";
-import {
-  ingredientWithFoodLeanOut,
-  enrichmentRowOut,
-} from "@cubby/schemas/ingredient";
+import { ingredientWithFoodLeanOut } from "@cubby/schemas/ingredient";
 import { rawProductOutput } from "@cubby/schemas/product-raw-read";
 import {
   recipeTopLevel,
@@ -159,7 +156,6 @@ it("keeps every public Ingredient projection on the canonical field contract", (
     ingredientWithFoodOut,
     ingredientListItemOut,
     ingredientWithFoodLeanOut,
-    enrichmentRowOut,
     ingredientWithFoodMcpEntityOut,
     ingredientListItemMcpEntityOut,
   ]) {
@@ -171,7 +167,6 @@ it("keeps every public Ingredient projection on the canonical field contract", (
     ingredientWithFoodOut,
     ingredientListItemOut,
     ingredientWithFoodLeanOut,
-    enrichmentRowOut,
     ingredientWithFoodMcpEntityOut,
     ingredientListItemMcpEntityOut,
   ]) {

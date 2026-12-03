@@ -11,8 +11,6 @@ import { CopyRecipeParseButton } from "~/features/recipe/copy-corpus-button";
 import RecipeDetail, {
   type RecipeViewMode,
 } from "~/features/recipe/recipe-detail";
-import { RecipeFlowAction } from "~/features/recipe/recipe-flow-view";
-import type { RecipeFlowLayoutMode } from "~/features/recipe/recipe-flow-view";
 import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
@@ -20,7 +18,6 @@ import { Button } from "~/ui/primitives/button";
 interface WorkflowSearch {
   costingGap?: boolean;
   view?: RecipeViewMode;
-  flowLayout?: RecipeFlowLayoutMode;
   scale?: number;
   nutritionBasis?: NutritionBasis;
 }
@@ -33,7 +30,6 @@ function useRecipeRouteSearch(): WorkflowSearch | undefined {
     select: ({ search }) => ({
       costingGap: search.costingGap,
       view: search.view,
-      flowLayout: search.flowLayout,
       scale: search.scale,
       nutritionBasis: search.nutritionBasis,
     }),
@@ -42,12 +38,11 @@ function useRecipeRouteSearch(): WorkflowSearch | undefined {
 }
 
 /**
- * The cooking workflow: view switcher, scaling, nutrition basis, costing
- * coverage and the flow layout, all URL state on the recipe route (which
- * keeps `route.detail: null` for exactly those keys). Beside a list the
- * inspector draws the same workflow on local state: the list route owns its
- * search. Availability and the record-level actions use the persistent
- * detail header.
+ * The cooking workflow: view switcher, scaling, nutrition basis and costing
+ * coverage, all URL state on the recipe route (which keeps `route.detail: null`
+ * for exactly those keys). Beside a list the inspector draws the same workflow
+ * on local state: the list route owns its search. Availability and the
+ * record-level actions use the persistent detail header.
  */
 export const RecipeWorkflow: DetailSlotComponent<"recipe"> = ({
   record: recipe,
@@ -69,18 +64,15 @@ export const RecipeWorkflow: DetailSlotComponent<"recipe"> = ({
   const {
     costingGap: openCostingGap,
     view,
-    flowLayout,
     scale,
     nutritionBasis = "whole",
   } = routed ?? local;
-  const recipeView = view ?? "read";
+  const recipeView = view ?? "standard";
   // Defaults stay out of the URL so links stay clean.
   const setRecipeView = (next: RecipeViewMode) =>
-    update({ view: next === "read" ? undefined : next });
+    update({ view: next === "standard" ? undefined : next });
   const setScale = (factor: number) =>
     update({ scale: factor === 1 ? undefined : factor });
-  const setFlowLayout = (next: RecipeFlowLayoutMode) =>
-    update({ flowLayout: next });
   const setNutritionBasis = (basis: NutritionBasis) =>
     update({ nutritionBasis: basis === "whole" ? undefined : basis });
   const setCostingGapOpen = (open: boolean) =>
@@ -100,8 +92,6 @@ export const RecipeWorkflow: DetailSlotComponent<"recipe"> = ({
         onNutritionBasisChange={setNutritionBasis}
         scale={scale}
         onScaleChange={setScale}
-        flowLayout={flowLayout}
-        onFlowLayoutChange={setFlowLayout}
       />
       {/* Cooking reads first; the glance already answers "can I make this?". */}
       <EntityReportSlot slot="recipe.availability" id={recipe.id} />
@@ -112,12 +102,11 @@ export const RecipeWorkflow: DetailSlotComponent<"recipe"> = ({
 export const RecipeActions: DetailSlotComponent<"recipe"> = ({
   record: recipe,
 }) => {
-  const { view, scale, nutritionBasis } = useRecipeRouteSearch() ?? {};
+  const { scale, nutritionBasis } = useRecipeRouteSearch() ?? {};
   return (
     <Row gap="sm" wrap>
       <AddToMeal recipeId={recipe.id} recipeName={recipe.name} />
       <CopyRecipeParseButton recipe={recipe} />
-      <RecipeFlowAction recipeId={recipe.id} />
       <Button
         variant="outline"
         render={
@@ -125,12 +114,6 @@ export const RecipeActions: DetailSlotComponent<"recipe"> = ({
             to="/recipes/$shortcode/export"
             params={{ shortcode: recipe.id }}
             search={{
-              format:
-                view === "spec"
-                  ? "nested"
-                  : view === "flow"
-                    ? "flow"
-                    : undefined,
               scale,
               nutritionBasis,
             }}

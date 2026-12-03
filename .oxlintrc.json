@@ -597,8 +597,6 @@
         "apps/web/src/features/labels/label-summary.tsx",
         "apps/web/src/features/nutrition/nutrient-density-stats.tsx",
         "apps/web/src/features/performance/index.tsx",
-        "apps/web/src/features/recipe/recipe-magazine-view.tsx",
-        "apps/web/src/features/recipe/compare/recipe-compare-grid.tsx",
         "apps/web/src/features/recipe/cookbook-import/run-report-panel.tsx",
         "apps/web/src/entity/presentation/nutrients-summary.tsx",
         "apps/web/src/ui/visualizations/recipe-cost-treemap.tsx",
@@ -627,10 +625,8 @@
         "apps/web/src/entity/entity-detail/entity-relation-table.tsx",
         "apps/web/src/entity/merge/entity-merge-dialog.tsx",
         "apps/web/src/features/performance/index.tsx",
-        "apps/web/src/features/recipe/compare/recipe-compare-grid.tsx",
         "apps/web/src/features/docs/components/guide-doc.tsx",
         "apps/web/src/features/project/charts/task-status-board.tsx",
-        "apps/web/src/features/project/tool-matrix-page.tsx",
         "apps/web/src/entity/prose/markdown.tsx",
         "apps/web/src/ui/matrix/cross-tab-table.tsx"
       ],
@@ -642,7 +638,6 @@
       "files": [
         "apps/web/src/features/collection/collection-assignment-matrix.tsx",
         "apps/web/src/features/meal/meal-nutrition-summary.tsx",
-        "apps/web/src/features/recipe/recipe-magazine-view.tsx",
         "apps/web/src/features/recipe/recipe-form/recipe-live-preview.tsx",
         "apps/web/src/entity/navigation/application-directory.tsx"
       ],

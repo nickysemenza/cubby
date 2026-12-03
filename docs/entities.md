@@ -1851,11 +1851,10 @@ when full media is requested. Browser roster projections include the synthesized
 readable and not hidden; its facts load without an ordinary field declaration.
 
 Ingredient costing and nutrition graphs keep their graph readers but source Ingredient records and
-embedded Products from their scaffolds; the enrichment workbench adds recipe count and cookbook-only
-flag. Ingredient Product bindings request raw scaffold rows; the outer read builds nested envelopes.
+embedded Products from their scaffolds. Ingredient Product bindings request raw scaffold rows; the outer read builds nested envelopes.
 Generic Ingredient rosters request optional `productSummaries` (identity, brand, canonical price,
 label nutrition, unit mappings) with the same envelopes; complete `product` records stay for full
-reads, detail, nutrition and workbench consumers, and a read requesting both shares one Product
+reads, detail and nutrition consumers, and a read requesting both shares one Product
 load. Expense analytics remove share-scoped filters before preparing scaffold WHERE because
 allocation shares apply them. Location identity and stock Product embeds load brand and category
 summaries only. Project subtree reads load the tree beside household-grouped Expense and Task inputs

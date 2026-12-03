@@ -46,14 +46,6 @@ export const problemActionCapabilities = {
       target: "guided-flow",
     }),
   ],
-  ingredientsWithoutProduct: [
-    action({
-      id: "open-workbench",
-      label: "Fix in workbench",
-      scope: "item",
-      target: "guided-flow",
-    }),
-  ],
   unusedIngredientsWithProduct: [
     action({
       id: "delete",

@@ -100,9 +100,6 @@ export function IngredientModifier({
   );
 }
 
-/** The single source of truth for the quantity gutter width + wrap behavior. */
-export const ingredientRowGrid =
-  "grid grid-cols-[7rem_minmax(0,1fr)] items-baseline gap-2";
 /** Narrower variant for the cramped live-preview panel (uses text-2xs). */
 export const ingredientRowGridNarrow =
   "grid grid-cols-[6.5rem_minmax(0,1fr)] items-baseline gap-2";

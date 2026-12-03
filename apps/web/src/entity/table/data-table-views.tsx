@@ -317,22 +317,6 @@ export function SavedViewTabs<TData extends RowData>({
   );
 }
 
-/** The link into the guided pass a view declares beside it. */
-function ViewFlowMenuItem({
-  flow,
-}: {
-  flow: NonNullable<ViewDefinition["flow"]>;
-}) {
-  return (
-    <DropdownMenuItem
-      render={<Link to="/inventory/triage" search={{ run: undefined }} />}
-    >
-      <ListChecksIcon className="size-3.5" />
-      <span>{flow.label}</span>
-    </DropdownMenuItem>
-  );
-}
-
 /** The saved-view rows shared by the standalone menu and the `Actions ▾` submenu. */
 function SavedViewsMenuItems({
   entity,
@@ -380,7 +364,6 @@ function SavedViewsMenuItems({
                 <span>Work queue</span>
               </DropdownMenuItem>
             )}
-            {view.flow && <ViewFlowMenuItem flow={view.flow} />}
           </Fragment>
         );
       })}

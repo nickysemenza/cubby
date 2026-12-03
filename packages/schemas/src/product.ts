@@ -2,7 +2,6 @@ import {
   productOut as productTopLevelOut,
   productDetailOut as productWithFoodOut,
   productFilterFields as productBaseFilterFields,
-  productCreateInput,
 } from "@cubby/schemas/entities/product";
 import {
   rawProductResolveCandidate,
@@ -129,11 +128,6 @@ export const productShortcodesInput = z.object({
   shortcodes: z.array(productShortcode),
 });
 
-export const productCreateManyInput = z
-  .array(productCreateInput)
-  .min(1)
-  .max(50);
-
 /**
  * Lookup-only name resolution for imports: "which of these receipt lines already
  * has a Product?" without minting anything. The ingredient twin
@@ -198,10 +192,6 @@ const productResolveNameOut = z.object({
 });
 export const productResolveNamesOut = z.array(productResolveNameOut);
 export type ProductResolveNamesOut = z.infer<typeof productResolveNamesOut>;
-
-export const productMarkUsdaUnavailableManyInput = z.object({
-  ids: z.array(productShortcode).min(1).max(100),
-});
 
 export const productFilterFields = {
   ...productBaseFilterFields,

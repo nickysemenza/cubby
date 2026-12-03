@@ -1,9 +1,6 @@
-import { BookOpenIcon } from "@phosphor-icons/react/dist/csr/BookOpen";
-import { GitBranchIcon } from "@phosphor-icons/react/dist/csr/GitBranch";
 import { GridNineIcon } from "@phosphor-icons/react/dist/csr/GridNine";
 import { ListChecksIcon } from "@phosphor-icons/react/dist/csr/ListChecks";
 import { PrinterIcon } from "@phosphor-icons/react/dist/csr/Printer";
-import { TreeViewIcon } from "@phosphor-icons/react/dist/csr/TreeView";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import {
   createFileRoute,
@@ -11,29 +8,24 @@ import {
   stripSearchParams,
   useNavigate,
 } from "@tanstack/react-router";
-import { useCallback, useMemo, useState } from "react";
+import { useMemo } from "react";
 
 import { entityDetailFor } from "~/entity/entity-detail";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { useRecipeCostingData } from "~/entity/hooks/use-recipe-costing-data";
 import { DetailPagePending } from "~/entity/navigation/route-pending";
 import { Page } from "~/entity/page/page";
-import { getRecipeNutritionBasis } from "~/entity/presentation/recipe-utils";
 import { CopyDebugButton } from "~/features/recipe/copy-debug-button";
 import {
   buildDisplayQuantities,
   gramMapFromCosting,
 } from "~/features/recipe/ingredient-quantities";
 import { recipeTreeToMarkdown } from "~/features/recipe/recipe-export-markdown";
-import { RecipeFlowView } from "~/features/recipe/recipe-flow-view";
 import { RecipeIngredientMatrixView } from "~/features/recipe/recipe-ingredient-matrix-view";
-import { RecipeMagazineView } from "~/features/recipe/recipe-magazine-view";
 import { RecipePrepSheetView } from "~/features/recipe/recipe-prep-sheet-view";
 import { RecipeScaleControl } from "~/features/recipe/recipe-scale-control";
 import { scaleRecipe } from "~/features/recipe/recipe-scaling";
-import { RecipeSpecView } from "~/features/recipe/recipe-spec-view";
 import { useRecipeTree } from "~/features/recipe/use-recipe-tree";
-import { scaleNutrition } from "~/lib/nutrition-estimates";
 import { pageTitle } from "~/lib/page-title";
 import { Picker } from "~/ui/combobox/picker";
 import type { PickerOption } from "~/ui/combobox/picker-option";
@@ -45,7 +37,7 @@ import { Button } from "~/ui/primitives/button";
 
 import { recipeExportSearchSchema } from "./-recipe-export-search";
 
-type ExportFormat = "prep" | "read" | "nested" | "matrix" | "flow";
+type ExportFormat = "prep" | "matrix";
 
 const FORMAT_OPTIONS: readonly (PickerOption & { value: ExportFormat })[] = [
   {
@@ -53,14 +45,11 @@ const FORMAT_OPTIONS: readonly (PickerOption & { value: ExportFormat })[] = [
     label: "Prep sheet",
     icon: <ListChecksIcon className="size-4" />,
   },
-  { value: "read", label: "Read", icon: <BookOpenIcon className="size-4" /> },
-  { value: "nested", label: "Spec", icon: <TreeViewIcon className="size-4" /> },
   {
     value: "matrix",
     label: "Matrix",
     icon: <GridNineIcon className="size-4" />,
   },
-  { value: "flow", label: "Flow", icon: <GitBranchIcon className="size-4" /> },
 ];
 
 const searchDefaults = {
@@ -100,12 +89,8 @@ function RecipeExportPage() {
 
 function RecipeExportBody({ recipe }: { recipe: RecipeOut }) {
   const { shortcode } = Route.useParams();
-  const { format: rawFormat, scale, nutritionBasis } = Route.useSearch();
+  const { format: rawFormat, scale } = Route.useSearch();
   const navigate = useNavigate();
-  const [flowReady, setFlowReady] = useState(false);
-  const handleFlowReadyChange = useCallback((ready: boolean) => {
-    setFlowReady(ready);
-  }, []);
 
   useDetailTitle(shortcode, `${recipe.name} — export`);
 
@@ -122,11 +107,10 @@ function RecipeExportBody({ recipe }: { recipe: RecipeOut }) {
     scaledRecipe,
     ingMap,
     recipeMap,
-    format !== "flow",
+    true,
   );
   const rootCosting = costingById?.get(recipe.id) ?? null;
   const totals = rootCosting?.totals ?? null;
-  const nutritionView = getRecipeNutritionBasis(recipe, nutritionBasis, factor);
 
   const setFormat = (next: ExportFormat) =>
     navigate({
@@ -143,11 +127,10 @@ function RecipeExportBody({ recipe }: { recipe: RecipeOut }) {
     });
 
   const getMarkdown = () =>
-    format !== "flow" && format !== "read" && tree
+    tree
       ? recipeTreeToMarkdown(tree, {
           flavor: format,
           quantityText: (node, row) => {
-            // Both prep and nested render full-batch (native) amounts.
             const gramById = gramMapFromCosting(node.costing);
             return buildDisplayQuantities(row.row, gramById)
               .map((q) => q.text)
@@ -180,20 +163,17 @@ function RecipeExportBody({ recipe }: { recipe: RecipeOut }) {
             onFactorChange={setScale}
           />
           <Row align="center" gap="sm" className="ml-auto">
-            {format !== "flow" && format !== "read" && (
-              <CopyDebugButton
-                getText={getMarkdown}
-                label="Copy Markdown"
-                toastLabel="Copied markdown"
-                title="Copy this sheet as Markdown"
-              />
-            )}
+            <CopyDebugButton
+              getText={getMarkdown}
+              label="Copy Markdown"
+              toastLabel="Copied markdown"
+              title="Copy this sheet as Markdown"
+            />
             <Button
               type="button"
               variant="outline"
               size="sm"
               onClick={() => window.print()}
-              disabled={format === "flow" && !flowReady}
             >
               <PrinterIcon className="mr-2 size-4" />
               Print
@@ -201,36 +181,11 @@ function RecipeExportBody({ recipe }: { recipe: RecipeOut }) {
           </Row>
         </Row>
 
-        {format === "read" ? (
-          <RecipeMagazineView
-            recipe={scaledRecipe}
-            totals={totals}
-            costing={rootCosting}
-            nutrition={
-              totals
-                ? scaleNutrition(
-                    totals.estimates.nutrition,
-                    nutritionView.factor,
-                  )
-                : null
-            }
-            nutritionBasisLabel={nutritionView.label}
-            nutritionFactor={nutritionView.factor}
-          />
-        ) : format === "flow" ? (
-          <RecipeFlowView
-            recipe={recipe}
-            scaledRecipe={scaledRecipe}
-            layout="table"
-            onReadyChange={handleFlowReadyChange}
-          />
-        ) : tree ? (
+        {tree ? (
           format === "prep" ? (
             <RecipePrepSheetView tree={tree} hideGrid />
-          ) : format === "matrix" ? (
-            <RecipeIngredientMatrixView tree={tree} />
           ) : (
-            <RecipeSpecView tree={tree} variant="export" />
+            <RecipeIngredientMatrixView tree={tree} />
           )
         ) : (
           <div className="h-[300px]">

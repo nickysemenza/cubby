@@ -1,11 +1,8 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { BookOpenIcon } from "@phosphor-icons/react/dist/csr/BookOpen";
-import { ClipboardTextIcon } from "@phosphor-icons/react/dist/csr/ClipboardText";
 import { CoffeeIcon } from "@phosphor-icons/react/dist/csr/Coffee";
-import { GitBranchIcon } from "@phosphor-icons/react/dist/csr/GitBranch";
 import { ListChecksIcon } from "@phosphor-icons/react/dist/csr/ListChecks";
 import { PrinterIcon } from "@phosphor-icons/react/dist/csr/Printer";
-import { TableIcon } from "@phosphor-icons/react/dist/csr/Table";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import type React from "react";
@@ -13,6 +10,7 @@ import { lazy, Suspense, useMemo, useState } from "react";
 
 import { DetailAction } from "~/entity/entity-detail/detail-action-bar";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
+import { MarkdownText } from "~/entity/prose/markdown";
 import { scaleNutrition } from "~/lib/nutrition-estimates";
 import { formatEstimate } from "~/lib/nutrition-format";
 import { PerfProfiler } from "~/lib/perf/perf-profiler";
@@ -42,43 +40,39 @@ import {
 import { NutritionLabel } from "../nutrition/nutrition-label";
 import { RecipeTotalsCoverageButton } from "./recipe-costing-coverage";
 import { RecipeCostingDebugCard } from "./recipe-costing-debug-card";
-import { type RecipeFlowLayoutMode, RecipeFlowView } from "./recipe-flow-view";
-import { RecipeMagazineView } from "./recipe-magazine-view";
+import { RecipeHero } from "./recipe-hero";
+import { RecipeInstructions } from "./recipe-instructions";
 import { RecipePrepSheetView } from "./recipe-prep-sheet-view";
 import {
   type MissingWeightLink,
   RecipeScaleControl,
 } from "./recipe-scale-control";
 import { scaleRecipe } from "./recipe-scaling";
-import { RecipeSpecView } from "./recipe-spec-view";
 import { RecipeTagList } from "./recipe-tag";
+import type { RecipeTreeNode } from "./recipe-tree";
 import { RecipeIngredientList } from "./recipeingredientlist";
 import { useRecipeTree } from "./use-recipe-tree";
 
-// The treemap only renders in the Data view, so keep it out of the
-// recipe-detail route chunk until that view is opened (lazy import + Suspense).
 const NutritionBars = lazy(() => import("~/ui/visualizations/nutrition-bars"));
 const RecipeCostTreemap = lazy(
   () => import("~/ui/visualizations/recipe-cost-treemap"),
 );
 
-/** The five top-level recipe views. Data stacks its charts above the table and
- * Prep folds its ingredient × component grid in as a disclosure, so there are no
- * sub-modes — one flat row of tabs. */
-export type RecipeViewMode = "read" | "spec" | "data" | "prep" | "flow";
+export type RecipeViewMode = "standard" | "prep";
 
 const RECIPE_VIEW_OPTIONS: readonly (PickerOption & {
   value: RecipeViewMode;
 })[] = [
-  { value: "read", label: "Read", icon: <BookOpenIcon className="size-4" /> },
   {
-    value: "spec",
-    label: "Spec",
-    icon: <ClipboardTextIcon className="size-4" />,
+    value: "standard",
+    label: "Standard",
+    icon: <BookOpenIcon className="size-4" />,
   },
-  { value: "data", label: "Data", icon: <TableIcon className="size-4" /> },
-  { value: "prep", label: "Prep", icon: <ListChecksIcon className="size-4" /> },
-  { value: "flow", label: "Flow", icon: <GitBranchIcon className="size-4" /> },
+  {
+    value: "prep",
+    label: "Prep",
+    icon: <ListChecksIcon className="size-4" />,
+  },
 ];
 const NUTRITION_BASIS_OPTIONS: readonly (PickerOption & {
   value: "whole" | "serving";
@@ -94,8 +88,6 @@ function RecipeViewContent({
   tree,
   totals,
   costing,
-  flowLayout,
-  onFlowLayoutChange,
   ingredientDataItems,
   recipeImages,
   ingredients,
@@ -108,11 +100,9 @@ function RecipeViewContent({
   viewMode: RecipeViewMode;
   recipe: RecipeOut;
   scaledRecipe: RecipeOut;
-  tree: React.ComponentProps<typeof RecipeSpecView>["tree"] | null;
+  tree: RecipeTreeNode | null;
   totals: CalculateTotalsResult | null;
   costing: RecipeCosting | null;
-  flowLayout?: RecipeFlowLayoutMode;
-  onFlowLayoutChange?: (layout: RecipeFlowLayoutMode) => void;
   ingredientDataItems: RecipeCosting["rows"];
   recipeImages: NonNullable<ReturnType<typeof recipeImagesFor>>;
   ingredients: CostingRow[];
@@ -122,36 +112,13 @@ function RecipeViewContent({
   nutritionBasisLabel: string;
   nutritionFactor: number;
 }) {
-  if (viewMode === "read")
-    return (
-      <RecipeMagazineView
-        recipe={scaledRecipe}
-        totals={totals}
-        costing={costing}
-        nutrition={nutrition}
-        nutritionBasisLabel={nutritionBasisLabel}
-        nutritionFactor={nutritionFactor}
-      />
-    );
-  if (viewMode === "spec" || viewMode === "prep") {
+  if (viewMode === "prep") {
     if (!tree) return <LoadingRecipeView />;
-    return viewMode === "spec" ? (
-      <RecipeSpecView tree={tree} />
-    ) : (
-      <RecipePrepSheetView tree={tree} />
-    );
+    return <RecipePrepSheetView tree={tree} />;
   }
-  if (viewMode === "flow")
-    return (
-      <RecipeFlowView
-        recipe={recipe}
-        scaledRecipe={scaledRecipe}
-        layout={flowLayout}
-        onLayoutChange={onFlowLayoutChange}
-      />
-    );
   return (
-    <RecipeDataView
+    <RecipeStandardView
+      scaledRecipe={scaledRecipe}
       totals={totals}
       ingredientDataItems={ingredientDataItems}
       recipeImages={recipeImages}
@@ -175,7 +142,8 @@ function LoadingRecipeView() {
   );
 }
 
-function RecipeDataView({
+function RecipeStandardView({
+  scaledRecipe,
   totals,
   ingredientDataItems,
   recipeImages,
@@ -188,6 +156,7 @@ function RecipeDataView({
   nutritionBasisLabel,
   nutritionFactor,
 }: {
+  scaledRecipe: RecipeOut;
   totals: CalculateTotalsResult | null;
   ingredientDataItems: RecipeCosting["rows"];
   recipeImages: NonNullable<ReturnType<typeof recipeImagesFor>>;
@@ -202,6 +171,12 @@ function RecipeDataView({
 }) {
   return (
     <Stack gap="lg">
+      <RecipeHero recipe={scaledRecipe} />
+      {scaledRecipe.notes ? (
+        <MarkdownText className="max-w-prose text-muted-foreground">
+          {scaledRecipe.notes}
+        </MarkdownText>
+      ) : null}
       <RecipeIngredientList
         ingredients={ingredients}
         ingMap={ingMap ?? undefined}
@@ -210,6 +185,9 @@ function RecipeDataView({
         recipeShortcode={recipeShortcode}
         nutritionFactor={nutritionFactor}
       />
+      <Section headingAs="h2" title="Method">
+        <RecipeInstructions recipe={scaledRecipe} />
+      </Section>
       <RecipeSummary
         totals={totals}
         nutrition={nutrition}
@@ -223,8 +201,10 @@ function RecipeDataView({
         nutritionBasisLabel={nutritionBasisLabel}
         nutritionFactor={nutritionFactor}
       />
-      {recipeImages.length > 0 ? (
-        <EntityImageList images={recipeImages} />
+      {recipeImages.length > 1 ? (
+        <Section headingAs="h2" title="More images">
+          <EntityImageList images={recipeImages.slice(1)} />
+        </Section>
       ) : null}
     </Stack>
   );
@@ -315,8 +295,6 @@ function RecipeWorkflowContent({
   wakeLock,
   tree,
   costing,
-  flowLayout,
-  onFlowLayoutChange,
   ingredientDataItems,
   ingredients,
   ingMap,
@@ -341,10 +319,8 @@ function RecipeWorkflowContent({
   missingWeightLinks: MissingWeightLink[];
   totalsGaps: React.ComponentProps<typeof RecipeTotalsCoverageButton>["gaps"];
   wakeLock: ReturnType<typeof useWakeLock>;
-  tree: React.ComponentProps<typeof RecipeSpecView>["tree"] | null;
+  tree: RecipeTreeNode | null;
   costing: RecipeCosting | null;
-  flowLayout?: RecipeFlowLayoutMode;
-  onFlowLayoutChange?: (layout: RecipeFlowLayoutMode) => void;
   ingredientDataItems: RecipeCosting["rows"];
   ingredients: CostingRow[];
   ingMap: Parameters<typeof RecipeIngredientList>[0]["ingMap"];
@@ -361,8 +337,6 @@ function RecipeWorkflowContent({
   onCostingGapOpenChange?: (open: boolean) => void;
   costingCoverageResolved: boolean;
 }) {
-  const exportFormat =
-    viewMode === "spec" ? "nested" : viewMode === "flow" ? "flow" : undefined;
   return (
     <Stack gap="lg">
       <RecipeWorkflowControls
@@ -378,7 +352,6 @@ function RecipeWorkflowContent({
         onCostingGapOpenChange={onCostingGapOpenChange}
         costingCoverageResolved={costingCoverageResolved}
         wakeLock={wakeLock}
-        exportFormat={exportFormat}
         nutritionBasis={nutritionBasis}
         onNutritionBasisChange={onNutritionBasisChange}
         hasServingBasis={hasServingBasis}
@@ -390,8 +363,6 @@ function RecipeWorkflowContent({
         tree={tree}
         totals={totals}
         costing={costing}
-        flowLayout={flowLayout}
-        onFlowLayoutChange={onFlowLayoutChange}
         ingredientDataItems={ingredientDataItems}
         recipeImages={recipeImages}
         ingredients={ingredients}
@@ -405,7 +376,6 @@ function RecipeWorkflowContent({
       />
       <RecipeWorkflowSupplemental
         viewMode={viewMode}
-        recipeImages={recipeImages}
         nutritionEstimates={nutritionNutrients}
         nutritionServingLabel={nutritionServingLabel}
         recipeId={recipe.id}
@@ -428,7 +398,6 @@ function RecipeWorkflowControls({
   onCostingGapOpenChange,
   costingCoverageResolved,
   wakeLock,
-  exportFormat,
   nutritionBasis,
   onNutritionBasisChange,
   hasServingBasis,
@@ -445,7 +414,6 @@ function RecipeWorkflowControls({
   onCostingGapOpenChange?: (open: boolean) => void;
   costingCoverageResolved: boolean;
   wakeLock: ReturnType<typeof useWakeLock>;
-  exportFormat: "nested" | "flow" | undefined;
   nutritionBasis: "whole" | "serving";
   onNutritionBasisChange: (basis: "whole" | "serving") => void;
   hasServingBasis: boolean;
@@ -467,7 +435,6 @@ function RecipeWorkflowControls({
         <WakeLockButton wakeLock={wakeLock} />
         <RecipeTotalsCoverageButton
           gaps={totalsGaps}
-          currentRecipeId={recipe.id}
           currentRecipeShortcode={recipe.id}
           open={openCostingGap}
           onOpenChange={onCostingGapOpenChange}
@@ -494,8 +461,6 @@ function RecipeWorkflowControls({
             }}
           />
         ) : null}
-        {/* Five labelled segments measured 395px on Linux Chromium, wider
-            than a 402px phone's content box; icons keep it on one line. */}
         <Picker
           mode="segmented"
           label="Recipe view"
@@ -514,7 +479,6 @@ function RecipeWorkflowControls({
             to="/recipes/$shortcode/export"
             params={{ shortcode: recipe.id }}
             search={{
-              format: exportFormat,
               scale: factor === 1 ? undefined : factor,
               nutritionBasis:
                 nutritionBasis === "whole" ? undefined : nutritionBasis,
@@ -561,14 +525,12 @@ function WakeLockButton({
 
 function RecipeWorkflowSupplemental({
   viewMode,
-  recipeImages,
   nutritionEstimates,
   nutritionServingLabel,
   recipeId,
   isDebugEnabled,
 }: {
   viewMode: RecipeViewMode;
-  recipeImages: NonNullable<ReturnType<typeof recipeImagesFor>>;
   nutritionEstimates:
     | React.ComponentProps<typeof NutritionLabel>["estimates"]
     | null;
@@ -578,8 +540,7 @@ function RecipeWorkflowSupplemental({
 }) {
   return (
     <>
-      <RecipeReaderImages viewMode={viewMode} images={recipeImages} />
-      {nutritionEstimates ? (
+      {viewMode === "prep" && nutritionEstimates ? (
         <Section headingAs="h2" title="Nutrition" className="print:hidden">
           <NutritionLabel
             estimates={nutritionEstimates}
@@ -589,21 +550,6 @@ function RecipeWorkflowSupplemental({
       ) : null}
       {isDebugEnabled ? <RecipeCostingDebugCard recipeId={recipeId} /> : null}
     </>
-  );
-}
-
-function RecipeReaderImages({
-  viewMode,
-  images,
-}: {
-  viewMode: RecipeViewMode;
-  images: NonNullable<ReturnType<typeof recipeImagesFor>>;
-}) {
-  if (viewMode !== "read" || images.length <= 1) return null;
-  return (
-    <Section headingAs="h2" title="More images">
-      <EntityImageList images={images.slice(1)} />
-    </Section>
   );
 }
 
@@ -618,8 +564,6 @@ const RecipeDetailInner: React.FC<{
   /** Controlled nutrition basis; the route persists this beside scale/view. */
   nutritionBasis?: "whole" | "serving";
   onNutritionBasisChange?: (basis: "whole" | "serving") => void;
-  flowLayout?: RecipeFlowLayoutMode;
-  onFlowLayoutChange?: (layout: RecipeFlowLayoutMode) => void;
   /** Opens the live totals-gap popover for a Problems drill-down. */
   openCostingGap?: boolean;
   onCostingGapOpenChange?: (open: boolean) => void;
@@ -631,8 +575,6 @@ const RecipeDetailInner: React.FC<{
   onScaleChange,
   nutritionBasis: controlledNutritionBasis,
   onNutritionBasisChange,
-  flowLayout,
-  onFlowLayoutChange,
   openCostingGap,
   onCostingGapOpenChange,
 }) => {
@@ -640,7 +582,7 @@ const RecipeDetailInner: React.FC<{
 
   // Controlled when the parent supplies view/onViewChange; otherwise self-managed
   // (e.g. the search preview panel embeds this without URL state).
-  const [internalView, setInternalView] = useState<RecipeViewMode>("read");
+  const [internalView, setInternalView] = useState<RecipeViewMode>("standard");
   const [internalScale, setInternalScale] = useState(1);
   const [internalNutritionBasis, setInternalNutritionBasis] = useState<
     "whole" | "serving"
@@ -670,17 +612,17 @@ const RecipeDetailInner: React.FC<{
   const recipeImages = effectiveRecipeImages ?? [];
 
   // Load ingredient data plus the graph of any sub-recipes used as ingredients,
-  // so cost/calories roll up correctly (data view). `ingMap` is null until the
-  // first load completes. Keyed by ids (scaling doesn't change them), so use the
-  // original recipe here to avoid refetch churn on scale.
+  // so cost/calories roll up correctly. `ingMap` is null until the first load
+  // completes. Keyed by ids (scaling doesn't change them), so use the original
+  // recipe here to avoid refetch churn on scale.
   const recipesForData = useMemo(() => [recipe], [recipe]);
   const recipesForCosting = useMemo(() => [scaledRecipe], [scaledRecipe]);
   const { ingMap, recipeMap } = useRecipeCostingData(recipesForData);
 
-  // The spec + prep views need every sub-recipe costed as its own root (the
-  // closure-as-roots call) to expand the tree — so gate it on those view modes
-  // to keep the common path (read/data) on the cheaper single call.
-  const treeEnabled = viewMode === "spec" || viewMode === "prep";
+  // The prep view needs every sub-recipe costed as its own root (the
+  // closure-as-roots call) to expand the tree — so gate it on prep mode
+  // to keep the common path on the cheaper single call.
+  const treeEnabled = viewMode === "prep";
   const { tree, costingById } = useRecipeTree(
     scaledRecipe,
     ingMap,
@@ -688,12 +630,6 @@ const RecipeDetailInner: React.FC<{
     treeEnabled,
   );
 
-  // One engine call (Rust, via cost_recipes) per data change: totals + per-row
-  // resolved measures — the usage-estimate overrides (absorbed frying oil,
-  // to-taste salt, …) already applied — plus "est." markers and baker
-  // percentages. When the tree is enabled it already costed the whole closure,
-  // so reuse the root's entry instead of a second `cost_recipes` call (that
-  // double-cost was the prep view's load-time freeze).
   const costing = useMemo(() => {
     if (costingById) return costingById.get(recipe.id) ?? null;
     return ingMap
@@ -727,17 +663,11 @@ const RecipeDetailInner: React.FC<{
     [totals, nutritionView.factor],
   );
 
-  // Prioritized suggestions for every row blocking complete totals: ingredient
-  // enrichment plus sub-recipe amount/yield/child-total fixes.
-  // One source of truth — the coverage popover and the weight-scale popover below
-  // both read from this, so they never disagree.
   const totalsGaps = useMemo(
     () => (costing && ingMap ? deriveRecipeTotalsGaps(costing, ingMap) : []),
     [costing, ingMap],
   );
 
-  // The weight-only subset, for the total-weight scale anchor: ingredients whose
-  // line can't reach grams, deep-linked to where the mapping is added.
   const missingWeightLinks = useMemo<MissingWeightLink[]>(
     () =>
       totalsGaps.flatMap((gap) =>
@@ -771,8 +701,6 @@ const RecipeDetailInner: React.FC<{
       wakeLock={wakeLock}
       tree={tree}
       costing={costing}
-      flowLayout={flowLayout}
-      onFlowLayoutChange={onFlowLayoutChange}
       ingredientDataItems={ingredientDataItems}
       ingredients={ingredients}
       ingMap={ingMap ?? undefined}

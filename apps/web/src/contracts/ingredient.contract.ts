@@ -13,10 +13,6 @@ const mergeOutput = z.object({
 });
 
 export const ingredientManyRead = schemas.ingredientWithFoodLeanOut;
-export const ingredientEnrichmentRead = schemas.enrichmentRowOut;
-export type IngredientEnrichmentRead = z.output<
-  typeof ingredientEnrichmentRead
->;
 
 export const ingredientContract = defineContract(
   "ingredient",
@@ -49,10 +45,6 @@ export const ingredientContract = defineContract(
       input: schemas.ingredientResolvableNamesInput,
       output: schemas.ingredientResolveOrCreateOut,
       invalidates: ["ingredient"],
-    }),
-    enrichmentWorkbench: query({
-      input: schemas.enrichmentWorkbenchInput,
-      output: z.array(ingredientEnrichmentRead),
     }),
     merge: mutation({
       note: "entity.merge with entity ingredient",

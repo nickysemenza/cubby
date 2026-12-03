@@ -79,22 +79,6 @@ function normalizedHash(hash: string) {
   return hash.startsWith("#") ? hash.slice(1) : hash;
 }
 
-/**
- * Two sections side by side at 1000px of available workspace, else stacked.
- * Auto-placed columns let the survivor take the full width when its partner is
- * hidden, with no reflow code.
- */
-export function SectionPair({ children }: { children: ReactNode }) {
-  return (
-    <div
-      data-section-pair
-      className="grid min-w-0 grid-cols-1 gap-(--section-gap) @min-[1000px]/record:auto-cols-[minmax(0,1fr)] @min-[1000px]/record:grid-flow-col @min-[1000px]/record:grid-cols-none"
-    >
-      {children}
-    </div>
-  );
-}
-
 const countOf = (
   section: IndexedSection,
   state: SectionIndexState | undefined,

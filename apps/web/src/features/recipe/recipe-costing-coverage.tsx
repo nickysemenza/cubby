@@ -31,8 +31,8 @@ import { Badge } from "~/ui/reui/badge";
 function gapFixLinkProps(gap: RecipeTotalsGap, currentRecipeShortcode: string) {
   if (gap.source === "ingredient") {
     return {
-      to: "/ingredients/workbench" as const,
-      search: { focus: gap.ingredientId },
+      to: "/ingredients/$shortcode" as const,
+      params: { shortcode: gap.ingredientShortcode },
     };
   }
   const edit =
@@ -128,15 +128,12 @@ function TotalsGapList({
  */
 export function RecipeTotalsCoverageButton({
   gaps,
-  currentRecipeId,
   currentRecipeShortcode,
   open,
   onOpenChange,
   resolved = true,
 }: {
   gaps: RecipeTotalsGap[];
-  /** Scopes the "Open all in workbench" link — the workbench filters by id, not shortcode. */
-  currentRecipeId: string;
   currentRecipeShortcode: string;
   /** URL-driven when arriving from the understated-cost Problem card. */
   open?: boolean;
@@ -188,17 +185,6 @@ export function RecipeTotalsCoverageButton({
           gaps={gaps}
           currentRecipeShortcode={currentRecipeShortcode}
         />
-        <Link
-          to="/ingredients/workbench"
-          search={{ recipe: currentRecipeId }}
-          className={cn(
-            buttonVariants({ variant: "outline", size: "sm" }),
-            "mt-4 w-full justify-center gap-2",
-          )}
-        >
-          Open all in workbench
-          <ArrowRightIcon className="size-3.5" />
-        </Link>
       </PopoverContent>
     </Popover>
   );
