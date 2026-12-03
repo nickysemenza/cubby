@@ -171,7 +171,7 @@ export async function decideStatement(
           subject: recordSubject("financialTransaction", recorded.id),
         });
       await decide(tx, actor, decisions);
-      await reconcileNow(tx, [scope]);
+      await reconcileNow(tx, [scope], { revive: actor });
       return {
         status: "rejected",
         transactionId: recorded
@@ -258,7 +258,7 @@ export async function decideStatement(
         });
       }
     }
-    const bank = await reconcileNow(tx, [scope]);
+    const bank = await reconcileNow(tx, [scope], { revive: actor });
     const [owned] = await q
       .select()
       .from(recordKey)
@@ -408,7 +408,7 @@ export async function decideStatement(
         });
     }
     await decide(tx, actor, booking);
-    const settled = await reconcileNow(tx, [purchaseScope]);
+    const settled = await reconcileNow(tx, [purchaseScope], { revive: actor });
     return {
       status: settled.some((outcome) => outcome.gaps.length || outcome.error)
         ? "waiting"

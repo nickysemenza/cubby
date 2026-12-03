@@ -106,7 +106,7 @@ export async function renewScopeClaims(
 }
 /** The `lastError` prefix of a dirty scope no reconciler in its Worker could run. */
 export const UNREGISTERED_RECONCILER = "Unregistered reconciler: ";
-/** Non-transient failures before a dirty scope is Stuck. */
+/** Non-transient failures before a dirty scope switches to hourly retries. */
 export const MAX_SCOPE_ATTEMPTS = 5;
 const UNREGISTERED_CHECK_MS = 10 * 60_000;
 const lastUnregisteredCheck = new WeakMap<KernelRegistry, number>();
@@ -136,6 +136,25 @@ const identity = (target: ClaimTarget): SQL => {
 const tableOf = (target: ClaimTarget) => sql.raw(`"${target.table}"`);
 const cancellable = (target: ClaimTarget) => target.table !== "ScopeDirty";
 const leaseInterval = (ms: number) => sql`make_interval(secs => ${ms / 1000})`;
+
+/** Passes that opt in and dirty scopes share the same bounded revival. */
+function exhaustionRetry(limit: SQL) {
+  return {
+    attempts: (next: SQL) => sql`least(${next}, ${limit} + 1)`,
+    at: (attempts: SQL, fallback: SQL) =>
+      sql`CASE WHEN ${attempts} >= ${limit} THEN now() + ${leaseInterval(BACKOFF_MAX_MS)}
+        ELSE ${fallback} END`,
+  };
+}
+
+const scopeRetry = exhaustionRetry(sql`${MAX_SCOPE_ATTEMPTS}`);
+const passRetry = exhaustionRetry(sql`"maxAttempts"`);
+
+/** Preserve the first exhaustion separately from a failed revival. */
+export const exhaustionWaitCause = (d: SQL, max: SQL, revives: SQL): SQL =>
+  sql`CASE WHEN ${revives} AND ${d}.attempts >= ${max} AND ${d}."waitCause" IS NULL AND isfinite(${d}."availableAt")
+    THEN CASE WHEN ${d}.attempts > ${max} THEN ${"attempt_limit_retrying"} ELSE 'pass_retry' END
+    ELSE ${d}."waitCause" END`;
 
 const WAIT_CAUSE = {
   provider_capacity: "provider_capacity",
@@ -234,14 +253,25 @@ export async function settleFailure(
   const failure = classifyWorkFailure(error);
   const raw = rawError(error);
   const owned = sql`${identity(target)} AND "claimToken" = ${token}::uuid
-    ${target.table === "Pass" ? sql`AND "claimDeadline" > now() AND "cancelledAt" IS NULL` : sql``}`;
+    ${target.table !== "Ask" ? sql`AND "claimDeadline" > now()` : sql``}
+    ${target.table === "Pass" ? sql`AND "cancelledAt" IS NULL` : sql``}`;
   const cappedPassRetry = retryExhausted && target.table === "Pass";
+  const retry =
+    target.table === "ScopeDirty"
+      ? scopeRetry
+      : cappedPassRetry
+        ? passRetry
+        : null;
   const retrying = sql`${cappedPassRetry} AND attempts >= "maxAttempts"`;
   const retryAt = (nextAttempts: SQL, fallback: SQL) =>
-    cappedPassRetry
-      ? sql`CASE WHEN ${nextAttempts} >= "maxAttempts" THEN now() + ${leaseInterval(BACKOFF_MAX_MS)}
-          ELSE ${fallback} END`
-      : fallback;
+    retry?.at(nextAttempts, fallback) ?? fallback;
+  const settle = async (statement: SQL): Promise<WorkFailure> => {
+    const fenced = target.table === "ScopeDirty";
+    const { rows } = await q.execute<{ settled: number }>(
+      fenced ? sql`${statement} RETURNING 1 AS settled` : statement,
+    );
+    return fenced && !rows.length ? { kind: "interrupted" } : failure;
+  };
   switch (failure.kind) {
     case "interrupted":
       return failure;
@@ -271,14 +301,14 @@ export async function settleFailure(
         target.table !== "ScopeDirty"
           ? sql`"wakeVersion" <> ${wakeVersion}`
           : sql`false`;
-      await q.execute(sql`
+      return settle(sql`
         UPDATE ${tableOf(target)} SET "claimToken" = NULL, "claimDeadline" = NULL,
           "availableAt" = CASE WHEN ${released} THEN now() ELSE greatest(${next}::timestamp,
+            ${target.table === "ScopeDirty" ? scopeRetry.at(sql`attempts`, sql`'-infinity'::timestamp`) : sql`'-infinity'::timestamp`},
             ${cause === "provider_capacity" ? sql`now() + ${contentionBackoff(tableOf(target))}` : sql`'-infinity'::timestamp`}) END,
           "waitCause" = CASE WHEN ${released} THEN NULL ELSE ${cause} END,
           "lastError" = ${raw}, "updatedAt" = now()
         WHERE ${owned}`);
-      return failure;
     }
     case "transient": {
       if (target.table === "Pass") {
@@ -309,23 +339,28 @@ export async function settleFailure(
           WHERE ${owned}`);
         return failure;
       }
-      await q.execute(sql`
+      const next =
+        target.table === "ScopeDirty"
+          ? scopeRetry.attempts(
+              sql`attempts + (attempts >= ${MAX_SCOPE_ATTEMPTS})::int`,
+            )
+          : sql`attempts`;
+      return settle(sql`
         UPDATE ${tableOf(target)} SET "claimToken" = NULL, "claimDeadline" = NULL,
-          "availableAt" = now() + ${leaseInterval(backoffMs(attempts + 1))},
+          attempts = ${next},
+          "availableAt" = ${retryAt(next, sql`now() + ${leaseInterval(backoffMs(attempts + 1))}`)},
           "waitCause" = NULL, "lastError" = ${raw}
         WHERE ${owned}`);
-      return failure;
     }
     case "isolated":
     case "failed":
-      await q.execute(sql`
+      return settle(sql`
         UPDATE ${tableOf(target)} SET "claimToken" = NULL, "claimDeadline" = NULL,
-          attempts = ${cappedPassRetry ? sql`least(attempts + 1, "maxAttempts" + 1)` : sql`attempts + 1`},
+          attempts = ${retry?.attempts(sql`attempts + 1`) ?? sql`attempts + 1`},
           ${target.table === "Pass" ? sql`"transientFailures" = 0,` : sql``}
           "availableAt" = ${retryAt(sql`attempts + 1`, sql`now() + ${leaseInterval(backoffMs(attempts + 1))}`)},
           "waitCause" = NULL, "lastError" = ${raw}
         WHERE ${owned}`);
-      return failure;
   }
 }
 
@@ -351,23 +386,27 @@ export async function settleTransientScopes(
       SELECT wanted.*
       FROM wanted
       JOIN "ScopeDirty" dirty ON dirty."scopeKind" = wanted.kind AND dirty."scopeKey" = wanted.key
-        AND dirty."claimToken" = wanted.token
+        AND dirty."claimToken" = wanted.token AND dirty."claimDeadline" > now()
       ORDER BY dirty."scopeKind", dirty."scopeKey" FOR UPDATE OF dirty
     ), settled AS (
       UPDATE "ScopeDirty" dirty
       SET "claimToken" = NULL, "claimDeadline" = NULL,
-        "availableAt" = now() + make_interval(secs => owned.delay),
+        attempts = ${scopeRetry.attempts(sql`dirty.attempts + (dirty.attempts >= ${MAX_SCOPE_ATTEMPTS})::int`)},
+        "availableAt" = ${scopeRetry.at(sql`dirty.attempts`, sql`now() + make_interval(secs => owned.delay)`)},
         "waitCause" = NULL, "lastError" = ${error}
       FROM owned
       WHERE dirty."scopeKind" = owned.kind AND dirty."scopeKey" = owned.key
         AND dirty."claimToken" = owned.token
-      RETURNING dirty."scopeKind", dirty."scopeKey"
+      RETURNING dirty."scopeKind", dirty."scopeKey", dirty.attempts
     )
     INSERT INTO "ScopeState" ("scopeKind", "scopeKey", version, rules, stage, "errorClass", error)
-    SELECT "scopeKind", "scopeKey", ${version}, ${rules}, ${kernelStage.enum.waiting}, 'transient', ${error}
+    SELECT "scopeKind", "scopeKey", ${version}, ${rules},
+      CASE WHEN attempts > ${MAX_SCOPE_ATTEMPTS} THEN ${kernelStage.enum.stuck} ELSE ${kernelStage.enum.waiting} END,
+      'transient', ${error}
     FROM settled
     ON CONFLICT ("scopeKind", "scopeKey") DO UPDATE
-    SET "errorClass" = excluded."errorClass", error = excluded.error`);
+    SET "errorClass" = excluded."errorClass", error = excluded.error,
+      stage = CASE WHEN excluded.stage = ${kernelStage.enum.stuck} THEN excluded.stage ELSE "ScopeState".stage END`);
 }
 
 export type ClaimedScope = {
@@ -405,8 +444,11 @@ const allocationWaitsForSettlement = (d: SQL, included: SQL): SQL => sql`(
 
 /** Dirty rows a runner may claim now. */
 const claimableScope = (d: SQL): SQL =>
-  sql`${d}.attempts < ${MAX_SCOPE_ATTEMPTS} AND ${d}."availableAt" <= now()
+  sql`${d}."availableAt" <= now()
     AND (${d}."claimToken" IS NULL OR ${d}."claimDeadline" <= now() OR (${questionHandoff(d)}))`;
+
+const scopeRetryVisit = (d: SQL): SQL =>
+  sql`(${d}.attempts >= ${MAX_SCOPE_ATTEMPTS} OR (${d}."lastError" IS NOT NULL AND ${d}."waitCause" IS NULL))`;
 
 const scopeEligibleAt = (d: SQL): SQL =>
   firstStartAtSql(
@@ -487,6 +529,7 @@ export async function claimScopeBatch(
   kinds: readonly Reconciler[],
   limit: number,
   only?: readonly { kind: string; key: string }[],
+  options: { onLapse?: (kind: string) => void; revive?: boolean } = {},
 ): Promise<ClaimedScope[]> {
   if (!kinds.length) return [];
   const token = crypto.randomUUID();
@@ -506,6 +549,10 @@ export async function claimScopeBatch(
   const eligible = only
     ? settlementReady
     : sql`${settlementReady} AND ${firstStartAllowed(sql`d."admittedAt" IS NULL`)}`;
+  const pick = sql`d."scopeKind", d."scopeKey",
+    d."claimToken" IS NOT NULL
+      AND coalesce(d."claimDeadline" <= now(), false) AS lapsed`;
+  const release = sql`picked.lapsed AND NOT ${!!options.revive}`;
   const result = await q.execute<{
     scopeKind: string;
     scopeKey: string;
@@ -513,7 +560,7 @@ export async function claimScopeBatch(
     attempts: number;
     conflicts: number;
     updatedAt: string;
-    deadline: string;
+    deadline: string | null;
     reason: string;
     routine: boolean;
   }>(sql`
@@ -522,52 +569,65 @@ export async function claimScopeBatch(
     chosen AS MATERIALIZED (
       SELECT kinds.kind, kinds.lane, classes.routine, head.retry FROM kinds CROSS JOIN classes
       CROSS JOIN LATERAL (
-        SELECT (d."lastError" IS NOT NULL AND d."waitCause" IS NULL) AS retry FROM "ScopeDirty" d
+        SELECT ${scopeRetryVisit(sql`d`)} AS retry FROM "ScopeDirty" d
         WHERE d.lane = kinds.lane AND d."scopeKind" = kinds.kind AND (d."admittedAt" IS NULL) = classes.routine
           AND ${claimableScope(sql`d`)} ${eligible} ${restrict(sql`d`)}
         ORDER BY d."availableAt", d.seq LIMIT 1
       ) head ORDER BY classes.routine, kinds.position LIMIT 1
     ), picked_batch AS (
-      SELECT d."scopeKind", d."scopeKey" FROM "ScopeDirty" d
+      SELECT ${pick} FROM "ScopeDirty" d
       WHERE d.lane = (SELECT lane FROM chosen) AND d."scopeKind" = (SELECT kind FROM chosen)
         AND (d."admittedAt" IS NULL) = (SELECT routine FROM chosen)
         AND ${claimableScope(sql`d`)} ${eligible} ${restrict(sql`d`)}
-        AND (${only !== undefined} OR (NOT (SELECT retry FROM chosen) AND (d."lastError" IS NULL OR d."waitCause" IS NOT NULL)))
+        AND (${only !== undefined} OR (NOT (SELECT retry FROM chosen) AND NOT ${scopeRetryVisit(sql`d`)}))
        ORDER BY d."availableAt", d.seq LIMIT ${limit} FOR UPDATE SKIP LOCKED
     ), picked_retry AS (
-      SELECT d."scopeKind", d."scopeKey" FROM "ScopeDirty" d
+      SELECT ${pick} FROM "ScopeDirty" d
       WHERE d.lane = (SELECT lane FROM chosen) AND d."scopeKind" = (SELECT kind FROM chosen)
         AND (d."admittedAt" IS NULL) = (SELECT routine FROM chosen)
         AND ${claimableScope(sql`d`)} ${eligible} ${restrict(sql`d`)}
         AND ${only === undefined} AND (SELECT retry FROM chosen)
-        AND d."lastError" IS NOT NULL AND d."waitCause" IS NULL
+        AND ${scopeRetryVisit(sql`d`)}
        ORDER BY d."availableAt", d.seq LIMIT 1 FOR UPDATE SKIP LOCKED
     ), picked AS (
       SELECT * FROM picked_batch UNION ALL SELECT * FROM picked_retry
     )
-    UPDATE "ScopeDirty" d SET "claimToken" = ${token}::uuid,
+    UPDATE "ScopeDirty" d SET
+      attempts = CASE WHEN picked.lapsed THEN ${scopeRetry.attempts(sql`d.attempts + 1`)} ELSE d.attempts END,
+      "availableAt" = CASE WHEN ${release} THEN ${scopeRetry.at(sql`d.attempts + 1`, sql`now() + ${backoffInterval(sql`d.attempts`)}`)} ELSE d."availableAt" END,
+      "waitCause" = CASE WHEN NOT picked.lapsed THEN d."waitCause" END,
+      "lastError" = CASE WHEN picked.lapsed THEN ${rawError(new ClaimLapsedError())} ELSE d."lastError" END,
+      "claimToken" = CASE WHEN NOT (${release}) THEN ${token}::uuid END,
       "admittedAt" = CASE WHEN ${drainAdmitsOvernight()} THEN d."admittedAt"
         ELSE coalesce(d."admittedAt", now()) END,
-      "claimDeadline" = now() + ${leaseInterval(CLAIM_LEASE_MS)},
+      "claimDeadline" = CASE WHEN NOT (${release}) THEN now() + ${leaseInterval(CLAIM_LEASE_MS)} END,
       "claimedSeq" = d.seq
-    FROM picked WHERE d."scopeKind" = picked."scopeKind" AND d."scopeKey" = picked."scopeKey"
+    FROM picked WHERE (d."scopeKind", d."scopeKey") = (picked."scopeKind", picked."scopeKey")
     RETURNING d."scopeKind", d."scopeKey", d.seq, d.attempts, d.conflicts, d.reason,
       d."admittedAt" IS NULL AS routine,
       ${isoText(sql`d."updatedAt"`)} AS "updatedAt", ${isoText(sql`d."claimDeadline"`)} AS deadline`);
-  for (const row of result.rows)
+  for (const row of result.rows) {
     touchDrainWork("scope", row.scopeKind, row.scopeKey);
-  return result.rows.map((row) => ({
-    kind: row.scopeKind,
-    key: row.scopeKey,
-    seq: Number(row.seq),
-    attempts: row.attempts,
-    conflicts: row.conflicts,
-    reason: row.reason,
-    dirtiedAt: fromIso(row.updatedAt) ?? new Date(),
-    deadline: new Date(row.deadline),
-    token,
-    routine: row.routine,
-  }));
+    if (!row.deadline) options.onLapse?.(row.scopeKind);
+  }
+  return result.rows.flatMap((row) =>
+    row.deadline
+      ? [
+          {
+            kind: row.scopeKind,
+            key: row.scopeKey,
+            seq: Number(row.seq),
+            attempts: row.attempts,
+            conflicts: row.conflicts,
+            reason: row.reason,
+            dirtiedAt: fromIso(row.updatedAt) ?? new Date(),
+            deadline: new Date(row.deadline),
+            token,
+            routine: row.routine,
+          },
+        ]
+      : [],
+  );
 }
 
 /** Claim from one lane, upstream kinds first. */
@@ -577,12 +637,14 @@ export const claimScopes = (
   lane: string,
   limit: number,
   only?: readonly { kind: string; key: string }[],
+  revive = false,
 ): Promise<ClaimedScope[]> =>
   claimScopeBatch(
     q,
     scopeClaimOrder(registry).filter((reconciler) => reconciler.lane === lane),
     limit,
     only,
+    { revive },
   );
 
 /** Count the shared live slots used by both admission and Background Work. */
@@ -1013,8 +1075,7 @@ async function claimPassGroup(
       }>(sql`
     WITH picked AS (
       SELECT name, key,
-        least(attempts + ("claimToken" IS NOT NULL AND "claimPartition" IS DISTINCT FROM ${PASS_DEPLOY_FENCE})::int,
-          "maxAttempts" + 1) AS spent,
+        ${passRetry.attempts(sql`attempts + ("claimToken" IS NOT NULL AND "claimPartition" IS DISTINCT FROM ${PASS_DEPLOY_FENCE})::int`)} AS spent,
         ${pass.retryExhausted === true} AND attempts >= "maxAttempts" AND "claimToken" IS NULL AS reviving,
         "claimToken" IS NOT NULL AND "claimPartition" IS DISTINCT FROM ${PASS_DEPLOY_FENCE} AS lapsed, "maxAttempts",
         ${passRoutineSql(sql`"Pass"`)} AS routine
@@ -1025,8 +1086,8 @@ async function claimPassGroup(
     )
     UPDATE "Pass" p SET attempts = picked.spent,
       "transientFailures" = CASE WHEN picked.lapsed OR picked.reviving THEN 0 ELSE p."transientFailures" END,
-      "availableAt" = CASE WHEN ${pass.retryExhausted === true} AND NOT picked.reviving AND picked.spent >= picked."maxAttempts"
-        THEN now() + ${leaseInterval(BACKOFF_MAX_MS)} ELSE p."availableAt" END,
+      "availableAt" = CASE WHEN ${pass.retryExhausted === true} AND NOT picked.reviving
+        THEN ${exhaustionRetry(sql`picked."maxAttempts"`).at(sql`picked.spent`, sql`p."availableAt"`)} ELSE p."availableAt" END,
       "lastError" = CASE WHEN picked.lapsed THEN ${rawError(new ClaimLapsedError())} ELSE p."lastError" END,
       "admittedAt" = CASE WHEN picked.routine AND ${drainAdmitsOvernight()} THEN p."admittedAt"
         ELSE coalesce(p."admittedAt", now()) END,
@@ -1073,7 +1134,7 @@ async function claimPassGroup(
  * its claim statements select, built from the same predicates
  * (`claimableScope`, `runnerAsk`, `runnerPass`), plus the deadline of a sent
  * Ask's claim, whose expiry `expireAsks` settles at the runner's start. Rows no
- * runner claim selects (exhausted, hosted, externally executed, unregistered,
+ * runner claim selects (terminal, hosted, externally executed, unregistered,
  * cancelled or done work) never count, so a delivery offers a successor only
  * for claimable work. Scope heads come from `ScopeDirty_claim_idx` and held
  * claims from `ScopeDirty_held_idx`. Work counts at the eligibility time its
@@ -1126,11 +1187,11 @@ export const nextWakeSql = async (
         SELECT ${unheldScopeEligible} AS eligible
         FROM "ScopeDirty" d
         WHERE d.lane = known.lane AND d."scopeKind" = known.kind
-          AND d.attempts < ${MAX_SCOPE_ATTEMPTS} AND d."claimToken" IS NULL
+          AND d."claimToken" IS NULL
           AND ${unheldScopeEligible} IS NOT NULL ${scopeClass}
         ORDER BY d."availableAt", d.seq LIMIT 1) head),
     (SELECT min(${scopeEligibleAt(sql`d`)}) FROM "ScopeDirty" d
-      WHERE d."claimToken" IS NOT NULL AND d.attempts < ${MAX_SCOPE_ATTEMPTS}
+      WHERE d."claimToken" IS NOT NULL
         AND (d.lane, d."scopeKind") IN (SELECT lane, kind FROM ${known}) ${scopeClass})`
     : sql`NULL::timestamp`;
   if (options.only === "routine")
@@ -1261,7 +1322,7 @@ export async function drainWorkState(db: Database, registry: KernelRegistry) {
         AND ${match("ask", sql`''::text`, sql`a.id::text`)}
       UNION ALL
       SELECT ${freeAt(sql`d`)} , ${"scope"}::text, d."scopeKind", d."scopeKey" FROM "ScopeDirty" d
-      WHERE d.attempts < ${MAX_SCOPE_ATTEMPTS} AND d."scopeKind" = ANY(${textArrayParam(scopes)})
+      WHERE d."scopeKind" = ANY(${textArrayParam(scopes)})
         AND NOT ${allocationWaitsForSettlement(sql`d`, sql``)}
         AND ${match("scope", sql`d."scopeKind"`, sql`d."scopeKey"`)}
     )

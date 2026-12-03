@@ -343,7 +343,7 @@ export async function decideEmailPurchase(
         eq(email.id, mail.row.id),
       );
     }
-    await republishEmailRelationship(database, mail.row.id);
+    await republishEmailRelationship(database, mail.row.id, actor);
     return emailPurchaseDecisionOut.parse({
       id: input.id,
       purchaseId: input.purchaseId,
@@ -572,8 +572,14 @@ export async function purchaseLinkQuestionActions(
   );
 }
 
-async function republishEmailRelationship(db: Database, emailId: string) {
-  await reconcileNow(db, [{ kind: "emailState", key: emailId }]);
+async function republishEmailRelationship(
+  db: Database,
+  emailId: string,
+  actor: ActorContext,
+) {
+  await reconcileNow(db, [{ kind: "emailState", key: emailId }], {
+    revive: actor,
+  });
 }
 
 /** Exact links are derived from evidence; this entry point only dirties and settles their scopes. */

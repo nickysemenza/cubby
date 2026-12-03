@@ -173,8 +173,8 @@ export async function readBackgroundWork(
   const researchKey = sql`s."scopeKey" || ':' || md5(s.reason)`;
   const recovering = sql`"waitCause" IN ('late_answer_check', 'late_answer_cache')`;
   const waitingOnRun = sql`"waitCause" = 'run_paused'`;
-  const retriesPass = sql`"waitCause" IN ('pass_retry', ${"attempt_limit_retrying"})`;
-  const passesAttemptGate = sql`(attempts<maximum OR ${retriesPass})`;
+  const autoRetry = sql`"waitCause" IN ('pass_retry', ${"attempt_limit_retrying"})`;
+  const passesAttemptGate = sql`(attempts<maximum OR kind = ${"scope"} OR ${autoRetry})`;
   const visibleEligibility = sql`(${recovering} OR ${waitingOnRun}
     OR ((runnable OR "waitCause"='hosted_run_pass') AND NOT uncertain AND ${passesAttemptGate}))`;
   const groupId = sql`md5(jsonb_build_array(kind, name, label, routine, state, reason)::text)`;
@@ -186,7 +186,7 @@ export async function readBackgroundWork(
     nextRoutineAt: string | null;
   }>(sql`
     WITH consumers AS (SELECT * FROM jsonb_to_recordset(${JSON.stringify(consumerScopes)}::jsonb) c(kind text, entity text)),
-    kernel_work AS NOT MATERIALIZED (${kernelWorkRows(runnerFeatures, recovery, kernel.registry.passes.values(), itemId)}),
+    kernel_work AS NOT MATERIALIZED (${kernelWorkRows(runnerFeatures, recovery, kernel.registry.passes.values(), kernel.registry.reconcilers.keys(), itemId)}),
     ask_rows AS NOT MATERIALIZED (
       SELECT a.*, a.name AS feature, a.key AS "inputHash", a."lastError" IS NOT NULL AS retrying
       FROM kernel_work a WHERE a.type = ${"ask"}
@@ -363,14 +363,15 @@ export async function readBackgroundWork(
       )
     ),
     work AS (
-      SELECT CASE WHEN d.attempts >= d."maxAttempts" THEN ${"finding"}::text ELSE ${"scope"}::text END AS kind,
+      SELECT CASE WHEN d.attempts >= d."maxAttempts" AND NOT d.runnable
+        THEN ${"finding"}::text ELSE ${"scope"}::text END AS kind,
         d.name, d.key,
-        CASE WHEN d.attempts >= d."maxAttempts" THEN 'Work health · ' || d.name
-          ELSE 'Record reconciliation' END AS label, nullif(${freeAt(sql`d`)}, 'infinity'::timestamp) AS "availableAt", d."claimDeadline", d."claimToken", CASE WHEN d.attempts >= d."maxAttempts" THEN coalesce(
+        CASE WHEN d.attempts >= d."maxAttempts" AND NOT d.runnable THEN 'Work health · ' || d.name
+          ELSE 'Record reconciliation' END AS label, nullif(${freeAt(sql`d`)}, 'infinity'::timestamp) AS "availableAt", d."claimDeadline", d."claimToken", CASE WHEN d.attempts >= d."maxAttempts" AND NOT d.runnable THEN coalesce(
           (SELECT s."errorClass" FROM "ScopeState" s WHERE s."scopeKind"=d.name AND s."scopeKey"=d.key), ${"unclassified"}::text
         ) ELSE d."waitCause" END, d.attempts,
         d."maxAttempts" AS maximum, false AS uncertain, NULL::uuid AS "runId",
-        d.name AS "scopeKind", d.key AS "scopeKey", d."createdAt", d.routine, true AS runnable, false AS settling,
+        d.name AS "scopeKind", d.key AS "scopeKey", d."createdAt", d.routine, d.runnable AS runnable, false AS settling,
         d."lastError" IS NOT NULL AS retrying, (${viewerCanRunNow} AND ${scopeCanRunNow(sql`d`, sql`now()`)}) AS "actionable"
       FROM kernel_work d
       WHERE d.type = ${"scope"} AND (${JSON.stringify([...kernel.registry.reconcilers.keys()])}::jsonb ? d.name OR d.attempts >= d."maxAttempts")
@@ -466,7 +467,7 @@ export async function readBackgroundWork(
           WHEN settling THEN 'Waiting for an answer or claim recovery'
           WHEN kind = ${"finding"}::text THEN 'Attempt limit reached · ' || "waitCause"
           WHEN label IN ('Accepted bank history', ${RESEARCH_WAIT_LABEL}) THEN "waitCause"
-          WHEN attempts>=maximum AND NOT coalesce(${retriesPass}, false) THEN 'Attempt limit reached'
+          WHEN NOT coalesce(${passesAttemptGate}, false) THEN 'Attempt limit reached'
           WHEN "waitCause" = ${kernelWaitCause.enum.stopped} THEN 'Automatic AI work is stopped'
           WHEN kind=${"run"}::text THEN "waitCause"
           WHEN "waitCause" IS NOT NULL AND ("availableAt" IS NULL OR "availableAt">${observed}) THEN

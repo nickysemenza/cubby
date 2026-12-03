@@ -607,11 +607,15 @@ describe("fields scope", () => {
     expect((await stored(created.entityId)).emoji).toBe("🛠️");
     await reconcileNow(ctx.db, [scope]);
     expect(await receipts()).toHaveLength(1);
+    await getDb(ctx.db).execute(sql`
+      INSERT INTO "ScopeDirty" ("scopeKind", "scopeKey", lane, reason, attempts, "availableAt")
+      VALUES (${scope.kind}, ${scope.key}, ${"catalog"}, 'synthetic exhaustion', 5, now() + interval '1 hour')
+      ON CONFLICT ("scopeKind", "scopeKey") DO UPDATE SET attempts = 5, "availableAt" = excluded."availableAt"
+    `);
     await applyFieldAuthorityAction(ctx.db, ctx.actor, {
       ...field,
       action: "clear",
     });
-    await reconcileNow(ctx.db, [scope]);
     expect((await stored(created.entityId)).emoji).toBeNull();
     expect(await receipts()).toHaveLength(1);
   });

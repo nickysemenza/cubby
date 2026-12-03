@@ -1478,9 +1478,11 @@ export async function commitAcceptedSourceOrderReconciliation(
     }
     if (changed) {
       await retain();
-      await reconcileNow(database, [
-        { kind: "purchaseEvent", key: state.scope },
-      ]);
+      await reconcileNow(
+        database,
+        [{ kind: "purchaseEvent", key: state.scope }],
+        { revive: actor },
+      );
     }
     if (changed)
       await recordAcceptedProductReview(database, state, actor, resolution);

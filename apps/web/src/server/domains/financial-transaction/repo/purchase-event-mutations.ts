@@ -184,6 +184,7 @@ export async function createPurchaseEventRecords<K extends PurchaseEventTable>(
       const outcomes = await reconcileNow(
         database,
         entries.map((entry) => ({ kind: "purchaseEvent", key: entry.key })),
+        { revive: actor },
       );
       const q = repositoryQueries(database);
       const owned = await q
@@ -319,6 +320,7 @@ export async function updatePurchaseEventRecords<K extends PurchaseEventTable>(
     const outcomes = await reconcileNow(
       db,
       owners.map((owner) => ({ kind: owner.scopeKind, key: owner.scopeKey })),
+      { revive: actor },
     );
     const failure = outcomes.find(
       (outcome) => outcome.status === "failed" || outcome.status === "conflict",

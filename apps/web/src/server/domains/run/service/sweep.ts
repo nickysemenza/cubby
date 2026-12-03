@@ -288,6 +288,7 @@ const reconcileRecords: StepDriversFor<"sweep">["reconcile_records"] = {
       .parse(step.cursor ?? 0);
     const kernel = await import("~/server/kernel/api");
     const viewer = buildActorContext(run.actorUserId, run.channel);
+    const memberSweep = isMemberStartedRun(run) && run.trigger === "manual";
     const busy = new Error("The selected scope is already claimed");
     const deadline = performance.now() + 10_000;
     const limit = Math.min(checkpoint.index + 8, items.length);
@@ -331,15 +332,18 @@ const reconcileRecords: StepDriversFor<"sweep">["reconcile_records"] = {
               ]);
             }
             const [result] = await kernel.reconcileNow(tx, [{ kind, key }], {
-              sweep: run.trigger === "manual",
+              sweep: memberSweep,
+              revive: memberSweep ? viewer : undefined,
               runId: run.id,
             });
             if (
               !result ||
               result.status === "conflict" ||
               (result.status === "waiting" && !result.gaps.length)
-            )
+            ) {
+              if (await kernel.scopeCoolingDown(tx, { kind, key })) return;
               throw busy;
+            }
             if (result.status === "failed") throw result.cause;
             await assertWorkflowEffect(tx);
           });

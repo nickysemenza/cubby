@@ -311,7 +311,7 @@ export function scopeGapRecordsSql(
           'input', 'Investigate the isolated reconciliation failure', 'actions', '[]'::jsonb),
         ${isoText(sql`d."updatedAt"`)}, ARRAY[]::text[]
       FROM "ScopeDirty" d JOIN "ScopeState" s USING ("scopeKind", "scopeKey")
-      WHERE d.attempts >= ${MAX_SCOPE_ATTEMPTS} AND s."errorClass" = 'isolated' AND s."mergedIntoKey" IS NULL
+      WHERE d.attempts > ${MAX_SCOPE_ATTEMPTS} AND s."errorClass" = 'isolated' AND s."mergedIntoKey" IS NULL
         AND (NOT starts_with(d."scopeKey", 'work:')
           OR (d."scopeKind" = 'bankEvent' AND starts_with(d."scopeKey", 'work:payment-notice:')))
         ${options.selectedCause?.reconciler ? sql`AND d."scopeKind" = ${options.selectedCause.reconciler}` : sql``}

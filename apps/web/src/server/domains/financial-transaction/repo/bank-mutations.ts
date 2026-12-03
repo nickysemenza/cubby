@@ -134,7 +134,7 @@ export async function createBankTransactions(
     );
     await decide(db, actor, decisions);
     const scopes = entries.map(({ key }) => ({ kind: "bankEvent", key }));
-    const outcomes = await reconcileNow(db, scopes);
+    const outcomes = await reconcileNow(db, scopes, { revive: actor });
     const owned = await q
       .select()
       .from(recordKey)
@@ -239,7 +239,7 @@ export async function updateBankTransactions(
           })),
       ),
     );
-    const outcomes = await reconcileNow(db, scopes);
+    const outcomes = await reconcileNow(db, scopes, { revive: actor });
     const failure = outcomes.find(
       (outcome) => outcome.status === "failed" || outcome.status === "conflict",
     );

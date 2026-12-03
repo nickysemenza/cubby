@@ -165,9 +165,11 @@ export async function createTransferEvent(
         }),
       }),
     ]);
-    const outcomes = await reconcileNow(database, [
-      { kind: "transferPair", key },
-    ]);
+    const outcomes = await reconcileNow(
+      database,
+      [{ kind: "transferPair", key }],
+      { revive: actor },
+    );
     const [owner] = await repositoryQueries(database)
       .select()
       .from(recordKey)
@@ -252,7 +254,7 @@ export async function updateTransferEvent(
             },
           ]),
     ]);
-    const outcomes = await reconcileNow(database, scopes);
+    const outcomes = await reconcileNow(database, scopes, { revive: actor });
     if (
       outcomes.some((outcome) => !["applied", "clean"].includes(outcome.status))
     )

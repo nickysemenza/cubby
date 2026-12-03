@@ -201,7 +201,7 @@ export async function listWorkCauseKeys(
     UNION
     SELECT d."scopeKind", ${kernelGapKind.enum.decision}::text
     FROM "ScopeDirty" d JOIN "ScopeState" s USING ("scopeKind", "scopeKey")
-    WHERE d.attempts >= ${MAX_SCOPE_ATTEMPTS} AND s."errorClass" = 'isolated'
+    WHERE d.attempts > ${MAX_SCOPE_ATTEMPTS} AND s."errorClass" = 'isolated'
       AND s."mergedIntoKey" IS NULL AND (NOT starts_with(d."scopeKey", 'work:')
         OR (d."scopeKind" = 'bankEvent' AND starts_with(d."scopeKey", 'work:payment-notice:') AND EXISTS (
           SELECT 1 FROM "Email" e WHERE d."scopeKey" = 'work:payment-notice:' || e.id::text
@@ -259,9 +259,20 @@ export async function reconcileNow(
     runId?: string;
     sweep?: boolean;
     followUp?: boolean;
+    revive?: ActorContext;
   },
 ): Promise<Outcome[]> {
   return (await productionKernel()).reconcileNow(db, scopes, options);
+}
+
+/** Automated Sweeps leave a scope's existing retry deadline to the runner. */
+export async function scopeCoolingDown(db: Database, scope: ScopeRef) {
+  const { rows } = await repositoryQueries(db).execute<{ cooling: number }>(sql`
+    SELECT 1 AS cooling FROM "ScopeDirty"
+    WHERE "scopeKind" = ${scope.kind} AND "scopeKey" = ${scope.key}
+      AND attempts >= ${MAX_SCOPE_ATTEMPTS} AND "availableAt" > now()
+  `);
+  return rows.length !== 0;
 }
 
 /** Inspect a scope's normal pure result and pending hosted calls without filing work or applying writes. */

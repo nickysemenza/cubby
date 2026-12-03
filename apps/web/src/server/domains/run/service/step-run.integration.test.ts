@@ -151,6 +151,17 @@ describe("step-ledger Runs", () => {
     const transactions = await getDb(ctx.db)
       .select({ id: financialTransaction.shortcode })
       .from(financialTransaction);
+    const kernel = await import("~/server/kernel/api");
+    const record = await kernel.resolveForRead(ctx.db, transactions[0]!.id);
+    if (!record) throw new Error("Missing synthetic Sweep target");
+    const { scopes } = await kernel.machinery(ctx.db, ctx.actor, record);
+    const scope = scopes.find((item) => item.canSweep);
+    if (!scope) throw new Error("Missing synthetic Sweep scope");
+    await getDb(ctx.db).execute(sql`
+      INSERT INTO "ScopeDirty" ("scopeKind", "scopeKey", lane, reason, attempts, "availableAt")
+      VALUES (${scope.kind}, ${scope.key}, ${"money"}, 'synthetic exhaustion', 5, now() + interval '1 hour')
+      ON CONFLICT ("scopeKind", "scopeKey") DO UPDATE SET attempts = 5, "availableAt" = excluded."availableAt"
+    `);
     const id = await startSweep(ctx.db, ctx.actor, {
       trigger: "manual",
       families: [

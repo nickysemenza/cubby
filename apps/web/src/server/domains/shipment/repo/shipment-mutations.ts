@@ -83,7 +83,11 @@ export async function appendShipmentHeader(
         manual: input.manual ?? false,
       }),
     ]);
-    const [outcome] = await reconcileNow(database, [{ kind: "shipment", key }]);
+    const [outcome] = await reconcileNow(
+      database,
+      [{ kind: "shipment", key }],
+      { revive: input.manual ? actor : undefined },
+    );
     const [owned] = await q
       .select()
       .from(recordKey)
@@ -216,6 +220,7 @@ export async function updateShipmentWhere(
     await reconcileNow(
       database,
       owners.map((owner) => ({ kind: owner.scopeKind, key: owner.scopeKey })),
+      { revive: actor },
     );
     return rows.length
       ? q

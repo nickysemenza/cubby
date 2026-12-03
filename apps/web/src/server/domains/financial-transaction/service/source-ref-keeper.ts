@@ -83,6 +83,6 @@ export async function keepTransactionReference(
         scopes: [scope],
       },
     ]);
-    await reconcileNow(tx, [scope]);
+    await reconcileNow(tx, [scope], { revive: actor });
   });
 }
