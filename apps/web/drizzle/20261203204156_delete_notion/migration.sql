@@ -52,7 +52,10 @@ BEGIN
 END $$;--> statement-breakpoint
 CREATE UNIQUE INDEX "Recipe_name_key" ON "Recipe" ("name") WHERE "deletedAt" IS NULL AND "sourceType" IS DISTINCT FROM 'Book';--> statement-breakpoint
 ALTER TABLE "Recipe" DROP CONSTRAINT "Recipe_sourceType_check", ADD CONSTRAINT "Recipe_sourceType_check" CHECK ("sourceType" IS NULL OR "sourceType" IN ('Book', 'Website', 'Other'));--> statement-breakpoint
-DELETE FROM "EntityExternalId" WHERE "source" = 'notion' OR "kind" = 'page';--> statement-breakpoint
-DELETE FROM "ExternalSource" WHERE "slug" = 'notion';--> statement-breakpoint
+DELETE FROM "EntityExternalId" WHERE "kind" = 'page';--> statement-breakpoint
+DELETE FROM "ExternalSource" s
+WHERE s."slug" = 'notion'
+  AND NOT EXISTS (SELECT 1 FROM "EntityExternalId" e WHERE e."source" = s."slug")
+  AND NOT EXISTS (SELECT 1 FROM "LedgerSourceClaim" c WHERE c."source" = s."slug");--> statement-breakpoint
 ALTER TABLE "EntityExternalId" DROP CONSTRAINT "EntityExternalId_kind_check", ADD CONSTRAINT "EntityExternalId_kind_check" CHECK (("entityKind", "kind") IN (('product', 'asin'), ('product', 'retailer_sku'), ('product', 'internet_number'), ('product', 'item_number'), ('product', 'catalog_number'), ('product', 'manufacturer_part'), ('product', 'gtin_14'), ('project', 'folder')));--> statement-breakpoint
 ALTER TABLE "EntityExternalId" DROP CONSTRAINT "EntityExternalId_primary_check", ADD CONSTRAINT "EntityExternalId_primary_check" CHECK (CASE WHEN "kind" IN ('asin', 'retailer_sku', 'internet_number', 'item_number', 'catalog_number', 'manufacturer_part', 'gtin_14', 'folder') THEN "isPrimary" IS NOT NULL ELSE "isPrimary" IS NULL END);
