@@ -471,11 +471,11 @@ describe("Agent work authority", () => {
     }
 
     for (const via of ["mcp", "web"] as const) {
-      const common =
-        via === "web" ? [document.shortcode, ownerless.shortcode] : [];
+      const common = via === "web" ? [document.shortcode] : [];
       await expectVisible(ctx.actor.userId, via, causes, [
         ...shared.map((row) => row.id),
         ...common,
+        ownerless.shortcode,
       ]);
       await expectVisible(otherUserId, via, causes, [
         shared[0]!.id,
@@ -486,7 +486,7 @@ describe("Agent work authority", () => {
         shared[3]!.id,
         ...(via === "web" ? [document.shortcode] : []),
         otherPurchase.shortcode,
-        ...(via === "web" ? [ownerless.shortcode] : []),
+        ownerless.shortcode,
       ]);
       await expectVisible(
         ctx.actor.userId,

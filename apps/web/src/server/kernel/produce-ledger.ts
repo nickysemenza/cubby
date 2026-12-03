@@ -11,6 +11,7 @@ import { REJECTED_CONTENT } from "~/server/kernel/ask-rejection";
  * call's charged cost.
  */
 type Ledger = {
+  includedOnly: boolean;
   transmitted: boolean;
   refusal: UnparsedError | undefined;
   rejection: UnparsedError | undefined;
@@ -21,6 +22,9 @@ const ledgers = new AsyncLocalStorage<Ledger>();
 
 /** A producer's transport calls share its one Ask claim, without a nested claim. */
 export const insideProduce = (): boolean => ledgers.getStore() !== undefined;
+
+export const producerRequiresIncludedFunding = () =>
+  ledgers.getStore()?.includedOnly === true;
 
 /** A request left, or may have left, the transport. */
 export function markTransmitted(): void {
@@ -110,8 +114,10 @@ export type ProduceOutcome<T> =
  */
 export async function runProduce<T>(
   work: () => Promise<T>,
+  includedOnly = false,
 ): Promise<ProduceOutcome<T>> {
   const ledger: Ledger = {
+    includedOnly,
     transmitted: false,
     refusal: undefined,
     rejection: undefined,

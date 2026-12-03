@@ -25,7 +25,6 @@ import { householdWrite } from "~/server/kernel/gate";
 
 import { readAutomaticAiStop } from "./automatic-ai-stop";
 import { assertExecutableRun } from "./execution-context";
-import { readOperation } from "./run-operation";
 import {
   completeOperation,
   failOperation,
@@ -281,36 +280,6 @@ export async function reserveAgentPaidSend(
         offer,
         "The request's enforceable maximum increased.",
       );
-    if (
-      owner.purpose === "agent_work" &&
-      pricedCohort(quote.maxCostUsd).kind === "automatic"
-    ) {
-      // Rephrasing a request cannot buy another automatic send for this cohort.
-      const cohort = await readOperation(q, { runId, operationId: "cohort" });
-      if (!cohort) throw new Error("The Run has no priced cohort.");
-      const fundingBasis = cohort.inputFingerprint;
-      const consumed = await reserveQuote(tx, fundingBasis, quote.maxCostUsd);
-      if (consumed === "reserved") {
-        await insertOperation(q, {
-          runId,
-          operationId: crypto.randomUUID(),
-          kind: offerKind,
-          state: "completed",
-          inputFingerprint: basis,
-          result: { maxCostUsd: quote.maxCostUsd, authorization: "automatic" },
-        });
-        return { fundingBasis };
-      }
-      const message =
-        consumed === "budget"
-          ? "Waiting for the next household funding window to reserve the priced batch."
-          : "Waiting for the provider outcome after the automatic authorization for this cohort.";
-      if (consumed === "budget" && !session) {
-        const { pauseExecutionRun } = await import("./execution-context");
-        await pauseExecutionRun(tx, runId, message);
-      } else await park(message);
-      return message;
-    }
     const operationId = crypto.randomUUID();
     const price = formatCurrency(Math.ceil(quote.maxCostUsd * 100) / 100);
     const message = `${paidSendOfferPrefix}to ${quote.model} for up to ${price} on ${owner.shortcode}. Offer ${operationId}.`;

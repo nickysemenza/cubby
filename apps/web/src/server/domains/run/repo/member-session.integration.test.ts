@@ -623,6 +623,197 @@ describe("Member session assignments", () => {
       expect.objectContaining({ reason: detail }),
     );
   });
+  it("hands competing postings and duplicate Purchases to the member with a decision", async () => {
+    const { importWriterInput } =
+      await import("@cubby/schemas/purchase-import");
+    const { insertFieldsFixture } =
+      await import("~/server/ai/fields/fields.fixtures");
+    const { seedBankTransaction } =
+      await import("~/server/domains/financial-transaction/repo/bank.fixtures");
+    const { startImportRunFixture } =
+      await import("~/server/domains/purchase-import/service/import-run.fixtures");
+    const { appendOrderEvidence, paymentAmountKey } =
+      await import("~/server/domains/purchase-import/repo/order-evidence");
+    const { reconcileSettledRun } =
+      await import("~/server/domains/purchase-import/operations/run-review");
+    const { readRecordWorkQueue } =
+      await import("~/server/domains/work/service/work-queue-read");
+    const { decide, machinery, reconcileNow, recordSubject } =
+      await import("~/server/kernel/api");
+    const party = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic payment reviewer",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const card = await insertFieldsFixture(ctx.db, "financialAccount", {
+      name: "Synthetic payment card",
+      identity: { kind: "credit_card", network: "visa" },
+      ledgerPartyId: party.id,
+    });
+    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Baskets",
+    });
+    const account = await insertFieldsFixture(ctx.db, "vendorAccount", {
+      vendorId: vendor.id,
+      ledgerPartyId: party.id,
+    });
+    const sourceRun = await startImportRunFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      vendorAccountId: account.id,
+    });
+    const charge = (amount: bigint) =>
+      seedBankTransaction(ctx.db, {
+        accountId: card.id,
+        amount,
+        kind: "purchase",
+        status: "posted",
+        postedDate: "2026-09-02",
+        merchant: vendor.name,
+      });
+    const posting = await charge(2700n);
+    await charge(2700n);
+    const duplicate = await charge(4250n);
+    const cohort = await startMemberSession(
+      ctx.db,
+      ctx.actor,
+      [posting.shortcode, duplicate.shortcode],
+      async () => true,
+      Date.now(),
+      {
+        cause: "kernel:financialTransaction/purchaseEvent/evidence/agent_work",
+        basis: "synthetic-payment-review",
+        work: [posting, duplicate].map(({ shortcode }) => ({
+          record: shortcode,
+          action: "finance.allocate_settlement",
+        })),
+      },
+    );
+    const [parent] = await getDb(ctx.db)
+      .select()
+      .from(run)
+      .where(eq(run.shortcode, cohort.run));
+    if (!parent) throw new Error("Missing synthetic cohort");
+
+    await appendOrderEvidence(ctx.db, [
+      {
+        orderKey: `${vendor.id}/order/SYNTHETIC-PAYMENT`,
+        input: importWriterInput.parse({
+          runId: sourceRun.id,
+          ledgerPartyId: party.id,
+          vendorId: vendor.id,
+          vendorAccountId: account.id,
+          source: {
+            kind: "vendor_export",
+            externalKey: "synthetic:payment",
+            checksum: "c".repeat(64),
+          },
+          extraction: {
+            status: "ready",
+            candidate: {
+              orderId: "SYNTHETIC-PAYMENT",
+              merchant: vendor.name,
+              orderedAt: "2026-09-01T12:00:00Z",
+              currency: "USD",
+              printedGrandTotal: 27,
+              lines: [
+                {
+                  title: "Synthetic service",
+                  amount: 27,
+                  lineKind: "principal",
+                },
+              ],
+              payments: [
+                {
+                  amount: 27,
+                  chargedAt: "2026-09-02T12:00:00Z",
+                  tender: "card",
+                },
+              ],
+            },
+          },
+          primaryDocumentImageId: null,
+          screenshotImageId: null,
+        }),
+      },
+    ]);
+    for (const orderId of ["SYNTHETIC-ORDER-A", "SYNTHETIC-ORDER-B"]) {
+      const purchase = await createRepoIdentity(ctx, "purchase", {
+        vendorId: vendor.shortcode,
+        date: "2026-09-02",
+        orderId,
+      });
+      await createRepoIdentity(ctx, "expense", {
+        name: "Synthetic duplicate candidate",
+        purchaseId: purchase.output.id,
+        date: "2026-09-02",
+        cost: 42.5,
+        lineKind: "principal",
+        costType: "materials",
+        trade: "other",
+      });
+      await decide(ctx.db, ctx.actor, [
+        {
+          channel: "identity",
+          kind: "same",
+          subject: recordSubject("financialTransaction", duplicate.id),
+          field: recordSubject("purchase", purchase.entityId),
+        },
+      ]);
+    }
+    await reconcileNow(
+      ctx.db,
+      [
+        { kind: "purchaseEvent", key: paymentAmountKey(2700n) },
+        { kind: "purchaseEvent", key: duplicate.id },
+      ],
+      { sweep: true },
+    );
+    expect(
+      await reconcileSettledRun(ctx.db, {
+        runId: parent.id,
+        generation: parent.dispatchEventId,
+        operationId: "finish-with-member-choices",
+      }),
+    ).toMatchObject({ status: "needs_review" });
+    const [closed] = await getDb(ctx.db)
+      .select()
+      .from(run)
+      .where(eq(run.id, parent.id));
+    expect(closed?.dispatchError).toContain("2 waiting for a member decision");
+
+    for (const [record, holdKind] of [
+      [posting, "settlement_conflict"],
+      [duplicate, "duplicate"],
+    ] as const) {
+      const detail = await machinery(ctx.db, ctx.actor, {
+        entity: "financialTransaction",
+        id: record.id,
+      });
+      expect(detail.gaps.items).toContainEqual(
+        expect.objectContaining({
+          workClass: "member_hold",
+          holdKind,
+          actions: expect.arrayContaining([
+            expect.objectContaining({ kind: "same" }),
+          ]),
+        }),
+      );
+      const work = await readRecordWorkQueue(ctx.db, {
+        id: record.shortcode,
+        memberPartyId: party.id,
+        memberOnly: true,
+      });
+      expect(work.items).not.toContainEqual(
+        expect.objectContaining({
+          cause: expect.objectContaining({
+            reconciler: "cohort",
+            workClass: "evidence_wait",
+          }),
+        }),
+      );
+    }
+  });
+
   it("fences Email decisions and record waits to the live cohort offer", async () => {
     const { authorizePurchaseAgent } =
       await import("~/server/domains/purchase-import/repo/purchase-agent-workerd.fixtures");

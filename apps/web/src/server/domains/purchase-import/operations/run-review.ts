@@ -789,7 +789,7 @@ async function stopRunForReviewOnce(
     if (cohort) {
       const result = await closeCohortAssignments(tx, runId);
       if (result)
-        cohortSummary = `${result.settled} settled, ${result.waiting} waiting on evidence. ${summary}`;
+        cohortSummary = `${result.settled} settled, ${result.waiting} waiting on evidence, ${result.memberChoices} waiting for a member decision. ${summary}`;
     } else {
       finding = await publishRunFinding(tx, {
         runId,

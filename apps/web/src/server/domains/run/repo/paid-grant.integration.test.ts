@@ -81,7 +81,7 @@ describe("fresh paid grant lineage reads", () => {
       quote.mockRestore();
     }
   });
-  it("reserves a sub-dollar cohort send once and asks at one dollar", async () => {
+  it("requires the member’s priced approval before a Pi cohort can send", async () => {
     const { authorizePurchaseAgent } =
       await import("~/server/domains/purchase-import/repo/purchase-agent-workerd.fixtures");
     const { reservePricedCohort } = await import("~/server/ai/priced-cohort");
@@ -114,21 +114,13 @@ describe("fresh paid grant lineage reads", () => {
         },
         reservePricedCohort,
       );
-    const automatic = await createCohort("synthetic-automatic");
-    await expect(send(automatic, "first request", 0.99)).resolves.toBe(
-      "synthetic-automatic",
+    const small = await createCohort("synthetic-small");
+    await expect(send(small, "first request", 0.99)).rejects.toThrow("$0.99");
+    const large = await createCohort("synthetic-large");
+    await expect(send(large, "priced request", 1)).rejects.toThrow("$1.00");
+    expect((await readAiBudget(ctx.db, new Date(), true)).paid.spentUsd).toBe(
+      0,
     );
-    await expect(send(automatic, "different request", 0.99)).rejects.toThrow(
-      "provider outcome",
-    );
-    expect(
-      (await readAiBudget(ctx.db, new Date(), true)).paid.spentUsd,
-    ).toBeCloseTo(0.99);
-    const member = await createCohort("synthetic-member");
-    await expect(send(member, "priced request", 1)).rejects.toThrow("$1.00");
-    expect(
-      (await readAiBudget(ctx.db, new Date(), true)).paid.spentUsd,
-    ).toBeCloseTo(0.99);
   });
   const create = () => ensureRun(ctx.db, ctx.actor, { purpose: "ai_suggest" });
   const grant = async (runId: RunId, amount: number, order: number) => {

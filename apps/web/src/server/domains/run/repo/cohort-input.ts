@@ -24,6 +24,25 @@ export function cohortInputAt(id: SQL, subject: SQL, previous: SQL) {
   )`;
 }
 
+/** A published member choice takes precedence over a request for more evidence. */
+export const cohortHasMemberChoice = (id: SQL, subject: SQL) => sql`EXISTS (
+  SELECT FROM "ScopeState" scope
+  WHERE scope."mergedIntoKey" IS NULL AND (
+    (scope."scopeKey" IN (${id}::text, ${subject}, 'work:' || ${subject}) AND
+      scope.gaps @> '[{"workClass":"member_hold"}]'::jsonb AND EXISTS (
+        SELECT FROM jsonb_array_elements(scope.gaps) gap
+        WHERE gap->>'workClass' = ${gapWorkClass.enum.member_hold}
+          AND jsonb_array_length(gap->'actions') > 0
+      ))
+    OR scope.gaps @> jsonb_build_array(jsonb_build_object(
+      'workClass', ${gapWorkClass.enum.member_hold}::text,
+      'actions', jsonb_build_array(jsonb_build_object('subject', ${subject}))))
+    OR scope.gaps @> jsonb_build_array(jsonb_build_object(
+      'workClass', ${gapWorkClass.enum.member_hold}::text,
+      'actions', jsonb_build_array(jsonb_build_object('field', ${subject}))))
+  )
+)`;
+
 /** A completed assignment's wait is owed only until its next durable input. */
 export function currentCohortWaits(record?: SQL) {
   return sql`
@@ -31,17 +50,7 @@ export function currentCohortWaits(record?: SQL) {
       assignment.result #>> '{wait,reason}' AS reason,
       assignment.result #> '{wait,shared}' = 'true'::jsonb AS shared,
       assignment.result #>> '{wait,cause}' AS cause, session."endedAt" AS ended,
-      EXISTS (
-        SELECT FROM "ScopeState" scope
-        WHERE scope."mergedIntoKey" IS NULL
-          AND (
-            (scope."scopeKey" = binding.id::text AND scope.gaps @> jsonb_build_array(
-              jsonb_build_object('workClass', ${gapWorkClass.enum.member_hold}::text)))
-            OR scope.gaps @> jsonb_build_array(jsonb_build_object(
-              'workClass', ${gapWorkClass.enum.member_hold}::text,
-              'actions', jsonb_build_array(jsonb_build_object('field', binding.kind || ':' || binding.id))))
-          )
-      ) AS "memberHold"
+      ${cohortHasMemberChoice(sql`binding.id`, sql`binding.kind || ':' || binding.id`)} AS "memberHold"
     FROM "Run" session
     JOIN "RunOperation" assignment ON assignment."runId" = session.id
     JOIN "Entity" binding ON assignment."operationId" = 'member-session:' || binding.shortcode
@@ -56,8 +65,12 @@ export function currentCohortWaits(record?: SQL) {
       AND NOT EXISTS (
         SELECT FROM "Decision" d
         WHERE d.at > assignment."startedAt" AND d."actorKind" = ${decisionActorKind.enum.member}
-          AND d.subject = binding.kind || ':' || binding.id
-          AND (assignment.result #> '{wait,fields}') ? d.field
+          AND (
+            (d.subject = binding.kind || ':' || binding.id
+              AND (assignment.result #> '{wait,fields}') ? d.field)
+            OR (assignment.result #> '{wait,memberChoice}' = 'true'::jsonb
+              AND d.channel = ${"identity"} AND binding.kind || ':' || binding.id IN (d.subject, d.field))
+          )
       )
       AND NOT EXISTS (
         SELECT FROM "AuditLog" a

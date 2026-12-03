@@ -63,7 +63,12 @@ import {
   WorkRetryableError,
 } from "~/server/kernel/work-errors";
 
-import { ASK_OUTCOME_FIELD, unknownAskRetry, type AskOutcome } from "./ask-gap";
+import {
+  ASK_OUTCOME_FIELD,
+  cohortAskFunding,
+  unknownAskRetry,
+  type AskOutcome,
+} from "./ask-gap";
 import {
   requestAskRetryPublication,
   publishUnknownAsks,
@@ -857,6 +862,7 @@ async function executeClaimedCalls(
     index: number;
     cacheToken: string;
     route: IncludedAskRoute | null;
+    includedOnly: boolean;
   }[] = [];
   const requesters = new Map<string, string | null>();
   const fundingRuns = new Map<string, string | null>();
@@ -865,14 +871,16 @@ async function executeClaimedCalls(
     try {
       if (!entry.kind.produce)
         throw new Error(`Ask ${entry.kind.feature} declares no producer`);
-      const owners = runId
-        ? null
-        : await q.execute<{ runId: string }>(sql`
-        SELECT s."runId" FROM "AskScope" s JOIN "Run" r ON r.id=s."runId"
-        WHERE s."askId"=${entry.ask.id}::uuid AND s."cancelledAt" IS NULL
-          AND r.status=${"running"} AND r."retiredAt" IS NULL AND ${notDeleted("r")}
-        ORDER BY s."createdAt", s."runId" LIMIT 1`);
-      const requester = runId ?? owners?.rows[0]?.runId ?? null;
+      const {
+        rows: [owner],
+      } = await q.execute<{ runId: string | null; includedOnly: boolean }>(sql`
+        SELECT coalesce(${runId}::uuid, (
+          SELECT s."runId" FROM "AskScope" s JOIN "Run" r ON r.id=s."runId"
+          WHERE s."askId"=${entry.ask.id}::uuid AND s."cancelledAt" IS NULL
+            AND r.status=${"running"} AND r."retiredAt" IS NULL AND ${notDeleted("r")}
+          ORDER BY s."createdAt", s."runId" LIMIT 1
+        )) AS "runId", ${cohortAskFunding(sql`${entry.ask.id}::uuid`, sql`${runId}::uuid`)} AS "includedOnly"`);
+      const requester = owner?.runId ?? null;
       requesters.set(entry.ask.id, requester);
       const fundingRun =
         entry.kind.feature !== MAIL_CLASSIFICATION_ASK &&
@@ -924,7 +932,12 @@ async function executeClaimedCalls(
           "Another request holds this answer's call; no duplicate call was placed.",
           entry.kind.hosted ? Date.now() + CLAIM_LEASE_MS : 0,
         );
-      ready.push({ index, cacheToken: claim.token, route });
+      ready.push({
+        index,
+        cacheToken: claim.token,
+        route,
+        includedOnly: owner?.includedOnly === true,
+      });
     } catch (error) {
       if (entry.kind.feature === MAIL_CLASSIFICATION_ASK) {
         const { rows } = await q.execute<{ waiting: boolean }>(sql`
@@ -971,7 +984,7 @@ async function executeClaimedCalls(
     RETURNING a.id`);
   const sent = new Set(marked.rows.map((row) => row.id));
   await Promise.all(
-    ready.map(async ({ index, cacheToken, route }) => {
+    ready.map(async ({ index, cacheToken, route, includedOnly }) => {
       const entry = entries[index]!;
       const { ask, kind } = entry;
       if (!sent.has(ask.id)) {
@@ -1014,19 +1027,21 @@ async function executeClaimedCalls(
         )
           controller.abort();
       });
-      const outcome = await runProduce(() =>
-        kind.produce!(entry.input, {
-          db,
-          signal: controller.signal,
-          ask: {
-            id: ask.id,
-            inputHash: ask.inputHash,
-            promptVersion: kind.promptVersion,
-          },
-          runId: fundingRuns.get(ask.id) ?? null,
-          attributedRunId: requesters.get(ask.id) ?? null,
-          includedRoute: route,
-        }),
+      const outcome = await runProduce(
+        () =>
+          kind.produce!(entry.input, {
+            db,
+            signal: controller.signal,
+            ask: {
+              id: ask.id,
+              inputHash: ask.inputHash,
+              promptVersion: kind.promptVersion,
+            },
+            runId: fundingRuns.get(ask.id) ?? null,
+            attributedRunId: requesters.get(ask.id) ?? null,
+            includedRoute: route,
+          }),
+        includedOnly,
       );
       let produced: Produced<unknown>;
       try {

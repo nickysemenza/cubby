@@ -5,6 +5,7 @@ import { z } from "zod";
 import type { DrizzleTransaction } from "~/server/db";
 import { databaseForTransaction } from "~/server/db/helpers/core";
 import { run, runOperation } from "~/server/db/schema";
+import { cohortHasMemberChoice } from "~/server/domains/run/repo/cohort-input";
 import {
   failOperation,
   readOperation,
@@ -46,6 +47,10 @@ export async function closeCohortAssignments(
       operationId: runOperation.operationId,
       result: runOperation.result,
       state: runOperation.state,
+      memberChoice: sql<boolean>`CASE WHEN ${runOperation.state} = ${"started"}
+        AND pg_input_is_valid(${runOperation.result}->>'entityId', ${"uuid"})
+        THEN ${cohortHasMemberChoice(sql`(${runOperation.result}->>'entityId')::uuid`, sql`concat(${runOperation.result}->>'entityKind', ':', ${runOperation.result}->>'entityId')`)}
+        ELSE false END`,
     })
     .from(runOperation)
     .where(
@@ -78,6 +83,7 @@ export async function closeCohortAssignments(
   const remaining = assignments.filter((row) => row.state === "started");
   const settled = assignments.filter((row) => row.state === "completed").length;
 
+  let memberChoices = 0;
   for (const item of remaining) {
     const target = z
       .object({
@@ -95,6 +101,7 @@ export async function closeCohortAssignments(
       )?.detail;
     const offer = metadata.work.find((item) => item.record === target.record);
     const fields = offer?.fields?.join(", ");
+    if (item.memberChoice) memberChoices += 1;
     const reason =
       waitReasons.find((wait) => wait.records.includes(target.record))
         ?.reason ??
@@ -104,16 +111,22 @@ export async function closeCohortAssignments(
         : offer?.action === "run.commit_prepared"
           ? "Waiting for a new file import preparation."
           : "Waiting for a new scoped reconciliation result for this assignment.");
-    await failOperation(tx, { runId, operationId: item.operationId }, reason, {
-      ...target,
-      wait: {
-        cause: metadata.workCause ?? metadata.cause,
-        reason,
-        gap: offer?.gap ?? null,
-        shared: offer?.shared ?? false,
-        fields: offer?.fields ?? [],
+    await failOperation(
+      tx,
+      { runId, operationId: item.operationId },
+      item.memberChoice ? "Waiting for the member's decision." : reason,
+      {
+        ...target,
+        wait: {
+          cause: metadata.workCause ?? metadata.cause,
+          reason,
+          memberChoice: item.memberChoice,
+          gap: offer?.gap ?? null,
+          shared: offer?.shared ?? false,
+          fields: offer?.fields ?? [],
+        },
       },
-    });
+    );
   }
 
   const { agentAdmissionPass } =
@@ -121,5 +134,5 @@ export async function closeCohortAssignments(
   await (
     await import("~/server/kernel/api")
   ).startPass(databaseForTransaction(tx), agentAdmissionPass);
-  return { settled, waiting: remaining.length };
+  return { settled, waiting: remaining.length - memberChoices, memberChoices };
 }

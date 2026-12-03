@@ -609,6 +609,22 @@ function planOrder(
   };
 }
 
+function chargeChoiceHoldKind(
+  plan: Extract<ReturnType<typeof planOrder>, { kind: "planned" }>,
+  posted: ReadonlySet<string>,
+) {
+  if (
+    plan.payments.length === 1 &&
+    plan.candidates.filter(
+      (candidate) =>
+        posted.has(candidate.id) &&
+        completePaymentMatches(plan.payments, [candidate]),
+    ).length > 1
+  )
+    return "settlement_conflict";
+  return "identity_ambiguity";
+}
+
 function chargeChoiceReason(
   plan: Extract<ReturnType<typeof planOrder>, { kind: "planned" }>,
 ) {
@@ -1453,6 +1469,11 @@ export const paymentMatching: Pick<
       return contendersByTransaction.get(transactionId) ?? [];
     };
     const requiresContenderReview = contenderReview(input, c);
+    const posted = new Set<string>(
+      input.transactions
+        .filter((row) => row.status === "posted")
+        .map((row) => row.id),
+    );
     for (const order of events.values()) {
       const event = orderEventKey(order);
       const eventKeys = keysByEvent.get(event);
@@ -1490,7 +1511,7 @@ export const paymentMatching: Pick<
         const reason = chargeChoiceReason(plan);
         publishPaymentReview(() =>
           c.gap.choose(`${PAYMENT_REVIEW_QUESTIONS.chargeChoice}: ${reason}`, {
-            holdKind: "identity_ambiguity",
+            holdKind: chargeChoiceHoldKind(plan, posted),
             actions: (plan.partial
               ? plan.candidates
               : choicesFor(order).eligible
