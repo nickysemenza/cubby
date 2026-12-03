@@ -21,7 +21,6 @@ import {
   gapPublicationRead,
   recordScope,
   selectWorkGapCandidates,
-  selectPublishedQualityWork,
 } from "~/server/generic/work-queue/repo/work-declarations";
 import {
   selectWorkCandidates,
@@ -34,21 +33,6 @@ const gapSource: WorkSource = {
   ...gaps,
   preserveReason: true,
   candidates: async (db, scope) => {
-    if (!scope.record)
-      return selectPublishedQualityWork(
-        db,
-        "product",
-        gaps,
-        table,
-        {
-          entity: "product",
-          id: sql`${table.shortcode}`,
-          name: sql`"Product".name`,
-          owners: sql`ARRAY[]::uuid[]`,
-          shared: true,
-        },
-        MEMBER_RESEARCH_WAIT,
-      );
     const readGap = gapPublicationRead({ scope, entity: "product" });
     if (!readGap) return null;
     const where = await productScaffold.prepareWhere(

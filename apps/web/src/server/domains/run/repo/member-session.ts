@@ -36,7 +36,12 @@ const assignmentEndsAt =
   THEN ${cohortLeaseEndsAt} ELSE ${runOperation.updatedAt} + interval '30 minutes' END`.mapWith(
     runOperation.updatedAt,
   );
-const completed = sql<boolean>`EXISTS (SELECT 1 FROM "RunOperation" receipt WHERE receipt."runId" = "RunOperation"."runId" AND receipt.kind IN ('target_outcome', 'member_session_evidence') AND receipt.state = ${runStatus.enum.completed} AND receipt."completedAt" >= "RunOperation"."startedAt" AND receipt."completedAt" <= ${assignmentEndsAt} AND receipt.result #>> '{target,state}' = ${runStatus.enum.completed} AND receipt.result #>> '{target,entityId}' = "RunOperation".result->>'entityId' AND receipt.result #>> '{target,entityKind}' = "RunOperation".result->>'entityKind')`;
+const completedReceipt = (condition = sql`true`) =>
+  sql<boolean>`EXISTS (SELECT 1 FROM "RunOperation" receipt WHERE receipt."runId" = "RunOperation"."runId" AND receipt.kind IN ('target_outcome', 'member_session_evidence') AND receipt.state = ${runStatus.enum.completed} AND receipt."completedAt" >= "RunOperation"."startedAt" AND receipt."completedAt" <= ${assignmentEndsAt} AND receipt.result #>> '{target,state}' = ${runStatus.enum.completed} AND receipt.result #>> '{target,entityId}' = "RunOperation".result->>'entityId' AND receipt.result #>> '{target,entityKind}' = "RunOperation".result->>'entityKind' AND ${condition})`;
+const completed = completedReceipt();
+const completedResearchOutcome =
+  completedReceipt(sql`split_part(receipt."operationId", ':', 1)
+  IN ('research-wait', 'research-exception', 'research-duplicate')`);
 
 export async function hasLiveMemberSessionAssignment(
   db: Database,
@@ -404,6 +409,7 @@ export async function completeMemberSessionAssignment(
         runId: run.id,
         result: runOperation.result,
         hasReceipt: completed,
+        researchOutcome: completedResearchOutcome,
       })
       .from(runOperation)
       .innerJoin(run, eq(run.id, runOperation.runId))
@@ -436,7 +442,10 @@ export async function completeMemberSessionAssignment(
   };
   if (typeof work === "function") {
     const assignment = await requireAssignment(db);
-    if ((!actor.runId && !assignment.hasReceipt) || (await work(db, record)))
+    if (
+      (!actor.runId && !assignment.hasReceipt) ||
+      (!assignment.researchOutcome && (await work(db, record)))
+    )
       throw incomplete();
   }
   return householdWrite(db, async (tx) => {
@@ -502,7 +511,7 @@ export async function completeMemberSessionAssignment(
     const research = workQueueGapViews.find(
       (view) => view.family === "research" && view.entity === target.entityKind,
     );
-    if (research) {
+    if (research && !assignment.researchOutcome) {
       const { prepareQualityPublications, publishQualitySnapshots } =
         await import("~/server/generic/data-quality/repo/stored");
       const ids = [target.entityId];

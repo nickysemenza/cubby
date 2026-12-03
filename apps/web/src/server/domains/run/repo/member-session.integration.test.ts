@@ -10,6 +10,7 @@ import { readResearchBasis } from "~/server/ai/fields/research-record";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { runOperation, run } from "~/server/db/schema";
 import { expireStaleRuns } from "~/server/domains/purchase-import/operations/run-review";
+import { setDataException } from "~/server/generic/data-quality/repo/exceptions";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
 import {
@@ -200,13 +201,26 @@ describe("Member session assignments", () => {
         async () => true,
       ),
     ).rejects.toThrow(/remaining Agent work/);
+    await setDataException(
+      ctx.db,
+      {
+        entityId: id,
+        check: "vendor_website",
+        reason: "not_applicable",
+        note: "The synthetic supplier trades offline.",
+        run: replacement.run,
+      },
+      ctx.actor,
+    );
     expect(
       await completeMemberSessionAssignment(
         ctx.db,
         ctx.actor,
         replacement.run,
         id,
-        async () => false,
+        async () => {
+          throw new Error("Unrelated Work coverage was unavailable");
+        },
       ),
     ).toEqual({ completed: true, runCompleted: true });
     expect(

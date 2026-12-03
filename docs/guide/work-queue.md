@@ -96,7 +96,8 @@ A dependency belongs to its action. Missing Vendor website evidence can block
 a domain search while independent logo research stays eligible. A known receipt
 sender can support discovery. Record a research wait when public sources have
 been checked or the record could not be identified. Include the evidence read
-time or live assignment. Background Work and Evidence waits show the research
+time or live assignment. The saved outcome receipted to a session completes
+that assignment. Other eligible checks remain available as work. Background Work and Evidence waits show the research
 outcome and its reopening condition. New evidence on the same record reopens
 the check.
 A possible duplicate belongs in Needs you, where a member can review a merge

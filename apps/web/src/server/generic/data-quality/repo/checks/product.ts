@@ -1,3 +1,7 @@
+import {
+  entityQualityCheckState,
+  type EntityQualityCheckState,
+} from "@cubby/schemas/data-quality-shape";
 import { externalIdKind } from "@cubby/schemas/external-id";
 import { type InventoryPlacement } from "@cubby/shared";
 import { and, sql } from "drizzle-orm";
@@ -9,6 +13,7 @@ import { hasTextSql } from "~/server/db/computed/text-whitespace";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted, actualExpenseSql } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
+import { outer } from "~/server/db/helpers/related";
 import { imageDerivative } from "~/server/db/retained-tables";
 import { product } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
@@ -33,7 +38,7 @@ const AMAZON_SOURCE = "amazon";
 // the same as any other stocked product.
 const hasInventory = (t: Product) => sql`EXISTS (
   SELECT 1 FROM "InventoryEntry" dq_inventory
-  WHERE dq_inventory."productId" = ${t.id}
+  WHERE dq_inventory."productId" = ${outer(t.id)}
     AND ${notDeleted("dq_inventory")}
 )`;
 
@@ -41,7 +46,7 @@ const stockPlacement: InventoryPlacement = "stock";
 
 const hasStock = (t: Product) => sql`EXISTS (
   SELECT 1 FROM "InventoryEntry" dq_stock
-  WHERE dq_stock."productId" = ${t.id}
+  WHERE dq_stock."productId" = ${outer(t.id)}
     AND ${notDeleted("dq_stock")}
     AND dq_stock."placement" = ${stockPlacement}
 )`;
@@ -66,14 +71,14 @@ const hasAmazonPurchase = (t: Product) => sql`EXISTS (
   FROM "Expense" dq_ae
   JOIN "Purchase" dq_ap ON dq_ap."id" = dq_ae."purchaseId" AND ${notDeleted("dq_ap")}
   JOIN "Vendor" dq_av ON dq_av."id" = dq_ap."vendorId" AND ${notDeleted("dq_av")}
-  WHERE dq_ae."productId" = ${t.id}
+  WHERE dq_ae."productId" = ${outer(t.id)}
     AND ${notDeleted("dq_ae")}
     AND lower(dq_av."name") LIKE 'amazon%'
 )`;
 
 const hasAmazonId = (t: Product) => sql`EXISTS (
   SELECT 1 FROM "EntityExternalId" dq_asin
-  WHERE dq_asin."entityId" = ${t.id}
+  WHERE dq_asin."entityId" = ${outer(t.id)}
     AND ${notDeleted("dq_asin")}
     AND dq_asin."source" = ${AMAZON_SOURCE}
     AND dq_asin."kind" = ${asinKind}
@@ -84,7 +89,7 @@ const hasAmazonId = (t: Product) => sql`EXISTS (
 // (`expenseAcquisitionSql`).
 const hasAcquiringExpense = (t: Product) => sql`EXISTS (
   SELECT 1 FROM "Expense" dq_acq
-  WHERE dq_acq."productId" = ${t.id} AND ${notDeleted("dq_acq")}
+  WHERE dq_acq."productId" = ${outer(t.id)} AND ${notDeleted("dq_acq")}
     AND ${sql.raw(actualExpenseSql("dq_acq"))}
     AND ${sql.raw(expenseAcquisitionSql("dq_acq"))}
 )`;
@@ -94,21 +99,39 @@ const hasAcquiringExpense = (t: Product) => sql`EXISTS (
 const hasPurchaseProductLink = (t: Product) => sql`EXISTS (
   SELECT 1 FROM "EntityLink" dq_pp
   JOIN "Purchase" dq_purchase ON dq_purchase."id" = dq_pp."fromEntityId" AND ${notDeleted("dq_purchase")}
-  WHERE dq_pp."toEntityId" = ${t.id} AND ${notDeleted("dq_pp")} AND dq_pp."kind" = 'purchaseProduct'
+  WHERE dq_pp."toEntityId" = ${outer(t.id)} AND ${notDeleted("dq_pp")} AND dq_pp."kind" = 'purchaseProduct'
     AND dq_pp."acquisitionConfirmed" = true
 )`;
 
 const hasExternalId = (t: Product) => sql`EXISTS (
   SELECT 1 FROM "EntityExternalId" dq_xid
-  WHERE dq_xid."entityId" = ${t.id} AND ${notDeleted("dq_xid")}
+  WHERE dq_xid."entityId" = ${outer(t.id)} AND ${notDeleted("dq_xid")}
     AND ${hasTextSql(sql`dq_xid."externalId"`)}
 )`;
 
 // A soft-deleted category still sits in `categoryId`; it classifies nothing.
 const hasLiveCategory = (t: Product) => sql`EXISTS (
   SELECT 1 FROM "ProductCategory" dq_cat
-  WHERE dq_cat."id" = ${t.categoryId} AND ${notDeleted("dq_cat")}
+  WHERE dq_cat."id" = ${outer(t.categoryId)} AND ${notDeleted("dq_cat")}
 )`;
+
+const liveChecks = (t: Product) => ({
+  product_brand: sql<
+    Exclude<EntityQualityCheckState, "waived">
+  >`CASE WHEN ${t.commodity} THEN ${entityQualityCheckState.enum.not_applicable}::text
+    WHEN ${t.brandId} IS NOT NULL THEN ${entityQualityCheckState.enum.pass}::text ELSE ${entityQualityCheckState.enum.gap}::text END`,
+  product_external_id: sql<
+    Exclude<EntityQualityCheckState, "waived">
+  >`CASE WHEN ${t.commodity} OR ${serviceCategorySql(sql`${outer(t.categoryId)}`)} THEN ${entityQualityCheckState.enum.not_applicable}::text
+    WHEN ${hasTextSql(sql`${t.model}`)} OR ${hasExternalId(t)} THEN ${entityQualityCheckState.enum.pass}::text ELSE ${entityQualityCheckState.enum.gap}::text END`,
+  product_category: sql<
+    Exclude<EntityQualityCheckState, "waived">
+  >`CASE WHEN ${hasLiveCategory(t)} THEN ${entityQualityCheckState.enum.pass}::text ELSE ${entityQualityCheckState.enum.gap}::text END`,
+  product_image: sql<
+    Exclude<EntityQualityCheckState, "waived">
+  >`CASE WHEN NOT ${hasInventory(t)} THEN ${entityQualityCheckState.enum.not_applicable}::text
+    WHEN ${hasDisplayableImage(t)} THEN ${entityQualityCheckState.enum.pass}::text ELSE ${entityQualityCheckState.enum.gap}::text END`,
+});
 
 /** Bump when the rules or their declared scoring metadata change. */
 const PRODUCT_QUALITY_RULES_VERSION = 3;
@@ -123,20 +146,13 @@ export const productChecks = defineStoredEntityChecks({
   table: product,
   rulesVersion: PRODUCT_QUALITY_RULES_VERSION,
   load: loadProductQualityRecords,
+  liveChecks,
   checks: {
     product_orphaned: observed((r) => !r.orphaned),
     product_name: observed((r) => hasText(r.name)),
-    product_brand: when(
-      (r) => !r.commodity,
-      observed((r) => r.brandId !== null),
-    ),
-    product_external_id: when(
-      (r) => !r.commodity && !r.service,
-      observed(
-        (r) => (r.model !== null && hasText(r.model)) || r.hasExternalId,
-      ),
-    ),
-    product_category: observed((r) => r.hasLiveCategory),
+    product_brand: (r) => r.product_brand,
+    product_external_id: (r) => r.product_external_id,
+    product_category: (r) => r.product_category,
     // Zero is known. Unstocked historical Products are never charged a price gap;
     // heterogeneous misc: buckets deliberately carry no valuation expectation.
     product_price: when(
@@ -147,10 +163,7 @@ export const productChecks = defineStoredEntityChecks({
       observed((r) => r.hasPrice),
     ),
     // Installed fixtures count as inventory for image and purchase evidence.
-    product_image: when(
-      (r) => r.hasInventory,
-      observed((r) => r.hasProductImage),
-    ),
+    product_image: (r) => r.product_image,
     // Wardrobe cards compose apparel cutouts; with no photo at all there is
     // nothing to cut out, and `product_image` owns that gap.
     product_cutout: when(
@@ -183,8 +196,6 @@ async function loadProductQualityRecords(
       id: product.id,
       shortcode: product.shortcode,
       name: product.name,
-      model: product.model,
-      brandId: product.brandId,
       commodity: product.commodity,
       acquisitionOrigin: product.acquisitionOrigin,
       price: product.price,
@@ -193,8 +204,7 @@ async function loadProductQualityRecords(
       orphaned: sql<boolean>`${orphanedProductCondition(product)}`,
       hasInventory: sql<boolean>`${hasInventory(product)}`,
       hasStock: sql<boolean>`${hasStock(product)}`,
-      hasExternalId: sql<boolean>`${hasExternalId(product)}`,
-      hasLiveCategory: sql<boolean>`${hasLiveCategory(product)}`,
+      ...liveChecks(product),
       hasProductImage: sql<boolean>`${hasDisplayableImage(product)}`,
       hasCutout: sql<boolean>`${hasCutout(product)}`,
       apparel: sql<boolean>`${categoryFeatureSql(sql`${product.categoryId}`, "apparel")}`,

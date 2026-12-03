@@ -133,7 +133,7 @@ describe("aliased evaluation", () => {
     const related = alias(product, "dq_r");
     const rendered = render(gapCondition("product", "product_brand", related));
     expect(rendered).toContain('"dq_r"."id"');
-    expect(rendered).toContain('"QualitySnapshot"');
+    expect(rendered).toContain('"dq_r"."brandId"');
     expect(rendered).not.toContain('"Product"."brandId"');
     expect(getTableName(related)).toBe("dq_r");
   });
@@ -147,13 +147,9 @@ describe("aliased evaluation", () => {
 
 describe("purchase import expectations", () => {
   it("uses check inputs, not target timestamps, to keep an exception active", () => {
-    const productSql = render(gapCondition("product", "product_brand"));
     const purchaseSql = render(gapCondition("purchase", "paperwork_mismatch"));
-    expect(productSql).toContain('"QualitySnapshot"');
-    expect(productSql).not.toContain("to_jsonb");
     expect(purchaseSql).toContain('"QualitySnapshot"');
     expect(purchaseSql).not.toContain("to_jsonb");
-    expect(productSql).not.toContain('"updatedAt"');
     expect(purchaseSql).not.toContain('"updatedAt"');
   });
 });

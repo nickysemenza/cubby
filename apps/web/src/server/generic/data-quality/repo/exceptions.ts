@@ -142,7 +142,13 @@ const mutateException = async (
   const id = await resolveOrThrow(db, entityKind, input.entityId);
   const table = storedEntryFor(entityKind).table;
   const researchWait = "reason" in input && isResearchWaitReason(input.reason);
-  const runId = researchWait ? await researchRunId(db, actor, input.run) : null;
+  const researchCheck =
+    researchChecks.has(input.check) &&
+    (entityKind === "product" || entityKind === "vendor");
+  const runId =
+    "reason" in input && (researchWait || researchCheck)
+      ? await researchRunId(db, actor, input.run)
+      : null;
   if (
     researchWait &&
     ((actor.agentId && !runId) || (!runId && !input.checkedAt))
@@ -157,7 +163,8 @@ const mutateException = async (
       input.check === "settlement_mismatch");
 
   await withTransaction(db, async (tx) => {
-    if (moneyCheck || researchWait) await enterHouseholdGate(tx);
+    if (moneyCheck || researchWait || researchCheck)
+      await enterHouseholdGate(tx);
     const source = databaseForTransaction(tx);
     const assignedAt = runId
       ? await assertMemberSessionAssignment(
@@ -349,6 +356,7 @@ const mutateException = async (
     }
     if (
       researchWait ||
+      researchCheck ||
       current.some(
         (item) =>
           item.check === input.check && isResearchWaitReason(item.reason),
@@ -360,7 +368,7 @@ const mutateException = async (
         rows: await prepareQualityPublications(tx, entityKind, [id]),
       });
     }
-    if (runId && researchWait) {
+    if (runId && "reason" in input) {
       const fingerprint = await sha256Hex(
         JSON.stringify([id, input.check, input.reason, note]),
       );
@@ -368,7 +376,7 @@ const mutateException = async (
         tx,
         {
           runId,
-          operationId: `research-wait:${fingerprint}`,
+          operationId: `${researchWait ? "research-wait" : "research-exception"}:${fingerprint}`,
           kind: "member_session_evidence",
           inputFingerprint: fingerprint,
           state: "completed",

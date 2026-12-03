@@ -16,8 +16,20 @@ import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
 import { type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { textArrayParam } from "~/server/db/helpers/array-param";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { outer } from "~/server/db/helpers/related";
+import { dataExceptionRecord } from "~/server/db/retained-tables";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
+import {
+  researchDuplicateReason,
+  researchWaitReasons,
+} from "~/server/generic/data-quality/repo/exception-reasons";
 import type { ScoredTable } from "~/server/generic/data-quality/repo/registry";
+import {
+  livePublishedPair,
+  RESEARCH_DUPLICATE_SCOPE,
+} from "~/server/kernel/work-publication";
 
 import { storedEntryFor } from "./entry";
 import { storedCheckStateSql, storedGapCountSql } from "./stored-sql";
@@ -28,8 +40,8 @@ import { storedCheckStateSql, storedGapCountSql } from "./stored-sql";
  * `NOT a AND b` once emptied a production worklist because the group was a
  * bare conjunction. The unit test asserts the shape on the rendered SQL.
  *
- * Predicates read the published `dataQuality` derived value (ADR 0021) through
- * indexed per-row lookups, so they stay valid under any FROM clause.
+ * Unrelated checks use indexed reads of the published quality value. Catalog
+ * Research checks are read from their current evidence.
  */
 const group = (inner: SQL): SQL => sql`(${inner})`;
 
@@ -49,12 +61,82 @@ export const activeExceptionSql = (
     ? group(sql`${storedCheckStateSql(entity, check, t)} = ${state("waived")}`)
     : null;
 
-/** An unwaived published gap. */
+/** The same evidence fence serves catalog admission and published quality. */
+export const currentQualityException =
+  () => sql<boolean>`CASE WHEN ${dataExceptionRecord.reason} = ${researchDuplicateReason}
+        THEN EXISTS (SELECT FROM "ScopeState" held
+          WHERE held."scopeKind" = ${RESEARCH_DUPLICATE_SCOPE} AND held."mergedIntoKey" IS NULL
+            AND (held.gaps @> jsonb_build_array(jsonb_build_object('actions', jsonb_build_array(
+              jsonb_build_object('subject', ${outer(dataExceptionRecord.entityKind)} || ':' || ${outer(dataExceptionRecord.entityId)}::text))))
+              OR held.gaps @> jsonb_build_array(jsonb_build_object('actions', jsonb_build_array(
+                jsonb_build_object('field', ${outer(dataExceptionRecord.entityKind)} || ':' || ${outer(dataExceptionRecord.entityId)}::text)))))
+            AND ${livePublishedPair(sql`held."scopeKind"`, sql`held."scopeKey"`)})
+        WHEN ${dataExceptionRecord.reason} IN
+        (${researchWaitReasons[0]}, ${researchWaitReasons[1]}) THEN NOT (
+          EXISTS (SELECT FROM "AuditLog" change
+            WHERE change."entityKind" = ${outer(dataExceptionRecord.entityKind)}
+              AND change."entityId" = ${outer(dataExceptionRecord.entityId)}
+              AND change."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
+              AND change.provenance IS NULL
+              AND change.changes ?| ${textArrayParam(["name", "description", "model", "brandId", "vendorId", "orderId", "notes", "website", "externalIds", "aliases"])})
+          OR EXISTS (SELECT FROM "EntityAttachment" evidence
+            WHERE evidence."entityId" = ${outer(dataExceptionRecord.entityId)}
+              AND evidence."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
+              AND ${notDeleted("evidence")})
+          OR EXISTS (SELECT FROM "EntityExternalId" evidence
+            WHERE evidence."entityId" = ${outer(dataExceptionRecord.entityId)}
+              AND evidence."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
+              AND ${notDeleted("evidence")})
+          OR EXISTS (SELECT FROM "Expense" line
+            WHERE line."productId" = ${outer(dataExceptionRecord.entityId)}
+              AND line."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
+              AND ${notDeleted("line")})
+          OR EXISTS (SELECT FROM "Purchase" source
+            WHERE source."vendorId" = ${outer(dataExceptionRecord.entityId)}
+              AND ${notDeleted("source")}
+              AND (source."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
+                OR EXISTS (SELECT FROM "AuditLog" change
+                  WHERE change."entityKind" = ${"purchase"} AND change."entityId" = source.id
+                    AND change."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
+                    AND change.provenance IS NULL AND change.changes ? 'vendorId')))
+          OR EXISTS (SELECT FROM "EntityLink" source
+            WHERE ${outer(dataExceptionRecord.entityId)} IN (source."fromEntityId", source."toEntityId")
+              AND source.kind = ${"purchaseProduct"}
+              AND source."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
+              AND ${notDeleted("source")})
+        ) ELSE true END`;
+
+/** Catalog Research is decided from the current record and evidence. */
+export function liveQualityGap(
+  entity: ScoredEntity,
+  check: DataCheck,
+  t: ScoredTable,
+) {
+  const predicate = storedEntryFor(entity).liveChecks?.(t)[check];
+  if (!predicate) return undefined;
+  return group(
+    sql`${predicate} = ${state("gap")} AND NOT ${liveWaiver(entity, check, t)}`,
+  );
+}
+
+function liveWaiver(entity: ScoredEntity, check: DataCheck, t: ScoredTable) {
+  if (!dataCheckExemptible[check]) return sql`false`;
+  return sql`EXISTS (
+    SELECT FROM ${dataExceptionRecord}
+    WHERE ${dataExceptionRecord.entityId} = ${outer(t.id)}
+      AND ${dataExceptionRecord.entityKind} = ${entity}
+      AND ${dataExceptionRecord.check} = ${check}
+      AND ${currentQualityException()}
+  )`;
+}
+
+/** Prefer the catalog Research check; other checks use their published state. */
 export const gapCondition = (
   entity: ScoredEntity,
   check: DataCheck,
   t: ScoredTable = storedEntryFor(entity).table,
 ): SQL =>
+  liveQualityGap(entity, check, t) ??
   group(
     sql`coalesce(${storedCheckStateSql(entity, check, t)} = ${state("gap")}, false)`,
   );

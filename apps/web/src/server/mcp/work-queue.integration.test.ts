@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { buildActorContext, systemActor } from "@cubby/schemas/context";
 import { dataExceptionReasonLabel } from "@cubby/schemas/data-quality";
 import { backgroundWork } from "@cubby/schemas/kernel/background-work";
+import { FIELDS_SCOPE, recordScopeKey } from "@cubby/schemas/kernel/capability";
 import { needsYouPage, recordGapsPage } from "@cubby/schemas/kernel/work";
 import {
   mailboxDiscoveryProgress,
@@ -22,6 +23,10 @@ import { z } from "zod";
 import { workQueueContract } from "~/contracts/work-queue.contract";
 import { fieldAsk } from "~/server/ai/fields/ask";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
+import {
+  readResearchBasis,
+  recordFieldResearch,
+} from "~/server/ai/fields/research-record";
 import { user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
 import {
@@ -61,7 +66,7 @@ import {
 } from "~/server/generic/data-quality/repo/stored";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
-import { listWorkCauseKeys, needsYou } from "~/server/kernel/api";
+import { listWorkCauseKeys, needsYou, reconcileNow } from "~/server/kernel/api";
 import { publishUnknownAsks } from "~/server/kernel/ask-retry-publication";
 import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
 import { createMcpServer } from "~/server/mcp/server";
@@ -97,36 +102,54 @@ describe("machinery.needsYou MCP read", () => {
       }),
       ctx.actor,
     );
+    const brand = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic parts maker",
+    });
     const other = await createProductIdentityFixture(
       ctx.db,
       makeProductInput({
-        name: "Synthetic spare assembly",
+        name: "Synthetic replacement part",
+        brandId: brand.shortcode,
       }),
       ctx.actor,
     );
-    await setDataException(
-      ctx.db,
-      {
-        entityId: other.id,
-        check: "product_brand",
-        reason: "not_applicable",
-        note: "The synthetic maker confirms this assembly is unbranded.",
-      },
-      ctx.actor,
-    );
-    expect(
-      await reportResearchDuplicate(ctx.db, ctx.actor, {
-        record: first.id,
-        candidate: other.id,
-        note: "Identical labels, but no model appears on either package.",
-        checkedAt: await checkedAt(),
-      }),
-    ).toEqual({ offered: true });
+    const target = {
+      entity: "product",
+      id: first.id,
+      field: "brandId",
+    } as const;
+    const { basis } = await readResearchBasis(ctx.db, target);
+    const fileAnswer = () =>
+      recordFieldResearch(
+        ctx.db,
+        ctx.actor,
+        {
+          ...target,
+          basis,
+          value: brand.shortcode,
+          confidence: 0.99,
+          model: "synthetic-research",
+          sources: [{ note: "Synthetic packaging names the maker." }],
+        },
+        async () => {},
+      );
+    expect(await fileAnswer()).toMatchObject({ status: "recorded" });
+    const reconcile = () =>
+      reconcileNow(ctx.db, [
+        {
+          kind: FIELDS_SCOPE,
+          key: recordScopeKey("product", first.entityId),
+        },
+      ]);
+    expect((await reconcile())[0]?.error).toBeUndefined();
+    expect((await readResearchBasis(ctx.db, target)).value).toBeNull();
     const page = () =>
       needsYou(ctx.db, { memberPartyId: party.id, entities: ["product"] });
-    const row = (await page()).items.find(
+    const duplicates = (await page()).items.filter(
       (item) => item.holdKind === "duplicate",
     );
+    expect(duplicates).toHaveLength(1);
+    const [row] = duplicates;
     expect(row?.actions).toMatchObject([
       {
         channel: "identity",
@@ -158,6 +181,8 @@ describe("machinery.needsYou MCP read", () => {
       },
     });
     expect(response.ok).toBe(true);
+    expect(await fileAnswer()).toMatchObject({ status: "already_answered" });
+    expect((await reconcile())[0]?.error).toBeUndefined();
     expect(
       (await page()).items.some((item) => item.holdKind === "duplicate"),
     ).toBe(false);

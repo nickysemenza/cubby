@@ -41,7 +41,10 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { openScopeWorkWhere } from "~/server/db/kernel-schema";
 import { qualitySnapshot } from "~/server/db/retained-tables";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
-import { relatedGapCondition } from "~/server/generic/data-quality/repo/sql";
+import {
+  liveQualityGap,
+  relatedGapCondition,
+} from "~/server/generic/data-quality/repo/sql";
 import type {
   ListFilterValues,
   ListPrepare,
@@ -170,24 +173,30 @@ export const gapPublicationRead = ({
   const { dataGap, ...otherFilters } = filters;
   const publication = alias(qualitySnapshot, `work_${entity}_quality`);
   const own = new Set<DataCheck>(dataChecksByEntity[entity].options);
-  const publishedGap = (check: DataCheck) =>
+  const table = storedEntryFor(entity).table;
+  const ownGap = (check: DataCheck) =>
+    liveQualityGap(entity, check, table) ??
     sql`coalesce(${publication.checks}->>${check} = ${entityQualityCheckState.enum.gap}, false)`;
   const admittedChecks = (oneOrManyValues(dataGap) ?? []).map((check) =>
     dataCheck.parse(check),
   );
-  const { failed, ...columns } = gapColumns(scope, entity, publishedGap);
+  const { failed, ...columns } = gapColumns(scope, entity, ownGap);
   return {
     filters: otherFilters,
     publication,
-    match: eq(publication.entityId, storedEntryFor(entity).table.id),
+    match: eq(publication.entityId, table.id),
     columns,
     /** Whether the row fails one check, for per-row executor routing. */
     failed,
     // Missing values cannot decide gap membership. Keep their routing and
     // possible reason text available for the queue's scoped completeness read.
-    missingInputs: scope.record?.quality
-      ? sql`false`
-      : isNull(publication.checks),
+    missingInputs:
+      scope.record?.quality ||
+      workQueueGapChecks(gapView(entity)).every((check) =>
+        liveQualityGap(entity, check, table),
+      )
+        ? sql`false`
+        : isNull(publication.checks),
     missingColumns: {
       reason: workQueueGapChecks(gapView(entity))
         .map((check) => dataCheckMessage[check])
@@ -197,9 +206,7 @@ export const gapPublicationRead = ({
     admission: admittedChecks.length
       ? or(
           ...admittedChecks.map((check) =>
-            own.has(check)
-              ? publishedGap(check)
-              : relatedGapCondition(entity, check),
+            own.has(check) ? ownGap(check) : relatedGapCondition(entity, check),
           ),
         )
       : undefined,
@@ -276,7 +283,7 @@ export const selectWorkGapCandidates = (
 /** Work admission starts from the quality publisher's indexed open scopes. */
 export const selectPublishedQualityWork = (
   db: Database,
-  entity: "email" | "product",
+  entity: "email",
   source: Pick<WorkSource, "id" | "family" | "executor">,
   table: PgTable,
   columns: Omit<WorkCandidateColumns, "reason" | "reasonKeys">,
