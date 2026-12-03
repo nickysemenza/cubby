@@ -16,7 +16,7 @@ import {
   parseEntityId,
 } from "@cubby/schemas/identifiers";
 import { and, eq, getTableColumns, inArray, isNull, sql } from "drizzle-orm";
-import { alias, type PgTable } from "drizzle-orm/pg-core";
+import type { PgTable } from "drizzle-orm/pg-core";
 
 import type { Database } from "~/server/db/database";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
@@ -29,6 +29,7 @@ import {
 import {
   isShortcodeEntity,
   resolveEntityIdentity,
+  resolveEntityIdentityById,
 } from "~/server/entity-kernel/repo/entity-identity";
 import { createAppError } from "~/server/errors/app-error";
 import { finalizeMerge } from "~/server/generic/merge/repo/core";
@@ -70,7 +71,6 @@ export type ResolvedRecord = {
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
-const canonical = alias(entityIdentity, "canonical");
 
 /**
  * A public code or id for reading: an absorbed record resolves to its
@@ -80,59 +80,29 @@ export async function resolveForRead(
   db: Database,
   codeOrId: string,
 ): Promise<ResolvedRecord | null> {
-  if (!UUID.test(codeOrId)) {
-    const resolved = await resolveEntityIdentity(db, codeOrId);
-    switch (resolved.state) {
-      case "live":
-        return {
-          entity: resolved.kind,
-          id: resolved.id,
-          shortcode: resolved.shortcode,
-          absorbed: null,
-        };
-      case "redirected":
-        return resolved.canonicalDeletedAt === null
-          ? {
-              entity: resolved.kind,
-              id: resolved.canonicalId,
-              shortcode: resolved.canonicalShortcode,
-              absorbed: resolved.requested,
-            }
-          : null;
-      default:
-        return null;
-    }
+  const resolved = UUID.test(codeOrId)
+    ? await resolveEntityIdentityById(db, codeOrId)
+    : await resolveEntityIdentity(db, codeOrId);
+  switch (resolved.state) {
+    case "live":
+      return {
+        entity: resolved.kind,
+        id: resolved.id,
+        shortcode: resolved.shortcode,
+        absorbed: null,
+      };
+    case "redirected":
+      return resolved.canonicalDeletedAt === null
+        ? {
+            entity: resolved.kind,
+            id: resolved.canonicalId,
+            shortcode: resolved.canonicalShortcode,
+            absorbed: resolved.requested,
+          }
+        : null;
+    default:
+      return null;
   }
-  const [row] = await repositoryQueries(db)
-    .select({
-      kind: entityIdentity.kind,
-      shortcode: entityIdentity.shortcode,
-      deletedAt: entityIdentity.deletedAt,
-      canonicalId: canonical.id,
-      canonicalShortcode: canonical.shortcode,
-      canonicalDeletedAt: canonical.deletedAt,
-    })
-    .from(entityIdentity)
-    .leftJoin(canonical, eq(canonical.id, entityIdentity.mergedIntoId))
-    .where(eq(entityIdentity.id, codeOrId))
-    .limit(1);
-  if (!row) return null;
-  if (row.canonicalId && row.canonicalShortcode)
-    return row.canonicalDeletedAt === null
-      ? {
-          entity: row.kind,
-          id: row.canonicalId,
-          shortcode: row.canonicalShortcode,
-          absorbed: row.shortcode,
-        }
-      : null;
-  if (row.deletedAt !== null || row.shortcode === null) return null;
-  return {
-    entity: row.kind,
-    id: codeOrId,
-    shortcode: row.shortcode,
-    absorbed: null,
-  };
 }
 
 /** A public code or id for writing: an absorbed record is refused, naming its survivor. */
@@ -179,12 +149,6 @@ export function policyRemoval<E extends "financialTransaction" | "vendor">(
   };
 }
 
-/**
- * Remove records through their table's delete policy, or the plain fallback.
- * A record already deleted elsewhere is left to the delete that removed it.
- * Returns the rows the fallback removed, as they were before, so a caller
- * outside an apply can raise their keys.
- */
 /**
  * A derivation retirement removes a record without a member rejection, and
  * its deterministic identity stays a tombstone. When evidence returns, the
@@ -243,6 +207,12 @@ export async function reviveRetiredRecords(
   return revived;
 }
 
+/**
+ * Remove records through their table's delete policy, or the plain fallback.
+ * A record already deleted elsewhere is left to the delete that removed it.
+ * Returns the rows the fallback removed, as they were before, so a caller
+ * outside an apply can raise their keys.
+ */
 export async function removeRecords(
   tx: Database,
   target: ColumnRef,

@@ -7,7 +7,7 @@ import {
 import { loadEntityReadBinding } from "~/server/entity-kernel/read-binding";
 
 import type { EntityKernelContext } from "./adapter";
-import { resolveFilterTokens } from "./filter-tokens";
+import { parseListFilters } from "./filter-tokens";
 import { parseNesting } from "./list-input";
 
 /** Explicit public IDs for bulk action preparation; never hydrates canonical records. */
@@ -17,15 +17,10 @@ export async function executeEntitySelectionIds(
 ) {
   const input = entitySelectionIdsInputSchema.parse(value);
   const binding = await loadEntityReadBinding(input.entity);
-  const { ids, ...rest } = z
-    .object({ ids: z.array(z.string()).max(500).optional() })
-    .passthrough()
-    .parse(input.filters);
-  for (const id of ids ?? []) binding.schemas.id.parse(id);
-  const filters = await resolveFilterTokens(
+  const { ids, filters } = await parseListFilters(
     context,
-    binding.schemas.filters,
-    binding.schemas.filters.parse(rest),
+    binding.schemas,
+    input.filters,
   );
   const { scaffold } = binding.repository;
   if (scaffold === undefined)

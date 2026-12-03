@@ -77,3 +77,29 @@ export async function resolveFilterTokens<T>(
     await resolveCurrentMemberFilters(context, schema, input),
   );
 }
+
+const listIdsSchema = z
+  .object({ ids: z.array(z.string()).max(500).optional() })
+  .passthrough();
+
+/**
+ * A list payload's explicit `ids` selector, each checked against the entity's
+ * id schema, beside its remaining filters parsed with their tokens resolved.
+ */
+export async function parseListFilters<
+  Id extends z.ZodType,
+  Filters extends z.ZodType,
+>(
+  context: Pick<EntityKernelContext, "db" | "actorContext">,
+  schemas: { id: Id; filters: Filters },
+  payload: unknown,
+): Promise<{ ids: string[] | undefined; filters: z.output<Filters> }> {
+  const { ids, ...rest } = listIdsSchema.parse(payload);
+  for (const id of ids ?? []) schemas.id.parse(id);
+  const filters: z.output<Filters> = await resolveFilterTokens(
+    context,
+    schemas.filters,
+    schemas.filters.parse(rest),
+  );
+  return { ids, filters };
+}

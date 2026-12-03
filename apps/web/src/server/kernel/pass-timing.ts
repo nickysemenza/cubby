@@ -26,10 +26,10 @@ export const backoffInterval = (attempts: SQL): SQL =>
     ${BACKOFF_BASE_MS / 1000} * power(2::double precision,
       least(${Math.ceil(Math.log2(BACKOFF_MAX_MS / BACKOFF_BASE_MS))}, greatest(0, (${attempts}) - 1)))))`;
 
-/** Recover the final lapse at expiry; a replacement claim owes normal backoff. */
 /** Retained coordinator Passes hold this fence while the previous Worker can run. */
 export const PASS_DEPLOY_FENCE = "migration.coordinator-pass";
 
+/** Recover the final lapse at expiry; a replacement claim owes normal backoff. */
 export const passRecoveryAt = (p: SQL): SQL =>
   sql`${p}."claimDeadline" + CASE WHEN ${p}.attempts + 1 >= ${p}."maxAttempts"
     OR ${p}."claimPartition" = ${PASS_DEPLOY_FENCE}

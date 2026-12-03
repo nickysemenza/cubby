@@ -22,7 +22,6 @@ export const scopeId = (scope: ScopeRef) => `${scope.kind}\u0000${scope.key}`;
 export const rowKey = (table: string, id: string): Key => `row:${table}:${id}`;
 /** Membership and values of a declared table, including empty predicate reads. */
 export const tableKey = (table: string): Key => `table:${table}`;
-/** Every decision on one subject, across channels. */
 /** Public identity and optimistic revision for an offered standing answer. */
 export function groupAnswerFor(
   answerTarget: import("@cubby/schemas/kernel/stage").GroupAnswer["answerTarget"],
@@ -39,6 +38,7 @@ export function groupAnswerFor(
   };
 }
 
+/** Every decision on one subject, across channels. */
 export const decisionKey = (subject: string): Key => `decision:${subject}`;
 /** Member decisions explicitly addressed to a scope or one of its records. */
 export const scopeDecisionKey = (scope: ScopeRef): Key =>

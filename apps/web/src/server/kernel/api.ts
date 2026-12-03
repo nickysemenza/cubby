@@ -323,7 +323,6 @@ export async function machinery(
   return (await productionKernel()).machinery(db, viewer, ref, options);
 }
 
-/** A producer call through its Ask: the committed Answer, or one call under the kernel's claims. */
 /** The identity used for bounded transport admission and exact Answer reuse. */
 export function askInputHash<I, O>(kind: AskKind<I, O>, input: I) {
   return inputHashOf(askEnvelope(kind, input));

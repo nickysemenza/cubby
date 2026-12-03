@@ -51,14 +51,8 @@ export const isShortcodeEntity = (entity: string): entity is ShortcodeEntity =>
 
 const canonical = alias(entityIdentity, "canonical");
 
-/** Resolve a public code through `Entity`, following at most one redirect. */
-export async function resolveEntityIdentity(
-  db: Database | DrizzleTransaction,
-  code: string,
-): Promise<EntityIdentityResolution> {
-  const parsed = parseShortcode(code);
-  if (!parsed) return { state: "missing" };
-  const [row] = await unwrapDb(db)
+const identityRow = (db: Database | DrizzleTransaction) =>
+  unwrapDb(db)
     .select({
       id: entityIdentity.id,
       kind: entityIdentity.kind,
@@ -69,14 +63,16 @@ export async function resolveEntityIdentity(
       canonicalDeletedAt: canonical.deletedAt,
     })
     .from(entityIdentity)
-    .leftJoin(canonical, eq(canonical.id, entityIdentity.mergedIntoId))
-    .where(eq(entityIdentity.shortcode, parsed.shortcode))
-    .limit(1);
-  if (!row || row.shortcode === null) return { state: "missing" };
+    .leftJoin(canonical, eq(canonical.id, entityIdentity.mergedIntoId));
+
+type IdentityRow = Awaited<ReturnType<typeof identityRow>>[number];
+
+function identityResolution(row: IdentityRow | undefined) {
+  if (!row || row.shortcode === null) return { state: "missing" as const };
   const kind = row.kind;
   if (row.canonicalId !== null && row.canonicalShortcode !== null) {
     return {
-      state: "redirected",
+      state: "redirected" as const,
       kind,
       requested: row.shortcode,
       canonicalId: row.canonicalId,
@@ -86,14 +82,41 @@ export async function resolveEntityIdentity(
   }
   if (row.deletedAt !== null) {
     return {
-      state: "deleted",
+      state: "deleted" as const,
       kind,
       id: row.id,
       shortcode: row.shortcode,
       deletedAt: row.deletedAt,
     };
   }
-  return { state: "live", kind, id: row.id, shortcode: row.shortcode };
+  return {
+    state: "live" as const,
+    kind,
+    id: row.id,
+    shortcode: row.shortcode,
+  };
+}
+
+/** Resolve a public code through `Entity`, following at most one redirect. */
+export async function resolveEntityIdentity(
+  db: Database | DrizzleTransaction,
+  code: string,
+): Promise<EntityIdentityResolution> {
+  const parsed = parseShortcode(code);
+  if (!parsed) return { state: "missing" };
+  const [row] = await identityRow(db)
+    .where(eq(entityIdentity.shortcode, parsed.shortcode))
+    .limit(1);
+  return identityResolution(row);
+}
+
+/** Resolve an identity id the way `resolveEntityIdentity` resolves its code. */
+export async function resolveEntityIdentityById(
+  db: Database | DrizzleTransaction,
+  id: string,
+): Promise<EntityIdentityResolution> {
+  const [row] = await identityRow(db).where(eq(entityIdentity.id, id)).limit(1);
+  return identityResolution(row);
 }
 
 /**
