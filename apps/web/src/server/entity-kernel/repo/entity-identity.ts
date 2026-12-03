@@ -67,8 +67,19 @@ const identityRow = (db: Database | DrizzleTransaction) =>
 
 type IdentityRow = Awaited<ReturnType<typeof identityRow>>[number];
 
-function identityResolution(row: IdentityRow | undefined) {
-  if (!row || row.shortcode === null) return { state: "missing" as const };
+export type EntityIdentityByIdResolution =
+  | Exclude<EntityIdentityResolution, { state: "redirected" }>
+  | (Omit<
+      Extract<EntityIdentityResolution, { state: "redirected" }>,
+      "requested"
+    > & {
+      requested: string | null;
+    });
+
+function identityResolutionById(
+  row: IdentityRow | undefined,
+): EntityIdentityByIdResolution {
+  if (!row) return { state: "missing" as const };
   const kind = row.kind;
   if (row.canonicalId !== null && row.canonicalShortcode !== null) {
     return {
@@ -80,6 +91,7 @@ function identityResolution(row: IdentityRow | undefined) {
       canonicalDeletedAt: row.canonicalDeletedAt,
     };
   }
+  if (row.shortcode === null) return { state: "missing" as const };
   if (row.deletedAt !== null) {
     return {
       state: "deleted" as const,
@@ -107,16 +119,20 @@ export async function resolveEntityIdentity(
   const [row] = await identityRow(db)
     .where(eq(entityIdentity.shortcode, parsed.shortcode))
     .limit(1);
-  return identityResolution(row);
+  if (!row || row.shortcode === null) return { state: "missing" };
+  const resolved = identityResolutionById(row);
+  return resolved.state === "redirected"
+    ? { ...resolved, requested: row.shortcode }
+    : resolved;
 }
 
-/** Resolve an identity id the way `resolveEntityIdentity` resolves its code. */
+/** Resolve an identity id through `Entity`, following redirects even when the absorbed row has no shortcode. */
 export async function resolveEntityIdentityById(
   db: Database | DrizzleTransaction,
   id: string,
-): Promise<EntityIdentityResolution> {
+): Promise<EntityIdentityByIdResolution> {
   const [row] = await identityRow(db).where(eq(entityIdentity.id, id)).limit(1);
-  return identityResolution(row);
+  return identityResolutionById(row);
 }
 
 /**
