@@ -4575,7 +4575,7 @@ describe("evidence-facts kernel", () => {
         feature,
         producer: "model",
         label: "Synthetic question",
-        requiresActiveRun,
+        ...(requiresActiveRun && { runOwner: "running" as const }),
         stopAfterAutomaticRetry: true,
         promptVersion: "test",
         input: z.string(),

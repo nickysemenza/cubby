@@ -32,7 +32,10 @@ import { databaseWriteFailure } from "~/server/errors/db-errors";
 import {
   askRecoveryPolicies,
   askFeatureIn,
-  hasActiveAskRun,
+  askRunOwnerMode,
+  hasEligibleAskRun,
+  type AskRecoveryPolicies,
+  type AskRunOwner,
   settledWithoutAnswerSql,
   terminalAskRecovery,
   terminalAskRecoveryAt,
@@ -66,7 +69,10 @@ import {
   workAdmissionQuietHoursEnd,
 } from "~/server/kernel/quiet-hours";
 import { fromIso, isoText } from "~/server/kernel/sql-time";
-import { WorkSupersededError } from "~/server/kernel/work-errors";
+import {
+  WorkRetainedOriginalPendingError,
+  WorkSupersededError,
+} from "~/server/kernel/work-errors";
 
 import { inExplicitDrain, touchDrainWork, touchedDrainWork } from "./context";
 import type { AskKind, ClaimLimit, Pass, Reconciler } from "./define";
@@ -275,20 +281,29 @@ export async function settleFailure(
         failure.kind === "deferred"
           ? failure.until
           : new Date(Date.now() + backoffMs(1));
-      const cause =
-        failure.kind === "deferred"
+      // Retention owns this probe's wake. Infinity and the Ask's declaration
+      // identify it without adding a persisted wait cause.
+      const retainedOriginal =
+        target.table === "Ask" &&
+        error instanceof WorkRetainedOriginalPendingError;
+      const cause = retainedOriginal
+        ? null
+        : failure.kind === "deferred"
           ? (failure.probe ?? WAIT_CAUSE[failure.reason])
           : "provider_capacity";
+      const next =
+        retainedOriginal || (failure.kind === "deferred" && failure.probe)
+          ? "infinity"
+          : until.toISOString();
       const released =
-        cause === "funding" &&
+        (cause === "funding" || cause === null) &&
         wakeVersion !== undefined &&
         target.table !== "ScopeDirty"
           ? sql`"wakeVersion" <> ${wakeVersion}`
           : sql`false`;
-      const untilTimestamp = sql`${failure.kind === "deferred" && failure.probe ? "infinity" : until.toISOString()}::timestamp`;
       return settle(sql`
         UPDATE ${tableOf(target)} SET "claimToken" = NULL, "claimDeadline" = NULL,
-          "availableAt" = CASE WHEN ${released} THEN now() ELSE greatest(${untilTimestamp},
+          "availableAt" = CASE WHEN ${released} THEN now() ELSE greatest(${next}::timestamp,
             ${target.table === "ScopeDirty" ? scopeRetry.at(sql`attempts`, sql`'-infinity'::timestamp`) : sql`'-infinity'::timestamp`},
             ${cause === "provider_capacity" ? sql`now() + ${contentionBackoff(tableOf(target))}` : sql`'-infinity'::timestamp`}) END,
           "waitCause" = CASE WHEN ${released} THEN NULL ELSE ${cause} END,
@@ -453,12 +468,12 @@ const firstStartAllowed = (automatic: SQL) =>
 export const runnerAsk = (
   a: SQL,
   features: readonly string[],
-  runOwned: readonly string[],
+  recovery: AskRecoveryPolicies,
 ): SQL =>
   sql`${a}.state = ${ASK.queued} AND NOT ${a}.hosted AND (${a}.executor IS NULL OR ${a}.executor = ${RUNNER_ASK_EXECUTOR} OR (${a}."claimToken" IS NOT NULL AND ${a}."claimDeadline" IS NULL)) AND ${a}."cancelledAt" IS NULL
     AND ${a}."waitCause" IS DISTINCT FROM ${kernelWaitCause.enum.stopped}
     AND ${a}.attempts < ${a}."maxAttempts" AND ${a}.feature = ANY(${textArrayParam(features)})
-    AND ${askHasLiveWaiter(a)} AND (NOT (${askFeatureIn(a, runOwned)}) OR ${hasActiveAskRun(a)})
+    AND ${askHasLiveWaiter(a)} AND (NOT (${askFeatureIn(a, recovery.runOwned)}) OR ${hasEligibleAskRun(a, askRunOwnerMode(a, recovery))})
     AND NOT ${settledWithoutAnswerSql(a)}`;
 
 /** A scope or Run still waits on the Ask: one link that is not cancelled. */
@@ -698,7 +713,7 @@ export async function claimAsk(
   db: Database,
   id: string,
   limit?: ClaimLimit,
-  requiresActiveRun = false,
+  runOwner?: AskRunOwner,
 ): Promise<{
   token: string;
   attempts: number;
@@ -706,6 +721,9 @@ export async function claimAsk(
   wakeVersion: number;
 } | null> {
   const token = crypto.randomUUID();
+  const eligible = runOwner
+    ? hasEligibleAskRun(sql`"Ask"`, sql`${runOwner}`)
+    : sql`true`;
   const row = await withPartition<{
     attempts: number;
     deadline: string;
@@ -724,13 +742,18 @@ export async function claimAsk(
         "claimDeadline" = now() + ${leaseInterval(CLAIM_LEASE_MS)}
       WHERE id = ${id}::uuid AND state = ${ASK.queued} AND "cancelledAt" IS NULL
         AND "availableAt" <= now() AND attempts < "maxAttempts" AND ("claimToken" IS NULL OR "claimDeadline" <= now())
-        AND (NOT ${requiresActiveRun} OR ${hasActiveAskRun(sql`"Ask"`)})
+        AND ${eligible}
         AND NOT ${settledWithoutAnswerSql(sql`"Ask"`)}
       RETURNING attempts, "wakeVersion", ${isoText(sql`"claimDeadline"`)} AS deadline`);
       return result.rows[0] ?? null;
     },
     async (q) => {
-      return parkPartition(q, sql`id = ${id}::uuid`, "Ask", limit);
+      return parkPartition(
+        q,
+        sql`id = ${id}::uuid AND ${eligible}`,
+        "Ask",
+        limit,
+      );
     },
   );
   if (!row) return null;
@@ -814,7 +837,7 @@ export async function claimAsks(
   kinds: readonly AskKind[],
   limit: number,
 ): Promise<ClaimedAsk[]> {
-  const { runOwned } = askRecoveryPolicies(kinds);
+  const recovery = askRecoveryPolicies(kinds);
   const groups = new Map<
     string,
     { features: string[]; limit: ClaimLimit | undefined }
@@ -835,7 +858,7 @@ export async function claimAsks(
     WHERE ${runnerAsk(
       sql`"Ask"`,
       kinds.map((kind) => kind.feature),
-      runOwned,
+      recovery,
     )}
       AND ${coalesceAskAvailability(sql`"Ask"`)} <= now() AND ${firstStartAllowed(askRoutineSql(sql`"Ask"`))}`,
   );
@@ -850,7 +873,7 @@ export async function claimAsks(
       features,
       limit - claimed.length,
       group.limit,
-      runOwned,
+      recovery,
     );
     if (page[0]) await wakeClaimRecovery(page[0].deadline, db);
     for (const row of page) touchDrainWork("ask", "", row.id);
@@ -864,7 +887,7 @@ async function claimAskGroup(
   features: readonly string[],
   count: number,
   partition: ClaimLimit | undefined,
-  runOwned: readonly string[],
+  recovery: AskRecoveryPolicies,
 ): Promise<ClaimedAsk[]> {
   return withPartition<ClaimedAsk[]>(
     db,
@@ -884,7 +907,7 @@ async function claimAskGroup(
       }>(sql`
     WITH picked AS (
       SELECT id FROM "Ask"
-      WHERE ${runnerAsk(sql`"Ask"`, features, runOwned)} AND ${coalesceAskAvailability(sql`"Ask"`)} <= now() AND ${firstStartAllowed(askRoutineSql(sql`"Ask"`))}
+      WHERE ${runnerAsk(sql`"Ask"`, features, recovery)} AND ${coalesceAskAvailability(sql`"Ask"`)} <= now() AND ${firstStartAllowed(askRoutineSql(sql`"Ask"`))}
       ORDER BY "availableAt", "createdAt" LIMIT ${limit}
       FOR UPDATE SKIP LOCKED
     )
@@ -1139,7 +1162,7 @@ export const nextWakeSql = async (
       WHERE ${runnerAsk(
         sql`"Ask"`,
         runnerAskKinds(registry).map((kind) => kind.feature),
-        recovery.runOwned,
+        recovery,
       )} ${ofClass(askRoutineSql(sql`"Ask"`))})`;
   const recoveryTerm =
     options.only === "immediate"
@@ -1295,7 +1318,7 @@ export async function drainWorkState(db: Database, registry: KernelRegistry) {
       UNION ALL
       SELECT CASE WHEN ${terminalAskRecovery(sql`a`, recovery)} THEN ${terminalAskRecoveryAt(sql`a`)}
         ELSE ${coalesceAskAvailability(sql`a`)} END, ${"ask"}::text, '', a.id::text FROM "Ask" a
-      WHERE (${runnerAsk(sql`a`, features, recovery.runOwned)} OR ${terminalAskRecovery(sql`a`, recovery)})
+      WHERE (${runnerAsk(sql`a`, features, recovery)} OR ${terminalAskRecovery(sql`a`, recovery)})
         AND ${match("ask", sql`''::text`, sql`a.id::text`)}
       UNION ALL
       SELECT ${freeAt(sql`d`)} , ${"scope"}::text, d."scopeKind", d."scopeKey" FROM "ScopeDirty" d

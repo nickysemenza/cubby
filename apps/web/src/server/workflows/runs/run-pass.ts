@@ -189,8 +189,8 @@ async function advance(
   const params = { runId, attempt: cursor.generation, purpose: before.purpose };
   // A mail discovery Run denied admission waits on its mailbox, a plain
   // deadline: the Run's own reason names the queue, never provider capacity.
-  const admissionWait = (at: Date | null): PassResult | null =>
-    at && { cursor, done: false, availableAt: at };
+  const admissionWait = (at: Date | "vacancy" | null): PassResult | null =>
+    at && { cursor, done: false, availableAt: at === "vacancy" ? null : at };
   if (
     before.status === "paused" &&
     before.failureCode === RUN_ASK_OUTCOME_WAIT

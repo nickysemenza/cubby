@@ -683,7 +683,7 @@ export async function resumeClaimedWorkflowRun(
     | "funding_ready"
     | "mail_admission"
     | "ask_outcome" = "job_failed",
-): Promise<Date | null> {
+): Promise<Date | "vacancy" | null> {
   const current = currentRunClaim(params);
   if (!current || (reason === "job_failed" && !current.recovered)) return null;
   const runId = runEntityId.parse(params.runId);
@@ -792,7 +792,9 @@ export async function resumeClaimedWorkflowRun(
                 ? "Mail discovery is waiting for a member to settle its shared cursor"
                 : decision === "scope_busy"
                   ? "Mail discovery is waiting for its shared search cursor"
-                  : "Mail discovery is queued for shared search capacity",
+                  : decision === "broad_busy"
+                    ? "Waiting for the broad mailbox crawl to release its slot"
+                    : "Mail discovery is queued for shared search capacity",
             // The attempt names the generation that waits: admission counts
             // a waiter only while its Pass is live at that generation, and one
             // it cannot see has no place in line.
@@ -817,6 +819,7 @@ export async function resumeClaimedWorkflowRun(
           .returning({ id: runTable.id });
         if (!queued) return null;
         await assertWorkflowEffect(tx);
+        if (decision === "broad_busy") return "vacancy" as const;
         const at =
           decision === "ask_outcome"
             ? nextMailCheck()

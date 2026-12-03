@@ -47,7 +47,9 @@ import {
   finalAskRetry,
   askStuckSql,
   cohortAskFunding,
+  askRunCanProduce,
   askRunFinished,
+  askRunOwnerMode,
   askRunPaused,
   settledWithoutAnswer,
   settledWithoutAnswerSql,
@@ -276,11 +278,7 @@ async function ensureAsk(
       (state = ${ASK.sent} AND "claimDeadline" <= now()) AS lapsed,
       "cancelledAt" IS NOT NULL AS cancelled`);
   let row = result.rows[0]!;
-  if (
-    kind.requiresActiveRun &&
-    waiters.runId &&
-    settledWithoutAnswer(row.lastError)
-  ) {
+  if (kind.runOwner && waiters.runId && settledWithoutAnswer(row.lastError)) {
     const { rows: reopened } = await q.execute<AskRow>(sql`
       UPDATE "Ask" a SET "lastError" = NULL, attempts = 0, "availableAt" = now(), "sentAt" = NULL
       FROM (SELECT ${waiters.runId}::uuid AS "runId") requester
@@ -317,9 +315,7 @@ function fileAsk(
       preferredId,
     );
   // Recovery must see the Run link in the same commit as its classification Ask.
-  return kind.requiresActiveRun
-    ? repositoryTransactionDatabase(db, file)
-    : file(db);
+  return kind.runOwner ? repositoryTransactionDatabase(db, file) : file(db);
 }
 
 /**
@@ -522,7 +518,7 @@ export async function settleAskOutcome(
       : actor !== "member")
   )
     throw new KernelContractError("A member must authorize the retry charge.");
-  const { runOwned } = askRecoveryPolicies(registry.asks.values());
+  const recovery = askRecoveryPolicies(registry.asks.values());
   const canRetryUnknown = Boolean(paidBatchAuthorized) || retry === "included";
   const q = repositoryQueries(tx);
   const updated = await q.execute<{ id: string }>(
@@ -541,7 +537,7 @@ export async function settleAskOutcome(
             AND ((state = ${ASK.unknown} AND (p."cancelledAt" IS NULL OR ${retry === "included"}) AND ${canRetryUnknown}) OR (state = ${ASK.queued}
               AND (p."cancelledAt" IS NOT NULL OR attempts >= "maxAttempts" OR ${settledWithoutAnswerSql(sql`a`)})))
             AND NOT coalesce("claimDeadline" > now(), false)
-            AND (NOT (${askFeatureIn(sql`a`, runOwned)}) OR (NOT ${askRunPaused(sql`a`)}
+            AND (NOT (${askFeatureIn(sql`a`, recovery.runOwned)}) OR (NOT ${askRunPaused(sql`a`, askRunOwnerMode(sql`a`, recovery))}
               AND (${paidBatchAuthorized !== "automatic"} OR NOT ${askRunFinished(sql`a`)})))
           RETURNING a.id, p."cancelledAt"
         ), restored AS (
@@ -960,8 +956,8 @@ async function executeClaimedCalls(
         SELECT coalesce(${runId}::uuid, (
           SELECT s."runId" FROM "AskScope" s JOIN "Run" r ON r.id=s."runId"
           WHERE s."askId"=${entry.ask.id}::uuid AND s."cancelledAt" IS NULL
-            AND r.status=${"running"} AND r."retiredAt" IS NULL AND ${notDeleted("r")}
-          ORDER BY s."createdAt", s."runId" LIMIT 1
+            AND ${askRunCanProduce("r", sql`${entry.kind.runOwner ?? "running"}`)}
+          ORDER BY (r.status=${"running"}) DESC, s."createdAt", s."runId" LIMIT 1
         )) AS "runId", ${cohortAskFunding(sql`${entry.ask.id}::uuid`, sql`${runId}::uuid`)} AS "includedOnly", EXISTS (
           SELECT FROM "Decision" d
           WHERE d.subject=${"ask:" + entry.ask.inputHash} AND d.channel=${"assignment"}
@@ -970,7 +966,7 @@ async function executeClaimedCalls(
       const requester = owner?.runId ?? null;
       requesters.set(entry.ask.id, requester);
       const fundingRun =
-        !entry.kind.requiresActiveRun &&
+        !entry.kind.runOwner &&
         (entry.kind.admit || entry.kind.admitRoute) &&
         requester
           ? await (
@@ -978,7 +974,7 @@ async function executeClaimedCalls(
             ).askFundingRun(db, runEntityId.parse(requester))
           : requester;
       fundingRuns.set(entry.ask.id, fundingRun);
-      if (entry.kind.requiresActiveRun && !fundingRun) {
+      if (entry.kind.runOwner && !fundingRun) {
         results[index] = {
           status: "failed",
           error: await releaseRunOwnedClaim(db, entry.ask),
@@ -1043,9 +1039,9 @@ async function executeClaimedCalls(
             : undefined,
       });
     } catch (error) {
-      if (entry.kind.requiresActiveRun) {
+      if (entry.kind.runOwner) {
         const { rows } = await q.execute<{ waiting: boolean }>(sql`
-          SELECT (${askRunPaused(sql`a`)} OR ${askRunFinished(sql`a`)}) AS waiting
+          SELECT (${askRunPaused(sql`a`, sql`${entry.kind.runOwner}`)} OR ${askRunFinished(sql`a`)}) AS waiting
           FROM "Ask" a WHERE a.id = ${entry.ask.id}::uuid`);
         if (rows[0]?.waiting) {
           results[index] = {
@@ -1076,15 +1072,17 @@ async function executeClaimedCalls(
         token: entries[index]!.ask.token,
         route: noCostAskRoute(route),
         owner: fundingRuns.get(entries[index]!.ask.id) ?? null,
-        requires_run: entries[index]!.kind.requiresActiveRun === true,
+        run_mode: entries[index]!.kind.runOwner ?? null,
       })),
-    )}::jsonb) AS r(id uuid, token uuid, route text, owner uuid, requires_run boolean)
+    )}::jsonb) AS r(id uuid, token uuid, route text, owner uuid, run_mode text)
     WHERE a.id = r.id AND a."claimToken" = r.token AND a.state = ${ASK.queued}
       AND a."claimDeadline" > now() AND a."cancelledAt" IS NULL
       AND (a."includedRoute" IS NULL OR a."includedRoute" = r.route)
-      AND (NOT r.requires_run OR EXISTS (
-        SELECT 1 FROM "Run" owner WHERE owner.id = r.owner AND owner.status = ${"running"}
-          AND owner."retiredAt" IS NULL AND ${notDeleted("owner")}
+      AND (r.run_mode IS NULL OR EXISTS (
+        SELECT 1 FROM "Run" owner JOIN "AskScope" s ON s."runId"=owner.id
+        WHERE owner.id = r.owner AND s."askId"=a.id AND s."cancelledAt" IS NULL
+          AND ${notDeleted("owner")}
+          AND ${askRunCanProduce("owner", sql`r.run_mode`)}
       ))
     RETURNING a.id`);
   const sent = new Set(marked.rows.map((row) => row.id));
@@ -1095,7 +1093,7 @@ async function executeClaimedCalls(
       const { ask, kind } = entry;
       if (!sent.has(ask.id)) {
         await askResponseClaims.release(ask.inputHash, cacheToken);
-        if (kind.requiresActiveRun) {
+        if (kind.runOwner) {
           results[index] = {
             status: "failed",
             error: await releaseRunOwnedClaim(db, ask),
@@ -1323,12 +1321,7 @@ export async function withAsk<I, O>(
         new Date(row.availableAt),
         "ai_funding_window",
       );
-    const held = await claimAsk(
-      db,
-      row.id,
-      kind.claimLimit,
-      kind.requiresActiveRun,
-    );
+    const held = await claimAsk(db, row.id, kind.claimLimit, kind.runOwner);
     if (!held)
       throw inFlight(
         new Date(row.availableAt) > new Date()

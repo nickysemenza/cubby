@@ -27,6 +27,7 @@ import {
   askStuckSql,
   cohortAskFunding,
   askRecoveryPolicies,
+  askRunOwnerMode,
   askFeatureIn,
   askRunFinished,
   askRunPaused,
@@ -390,7 +391,7 @@ export async function readAskRetryWork(
       SELECT * FROM "Ask" a
       WHERE ${openAskWorkWhere(sql`a.state`, sql`a."cancelledAt"`)}
         AND ${askStuckSql(sql`a`)}
-        AND NOT (${askFeatureIn(sql`a`, recovery.runOwned)} AND (${askRunPaused(sql`a`)} OR ${askRunFinished(sql`a`)}))
+        AND NOT (${askFeatureIn(sql`a`, recovery.runOwned)} AND (${askRunPaused(sql`a`, askRunOwnerMode(sql`a`, recovery))} OR ${askRunFinished(sql`a`)}))
         AND NOT (${terminalAskRecovery(sql`a`, recovery)} AND ${terminalAskRecoveryAt(sql`a`)} <= now())
         AND NOT coalesce(a."claimDeadline" > now(), false)
       OFFSET 0

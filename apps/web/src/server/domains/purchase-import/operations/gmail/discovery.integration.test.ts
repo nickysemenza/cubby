@@ -63,8 +63,8 @@ import { readRunPass } from "~/server/domains/run/repo/run-execution";
 import { machineryHandlers } from "~/server/domains/work/operations/machinery.server";
 import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";
 import { systemPrincipal } from "~/server/http/authenticate";
-import { createKernel, defineModule } from "~/server/kernel/api";
-import { queueAsk } from "~/server/kernel/ask";
+import { createKernel, defineModule, readAskAnswer } from "~/server/kernel/api";
+import { queueAsk, runQueuedAsks } from "~/server/kernel/ask";
 import { claimPass, releaseClaim } from "~/server/kernel/claim";
 import { withExplicitDrain } from "~/server/kernel/context";
 import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
@@ -1839,6 +1839,367 @@ describe("scheduled Gmail discovery", () => {
       }
     } finally {
       page.mockRestore();
+    }
+  });
+
+  it("answers a retained original while its discovery waits for the broad slot", async () => {
+    const state = await seed();
+    const seam = {
+      ...ports(gmail()),
+      triage: async () => "uncertain" as const,
+      relevance: async () => ({ classification: "uncertain" as const }),
+    };
+    await listMailDiscovery(ctx.db, state.params, seam);
+    await saveMailDiscoveryBatch(ctx.db, state.params, 0, seam);
+    const [source] = await getDb(ctx.db).select().from(emailTable);
+    if (!source?.checksum || !source.orderMailId)
+      throw new Error("Synthetic retained original missing");
+    const { readEmailOriginalTransient } =
+      await import("../../repo/gmail/real-time");
+    const gmailClient = vi
+      .spyOn(await import("../../repo/gmail/provider"), "gmailProviderForUser")
+      .mockResolvedValue(gmail());
+    const original = await readEmailOriginalTransient(
+      ctx.db,
+      source,
+      ctx.actor,
+    );
+    gmailClient.mockClear();
+    const [retained] = await readRetainedMail(ctx.db, {
+      ledgerPartyIds: [source.ledgerPartyId],
+      orderMailIds: [source.orderMailId],
+    });
+    expect(retained?.rawChecksum).toBe(original.checksum);
+    const { uncertainMailAsk } =
+      await import("../../service/gmail/uncertain-mail");
+    const question = await queueAsk(
+      ctx.db,
+      uncertainMailAsk,
+      {
+        owner: {
+          ledgerPartyId: source.ledgerPartyId,
+          mailboxId: source.mailboxId,
+        },
+        message: { messageId: source.messageId, checksum: original.checksum },
+      },
+      { runId: state.params.runId },
+    );
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "paused", failureCode: MAIL_DISCOVERY_ADMISSION_WAIT })
+      .where(eq(run.id, state.params.runId));
+    const targeted = await readRun(state.params.runId);
+    await getDb(ctx.db)
+      .update(run)
+      .set({
+        progress: {
+          ...mailboxDiscoveryProgress.parse(targeted.progress),
+          discoveryScope: { kind: "query", key: "synthetic-retained-search" },
+        },
+      })
+      .where(eq(run.id, state.params.runId));
+    await startMailDiscovery(ctx.db, {
+      target: {
+        ledgerPartyId: state.party.id,
+        userId: ctx.actor.userId,
+        mailboxId: source.mailboxId,
+      },
+      requestedBy: ctx.actor,
+      broad: true,
+    });
+    const broad = (await created()).find(
+      ({ runId }) => runId !== state.params.runId,
+    );
+    if (!broad) throw new Error("Synthetic broad Run missing");
+    expect((await readRun(broad.runId)).status).toBe("running");
+    await getDb(ctx.db)
+      .update(kernelPass)
+      .set({ availableAt: new Date(0), admittedAt: new Date(0) })
+      .where(eq(kernelPass.key, state.params.runId));
+    await getDb(ctx.db)
+      .update(kernelPass)
+      .set({ availableAt: sql`now() + interval '1 hour'` })
+      .where(eq(kernelPass.key, broad.runId));
+    expect(await withExplicitDrain(() => advanceRunPass(ctx.db))).toBe(true);
+    expect(
+      (await readRunPass(ctx.db, state.params.runId))?.availableAt,
+    ).toBeNull();
+    expect((await readRun(state.params.runId)).progress).toMatchObject({
+      admissionRecovery: { reason: "broad_busy" },
+    });
+    const worker = createKernel([
+      defineModule({
+        name: "synthetic.retained-mail",
+        asks: [uncertainMailAsk],
+      }),
+    ]);
+    const model = vi
+      .spyOn(await import("~/server/ai/run-feature"), "runStructuredFeature")
+      .mockResolvedValue({
+        relevance: "uncertain",
+        kind: "other",
+        evidence: [],
+      });
+    const credit = vi
+      .spyOn(await import("~/server/ai/funding"), "readOpenAiCreditRefusal")
+      .mockResolvedValue(null);
+    try {
+      // A member pause has no admission reason. Even a due Ask cannot take a
+      // classification claim or inspect funding while this is its only owner.
+      await getDb(ctx.db)
+        .update(run)
+        .set({ failureCode: null })
+        .where(eq(run.id, state.params.runId));
+      await expect(
+        withExplicitDrain(() => runQueuedAsks(ctx.db, worker.registry, 1)),
+      ).resolves.toBe(0);
+      expect(credit).not.toHaveBeenCalled();
+      expect(model).not.toHaveBeenCalled();
+      await getDb(ctx.db)
+        .update(run)
+        .set({ failureCode: MAIL_DISCOVERY_ADMISSION_WAIT })
+        .where(eq(run.id, state.params.runId));
+
+      await expect(
+        authorizeMailClassificationBatch(
+          ctx.db,
+          state.params.runId,
+          ["synthetic-expensive-batch"],
+          { model: "synthetic-model", maxCostUsd: 1.01 },
+          {
+            automaticLimitCents: 100,
+            window: () => new Date(0).toISOString(),
+            fence: async () => undefined,
+            hasFunding: async () => true,
+          },
+        ),
+      ).resolves.toContain("automatic mail classification funding window");
+      expect(await readRun(state.params.runId)).toMatchObject({
+        status: "paused",
+        failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
+      });
+      expect(
+        await getDb(ctx.db)
+          .select()
+          .from(runOperation)
+          .where(eq(runOperation.runId, state.params.runId))
+          .then((rows) => rows.some((row) => row.kind === "paid_send_offer")),
+      ).toBe(false);
+
+      // A known identity can precede publication of its original. Only the
+      // retention writer releases that wait.
+      await getDb(ctx.db)
+        .update(emailTable)
+        .set({ orderMailId: null })
+        .where(eq(emailTable.id, source.id));
+      const runAsk = () =>
+        withExplicitDrain(() => runQueuedAsks(ctx.db, worker.registry, 1));
+      expect(await runAsk()).toBe(1);
+      expect(await runAsk()).toBe(0);
+      expect(model).not.toHaveBeenCalled();
+      const { normalizeMessage } = await import("../../repo/gmail/normalize");
+      const { upsertOrderMail } = await import("../../repo/gmail/persistence");
+      const normalized = normalizeMessage(
+        source.mailboxId,
+        await gmail().getMessage(source.messageId),
+      );
+      await upsertOrderMail(
+        ctx.db,
+        source.ledgerPartyId,
+        normalized.mail,
+        original.checksum,
+      );
+      expect(await runAsk()).toBe(1);
+      expect(model).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        expect.objectContaining({ funding: "openai_credit" }),
+      );
+      expect(gmailClient).not.toHaveBeenCalled();
+      expect(
+        (
+          await getDb(ctx.db)
+            .select()
+            .from(askTable)
+            .where(eq(askTable.id, question))
+        )[0]?.state,
+      ).toBe("answered");
+      expect((await readRun(state.params.runId)).status).toBe("paused");
+      model.mockClear();
+      const { originalChecksum } = await import("../../repo/gmail/checksum");
+      const refreshed = {
+        ...normalized,
+        mail: { ...normalized.mail, bodyText: "Synthetic refreshed original" },
+      };
+      const changed = await originalChecksum(refreshed);
+      const changedQuestion = {
+        owner: {
+          ledgerPartyId: source.ledgerPartyId,
+          mailboxId: source.mailboxId,
+        },
+        message: { messageId: source.messageId, checksum: changed },
+      };
+      await queueAsk(ctx.db, uncertainMailAsk, changedQuestion, {
+        runId: state.params.runId,
+      });
+      expect(await runAsk()).toBe(1);
+      expect(await runAsk()).toBe(0);
+      expect(
+        await readAskAnswer(ctx.db, uncertainMailAsk, changedQuestion),
+      ).toBeUndefined();
+      expect(model).not.toHaveBeenCalled();
+      const superseded = {
+        ...changedQuestion,
+        message: { ...changedQuestion.message, checksum: "a".repeat(64) },
+      };
+      const supersededId = await queueAsk(
+        ctx.db,
+        uncertainMailAsk,
+        superseded,
+        {
+          runId: state.params.runId,
+        },
+      );
+      await getDb(ctx.db)
+        .update(askTable)
+        .set({ createdAt: new Date(0) })
+        .where(eq(askTable.id, supersededId));
+      await upsertOrderMail(
+        ctx.db,
+        source.ledgerPartyId,
+        refreshed.mail,
+        changed,
+      );
+      expect(
+        await withExplicitDrain(() =>
+          runQueuedAsks(ctx.db, worker.registry, 2),
+        ),
+      ).toBe(2);
+      expect(
+        await readAskAnswer(ctx.db, uncertainMailAsk, changedQuestion),
+      ).toEqual({ disposition: "exception", reason: "ambiguous" });
+      expect(await readAskAnswer(ctx.db, uncertainMailAsk, superseded)).toEqual(
+        { disposition: "exception", reason: "original_changed" },
+      );
+      expect(model).toHaveBeenCalledTimes(1);
+      // An overnight drain can park a first start without promoting it.
+      await getDb(ctx.db)
+        .update(kernelPass)
+        .set({ admittedAt: null })
+        .where(eq(kernelPass.key, state.params.runId));
+      vi.stubGlobal(
+        Symbol.for("cubby.test.admission-clock-offset"),
+        Date.parse("2026-01-15T09:00:00Z") - Date.now(),
+      );
+      try {
+        await controlWorkflowRun(
+          ctx.db,
+          ctx.actor,
+          {
+            action: "cancel",
+            runPublicId: runShortcode.parse(
+              (await readRun(broad.runId)).shortcode,
+            ),
+          },
+          "mail_discovery",
+        );
+        expect(await readRunPass(ctx.db, state.params.runId)).toMatchObject({
+          availableAt: expect.any(Date),
+          waitCause: "quiet_hours",
+        });
+      } finally {
+        vi.unstubAllGlobals();
+      }
+      await queueAsk(
+        ctx.db,
+        uncertainMailAsk,
+        {
+          ...changedQuestion,
+          message: { ...changedQuestion.message, checksum: "b".repeat(64) },
+        },
+        { runId: state.params.runId },
+      );
+      credit.mockClear();
+      await controlWorkflowRun(
+        ctx.db,
+        ctx.actor,
+        {
+          action: "cancel",
+          runPublicId: runShortcode.parse(targeted.shortcode),
+        },
+        "mail_discovery",
+      );
+      expect(await runAsk()).toBe(0);
+      expect(credit).not.toHaveBeenCalled();
+    } finally {
+      gmailClient.mockRestore();
+      model.mockRestore();
+      credit.mockRestore();
+    }
+  });
+
+  it("uses the refetched Reclassify evidence while the older original is retained", async () => {
+    const { params, party } = await seed();
+    const seam = {
+      ...ports(gmail()),
+      triage: async () => "uncertain" as const,
+      relevance: async () => ({ classification: "uncertain" as const }),
+    };
+    await listMailDiscovery(ctx.db, params, seam);
+    await saveMailDiscoveryBatch(ctx.db, params, 0, seam);
+    const [source] = await getDb(ctx.db).select().from(emailTable);
+    if (!source?.orderMailId)
+      throw new Error("Synthetic retained original missing");
+    const { normalizeMessage } = await import("../../repo/gmail/normalize");
+    const { originalChecksum } = await import("../../repo/gmail/checksum");
+    const { classifyUncertainMailFor, uncertainMailEvidence } =
+      await import("../../service/gmail/uncertain-mail");
+    const raw = await gmail().getMessage(source.messageId);
+    if (!raw.payload) throw new Error("Synthetic Gmail payload missing");
+    raw.payload.body = {
+      data: Buffer.from("Synthetic refetched evidence").toString("base64url"),
+    };
+    const normalized = normalizeMessage(source.mailboxId, raw);
+    const checksum = await originalChecksum(normalized);
+    const evidence = uncertainMailEvidence(raw, normalized);
+    expect(checksum).not.toBe(source.checksum);
+    if (!evidence) throw new Error("Synthetic refetched original missing");
+    const runId = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "mail_reclassify",
+      status: "running",
+      trigger: "manual",
+      execution: false,
+      input: {
+        kind: "mail_reclassify",
+        mode: "relevance",
+        mailboxId: source.mailboxId,
+        emails: [{ emailId: source.id, checksum }],
+      },
+    });
+    const credit = vi
+      .spyOn(await import("~/server/ai/funding"), "readOpenAiCreditRefusal")
+      .mockResolvedValue(null);
+    const model = vi
+      .spyOn(await import("~/server/ai/run-feature"), "runStructuredFeature")
+      .mockResolvedValue({
+        relevance: "uncertain",
+        kind: "other",
+        evidence: [],
+      });
+    try {
+      const classify = classifyUncertainMailFor(ctx.db, { runId });
+      const [answer] = await classify(
+        { ledgerPartyId: party.id, mailboxId: source.mailboxId },
+        [{ messageId: source.messageId, checksum, evidence }],
+      );
+      expect(answer?.decision).toEqual({
+        disposition: "exception",
+        reason: "ambiguous",
+      });
+      expect(model).toHaveBeenCalledOnce();
+    } finally {
+      credit.mockRestore();
+      model.mockRestore();
     }
   });
 

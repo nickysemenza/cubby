@@ -28,6 +28,7 @@ import type { MailSearchState } from "./mail-search-fields";
 import { controlledMailDateRange } from "./mail-coverage-control";
 
 export const MAILBOX_RESEARCH_VERSION = "2026-10-11.1";
+export const RETAINED_MAIL_CLASSIFICATION_FEATURE = "uncertain-mail";
 /** One Reclassify request records at most this many Emails in its Run. */
 export const EMAIL_RECLASSIFY_LIMIT = 200;
 export const MAIL_HISTORY_FALLBACK_LIMIT = 10_000;
@@ -270,7 +271,7 @@ export const mailboxDiscoveryProgress = z.object({
   /** Lost-vacancy recovery; does not alter admission priority or frozen work. */
   admissionRecovery: z
     .object({
-      reason: z.enum(["capacity", "scope_busy", "ask_outcome"]),
+      reason: z.enum(["capacity", "scope_busy", "ask_outcome", "broad_busy"]),
       checks: z.number().int().min(1).max(4),
       memberRequestedAt: z.string().optional(),
     })
