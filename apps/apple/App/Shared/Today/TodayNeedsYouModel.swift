@@ -1,4 +1,5 @@
 import CubbyKit
+import Foundation
 import Network
 import Observation
 
