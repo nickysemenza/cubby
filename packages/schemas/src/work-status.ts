@@ -36,11 +36,7 @@ export const workDiagnostics = z.object({
     z.object({
       type: z.enum(["scope", "ask", "pass"]),
       kind: z.string(),
-      due: z.number(),
-      claimed: z.number(),
-      waiting: z.number(),
-      stuck: z.number(),
-      oldestWaiting: z.iso.datetime().nullable(),
+      stuck: z.number().int().positive(),
     }),
   ),
   failures: z.array(

@@ -660,11 +660,10 @@ surfaces keep their own engines.
 
 ## Work page
 
-`/work` is the Work hub's Overview: one health line, Needs you, Stuck work by
-kind, then Queue by kind. Its tabs are Overview, Background, Queue, Suggestions
-and History. Changes by Cubby is the Suggestions tab's
-own status view. Run and record machinery disclose execution
-details beside the affected evidence.
+`/work` is the Work hub's Overview with a health line, Needs you, and Stuck
+work by kind. Its tabs are Overview, Background, Queue, Suggestions and
+History. Changes by Cubby is the Suggestions tab's own status view. Run and
+record machinery disclose execution details beside the affected evidence.
 
 - The health line states whether kernel work is stuck or catching up, when
   work last finished, and whether automatic AI work is stopped, with Stop or
@@ -675,8 +674,8 @@ details beside the affected evidence.
   the same failure share one muted diagnostic with Copy, and each item has its
   record link and its own Retry, or "Ask again (may charge again)" for an
   unknown paid call. There is no bulk retry.
-- Queue by kind is a content-sized static table of waiting, due and running
-  work with the oldest waiting date.
+- Background lists active, ready and waiting work with reasons, the next
+  opportunity, targets and available actions.
 - Needs you reads counts for the full member-gap population, grouped by decision
   reason and record type. Opening a group loads its own page of named records.
   Records show a different stage when applicable and an inline decision when

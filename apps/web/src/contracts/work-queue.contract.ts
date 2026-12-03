@@ -80,7 +80,7 @@ export const workQueueContract = defineContract(
     }),
     diagnostics: query({
       description:
-        "Kernel scopes, asks and passes by kind: due, claimed, waiting, oldest waiting and raw failures.",
+        "Stuck kernel scopes, asks and passes by kind, their raw failures, and the latest Agent admission reason. Use machinery.backgroundWork for active, ready and waiting work.",
       input: z.strictObject({}),
       output: workDiagnostics,
       cache: { tags: [["workQueue"]], profile: "live-status" },
