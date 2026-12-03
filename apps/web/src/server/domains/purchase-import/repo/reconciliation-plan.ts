@@ -19,7 +19,6 @@ import {
   importSourceProduct,
   sourceOrderObservation,
 } from "~/server/db/schema";
-import { financialEvidenceAmountMinor } from "~/server/domains/financial-transaction/repo/financial-evidence";
 import { sameLineTitle } from "~/server/domains/purchase-import/policy/import-lines";
 import { assertClassificationPolicies } from "~/server/domains/spending-category/repo/classification-field-policy";
 
@@ -35,38 +34,6 @@ type DollarExpense = Omit<typeof expense.$inferSelect, "cost"> & {
   cost: number | null;
 };
 
-export function foreignProductBinding(
-  candidate: ReconciliationFix["proposedExtraction"]["candidate"],
-  intent: "financial" | "product_binding",
-) {
-  return (
-    intent === "product_binding" &&
-    candidate?.currency != null &&
-    /^[A-Z]{3}$/.test(candidate.currency) &&
-    candidate.currency !== "USD"
-  );
-}
-
-/**
- * Attach-only review of the current accepted observation is Product-only: its
- * financial facts were accepted already, and payment evidence may be owned by
- * any member of the canonical family, so it is neither re-compared nor
- * rewritten, and the source claim keeps its latest checksum.
- */
-export function reappliesAcceptedObservation(
-  state: ReconciliationState,
-  resolution: SourceOrderReconciliationResolution,
-  intent: "financial" | "product_binding",
-) {
-  return (
-    intent === "product_binding" &&
-    (foreignProductBinding(state.observation.extraction.candidate, intent) ||
-      (resolution.kind === "attach_only" &&
-        (state.association?.acceptedObservationId === state.observation.id ||
-          state.currentOriginalReview)))
-  );
-}
-
 export type ReconciliationPlan = ReturnType<
   typeof planSourceOrderReconciliation
 >;
@@ -76,7 +43,6 @@ export function planSourceOrderReconciliation(
   state: ReconciliationState,
   fix: ReconciliationFix,
   resolution: SourceOrderReconciliationResolution,
-  intent: "financial" | "product_binding",
 ) {
   const candidate = fix.proposedExtraction.candidate!;
   const selected =
@@ -85,41 +51,11 @@ export function planSourceOrderReconciliation(
           resolution.expenseIds.some((id) => id === row.shortcode),
         )
       : [];
-  const productOnly = reappliesAcceptedObservation(state, resolution, intent);
-  const syncedPayments = productOnly ? [] : candidate.payments;
-  const ownedPayments = productOnly
-    ? []
-    : state.payments.filter(
-        (row) => row.sourceClaimId === state.observation.sourceClaimId,
-      );
-  const payments = syncedPayments
-    .map((payment, evidenceIndex) => {
-      const old = ownedPayments.find(
-        (row) => row.evidenceIndex === evidenceIndex,
-      );
-      const values = {
-        amountMinor: financialEvidenceAmountMinor(payment.amount),
-        chargedAt: payment.chargedAt ? new Date(payment.chargedAt) : null,
-        cardLastFour: payment.cardLastFour ?? null,
-        tender: payment.tender ?? "unknown",
-        description: payment.description ?? null,
-      };
-      if (!old) return { kind: "insert" as const, evidenceIndex, values };
-      return financialEvidenceAmountMinor(old.amount) !== values.amountMinor ||
-        old.chargedAt?.toISOString() !== values.chargedAt?.toISOString() ||
-        old.cardLastFour !== values.cardLastFour ||
-        old.tender !== values.tender
-        ? { kind: "update" as const, id: old.id, values }
-        : null;
-    })
-    .filter((payment) => payment !== null);
   return {
     candidate,
     header: {
-      purchaseId: state.target.id,
       statedTotal:
-        resolution.kind === "replace_lines" &&
-        !foreignProductBinding(candidate, intent)
+        resolution.kind === "replace_lines"
           ? {
               value:
                 candidate.printedGrandTotal === null
@@ -133,19 +69,7 @@ export function planSourceOrderReconciliation(
         state.observation.screenshotImageId,
       ].filter((id) => id !== null),
     },
-    purchaseId: state.target.id,
-    sourceClaimId: state.observation.sourceClaimId,
-    refreshClaim:
-      !productOnly && state.observation.sourceClaimId === state.family.root.id
-        ? { id: state.family.root.id, checksum: fix.source.checksum }
-        : null,
-    productOnly,
-    payments,
-    surplusPaymentIds: ownedPayments
-      .filter((row) => row.evidenceIndex >= syncedPayments.length)
-      .map((row) => row.id),
     resolution,
-    foreign: foreignProductBinding(candidate, intent),
     selected,
     lines: resolution.lines.map((binding) => ({
       binding,
@@ -421,17 +345,15 @@ export function planReconciliationFinal(
   ownerId: ReconciliationState["family"]["root"]["ledgerPartyId"],
 ) {
   return {
-    shipment: plan.productOnly
-      ? null
-      : {
-          source: fix.source,
-          runId: state.observation.runId
-            ? runEntityId.parse(state.observation.runId)
-            : null,
-          ledgerPartyId: ownerId,
-          purchaseId: state.target.id,
-          shipments: plan.candidate.shipments ?? [],
-        },
+    shipment: {
+      source: fix.source,
+      runId: state.observation.runId
+        ? runEntityId.parse(state.observation.runId)
+        : null,
+      ledgerPartyId: ownerId,
+      purchaseId: state.target.id,
+      shipments: plan.candidate.shipments ?? [],
+    },
     audit: {
       entityKind: "purchase" as const,
       entityId: state.target.id,
@@ -444,15 +366,5 @@ export function planReconciliationFinal(
         spend: { from: current.spend.before, to: current.spend.after },
       },
     },
-    bookingCodes:
-      plan.resolution.kind === "replace_lines" && !plan.foreign
-        ? [
-            ...new Set(
-              plan.selected.flatMap((row) =>
-                row.bookingTransactionCode ? [row.bookingTransactionCode] : [],
-              ),
-            ),
-          ]
-        : [],
   };
 }

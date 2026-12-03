@@ -1644,7 +1644,9 @@ writer carries one locked line-admission decision and Expense snapshot through
 ordinary line writes; a new Purchase is admitted from an empty snapshot. The
 source-reconciliation review owns replacement proposals with original lines,
 proposed identities and exact beneficiary/funder amounts. Approval binds the
-full proposal and original graph; changed proposals or edited originals fail.
+full proposal and original graph. Recompute the preview under the settlement
+lock before recording the approval and its order-event decisions. Changed
+proposals or edited originals fail.
 An itemized Purchase keeps its display label when the source resolves to its
 existing Vendor. A matched Expense keeps its title when only case or whitespace
 differs. The receipt retains its original text. An accepted Expense keeps its

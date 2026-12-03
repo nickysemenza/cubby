@@ -63,7 +63,6 @@ import { decideLineWrite } from "~/server/domains/purchase-import/policy/import-
 import { replacementLineFields } from "~/server/domains/purchase-import/policy/replacement-lines";
 import { findingHasExpired } from "~/server/domains/run/repo/finding-expiry";
 import {
-  updateRunFinding,
   publishRunFinding,
   resolveRunFindingRow,
   runFindingColumns,
@@ -85,10 +84,7 @@ import {
   importRunAuditReceiptSql,
   purchaseAuditTargetSql,
 } from "./audit-batch";
-import {
-  commitSourceOrderReconciliation,
-  reviewResolution,
-} from "./reconciliation";
+import { commitSourceOrderReconciliation } from "./reconciliation";
 import { lockFindingSettlement } from "./reconciliation-state";
 import { existingExpenses, lineProductResolver } from "./writer";
 import { receiptProductQuantity } from "./writer-plan";
@@ -245,21 +241,13 @@ async function applyFix(
       kind:
         | "validation_corrections"
         | "research_field_correction"
-        | "vendor_capture_profile";
+        | "vendor_capture_profile"
+        | "reconcile_source_order";
     }
   >,
   actor: ActorContext,
   ledgerPartyId: string,
 ) {
-  if (fix.kind === "reconcile_source_order") {
-    await commitSourceOrderReconciliation(
-      tx,
-      fix,
-      actor,
-      parseEntityId("ledgerParty", ledgerPartyId),
-    );
-    return;
-  }
   if (fix.kind === "receive_purchase") {
     throw new Error(
       "Receiving stays interactive. Open the Purchase and use its existing receive flow.",
@@ -600,47 +588,6 @@ export async function resolveRunFinding(
           "This import finding has expired. Review fresh source evidence before applying a fix.",
         );
       const fix = storedImportFix.parse(finding.proposedFix);
-      if (fix?.kind === "reconcile_source_order" && fix.retainedPreparation) {
-        if (!input.reviewedReplacement)
-          throw createAppError(
-            "PURCHASE_IMPORT_REVIEW_STALE",
-            "Submit the replacement lines shown in the preview.",
-          );
-        const {
-          loadSourceReconciliationState,
-          historicalDiscrepancyFingerprint,
-        } = await import("./reconciliation-state");
-        const state = await loadSourceReconciliationState(
-          tx,
-          fix,
-          parseEntityId("ledgerParty", finding.ledgerPartyId),
-          input.reviewedReplacement,
-          false,
-          actor,
-        );
-        if (
-          (await historicalDiscrepancyFingerprint(state)) !==
-          fix.retainedPreparation.evidenceFingerprint
-        )
-          throw createAppError(
-            "PURCHASE_IMPORT_REVIEW_STALE",
-            "The recorded Expenses or source evidence changed.",
-          );
-        const review = await reviewResolution(
-          tx,
-          state,
-          fix,
-          input.reviewedReplacement,
-        );
-        if (review.reviewedFingerprint !== input.reviewedFingerprint)
-          throw createAppError(
-            "PURCHASE_IMPORT_REVIEW_STALE",
-            "The replacement preview changed.",
-          );
-        fix.review = review;
-        fix.reviewedFingerprint = review.reviewedFingerprint;
-        await updateRunFinding(tx, finding.id, { proposedFix: fix });
-      }
       if (!fix) throw new Error("This import finding has no applicable fix.");
       if (
         fix.kind === "replace_aggregate_line" &&
@@ -651,19 +598,17 @@ export async function resolveRunFinding(
           "PURCHASE_IMPORT_REVIEW_STALE",
           "Review the current replacement preview before applying it.",
         );
-      if (
-        fix.kind === "reconcile_source_order" &&
-        (!fix.review || input.reviewedFingerprint !== fix.reviewedFingerprint)
-      )
-        throw createAppError(
-          "PURCHASE_IMPORT_REVIEW_STALE",
-          "Review the source-order reconciliation before applying it.",
-        );
       assertFixTargetsFinding(finding, fix);
-      {
-        // A refused source wrote no accepted record; its proposal cannot apply.
-        if (fix.kind !== "reconcile_source_order")
-          await assertRunProvenance(tx, finding);
+      if (fix.kind === "reconcile_source_order") {
+        await commitSourceOrderReconciliation(
+          tx,
+          fix,
+          actor,
+          parseEntityId("ledgerParty", finding.ledgerPartyId),
+          input,
+        );
+      } else {
+        await assertRunProvenance(tx, finding);
         await applyFix(tx, fix, actor, finding.ledgerPartyId);
       }
     }

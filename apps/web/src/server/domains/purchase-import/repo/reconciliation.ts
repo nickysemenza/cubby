@@ -2,6 +2,7 @@ import type { ActorContext } from "@cubby/schemas/context";
 import { cardLastFoursOn } from "@cubby/schemas/financial-account";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { decisionChannel } from "@cubby/schemas/kernel/stage";
+import type { ResolveRunFindingInput } from "@cubby/schemas/problems";
 import {
   historicalReconciliationDetails,
   prepareSourceOrderReconciliationInput,
@@ -47,11 +48,7 @@ import { findVendorOrderOwner, vendorOrderOwners } from "./order-identity";
 import { prepareAcceptedSourceOrderReconciliation } from "./reconciliation-accepted";
 import { reviewPreparedNewProducts } from "./reconciliation-new-product";
 import { reconciliationFingerprint } from "./reconciliation-observations";
-import {
-  foreignProductBinding,
-  originalExpenseQuantity,
-  reappliesAcceptedObservation,
-} from "./reconciliation-plan";
+import { originalExpenseQuantity } from "./reconciliation-plan";
 import {
   historicalDiscrepancyFingerprint,
   loadSourceReconciliationState,
@@ -86,36 +83,16 @@ function partyCentTargets(
 
 // The review policy keeps money, settlement and Product admission gates together.
 // eslint-disable-next-line complexity
-export async function reviewResolution(
+async function reviewResolution(
   tx: DrizzleTransaction,
   state: ReconciliationState,
   fix: ReconciliationFix,
   resolution: SourceOrderReconciliationResolution,
-  intent: "financial" | "product_binding" = "financial",
 ) {
   resolution = await reviewPreparedNewProducts(tx, state, resolution);
   const candidate = fix.proposedExtraction.candidate;
   if (!candidate) throw new Error("Reconciliation needs a readable candidate.");
-  const foreign = foreignProductBinding(candidate, intent);
-  if (foreign && resolution.kind !== "attach_only")
-    throw new Error(
-      "Foreign Product review only attaches existing unpriced item Expenses; monetary replacement requires USD evidence.",
-    );
-  if (
-    foreign &&
-    (candidate.sourceEvent === "refunded" ||
-      candidate.sourceEvent === "cancelled" ||
-      candidate.lines.some(
-        (line) =>
-          line.lineKind === "principal" &&
-          line.amount !== null &&
-          line.amount < 0,
-      ))
-  )
-    throw new Error(
-      "Foreign refunds and cancellations require reviewed accounting reconciliation.",
-    );
-  if (candidate.currency !== "USD" && !foreign)
+  if (candidate.currency !== "USD")
     throw new Error(
       "Monetary source reconciliation requires explicit USD currency.",
     );
@@ -147,7 +124,6 @@ export async function reviewResolution(
   const paymentFacts = (payments: typeof candidate.payments) =>
     sourceFinancialFacts({ ...candidate, payments }).payments;
   const paymentsChanged =
-    !reappliesAcceptedObservation(state, resolution, intent) &&
     JSON.stringify(
       paymentFacts(
         oldPayments.map((row) => ({
@@ -230,12 +206,10 @@ export async function reviewResolution(
     if (
       resolution.kind === "attach_only" &&
       (!selected ||
-        (foreign
-          ? selected.lineBasis !== "item_line"
-          : line.amount === null
-            ? selected.cost !== null || selected.lineBasis !== "item_line"
-            : selected.cost === null ||
-              cents(selected.cost) !== cents(line.amount)) ||
+        (line.amount === null
+          ? selected.cost !== null || selected.lineBasis !== "item_line"
+          : selected.cost === null ||
+            cents(selected.cost) !== cents(line.amount)) ||
         selected.lineKind !== line.lineKind ||
         (selected.productQuantity !== null &&
           binding.productId !== null &&
@@ -311,7 +285,6 @@ export async function reviewResolution(
         "Review live vendor Expenses with known costs for replacement.",
       );
     if (
-      !foreign &&
       unpricedIds.size &&
       (selected.some((row) => unpricedIds.has(row.id)) ||
         candidate.lines.some(
@@ -369,7 +342,6 @@ export async function reviewResolution(
     }
     // USD pricing must reuse each original acquisition, never split or silently remove it.
     if (
-      !foreign &&
       selected.some((row) => unpricedIds.has(row.id)) &&
       selected
         .filter((row) => unpricedIds.has(row.id))
@@ -521,9 +493,8 @@ export async function reviewResolution(
     spend: {
       before: beforeCents === null ? null : beforeCents / 100,
       after: afterCents === null ? null : afterCents / 100,
-      delta: foreign
-        ? 0
-        : beforeCents === null || afterCents === null
+      delta:
+        beforeCents === null || afterCents === null
           ? null
           : (afterCents - beforeCents) / 100,
     },
@@ -566,7 +537,7 @@ export async function reviewResolution(
               : [];
           })
         : undefined,
-    proposedPayments: foreign ? [] : candidate.payments,
+    proposedPayments: candidate.payments,
     allocationTotal:
       state.allocations.reduce((sum, row) => sum + cents(row.amount), 0) / 100,
     allocations: state.allocations.map((row) => ({
@@ -736,7 +707,10 @@ export async function commitSourceOrderReconciliation(
   >,
   actor: ActorContext,
   ownerId: import("@cubby/schemas/identifiers").LedgerPartyId,
-  intent: "financial" | "product_binding" = "financial",
+  approval: Pick<
+    ResolveRunFindingInput,
+    "id" | "reviewedFingerprint" | "reviewedReplacement"
+  >,
 ) {
   const { databaseForTransaction } = await import("~/server/db/helpers/core");
   const { appendOrderPayments, orderEventKey, orderPaymentKeys } =
@@ -744,7 +718,19 @@ export async function commitSourceOrderReconciliation(
   const { settleOrderEvidence } =
     await import("~/server/domains/purchase-import/repo/settle-order-evidence");
   const { decide } = await import("~/server/kernel/api");
-  if (!fix.review)
+  const retained = fix.retainedPreparation;
+  if (retained && !approval.reviewedReplacement)
+    throw createAppError(
+      "PURCHASE_IMPORT_REVIEW_STALE",
+      "Submit the replacement lines shown in the preview.",
+    );
+  const resolution = retained
+    ? approval.reviewedReplacement
+    : fix.review?.resolution;
+  if (
+    !resolution ||
+    (!retained && approval.reviewedFingerprint !== fix.reviewedFingerprint)
+  )
     throw createAppError(
       "PURCHASE_IMPORT_REVIEW_STALE",
       "Review the source-order reconciliation before applying it.",
@@ -753,36 +739,40 @@ export async function commitSourceOrderReconciliation(
     tx,
     fix,
     ownerId,
-    undefined,
+    resolution,
     undefined,
     actor,
   );
   if (
-    (await sourceReconciliationStateFingerprint(
-      state,
-      fix,
-      fix.review.resolution,
-    )) !== fix.reviewedFingerprint
+    retained
+      ? (await historicalDiscrepancyFingerprint(state)) !==
+        retained.evidenceFingerprint
+      : (await sourceReconciliationStateFingerprint(state, fix, resolution)) !==
+        fix.reviewedFingerprint
   )
     throw createAppError(
       "PURCHASE_IMPORT_REVIEW_STALE",
       "Reconciliation state changed after review; prepare it again.",
     );
-  const current = await reviewResolution(
-    tx,
-    state,
-    fix,
-    fix.review.resolution,
-    intent,
-  );
+  const current = await reviewResolution(tx, state, fix, resolution);
   if (
-    (await reconciliationFingerprint(current)) !==
-    (await reconciliationFingerprint(fix.review))
+    retained
+      ? current.reviewedFingerprint !== approval.reviewedFingerprint
+      : (await reconciliationFingerprint(current)) !==
+        (await reconciliationFingerprint(fix.review))
   )
     throw createAppError(
       "PURCHASE_IMPORT_REVIEW_STALE",
       "Reconciliation state changed after review; prepare it again.",
     );
+  const approved = {
+    ...fix,
+    review: current,
+    reviewedFingerprint: current.reviewedFingerprint,
+  };
+  // Retained previews are read-only. Save the exact approval for command replay.
+  if (retained)
+    await updateRunFinding(tx, approval.id, { proposedFix: approved });
   const {
     planSourceOrderReconciliation,
     planReconciliationLine,
@@ -798,7 +788,7 @@ export async function commitSourceOrderReconciliation(
   const { recordIdentity, recordSubject } = await import("~/server/kernel/api");
   const { jsonSnapshot } = await import("~/server/lib/canonical-json");
   if (fix.retainedPreparation) {
-    if (!state.association || fix.review.resolution.kind !== "replace_lines")
+    if (!state.association || current.resolution.kind !== "replace_lines")
       throw new Error(
         "Review the retained original and its replacement lines before approval.",
       );
@@ -840,12 +830,7 @@ export async function commitSourceOrderReconciliation(
   if (!owner)
     throw new Error("The accepted Purchase has no live reconciliation owner");
   const scope = { kind: "purchaseEvent", key: owner.scopeKey };
-  const plan = planSourceOrderReconciliation(
-    state,
-    fix,
-    current.resolution,
-    intent,
-  );
+  const plan = planSourceOrderReconciliation(state, fix, current.resolution);
   const newIdentity = (
     distinctFrom: import("./writer-decisions").LineIdentityDecision["distinctFrom"],
   ): import("./writer-decisions").LineIdentityDecision => ({
@@ -1204,58 +1189,55 @@ export async function commitSourceOrderReconciliation(
   ).recordReviewedSourceMetadata(
     tx,
     state,
-    fix,
+    approved,
     plan,
     head,
     lineExpenses,
     actor,
     current,
   );
-  if (!plan.productOnly) {
-    if (!target.vendorId)
-      throw new Error("The accepted source Vendor is missing");
-    const { recordRetainedImportAcceptance } =
-      await import("~/server/domains/purchase-import/repo/source-claim-family");
-    await recordRetainedImportAcceptance(tx, {
-      ledgerPartyId: ownerId,
-      kind: fix.source.kind,
-      externalKey: fix.source.externalKey,
-      checksum: head.checksum,
-      orderKey: fix.orderKey,
-      vendorId: target.vendorId,
-      purchaseId: target.id,
-      observationId: head.id,
-      runId: prior.runId,
+  if (!target.vendorId)
+    throw new Error("The accepted source Vendor is missing");
+  const { recordRetainedImportAcceptance } =
+    await import("~/server/domains/purchase-import/repo/source-claim-family");
+  await recordRetainedImportAcceptance(tx, {
+    ledgerPartyId: ownerId,
+    kind: fix.source.kind,
+    externalKey: fix.source.externalKey,
+    checksum: head.checksum,
+    orderKey: fix.orderKey,
+    vendorId: target.vendorId,
+    purchaseId: target.id,
+    observationId: head.id,
+    runId: prior.runId,
+  });
+  // The reviewed writes can satisfy a hold whose first computation read
+  // the preceding Expense rows. Refresh the canonical owner after the
+  // replacement and its source association have both been recorded.
+  if (
+    plan.resolution.kind === "replace_lines" &&
+    fix.proposedExtraction.candidate?.currency === "USD" &&
+    current.spend.delta === 0 &&
+    outcomes.some(
+      (outcome) =>
+        outcome.scope.kind === scope.kind &&
+        outcome.scope.key === scope.key &&
+        outcome.status === "waiting" &&
+        outcome.gaps.some(
+          (gap) =>
+            gap.input ===
+            "how the new source corresponds to recorded item spending",
+        ),
+    )
+  ) {
+    const { emitWrites } = await import("~/server/kernel/api");
+    await emitWrites(database, {
+      table: importSourceOrder,
+      ids: [],
+      columns: [],
+      discovers: [scope],
     });
-    // The reviewed writes can satisfy a hold whose first computation read
-    // the preceding Expense rows. Refresh the canonical owner after the
-    // replacement and its source association have both been recorded.
-    if (
-      plan.resolution.kind === "replace_lines" &&
-      fix.proposedExtraction.candidate?.currency === "USD" &&
-      current.spend.delta === 0 &&
-      outcomes.some(
-        (outcome) =>
-          outcome.scope.kind === scope.kind &&
-          outcome.scope.key === scope.key &&
-          outcome.status === "waiting" &&
-          outcome.gaps.some(
-            (gap) =>
-              gap.input ===
-              "how the new source corresponds to recorded item spending",
-          ),
-      )
-    ) {
-      const { emitWrites } = await import("~/server/kernel/api");
-      await emitWrites(database, {
-        table: importSourceOrder,
-        ids: [],
-        columns: [],
-        discovers: [scope],
-      });
-    }
   }
-  return outcomes;
 }
 
 async function readHistoricalFinding(
