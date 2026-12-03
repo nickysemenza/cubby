@@ -6,7 +6,6 @@ import {
 } from "@cubby/schemas/image-processing";
 import {
   backgroundWork,
-  PREPARED_IMPORT_SCOPE,
   STATEMENT_HISTORY_FAILURE_SCOPE,
   STALE_STATEMENT_ACCEPTANCE,
   STALE_STATEMENT_ACCOUNT,
@@ -30,7 +29,6 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION } from "~/server/domains/image-processing/repo/processor-policy";
 import { recordedPurchaseItemisationWait } from "~/server/domains/purchase-import/repo/work-sources";
 import { loadRunController } from "~/server/domains/run/repo/control-scope";
-import { PREPARED_IMPORT_PRODUCTS } from "~/server/domains/run/repo/prepared-import-work";
 import {
   HOSTED_TURN_RETIREMENT_PASS,
   PURCHASE_AGENT_TURN_FEATURE,
@@ -294,21 +292,7 @@ export async function readBackgroundWork(
       SELECT c."scopeKind", c."scopeKey", ${"run"}::text,
         CASE WHEN pg_input_is_valid(c."scopeKey", ${"uuid"}::text) THEN c."scopeKey"::uuid END
       FROM candidate_scopes c WHERE c."scopeKind"=${"run"}::text
-    ), prepared_runs AS MATERIALIZED (
-      SELECT r.id, r."createdAt" FROM "ScopeState" s
-      JOIN LATERAL (
-        SELECT r.id, r."createdAt" FROM "Run" r
-        WHERE r.id = CASE WHEN pg_input_is_valid(s."scopeKey", ${"uuid"}) THEN s."scopeKey"::uuid END
-          AND ${notDeleted("r")} AND r."retiredAt" IS NULL AND r.status = ${"running"}
-        OFFSET 0
-      ) r ON true
-      WHERE s."scopeKind" = ${PREPARED_IMPORT_SCOPE}
-        AND s.gaps->0->>'workClass' = ${"evidence_wait"}
-        AND ${openScopeWorkWhere(sql`s.gaps`, sql`s."mergedIntoKey"`)}
-        ${itemId ? sql`AND md5(${"run:file_import:"}::text || r.id::text)=${itemId}` : sql``}
     ), candidate_runs AS MATERIALIZED (
-      SELECT id FROM prepared_runs UNION
-
       SELECT p."runId" AS id FROM open_passes p WHERE p."runId" IS NOT NULL
       UNION SELECT "runId" FROM candidate_ask_links WHERE "runId" IS NOT NULL
       UNION SELECT target.id FROM candidate_records target WHERE target.entity=${"run"}::text AND target.id IS NOT NULL
@@ -467,10 +451,6 @@ export async function readBackgroundWork(
         AND producer.name='run.execute' AND producer.key=a."waitingRunId"::text
         AND producer."doneAt" IS NULL AND producer."cancelledAt" IS NULL AND producer.attempts < producer."maxAttempts"
       LEFT JOIN retry_reasons retry ON retry.hash=a."inputHash"
-      UNION ALL
-      SELECT ${"run"}::text, ${"file_import"}::text, r.id::text, 'Prepared import', NULL, NULL, NULL, ${PREPARED_IMPORT_PRODUCTS}, 0, 1,
-        false, r.id, NULL, NULL, r."createdAt", false, false, false, false, false
-      FROM prepared_runs r
     ), visible AS MATERIALIZED (
       SELECT w.*, r."awaitingOutcome", r.shortcode AS "runCode", entity.kind AS "recordKind", entity.shortcode AS "recordCode"
       FROM work w

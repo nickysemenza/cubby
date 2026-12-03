@@ -1398,6 +1398,45 @@ describe("caller-driven purchase import writes", () => {
     checksum: digit.repeat(64),
   });
 
+  it("offers one Run for review when a prepared batch has unresolved Products", async () => {
+    const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor);
+    const { prepared } = await prepareMemberImport(ctx.db, ctx.actor, {
+      key: "prepared-product-review",
+      orders: [
+        {
+          stableOrderId: "prepared-product-review",
+          vendorId: vendor.shortcode,
+          source: source("prepared-product-review", "c"),
+          extraction: {
+            status: "ready",
+            candidate: candidate("PRODUCT-REVIEW", [
+              { ...service(10, "Synthetic hand tool"), costType: "tools" },
+              {
+                ...service(12, "Synthetic workshop supply"),
+                costType: "materials",
+              },
+            ]),
+          },
+        },
+      ],
+      defaultTrade: "other",
+    });
+    const { needsYou } = await import("~/server/kernel/api");
+    const work = await needsYou(ctx.db, {
+      actor: "you",
+      memberPartyId: party.id,
+      entities: ["run"],
+    });
+    expect(work.items).toMatchObject([
+      {
+        entity: "run",
+        shortcode: prepared.runId,
+        stage: "needs_you",
+        actions: [],
+      },
+    ]);
+  });
+
   async function purchaseLines(purchaseId: string) {
     return getDb(ctx.db)
       .select({
@@ -2098,6 +2137,19 @@ describe("caller-driven purchase import writes", () => {
     ]);
     expect(committed.items[0]?.outcome).toBe("created");
     await expect(prepared.commit()).resolves.toEqual(committed);
+    await expect(
+      commitPurchaseImport(
+        ctx.db,
+        {
+          ...prepared.commitInput,
+          _runExecution: {
+            ...prepared.commitInput._runExecution,
+            operationId: "commit:second-operation",
+          },
+        },
+        ctx.actor,
+      ),
+    ).rejects.toThrow(/fenced in completed/i);
   });
 
   it.each(["cancel", "expire"] as const)(

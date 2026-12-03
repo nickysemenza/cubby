@@ -595,10 +595,7 @@ const TRADE_CHOICE_ID = "trade";
 const lineChoiceId = (order: PreparedOrder, prepared: PreparedLine) =>
   `${order.stableOrderId}/${prepared.stableLineId}`;
 
-/**
- * The decision a prepared line asks for. Nothing is preselected, even for a single exact
- * identifier match: identity is chosen by the person, and the candidates only rank the options.
- */
+/** Required lines ask for a Product decision. Ranked candidates guide the choice. */
 function productChoice(id: string, prepared: PreparedLine): ReportChoice {
   const newOption: ReportChoice["options"][number] = {
     id: "new",

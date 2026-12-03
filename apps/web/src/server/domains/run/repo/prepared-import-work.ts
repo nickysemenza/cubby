@@ -13,9 +13,6 @@ import {
 import { PREPARED_IMPORT_WAIT } from "~/server/domains/run/repo/run-execution";
 import { publishWorkGap } from "~/server/kernel/work-publication";
 
-export const PREPARED_IMPORT_PRODUCTS =
-  "A member or member session must supply Product resolutions for the affected import lines";
-
 export function preparedImportReady(
   preparation: z.output<typeof preparePurchaseImportOut>,
 ) {
@@ -48,10 +45,13 @@ export async function publishPreparedImport(
     { kind: PREPARED_IMPORT_SCOPE, key: runId },
     preparation
       ? {
-          kind: ready ? "decision" : "evidence",
-          input: ready ? PREPARED_IMPORT_WAIT : PREPARED_IMPORT_PRODUCTS,
-          actor: ready ? "agent" : "source:prepared Product evidence",
-          workClass: ready ? "agent_work" : "evidence_wait",
+          kind: "decision",
+          input: ready
+            ? PREPARED_IMPORT_WAIT
+            : "Review Product choices on the prepared import Run, then approve and import",
+          actor: ready ? "agent" : "you",
+          workClass: ready ? "agent_work" : "member_hold",
+          ...(ready ? {} : { holdKind: "identity_ambiguity", cohort: runId }),
           since,
           until: null,
           inputHash: null,
@@ -86,8 +86,7 @@ export async function repairPreparedImportWork(db: Database) {
       ) receipt ON true
       WHERE r.purpose=${"file_import"} AND r.status=${"running"} AND r."retiredAt" IS NULL AND ${notDeleted("r")}
         AND NOT EXISTS (SELECT FROM "ScopeState" s WHERE s."scopeKind"=${PREPARED_IMPORT_SCOPE} AND s."scopeKey"=r.id::text
-          AND (s."mergedIntoKey" IS NOT NULL OR s.gaps->0->>'workClass' IS DISTINCT FROM ${"evidence_wait"}
-            OR s."firstGap" = ${PREPARED_IMPORT_PRODUCTS}))
+          AND (s."mergedIntoKey" IS NOT NULL OR s.gaps->0->>'workClass' IS DISTINCT FROM ${"evidence_wait"}))
         AND NOT EXISTS (SELECT FROM "RunOperation" o WHERE o."runId"=r.id AND o.kind='commit_purchase_import')
       ORDER BY r.id LIMIT 100 FOR NO KEY UPDATE OF r SKIP LOCKED
     `);

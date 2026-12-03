@@ -1,3 +1,4 @@
+import { PREPARED_IMPORT_SCOPE } from "@cubby/schemas/kernel/background-work";
 import {
   gapWorkClass,
   kernelGapKind,
@@ -49,7 +50,13 @@ export function classifiedGapSql(
       THEN ${hold.identity_ambiguity}
     END`;
   const holdKind = sql`CASE
-    WHEN jsonb_array_length(${actions}) = 0 OR ${content("actor")} <> 'you' THEN NULL
+    WHEN ${content("actor")} <> 'you' THEN NULL
+    -- The Run report owns this approval form. Needs you links to the Run.
+    WHEN ${scopeKind} = ${PREPARED_IMPORT_SCOPE}
+      AND ${content("workClass")} = ${work.member_hold}
+      AND ${content("holdKind")} = ${hold.identity_ambiguity}
+      THEN ${hold.identity_ambiguity}
+    WHEN jsonb_array_length(${actions}) = 0 THEN NULL
     WHEN ${content("input")} = ${HELD_BASELINE_INPUT} THEN ${driftHold}
     WHEN ${content("workClass")} = ${work.member_hold}
       AND ${content("holdKind")} = ${hold.settlement_conflict}

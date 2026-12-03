@@ -339,7 +339,9 @@ class across all live requesters. Sent Asks await immediate settlement or claim
 recovery. Ask settlement stores the owed retry, and the runner publishes the stuck Ask as an answer gap with retry and give-up actions. No-cost retries keep their pinned route. The statement-history Pass and bank reconciler publish failure and stale acceptance gaps. Routine scope and retry
 eligibility includes admission and the stored retry deadline. A prepared file import awaiting its
 original commit appears as Agent work with the reason “Prepared, waiting to
-commit” when the preparation resolves its Product identities. Preparations with unresolved identities name that missing evidence. The read creates no work. The page
+commit” when the preparation resolves its Product identities. A preparation
+with unresolved Product identities appears in Needs you and links to its Run
+approval form. The read creates no work. The page
 refreshes on open or demand and derives its observation age and countdown locally.
 
 The derived snapshot Pass walks views and typed snapshots in one scheduled bulk cycle. Reads use the last published page while the next snapshot waits for daylight; its page writes probe the household write gate and get an early turn among

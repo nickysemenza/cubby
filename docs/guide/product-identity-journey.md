@@ -108,6 +108,9 @@ flowchart LR
     P --> I[Optional explicit inventory receive]
 ```
 
+A reviewed prepared-import choice can record an unclaimed seller identifier on
+the chosen Product. That identifier informs later orders and can resolve
+eligible unresolved retained lines when their seller, SKU and title agree.
 A registered identifier has one Product owner. Accepted order lines retain
 their actual Product bindings. A raw receipt SKU establishes association; its variant granularity remains unknown. Explicit ASINs can support exact identity. A raw SKU stays a ranking clue even when current Sources corroborate matching size, color and pack: other relevant dimensions can differ. A shared model/style identifier stays a ranking clue. Retained source-grounded variant judgments (color, size and pack, each same, different or unknown with its exact quote) remain evidence; a quote containing several possible variants stays unknown unless it explicitly binds the chosen literal. There is no title keyword classifier or inferred pack default.
 

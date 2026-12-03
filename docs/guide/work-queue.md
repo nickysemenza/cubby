@@ -84,8 +84,8 @@ A Purchase waiting for posting names the statement and deadline. Once due, the
 agent compares posted transactions, allocations and incurred lines. A source-order
 approval requiring proof goes to Agent work. Missing source or payment authority
 names an Evidence wait. A ready file preparation offers commit in Agent work.
-A preparation with unresolved Product identities waits for a member or Member
-session to supply resolutions for its affected lines. Stocking waits on
+A preparation with unresolved Product identities opens one Needs you item.
+Follow its Run link to choose Products and approve the batch. Stocking waits on
 eligible Product lines. Use the
 [order and settlement rules](../import-evidence-convergence.md) before writing.
 

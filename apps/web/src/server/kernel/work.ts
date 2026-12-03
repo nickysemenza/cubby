@@ -283,7 +283,8 @@ export function scopeGapRecordsSql(
             ? sql`AND s.gaps @> '[{"actor":"you"}]'::jsonb
               AND detail.gap->>'actor' = 'you'
               AND detail.gap->>'holdKind' IS NOT NULL
-              AND jsonb_array_length(coalesce(detail.gap->'actions', '[]'::jsonb)) > 0`
+              AND (jsonb_array_length(coalesce(detail.gap->'actions', '[]'::jsonb)) > 0
+                OR (s."scopeKind" = ${PREPARED_IMPORT_SCOPE} AND detail.gap->>'holdKind' = ${"identity_ambiguity"}))`
             : sql``
         }
       ${
