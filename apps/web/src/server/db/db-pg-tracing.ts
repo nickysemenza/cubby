@@ -381,9 +381,7 @@ const budgetClientQuery = (
       appliedMs = bounded ? Infinity : undefined;
       return query(...args);
     }
-    const status = client.getTransactionStatus();
     if (
-      status === "E" ||
       /^\s*(?:commit|rollback|savepoint|release|end|set transaction)\b/iu.test(
         statement,
       )
@@ -393,6 +391,8 @@ const budgetClientQuery = (
       return query(...args);
     }
     if (!bounded) return query(...args);
+    const status = client.getTransactionStatus();
+    if (status === "E") return query(...args);
     if (remaining !== undefined && remaining < 1)
       throw new WorkReadSliceExpired();
     const work =
