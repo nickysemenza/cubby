@@ -1,7 +1,22 @@
-import { restorePurchaseValues } from "~/server/domains/financial-transaction/repo/purchase-event-records";
+import {
+  allocationRecords,
+  attributionRecords,
+  bookingVendors,
+  expenseRecords,
+  purchaseRecords,
+  restorePurchaseValues,
+} from "~/server/domains/financial-transaction/repo/purchase-event-records";
 import { recordSubject, type ColumnRef, type Pure } from "~/server/kernel/api";
 
-export function purchaseValuesWithDecisions(
+export const purchaseEventTargets = [
+  purchaseRecords,
+  expenseRecords,
+  allocationRecords,
+  attributionRecords,
+  bookingVendors,
+];
+
+function purchaseValuesWithDecisions(
   c: Pure,
   target: ColumnRef,
   id: string,
@@ -48,7 +63,7 @@ export function recordPurchaseValue(
   naturalKey: string,
   values: Parameters<Pure["record"]>[2],
   provenance: Record<string, string> = {},
-  authored = false,
+  options: { authored?: boolean; clearUnlinkedQuantity?: boolean } = {},
 ) {
   const identity = c.identity(target, naturalKey);
   const desired = purchaseValuesWithDecisions(
@@ -58,9 +73,16 @@ export function recordPurchaseValue(
     values,
     provenance,
   );
-  if ("productId" in desired && !desired.productId)
+  if (
+    options.clearUnlinkedQuantity &&
+    "productId" in desired &&
+    !desired.productId
+  )
     desired.productQuantity = null;
-  return c.record(target, naturalKey, desired, { provenance, authored });
+  return c.record(target, naturalKey, desired, {
+    provenance,
+    authored: options.authored,
+  });
 }
 
 /** A source refusal retains records while still applying explicit member field decisions. */

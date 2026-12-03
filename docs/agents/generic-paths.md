@@ -182,6 +182,7 @@ and retain their behavior checks; passing the helper's own tests proves only tha
   rollups select `expenseAggregateFields` (`server/db/computed/expense-aggregate-sql.ts`);
   all money is `SUM(Expense.cost)`. Actual versus planned (`future`) lines:
   `actualExpense`/`plannedExpense` there, or `actualExpenseSql(alias)` in raw SQL.
+- Purchase folds share Expense, attribution and Ledger claim queries in `purchase/repo/booking-fold-lines.ts`.
 - Postgres errors: `findPgError`, `isUniqueViolation`, `isStatementTimeout`
   (`server/errors/db-errors.ts`) walk Drizzle's `cause` chain.
 - SQL predicates: use Drizzle `or(...)` for disjunctions. Parenthesize a raw

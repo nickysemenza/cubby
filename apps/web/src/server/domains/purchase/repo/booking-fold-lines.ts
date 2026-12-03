@@ -93,19 +93,47 @@ export type BookingLineCarry = {
   vetoes: { field: string; value: NonNullable<LineDecision["value"]> }[];
 };
 
-export async function readBookingLineFacts(
+export function readFoldLines(
+  db: RepositoryQueryClient,
+  purchaseIds: PurchaseId[],
+  options: { lock?: boolean; orderByShortcode?: boolean } = {},
+) {
+  const query = db
+    .select({
+      purchaseId: expense.purchaseId,
+      id: expense.id,
+      shortcode: expense.shortcode,
+      projectId: expense.projectId,
+      spendingCategoryId: expense.spendingCategoryId,
+      trade: expense.trade,
+      productId: expense.productId,
+      productQuantity: expense.productQuantity,
+      bookingTransactionCode: expense.bookingTransactionCode,
+      notes: expense.notes,
+      url: expense.url,
+      name: expense.name,
+      date: expense.date,
+      costType: expense.costType,
+      cost: expense.cost,
+      lineKind: expense.lineKind,
+      lineBasis: expense.lineBasis,
+      economicRole: expense.economicRole,
+      future: expense.future,
+    })
+    .from(expense)
+    .where(and(inArray(expense.purchaseId, purchaseIds), notDeleted(expense)));
+  const ordered = options.orderByShortcode
+    ? query.orderBy(expense.shortcode)
+    : query;
+  return options.lock ? ordered.for("update") : ordered;
+}
+
+export async function readFoldLineShares(
   db: RepositoryQueryClient,
   expenseIds: ExpenseId[],
-  purchaseIds: PurchaseId[],
-): Promise<{
-  shares: Record<string, Share[]>;
-  decisions: Record<string, LineDecision[]>;
-  blockers: Record<string, string[]>;
-  parties: { id: string; shortcode: string }[];
-}> {
-  if (!expenseIds.length)
-    return { shares: {}, decisions: {}, blockers: {}, parties: [] };
-  const shares = await db
+) {
+  if (!expenseIds.length) return [];
+  return db
     .select({
       expenseId: expenseAttribution.expenseId,
       role: expenseAttribution.role,
@@ -127,6 +155,36 @@ export async function readBookingLineFacts(
         notDeleted(expenseAttribution),
       ),
     );
+}
+
+export function readFoldLineClaims(
+  db: RepositoryQueryClient,
+  expenseIds: ExpenseId[],
+) {
+  return db
+    .select({ id: ledgerSourceClaim.expenseId })
+    .from(ledgerSourceClaim)
+    .where(
+      and(
+        inArray(ledgerSourceClaim.expenseId, expenseIds),
+        notDeleted(ledgerSourceClaim),
+      ),
+    );
+}
+
+export async function readBookingLineFacts(
+  db: RepositoryQueryClient,
+  expenseIds: ExpenseId[],
+  purchaseIds: PurchaseId[],
+): Promise<{
+  shares: Record<string, Share[]>;
+  decisions: Record<string, LineDecision[]>;
+  blockers: Record<string, string[]>;
+  parties: { id: string; shortcode: string }[];
+}> {
+  if (!expenseIds.length)
+    return { shares: {}, decisions: {}, blockers: {}, parties: [] };
+  const shares = await readFoldLineShares(db, expenseIds);
   const idBySubject = new Map(expenseIds.map((id) => [`expense:${id}`, id]));
   const subjects = [...idBySubject.keys()];
   const decisions = await db
@@ -152,15 +210,7 @@ export async function readBookingLineFacts(
       desc(decision.at),
       desc(decision.id),
     );
-  const claims = await db
-    .select({ id: ledgerSourceClaim.expenseId })
-    .from(ledgerSourceClaim)
-    .where(
-      and(
-        inArray(ledgerSourceClaim.expenseId, expenseIds),
-        notDeleted(ledgerSourceClaim),
-      ),
-    );
+  const claims = await readFoldLineClaims(db, expenseIds);
   const bindings = await db
     .select({ id: importSourceProduct.expenseId })
     .from(importSourceProduct)

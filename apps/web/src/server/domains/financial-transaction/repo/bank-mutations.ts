@@ -12,6 +12,7 @@ import {
   financialTransaction,
   sourceOccurrence,
 } from "~/server/db/schema";
+import { financialFieldAssignments } from "~/server/domains/financial-transaction/repo/event-assignments";
 import { createAppError } from "~/server/errors/app-error";
 import {
   append,
@@ -109,27 +110,21 @@ export async function createBankTransactions(
     );
     const decisions: DecisionInput[] = entries.flatMap((entry) =>
       entry.occurrence
-        ? Object.entries({
+        ? financialFieldAssignments(`bank:${entry.key}`, {
             accountId: entry.account.id,
             kind: entry.data.kind,
             status: entry.data.status,
-            amount: moneyToMinor(entry.data.amount).toString(),
+            amount: moneyToMinor(entry.data.amount),
             transactionDate: entry.data.transactionDate,
             postedDate: entry.data.postedDate,
             merchant: entry.data.merchant,
             rawDescription: entry.data.rawDescription,
             sourceCategory: entry.data.sourceCategory,
             notes: entry.data.notes,
-          })
-            .filter(([, value]) => value !== undefined)
-            .map(([field, value]) => ({
-              channel: "assignment",
-              kind: value === null ? "none" : "set",
-              subject: `bank:${entry.key}`,
-              field,
-              value: jsonSnapshot.parse(value),
-              scopes: [{ kind: "bankEvent", key: entry.key }],
-            }))
+          }).map((assignment) => ({
+            ...assignment,
+            scopes: [{ kind: "bankEvent", key: entry.key }],
+          }))
         : [],
     );
     await decide(db, actor, decisions);
@@ -221,22 +216,12 @@ export async function updateBankTransactions(
     await decide(
       db,
       actor,
-      changes.flatMap((change) =>
-        Object.entries(change.values)
-          .filter(
-            ([field, value]) =>
-              value !== undefined &&
-              bankTransactionWrites.columns.includes(field),
-          )
-          .map(([field, value]) => ({
-            channel: "assignment",
-            kind: value === null ? "none" : "set",
-            subject: recordSubject("financialTransaction", change.id),
-            field,
-            value: jsonSnapshot.parse(
-              typeof value === "bigint" ? value.toString() : value,
-            ),
-          })),
+      changes.flatMap(({ id, values }) =>
+        financialFieldAssignments(
+          recordSubject("financialTransaction", id),
+          values,
+          (field) => bankTransactionWrites.columns.includes(field),
+        ),
       ),
     );
     const outcomes = await reconcileNow(db, scopes, { revive: actor });

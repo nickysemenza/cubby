@@ -8,7 +8,6 @@ import { and, eq, inArray, isNull } from "drizzle-orm";
 import { groupBy } from "es-toolkit";
 
 import {
-  expense,
   financialTransaction,
   financialTransactionAllocation,
   purchase,
@@ -21,6 +20,7 @@ import {
 } from "~/server/db/repository-access.boundary";
 import {
   readBookingLineFacts,
+  readFoldLines,
   planBookingLineRetirement,
   type BookingLine,
   type BookingLineCarry,
@@ -70,31 +70,7 @@ export async function readPurchaseBookings(
     .from(purchase)
     .where(and(inArray(purchase.id, ids), notDeleted(purchase)));
   const lines = groupBy(
-    await q
-      .select({
-        purchaseId: expense.purchaseId,
-        id: expense.id,
-        cost: expense.cost,
-        lineKind: expense.lineKind,
-        future: expense.future,
-        economicRole: expense.economicRole,
-        lineBasis: expense.lineBasis,
-        productId: expense.productId,
-        productQuantity: expense.productQuantity,
-        shortcode: expense.shortcode,
-        name: expense.name,
-        date: expense.date,
-        costType: expense.costType,
-        projectId: expense.projectId,
-        spendingCategoryId: expense.spendingCategoryId,
-        trade: expense.trade,
-        bookingTransactionCode: expense.bookingTransactionCode,
-        notes: expense.notes,
-        url: expense.url,
-      })
-      .from(expense)
-      .where(and(inArray(expense.purchaseId, ids), notDeleted(expense)))
-      .orderBy(expense.shortcode),
+    await readFoldLines(q, ids, { orderByShortcode: true }),
     (row) => row.purchaseId ?? "",
   );
   const facts = await readBookingLineFacts(

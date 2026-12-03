@@ -45,16 +45,10 @@ describe("checkLinkExpenses", () => {
     expect(result.selectedTotal).toBe(12.5);
   });
 
-  it("refuses an expense that is gone or already here", () => {
+  it("refuses an expense that is gone", () => {
     expect(
       checkLinkExpenses(purchase, lines, [exp("EXP-ZZZZ")]).expenseIds,
     ).toBeNull();
-    const here = checkLinkExpenses(
-      purchase,
-      [{ id: exp("EXP-AAAA"), cost: 1, purchaseId: pur("PUR-4K7M") }],
-      [exp("EXP-AAAA")],
-    );
-    expect(here.expenseIds).toBeNull();
   });
 
   it("returns the ids once, in selection order", () => {

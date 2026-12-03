@@ -20,6 +20,7 @@ import {
 } from "~/server/db/helpers/core";
 import { evidenceBinding, recordKey } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { financialFieldAssignments } from "~/server/domains/financial-transaction/repo/event-assignments";
 import type {
   purchaseEventTables,
   PurchaseEventTable,
@@ -300,21 +301,12 @@ export async function updatePurchaseEventRecords<K extends PurchaseEventTable>(
     await decide(
       db,
       actor,
-      changes.flatMap((change) =>
-        Object.entries(change.values)
-          .filter(
-            ([field, value]) =>
-              value !== undefined && target.columns.includes(field),
-          )
-          .map(([field, value]) => ({
-            channel: "assignment",
-            kind: value === null ? "none" : "set",
-            subject: recordSubject(target.entity ?? target.name, change.id),
-            field,
-            value: jsonSnapshot.parse(
-              typeof value === "bigint" ? value.toString() : value,
-            ),
-          })),
+      changes.flatMap(({ id, values }) =>
+        financialFieldAssignments(
+          recordSubject(target.entity ?? target.name, id),
+          values,
+          (field) => target.columns.includes(field),
+        ),
       ),
     );
     const outcomes = await reconcileNow(
@@ -353,6 +345,13 @@ export async function updatePurchaseEventWhere<K extends PurchaseEventTable>(
       await import("~/server/domains/financial-transaction/repo/purchase-event-records");
     const { table, target } = purchaseEventTables[entity];
     const columns = getTableColumns(table);
+    const columnFor = (field: string) => {
+      const column = Object.entries(columns).find(
+        ([name]) => name === field,
+      )?.[1];
+      if (!column) throw new Error(`Unknown ${target.name} column ${field}`);
+      return column;
+    };
     const entries = Object.entries(values).filter(
       ([, value]) => value !== undefined,
     );
@@ -362,11 +361,7 @@ export async function updatePurchaseEventWhere<K extends PurchaseEventTable>(
         entries
           .filter(([field]) => target.columns.includes(field))
           .map(([field, value]) => {
-            const column = Object.entries(columns).find(
-              ([name]) => name === field,
-            )?.[1];
-            if (!column)
-              throw new Error(`Unknown ${target.name} column ${field}`);
+            const column = columnFor(field);
             return [
               field,
               sql`CAST(${value} AS ${sql.raw(column.getSQLType())})`
@@ -398,14 +393,10 @@ export async function updatePurchaseEventWhere<K extends PurchaseEventTable>(
     if (rows.length && authored.length)
       await unwrapDb(database).execute(
         sql`UPDATE ${table} SET ${sql.join(
-          authored.map(([field, value]) => {
-            const column = Object.entries(columns).find(
-              ([name]) => name === field,
-            )?.[1];
-            if (!column)
-              throw new Error(`Unknown ${target.name} column ${field}`);
-            return sql`${sql.identifier(column.name)} = ${value}`;
-          }),
+          authored.map(
+            ([field, value]) =>
+              sql`${sql.identifier(columnFor(field).name)} = ${value}`,
+          ),
           sql`, `,
         )} WHERE ${table.id} = ANY(${textArrayParam(rows.map((row) => row.id))}::uuid[])`,
       );

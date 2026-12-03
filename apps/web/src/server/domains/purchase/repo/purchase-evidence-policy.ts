@@ -163,12 +163,17 @@ export const purchaseHasPrimaryDocumentSql = (
     AND ep_document."documentKind" = ANY(${columnArrayParam(primaryPurchaseDocumentKinds)})
 )`;
 
+const incurredVendorLine = (alias: string, purchaseId: SQL): SQL => sql`
+  ${column(alias, "purchaseId")} = ${purchaseId}
+  AND ${sql.raw(actualExpenseSql(alias))}
+  AND ${column(alias, "economicRole")} = ${sqlEnumConstant(expenseEconomicRoleSchema, expenseEconomicRoleSchema.enum.vendor)}
+`;
+
 /** Booked as an `allocation` slice of an un-itemized total (an instalment, a
  * statement booking) rather than as the order's own lines. */
 const purchaseHasAllocationSql = (alias: string): SQL => sql`EXISTS (
   SELECT 1 FROM "Expense" ep_allocation_line
-  WHERE ep_allocation_line."purchaseId" = ${column(alias, "id")} AND ${notDeleted("ep_allocation_line")}
-    AND ${sql.raw(actualExpenseSql("ep_allocation_line"))} AND ep_allocation_line."economicRole" = ${sqlEnumConstant(expenseEconomicRoleSchema, expenseEconomicRoleSchema.enum.vendor)}
+  WHERE ${incurredVendorLine("ep_allocation_line", column(alias, "id"))} AND ${notDeleted("ep_allocation_line")}
     AND ep_allocation_line."lineBasis" = ${sqlEnumConstant(expenseLineBasisSchema, expenseLineBasisSchema.enum.allocation)}
 )`;
 
@@ -180,8 +185,7 @@ const purchaseHasAllocationSql = (alias: string): SQL => sql`EXISTS (
  * per transaction score and broke the planner-memory budget. */
 const purchaseHasItemLinesSql = (alias: string): SQL => sql`(
   EXISTS (SELECT 1 FROM "Expense" ep_line
-    WHERE ep_line."purchaseId" = ${column(alias, "id")} AND ${notDeleted("ep_line")}
-      AND ${sql.raw(actualExpenseSql("ep_line"))} AND ep_line."economicRole" = ${sqlEnumConstant(expenseEconomicRoleSchema, expenseEconomicRoleSchema.enum.vendor)}
+    WHERE ${incurredVendorLine("ep_line", column(alias, "id"))} AND ${notDeleted("ep_line")}
       AND ep_line."lineKind" = ${sqlEnumConstant(expenseLineKindSchema, expenseLineKindSchema.enum.principal)} AND ep_line."lineBasis" = ${sqlEnumConstant(expenseLineBasisSchema, expenseLineBasisSchema.enum.item_line)})
   AND NOT ${purchaseHasAllocationSql(alias)}
 )`;

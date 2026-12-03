@@ -43,3 +43,12 @@ export type Input = {
   occurrences: (typeof sourceOccurrence.$inferSelect)[];
   manuals: (typeof manualEntry.$inferSelect)[];
 };
+
+export type PurchaseEventBankInput = Omit<
+  Input,
+  | "orders"
+  | "orderBindings"
+  | "unreadAccepted"
+  | "lumpAttributions"
+  | "carriedExpenseIds"
+>;

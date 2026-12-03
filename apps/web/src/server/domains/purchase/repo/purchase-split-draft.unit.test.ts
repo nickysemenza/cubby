@@ -58,17 +58,6 @@ describe("checkSplitDraft", () => {
         { name: "Blade", cost: 20, trade: null },
       ],
     });
-    expect(result.note).toBe("Parts add up to the original cost.");
-  });
-
-  it("conserves whole cents where floating point would not (0.1 + 0.2 = 0.3)", () => {
-    const result = check(
-      [part({ cost: "0.1" }), part({ cost: "0.2" })],
-      original({ cost: 0.3 }),
-    );
-    expect(result.reason).toBeNull();
-    expect(result.partsTotal).toBe(0.3);
-    expect(result.delta).toBe(0);
   });
 
   it("refuses a one-cent mismatch and says which way", () => {

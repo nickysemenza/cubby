@@ -79,7 +79,10 @@ import {
 } from "~/server/domains/financial-transaction/repo/duplicate-spend";
 import { manualTransactionEvidence } from "~/server/domains/financial-transaction/repo/manual-evidence";
 import { reconcileOrderPurchase } from "~/server/domains/financial-transaction/repo/order-purchase-event";
-import type { Input } from "~/server/domains/financial-transaction/repo/purchase-event-input";
+import type {
+  Input,
+  PurchaseEventBankInput,
+} from "~/server/domains/financial-transaction/repo/purchase-event-input";
 import {
   allocationRecords,
   attributionRecords,
@@ -89,7 +92,10 @@ import {
   purchaseRecords,
   restorePurchaseValues,
 } from "~/server/domains/financial-transaction/repo/purchase-event-records";
-import { purchaseValuesWithDecisions } from "~/server/domains/financial-transaction/repo/purchase-record";
+import {
+  purchaseEventTargets,
+  recordPurchaseValue as record,
+} from "~/server/domains/financial-transaction/repo/purchase-record";
 import { paymentBankEventKey } from "~/server/domains/purchase-import/policy/payment-keys";
 import {
   orderEvidence,
@@ -203,21 +209,6 @@ function uniqueSellerCandidates(input: ChargeRoutingInput, c: Pure) {
   return input.vendors.filter((row) => !row.deletedAt && ids.has(row.id));
 }
 
-type BankInput = Omit<
-  Input,
-  | "orders"
-  | "orderBindings"
-  | "unreadAccepted"
-  | "lumpAttributions"
-  | "carriedExpenseIds"
->;
-const targets = [
-  purchaseRecords,
-  expenseRecords,
-  allocationRecords,
-  attributionRecords,
-  bookingVendors,
-];
 const tableReads = [
   source.table(product, ["name", "deletedAt"]),
   source.table(email, ["receivedAt", "mailboxId", "messageId", "checksum"]),
@@ -361,25 +352,8 @@ function retained(c: Pure) {
     if (basis === "baseline") c.keepBaselineBinding(fact, eventKey);
     else c.bind(fact, eventKey, basis);
   }
-  for (const target of targets)
+  for (const target of purchaseEventTargets)
     for (const key of c.existing(target)) keep(c, target, key);
-}
-function record(
-  c: Pure,
-  target: ColumnRef,
-  naturalKey: string,
-  values: Parameters<Pure["record"]>[2],
-  provenance: Record<string, string> = {},
-) {
-  const identity = c.identity(target, naturalKey);
-  const desired = purchaseValuesWithDecisions(
-    c,
-    target,
-    identity.id,
-    values,
-    provenance,
-  );
-  return c.record(target, naturalKey, desired, { provenance });
 }
 /**
  * Member decisions on the booking itself hold it once its charge stops
@@ -388,7 +362,7 @@ function record(
 function decidedBooking(c: Pure, subject: string) {
   return (
     [...c.assignments(subject).keys()].some((field) => field !== "book") ||
-    targets.some((target) =>
+    purchaseEventTargets.some((target) =>
       c.existing(target).some((key) => {
         const id = c.recordId(target, key);
         return (
@@ -403,7 +377,7 @@ function decidedBooking(c: Pure, subject: string) {
 /** Whether a Purchase this scope created holds spending of another charge or author. */
 function holdsOtherSpending(c: Pure, input: Input, purchaseId: string | null) {
   const own = new Set(
-    targets.flatMap((target) =>
+    purchaseEventTargets.flatMap((target) =>
       c.existing(target).map((key) => c.recordId(target, key)),
     ),
   );
@@ -1347,7 +1321,7 @@ export function createPurchaseEvent({
       source.evidence(manualTransactionEvidence),
       source.bindings,
     ],
-    writes: [...targets, bindingWrites],
+    writes: [...purchaseEventTargets, bindingWrites],
     asks: [
       merchantIdentityAsk,
       merchantSupportAsk,
@@ -1917,7 +1891,7 @@ export function createPurchaseEvent({
                   binding.scope.key === key,
               ),
               manuals: ownManuals,
-            } satisfies Omit<BankInput, "accounts" | "parties">,
+            } satisfies Omit<PurchaseEventBankInput, "accounts" | "parties">,
             { eventBindings, storedBindings, reviewPurchaseIds },
           ] as const;
         }),
@@ -2380,7 +2354,7 @@ export function createPurchaseEvent({
           }
           c.bind(fact, id);
         }
-        for (const target of targets)
+        for (const target of purchaseEventTargets)
           for (const key of c.existing(target))
             if (!seeded.has(`${target.name}:${key}`)) keep(c, target, key);
         return c.done();
@@ -2410,7 +2384,7 @@ export function createPurchaseEvent({
         if (
           !stored ||
           (survivor !== null && survivor !== input.key) ||
-          !targets.some((target) => c.existing(target).length)
+          !purchaseEventTargets.some((target) => c.existing(target).length)
         ) {
           retained(c);
           return c.done();
@@ -2424,7 +2398,7 @@ export function createPurchaseEvent({
         }
         // The Purchase it created stays while it holds other spending: its
         // delete policy would unbook the other charges.
-        for (const target of targets)
+        for (const target of purchaseEventTargets)
           for (const key of c.existing(target))
             c.retire(
               target,
@@ -3108,7 +3082,7 @@ export function createPurchaseEvent({
           },
           { amountMinor: automatic.rule },
         );
-        for (const target of targets)
+        for (const target of purchaseEventTargets)
           if (target !== allocationRecords)
             for (const key of c.existing(target)) keep(c, target, key);
         for (const peer of automatic.peers)
@@ -3587,7 +3561,7 @@ export function createPurchaseEvent({
       );
       // A charge that moved to another Purchase, or no longer needs its lump or
       // a beneficiary share, removes what this scope booked for it before.
-      for (const target of targets)
+      for (const target of purchaseEventTargets)
         for (const key of c.existing(target))
           if (!declared.has(`${target.name}:${key}`))
             c.retire(
