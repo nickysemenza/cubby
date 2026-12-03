@@ -1663,7 +1663,9 @@ no quantity and the Product association is unchanged.
 A retained observation that disagrees with a Purchase's lines or total keeps
 the recorded ledger when the Purchase has an accepted order or recorded item
 lines and the Email arrived by acceptance. The history receipt names the
-reviewed observation fingerprint. The source stays on its Email and carries
+reviewed observation fingerprint. The history pass processes bounded pages at
+deployment and during routine mail checks. After its final page it waits for
+new retained order evidence. The source stays on its Email and carries
 no new accepted order or payment authority. Competing Purchase keys first
 present an identity choice in Needs you, remembered for each Email and
 Purchase pair. First-order Emails with resolved identity wait together in
