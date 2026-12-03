@@ -5,13 +5,14 @@ import { expectedPaidOffer } from "@cubby/schemas/mail-import-settings";
 import {
   mailboxDiscoveryInput,
   MAIL_DISCOVERY_ADMISSION_WAIT,
+  MAIL_DISCOVERY_CONNECTION_FAILED,
 } from "@cubby/schemas/mailbox-research";
 import {
   type RunControlAction,
   type ExecutedRunPurpose,
 } from "@cubby/schemas/run-fields";
 import { runStepState } from "@cubby/schemas/run-step";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, or, sql } from "drizzle-orm";
 
 import { grantPaid } from "~/server/ai/funding-wait";
 import type { Database } from "~/server/db";
@@ -191,7 +192,14 @@ export async function controlWorkflowRun(
       "RUN_CONTROL_UNSUPPORTED",
       `A ${purpose} Run supports cancel and retry only`,
     );
-  if (!["running", "paused", "paused_auth"].includes(row.status))
+  if (
+    !["running", "paused", "paused_auth"].includes(row.status) &&
+    !(
+      purpose === "mail_discovery" &&
+      row.status === "failed" &&
+      row.failureCode === MAIL_DISCOVERY_CONNECTION_FAILED
+    )
+  )
     throw createAppError(
       "RUN_CONTROL_REFUSED",
       `Only active work can be cancelled (${row.status})`,
@@ -219,7 +227,15 @@ export async function controlWorkflowRun(
       .where(
         and(
           eq(runTable.id, row.id),
-          inArray(runTable.status, ["running", "paused", "paused_auth"]),
+          or(
+            inArray(runTable.status, ["running", "paused", "paused_auth"]),
+            purpose === "mail_discovery"
+              ? and(
+                  eq(runTable.status, "failed"),
+                  eq(runTable.failureCode, MAIL_DISCOVERY_CONNECTION_FAILED),
+                )
+              : undefined,
+          ),
         ),
       )
       .returning({ id: runTable.id });
@@ -230,6 +246,15 @@ export async function controlWorkflowRun(
       );
     await kernel.emitWrites(tx, write);
     await cancelRunPass(tx, row.id);
+    if (purpose === "mail_discovery") {
+      const { mailboxDiscoveryPass } =
+        await import("~/server/workflows/purchase-discovery-pass");
+      await kernel.cancelWork(tx, {
+        table: "Pass",
+        name: mailboxDiscoveryPass.name,
+        key: row.id,
+      });
+    }
     if (purpose === "sweep") await wakeNextScheduledSweep(tx, row.id);
     // Cancellation ends execution, without inventing item failures or losing its retry cursor.
     await database

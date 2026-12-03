@@ -840,6 +840,22 @@ export async function saveMailDiscoveryBatch(
   const { page } = claimed.progress;
   if (!page || claimed.progress.pagesDone !== index)
     throw new Error(`Discovery page ${index} is not current`);
+  const recovering = claimed.progress.connectionRelaunches !== undefined;
+  if (recovering) {
+    const { coverage } = await loadGmailCursor(db, {
+      ledgerPartyId: claimed.ledgerPartyId,
+      mailboxId: claimed.input.mailboxId,
+    });
+    const rebased =
+      coverage &&
+      rebaseMailboxPage({ page, coverage, restoreScopedQuery: false });
+    if (
+      !rebased ||
+      (page.scopedKey && !rebased.scopedKey) ||
+      (page.broad && coverage?.broad.completed)
+    )
+      return { kind: "relist" };
+  }
   // Long provider pages exhausted Worker memory before reaching their checkpoint.
   const offset = page.messageOffset ?? 0;
   const messageIds = page.messageIds.slice(offset, offset + 5);
@@ -871,9 +887,9 @@ export async function saveMailDiscoveryBatch(
       messageIds: messageIds.filter((id) => !removed.has(id)),
       runId: claimed.row.id,
       isolatedDiscovery: true,
-      historyAcquisition: page.broad,
-      triage: ports.triage,
-      relevance: ports.relevance,
+      historyAcquisition: page.broad || recovering,
+      triage: recovering ? undefined : ports.triage,
+      relevance: recovering ? undefined : ports.relevance,
       settleClassifiedLink: (
         await import("~/server/domains/purchase-import/operations/mail-import-claim")
       ).settleClassifiedMailLink,
@@ -923,7 +939,7 @@ export async function saveMailDiscoveryBatch(
         .returning({ id: runTable.id });
       if (!saved) return { kind: "stopped" };
     }
-    const importing = claimed.input.executionPolicy === "import";
+    const importing = !recovering && claimed.input.executionPolicy === "import";
     const importMailIds =
       importing && !more
         ? [
@@ -989,6 +1005,8 @@ export async function saveMailDiscoveryBatch(
         excluded: current.excluded + ingested.excluded.length,
       };
       delete batchProgress.databaseRetry;
+      if (batchProgress.connectionRelaunches !== undefined)
+        batchProgress.connectionRelaunches = 0;
       const unrelatedCount =
         (page.unrelatedCount ?? 0) + ingested.unrelated.length;
       if (more) {
@@ -1233,6 +1251,8 @@ async function continueMailDiscoveryFrom(
   previous: CompletedDiscovery & { ledgerPartyId: string },
   input: z.output<typeof mailboxDiscoveryInput>,
 ): Promise<boolean> {
+  const progress = mailboxDiscoveryProgress.parse(previous.progress);
+  if (progress.connectionRelaunches !== undefined) return true;
   const control = await findControlledMailImport(db, input.mailboxId);
   if (control) {
     await launchQueuedControlledMailImport(db, input.mailboxId);
@@ -1244,9 +1264,7 @@ async function continueMailDiscoveryFrom(
     ledgerPartyId: previous.ledgerPartyId,
     mailboxId: input.mailboxId,
   };
-  const scope = mailboxDiscoveryProgress.parse(
-    previous.progress,
-  ).discoveryScope;
+  const scope = progress.discoveryScope;
   if (scope?.kind === "mailbox" && scope.mode === "broad") return true;
   const clientKey = `mailbox-continuation:${previous.id}`;
   const { coverage } = await loadGmailCursor(db, target);
@@ -1335,8 +1353,24 @@ export async function advanceMailDiscoveryPage(
 ): Promise<{ done: boolean; cursor?: Json }> {
   const begun = await beginMailDiscovery(db, params);
   if (!begun) return stopDiscoveryPage(db, params);
+  const frozen = begun.progress.page;
   const cursor = discoveryCursor.parse(
-    claimed ?? { phase: "list", index: begun.progress.pagesDone },
+    claimed ??
+      (begun.progress.connectionRelaunches !== undefined && frozen
+        ? {
+            phase: "save",
+            index: begun.progress.pagesDone,
+            more:
+              frozen.more ??
+              (frozen.broad
+                ? !frozen.nextCoverage.broad.completed
+                : frozen.scopedKey
+                  ? frozen.nextCoverage.scoped.some(
+                      ({ completed }) => !completed,
+                    )
+                  : Boolean(frozen.nextCoverage.history.pageToken)),
+          }
+        : { phase: "list", index: begun.progress.pagesDone }),
   );
   if (
     cursor.phase === "list" ||

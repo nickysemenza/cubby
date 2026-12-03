@@ -7,6 +7,7 @@
 import { runEntityId, runShortcode } from "@cubby/schemas/identifiers";
 import {
   MAIL_DISCOVERY_ADMISSION_WAIT,
+  MAIL_DISCOVERY_CONNECTION_FAILED,
   mailboxDiscoveryInput,
   mailboxDiscoveryProgress,
 } from "@cubby/schemas/mailbox-research";
@@ -938,6 +939,76 @@ describe("scheduled Gmail discovery", () => {
       expect(wait?.availableAt?.getTime()).toBeGreaterThan(before + 45_000);
     } finally {
       page.mockRestore();
+    }
+  });
+
+  it("relaunches a frozen discovery page without sending classification or import work", async () => {
+    const { params } = await seed();
+    const { mailboxDiscoveryPass, scheduleMailConnectionRecovery } =
+      await import("~/server/workflows/purchase-discovery-pass");
+    const { advanceRunPass } =
+      await import("~/server/workflows/runs/pass.fixtures");
+    const { runOnePass } = await import("~/server/kernel/pass");
+    const registry = createKernel([
+      defineModule({
+        name: "synthetic.mailbox-recovery",
+        passes: [mailboxDiscoveryPass],
+      }),
+    ]).registry;
+    const provider = gmail();
+    const seam = {
+      ...ports(provider),
+      triage: vi.fn<NonNullable<DiscoveryPorts["triage"]>>(),
+      relevance: vi.fn<NonNullable<DiscoveryPorts["relevance"]>>(),
+      research: vi.fn<NonNullable<DiscoveryPorts["research"]>>(),
+    };
+    await listMailDiscovery(ctx.db, params, seam);
+    const frozen = mailboxDiscoveryProgress.parse(
+      (await readRun(params.runId)).progress,
+    );
+    await getDb(ctx.db)
+      .update(run)
+      .set({
+        status: "failed",
+        failureCode: MAIL_DISCOVERY_CONNECTION_FAILED,
+        endedAt: new Date(),
+        progress: { ...frozen, phase: "failed" },
+      })
+      .where(eq(run.id, params.runId));
+    await scheduleMailConnectionRecovery(
+      ctx.db,
+      params.runId,
+      params.attempt,
+      new Date(0),
+    );
+    expect(await withExplicitDrain(() => runOnePass(ctx.db, registry))).toBe(
+      true,
+    );
+    expect(await readRun(params.runId)).toMatchObject({
+      status: "paused",
+      failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
+      progress: { attempt: params.attempt + 1, page: frozen.page },
+    });
+    const discovery = await import("./discovery");
+    const original = discovery.advanceMailDiscoveryPage;
+    const next = vi
+      .spyOn(discovery, "advanceMailDiscoveryPage")
+      .mockImplementation((db, args, cursor) =>
+        original(db, args, cursor, seam),
+      );
+    try {
+      expect(await withExplicitDrain(() => advanceRunPass(ctx.db))).toBe(true);
+      expect((await readRun(params.runId)).progress).toMatchObject({
+        pagesDone: frozen.pagesDone + 1,
+        connectionRelaunches: 0,
+      });
+      expect(seam.triage).not.toHaveBeenCalled();
+      expect(seam.relevance).not.toHaveBeenCalled();
+      expect(seam.research).not.toHaveBeenCalled();
+      expect(await getDb(ctx.db).select().from(askTable)).toEqual([]);
+      expect(await getDb(ctx.db).select().from(aiUsage)).toEqual([]);
+    } finally {
+      next.mockRestore();
     }
   });
 

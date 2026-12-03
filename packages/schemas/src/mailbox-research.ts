@@ -239,6 +239,8 @@ export const mailboxDiscoveryInput = z.object({
 /** A missing scope on retained work owns the whole mailbox until it is readmitted. */
 export const MAIL_DISCOVERY_CAPACITY = 4;
 export const MAIL_DISCOVERY_ADMISSION_WAIT = "mail_discovery_queued";
+export const MAIL_DISCOVERY_CONNECTION_FAILED =
+  "mail_discovery_connection_failed";
 const mailboxDiscoveryScope = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("query"), key: z.string().min(1) }),
   z.object({
@@ -259,6 +261,8 @@ export const mailboxDiscoveryProgress = z.object({
   databaseRetry: z
     .object({ failures: z.number().int().positive(), until: z.iso.datetime() })
     .optional(),
+  /** Presence keeps an automatically recovered Run in evidence-only acquisition. */
+  connectionRelaunches: z.number().int().nonnegative().optional(),
   /** Lost-vacancy recovery; does not alter admission priority or frozen work. */
   admissionRecovery: z
     .object({

@@ -368,7 +368,9 @@ export async function readBackgroundWork(
           WHEN p.name='fields.reconcile' THEN 'Field refresh'
           WHEN p.name=${CLASSIFY_HISTORY} THEN 'Classify accepted bank history'
           ELSE replace(replace(p.name, '.', ' '), '_', ' ') END,
-        ${passFreeAt(sql`p`)}, p."claimDeadline", p."claimToken", CASE WHEN p.name=${CLASSIFY_HISTORY}
+        ${passFreeAt(sql`p`)}, p."claimDeadline", p."claimToken", CASE
+          WHEN p.name='purchase.mailbox-discovery' AND p.cursor ? 'recoveryRunId' THEN 'mail_connection_recovery'
+          WHEN p.name=${CLASSIFY_HISTORY}
           AND p.cursor->>'evidenceWait'='true' THEN 'statement_evidence' ELSE p."waitCause" END, p.attempts,
         p."maxAttempts", false, p."runId",
         target."scopeKind", target."scopeKey",
@@ -429,6 +431,8 @@ export async function readBackgroundWork(
       SELECT *,
         md5(kind || ':' || name || ':' || key) AS "itemId",
         CASE WHEN state=${"active"}::text THEN 'In progress'
+          WHEN "waitCause" = 'mail_connection_recovery' AND state=${"waiting"}::text
+            THEN 'Waiting to recover mail discovery after a database disconnect'
           WHEN "waitCause" = 'late_answer_check' THEN 'Checking for a late answer'
           WHEN "waitCause" = 'late_answer_cache' THEN 'Waiting for the late-answer cache'
           WHEN "waitCause" = 'run_mail_outcome' THEN 'Open the Run to settle its shared search cursor'

@@ -4,6 +4,7 @@ import {
   mailboxDiscoveryInput,
   mailboxDiscoveryProgress,
   MAIL_DISCOVERY_ADMISSION_WAIT,
+  MAIL_DISCOVERY_CONNECTION_FAILED,
 } from "@cubby/schemas/mailbox-research";
 import {
   RUN_ASK_OUTCOME_WAIT,
@@ -36,6 +37,9 @@ import {
   releaseMailDiscoveryAdmission,
   queueMailAdmissionRelease,
 } from "~/server/domains/purchase-import/repo/gmail/mail-admission-release";
+import { loadGmailCursor } from "~/server/domains/purchase-import/repo/gmail/persistence";
+import { rebaseMailboxPage } from "~/server/domains/purchase-import/repo/gmail/sync";
+import { listMemberMailboxes } from "~/server/domains/purchase-import/repo/gmail/targets";
 import {
   readRunPass,
   RUN_EXECUTE_PASS,
@@ -336,7 +340,7 @@ export async function launchWorkflowRun(
         dispatchError: admitted
           ? null
           : "Mail discovery is queued for shared search capacity",
-        progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'fundingReleasedAt' - 'admissionRequestedAt' ${admitted || input.memberRequested || !input.automatic ? sql`- 'admissionRecovery'` : sql``} ${input.memberRequested || !input.automatic ? sql`- 'databaseRetry'` : sql``}) || ${JSON.stringify(admissionProgress)}::jsonb || jsonb_build_object('attempt', ${generation}::int)`,
+        progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'fundingReleasedAt' - 'admissionRequestedAt' ${admitted || input.memberRequested || !input.automatic ? sql`- 'admissionRecovery'` : sql``} ${input.memberRequested || !input.automatic ? sql`- 'databaseRetry' - 'connectionRelaunches'` : sql``}) || ${JSON.stringify(admissionProgress)}::jsonb || jsonb_build_object('attempt', ${generation}::int)`,
       })
       .where(eq(runTable.id, input.runId));
     if (!input.automatic) await reviveRunAsks(tx, input.runId);
@@ -463,6 +467,116 @@ function currentRunClaim(params: WorkflowRunParams) {
   if (!current || current.runId !== params.runId)
     throw new Error("Background Run execution requires its Run's claim");
   return current.generation === params.attempt ? current : null;
+}
+
+export const mailConnectionRecoveryAt = (endedAt: Date, failures = 1) =>
+  new Date(
+    endedAt.getTime() +
+      Math.min(96, 2 ** Math.max(0, failures - 1)) * 15 * 60_000,
+  );
+
+/** Revive a frozen checkpoint as an ordinary admission waiter. */
+export async function relaunchMailDiscovery(
+  tx: Database,
+  runId: RunId,
+  attempt: number,
+  fence: (tx: Database) => Promise<void>,
+) {
+  const mailbox = await lockMailDiscoveryRunAdmission(tx, runId);
+  if (!mailbox) return;
+  const successor = related(runTable, (next) =>
+    eq(next.predecessorRunId, outer(runTable.id)),
+  ).exists();
+  const [owner] = await getDb(tx)
+    .select()
+    .from(runTable)
+    .where(
+      and(
+        eq(runTable.id, runId),
+        eq(runTable.status, "failed"),
+        eq(runTable.trigger, "scheduled"),
+        eq(runTable.failureCode, MAIL_DISCOVERY_CONNECTION_FAILED),
+        sql`${runTable.progress}->>'attempt' = ${String(attempt)}`,
+        isNull(runTable.deletedAt),
+        isNull(runTable.retiredAt),
+        not(successor),
+      ),
+    )
+    .for("update");
+  if (!owner) return;
+  const progress = mailboxDiscoveryProgress.parse(owner.progress);
+  const frozen = mailboxDiscoveryInput.parse(owner.input);
+  if (
+    frozen.controlled ||
+    !(await listMemberMailboxes(tx)).some(
+      (member) =>
+        member.ledgerPartyId === mailbox.ledgerPartyId &&
+        member.userId === owner.actorUserId &&
+        member.mailboxId === mailbox.mailboxId,
+    )
+  )
+    return;
+  const scope = retainedMailDiscoveryScope(owner);
+  const { coverage } = await loadGmailCursor(tx, mailbox);
+  if (
+    scope.kind === "query" &&
+    !coverage?.scoped.some(
+      (current) =>
+        !current.completed &&
+        current.key === scope.key &&
+        frozen.scopedQueries.some(
+          (query) => query.key === current.key && query.query === current.query,
+        ),
+    )
+  )
+    return;
+  if (
+    scope.kind === "mailbox" &&
+    scope.mode === "broad" &&
+    coverage?.broad.completed
+  )
+    return;
+  const rebased =
+    progress.page &&
+    coverage &&
+    rebaseMailboxPage({
+      page: progress.page,
+      coverage,
+      restoreScopedQuery: false,
+    });
+  if (!rebased || (progress.page?.scopedKey && !rebased.scopedKey))
+    delete progress.page;
+  delete progress.databaseRetry;
+  delete progress.admissionRecovery;
+  const generation = attempt + 1;
+  await getDb(tx)
+    .update(runTable)
+    .set({
+      status: "paused",
+      endedAt: null,
+      failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
+      dispatchError:
+        "Recovered mail discovery is queued for shared search capacity",
+      progress: {
+        ...progress,
+        phase: progress.page ? "fetching" : "listing",
+        attempt: generation,
+        discoveryScope: scope,
+        admissionRequestedAt: new Date().toISOString(),
+        connectionRelaunches: progress.connectionRelaunches ?? 1,
+      },
+    })
+    .where(eq(runTable.id, runId));
+  const { cancelRunAsks } = await import("~/server/kernel/api");
+  await cancelRunAsks(tx, runId);
+  const { startRunPass } = await import("./run-pass");
+  await startRunPass(tx, {
+    runId,
+    purpose: "mail_discovery",
+    generation,
+    restart: true,
+  });
+  await fence(tx);
 }
 
 /**
@@ -627,20 +741,34 @@ export async function releaseRoutineMailDiscovery(
       columns: ["status", "endedAt", "failureCode"],
     };
     await kernel.lockWrites(tx, write);
+    const endedAt = new Date();
     const [failed] = await getDb(tx)
       .update(runTable)
       .set({
         status: "failed",
-        endedAt: new Date(),
-        failureCode: "mail_discovery_connection_failed",
-        dispatchError: `Mail discovery lost its database connection ${MAIL_DISCOVERY_CONNECTION_FAILURE_LIMIT} times at the same checkpoint. Retry the Run to continue.`,
-        progress: sql`coalesce(${runTable.progress}, '{}'::jsonb) || '{"phase":"failed"}'::jsonb`,
+        endedAt,
+        failureCode: MAIL_DISCOVERY_CONNECTION_FAILED,
+        dispatchError:
+          "Mail discovery repeatedly lost its database connection at the same checkpoint.",
+        progress: sql`coalesce(${runTable.progress}, '{}'::jsonb) || jsonb_build_object(
+          'phase', ${"failed"}::text, 'connectionRelaunches', coalesce((${runTable.progress}->>'connectionRelaunches')::int, 0) + 1)`,
       })
       .where(eligible)
-      .returning({ id: runTable.id });
+      .returning({ progress: runTable.progress });
     if (!failed) return null;
     await fence(tx);
     await kernel.emitWrites(tx, write);
+    const { scheduleMailConnectionRecovery } =
+      await import("~/server/workflows/purchase-discovery-pass");
+    await scheduleMailConnectionRecovery(
+      tx,
+      runId,
+      params.attempt,
+      mailConnectionRecoveryAt(
+        endedAt,
+        mailboxDiscoveryProgress.parse(failed.progress).connectionRelaunches,
+      ),
+    );
     await announceMailDiscoveryVacancy(tx, runId);
     return "failed";
   });
