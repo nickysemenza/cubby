@@ -770,8 +770,13 @@ async function settleSent(
   hosted: boolean,
 ): Promise<void> {
   const { unsent, rejected } = ledger;
+  const stale = unsent instanceof WorkEvidenceObsoleteError;
+  // A hosted Ask's in-line host owns its refusal ladder.
+  const final = !stale && !hosted && rejectsContent(rejected);
   await repositoryTransactionDatabase(db, async (tx) => {
     const q = repositoryQueries(tx);
+    if (stale || final || (!unsent && !rejected))
+      await enterHouseholdGate(tx, hosted ? "background" : "member");
     if (unsent instanceof AskRetryPriceRequired) {
       const { rows } = await q.execute<{ id: string }>(sql`
         UPDATE "Ask" SET state=${ASK.queued}, "sentAt"=NULL, "includedRoute"=NULL,
@@ -792,7 +797,6 @@ async function settleSent(
         WHERE id = ${ask.id}::uuid AND state = ${ASK.sent} AND "claimToken" = ${ask.token}::uuid
         RETURNING id`);
       if (!requeued.rows.length) return;
-      const stale = unsent instanceof WorkEvidenceObsoleteError;
       await settleFailure(
         q,
         { table: "Ask", id: ask.id },
@@ -803,9 +807,6 @@ async function settleSent(
           : (rejected ?? unsent),
         ask.wakeVersion,
       );
-      // A hosted Ask's in-line host owns its retries: its ladder may resend
-      // the turn on another rung that accepts what this one refused.
-      const final = !stale && !hosted && rejectsContent(rejected);
       if (final)
         await q.execute(sql`
           UPDATE "Ask" SET attempts = GREATEST(attempts, "maxAttempts")
@@ -1827,6 +1828,8 @@ export async function expireAsks(
   registry: KernelRegistry,
 ): Promise<boolean> {
   const recovery = askRecoveryPolicies(registry.asks.values());
+  const expiredPinned = sql`a.state = ${ASK.unknown} AND a."includedRoute" IS NOT NULL
+    AND NOT coalesce(a."claimDeadline" > now(), false)`;
   const [work] = (
     await repositoryQueries(db).execute<{
       lapsed: {
@@ -1836,6 +1839,7 @@ export async function expireAsks(
         promptVersion: string;
       }[];
       terminal: TerminalAsk[];
+      expiredPinned: boolean;
       retryCandidates: boolean;
     }>(sql`
     SELECT coalesce((SELECT jsonb_agg(to_jsonb(lapsed)) FROM (
@@ -1849,6 +1853,8 @@ export async function expireAsks(
         AND ${terminalAskRecoveryAt(sql`a`)} <= now()
       ORDER BY a.id LIMIT 65
     ) terminal), '[]'::jsonb) AS terminal,
+    EXISTS (SELECT FROM "Ask" a WHERE a."cancelledAt" IS NULL
+      AND NOT (${terminalAskRecovery(sql`a`, recovery)}) AND ${expiredPinned}) AS "expiredPinned",
     EXISTS (SELECT FROM "Ask" a WHERE (${askStuckSql(sql`a`)})
       AND a."includedRoute" IS NULL
       AND NOT (${terminalAskRecovery(sql`a`, recovery)} AND ${terminalAskRecoveryAt(sql`a`)} <= now())
@@ -1884,16 +1890,18 @@ export async function expireAsks(
     else if (cached.kind === "claimed")
       await askResponseClaims.release(row.inputHash, cached.token);
   }
-  const expired = await repositoryTransactionDatabase(db, (tx) =>
-    settleUncertainSends(
-      tx,
-      registry,
-      sql`NOT (${terminalAskRecovery(sql`a`, recovery)}) AND (a.state = ${ASK.sent} AND a."claimDeadline" <= now()
-        OR a.state = ${ASK.unknown} AND a."includedRoute" IS NOT NULL
-          AND NOT coalesce(a."claimDeadline" > now(), false))`,
-      LAPSED_SEND_ERROR,
-    ),
-  );
+  const expired =
+    work?.lapsed.length || work?.expiredPinned
+      ? await repositoryTransactionDatabase(db, async (tx) => {
+          await enterHouseholdGate(tx, "background");
+          return settleUncertainSends(
+            tx,
+            registry,
+            sql`NOT (${terminalAskRecovery(sql`a`, recovery)}) AND (a.state = ${ASK.sent} AND a."claimDeadline" <= now() OR (${expiredPinned}))`,
+            LAPSED_SEND_ERROR,
+          );
+        })
+      : false;
   if (work?.retryCandidates)
     await publishUnknownAsks(
       db,
@@ -1988,15 +1996,21 @@ async function repriceUnavailableRoute(
   route: IncludedAskRoute | null,
   registry?: KernelRegistry,
 ): Promise<AskUnknownError | null> {
+  const changed = sql`id = ${claim.id}::uuid AND state = ${ASK.queued} AND "claimToken" = ${claim.token}::uuid
+    AND "claimDeadline" > clock_timestamp() AND "cancelledAt" IS NULL
+    AND "includedRoute" IS NOT NULL AND "includedRoute" IS DISTINCT FROM ${route}`;
+  const held = await repositoryQueries(db).execute(
+    sql`SELECT 1 FROM "Ask" WHERE ${changed}`,
+  );
+  if (!held.rows.length) return null;
+  const kinds =
+    registry ?? (await (await import("./kernel")).productionKernel()).registry;
   return repositoryTransactionDatabase(db, async (tx) => {
+    await enterHouseholdGate(tx);
     const { rows } = await repositoryQueries(tx).execute<{
       inputHash: string;
-    }>(sql`
-      UPDATE "Ask" SET "includedRoute" = NULL, executor = NULL
-      WHERE id = ${claim.id}::uuid AND state = ${ASK.queued} AND "claimToken" = ${claim.token}::uuid
-        AND "claimDeadline" > clock_timestamp() AND "cancelledAt" IS NULL
-        AND "includedRoute" IS NOT NULL AND "includedRoute" IS DISTINCT FROM ${route}
-      RETURNING "inputHash"`);
+    }>(sql`UPDATE "Ask" SET "includedRoute" = NULL, executor = NULL
+      WHERE ${changed} RETURNING "inputHash"`);
     if (!rows[0]) return null;
     const error = new AskUnknownError(
       "The included retry route is unavailable",
@@ -2004,8 +2018,7 @@ async function repriceUnavailableRoute(
     );
     await settleUncertainSends(
       tx,
-      registry ??
-        (await (await import("./kernel")).productionKernel()).registry,
+      kinds,
       sql`a.id = ${claim.id}::uuid AND a."claimToken" = ${claim.token}::uuid`,
       rawError(error),
     );

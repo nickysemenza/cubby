@@ -359,7 +359,7 @@ describe("hourly deterministic snapshot Pass", () => {
       });
       expect(await readSnapshotState(ctx.db)).toMatchObject({
         running: true,
-        error: null,
+        error: expect.stringContaining(retry === 0 ? "25P04" : "57014"),
       });
       await getDb(ctx.db)
         .update(kernelPass)

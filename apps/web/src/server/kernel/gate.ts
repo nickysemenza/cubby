@@ -129,11 +129,8 @@ const effectiveMode = (mode: WriteMode): WriteMode =>
     : mode;
 
 /**
- * Top-level transactions whose first statement took the gate
- * ({@link openHouseholdWriteTransaction}). Everything nested in one runs while
- * it holds the gate and limits, so a nested entry is a no-op statement and is
- * skipped. Only a first statement is recorded: no savepoint is open then, so
- * no rollback to a savepoint can release the lock while the transaction lives.
+ * Top-level transactions known to hold the gate. A nested admission may be
+ * rolled back to its savepoint, so only top-level acquisitions are recorded.
  */
 const gatedTransactions = new WeakSet<Q>();
 
@@ -218,6 +215,8 @@ async function enterGate(
             lane: mode,
             waitedMs: performance.now() - started,
           });
+        const parent = parentTransaction(q);
+        if (parent && !("rollback" in parent)) gatedTransactions.add(q);
         return;
       }
       // An inline writer may already own rows that the gate holder needs.
@@ -283,8 +282,6 @@ export async function openHouseholdWriteTransaction(
       throw new HouseholdWriteBusyError(error);
     throw error;
   }
-  const parent = parentTransaction(q);
-  if (parent && !("rollback" in parent)) gatedTransactions.add(q);
 }
 
 /**
