@@ -226,9 +226,9 @@ and retain their behavior checks; passing the helper's own tests proves only tha
   under it. Every lease heartbeat is `leased`, never a hand-rolled
   `setInterval`: renewals never overlap, a tick that lands during a renewal
   runs once it settles, one failed renewal never stops its siblings, and
-  leaving awaits the one in flight. The work is never interrupted; a lease's
+  leaving awaits the one in flight. The work is never interrupted; a claim's
   owner aborts its own signal with `ClaimLapsedError` once a renewal finds the
-  lease lost. `Wave` closes a finite set of participants and places one call
+  claim lost. `Wave` closes a finite set of participants and places one call
   per chunk; a chunk whose call throws or rejects fails alone. Do not add
   another batcher, heartbeat or settle-every-waiter loop. `gateway-forward.ts`
   runs its deadlines on Effect, and the Run detail's agent stream

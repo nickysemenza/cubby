@@ -45,7 +45,7 @@ export interface AiUsagePort {
 }
 
 /** Serial budgeted work needs its own spend visible before admitting the next call. */
-export const inlineBudgetUsage: AiUsagePort = {
+const inlineBudgetUsage: AiUsagePort = {
   beforeReturn: true,
   emit: async (db, event) => {
     const { persistTelemetryMessages } =

@@ -1,8 +1,7 @@
 /**
- * The Effect runtime of the paid AI call path and the Ask claim: one place
- * owns how a program meets promise code, tracing, leases and finite waves.
- * It loads with those lazy chunks only. Never import it from the Worker entry
- * or from a module on a route's first-request path.
+ * The one Effect runtime: how a program meets promise code, AI spans, lease
+ * heartbeats and finite waves. It loads with lazy chunks only. Never import
+ * it from the Worker entry or from a module on a route's first-request path.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 
