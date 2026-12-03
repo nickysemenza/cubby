@@ -103,10 +103,12 @@ export async function rebuildSnapshotPage(
       ),
     ),
   );
-  const restorePreparationAttempt = () =>
+  const recordPageRetry = (error: unknown) =>
     recordSnapshotCursor(db, claim, {
       ...attempted,
-      cursorAttempts: cursor.cursorAttempts,
+      ...(limit === 1 && databaseBudgetExpired(error)
+        ? { error: diagnostic(error) }
+        : { cursorAttempts: cursor.cursorAttempts }),
     });
   const revisions = research?.revisions.slice(0, limit);
   const ids = revisions
@@ -118,7 +120,7 @@ export async function rebuildSnapshotPage(
         limit,
         missingWorkInputs ? (attempted.startedAt ?? undefined) : undefined,
       ).catch(async (error: unknown) => {
-        if (databaseBudgetExpired(error)) await restorePreparationAttempt();
+        if (databaseBudgetExpired(error)) await recordPageRetry(error);
         throw error;
       });
   const last = ids.at(-1);
@@ -190,7 +192,7 @@ export async function rebuildSnapshotPage(
       ids.length &&
       attempted.cursorAttempts > 3 * (Math.floor(Math.log2(configured)) + 1)
     )
-      problem = `Rebuild skipped one record after repeated isolate termination: ${declaration.target}`;
+      problem = `Rebuild skipped one record after repeated database budget failures or interrupted claims: ${declaration.target}`;
     else if (isDerivedSink(compute)) {
       const prepared = ids.length ? await compute.prepare(db, ids) : undefined;
       if (prepared !== undefined)
@@ -212,7 +214,7 @@ export async function rebuildSnapshotPage(
     }
   } catch (error) {
     if (classifyWorkFailure(error).kind === "transient") {
-      if (databaseBudgetExpired(error)) await restorePreparationAttempt();
+      if (databaseBudgetExpired(error)) await recordPageRetry(error);
       else
         await recordSnapshotCursor(db, claim, {
           ...attempted,
@@ -226,7 +228,7 @@ export async function rebuildSnapshotPage(
   return {
     cursor: output,
     done: next === null,
-    onPublicationRetry: restorePreparationAttempt,
+    onPublicationRetry: recordPageRetry,
     async publish(tx) {
       if (!problem) {
         try {

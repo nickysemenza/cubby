@@ -115,7 +115,7 @@ describe("hourly deterministic snapshot Pass", () => {
     expect(await readSnapshotState(ctx.db)).toMatchObject({
       running: false,
       failures: 1,
-      error: expect.stringContaining("repeated isolate termination"),
+      error: expect.stringContaining("Rebuild skipped one record"),
     });
     expect(
       await getDb(ctx.db).execute(
@@ -336,7 +336,7 @@ describe("hourly deterministic snapshot Pass", () => {
     }
     expect(await cursor()).toMatchObject({
       failures: 1,
-      error: expect.stringContaining("repeated isolate termination"),
+      error: expect.stringContaining("Rebuild skipped one record"),
     });
     expect((await cursor()).error).toContain(
       "Connection terminated unexpectedly",
@@ -385,7 +385,7 @@ describe("hourly deterministic snapshot Pass", () => {
         target: price.target,
         afterId: null,
         pages: 0,
-        cursorAttempts: 0,
+        cursorAttempts: retry,
       });
       expect(await readSnapshotState(ctx.db)).toMatchObject({
         running: true,
@@ -402,6 +402,47 @@ describe("hourly deterministic snapshot Pass", () => {
       afterId: ids[0],
       pages: 1,
       failedPages: 0,
+    });
+  });
+
+  it("records and skips a single record that repeatedly exceeds its preparation budget", async () => {
+    const [record] = await products(["Synthetic record that times out"]);
+    const price = rebuildDeclarations().find(
+      (entry) => entry.compute === "product.price",
+    )!;
+    await requestDerivedRebuild(ctx.db);
+    await getDb(ctx.db)
+      .update(kernelPass)
+      .set({
+        cursor: {
+          ...(await cursor()),
+          target: price.target,
+          cursorAttempts: 2,
+        },
+      })
+      .where(eq(kernelPass.name, DERIVED_SNAPSHOT_PASS));
+    const computes = {
+      ...stubbed(),
+      [price.compute]: Object.assign(
+        async () => {
+          await getDb(ctx.db).execute(sql`
+          DO $$ BEGIN RAISE SQLSTATE '57014' USING MESSAGE = 'Synthetic statement timeout'; END $$
+        `);
+          return new Map();
+        },
+        { preparationBatchSize: 1 },
+      ),
+    };
+    await runSnapshotPage(ctx.db, computes);
+    await getDb(ctx.db)
+      .update(kernelPass)
+      .set({ availableAt: new Date(0) })
+      .where(eq(kernelPass.name, DERIVED_SNAPSHOT_PASS));
+    await runSnapshotPage(ctx.db, computes);
+    expect(await cursor()).toMatchObject({
+      afterId: record!.entityId,
+      failedPages: 1,
+      error: expect.stringContaining("budget"),
     });
   });
 

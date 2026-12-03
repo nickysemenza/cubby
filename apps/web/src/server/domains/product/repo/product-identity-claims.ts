@@ -13,7 +13,7 @@ import { amazonAsin } from "~/server/domains/product/repo/amazon-asin";
 import { lookupProductIdentifierSources } from "~/server/domains/product/repo/product-identifier-source";
 import {
   acceptedOrderPurchasesSql,
-  acceptedOrderLinesSql,
+  acceptedOrderLinesFrom,
 } from "~/server/domains/purchase-import/repo/accepted-order-read";
 import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
 
@@ -65,14 +65,21 @@ export async function loadProductIdentifierClaims(
 ) {
   if (targetId && typeof targetId !== "string" && !targetId.length) return [];
   const result = await getDb(db).execute(sql`
+    WITH accepted_order AS MATERIALIZED (
+      SELECT accepted.id, accepted."boundPurchaseId", accepted."sourceClaimId",
+        accepted.checksum, accepted.extraction, accepted."sourceExternalKey",
+        accepted."vendorId", accepted."runId", accepted."productBindings"
+      FROM ${acceptedOrderPurchasesSql} accepted
+      WHERE accepted."boundPurchaseId" IS NOT NULL
+    )
     SELECT accepted.id AS "sourceOrderId", coalesce(accepted."sourceClaimId",accepted.id) AS "sourceClaimId",
       jsonb_build_object('checksum',accepted.checksum,'extraction',accepted.extraction) AS original,
       accepted.checksum AS "acceptedChecksum", accepted."sourceExternalKey" AS "originalExternalKey", accepted."vendorId",
       -- Derived association identities retain the UUID version and variant contract.
       jsonb_agg(jsonb_build_object('bindingId',overlay(overlay(md5(accepted.id::text || ':' || binding."lineIndex"::text) placing '8' from 13 for 1) placing '8' from 17 for 1)::uuid,
         'productId',catalog.id,'lineIndex',binding."lineIndex")) AS bindings
-    FROM ${acceptedOrderPurchasesSql} accepted
-    JOIN ${acceptedOrderLinesSql} binding ON binding."sourceOrderId"=accepted.id
+    FROM accepted_order accepted
+    JOIN ${acceptedOrderLinesFrom(sql`accepted_order`)} binding ON binding."sourceOrderId"=accepted.id
     JOIN "Purchase" receipt_purchase ON receipt_purchase.id=accepted."boundPurchaseId" AND ${notDeleted("receipt_purchase")}
     LEFT JOIN "Expense" line ON line.id=binding."expenseId" AND line."purchaseId"=receipt_purchase.id AND ${notDeleted("line")}
     LEFT JOIN "Entity" ordered_identity ON ordered_identity.id=binding."productId"

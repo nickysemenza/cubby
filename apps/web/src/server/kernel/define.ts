@@ -31,6 +31,7 @@ import { getTableName, sql, type SQL } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import type { z } from "zod";
 
+import type { UnparsedError } from "~/lib/error-utils";
 import type { Database } from "~/server/db/database";
 import type { AskRecoveryPolicy } from "~/server/kernel/ask-rejection";
 
@@ -815,7 +816,7 @@ export type PassResult = {
   /** Publish prepared output in the same fenced transaction as the cursor. */
   publish?(tx: Database): Promise<void>;
   /** Refund preparation bookkeeping when a transient publication failure retains the cursor. */
-  onPublicationRetry?(): Promise<void>;
+  onPublicationRetry?(error: UnparsedError): Promise<void>;
 };
 
 export type Pass = {

@@ -317,7 +317,9 @@ before returning to the queue. The snapshot and vector Passes retry exhausted
 work at most once an hour from the saved cursor. Background Work shows the
 first timed retry as waiting. A failed revival without progress also counts
 as stuck and keeps its next eligible time. A committed page restores the
-normal retry schedule. A page's attempt record fences the claim without the gate. `machinery.gaps` re-evaluates its page's quality checks live without publishing, so a write that closes a gap drops the row before the next cycle. The cursor lives in Pass; current snapshot state is the derived progress read.
+normal retry schedule. A single-record page that repeatedly exceeds its database budget
+keeps its last published value, records the failed page in rebuild status, and advances
+the cursor. A page's attempt record fences the claim without the gate. `machinery.gaps` re-evaluates its page's quality checks live without publishing, so a write that closes a gap drops the row before the next cycle. The cursor lives in Pass; current snapshot state is the derived progress read.
 
 Retention prunes completed Passes after eight days and cancelled Passes after fourteen. It pages through image events older than 30 days in timestamp and ID order. Each page rechecks eligibility under the publication fence and commits the deletion with the cursor. The cursor advances past protected events and wraps at the cutoff, then waits an hour. Unfinished work, Answers, the latest receipt for each image attempt, bound evidence, source evidence, decisions, Run and RunStep stay. Calendar invalidation keeps its post-commit Durable Object fast path; only a failed mark starts the origin-keyed fallback Pass.
 
