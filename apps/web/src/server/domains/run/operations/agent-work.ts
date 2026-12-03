@@ -10,6 +10,7 @@ import { quietHoursEnd } from "~/lib/household-date";
 import { fieldsPlanOf } from "~/server/ai/fields/repo/plan";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   auditLog,
   entityIdentity,

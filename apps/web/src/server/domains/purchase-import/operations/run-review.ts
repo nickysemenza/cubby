@@ -69,9 +69,7 @@ import {
   markRunFailed,
 } from "~/server/domains/run/repo/run-control";
 import { preparedImportWaitingSql } from "~/server/domains/run/repo/run-execution";
-import {
-  failOperationsForRun,
-} from "~/server/domains/run/repo/run-operation";
+import { failOperationsForRun } from "~/server/domains/run/repo/run-operation";
 import { recordChange } from "~/server/generic/changes/repo/change";
 
 import {
@@ -721,15 +719,13 @@ async function stopRunForReviewOnce(
   const scope = await loadRunScope(db, input.runId);
   const runId = runEntityId.parse(input.runId);
   const summary = z.string().trim().min(1).max(1_000).parse(input.summary);
-  const kind = z
-    .enum([
-      "auth_required",
-      "expected_order_not_found",
-      "unclassified_vendor",
-      "unresolved_targets",
-      "other",
-    ])
-    .parse(input.kind);
+  z.enum([
+    "auth_required",
+    "expected_order_not_found",
+    "unclassified_vendor",
+    "unresolved_targets",
+    "other",
+  ]).parse(input.kind);
   // A paused run (its browser stuck on one step) is stopped too: refusing it
   // once left an agent retrying the same step for hours.
   if (
