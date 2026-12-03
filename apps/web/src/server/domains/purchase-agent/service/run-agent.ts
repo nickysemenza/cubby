@@ -980,7 +980,16 @@ export class PurchaseImportRunAgent
         runId,
         readCode,
         purpose === "agent_work"
-          ? ["run", "machinery", "suggestions", "suggestions_read"]
+          ? [
+              "run",
+              "machinery",
+              "entity_read",
+              "purchase_import",
+              "purchase_import_read",
+              "finance_read",
+              "suggestions",
+              "suggestions_read",
+            ]
           : undefined,
       ),
     );

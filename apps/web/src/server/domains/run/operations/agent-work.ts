@@ -7,7 +7,6 @@ import { and, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { quietHoursEnd } from "~/lib/household-date";
-import { fieldsPlanOf } from "~/server/ai/fields/repo/plan";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -27,6 +26,7 @@ import {
   currentCohortWaits,
 } from "~/server/domains/run/repo/cohort-input";
 import { importReviewGap } from "~/server/domains/run/repo/import-review-read";
+import { PI_COHORT_RECORD_LIMIT } from "~/server/domains/run/repo/member-session";
 import {
   startMemberSession,
   completeMemberSessionAssignment,
@@ -49,7 +49,6 @@ type Offer = {
   shared: boolean;
   action:
     | "machinery.decide"
-    | "suggestions.research"
     | "run.commit_prepared"
     | "purchase_import.prepare_reconciliation"
     | "entity_read.get";
@@ -66,7 +65,15 @@ type Offer = {
     input: string;
   };
 };
-const cohortSize = 5;
+const causePriority = (group: { source: string; workCause: string }) => {
+  if (group.workCause.startsWith(`kernel-gap/${PREPARED_IMPORT_SCOPE}/`))
+    return 0;
+  if (group.source === "order-source-review") return 1;
+  if (/\/(purchaseEvent|bankEvent)\//.test(group.workCause)) return 2;
+  if (group.source === "reported-evidence") return 3;
+  if (group.source === "email:email") return 4;
+  return 5;
+};
 
 async function cohortOffers(
   db: Database,
@@ -219,24 +226,6 @@ async function cohortOffers(
       });
       continue;
     }
-    const fields = row.gaps.flatMap((gap) =>
-      gap.field &&
-      !gap.ask &&
-      fieldsPlanOf(row.entity)?.fields.some(
-        (f) => f.key === gap.field && f.mode === "fill",
-      )
-        ? [gap.field]
-        : [],
-    );
-    if (fields.length)
-      offered.push({
-        record: row.shortcode,
-        entity: row.entity,
-        shared: row.shared,
-        gap: row.reason,
-        action: "suggestions.research",
-        fields,
-      });
   }
   return offered;
 }
@@ -379,10 +368,12 @@ async function selectCohort(
     basis: string;
   } | null = null;
   for (const group of groups.sort(
-    (a, b) => b.count - a.count || a.cause.localeCompare(b.cause),
+    (a, b) =>
+      causePriority(a) - causePriority(b) ||
+      b.count - a.count ||
+      a.cause.localeCompare(b.cause),
   )) {
     if (stoppedCauses.has(group.cause)) continue;
-    if (best && best.count >= group.count) break;
     const unavailable = (record: string) =>
       held.has(record) ||
       attempted.has(JSON.stringify([record, group.workCause]));
@@ -406,14 +397,14 @@ async function selectCohort(
       for (const offer of offers ?? []) available.set(offer.record, offer);
       after = batch.nextCursor;
       if (
-        available.size >= cohortSize ||
+        available.size >= PI_COHORT_RECORD_LIMIT ||
         batch.partial ||
         !batch.records.some((row) => unavailable(row.shortcode))
       )
         break;
     } while (after);
     if (!available.size) continue;
-    const cohort = [...available].slice(0, cohortSize);
+    const cohort = [...available].slice(0, PI_COHORT_RECORD_LIMIT);
     const changes = await getDb(db)
       .select({
         code: entityIdentity.shortcode,
@@ -433,15 +424,15 @@ async function selectCohort(
       JSON.stringify([group.cause, cohort, changes]),
     );
     const count = after ? group.count : available.size;
-    if (!best || count > best.count)
-      best = {
-        records: cohort.map(([id]) => id),
-        work: cohort.map(([, offer]) => offer),
-        cause: group.cause,
-        workCause: group.workCause,
-        basis,
-        count,
-      };
+    best = {
+      records: cohort.map(([id]) => id),
+      work: cohort.map(([, offer]) => offer),
+      cause: group.cause,
+      workCause: group.workCause,
+      basis,
+      count,
+    };
+    break;
   }
   return { best, incomplete };
 }
