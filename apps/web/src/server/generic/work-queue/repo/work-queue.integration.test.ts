@@ -27,6 +27,7 @@ import { getDb } from "~/server/db/helpers/core";
 import { ask } from "~/server/db/kernel-schema";
 import { project, financialAccount } from "~/server/db/schema";
 import { WorkReadSliceExpired } from "~/server/db/work-read-budget";
+import { writeProductConversionCoverageProjection } from "~/server/domains/product/repo/conversion-coverage";
 import {
   readKernelDiagnostics,
   readKernelHealth,
@@ -940,10 +941,39 @@ describe("composed Work queue engine", () => {
       { name: "Synthetic optional unlinked ingredient", aliases: [] },
       ctx.actor,
     );
-    await insertWithShortcode(ctx.db, "product", {
+    const conversionProduct = await insertWithShortcode(ctx.db, "product", {
       name: "Synthetic optional linked product",
       ingredientId: linkedIngredient.entityId,
     });
+    await writeProductConversionCoverageProjection(ctx.db, [
+      {
+        productId: conversionProduct.id,
+        coverageTier: "partial",
+        status: "ready",
+        coveredKinds: ["weight"],
+        applicableKinds: ["volume", "weight"],
+        islandCount: 1,
+      },
+    ]);
+    const conversion = (view: WorkQueueInput["view"]) =>
+      readComposedQueue(ctx.db, {
+        input: { view, reason: "ingredientsWithPartialCoverage" },
+        memberPartyId: null,
+        memberOnly: false,
+      });
+    expect((await conversion("agent")).items).toEqual([]);
+    expect((await conversion("problems")).items).toMatchObject([
+      {
+        id: conversionProduct.shortcode,
+        executor: "external",
+        reason: expect.stringContaining("source-backed conversion"),
+        actions: [
+          expect.objectContaining({
+            id: "ingredientsWithPartialCoverage:repair-coverage",
+          }),
+        ],
+      },
+    ]);
     await publishAllQualityFixtures(ctx.db);
     const ingredientQueue = (input: Pick<WorkQueueInput, "view">) =>
       readComposedQueue(ctx.db, {

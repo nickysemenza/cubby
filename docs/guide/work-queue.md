@@ -238,6 +238,8 @@ The Vendor Research queue selects missing websites and
 logos, including ordinary Vendors created only as Brands before any Purchase.
 Generic / Unbranded is exempt from both checks and does not enter that queue. A supported website
 exception closes that gap without suppressing independent logo research.
+Product conversion coverage waits for a source-backed conversion. The
+Problems repair action remains available when a member has the conversion.
 
 Needs you admits four answerable hold kinds: duplicate, settlement conflict,
 identity ambiguity and paid spend. Missing facts name their Evidence wait.

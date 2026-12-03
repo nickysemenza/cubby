@@ -1,7 +1,7 @@
 /** Persistence seam for the catalog-wide conversion projection. */
 import { productCoverageProblemQueries } from "@cubby/schemas/entity-definitions/problems/queries/product-coverage";
 import { parseEntityId, type ProductId } from "@cubby/schemas/identifiers";
-import type { KernelGap } from "@cubby/schemas/kernel/stage";
+import { sourceActor, type KernelGap } from "@cubby/schemas/kernel/stage";
 import type { ProductConversionCoverageFreshness } from "@cubby/schemas/problems";
 import { and, asc, eq, gt, inArray, lte, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -20,6 +20,9 @@ import {
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { publishDerivedWorkGaps } from "~/server/generic/data-quality/repo/work-gaps";
+
+export const PRODUCT_CONVERSION_EVIDENCE_WAIT =
+  "Waiting for a source-backed conversion that connects this Product’s measurement units.";
 
 const PRODUCT_CONVERSION_COVERAGE_ENGINE_VERSION = "conversion-coverage-v1";
 const productConversionCoverageStatusSchema = z.enum(["ready", "unavailable"]);
@@ -173,11 +176,11 @@ async function publishConversionWork(
               open
                 ? [
                     {
-                      kind: "decision",
-                      actor: "agent",
-                      workClass: "agent_work",
+                      kind: "evidence",
+                      actor: sourceActor("the Product or its packaging"),
+                      workClass: "evidence_wait",
                       cohort: definition.key,
-                      input: definition.title,
+                      input: PRODUCT_CONVERSION_EVIDENCE_WAIT,
                       since: publishedAt.toISOString(),
                       until,
                       inputHash: null,
