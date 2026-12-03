@@ -141,7 +141,7 @@ export const cohortDecisionExists = (entity: SQL, gap: SQL) => sql`EXISTS (
         (NOT (${JSON.stringify(memberFields)}::jsonb ? (action->>'field'))
           AND NOT (${entity} = ${entitySchema.enum.email} AND ${JSON.stringify(memberMailFields)}::jsonb ? (action->>'field')))
         OR (${entity} = ${entitySchema.enum.financialTransaction} AND action->>'field' = ${GROUP_ANSWER_FIELD}
-          AND action #>> '{value,answerTarget}' = 'vendor'
+          AND action #>> '{value,answerTarget}' = ${groupAnswer.shape.answerTarget.enum.vendor}
           AND action #>> '{value,choice}' = ${STATEMENT_SELLER_RESEARCH}
           AND action #>> '{value,groupKey}' ~ '^[a-f0-9]{64}$'
           AND action #>> '{value,revision}' ~ '^[a-f0-9]{64}$')
