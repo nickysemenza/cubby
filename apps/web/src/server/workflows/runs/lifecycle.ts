@@ -32,6 +32,7 @@ import { run as runTable } from "~/server/db/retained-tables";
 import {
   historyDisabledForRun,
   lockMailDiscoveryRunAdmission,
+  mailDiscoveryActiveConflict,
   mailDiscoveryAdmission,
   retainedMailDiscoveryScope,
 } from "~/server/domains/purchase-import/repo/gmail/discovery-admission";
@@ -596,10 +597,112 @@ export async function parkHistoricalMailDiscovery(
       })
       .where(eq(runTable.id, runId));
     if (!params) await (await import("./run-pass")).cancelRunPass(tx, runId);
-    if (row.status === "running")
-      await releaseMailDiscoveryAdmission(tx, { ...mailbox, except: runId });
+    // Parking a paused/woken historical Run (for example one promoted ahead of
+    // a new-mail waiter parked on vacancy) also removes it from the queue, so
+    // always release the mailbox admission vacancy.
+    await releaseMailDiscoveryAdmission(tx, { ...mailbox, except: runId });
     return true;
   });
+}
+
+/**
+ * Enforce single-active mailbox admission for a Run that is already `running`
+ * (for example across a deploy while the DB trigger still permits multiple
+ * running scopes). If a higher-priority or earlier `running` Run owns the
+ * mailbox, demote this Run back to queued admission wait before paging.
+ */
+export async function recheckRunningMailDiscoveryAdmission(
+  db: Database,
+  params: WorkflowRunParams,
+): Promise<Date | "vacancy" | null> {
+  const current = currentRunClaim(params);
+  if (!current) return null;
+  const runId = runEntityId.parse(params.runId);
+  try {
+    return await withTransactionDatabase(db, async (tx) => {
+      const mailbox = await lockMailDiscoveryRunAdmission(tx, runId);
+      if (!mailbox) return null;
+      const conflict = await mailDiscoveryActiveConflict(tx, {
+        ...mailbox,
+        runId,
+      });
+      if (!conflict) return null;
+      const [owner] = await getDb(tx)
+        .select({
+          ...getTableColumns(runTable),
+          admissionPromotionAt: sql<
+            string | null
+          >`(SELECT p.cursor->>${PASS_MEMBER_KEY}
+            FROM "Pass" p WHERE p.name = ${RUN_EXECUTE_PASS} AND p.key = ${runTable.id}::text)`,
+        })
+        .from(runTable)
+        .where(eq(runTable.id, runId))
+        .for("update");
+      if (
+        !owner ||
+        owner.status !== "running" ||
+        owner.deletedAt ||
+        owner.retiredAt
+      )
+        return null;
+      if (
+        owner.ledgerPartyId !== mailbox.ledgerPartyId ||
+        mailboxDiscoveryInput.parse(owner.input).mailboxId !== mailbox.mailboxId
+      )
+        throw new Error("Mail discovery admission identity changed");
+      const progress = mailboxDiscoveryProgress.parse(owner.progress);
+      if (progress.attempt !== params.attempt) return null;
+      const scope = retainedMailDiscoveryScope(owner);
+      const recovery = progress.admissionClass === "recovery";
+      const admissionRecovery = {
+        reason: conflict,
+        ...(owner.admissionPromotionAt
+          ? { memberRequestedAt: owner.admissionPromotionAt }
+          : {}),
+        checks: 1,
+      };
+      const successor = related(runTable, (next) =>
+        eq(next.predecessorRunId, outer(runTable.id)),
+      ).exists();
+      const [queued] = await getDb(tx)
+        .update(runTable)
+        .set({
+          status: "paused",
+          failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
+          dispatchError:
+            conflict === "broad_busy"
+              ? "Waiting for the broad mailbox crawl to release its slot"
+              : "Mail discovery is queued for shared search capacity",
+          progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'slotYield') || ${JSON.stringify(
+            {
+              discoveryScope: scope,
+              admissionClass: recovery ? "recovery" : "automatic",
+              admissionRecovery,
+              admissionRequestedAt:
+                progress.admissionRequestedAt ?? owner.createdAt.toISOString(),
+            },
+          )}::jsonb || jsonb_build_object('attempt', ${current.generation}::int)`,
+        })
+        .where(
+          and(
+            eq(runTable.id, runId),
+            eq(runTable.status, "running"),
+            isNull(runTable.deletedAt),
+            isNull(runTable.retiredAt),
+            not(successor),
+          ),
+        )
+        .returning({ id: runTable.id });
+      if (!queued) return null;
+      await assertWorkflowEffect(tx);
+      if (conflict === "broad_busy") return "vacancy" as const;
+      return mailAdmissionRecoveryAt(1);
+    });
+  } catch (error) {
+    const deferred = mailDiscoveryBackpressure(error);
+    if (deferred) throw deferred;
+    throw error;
+  }
 }
 
 /**
@@ -804,8 +907,14 @@ export async function resumeClaimedWorkflowRun(
         !mailOwner.retiredAt &&
         mailOwner.status === pausedStatus &&
         mailOwner.failureCode === failureCode;
-      if (mailOwner && (await historyDisabledForRun(tx, mailOwner.id)))
+      if (mailOwner && (await historyDisabledForRun(tx, mailOwner.id))) {
+        if (mailbox)
+          await releaseMailDiscoveryAdmission(tx, {
+            ...mailbox,
+            except: runId,
+          });
         return null;
+      }
       const retry = discoveryProgress?.databaseRetry;
       const promotedDuringRetry = promotedDuringDiscoveryRetry(
         scope,

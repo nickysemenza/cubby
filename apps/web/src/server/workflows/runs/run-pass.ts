@@ -64,6 +64,7 @@ import {
   mailDiscoveryBackpressure,
   MailDiscoveryBackpressureError,
   parkHistoricalMailDiscovery,
+  recheckRunningMailDiscoveryAdmission,
   releaseRoutineMailDiscovery,
   resumeClaimedWorkflowRun,
 } from "./lifecycle";
@@ -220,12 +221,14 @@ async function advance(
   }
   if (cursor.purpose === "mail_discovery") {
     const wait = admissionWait(
-      before.status === "paused" &&
-        before.failureCode === MAIL_DISCOVERY_ADMISSION_WAIT
-        ? await resumeClaimedWorkflowRun(db, params, "mail_admission")
-        : before.status === "failed" && before.failureCode === "job_failed"
-          ? await resumeClaimedWorkflowRun(db, params)
-          : null,
+      before.status === "running"
+        ? await recheckRunningMailDiscoveryAdmission(db, params)
+        : before.status === "paused" &&
+            before.failureCode === MAIL_DISCOVERY_ADMISSION_WAIT
+          ? await resumeClaimedWorkflowRun(db, params, "mail_admission")
+          : before.status === "failed" && before.failureCode === "job_failed"
+            ? await resumeClaimedWorkflowRun(db, params)
+            : null,
     );
     if (wait) return wait;
   }

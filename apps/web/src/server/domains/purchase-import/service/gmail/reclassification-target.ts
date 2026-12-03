@@ -2,6 +2,7 @@ import { emailReclassifyResult } from "@cubby/schemas/email-actions";
 import { mailReclassifyRunInput } from "@cubby/schemas/run-fields";
 
 import type { Database } from "~/server/db";
+import { readReclassificationReceipts } from "~/server/domains/purchase-import/repo/gmail/reclassification-receipt";
 import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/server/domains/purchase-import/repo/mail-source-identity";
 import type { RunRow } from "~/server/domains/run/repo/ai-work-state";
 
@@ -82,10 +83,30 @@ export async function executeReclassificationTarget(
     reclassify: true,
     historyFallback: input.fallback,
   });
+  const published = (await readReclassificationReceipts(db, owner.id)).find(
+    (row) =>
+      row.key ===
+      `${owner.id}:reclassification:${current.id}:${target.checksum}`,
+  );
+  if (published) return published.result;
   const [after, observed] = await Promise.all([
     readReclassifiedEmail(db, current.id),
     readLatestReclassificationObservation(db, owner.id, current.id),
   ]);
+  const declined = ingested.declined.find(
+    (entry) => entry.messageId === current.messageId,
+  );
+  if (declined)
+    return declined.reason === "changed"
+      ? emailReclassifyResult.parse({
+          id: current.shortcode,
+          outcome: "changed",
+          classification: null,
+          stage: null,
+          conflict: false,
+          error: null,
+        })
+      : result(declined.reason, after, observed);
   const kept = ingested.kept.find(
     (entry) => entry.messageId === current.messageId,
   );
@@ -100,6 +121,20 @@ export async function executeReclassificationTarget(
     return result("removed", after, observed);
   if (after.checksum !== target.checksum)
     return result("changed", after, observed);
+  const applied =
+    ingested.saved.includes(current.messageId) ||
+    ingested.confirmed.includes(current.messageId) ||
+    ingested.unrelated.includes(current.messageId) ||
+    ingested.unretained.includes(current.messageId);
+  if (!applied)
+    return emailReclassifyResult.parse({
+      id: current.shortcode,
+      outcome: "changed",
+      classification: null,
+      stage: null,
+      conflict: false,
+      error: null,
+    });
   return result(
     after.classification === current.classification ? "confirmed" : "replaced",
     after,

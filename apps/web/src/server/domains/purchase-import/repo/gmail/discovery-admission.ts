@@ -112,7 +112,7 @@ export async function historyDisabledForRun(db: Database, id: RunId) {
 
 type MailDiscoveryOwner = Pick<
   typeof run.$inferSelect,
-  "id" | "status" | "failureCode"
+  "id" | "status" | "failureCode" | "createdAt"
 > & {
   progress: MailboxDiscoveryProgress | null;
   controlled: boolean;
@@ -138,6 +138,7 @@ async function readMailDiscoveryOwners(
   const rows = await getDb(db)
     .select({
       id: run.id,
+      createdAt: run.createdAt,
       mailboxId: sql<string | null>`${run.input}->>'mailboxId'`,
       historyEnabled: historicalMailImportEnabledSql(),
       historical: historicalMailDiscoverySql(),
@@ -287,6 +288,49 @@ export async function mailDiscoveryAdmission(
   input: AdmissionRequest & { ledgerPartyId: string; mailboxId: string },
 ): Promise<AdmissionDecision> {
   return admissionDecision(await readMailDiscoveryOwners(db, input), input);
+}
+
+type RunningOrder = { live: number; tier: number; at: string; id: string };
+
+const runningOrder = (owner: MailDiscoveryOwner): RunningOrder => ({
+  live: owner.live ? 1 : 0,
+  tier: ownerOrder(owner).tier,
+  at: owner.createdAt.toISOString(),
+  id: owner.id,
+});
+
+function compareRunningOrder(left: RunningOrder, right: RunningOrder) {
+  if (left.live !== right.live) return left.live - right.live;
+  if (left.tier !== right.tier) return left.tier - right.tier;
+  if (left.at !== right.at) return left.at < right.at ? -1 : 1;
+  return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
+}
+
+/**
+ * Enforce single-active admission among Runs already `running` on the same
+ * mailbox (for example across a deploy while the DB trigger permits multiple
+ * running scopes). Call only while holding this mailbox's admission lock.
+ */
+export async function mailDiscoveryActiveConflict(
+  db: Database,
+  input: { ledgerPartyId: string; mailboxId: string; runId: RunId },
+): Promise<"broad_busy" | "capacity" | null> {
+  const running = (await readMailDiscoveryOwners(db, input)).filter(
+    (owner) => owner.status === "running",
+  );
+  if (running.length <= 1) return null;
+  const self = running.find((owner) => owner.id === input.runId);
+  if (!self) return null;
+  const selfOrder = runningOrder(self);
+  const preceding = running.filter(
+    (owner) =>
+      owner.id !== input.runId &&
+      compareRunningOrder(runningOrder(owner), selfOrder) < 0,
+  );
+  if (!preceding.length) return null;
+  return preceding.some((owner) => owner.live && broadScope(scopeOf(owner)))
+    ? "broad_busy"
+    : "capacity";
 }
 
 function scopeOf(owner: MailDiscoveryOwner): MailboxDiscoveryScope {

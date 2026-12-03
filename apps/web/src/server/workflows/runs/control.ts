@@ -156,7 +156,10 @@ export async function controlWorkflowRun(
         endedAt: new Date(),
         failureCode: "user_cancelled",
         dispatchError: MEMBER_CANCELLED_AI_WORK,
-        progress: sql`coalesce(${runTable.progress}, '{}'::jsonb) || '{"phase":"failed"}'::jsonb`,
+        progress:
+          purpose === "mail_reclassify"
+            ? runTable.progress
+            : sql`coalesce(${runTable.progress}, '{}'::jsonb) || '{"phase":"failed"}'::jsonb`,
       })
       .where(
         and(

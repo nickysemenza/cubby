@@ -18,6 +18,7 @@ import {
   emailClassificationObservation,
   run,
 } from "~/server/db/retained-tables";
+import { readReclassificationReceipts } from "~/server/domains/purchase-import/repo/gmail/reclassification-receipt";
 
 /** Recovery reads only retained Run evidence and identity columns, never entity quality hydration. */
 export async function loadMailReclassificationRead(
@@ -91,7 +92,30 @@ export async function loadMailReclassificationRead(
   ]);
   const codes = new Map(identities.map((item) => [item.id, item.shortcode]));
   const checkpoint = mailReclassificationCheckpoint.safeParse(row.progress);
-  const receipts = checkpoint.success ? checkpoint.data : null;
+  const saved = checkpoint.success ? [...checkpoint.data.results] : [];
+  const durable = await readReclassificationReceipts(db, row.id);
+  for (const target of input.emails.slice(saved.length)) {
+    const receipt = durable.find(
+      (item) =>
+        item.emailId === target.emailId &&
+        item.key ===
+          `${row.id}:reclassification:${target.emailId}:${target.checksum}`,
+    );
+    if (!receipt) break;
+    saved.push(receipt.result);
+  }
+  const receipts =
+    saved.length > 0 || checkpoint.success
+      ? mailReclassificationCheckpoint.parse({
+          kind: "mail_reclassification",
+          version: 1,
+          attempt: checkpoint.success ? checkpoint.data.attempt : 1,
+          complete:
+            (checkpoint.success && checkpoint.data.complete) ||
+            saved.length === input.emails.length,
+          results: saved,
+        })
+      : null;
   const continuations = await getDb(db)
     .select({ shortcode: run.shortcode })
     .from(run)

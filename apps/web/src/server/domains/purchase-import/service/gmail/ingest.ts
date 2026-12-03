@@ -124,6 +124,8 @@ export type GmailIngestOutcome = {
   unretained: string[];
   /** Reclassify kept the current Relevance and recorded the rerun as history. */
   kept: { messageId: string; reason: ReclassifyKeptReason }[];
+  /** Publication declined under the Email lock because the source changed, was removed, or is frozen. */
+  declined: { messageId: string; reason: "removed" | "frozen" | "changed" }[];
   /** Reclassify reached the current Relevance again. */
   confirmed: string[];
   candidatePreviews: NonNullable<
@@ -604,6 +606,8 @@ function recordUnsavedOutcome(
 ) {
   if (result.kind === "kept")
     outcome.kept.push({ messageId, reason: result.reason });
+  else if (result.kind === "declined")
+    outcome.declined.push({ messageId, reason: result.reason });
   else if (result.kind !== "skipped") outcome[result.kind].push(messageId);
 }
 
@@ -618,9 +622,34 @@ type GmailAcquisitionOutcome =
     }
   | { kind: "restored"; orderMailId: string }
   | { kind: "kept"; reason: ReclassifyKeptReason }
+  | { kind: "declined"; reason: "removed" | "frozen" | "changed" }
   | {
       kind: "unrelated" | "unsettled" | "unretained" | "skipped" | "confirmed";
     };
+
+async function publishOrDecline(
+  db: Database,
+  publication: Parameters<typeof publishGmailEvidence>[1],
+  publish: Parameters<typeof publishGmailEvidence<GmailAcquisitionOutcome>>[2],
+): Promise<GmailAcquisitionOutcome> {
+  let declinedReason: "removed" | "frozen" | "changed" | null = null;
+  const published = await publishGmailEvidence<GmailAcquisitionOutcome>(
+    db,
+    {
+      ...publication,
+      onDecline: (reason) => {
+        declinedReason = reason;
+      },
+    },
+    publish,
+  );
+  return (
+    published ??
+    (declinedReason
+      ? { kind: "declined", reason: declinedReason }
+      : { kind: "skipped" })
+  );
+}
 
 async function discardPreparedGmailKeys(
   db: Database,
@@ -903,23 +932,17 @@ async function acquireEligible(
   const replay =
     search.replay ?? (unchanged ? unchangedRetainedOutcome(prior) : null);
   if (replay)
-    return (
-      (await publishGmailEvidence<GmailAcquisitionOutcome>(
-        db,
-        publication,
-        async (tx) => {
-          await saveMailboxMetadata(tx, metadata);
-          if (
-            input.searchActor &&
-            prior?.classification === "uncertain" &&
-            (prior.classificationStage === "rule" ||
-              prior.classificationStage === null)
-          )
-            await queueSearchClassification(tx, input.searchActor, prior);
-          return replay;
-        },
-      )) ?? { kind: "skipped" }
-    );
+    return publishOrDecline(db, publication, async (tx) => {
+      await saveMailboxMetadata(tx, metadata);
+      if (
+        input.searchActor &&
+        prior?.classification === "uncertain" &&
+        (prior.classificationStage === "rule" ||
+          prior.classificationStage === null)
+      )
+        await queueSearchClassification(tx, input.searchActor, prior);
+      return replay;
+    });
   let triageCall: GmailClassificationCall | null = null;
   let relevanceCall: GmailClassificationCall | null = null;
   // Reclassify cannot change the Relevance of a held Email, so it is kept
@@ -940,16 +963,10 @@ async function acquireEligible(
           : null
       : null;
   if (held)
-    return (
-      (await publishGmailEvidence<GmailAcquisitionOutcome>(
-        db,
-        publication,
-        async (tx) => {
-          await saveMailboxMetadata(tx, metadata);
-          return { kind: "kept", reason: held };
-        },
-      )) ?? { kind: "skipped" }
-    );
+    return publishOrDecline(db, publication, async (tx) => {
+      await saveMailboxMetadata(tx, metadata);
+      return { kind: "kept", reason: held };
+    });
   const classifyOriginal = isolateClassificationFor(
     db,
     input,
@@ -1114,7 +1131,7 @@ async function acquireEligible(
     });
 
     const publishCurrent = () =>
-      publishGmailEvidence<GmailAcquisitionOutcome>(
+      publishOrDecline(
         db,
         publication,
         async (tx, current, { recordObservation }) => {
@@ -1291,7 +1308,7 @@ async function acquireEligible(
           };
         },
       );
-    const value = (await serialize(publishCurrent)) ?? { kind: "skipped" };
+    const value = await serialize(publishCurrent);
     outcome = { kind: "success", value };
   } catch (error) {
     outcome = { kind: "failed", error };
@@ -1431,6 +1448,7 @@ export async function ingestGmailMessages(
     unsettled: [],
     unretained: [],
     kept: [],
+    declined: [],
     confirmed: [],
     candidatePreviews: [],
   };
@@ -1472,6 +1490,7 @@ export async function ingestGmailMessages(
             runId: input.runId,
             executionPolicy,
             expected: beforeFetch,
+            onDecline: (reason) => outcome.declined.push({ messageId, reason }),
           },
           async () => {
             throw new Error(
@@ -1512,6 +1531,7 @@ export async function ingestGmailMessages(
           executionPolicy,
           expected: beforeFetch,
           removed: true,
+          onDecline: (reason) => outcome.declined.push({ messageId, reason }),
         },
         async (tx) => {
           if (fetched.missing)

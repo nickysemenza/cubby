@@ -148,7 +148,10 @@ import {
   sourceObservationIdentityMatches,
   sourceObservationIdentitySql,
 } from "./reconciliation-observations";
-import { recordReviewedOriginal } from "./reconciliation-original-review";
+import {
+  canonicalizeReviewedLegacyOriginal,
+  recordReviewedOriginal,
+} from "./reconciliation-original-review";
 import {
   originalExpenseQuantity,
   planReconciliationLine,
@@ -1104,12 +1107,21 @@ export async function commitSourceOrderReconciliation(
       throw new Error(
         "Review the retained original and its replacement lines before approval.",
       );
-    state.observation = await recordReviewedOriginal(
+    const canonical = await canonicalizeReviewedLegacyOriginal(
       tx,
       state.association,
       state.family,
       fix.retainedPreparation,
       actor,
+    );
+    state.family = canonical.family;
+    state.observation = await recordReviewedOriginal(
+      tx,
+      state.association,
+      canonical.family,
+      fix.retainedPreparation,
+      actor,
+      canonical.reviewedLegacyChecksum,
     );
   }
   const prior = state.observation;
@@ -1612,9 +1624,20 @@ async function acceptedObservation(
     if (preparation) {
       const association = alias.association;
       const review = await withTransaction(db, async (tx) => {
+        const canonical = await canonicalizeReviewedLegacyOriginal(
+          tx,
+          association,
+          family,
+          preparation,
+          actor,
+        );
+        canonicalSource = {
+          kind: canonical.family.root.kind,
+          externalKey: canonical.family.root.externalKey,
+        };
         const owned = await readSourceFamilyOrder(
           tx,
-          family,
+          canonical.family,
           association.orderKey,
           "update",
         );
@@ -1629,9 +1652,10 @@ async function acceptedObservation(
         const observation = await recordReviewedOriginal(
           tx,
           owned.association,
-          family,
+          canonical.family,
           preparation,
           actor,
+          canonical.reviewedLegacyChecksum,
         );
         if (association.acceptedObservationId) {
           const [accepted] = await tx

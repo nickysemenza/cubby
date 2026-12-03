@@ -2,6 +2,7 @@ import { mailReclassificationCheckpoint } from "@cubby/schemas/email-actions";
 import { mailReclassifyRunInput } from "@cubby/schemas/run-fields";
 
 import type { Database } from "~/server/db";
+import { readReclassificationReceipts } from "~/server/domains/purchase-import/repo/gmail/reclassification-receipt";
 import {
   type ReclassificationPorts,
   executeReclassificationTarget,
@@ -28,6 +29,17 @@ export async function advanceAiWorkRun(
   const input = mailReclassifyRunInput.parse(owner.input);
   const saved = mailReclassificationCheckpoint.safeParse(owner.progress);
   const results = saved.success ? [...saved.data.results] : [];
+  const durable = await readReclassificationReceipts(db, owner.id);
+  for (const target of input.emails.slice(results.length)) {
+    const receipt = durable.find(
+      (row) =>
+        row.emailId === target.emailId &&
+        row.key ===
+          `${owner.id}:reclassification:${target.emailId}:${target.checksum}`,
+    );
+    if (!receipt) break;
+    results.push(receipt.result);
+  }
   const target = input.emails[results.length];
   if (target)
     results.push(
