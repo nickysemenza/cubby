@@ -310,12 +310,12 @@ export async function resumeAuthorizedRuns(
 
 /** Resume only funding-paused imports; manual and authorization pauses stay stopped. */
 
-const fundingStoppedImports = (pausedBefore: Date) =>
+const fundingStoppedImports = (now: Date) =>
   and(
     inArray(runTable.status, ["paused_auth", "needs_review"]),
     eq(runTable.failureCode, "execution_limit"),
     inArray(runTable.purpose, [...agentImportRunPurpose.options]),
-    lt(runTable.updatedAt, pausedBefore),
+    lt(runTable.updatedAt, now),
     notDeleted(runTable),
     isNull(runTable.retiredAt),
     // The work moved even if the successor was deleted.
@@ -336,10 +336,9 @@ export async function countFundingStoppedImports(db: Database, now: Date) {
   return row?.n ?? 0;
 }
 
-export async function redispatchBudgetPausedImports(
+export async function redispatchFundingPausedImports(
   db: Database,
   now = new Date(),
-  pausedBefore = now,
 ) {
   return withTransaction(db, async (tx) => {
     const resumed = await tx
@@ -353,7 +352,7 @@ export async function redispatchBudgetPausedImports(
         coordinatorStartedAt: null,
         updatedAt: now,
       })
-      .where(fundingStoppedImports(pausedBefore))
+      .where(fundingStoppedImports(now))
       .returning({
         id: runTable.id,
         purpose: runTable.purpose,

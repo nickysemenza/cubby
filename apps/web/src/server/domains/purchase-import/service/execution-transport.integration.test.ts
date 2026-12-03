@@ -147,12 +147,6 @@ describe("household AI funding at the paid transport boundary", () => {
         .from(run)
         .where(eq(run.id, runId))
     )[0];
-  const pausedBefore = (runId: RunId) =>
-    getDb(ctx.db)
-      .update(run)
-      .set({ updatedAt: previousWindow() })
-      .where(eq(run.id, runId));
-
   it("counts Claude credit at standard cost and never as paid", async () => {
     const runId = await setup("mail_import");
     await spend(runId, 5, { createdAt: previousWindow() });
@@ -177,7 +171,7 @@ describe("household AI funding at the paid transport boundary", () => {
     expect(budget.plan).toEqual({ spentUsd: expect.closeTo(3) });
   });
 
-  it("resumes expired imports and releases discovery's retained funding Pass on an explicit reset", async () => {
+  it("resumes same-window imports and releases discovery through its retained Pass", async () => {
     const runId = await setup("mail_import");
     const legacyJobs = [{ kind: "purchase.dispatch", input: { runId } }];
     await getDb(ctx.db)
@@ -193,9 +187,15 @@ describe("household AI funding at the paid transport boundary", () => {
       waitCause: "funding",
       attempts: 0,
     });
-    expect(await resumeFundingPausedRuns(ctx.db)).toBe(0);
-    await pausedBefore(runId);
-    expect(await resumeFundingPausedRuns(ctx.db)).toBe(1);
+    const stopped = await setup("mail_import");
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "paused", failureCode: "execution_limit" })
+      .where(eq(run.id, stopped));
+    expect(
+      await resumeFundingPausedRuns(ctx.db, new Date(Date.now() + 1)),
+    ).toBe(4);
+    expect(await status(stopped)).toMatchObject({ status: "paused" });
     expect(await status(runId)).toMatchObject({ status: "running" });
     expect(
       (
@@ -208,10 +208,6 @@ describe("household AI funding at the paid transport boundary", () => {
     expect(await status(discovery)).toMatchObject({
       status: "paused_auth",
       failureCode: "execution_limit",
-    });
-    await resumeFundingPausedRuns(ctx.db, {
-      anyWindow: true,
-      now: new Date(Date.now() + 1),
     });
     await expect
       .poll(() => readRunPass(ctx.db, discovery))

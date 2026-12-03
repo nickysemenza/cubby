@@ -166,7 +166,7 @@ export async function pendingFundingResumeAt(
   return epoch === null || epoch === undefined ? null : new Date(Number(epoch));
 }
 
-/** Explicit budget raises release discovery without reopening member stops. */
+/** Release funded discovery through its existing Pass and mailbox admission. */
 const fundingPausedDiscovery = (db: Database, now: Date) => {
   const successor = alias(run, "funding_successor");
   return and(

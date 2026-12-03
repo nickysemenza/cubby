@@ -785,9 +785,9 @@ describe("purchase import run admission", () => {
       failureCode: "execution_limit",
       updatedAt: new Date(Date.now() - 60_000),
     });
-    const { redispatchBudgetPausedImports } =
+    const { redispatchFundingPausedImports } =
       await import("~/server/domains/run/repo/run-control");
-    expect(await redispatchBudgetPausedImports(ctx.db)).toBe(1);
+    expect(await redispatchFundingPausedImports(ctx.db)).toBe(1);
     expect((await status())?.status).toBe("running");
 
     // A refused control is a conflict, never a server error.
@@ -834,9 +834,9 @@ describe("purchase import run admission", () => {
     // The successor itself later stops for funding too.
     await fundingStop(retried.successorRunId);
 
-    const { redispatchBudgetPausedImports } =
+    const { redispatchFundingPausedImports } =
       await import("~/server/domains/run/repo/run-control");
-    expect(await redispatchBudgetPausedImports(ctx.db)).toBe(1);
+    expect(await redispatchFundingPausedImports(ctx.db)).toBe(1);
     expect(await statusOf(retried.successorRunId)).toBe("running");
     expect(await statusOf(predecessor.id)).toBe("needs_review");
 
