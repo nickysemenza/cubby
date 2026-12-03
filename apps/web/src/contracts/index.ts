@@ -67,7 +67,6 @@ export { suggestionsContract } from "./suggestions.contract";
 export { sourceTransactionRecordContract } from "./source-transaction-record.contract";
 export { spendingClassificationContract } from "./spending-classification.contract";
 export { taskContract } from "./task.contract";
-export { todayContract } from "./today.contract";
 export { upcContract } from "./upc.contract";
 export { usdaFoodContract } from "./usda.contract";
 export { vendorContract } from "./vendor.contract";

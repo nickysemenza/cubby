@@ -447,7 +447,7 @@ function EntityRelationsSession(
 function RelationshipRecommendations({ source }: { source: EntityRef }) {
   return (
     <Link
-      to="/"
+      to="/work/suggestions"
       search={{ record: `${source.entityKind}:${source.entityId}` }}
       className="text-sm underline underline-offset-2"
     >

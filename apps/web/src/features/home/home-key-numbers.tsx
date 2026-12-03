@@ -39,7 +39,7 @@ export function HomeKeyNumbers({ asOf }: { asOf: HomeAsOfWindow }) {
   useSuspenseInfiniteQuery(
     cursorQueryOptions(entityReport.get, taskBriefingReportInput),
   );
-  useSuspenseQuery(machinery.needsYou.queryOptions({}));
+  useSuspenseQuery(machinery.needsYou.queryOptions({ summary: true }));
   useSuspenseQuery(expense.monthlySummary.queryOptions(asOf.spend.filters));
   useSuspenseQuery(location.valuationSummary.queryOptions());
   const briefing = useTaskBriefing();

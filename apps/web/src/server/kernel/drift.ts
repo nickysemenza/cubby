@@ -7,7 +7,7 @@ import {
   nextActor,
   type KernelGap,
 } from "@cubby/schemas/kernel/stage";
-import { sql, type SQL } from "drizzle-orm";
+import { getTableColumns, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
@@ -55,8 +55,10 @@ import {
   recordSubject,
 } from "./keys";
 import { checkPassPageTime, startPass } from "./pass";
+import { idColumn } from "./reads";
 import type { KernelRegistry } from "./registry";
 import { wakeAfterCommit } from "./wake";
+import { scopeGapRecordsSql } from "./work";
 
 type Q = Pick<RepositoryQueryClient, "execute" | "insert" | "select">;
 
@@ -531,6 +533,7 @@ async function approveOne(
     mode: WriteMode;
     /** Cubby's rewrite approval: the money read-back that must hold. */
     guard?: ApplyGuard;
+    reviewed?: Pick<ReviewedDrift, "inputsHash" | "rules">;
     /** The rule a Cubby approval cites on its Decision. */
     rule?: (plan: DriftPlan) => string;
   },
@@ -556,6 +559,10 @@ async function approveOne(
         current.rules !== reconciler.rules ||
         current.proposalHash !== proposalHash ||
         candidate.proposalHash !== proposalHash ||
+        (options.reviewed &&
+          (current.inputsHash !== options.reviewed.inputsHash ||
+            plan.computed.inputsHash !== options.reviewed.inputsHash ||
+            current.rules !== options.reviewed.rules)) ||
         (options.guard && plan.ruling === "clean")
       ) {
         await refreshProposal(tx, registry, scope, plan);
@@ -591,7 +598,17 @@ async function approveOne(
           approval: plan,
           releaseBaseline: plan.releaseBaseline,
           mode: options.mode,
-          guard: options.guard,
+          guard: async (database, computed, difference) => {
+            const readBack = await options.guard?.(
+              database,
+              computed,
+              difference,
+            );
+            return async () => {
+              await verifyPublishedValues(database, difference);
+              await readBack?.();
+            };
+          },
         },
       );
       if (outcome?.status !== "applied" && outcome?.status !== "waiting")
@@ -778,39 +795,192 @@ const proofCorrectionGuard: ApplyGuard = async (tx, computed, diff) => {
   return async () => {};
 };
 
-/** Approve current proposals with the same exact reviewed effect. */
-export async function approveDriftClass(
+/** Read the material values through the same database transaction for either approver. */
+async function verifyPublishedValues(tx: Database, diff: Difference) {
+  const q = repositoryQueries(tx);
+  for (const { target, id, values } of [
+    ...diff.inserts,
+    ...diff.updates.map((entry) => ({ ...entry, values: entry.set })),
+  ]) {
+    const [row] = await q
+      .select(getTableColumns(target.table))
+      .from(target.table)
+      .where(sql`${idColumn(target.table)}::text = ${id}`);
+    if (
+      !row ||
+      Object.entries(values).some(
+        ([column, value]) =>
+          canonicalJson(row[column]) !== canonicalJson(value),
+      )
+    )
+      throw new KernelRefusal(`Drift read-back did not match ${target.name}`);
+  }
+  for (const { target, id } of diff.removals) {
+    const [row] = await q
+      .select(getTableColumns(target.table))
+      .from(target.table)
+      .where(sql`${idColumn(target.table)}::text = ${id}`);
+    if (row && (row.deletedAt === null || row.deletedAt === undefined))
+      throw new KernelRefusal(
+        `Drift removal did not read back in ${target.name}`,
+      );
+  }
+}
+
+export const reviewedDrift = z.strictObject({
+  scope: z.strictObject({ kind: z.string(), key: z.string() }),
+  proposalHash: z.string(),
+  inputsHash: z.string(),
+  rules: z.string(),
+});
+export type ReviewedDrift = z.infer<typeof reviewedDrift>;
+
+const groupedEffects = z.object({
+  inserts: z.array(
+    z.object({ table: z.string(), values: z.record(z.string(), z.json()) }),
+  ),
+  updates: z.array(
+    z.object({ table: z.string(), to: z.record(z.string(), z.json()) }),
+  ),
+  removals: z.array(z.object({ table: z.string() })),
+  rejections: z.array(z.object({ table: z.string() })),
+  merges: z.array(z.object({ table: z.string(), basis: z.string() })),
+  ownership: z.object({
+    add: z.array(z.object({ entity: z.string(), minted: z.boolean() })),
+    remove: z.array(z.object({ entity: z.string() })),
+  }),
+  asks: z.array(z.object({ feature: z.string() })),
+  emits: z.array(z.object({ kind: z.string() })),
+  followups: z.array(z.object({ kind: z.string() })),
+  keepsBaseline: z.literal(true).optional(),
+  bindings: z.object({
+    add: z.array(
+      z.object({ fact: z.object({ kind: z.string() }), basis: z.string() }),
+    ),
+    remove: z.array(
+      z.object({ fact: z.object({ kind: z.string() }), basis: z.string() }),
+    ),
+  }),
+});
+
+function changeClassOf(difference: Json) {
+  const effects = groupedEffects.parse(difference);
+  const entries = (values: unknown[]) =>
+    [...new Set(values.map(canonicalJson))].sort();
+  return canonicalJson({
+    inserts: entries(
+      effects.inserts.map(({ table, values }) => [
+        table,
+        Object.keys(values).sort(),
+      ]),
+    ),
+    updates: entries(
+      effects.updates.map(({ table, to }) => [table, Object.keys(to).sort()]),
+    ),
+    removals: entries(effects.removals),
+    rejections: entries(effects.rejections),
+    merges: entries(effects.merges),
+    ownershipAdd: entries(effects.ownership.add),
+    ownershipRemove: entries(effects.ownership.remove),
+    asks: entries(effects.asks),
+    emits: entries(effects.emits),
+    followups: entries(effects.followups),
+    keepsBaseline: effects.keepsBaseline === true,
+    addBindings: entries(effects.bindings.add),
+    removeBindings: entries(effects.bindings.remove),
+  });
+}
+
+type DriftReview = {
+  review: ReviewedDrift;
+  record: string | null;
+  difference: Json;
+  askCount: number;
+  estimatedCostMicros: number | null;
+};
+
+export async function previewDrift(
+  db: Database,
+  registry: KernelRegistry,
+  scope: ScopeRef,
+  proposalHash: string,
+  memberPartyId: string | null,
+  group: boolean,
+): Promise<DriftReview[]> {
+  const rows = await repositoryQueries(db).execute<{
+    scopeKey: string;
+    proposalHash: string;
+    inputsHash: string;
+    rules: string;
+    record: string | null;
+    difference: Json;
+    askCount: number;
+    estimatedCostMicros: number | null;
+  }>(sql`
+    WITH visible AS (
+      ${
+        group
+          ? scopeGapRecordsSql(registry, {
+              workClass: "member_hold",
+              selectedCause: { reconciler: scope.kind },
+              memberPartyId,
+            })
+          : sql`SELECT NULL::text AS "scopeKey", NULL::text AS shortcode, NULL::jsonb AS gap WHERE false`
+      }
+    ), offered AS (
+      SELECT "scopeKey", min(shortcode) AS shortcode FROM visible
+      WHERE gap->'actions' @> '[{"field":"approval"}]'::jsonb GROUP BY "scopeKey"
+    )
+    SELECT p."scopeKey", p."proposalHash", p."inputsHash", p.rules, o.shortcode AS record,
+      p.difference, p."askCount", p."estimatedCostMicros"
+    FROM "Drift" p LEFT JOIN offered o USING ("scopeKey")
+    WHERE p."scopeKind" = ${scope.kind}
+      AND (p."scopeKey" = ${scope.key} OR o.shortcode IS NOT NULL)
+    ORDER BY p."scopeKey"`);
+  const anchor = rows.rows.find(
+    (row) => row.scopeKey === scope.key && row.proposalHash === proposalHash,
+  );
+  if (!anchor || (group && !anchor.record)) return [];
+  const changeClass = group ? changeClassOf(anchor.difference) : null;
+  return rows.rows
+    .filter(
+      (row) => !changeClass || changeClassOf(row.difference) === changeClass,
+    )
+    .map(({ scopeKey, proposalHash, inputsHash, rules, ...row }) => ({
+      ...row,
+      review: {
+        scope: { kind: scope.kind, key: scopeKey },
+        proposalHash,
+        inputsHash,
+        rules,
+      },
+    }));
+}
+
+/** Apply the exact previewed set; never expand membership during approval. */
+export async function approveReviewedDrift(
   db: Database,
   registry: KernelRegistry,
   actor: ActorContext,
-  kind: string,
-  proposalHash: string,
+  reviewed: readonly ReviewedDrift[],
+  group: boolean,
 ): Promise<Record<ApprovalOutcome, number>> {
-  const proposals = await repositoryQueries(db)
-    .select({ key: drift.scopeKey })
-    .from(drift)
-    .where(
-      sql`${drift.scopeKind} = ${kind} AND ${drift.proposalHash} = ${proposalHash}`,
-    )
-    .orderBy(drift.scopeKey)
-    .limit(50);
-  const counts = {
-    applied: 0,
-    stale: 0,
-    busy: 0,
-    missing: 0,
-  } satisfies Record<ApprovalOutcome, number>;
-  for (const proposal of proposals) {
+  const counts = { applied: 0, stale: 0, busy: 0, missing: 0 };
+  for (const entry of reviewed) {
     const result = await approveOne(
       db,
       registry,
       actor,
-      { kind, key: proposal.key },
-      proposalHash,
-      { approvalScope: "class", mode: "member" },
+      entry.scope,
+      entry.proposalHash,
+      {
+        approvalScope: group ? "class" : "item",
+        mode: "member",
+        reviewed: entry,
+      },
     );
     counts[result]++;
-    if (result === "applied") await wakeAfterCommit(db);
   }
+  if (counts.applied) await wakeAfterCommit(db);
   return counts;
 }

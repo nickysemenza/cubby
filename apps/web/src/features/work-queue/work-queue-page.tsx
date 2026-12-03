@@ -288,7 +288,7 @@ function WorkRowActions({ work }: { work: QueueTableRow }) {
           variant="ghost"
           size="xs"
           nativeButton={false}
-          render={<Link to="/" search={suggestions} />}
+          render={<Link to="/work/suggestions" search={suggestions} />}
         >
           Review
         </Button>

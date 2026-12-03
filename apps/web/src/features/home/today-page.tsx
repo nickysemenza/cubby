@@ -20,10 +20,9 @@ import { HomeMoney } from "./home-money";
 import { HomePantry } from "./home-pantry";
 import { TodayAttention } from "./house-card";
 import { TodayMeals } from "./meals-card";
-import { NeedsYouList } from "./needs-you";
+import { NeedsYouDigest } from "./needs-you";
 import { PinnedViews } from "./pinned-views";
 import { RecentActivityFeed } from "./recent-activity-feed";
-import type { TodaySearch } from "./today-search";
 import { WorkStatusLine } from "./work-status-line";
 
 const EntityCount = lazy(() => import("./entitycount"));
@@ -33,19 +32,11 @@ const NEW_TASK = createActionFor("task");
 
 /**
  * Today: white cards on the page canvas. Needs you leads the main column as
- * the member's one review list; Coming up, What changed and the household
+ * a digest of Work's review groups; Coming up, What changed and the household
  * context fill the second column from 1000px of pane, and below that the
  * second column follows the first. Work is one status line under the date.
  */
-export function TodayPage({
-  asOf,
-  search,
-  onSearch,
-}: {
-  asOf: HomeAsOfWindow;
-  search: TodaySearch;
-  onSearch: (patch: Partial<TodaySearch>) => void;
-}) {
+export function TodayPage({ asOf }: { asOf: HomeAsOfWindow }) {
   return (
     <Page variant="bare" layout="contained" canvas>
       <PageHeader
@@ -75,7 +66,7 @@ export function TodayPage({
       <div className="@container/today mt-3 pb-8">
         <div className="grid grid-cols-1 gap-(--record-card-gap) @min-[1000px]/today:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
           <div className="flex min-w-0 flex-col gap-(--record-card-gap)">
-            <NeedsYouList search={search} onSearch={onSearch} />
+            <NeedsYouDigest />
             <HomeCard className="overflow-hidden p-0!">
               <QuerySection
                 title="household key numbers"

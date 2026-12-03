@@ -3,7 +3,6 @@ import { createFileRoute, useNavigate, redirect } from "@tanstack/react-router";
 import { RoutePending } from "~/entity/navigation/route-pending";
 import { SuggestionsPage } from "~/entity/suggestions/queue/suggestions-page";
 import { suggestionsSearchSchema } from "~/entity/suggestions/queue/suggestions-search";
-import { todaySearchFromSuggestions } from "~/features/home/today-search";
 import { pageTitle } from "~/lib/page-title";
 import { RouteErrorComponent } from "~/ui/feedback/route-error";
 
@@ -17,19 +16,6 @@ export const Route = createFileRoute("/_authenticated/work/suggestions")({
         to: "/work/suggestions",
         search: { ...search, status: "automatic" },
         hash: location.hash || undefined,
-        replace: true,
-      });
-    // Pending review is Today's Needs you: a link carrying a review scope
-    // moves there with it. The bare page is the "Changes by Cubby" history.
-    if (
-      search.status !== "automatic" &&
-      search.auditFamily === undefined &&
-      (search.family ?? search.record ?? search.runId ?? search.sweep) !==
-        undefined
-    )
-      throw redirect({
-        to: "/",
-        search: todaySearchFromSuggestions(search),
         replace: true,
       });
   },

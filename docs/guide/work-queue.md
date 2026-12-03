@@ -13,13 +13,16 @@ purchaser on a Vendor Account. Edit that fact from the owning record to correct
 the group. Exact bulk answers apply to the records selected on the page.
 A paid retry batch estimated below $1 is admitted automatically within the
 household budget while automatic AI work is running. A batch quoted at $1 or
-more appears with its price and a retry action. After the late-answer check,
-a repeat classification failure keeps the Email unclassified. A repeat field
-answer failure shows its error on the record. Ambiguous charge matches appear
+more appears under Paid retry approvals in Work with its price and a retry
+action. After the late-answer check, a repeat classification failure keeps the
+Email unclassified. A repeat field answer failure shows its error on the
+record. Ambiguous charge matches appear
 together by Vendor and account, with exact answers for each charge.
-Home, Work, sidebar and MCP read the same population.
-Approving a change to
-accepted records is per record and applies the exact proposal shown.
+Work and MCP page the same groups. Today on web and Apple shows the first five groups.
+Each opens its scoped Work review. The sidebar uses the full accessible count.
+An approval starts with the exact writes and Ask costs for one proposal or for
+every visible proposal of the same change shape. The confirmation covers the
+previewed proposals. The server skips proposals whose inputs or writes changed.
 Proposals follow changed inputs or an explicit Sweep. From an eligible
 record's Machinery panel, **Reconcile in a Sweep** starts a Run and opens
 a link to its progress. Approvals are specific to the reviewed proposals. Individual kernel questions offer an inline answer; the
@@ -35,10 +38,9 @@ The hub's other tabs are Background (`/work/background`), Queue (`/work/queue`
 with its executor, family, owner and reason facets, its Agent view of
 `executor: agent` work, newest first, and its Missing facts view of research
 work), Changes by Cubby (`/work/suggestions`: applied Suggestions and receipts grouped by rule) and
-History (`/work/history`: Run outcomes and recorded changes). Pending review is
-Today's Needs you: `/work/queue?view=human` and a `/work/suggestions` link that
-carries a review scope there with that scope. An explicit field or recommendation
-scope opens Suggestions there. Agent work never counts toward
+History (`/work/history`: Run outcomes and recorded changes). Member questions
+open in Work Overview. Explicit field or recommendation scopes open pending
+Suggestions on `/work/suggestions`. Agent work stays outside
 the sidebar badge or Home, and members keep every action on its items.
 Maintenance lives at Settings → Maintenance. `JOB-` codes open Work, or the
 Run when the link named one. List counts, detail and inspector suggestion
@@ -64,8 +66,7 @@ Work retains source links, record actions and Problem group actions. The URL
 keeps the layout, selected cause and order.
 
 Suggestion candidates use pending records and current authority. Work does
-not capture suggestion evidence or enroll refreshes on read. Today's Needs
-you and individual record Work sections retain their own queries and actions.
+not capture suggestion evidence or enroll refreshes on read. Individual record Work sections show the actions for their record.
 
 ## Standing rules
 

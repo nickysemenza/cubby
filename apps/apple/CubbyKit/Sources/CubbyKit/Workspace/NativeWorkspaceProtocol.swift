@@ -4,6 +4,7 @@ import Foundation
 public enum NativeWorkspaceSurface: Sendable {
     case runEvidence(String)
     case connections(entity: String?, id: String?)
+    case work(cluster: String?)
 }
 
 /// Only the selected server may authenticate or command the native record navigator.
@@ -14,6 +15,11 @@ public struct NativeWorkspacePolicy: Sendable {
     public func workspaceURL(_ surface: NativeWorkspaceSurface) -> URL {
         switch surface {
         case .runEvidence(let id): return evidenceURL(id: id)
+        case .work(let cluster):
+            var parts = URLComponents(url: baseURL.appending(path: "work"), resolvingAgainstBaseURL: false)!
+            parts.queryItems = [URLQueryItem(name: "nativeWorkspace", value: "work")]
+            if let cluster { parts.queryItems?.append(URLQueryItem(name: "cluster", value: cluster)) }
+            return parts.url!
         case .connections(let entity, let id):
             var parts = URLComponents(
                 url: baseURL.appending(path: "connections"), resolvingAgainstBaseURL: false)!
@@ -29,6 +35,13 @@ public struct NativeWorkspacePolicy: Sendable {
     public func isWorkspaceDocument(_ url: URL, surface: NativeWorkspaceSurface) -> Bool {
         switch surface {
         case .runEvidence(let id): return isEvidenceDocument(url, id: id)
+        case .work:
+            guard trusts(url), url.path == baseURL.appending(path: "work").path,
+                let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+            else { return false }
+            return query.filter { $0.name == "nativeWorkspace" } == [
+                URLQueryItem(name: "nativeWorkspace", value: "work")
+            ]
         case .connections:
             guard trusts(url), url.path == baseURL.appending(path: "connections").path,
                 let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
@@ -42,7 +55,7 @@ public struct NativeWorkspacePolicy: Sendable {
     public func isWorkspaceEntry(_ url: URL, surface: NativeWorkspaceSurface) -> Bool {
         switch surface {
         case .runEvidence(let id): return isEvidence(url, id: id)
-        case .connections: return isWorkspaceDocument(url, surface: surface)
+        case .connections, .work: return isWorkspaceDocument(url, surface: surface)
         }
     }
 

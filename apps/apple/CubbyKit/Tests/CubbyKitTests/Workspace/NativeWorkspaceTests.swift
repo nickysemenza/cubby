@@ -98,6 +98,22 @@ struct NativeWorkspaceTests {
                 )!, surface: surface))
     }
 
+    @Test func workWorkspacePreservesTheClusterAndRestrictsTheDocument() {
+        let policy = NativeWorkspacePolicy(baseURL: base)
+        let cluster = "00000000000000000000000000000001"
+        let surface = NativeWorkspaceSurface.work(cluster: cluster)
+        #expect(
+            policy.workspaceURL(surface)
+                == URL(string: "https://example.invalid/work?nativeWorkspace=work&cluster=\(cluster)"))
+        #expect(policy.isWorkspaceEntry(policy.workspaceURL(surface), surface: surface))
+        #expect(
+            !policy.isWorkspaceDocument(
+                URL(string: "https://example.invalid/work/queue?nativeWorkspace=work")!, surface: surface))
+        #expect(
+            !policy.isWorkspaceDocument(
+                URL(string: "https://other.example.invalid/work?nativeWorkspace=work")!, surface: surface))
+    }
+
     @Test func credentialRevisionDetectsLogoutAndSameTokenSignIn() async throws {
         let provider = CredentialProvider(host: "example.invalid", store: InMemorySessionTokenStore())
         try await provider.set(.bearer("synthetic"))

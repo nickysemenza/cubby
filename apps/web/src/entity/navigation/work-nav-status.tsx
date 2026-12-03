@@ -17,7 +17,7 @@ function useWorkNavStatus() {
   });
   // Home's Needs-you read: one cached query, one count.
   const needsYou = useQuery({
-    ...machinery.needsYou.queryOptions({}),
+    ...machinery.needsYou.queryOptions({ summary: true }),
     refetchInterval: false,
   });
   // The count is the last good publication; Home and Work say how old.
