@@ -6,7 +6,8 @@ import { vendorContract } from "~/contracts/vendor.contract";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { setSenderAttribution } from "~/server/domains/purchase-import/repo/sender-attribution";
 import {
-  keepVendorsSeparate,
+  createVendor,
+  decideVendorIdentity,
   previewVendorMerge,
 } from "~/server/domains/vendor/repo/vendor";
 import { fetchAndAttachVendorLogo } from "~/server/domains/vendor/service/vendor-logo.service";
@@ -62,7 +63,32 @@ export const vendorHandlers = implementOperationDomain(vendorContract, {
     return { sender: input.sender, vendorId: input.vendorId };
   },
   keepSeparate: async (context, input) => {
-    await keepVendorsSeparate(context.db, input.vendors, context.actorContext);
+    await decideVendorIdentity(context.db, input.vendors, context.actorContext);
+    return { recorded: true };
+  },
+  createDistinct: (context, input) =>
+    withTransactionDatabase(context.db, async (db) => {
+      const { output } = await createVendor.run(
+        db,
+        { ...input.vendor, distinctFrom: input.distinctFrom },
+        context.actorContext,
+      );
+      await decideVendorIdentity(
+        db,
+        [output.id, ...input.distinctFrom],
+        context.actorContext,
+        "distinct",
+        true,
+      );
+      return { id: output.id };
+    }),
+  confirmSame: async (context, input) => {
+    await decideVendorIdentity(
+      context.db,
+      input.vendors,
+      context.actorContext,
+      "same",
+    );
     return { recorded: true };
   },
   merge: async (context, input) => {

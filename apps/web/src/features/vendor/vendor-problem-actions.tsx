@@ -22,6 +22,10 @@ export function DuplicateVendorMergeFix({
   close: () => void;
 }) {
   const [reviewing, setReviewing] = useState(false);
+  const confirmSame = useActionMutation({
+    mutationFn: vendor.confirmSame.mutationOptions,
+    onSuccess: () => setReviewing(true),
+  });
   const mergeIds = [
     variant.sampleId,
     ...(variant.additional ?? []).map(({ sampleId }) => sampleId),
@@ -53,7 +57,7 @@ export function DuplicateVendorMergeFix({
       <Button
         variant="outline"
         size="sm"
-        disabled={keepSeparate.isPending}
+        disabled={keepSeparate.isPending || confirmSame.isPending}
         onClick={() =>
           keepSeparate.mutate({
             vendors: [variant.canonicalSampleId, ...mergeIds],
@@ -70,8 +74,12 @@ export function DuplicateVendorMergeFix({
       ) : (
         <Button
           size="sm"
-          disabled={keepSeparate.isPending}
-          onClick={() => setReviewing(true)}
+          disabled={keepSeparate.isPending || confirmSame.isPending}
+          onClick={() =>
+            confirmSame.mutate({
+              vendors: [variant.canonicalSampleId, ...mergeIds],
+            })
+          }
         >
           Same Vendor · Review merge
         </Button>

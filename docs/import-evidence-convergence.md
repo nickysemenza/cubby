@@ -132,10 +132,13 @@ payment-set conflict goes to Agent research. The Agent can rule out the charge
 when evidence shows that the payments are distinct.
 
 Vendor creation checks live names and aliases under the household write gate.
-The duplicate review groups shared keys and seller-specific website domains.
-Keep separate records an identity decision for the Vendors shown. A reviewed
-merge uses the same purchase preview and receipt in the app and MCP, and
-retains the retired Vendor’s images on the survivor.
+An exact-case Vendor name takes precedence over another Vendor’s alias. A new
+seller with a shared website domain can be created with the other Vendors named
+in `distinctFrom`. The duplicate review groups connected identity candidates.
+Keep separate prevents a merge until a member records Same Vendor. Pi can merge
+one assigned pair with a member Same Vendor decision or a shared merchant key.
+Shared orders require member review. Web and MCP use the same merge preview and
+receipt, and the survivor retains the retired Vendor’s images.
 
 ### Loan effective movement
 

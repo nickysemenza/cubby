@@ -379,11 +379,15 @@ export async function resolveImportVendor(
       `Seller "${name}" is recorded as an alias of shared platform ${platformAlias.candidate.vendorId}. Correct the historical Vendor alias and name the actual seller by vendorId before importing.`,
     );
   }
-  if (candidates.some(({ candidate }) => candidate.exactNameMatch))
-    return findOrCreateVendor(db, name);
   const cleared = new Set(
     (input.distinctFrom ?? []).map(({ vendorId }) => vendorId),
   );
+  if (candidates.some(({ candidate }) => candidate.exactNameMatch))
+    return findOrCreateVendor(db, name, {
+      website: null,
+      distinctFrom: [...cleared],
+      actor,
+    });
   // A researched website a shared platform hosts names no seller.
   const site = vendorWebsiteDomain(input.website ?? null);
   const website =
@@ -422,6 +426,7 @@ export async function resolveImportVendor(
   const created = await findOrCreateVendor(db, name, {
     website,
     distinctFrom: [...cleared],
+    actor,
   });
   const research = [...(input.distinctFrom ?? []), ...(input.sources ?? [])]
     .map(({ url, quote }) => [quote, url].filter(Boolean).join("\n"))

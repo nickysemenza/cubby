@@ -16,7 +16,7 @@ export const problemActionCapabilities = {
   duplicateProductIdentities: [
     action({
       id: "merge",
-      label: "Review Vendors",
+      label: "Merge",
       scope: "item",
       target: "item",
     }),
@@ -87,7 +87,12 @@ export const problemActionCapabilities = {
     }),
   ],
   duplicateVendors: [
-    action({ id: "merge", label: "Merge", scope: "item", target: "item" }),
+    action({
+      id: "merge",
+      label: "Review Vendors",
+      scope: "item",
+      target: "item",
+    }),
   ],
   unknownParkedItems: [
     action({

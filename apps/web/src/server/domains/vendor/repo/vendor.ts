@@ -549,6 +549,16 @@ export const sellerVendorOptions = async (
   return [...named, ...others];
 };
 
+function preferredVendor<Row extends { name: string }>(
+  rows: readonly Row[],
+  name: string,
+) {
+  return (
+    rows.find((row) => row.name === name.trim()) ??
+    (rows.length === 1 ? rows[0] : undefined)
+  );
+}
+
 /** Resolve the requested merchant labels together without creating records. */
 export const resolveVendorNames = async (
   db: Database,
@@ -561,7 +571,7 @@ export const resolveVendorNames = async (
     { create: false },
   );
   return resolved.map(({ name, row, candidates }) => {
-    const match = candidates.length === 0 ? row : null;
+    const match = row ? preferredVendor([row, ...candidates], name) : undefined;
     return {
       name,
       status: match ? "matched" : row ? "ambiguous" : "missing",
@@ -643,30 +653,52 @@ export async function vendorIdentityMatches(
 export const findOrCreateVendor = async (
   db: Database | DrizzleTransaction,
   name: string,
-  identity?: { website: string | null; distinctFrom?: readonly string[] },
+  identity?: {
+    website: string | null;
+    distinctFrom?: readonly string[];
+    excludeIds?: readonly VendorId[];
+    actor?: ActorContext;
+  },
 ): Promise<VendorId> => {
   const trimmed = name.trim();
   return withTransactionOn(db, async (tx) => {
     await enterVendorNameWrite(tx);
-    const named = await vendorIdentityMatches(tx, {
+    const cleared = new Set(identity?.distinctFrom ?? []);
+    const byName = await vendorIdentityMatches(tx, {
       names: [trimmed],
       website: null,
+      excludeIds: identity?.excludeIds,
     });
-    if (named.length === 1 && named[0]) return named[0].id;
+    const named = byName.filter((row) => !cleared.has(row.shortcode));
+    const preferred = preferredVendor(named, trimmed);
+    if (preferred) return preferred.id;
+    const distinct = await readDistinctVendorPairs(tx);
+    const remaining = named.filter(
+      (row) =>
+        !named.some(
+          (other) =>
+            other.id !== row.id &&
+            statementMerchantKey(other.name) ===
+              statementMerchantKey(trimmed) &&
+            distinct.has(vendorPair(other.id, row.id).join("|")),
+        ),
+    );
+    if (remaining.length === 1 && remaining[0]) return remaining[0].id;
     if (named.length > 1)
       throw createAppError(
         "CONSTRAINT_VIOLATION",
         `Vendor name "${trimmed}" has competing owners. Name the intended Vendor by id.`,
       );
 
-    if (identity?.website) {
-      const cleared = new Set(identity.distinctFrom ?? []);
-      const matches = (
-        await vendorIdentityMatches(tx, {
+    const bySite = identity?.website
+      ? await vendorIdentityMatches(tx, {
           names: [],
           website: identity.website,
+          excludeIds: identity.excludeIds,
         })
-      ).filter((row) => !cleared.has(row.shortcode));
+      : [];
+    if (identity?.website) {
+      const matches = bySite.filter((row) => !cleared.has(row.shortcode));
       if (matches.length)
         throw createAppError(
           "CONSTRAINT_VIOLATION",
@@ -683,32 +715,79 @@ export const findOrCreateVendor = async (
       ...(identity?.website ? { website: identity.website } : {}),
     });
     await reportVendorNameWrite(tx, row.id, ["name"]);
+    if (identity?.actor && cleared.size) {
+      const candidates = new Set(
+        [...byName, ...bySite]
+          .filter((other) => cleared.has(other.shortcode))
+          .map((other) => other.id),
+      );
+      if (candidates.size) {
+        const { decide } = await import("~/server/kernel/api");
+        await decide(
+          databaseForTransaction(tx),
+          identity.actor,
+          [...candidates].map((other) => {
+            const [subject, field] = vendorPair(row.id, other);
+            return {
+              channel: "identity" as const,
+              kind: "distinct" as const,
+              subject,
+              field,
+            };
+          }),
+        );
+      }
+    }
     return row.id;
   });
 };
 
 export const createVendor = vendorReader.createWriter(
-  async (tx, input: VendorCreateInput) => {
-    const values = await ENTITY_STORED_WRITES.vendor.create(tx, input);
+  async (
+    tx,
+    input: VendorCreateInput & { distinctFrom?: readonly VendorShortcode[] },
+  ) => {
+    const { distinctFrom, ...data } = input;
+    const values = await ENTITY_STORED_WRITES.vendor.create(tx, data);
     const matches = await vendorIdentityMatches(tx, {
       names: [values.name, ...(values.aliases ?? [])],
       website: values.website ?? null,
     });
-    if (matches.length)
+    const names = new Set(
+      [values.name, ...(values.aliases ?? [])].map(statementMerchantKey),
+    );
+    const unresolved = matches.filter(
+      (row) =>
+        !distinctFrom?.some((code) => code === row.shortcode) ||
+        [row.name, ...row.aliases].some((name) =>
+          names.has(statementMerchantKey(name)),
+        ),
+    );
+    if (unresolved.length)
       throw createAppError(
         "CONSTRAINT_VIOLATION",
-        `Vendor identity matches ${matches.map((row) => row.shortcode).join(", ")}. Select the existing Vendor or use its duplicate review.`,
+        `Vendor identity matches ${unresolved.map((row) => `${row.name} (${row.shortcode})`).join(", ")}. Select the existing Vendor or use Create distinct Vendor for a shared website.`,
       );
     return values;
   },
   (output, entityId) => ({ output, entityId }),
 );
 
-export async function keepVendorsSeparate(
+export async function decideVendorIdentity(
   db: Database,
   codes: readonly VendorShortcode[],
   actor: ActorContext,
+  kind: "same" | "distinct" = "distinct",
+  fromFirstOnly = false,
 ) {
+  if (
+    kind === "same" &&
+    (actor.runId || actor.agentId || actor.channel === "system")
+  )
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "A member must confirm Same Vendor.",
+    );
   await withHouseholdWrite(db, async (tx) => {
     const ids = await Promise.all(
       codes.map((code) => resolveOrThrow(tx, "vendor", code)),
@@ -717,7 +796,7 @@ export async function keepVendorsSeparate(
     await decide(
       databaseForTransaction(tx),
       actor,
-      ids.flatMap((left, index) =>
+      ids.slice(0, fromFirstOnly ? 1 : ids.length).flatMap((left, index) =>
         ids
           .slice(index + 1)
           .filter((right) => right !== left)
@@ -725,7 +804,7 @@ export async function keepVendorsSeparate(
             const [subject, field] = vendorPair(left, right);
             return {
               channel: "identity" as const,
-              kind: "distinct" as const,
+              kind,
               subject,
               field,
             };
@@ -1368,7 +1447,6 @@ export const mergeVendors = async (
   actor: ActorContext,
 ): Promise<{
   vendor: RawVendorOut;
-  detachedImageKeys: string[];
   mergeSummary: VendorMergeSummaryOut;
 }> => {
   const { keepId, loserIds: losers } = await resolveMergeTargets(db, {
@@ -1379,6 +1457,19 @@ export const mergeVendors = async (
   let planSummary: Omit<VendorMergeSummaryOut, "keepId"> | undefined;
 
   await withHouseholdWrite(db, async (tx) => {
+    const distinct = await readDistinctVendorPairs(tx);
+    const targets = [keepId, ...losers];
+    if (
+      targets.some((left, index) =>
+        targets
+          .slice(index + 1)
+          .some((right) => distinct.has(vendorPair(left, right).join("|"))),
+      )
+    )
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "These Vendors were marked distinct. A member must answer Same Vendor before merging.",
+      );
     await lockVendorSenderSet(tx, [keepId, ...losers]);
     await lockAndValidateForDelete(tx, vendor, [keepId, ...losers], "Vendor");
     const designated = await tx
@@ -1672,7 +1763,6 @@ export const mergeVendors = async (
   const output = await readVendorById(db, keepId);
   return {
     vendor: output,
-    detachedImageKeys: [],
     mergeSummary: { keepId: output.id, ...planSummary! },
   };
 };

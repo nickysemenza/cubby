@@ -24,7 +24,8 @@ import { syncProductExternalIds } from "~/server/domains/product/repo/update-hel
 import { acceptedOrders } from "~/server/domains/purchase-import/repo/accepted-order-read";
 import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
 import {
-  keepVendorsSeparate,
+  decideVendorIdentity,
+  mergeVendors,
   vendorIdentityMatches,
 } from "~/server/domains/vendor/repo/vendor";
 import { findDuplicateVendors } from "~/server/generic/problems/repo/detectors-label-variants";
@@ -629,7 +630,7 @@ describe("purchase import identifier collisions", () => {
       website: null,
     });
     if (!other) throw new Error("Prepared Vendor was missing");
-    await keepVendorsSeparate(
+    await decideVendorIdentity(
       ctx.db,
       [
         parseShortcodeFor("vendor", acme.shortcode),
@@ -637,6 +638,16 @@ describe("purchase import identifier collisions", () => {
       ],
       ctx.actor,
     );
+    await expect(
+      mergeVendors(
+        ctx.db,
+        {
+          keepId: parseShortcodeFor("vendor", acme.shortcode),
+          mergeIds: [parseShortcodeFor("vendor", other.shortcode)],
+        },
+        ctx.actor,
+      ),
+    ).rejects.toThrow("marked distinct");
     expect(await findDuplicateVendors(ctx.db)).not.toEqual(
       expect.arrayContaining([
         expect.objectContaining({ canonicalSampleId: acme.shortcode }),

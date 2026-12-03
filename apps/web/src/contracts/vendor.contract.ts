@@ -1,4 +1,5 @@
 import { vendorOut } from "@cubby/schemas/entities/vendor";
+import { vendorCreateInput } from "@cubby/schemas/entity-contracts/vendor";
 import { vendorShortcode } from "@cubby/schemas/identifiers";
 import {
   fetchVendorLogoInput,
@@ -23,7 +24,24 @@ export const vendorContract = defineContract(
       invalidates: ["vendor"],
     }),
     keepSeparate: mutation({
-      exposure: "view",
+      description: "Record that the selected Vendors are distinct sellers.",
+      input: z.strictObject({ vendors: z.array(vendorShortcode).min(2) }),
+      output: z.object({ recorded: z.literal(true) }),
+      invalidates: ["problems"],
+    }),
+    createDistinct: mutation({
+      description:
+        "Create a Vendor that shares a website domain with distinct sellers named in distinctFrom.",
+      input: z.strictObject({
+        vendor: vendorCreateInput,
+        distinctFrom: z.array(vendorShortcode).min(1),
+      }),
+      output: z.object({ id: vendorShortcode }),
+      invalidates: ["vendor", "problems"],
+    }),
+    confirmSame: mutation({
+      description:
+        "Member confirmation that these Vendor records represent the same seller. This replaces a Keep separate decision.",
       input: z.strictObject({ vendors: z.array(vendorShortcode).min(2) }),
       output: z.object({ recorded: z.literal(true) }),
       invalidates: ["problems"],

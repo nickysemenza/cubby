@@ -45,7 +45,7 @@ export const vendorPair = (left: string, right: string): [string, string] =>
     ? [recordSubject("vendor", left), recordSubject("vendor", right)]
     : [recordSubject("vendor", right), recordSubject("vendor", left)];
 
-export async function readDistinctVendorPairs(
+export async function readVendorPairDecisions(
   db: Database | DrizzleTransaction,
 ) {
   const rows = await repositoryQueries(vendorDatabase(db))
@@ -53,6 +53,7 @@ export async function readDistinctVendorPairs(
       subject: decision.subject,
       other: decision.other,
       kind: decision.kind,
+      actorKind: decision.actorKind,
     })
     .from(decision)
     .where(
@@ -68,9 +69,19 @@ export async function readDistinctVendorPairs(
       desc(decision.at),
       desc(decision.id),
     );
+  return new Map<string, (typeof rows)[number]>(
+    rows.flatMap((row) =>
+      row.other ? [[`${row.subject}|${row.other}`, row] as const] : [],
+    ),
+  );
+}
+
+export async function readDistinctVendorPairs(
+  db: Database | DrizzleTransaction,
+) {
   return new Set(
-    rows.flatMap(({ subject, other, kind }) =>
-      kind === "distinct" && other ? [`${subject}|${other}`] : [],
+    [...(await readVendorPairDecisions(db))].flatMap(([key, row]) =>
+      row.kind === "distinct" ? [key] : [],
     ),
   );
 }
