@@ -58,6 +58,7 @@ import {
 import { publishEmailLinkDecision } from "~/server/domains/email/repo/email-link-write";
 import {
   assertMemberDistinctForImport,
+  assertPurchaseLinkQuestion,
   decideEmailPurchase,
   purchaseLinkQuestionActions,
   readPurchaseLinkResolutionHistory,
@@ -1381,6 +1382,24 @@ describe("public mail tool", () => {
       expect(historyBeforeReopen[2]?.judgment).toMatchObject({
         category: "identity_ambiguity",
       });
+      const [linkedOutcome, questionOutcome, ...earlier] = historyBeforeReopen;
+      if (!linkedOutcome || !questionOutcome)
+        throw new Error("Synthetic link and question receipts are missing");
+      await expect(
+        assertPurchaseLinkQuestion(ctx.db, {
+          mail: source,
+          purchaseIds: [target.id],
+          memberSessionReceipt: true,
+          history: [
+            linkedOutcome,
+            {
+              ...questionOutcome,
+              timestampMicros: linkedOutcome.timestampMicros,
+            },
+            ...earlier,
+          ],
+        }),
+      ).rejects.toMatchObject({ reason: "MAIL_MEMBER_DECISION_REQUIRED" });
       await resolveMail(
         ctx.db,
         {

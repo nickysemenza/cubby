@@ -407,12 +407,17 @@ export async function reopenAmbiguousAgentLink(
 export async function assertPurchaseLinkQuestion(
   db: Database,
   input: {
-    mail: RetainedMail;
+    mail: MailLinkEvidence;
     purchaseIds: readonly string[];
     memberSessionReceipt: boolean;
     history: MailOutcomeHistory;
   },
 ) {
+  if (hasAmbiguousMailOutcomeOrder(input.history, input.mail.rawChecksum))
+    throw createAppError(
+      "MAIL_MEMBER_DECISION_REQUIRED",
+      "This Email has conflicting outcomes at the same time. A member must review its Purchase link.",
+    );
   const wait = purchaseLinkWait(input.history, input.mail.rawChecksum);
   if (!wait) return;
   if (!wait.validPrevious)

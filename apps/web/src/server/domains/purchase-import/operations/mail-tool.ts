@@ -2088,14 +2088,14 @@ export async function resolveMail(
       await applyMailSourceAdmissions(tdb, importRun, admissions, {
         requireAttribution: false,
       });
-    const history = await readPurchaseLinkResolutionHistory(
-      tdb,
-      mail,
-      disposition,
-    );
+    const history =
+      disposition.kind === "linked"
+        ? null
+        : await readPurchaseLinkResolutionHistory(tdb, mail, disposition);
     const reopenedAgentLink =
       !importRunId &&
       disposition.kind === "unresolved" &&
+      history !== null &&
       (await reopenAmbiguousAgentLink(tdb, {
         mail,
         expected: input.expected,
@@ -2130,13 +2130,17 @@ export async function resolveMail(
           "MAIL_REQUEST_REFUSED",
           "Purchase links must resolve to distinct Purchases.",
         );
-      await assertNoMemberDistinctForTargets(tdb, mail, ids);
       const targets = await lockOrderLinkTargets(tdb, ids);
+      await assertNoMemberDistinctForTargets(tdb, mail, ids);
       await assertPurchaseLinkQuestion(tdb, {
         mail,
         purchaseIds: ids,
         memberSessionReceipt: receiptMetadata.memberSessionReceipt,
-        history,
+        history: await readPurchaseLinkResolutionHistory(
+          tdb,
+          mail,
+          disposition,
+        ),
       });
       const controlled = actor.runId
         ? await controlledMailScopeForRun(tdb, actor.runId)
