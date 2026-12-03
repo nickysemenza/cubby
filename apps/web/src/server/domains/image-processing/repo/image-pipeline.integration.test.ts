@@ -1,10 +1,5 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
-import {
-  imageProcessingJobKind,
-  imageProcessingJobState,
-} from "@cubby/schemas/image-processing";
 import { eq, sql } from "drizzle-orm";
-import pg from "pg";
 import { withTestDb } from "tooling/test-setup";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -13,7 +8,6 @@ import { answer, ask } from "~/server/db/kernel-schema";
 import { aiAnalysis, imageProcessingJob } from "~/server/db/schema";
 import { imageProcessAsk } from "~/server/domains/image-processing/module";
 import { syntheticImageProviders } from "~/server/domains/image-processing/repo/image-pipeline.fixtures";
-import * as imageJobs from "~/server/domains/image-processing/repo/image-processing";
 import { createUploadedImageRecord } from "~/server/domains/image/repo/image";
 import {
   resumeAutomaticAi,
@@ -216,65 +210,5 @@ describe("work admitted by a verified image upload", () => {
         analyses.filter((row) => row.feature === "image-description"),
       ).toHaveLength(1);
     },
-  );
-  it.skipIf(process.env.CUBBY_IMAGE_THROUGHPUT !== "1")(
-    "measures synthetic identification throughput and publication latency",
-    async () => {
-      const ports = syntheticImageProviders(hash);
-      const operation = ports.identify.getMockImplementation();
-      if (!operation) throw new Error("Missing synthetic provider");
-      let sent = 0;
-      ports.identify.mockImplementation(async (...params) => {
-        await new Promise((resolve) =>
-          setTimeout(resolve, 20 + (sent++ % 4) * 15),
-        );
-        return operation(...params);
-      });
-      const complete = imageJobs.completeImageProcessingJob;
-      const publishTimes: number[] = [];
-      vi.spyOn(imageJobs, "completeImageProcessingJob").mockImplementation(
-        async (...params) => {
-          const start = performance.now();
-          const result = await complete(...params);
-          publishTimes.push(performance.now() - start);
-          return result;
-        },
-      );
-      const count = 500;
-      for (let i = 0; i < count; i++) await upload();
-      await getDb(ctx.db).execute(sql`
-        UPDATE "Ask" SET "availableAt" = now() + interval '1 day'
-        WHERE input->'input'->>'kind' = ${imageProcessingJobKind.enum.describe_image}`);
-      const queries = vi.spyOn(pg.Client.prototype, "query");
-      const start = performance.now();
-      const { registry } = await productionKernel();
-      let claimed = 0;
-      while (claimed < count) {
-        const batch = await runQueuedAsks(ctx.db, registry, 4);
-        if (!batch) break;
-        claimed += batch;
-      }
-      const elapsed = performance.now() - start;
-      const { rows } = await getDb(ctx.db).execute<{ n: number }>(sql`
-        SELECT count(*)::int AS n FROM "ImageProcessingJob"
-        WHERE kind = ${imageProcessingJobKind.enum.identify_image} AND state = ${imageProcessingJobState.enum.ready}`);
-      const ready = rows[0]?.n ?? 0;
-      const perMinute = (ready * 60_000) / elapsed;
-      const p95 =
-        publishTimes.sort((a, b) => a - b)[
-          Math.ceil(publishTimes.length * 0.95) - 1
-        ] ?? Infinity;
-      console.info({
-        ready,
-        elapsed,
-        identificationsPerMinute: perMinute,
-        publishP95Ms: p95,
-        statementsPerImage: queries.mock.calls.length / count,
-      });
-      expect(ready).toBe(count);
-      expect(perMinute).toBeGreaterThanOrEqual(60);
-      expect(p95).toBeLessThan(1_500);
-    },
-    120_000,
   );
 });

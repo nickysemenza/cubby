@@ -56,7 +56,6 @@ type RunFindingSeed = Omit<
   entityKind: string;
   proposedFix?: unknown;
   status?: "open" | "applied" | "dismissed";
-  autoApplied?: boolean;
 };
 
 /** Publishes a finding, then moves it to the seeded status; returns the read row. */
@@ -70,9 +69,8 @@ export async function seedRunFinding(db: Database, seed: RunFindingSeed) {
       .nullable()
       .parse(seed.proposedFix ?? null),
   });
-  if (seed.autoApplied || (seed.status && seed.status !== "open")) {
-    const status =
-      seed.autoApplied || seed.status === "applied" ? "applied" : "rejected";
+  if (seed.status && seed.status !== "open") {
+    const status = seed.status === "applied" ? "applied" : "rejected";
     await withTransaction(db, (tx) =>
       answerImportReview(tx, published.id, {
         status,
