@@ -186,10 +186,10 @@ export const emailSuggestedEvidenceSql = (
 `;
 
 const exactOrderLinkCandidate = z.object({
-  emailId: z.uuid(),
-  originalId: z.uuid(),
-  eventId: z.uuid(),
-  purchaseId: z.uuid(),
+  emailId: z.guid(),
+  originalId: z.guid(),
+  eventId: z.guid(),
+  purchaseId: z.guid(),
   checksum: z.string(),
   ownerUserId: z.string(),
 });

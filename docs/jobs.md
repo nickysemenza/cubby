@@ -137,8 +137,8 @@ and uses its producer's funding and automatic-work rules when the Run ends.
 Member cancellation and budget stops retain their admission refusal.
 A retry, resume or paid run-now relaunches
 the execution Pass at a new dispatch generation, whose hosted turns are new
-Asks. A completed execution Pass retires queued hosted turns from its
-dispatch generation. A member pause cancels every Pass of the Run and its hosted Asks.
+Asks. A completed execution Pass retires its queued hosted turn waiters. Filing
+the same turn again restores its waiters in that dispatch generation. A member pause cancels every Pass of the Run and its hosted Asks.
 
 A member's abandonment settles that Ask. The same input keeps the recorded
 decision. A changed question can file a new Ask.

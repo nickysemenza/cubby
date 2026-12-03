@@ -22,9 +22,9 @@ const runHostedAsksSql = (a: SQL): SQL =>
  * resume or paid run-now relaunches the execution Pass at a fresh dispatch
  * generation, whose hosted calls are new Asks. Scoped to one Run, it cancels
  * live claims too, which stop at their next renewal or fence. Unscoped, it
- * retires the work of every finished Run except live claims, and queued hosted
- * calls whose execution Pass completed, skipping a Run
- * another transaction holds; returns how many rows it retired.
+ * retires finished Runs' idle work. A completed execution Pass only retires
+ * its queued turn's Run and Pass waiters. The same request can attach again in that
+ * dispatch generation. Returns how many rows it retired.
  */
 export async function retireFinishedRunWork(
   db: RepositoryQueryInput,
@@ -54,20 +54,28 @@ export async function retireFinishedRunWork(
       SELECT r.id FROM "Run" r JOIN candidates c ON c.id = r.id
       WHERE r.status = ANY(${textArrayParam(FINISHED_RUN_STATUSES)})
       FOR SHARE OF r SKIP LOCKED
+    ), idle_pass_waiters AS MATERIALIZED (
+      SELECT s."askId", s."runId"
+      FROM "Ask" a JOIN "AskScope" s ON s."askId" = a.id
+      JOIN "Pass" p ON p."runId" = s."runId"
+      JOIN "Run" r ON r.id = s."runId"
+      WHERE ${runHostedAsksSql(sql`a`)} AND a.state = ${askState.enum.queued}
+        AND NOT coalesce(a."claimDeadline" > now(), false) AND s."cancelledAt" IS NULL
+        AND s."scopeKind" = ${"pass"} AND s."scopeKey" = p.name || ':' || p.key
+        AND p.name = ${RUN_EXECUTE_PASS} AND p.key = r.id::text AND p."doneAt" IS NOT NULL
+        AND ${notDeleted("r")} AND a.input->'input'->>'generation' = r."dispatchEventId"::text
+        AND NOT EXISTS (SELECT 1 FROM finished f WHERE f.id = r.id)
+        ${runId ? sql`AND r.id = ${runId}::uuid` : sql``}
+      ORDER BY a.id FOR UPDATE OF a, p SKIP LOCKED
+    ), waiters AS (
+      UPDATE "AskScope" s SET "cancelledAt" = now()
+      FROM idle_pass_waiters i WHERE s."askId" = i."askId"
+        AND s."runId" = i."runId" AND s."cancelledAt" IS NULL
+      RETURNING 1
     ), asks AS (
       UPDATE "Ask" a SET "cancelledAt" = now(), "updatedAt" = now()
       WHERE ${runHostedAsksSql(sql`a`)} AND NOT ${live(sql`a`)}
-        AND (EXISTS (SELECT 1 FROM "AskScope" s JOIN finished f ON f.id = s."runId" WHERE s."askId" = a.id)
-          OR (a.state = ${askState.enum.queued} AND NOT coalesce(a."claimDeadline" > now(), false) AND EXISTS (
-            SELECT 1 FROM "AskScope" s JOIN "Pass" p ON p."runId" = s."runId"
-            JOIN "Run" r ON r.id = s."runId"
-            WHERE s."askId" = a.id AND s."cancelledAt" IS NULL
-              AND s."scopeKind" = ${"pass"} AND s."scopeKey" = p.name || ':' || p.key
-              AND p.name = ${RUN_EXECUTE_PASS} AND p.key = r.id::text AND p."doneAt" IS NOT NULL
-              AND ${notDeleted("r")}
-              AND a.input->'input'->>'generation' = r."dispatchEventId"::text
-              ${runId ? sql`AND r.id = ${runId}::uuid` : sql``}
-          )))
+        AND EXISTS (SELECT 1 FROM "AskScope" s JOIN finished f ON f.id = s."runId" WHERE s."askId" = a.id)
       RETURNING a.id, a.state
     ), passes AS (
       UPDATE "Pass" p SET "cancelledAt" = now(), "updatedAt" = now()
@@ -81,7 +89,7 @@ export async function retireFinishedRunWork(
       WHERE state."scopeKind" = ${PREPARED_IMPORT_SCOPE} AND state."scopeKey"=f.id::text
         AND state.rules='work-publication'
     )
-    SELECT ((SELECT count(*) FROM asks) + (SELECT count(*) FROM passes))::int AS retired,
+    SELECT ((SELECT count(*) FROM asks) + (SELECT count(*) FROM passes) + (SELECT count(*) FROM waiters))::int AS retired,
       ARRAY(SELECT id::text FROM asks WHERE state = ${askState.enum.unknown}) AS withdrawn`);
     await withdrawUnknownAsks(tx, result.rows[0]?.withdrawn ?? [], true);
     return result.rows[0]?.retired ?? 0;

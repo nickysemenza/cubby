@@ -624,26 +624,20 @@ describe("Member session assignments", () => {
       UPDATE "Pass" SET "availableAt"=${retryAt.toISOString()}::timestamp, "admittedAt"=now()
       WHERE name='run.execute' AND key=${parent.id}
     `);
-    const [turn] = await getDb(ctx.db)
-      .insert(ask)
-      .values({
-        feature: "purchase.agent-turn",
-        producer: "model",
-        promptVersion: "1",
-        inputHash: "synthetic-hosted-turn",
-        input: { input: { generation: parent.dispatchEventId } },
-        hosted: true,
-      })
-      .returning({ id: ask.id });
-    if (!turn) throw new Error("Missing synthetic hosted Ask");
-    await getDb(ctx.db)
-      .insert(askScope)
-      .values({
-        askId: turn.id,
-        runId: parent.id,
-        scopeKind: "pass",
-        scopeKey: `run.execute:${parent.id}`,
-      });
+    const { queueAsk } = await import("~/server/kernel/ask");
+    const { agentTurnAsk } =
+      await import("~/server/domains/purchase-import/operations/agent-turn-ask");
+    if (!parent.dispatchEventId) throw new Error("Missing synthetic dispatch");
+    const input = {
+      runId: parent.id,
+      generation: parent.dispatchEventId,
+      request: {},
+    };
+    const waiters = {
+      runId: parent.id,
+      pass: { name: "run.execute", key: parent.id },
+    };
+    const turnId = await queueAsk(ctx.db, agentTurnAsk, input, waiters);
 
     const token = crypto.randomUUID();
     const target = {
@@ -719,12 +713,26 @@ describe("Member session assignments", () => {
       UPDATE "Pass" SET "doneAt" = now() WHERE name = 'run.execute' AND key = ${parent.id}
     `);
     const { retireFinishedRunWork } = await import("./run-work-retirement");
-    expect(await retireFinishedRunWork(ctx.db, parent.id)).toBe(1);
+    expect(await retireFinishedRunWork(ctx.db, parent.id)).toBe(2);
     const [retired] = await getDb(ctx.db)
       .select({ cancelledAt: ask.cancelledAt })
       .from(ask)
-      .where(eq(ask.id, turn.id));
-    expect(retired?.cancelledAt).toBeInstanceOf(Date);
+      .where(eq(ask.id, turnId));
+    expect(retired?.cancelledAt).toBeNull();
+    const retiredWaiters = await getDb(ctx.db)
+      .select({ cancelledAt: askScope.cancelledAt })
+      .from(askScope)
+      .where(eq(askScope.askId, turnId));
+    expect(retiredWaiters).toEqual([
+      { cancelledAt: expect.any(Date) },
+      { cancelledAt: expect.any(Date) },
+    ]);
+    expect(await queueAsk(ctx.db, agentTurnAsk, input, waiters)).toBe(turnId);
+    const [restored] = await getDb(ctx.db)
+      .select({ cancelledAt: askScope.cancelledAt })
+      .from(askScope)
+      .where(and(eq(askScope.askId, turnId), eq(askScope.scopeKind, "pass")));
+    expect(restored?.cancelledAt).toBeNull();
   });
 
   it("keeps a bare reported wait in Agent work without re-admitting the same basis", async () => {

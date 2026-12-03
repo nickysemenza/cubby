@@ -145,11 +145,6 @@ export async function reconcileRunPasses(
   const { repairPreparedImportWork } =
     await import("~/server/domains/run/repo/prepared-import-work");
   await runTransaction(repairPreparedImportWork);
-  const { requeueEmailLinkReceiptFailures } =
-    await import("~/server/domains/email/repo/email-state");
-  await runTransaction((tx) =>
-    requeueEmailLinkReceiptFailures(tx, passPageLimit(100)),
-  );
   // Older answer waits have no recovery deadline. Once the Run has no
   // outstanding producer, revisit its step under the ordinary Pass claim.
   await runTransaction(async (tx) => {

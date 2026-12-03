@@ -28,24 +28,24 @@ export const emailEvidenceSubjects = {
   email_relevance: z.object({
     kind: z.literal("email_relevance"),
     entity: z.literal("email"),
-    recordId: z.uuid(),
+    recordId: z.guid(),
     checksum: z.string().nullable(),
-    observationId: z.uuid().nullable(),
+    observationId: z.guid().nullable(),
   }),
   mail_import_outcome: z.object({
     kind: z.literal("mail_import_outcome"),
     entity: z.literal("email"),
-    recordId: z.uuid(),
+    recordId: z.guid(),
     checksum: z.string(),
     runId: entityIdSchema("run"),
   }),
   email_link: z.object({
     kind: z.literal("email_link"),
     entity: z.literal("email"),
-    recordId: z.uuid().nullable(),
-    originalId: z.uuid(),
-    eventId: z.uuid(),
-    purchaseId: z.uuid(),
+    recordId: z.guid().nullable(),
+    originalId: z.guid(),
+    eventId: z.guid(),
+    purchaseId: z.guid(),
     checksum: z.string(),
   }),
 };
@@ -71,7 +71,7 @@ export const emailDecisionsOut = z.object({
   items: z.array(
     z.object({
       kind: emailEvidenceKind,
-      id: z.uuid(),
+      id: z.guid(),
       records: z.array(suggestionRecordRef),
       judgment: z.json(),
       checksum: z.string().nullable(),
@@ -95,10 +95,10 @@ export const reviewEmailEvidenceInput = suggestionReviewInput
   })
   .extend({
     kind: emailEvidenceKind,
-    id: z.uuid(),
+    id: z.guid(),
     checksum: z.string().nullable(),
     intent: z.enum(["history", "apply"]).default("history"),
   });
 export const reviewEmailEvidenceOut = suggestionReviewOut
   .omit({ suggestionId: true, applicationResult: true })
-  .extend({ id: z.uuid() });
+  .extend({ id: z.guid() });

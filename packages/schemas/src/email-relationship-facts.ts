@@ -10,11 +10,11 @@ import { purchaseShortcode } from "./identifier-fields";
 
 /** Canonical event/Purchase facts; account-owner and requested-scope gates are separate. */
 export const emailPurchaseFact = z.object({
-  purchaseId: z.uuid(),
+  // These are PostgreSQL UUID columns, including retained non-RFC values.
+  purchaseId: z.guid(),
   purchaseShortcode,
-  vendorId: z.uuid(),
-  eventId: z.uuid().nullable(),
-  // Retained Decisions can have PostgreSQL UUIDs outside the RFC version/variant ranges.
+  vendorId: z.guid(),
+  eventId: z.guid().nullable(),
   decisionId: z.guid().nullable().optional(),
   kind: emailLinkEvidenceKind,
   changed: z.boolean(),
