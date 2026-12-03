@@ -1,6 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { emailShortcode, ledgerPartyId } from "@cubby/schemas/identifiers";
-import { mailboxClassification } from "@cubby/schemas/mailbox-research";
 import type {
   mailClassificationQueueInput,
   mailClassificationQueueOut,
@@ -13,18 +12,12 @@ import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { account, email, ledgerParty } from "~/server/db/schema";
-import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { emailAcceptedAssociationSql } from "~/server/domains/email/repo/email";
 import {
   emailMemberClassificationSql,
   emailPendingRelevanceSql,
 } from "~/server/domains/email/repo/email-sql";
 import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/server/domains/purchase-import/repo/mail-source-identity";
-
-const uncertain = sqlEnumConstant(
-  mailboxClassification,
-  mailboxClassification.enum.uncertain,
-);
 
 const pendingClassificationCandidate = () => sql`
   ${email.provider} = 'gmail' AND ${notDeleted(email)}
@@ -159,16 +152,6 @@ export async function mailClassificationQueue(
     FROM candidates JOIN ${email} ON ${email.id}=candidates.id
     ORDER BY candidates.shortcode`);
   const rows = page.rows;
-  const counts = input.includeCounts
-    ? (
-        await query.execute<{ unclassified: number; uncertain: number }>(sql`
-        SELECT count(*) FILTER (WHERE classification IS NULL)::int AS unclassified,
-          count(*) FILTER (WHERE classification=${uncertain})::int AS uncertain
-        FROM ${email}
-        WHERE ${ownsMailbox(actor)} AND ${classificationAssignable()}
-      `)
-      ).rows[0]
-    : undefined;
   return {
     items: rows
       .slice(0, input.pageSize)
@@ -184,7 +167,6 @@ export async function mailClassificationQueue(
       rows.length > input.pageSize
         ? emailShortcode.parse(rows[input.pageSize - 1]?.id)
         : null,
-    ...(counts && { counts }),
   };
 }
 

@@ -306,12 +306,14 @@ export function translateDatabaseError(
 ): AppError | null {
   const pg = findPgError(error);
   if (!pg) return null;
-  if (pg.code === "57014" && /statement timeout/iu.test(pg.message ?? ""))
+  if (pg.code === "57014" && /statement timeout/iu.test(pg.message ?? "")) {
+    if (appErrorFromUnknown(error)) return null;
     return createAppError(
       "DATABASE_STATEMENT_TIMEOUT",
       `SQLSTATE ${pg.code}: ${pg.message}`,
       error,
     );
+  }
 
   const entity = prettyTable(pg.table);
   if (

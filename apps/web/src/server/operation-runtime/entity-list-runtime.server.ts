@@ -30,17 +30,38 @@ export const entityListHandlers = implementOperationDomain(entityListContract, {
       const schemas = await loadEntityListSchemas(input.entity);
       const pendingEmail =
         input.entity === "email" && input.filters.pendingRelevance === true;
+      if (
+        input.entity === "email" &&
+        input.filters.relevanceAfter !== undefined &&
+        !pendingEmail
+      )
+        throw createAppError(
+          "INVALID_LIST_INPUT",
+          "filters.relevanceAfter requires filters.pendingRelevance: true.",
+        );
       if (pendingEmail && (input.pagination?.pageIndex ?? 0) !== 0)
         throw createAppError(
           "INVALID_LIST_INPUT",
           "Page pending Email relevance with filters.relevanceAfter.",
         );
+      if (
+        pendingEmail &&
+        (input.includeCount === true ||
+          (input.sort !== undefined &&
+            (input.sort.length !== 1 ||
+              input.sort[0]?.orderBy !== "shortcode" ||
+              input.sort[0].direction !== "asc")))
+      )
+        throw createAppError(
+          "INVALID_LIST_INPUT",
+          "Pending Email relevance uses shortcode ascending and includeCount: false.",
+        );
       const parsed = schemas.listInput.safeParse(
         pendingEmail
           ? {
               ...input,
-              sort: [{ orderBy: "shortcode", direction: "asc" }],
-              includeCount: false,
+              sort: input.sort ?? [{ orderBy: "shortcode", direction: "asc" }],
+              includeCount: input.includeCount ?? false,
             }
           : input,
       );
