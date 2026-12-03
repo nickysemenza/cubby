@@ -14,7 +14,8 @@ import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it, vi } from "vitest";
 
 import { shiftPlainDate } from "~/lib/household-date";
-import { setAiBudget } from "~/server/ai/budget";
+import { readAiBudget, setAiBudget } from "~/server/ai/budget";
+import { aiBudgetWindow } from "~/server/ai/budget-window";
 import { modelInput } from "~/server/ai/model-asks";
 import { authorizePaidModelAsk } from "~/server/ai/model-asks";
 import {
@@ -82,6 +83,8 @@ import {
 } from "~/server/domains/financial-transaction/service/purchase-asks";
 import { deletePurchases } from "~/server/domains/purchase/repo/purchase";
 import { purchaseWorkFacts } from "~/server/domains/purchase/repo/work-facts";
+import { ensureRun } from "~/server/domains/run/repo/ensure-run";
+import { authorizeMailClassificationBatch } from "~/server/domains/run/repo/paid-send";
 import { controlRun } from "~/server/domains/run/repo/run-control";
 import { decideStatement } from "~/server/domains/transaction-import/repo/statement-decisions";
 import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";
@@ -752,6 +755,7 @@ describe("statement spending review and re-import", () => {
     scenario: string,
     count = 1,
     providerId: string | null = null,
+    followUpDate = "2026-05-04",
   ) {
     const setup = await fixture(
       providerId,
@@ -786,6 +790,7 @@ describe("statement spending review and re-import", () => {
             merchant: "Synthetic Orchard",
             providerAmount: -10 - i,
             rowPosition: i + 1,
+            statementDate: followUpDate,
           })),
         },
         ctx.actor,
@@ -817,11 +822,11 @@ describe("statement spending review and re-import", () => {
     return {
       setup,
       rows,
-      accept: () =>
+      accept: (date = "2026-05-04") =>
         acceptStatementHistory(ctx.db, ctx.actor, {
           accountId: setup.account.output.id,
-          from: "2026-05-04",
-          to: "2026-05-04",
+          from: date,
+          to: date,
         }),
       page: () => runOnePass(ctx.db, registry),
     };
@@ -838,7 +843,7 @@ describe("statement spending review and re-import", () => {
   it("prices one remaining history selection and reserves every paid send against it", async ({
     onTestFinished,
   }) => {
-    const history = await retainedHistory("priced");
+    const history = await retainedHistory("priced", 3, null, "2026-05-05");
     await insertWithShortcode(ctx.db, "ledgerParty", {
       kind: "member",
       name: "Synthetic history approver",
@@ -862,14 +867,12 @@ describe("statement spending review and re-import", () => {
     let sends = 0;
     const classify = answerHistory("person").mockImplementation(
       async (_input, { signal, ask }) => {
-        while (sends < 7) {
-          await authorizePaidModelAsk(paidRequest, signal, ask.id).catch(
-            (error: unknown) => {
-              throw refusedBeforeSending(error);
-            },
-          );
-          sends++;
-        }
+        await authorizePaidModelAsk(paidRequest, signal, ask.id).catch(
+          (error: unknown) => {
+            throw refusedBeforeSending(error);
+          },
+        );
+        sends++;
         return {
           output: {
             value: { kind: "purchase", counterparty: "person" },
@@ -883,15 +886,38 @@ describe("statement spending review and re-import", () => {
       price.mockRestore();
     });
     await setAiBudget(ctx.db, { planLimitUsd: 0, paidLimitUsd: 15 });
-    await history.accept();
+    const mail = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "mail_reclassify",
+    });
+    await expect(
+      authorizeMailClassificationBatch(
+        ctx.db,
+        mail,
+        ["synthetic-mail-ask"],
+        { model: "gpt-test", maxCostUsd: 0.4 },
+        {
+          automaticLimitCents: 100,
+          window: aiBudgetWindow().start.toISOString(),
+          fence: async () => undefined,
+          hasFunding: async () => true,
+        },
+      ),
+    ).resolves.toBeNull();
+    expect(await history.accept()).toMatchObject({ accepted: 1 });
     expect(await history.page()).toBe(true);
-    expect(sends).toBe(2);
+    expect(sends).toBe(1);
+    expect(
+      (await readAiBudget(ctx.db, new Date(), true)).paid.spentUsd,
+    ).toBeCloseTo(0.4);
+    expect(await history.accept("2026-05-05")).toMatchObject({ accepted: 2 });
+    expect(await history.page()).toBe(true);
+    expect(sends).toBe(1);
     const [owner] = await getDb(ctx.db)
       .select()
       .from(run)
       .where(eq(run.status, "paused_auth"));
     expect(owner?.dispatchError).toMatch(
-      /remaining statement-history selection for up to \$1\.60/,
+      /remaining statement-history selection for up to \$0\.80/,
     );
     const confirm = {
       runPublicId: owner!.shortcode,
@@ -905,45 +931,32 @@ describe("statement spending review and re-import", () => {
         confirm,
       ),
     ).rejects.toThrow(/member must approve/);
-    expect(sends).toBe(2);
+    await expect(
+      controlRun(ctx.db, ctx.actor, {
+        runPublicId: owner!.shortcode,
+        action: "pause",
+      }),
+    ).rejects.toThrow(/Automatic AI setting/);
+    expect(sends).toBe(1);
     await controlRun(ctx.db, ctx.actor, confirm);
-    expect(await history.page()).toBe(true);
-    expect(sends).toBe(6);
-    const [next] = await getDb(ctx.db)
-      .select()
-      .from(run)
-      .where(eq(run.id, owner!.id));
-    expect(next?.dispatchError).toMatch(
-      /remaining statement-history selection for up to \$1\.60/,
-    );
-    expect(next?.dispatchError).not.toBe(confirm.expectedPaidOffer);
-    await expect(controlRun(ctx.db, ctx.actor, confirm)).rejects.toThrow(
-      /current paid offer/,
-    );
-    await controlRun(ctx.db, ctx.actor, {
-      ...confirm,
-      expectedPaidOffer: next!.dispatchError!,
-    });
     while (await history.page()) {
       /* Drain the same accepted selection after the member's answer. */
     }
-    expect(sends).toBe(7);
+    expect(sends).toBe(3);
     const offers = await getDb(ctx.db)
       .select()
       .from(runOperation)
       .where(eq(runOperation.runId, owner!.id));
-    expect(offers).toHaveLength(3);
-    expect(offers).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          state: "completed",
-          result: expect.objectContaining({
-            approvedBy: ctx.actor.userId,
-            selection: expect.objectContaining({ spentMicros: 2_800_000 }),
-          }),
+    expect(offers).toEqual([
+      expect.objectContaining({
+        state: "completed",
+        result: expect.objectContaining({
+          approvedBy: ctx.actor.userId,
+          maxCostUsd: 0.8,
+          selection: expect.objectContaining({ spentMicros: 800_000 }),
         }),
-      ]),
-    );
+      }),
+    ]);
   });
   it("continues the interrupted selection on its late Answer, retaining an unrelated failure and a duplicate decision", async ({
     onTestFinished,

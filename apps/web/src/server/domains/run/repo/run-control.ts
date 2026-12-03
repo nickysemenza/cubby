@@ -620,6 +620,7 @@ export async function controlRun(
         trigger: runTable.trigger,
         parentRunId: runTable.parentRunId,
         notes: runTable.notes,
+        clientKey: runTable.clientKey,
         input: runTable.input,
         skillRevision: runTable.skillRevision,
         runtimeRevision: runTable.runtimeRevision,

@@ -8,17 +8,19 @@ import {
   type MailboxClassificationDecision,
 } from "@cubby/schemas/mailbox-research";
 import { providerFor } from "@cubby/shared/ai/models";
+import { createLogger } from "@cubby/worker-tracing";
 import { z } from "zod";
 
 import { mapConcurrently } from "~/lib/concurrency-limiter";
 import { nextMailCheck } from "~/lib/household-date";
-import { assertAiBudget, readAiBudget } from "~/server/ai/budget";
+import { AiBudgetExhaustedError, readAiBudget } from "~/server/ai/budget";
 import { aiBudgetWindow } from "~/server/ai/budget-window";
 import {
   AUTOMATIC_PAID_RETRY_LIMIT_CENTS,
   readOpenAiCreditRefusal,
   readPaidAllowance,
 } from "~/server/ai/funding";
+import { linkPricedResponse } from "~/server/ai/priced-cohort";
 import { quoteAiChatRequestUsd } from "~/server/ai/pricing";
 import { runStructuredFeature } from "~/server/ai/run-feature";
 import type { Database } from "~/server/db";
@@ -155,7 +157,7 @@ const classificationFundingPolicy = (retryOnly = false) => ({
   retryOnly,
   fence: assertWorkflowEffect,
   async hasFunding(db: Database, reservedAndRequestedUsd: number) {
-    const budget = await readAiBudget(db);
+    const budget = await readAiBudget(db, new Date(), true);
     return (
       reservedAndRequestedUsd <= budget.paid.limitUsd - budget.paid.spentUsd
     );
@@ -294,17 +296,18 @@ export const uncertainMailAsk = defineAsk({
               const query = z
                 .object({ model: z.literal(quote.model) })
                 .safeParse(await request.query());
-              if (
-                !query.success ||
-                !(await consumeMailClassificationTicket(
+              const owner = runEntityId.parse(runId);
+              const basis =
+                query.success &&
+                (await consumeMailClassificationTicket(
                   db,
-                  runEntityId.parse(runId),
+                  owner,
                   ask.inputHash,
                   quote,
                   {
                     window: aiBudgetWindow().start.toISOString(),
                     fence: assertWorkflowEffect,
-                    async checkFunding(tx, allowance) {
+                    async checkFunding(tx, allowance, sendUsd) {
                       const matched =
                         allowance &&
                         aiBudgetWindow(
@@ -312,21 +315,30 @@ export const uncertainMailAsk = defineAsk({
                         ).start.getTime() === aiBudgetWindow().start.getTime()
                           ? allowance.usd
                           : 0;
-                      const inherited = await readPaidAllowance(
-                        tx,
-                        runEntityId.parse(runId),
-                      );
-                      await assertAiBudget(
-                        tx,
-                        Math.max(matched, inherited ?? 0),
-                      );
+                      const inherited = await readPaidAllowance(tx, owner);
+                      const budget = await readAiBudget(tx, new Date(), true);
+                      if (
+                        budget.paid.spentUsd + sendUsd >
+                        budget.paid.limitUsd + Math.max(matched, inherited ?? 0)
+                      )
+                        throw new AiBudgetExhaustedError(budget);
                     },
                   },
-                ))
-              )
+                ));
+              if (!basis)
                 throw classificationWait(
                   "Waiting for an unused authorisation for the mail classification batch.",
                 );
+              request.linkPaidUsage = async (logId) => {
+                try {
+                  await linkPricedResponse(db, basis, owner, logId);
+                } catch (error) {
+                  createLogger("ai/budget").error(
+                    "Failed to correlate paid response; retained the reserved ceiling",
+                    { error },
+                  );
+                }
+              };
             },
             entity: current
               ? { entityKind: "email", entityId: current.id }

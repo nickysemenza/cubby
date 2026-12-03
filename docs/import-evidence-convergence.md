@@ -1274,10 +1274,12 @@ support for a proposed business and escrow on a loan. A member-assigned kind
 or a stored pair of classification Answers avoids the combined call. One
 household slot drains the accepted selection in 32-row acceptance pages and
 one-occurrence classification pages, bounded by the Pass claim's time slice.
-Plan calls use their window budget. Paid sends reserve their verified maximum
-against a cumulative selection price. Cubby pre-approves spend under $1 and
-offers the remaining selection at one quoted price when approval is needed.
-Follow-up questions share the approval until a send would exceed its ceiling.
+Plan calls use their window budget. Mail classification, statement history
+and Pi cohorts share a household automatic allowance below $1 per six-hour
+window. When the allowance cannot cover a send, Cubby prices the unanswered
+questions in the selection. Each paid send reserves its verified maximum
+against the approval. A question exposed by an Answer uses any remaining
+approval, and the member sees the price of any additional spend.
 Unsupported votes keep the transaction unbooked.
 
 A unique cross-source candidate at the same amount on the resolved account

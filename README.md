@@ -79,8 +79,7 @@ not deferred.
    choose between likely duplicates, settle a money conflict, resolve an
    identity ambiguity, or authorize new spending. Each question offers an
    answer action. Paid batches under $1 are pre-approved. Other paid batches
-   show the price for the remaining selection and ask again only if the next
-   paid request would exceed the approved total.
+   show their price once for approval.
    A missing fact is an Evidence wait that names the fact.
 8. **Accepted history stands.** A rules or prompt change applies to new
    evidence. An accepted record is re-derived only when its own evidence or

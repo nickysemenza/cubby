@@ -13,6 +13,7 @@ type RunRowVerb = "pause" | "resume" | "retry" | "restart";
 
 type RunControlRow = {
   purpose: string;
+  clientKey?: string | null;
   status: string;
   failureCode: string | null;
   /** A live retry or restart successor names this Run. */
@@ -23,6 +24,8 @@ type RunControlRow = {
    */
   unresolvedTargets?: number;
 };
+
+export const statementHistoryRunKeyPrefix = "statement-history-price:";
 
 /**
  * A funding-paused import an older coordinator stopped for review while its
@@ -58,6 +61,11 @@ export function runControlRefusal(
 ): string | null {
   if (row.purpose === "mail_search")
     return "Historical vendor-search Runs cannot execute again; start current research instead.";
+  if (
+    row.clientKey?.startsWith(statementHistoryRunKeyPrefix) &&
+    (verb === "pause" || verb === "resume")
+  )
+    return "Statement history follows the household Automatic AI setting and resumes through its paid offer.";
   // A Workflow executes these Runs; its control acts on the Job.
   if (isExecutedRunPurpose(row.purpose))
     switch (verb) {

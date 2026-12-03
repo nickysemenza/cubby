@@ -4,6 +4,7 @@ import { getErrorMessage } from "@cubby/shared";
 import type { GatewayFetchRequest } from "@cubby/shared/ai/gateway-request";
 import { providerFor, supportedChatModelSchema } from "@cubby/shared/ai/models";
 import { QUIET_HOURS_END } from "@cubby/shared/client-constants";
+import { createLogger } from "@cubby/worker-tracing";
 
 import {
   householdLocalDate,
@@ -15,6 +16,7 @@ import { aiBudgetWindow } from "~/server/ai/budget-window";
 import { admitModel, withPaidModelAuthorization } from "~/server/ai/model-asks";
 import { historyFeatures } from "~/server/ai/policy/features";
 import { pricedCohort } from "~/server/ai/policy/priced-cohort";
+import { linkPricedResponse } from "~/server/ai/priced-cohort";
 import { quoteAiChatRequestUsd } from "~/server/ai/pricing";
 import type { Database } from "~/server/db";
 import {
@@ -30,7 +32,7 @@ import {
   nextHistoryOccurrence,
   publishHistoryFailures,
   historyBooking,
-  remainingHistoryOccurrences,
+  remainingHistoryScopes,
   remainingHistoryWork,
 } from "~/server/domains/transaction-import/repo/statement-history";
 import {
@@ -41,6 +43,7 @@ import {
   rethrowPassPageControl,
   withAsk,
   AskUnknownError,
+  askInputHash,
   registerUnknownAskWait,
   type PassResult,
   type Claim,
@@ -50,6 +53,10 @@ import { checkPassPageTime } from "~/server/kernel/pass";
 import { workAdmissionQuietHoursEnd } from "~/server/kernel/quiet-hours";
 import { WorkDeferredError } from "~/server/kernel/work-errors";
 import { publishWorkGap } from "~/server/kernel/work-publication";
+
+type HistoryCursor = ReturnType<typeof historyCursor.parse>;
+const historyFeature = (feature: string) =>
+  historyFeatures.some((item) => item.feature === feature);
 
 function validHistoryAllowance(
   allowance: Awaited<ReturnType<typeof readStatementHistoryPaidAllowance>>,
@@ -70,7 +77,9 @@ function historyFundingWait(message: string) {
 }
 
 async function reserveHistoryRequest(
+  db: Database,
   host: StatementHistoryOfferHost,
+  cursor: HistoryCursor,
   request: GatewayFetchRequest,
   signal: AbortSignal,
   askId: string,
@@ -89,20 +98,74 @@ async function reserveHistoryRequest(
     throw historyFundingWait(
       "Waiting for a verified statement classification price.",
     );
-  signal.throwIfAborted();
-  const refusal = await reserveStatementHistoryPaidSend(
-    host,
-    askId,
-    price.micros,
-    async (tx, maxCostUsd, allowance) => {
-      const { paid } = await readAiBudget(tx, new Date(), true);
-      return (
-        paid.spentUsd + maxCostUsd <=
-        paid.limitUsd + validHistoryAllowance(allowance)
+  const reserve = (remaining?: string[]) => {
+    signal.throwIfAborted();
+    const window = aiBudgetWindow();
+    return reserveStatementHistoryPaidSend(
+      host,
+      askId,
+      price.micros,
+      { start: window.start.toISOString(), end: window.end },
+      async (tx, maxCostUsd, allowance) => {
+        const { paid } = await readAiBudget(tx, new Date(), true);
+        return (
+          paid.spentUsd + maxCostUsd <=
+          paid.limitUsd + validHistoryAllowance(allowance)
+        );
+      },
+      remaining,
+    );
+  };
+  const attempt = await reserve();
+  const result =
+    attempt.kind === "quote"
+      ? await reserve(await remainingHistoryQuestions(db, cursor, host.claim))
+      : attempt;
+  if (result.kind === "wait") throw historyFundingWait(result.message);
+  if (result.kind === "quote")
+    throw new Error("Statement history quote changed.");
+  request.linkPaidUsage = async (logId) => {
+    try {
+      await linkPricedResponse(db, result.basis, result.runId, logId);
+    } catch (error) {
+      createLogger("ai/budget").error(
+        "Failed to correlate paid response; retained the reserved ceiling",
+        { error },
       );
-    },
-  );
-  if (refusal) throw historyFundingWait(refusal);
+    }
+  };
+}
+
+/** Inspect the same evaluators that file the calls, without filing speculative
+ * Asks. A follow-up exposed by an Answer becomes new work when it exists. */
+async function remainingHistoryQuestions(
+  db: Database,
+  cursor: HistoryCursor,
+  claim: Claim,
+) {
+  const remaining = await remainingHistoryScopes(db, cursor);
+  const hashes = new Set<string>();
+  for (let offset = 0; offset < remaining.length; offset += 32) {
+    checkPassPageTime(claim);
+    const batch = remaining.slice(offset, offset + 32);
+    const inspected = [
+      ...(await inspectScopes(
+        db,
+        "bankEvent",
+        batch.flatMap(({ id, charge }) => (charge ? [] : [id])),
+      )),
+      ...(await inspectScopes(
+        db,
+        "purchaseEvent",
+        batch.flatMap(({ charge }) => (charge ? [charge] : [])),
+      )),
+    ];
+    for (const { hosted } of inspected)
+      for (const { kind, input } of hosted)
+        if (historyFeature(kind.feature))
+          hashes.add(await askInputHash(kind, input));
+  }
+  return [...hashes];
 }
 
 /** A committed answer can expose a new input, such as support for the
@@ -111,14 +174,14 @@ async function settleScope(
   db: Database,
   scope: ScopeRef,
   claim: Claim,
-  cursor: ReturnType<typeof historyCursor.parse>,
+  cursor: HistoryCursor,
   occurrenceId: string,
 ) {
   for (;;) {
     checkPassPageTime(claim);
     const [result] = await inspectScopes(db, scope.kind, [scope.key]);
     const call = result!.hosted.find(({ kind }) =>
-      historyFeatures.some((feature) => feature.feature === kind.feature),
+      historyFeature(kind.feature),
     );
     if (!call) {
       // The active cursor is the continuation of this row's accepted selection.
@@ -140,13 +203,7 @@ async function settleScope(
       });
     }
     if (!(await claim.renew())) return false;
-    const host = {
-      claim,
-      selection: cursor.selection,
-      remainingSends: async (tx: Database) =>
-        (await remainingHistoryOccurrences(tx, cursor, occurrenceId)) *
-        historyFeatures.length,
-    };
+    const host = { claim, selection: cursor.selection };
     await withPaidModelAuthorization(
       {
         hasAllowance: async (db) =>
@@ -154,7 +211,7 @@ async function settleScope(
             await readStatementHistoryPaidAllowance(db, host.selection),
           ) > 0,
         reserve: (request, signal, askId) =>
-          reserveHistoryRequest(host, request, signal, askId),
+          reserveHistoryRequest(db, host, cursor, request, signal, askId),
       },
       async () => {
         await admitModel(db, "fast", undefined, true);
