@@ -15,7 +15,6 @@ import {
   type ScoredEntity,
 } from "@cubby/schemas/data-quality";
 import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
-import { COHORT_LIFETIME_MS } from "@cubby/schemas/import-run-agent";
 import { getTableName, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -25,6 +24,7 @@ import { outer } from "~/server/db/helpers/related";
 import { dataExceptionRecord } from "~/server/db/retained-tables";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { historyHeldEmailSql } from "~/server/domains/email/repo/email-sql";
+import { assignmentEndsAt } from "~/server/domains/run/repo/member-session-lease";
 import {
   researchDuplicateReason,
   researchDistinctReason,
@@ -86,9 +86,7 @@ export const currentQualityException = () => {
     WHERE ${notDeleted("assignment_run")} AND park."entityId" = ${entityId} AND park."createdAt" = ${updatedAt}
       AND park."runId" = ${writer} AND park.changes ? 'dataExceptions'
       AND ${at} <= least(
-        CASE WHEN assignment_run.purpose = ${"agent_work"}
-          THEN assignment_run."startedAt" + ${COHORT_LIFETIME_MS} * interval '1 millisecond'
-          ELSE assignment."updatedAt" + interval '30 minutes' END,
+        ${assignmentEndsAt(sql`assignment_run.purpose`, sql`assignment_run."startedAt"`, sql`assignment."updatedAt"`)},
         assignment."completedAt", assignment_run."endedAt"))`;
   const recordEvidence = (
     row: string,

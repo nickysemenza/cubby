@@ -1,6 +1,6 @@
 # ADR 0006: Durable entity identity and one attachment table
 
-Status: Accepted. Superseded in part by ADR 0007 (generic `EntityLink` table; `RunMutation` and `ImageSighting` amendments below) and ADR 0024 (reads no longer follow merge redirects).
+Status: Accepted. Superseded in part by ADR 0007 (generic `EntityLink` table; `RunMutation` and `ImageSighting` amendments below) and ADR 0024 (reads refuse merged codes).
 
 ## Context
 
@@ -93,17 +93,15 @@ separate delete/merge policies and name their executable functions; graph reads 
 target several entities; the relatedness traversal resolves its outgoing direction from the
 path's destination.
 
-## Amendment (ADR 0007 and the 2026-09 consolidation)
+## Typed edges and identity storage
 
-- The "no generic edge table" rejection above no longer holds for the seven
-  same-shaped pairings; see ADR 0007. `EntityAttachment` and the other
+- ADR 0007 defines the seven same-shaped generic pairings. `EntityAttachment` and the other
   payload-carrying edges stay typed tables.
 - `(entityType, entityId)` on `AuditLog`, `SearchDocument`, and
   `EntityEmbedding` is `(entityKind, entityId)`, like every other pointer
-  named here. `RunMutation` no longer exists: its rows are `AuditLog` rows
-  keyed by `runId`.
+  named here. Run audit rows use `AuditLog.runId`.
 - Schema reaches every database through the committed migrations in
-  `apps/web/drizzle/`; `db:push` no longer exists. Historical migrations retain
+  `apps/web/drizzle/`; Historical migrations retain
   their identity-trigger DDL; the consolidation migration drops those triggers
   and functions after the transactional writers replace them. Desired-state
   DDL repeats only idempotent drops and preserves the identity table and FKs.
@@ -114,9 +112,9 @@ path's destination.
   the `IMS-` prefix left the shortcode registry. ADR 0005's amendment records
   the same change from the sighting side.
 
-## Amendment (ADR 0024: reads no longer follow merge redirects)
+## Amendment (ADR 0024: reads refuse merged codes)
 
-Reads no longer follow a merge redirect. Detail, connection and graph reads
+Reads refuse merged codes. Detail, connection and graph reads
 treat a merged-away code like any other code with no live row: it is not
 found, and the not-found message names the survivor through
 `describeUnresolvableCode`. `redirectedFrom` and `previousShortcodes` are gone

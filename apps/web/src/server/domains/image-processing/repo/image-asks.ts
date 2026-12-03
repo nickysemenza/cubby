@@ -1,14 +1,9 @@
-import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import { eq, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
 import { imageProcessingJob } from "~/server/db/image-processing-schema";
 import { ask } from "~/server/db/kernel-schema";
-import {
-  repositoryQueries,
-  repositoryTransactionDatabase,
-} from "~/server/db/repository-access.boundary";
-import { readAutomaticAiStop } from "~/server/domains/run/repo/automatic-ai-stop";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
 
 type ImageJob = typeof imageProcessingJob.$inferSelect;
 
@@ -66,28 +61,25 @@ export async function queueImageAsk(
   await q
     .update(ask)
     .set({
-      availableAt:
-        job.kind === "subject_lift"
-          ? sql`clock_timestamp() + interval '24 hours'`
-          : sql`greatest(clock_timestamp(), ${job.runAt.toISOString()}::timestamp)`,
-      waitCause:
-        job.kind === "subject_lift" ? kernelWaitCause.enum.device : null,
+      availableAt: sql`greatest(clock_timestamp(), ${job.runAt.toISOString()}::timestamp)`,
+      waitCause: null,
     })
     .where(eq(ask.id, id));
   return { id, kind };
 }
 
-/** Only park an Ask that has not crossed the send fence. */
-export async function parkStoppedImageAsk(
+/** Device jobs retain their last Ask identity for replay and the next generation. */
+export async function queueCloudImageAsk(
   db: Database,
-  id: string,
-  token: string,
+  job: ImageJob,
+  previousAskId?: string | null,
 ) {
-  await repositoryTransactionDatabase(db, async (tx) => {
-    const stopped = await readAutomaticAiStop(tx, true);
-    await repositoryQueries(tx).execute(sql`
-    UPDATE "Ask" SET "waitCause" = CASE WHEN ${Boolean(stopped)} THEN ${kernelWaitCause.enum.stopped} ELSE "waitCause" END, executor = NULL,
-      "claimToken" = NULL, "claimDeadline" = NULL
-    WHERE id = ${id}::uuid AND "claimToken" = ${token}::uuid AND "sentAt" IS NULL`);
-  });
+  if (job.lane === "cloud") {
+    await queueImageAsk(db, job, previousAskId);
+  } else if (previousAskId) {
+    await repositoryQueries(db)
+      .update(imageProcessingJob)
+      .set({ askId: previousAskId })
+      .where(eq(imageProcessingJob.id, job.id));
+  }
 }

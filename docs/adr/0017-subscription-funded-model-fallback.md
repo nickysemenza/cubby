@@ -2,7 +2,7 @@
 
 Status: Superseded by [ADR 0027](0027-tier-routed-models-on-a-funding-first-ladder.md),
 which carries its funding sources, windows, refusal holds and accounting
-forward. Accepted 2026-10-14.
+forward.
 
 ## Decision
 

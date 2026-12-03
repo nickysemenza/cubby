@@ -25,7 +25,10 @@ import { z } from "zod";
 
 import { machineryContract } from "~/contracts/machinery.contract";
 import type { Database } from "~/server/db/database";
-import { withWorkStatementLimit } from "~/server/db/work-read-budget";
+import {
+  withWorkCauseBudget,
+  withWorkStatementLimit,
+} from "~/server/db/work-read-budget";
 import {
   hydrateEmailImportHolds,
   readEmailImportHold,
@@ -40,6 +43,7 @@ import { runBackgroundWorkNow } from "~/server/domains/work/repo/background-work
  * offers it or when it addresses a field of the record itself.
  */
 import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";
+import { readWorkFlow } from "~/server/domains/work/repo/work-flow";
 import { readRecordGaps } from "~/server/domains/work/service/record-gaps";
 import { createAppError } from "~/server/errors/app-error";
 import { assertRecordWorkUnchanged } from "~/server/generic/audit-log/repo/audit-log";
@@ -843,6 +847,18 @@ async function decideCluster(
 }
 
 export const machineryHandlers = implementOperationDomain(machineryContract, {
+  workFlow: (context, input) =>
+    workRead(context.db, async (db) => {
+      const [{ productionKernel }, { runnerAskKinds }] = await Promise.all([
+        import("~/server/kernel/kernel"),
+        import("~/server/kernel/claim"),
+      ]);
+      const { registry } = await productionKernel();
+      const features = runnerAskKinds(registry).map((kind) => kind.feature);
+      return withWorkCauseBudget(1_000, () =>
+        readWorkFlow(db, input.days, features),
+      );
+    }),
   backgroundWork: (context, input) =>
     workRead(
       context.db,
@@ -860,7 +876,7 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
               context.actorContext,
               {
                 ...input,
-                summary: !input.groupKey,
+                summary: !input.groupKey && !input.itemId,
               },
             );
             return drain === undefined ? snapshot : { ...snapshot, drain };

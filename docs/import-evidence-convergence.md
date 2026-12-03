@@ -200,7 +200,7 @@ day explicitly marked as posted or transaction populates that date field only.
 Provider status describes posting state independently of the day it reports.
 A posted Financial Transaction needs at least one recorded date.
 An untyped statement day supplies the initial ledger date. A match to either
-recorded date keeps both fields. An untyped revision of a previously recorded
+recorded date keeps both fields. An untyped revision of a recorded
 day can update independent facts while the date waits for evidence of its role.
 An explicit date assignment keeps its authority. Attach and supersede copy the
 posting date only from a dated posting source. Chronological settlement views
@@ -791,7 +791,7 @@ structured extra tracking numbers follow Vendor merges, while source wording and
 historical observations remain evidence.
 
 The extraction schema accepts optional `allShipmentsDelivered` only to decode
-previously accepted raw extractions without rewriting their literal evidence or
+accepted raw extractions without rewriting their literal evidence or
 fingerprints. New model output requires structured `shipments`. No writer or
 reconciliation action reads that boolean to create packages, mark an order
 delivered or receive stock. A delivery establishes only its own package's state.
@@ -924,7 +924,7 @@ Purchase it settles is. Itemization reads materialize only the requested
 Purchase's live Expense rows, then apply each line fact's eligibility policy;
 future and unclassified rows stay available to the facts that inspect them.
 
-Gift and previously-owned Product provenance needs no purchase proof.
+Gift and preowned Product provenance needs no purchase proof.
 
 Free rewards and coupons reduce the incurred price: record a signed negative
 Expense with `lineKind=discount`, its receipt description, and retained source
@@ -1305,7 +1305,7 @@ another current decision ledger into the occurrence.
 Accepted revisions reconcile through the `bankEvent` and `purchaseEvent`
 scopes. A revised amount updates the transaction, its allocation and its
 generated lump together. Once a member adds lines or allocation slices to the
-booking, a revision whose slices no longer sum to the movement is a
+booking, a revision whose slices fail to sum to the movement is a
 disagreement: the scope writes nothing automatic until evidence or a decision
 resolves it. A confirmed withdrawal or supersession removes the transaction its
 occurrence created, and its generated Purchase, lump, shares and allocation go
@@ -1589,7 +1589,7 @@ recorded aggregate or any line decision keeps the source-correspondence
 question. The proof is read from current records on every pass, so a later
 source revision or record edit that breaks it asks the question again.
 
-A complete USD vendor invoice can corroborate a previously incomplete order
+A complete USD vendor invoice can corroborate an incomplete order
 confirmation without distributing its signed adjustments among recorded
 Expenses. This requires the same vendor, order, date and gross amount, a
 whole posted charge allocated exclusively to that Purchase, and exact

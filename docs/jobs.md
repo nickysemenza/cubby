@@ -61,6 +61,14 @@ attempt's error. Recovery checks for a retained answer on an orphaned
 unknown or exhausted Ask. A busy response cache keeps a timed check because
 a failed cache read cannot prove absence. Without a retained Answer, recovery
 settles eligible orphans as kept without an answer under their Ask-kind policy.
+A hosted model turn retries response publication at the household write gate
+for up to 20 seconds. A retained response awaiting publication has a timed wait
+on the existing backoff ladder and spends no send attempt. The expiry owner
+publishes the cache receipt even after the send lease lapses. Invalid receipts
+settle terminally. Without a recorded response, an ambiguous send remains
+fenced from automatic resends. Returned provider errors keep the host's funding
+and provider fallback handling.
+
 A cloud image Ask with an exhausted authorized retry and no live receipt
 claim closes its job as failed and retains the provider-outcome failure.
 An Ask given up while still
@@ -220,26 +228,29 @@ The Durable Object keeps its transcript and lifecycle alarms.
 
 ## Image processing
 
-The verified upload transaction files a current identification, description
-and cutout Ask. The kernel claims immediate image work using eight shared
-identification and description slots and four cutout slots. A source-bound
+The verified upload transaction files a current identification and description
+Ask and records the pending cutout job. The kernel claims cloud image work
+using eight shared identification and description slots. A source-bound
 receipt outlives its claim, and search reads the current accepted evidence.
 The identification Ask owns the retry budget for its model calls. Retention
 refiles current, unsent image Asks quarantined as unregistered, with a new input
 hash and a fresh attempt budget. Cancelled Asks, uncertain sends and terminal
 job diagnostics are retained.
 
-Cutouts can be claimed by a capable companion immediately. A cutout still
-unclaimed after 24 hours ends with `device_unavailable`. A capable device
-hello reopens those jobs.
+A capable companion's pull files and claims device Asks together for its
+available slots, up to four concurrent cutouts. Active Runs lead, then pulls
+take the oldest eligible jobs, preferring a different device for retries.
+Companions pull again as slots free up. A released assignment leaves Background
+Work when its Ask closes. An assignment recovering an expired lease can stay in
+Background Work until settlement or another pull. Between assignments, the
+Evidence waits section counts images waiting for an Apple device.
 
 The image-processing doorbell keeps companions idle without PostgreSQL. A
 pull that claims nothing marks its device's kinds drained for 10 minutes, unless a ring
 arrived since the pull began. A pull answers from the doorbell without
 PostgreSQL while every kind its device can claim is drained and its Device row
 synced the same hello within an hour. A paused or non-participating device
-also answers that way. Every ring and every `device_unavailable` cutout reopen
-the affected kinds. Every Device edit or deletion forgets the synced rows. A
+also answers that way. Every ring reopens the affected kinds. Every Device edit or deletion forgets the synced rows. A
 new subscriber is greeted `ready` when every kind is drained, otherwise with a
 ring. A verified retained JPEG permits cloud analysis
 of an AVIF image. Without one the affected cloud steps end with

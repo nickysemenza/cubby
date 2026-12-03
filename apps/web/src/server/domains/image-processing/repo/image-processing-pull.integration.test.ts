@@ -9,6 +9,7 @@ import { TEST_ACTOR, withTestDb } from "tooling/test-setup";
 import { describe, expect, it, vi } from "vitest";
 
 import { getDb } from "~/server/db/helpers/core";
+import { ask } from "~/server/db/kernel-schema";
 import {
   image,
   imageProcessingEvent,
@@ -162,7 +163,7 @@ describe("background companion leases", () => {
     expect(pulled.commands).toHaveLength(8);
     expect(pulled.command).toEqual(pulled.commands[0]);
     const order = pulled.commands.map((command) => command.jobId);
-    expect(order.every((id) => owned.includes(id))).toBe(true);
+    expect(order).toEqual(owned);
     expect(order).not.toContain(backfill);
     expect(new Set(order).size).toBe(8);
     const attempts = await getDb(ctx.db).select().from(imageExecutionReceipts);
@@ -240,6 +241,9 @@ describe("background companion leases", () => {
   it("concurrent batches never hand the same attempt or job to two devices", async () => {
     for (let index = 0; index < 12; index++)
       await job(IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION);
+    const deviceAsks = () =>
+      getDb(ctx.db).select().from(ask).where(eq(ask.feature, "image.device"));
+    expect(await deviceAsks()).toHaveLength(0);
     const batches = await Promise.all([batchPull(8), batchPull(8)]);
     const commands = batches.flatMap((batch) => batch.commands);
     expect(batches.map((batch) => batch.commands.length).sort()).toEqual([
@@ -247,6 +251,9 @@ describe("background companion leases", () => {
     ]);
     expect(new Set(commands.map((command) => command.jobId)).size).toBe(12);
     expect(new Set(commands.map((command) => command.attemptId)).size).toBe(12);
+    const asks = await deviceAsks();
+    expect(asks).toHaveLength(12);
+    expect(asks.every((row) => row.claimToken && !row.cancelledAt)).toBe(true);
   });
 
   it("defaults an old client's pull to one command", async () => {
@@ -334,8 +341,6 @@ describe("background companion leases", () => {
     expect(await claim()).toBeNull();
   });
 
-  // Review finding: device pulls ordered parked work only by availability,
-  // so an active Run's photos waited behind older backfill.
   it("serves an active Run's device work before older backfill", async () => {
     const backfill = await job(IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION);
     const runId = await ensureRun(ctx.db, ctx.actor, {
@@ -402,7 +407,7 @@ describe("background companion leases", () => {
     const other = await job(IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION);
     expect((await claim())?.id).toBe(other);
     const second = await claim();
-    expect(second?.id).toBe(jobId);
+    expect(second?.id).not.toBe(jobId);
     expect(second?.attemptId).not.toBe(first.attemptId);
     expect(
       (await completeImageProcessingJob(ctx.db, failure(first))).adopted,
@@ -422,7 +427,12 @@ describe("background companion leases", () => {
     const lease = await claim();
     if (!lease) throw new Error("Expected lease");
     await assign(lease);
-    const input = { jobId, attemptId: lease.attemptId, deviceId, userId };
+    const input = {
+      jobId: lease.id,
+      attemptId: lease.attemptId,
+      deviceId,
+      userId,
+    };
     const renewed = await renewAssignedImageProcessingLease(ctx.db, input);
     expect(renewed).toMatchObject({ ok: true });
     if (!renewed.ok) throw new Error("Expected renewal");
@@ -446,7 +456,12 @@ describe("background companion leases", () => {
     const replacement = await claim(
       parseEntityId("device", crypto.randomUUID()),
     );
-    expect(replacement?.id).toBe(jobId);
+    if (!replacement) throw new Error("Expected replacement lease");
+    const [reclaimed] = await getDb(ctx.db)
+      .select({ id: imageProcessingJob.id })
+      .from(imageProcessingJob)
+      .where(eq(imageProcessingJob.askId, replacement.id));
+    expect(reclaimed?.id).toBe(jobId);
     expect(await renewAssignedImageProcessingLease(ctx.db, input)).toEqual({
       ok: false,
       reason: "lease_lost",

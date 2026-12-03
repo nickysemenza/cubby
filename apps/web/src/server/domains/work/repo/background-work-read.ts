@@ -1,4 +1,9 @@
 import type { ActorContext } from "@cubby/schemas/context";
+import { ImageStatus } from "@cubby/schemas/image";
+import {
+  imageProcessingJobKind,
+  imageProcessingJobState,
+} from "@cubby/schemas/image-processing";
 import {
   backgroundWork,
   PREPARED_IMPORT_SCOPE,
@@ -8,7 +13,7 @@ import {
   STALE_STATEMENT_OBSERVATION,
   type BackgroundWork,
 } from "@cubby/schemas/kernel/background-work";
-import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
+import { askState, kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import {
   MAIL_DISCOVERY_ADMISSION_WAIT,
   mailboxDiscoveryProgress,
@@ -22,6 +27,7 @@ import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { openScopeWorkWhere } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION } from "~/server/domains/image-processing/repo/processor-policy";
 import { loadRunController } from "~/server/domains/run/repo/control-scope";
 import { parkedMailDiscoveryPredicate } from "~/server/domains/run/repo/work-attention";
 import { workRunVisibleTo } from "~/server/domains/run/repo/work-owners";
@@ -172,7 +178,7 @@ export async function readBackgroundWork(
   // A targeted control lookup resolves the same visibility rules for just its candidate.
   const itemId = input.itemId;
   const researchKey = sql`s."scopeKey" || ':' || md5(s.reason)`;
-  const recovering = sql`"waitCause" IN ('late_answer_check', 'late_answer_cache')`;
+  const recovering = sql`"waitCause" IN ('late_answer_check', 'late_answer_cache', 'hosted_answer_publication')`;
   const waitingOnRun = sql`"waitCause" = 'run_paused'`;
   const autoRetry = sql`"waitCause" IN ('pass_retry', ${"attempt_limit_retrying"})`;
   const passesAttemptGate = sql`(attempts<maximum OR kind = ${"scope"} OR ${autoRetry})`;
@@ -183,6 +189,7 @@ export async function readBackgroundWork(
     items: unknown;
     groups: unknown;
     count: number;
+    imagesWaitingForDevice: number | null;
     nextAt: string | null;
     nextRoutineAt: string | null;
   }>(sql`
@@ -422,6 +429,7 @@ export async function readBackgroundWork(
         a."claimDeadline", a."claimToken",
         CASE WHEN a."lateAnswerCheck" AND a."waitCause" = ${"in_flight"} THEN 'late_answer_cache'
           WHEN a."lateAnswerCheck" THEN 'late_answer_check'
+          WHEN a.hosted AND a.state = ${"sent"} AND a."waitCause" = ${"in_flight"} THEN 'hosted_answer_publication'
           WHEN a."runPaused" AND producer.key IS NULL THEN 'run_paused_member'
           WHEN a."runPaused" THEN 'run_paused'
           WHEN ${askFeatureIn(sql`a`, recovery.retainedMail)}
@@ -454,7 +462,8 @@ export async function readBackgroundWork(
         OFFSET 0
       )
     ), classified AS (
-      SELECT *, CASE WHEN kind <> ${"finding"}::text AND NOT uncertain AND "claimToken" IS NOT NULL AND "claimDeadline">${observed} THEN ${"active"}::text
+      SELECT *, CASE WHEN kind <> ${"finding"}::text AND NOT uncertain AND "claimToken" IS NOT NULL AND "claimDeadline">${observed}
+          AND "waitCause" IS DISTINCT FROM 'hosted_answer_publication' THEN ${"active"}::text
         WHEN runnable AND (NOT routine OR ${routineAdmissionOpen}) AND ${passesAttemptGate} AND NOT uncertain AND "availableAt"<=${observed} THEN ${"eligible"}::text
         ELSE ${"waiting"}::text END AS state FROM visible
     ), explained AS MATERIALIZED (
@@ -463,6 +472,7 @@ export async function readBackgroundWork(
         CASE WHEN state=${"active"}::text THEN 'In progress'
           WHEN "waitCause" = 'late_answer_check' THEN 'Checking for a late answer'
           WHEN "waitCause" = 'late_answer_cache' THEN 'Waiting for the late-answer cache'
+          WHEN "waitCause" = 'hosted_answer_publication' THEN 'Waiting to publish the retained model response'
           WHEN "waitCause" = 'retained_original' THEN 'Waiting for the original Email to be retained'
           WHEN "waitCause" = 'run_paused_member' OR (${waitingOnRun} AND "availableAt" IS NULL)
             THEN 'Open the Run to resolve its pause'
@@ -511,6 +521,7 @@ export async function readBackgroundWork(
       LEFT JOIN ask_slot_labels slot ON kind = ${"ask"} AND name=slot.feature AND explained.reason='Waiting for a Cubby slot'
       WHERE true
         ${input.groupKey ? sql`AND ${groupId}=${input.groupKey}` : sql``}
+        ${input.itemId ? sql`AND "itemId"=${input.itemId}` : sql``}
     ), for_group AS MATERIALIZED (
       SELECT kind, name, label, routine, state, "displayReason" AS reason, "recordKind", "recordCode", "runCode", "availableAt",
         "itemId", "canRunNow", ${visibleEligibility} AS "visibleEligibility",
@@ -539,11 +550,29 @@ export async function readBackgroundWork(
       FROM ranked_group_targets WHERE rank<=3 GROUP BY "groupId"
     ), page AS (
       SELECT * FROM selected WHERE ${input.summary ? sql`false` : sql`true`}
-      ${input.itemId ? sql`AND "itemId"=${input.itemId}` : sql``}
       ${cursor ? sql`AND "itemId" > ${cursor.after}` : sql``}
       ORDER BY ${pageOrder} LIMIT ${input.groupKey ? limit + 1 : limit}
     )
     SELECT (SELECT count(*)::int FROM selected) AS count,
+      ${
+        input.groupKey || input.itemId
+          ? sql`NULL`
+          : sql`(
+        SELECT count(DISTINCT j."imageId")::int
+        FROM "ImageProcessingJob" j
+        JOIN "Image" i ON i.id = j."imageId" AND ${notDeleted("i")}
+          AND i.status = ${ImageStatus.enum.UPLOADED} AND i.sha256 = j."sourceContentHash"
+        WHERE ${notDeleted("j")} AND j.state = ${imageProcessingJobState.enum.pending}
+          AND j.lane = ${"device"} AND j."leaseUntil" IS NULL AND j."runAt" <= ${observed}
+          AND (j."supersededAt" IS NULL OR (
+            j.kind = ${imageProcessingJobKind.enum.describe_image}
+            AND j."processorRevision" = ${IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION}
+          ))
+          AND NOT EXISTS (SELECT 1 FROM "Ask" a
+            WHERE a.id = j."askId" AND a."cancelledAt" IS NULL
+              AND a.state <> ${askState.enum.answered})
+      )`
+      } AS "imagesWaitingForDevice",
       (SELECT ${isoText(sql`min(at)`)} FROM (
         SELECT CASE WHEN settling THEN greatest("availableAt", ${observed}) ELSE "availableAt" END AS at
         FROM classified WHERE state=${"waiting"}::text AND NOT routine AND NOT uncertain
@@ -560,7 +589,7 @@ export async function readBackgroundWork(
         g."nextEligibleAt", g.label, g.reason, g."groupId")
       FROM group_rollups g LEFT JOIN group_samples s USING ("groupId")), '[]'::jsonb) AS groups,
       coalesce((SELECT jsonb_agg(jsonb_build_object(
-        ${"id"}::text, "itemId", ${"kind"}::text, kind, ${"label"}::text, label,
+        ${"id"}::text, "itemId", ${"kind"}::text, kind, ${"label"}::text, label, ${"producer"}::text, name,
         ${"workClass"}::text, CASE WHEN routine THEN ${"routine"}::text ELSE ${"immediate"}::text END,
         ${"actor"}::text, CASE WHEN kind=${"run"}::text OR name IN (${"image.process"}, ${"image.process.lift"}) THEN ${"agent"}::text END, ${"state"}::text, state, ${"reason"}::text, "displayReason", ${"canRunNow"}::text, "canRunNow",
         ${"eligibleAt"}::text, CASE WHEN ${visibleEligibility} THEN ${isoText(sql`"availableAt"`)} END,
@@ -577,6 +606,7 @@ export async function readBackgroundWork(
     groupKey: input.groupKey,
     groups: read.rows[0]?.groups ?? [],
     count: read.rows[0]?.count ?? 0,
+    imagesWaitingForDevice: read.rows[0]?.imagesWaitingForDevice ?? undefined,
     nextRelevantAt:
       [
         read.rows[0]?.nextAt,

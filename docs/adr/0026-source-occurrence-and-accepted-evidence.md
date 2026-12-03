@@ -19,7 +19,7 @@ Transaction, converged at booking.
 FinancialEvidenceAlias retains exact original strings and binding provenance,
 including unresolved and tombstoned history. Aliases explain history and block
 unsafe automatic actions; they never resolve current accepted ownership. Original
-observation notes remain local. Legacy observations receive singleton owners that book like any other. Original annotations remain historical evidence; they no longer own current financial decisions. Missing provider IDs create no hold or member task. Existing member suppression remains owned by Suggestion.
+observation notes remain local. Legacy observations receive singleton owners that book like any other. Original annotations remain historical evidence; accepted facts own current financial decisions. Missing provider IDs create no hold or member task. Existing member suppression remains owned by Suggestion.
 
 Remove charge-key folding, copied revision judgments, the provider-scope compatibility
 engine and settlement_ref ownership traversal together. Keep original successful

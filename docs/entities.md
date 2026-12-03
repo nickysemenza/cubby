@@ -139,7 +139,7 @@ A reference may declare `multiple: true` and an ordered `scope` mapping each sib
 `sourceField` to a `targetField` filter on the referenced entity. The compiler verifies both ends;
 generated editors wait until every scoped source has a value before querying, so an incomplete form
 never widens the candidate set. Scope constrains discovery, not stored values: existing selections
-stay visible and removable when they no longer match. Candidate filters and dependent scopes apply
+stay visible and removable when they stop matching. Candidate filters and dependent scopes apply
 in capture forms, inline detail editors and table cells through the same picker provider; an
 inline editor must not widen a declared member-only roster.
 
@@ -427,7 +427,7 @@ tracking, and task project, subject product and assignee walk their hierarchy; t
 then falls back to its effective project's default, and a Product's stock tracking reads its
 category's (ADR 0013). Task trade walks only ancestors on the task's effective project
 (`whileSame: "projectId"`), then reads that project's default trade. Writes require a resolvable
-trade, but a stored Task whose sources no longer supply one reads its trade as null and shows it as
+trade, but a stored Task whose sources currently supply none reads its trade as null and shows it as
 Unassigned; no fallback trade is invented.
 
 `effectiveFieldSql` is the value every read, list row, filter, sort and group uses;
@@ -3810,7 +3810,7 @@ Confirmed image description text, content hash, confirmation time and owner prov
 Image row. A member correction confirms one Image through `image.confirm_description` (web
 `imageProcessing.confirmDescription`) with `id`, `contentHash`, `description` and an operation UUID. It
 is text-only and bound to the content hash under the Image row lock; a retry returns its committed
-effect, and a write whose `expectedEffectId` no longer matches the current confirmation is refused.
+effect, and a write whose `expectedEffectId` differs from the current confirmation is refused.
 Claims, nutrition and cutout eligibility stay model outputs. Image-analysis retries publish the first
 retained result for that analysis identity in `AiAnalysis`; later responses and model analyses never
 replace retained evidence, write confirmation columns or acquire text authority. Description

@@ -50,7 +50,7 @@ the generic engine into every domain.
 - A new kind of work is a Work source in its domain; the queue, MCP and every
   client show it without central routing changes.
 - A Problem's remediation must be expressible as a declared action and its
-  client handler; bespoke Problems sections no longer exist.
+  client handler.
 - Breaking changes: the Work queue's `kind`, `source`, `vendor`, `waitingFor`,
   `nextAction` and explanation fields, the Suggestions `where{}` wire and its
   Exclude params, and the `/problems` route are removed without redirects.
