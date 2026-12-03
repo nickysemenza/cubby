@@ -1256,6 +1256,41 @@ async function planScope(
   };
 }
 
+async function queueChangedFollowups(
+  q: Q,
+  registry: KernelRegistry,
+  plans: readonly Plan[],
+) {
+  const followups: ScopeRef[] = [];
+  const selfFollowups: ScopeRef[] = [];
+  for (const plan of plans) {
+    if (isEmptyDifference(plan.diff)) continue;
+    const { emits, changeFollowups } = plan.computed.desired!;
+    const scope = plan.computed.scope;
+    const isSelf = (target: ScopeRef) => scopeId(target) === scopeId(scope);
+    followups.push(...changeFollowups.filter((target) => !isSelf(target)));
+    if (emits.some(isSelf) || changeFollowups.some(isSelf))
+      selfFollowups.push(scope);
+  }
+  // Explicit follow-ups follow a published change, not implicit output invalidation.
+  const queued = [];
+  for (const [discovers, reason] of [
+    [followups, "follow-up"],
+    [selfFollowups, "self-follow-up"],
+  ] as const) {
+    if (discovers.length)
+      queued.push(
+        await withKernelApply(
+          null,
+          () => markDirty(q, registry, { keys: [], discovers, reason }),
+          undefined,
+          [],
+        ),
+      );
+  }
+  return queued;
+}
+
 async function stampScopes(q: Q, visits: readonly PendingPublication[]) {
   if (!visits.length) return [];
   const rows = await q.execute<ScopeRef & { gaps: KernelGap[] }>(sql`
@@ -1883,34 +1918,13 @@ async function applyBatch(
     });
     // A requested follow-up is a new turn even if its scope is on a later page.
     await captureSiblings?.();
-    const followups = plans.flatMap((plan) => {
-      if (isEmptyDifference(plan.diff)) return [];
-      const { emits, changeFollowups } = plan.computed.desired!;
-      const scope = plan.computed.scope;
-      const followsItself = emits.some(
-        (target) => scopeId(target) === scopeId(scope),
-      );
-      return followsItself ? [...changeFollowups, scope] : changeFollowups;
-    });
-    // Explicit follow-ups follow a published change, not implicit output invalidation.
-    const followup = followups.length
-      ? await withKernelApply(
-          null,
-          () =>
-            markDirty(q, registry, {
-              keys: [],
-              discovers: followups,
-              reason: "follow-up",
-            }),
-          undefined,
-          [],
-        )
-      : null;
-    if (downstream?.count || followup?.count)
+    const queued = await queueChangedFollowups(q, registry, plans);
+    const dirtied = [downstream, ...queued].filter(
+      (entry) => entry && entry.count,
+    );
+    if (dirtied.length)
       await wakeAfterCommit(tx, {
-        routine:
-          (!downstream?.count || downstream.routine) &&
-          (!followup?.count || followup.routine),
+        routine: dirtied.every((entry) => entry?.routine),
       });
     // The first bank write has already used its routing keys. Publish the new
     // owner without those subscriptions so an alias edit cannot wake it.
@@ -2210,7 +2224,8 @@ function ordinaryVisit(options: ApplyOptions, claims: readonly ClaimedScope[]) {
         .filter(
           (claim) =>
             options.followUp ||
-            claim.reason === "follow-up" ||
+            claim.reason === "self-follow-up" ||
+            claim.reason === "self-stored-answer-follow-up" ||
             (claim.reason === "stored-answer-follow-up" &&
               claim.kind !== "fields"),
         )
@@ -2232,7 +2247,11 @@ function ordinaryVisit(options: ApplyOptions, claims: readonly ClaimedScope[]) {
     ),
     storedAnswersOnly: new Set(
       claims
-        .filter((claim) => claim.reason === "stored-answer-follow-up")
+        .filter(
+          ({ reason }) =>
+            reason === "stored-answer-follow-up" ||
+            reason === "self-stored-answer-follow-up",
+        )
         .map((claim) => claim.key),
     ),
   };

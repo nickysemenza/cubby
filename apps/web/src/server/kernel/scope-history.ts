@@ -8,7 +8,7 @@ import type { Computed } from "./compute";
 import type { Binding, Key, ScopeRef } from "./define";
 import type { AskEnvelope } from "./envelope";
 import { canonicalJson, scopeDecisionKey } from "./keys";
-import type { KeyLedger } from "./reads";
+import { acceptedContentKey, type KeyLedger } from "./reads";
 
 type Basis = NonNullable<typeof scopeState.$inferSelect.reconciliationBasis>;
 type RetainedRequest = {
@@ -134,17 +134,32 @@ export function changesAcceptedInput(
       exactInput(key) && /^\d+$/.test(rev) ? [[key, Number(rev)]] : [],
     ) ??
     [];
-  if (prior.some(([key, rev]) => Number(history.revisions[key] ?? 0) !== rev))
+  const facts = ledger.observationsOf(scope.key);
+  const recorded = new Map(history.basis?.facts);
+  if (
+    prior.some(
+      ([key, rev]) =>
+        !(
+          facts.has(acceptedContentKey(key)) &&
+          recorded.has(acceptedContentKey(key))
+        ) && Number(history.revisions[key] ?? 0) !== Number(rev),
+    )
+  )
     return true;
   const cutoff = Date.parse(history.reconciledAt ?? "");
   // A loader may depend on a shared answer before it can construct its own
-  // question. That dependency can settle without an Ask link to this scope.
+  // question. A new model cache entry alone is not evidence that reopens history.
   if (
     ledger
       .loaderAnswersOf(scope.key)
       .some(
-        ({ inputHash, createdAt }) =>
-          createdAt >= cutoff && !history.basis?.answers?.includes(inputHash),
+        ({ inputHash, createdAt, kind }) =>
+          createdAt >= cutoff &&
+          !history.basis?.answers?.includes(inputHash) &&
+          (kind.producer !== "model" ||
+            history.requests.some(
+              (request) => request.inputHash === inputHash,
+            )),
       )
   )
     return true;
@@ -162,6 +177,16 @@ export function changesAcceptedEvidence(
   const cutoff = Date.parse(history.reconciledAt ?? "");
   for (const [key, observed] of facts) {
     const recorded = previous.get(key);
+    if (key.startsWith(acceptedContentKey(""))) {
+      if (
+        recorded &&
+        (recorded.length !==
+          new Set(observed.map(({ content }) => content)).size ||
+          observed.some(({ content }) => !recorded.includes(content)))
+      )
+        return true;
+      continue;
+    }
     const older = recorded
       ? null
       : new Set(
@@ -190,8 +215,17 @@ export function acceptanceBasis(
   computed: Computed,
   published?: ReadonlyMap<Key, number>,
 ): Basis {
+  // A legacy stamp can preserve its exact revisions. Actual acceptance is
+  // what authorizes comparison against the newly declared projections.
+  const observations = computed.stampOnly
+    ? new Map(
+        [...computed.observations].filter(
+          ([key]) => !key.startsWith(acceptedContentKey("")),
+        ),
+      )
+    : computed.observations;
   return {
-    facts: [...computed.observations].map(([key, facts]) => [
+    facts: [...observations].map(([key, facts]) => [
       key,
       [...new Set(facts.map((fact) => fact.content))].sort(),
     ]),
@@ -199,7 +233,8 @@ export function acceptanceBasis(
     revisions: [...computed.keys]
       .filter(
         ([key]) =>
-          !computed.observations.has(key) &&
+          !observations.has(key) &&
+          !observations.has(acceptedContentKey(key)) &&
           exactInput(key) &&
           (computed.localKeys.has(key) ||
             key.startsWith("decision:") ||

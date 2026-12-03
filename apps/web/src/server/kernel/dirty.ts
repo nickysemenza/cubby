@@ -171,6 +171,13 @@ export async function markDirty(
         -- A peer's committed change requires a fresh computation even when
         -- another invalidation joins the same pending visit.
         reason = CASE
+          WHEN "ScopeDirty".reason = 'self-stored-answer-follow-up' THEN "ScopeDirty".reason
+          WHEN ("ScopeDirty".reason, excluded.reason) IN (
+            ('stored-answer-follow-up', 'self-follow-up'),
+            ('self-follow-up', 'stored-answer-follow-up')
+          ) THEN 'self-stored-answer-follow-up'
+          WHEN excluded.reason = 'self-follow-up' THEN excluded.reason
+          WHEN "ScopeDirty".reason = 'self-follow-up' THEN "ScopeDirty".reason
           WHEN "ScopeDirty".reason = 'follow-up' THEN "ScopeDirty".reason
           WHEN "ScopeDirty".reason = 'stored-answer-follow-up'
             AND ("ScopeDirty"."scopeKind" <> 'fields' OR excluded.reason = 'follow-up')

@@ -331,7 +331,7 @@ const reconcileRecords: StepDriversFor<"sweep">["reconcile_records"] = {
               ]);
             }
             const [result] = await kernel.reconcileNow(tx, [{ kind, key }], {
-              sweep: true,
+              sweep: run.trigger === "manual",
               runId: run.id,
             });
             if (

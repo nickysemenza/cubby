@@ -655,6 +655,325 @@ describe("evidence-facts kernel", () => {
     ).toHaveLength(1);
   });
 
+  it("keeps accepted projected content through a changed follow-up and offers an explicit Sweep", async () => {
+    const seller = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic original",
+    });
+    const scope = {
+      kind: "fixture.acceptedProjection",
+      key: "synthetic-record",
+    };
+    const q = repositoryQueries(ctx.db);
+    const [sourceRow] = await q
+      .insert(fixtureReceipt)
+      .values({
+        sourceRef: "synthetic-pointer-a",
+        orderRef: scope.key,
+        amountMinor: 100,
+      })
+      .returning();
+    const output = writes(fixturePurchase, ["orderRef", "amountMinor"]);
+    let nextAmount = 100;
+    const reconcile = vi.fn((_name: string, c: import("./api").Pure) => {
+      c.record(output, scope.key, {
+        orderRef: scope.key,
+        amountMinor: nextAmount,
+      });
+      return c.done();
+    });
+    const owner = defineReconciler<string>({
+      scope: scope.kind,
+      lane: "money",
+      version: 1,
+      reads: [
+        source.table(
+          vendor,
+          [
+            "name",
+            "aliases",
+            "itemizationExpectation",
+            "orderEvidence",
+            "deletedAt",
+          ],
+          [vendorIdentityRows, vendorMerchants],
+        ),
+        source.table(fixtureReceipt, ["sourceRef", "amountMinor"]),
+      ],
+      writes: [output],
+      async load(reads, keys) {
+        return new Map(
+          await Promise.all(
+            keys.map(async (key) => {
+              const scoped = reads.for(key);
+              const [sellers, , originals] = await Promise.all([
+                scoped.lookup(vendor, vendorIdentityRows, [seller.id]),
+                scoped.lookup(vendor, vendorMerchants, ["synthetic new alias"]),
+                scoped.rows(fixtureReceipt, [sourceRow!.id]),
+              ]);
+              scoped.acceptedContent(
+                `row:FixtureReceipt:${sourceRow!.id}`,
+                1,
+                originals.get(sourceRow!.id)?.amountMinor ?? null,
+              );
+              return [key, sellers[0]!.name] as const;
+            }),
+          ),
+        );
+      },
+      reconcile,
+    });
+    const kernel = createKernel([
+      defineModule({ name: "acceptedProjection", reconcilers: [owner] }),
+    ]);
+    expect((await kernel.reconcileNow(ctx.db, [scope]))[0]?.status).toBe(
+      "applied",
+    );
+    await q.insert(evidenceBinding).values({
+      factKind: "manualEntry",
+      factId: crypto.randomUUID(),
+      eventKey: scope.key,
+      basis: "baseline",
+      scopeKind: scope.kind,
+      scopeKey: scope.key,
+    });
+    nextAmount = 200;
+    reconcile.mockClear();
+    await markDirty(q, kernel.registry, {
+      discovers: [scope],
+      keys: [],
+      reason: "follow-up",
+    });
+    await settle(kernel);
+    expect(reconcile).not.toHaveBeenCalled();
+    await markDirty(q, kernel.registry, {
+      keys: [`index:vendor.identityRow:${seller.id}`],
+      reason: "write:Vendor",
+    });
+    await settle(kernel);
+    expect(reconcile).not.toHaveBeenCalled();
+    expect(await q.select().from(drift)).toEqual([]);
+
+    const sourceKey = `row:FixtureReceipt:${sourceRow!.id}`;
+    await q.update(fixtureReceipt).set({ sourceRef: "synthetic-pointer-b" });
+    await markDirty(q, kernel.registry, {
+      keys: [sourceKey],
+      reason: "write:FixtureReceipt",
+    });
+    await settle(kernel);
+    expect(reconcile).not.toHaveBeenCalled();
+
+    await kernel.reconcileNow(ctx.db, [scope], { sweep: true });
+    expect(reconcile).toHaveBeenCalled();
+    expect(await q.select().from(drift)).toHaveLength(1);
+    const [preview] = await q.select().from(drift);
+    reconcile.mockClear();
+    nextAmount = 300;
+    await q.update(fixtureReceipt).set({ amountMinor: 300 });
+    await markDirty(q, kernel.registry, {
+      keys: [sourceKey],
+      reason: "follow-up",
+    });
+    await settle(kernel);
+    expect(reconcile).toHaveBeenCalled();
+    const [changed] = await q.select().from(drift);
+    expect(changed?.proposalHash).not.toBe(preview?.proposalHash);
+    reconcile.mockClear();
+    const [aliased] = await q
+      .update(vendor)
+      .set({ aliases: ["synthetic new alias"] })
+      .where(eq(vendor.id, seller.id))
+      .returning();
+    await kernel.emitWrites(ctx.db, {
+      table: vendor,
+      ids: [seller.id],
+      columns: ["aliases"],
+      before: [seller],
+      after: [aliased!],
+    });
+    await settle(kernel);
+    expect(reconcile).toHaveBeenCalled();
+    expect((await purchases(ctx.db))[0]?.amountMinor).toBe(100);
+  });
+
+  it.each([false, true])(
+    "re-derives a dependent field on a self-follow-up (stored-only: %s)",
+    async (storedOnly) => {
+      const scope = { kind: "fields", key: "synthetic-record" };
+      const output = writes(fixturePurchase, [
+        "orderRef",
+        "amountMinor",
+        "merchant",
+        "category",
+      ]);
+      const id = recordIdentity(scope, PURCHASE_TABLE, scope.key);
+      const suggestion = defineAsk({
+        feature: "fixture.dependentField",
+        producer: "model",
+        promptVersion: "synthetic-1",
+        input: z.string(),
+        output: z.string(),
+        async produce() {
+          throw new Error("Only cached answers may be used");
+        },
+      });
+      const owner = defineReconciler({
+        scope: scope.kind,
+        lane: "catalog",
+        version: 1,
+        reads: [source.table(fixturePurchase, ["merchant"])],
+        writes: [output],
+        asks: [suggestion],
+        async load(reads, keys) {
+          return new Map(
+            await Promise.all(
+              keys.map(
+                async (key) =>
+                  [
+                    key,
+                    (await reads.for(key).rows(fixturePurchase, [id])).get(id)
+                      ?.merchant ?? null,
+                  ] as const,
+              ),
+            ),
+          );
+        },
+        reconcile(merchant, c) {
+          const category = merchant ? c.answer(suggestion, "dependent") : null;
+          if (merchant && storedOnly) c.answer(suggestion, "uncached");
+          c.record(output, scope.key, {
+            orderRef: scope.key,
+            amountMinor: 100,
+            merchant: "Synthetic basis",
+            category: category?.status === "answered" ? category.output : null,
+          });
+          c.emit(scope);
+          return c.done();
+        },
+      });
+      const kernel = createKernel([
+        defineModule({
+          name: "dependentFields",
+          asks: [suggestion],
+          reconcilers: [owner],
+        }),
+      ]);
+      const q = repositoryQueries(ctx.db);
+      await q.insert(answer).values({
+        inputHash: await inputHashOf(askEnvelope(suggestion, "dependent")),
+        output: "Synthetic dependent",
+        feature: suggestion.feature,
+        producer: suggestion.producer,
+        promptVersion: suggestion.promptVersion,
+      });
+      if (storedOnly) {
+        await markDirty(q, kernel.registry, {
+          keys: [],
+          discovers: [scope],
+          reason: "stored-answer-follow-up",
+        });
+        const claims = await claimScopes(q, kernel.registry, "catalog", 1, [
+          scope,
+        ]);
+        await runClaimedScopes(ctx.db, kernel.registry, owner, claims, {
+          mode: "background",
+          releaseBaseline: false,
+        });
+      } else {
+        await kernel.reconcileNow(ctx.db, [scope]);
+      }
+      expect((await q.select().from(scopeDirty))[0]?.reason).toBe(
+        storedOnly ? "self-stored-answer-follow-up" : "self-follow-up",
+      );
+      expect((await purchases(ctx.db))[0]?.category).toBeNull();
+      await settle(kernel);
+      expect((await purchases(ctx.db))[0]?.category).toBe(
+        "Synthetic dependent",
+      );
+      expect(await q.select().from(askTable)).toEqual([]);
+    },
+  );
+
+  it("keeps a newly introduced cached model answer from reopening accepted history", async () => {
+    const scope = { kind: "fixture.newModelAnswer", key: "synthetic-record" };
+    const output = writes(fixturePurchase, ["orderRef", "amountMinor"]);
+    const successor = defineAsk({
+      feature: "fixture.reviseAccepted",
+      producer: "model",
+      promptVersion: "synthetic-new-version",
+      input: z.string(),
+      output: z.number(),
+      async produce() {
+        throw new Error("Only the retained cache may be read");
+      },
+    });
+    const build = (version: number) =>
+      createKernel([
+        defineModule({
+          name: "answerGuard",
+          asks: [successor],
+          reconcilers: [
+            defineReconciler<number>({
+              scope: scope.kind,
+              lane: "money",
+              version,
+              reads: [],
+              writes: [output],
+              asks: [successor],
+              async load(reads, keys) {
+                return new Map(
+                  await Promise.all(
+                    keys.map(async (key) => {
+                      const amount =
+                        version === 1
+                          ? 100
+                          : (
+                              await reads
+                                .for(key)
+                                .answers([{ kind: successor, input: key }])
+                            )[0];
+                      return [
+                        key,
+                        typeof amount === "number" ? amount : 100,
+                      ] as const;
+                    }),
+                  ),
+                );
+              },
+              reconcile(amountMinor, c) {
+                c.record(output, scope.key, {
+                  orderRef: scope.key,
+                  amountMinor,
+                });
+                return c.done();
+              },
+            }),
+          ],
+        }),
+      ]);
+    const q = repositoryQueries(ctx.db);
+    await build(1).reconcileNow(ctx.db, [scope]);
+    await q.insert(evidenceBinding).values({
+      factKind: "manualEntry",
+      factId: crypto.randomUUID(),
+      eventKey: scope.key,
+      basis: "baseline",
+      scopeKind: scope.kind,
+      scopeKey: scope.key,
+    });
+    await q.insert(answer).values({
+      inputHash: await inputHashOf(askEnvelope(successor, scope.key)),
+      output: 200,
+      feature: successor.feature,
+      producer: successor.producer,
+      promptVersion: successor.promptVersion,
+      createdAt: new Date(Date.now() + 1000),
+    });
+    await build(2).reconcileNow(ctx.db, [scope]);
+    expect(await q.select().from(drift)).toEqual([]);
+    expect(await q.select().from(askTable)).toEqual([]);
+    expect((await purchases(ctx.db))[0]?.amountMinor).toBe(100);
+  });
+
   // Taking ownership of an independently recorded row is part of the held
   // change: it must not publish while the Member hold is open.
   it("publishes no new ownership while a baseline holds the change", async () => {

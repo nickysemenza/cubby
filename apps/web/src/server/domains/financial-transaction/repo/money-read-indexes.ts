@@ -372,6 +372,7 @@ const vendorNamesLike = (values: readonly string[]) =>
 /** Merchant-independent Vendor metadata consulted by name candidates and explicit references. */
 export const vendorIdentityRows = defineReadIndex(vendor, {
   name: "vendor.identityRow",
+  acceptedProjection: 1,
   values: (row) => (row.deletedAt ? [] : [row.id]),
   project: (row) =>
     JSON.stringify([row.name, row.itemizationExpectation, row.orderEvidence]),
@@ -382,6 +383,7 @@ export const vendorIdentityRows = defineReadIndex(vendor, {
 /** Vendor names and aliases by statement merchant key; an empty key is never read. */
 export const vendorMerchants = defineReadIndex(vendor, {
   name: "vendor.merchant",
+  acceptedProjection: 1,
   standing: true,
   values: (row) =>
     row.deletedAt
