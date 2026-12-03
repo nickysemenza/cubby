@@ -7,6 +7,7 @@ import {
   definePass,
   withPassPageTransaction,
   type PassPageTransaction,
+  type PassResult,
 } from "~/server/kernel/api";
 
 import { discoverPurchases, recoverMissedWork } from "./catch-up";
@@ -36,18 +37,22 @@ export const agentAdmissionPass = definePass({
   },
 });
 
-/** Revisit retained findings only when the producer publishes new evidence. */
+/** Review retained findings in bounded pages on routine wakes. */
 export const recordedOrderHistoryPass = definePass({
   name: "purchase.recorded-order-history",
+  resultCursorField: "waitingFor",
   activeStart: "restart",
-  async run(db, raw, claim) {
+  async run(db, raw, claim): Promise<PassResult> {
     const after = z.object({ after: z.uuid() }).safeParse(raw).data?.after;
     const { keepRecordedOrderReviewPage } =
       await import("~/server/domains/purchase-import/repo/reconciliation-publication");
     const next = await keepRecordedOrderReviewPage(db, after, claim.fenced);
     return next
       ? { cursor: { after: next }, done: false }
-      : { cursor: null, done: true };
+      : {
+          cursor: { waitingFor: "Waiting for new retained order evidence" },
+          done: true,
+        };
   },
 });
 

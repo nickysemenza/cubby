@@ -66,7 +66,11 @@ it("files one set of daytime mail work for a duplicate check", async () => {
   expect(await startMailCheck(ctx.db, check)).toMatchObject({ started: true });
   expect(await startMailCheck(ctx.db, check)).toMatchObject({ started: false });
   // Gap admission can claim its own Pass while the census still owes its first page.
-  for (const name of ["purchase.discovery", "agent-work.admission"])
+  for (const name of [
+    "purchase.discovery",
+    "agent-work.admission",
+    "purchase.recorded-order-history",
+  ])
     expect(await readPasses(ctx.db, { name })).toMatchObject([
       { doneAt: null },
     ]);

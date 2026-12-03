@@ -16,6 +16,7 @@ import {
   agentAdmissionPass,
   mailboxDiscoveryPass,
   purchaseDiscoveryPass,
+  recordedOrderHistoryPass,
 } from "~/server/workflows/purchase-discovery-pass";
 import { retentionPass } from "~/server/workflows/retention-pass";
 import { hostedTurnRetirementPass } from "~/server/workflows/runs/hosted-turn-retirement-pass";
@@ -66,6 +67,8 @@ export async function startMailCheck(db: Database, check: MailCheck) {
           ]);
         await startPass(tx, agentAdmissionPass, { revive: scheduled });
         await startPass(tx, mailboxDiscoveryPass);
+        if (scheduled)
+          await startPass(tx, recordedOrderHistoryPass, { revive: true });
       }
       if (
         daily &&
