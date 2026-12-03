@@ -24,7 +24,6 @@ import {
 import { positiveMoneyNullable } from "@cubby/schemas/money";
 import {
   googleDriveFolderUrl,
-  notionPageUrl,
   projectKindSchema,
   projectStatusSchema,
 } from "@cubby/schemas/project-fields";
@@ -329,14 +328,14 @@ export const { definition, readSchemas } = defineEntityModel({
         role: "metadata",
         label: "external ids",
         description:
-          "An identifier another system gives this record (an ASIN, a barcode, a settlement reference, a Notion page); says nothing about ownership or spend.",
+          "An identifier another system gives this record (an ASIN, a barcode, a Drive folder); says nothing about ownership or spend.",
       },
       order: 5,
       onDelete: {
         code: "soft-delete-metadata",
         effect: "soft-delete",
         description:
-          "Outside identifiers (a Notion page, a Drive folder) are soft-deleted with the record, releasing them to be recorded again.",
+          "Outside identifiers (such as a Drive folder) are soft-deleted with the record, releasing them to be recorded again.",
       },
     }),
   ],
@@ -367,7 +366,7 @@ export const { definition, readSchemas } = defineEntityModel({
         {
           id: "details",
           title: "Details",
-          fields: ["notes", "googleDriveFolderUrl", "notionPageUrl"],
+          fields: ["notes", "googleDriveFolderUrl"],
         },
       ],
     },
@@ -505,7 +504,7 @@ export const { definition, readSchemas } = defineEntityModel({
           kind: "fields",
           id: "resource-links",
           title: "Resources",
-          fields: ["googleDriveFolderUrl", "notionPageUrl"],
+          fields: ["googleDriveFolderUrl"],
         },
         {
           kind: "slot",
@@ -953,23 +952,6 @@ Rules:
         },
       },
       {
-        key: "notionPageUrl",
-        kind: "text",
-        nullable: true,
-        // Stored as the url of the project's `(notion, page)` EntityExternalId.
-        provenance: {
-          kind: "relation",
-          sources: [{ label: "Notion page identifier" }],
-        },
-        control: { kind: "text", renderer: "url" },
-        display: { columnGroup: "References", columnLabel: "Notion page" },
-        validation: {
-          read: notionPageUrl,
-          create: notionPageUrl.default(null),
-          update: notionPageUrl.optional(),
-        },
-      },
-      {
         audit: false,
         key: "blockedByIds",
         kind: "identifier",
@@ -1402,7 +1384,6 @@ Rules:
           "assigneeMode",
           "defaultTrade",
           "googleDriveFolderUrl",
-          "notionPageUrl",
           "blockedByIds",
           "notes",
         ],

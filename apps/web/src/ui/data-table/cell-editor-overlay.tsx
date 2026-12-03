@@ -21,7 +21,7 @@ export const CellEditorPendingContext = React.createContext<
 >(() => undefined);
 
 /**
- * Fixed-position style covering an anchor cell, Notion-style: slightly
+ * Fixed-position style covering an anchor cell: slightly
  * outset from the anchor rect, at least as wide, clamped to the viewport.
  * Recomputes on resize and (capture-phase) scroll — same approach as
  * Picker's dropdown positioning, minus the flip/height

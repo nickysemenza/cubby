@@ -493,7 +493,7 @@ export const { definition, readSchemas } = defineEntityModel(
           role: "metadata",
           label: "external ids",
           description:
-            "An identifier another system gives this record (an ASIN, a barcode, a settlement reference, a Notion page); says nothing about ownership or spend.",
+            "An identifier another system gives this record (an ASIN, a barcode, a settlement reference); says nothing about ownership or spend.",
         },
         order: 13,
         onDelete: {

@@ -440,10 +440,6 @@ export const EXTERNAL_ID_KINDS = {
   catalog_number: { entities: ["product"], primarySlot: true },
   manufacturer_part: { entities: ["product"], primarySlot: true },
   gtin_14: { entities: ["product"], primarySlot: true },
-  page: {
-    entities: ["expense", "task", "project", "recipe"],
-    primarySlot: true,
-  },
   folder: { entities: ["project"], primarySlot: true },
 } as const satisfies Record<
   string,
@@ -461,5 +457,4 @@ export const entityExternalIdKind = z.enum(
 );
 
 /** Sources that are not vendors but still name where an identifier came from. */
-export const NOTION_SOURCE = "notion";
 export const GOOGLE_DRIVE_SOURCE = "google-drive";

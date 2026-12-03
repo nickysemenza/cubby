@@ -1217,7 +1217,7 @@ const SOURCE_FACTORIES = {
     const identifier =
       entityKind === "product"
         ? { source: "amazon", kind: "asin" as const, isPrimary: true }
-        : { source: "notion", kind: "page" as const, isPrimary: true };
+        : { source: "google-drive", kind: "folder" as const, isPrimary: true };
     await ensureExternalSources(db, [identifier.source]);
     return insertAndReturn(db, entityExternalId, {
       entityId: targetId,

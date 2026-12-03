@@ -32,10 +32,7 @@ export const recipeChecks = defineStoredEntityChecks({
       observed((record) => record.hasIngredientLines),
     ),
     recipe_instructions: when(
-      (record) =>
-        record.cookbookId === null &&
-        record.sourceType !== "Book" &&
-        record.sourceType !== "Notion",
+      (record) => record.cookbookId === null && record.sourceType !== "Book",
       observed((record) => record.hasInstructions),
     ),
     recipe_source: when(

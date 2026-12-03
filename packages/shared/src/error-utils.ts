@@ -160,7 +160,7 @@ export const AppErrors = {
   LOCATION_IS_ROOT: "PRECONDITION_FAILED",
   PURCHASE_NOT_EMPTY: "PRECONDITION_FAILED",
   FINANCIAL_TRANSACTION_SOURCE_REF_CONFLICT: "CONFLICT",
-  // An identifier (ASIN, barcode, Notion page, ...) already belongs to another
+  // An identifier (ASIN, barcode, Drive folder, ...) already belongs to another
   // live record; the live `(source, kind, externalId)` unique allows one.
   EXTERNAL_ID_CONFLICT: "CONFLICT",
   // A write named a record merged into another; the message names the survivor.

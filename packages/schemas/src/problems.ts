@@ -554,7 +554,7 @@ export const rawProblemDetectors = {
   // auto-fix, because the fix is a pricing decision.
   understatedCostMeals: detector("fast", "defect", understatedCostMealSchema),
   // A recipe you can't cook from. Converges to zero once typed in, and the
-  // book/Notion sources that legitimately have none are excluded rather than
+  // book sources that legitimately have none are excluded rather than
   // tolerated, so a row here is always real work.
   unknownParkedItems: detector("fast", "defect", problemRowSchema),
   // Priced product, unpriceable unit. Converges to zero (add the conversion

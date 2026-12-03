@@ -56,7 +56,7 @@ export const externalSource = pgTable(
 
 /**
  * Every identifier an outside system gives an entity: a product's ASIN or
- * barcode, a settlement's order reference, a task's Notion page. Kinds and the
+ * barcode, a project's Google Drive folder. Kinds and the
  * entities they attach to are declared in `EXTERNAL_ID_KINDS`; the CHECKs are
  * rendered from it (`external-id-schema.ts`).
  *

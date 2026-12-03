@@ -16,7 +16,7 @@ import {
   type RecipeYield,
   type recipeIngredientInput,
 } from "@cubby/schemas/recipe";
-import { and, eq, inArray, isNull, ne, notInArray, or } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne, or } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import type { z } from "zod";
 
@@ -212,13 +212,12 @@ const tagsOrEmpty = (tags: string[] | null): string[] => tags ?? [];
  * A `cookbookId` edit re-derives the recipe's provenance the way the importer
  * writes it: a cookbook makes it a Book recipe (the Cookbook row names the
  * book, so the URL and label columns clear); clearing it falls back to a
- * Website recipe when a URL is on file, else Other. Notion recipes are keyed
- * by their page and never belong to a cookbook.
+ * Website recipe when a URL is on file, else Other.
  *
  * Both partial unique indexes are pre-checked so the collision reads as a
  * sentence naming the holder instead of a bare constraint name:
  * `Recipe_cookbookId_name_key` (one title per cookbook) and, once a recipe
- * leaves its cookbook, `Recipe_name_key` (Book and Notion recipes are exempt).
+ * leaves its cookbook, `Recipe_name_key` (Book recipes are exempt).
  */
 async function resolveCookbookRepoint(
   tx: DrizzleTransaction,
@@ -232,12 +231,6 @@ async function resolveCookbookRepoint(
       ? null
       : await resolveOrThrow(tx, "cookbook", updates.cookbookId);
   if (cookbookId === existingRecipe.cookbookId) return undefined;
-  if (existingRecipe.sourceType === "Notion") {
-    throw createAppError(
-      "CONSTRAINT_VIOLATION",
-      `Recipe ${existingRecipe.shortcode} is synced from Notion, so it cannot be moved into a cookbook.`,
-    );
-  }
   const name = updates.name || existingRecipe.name;
   if (cookbookId !== null) {
     const holder = await tx.query.recipe.findFirst({
@@ -283,10 +276,7 @@ async function resolveCookbookRepoint(
             eq(recipe.name, name),
             ne(recipe.id, recipeId),
             notDeleted(recipe),
-            or(
-              isNull(recipe.sourceType),
-              notInArray(recipe.sourceType, ["Book", "Notion"]),
-            ),
+            or(isNull(recipe.sourceType), ne(recipe.sourceType, "Book")),
           ),
         ),
     },
@@ -332,8 +322,8 @@ export async function updateRecipeBasicProperties(
   );
 
   // A url edit re-derives Website provenance; without one the existing
-  // sourceType is preserved (a manual edit must not clobber Book/Notion, whose
-  // book and page identity live outside `sourceUrl`).
+  // sourceType is preserved (a manual edit must not clobber Book, whose
+  // book identity lives outside `sourceUrl`).
   const sourceType = updates.meta?.url
     ? webProvenance(updates.meta.url).sourceType
     : existingRecipe.sourceType || "Other";
@@ -351,7 +341,7 @@ export async function updateRecipeBasicProperties(
 
   const updateData: {
     name?: string;
-    sourceType?: "Book" | "Website" | "Other" | "Notion";
+    sourceType?: "Book" | "Website" | "Other";
     sourceUrl?: string | null;
     sourceLabel?: string | null;
     cookbookId?: CookbookId | null;

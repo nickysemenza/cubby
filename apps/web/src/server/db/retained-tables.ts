@@ -476,7 +476,7 @@ export const entityLink = pgTable(
 
 /**
  * The registry of places an identifier can come from: a vendor's catalog
- * (`amazon`), a provider export (`monarch`), or a system (`notion`). Every
+ * (`amazon`), a provider export (`monarch`), or a system (`google-drive`). Every
  * `EntityExternalId.source`, statement import, statement row, and ledger claim
  * names one, so a slug is spelled once. `vendorId` names the Vendor the slug
  * is, when it is one.

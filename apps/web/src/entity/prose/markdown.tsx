@@ -79,9 +79,8 @@ const components = {
   ),
   a: (props: ElementProps<"a">) => {
     const { href, children } = props;
-    // A link whose visible text is just its own URL (the Notion import left
-    // these in project notes) renders as a wall of raw URL; show a short
-    // host+path label instead, keeping the full URL on hover.
+    // A link whose visible text is just its own URL renders as a wall of raw
+    // URL; show a short host+path label instead, keeping the full URL on hover.
     const text = z.string().safeParse(children);
     const parsed = text.success ? parseShortcode(text.data) : null;
     if (parsed && isBrowserRoutedEntity(parsed.type)) {

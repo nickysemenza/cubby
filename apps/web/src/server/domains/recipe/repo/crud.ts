@@ -439,7 +439,7 @@ export const recipeScaffold = listScaffold("recipe", recipe, {
         return value;
       };
       return [
-        // A page names no cookbook or Notion page; the record read does.
+        // A page names no cookbook; the record read does.
         bind(
           rawRecipeList.pick({ meta: true, source: true }),
           recipeProvenanceFields,
@@ -639,10 +639,6 @@ export const createRecipe = defineMutationWriter({
  * gets " (copy)" appended, so it can't collide with `Recipe_cookbookId_name_key`
  * (unique on `cookbookId, name`) or `Recipe_name_key`
  * (unique on `name` alone, for Website/Other).
- *
- * A stored Notion recipe's page id is an `EntityExternalId`, unique among live
- * rows with no name component, so reusing it on the duplicate would violate
- * that index. A Notion duplicate drops to a plain "Other" copy.
  */
 const duplicateProvenance = async (
   db: Database,
@@ -669,7 +665,6 @@ const duplicateProvenance = async (
       sourceType: "Website",
       sourceData: website.url,
     }))
-    .with({ type: "notion" }, () => otherProvenance)
     .with({ type: "other" }, () => otherProvenance)
     .with(P.nullish, () => otherProvenance)
     .exhaustive();

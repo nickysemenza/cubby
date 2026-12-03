@@ -42,7 +42,6 @@ import { relationalSql } from "~/server/db/helpers/relational-sql";
 import {
   cookbook,
   entityAttachment,
-  entityExternalId,
   image,
   inventoryEntry,
   product,
@@ -246,20 +245,10 @@ const locationIdentityProduct = {
 
 /**
  * What `dbRecipeToTopLevel` reads to decode a recipe's `source`: its
- * Cookbook's code and title, and its live Notion page identifier.
+ * Cookbook's code and title.
  */
 export const recipeSourceRelations = {
   cookbook: { columns: { shortcode: true, name: true } },
-  externalIds: {
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(eq(entityExternalId.kind, "page"), notDeleted(entityExternalId)),
-        ),
-    },
-    columns: { externalId: true },
-  },
 } as const;
 
 export const relations = {

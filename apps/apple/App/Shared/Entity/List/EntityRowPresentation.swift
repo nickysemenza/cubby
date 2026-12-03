@@ -17,7 +17,7 @@ enum RecipeSourcePresentation: Sendable, Hashable {
         case "book":
             guard let title = object["book"]?.stringValue, !title.isEmpty else { return nil }
             return .book(title: title, cookbookID: object["cookbookId"]?.stringValue)
-        case "website", "notion":
+        case "website":
             guard let rawURL = object["url"]?.stringValue, let url = URL(string: rawURL) else {
                 return nil
             }
