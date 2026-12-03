@@ -61,10 +61,13 @@ attempt's error. Recovery checks for a retained answer on an orphaned
 unknown or exhausted Ask. A busy response cache keeps a timed check because
 a failed cache read cannot prove absence. Without a retained Answer, recovery
 settles eligible orphans as kept without an answer under their Ask-kind policy.
-The hosted model turn may retry publication of its received response for up to
-20 seconds. A response that cannot publish stays on the sent Ask. The expiry
-owner publishes from the response cache or records an unknown outcome if
-there is no receipt. Only the receipt is replayed after an ambiguous send.
+A hosted model turn retries response publication at the household write gate
+for up to 20 seconds. A retained response awaiting publication has a timed wait
+on the existing backoff ladder and spends no send attempt. The expiry owner
+publishes the cache receipt even after the send lease lapses. Invalid receipts
+settle terminally. Without a recorded response, an ambiguous send remains
+fenced from automatic resends. Returned provider errors keep the host's funding
+and provider fallback handling.
 
 A cloud image Ask with an exhausted authorized retry and no live receipt
 claim closes its job as failed and retains the provider-outcome failure.

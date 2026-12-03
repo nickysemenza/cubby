@@ -179,18 +179,61 @@ function isWriteBudgetTimeout(error: UnparsedDatabaseError): boolean {
   );
 }
 
-const writeOutcome = new AsyncLocalStorage<{ committed: boolean }>();
+const writeOutcome = new AsyncLocalStorage<{
+  observed: boolean;
+  writePossible: boolean;
+}>();
 
-/** Nested operation boundaries share the request's commit history. */
-export function withDatabaseWriteOutcome<T>(run: () => Promise<T>): Promise<T> {
-  return writeOutcome.getStore()
-    ? run()
-    : writeOutcome.run({ committed: false }, run);
+/** One proof per independent operation, inherited by its nested handlers. */
+export function withDatabaseWriteOutcome<T>(
+  run: () => Promise<T>,
+  independent = false,
+): Promise<T> {
+  const parent = writeOutcome.getStore();
+  if (!independent && parent) return run();
+  const outcome = { observed: false, writePossible: false };
+  return writeOutcome.run(outcome, async () => {
+    try {
+      return await run();
+    } finally {
+      if (parent && outcome.writePossible) parent.writePossible = true;
+    }
+  });
 }
 
-export function noteDatabaseWriteCommitted(): void {
+/** The driver sees native transactions, autocommit and writable CTEs alike. */
+export function observeDatabaseWriteStatement(statement: string | undefined) {
   const outcome = writeOutcome.getStore();
-  if (outcome) outcome.committed = true;
+  if (!outcome || outcome.writePossible) return;
+  outcome.observed = true;
+  const text = statement
+    ?.replace(/\/\*[\s\S]*?\*\/|--[^\n]*|'(?:''|[^'])*'/gu, " ")
+    .replace(/\bFOR\s+(?:NO\s+KEY\s+)?UPDATE\b/giu, " ")
+    .trim();
+  // Transaction control and ordinary reads provide no durable effect.
+  // Unclassified SQL (including uninspectable calls) forfeits safe retry.
+  const readOrControl = text
+    ?.split(";")
+    .every(
+      (command) =>
+        !command.trim() ||
+        (/^\s*(?:select|with|show|values|table|begin|start transaction|commit|end|rollback|savepoint|release|set)\b/iu.test(
+          command,
+        ) &&
+          !/\b(?:insert|update|delete|merge|copy|create|alter|drop|truncate|call|do|into|nextval|setval|lo_[\w]+|dblink[\w]*|cubby_[\w]+|pg_logical_emit_message)\b/iu.test(
+            command,
+          )),
+    );
+  if (!readOrControl) outcome.writePossible = true;
+}
+
+export function canRetryGateRefusal(error: UnparsedDatabaseError): boolean {
+  const outcome = writeOutcome.getStore();
+  return (
+    !!outcome?.observed &&
+    !outcome.writePossible &&
+    isHouseholdGateRefusal(error)
+  );
 }
 
 function isGateRefusal(value: unknown): value is Error {
@@ -217,7 +260,7 @@ export function translateDatabaseWriteFailure(
       error,
     );
   const gateRefusal = isHouseholdGateRefusal(error);
-  if (gateRefusal && writeOutcome.getStore()?.committed === false)
+  if (canRetryGateRefusal(error))
     return createAppError(
       "DATABASE_WRITE_BUSY",
       "Cubby is applying other changes. Retry the unchanged operation with the same operation ID.",

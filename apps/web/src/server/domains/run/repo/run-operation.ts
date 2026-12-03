@@ -17,10 +17,9 @@ import { z } from "zod";
 
 import type { DrizzleClient, DrizzleTransaction } from "~/server/db";
 import type { Database } from "~/server/db/database";
-import { getDb, isTransaction } from "~/server/db/helpers/core";
+import { getDb } from "~/server/db/helpers/core";
 import { PiCohortEvidenceWait } from "~/server/db/pi-write-context";
 import { run, runOperation } from "~/server/db/schema";
-import { noteDatabaseWriteCommitted } from "~/server/errors/db-errors";
 
 type Client = DrizzleClient | DrizzleTransaction;
 
@@ -100,7 +99,7 @@ export async function insertOperation(
 ) {
   const list = Array.isArray(rows) ? rows : [rows];
   if (list.length === 0) return 0;
-  const inserted = await client.transaction(async (tx) => {
+  return client.transaction(async (tx) => {
     const scopes = await tx
       .select({ retiredAt: run.retiredAt })
       .from(run)
@@ -130,9 +129,6 @@ export async function insertOperation(
     ).returning({ id: runOperation.id });
     return inserted.length;
   });
-  // A receipt filed before an external write is itself a committed outcome.
-  if (inserted && !isTransaction(client)) noteDatabaseWriteCommitted();
-  return inserted;
 }
 
 type PurchaseImportDebugEvent = z.output<typeof purchaseImportDebugEvent>;
@@ -192,7 +188,6 @@ export async function reclaimOperation(
       ),
     )
     .returning({ id: runOperation.id });
-  if (claimed.length && !isTransaction(client)) noteDatabaseWriteCommitted();
   return claimed.length > 0;
 }
 

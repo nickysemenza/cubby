@@ -107,7 +107,12 @@ describe("purchase-agent transaction", () => {
       const publish = vi.fn(async () => true);
       try {
         await expect(
-          withDatabaseWriteOutcome(() => inTransaction(publish)),
+          withDatabaseWriteOutcome(async () => {
+            await withTransactionDatabase(ctx.db, async (tx) => {
+              await getDb(tx).execute(sql`SELECT 1`);
+            });
+            return inTransaction(publish);
+          }),
         ).rejects.toMatchObject({
           reason: "DATABASE_WRITE_BUSY",
         });
@@ -126,12 +131,21 @@ describe("purchase-agent transaction", () => {
           mcpTestPrincipal(requestContext()),
           (_principal, tx) => work(tx),
         );
+      const ingredient = await findOrCreateIngredient(
+        ctx.db,
+        "gate test ingredient",
+      );
       let lockState: string | undefined;
       await expect(
         withDatabaseWriteOutcome(async () => {
-          await scopedWrite((tx) =>
-            findOrCreateIngredient(tx, "committed gate test ingredient"),
-          );
+          await repositoryQueries(ctx.db).execute(sql`
+            WITH changed AS (
+              UPDATE "Ingredient" SET name = 'committed gate test ingredient'
+              WHERE id = ${ingredient.id}
+              RETURNING id
+            )
+            SELECT id FROM changed
+          `);
           await withTransactionDatabase(ctx.db, async (holder) => {
             await getDb(holder).execute(
               sql`SELECT pg_advisory_xact_lock(hashtextextended('cubby:household-write',0))`,

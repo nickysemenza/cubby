@@ -373,11 +373,12 @@ belongs in `detail`, never the headline. MCP error bodies retain cause messages
 and SQLSTATE but never stacks, schemas or ID lists. Repository and outward-facing
 content uses synthetic evidence under the root agent rules.
 
-Write gate admission that refused before the request committed returns
-`DATABASE_WRITE_BUSY`. A caller may retry the unchanged operation with its
-original operation ID. A database lock or connection failure that cannot prove
-the whole request made no changes returns `DATABASE_WRITE_OUTCOME_UNCERTAIN`.
-Read the operation receipt or current record before attempting it again.
+A household write gate refusal before the operation issues any write-capable
+statement returns `DATABASE_WRITE_BUSY`. A caller may retry the unchanged
+operation with its original operation ID. A later gate refusal, other lock
+timeout or uncertain database connection failure returns
+`DATABASE_WRITE_OUTCOME_UNCERTAIN`. Read the operation receipt or current record
+before attempting it again. Each independent batch item has its own outcome.
 
 ## MCP and observability traps
 
