@@ -1280,6 +1280,8 @@ window. When the allowance cannot cover a send, Cubby prices the unanswered
 questions in the selection. Each paid send reserves its verified maximum
 against the approval. A question exposed by an Answer uses any remaining
 approval, and the member sees the price of any additional spend.
+The household Automatic AI setting stops statement-history work. The pricing
+Run answers the selection's paid offer.
 Unsupported votes keep the transaction unbooked.
 
 A unique cross-source candidate at the same amount on the resolved account
