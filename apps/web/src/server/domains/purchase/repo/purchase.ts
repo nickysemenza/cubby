@@ -1031,14 +1031,7 @@ export const updatePurchase = defineMutationWriter({
             ? null
             : await resolveOrThrow(tx, "vendorAccount", data.vendorAccountId);
 
-      // This is the one writer that can move BOTH halves of the partial-unique
-      // `(vendorId, orderId)` key, so it is the one that can collide. Two charges
-      // legitimately share an order id across vendors — order ids are only unique
-      // per vendor (Tool Nirvana's "#11325") — so moving a charge to a vendor that
-      // already holds that order id raises 23505. Nothing maps that to an AppError,
-      // so it surfaced as an untyped 500 instead of the message
-      // `renameChargeOrderId` was built to give. Pre-checked with a SELECT for the
-      // same reason it is there: a failed statement poisons the transaction.
+      // A Vendor or printed ID edit can move the Purchase to an occupied order key.
       const nextVendorId = resolvedVendorId ?? before.vendorId;
       const nextOrderId =
         data.orderId === undefined
