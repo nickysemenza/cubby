@@ -34,7 +34,7 @@ const emailLinkDecisionProjection = (subjects?: LinkSubjects) => sql`(
   WITH latest AS MATERIALIZED (
     SELECT DISTINCT ON (d.subject, d.slot) d.*
     FROM "Decision" d
-    WHERE d.channel=${decisionChannel.enum.assignment}
+    WHERE d.channel=${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)}
       AND ${linkFields("d")} AND d.subject LIKE 'email:%'
       ${
         !subjects
@@ -43,12 +43,16 @@ const emailLinkDecisionProjection = (subjects?: LinkSubjects) => sql`(
             ? sql`AND d.subject=${subjects.emailSubject}`
             : "emailIds" in subjects
               ? sql`AND (
-          d.subject IN (SELECT 'email:'||scoped.id FROM unnest(${subjects.emailIds}) scoped(id))
-          OR d.value->>'originalId' IN (SELECT "orderMailId"::text FROM "Email" WHERE id IN (SELECT id FROM unnest(${subjects.emailIds}) ids(id)))
+          d.subject = ANY(ARRAY(SELECT 'email:'||scoped.id FROM unnest(${subjects.emailIds}) scoped(id)))
+          -- includes-deleted: a carried decision may still name its former original.
+          OR d.value->>'originalId' = ANY(ARRAY(
+            SELECT scoped_source."orderMailId"::text FROM "Email" scoped_source
+            WHERE scoped_source.id IN (SELECT unnest(${subjects.emailIds}))
+          ))
         )`
               : "orderMailId" in subjects
                 ? sql`AND (d.value->>'originalId'=${subjects.orderMailId}::text
-          OR d.subject IN (SELECT 'email:'||id FROM "Email" WHERE "orderMailId"=${subjects.orderMailId}))`
+          OR d.subject = ANY(ARRAY(SELECT 'email:'||id FROM "Email" WHERE "orderMailId"=${subjects.orderMailId})))`
                 : sql`AND (CASE WHEN ${linkFields("d")} THEN ${decisionPurchaseId("d")} END) IN (
           SELECT id FROM (${subjects.purchaseIds}) requested
           UNION ALL

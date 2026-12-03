@@ -211,6 +211,9 @@ it("returns PostgreSQL's statement timeout to an interactive caller and keeps ba
   expect(mcp).toMatchObject({
     ok: false,
     error: {
+      code: "SERVICE_UNAVAILABLE",
+      reason: "DATABASE_STATEMENT_TIMEOUT",
+      message: "SQLSTATE 57014: canceling statement due to statement timeout",
       diagnostics: {
         causes: expect.arrayContaining([
           expect.objectContaining({

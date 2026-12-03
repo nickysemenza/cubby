@@ -3,7 +3,7 @@ import {
   type MailImportSettings,
   type SetMailImportInput,
 } from "@cubby/schemas/mail-import-settings";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
 import {
@@ -26,7 +26,7 @@ export async function readMailImportSettings(
   const [row] = await (lock ? query.for("update") : query);
   return row
     ? mailImportSettings.parse(row.metadata)
-    : { enabledMailboxes: [], controlledPauses: [] };
+    : mailImportSettings.parse({ enabledMailboxes: [] });
 }
 
 export const mailImportEnabled = async (
@@ -58,6 +58,7 @@ export async function setMailImport(
       (id) => id !== input.mailboxId,
     );
     const next = {
+      ...current,
       enabledMailboxes: input.enabled
         ? [...others, input.mailboxId].sort()
         : others,
@@ -91,6 +92,33 @@ export async function setMailImport(
       .set({ metadata: next, updatedAt: new Date() })
       .where(eq(appSettings.id, SETTINGS_ID));
     return next;
+  });
+}
+
+/** Single settings row for admission and live work reads. Missing settings mean off. */
+export const historicalMailImportEnabledSql = () => sql<boolean>`EXISTS (
+  SELECT 1 FROM ${appSettings} WHERE ${appSettings.id} = ${SETTINGS_ID}
+  AND ${appSettings.metadata}->>'historyEnabledAt' IS NOT NULL
+)`;
+
+export async function setHistoricalMailImport(db: Database, enabled: boolean) {
+  return withTransactionDatabase(db, async (tx) => {
+    await getDb(tx)
+      .insert(appSettings)
+      .values({ id: SETTINGS_ID, metadata: { enabledMailboxes: [] } })
+      .onConflictDoNothing();
+    const settings = await readMailImportSettings(tx, true);
+    const historyEnabledAt = enabled
+      ? (settings.historyEnabledAt ?? new Date().toISOString())
+      : null;
+    if (historyEnabledAt !== settings.historyEnabledAt)
+      await getDb(tx)
+        .update(appSettings)
+        .set({
+          metadata: { ...settings, historyEnabledAt },
+          updatedAt: new Date(),
+        })
+        .where(eq(appSettings.id, SETTINGS_ID));
   });
 }
 

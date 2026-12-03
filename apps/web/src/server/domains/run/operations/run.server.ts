@@ -36,6 +36,7 @@ import {
   readMailImportSettings,
   resumeControlledMailImport,
   setMailImport,
+  setHistoricalMailImport,
 } from "~/server/domains/purchase-import/repo/mail-import-settings";
 import { readPurchaseAgentConversation } from "~/server/domains/purchase-import/service/agent-proxy";
 import { sweepImportedProductCategories } from "~/server/domains/purchase-import/service/import-category-sweep";
@@ -178,6 +179,7 @@ async function mailImportStatusFor(
       member.ledgerPartyId === party.id,
   );
   return {
+    historicalEnabled: settings.historyEnabledAt !== null,
     mailboxes: await withMailSearchProgress(
       context.db,
       party.id,
@@ -339,6 +341,7 @@ export const runHandlers = implementOperationDomain(runContract, {
   mailMatchPreview: async (context, input) =>
     previewControlledMailMatches(context.db, context.actorContext, input),
   controlledMailImport: async (context, input) => {
+    requireMemberControl(context.actorContext);
     await memberParty(context);
     return startControlledMailImport(context.db, context.actorContext, input);
   },
@@ -347,6 +350,18 @@ export const runHandlers = implementOperationDomain(runContract, {
   mailImport: async (context) => mailImportStatusFor(context),
   setMailImport: async (context, input) =>
     changeMailImport(context, { kind: "switch", ...input }),
+  setMailHistory: async (context, { enabled }) => {
+    requireMemberControl(context.actorContext);
+    await memberParty(context);
+    await withTransactionDatabase(context.db, async (tx) => {
+      await setHistoricalMailImport(tx, enabled);
+      const { startPass } = await import("~/server/kernel/api");
+      const { mailboxDiscoveryPass } =
+        await import("~/server/workflows/purchase-discovery-pass");
+      await startPass(tx, mailboxDiscoveryPass, { memberRequested: true });
+    });
+    return mailImportStatusFor(context);
+  },
   discoverMail: async (context, input) => {
     requireMemberControl(context.actorContext);
     const party = await memberParty(context);

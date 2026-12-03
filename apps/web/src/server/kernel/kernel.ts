@@ -89,6 +89,7 @@ export type Kernel = {
       runId?: string;
       sweep?: boolean;
       followUp?: boolean;
+      revive?: ActorContext;
     },
   ): Promise<Outcome[]>;
   machinery(

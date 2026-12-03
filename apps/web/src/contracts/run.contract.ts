@@ -21,6 +21,7 @@ import {
   expectedPaidOffer,
   paidOverBudgetUsd,
   setMailImportInput,
+  historicalMailImportInput,
 } from "@cubby/schemas/mail-import-settings";
 import {
   mailboxDiscoveryStartOutput,
@@ -332,13 +333,13 @@ export const runContract = defineContract(
     }),
     mailMatchPreview: query({
       description:
-        "Preview matching Gmail message counts for one Vendor and the connected member mailbox, using the same inclusive date bounds and verified sender/domain search as controlled import. Larger results are estimates; no messages are ingested and automation is unchanged.",
+        "Preview matching Gmail message counts for one Vendor or owned VendorAccount and the connected member mailbox, using the same inclusive date bounds and verified sender/domain search as controlled import. Larger results are estimates; no messages are ingested and automation is unchanged.",
       input: controlledMailImportInput,
       output: mailMatchPreview,
     }),
     controlledMailImport: mutation({
       description:
-        "Import one Vendor's mail from a connected member mailbox, optionally within inclusive received-date bounds (omitted means all history). Pauses other automatic imports for that mailbox until explicitly resumed; active work finishes before this scope starts. Allows paid AI within the existing household budget, never an over-budget grant. Sender/domain search is candidate retrieval; normal attribution and purchase-evidence rules still apply.",
+        "Import mail scoped to one Vendor or your VendorAccount from a connected member mailbox, optionally within inclusive received-date bounds (omitted means all history). Pauses other automatic imports for that mailbox until explicitly resumed; active work finishes before this scope starts. Allows paid AI within the existing household budget, never an over-budget grant. Sender/domain search is candidate retrieval; normal attribution and purchase-evidence rules still apply.",
       input: controlledMailImportInput,
       output: controlledMailImportOutput,
       invalidates: ["runOnly"],
@@ -364,6 +365,13 @@ export const runContract = defineContract(
       input: setMailImportInput,
       output: mailImportStatus,
       invalidates: ["runOnly"],
+    }),
+    setMailHistory: mutation({
+      description:
+        "Enable or park household mailbox-history acquisition and automatic targeted mail searches. Member control only. New mail and explicitly scoped imports follow their existing rules.",
+      input: historicalMailImportInput,
+      output: mailImportStatus,
+      invalidates: ["runOnly", "email"],
     }),
     sweep: mutation({
       description:
@@ -392,7 +400,7 @@ export const runContract = defineContract(
     }),
     crawlMailHistory: mutation({
       description:
-        "Start or continue the full Gmail history crawl of your connected mailbox, excluding Spam and Trash. An active crawl and a completed cursor are reused. This operation grants no paid-classifier authority. Use only on the member's instruction.",
+        "With Historical mailbox import on, start or continue the full Gmail history crawl of your connected mailbox, excluding Spam and Trash. An active crawl and a completed cursor are reused. This operation grants no paid-classifier authority. Use only on the member's instruction.",
       input: setMailImportInput.pick({ mailboxId: true }),
       output: mailboxDiscoveryStartOutput,
       invalidates: ["runOnly"],

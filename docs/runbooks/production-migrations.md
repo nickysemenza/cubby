@@ -11,7 +11,7 @@ requirements.
 Do not run production migrations by hand while a Deploy run is queued or
 running; Actions serialization does not cover operator shells.
 
-## Non-graceful cutover (default)
+## Non-graceful deployment (default)
 
 Ship one preserving migration with the matching Worker and clients in one PR.
 Merging applies the migration and deploys the code. Downtime is acceptable: old
@@ -36,7 +36,7 @@ Preservation is still required:
 
 Derived data needs no migration-time backfill; its owner is
 [Background derived data](../entities.md#background-derived-data). Temporary
-stale badges do not justify a staged cutover.
+stale badges do not justify a staged deployment.
 
 ## Staged destructive migration (rare)
 
@@ -144,7 +144,7 @@ name. Keeping a numeric predecessor column name can silently accept an old
 Worker's whole-dollar value as cents. Old writers must fail at the database
 boundary; downtime does not authorize wrong-unit writes. Keep client
 dollar-number fields at the checked output boundary, compare every converted row
-by ID, and verify a predecessor write refuses after the cutover.
+by ID, and verify a predecessor write refuses after deployment.
 
 ## Archive schema
 
@@ -159,7 +159,7 @@ A table or column whose hand trace shows no member facts, money, evidence,
 decisions or unfinished paid or member-requested work may be dropped without an
 archive or snapshot, in the same change that removes its last reader and writer
 ([ADR 0025](../adr/0025-radical-simplification-of-background-work.md) decision
-10). Old requests may fail during the cutover. An authoritative table replaced by
+10). Old requests may fail during deployment. An authoritative table replaced by
 a reshape carries its data through the migration and keeps its preimage in the
 [archive schema](#archive-schema).
 
@@ -169,7 +169,7 @@ For Neon snapshot read-back through MCP, pass `finalize: false` explicitly to
 `restore_snapshot`, omit `target_branch_id`, and use a separate endpoint on the
 returned branch. `finalize: true` can replace the source branch's production
 endpoint and default designation even when the restore creates a new branch; it
-is a production cutover, not an isolated copy. Before querying, verify both
+changes production routing. Before querying, verify both
 branch IDs and endpoint assignments: the production hostname and default branch
 must still point to the original production branch. Retain any unexpected branch
 writes for reconciliation before removing an investigation branch.

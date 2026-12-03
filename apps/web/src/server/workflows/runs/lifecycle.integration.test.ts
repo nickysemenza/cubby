@@ -26,6 +26,7 @@ import {
   mailAdmissionReleasePass,
   releaseMailDiscoveryAdmission,
 } from "~/server/domains/purchase-import/repo/gmail/mail-admission-release";
+import { setHistoricalMailImport } from "~/server/domains/purchase-import/repo/mail-import-settings";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { pauseForFunding } from "~/server/domains/run/repo/execution-context";
 import { readRunPass } from "~/server/domains/run/repo/run-execution";
@@ -137,6 +138,7 @@ describe("Run Pass admission", () => {
   });
 
   it("admits new mail, then broad coverage, then an older automatic search", async () => {
+    await setHistoricalMailImport(ctx.db, true);
     const party = await insertFieldsFixture(ctx.db, "ledgerParty", {
       name: "Synthetic mailbox member",
       kind: "member",
@@ -225,6 +227,7 @@ describe("Run Pass admission", () => {
   });
 
   it("backs off denied Mail admission without losing its cursor, priority or vacancy wake", async () => {
+    await setHistoricalMailImport(ctx.db, true);
     await insertFieldsFixture(ctx.db, "ledgerParty", {
       name: "Synthetic admission member",
       kind: "member",

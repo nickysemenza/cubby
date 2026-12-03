@@ -28,6 +28,12 @@ Database connection loss, including an unusable client after a drop, backs off
 without spending a failure attempt. Shared connection, capacity and control
 failures retain their batch; target or unclassified faults may split a batch
 to isolate the affected record.
+Exhausted scopes keep their inputs and get one automatic retry per hour
+through the normal work wake. Work health counts them as stuck after a
+failed revival, and Background Work shows the next retry. Redirtying a scope
+does not restart an exhausted attempt ladder. A member edit, answer or
+member-started Reconciliation Sweep can bring a scope forward while keeping
+its attempt count. Automated Sweeps advance past scopes still cooling down.
 A sent Ask whose producer call failed is `unknown` unless the call proves it sent
 nothing: an admission hook refused it before the request, or the provider
 answered with a classified funding or configuration stop. That Ask returns to
@@ -187,9 +193,17 @@ Terminal recovery runs independently of model admission at the later of claim
 expiry and the late-answer backoff deadline, or immediately when neither applies.
 A discovery pause frees its mailbox slot and announces the vacancy after commit. A parked automatic discovery page keeps ownership of its query cursor or the mailbox history cursor. Other automatic discovery scopes can use the vacancy. The woken discovery Pass goes through mailbox admission before it resumes. Abandoning mailbox triage leaves an uncertain verdict for relevance or the member to decide. Abandoning relevance preserves the uncertain verdict. Both allow the page to advance coverage.
 
-A mailbox-discovery Run that finds no free slot pauses as `mail_discovery_queued` and retains its frozen page, generation and position in the tiered admission order. Its stored denial distinguishes capacity, a busy search cursor and a cursor parked on an unknown outcome. A vacancy releases the next Run. A capacity denial retries with jitter after five minutes; repeated unchanged denials back off to 15, 30 and then 60 minutes. A changed denial, successful admission, explicit member launch or new member promotion resets recovery. A waiter blocked by a running broad crawl parks until the crawl releases the mailbox. Its next wake is the vacancy itself, followed by daytime admission for an unadmitted routine waiter during quiet hours. An already-filed classification Ask reads retained Email evidence by checksum. Its owning Run supplies funding and cancellation authority and must be running or waiting for mailbox admission. Other paused owners leave the Ask waiting for the Run to resume. An admission-queued Ask uses included credit or the existing automatic funding limit, with a funding wait on the Ask until the window renews. An absent original waits on Email retention. A changed checksum settles the Ask as changed evidence. Broad acquisition creates no classification Asks. A routine discovery page that times out on a database lock or loses its database connection queues its Run again and frees the mailbox slot under the admission lock. A database connection retry waits on its checkpoint deadline even if a vacancy wakes the Pass. It backs off with jitter, starting at 30 seconds and doubling after each failure. Six failures at the same checkpoint fail the Run with a reason and leave its page available to retry. Advancing the checkpoint or explicitly relaunching the Run clears the retry count. A member-requested Run retries in place except for a broad crawl's database connection retry. A broad crawl retains its Pass promotion and stays in the broad tier. It frees its mailbox slot during its bounded retry. A fresh member promotion clears the cooldown.
+A mailbox-discovery Run that finds no free slot pauses as `mail_discovery_queued` and retains its frozen page, generation and position in the tiered admission order. Its stored denial distinguishes capacity, a busy search cursor and a cursor parked on an unknown outcome. A vacancy releases the next Run. A capacity denial retries with jitter after five minutes; repeated unchanged denials back off to 15, 30 and then 60 minutes. A changed denial, successful admission, explicit member launch or new member promotion resets recovery. A waiter blocked by a running broad crawl parks until the crawl releases the mailbox. Its next wake is the vacancy itself, followed by daytime admission for an unadmitted routine waiter during quiet hours. An already-filed classification Ask reads retained Email evidence by checksum. Its owning Run supplies funding and cancellation authority and must be running, waiting for mailbox admission, or parked by Historical mailbox import. Other paused owners leave the Ask waiting for the Run to resume. An admission-queued or history-parked Ask uses included credit or the existing automatic funding limit, with a funding wait on the Ask until the window renews. An absent original waits on Email retention. A changed checksum settles the Ask as changed evidence. Broad acquisition creates no classification Asks. A routine discovery page that times out on a database lock or loses its database connection queues its Run again and frees the mailbox slot under the admission lock. A database connection retry waits on its checkpoint deadline even if a vacancy wakes the Pass. It backs off with jitter, starting at 30 seconds and doubling after each failure. Six failures at the same checkpoint fail the Run with a reason and leave its page available to retry. Advancing the checkpoint or explicitly relaunching the Run clears the retry count. A member-requested Run retries in place except for a broad crawl's database connection retry. A broad crawl retains its Pass promotion and stays in the broad tier. It frees its mailbox slot during its bounded retry. A fresh member promotion clears the cooldown.
 
 Mailbox admission and vacancy release use the same order. New mail, controlled, recovery, and member-requested work share the first tier. Broad crawls follow, then automatic targeted searches. Within each tier, request time and Run ID break ties. An eligible waiter can take the slot of a routine owner whose next eligible page is more than three minutes away, including quiet hours and a delayed classification Ask. The first eligible waiter in admission order can take that slot once the owner’s Pass is unclaimed. An older eligible waiter turned away by a busy search cursor keeps its place ahead of later waiters. The yielded owner keeps its checkpoint, queue position, and next wake and spends no attempt. A shared Gmail rate limit or a waiter for the same frozen search cursor leaves the owner in place. Ordinary page-boundary yields remain eligible for a vacancy wake. A broad Run suspends new automatic targeted starts while the crawl is incomplete if its Pass is live or the Run is paused for funding or offline. Paginated new-mail catch-up continues between discovery Runs. Broad acquisition applies deterministic relevance rules only to newly fetched mail and records known and newly selected counts on committed pages.
+
+Historical mailbox import is off by default. It gates broad and automatic
+targeted acquisition. Off parks a running page at a batch boundary and releases
+its slot while keeping the frozen page and mailbox cursor. Parked history is
+visible in Runs and excluded from Background Work. A member enabling the
+setting resumes saved coverage. A subsequent member cancellation still stops
+its crawl. New mail and member-selected Vendor and Vendor Account imports have
+their own eligibility.
 
 Vacancies wake eligible live waiters immediately in queue order and bump their wake versions, so a page still parking cannot overwrite the wake. A yield or authorization pause announces under the mailbox admission lock in the transaction that frees the slot. Completion, cancellation and exhausted-Run reconciliation hold the household gate first, so they record an immediate admission-release Pass in their transaction and use an after-commit fast announcement. A funding pause records that release before committing, independently of its frozen execution deadline. The release Pass belongs to the notification rather than the source Run, so funding, stopping and retirement cannot cancel or delay it. A failed fast announcement is reported while the committed release retries through the kernel; a crash after commit also leaves it durable. The release finishes after announcing and has no idle recheck. Waiters check and park under the same admission lock. Their bounded deadline also covers an unannounced queued-owner Pass ending or a failed delivery beyond the release's attempt budget. No recovery spends an attempt on the waiting Run, changes its funding or replays an unknown paid request.
 
@@ -205,26 +219,29 @@ The Durable Object keeps its transcript and lifecycle alarms.
 
 ## Image processing
 
-The verified upload transaction files a current identification, description
-and cutout Ask. The kernel claims immediate image work using eight shared
-identification and description slots and four cutout slots. A source-bound
+The verified upload transaction files a current identification and description
+Ask and records the pending cutout job. The kernel claims cloud image work
+using eight shared identification and description slots. A source-bound
 receipt outlives its claim, and search reads the current accepted evidence.
 The identification Ask owns the retry budget for its model calls. Retention
 refiles current, unsent image Asks quarantined as unregistered, with a new input
 hash and a fresh attempt budget. Cancelled Asks, uncertain sends and terminal
 job diagnostics are retained.
 
-Cutouts can be claimed by a capable companion immediately. A cutout still
-unclaimed after 24 hours ends with `device_unavailable`. A capable device
-hello reopens those jobs.
+A capable companion's pull files and claims device Asks together for its
+available slots, up to four concurrent cutouts. Active Runs lead, then pulls
+take the oldest eligible jobs, preferring a different device for retries.
+Companions pull again as slots free up. A released assignment leaves Background
+Work when its Ask closes. An assignment recovering an expired lease can stay in
+Background Work until settlement or another pull. Between assignments, the
+Evidence waits section counts images waiting for an Apple device.
 
 The image-processing doorbell keeps companions idle without PostgreSQL. A
 pull that claims nothing marks its device's kinds drained for 10 minutes, unless a ring
 arrived since the pull began. A pull answers from the doorbell without
 PostgreSQL while every kind its device can claim is drained and its Device row
 synced the same hello within an hour. A paused or non-participating device
-also answers that way. Every ring and every `device_unavailable` cutout reopen
-the affected kinds. Every Device edit or deletion forgets the synced rows. A
+also answers that way. Every ring reopens the affected kinds. Every Device edit or deletion forgets the synced rows. A
 new subscriber is greeted `ready` when every kind is drained, otherwise with a
 ring. A verified retained JPEG permits cloud analysis
 of an AVIF image. Without one the affected cloud steps end with
@@ -295,7 +312,7 @@ counts refusals by class and lane and shows measured wait and elapsed time.
 `machinery.backgroundWork` supplies the Background Work page and the read-only
 MCP action with counts of active, eligible and waiting work, and keyset pages within one group. A group page that times out identifies the group and omits its count.
 The overview groups the full visible backlog by work, state and reason, with
-counts and example targets. Work health lists exhausted scopes with their kind and failure class. Provider backoff, dependencies
+counts and example targets. Work health lists scopes whose revival failed with their kind and failure class. Provider backoff, dependencies
 and the end of quiet hours have distinct explanations. Ownership filters apply
 before counting, selecting examples and paging. A member can run a specific
 deferred item now when the server confirms authority and eligibility.

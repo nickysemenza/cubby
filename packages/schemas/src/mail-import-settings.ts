@@ -7,6 +7,7 @@ const mailboxId = z.string().min(1);
 /** Stored switch: automatic Mail import runs only for listed mailboxes. */
 export const mailImportSettings = z.strictObject({
   enabledMailboxes: z.array(mailboxId),
+  historyEnabledAt: z.iso.datetime().nullable().default(null),
   /** A member-selected import parks queued automatic work until explicit resume. */
   controlledPauses: z
     .array(z.strictObject({ mailboxId, enabledBefore: z.boolean() }))
@@ -136,7 +137,12 @@ export const aiFundingStatus = aiBudgetStatus.extend({
 });
 export type AiFundingStatus = z.infer<typeof aiFundingStatus>;
 
+export const historicalMailImportInput = z.strictObject({
+  enabled: z.boolean(),
+});
+
 export const mailImportStatus = z.strictObject({
+  historicalEnabled: z.boolean(),
   mailboxes: z.array(
     z.strictObject({
       mailboxId,

@@ -189,7 +189,7 @@ predictions and labels, with uncertain, unavailable, ungraded, historical
 metadata, missing Email and ownership-change counts and denominator warnings.
 Real message content and review records never enter the public repository.
 
-Previously discarded unrelated messages may lack headers. Repair those headers
+Discarded unrelated messages may lack headers. Repair those headers
 from Gmail during classification-only backfill; preserve explicit unknowns and
 a retrieval diagnostic if the original is unavailable. Never invent metadata.
 

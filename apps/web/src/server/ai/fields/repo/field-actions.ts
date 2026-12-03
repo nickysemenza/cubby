@@ -71,7 +71,7 @@ export async function applyFieldAuthorityAction(
     await decide(db, actor, [
       { channel: "assignment", kind: "release", subject, field: input.field },
     ]);
-    await reconcileNow(db, [scope], { waitMs: 2_000 });
+    await reconcileNow(db, [scope], { waitMs: 2_000, revive: actor });
     return { holder: empty ? "open" : "cubby" };
   }
   if (held.has(input.field)) throw new Error("This value was not set by Cubby");
@@ -100,6 +100,6 @@ export async function applyFieldAuthorityAction(
       value: value as string,
     },
   ]);
-  await reconcileNow(db, [scope], { waitMs: 2_000 });
+  await reconcileNow(db, [scope], { waitMs: 2_000, revive: actor });
   return { holder: "open" };
 }

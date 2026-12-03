@@ -309,13 +309,13 @@ export const selectPublishedQualityWork = (
   source: Pick<WorkSource, "id" | "family" | "executor">,
   table: PgTable,
   columns: Omit<WorkCandidateColumns, "reason" | "reasonKeys">,
-  reason?: string,
+  options: { reason?: string; eligible?: SQL } = {},
 ): WorkCandidates => {
   const name = sql.identifier(getTableName(table));
   const checks = workQueueGapChecks(gapView(entity));
   const projection = selectWorkCandidates(db, source, {
     ...columns,
-    reason: reason ?? sql`published.reason`,
+    reason: options.reason ?? sql`published.reason`,
     reasonKeys: sql`published.keys`,
     executor:
       columns.executor ??
@@ -338,6 +338,7 @@ export const selectPublishedQualityWork = (
     ) published`)
     .where(sql`state."scopeKind" = 'quality' AND state.rules = 'derived-work'
       AND starts_with(state."scopeKey", ${entity + ":"})
+      AND (${options.eligible ?? sql`true`})
       AND published.keys IS NOT NULL
       AND ${openScopeWorkWhere(sql`state.gaps`, sql`state."mergedIntoKey"`)}`);
   const missingInputs = selectWorkCandidates(db, source, {
@@ -350,6 +351,7 @@ export const selectPublishedQualityWork = (
     .where(
       and(
         notDeleted(getTableName(table)),
+        options.eligible,
         sql`NOT EXISTS (SELECT 1 FROM "QualitySnapshot" q WHERE q."entityId" = ${name}.id AND q.kind = ${entity})`,
       ),
     );

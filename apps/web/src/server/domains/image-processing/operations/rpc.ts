@@ -20,7 +20,6 @@ export interface ImageProcessingCompanionRpc {
    */
   ring(kind?: CompanionWorkKind): Promise<number>;
   /** `ring` without ringing: the next pull for `kind` reads PostgreSQL. */
-  markWorkAvailable(kind?: CompanionWorkKind): Promise<void>;
   checkIdlePull(input: {
     installationId: string;
     fingerprint: string;

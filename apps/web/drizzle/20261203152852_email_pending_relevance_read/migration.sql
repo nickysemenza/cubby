@@ -1,0 +1,2 @@
+CREATE INDEX "Email_pending_relevance_shortcode_idx" ON "Email" ("shortcode") WHERE "deletedAt" IS NULL AND ("classification" IS NULL OR "classification" = 'uncertain');--> statement-breakpoint
+CREATE INDEX "Decision_email_link_original_idx" ON "Decision" (("value"->>'originalId')) WHERE "channel" = 'assignment' AND "subject" LIKE 'email:%' AND "field" LIKE 'link:%';

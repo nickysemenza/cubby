@@ -35,21 +35,36 @@ slip through appear in the duplicate-Vendor review.
 
 Mail import is one switch per connected mailbox (Settings → Mail import, or
 `run.set_mail_import` over MCP). While it is on, the daily discovery pass needs
-no further approval. It classifies new mail from every sender, so an unfamiliar
-vendor can be discovered, and searches history for each Vendor's verified
-receipt senders and website domain and for the merchants on unallocated
-transactions. Start or continue the full history crawl for a connected mailbox
-with MCP `run.crawl_mail_history` or CLI `cubby call run.crawlMailHistory`,
-passing `mailboxId`. The Pi and a Member session use the same owned-mailbox
-operation. Every search excludes Spam and Trash.
+no further approval. It classifies new mail from every sender so an unfamiliar
+Vendor can be discovered. **Historical mailbox import** is a separate household
+setting, off by default. It enables the broad crawl and automatic historical
+Vendor, sender and unallocated-charge searches. Turn it off to park that work at
+its checkpoint and free its mailbox slots. Turning it on instructs Cubby to
+resume or recreate the crawl from saved coverage, including after an earlier
+member cancellation. Cancelling a crawl while the switch is on stops that Run
+until the next off-to-on transition. Set it with MCP `run.set_mail_history` or CLI
+`cubby call run.setMailHistory`. With it on, an owned mailbox crawl can
+also be started with `run.crawl_mail_history` or `cubby call run.crawlMailHistory`
+and a `mailboxId`. Every search excludes Spam and Trash.
 
-The broad crawl records new Email identities for classification and skips
-known identities. Targeted searches classify and import through Mail import.
+Use **Import mail history** on a Vendor or owned Vendor Account for an explicit
+scoped import, including when the household switch is off. MCP
+`run.controlled_mail_import` accepts the mailbox and `vendorId` or
+`vendorAccountId`. It uses matching retained evidence before looking for missing
+originals. Broad-acquired undecided Email appears as **History saved for scoped
+import** while off. A scoped import or matching new-mail thread can reopen it
+without a standing assignment or a change to existing verdicts.
+
 See [crawl scheduling](../jobs.md#wakes-and-progress). A Member session lists the
 work with `purchase_import_read.mail_classification_queue`, claims Email codes
 with `run.member_session_start`, reads the original with
 `purchase_import_read.mail_read`, then uses `purchase_import.classify_mail`
 at that original's checksum. See [classification and import holds](../adr/0011-email-as-a-first-class-entity.md).
+Follow the queue's `nextCursor` even if a page has no claimable Emails.
+For an Email roster read independent of claim eligibility,
+use `entity.list` with `filters.pendingRelevance: true`. It reads in shortcode
+order without counting. Keep `pagination.pageIndex` at 0 and set
+`filters.relevanceAfter` to the last Email's code for each next page.
 If the session cannot classify the evidence, release its claim and send the
 remaining selection together to `purchase_import.email_reclassify` with
 `fallback: true`. See the [shared paid allowance](../import-evidence-convergence.md#acceptance-and-corrections).

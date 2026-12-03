@@ -1,4 +1,9 @@
 import type { ActorContext } from "@cubby/schemas/context";
+import { ImageStatus } from "@cubby/schemas/image";
+import {
+  imageProcessingJobKind,
+  imageProcessingJobState,
+} from "@cubby/schemas/image-processing";
 import {
   backgroundWork,
   PREPARED_IMPORT_SCOPE,
@@ -8,7 +13,7 @@ import {
   STALE_STATEMENT_OBSERVATION,
   type BackgroundWork,
 } from "@cubby/schemas/kernel/background-work";
-import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
+import { askState, kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import {
   MAIL_DISCOVERY_ADMISSION_WAIT,
   mailboxDiscoveryProgress,
@@ -22,7 +27,9 @@ import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { openScopeWorkWhere } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION } from "~/server/domains/image-processing/repo/processor-policy";
 import { loadRunController } from "~/server/domains/run/repo/control-scope";
+import { parkedMailDiscoveryPredicate } from "~/server/domains/run/repo/work-attention";
 import { workRunVisibleTo } from "~/server/domains/run/repo/work-owners";
 import { CLASSIFY_HISTORY } from "~/server/domains/transaction-import/repo/statement-history";
 import {
@@ -173,8 +180,8 @@ export async function readBackgroundWork(
   const researchKey = sql`s."scopeKey" || ':' || md5(s.reason)`;
   const recovering = sql`"waitCause" IN ('late_answer_check', 'late_answer_cache')`;
   const waitingOnRun = sql`"waitCause" = 'run_paused'`;
-  const retriesPass = sql`"waitCause" IN ('pass_retry', ${"attempt_limit_retrying"})`;
-  const passesAttemptGate = sql`(attempts<maximum OR ${retriesPass})`;
+  const autoRetry = sql`"waitCause" IN ('pass_retry', ${"attempt_limit_retrying"})`;
+  const passesAttemptGate = sql`(attempts<maximum OR kind = ${"scope"} OR ${autoRetry})`;
   const visibleEligibility = sql`(${recovering} OR ${waitingOnRun}
     OR ((runnable OR "waitCause"='hosted_run_pass') AND NOT uncertain AND ${passesAttemptGate}))`;
   const groupId = sql`md5(jsonb_build_array(kind, name, label, routine, state, reason)::text)`;
@@ -182,11 +189,12 @@ export async function readBackgroundWork(
     items: unknown;
     groups: unknown;
     count: number;
+    imagesWaitingForDevice: number | null;
     nextAt: string | null;
     nextRoutineAt: string | null;
   }>(sql`
     WITH consumers AS (SELECT * FROM jsonb_to_recordset(${JSON.stringify(consumerScopes)}::jsonb) c(kind text, entity text)),
-    kernel_work AS NOT MATERIALIZED (${kernelWorkRows(runnerFeatures, recovery, kernel.registry.passes.values(), itemId)}),
+    kernel_work AS NOT MATERIALIZED (${kernelWorkRows(runnerFeatures, recovery, kernel.registry.passes.values(), kernel.registry.reconcilers.keys(), itemId)}),
     ask_rows AS NOT MATERIALIZED (
       SELECT a.*, a.name AS feature, a.key AS "inputHash", a."lastError" IS NOT NULL AS retrying
       FROM kernel_work a WHERE a.type = ${"ask"}
@@ -363,14 +371,15 @@ export async function readBackgroundWork(
       )
     ),
     work AS (
-      SELECT CASE WHEN d.attempts >= d."maxAttempts" THEN ${"finding"}::text ELSE ${"scope"}::text END AS kind,
+      SELECT CASE WHEN d.attempts >= d."maxAttempts" AND NOT d.runnable
+        THEN ${"finding"}::text ELSE ${"scope"}::text END AS kind,
         d.name, d.key,
-        CASE WHEN d.attempts >= d."maxAttempts" THEN 'Work health · ' || d.name
-          ELSE 'Record reconciliation' END AS label, nullif(${freeAt(sql`d`)}, 'infinity'::timestamp) AS "availableAt", d."claimDeadline", d."claimToken", CASE WHEN d.attempts >= d."maxAttempts" THEN coalesce(
+        CASE WHEN d.attempts >= d."maxAttempts" AND NOT d.runnable THEN 'Work health · ' || d.name
+          ELSE 'Record reconciliation' END AS label, nullif(${freeAt(sql`d`)}, 'infinity'::timestamp) AS "availableAt", d."claimDeadline", d."claimToken", CASE WHEN d.attempts >= d."maxAttempts" AND NOT d.runnable THEN coalesce(
           (SELECT s."errorClass" FROM "ScopeState" s WHERE s."scopeKind"=d.name AND s."scopeKey"=d.key), ${"unclassified"}::text
         ) ELSE d."waitCause" END, d.attempts,
         d."maxAttempts" AS maximum, false AS uncertain, NULL::uuid AS "runId",
-        d.name AS "scopeKind", d.key AS "scopeKey", d."createdAt", d.routine, true AS runnable, false AS settling,
+        d.name AS "scopeKind", d.key AS "scopeKey", d."createdAt", d.routine, d.runnable AS runnable, false AS settling,
         d."lastError" IS NOT NULL AS retrying, (${viewerCanRunNow} AND ${scopeCanRunNow(sql`d`, sql`now()`)}) AS "actionable"
       FROM kernel_work d
       WHERE d.type = ${"scope"} AND (${JSON.stringify([...kernel.registry.reconcilers.keys()])}::jsonb ? d.name OR d.attempts >= d."maxAttempts")
@@ -407,6 +416,7 @@ export async function readBackgroundWork(
       FROM open_passes p LEFT JOIN pass_targets target ON target.name=p.name AND target.key=p.key
       LEFT JOIN visible_runs owner ON owner.id=p."runId"
       WHERE ${JSON.stringify([...kernel.registry.passes.keys()])}::jsonb ? p.name
+        AND NOT coalesce(${parkedMailDiscoveryPredicate({ purpose: sql`owner.purpose`, status: sql`owner.status`, failureCode: sql`owner."failureCode"` })}, false)
       UNION ALL
       SELECT ${"ask"}::text, a.feature, a.id::text, asks.label,
         CASE WHEN a."lateAnswerCheck" THEN ${terminalAskRecoveryAt(sql`a`, observed)}
@@ -466,7 +476,7 @@ export async function readBackgroundWork(
           WHEN settling THEN 'Waiting for an answer or claim recovery'
           WHEN kind = ${"finding"}::text THEN 'Attempt limit reached · ' || "waitCause"
           WHEN label IN ('Accepted bank history', ${RESEARCH_WAIT_LABEL}) THEN "waitCause"
-          WHEN attempts>=maximum AND NOT coalesce(${retriesPass}, false) THEN 'Attempt limit reached'
+          WHEN NOT coalesce(${passesAttemptGate}, false) THEN 'Attempt limit reached'
           WHEN "waitCause" = ${kernelWaitCause.enum.stopped} THEN 'Automatic AI work is stopped'
           WHEN kind=${"run"}::text THEN "waitCause"
           WHEN "waitCause" IS NOT NULL AND ("availableAt" IS NULL OR "availableAt">${observed}) THEN
@@ -538,6 +548,25 @@ export async function readBackgroundWork(
       ORDER BY ${pageOrder} LIMIT ${input.groupKey ? limit + 1 : limit}
     )
     SELECT (SELECT count(*)::int FROM selected) AS count,
+      ${
+        input.groupKey || input.itemId
+          ? sql`NULL`
+          : sql`(
+        SELECT count(DISTINCT j."imageId")::int
+        FROM "ImageProcessingJob" j
+        JOIN "Image" i ON i.id = j."imageId" AND ${notDeleted("i")}
+          AND i.status = ${ImageStatus.enum.UPLOADED} AND i.sha256 = j."sourceContentHash"
+        WHERE ${notDeleted("j")} AND j.state = ${imageProcessingJobState.enum.pending}
+          AND j.lane = ${"device"} AND j."leaseUntil" IS NULL AND j."runAt" <= ${observed}
+          AND (j."supersededAt" IS NULL OR (
+            j.kind = ${imageProcessingJobKind.enum.describe_image}
+            AND j."processorRevision" = ${IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION}
+          ))
+          AND NOT EXISTS (SELECT 1 FROM "Ask" a
+            WHERE a.id = j."askId" AND a."cancelledAt" IS NULL
+              AND a.state <> ${askState.enum.answered})
+      )`
+      } AS "imagesWaitingForDevice",
       (SELECT ${isoText(sql`min(at)`)} FROM (
         SELECT CASE WHEN settling THEN greatest("availableAt", ${observed}) ELSE "availableAt" END AS at
         FROM classified WHERE state=${"waiting"}::text AND NOT routine AND NOT uncertain
@@ -571,6 +600,7 @@ export async function readBackgroundWork(
     groupKey: input.groupKey,
     groups: read.rows[0]?.groups ?? [],
     count: read.rows[0]?.count ?? 0,
+    imagesWaitingForDevice: read.rows[0]?.imagesWaitingForDevice ?? undefined,
     nextRelevantAt:
       [
         read.rows[0]?.nextAt,

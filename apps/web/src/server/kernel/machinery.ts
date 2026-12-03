@@ -185,7 +185,6 @@ function claimRanks(registry: KernelRegistry, scopes: readonly ScopeRef[]) {
         row_number() OVER (PARTITION BY d.lane ORDER BY r.rank, d."availableAt", d.seq)::int AS position,
         count(*) OVER (PARTITION BY d.lane)::int AS of
       FROM "ScopeDirty" d JOIN ranks r ON r.kind = d."scopeKind"
-      WHERE d.attempts < ${MAX_SCOPE_ATTEMPTS}
     )
     SELECT queue.* FROM queue JOIN ${scopeValues(scopes)} wanted
       ON wanted.kind = queue.kind AND wanted.key = queue.key`);
@@ -687,8 +686,12 @@ export async function machinery(
           ? await loadRunPasses(q, ref.id)
           : [];
       const stuck =
-        dirty.some((row) => row.attempts >= MAX_SCOPE_ATTEMPTS) ||
-        states.some((row) => row.stage === "stuck") ||
+        dirty.some((row) => row.attempts > MAX_SCOPE_ATTEMPTS) ||
+        states.some(
+          (row) =>
+            row.stage === "stuck" &&
+            dirtyOf(row)?.attempts !== MAX_SCOPE_ATTEMPTS,
+        ) ||
         asks.some(askIsStuck) ||
         passes.some((row) => row.stage === "stuck");
       const working =

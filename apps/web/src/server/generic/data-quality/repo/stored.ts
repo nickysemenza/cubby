@@ -17,6 +17,7 @@ import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { dataExceptionRecord } from "~/server/db/retained-tables";
+import { historyHeldEmailSql } from "~/server/domains/email/repo/email-sql";
 import {
   isResearchOutcome,
   researchDuplicateReason,
@@ -33,6 +34,7 @@ import {
 import { storedEntryFor } from "./entry";
 import { currentQualityException } from "./sql";
 import type { QualityEvaluation, StoredEntityChecks } from "./stored-registry";
+import { heldHistoryChecks, visibleQualityChecksSql } from "./stored-sql";
 
 const publishedQualityRows = z.array(
   z.object({
@@ -146,7 +148,7 @@ export async function loadPublishedQuality(
   const [result, exceptions] = await Promise.all([
     unwrapDb(db).execute(
       sql`SELECT ${t.id}::text AS id, ${t.shortcode} AS shortcode,
-      coalesce(q.checks, '{}'::jsonb)${overlay} AS checks
+      ${visibleQualityChecksSql(kind, t, sql`(coalesce(q.checks, '{}'::jsonb)${overlay})`)} AS checks
       FROM ${t} LEFT JOIN "QualitySnapshot" q ON q."entityId" = ${t.id} AND q.kind = ${kind}
       WHERE ${t.id} = ANY(${uuidArrayParam(ids)}) AND ${liveQualityRow(t)}`,
       "objects",
@@ -251,11 +253,24 @@ export async function publishQualitySnapshots(
   const current = researches
     ? await loadExceptions(db, kind, covered, true)
     : [];
+  // The switch can change after the checks were prepared.
+  const held =
+    kind === "email"
+      ? new Set(
+          (
+            await unwrapDb(db).execute<{ id: string }>(sql`
+        SELECT "Email".id FROM "Email"
+        WHERE "Email".id = ANY(${uuidArrayParam(covered)}) AND ${historyHeldEmailSql()}`)
+          ).rows.map(({ id }) => id),
+        )
+      : undefined;
   const settled = rows
     .filter((row) => !superseded.has(row.entityId))
     .map((row) => {
       const checks = { ...row.checks };
       for (const wait of row.researchWaits ?? []) checks[wait.check] = "gap";
+      if (held?.has(row.entityId))
+        for (const check of heldHistoryChecks) checks[check] = "not_applicable";
       const researchWaits = current.flatMap((exception) => {
         if (
           exception.entityId !== row.entityId ||

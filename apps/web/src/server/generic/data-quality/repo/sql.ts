@@ -15,8 +15,7 @@ import {
   type ScoredEntity,
 } from "@cubby/schemas/data-quality";
 import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
-import { COHORT_LIFETIME_MS } from "@cubby/schemas/import-run-agent";
-import { type SQL, sql } from "drizzle-orm";
+import { getTableName, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { textArrayParam } from "~/server/db/helpers/array-param";
@@ -24,6 +23,8 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer } from "~/server/db/helpers/related";
 import { dataExceptionRecord } from "~/server/db/retained-tables";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { historyHeldEmailSql } from "~/server/domains/email/repo/email-sql";
+import { assignmentEndsAt } from "~/server/domains/run/repo/member-session-lease";
 import {
   researchDuplicateReason,
   researchDistinctReason,
@@ -36,7 +37,11 @@ import {
 } from "~/server/kernel/work-publication";
 
 import { storedEntryFor } from "./entry";
-import { storedCheckStateSql, storedGapCountSql } from "./stored-sql";
+import {
+  heldHistoryChecks,
+  storedCheckStateSql,
+  storedGapCountSql,
+} from "./stored-sql";
 
 /**
  * Every builder here returns ONE parenthesized group. Callers embed these
@@ -81,9 +86,7 @@ export const currentQualityException = () => {
     WHERE ${notDeleted("assignment_run")} AND park."entityId" = ${entityId} AND park."createdAt" = ${updatedAt}
       AND park."runId" = ${writer} AND park.changes ? 'dataExceptions'
       AND ${at} <= least(
-        CASE WHEN assignment_run.purpose = ${"agent_work"}
-          THEN assignment_run."startedAt" + ${COHORT_LIFETIME_MS} * interval '1 millisecond'
-          ELSE assignment."updatedAt" + interval '30 minutes' END,
+        ${assignmentEndsAt(sql`assignment_run.purpose`, sql`assignment_run."startedAt"`, sql`assignment."updatedAt"`)},
         assignment."completedAt", assignment_run."endedAt"))`;
   const recordEvidence = (
     row: string,
@@ -229,10 +232,14 @@ export const publishedGapMembership = (
   entity: ScoredEntity,
   check: DataCheck,
   t: ScoredTable,
-): SQL => sql`${t.id} IN (
+): SQL => sql`(${t.id} IN (
   SELECT dq."entityId" FROM "QualitySnapshot" dq
   WHERE dq.kind = ${entity} AND dq.checks->>${check} = ${state("gap")}
-)`;
+)${
+  entity === "email" && heldHistoryChecks.some((held) => held === check)
+    ? sql` AND NOT ${historyHeldEmailSql(getTableName(t))}`
+    : sql``
+})`;
 
 const orGroup = (conditions: readonly SQL[]): SQL =>
   conditions.length === 0

@@ -100,12 +100,8 @@ Product save into a 115–147 second rollback.
   which apply high-confidence additions to declared fill fields with receipts;
   receipt and audit evidence establishes which current values those rules
   own. Member edits and same-value confirmation end automatic ownership
-  immediately. There is no `automaticFields` cache or dirty target; the cutover
-  retires those disposable rows while retaining receipts and audit evidence.
-  Money and
-  identity fields keep explicit writes. (Revised during
-  implementation: deciding at read time without a write would have duplicated
-  the Automatic rules and their receipts.)
+  immediately. Receipts and audit evidence own automatic provenance. Money
+  and identity fields require explicit writes.
 - **Valuation and descriptive Cost are distinct fields.** Product `price` keeps
   numeric valuation and its existing assignments; it is inapplicable to services.
   Readonly `cost` describes an item amount or a service charge average with its

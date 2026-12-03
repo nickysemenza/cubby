@@ -538,7 +538,7 @@ export const updateLocation = defineMutationWriter({
         (data.pendingImageIds?.length ?? 0) > 0 ||
         (data.removeImageIds?.length ?? 0) > 0;
       if (imagesChanged && !(await hasLocationImages(tx, id)))
-        await updateLocationAiDescription(tx, id, null);
+        await updateLocationAiDescription(tx, id, null, actor);
       return readOutput(
         { entityId: id, shortcode: updated.shortcode, detachedImageKeys },
         async () => ({
@@ -1073,6 +1073,7 @@ export const updateLocationAiDescription = async (
   db: Database | DrizzleTransaction,
   id: LocationId,
   aiDescription: string | null,
+  actor?: ActorContext,
 ) => {
   await withTransactionOn(db, async (tx) => {
     const { decide, reconcileNow } = await import("~/server/kernel/api");
@@ -1088,7 +1089,9 @@ export const updateLocationAiDescription = async (
         scopes: [{ kind: "fields", key: `location:${id}` }],
       },
     ]);
-    await reconcileNow(target, [{ kind: "fields", key: `location:${id}` }]);
+    await reconcileNow(target, [{ kind: "fields", key: `location:${id}` }], {
+      revive: actor,
+    });
     await recordChange(tx, { kind: "source", categories: ["location"] });
   });
 };

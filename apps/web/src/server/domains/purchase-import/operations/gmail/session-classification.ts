@@ -98,15 +98,15 @@ export async function classifySessionMail(
       );
     await checkPiWriteScope(db);
   }
-  const [candidate] = await ownedPendingMail(db, actor)
-    .where(
-      and(
-        classificationPending(),
-        eq(email.shortcode, input.id),
-        pi ? cohortMailClassificationAvailable() : undefined,
-      ),
-    )
-    .limit(1);
+  const [candidate] = await ownedPendingMail(
+    db,
+    actor,
+    and(
+      classificationPending(),
+      eq(email.shortcode, input.id),
+      pi ? cohortMailClassificationAvailable() : undefined,
+    ),
+  ).limit(1);
   if (!candidate)
     throw createAppError(
       "MAIL_EVIDENCE_STALE",

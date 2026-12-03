@@ -53,14 +53,14 @@ const execution: WorkSource = {
       exclusiveOwner: sql`"Run"."ledgerPartyId"`,
       date: householdDaySql(sql`"Run"."startedAt"`),
       // A Run stopped at its execution limit waits for a member to resume it.
-      executor: sql`CASE WHEN ("Run".status = ${runStatus.enum.running} OR ${queuedMailDiscoveryPredicate({ id: outer(run.id), purpose: outer(run.purpose), status: outer(run.status), failureCode: outer(run.failureCode), progress: outer(run.progress) })}) THEN ${workExecutor.enum.automatic} WHEN "Run".status = ${runStatus.enum.needs_review} THEN ${workExecutor.enum.human} ELSE ${workExecutor.enum.external} END`,
+      executor: sql`CASE WHEN ("Run".status = ${runStatus.enum.running} OR ${queuedMailDiscoveryPredicate({ id: outer(run.id), purpose: outer(run.purpose), status: outer(run.status), failureCode: outer(run.failureCode), progress: outer(run.progress), includeParked: false })}) THEN ${workExecutor.enum.automatic} WHEN "Run".status = ${runStatus.enum.needs_review} THEN ${workExecutor.enum.human} ELSE ${workExecutor.enum.external} END`,
       reason: execution.reasons[0]!.label,
       reasonKeys: [execution.id],
     })
       .from(workRunReviewRead().table)
       .where(
         and(
-          sql`${notDeleted(alias(run, "Run"))} AND NOT ${retiredRunPredicate(sql`"Run"."retiredAt"`)} AND (("Run".status = ${runStatus.enum.running} AND ("Run".purpose = ANY(${textArrayParam(EXECUTED_RUN_PURPOSES.filter((purpose) => !isStepRunPurpose(purpose)))} ) OR "Run"."dispatchEventId" IS NOT NULL)) OR ${queuedMailDiscoveryPredicate({ id: outer(run.id), purpose: outer(run.purpose), status: outer(run.status), failureCode: outer(run.failureCode), progress: outer(run.progress) })} OR ("Run".status = ${runStatus.enum.needs_review} AND "Run"."failureCode" IN ('execution_limit') AND NOT ${related(
+          sql`${notDeleted(alias(run, "Run"))} AND NOT ${retiredRunPredicate(sql`"Run"."retiredAt"`)} AND (("Run".status = ${runStatus.enum.running} AND ("Run".purpose = ANY(${textArrayParam(EXECUTED_RUN_PURPOSES.filter((purpose) => !isStepRunPurpose(purpose)))} ) OR "Run"."dispatchEventId" IS NOT NULL)) OR ${queuedMailDiscoveryPredicate({ id: outer(run.id), purpose: outer(run.purpose), status: outer(run.status), failureCode: outer(run.failureCode), progress: outer(run.progress), includeParked: false })} OR ("Run".status = ${runStatus.enum.needs_review} AND "Run"."failureCode" IN ('execution_limit') AND NOT ${related(
             runTable,
             (successor) =>
               sql`${successor.predecessorRunId} = ${outer(runTable.id)} AND ${successor.predecessorRunId} IS NOT NULL`,

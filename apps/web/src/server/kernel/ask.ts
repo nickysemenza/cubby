@@ -1979,7 +1979,6 @@ export async function claimExternalAsk<I, O>(
     id: string;
     executor: string;
     leaseMs: number;
-    takeDeviceOpportunity?: boolean;
   },
 ): Promise<ExternalAskClaim<I> | null> {
   if (kind.produce)

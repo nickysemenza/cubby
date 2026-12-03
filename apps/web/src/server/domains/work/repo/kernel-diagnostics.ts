@@ -9,6 +9,7 @@ import type { z } from "zod";
 
 import { quietHoursEnd } from "~/lib/household-date";
 import type { Database } from "~/server/db/database";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { openAskWorkWhere } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -24,6 +25,7 @@ import {
   runnerAsk,
   runnerAskKinds,
   MAX_SCOPE_ATTEMPTS,
+  exhaustionWaitCause,
   passRetriesExhaustion,
   promotedPassCursorSql,
   UNREGISTERED_RECONCILER,
@@ -40,6 +42,7 @@ export function kernelWorkRows(
   features: readonly string[],
   recovery: AskRecoveryPolicies,
   passes: Iterable<Pass>,
+  scopeKinds: Iterable<string>,
   itemId?: string,
 ): SQL {
   // Targeted Background Work lookups keep the public item IDs of each kind.
@@ -50,14 +53,20 @@ export function kernelWorkRows(
   const timing = sql`"availableAt", "createdAt", "updatedAt", "claimDeadline", "claimToken", "admittedAt"`;
   const shared = sql`${timing}, "waitCause", attempts, "lastError"`;
   const retriesExhausted = passRetriesExhaustion(sql`p`, passes);
+  const registeredScope = sql`d."scopeKind" = ANY(${textArrayParam([...scopeKinds])})`;
   return sql`
     SELECT ${"scope"}::text AS type, "scopeKind" AS name, "scopeKey" AS key, NULL::uuid AS id,
-      ${shared}, ${MAX_SCOPE_ATTEMPTS}::int AS "maxAttempts",
+      ${timing}, ${exhaustionWaitCause(
+        sql`d`,
+        sql`${MAX_SCOPE_ATTEMPTS}`,
+        registeredScope,
+      )} AS "waitCause",
+      attempts, "lastError", ${MAX_SCOPE_ATTEMPTS}::int AS "maxAttempts",
       NULL::text AS state, false AS hosted, NULL::text AS executor, NULL::text AS "claimPartition",
       NULL::uuid AS "runId", NULL::jsonb AS cursor, NULL::timestamp AS "doneAt",
       NULL::timestamp AS "cancelledAt", 0 AS "transientFailures",
-      "admittedAt" IS NULL AS routine, true AS runnable, false AS settled, NULL::text AS "includedRoute"
-    FROM "ScopeDirty" WHERE true ${target("scope", sql`"scopeKind"`, sql`"scopeKey"`)}
+      "admittedAt" IS NULL AS routine, ${registeredScope} AS runnable, false AS settled, NULL::text AS "includedRoute"
+    FROM "ScopeDirty" d WHERE true ${target("scope", sql`"scopeKind"`, sql`"scopeKey"`)}
     UNION ALL
     SELECT ${"ask"}, a.feature, a."inputHash", a.id, ${shared}, a."maxAttempts",
       a.state, a.hosted, a.executor, a."claimPartition", NULL, NULL, NULL, a."cancelledAt", 0,
@@ -67,9 +76,7 @@ export function kernelWorkRows(
       ${target("ask", sql`a.feature`, sql`a.id::text`)}
     UNION ALL
     SELECT ${"pass"}, p.name, p.key, NULL, ${timing},
-      CASE WHEN p.attempts >= p."maxAttempts" AND ${retriesExhausted} AND isfinite(p."availableAt")
-        THEN CASE WHEN p.attempts > p."maxAttempts" THEN ${"attempt_limit_retrying"} ELSE 'pass_retry' END
-        ELSE p."waitCause" END, p.attempts, p."lastError", p."maxAttempts",
+      ${exhaustionWaitCause(sql`p`, sql`p."maxAttempts"`, retriesExhausted)}, p.attempts, p."lastError", p."maxAttempts",
       NULL, false, NULL, p."claimPartition", p."runId", p.cursor, p."doneAt", p."cancelledAt",
       p."transientFailures", ${passRoutineSql(sql`p`)}, true, false, NULL
     FROM "Pass" p WHERE p."doneAt" IS NULL AND p."cancelledAt" IS NULL
@@ -79,9 +86,9 @@ export function kernelWorkRows(
 const stuckReason = sql`CASE WHEN unknown THEN ${"unknown_outcome"}::text
   WHEN max=0 THEN ${"unregistered_reconciler"}::text
   WHEN "waitCause" = ${"attempt_limit_retrying"} THEN ${"attempt_limit_retrying"}::text
-  WHEN attempts>=max AND "waitCause" IS DISTINCT FROM 'pass_retry' THEN ${"attempt_limit"}::text END`;
+  WHEN attempts>=max AND NOT (type = ${"scope"} AND runnable) AND "waitCause" IS DISTINCT FROM 'pass_retry' THEN ${"attempt_limit"}::text END`;
 const stuck = sql`(${stuckReason}) IS NOT NULL`;
-const waiting = sql`(attempts<max OR "waitCause" IN ('pass_retry', ${"attempt_limit_retrying"})) AND NOT unknown AND NOT coalesce("claimDeadline">now(),false)`;
+const waiting = sql`(attempts<max OR (type = ${"scope"} AND runnable) OR "waitCause" IN ('pass_retry', ${"attempt_limit_retrying"})) AND NOT unknown AND NOT coalesce("claimDeadline">now(),false)`;
 const lastFinished = sql`SELECT max(at) FROM (
   SELECT "reconciledAt" AS at FROM "ScopeState"
   UNION ALL SELECT "answeredAt" FROM "Ask"
@@ -94,6 +101,7 @@ async function workQueueSql() {
     runnerAskKinds(registry).map((kind) => kind.feature),
     askRecoveryPolicies(registry.asks.values()),
     registry.passes.values(),
+    registry.reconcilers.keys(),
   );
   // A scope reported unregistered keeps its attempts but counts as Stuck until claimed.
   return sql`SELECT w.*, name AS kind, coalesce(state = ${ASK.unknown}, false) AS unknown,
@@ -277,16 +285,11 @@ export async function retryKernelWork(
   }
   const common = sql`attempts=0, "availableAt"=now(), "lastError"=NULL, "waitCause"=NULL,
     "claimToken"=NULL, "claimDeadline"=NULL, "updatedAt"=now()`;
-  const result =
-    target.type === "scope"
-      ? await q.execute<{ retried: number }>(
-          sql`UPDATE "ScopeDirty" SET ${common} WHERE "scopeKind"=${target.kind} AND "scopeKey"=${target.key} AND attempts>=${MAX_SCOPE_ATTEMPTS} AND ${free} RETURNING 1`,
-        )
-      : await q.execute<{ retried: number }>(
-          // A member's retry runs now even when the Pass is routine work.
-          sql`UPDATE "Pass" SET ${common}, "transientFailures" = 0,
-            cursor = ${promotedPassCursorSql(sql`cursor`)} WHERE name=${target.kind} AND key=${target.key} AND attempts>="maxAttempts" AND "doneAt" IS NULL AND "cancelledAt" IS NULL AND ${free} RETURNING 1`,
-        );
+  // A member's retry runs now even when the Pass is routine work.
+  const result = await q.execute<{ retried: number }>(
+    sql`UPDATE "Pass" SET ${common}, "transientFailures" = 0,
+      cursor = ${promotedPassCursorSql(sql`cursor`)} WHERE name=${target.kind} AND key=${target.key} AND attempts>="maxAttempts" AND "doneAt" IS NULL AND "cancelledAt" IS NULL AND ${free} RETURNING 1`,
+  );
   if (!result.rows.length) return { retried: false };
   await wakeAfterCommit(db);
   return { retried: true };

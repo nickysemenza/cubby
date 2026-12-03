@@ -1,5 +1,8 @@
 import { imageProcessingJobState } from "@cubby/schemas/image-processing";
-import { MAIL_DISCOVERY_ADMISSION_WAIT } from "@cubby/schemas/mailbox-research";
+import {
+  HISTORICAL_MAIL_IMPORT_OFF,
+  MAIL_DISCOVERY_ADMISSION_WAIT,
+} from "@cubby/schemas/mailbox-research";
 import { photoGroupProposalState } from "@cubby/schemas/photo-import-run";
 import {
   RUN_KINDS,
@@ -24,6 +27,15 @@ const RUN = runStatus.enum;
 /** A retained execution obligation: an owned live Job or the Run's owed Pass. */
 const runHasLiveWork = (runId: SQL): SQL<boolean> => runPassOwed(runId);
 
+export const parkedMailDiscoveryPredicate = (input: {
+  purpose: SQL;
+  status: SQL;
+  failureCode: SQL;
+}) =>
+  sql<boolean>`(${input.purpose} = ${runPurpose.enum.mail_discovery}
+    AND ${input.status} = ${RUN.paused}
+    AND ${input.failureCode} IS NOT DISTINCT FROM ${HISTORICAL_MAIL_IMPORT_OFF})`;
+
 /** A queued discovery is automatic demand only while its canonical generation remains live. */
 export function queuedMailDiscoveryPredicate(input: {
   id: SQL;
@@ -31,8 +43,10 @@ export function queuedMailDiscoveryPredicate(input: {
   status: SQL;
   failureCode: SQL;
   progress: SQL;
+  includeParked?: boolean;
 }): SQL<boolean> {
-  return sql<boolean>`CASE WHEN ${input.purpose} = ${runPurpose.enum.mail_discovery}
+  return sql<boolean>`CASE WHEN ${input.includeParked !== false} AND ${parkedMailDiscoveryPredicate(input)} THEN true
+    WHEN ${input.purpose} = ${runPurpose.enum.mail_discovery}
     AND ${input.status} = ${RUN.paused} AND ${input.failureCode} = ${MAIL_DISCOVERY_ADMISSION_WAIT}
     THEN ${runHasLivePass({ id: input.id, purpose: input.purpose, generation: sql`${input.progress}->>'attempt'` })}
     ELSE false END`;

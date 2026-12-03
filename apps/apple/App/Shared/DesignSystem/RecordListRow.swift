@@ -26,7 +26,7 @@ struct RecordListRow<Context: View, Rail: View, Supplement: View>: View {
     var body: some View {
         HStack(alignment: .top, spacing: FieldGuideTokens.Space.sm) {
             if let previewImage {
-                previewImage.resizable().scaledToFill()
+                previewImage.resizable().scaledToFit()
                     .frame(width: thumbnailSize, height: thumbnailSize)
                     .clipShape(RoundedRectangle(cornerRadius: FieldGuideTokens.radiusControl))
                     .accessibilityHidden(true)

@@ -51,7 +51,9 @@ export const mailClassificationQueueOut = z.object({
       classification: z.literal("uncertain").nullable(),
     }),
   ),
-  nextCursor: emailShortcode.nullable(),
+  nextCursor: emailShortcode
+    .nullable()
+    .describe("Continue with this cursor even if this page has no items."),
 });
 export const sessionMailClassificationInput = z.strictObject({
   id: emailShortcode,
@@ -245,6 +247,12 @@ export const mailboxDiscoveryInput = z.object({
 });
 /** A missing scope on retained work owns the whole mailbox until it is readmitted. */
 export const MAIL_DISCOVERY_CAPACITY = 4;
+export const HISTORICAL_MAIL_IMPORT_OFF = "historical_mail_import_off";
+export const HISTORICAL_MAIL_IMPORT_OFF_LABEL =
+  "Historical mailbox import is off";
+export const BROAD_MAIL_DEFERRED_REASON =
+  "Awaiting mailbox history classification";
+
 export const MAIL_DISCOVERY_ADMISSION_WAIT = "mail_discovery_queued";
 const mailboxDiscoveryScope = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("query"), key: z.string().min(1) }),
@@ -260,6 +268,13 @@ export const mailboxDiscoveryProgress = z.object({
   /** Stable across page removal; the frozen query roster remains in Run input. */
   discoveryScope: mailboxDiscoveryScope.optional(),
   admissionClass: z.enum(["automatic", "recovery"]).optional(),
+  /** An existing Ask or funding pause survives suspending acquisition. */
+  historyPause: z
+    .object({
+      kind: z.enum(["funding", "ask_outcome"]),
+      dispatchError: z.string().nullable(),
+    })
+    .optional(),
   /** FIFO demand exists only with the admission-wait failure code and live Run Pass. */
   admissionRequestedAt: z.iso.datetime().optional(),
   /** A frozen discovery checkpoint yields its slot while its database connection recovers. */

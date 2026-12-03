@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import { auditEntitySchema } from "@cubby/schemas/audit";
-import { systemActor } from "@cubby/schemas/context";
+import { type ActorContext, systemActor } from "@cubby/schemas/context";
 /**
  * The kernel runner (ADR 0029 section 7): drains dirty scopes in batches,
  * kinds taking turns in claim order; runs queued asks; runs due passes; and
@@ -77,25 +77,32 @@ const nextKind = new WeakMap<KernelRegistry, number>();
 async function runScopeBatch(
   db: Database,
   registry: KernelRegistry,
-): Promise<number> {
+): Promise<{ ran: number; charged: boolean }> {
   const order = scopeClaimOrder(registry);
   const start =
     nextKind.get(registry) ?? Math.floor(Math.random() * order.length);
+  let chargedKind: string | undefined;
   const claimed = await claimScopeBatch(
     repositoryQueries(db),
     [...order.slice(start), ...order.slice(0, start)],
     SCOPE_BATCH,
+    undefined,
+    {
+      onLapse: (kind) => {
+        chargedKind = kind;
+      },
+    },
   );
-  if (!claimed.length) return 0;
-  const served = order.findIndex(
-    (reconciler) => reconciler.scope === claimed[0]!.kind,
-  );
+  const kind = claimed[0]?.kind ?? chargedKind;
+  if (!kind) return { ran: 0, charged: false };
+  const served = order.findIndex((reconciler) => reconciler.scope === kind);
   nextKind.set(registry, (served + 1) % order.length);
+  if (!claimed.length) return { ran: 0, charged: true };
   await runClaimedScopes(db, registry, order[served]!, claimed, {
     releaseBaseline: false,
     mode: "background",
   });
-  return claimed.length;
+  return { ran: claimed.length, charged: chargedKind !== undefined };
 }
 
 /**
@@ -252,8 +259,8 @@ export async function runKernel(
               );
               retries = admitted ?? 0;
             }
-            const round = scopes + asks + passes + retries;
-            if (!round) {
+            const round = scopes.ran + asks + passes + retries;
+            if (!round && !scopes.charged) {
               exhausted = false;
               break;
             }
@@ -298,13 +305,21 @@ export async function reconcileNow(
     runId?: string;
     sweep?: boolean;
     followUp?: boolean;
+    revive?: ActorContext;
   } = {},
 ): Promise<Outcome[]> {
   if (!scopes.length) return [];
+  const actor = options.revive;
+  const revive =
+    !!actor &&
+    actor.channel !== "system" &&
+    !actor.runId &&
+    !actor.agentId?.startsWith("pi:");
   await markDirty(repositoryQueries(db), registry, {
     keys: [],
     discovers: scopes,
     reason: "reconcile-now",
+    revive,
     routine: false,
   });
   const transactional = repositoryParentDatabase(db) !== undefined;
@@ -313,7 +328,14 @@ export async function reconcileNow(
   // own claim, so it is sent when the call fails or leaves work behind.
   if (transactional) await wakeAfterCommit(db);
   try {
-    return await reconcileDirtied(db, registry, scopes, options, transactional);
+    return await reconcileDirtied(
+      db,
+      registry,
+      scopes,
+      options,
+      transactional,
+      revive,
+    );
   } catch (error) {
     if (!transactional) await wakeAfterCommit(db);
     throw error;
@@ -331,6 +353,7 @@ async function reconcileDirtied(
     followUp?: boolean;
   },
   transactional: boolean,
+  revive: boolean,
 ): Promise<Outcome[]> {
   const deadline = Date.now() + (transactional ? 0 : (options.waitMs ?? 5_000));
   const pending = new Map(
@@ -346,6 +369,7 @@ async function reconcileDirtied(
         lane,
         Math.min(pending.size, SCOPE_BATCH),
         [...pending.values()],
+        revive,
       );
       if (claimed.length) break;
     }

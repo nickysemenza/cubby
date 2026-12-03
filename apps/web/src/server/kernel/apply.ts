@@ -1316,7 +1316,8 @@ async function stampScopes(q: Q, visits: readonly PendingPublication[]) {
       SELECT kind, key, keys FROM wanted WHERE keys IS NOT NULL
     ), ${scopeDependencyChanges("field_stamps")}, stamped AS (
       UPDATE "ScopeState" s SET version = w.version, rules = w.rules,
-        stage = CASE WHEN s.stage <> ${kernelStage.enum.working} THEN s.stage
+        "errorClass" = NULL, error = NULL,
+        stage = CASE WHEN s.stage NOT IN (${kernelStage.enum.working}, ${kernelStage.enum.stuck}) THEN s.stage
           WHEN s.gaps->0->>'actor' = 'you' OR s.gaps->0->>'kind' = ${"decision" satisfies KernelGap["kind"]} THEN ${kernelStage.enum.needs_you}
           WHEN s.gaps = '[]'::jsonb THEN ${kernelStage.enum.done} ELSE ${kernelStage.enum.waiting} END,
         "reconciliationBasis" = coalesce(w.basis, s."reconciliationBasis")
@@ -1326,7 +1327,7 @@ async function stampScopes(q: Q, visits: readonly PendingPublication[]) {
       DELETE FROM "ScopeDirty" d USING wanted w
       WHERE (d."scopeKind", d."scopeKey", d.seq, d."claimToken") = (w.kind, w.key, w.seq, w.token)
     ), released AS (
-      UPDATE "ScopeDirty" d SET "claimToken" = NULL, "claimDeadline" = NULL, conflicts = 0
+      UPDATE "ScopeDirty" d SET "claimToken" = NULL, "claimDeadline" = NULL, conflicts = 0, attempts = 0, "lastError" = NULL
       FROM wanted w WHERE (d."scopeKind", d."scopeKey", d."claimToken") = (w.kind, w.key, w.token)
         AND d.seq <> w.seq
     ) SELECT * FROM stamped`);
@@ -2001,7 +2002,7 @@ async function applyBatch(
           UPDATE "ScopeDirty" d SET "claimToken" = NULL, "claimDeadline" = NULL, conflicts = 0, "lastError" = NULL,
             "availableAt" = CASE WHEN d.seq = wanted.seq THEN wanted.deadline ELSE d."availableAt" END,
             reason = CASE WHEN d.seq = wanted.seq THEN 'time-gap' ELSE d.reason END,
-            attempts = CASE WHEN d.seq = wanted.seq THEN 0 ELSE d.attempts END
+            attempts = 0
           FROM wanted
           WHERE d."scopeKind" = wanted.kind AND d."scopeKey" = wanted.key AND d."claimToken" = wanted.token
             AND (d.seq <> wanted.seq OR wanted.deadline IS NOT NULL)
@@ -2043,9 +2044,9 @@ async function recordScopeFailure(
     error,
   );
   if (failure.kind === "interrupted") return;
-  const exhausted =
+  const revivalFailed =
     (failure.kind === "failed" || failure.kind === "isolated") &&
-    claimed.attempts + 1 >= MAX_SCOPE_ATTEMPTS;
+    claimed.attempts >= MAX_SCOPE_ATTEMPTS;
   await q
     .insert(scopeState)
     .values({
@@ -2053,7 +2054,7 @@ async function recordScopeFailure(
       scopeKey: claimed.key,
       version: reconciler.version,
       rules: reconciler.rules,
-      stage: exhausted ? "stuck" : "waiting",
+      stage: revivalFailed ? "stuck" : "waiting",
       errorClass: failure.kind,
       error: rawError(error),
     })
@@ -2062,7 +2063,7 @@ async function recordScopeFailure(
       set: {
         errorClass: failure.kind,
         error: rawError(error),
-        ...(exhausted && { stage: "stuck" as const }),
+        ...(revivalFailed && { stage: "stuck" as const }),
       },
     });
 }

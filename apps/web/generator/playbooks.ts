@@ -6,23 +6,8 @@ import { posix, resolve } from "node:path";
 import { compactLiteral, generatedHeader } from "./artifacts.ts";
 import type { EntityArtifacts } from "./entities/declarations.ts";
 
-/**
- * The household skills every MCP client reads as playbooks (`playbook` tool,
- * `skill://` resources, the Claude plugin's pointer stubs). Engineering skills
- * stay repository-only.
- */
-const PLAYBOOK_SKILLS = [
-  "purchase-import",
-  "financial-evidence-import",
-  "product-enrichment",
-  "record-work",
-  "cubby-meal-logging",
-  "log-household-maintenance",
-  "photo-inventory-import",
-  "garden-plan-import",
-] as const;
+import { PLAYBOOK_SKILLS, SKILLS_ROOT } from "./playbook-skills.ts";
 
-const SKILLS_ROOT = ".agents/skills";
 const GITHUB_BLOB = "https://github.com/nickysemenza/cubby/blob/main/";
 const LINK = /(?<!!)\[([^\]]*)\]\(([^)\s]+)\)/gu;
 

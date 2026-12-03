@@ -1,4 +1,6 @@
+import { runEntityId } from "@cubby/schemas/identifiers";
 import { createLogger } from "@cubby/worker-tracing";
+import { z } from "zod";
 
 import {
   definePass,
@@ -70,8 +72,16 @@ export const mailboxDiscoveryPass = definePass({
         withPassPageTransaction(db, work, claim);
       // Project terminal execution before checking the mailbox admission slot.
       await reconcileRunPasses(db, pageTransaction);
-      const { startMailDiscovery } =
+      const { startMailDiscovery, reconcileHistoricalMailDiscovery } =
         await import("~/server/domains/purchase-import/operations/gmail/discovery");
+      const after = z.object({ historyAfter: runEntityId }).safeParse(cursor)
+        .data?.historyAfter;
+      const historyAfter = await reconcileHistoricalMailDiscovery(
+        db,
+        pageTransaction,
+        after,
+      );
+      if (historyAfter) return { cursor: { historyAfter }, done: false };
       const mail = await startMailDiscovery(db, { pageTransaction });
       log.info("purchase discovery", {
         mailPassesStarted: mail.started,

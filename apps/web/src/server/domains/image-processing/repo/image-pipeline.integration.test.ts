@@ -13,6 +13,7 @@ import {
   resumeAutomaticAi,
   stopAutomaticAi,
 } from "~/server/domains/run/repo/automatic-ai-stop";
+import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";
 import {
   activateExternalAsk,
   expireAsks,
@@ -52,7 +53,7 @@ describe("work admitted by a verified image upload", () => {
       .from(imageProcessingJob)
       .where(eq(imageProcessingJob.imageId, id));
 
-  it("keeps a long automatic stop parked and settles all steps after resume without a device", async () => {
+  it("drains cloud work after resume while cutouts wait for a device", async () => {
     const ports = syntheticImageProviders(hash);
     const id = await upload();
     const { registry } = await productionKernel();
@@ -68,10 +69,9 @@ describe("work admitted by a verified image upload", () => {
       "ready",
     ]);
     await resumeAutomaticAi(ctx.db);
-    await getDb(ctx.db)
-      .update(ask)
-      .set({ availableAt: new Date(0) })
-      .where(eq(ask.feature, "image.process.lift"));
+    expect(
+      (await jobs(id)).find((job) => job.kind === "subject_lift"),
+    ).toMatchObject({ askId: null, state: "pending" });
     await drain();
     expect(
       (await jobs(id)).map(({ kind, state, lastError }) => ({
@@ -85,10 +85,15 @@ describe("work admitted by a verified image upload", () => {
         { kind: "describe_image", state: "ready", lastError: null },
         {
           kind: "subject_lift",
-          state: "failed",
-          lastError: "device_unavailable",
+          state: "pending",
+          lastError: null,
         },
       ]),
+    );
+    const work = await readBackgroundWork(ctx.db, ctx.actor, { summary: true });
+    expect(work.imagesWaitingForDevice).toBe(1);
+    expect(work.groups.map((group) => group.label)).not.toContain(
+      "an Apple image result",
     );
     expect(ports.describeImage.mock.calls[0]?.[1].funding).toBe(
       "openai_credit",

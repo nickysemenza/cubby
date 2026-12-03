@@ -1,12 +1,17 @@
 import { emailPurchaseLinkState } from "@cubby/schemas/email-fields";
 import {
+  mailboxClassification,
   mailboxClassificationStage,
+  emailStatus,
+  BROAD_MAIL_DEFERRED_REASON,
   type MailboxClassification,
 } from "@cubby/schemas/mailbox-research";
 import { feedbackAuthority } from "@cubby/schemas/suggestion";
 import { sql, type SQL } from "drizzle-orm";
 
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
   emailAutomaticBindingsSql,
   emailLinkDecisionsForEmailSql,
@@ -17,6 +22,40 @@ import {
   acceptedOrdersBoundToSql,
   acceptedOrdersForEmailSql,
 } from "~/server/domains/purchase-import/repo/accepted-order-read";
+import { historicalMailImportEnabledSql } from "~/server/domains/purchase-import/repo/mail-import-settings";
+
+const deferredHistoryStatuses = [
+  emailStatus.enum.pending,
+  emailStatus.enum.unsettled,
+  emailStatus.enum.completed,
+] as const;
+
+export function historyDeferredEmailSql(alias = "Email") {
+  const mail = sql.identifier(alias);
+  return sql<boolean>`(${notDeleted(alias)}
+    AND ${mail}.status = ANY(${textArrayParam(deferredHistoryStatuses)})
+    AND ${mail}.classification IS NOT DISTINCT FROM ${mailboxClassification.enum.uncertain}
+    AND ${mail}."classificationReason" IS NOT DISTINCT FROM ${BROAD_MAIL_DEFERRED_REASON})`;
+}
+
+export const historyHeldEmailSql = (alias = "Email") => sql<boolean>`
+  (${historyDeferredEmailSql(alias)} AND NOT ${historicalMailImportEnabledSql()})`;
+
+export const isHistoryDeferredEmail = (
+  mail: {
+    deletedAt: Date | null;
+    status: string;
+    classification: string | null;
+    classificationReason: string | null;
+  } | null,
+) =>
+  Boolean(
+    mail &&
+    !mail.deletedAt &&
+    deferredHistoryStatuses.some((status) => status === mail.status) &&
+    mail.classification === mailboxClassification.enum.uncertain &&
+    mail.classificationReason === BROAD_MAIL_DEFERRED_REASON,
+  );
 
 const { rule, decision, model, resolution } = mailboxClassificationStage.enum;
 const automatedStagesSql = sql`(${rule}, ${decision}, ${model})`;
@@ -132,7 +171,12 @@ export const emailReviewConflictSql = () => sql<boolean>`
 `;
 
 /** The same SQL owns filter/count membership and the hydrated linked value. */
+export const emailPendingRelevanceSql = () =>
+  sql`("Email".classification IS NULL OR "Email".classification = ${sqlEnumConstant(mailboxClassification, mailboxClassification.enum.uncertain)})`;
+
 export const emailLinkedSql = () =>
   // Existence does not need the complete, deduplicated association list.
   sql<boolean>`(EXISTS (${emailAcceptedEvidenceSql()})
-    OR EXISTS (${emailLinkedDecisionPurchasesSql()}))`;
+    OR CASE WHEN "Email"."orderMailId" IS NOT NULL
+      THEN EXISTS (${emailLinkedDecisionPurchasesSql()})
+      ELSE false END)`;

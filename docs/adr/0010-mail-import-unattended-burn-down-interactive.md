@@ -15,9 +15,7 @@ permission states, a second write contract and attention UI that together
 outweighed the research they enabled, while Claude and Codex already own a
 browser and semantic judgment. The consequence is deliberate: with no caller,
 Products keep their gaps and the Research queue grows until the next Burn-down.
-Server-side public research is a separate proposal
-([#2129](https://github.com/nickysemenza/cubby/issues/2129)); it does not change
-the current routing of vendor website/logo research to Claude/Codex sessions.
+Vendor website and logo research goes to Claude/Codex sessions.
 
 The dedicated Work queue combines interactive Research, Email attention,
 findings, reconciliation and account review from their existing predicates.
@@ -30,7 +28,7 @@ actor snapshots; private originals keep their existing access checks. Queue
 reads create no records, launch no inference and authorize no execution.
 Automatic maintenance remains in its existing controls.
 
-## Amendment: automatic routine work (2026-10-17)
+## Amendment: automatic routine work
 
 Automatic maintenance recovers missed queue publications on app open and daily.
 Related retained Emails from enabled connected mailboxes enter import automatically,
@@ -112,7 +110,7 @@ Model transitions retain a pending/applied configuration receipt. Recovery
 reconciles the desired model before accepting a replayed escalation or next-Email
 reset. Pending transitions reapply idempotently because a failed configuration
 may already have taken effect. Existing stored escalation decisions survive the
-policy cutover. The coordinator mechanically bounds extraction submissions by
+policy change. The coordinator mechanically bounds extraction submissions by
 source checksum: initial extraction plus one repair on the primary and one
 escalated submission. Invalid tool arguments count too; replaying the same call
 does not. Exhaustion publishes a gap through the ordinary checksum-bound writer.

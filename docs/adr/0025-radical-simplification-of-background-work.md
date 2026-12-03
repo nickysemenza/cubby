@@ -5,12 +5,8 @@ and [quiet hours](0030-bounded-windows-for-routine-background-work.md).
 
 ## Context
 
-In the week ending 2026-11-04, 152 PRs merged (+133k/-58k lines). By a title and
-path classification, 79 patched or extended background machinery and 27 changed
-something a member would notice. Production showed about 310,000 pending derived
-refresh tickets, 60,195 Jobs (85 unfinished) and every open browser tab refetching
-about every five seconds. Coordination, derived and AI-opinion tables made up 42
-of 121 tables and 542 of 1,565 columns.
+Pending refresh tickets, frequent browser refetches and a large coordination
+schema motivated a smaller background-work model.
 
 Two designers wrote blank-page replacements independently, then attacked each
 other's designs against code-level findings. Both then rejected their own
@@ -60,7 +56,7 @@ evidence and photo-group decisions.
    write paths, not fewer tables.
 7. **Member-visible features stay, except those the owner removes by name.**
    Removals cover machinery and developer tools. The in-app mail agent stays.
-   Amended 2026-11-06: the owner removed the AI smoke-test tab, automatic-rule
+   The owner removed the AI smoke-test tab, automatic-rule
    switches (book spending and field additions always apply; attach is
    review-only), the duplicate transaction-transfer connection, "Compare with
    current inputs", tag-propagation suggestions, MCP entity preview cards, the
@@ -83,11 +79,10 @@ evidence and photo-group decisions.
 10. **Proven machinery tables and columns may be dropped without an archive.** A
     table or column qualifies only when a hand trace shows it holds no member
     facts, money, evidence, decisions or unfinished paid or member-requested work.
-    Amended 2026-11-06: the drop may ship in the same change that removes its last
-    reader and writer, with no Neon snapshot; old requests may fail during the
-    cutover. Authoritative tables replaced by a reshape, and the Assessment and
+    The drop may ship in the same change that removes its last
+    reader and writer, with no Neon snapshot; old requests may fail during deployment. Authoritative tables replaced by a reshape, and the Assessment and
     Feedback ledgers, are retained under an archive name until the owner decides
-    otherwise. Amended 2026-11-09: archived Feedback rows that decision-grading
+    otherwise. Archived Feedback rows that decision-grading
     does not read are deleted (the subset it reads is kept), and completed Passes older than eight days and cancelled Passes older than fourteen days are pruned. Unfinished work and Runs stay as cost evidence.
 11. **Entity features are composable capabilities declared in the manifest.** Each
     capability has one owner and brings its own fields, list columns, detail slot,

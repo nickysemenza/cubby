@@ -9,9 +9,8 @@ still decides whether a started lane reruns.
 ADR 0014 generated a 217-line path filter from every lane's Nx inputs
 (`scripts/ci-lanes.ts`), kept it in sync with a drift test built on a private
 Nx API, and routed lanes from a diff against the last policy-verified green
-`main` run. In practice 69 of 88 planned runs on 2026-10-17 started every lane
-anyway: the generated groups overlapped, and generator inputs reach almost
-every lane.
+`main` run. The generated groups overlapped because generator inputs reach
+almost every lane.
 
 The Apple lanes keyed an observed Mac environment. `xcodebuild -version -sdk`
 lists SDK symlinks in filesystem order and `xcrun swift --version` writes to
@@ -28,8 +27,7 @@ Mac (63 hits and 50 rebuilds that day) and never matched the Linux probe's key
   commit. Nightly and manual runs start both. The Apple filter names native
   sources and direct Apple task inputs, not the generator's web inputs.
 - Selected Apple checks execute on macOS and reuse compiler/artifact caches.
-  The simplification cutover retires portable result passes and Linux/macOS
-  probes, accepting runner startup to remove their ownership and digest graph.
+  Direct runner startup keeps cache ownership within Nx.
 - Journeys move to `journeys.yaml`, triggered by a label or a dispatch, outside
   the merge gate.
 - One required check, `CI passed`, accepts a skip only for an unselected lane.

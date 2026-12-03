@@ -43,8 +43,7 @@ export async function resumeAutomaticAi(db: Database) {
       WHERE kind='agent_work_cohort' AND result ? 'memberStopped'`);
     await getDb(tx).delete(appSettings).where(eq(appSettings.id, SETTINGS_ID));
     const resumed = await getDb(tx).execute<{ id: string }>(sql`
-      UPDATE "Ask" SET "waitCause" = CASE WHEN feature = 'image.process.lift' THEN ${kernelWaitCause.enum.device} END,
-        "availableAt" = CASE WHEN feature = 'image.process.lift' THEN greatest(nullif("availableAt", 'infinity'::timestamp), now() + interval '24 hours') ELSE now() END
+      UPDATE "Ask" SET "waitCause" = NULL, "availableAt" = now()
       WHERE "waitCause" = ${kernelWaitCause.enum.stopped} AND "cancelledAt" IS NULL RETURNING id`);
     const passes = await getDb(tx).execute<{
       name: string;

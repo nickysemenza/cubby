@@ -4,10 +4,7 @@ import { getImageProcessingNamespace } from "~/server/cf-env";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { runAfterCommit } from "~/server/db/helpers/core";
 
-import type {
-  CompanionWorkKind,
-  ImageProcessingCompanionRpc,
-} from "../operations/rpc";
+import type { ImageProcessingCompanionRpc } from "../operations/rpc";
 
 // A leaf on purpose: Device writes and request context import it, and neither
 // may load the image-processing repositories or the queue publisher.
@@ -50,16 +47,5 @@ export const invalidateCompanionDevicesAfterCommit = (
   runAfterCommit(db, async () => {
     await callCompanionDoorbell("invalidateDevices", (doorbell) =>
       doorbell.invalidateDevices(),
-    );
-  });
-
-/** Work a pull can claim appeared without a ring; the next pull reads PostgreSQL. */
-export const markCompanionWorkAvailableAfterCommit = (
-  db: Database | DrizzleTransaction,
-  kind: CompanionWorkKind,
-) =>
-  runAfterCommit(db, async () => {
-    await callCompanionDoorbell("markWorkAvailable", (doorbell) =>
-      doorbell.markWorkAvailable(kind),
     );
   });

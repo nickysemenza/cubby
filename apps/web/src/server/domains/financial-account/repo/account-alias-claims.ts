@@ -268,6 +268,6 @@ export async function keepAccountAlias(
         scopes: [scope],
       },
     ]);
-    await reconcileNow(tx, [scope]);
+    await reconcileNow(tx, [scope], { revive: actor });
   });
 }
