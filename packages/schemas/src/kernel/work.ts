@@ -9,6 +9,13 @@ export const needsYouGroup = z.object({
   key: z.string(),
 });
 
+const reviewGroup = gapCause.extend({
+  key: z.string(),
+  entity: z.string(),
+  firstGap: z.string(),
+  count: z.number().int().positive(),
+});
+
 /**
  * Needs you shows the oldest record for each group. Standing answers write the
  * target fact through `machinery.decide`. `count` counts records and
@@ -35,16 +42,8 @@ export const needsYouPage = z.object({
   ),
   count: z.number().int().nonnegative(),
   clusterCount: z.number().int().nonnegative(),
-  groups: z
-    .array(
-      gapCause.extend({
-        key: z.string(),
-        entity: z.string(),
-        firstGap: z.string(),
-        count: z.number().int().positive(),
-      }),
-    )
-    .optional(),
+  groups: z.array(reviewGroup).optional(),
+  paidRetryGroups: z.array(reviewGroup).optional(),
 });
 export type NeedsYouPage = z.infer<typeof needsYouPage>;
 

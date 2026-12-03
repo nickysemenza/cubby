@@ -333,20 +333,33 @@ describe("MCP write connection budget", () => {
     if (!batch) throw new Error("Missing paid retry batch");
     expect(batch.inputHashes).toHaveLength(3);
     await publishOwedAskRetries(ctx.db, (await productionKernel()).registry);
-    const paidHolds = async () =>
-      needsYouPage
-        .parse(
-          await call(
-            "machinery_read",
-            {
-              action: "needs_you",
-              pageSize: 50,
-              resultDetail: "full",
-            },
-            { ...session.actorContext, agentId: null },
-          ),
-        )
-        .items.filter((row) => row.holdKind === "paid_spend");
+    const paidHolds = async () => {
+      const member = { ...session.actorContext, agentId: null };
+      const summary = needsYouPage.parse(
+        await call(
+          "machinery_read",
+          { action: "needs_you", summary: true, resultDetail: "full" },
+          member,
+        ),
+      );
+      expect(
+        summary.groups?.some(({ holdKind }) => holdKind === "paid_spend"),
+      ).toBe(false);
+      const [group] = summary.paidRetryGroups ?? [];
+      if (!group) return [];
+      return needsYouPage.parse(
+        await call(
+          "machinery_read",
+          {
+            action: "needs_you",
+            cluster: group.key,
+            pageSize: 50,
+            resultDetail: "full",
+          },
+          member,
+        ),
+      ).items;
+    };
     expect(await paidHolds()).toMatchObject([batch.item]);
     const cancelled = addedAsks.find(({ hash }) => hash === "synthetic-paid-a");
     if (!cancelled) throw new Error("Missing Ask to cancel");

@@ -17,10 +17,9 @@ struct TodayNeedsYouRows: View {
             }
             if digest.count == 0 {
                 Text("Nothing needs you.").foregroundStyle(.secondary)
-            } else {
-                Button("Open Work · \(digest.count.formatted())") {
-                    destination = ReviewDestination(cluster: nil)
-                }
+            }
+            Button(digest.count == 0 ? "Open Work" : "Open Work · \(digest.count.formatted())") {
+                destination = ReviewDestination(cluster: nil)
             }
         } else if model.error == nil {
             ProgressView("Loading Needs you")

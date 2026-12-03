@@ -4466,7 +4466,19 @@ describe("evidence-facts kernel", () => {
     `);
     await publishOwedAskRetries(ctx.db, meteredKernel.registry);
     await withExplicitDrain(() => meteredKernel.run(ctx.db, RUN));
-    const paid = await meteredKernel.needsYou(ctx.db, { memberPartyId: null });
+    const paidSummary = await meteredKernel.needsYou(ctx.db, {
+      memberPartyId: null,
+      summary: true,
+    });
+    expect(paidSummary).toMatchObject({
+      count: 0,
+      groups: [],
+      paidRetryGroups: [{ holdKind: "paid_spend" }],
+    });
+    const paid = await meteredKernel.needsYou(ctx.db, {
+      memberPartyId: null,
+      cluster: paidSummary.paidRetryGroups![0]!.key,
+    });
     expect(paid.items).toMatchObject([
       {
         shortcode: vendor.shortcode,

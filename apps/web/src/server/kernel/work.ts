@@ -6,6 +6,7 @@ import {
   GROUP_ANSWER_FIELD,
   gapWorkClass,
   kernelGap,
+  memberHoldKind,
 } from "@cubby/schemas/kernel/stage";
 import {
   needsYouPage,
@@ -236,7 +237,14 @@ export function scopeGapRecordsSql(
         }
         AND detail.gap->>'askState' IS DISTINCT FROM ${kernelGap.shape.askState.unwrap().unwrap().enum.abandoned}
         AND detail.gap->>${"inputHash"} IS NULL
-        ${options.workClass === "member_hold" ? sql`AND s.gaps @> '[{"actor":"you"}]'::jsonb` : sql``}
+        ${
+          options.workClass === "member_hold"
+            ? sql`AND s.gaps @> '[{"actor":"you"}]'::jsonb
+              AND detail.gap->>'actor' = 'you'
+              AND detail.gap->>'holdKind' IS NOT NULL
+              AND jsonb_array_length(coalesce(detail.gap->'actions', '[]'::jsonb)) > 0`
+            : sql``
+        }
       ${
         (!options.workClass || options.workClass === "agent_work") &&
         (!options.selectedCause?.workClass ||
@@ -381,6 +389,11 @@ export async function readNeedsYou(
           ORDER BY (ordinal > 0), since NULLS LAST, entity, shortcode) AS cluster_rank
       FROM combined WHERE ${options.cluster ? sql`cluster = ${options.cluster}` : sql`true`}
         AND ${options.group ? sql`cluster = ${options.group.key}` : sql`true`}
+        ${
+          !options.summary && !options.cluster && !options.group
+            ? sql`AND gap->>'holdKind' IS DISTINCT FROM ${memberHoldKind.enum.paid_spend}`
+            : sql``
+        }
     )
     ${
       options.summary
@@ -390,12 +403,16 @@ export async function readNeedsYou(
         gap->>'kind' AS "gapKind", gap->>'workClass' AS "workClass", gap->>'holdKind' AS "holdKind",
         min(since) AS since, count(*)::int AS count
       FROM clustered GROUP BY cluster, entity, "scopeKind", "gapKind", "workClass", "holdKind"
+    ), holds AS (
+      SELECT * FROM grouped WHERE "holdKind" IS DISTINCT FROM ${memberHoldKind.enum.paid_spend}
     ), page AS (
-      SELECT * FROM grouped ORDER BY since, entity, key LIMIT ${limit} OFFSET ${offset}
+      SELECT * FROM holds ORDER BY since, entity, key LIMIT ${limit} OFFSET ${offset}
     )
-    SELECT (SELECT count(*)::int FROM clustered) AS count,
-      (SELECT count(*)::int FROM grouped) AS "clusterCount", '[]'::jsonb AS items,
-      coalesce(jsonb_agg(to_jsonb(page) ORDER BY since, entity, key), '[]'::jsonb) AS groups
+    SELECT (SELECT coalesce(sum(count), 0)::int FROM holds) AS count,
+      (SELECT count(*)::int FROM holds) AS "clusterCount", '[]'::jsonb AS items,
+      coalesce(jsonb_agg(to_jsonb(page) ORDER BY since, entity, key), '[]'::jsonb) AS groups,
+      (SELECT coalesce(jsonb_agg(to_jsonb(grouped) ORDER BY since, entity, key), '[]'::jsonb)
+        FROM grouped WHERE "holdKind" = ${memberHoldKind.enum.paid_spend}) AS "paidRetryGroups"
     FROM page`
         : sql`, samples AS (
       SELECT cluster, jsonb_agg(shortcode ORDER BY cluster_rank) AS sample
