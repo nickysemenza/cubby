@@ -504,10 +504,7 @@ export const runFindingBlocks = (
             ? undefined
             : (finding.target ?? undefined),
         at: finding.createdAt,
-        badges: [
-          badge(finding.status, toneForState(finding.status)),
-          ...(finding.autoApplied ? [badge("auto-applied", "muted")] : []),
-        ],
+        badges: [badge(finding.status, toneForState(finding.status))],
         lines,
         actions: findingActions(finding, applyConfirm),
       });
