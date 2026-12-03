@@ -4097,10 +4097,13 @@ describe("evidence-facts kernel", () => {
     });
     const missing = await queueAsk(ctx.db, field, "Synthetic failed field");
     const late = await queueAsk(ctx.db, field, "Synthetic late field");
+    const expired = await queueAsk(ctx.db, field, "Synthetic expired field");
     await q.execute(sql`
       WITH failed AS (
-        UPDATE "Ask" SET state = ${ASK.unknown}, "lastError" = '{"causes":[{"name":"Error","message":"Synthetic expired send"}]}'
-        WHERE id IN (${missing}::uuid, ${late}::uuid) RETURNING "inputHash"
+        UPDATE "Ask" SET state = CASE WHEN id = ${expired}::uuid THEN ${ASK.sent} ELSE ${ASK.unknown} END,
+          "claimDeadline" = CASE WHEN id = ${expired}::uuid THEN now() - interval '1 second' END,
+          "lastError" = '{"causes":[{"name":"Error","message":"Synthetic expired send"}]}'
+        WHERE id IN (${missing}::uuid, ${late}::uuid, ${expired}::uuid) RETURNING "inputHash"
       )
       INSERT INTO "Decision" (channel, subject, slot, kind, value, "actorKind")
       SELECT ${"assignment"}::text, 'ask:' || "inputHash", 'outcome', ${"set"}::text, '"retry"'::jsonb, ${"system"}::text FROM failed`);
@@ -4149,6 +4152,9 @@ describe("evidence-facts kernel", () => {
       true,
     );
     expect(byId.get(missing)?.lastError).toContain("Synthetic expired send");
+    expect(byId.get(expired)?.lastError).toContain(
+      "claim lapsed while the call was sent",
+    );
     expect(await kernel.withAsk(ctx.db, field, "Synthetic late field")).toBe(
       "Synthetic late answer",
     );

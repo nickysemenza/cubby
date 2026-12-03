@@ -1444,6 +1444,7 @@ type TerminalAsk = {
   id: string;
   inputHash: string;
   feature: string;
+  state: string;
   promptVersion: string;
   lastError: string | null;
   token: string | null;
@@ -1516,12 +1517,14 @@ async function recoverTerminalAsks(
         failures.push({
           id: row.id,
           error: terminalAskError(
-            row.lastError ??
-              rawError(
-                new Error(
-                  "The classification Run ended before its answer could be obtained.",
-                ),
-              ),
+            row.state === askState.enum.sent
+              ? LAPSED_SEND_ERROR
+              : (row.lastError ??
+                  rawError(
+                    new Error(
+                      "The Ask ended before its answer could be obtained.",
+                    ),
+                  )),
           ),
         });
       }
@@ -1671,7 +1674,7 @@ export async function expireAsks(
         AND NOT ${classifyTerminal(sql`"Ask"`)}
     ) lapsed), '[]'::jsonb) AS lapsed,
     coalesce((SELECT jsonb_agg(to_jsonb(terminal) ORDER BY terminal.id) FROM (
-      SELECT a.id, a."inputHash", a.feature, a."promptVersion", a."lastError", a."claimToken" AS token
+      SELECT a.id, a."inputHash", a.feature, a.state, a."promptVersion", a."lastError", a."claimToken" AS token
       FROM "Ask" a WHERE ${classifyTerminal(sql`a`)}
       ORDER BY a.id LIMIT 65
     ) terminal), '[]'::jsonb) AS terminal,
