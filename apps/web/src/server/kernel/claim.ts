@@ -1188,19 +1188,13 @@ export async function releaseParkedProbes(
 }
 
 /** Short waits on work visited by this drain. Routine work keeps its class. */
-export async function drainWorkState(
-  db: Database,
-  registry: KernelRegistry,
-  cap: boolean,
-) {
+export async function drainWorkState(db: Database, registry: KernelRegistry) {
   const passes = [...registry.passes.values()];
   const features = runnerAskKinds(registry).map(({ feature }) => feature);
   const scopes = scopeClaimOrder(registry).map(({ scope }) => scope);
   const touched = touchedDrainWork();
   const match = (kind: string, name: SQL, key: SQL) =>
-    cap
-      ? sql`true`
-      : sql`EXISTS (SELECT FROM touched t WHERE t.kind=${kind}
+    sql`EXISTS (SELECT FROM touched t WHERE t.kind=${kind}
       AND t.name=${name} AND t.key=${key})`;
   const { rows } = await repositoryQueries(db).execute<{
     at: string | null;

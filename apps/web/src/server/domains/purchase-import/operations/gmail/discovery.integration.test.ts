@@ -402,12 +402,20 @@ describe("scheduled Gmail discovery", () => {
   it.each([false, true])(
     "preserves mailbox batches with classifier exceptions (mixed: %s)",
     async (mixed) => {
-      const state = await seed();
+      const state = await seed({ targeted: false });
       const sources = Array.from({ length: 9 }, (_, index) => ({
         id: `source-${index}`,
       }));
       const provider = gmail({
-        listMessages: async () => ({ messages: sources }),
+        listHistory: async () => ({
+          historyId: "121",
+          history: [
+            {
+              id: "120",
+              messagesAdded: sources.map((message) => ({ message })),
+            },
+          ],
+        }),
       });
       const classifier =
         await import("~/server/domains/purchase-import/service/gmail/uncertain-mail");
@@ -1383,7 +1391,7 @@ describe("scheduled Gmail discovery", () => {
         ?.pageToken,
     ).toBe("page-two");
   });
-  it("records no history and leaves the cursor alone once a pass is cancelled", async () => {
+  it("leaves a stopped Run alone and relists a stale broad crawl page", async () => {
     const state = await seed();
     await listMailDiscovery(ctx.db, state.params, ports(gmail()));
     await getDb(ctx.db)
@@ -1398,6 +1406,120 @@ describe("scheduled Gmail discovery", () => {
         .pageToken,
     ).toBeNull();
     expect(await getDb(ctx.db).select().from(orderMail)).toEqual([]);
+    const target = {
+      ledgerPartyId: state.party.id,
+      userId: ctx.actor.userId,
+      mailboxId: "synthetic-google-subject",
+    };
+    await expect(
+      startMailDiscovery(ctx.db, {
+        target,
+        requestedBy: ctx.actor,
+        broad: true,
+      }),
+    ).resolves.toMatchObject({ started: 1 });
+    const broad = (await created()).find(
+      ({ runId }) => runId !== state.params.runId,
+    );
+    if (!broad) throw new Error("Synthetic broad Run missing");
+    const search = vi.fn(async () => ({ messages: [{ id: "source-one" }] }));
+    const seam = {
+      ...ports(gmail({ listMessages: search })),
+      triage: undefined,
+      relevance: undefined,
+    };
+    await listMailDiscovery(ctx.db, broad, seam);
+    const [cursor] = await getDb(ctx.db).select().from(mailboxCursor);
+    if (!cursor?.coverage) throw new Error("Synthetic mailbox cursor missing");
+    await getDb(ctx.db)
+      .update(mailboxCursor)
+      .set({
+        coverage: {
+          ...cursor.coverage,
+          broad: { pageToken: "advanced-page", completed: false },
+        },
+      })
+      .where(eq(mailboxCursor.id, cursor.id));
+    expect(await saveMailDiscoveryBatch(ctx.db, broad, 0, seam)).toEqual({
+      kind: "relist",
+    });
+    expect(await listMailDiscovery(ctx.db, broad, seam)).toMatchObject({
+      more: false,
+    });
+    expect(search).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        pageToken: "advanced-page",
+        query: "-in:spam -in:trash",
+      }),
+    );
+    expect(await saveMailDiscoveryBatch(ctx.db, broad, 0, seam)).toEqual({
+      kind: "done",
+    });
+    expect(
+      (await getDb(ctx.db).select().from(mailboxCursor))[0]?.coverage?.broad,
+    ).toEqual({ pageToken: null, completed: true });
+    expect(await getDb(ctx.db).select().from(emailTable)).toMatchObject([
+      { classification: "uncertain", orderMailId: null },
+    ]);
+    expect((await readRun(state.params.runId)).failureCode).toBe(
+      "run_cancelled",
+    );
+    const {
+      mailClassificationQueue,
+      hasMailClassificationWork,
+      classifySessionMail,
+    } = await import("./session-classification");
+    const { startMemberSession, completeMemberSessionAssignment } =
+      await import("~/server/domains/run/repo/member-session");
+    const queue = await mailClassificationQueue(ctx.db, ctx.actor, {
+      pageSize: 10,
+    });
+    const candidate = queue.items[0];
+    if (!candidate) throw new Error("Synthetic crawl Email was not claimable");
+    const eligible = (db: typeof ctx.db, id: string) =>
+      hasMailClassificationWork(db, ctx.actor, id, state.party.id);
+    const session = await startMemberSession(
+      ctx.db,
+      ctx.actor,
+      [candidate.id],
+      eligible,
+    );
+    const [source] = await getDb(ctx.db).select().from(emailTable);
+    if (!source?.checksum)
+      throw new Error("Synthetic original checksum missing");
+    const provider = await import("../../repo/gmail/provider");
+    const bound = vi
+      .spyOn(provider, "gmailProviderForUser")
+      .mockResolvedValue(gmail());
+    try {
+      await expect(
+        classifySessionMail(ctx.db, ctx.actor, {
+          id: candidate.id,
+          run: session.run,
+          checksum: source.checksum,
+          classification: "related",
+          reason: "The original confirms a subscription renewal.",
+        }),
+      ).resolves.toEqual({ id: candidate.id, classification: "related" });
+      await completeMemberSessionAssignment(
+        ctx.db,
+        ctx.actor,
+        session.run,
+        candidate.id,
+        eligible,
+      );
+    } finally {
+      bound.mockRestore();
+    }
+    expect((await getDb(ctx.db).select().from(emailTable))[0]).toMatchObject({
+      id: source.id,
+      classification: "related",
+      orderMailId: expect.any(String),
+    });
+    expect(
+      (await mailClassificationQueue(ctx.db, ctx.actor, { pageSize: 10 }))
+        .items,
+    ).toEqual([]);
   });
   it("commits mixed-sender admission before checkpointing a cancellable continuation", async () => {
     const state = await seed({ targeted: false });

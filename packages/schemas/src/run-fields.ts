@@ -412,6 +412,7 @@ export type RunRestartInput = z.infer<typeof runRestartInput>;
  */
 export const mailReclassifyRunInput = z.strictObject({
   kind: z.literal("mail_reclassify"),
+  fallback: z.literal(true).optional(),
   mode: z.enum(["relevance", "preview", "triage_preview"]),
   mailboxId: z.string().min(1),
   emails: z

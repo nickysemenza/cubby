@@ -73,6 +73,7 @@ export function retainedMailDiscoveryScope(
       input.status === "paused" &&
       input.failureCode === MAIL_DISCOVERY_ADMISSION_WAIT &&
       progress.discoveryScope.kind === "mailbox" &&
+      !progress.discoveryScope.mode &&
       progress.admissionClass === "automatic" &&
       progress.phase === "paused" &&
       !progress.page
@@ -186,7 +187,8 @@ async function readMailDiscoveryOwners(
           !owner.controlled &&
           !owner.pageScopedKey &&
           (progress.discoveryScope.mode === "new_mail" ||
-            (owner.status === "paused" &&
+            (!progress.discoveryScope.mode &&
+              owner.status === "paused" &&
               owner.failureCode === MAIL_DISCOVERY_ADMISSION_WAIT &&
               progress.phase === "paused" &&
               !owner.hasFrozenPage)),
@@ -195,7 +197,8 @@ async function readMailDiscoveryOwners(
   });
 }
 
-/** A parked page owns its coverage cursor while it waits for a member. */
+/** A parked new-mail page owns its event cursor. History acquisition can
+ * continue a targeted search while its former classifier waits for a decision. */
 function parkedAskOwnsScope(
   owner: MailDiscoveryOwner,
   scope: MailboxDiscoveryScope,
@@ -205,22 +208,28 @@ function parkedAskOwnsScope(
   const declared = owner.progress?.discoveryScope;
   const queryKey =
     owner.pageScopedKey ?? (declared?.kind === "query" ? declared.key : null);
-  return scope.kind === "query" ? queryKey === scope.key : queryKey === null;
+  return (
+    scope.kind === "mailbox" &&
+    queryKey === null &&
+    (declared?.kind === "mailbox" && declared.mode === "broad") ===
+      (scope.mode === "broad")
+  );
 }
 
 /** Coalesce normal history demand while independent query owners finish. */
 export async function findQueuedAutomaticMailboxDiscovery(
   db: Database,
-  input: { ledgerPartyId: string; mailboxId: string },
+  input: { ledgerPartyId: string; mailboxId: string; broad?: boolean },
 ): Promise<RunId | null> {
   return (
     (await readMailDiscoveryOwners(db, input)).find((owner) => {
       const progress = owner.progress;
       return (
-        owner.status !== "running" &&
+        (input.broad || owner.status !== "running") &&
         owner.failureCode !== RUN_ASK_OUTCOME_WAIT &&
-        progress?.admissionClass === "automatic" &&
-        progress.discoveryScope?.kind === "mailbox"
+        (input.broad || progress?.admissionClass === "automatic") &&
+        progress?.discoveryScope?.kind === "mailbox" &&
+        (progress.discoveryScope.mode === "broad") === Boolean(input.broad)
       );
     })?.id ?? null
   );

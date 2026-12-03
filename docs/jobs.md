@@ -182,7 +182,7 @@ while its Run is paused. A finished Run or an unresolved classification after
 the authorized retry keeps the Email unclassified. A field answer that remains
 unresolved after its authorized retry ends with its error on the record.
 Initial sends follow the ordinary funding policy.
-A late Answer settles the same question once and wakes its consumers. A discovery pause frees its mailbox slot and announces the vacancy after commit. A parked automatic discovery page keeps ownership of its query cursor or the mailbox history cursor. Other automatic discovery scopes can use the vacancy. The woken discovery Pass goes through mailbox admission before it resumes. Abandoning mailbox triage leaves an uncertain verdict for relevance or the member to decide. Abandoning relevance preserves the uncertain verdict. Both allow the page to advance coverage.
+A late Answer settles the same question once and wakes its consumers. A discovery pause frees its mailbox slot and announces the vacancy after commit. A parked new-mail page keeps its event cursor. Targeted history acquisition can continue while a classifier waits for a decision. The woken discovery Pass goes through mailbox admission before it resumes. Abandoning mailbox triage leaves an uncertain verdict for relevance or the member to decide. Abandoning relevance preserves the uncertain verdict. Both allow the page to advance coverage.
 
 A mailbox-discovery Run that finds no free slot pauses as `mail_discovery_queued` and retains its frozen page, generation and FIFO demand. Its stored denial distinguishes capacity, a busy search cursor and a cursor parked on an unknown outcome. A vacancy releases the next Run. A capacity denial retries with jitter after five minutes; repeated unchanged denials back off to 15, 30 and then 60 minutes. A changed denial, successful admission, explicit member launch or new member promotion resets recovery. The Pass waits on a plain deadline, so Background Work reports the Run's queue reason, never provider capacity. A routine discovery page that meets database backpressure, such as a lock wait timing out, queues its Run again and frees the mailbox slot under the admission lock; a member-requested Run retries in place.
 
@@ -244,8 +244,7 @@ mailboxes without recording a scheduled check, includes Pi record-work
 admission and admits due daily upkeep once. Background Work includes the
 drain receipt, phase and number of claims processed. The drain's Pass owns quiet-hours admission through runnable slices and named
 waits of up to 60 seconds on work it visited. A member can join and request
-another mail check. At 30 minutes the drain stops admitting work and reports
-`capped` with its runnable count. New routine starts follow the normal clock
+another mail check. Runnable work keeps the drain open across slices. New routine starts follow the normal clock
 when the drain ends. A due coordinator dispatch runs in a separate delivery
 under its own claim. Provider deadlines, budget, stops and approval rules
 apply during a drain.

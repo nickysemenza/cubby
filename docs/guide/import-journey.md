@@ -38,7 +38,22 @@ Mail import is one switch per connected mailbox (Settings → Mail import, or
 no further approval. It classifies new mail from every sender, so an unfamiliar
 vendor can be discovered, and searches history for each Vendor's verified
 receipt senders and website domain and for the merchants on unallocated
-transactions. There is no all-of-Gmail crawl, and Spam and Trash are excluded.
+transactions. Start or continue the full history crawl for a connected mailbox
+with MCP `run.crawl_mail_history` or CLI `cubby call run.crawlMailHistory`,
+passing `mailboxId`. The Pi and a Member session use the same owned-mailbox
+operation. Every search excludes Spam and Trash.
+
+Historical discovery records new Email identities for classification and
+keeps existing relevance and accepted evidence. A Member session lists the
+work with `purchase_import_read.mail_classification_queue`, claims Email codes
+with `run.member_session_start`, reads the original with
+`purchase_import_read.mail_read`, then uses `purchase_import.classify_mail`
+at that original's checksum. A related original becomes retained evidence.
+Unrelated classifications keep any retained original. If the session cannot
+classify the evidence, release its claim and use `purchase_import.email_reclassify`
+with `fallback: true` for the selected Emails. Paid batches under $1 are
+pre-approved within available funding. A batch of $1 or more presents one
+approval with its price.
 
 A shared platform sender domain never identifies the seller by itself. Confirm
 an exact address on a Vendor to attribute its mail and search it; removing the

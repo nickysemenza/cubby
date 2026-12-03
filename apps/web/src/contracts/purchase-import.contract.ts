@@ -15,6 +15,9 @@ import {
   mailImportOutcomesOut,
 } from "@cubby/schemas/mail-import-outcome";
 import {
+  mailClassificationQueueInput,
+  mailClassificationQueueOut,
+  sessionMailClassificationInput,
   mailReadInput,
   mailReadOut,
   mailResolveInput,
@@ -86,7 +89,7 @@ export const purchaseImportContract = defineContract(
     }),
     emailReclassify: mutation({
       description:
-        "Rerun Relevance for at most 200 owned Emails (one Run per mailbox), refetching originals. The decision model handles routine messages; uncertain results may use the relevance model. Records history and automatically settles unaccepted negatives through protected content disposal. Completed/researching imports and unreadable refetches of retained evidence await acceptance. Accepted evidence, member resolutions and same-checksum independent reviews are preserved; disagreements report conflicts. Never admits import.",
+        "Rerun Relevance for at most 200 owned Emails (one Run per mailbox) from their originals. For mailbox history use fallback:true only when the Member session cannot classify the selected Emails. Fallback accepts up to 32 pending Emails per mailbox, skips live session assignments, keeps originals and uses one priced offer for paid work at $1 or more. Ordinary reruns preserve accepted evidence and member decisions. Never admits import.",
       command: {
         label: "Reclassify Email",
         confirmation: null,
@@ -154,6 +157,22 @@ export const purchaseImportContract = defineContract(
         "Read bounded immutable import outcomes for one owned Email, newest first. Read purchase_import_read.mail_read and lock a blind grade before revealing these predictions. Includes Suggestion handles, imported lines/total or linked/unrelated/unresolved disposition and rule/model producer. Grade member-confirmed outcomes through suggestions.review with intent history; grades never change the ledger.",
       input: mailImportOutcomesInput,
       output: mailImportOutcomesOut,
+    }),
+    mailClassificationQueue: query({
+      description:
+        "List owned Gmail Emails awaiting classification. Claim their Email codes through run.member_session_start, then read the Gmail original with mail_read.",
+      input: mailClassificationQueueInput,
+      output: mailClassificationQueueOut,
+    }),
+    classifyMail: mutation({
+      description:
+        "Submit a related or unrelated classification for a claimed Gmail Email in your active Member session at the checksum from mail_read. Use only the observed original, with a short evidence reason. Preserves member decisions, accepted sources and retained originals.",
+      input: sessionMailClassificationInput,
+      output: sessionMailClassificationInput.pick({
+        id: true,
+        classification: true,
+      }),
+      invalidates: ["email"],
     }),
     mailRead: query({
       description:

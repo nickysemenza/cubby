@@ -1491,6 +1491,7 @@ async function recoverTerminalAsks(
       await enterHouseholdGate(tx, "background");
       const out = repositoryQueries(tx);
       const ready = cache.filter(({ claim }) => claim.kind !== "busy");
+      const waiting = cache.filter(({ claim }) => claim.kind === "busy");
       await (
         await import("~/server/domains/run/repo/paid-send")
       ).completeFinishedMailOffers(
@@ -1501,17 +1502,30 @@ async function recoverTerminalAsks(
       );
       const { rows: locked } = await out.execute<{ id: string }>(sql`
         SELECT a.id FROM "Ask" a
-        JOIN jsonb_to_recordset(${JSON.stringify(ready.map(({ row }) => ({ id: row.id, token: row.token })))}::jsonb)
+        JOIN jsonb_to_recordset(${JSON.stringify(cache.map(({ row }) => ({ id: row.id, token: row.token })))}::jsonb)
           AS chosen(id uuid, token uuid) ON a.id = chosen.id
         WHERE ${classifyTerminal(sql`a`)} AND a."claimToken" IS NOT DISTINCT FROM chosen.token
         ORDER BY a.id FOR UPDATE OF a`);
       const eligible = new Set(locked.map(({ id }) => id));
+      if (waiting.length)
+        await out.execute(sql`
+          UPDATE "Ask" SET "waitCause" = ${"in_flight"},
+            "availableAt" = now() + make_interval(secs => ${IN_FLIGHT_WAIT_MS / 1000})
+          WHERE id IN (SELECT value::uuid FROM jsonb_array_elements_text(${JSON.stringify(waiting.filter(({ row }) => eligible.has(row.id)).map(({ row }) => row.id))}::jsonb))`);
       const failures: { id: string; error: string }[] = [];
       for (const { row, claim } of ready) {
         if (!eligible.has(row.id)) continue;
         const kind = registry.asks.get(row.feature);
-        if (!kind) continue;
-        if (claim.kind === "hit") {
+        let cached: z.infer<typeof storedProduced> | undefined;
+        if (kind && claim.kind === "hit") {
+          try {
+            const value = storedProduced.parse(JSON.parse(claim.value));
+            if (kind.output.safeParse(value.output).success) cached = value;
+          } catch {
+            // SILENT: A corrupt cache entry falls through to terminal settlement with the Ask's recorded error.
+          }
+        }
+        if (kind && cached) {
           const token = crypto.randomUUID();
           await out.execute(sql`
             UPDATE "Ask" SET "claimToken" = ${token}::uuid,
@@ -1522,7 +1536,7 @@ async function recoverTerminalAsks(
             registry,
             { ...kind, promptVersion: row.promptVersion },
             row,
-            storedProduced.parse(JSON.parse(claim.value)),
+            cached,
             null,
             "background",
             token,
@@ -1691,6 +1705,7 @@ export async function expireAsks(
     coalesce((SELECT jsonb_agg(to_jsonb(terminal) ORDER BY terminal.id) FROM (
       SELECT a.id, a."inputHash", a.feature, a.state, a."promptVersion", a."lastError", a."claimToken" AS token
       FROM "Ask" a WHERE ${classifyTerminal(sql`a`)}
+        AND (a."waitCause" IS DISTINCT FROM ${"in_flight"} OR a."availableAt" <= now())
       ORDER BY a.id LIMIT 65
     ) terminal), '[]'::jsonb) AS terminal,
     EXISTS (SELECT FROM "Ask" a WHERE (${askStuckSql(sql`a`)})

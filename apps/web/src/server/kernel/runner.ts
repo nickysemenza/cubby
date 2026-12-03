@@ -211,7 +211,8 @@ export async function runKernel(
         withWorkContext(async () => {
           await stopUnregisteredWork(db, registry);
           const outer = enclosing === undefined;
-          const retryCandidates = outer && (await expireAsks(db, registry));
+          const retryCandidates =
+            (outer || inExplicitDrain()) && (await expireAsks(db, registry));
           let admitted: number | null | undefined;
           let exhausted = true;
           let ran = 0;

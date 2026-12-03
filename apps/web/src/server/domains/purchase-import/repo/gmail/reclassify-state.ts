@@ -109,6 +109,7 @@ export async function startReclassifyRun(
   mode: MailReclassifyRunInput["mode"],
   emails: readonly OwnedEmail[],
   clientKey?: string,
+  fallback?: true,
 ) {
   const [first] = emails;
   if (!first) throw new Error("Reclassify needs at least one Email.");
@@ -133,6 +134,7 @@ export async function startReclassifyRun(
       input: mailReclassifyRunInput.parse({
         kind: "mail_reclassify",
         mode,
+        fallback,
         mailboxId: first.mailboxId,
         emails: emails.map((email) => ({
           emailId: email.id,
@@ -160,11 +162,19 @@ export async function startPreparedReclassifyRuns(
   db: Database,
   actor: ActorContext,
   groups: readonly (readonly OwnedEmail[])[],
+  fallback?: true,
 ) {
   return withTransactionDatabase(db, async (tx) => {
     const runs = [];
     for (const group of groups) {
-      const started = await startReclassifyRun(tx, actor, "relevance", group);
+      const started = await startReclassifyRun(
+        tx,
+        actor,
+        "relevance",
+        group,
+        undefined,
+        fallback,
+      );
       runs.push(started);
     }
     return runs;

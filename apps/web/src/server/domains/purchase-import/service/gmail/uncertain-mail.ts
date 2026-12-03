@@ -34,6 +34,7 @@ import {
   gmailOriginalComplete,
   unreadableMailImages,
 } from "~/server/domains/purchase-import/service/gmail/triage";
+import { hasLiveMemberSessionAssignment } from "~/server/domains/run/repo/member-session";
 import {
   authorizeMailClassificationBatch,
   consumeMailClassificationTicket,
@@ -207,7 +208,9 @@ export const uncertainMailAsk = defineAsk({
       if (
         current?.deletedAt ||
         (current?.classification && current.classification !== "uncertain") ||
-        (current && current.checksum !== message.checksum)
+        (current?.checksum && current.checksum !== message.checksum) ||
+        (current &&
+          (await hasLiveMemberSessionAssignment(db, current.shortcode)))
       )
         throw new WorkEvidenceObsoleteError(
           "The classification original is unavailable or changed.",
@@ -334,6 +337,31 @@ export const uncertainMailAsk = defineAsk({
 
 /** The post-routing consumer supplies one mailbox's undecided references. */
 type MessageRef = z.input<typeof messageRefSchema>;
+
+/** Offers cover the frozen batch before any per-Email producer claims it. */
+export async function authorizeUncertainMailFallback(
+  db: Database,
+  runId: RunId,
+  owner: z.input<typeof ownerSchema>,
+  refs: readonly MessageRef[],
+) {
+  if (!refs.length || !(await readOpenAiCreditRefusal())) return;
+  const quote = await classificationQuote();
+  if (!quote) throw classificationWait(missingPrice);
+  const hashes = await Promise.all(
+    batchRefs
+      .parse(refs)
+      .map((message) => askInputHash(uncertainMailAsk, { owner, message })),
+  );
+  const refusal = await authorizeMailClassificationBatch(
+    db,
+    runId,
+    hashes,
+    quote,
+    classificationFundingPolicy(),
+  );
+  if (refusal) throw classificationWait(refusal);
+}
 
 export function classifyUncertainMailFor(
   db: Database,

@@ -63,6 +63,18 @@ export const purchaseImportHandlers = implementOperationDomain(
       purchaseImportOperationStatus(context.db, input, context.actorContext),
     mailImportOutcomes: (context, input) =>
       readMailImportOutcomes(context.db, input, context.actorContext),
+    mailClassificationQueue: async (context, input) =>
+      (await import("./gmail/session-classification")).mailClassificationQueue(
+        context.db,
+        context.actorContext,
+        input,
+      ),
+    classifyMail: async (context, input) =>
+      (await import("./gmail/session-classification")).classifySessionMail(
+        context.db,
+        context.actorContext,
+        input,
+      ),
     mailRead: (context, input) =>
       readMail(context.db, input, context.actorContext),
     mailTriagePreview: (context, input) =>

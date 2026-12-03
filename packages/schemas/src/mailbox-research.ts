@@ -36,6 +36,28 @@ export const mailboxClassification = z.enum([
   "uncertain",
 ]);
 export type MailboxClassification = z.infer<typeof mailboxClassification>;
+export const mailClassificationQueueInput = z.object({
+  cursor: emailShortcode.optional(),
+  pageSize: z.number().int().min(1).max(100).default(50),
+});
+export const mailClassificationQueueOut = z.object({
+  items: z.array(
+    z.object({
+      id: emailShortcode,
+      mailboxId: z.string(),
+      messageId: z.string(),
+      classification: z.literal("uncertain").nullable(),
+    }),
+  ),
+  nextCursor: emailShortcode.nullable(),
+});
+export const sessionMailClassificationInput = z.strictObject({
+  id: emailShortcode,
+  run: runShortcode,
+  checksum: z.string().regex(/^[a-f0-9]{64}$/u),
+  classification: mailboxClassification.exclude(["uncertain"]),
+  reason: z.string().trim().min(1).max(600),
+});
 /** Which step decided a classification: a deterministic rule, the decision model (Jev or Clef), the relevance model, or an Email resolution. */
 export const mailboxClassificationStage = z.enum([
   "rule",
@@ -183,8 +205,9 @@ const mailboxPage = z.object({
   events: z.array(mailboxHistoryEvent),
   startCoverage: mailboxCoverage,
   nextCoverage: mailboxCoverage,
-  /** The targeted search this page advanced; absent for a new-mail page. */
+  /** The targeted search this page advanced. */
   scopedKey: z.string().min(1).optional(),
+  broad: z.literal(true).optional(),
   /**
    * Whether discovery continues after this page, decided against the full
    * coverage when the page was listed. A frozen page's coverage holds only the
@@ -218,8 +241,8 @@ const mailboxDiscoveryScope = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("query"), key: z.string().min(1) }),
   z.object({
     kind: z.literal("mailbox"),
-    /** Pins ordinary history demand; absent on initialization and unscoped work. */
-    mode: z.literal("new_mail").optional(),
+    /** Pins the cursor of an exclusive mailbox Run. */
+    mode: z.enum(["new_mail", "broad"]).optional(),
   }),
 ]);
 export type MailboxDiscoveryScope = z.infer<typeof mailboxDiscoveryScope>;

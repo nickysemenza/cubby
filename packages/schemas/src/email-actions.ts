@@ -91,6 +91,7 @@ export type CorrectEmailRelevanceOut = z.infer<typeof correctEmailRelevanceOut>;
 
 export const reclassifyEmailsInput = z
   .object({
+    fallback: z.literal(true).optional(),
     ids: z
       .array(emailShortcode)
       .min(1)
