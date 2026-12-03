@@ -14,9 +14,8 @@ import { createLogger } from "@cubby/worker-tracing";
 import { z } from "zod";
 
 import { mapConcurrently } from "~/lib/concurrency-limiter";
-import { nextMailCheck } from "~/lib/household-date";
 import { AiBudgetExhaustedError, readAiBudget } from "~/server/ai/budget";
-import { aiBudgetWindow } from "~/server/ai/budget-window";
+import { aiBudgetWindow, fundingResumeAt } from "~/server/ai/budget-window";
 import {
   AUTOMATIC_PAID_RETRY_LIMIT_CENTS,
   readOpenAiCreditRefusal,
@@ -65,6 +64,8 @@ import { refusedBeforeSending } from "~/server/kernel/produce-ledger";
 import {
   WorkDeferredError,
   WorkEvidenceObsoleteError,
+  WorkPausedError,
+  WorkRetainedOriginalPendingError,
   WorkRetryableError,
 } from "~/server/kernel/work-errors";
 import { wasm } from "~/server/wasm";
@@ -100,6 +101,11 @@ const askInput = z.object({
 const ambiguous = {
   disposition: "exception",
   reason: "ambiguous",
+} as const satisfies UncertainMailDecision;
+
+const originalChanged = {
+  disposition: "exception",
+  reason: "original_changed",
 } as const satisfies UncertainMailDecision;
 
 export function uncertainMailEvidence(
@@ -185,7 +191,7 @@ const classificationFundingPolicy = (retryOnly = false) => ({
 });
 
 function classificationWait(message: string) {
-  return new WorkDeferredError(message, nextMailCheck(), "ai_funding_window");
+  return new WorkDeferredError(message, fundingResumeAt(), "ai_funding_window");
 }
 
 export const uncertainMailAsk = defineAsk({
@@ -197,7 +203,7 @@ export const uncertainMailAsk = defineAsk({
   input: askInput,
   output: retainedMailDecision,
   claimLimit: { partition: "uncertain-mail", slots: 4 },
-  retireWithRun: true,
+  runOwner: "retained_mail",
   stopAfterAutomaticRetry: true,
   async closeTerminalOffers(db, askIds) {
     const { completeFinishedMailOffers } =
@@ -212,8 +218,8 @@ export const uncertainMailAsk = defineAsk({
       runId,
     );
     if (!ownerRun)
-      throw classificationWait(
-        "Waiting for the classification Run’s funding or authorization.",
+      throw new WorkPausedError(
+        "Waiting for the classification Run to resume.",
       );
     if (!(await readOpenAiCreditRefusal())) return "openai_credit";
     const policy = classificationFundingPolicy(true);
@@ -249,20 +255,21 @@ export const uncertainMailAsk = defineAsk({
       throw refusedBeforeSending(
         new WorkEvidenceObsoleteError("Classification lost its owning Run."),
       );
-    const { current, evidence } = await (async () => {
+    const { current, evidence, changed } = await (async () => {
       const identity = { ...owner, messageId: message.messageId };
       const current = await readEmail(db, identity);
       if (
         current?.deletedAt ||
         current?.contentClearedAt ||
         (current?.classification && current.classification !== "uncertain") ||
-        (current?.checksum && current.checksum !== message.checksum) ||
         (current &&
           (await hasLiveMemberSessionAssignment(db, current.shortcode)))
       )
         throw new WorkEvidenceObsoleteError(
           "The classification original is unavailable or changed.",
         );
+      if (current?.checksum && current.checksum !== message.checksum)
+        return { current, evidence: null, changed: true };
 
       const mailbox = (await listMemberMailboxes(db)).find(
         (row) =>
@@ -287,10 +294,9 @@ export const uncertainMailAsk = defineAsk({
         mailboxId: owner.mailboxId,
         messageId: message.messageId,
       });
-      if (!retained || retained.rawChecksum !== message.checksum)
-        throw classificationWait(
-          "Waiting for the matching classification original to be retained.",
-        );
+      if (!retained) throw new WorkRetainedOriginalPendingError();
+      if (retained.rawChecksum !== message.checksum)
+        return { current, evidence: null, changed: true };
       const filenames = await readRetainedMailAttachmentNames(db, retained.id);
       signal.throwIfAborted();
       return {
@@ -313,7 +319,7 @@ export const uncertainMailAsk = defineAsk({
         ),
       );
     });
-    if (!evidence) return { output: ambiguous };
+    if (!evidence) return { output: changed ? originalChanged : ambiguous };
     if (!(await retainedClassificationOwner(db, owner, ask.inputHash, runId)))
       throw refusedBeforeSending(
         new WorkEvidenceObsoleteError("Classification lost its owning Run."),
@@ -489,7 +495,7 @@ export function classifyUncertainMailFor(
           waitForUnknown: true,
         }).catch((error: unknown): UncertainMailDecision => {
           if (error instanceof WorkEvidenceObsoleteError)
-            return { disposition: "exception", reason: "original_changed" };
+            return originalChanged;
           if (
             error instanceof AskUnknownError ||
             error instanceof AskExhaustedError ||

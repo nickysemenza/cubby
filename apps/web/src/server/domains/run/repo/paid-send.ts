@@ -427,15 +427,19 @@ async function lockMailClassifierRun(db: Database, runId: RunId) {
     owner.deletedAt
   )
     throw new Error("The mail classification Run is unavailable.");
-  if (
-    !owner.retiredAt &&
-    owner.purpose === "mail_discovery" &&
-    owner.status === "paused" &&
-    owner.failureCode === MAIL_DISCOVERY_ADMISSION_WAIT
-  )
-    return owner;
+  if (!owner.retiredAt && mailAdmissionWait(owner)) return owner;
   return assertExecutableRun(owner);
 }
+
+const mailAdmissionWait = (
+  owner: Pick<typeof run.$inferSelect, "purpose" | "status" | "failureCode">,
+) =>
+  owner.purpose === "mail_discovery" &&
+  owner.status === "paused" &&
+  owner.failureCode === MAIL_DISCOVERY_ADMISSION_WAIT;
+
+const mailClassificationBudgetWait =
+  "Waiting for the next automatic mail classification funding window.";
 
 type PaidAskQuote = { maxCostUsd: number; model: string };
 
@@ -456,6 +460,7 @@ export async function authorizeMailClassificationBatch(
   const hashes = [...new Set(requests)].sort();
   return withTransactionDatabase(db, async (tx) => {
     const owner = await lockMailClassifierRun(tx, runId);
+    const admissionOnly = mailAdmissionWait(owner);
     const selection = fallbackInput.safeParse(owner.input).data;
     if (
       selection &&
@@ -507,6 +512,7 @@ export async function authorizeMailClassificationBatch(
         status === "started" && !state.approvedBy && offerRunId === runId,
     )?.state.message;
     if (pending) {
+      if (admissionOnly) return mailClassificationBudgetWait;
       await parkPaidClassificationOffer(tx, runId, pending);
       return pending;
     }
@@ -538,7 +544,7 @@ export async function authorizeMailClassificationBatch(
       );
       if (live || spent.length > 1) return false;
       if (spent.length === 1) return eligibility?.retryable.includes(hash);
-      return !policy.retryOnly;
+      return admissionOnly || !policy.retryOnly;
     });
     if (!remaining.length) return null;
     if (await readAutomaticAiStop(tx))
@@ -563,6 +569,7 @@ export async function authorizeMailClassificationBatch(
     const automatic =
       (prior?.cents ?? 0) + cents < policy.automaticLimitCents &&
       funding.automaticMicros + cents * 10_000 < 1_000_000;
+    if (admissionOnly && !automatic) return mailClassificationBudgetWait;
     if (
       automatic &&
       !(await policy.hasFunding(tx, maxCostUsd + funding.unusedMailUsd))
@@ -658,13 +665,14 @@ export async function consumeMailClassificationTicket(
   },
 ) {
   return withTransactionDatabase(db, async (tx) => {
-    await lockMailClassifierRun(tx, runId);
+    const owner = await lockMailClassifierRun(tx, runId);
     await policy.fence(tx);
     await lockClassificationFunding(tx);
     const window = policy.window();
     const ticket = await findMailClassificationTicket(tx, runId, hash, window);
     if (
       !ticket ||
+      (mailAdmissionWait(owner) && ticket.state.approvedBy !== "system") ||
       ticket.batch.model !== quote.model ||
       ticket.batch.maxCostPerRequestUsd < quote.maxCostUsd ||
       (ticket.state.approvedBy === "system" && (await readAutomaticAiStop(tx)))

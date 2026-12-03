@@ -86,6 +86,7 @@ import {
   orderMailAttachmentKey,
   type OrderMailAttachmentStorage,
 } from "./attachment-storage";
+import { wakeRetainedMailClassification } from "./execution-policy";
 import { GmailAuthorizationError } from "./tokens";
 import type {
   GmailAccountTokenPatch,
@@ -900,7 +901,12 @@ export const upsertOrderMail = async (
       .update(emailTable)
       .set({ orderMailId: id })
       .where(eq(emailTable.id, email.id));
-    if (id !== email.orderMailId)
+    if (id !== email.orderMailId) {
+      await wakeRetainedMailClassification(databaseForTransaction(tx), {
+        ledgerPartyId: ownerId,
+        mailboxId: email.mailboxId,
+        messageId: email.messageId,
+      });
       await (
         await import("~/server/kernel/api")
       ).emitWrites(databaseForTransaction(tx), {
@@ -908,6 +914,7 @@ export const upsertOrderMail = async (
         ids: [email.id],
         columns: ["orderMailId"],
       });
+    }
     await recordChange(tx, { kind: "source", categories: ["email"] });
     return id;
   });

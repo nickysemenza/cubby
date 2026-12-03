@@ -1,3 +1,4 @@
+import { RETAINED_MAIL_CLASSIFICATION_FEATURE } from "@cubby/schemas/mailbox-research";
 import { z } from "zod";
 
 import {
@@ -59,7 +60,7 @@ export const retainedMailDecision = z.discriminatedUnion("disposition", [
 ]);
 
 export const uncertainMailFeature = defineFeature({
-  feature: "uncertain-mail",
+  feature: RETAINED_MAIL_CLASSIFICATION_FEATURE,
   promptVersion: "2",
   // The Ask caches verified offsets. Provider prefix caching is independent.
   cache: false,

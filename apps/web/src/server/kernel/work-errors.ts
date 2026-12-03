@@ -38,6 +38,16 @@ export class WorkDeferredError extends Error {
     super(message);
   }
 }
+/** An Ask waits on publication of its exact retained Email. */
+export class WorkRetainedOriginalPendingError extends WorkDeferredError {
+  constructor() {
+    super(
+      "Waiting for the matching classification original to be retained.",
+      new Date(0),
+      "provider_capacity",
+    );
+  }
+}
 export class WorkSupersededError extends Error {
   constructor() {
     super("Work claim is obsolete");

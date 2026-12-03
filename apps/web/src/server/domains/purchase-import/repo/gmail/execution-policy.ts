@@ -6,7 +6,7 @@ import {
 import { runEntityId, type RunId } from "@cubby/schemas/identifiers";
 import {
   mailboxDiscoveryInput,
-  MAIL_DISCOVERY_ADMISSION_WAIT,
+  RETAINED_MAIL_CLASSIFICATION_FEATURE,
 } from "@cubby/schemas/mailbox-research";
 import { isAiRefreshMailRun } from "@cubby/schemas/run-fields";
 import {
@@ -19,6 +19,9 @@ import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { run } from "~/server/db/schema";
+import { askRunCanProduce } from "~/server/kernel/ask-rejection";
+import { ASK } from "~/server/kernel/vocab";
+import { wakeAfterCommit } from "~/server/kernel/wake";
 
 /** Caller options cannot elevate a missing or classification-only persisted Run. */
 export async function gmailExecutionPolicy(
@@ -98,12 +101,32 @@ export async function retainedClassificationOwner(
     JOIN "Run" r ON r.id=s."runId"
     WHERE a."inputHash"=${inputHash} AND a."cancelledAt" IS NULL
       AND (${requester}::uuid IS NULL OR r.id=${requester}::uuid)
-      AND r."ledgerPartyId"=${owner.ledgerPartyId}::uuid AND r."retiredAt" IS NULL AND ${notDeleted("r")}
-      AND (r.status=${"running"} OR (r.status=${"paused"} AND r.purpose=${"mail_discovery"}
-        AND r."failureCode"=${MAIL_DISCOVERY_ADMISSION_WAIT} AND r.input->>'mailboxId'=${owner.mailboxId}))
+      AND r."ledgerPartyId"=${owner.ledgerPartyId}::uuid
+      AND ${askRunCanProduce("r", sql`${"retained_mail"}`)}
+      AND (r.status=${"running"} OR r.input->>'mailboxId'=${owner.mailboxId})
     ORDER BY (r.status=${"running"}) DESC, s."createdAt", r.id LIMIT 1`)
   ).rows;
   if (!row) return null;
   if (!row.paused) await gmailExecutionPolicy(db, row.id, owner);
   return row.id;
+}
+
+/** Retention releases a parked Ask or fences an in-flight missing-original read. */
+export async function wakeRetainedMailClassification(
+  db: Database,
+  identity: { ledgerPartyId: string; mailboxId: string; messageId: string },
+) {
+  const parked = sql`a."availableAt" = 'infinity'::timestamp AND a."waitCause" IS NULL`;
+  const { rows } = await getDb(db).execute<{ id: string }>(sql`
+    UPDATE "Ask" a SET
+      "availableAt" = CASE WHEN ${parked} THEN now() ELSE a."availableAt" END,
+      "wakeVersion" = a."wakeVersion" + 1
+    WHERE a.feature = ${RETAINED_MAIL_CLASSIFICATION_FEATURE}
+      AND a.state IN (${ASK.queued}, ${ASK.sent}) AND a."cancelledAt" IS NULL
+      AND ((${parked}) OR a."claimToken" IS NOT NULL)
+      AND a.input #>> '{input,owner,ledgerPartyId}' = ${identity.ledgerPartyId}
+      AND a.input #>> '{input,owner,mailboxId}' = ${identity.mailboxId}
+      AND a.input #>> '{input,message,messageId}' = ${identity.messageId}
+    RETURNING a.id`);
+  if (rows.length) await wakeAfterCommit(db);
 }
