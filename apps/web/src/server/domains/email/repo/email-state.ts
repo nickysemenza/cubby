@@ -372,21 +372,8 @@ function outcomeFor(
   });
   return {
     ...detail,
-    buyerResearchComplete:
-      !selectedOutcome?.success && buyerResearchComplete(operation, unresolved),
+    buyerResearchComplete: operation?.producer?.kind === "agent",
   };
-}
-
-function buyerResearchComplete(
-  operation: ReturnType<typeof latestMailOutcome>,
-  judgment: Extract<
-    z.infer<typeof mailImportOutcome>,
-    { kind: "unresolved" }
-  > | null,
-) {
-  return (
-    operation?.producer?.kind === "agent" && judgment?.question === "purchaser"
-  );
 }
 
 function resolveWaitingTarget(

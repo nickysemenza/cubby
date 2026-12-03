@@ -2533,10 +2533,10 @@ export function createPurchaseEvent({
       const purchaserChoice =
         typeof value("purchaserId") === "string"
           ? c.reference("ledgerParty", String(value("purchaserId")))
-          : ((acceptedPurchase
+          : (purchaser?.id ??
+            (acceptedPurchase
               ? orderPurchaser(input, acceptedPurchase)
               : null) ??
-            purchaser?.id ??
             input.parties.find(
               (party) =>
                 party.id === cashPurchaser &&
@@ -2697,7 +2697,10 @@ export function createPurchaseEvent({
         raw.row?.id === resolvedVendor?.id &&
         raw.row &&
         !raw.row.systemKey &&
-        statementMerchantKey(raw.row.name) === statementMerchantKey(merchant)
+        [raw.row.name, ...raw.row.aliases].some(
+          (name) =>
+            statementMerchantKey(name) === statementMerchantKey(merchant),
+        )
           ? raw.row
           : null;
       const sources = input.occurrences.filter((row) => !row.deletedAt);
@@ -2858,28 +2861,34 @@ export function createPurchaseEvent({
         return c.done();
       }
       if (blocker) {
-        if (
-          blocker.actor === "agent" ||
-          !checked.some(({ candidates }) => candidates.length > 1)
-        ) {
+        if (blocker.actor === "agent") {
           c.gap.agent(blocker.reason);
         } else {
           c.gap.choose(blocker.reason, {
             holdKind: "identity_ambiguity",
-            actions: [
-              ...new Map(
-                checked.flatMap(({ candidates }) =>
-                  candidates.map((row) => [row.id, row] as const),
-                ),
-              ).values(),
-            ].map((row) => ({
-              channel: "assignment",
-              kind: "set",
-              subject,
-              field: "vendorId",
-              value: row.shortcode,
-              label: `Use ${row.name}`,
-            })),
+            actions: input.vendors
+              .filter((row) => !row.deletedAt)
+              .map((row) => ({
+                channel: "assignment",
+                kind: "set",
+                subject,
+                field:
+                  sellerKey && !seller.candidates.length
+                    ? GROUP_ANSWER_FIELD
+                    : "vendorId",
+                value:
+                  sellerKey && !seller.candidates.length
+                    ? groupAnswerFor(
+                        "vendor",
+                        sellerKey,
+                        row.shortcode,
+                        transaction.id,
+                        transaction.rawDescription,
+                        transaction.merchant,
+                      )
+                    : row.shortcode,
+                label: `Use ${row.name}`,
+              })),
           });
         }
         retained(c);

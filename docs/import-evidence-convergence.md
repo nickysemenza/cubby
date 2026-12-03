@@ -121,7 +121,7 @@ purchaser evidence takes priority. Forwards, shared copies and conflicting
 ownership go to Agent research. When the latest import research still needs a
 purchaser, the member can answer for the current Email.
 
-An exact, unique merchant-name match can save the statement seller as a Vendor
+An exact, unique match on a Vendor name or alias can save the statement seller as a Vendor
 alias. Unbooked charges with the same unresolved statement seller use one
 research group. One supported Vendor saves the alias. If research identifies
 several plausible Vendors or finds no supported Vendor, the member answers once

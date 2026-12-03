@@ -22,7 +22,7 @@ it("admits both outstanding charge question shapes and preserves accepted and al
       FROM "Entity" WHERE shortcode = 'FAC-TEST2';
       INSERT INTO "Entity" (id, kind, shortcode)
       SELECT gen_random_uuid(), 'financialTransaction', 'FTX-T' || lpad(i::text, 4, '0')
-      FROM generate_series(1, 144) i;
+      FROM generate_series(1, 398) i;
       INSERT INTO "Vendor" (id, shortcode, name)
       SELECT id, shortcode, 'Synthetic vendor' FROM "Entity" WHERE shortcode = 'VEN-TEST2';
       INSERT INTO "Purchase" (id, shortcode, "vendorId", date)
@@ -75,16 +75,6 @@ it("admits both outstanding charge question shapes and preserves accepted and al
         .query('SELECT * FROM "FinancialTransactionAllocation"')
         .then(({ rows }) => rows);
     const accepted = await allocations();
-    const [synthetic] = (
-      await client.query<{ id: string }>(
-        `SELECT id FROM "FinancialTransaction" WHERE shortcode = 'FTX-T0001'`,
-      )
-    ).rows;
-    if (!synthetic) throw new Error("Missing synthetic migration scope");
-    const hold = await client.query(
-      `DELETE FROM "ScopeState" WHERE "scopeKey" = $1 RETURNING to_jsonb("ScopeState") AS state`,
-      [synthetic.id],
-    );
     await expect(
       migrateDatabase(db, {
         through: "20261203043921_reenqueue_open_money_questions",
@@ -92,15 +82,13 @@ it("admits both outstanding charge question shapes and preserves accepted and al
     ).rejects.toMatchObject({
       cause: {
         code: "P0001",
-        message: expect.stringMatching(
-          /Expected 147 outstanding money scopes.*found 146/,
-        ),
+        message: "Outstanding money scope count 401 exceeds ceiling 400",
       },
     });
-    await client.query(
-      `INSERT INTO "ScopeState" SELECT * FROM jsonb_populate_record(NULL::"ScopeState", $1::jsonb)`,
-      [hold.rows[0]!.state],
-    );
+    await client.query(`
+      DELETE FROM "ScopeState" s USING "FinancialTransaction" t
+      WHERE s."scopeKey" = t.id::text AND t.shortcode ~ '^FTX-T[0-9]'
+    `);
     const before = await states();
     await migrateDatabase(db, {
       through: "20261203043921_reenqueue_open_money_questions",

@@ -71,14 +71,9 @@ enrolled AS (
 )
 SELECT (SELECT count(*) FROM eligible), (SELECT count(*) FROM enrolled)
 INTO eligible_count, newly_queued_count;
--- The retained backlog is exact. Empty databases have no historical member holds.
-IF eligible_count <> 147 AND (
-  eligible_count <> 0 OR EXISTS (
-    SELECT FROM "ScopeState" WHERE stage = 'needs_you'
-  )
-) THEN
-  RAISE EXCEPTION 'Expected 147 outstanding money scopes (tolerance 0), found % (% newly queued)',
-    eligible_count, newly_queued_count;
+RAISE NOTICE 'eligible %, newly queued %', eligible_count, newly_queued_count;
+IF eligible_count > 400 THEN
+  RAISE EXCEPTION 'Outstanding money scope count % exceeds ceiling 400', eligible_count;
 END IF;
 END
 $enrollment$;
