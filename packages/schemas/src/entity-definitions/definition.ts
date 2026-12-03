@@ -3775,6 +3775,45 @@ type PublicReadFieldSchemas<D extends ReadableDeclaration> = {
     : never;
 };
 
+type FieldEnvelopeFieldEntrySpec = Readonly<{
+  mode: "create" | "update";
+  key: string;
+}> | null;
+
+type BuiltFieldEnvelopeFields<
+  D extends MutableDeclaration & ReadableDeclaration,
+  Spec extends Readonly<Record<string, FieldEnvelopeFieldEntrySpec>>,
+> = {
+  readonly [ReadKey in keyof Spec]: Spec[ReadKey] extends Readonly<{
+    mode: infer Mode extends "create" | "update";
+    key: infer Key extends string;
+  }>
+    ? FieldSchemas<D>[Mode][Key & keyof FieldSchemas<D>[Mode]]
+    : null;
+};
+
+/** Build an entity's field-envelope schema map from its declaration and data-only field roster. */
+export function buildFieldEnvelopeFields<
+  const D extends MutableDeclaration & ReadableDeclaration,
+  const Spec extends Readonly<Record<string, FieldEnvelopeFieldEntrySpec>>,
+>(definition: D, spec: Spec): BuiltFieldEnvelopeFields<D, Spec> {
+  const entries = Object.entries(spec);
+  const stored = entries.some(([, entry]) => entry !== null)
+    ? fieldSchemasOf(definition)
+    : null;
+  const out: Record<string, z.ZodType | null> = {};
+  for (const [readKey, entry] of entries) {
+    // SAFETY: `stored[entry.mode]` is a string-keyed map of Zod field schemas produced by `fieldSchemasOf`.
+    const modeMap =
+      entry === null
+        ? null
+        : (stored?.[entry.mode] as Record<string, z.ZodType> | undefined);
+    out[readKey] = entry === null ? null : (modeMap?.[entry.key] ?? null);
+  }
+  // SAFETY: every entry matches `BuiltFieldEnvelopeFields<D, Spec>`.
+  return out as BuiltFieldEnvelopeFields<D, Spec>;
+}
+
 /** Explicit outward projections leave repository calculation inputs intact. */
 export function publicReadFieldSchemas<const D extends ReadableDeclaration>(
   definition: D,

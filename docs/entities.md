@@ -182,8 +182,10 @@ adapter, source and browser/MCP exposure on the relationship itself. The generat
 projects these references as client-safe data; generated server bindings import executable adapters;
 repository closures still own transactions and service injection.
 
-`extensions.ports.reports` binds a domain's report dependencies. Generation emits the per-entity
-loaders into `entity-kernel-bindings.gen.ts`; the eager mutation and list assembly lives in
+`extensions.ports.reports` binds a domain's report dependencies. Generation emits per-entity
+read-binding leaves (`entity-read-binding.<entity>.gen.ts`) and wires `entity-kernel-bindings.gen.ts`
+through `src/server/entity-kernel/read-loaders.ts` (`import.meta.glob` for read bindings and domain
+`report-bindings.ts` modules); the eager mutation and list assembly lives in
 `entity-kernel-runtime.gen.ts`. The generic report runner executes the dependencies with a
 request-scoped memo; domain builders, including collection presentations, live with their domain,
 while summary and record blocks stay generic. The override inventory compares remaining named
@@ -231,11 +233,13 @@ One generator (`apps/web/generator/main.ts`) writes entity artifacts, then the o
 lazy handler data and MCP data, then shared HTTP transport artifacts with their native derivations.
 Generation rejects invalid metadata and unsupported capabilities. Generated app output is never
 committed. TypeScript emitters use `tsModule` in `generator/artifacts.ts`, whose vocabulary is
-imports, exported literal constants (`as const`, optionally `satisfies` a named type), aliases of
-named types and re-export aliases. Literal tables may reference imported values but never call
-them, except a `bindings` entry: an imported, side-effect-free factory applied to imported
-references. Behavior, Zod construction, mapped types and parsing live in ordinary typed modules
-under `src/`. Unmigrated emitters mark free-form source with `rawSource()`.
+imports, literal constants (exported or module-local, `as const` or annotated with a named type,
+optionally `satisfies` a named type), aliases of named types and re-export aliases. Literal tables
+may reference imported values but never call them, except a `bindings` entry: an imported,
+side-effect-free factory applied to imported or local references. Behavior, Zod construction, mapped
+types and parsing live in ordinary typed modules under `src/`. Emitters that still own free-form
+source (Drizzle tables, TanStack route modules, recursive field-envelope schemas, lazy edge hooks,
+per-icon dynamic imports and type-only port checks) mark it with `rawSource()`.
 
 Generated detail and list type maps derive from schema maps, preserving each entity key's
 input/output correlation; they stay separate from browser metadata and server bindings. Browser and

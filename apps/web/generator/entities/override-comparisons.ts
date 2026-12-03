@@ -1,12 +1,10 @@
-import { rawSource } from "../artifacts.ts";
-import { generatedHeader } from "../artifacts.ts";
+import { tsModule } from "../artifacts.ts";
 import { compileLoadedEntityDeclarations } from "./declarations.ts";
 import type {
   CompiledEntity,
   DeclarationObject,
   EntityArtifacts,
 } from "./declarations.ts";
-import { renderRecord } from "./render/record.ts";
 
 type Comparison = {
   path: string;
@@ -169,15 +167,22 @@ export const renderOverrideComparisonArtifact = (
   return {
     relativePath:
       "apps/web/src/entity/generated/entity-override-comparisons.gen.ts",
-    source: rawSource(
-      generatedHeader +
-        'import type { Entity } from "@cubby/schemas/entity";\n\n' +
-        renderRecord({
+    source: tsModule({
+      imports: [
+        { from: "@cubby/schemas/entity", typeOnly: true, names: ["Entity"] },
+        {
+          from: "../model/override-comparison",
+          typeOnly: true,
+          names: ["EntityOverrideComparison"],
+        },
+      ],
+      consts: [
+        {
           name: "entityOverrideComparisons",
-          entries: values,
-          satisfies:
-            "Record<Entity, readonly { path: string; declared: string; without: string | null; status: 'changed' | 'unchanged' | 'invalid'; reason: string | null }[]>",
-        }),
-    ),
+          value: values,
+          satisfies: "Record<Entity, readonly EntityOverrideComparison[]>",
+        },
+      ],
+    }),
   };
 };

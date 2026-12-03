@@ -1,5 +1,4 @@
-import { rawSource } from "../../artifacts.ts";
-import { compactLiteral, generatedHeader } from "../../artifacts.ts";
+import { tsModule, tsReference } from "../../artifacts.ts";
 import {
   type CompiledEntity,
   dateRangeBounds,
@@ -32,12 +31,18 @@ export const sourceRefImports = (
     imports.push({ export: ref.export, alias: aliases.get(refKey(ref))! });
     byModule.set(ref.module, imports);
   }
+  const entries = [...byModule.entries()]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([from, imports]) => ({
+      from,
+      names: imports.map(({ export: name, alias }) => `${name} as ${alias}`),
+    }));
   return {
-    imports: [...byModule.entries()]
-      .sort(([left], [right]) => left.localeCompare(right))
+    entries,
+    imports: entries
       .map(
-        ([module, imports]) =>
-          `import { ${imports.map(({ export: name, alias }) => `${name} as ${alias}`).join(", ")} } from ${JSON.stringify(module)};`,
+        ({ from, names }) =>
+          `import { ${names.join(", ")} } from ${JSON.stringify(from)};`,
       )
       .join("\n"),
     // SAFETY: callers only resolve refs they passed in.
@@ -95,106 +100,96 @@ export const renderFilterArtifacts = (
     ),
     "filterRef",
   );
-  const runtimeDescriptor = (descriptor: FilterDescriptor): string => {
-    const properties = [
-      `columnId:${JSON.stringify(descriptor.columnId)}`,
-      ...(descriptor.field === null
-        ? []
-        : [`field:${JSON.stringify(descriptor.field)}`]),
+  const descriptorSpec = (descriptor: FilterDescriptor) => {
+    const presets = presetTable(descriptor);
+    const range = dateRangeBounds(descriptor) ?? numberRangeBounds(descriptor);
+    return {
+      columnId: descriptor.columnId,
+      ...(descriptor.field === null ? {} : { field: descriptor.field }),
       ...(descriptor.urlKey === descriptor.columnId
-        ? []
-        : [`urlKey:${JSON.stringify(descriptor.urlKey)}`]),
-      `kind:${JSON.stringify(descriptor.kind)}`,
+        ? {}
+        : { urlKey: descriptor.urlKey }),
+      kind: descriptor.kind,
       ...(descriptor.optionSource
-        ? [
-            `optionSource:${JSON.stringify({ ...descriptor.optionSource, entity: descriptor.brandRef?.entity })}`,
-          ]
-        : []),
+        ? {
+            optionSource: {
+              ...descriptor.optionSource,
+              ...(descriptor.brandRef?.entity !== undefined
+                ? { entity: descriptor.brandRef.entity }
+                : {}),
+            },
+          }
+        : {}),
       ...(descriptor.brandRef === null
-        ? []
-        : [
-            `referenceEntity:${JSON.stringify(descriptor.brandRef.entity)}`,
+        ? {}
+        : {
+            referenceEntity: descriptor.brandRef.entity,
             ...(descriptor.brandRef.optionsKind
-              ? [
-                  `referenceOptionsKind:${JSON.stringify(descriptor.brandRef.optionsKind)}`,
-                ]
-              : []),
-            `brand:(value) => parseShortcodeFor(${JSON.stringify(descriptor.brandRef.entity)}, value)`,
-          ]),
+              ? { referenceOptionsKind: descriptor.brandRef.optionsKind }
+              : {}),
+          }),
       ...(descriptor.expandRef === null
-        ? []
-        : [`expand:${coreRefs.alias(descriptor.expandRef)}`]),
-      ...(presetTable(descriptor) === null
-        ? []
-        : [`expand:presetExpand(${compactLiteral(presetTable(descriptor))})`]),
+        ? {}
+        : { expand: tsReference(coreRefs.alias(descriptor.expandRef)) }),
+      ...(presets === null ? {} : { presets }),
       // A one-parameter range with no presets (planting `activeOn`) passes
       // its value through to that parameter.
       ...(descriptor.kind === "range" &&
       descriptor.wire.kind === "param" &&
       descriptor.expandRef === null &&
-      presetTable(descriptor) === null
-        ? [
-            `expand:(value) => ({${JSON.stringify(descriptor.wire.name)}:value})`,
-          ]
-        : []),
-      ...(dateRangeBounds(descriptor) === null
-        ? []
-        : [`range:${compactLiteral(dateRangeBounds(descriptor))}`]),
-      ...(numberRangeBounds(descriptor) === null
-        ? []
-        : [`range:${compactLiteral(numberRangeBounds(descriptor))}`]),
+      presets === null
+        ? { passthroughParam: descriptor.wire.name }
+        : {}),
+      ...(range === null ? {} : { range }),
       ...(descriptor.nullable === null
-        ? []
-        : [`nullable:${compactLiteral(descriptor.nullable)}`]),
-      ...(descriptor.match === null
-        ? []
-        : [`match:${compactLiteral(descriptor.match)}`]),
-      ...(descriptor.exclude === null
-        ? []
-        : [`exclude:${compactLiteral(descriptor.exclude)}`]),
-      ...(descriptor.subtree === null
-        ? []
-        : [`subtree:${JSON.stringify(descriptor.subtree)}`]),
-      ...(descriptor.subtreeDefault === false ? [`subtreeDefault:false`] : []),
-      ...(descriptor.currentMember ? ["currentMember:true"] : []),
-      ...(descriptor.singleValue === null ? [] : ["singleValue:true"]),
+        ? {}
+        : { nullable: descriptor.nullable }),
+      ...(descriptor.match === null ? {} : { match: descriptor.match }),
+      ...(descriptor.exclude === null ? {} : { exclude: descriptor.exclude }),
+      ...(descriptor.subtree === null ? {} : { subtree: descriptor.subtree }),
+      ...(descriptor.subtreeDefault === false ? { subtreeDefault: false } : {}),
+      ...(descriptor.currentMember ? { currentMember: true } : {}),
+      ...(descriptor.singleValue === null ? {} : { singleValue: true }),
       ...(descriptor.exclusiveGroup === null
-        ? []
-        : [`exclusiveGroup:${JSON.stringify(descriptor.exclusiveGroup)}`]),
-      ...(descriptor.aliasOf === null
-        ? []
-        : [`aliasOf:${JSON.stringify(descriptor.aliasOf)}`]),
+        ? {}
+        : { exclusiveGroup: descriptor.exclusiveGroup }),
+      ...(descriptor.aliasOf === null ? {} : { aliasOf: descriptor.aliasOf }),
       ...(descriptor.sentinels === null
-        ? []
-        : [`sentinels:${compactLiteral(descriptor.sentinels)}`]),
-    ];
-    return `{${properties.join(",")}}`;
+        ? {}
+        : { sentinels: descriptor.sentinels }),
+    };
   };
-  const usesPresets = filterEntities.some(({ filterDescriptors }) =>
-    filterDescriptors.some((descriptor) => presetTable(descriptor) !== null),
-  );
   return [
     {
       relativePath: "apps/web/src/entity/generated/entity-filter-codecs.gen.ts",
-      source: rawSource(
-        generatedHeader +
-          'import type { Entity } from "@cubby/schemas/entity";\n' +
-          'import { parseShortcodeFor } from "@cubby/schemas/identifiers";\n' +
-          (usesPresets
-            ? 'import { presetExpand } from "~/entity/filter-presets";\n'
-            : "") +
-          `${coreRefs.imports}\n` +
-          'import type { FilterSpecCore } from "../filters";\n\n' +
-          "// Server-safe codecs exclude picker presentation and option renderers.\n// oxfmt-ignore\n" +
-          `export const generatedEntityFilterCodecs = {\n${filterEntities
-            .map(
-              ({ key, filterDescriptors }) =>
-                `${JSON.stringify(key)}:[${filterDescriptors.map((descriptor) => runtimeDescriptor(descriptor)).join(",")}],`,
-            )
-            .join(
-              "\n",
-            )}\n} satisfies Record<Entity, readonly FilterSpecCore[]>;\n`,
-      ),
+      source: tsModule({
+        imports: [
+          ...coreRefs.entries,
+          {
+            from: "../model/filter-codec-compiler",
+            names: ["compileEntityFilterCodecs"],
+          },
+        ],
+        consts: [
+          {
+            name: "filterCodecSpecs",
+            exported: false,
+            value: Object.fromEntries(
+              filterEntities.map(({ key, filterDescriptors }) => [
+                key,
+                filterDescriptors.map(descriptorSpec),
+              ]),
+            ),
+          },
+        ],
+        bindings: [
+          {
+            name: "generatedEntityFilterCodecs",
+            factory: "compileEntityFilterCodecs",
+            args: [tsReference("filterCodecSpecs")],
+          },
+        ],
+      }),
     },
   ];
 };

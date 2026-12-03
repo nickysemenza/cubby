@@ -1,13 +1,17 @@
-import { rawSource } from "../../artifacts.ts";
-import { renderEmbeddedField } from "./embedded-field.ts";
 import { z } from "zod";
-import { generatedHeader } from "../../artifacts.ts";
+import {
+  generatedHeader,
+  rawSource,
+  tsModule,
+  tsReference,
+} from "../../artifacts.ts";
 import {
   declarationModules,
   EntityDeclarationError,
   type CompiledEntity,
   type EntityArtifacts,
 } from "../declarations.ts";
+import { renderEmbeddedField } from "./embedded-field.ts";
 
 /** The declaration owns whether a field needs assignment or derivation facts. */
 export const governedFields = (entity: CompiledEntity) =>
@@ -26,15 +30,19 @@ export const governedFields = (entity: CompiledEntity) =>
 export const renderFieldEnvelopeArtifacts = (
   entities: readonly CompiledEntity[],
 ): EntityArtifacts[] => {
-  const imports: string[] = [];
-  const bindings: string[] = [];
-  const fieldBindings: string[] = [];
-  const nestedBindings: string[] = [];
-  const assignmentBindings: string[] = [];
-  const projectorImports: string[] = [];
-  const projectorBindings: string[] = [];
-  const dependencyBindings: string[] = [];
-  const governedKeyBindings: string[] = [];
+  const envelopeImports: { from: string; names: string[] }[] = [];
+  const envelopeBindings: [string, ReturnType<typeof tsReference>][] = [];
+  const fieldBindings: [string, ReturnType<typeof tsReference>][] = [];
+  const nestedBindings: [string, unknown][] = [];
+  const assignmentBindings: [string, readonly string[]][] = [];
+  const projectorImports: { from: string; names: string[] }[] = [];
+  const projectorBindings: [string, ReturnType<typeof tsReference>][] = [];
+  const dependencyBindings: [
+    string,
+    Readonly<Record<string, readonly string[]>>,
+  ][] = [];
+  const governedKeyBindings: [string, readonly string[]][] = [];
+
   const artifacts = entities.flatMap((entity) => {
     if (entity.contract === null) return [];
     const contract = entity.contract;
@@ -44,9 +52,7 @@ export const renderFieldEnvelopeArtifacts = (
         `${entity.key} has no declaration module for field envelopes.`,
       );
     const fields = governedFields(entity);
-    governedKeyBindings.push(
-      `${JSON.stringify(entity.key)}:${JSON.stringify(fields.map((field) => field.key))}`,
-    );
+    governedKeyBindings.push([entity.key, fields.map((field) => field.key)]);
     const projector = entity.ports.fieldEnvelope;
     const dependencies = projector?.dependencies ?? {};
     const governedKeys = new Set(fields.map((field) => field.key));
@@ -69,18 +75,20 @@ export const renderFieldEnvelopeArtifacts = (
       visited.add(key);
     };
     for (const key of Object.keys(dependencies)) validateDependency(key);
-    dependencyBindings.push(
-      `${JSON.stringify(entity.key)}:${JSON.stringify(dependencies)}`,
-    );
+    dependencyBindings.push([entity.key, dependencies]);
     if (projector) {
       const local = `${entity.key}FieldEnvelopeProjector`;
-      projectorImports.push(
-        `import { ${projector.export} as ${local} } from ${JSON.stringify(projector.module)};`,
-      );
-      projectorBindings.push(`${JSON.stringify(entity.key)}:${local}`);
+      projectorImports.push({
+        from: projector.module,
+        names: [`${projector.export} as ${local}`],
+      });
+      projectorBindings.push([entity.key, tsReference(local)]);
     }
     const assignmentKeys: string[] = [];
-    const entries = fields.map((field) => {
+    const fieldSpecEntries: [
+      string,
+      { mode: "create" | "update"; key: string } | null,
+    ][] = fields.map((field) => {
       // Collection updates may contain patch operations; saved intent contains
       // the complete value, as does the existing structured editor's create schema.
       const mode =
@@ -93,32 +101,33 @@ export const renderFieldEnvelopeArtifacts = (
               ? "create"
               : null;
       if (mode !== null) assignmentKeys.push(field.key);
-      const schema =
-        mode === null ? "null" : `stored.${mode}[${JSON.stringify(field.key)}]`;
-      return `${JSON.stringify(field.readKey ?? field.key)}:${schema}`;
+      return [
+        field.readKey ?? field.key,
+        mode === null ? null : { mode, key: field.key },
+      ];
     });
-    assignmentBindings.push(
-      `${JSON.stringify(entity.key)}:${JSON.stringify(assignmentKeys)}`,
-    );
+    assignmentBindings.push([entity.key, assignmentKeys]);
     // Quality and display images are synthesized by the existing read/media
     // decorators and do not need hand-written per-entity declarations.
     if (!fields.some((field) => (field.readKey ?? field.key) === "dataQuality"))
-      entries.push("dataQuality:null");
+      fieldSpecEntries.push(["dataQuality", null]);
     if (
       !fields.some((field) => (field.readKey ?? field.key) === "displayImages")
     )
-      entries.push("displayImages:null");
-    const hasStored = entries.some((entry) => entry.includes("stored."));
+      fieldSpecEntries.push(["displayImages", null]);
     const name = entity.key.replaceAll(/-([a-z])/gu, (_, letter: string) =>
       letter.toUpperCase(),
     );
-    imports.push(
-      `import { ${name}FieldEnvelopeSchemas, ${name}FieldEnvelopeFields } from "./entity-field-envelopes.${entity.key}.gen";`,
-    );
-    bindings.push(`${JSON.stringify(entity.key)}:${name}FieldEnvelopeSchemas`);
-    fieldBindings.push(
-      `${JSON.stringify(entity.key)}:${name}FieldEnvelopeFields`,
-    );
+    envelopeImports.push({
+      from: `./entity-field-envelopes.${entity.key}.gen`,
+      names: [`${name}FieldEnvelopeSchemas`, `${name}FieldEnvelopeFields`],
+    });
+    envelopeBindings.push([
+      entity.key,
+      tsReference(`${name}FieldEnvelopeSchemas`),
+    ]);
+    fieldBindings.push([entity.key, tsReference(`${name}FieldEnvelopeFields`)]);
+
     const readImports = [
       ["output", contract.output],
       ["list", contract.list],
@@ -280,9 +289,110 @@ export const renderFieldEnvelopeArtifacts = (
           `${entity.key}.${binding.path.join(".")} embeds unknown entity ${binding.entity}`,
         );
     }
-    nestedBindings.push(
-      `${JSON.stringify(entity.key)}:${JSON.stringify([...new Map([...nested.map(({ path, entity }) => ({ path, entity })), { path: ["attachments"], entity: "image" }].map((binding) => [`${binding.entity}:${binding.path.join(".")}`, binding])).values()])}`,
-    );
+    nestedBindings.push([
+      entity.key,
+      [
+        ...new Map(
+          [
+            ...nested.map(({ path, entity }) => ({ path, entity })),
+            { path: ["attachments"], entity: "image" },
+          ].map((binding) => [
+            `${binding.entity}:${binding.path.join(".")}`,
+            binding,
+          ]),
+        ).values(),
+      ],
+    ]);
+
+    const envelopeFieldsArtifact: EntityArtifacts = {
+      relativePath: `packages/schemas/src/generated/entity-field-envelope-fields.${entity.key}.gen.ts`,
+      source: tsModule({
+        imports: [
+          { from: declaration.path, default: "definition" },
+          {
+            from: "../entity-definitions/definition",
+            names: ["buildFieldEnvelopeFields", "publicReadFieldSchemas"],
+          },
+        ],
+        consts: [
+          {
+            name: "fieldSpec",
+            exported: false,
+            value: Object.fromEntries(fieldSpecEntries),
+          },
+        ],
+        bindings: [
+          {
+            name: `${name}PublicReadFields`,
+            factory: "publicReadFieldSchemas",
+            args: [tsReference("definition")],
+          },
+          {
+            name: `${name}FieldEnvelopeFields`,
+            factory: "buildFieldEnvelopeFields",
+            args: [tsReference("definition"), tsReference("fieldSpec")],
+          },
+        ],
+      }),
+    };
+
+    if (nested.length === 0) {
+      return [
+        envelopeFieldsArtifact,
+        {
+          relativePath: `packages/schemas/src/generated/entity-field-envelopes.${entity.key}.gen.ts`,
+          source: tsModule({
+            imports: [
+              {
+                from: `./entity-field-envelope-fields.${entity.key}.gen`,
+                names: [
+                  `${name}FieldEnvelopeFields`,
+                  `${name}PublicReadFields`,
+                ],
+              },
+              {
+                from: "../entity-read-media",
+                names: ["compileFieldEnvelopeSchemas"],
+              },
+              ...readImports.map(([projection, ref]) => ({
+                from: ref.module,
+                names: [`${ref.export} as ${projection}Read`],
+              })),
+            ],
+            consts: [
+              {
+                name: "envelopeSpec",
+                exported: false,
+                value: {
+                  output: tsReference("outputRead"),
+                  list: tsReference("listRead"),
+                  detail: tsReference("detailRead"),
+                  mcpOutput: tsReference("mcpOutputRead"),
+                  mcpList: tsReference("mcpListRead"),
+                  mcpDetail: tsReference("mcpDetailRead"),
+                  fields: tsReference(`${name}FieldEnvelopeFields`),
+                  publicReads: tsReference(`${name}PublicReadFields`),
+                },
+              },
+            ],
+            bindings: [
+              {
+                name: `${name}FieldEnvelopeSchemas`,
+                factory: "compileFieldEnvelopeSchemas",
+                args: [tsReference("envelopeSpec")],
+              },
+            ],
+            exports: [
+              {
+                from: `./entity-field-envelope-fields.${entity.key}.gen`,
+                names: [`${name}FieldEnvelopeFields`],
+              },
+            ],
+          }),
+        },
+      ];
+    }
+
     const embedded = (projection: string) =>
       nested.some((binding) =>
         binding.projections.some((value) => value === projection),
@@ -377,18 +487,9 @@ export const renderFieldEnvelopeArtifacts = (
         return lines.join("\n") + "\n";
       })
       .join("");
+
     return [
-      {
-        relativePath: `packages/schemas/src/generated/entity-field-envelope-fields.${entity.key}.gen.ts`,
-        source: rawSource(
-          generatedHeader +
-            `import definition from ${JSON.stringify(declaration.path)};\n` +
-            `import { ${hasStored ? "fieldSchemasOf, " : ""}publicReadFieldSchemas } from "../entity-definitions/definition";\n` +
-            (hasStored ? "const stored = fieldSchemasOf(definition);\n" : "") +
-            `export const ${name}PublicReadFields = publicReadFieldSchemas(definition);\n` +
-            `export const ${name}FieldEnvelopeFields = {${entries.join(",")}} as const;\n`,
-        ),
-      },
+      envelopeFieldsArtifact,
       {
         relativePath: `packages/schemas/src/generated/entity-field-envelopes.${entity.key}.gen.ts`,
         source: rawSource(
@@ -404,17 +505,15 @@ export const renderFieldEnvelopeArtifacts = (
             "\n" +
             'import { withFieldEnvelopes } from "../field-envelope";\n' +
             'import { withEntityListMedia, withEntityDetailMedia } from "../entity-read-media";\n' +
-            (nested.length
-              ? (usesZod ? 'import { z } from "zod";\n' : "") +
-                nestedTargets
-                  .filter((target) => target !== entity.key)
-                  .map(
-                    (target) =>
-                      `import { ${target}FieldEnvelopeFields, ${target}PublicReadFields } from "./entity-field-envelope-fields.${target}.gen";\n`,
-                  )
-                  .join("") +
-                nestedSource
-              : "") +
+            (usesZod ? 'import { z } from "zod";\n' : "") +
+            nestedTargets
+              .filter((target) => target !== entity.key)
+              .map(
+                (target) =>
+                  `import { ${target}FieldEnvelopeFields, ${target}PublicReadFields } from "./entity-field-envelope-fields.${target}.gen";\n`,
+              )
+              .join("") +
+            nestedSource +
             `const fields = ${name}FieldEnvelopeFields;\n\n` +
             `export const ${name}FieldEnvelopeSchemas = {\n` +
             `  output: withFieldEnvelopes(${embedded("output")}, fields, ${name}PublicReadFields),\n` +
@@ -428,60 +527,108 @@ export const renderFieldEnvelopeArtifacts = (
       },
     ];
   });
+
   return [
     ...artifacts,
     {
       relativePath:
         "packages/schemas/src/generated/entity-image-attachment.gen.ts",
-      source: rawSource(
-        generatedHeader +
-          'import { rawImageOutput } from "../image-raw-read";\n' +
-          'import { imageFieldEnvelopeFields, imagePublicReadFields } from "./entity-field-envelope-fields.image.gen";\n' +
-          'import { withFieldEnvelopes } from "../field-envelope";\n' +
-          "/** Bounded live Image read; excludes universal media to terminate attachment nesting. */\n" +
-          "export const imageAttachmentReadSchema = withFieldEnvelopes(rawImageOutput, imageFieldEnvelopeFields, imagePublicReadFields);\n",
-      ),
+      source: tsModule({
+        imports: [
+          { from: "../image-raw-read", names: ["rawImageOutput"] },
+          {
+            from: "./entity-field-envelope-fields.image.gen",
+            names: ["imageFieldEnvelopeFields", "imagePublicReadFields"],
+          },
+          { from: "../field-envelope", names: ["withFieldEnvelopes"] },
+        ],
+        bindings: [
+          {
+            name: "imageAttachmentReadSchema",
+            factory: "withFieldEnvelopes",
+            args: [
+              tsReference("rawImageOutput"),
+              tsReference("imageFieldEnvelopeFields"),
+              tsReference("imagePublicReadFields"),
+            ],
+          },
+        ],
+      }),
     },
     {
       relativePath:
         "apps/web/src/server/generated/entity-field-envelope-projectors.gen.ts",
-      source: rawSource(
-        generatedHeader +
-          'import type { Entity } from "@cubby/schemas/entity";\n' +
-          'import type { FieldEnvelopeProjector } from "~/server/generic/derived/repo/envelope";\n' +
-          projectorImports.join("\n") +
-          "\n" +
-          `export const entityFieldEnvelopeProjectors: Readonly<Partial<Record<Entity, FieldEnvelopeProjector>>> = {${projectorBindings.join(",")}};\n`,
-      ),
+      source: tsModule({
+        imports: [
+          {
+            from: "@cubby/schemas/entity",
+            typeOnly: true,
+            names: ["Entity"],
+          },
+          {
+            from: "~/server/generic/derived/repo/envelope",
+            typeOnly: true,
+            names: ["FieldEnvelopeProjector"],
+          },
+          ...projectorImports,
+        ],
+        consts: [
+          {
+            name: "entityFieldEnvelopeProjectors",
+            type: "Readonly<Partial<Record<Entity, FieldEnvelopeProjector>>>",
+            value: Object.fromEntries(projectorBindings),
+          },
+        ],
+      }),
     },
     {
       relativePath:
         "packages/schemas/src/generated/entity-field-envelopes.gen.ts",
-      source: rawSource(
-        generatedHeader +
-          imports.join("\n") +
-          "\n\n" +
-          `export const entityFieldEnvelopeSchemas = {${bindings.join(",")}} as const;\n` +
-          `export const entityFieldEnvelopeFields = {${fieldBindings.join(",")}} as const;\n`,
-      ),
+      source: tsModule({
+        imports: envelopeImports,
+        consts: [
+          {
+            name: "entityFieldEnvelopeSchemas",
+            value: Object.fromEntries(envelopeBindings),
+          },
+          {
+            name: "entityFieldEnvelopeFields",
+            value: Object.fromEntries(fieldBindings),
+          },
+        ],
+      }),
     },
     {
       relativePath:
         "packages/schemas/src/generated/entity-field-envelope-nested.gen.ts",
-      source: rawSource(
-        generatedHeader +
-          `export const entityFieldEnvelopeNested = {${nestedBindings.join(",")}} as const;\n`,
-      ),
+      source: tsModule({
+        consts: [
+          {
+            name: "entityFieldEnvelopeNested",
+            value: Object.fromEntries(nestedBindings),
+          },
+        ],
+      }),
     },
     {
       relativePath:
         "packages/schemas/src/generated/entity-field-envelope-assignments.gen.ts",
-      source: rawSource(
-        generatedHeader +
-          `export const entityFieldAssignmentKeys = {${assignmentBindings.join(",")}} as const;\n` +
-          `export const entityFieldEnvelopeKeys = {${governedKeyBindings.join(",")}} as const;\n` +
-          `export const entityFieldEnvelopeDependencies = {${dependencyBindings.join(",")}} as const;\n`,
-      ),
+      source: tsModule({
+        consts: [
+          {
+            name: "entityFieldAssignmentKeys",
+            value: Object.fromEntries(assignmentBindings),
+          },
+          {
+            name: "entityFieldEnvelopeKeys",
+            value: Object.fromEntries(governedKeyBindings),
+          },
+          {
+            name: "entityFieldEnvelopeDependencies",
+            value: Object.fromEntries(dependencyBindings),
+          },
+        ],
+      }),
     },
   ];
 };

@@ -1,9 +1,8 @@
-import { rawSource } from "./artifacts.ts";
 import { existsSync } from "node:fs";
 import { glob, readFile } from "node:fs/promises";
 import { posix, resolve } from "node:path";
 
-import { compactLiteral, generatedHeader } from "./artifacts.ts";
+import { tsModule } from "./artifacts.ts";
 import type { EntityArtifacts } from "./entities/declarations.ts";
 
 import { PLAYBOOK_SKILLS, SKILLS_ROOT } from "./playbook-skills.ts";
@@ -115,9 +114,15 @@ export async function renderPlaybookArtifact(
   const bundle = await collectPlaybooks(root);
   return {
     relativePath: "apps/web/src/server/generated/playbooks.gen.ts",
-    source: rawSource(
-      `${generatedHeader}export const PLAYBOOK_SKILLS = ${compactLiteral(bundle.skills)} as const;\n\n` +
-        `export const PLAYBOOK_FILES: Readonly<Record<string, string>> = ${JSON.stringify(bundle.files)};\n`,
-    ),
+    source: tsModule({
+      consts: [
+        { name: "PLAYBOOK_SKILLS", value: bundle.skills },
+        {
+          name: "PLAYBOOK_FILES",
+          type: "Readonly<Record<string, string>>",
+          value: bundle.files,
+        },
+      ],
+    }),
   };
 }

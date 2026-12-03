@@ -1,3 +1,5 @@
+import { withEntityListMedia } from "@cubby/schemas/entity-read-media";
+import { listChildCountSchema } from "@cubby/schemas/pagination";
 import { z } from "zod";
 
 export const listReadRowSchema = z
@@ -16,7 +18,7 @@ export type ListProjection = readonly string[];
  * whose list and detail shapes differ accepts either, the richer detail shape
  * first (a page loads the narrow value, a record read the detail override).
  */
-export function mergeReadSchemas(list: z.ZodObject, detail: z.ZodObject) {
+function mergeReadSchemas(list: z.ZodObject, detail: z.ZodObject) {
   if (list === detail) return list;
   const fields = { ...list.shape };
   const required = (schema: z.ZodType) =>
@@ -48,4 +50,26 @@ export function compileListReadSchema(schema: z.ZodObject) {
       ),
     ),
   };
+}
+
+/** Build one entity's canonical repository read schema from data-only generated refs. */
+export function compileRepositoryReadSchema<const E extends string>(spec: {
+  readonly entity: E;
+  readonly list: z.ZodObject;
+  readonly detail: z.ZodObject;
+  readonly envelopeList: z.ZodObject;
+  readonly tree: boolean;
+}) {
+  const envelope = spec.tree
+    ? spec.envelopeList.extend({ childCount: listChildCountSchema })
+    : spec.envelopeList;
+  const merged = withEntityListMedia(mergeReadSchemas(spec.list, spec.detail));
+  const read = spec.tree
+    ? merged.extend({ childCount: listChildCountSchema })
+    : merged;
+  return {
+    entity: spec.entity,
+    listKeys: new Set(Object.keys(envelope.shape)),
+    ...compileListReadSchema(read),
+  } as const;
 }

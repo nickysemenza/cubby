@@ -1,6 +1,5 @@
-import { rawSource } from "../../artifacts.ts";
 import type { ChildTableDeclaration } from "@cubby/schemas/compiler/entity-definitions/child-definition";
-import { generatedHeader } from "../../artifacts.ts";
+import { tsModule, tsReference } from "../../artifacts.ts";
 import { stringValue } from "../declarations.ts";
 import type { CompiledEntity, EntityArtifacts } from "../declarations.ts";
 import {
@@ -37,37 +36,43 @@ export const renderEntityDatabaseArtifacts = (
       shortcodeTableEntities.map(({ dbTable }) => lowerCamelCase(dbTable)),
     ),
   ].sort((left, right) => left.localeCompare(right));
-  const shortcodeTableBindings = shortcodeTableEntities
-    .map(
-      ({ key, dbTable }) =>
-        `  ${JSON.stringify(key)}: ${lowerCamelCase(dbTable)},`,
-    )
-    .join("\n");
   return [
     renderEntityEdgesArtifact(entities),
     {
       relativePath: "apps/web/src/server/db/generated/entity-tables.gen.ts",
-      source: rawSource(entityTables.relations),
+      source: entityTables.relations,
     },
     {
       relativePath:
         "apps/web/src/server/db/generated/entity-table-definitions.gen.ts",
-      source: rawSource(entityTables.definitions),
+      source: entityTables.definitions,
     },
     {
       relativePath:
         "apps/web/src/server/db/generated/identity-storage-tables.gen.ts",
-      source: rawSource(renderIdentityStorageTablesArtifact(entities)),
+      source: renderIdentityStorageTablesArtifact(entities),
     },
     {
       relativePath: "apps/web/src/server/generated/shortcode-tables.gen.ts",
-      source: rawSource(
-        generatedHeader +
-          "// Generated table imports stay one entity per line.\n// oxfmt-ignore\n" +
-          `import {\n${shortcodeTableImportNames.map((name) => `  ${name},`).join("\n")}\n} from "~/server/db/generated/entity-table-definitions.gen";\n\n` +
-          "// Generated table bindings stay one entity per line.\n// oxfmt-ignore\n" +
-          `export const SHORTCODE_TABLE = {\n${shortcodeTableBindings}\n} as const;\n`,
-      ),
+      source: tsModule({
+        imports: [
+          {
+            from: "~/server/db/generated/entity-table-definitions.gen",
+            names: shortcodeTableImportNames,
+          },
+        ],
+        consts: [
+          {
+            name: "SHORTCODE_TABLE",
+            value: Object.fromEntries(
+              shortcodeTableEntities.map(({ key, dbTable }) => [
+                key,
+                tsReference(lowerCamelCase(dbTable)),
+              ]),
+            ),
+          },
+        ],
+      }),
     },
   ];
 };

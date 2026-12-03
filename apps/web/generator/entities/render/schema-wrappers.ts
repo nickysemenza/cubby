@@ -1,7 +1,6 @@
-import { rawSource } from "../../artifacts.ts";
-import { entityContractName } from "../contracts.ts";
 import { pascalCase } from "@cubby/shared/text-case";
-import { generatedHeader } from "../../artifacts.ts";
+import { tsModule, tsReference } from "../../artifacts.ts";
+import { entityContractName } from "../contracts.ts";
 import type { CompiledEntity, EntityArtifacts } from "../declarations.ts";
 
 /** Public contracts have one standard surface; domain modules compose only their refinements. */
@@ -33,43 +32,112 @@ export const renderSchemaWrapperArtifacts = (
         `${name}McpListItemOut`,
         `${name}McpDetailOut`,
       ];
-      const declarations = [
-        `export { ${publicInputs.join(", ")} };`,
-        ...(update
-          ? [
-              `export const ${name}UpdateInput = z.object({ id: shortcodeSchema(${JSON.stringify(entity.key)}), data: ${name}UpdateData });`,
-            ]
-          : []),
-        `export const ${name}Out = ${entity.key}FieldEnvelopeSchemas.output;`,
-        `export const ${name}ListItemOut = ${entity.key}FieldEnvelopeSchemas.list;`,
-        `export const ${name}DetailOut = ${entity.key}FieldEnvelopeSchemas.detail;`,
-        `export const ${name}McpOut = ${entity.key}FieldEnvelopeSchemas.mcpOutput;`,
-        `export const ${name}McpListItemOut = ${entity.key}FieldEnvelopeSchemas.mcpList;`,
-        `export const ${name}McpDetailOut = ${entity.key}FieldEnvelopeSchemas.mcpDetail;`,
-        `export const ${name}FiltersSchema = z.object(${name}FilterFields);`,
-        `export type ${pascalCase(name)}Filters = z.infer<typeof ${name}FiltersSchema>;`,
-        ...values.map(
-          (value) =>
-            `export type ${pascalCase(value)} = z.infer<typeof ${value}>;`,
-        ),
-        ...(update
-          ? [
-              `export type ${pascalCase(name)}UpdateInput = z.infer<typeof ${name}UpdateInput>;`,
-            ]
-          : []),
-      ];
       return {
         relativePath: `packages/schemas/src/generated/entities/${entity.key}.gen.ts`,
-        source: rawSource(
-          generatedHeader +
-            'import { z } from "zod";\n' +
-            (update
-              ? 'import { shortcodeSchema } from "../../identifier-fields";\n'
-              : "") +
-            `import { ${publicInputs.join(", ")} } from "../entity-contracts.${entity.key}.gen";\n` +
-            `import { ${entity.key}FieldEnvelopeSchemas } from "../entity-field-envelopes.${entity.key}.gen";\n` +
-            declarations.join("\n") +
-            "\n",
-        ),
+        source: tsModule({
+          imports: [
+            {
+              from: "../../entity-contract-helpers",
+              names: [
+                "objectSchema",
+                ...(update ? ["compileUpdateInputSchema"] : []),
+              ],
+            },
+            {
+              from: "../../entity-contract-helpers",
+              typeOnly: true,
+              names: ["SchemaOutput"],
+            },
+            {
+              from: `../entity-contracts.${entity.key}.gen`,
+              names: publicInputs,
+            },
+            {
+              from: `../entity-field-envelopes.${entity.key}.gen`,
+              names: [`${entity.key}FieldEnvelopeSchemas`],
+            },
+          ],
+          consts: [
+            ...(update
+              ? [{ name: "entityKey", exported: false, value: entity.key }]
+              : []),
+            {
+              name: `${name}Out`,
+              value: tsReference(`${entity.key}FieldEnvelopeSchemas`, "output"),
+            },
+            {
+              name: `${name}ListItemOut`,
+              value: tsReference(`${entity.key}FieldEnvelopeSchemas`, "list"),
+            },
+            {
+              name: `${name}DetailOut`,
+              value: tsReference(`${entity.key}FieldEnvelopeSchemas`, "detail"),
+            },
+            {
+              name: `${name}McpOut`,
+              value: tsReference(
+                `${entity.key}FieldEnvelopeSchemas`,
+                "mcpOutput",
+              ),
+            },
+            {
+              name: `${name}McpListItemOut`,
+              value: tsReference(
+                `${entity.key}FieldEnvelopeSchemas`,
+                "mcpList",
+              ),
+            },
+            {
+              name: `${name}McpDetailOut`,
+              value: tsReference(
+                `${entity.key}FieldEnvelopeSchemas`,
+                "mcpDetail",
+              ),
+            },
+          ],
+          bindings: [
+            ...(update
+              ? [
+                  {
+                    name: `${name}UpdateInput`,
+                    factory: "compileUpdateInputSchema",
+                    args: [
+                      tsReference("entityKey"),
+                      tsReference(`${name}UpdateData`),
+                    ],
+                  },
+                ]
+              : []),
+            {
+              name: `${name}FiltersSchema`,
+              factory: "objectSchema",
+              args: [tsReference(`${name}FilterFields`)],
+            },
+          ],
+          types: [
+            {
+              name: `${pascalCase(name)}Filters`,
+              target: `SchemaOutput<typeof ${name}FiltersSchema>`,
+            },
+            ...values.map((value) => ({
+              name: pascalCase(value),
+              target: `SchemaOutput<typeof ${value}>`,
+            })),
+            ...(update
+              ? [
+                  {
+                    name: `${pascalCase(name)}UpdateInput`,
+                    target: `SchemaOutput<typeof ${name}UpdateInput>`,
+                  },
+                ]
+              : []),
+          ],
+          exports: [
+            {
+              from: `../entity-contracts.${entity.key}.gen`,
+              names: publicInputs,
+            },
+          ],
+        }),
       };
     });

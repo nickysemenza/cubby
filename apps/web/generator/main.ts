@@ -1,6 +1,5 @@
 import { renderLinkCatalog } from "./entities/render/link-catalog.ts";
 import { renderDeclaredEdges } from "./entities/render/declared-edges.ts";
-import { rawSource } from "./artifacts.ts";
 import { retainedTableExports } from "@cubby/schemas/compiler/child-tables/retained";
 import { readFile, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
@@ -13,13 +12,12 @@ import type {
 } from "./entities/declarations.ts";
 import {
   ARTIFACT_MANIFEST,
-  generatedHeader,
   removeExtraArtifacts,
+  tsModule,
   writeArtifacts,
 } from "./artifacts.ts";
 import { EntityDeclarationError } from "./entities/source.ts";
 import { renderShortcodeRegistryArtifacts } from "./entities/shortcode-registry.ts";
-import { renderRecord } from "./entities/render/record.ts";
 
 // Traversable relationship provenance kinds; the schema module itself
 // imports generated files, which do not exist yet when this validation runs.
@@ -177,10 +175,9 @@ const main = async () => {
     {
       relativePath:
         "packages/schemas/src/generated/problem-classification.gen.ts",
-      source: rawSource(
-        generatedHeader +
-          renderRecord({ name: "PROBLEM_CLASS", entries: PROBLEM_CLASS }),
-      ),
+      source: tsModule({
+        consts: [{ name: "PROBLEM_CLASS", value: PROBLEM_CLASS }],
+      }),
     },
   ]);
   const missingRoutes = missingBrowserRouteFiles(entities);

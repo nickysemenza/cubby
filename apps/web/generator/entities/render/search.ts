@@ -1,9 +1,14 @@
-import { rawSource } from "../../artifacts.ts";
 import {
   isSlotListView,
   listViewId,
 } from "@cubby/schemas/entity-definitions/definition";
-import { generatedHeader } from "../../artifacts.ts";
+import {
+  FILTER_ALL,
+  FILTER_ANY,
+  FILTER_NONE,
+} from "@cubby/schemas/filter-sentinel-fields";
+import { CURRENT_MEMBER_FILTER } from "@cubby/shared/filter";
+import { tsModule, tsReference } from "../../artifacts.ts";
 import {
   type CompiledEntity,
   type EntityArtifacts,
@@ -11,47 +16,52 @@ import {
   type FilterDescriptor,
   type SourceRef,
 } from "../declarations.ts";
-import { sourceRefImports } from "./filters.ts";
 import { entityProjectionMaps } from "./capabilities.ts";
+import { sourceRefImports } from "./filters.ts";
 import { resolvedPrimarySearch } from "./shared.ts";
 
 /**
- * The search-param codec for one filter descriptor. Every codec is built on
+ * The search-param spec for one filter descriptor. Every codec is built on
  * `urlStringParam` (never a bare `z.string()`): the router JSON-parses each
  * param first, so `?q=486242` arrives as a number and `?future=true` as a
  * boolean, and a plain string schema would drop both silently.
  */
-const searchCodec = (
+const searchCodecSpec = (
   descriptor: FilterDescriptor,
   alias: (ref: SourceRef) => string,
-): string => {
+) => {
   // The non-value items the filter UI writes into this key's list: Any /
   // No value, Match all, `@me` (resolved server-side) and declared sentinels.
   const tokens = [
-    ...(descriptor.nullable === null ? [] : ["FILTER_ANY", "FILTER_NONE"]),
-    ...(descriptor.match === null ? [] : ["FILTER_ALL"]),
-    ...(descriptor.currentMember ? ["CURRENT_MEMBER_FILTER"] : []),
-    ...(descriptor.sentinels ?? []).map(({ value }) => JSON.stringify(value)),
+    ...(descriptor.nullable === null ? [] : [FILTER_ANY, FILTER_NONE]),
+    ...(descriptor.match === null ? [] : [FILTER_ALL]),
+    ...(descriptor.currentMember ? [CURRENT_MEMBER_FILTER] : []),
+    ...(descriptor.sentinels ?? []).map(({ value }) => value),
   ];
   switch (descriptor.kind) {
     case "idMulti": {
-      if (descriptor.brandRef === null) return "urlStringParam";
-      return `urlShortcodeListParam(${JSON.stringify(descriptor.brandRef.entity)}${tokens.length === 0 ? "" : `, { sentinels: [${tokens.join(", ")}] }`})`;
+      if (descriptor.brandRef === null) return { kind: "string" };
+      return {
+        kind: "shortcodeList",
+        entity: descriptor.brandRef.entity,
+        ...(tokens.length > 0 ? { sentinels: tokens } : {}),
+      };
     }
     case "multiselect": {
-      const values =
-        descriptor.schemaRef !== null
-          ? alias(descriptor.schemaRef)
-          : descriptor.options !== null
-            ? `z.enum(${JSON.stringify(descriptor.options.map(({ value }) => value))})`
-            : null;
       // Options resolved at runtime (`optionsKey` / `optionsRef`) have no
       // static roster to validate against.
-      if (values === null) return "urlStringParam";
-      return `urlEnumListParam(${tokens.length === 0 ? values : `withTokens(${values}, [${tokens.join(", ")}])`})`;
+      if (descriptor.schemaRef === null && descriptor.options === null)
+        return { kind: "string" };
+      return {
+        kind: "enumList",
+        ...(descriptor.schemaRef !== null
+          ? { schema: tsReference(alias(descriptor.schemaRef)) }
+          : { options: descriptor.options!.map(({ value }) => value) }),
+        ...(tokens.length > 0 ? { tokens } : {}),
+      };
     }
     default:
-      return "urlStringParam";
+      return { kind: "string" };
   }
 };
 
@@ -66,7 +76,7 @@ export const renderSearchArtifacts = (
   entities: readonly CompiledEntity[],
 ): EntityArtifacts[] => {
   const { filters: filterEntities } = entityProjectionMaps(entities);
-  const { imports, alias } = sourceRefImports(
+  const refs = sourceRefImports(
     filterEntities.flatMap(({ filterDescriptors }) =>
       filterDescriptors.flatMap(({ kind, schemaRef }) =>
         kind === "multiselect" && schemaRef !== null ? [schemaRef] : [],
@@ -88,29 +98,32 @@ export const renderSearchArtifacts = (
     "timelineOrder",
     "timelineMode",
   ];
-  const entries = filterEntities
-    .map((entity) => {
+  const specs = Object.fromEntries(
+    filterEntities.map((entity) => {
       const primarySearch = resolvedPrimarySearch(entity);
       const filterDescriptors = entity.filterDescriptors.filter(
         (descriptor) => descriptor.urlKey !== primarySearch?.key,
       );
-      const fields = [
-        ...(primarySearch
-          ? [`${JSON.stringify(primarySearch.key)}:urlStringParam,`]
-          : []),
-        ...filterDescriptors.map(
-          (descriptor) =>
-            `${JSON.stringify(descriptor.urlKey)}:${searchCodec(descriptor, alias)},`,
-        ),
+      const fields: [string, Record<string, unknown>][] = [];
+      if (primarySearch) {
+        fields.push([primarySearch.key, { kind: "string" }]);
+      }
+      for (const descriptor of filterDescriptors) {
+        fields.push([
+          descriptor.urlKey,
+          searchCodecSpec(descriptor, refs.alias),
+        ]);
         // An Exclude key lists values only: no Any / No value or Match all.
-        ...filterDescriptors.flatMap(({ exclude, ...descriptor }) =>
-          exclude === null
-            ? []
-            : [
-                `${JSON.stringify(exclude.field)}:${searchCodec({ ...descriptor, exclude: null, nullable: null, match: null }, alias)},`,
-              ],
-        ),
-      ];
+        if (descriptor.exclude !== null) {
+          fields.push([
+            descriptor.exclude.field,
+            searchCodecSpec(
+              { ...descriptor, exclude: null, nullable: null, match: null },
+              refs.alias,
+            ),
+          ]);
+        }
+      }
       const dialog = entity.route?.create === "dialog";
       // Declared list views: `view` is an enum over their ids when there is
       // more than one (the first is the default, so it is never written);
@@ -141,35 +154,39 @@ export const renderSearchArtifacts = (
         .map(({ key }) => key);
       const pivot = groupKeys.length >= 2;
       const viewChoices = [...viewIds, ...(pivot ? ["pivot"] : [])];
-      const viewField =
-        viewChoices.length > 1
-          ? `view:z.enum(${JSON.stringify([...viewChoices, ...viewAliases])}).optional().catch(undefined),\n`
-          : "";
-      const slotFields = slotKeys
-        .map((key) => `${JSON.stringify(key)}:urlStringParam,`)
-        .join("\n");
-      const timelineFields = timeline
-        ? 'timelineFrom:urlPlainDateParam,\ntimelineTo:urlPlainDateParam,\ntimelineOrder:z.enum(["asc","desc"]).optional().catch(undefined),\ntimelineMode:z.enum(["events","lifecycles"]).optional().catch(undefined),\n'
-        : "";
+      if (dialog) fields.push(["create", { kind: "booleanFlag" }]);
+      if (viewChoices.length > 1)
+        fields.push([
+          "view",
+          { kind: "enumCatch", values: [...viewChoices, ...viewAliases] },
+        ]);
+      for (const key of slotKeys) fields.push([key, { kind: "string" }]);
+      if (timeline) {
+        fields.push(["timelineFrom", { kind: "plainDate" }]);
+        fields.push(["timelineTo", { kind: "plainDate" }]);
+        fields.push([
+          "timelineOrder",
+          { kind: "enumCatch", values: ["asc", "desc"] },
+        ]);
+        fields.push([
+          "timelineMode",
+          { kind: "enumCatch", values: ["events", "lifecycles"] },
+        ]);
+      }
       // The nested/flat switch and the Group by choice are URL state, so a
       // reload or shared link keeps the presentation; absent is the default.
       const nestToggle = entity.inspector.list.tree?.toggle === true;
       const grouped = groupKeys.length > 0;
-      const presentationFields = [
-        ...(nestToggle
-          ? ['nest:z.enum(["on","off"]).optional().catch(undefined),']
-          : []),
-        ...(grouped
-          ? [
-              `groupBy:z.array(z.object({key:z.enum(${JSON.stringify(groupKeys)}),level:z.number().int().positive().optional(),bucket:z.enum(["day","week","month","quarter","year"]).optional()})).max(3).optional().catch(undefined),`,
-            ]
-          : []),
-        ...(pivot
-          ? [
-              'share:z.enum(["count","row","column","total"]).optional().catch(undefined),',
-            ]
-          : []),
-      ].join("\n");
+      if (nestToggle)
+        fields.push(["nest", { kind: "enumCatch", values: ["on", "off"] }]);
+      if (grouped)
+        fields.push(["groupBy", { kind: "groupBy", keys: groupKeys }]);
+      if (pivot)
+        fields.push([
+          "share",
+          { kind: "enumCatch", values: ["count", "row", "column", "total"] },
+        ]);
+
       const keys = [
         ...(primarySearch ? [primarySearch.key] : []),
         ...filterDescriptors.map(({ urlKey }) => urlKey),
@@ -189,39 +206,41 @@ export const renderSearchArtifacts = (
         throw new EntityDeclarationError(
           `${entity.key} list search keys collide: ${keys.filter((key, index) => keys.indexOf(key) !== index).join(", ")}.`,
         );
-      return (
-        `${JSON.stringify(entity.key)}:{\n` +
-        `schema:z.object({\n${fields.join("\n")}\n...tableSearchFields,\n${dialog ? "create:createSearchField,\n" : ""}${viewField}${slotFields}${slotFields ? "\n" : ""}${timelineFields}${presentationFields}${presentationFields ? "\n" : ""}}),\n` +
-        `defaults:{${keys.map((key) => `${JSON.stringify(key)}:undefined`).join(",")}},\n},`
-      );
-    })
-    .join("\n");
-  const tokenImports = ["FILTER_ALL", "FILTER_ANY", "FILTER_NONE"]
-    .filter((token) => entries.includes(token))
-    .join(", ");
+      return [entity.key, Object.fromEntries(fields)] as const;
+    }),
+  );
   return [
     {
       relativePath: "apps/web/src/entity/generated/entity-search.gen.ts",
-      source: rawSource(
-        generatedHeader +
-          'import { generatedEntityListFields } from "@cubby/schemas/entity-list-fields";\n' +
-          'import type { Entity } from "@cubby/schemas/entity";\n' +
-          'import { CURRENT_MEMBER_FILTER } from "@cubby/shared";\n' +
-          `${imports}\n` +
-          'import { z } from "zod";\n\n' +
-          'import { tableSearchFields } from "~/ui/data-table/table-search";\n' +
-          `import { ${tokenImports} } from "~/entity/filters";\n` +
-          'import { urlEnumListParam, urlPlainDateParam, urlShortcodeListParam, urlStringParam } from "~/lib/search-params";\n\n' +
-          "export const entityFilterUrlKeys = (entity: Entity): readonly string[] => generatedEntityListFields[entity].filterUrlKeys;\n\n" +
-          "// A filter list also accepts the tokens the filter UI writes into it.\n" +
-          "const withTokens = <T extends z.ZodType<string>>(\n" +
-          "  schema: T,\n" +
-          "  tokens: readonly [string, ...string[]],\n" +
-          ") => z.union([schema, z.enum(tokens)]);\n" +
-          "// `?create=true` opens the capture dialog; a real boolean, not a string.\n" +
-          "const createSearchField = z.boolean().optional().catch(undefined);\n\n" +
-          `export const entitySearch = {\n${entries}\n};\n`,
-      ),
+      source: tsModule({
+        imports: [
+          ...refs.entries,
+          {
+            from: "../model/entity-search-compiler",
+            names: ["compileEntitySearchMap"],
+          },
+        ],
+        consts: [
+          {
+            name: "entitySearchSpecs",
+            exported: false,
+            value: specs,
+          },
+        ],
+        bindings: [
+          {
+            name: "entitySearch",
+            factory: "compileEntitySearchMap",
+            args: [tsReference("entitySearchSpecs")],
+          },
+        ],
+        exports: [
+          {
+            from: "../model/entity-search-compiler",
+            names: ["entityFilterUrlKeys"],
+          },
+        ],
+      }),
     },
   ];
 };

@@ -24,6 +24,7 @@ import {
 import { getErrorMessage } from "@cubby/shared";
 import { z } from "zod";
 
+import type { TimelineEntity } from "~/entity/generated/entity-timelines.gen";
 import { deleteStoredObjects } from "~/server/clients/s3";
 import { runAfterCommit } from "~/server/db/helpers/core";
 import {
@@ -48,6 +49,7 @@ import { findPgError, translateDatabaseError } from "~/server/errors/db-errors";
 import { ENTITY_REPOSITORY_READ_SCHEMAS } from "~/server/generated/entity-bindings.gen";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { publicFieldEnvelopeRows } from "~/server/generic/derived/repo/public-read";
+import type { EntityTimelineImplementation } from "~/server/generic/entity-timeline/service/contracts";
 import { withListGroupBy } from "~/server/generic/list/repo/list";
 import { listTotalLabels } from "~/server/generic/list/repo/list-display-labels";
 import {
@@ -717,7 +719,7 @@ const buildEntityOperations = <
   };
 };
 
-export const defineEntityOperations = <
+const defineEntityOperations = <
   const E extends EntityKernelEntity,
   const S extends EntityBindingSchemas,
 >(
@@ -753,3 +755,33 @@ export const defineEntityOperations = <
       entityMutationReadResultSchema.parse(await reads.update(context, input)),
   };
 };
+
+export type CorrelatedEntityKernelBindings = {
+  [E in EntityKernelEntity]: EntityKernelCoreBinding<E>;
+};
+
+export type EntityTimelineBindingMap = {
+  [E in TimelineEntity]?: EntityTimelineImplementation<E>;
+};
+
+type EntityKernelOperationMap<Bindings extends CorrelatedEntityKernelBindings> =
+  {
+    readonly [
+      E in keyof Bindings & EntityKernelEntity
+    ]: Bindings[E] extends EntityKernelCoreBinding<E, infer S>
+      ? ReturnType<typeof defineEntityOperations<E, S>>
+      : never;
+  };
+
+/** Build every entity's correlated kernel operations map from data-only generated bindings. */
+export function defineEntityOperationMap<
+  const Bindings extends CorrelatedEntityKernelBindings,
+>(bindings: Bindings): EntityKernelOperationMap<Bindings> {
+  // SAFETY: each entry preserves its entity-correlated `defineEntityOperations` return type.
+  return Object.fromEntries(
+    Object.entries(bindings).map(([entity, binding]) => [
+      entity,
+      defineEntityOperations(binding as never),
+    ]),
+  ) as EntityKernelOperationMap<Bindings>;
+}

@@ -1,4 +1,3 @@
-import { rawSource } from "../artifacts.ts";
 import { z } from "zod";
 import { entityTimelineWindowFor } from "@cubby/schemas/entity-timeline";
 import { entityInspectorMetadata } from "@cubby/schemas/compiler/generated/entity-record-metadata.gen";
@@ -9,7 +8,7 @@ import {
 } from "@cubby/schemas/compiler/native-coverage";
 import { ENTITY_SCHEMA_BINDINGS } from "../../src/server/generated/entity-bindings.gen.ts";
 import { toWire } from "../../src/lib/operation-wire.ts";
-import { generatedHeader } from "../artifacts.ts";
+import { tsModule } from "../artifacts.ts";
 import type {
   CompiledEntity,
   EntityArtifacts,
@@ -311,26 +310,30 @@ export const renderEntityKernelArtifacts = (
     },
     {
       relativePath: "apps/web/src/lib/generated/entity-native-coverage.gen.ts",
-      source:
-        rawSource(`${generatedHeader}import type { Entity } from "@cubby/schemas/entity";
-
-/**
- * What the native app can do with an entity: the entity kernel actions its
- * generic client sends, the RPC operation ids it calls whose domain is
- * this entity, and the slots and fields it hands off to web.
- */
-export interface NativeCoverage {
-  httpActions: readonly ("list" | "timeline" | "get" | "create" | "update" | "bulkUpdate" | "delete" | "merge")[];
-  rpcIds: readonly string[];
-  handoffs: readonly string[];
-}
-
-// Generated coverage stays one entity per line.
-// oxfmt-ignore
-export const ENTITY_NATIVE_COVERAGE = {
-${entityKeys.map((entity) => `  ${JSON.stringify(entity)}: ${JSON.stringify(coverage[entity])},`).join("\n")}
-} as const satisfies Record<Entity, NativeCoverage>;
-`),
+      source: tsModule({
+        imports: [
+          { from: "@cubby/schemas/entity", typeOnly: true, names: ["Entity"] },
+          {
+            from: "../native-coverage",
+            typeOnly: true,
+            names: ["NativeCoverage"],
+          },
+        ],
+        consts: [
+          {
+            name: "ENTITY_NATIVE_COVERAGE",
+            value: coverage,
+            satisfies: "Record<Entity, NativeCoverage>",
+          },
+        ],
+        exports: [
+          {
+            from: "../native-coverage",
+            typeOnly: true,
+            names: ["NativeCoverage"],
+          },
+        ],
+      }),
     },
   ];
 };

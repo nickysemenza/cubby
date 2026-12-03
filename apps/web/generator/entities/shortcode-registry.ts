@@ -1,13 +1,10 @@
-import { rawSource } from "../artifacts.ts";
 import { capitalize } from "@cubby/shared/text-case";
 import { readdir, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { parseSync, type Expression, type ObjectExpression } from "oxc-parser";
 import { z } from "zod";
-import { generatedHeader } from "../artifacts.ts";
+import { type EntityArtifacts, tsModule, tsReference } from "../artifacts.ts";
 import { EntityDeclarationError, SPEC_DIRECTORY } from "./source.ts";
-import type { EntityArtifacts } from "../artifacts.ts";
-import { renderRecord } from "./render/record.ts";
 
 const property = (object: ObjectExpression, name: string) =>
   object.properties.find(
@@ -134,67 +131,91 @@ export const renderShortcodeRegistryArtifacts = async (): Promise<
     ([, left], [, right]) =>
       imageStorageOrder.indexOf(left) - imageStorageOrder.indexOf(right),
   );
-  // The stable per-entity import surface (`productShortcode` /
-  // `ProductShortcode`, >150 sites): each is the schema-map entry, never a
-  // second `makeShortcodeSchema` call.
-  const named = Object.keys(prefixes)
-    .map(
-      (type) =>
-        `export const ${type}Shortcode = SHORTCODE_SCHEMA.${type};\n` +
-        `export type ${capitalize(type)}Shortcode = ShortcodeFor<"${type}">;\n`,
-    )
-    .join("");
+  const prefixKeys = Object.keys(prefixes);
   return [
     {
       relativePath:
         "packages/schemas/src/entity-definitions/definition-catalog.gen.ts",
-      source: rawSource(
-        generatedHeader +
-          files
-            .map(
-              (file, index) =>
-                `import type { definition as Definition${index} } from ${JSON.stringify(`./${file.slice(0, -3)}`)};`,
-            )
-            .join("\n") +
-          `\nexport type EntityDefinitions = ${files.map((_, index) => `typeof Definition${index}`).join(" | ")};\n`,
-      ),
+      source: tsModule({
+        imports: [
+          {
+            from: "./catalog-helpers",
+            typeOnly: true,
+            names: ["UnionOf"],
+          },
+          ...files.map((file, index) => ({
+            from: `./${file.slice(0, -3)}`,
+            typeOnly: true,
+            names: [`definition as Definition${index}`],
+          })),
+        ],
+        types: [
+          {
+            name: "EntityDefinitions",
+            target: `UnionOf<[${files.map((_, index) => `typeof Definition${index}`).join(", ")}]>`,
+          },
+        ],
+      }),
     },
     {
       relativePath: "packages/shared/src/generated/shortcode-registry.gen.ts",
-      source: rawSource(
-        generatedHeader +
-          renderRecord({ name: "ENTITY_KEYS", entries: entityKeys }) +
-          renderRecord({
-            name: "SHORTCODE_PREFIX",
-            entries: prefixes,
-            comment:
-              "// Generated shortcode registry stays one entity per line.",
-          }) +
-          "export type ShortcodeType = keyof typeof SHORTCODE_PREFIX;\n",
-      ),
+      source: tsModule({
+        imports: [{ from: "../record", typeOnly: true, names: ["RecordKey"] }],
+        consts: [
+          { name: "ENTITY_KEYS", value: entityKeys },
+          { name: "SHORTCODE_PREFIX", value: prefixes },
+        ],
+        types: [
+          {
+            name: "ShortcodeType",
+            target: "RecordKey<typeof SHORTCODE_PREFIX>",
+          },
+        ],
+      }),
     },
     {
       relativePath:
         "packages/schemas/src/entity-definitions/image-association-storage.gen.ts",
-      source: rawSource(
-        generatedHeader +
-          'import { z } from "zod";\n\n' +
-          "/** Declared direct image storage, galleries first. */\n" +
-          `export const imageAssociationStorage = z.object({${attachable
-            .map(
-              ([entity, storage]) =>
-                `${JSON.stringify(entity)}: z.literal(${JSON.stringify(storage)})`,
-            )
-            .join(", ")}});\n`,
-      ),
+      source: tsModule({
+        imports: [
+          { from: "./catalog-helpers", names: ["literalObjectSchema"] },
+        ],
+        consts: [
+          {
+            name: "imageAssociationStorageSpec",
+            exported: false,
+            value: Object.fromEntries(attachable),
+          },
+        ],
+        bindings: [
+          {
+            name: "imageAssociationStorage",
+            factory: "literalObjectSchema",
+            args: [tsReference("imageAssociationStorageSpec")],
+          },
+        ],
+      }),
     },
     {
       relativePath: "packages/shared/src/generated/shortcode-named.gen.ts",
-      source: rawSource(
-        generatedHeader +
-          'import { SHORTCODE_SCHEMA, type ShortcodeFor } from "../shortcode-schema";\n\n' +
-          named,
-      ),
+      source: tsModule({
+        imports: [
+          { from: "../shortcode-schema", names: ["SHORTCODE_SCHEMA"] },
+          {
+            from: "../shortcode-schema",
+            typeOnly: true,
+            names: ["ShortcodeFor"],
+          },
+        ],
+        consts: prefixKeys.map((type) => ({
+          name: `${type}Shortcode`,
+          value: tsReference("SHORTCODE_SCHEMA", type),
+        })),
+        types: prefixKeys.map((type) => ({
+          name: `${capitalize(type)}Shortcode`,
+          target: `ShortcodeFor<${JSON.stringify(type)}>`,
+        })),
+      }),
     },
   ];
 };

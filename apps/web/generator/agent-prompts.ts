@@ -1,8 +1,7 @@
-import { rawSource } from "./artifacts.ts";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
-import { generatedHeader } from "./artifacts.ts";
+import { tsModule } from "./artifacts.ts";
 import type { EntityArtifacts } from "./entities/declarations.ts";
 
 const sources = {
@@ -39,8 +38,8 @@ export async function renderAgentPromptArtifact(
   return {
     relativePath:
       "apps/web/src/server/ai/policy/prompts/purchase-import-prompt-text.gen.ts",
-    source: rawSource(
-      `${generatedHeader}export const purchaseImportPromptText = ${JSON.stringify(prompts)} as const;\n`,
-    ),
+    source: tsModule({
+      consts: [{ name: "purchaseImportPromptText", value: prompts }],
+    }),
   };
 }
