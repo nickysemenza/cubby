@@ -802,7 +802,7 @@ async function stopRunForReviewOnce(
             .array(
               z.object({
                 record: z.string(),
-                gap: z.string(),
+                gap: z.string().optional(),
                 fields: z.array(z.string()).optional(),
               }),
             )
