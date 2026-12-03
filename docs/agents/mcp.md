@@ -268,8 +268,6 @@ require an authenticated member acting on the offered choice.
 
 ## Playbooks
 
-Pi and external Member sessions use the same read-only playbook actions.
-
 The household skills in `PLAYBOOK_SKILLS` (`apps/web/generator/playbooks.ts`)
 ship with the Worker so every connected client follows the deployed rules:
 the read-only `playbook` tool (`list`, `get`, `read`) and one
@@ -279,6 +277,8 @@ links to repository paths and other links to public GitHub URLs, and fails on
 a link that does not resolve. Engineering skills stay repository-only. Every
 linked document ships whole in the Worker, so a household skill links a large
 doc only for a section it needs, and states a short contract inline instead.
+
+Pi and external Member sessions use the same read-only playbook actions.
 
 The repository is also a Claude plugin marketplace
 (`.claude-plugin/marketplace.json` → `plugins/cubby`). Its skills are pointer
