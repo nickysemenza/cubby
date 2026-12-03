@@ -274,10 +274,6 @@ describe("financial-only Email evidence", () => {
       nonPayment?: boolean;
       printedLabel?: string;
       reportedLabel?: string;
-      network?: "amex" | "visa";
-      secondNetwork?: "visa" | "mastercard";
-      otherIssuer?: boolean;
-      legacySender?: boolean;
       sharedDomain?: "one-card" | "two-cards";
       fundingAccount?: boolean;
       fundingMatches?: 0 | 1 | 2;
@@ -293,21 +289,7 @@ describe("financial-only Email evidence", () => {
         },
       },
     );
-    const sender = options.otherIssuer
-      ? "payments@issuer-b.example"
-      : "payments@issuer-a.example";
-    if (options.otherIssuer)
-      await insertWithShortcode(ctx.db, "vendor", {
-        name: "Synthetic Bank B",
-        website: "https://issuer-b.example",
-      });
-    const merchant = options.legacySender
-      ? await insertWithShortcode(ctx.db, "vendor", {
-          name: "Synthetic Merchant",
-          website: "https://merchant.example",
-          orderEmailSenders: [sender],
-        })
-      : null;
+    const sender = "payments@issuer-a.example";
     const printedLabel =
       options.printedLabel ??
       (options.fundingAccount ? "Synthetic checking" : label);
@@ -315,8 +297,8 @@ describe("financial-only Email evidence", () => {
       name: "Synthetic card",
       identity: options.fundingAccount
         ? { kind: "bank_account", accountType: "checking" }
-        : { kind: "credit_card", network: options.network ?? "visa" },
-      providerVendorId: merchant?.id ?? issuer.id,
+        : { kind: "credit_card", network: "visa" },
+      providerVendorId: issuer.id,
       sourceAliases: [
         {
           source: options.fundingAccount
@@ -339,14 +321,6 @@ describe("financial-only Email evidence", () => {
             },
           ],
     });
-    if (options.secondNetwork)
-      await insertWithShortcode(ctx.db, "financialAccount", {
-        name: "Synthetic sibling card",
-        identity: { kind: "credit_card", network: options.secondNetwork },
-        providerVendorId: issuer.id,
-        ledgerPartyId: party.id,
-        cardNumbers: card.cardNumbers,
-      });
     if (options.sharedDomain) {
       const brand = await insertWithShortcode(ctx.db, "vendor", {
         name: "Synthetic Card Brand",

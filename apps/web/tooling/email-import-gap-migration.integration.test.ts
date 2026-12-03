@@ -265,7 +265,7 @@ it("hands off financial gaps without rewriting the ledger", async () => {
     const seeded = (await gaps()).rows;
     expect(seeded).toHaveLength(4);
     await migrateDatabase(drizzle({ client }), {
-      through: "20261202172541_consolidate_coordinator_run_pass",
+      through: "20261203013100_email_event_link_owner",
     });
     const visit = () =>
       withInvocationDb(databaseUrl, () =>
@@ -378,7 +378,7 @@ it("hands off financial gaps without rewriting the ledger", async () => {
         ('bankEvent','synthetic-unaccepted','index:financialAccount.statementAlias:["external","synthetic","shared"]');
     `);
     const beforeAliasHandoff = await ledger();
-    const through = "20261202200311_publish_account_alias_claims";
+    const through = "20261203023703_publish_account_alias_claims";
     await migrateDatabase(migrationDb, { through });
     const scope = async () =>
       (
