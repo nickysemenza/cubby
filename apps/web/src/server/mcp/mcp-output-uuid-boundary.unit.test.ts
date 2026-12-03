@@ -43,13 +43,8 @@ const DECLARED_UUID_OUTPUT_PATHS = new Set([
   "nutrition.recipes[].id",
   "nutrition.mealRecipeId",
   "nutrition_read.preparations[].mealRecipeId",
-  // purchase_import.prepare_reconciliation echoes the finding id it reviewed
-  // (the retained review evidence id) or the accepted source
-  // order it reviewed, and its commits take those handles back. An accepted
-  // source order has no shortcode, and photo candidates cite it so a caller
-  // can prepare that order's reconciliation.
+  // Import findings and accepted source orders use opaque review handles.
   "purchase_import.id",
-  "purchase_import.sourceOrderId",
   "purchase_import.findingId",
   "run.run.reportedWork[].proposedFix.retainedPreparation.sourceOrderId",
   "run.run.reportedWork[].proposedFix.otherPreparations[].sourceOrderId",

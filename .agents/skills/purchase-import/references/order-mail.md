@@ -160,9 +160,8 @@ predates accepted observations) and lets the order import again as a new
 accepted source order beside that history. A deleted Purchase's handle cannot
 be reconciled. Use the handle with
 `purchase_import.commit_accepted_reconciliation` and explicit attach-only
-Product choices; an optional preview is available through
-`prepare_reconciliation`. The Product-only transaction re-reads and validates
-the current records instead of requiring a preview token. This handle grants
+Product choices. The Product-only transaction re-reads and validates the
+current records. This handle grants
 no permission to repair an unknown primary original. A holding claim can use a
 historical alias key while the writer resolves its canonical family.
 

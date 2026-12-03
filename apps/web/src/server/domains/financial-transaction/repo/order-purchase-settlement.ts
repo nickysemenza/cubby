@@ -26,6 +26,7 @@ import {
   orderEventKey,
   orderPaymentKeys,
 } from "~/server/domains/purchase-import/repo/order-evidence";
+import { orderSettlementRoutes } from "~/server/domains/purchase-import/repo/order-identity";
 import { PAYMENT_REVIEW_QUESTIONS } from "~/server/domains/purchase-import/repo/payment-match";
 import { settleOrderEvidence } from "~/server/domains/purchase-import/repo/settle-order-evidence";
 import { planFallbackExpenses } from "~/server/domains/purchase-import/repo/writer-plan";
@@ -187,6 +188,7 @@ export async function readOrderSettlement(
         ),
       ),
     );
+  const routes = orderSettlementRoutes(observations, bindings);
   const purchases = await getDb(database)
     .select({
       scopeKey: recordKey.scopeKey,
@@ -206,10 +208,7 @@ export async function readOrderSettlement(
         isNull(recordKey.rejectedAt),
         isNull(recordKey.mergedAt),
         inArray(recordKey.scopeKey, [
-          ...new Set([
-            ...bindings.map((row) => row.eventKey),
-            ...observations.map(orderEventKey),
-          ]),
+          ...new Set([...routes.values(), ...observations.map(orderEventKey)]),
         ]),
       ),
     );
@@ -243,9 +242,7 @@ export async function readOrderSettlement(
     const observation = observations.find(
       (row) => row.id === prepared.observationId,
     )!;
-    const key =
-      bindings.find((row) => row.factId === observation.id)?.eventKey ??
-      orderEventKey(observation);
+    const key = routes.get(observation.id) ?? orderEventKey(observation);
     const saved = purchases.find((row) => row.scopeKey === key);
     const relatedScopes = new Set([
       key,

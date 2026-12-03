@@ -28,8 +28,8 @@ transactionally.
 
 Reconciliation preparation is a mutation: it persists the reviewed finding
 snapshot and may preserve a validated historical source observation, while
-leaving ledger and stock unchanged. MCP exposes it as
-`purchase_import.prepare_reconciliation`, never an auto-approved read action.
+leaving ledger and stock unchanged. Members prepare replacements in the order
+review before applying a correction.
 Public review attributions identify LedgerParties by shortcode; internal stored
 replacement allocations retain UUID references.
 
