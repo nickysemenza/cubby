@@ -412,12 +412,20 @@ async function staleRunStillEligible(
   return Boolean(current);
 }
 
-export function expireCohort(
+export async function expireCohort(
   db: Database,
   runId: RunId,
   generation: string | null,
   now = new Date(),
 ) {
+  const { settleCohortReceipts } =
+    await import("~/server/domains/run/operations/agent-work");
+  await settleCohortReceipts(db, runId, false, { at: now, generation });
+  const scope = await loadRunScope(db, runId);
+  if (scope.public.status === "completed") {
+    await abortCohortAfterCommit(db, runId);
+    return { stopped: true };
+  }
   return stopRunForReview(db, {
     runId,
     dispatchEventId: generation,

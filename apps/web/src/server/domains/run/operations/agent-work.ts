@@ -22,7 +22,10 @@ import { withWorkStatementLimit } from "~/server/db/work-read-budget";
 import { findActivePurchaseAgentGrant } from "~/server/domains/run/repo/agent-auth";
 import { cohortCanDecide } from "~/server/domains/run/repo/agent-capabilities";
 import { readAutomaticAiStop } from "~/server/domains/run/repo/automatic-ai-stop";
-import { cohortInputAt } from "~/server/domains/run/repo/cohort-input";
+import {
+  cohortInputAt,
+  currentCohortWaits,
+} from "~/server/domains/run/repo/cohort-input";
 import { importReviewGap } from "~/server/domains/run/repo/import-review-read";
 import {
   startMemberSession,
@@ -356,6 +359,14 @@ async function selectCohort(
       ),
     );
   const held = new Set(leases.map((row) => row.code));
+  const { rows: attempts } = await getDb(db).execute<{
+    shortcode: string;
+    cause: string;
+  }>(sql`
+    SELECT shortcode, cause FROM (${currentCohortWaits()}) owed WHERE attempted`);
+  const attempted = new Set(
+    attempts.map(({ shortcode, cause }) => JSON.stringify([shortcode, cause])),
+  );
   const stops = await memberStops(db);
   const stoppedCauses = new Set(stops.map((stop) => stop.cause));
   for (const stop of stops) for (const code of stop.records) held.add(code);
@@ -372,6 +383,9 @@ async function selectCohort(
   )) {
     if (stoppedCauses.has(group.cause)) continue;
     if (best && best.count >= group.count) break;
+    const unavailable = (record: string) =>
+      held.has(record) ||
+      attempted.has(JSON.stringify([record, group.workCause]));
     const available = new Map<string, Offer>();
     let after: string | null = null;
     do {
@@ -383,7 +397,7 @@ async function selectCohort(
           cohortOffers(
             database,
             scope,
-            batch.records.filter((row) => !held.has(row.shortcode)),
+            batch.records.filter((row) => !unavailable(row.shortcode)),
             group.source,
           ),
         () => null,
@@ -394,7 +408,7 @@ async function selectCohort(
       if (
         available.size >= cohortSize ||
         batch.partial ||
-        !batch.records.some((row) => held.has(row.shortcode))
+        !batch.records.some((row) => unavailable(row.shortcode))
       )
         break;
     } while (after);
@@ -533,11 +547,13 @@ export async function settleCohortReceipts(
   db: Database,
   runId: RunId,
   includeChildSweep = false,
+  expiry?: { at: Date; generation: string | null },
 ) {
   const assignments = await cohortOutcomeAssignments(
     db,
     runId,
     includeChildSweep,
+    expiry,
   );
   for (const assignment of assignments) {
     if (!assignment.userId || !assignment.party) continue;
@@ -594,6 +610,7 @@ export async function settleCohortReceipts(
               .limit(1)
           ).length > 0,
         assignment.generation,
+        expiry?.at,
       );
     } catch (error) {
       if (

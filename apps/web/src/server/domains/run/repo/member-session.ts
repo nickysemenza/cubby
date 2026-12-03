@@ -358,6 +358,7 @@ export async function completeMemberSessionAssignment(
   record: string,
   hasAgentWork: (tx: Database, id: string) => Promise<boolean>,
   cohortGeneration?: string | null,
+  expiredAt?: Date,
 ) {
   return householdWrite(db, async (tx) => {
     const q = getDb(tx);
@@ -383,7 +384,9 @@ export async function completeMemberSessionAssignment(
           eq(runOperation.kind, KIND),
           eq(runOperation.operationId, operationId(record)),
           eq(runOperation.state, "started"),
-          liveRecordAssignment(),
+          actor.runId && expiredAt
+            ? sql`${cohortLeaseEndsAt} <= ${expiredAt.toISOString()}::timestamp`
+            : liveRecordAssignment(),
         ),
       )
       .limit(1);
@@ -406,6 +409,9 @@ export async function completeMemberSessionAssignment(
             eq(runStep.state, "done"),
             eq(runStep.failed, 0),
             gt(runStep.done, 0),
+            expiredAt
+              ? sql`${run.endedAt} <= ${expiredAt.toISOString()}::timestamp`
+              : undefined,
             eq(run.parentRunId, actor.runId),
             eq(run.purpose, "sweep"),
             eq(run.status, "completed"),
@@ -493,6 +499,7 @@ export async function cohortOutcomeAssignments(
   db: Database,
   runId: RunId,
   includeChildSweep = false,
+  expiry?: { at: Date; generation: string | null },
 ) {
   const q = getDb(db);
   return q
@@ -508,7 +515,9 @@ export async function cohortOutcomeAssignments(
     .where(
       and(
         eq(run.id, runId),
-        withinCohortLifetime,
+        expiry
+          ? sql`${cohortLeaseEndsAt} <= ${expiry.at.toISOString()}::timestamp AND ${run.dispatchEventId} IS NOT DISTINCT FROM ${expiry.generation}::text`
+          : withinCohortLifetime,
         eq(run.purpose, "agent_work"),
         eq(run.status, "running"),
         eq(runOperation.kind, KIND),

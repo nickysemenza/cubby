@@ -677,7 +677,7 @@ describe("Member session assignments", () => {
     );
   });
 
-  it("retains cohort waits on their records and reopens on a new decision", async () => {
+  it("keeps a bare reported wait in Agent work without re-admitting the same basis", async () => {
     const { reconcileSettledRun } =
       await import("~/server/domains/purchase-import/operations/run-review");
     const { insertFieldsFixture } =
@@ -731,12 +731,16 @@ describe("Member session assignments", () => {
         runId: parent.id,
         generation: parent.dispatchEventId,
         operationId: "finish-with-wait",
-        failure: {
-          failureCode: "agent_transient",
-          detail: "Synthetic final turn failed",
-        },
       }),
-    ).toMatchObject({ status: "completed" });
+    ).toMatchObject({ status: "needs_review" });
+    const { currentCohortWaits } = await import("./cohort-input");
+    const attempted = async () =>
+      (
+        await getDb(ctx.db).execute<{ attempted: boolean }>(sql`
+        SELECT attempted FROM (${currentCohortWaits(sql`${vendor.output.id}`)}) owed
+      `)
+      ).rows;
+    expect(await attempted()).toEqual([{ attempted: true }]);
     const { readRecordWorkQueue } =
       await import("~/server/domains/work/service/work-queue-read");
     const read = () =>
@@ -745,11 +749,8 @@ describe("Member session assignments", () => {
         memberPartyId: party.id,
         memberOnly: true,
       });
-    expect((await read()).items).toContainEqual(
-      expect.objectContaining({
-        executor: "external",
-        reason: detail,
-      }),
+    expect((await read()).items).not.toContainEqual(
+      expect.objectContaining({ executor: "external", reason: detail }),
     );
     const { decide } = await import("~/server/kernel/api");
     await decide(ctx.db, ctx.actor, [
@@ -761,9 +762,7 @@ describe("Member session assignments", () => {
         value: "Synthetic manufacturer evidence",
       },
     ]);
-    expect((await read()).items).not.toContainEqual(
-      expect.objectContaining({ reason: detail }),
-    );
+    expect(await attempted()).toEqual([]);
   });
   it("hands competing postings and duplicate Purchases to the member with a decision", async () => {
     const { importWriterInput } =

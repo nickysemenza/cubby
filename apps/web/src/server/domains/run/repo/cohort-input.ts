@@ -24,23 +24,41 @@ export function cohortInputAt(id: SQL, subject: SQL, previous: SQL) {
   )`;
 }
 
-/** A published member choice takes precedence over a request for more evidence. */
-export const cohortHasMemberChoice = (id: SQL, subject: SQL) => sql`EXISTS (
-  SELECT FROM "ScopeState" scope
-  WHERE scope."mergedIntoKey" IS NULL AND (
-    (scope."scopeKey" IN (${id}::text, ${subject}, 'work:' || ${subject}) AND
-      scope.gaps @> '[{"workClass":"member_hold"}]'::jsonb AND EXISTS (
-        SELECT FROM jsonb_array_elements(scope.gaps) gap
-        WHERE gap->>'workClass' = ${gapWorkClass.enum.member_hold}
-          AND jsonb_array_length(gap->'actions') > 0
-      ))
-    OR scope.gaps @> jsonb_build_array(jsonb_build_object(
-      'workClass', ${gapWorkClass.enum.member_hold}::text,
-      'actions', jsonb_build_array(jsonb_build_object('subject', ${subject}))))
-    OR scope.gaps @> jsonb_build_array(jsonb_build_object(
-      'workClass', ${gapWorkClass.enum.member_hold}::text,
-      'actions', jsonb_build_array(jsonb_build_object('field', ${subject}))))
-  )
+/** Match a current, actionable hold for this record. Completion also requires a new hold. */
+export const cohortHasMemberChoice = (
+  id: SQL,
+  subject: SQL,
+  since: SQL = sql`'-infinity'::timestamptz`,
+) => sql`EXISTS (
+  SELECT FROM "ScopeState" scope CROSS JOIN LATERAL jsonb_array_elements(scope.gaps) gap
+  WHERE scope."mergedIntoKey" IS NULL
+    AND gap->>'workClass'=${gapWorkClass.enum.member_hold}
+    AND gap->>'holdKind' IN (${"duplicate"}, ${"settlement_conflict"}, ${"identity_ambiguity"})
+    AND (gap->>'since')::timestamptz >= ${since}
+    AND EXISTS (
+      SELECT FROM jsonb_array_elements(gap->'actions') action
+      WHERE scope."scopeKey" IN (${id}::text, ${subject}, 'work:' || ${subject})
+        OR ${subject} IN (action->>'subject', action->>'field')
+    )
+)`;
+
+/** A source wait reported by the Pi counts only while its owner has a durable scheduled wake. */
+export const scheduledCohortSourceWait = (
+  id: SQL,
+  subject: SQL,
+  reconciler: string,
+) => sql`(
+  SELECT jsonb_build_object('reason', gap->>'input', 'until', gap->>'until')
+  FROM "ScopeState" scope JOIN "ScopeDirty" wake USING ("scopeKind", "scopeKey")
+  CROSS JOIN LATERAL jsonb_array_elements(scope.gaps) gap
+  WHERE scope."mergedIntoKey" IS NULL AND scope."scopeKind"=${reconciler}
+    AND scope."scopeKey" IN (${id}::text, ${subject}, 'work:' || ${subject})
+    AND gap->>'workClass'=${gapWorkClass.enum.evidence_wait}
+    AND gap->>'actor' LIKE 'source:%'
+    AND (gap->>'until')::timestamptz > now()
+    AND wake."availableAt" > now() AND isfinite(wake."availableAt")
+    AND wake."availableAt" <= (gap->>'until')::timestamptz AT TIME ZONE 'UTC'
+  ORDER BY (gap->>'until')::timestamptz LIMIT 1
 )`;
 
 /** A completed assignment's wait is owed only until its next durable input. */
@@ -49,6 +67,7 @@ export function currentCohortWaits(record?: SQL) {
     SELECT binding.shortcode, binding.kind, session."ledgerPartyId" AS owner,
       assignment.result #>> '{wait,reason}' AS reason,
       assignment.result #> '{wait,shared}' = 'true'::jsonb AS shared,
+      coalesce(assignment.result #> '{wait,attempted}', 'false'::jsonb) = 'true'::jsonb AS attempted,
       assignment.result #>> '{wait,cause}' AS cause, session."endedAt" AS ended,
       ${cohortHasMemberChoice(sql`binding.id`, sql`binding.kind || ':' || binding.id`)} AS "memberHold"
     FROM "Run" session
@@ -60,6 +79,7 @@ export function currentCohortWaits(record?: SQL) {
       AND session."endedAt" IS NOT NULL AND ${notDeleted("session")}
       AND assignment.kind = 'member_session_assignment' AND assignment.state IN (${runStatus.enum.completed}, ${runStatus.enum.failed})
       AND assignment.result ? 'wait'
+      AND coalesce((assignment.result #>> '{wait,until}')::timestamptz, 'infinity'::timestamptz) > now()
       AND ${notDeleted("binding")} AND binding."mergedIntoId" IS NULL
       AND ${record ? sql`binding.shortcode = ${record}` : sql`true`}
       AND NOT EXISTS (
@@ -114,6 +134,6 @@ export const cohortWorkWaitDeferral = () => sql`
     work.entity, work.id, concat(work.source, '/', coalesce(work.cause->>'reconciler',''),
       '/', coalesce(work.cause->>'gapKind',''), '/', ${gapWorkClass.enum.agent_work}::text)
   ) IN (
-    SELECT waiting.kind, waiting.shortcode, waiting.cause FROM (${currentCohortWaits()}) waiting
+    SELECT waiting.kind, waiting.shortcode, waiting.cause FROM (${currentCohortWaits()}) waiting WHERE NOT waiting.attempted
   )
 `;

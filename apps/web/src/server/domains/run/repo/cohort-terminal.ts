@@ -5,7 +5,10 @@ import { z } from "zod";
 import type { DrizzleTransaction } from "~/server/db";
 import { databaseForTransaction } from "~/server/db/helpers/core";
 import { run, runOperation } from "~/server/db/schema";
-import { cohortHasMemberChoice } from "~/server/domains/run/repo/cohort-input";
+import {
+  cohortHasMemberChoice,
+  scheduledCohortSourceWait,
+} from "~/server/domains/run/repo/cohort-input";
 import {
   completeOperation,
   failOperation,
@@ -48,9 +51,11 @@ export async function closeCohortAssignments(
       operationId: runOperation.operationId,
       result: runOperation.result,
       state: runOperation.state,
+      scheduledWait: sql<unknown>`CASE WHEN pg_input_is_valid(${runOperation.result}->>'entityId', ${"uuid"})
+        THEN ${scheduledCohortSourceWait(sql`(${runOperation.result}->>'entityId')::uuid`, sql`concat(${runOperation.result}->>'entityKind', ':', ${runOperation.result}->>'entityId')`, (metadata.workCause ?? metadata.cause).split("/")[1] ?? "")} END`,
       memberChoice: sql<boolean>`CASE WHEN ${runOperation.state} = ${"started"}
         AND pg_input_is_valid(${runOperation.result}->>'entityId', ${"uuid"})
-        THEN ${cohortHasMemberChoice(sql`(${runOperation.result}->>'entityId')::uuid`, sql`concat(${runOperation.result}->>'entityKind', ':', ${runOperation.result}->>'entityId')`)}
+        THEN ${cohortHasMemberChoice(sql`(${runOperation.result}->>'entityId')::uuid`, sql`concat(${runOperation.result}->>'entityKind', ':', ${runOperation.result}->>'entityId')`, sql`${runOperation.startedAt} AT TIME ZONE 'UTC'`)}
         ELSE false END`,
     })
     .from(runOperation)
@@ -66,7 +71,7 @@ export async function closeCohortAssignments(
     .where(
       and(
         eq(runOperation.runId, runId),
-        sql`${runOperation.result} ? 'recordWait'`,
+        sql`${runOperation.result}->'recordWait'->>'generation' = ${cohort.generation}::text`,
       ),
     )
     .orderBy(desc(runOperation.updatedAt));
@@ -101,17 +106,22 @@ export async function closeCohortAssignments(
         (event) =>
           event.phase === "record_wait" &&
           event.currentItem === target.record &&
-          event.generation === cohort.generation &&
-          event.detail?.includes(" Reopens when: "),
+          event.generation === cohort.generation,
       )?.detail;
     const offer = metadata.work.find((item) => item.record === target.record);
     const fields = offer?.fields?.join(", ");
     if (item.memberChoice) memberChoices += 1;
+    const scheduled = reported
+      ? z
+          .object({ reason: z.string().min(1), until: z.iso.datetime() })
+          .safeParse(item.scheduledWait).data
+      : undefined;
     const namedReason =
       waitReasons.find((wait) => wait.records.includes(target.record))
-        ?.reason ?? reported;
+        ?.reason ?? scheduled?.reason;
     const reason =
       namedReason ??
+      reported ??
       (fields
         ? `Waiting for source evidence that establishes ${fields}.`
         : offer?.action === "run.commit_prepared"
@@ -123,6 +133,10 @@ export async function closeCohortAssignments(
       wait: {
         cause: metadata.workCause ?? metadata.cause,
         reason,
+        ...(scheduled && { until: scheduled.until }),
+        ...(!item.memberChoice &&
+          !namedReason &&
+          reported && { attempted: true }),
         memberChoice: item.memberChoice,
         gap: offer?.gap ?? null,
         shared: offer?.shared ?? false,

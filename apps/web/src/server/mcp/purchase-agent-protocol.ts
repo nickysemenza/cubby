@@ -436,6 +436,7 @@ export async function executePurchaseAgentMutation<T>(input: {
       ) {
         await failOperation(database, operationKey, error.message, {
           recordWait: {
+            generation: input.delegation.generation,
             records: cohortWaitTargets(input.args),
             reason: error.message,
           },
