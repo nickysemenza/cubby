@@ -241,6 +241,8 @@ Problems repair action remains available when a member has the conversion.
 
 Needs you admits four answerable hold kinds: duplicate, settlement conflict,
 identity ambiguity and paid spend. Missing facts name their Evidence wait.
+A record cohort’s own turns use included inference. Metered reads and paid
+web search require a member session.
 A Pi cohort may automatically reserve one priced batch when the household’s
 automatic reservations, including that batch, total less than $1 in the current
 six-hour funding window. Larger batches and additional paid work
@@ -272,11 +274,12 @@ of the purchase census. An explicit drain also checks cohort admission.
 Admission ranks causes with known counts and selects up to 20 records with
 a supported action from one cause. A cohort starts at most once per 15 minutes
 and uses the queued write gate so a waiting member enters first. It can use returned
-records while another source is incomplete. If no cohort can be formed and a
-source is incomplete, its Pass retries outside quiet hours. An unverified
-attempt keeps its stop reason in the Run and stays in Agent work. Only new
-evidence for that cause makes it eligible for another attempt. The admission Pass
-cursor keeps the latest result across restarts. Read `agentAdmissionReason` with
+records while another source is incomplete. Pi publications use the 1.5-second
+queued write budget. If no cohort can be formed and a source is incomplete, its
+Pass retries outside quiet hours. An unverified reported attempt keeps its stop
+reason in the Run and stays in Agent work. New evidence for that cause makes it
+eligible for another attempt. Untouched assignments can enter the next cohort.
+The admission Pass cursor keeps the latest result across restarts. Read `agentAdmissionReason` with
 `cubby call workQueue.diagnostics --json-body '{}'`. Workers Logs records each
 check under `Agent work admission`. When a member cancels a cohort, its cause and unfinished
 records stay stopped until the member starts the outstanding selection or

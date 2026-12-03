@@ -63,6 +63,7 @@ export async function readCohortClassifiableMail(
       record: email.shortcode,
       mailboxId: email.mailboxId,
       messageId: email.messageId,
+      checksum: email.checksum,
     })
     .from(email)
     .where(

@@ -82,7 +82,7 @@ describe("fresh paid grant lineage reads", () => {
       quote.mockRestore();
     }
   });
-  it("reserves one sub-dollar cohort send and asks before additional paid work", async () => {
+  it("refuses paid coordinator turns and shares the allowance with priced retries", async () => {
     const { authorizePurchaseAgent } =
       await import("~/server/domains/purchase-import/repo/purchase-agent-workerd.fixtures");
     const { reservePricedCohort } = await import("~/server/ai/priced-cohort");
@@ -116,6 +116,7 @@ describe("fresh paid grant lineage reads", () => {
         reservePricedCohort,
       );
     const small = await createCohort("synthetic-small");
+    const { householdWrite } = await import("~/server/kernel/gate");
     const window = (await readAiBudget(ctx.db)).windowStart;
     const mail = await ensureRun(ctx.db, ctx.actor, {
       purpose: "mail_import",
@@ -152,18 +153,14 @@ describe("fresh paid grant lineage reads", () => {
         },
       },
     ]);
-    await expect(send(small, "first request", 0.97)).resolves.toBe(
-      "synthetic-small",
+    await expect(send(small, "first request", 0.97)).rejects.toThrow(
+      "included models only",
     );
-    await expect(send(small, "different request", 0.97)).rejects.toThrow(
-      "$0.97",
-    );
-    const other = await createCohort("synthetic-other");
-    await expect(send(other, "below one dollar alone", 0.01)).rejects.toThrow(
-      "$0.01",
-    );
-    const large = await createCohort("synthetic-large");
-    await expect(send(large, "priced request", 1)).rejects.toThrow("$1.00");
+    const reserve = (basis: string, max: number) =>
+      householdWrite(ctx.db, (tx) => reservePricedCohort(tx, basis, max));
+    await expect(reserve("first retry", 0.97)).resolves.toBe("reserved");
+    await expect(reserve("first retry", 0.97)).resolves.toBe("consumed");
+    await expect(reserve("additional retry", 0.01)).resolves.toBe("approval");
     expect(
       (await readAiBudget(ctx.db, new Date(), true)).paid.spentUsd,
     ).toBeCloseTo(0.97);

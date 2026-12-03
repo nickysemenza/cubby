@@ -52,7 +52,7 @@ export function assertEmailEvidenceScope(
 export async function withEmailEvidenceWrite<T>(
   db: Database,
   work: (transactionDb: Database, scope: EmailEvidenceWriteScope) => Promise<T>,
-  mode?: "member" | "background",
+  mode?: "member" | "background" | "queued",
 ): Promise<T> {
   if ("rollback" in repositoryQueries(db))
     throw new Error(

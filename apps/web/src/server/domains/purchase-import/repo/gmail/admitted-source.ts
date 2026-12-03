@@ -27,6 +27,7 @@ import {
   type EmailEvidenceWriteScope,
 } from "~/server/domains/purchase-import/repo/email-evidence-write-scope";
 import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/server/domains/purchase-import/repo/mail-source-identity";
+import { createAppError } from "~/server/errors/app-error";
 import type { Outcome } from "~/server/kernel/api";
 import { HouseholdWriteBusyError } from "~/server/kernel/gate";
 
@@ -242,6 +243,7 @@ export async function publishGmailEvidence<T>(
     expected: typeof emailTable.$inferSelect | null;
     /** The caller fences a Member-session lease and the current import holder in its publish callback. */
     sessionClassification?: true;
+    writeMode?: "queued";
     /** Extraction-preview publication is auxiliary evidence, not message handling. */
     recordHandlingReceipt?: boolean;
     observationId?: string | null;
@@ -427,9 +429,20 @@ export async function publishGmailEvidence<T>(
   }
   // The owned transaction is this publication alone: any failure rolls it
   // back whole, so it needs no savepoint of its own.
-  return withEmailEvidenceWrite(db, (transactionDb, ownedScope) => {
-    const tx = boundTransaction(transactionDb);
-    if (!tx) throw new Error("Email evidence scope has no open transaction");
-    return commitEvidence(tx, ownedScope, true);
+  return withEmailEvidenceWrite(
+    db,
+    (transactionDb, ownedScope) => {
+      const tx = boundTransaction(transactionDb);
+      if (!tx) throw new Error("Email evidence scope has no open transaction");
+      return commitEvidence(tx, ownedScope, true);
+    },
+    input.writeMode,
+  ).catch((error: unknown) => {
+    if (
+      input.writeMode === "queued" &&
+      error instanceof HouseholdWriteBusyError
+    )
+      throw createAppError("DATABASE_WRITE_BUSY", error.message, error);
+    throw error;
   });
 }

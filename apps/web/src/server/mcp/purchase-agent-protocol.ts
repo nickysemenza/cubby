@@ -17,7 +17,6 @@ import {
   PiCohortEvidenceWait,
   type PiWriteScope,
   PiEvidenceHold,
-  setPiWriteBudget,
   withPiWriteScope,
 } from "~/server/db/pi-write-context";
 import { run as runTable, entityIdentity } from "~/server/db/schema";
@@ -73,22 +72,19 @@ const purchaseAgentArguments = z.json();
 export async function inPurchaseAgentTransaction<T>(
   principal: Principal,
   run: (transactional: Principal, db: Database) => Promise<T>,
-  cohort = false,
 ): Promise<T> {
   const selected = await selectOperationContext(principal.context, "strong");
   return householdWrite(
     selected.db,
-    async (transactionDb) => {
-      if (cohort) await setPiWriteBudget(transactionDb);
-      return run(
+    (transactionDb) =>
+      run(
         {
           ...principal,
           budget: null,
           context: bindWriteContext(selected, transactionDb),
         },
         transactionDb,
-      );
-    },
+      ),
     {
       mode: "queued",
       onAdmissionBusy: (error) => {
@@ -540,11 +536,7 @@ export async function executePurchaseAgentMutation<T>(input: {
       return { refusal: error.message };
     }
   };
-  const outcome = await inPurchaseAgentTransaction(
-    input.principal,
-    apply,
-    run.purpose === "agent_work",
-  );
+  const outcome = await inPurchaseAgentTransaction(input.principal, apply);
   if ("refusal" in outcome)
     throw createAppError("MACHINERY_DECISION_NOT_OFFERED", outcome.refusal);
   if (run.purpose === "agent_work" && run.party && run.actorUserId) {

@@ -58,6 +58,7 @@ type Offer = {
     | "purchase_import.classify_mail";
   reviewIds?: string[];
   mail?: { mailboxId: string; messageId: string };
+  sourceChecksum?: string;
   workClass?: "agent_work";
   fields?: string[];
   input?: {
@@ -103,6 +104,7 @@ async function cohortOffers(
               shared: false,
               action: "purchase_import.classify_mail" as const,
               mail: { mailboxId: mail.mailboxId, messageId: mail.messageId },
+              ...(mail.checksum && { sourceChecksum: mail.checksum }),
             },
           ]
         : [];

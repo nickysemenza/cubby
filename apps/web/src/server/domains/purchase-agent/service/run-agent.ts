@@ -396,7 +396,10 @@ export class PurchaseImportRunAgent
           ? COHORT_LIFETIME_MS + 15 * 60_000
           : undefined,
       fundingFallback: true,
-      allowPaidFallback: () => this.identity()?.purpose !== "agent_work",
+      allowPaidFallback: () => {
+        const purpose = this.identity()?.purpose;
+        return !!purpose && purpose !== "agent_work";
+      },
       fixedModel: this.agentEnv.fixedModel,
       // A harness override measures its named models, never tier substitutes.
       pinnedModel: this.agentEnv.coordinatorModels !== undefined,

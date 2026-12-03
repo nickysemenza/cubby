@@ -27,7 +27,7 @@ import {
   MAILBOX_TRIAGE_FEATURE,
 } from "~/server/ai/policy/features";
 import { account } from "~/server/db/auth.schema";
-import { getDb } from "~/server/db/helpers/core";
+import { getDb, isTransaction } from "~/server/db/helpers/core";
 import {
   ask as askTable,
   askScope,
@@ -1831,6 +1831,7 @@ describe("scheduled Gmail discovery", () => {
     const actor = { ...ctx.actor, runId: cohort.id, agentId: "pi:synthetic" };
     const { withPiWriteScope } = await import("~/server/db/pi-write-context");
     const { assertPiWriteScope } = await import("~/server/mcp/pi-write-scope");
+    const publicationModes: Array<string | undefined> = [];
     const classify = (
       reason: string,
       classification: "related" | "unrelated" = "related",
@@ -1843,8 +1844,14 @@ describe("scheduled Gmail discovery", () => {
         reason,
       };
       return withPiWriteScope(
-        (db) =>
-          assertPiWriteScope(
+        async (db) => {
+          if (isTransaction(getDb(db))) {
+            const { rows } = await getDb(db).execute<{ mode: string }>(
+              sql`SELECT current_setting('cubby.write_limits') AS mode`,
+            );
+            publicationModes.push(rows[0]?.mode);
+          }
+          return assertPiWriteScope(
             db,
             {
               runId: cohort.id,
@@ -1854,7 +1861,8 @@ describe("scheduled Gmail discovery", () => {
             },
             "purchase_import.classify_mail",
             input,
-          ),
+          );
+        },
         () => classifySessionMail(ctx.db, actor, input),
       );
     };
@@ -1868,9 +1876,11 @@ describe("scheduled Gmail discovery", () => {
       await expect(classify("Synthetic absent quote")).rejects.toThrow(
         "exact confirmation",
       );
+      await expect(classify("Y")).rejects.toThrow("exact confirmation");
       await expect(
         classify("Your service subscription renewed"),
       ).resolves.toEqual({ id, classification: "related" });
+      expect(publicationModes).toEqual(["queued"]);
       expect(
         await getDb(ctx.db)
           .select({ classification: emailTable.classification })

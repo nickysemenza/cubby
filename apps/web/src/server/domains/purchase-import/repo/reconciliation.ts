@@ -29,7 +29,6 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   checkPiWriteScope,
   hasPiWriteScope,
-  setPiWriteBudget,
 } from "~/server/db/pi-write-context";
 import { importSourceOrder, ledgerParty } from "~/server/db/schema";
 import {
@@ -59,7 +58,10 @@ import {
 } from "~/server/domains/run/repo/import-review-read";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { enterWriteTransaction } from "~/server/kernel/gate";
+import {
+  enterWriteTransaction,
+  HouseholdWriteBusyError,
+} from "~/server/kernel/gate";
 import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 
 import { redistributeBoundReplacementAttributions } from "./aggregate-replacement";
@@ -715,14 +717,13 @@ export async function prepareSourceOrderReconciliation(
   );
   const publication = prepared.publication;
   if (!publication) return prepared.out;
+  const delegated = hasPiWriteScope();
   await withTransaction(db, async (tx) => {
-    const delegated = hasPiWriteScope();
     await enterWriteTransaction(tx, {
       lane: "money",
       mode: delegated ? "queued" : "member",
     });
     const transactionDb = databaseForTransaction(tx);
-    if (delegated) await setPiWriteBudget(transactionDb);
     await checkPiWriteScope(transactionDb);
     await lockFindingSettlement(tx, input.id, actor);
     const [current] = await tx
@@ -748,6 +749,10 @@ export async function prepareSourceOrderReconciliation(
         review: publication.review,
       }),
     });
+  }).catch((error: unknown) => {
+    if (delegated && error instanceof HouseholdWriteBusyError)
+      throw createAppError("DATABASE_WRITE_BUSY", error.message, error);
+    throw error;
   });
   return prepared.out;
 }

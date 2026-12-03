@@ -718,10 +718,13 @@ describe("Member session assignments", () => {
     const vendor = await createRepoIdentity(ctx, "vendor", {
       name: "Synthetic unresolved vendor",
     });
+    const untouched = await createRepoIdentity(ctx, "vendor", {
+      name: "Synthetic untouched vendor",
+    });
     const next = await startMemberSession(
       ctx.db,
       ctx.actor,
-      [vendor.output.id],
+      [vendor.output.id, untouched.output.id],
       async () => true,
       Date.now(),
       {
@@ -769,6 +772,12 @@ describe("Member session assignments", () => {
       `)
       ).rows;
     expect(await attempted()).toEqual([{ attempted: true }]);
+    expect(
+      (
+        await getDb(ctx.db).execute(sql`
+          SELECT 1 FROM (${currentCohortWaits(sql`${untouched.output.id}`)}) owed`)
+      ).rows,
+    ).toEqual([]);
     const { readRecordWorkQueue } =
       await import("~/server/domains/work/service/work-queue-read");
     const read = () =>

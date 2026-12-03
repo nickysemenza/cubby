@@ -54,7 +54,6 @@ import { withKernelApply } from "~/server/db/kernel-apply-context";
 import {
   checkPiWriteScope,
   inDelegatedPreparedImport,
-  setPiWriteBudget,
 } from "~/server/db/pi-write-context";
 import {
   expense,
@@ -723,23 +722,16 @@ function importWrite<T>(
   work: (tx: Database) => Promise<T>,
 ): Promise<T> {
   const delegated = inDelegatedPreparedImport();
-  return householdWrite(
-    db,
-    async (tx) => {
-      if (delegated) await setPiWriteBudget(tx);
-      return work(tx);
+  return householdWrite(db, work, {
+    mode: delegated ? "queued" : undefined,
+    onAdmissionBusy(cause) {
+      throw createAppError(
+        "IMPORT_WRITE_BUSY",
+        "The household is busy. No import changes were saved by this attempt. Retry with the same operation id.",
+        cause,
+      );
     },
-    {
-      mode: delegated ? "queued" : undefined,
-      onAdmissionBusy(cause) {
-        throw createAppError(
-          "IMPORT_WRITE_BUSY",
-          "The household is busy. No import changes were saved by this attempt. Retry with the same operation id.",
-          cause,
-        );
-      },
-    },
-  );
+  });
 }
 
 async function inferLineRoles(

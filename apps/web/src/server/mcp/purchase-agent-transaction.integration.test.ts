@@ -117,16 +117,18 @@ describe("purchase-agent transaction", () => {
         inPurchaseAgentTransaction(
           mcpTestPrincipal(requestContext()),
           (_principal, tx) => work(tx),
-          true,
         );
-      await expect(
-        scopedWrite(async (tx) => {
-          const { rows } = await repositoryQueries(tx).execute<{
-            budget: string;
-          }>(sql`SELECT current_setting('transaction_timeout') AS budget`);
-          return rows[0];
-        }),
-      ).resolves.toEqual({ budget: "4s" });
+      const limits = await scopedWrite(async (tx) => {
+        const { rows } = await repositoryQueries(tx).execute<{
+          mode: string;
+          budget: number;
+        }>(sql`SELECT current_setting('cubby.write_limits') AS mode,
+          extract(epoch FROM current_setting('transaction_timeout')::interval)::float8 AS budget`);
+        return rows[0]!;
+      });
+      expect(limits.mode).toBe("queued");
+      expect(limits.budget).toBeGreaterThan(0);
+      expect(limits.budget).toBeLessThanOrEqual(1.5);
       await expect(
         scopedWrite(async (tx) => {
           await getDb(tx).execute(sql`SET LOCAL statement_timeout = '25ms'`);

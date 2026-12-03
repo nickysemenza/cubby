@@ -11,7 +11,6 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   checkPiWriteScope,
   hasPiWriteScope,
-  setPiWriteBudget,
 } from "~/server/db/pi-write-context";
 import { email, run } from "~/server/db/schema";
 import { writeEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
@@ -127,14 +126,14 @@ export async function classifySessionMail(
     actor.userId,
     source.mailboxId,
   );
-  const result = await ingestGmailMessages(db, provider, {
+  await ingestGmailMessages(db, provider, {
     ledgerPartyId: source.ledgerPartyId,
     mailboxId: source.mailboxId,
     messageIds: [source.messageId],
     sessionClassification: {
       runId,
       checksum: input.checksum,
-      ...(pi && { confirmation: input.reason }),
+      ...(pi && { confirmation: input.reason, writeMode: "queued" as const }),
       decision: {
         classification: input.classification,
         stage: "model",
@@ -142,7 +141,6 @@ export async function classifySessionMail(
       },
       publish: async (tx, current) => {
         if (pi) {
-          await setPiWriteBudget(tx);
           if (await readAutomaticAiStop(tx, true))
             throw createAppError(
               "RUN_CONTROL_REFUSED",
@@ -221,7 +219,11 @@ export async function classifySessionMail(
       },
     },
   });
-  if (result.saved.length || result.unrelated.length) {
+  const receipt = await readOperation(q, key);
+  if (
+    receipt?.state === "completed" &&
+    receipt.inputFingerprint === fingerprint
+  ) {
     if (pi)
       await runAfterCommit(db, async (committed) => {
         const { settleCohortReceipts } =
@@ -237,8 +239,6 @@ export async function classifySessionMail(
       });
     return output;
   }
-  if ((await readOperation(q, key))?.inputFingerprint === fingerprint)
-    return output;
   throw createAppError(
     "MAIL_EVIDENCE_STALE",
     "Gmail no longer exposes the original, or its Email changed before publication. Read it again before classifying.",

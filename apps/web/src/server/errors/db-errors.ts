@@ -181,7 +181,7 @@ export function translateDatabaseWriteFailure(
   if (isWriteBudgetTimeout(error))
     return createAppError(
       "DATABASE_WRITE_BUDGET_EXCEEDED",
-      "This write exceeded its execution budget. Split the write or report the failure with its operation ID.",
+      "This write exceeded its execution budget.",
       error,
     );
   if (findPgError(error)?.code === "55P03")

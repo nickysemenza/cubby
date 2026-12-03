@@ -831,6 +831,7 @@ async function acquireEligible(
     const at = source.indexOf(session.confirmation);
     if (
       at < 0 ||
+      session.confirmation.length < 16 ||
       session.confirmation.length > 512 ||
       source.indexOf(session.confirmation, at + 1) >= 0
     )
@@ -839,15 +840,17 @@ async function acquireEligible(
         "Quote one exact confirmation clause from the retained Email body.",
       );
   }
-  const restored = await restoreSearchedOriginal(
-    db,
-    input,
-    prior,
-    identity,
-    message,
-    normalized,
-    checksum,
-  );
+  const restored = session
+    ? null
+    : await restoreSearchedOriginal(
+        db,
+        input,
+        prior,
+        identity,
+        message,
+        normalized,
+        checksum,
+      );
   if (restored) return restored;
   if (
     (!session &&
@@ -878,7 +881,10 @@ async function acquireEligible(
     runId: session?.runId ?? input.runId,
     executionPolicy,
     expected: prior,
-    ...(session && { sessionClassification: true as const }),
+    ...(session && {
+      sessionClassification: true as const,
+      writeMode: session.writeMode,
+    }),
     observationId: null,
   };
   const metadata = {
@@ -1354,6 +1360,7 @@ export async function ingestGmailMessages(
       runId: RunId;
       checksum: string;
       confirmation?: string;
+      writeMode?: "queued";
       decision: MailboxClassificationDecision;
       publish: (
         tx: Database,

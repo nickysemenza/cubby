@@ -45,6 +45,7 @@ export async function closeCohortAssignments(
             gap: z.string().optional(),
             shared: z.boolean().optional(),
             fields: z.array(z.string()).optional(),
+            sourceChecksum: z.string().optional(),
           }),
         )
         .default([]),
@@ -108,12 +109,16 @@ export async function closeCohortAssignments(
           })
           .optional(),
       })
-      .parse(assignment.result);
-    if (outcome.wait?.memberChoice) memberChoices += 1;
-    else if (outcome.wait?.attempted || assignment.state === "failed")
+      .safeParse(assignment.result).data;
+    if (outcome?.wait?.memberChoice) memberChoices += 1;
+    else if (
+      !outcome ||
+      outcome.wait?.attempted ||
+      assignment.state === "failed"
+    )
       unverified += 1;
     else if (assignment.state === "completed") {
-      if (outcome.wait) namedWaits += 1;
+      if (outcome?.wait) namedWaits += 1;
       else settled += 1;
     }
   }
@@ -144,7 +149,7 @@ export async function closeCohortAssignments(
     const namedReason =
       waitReasons.find((wait) => wait.records.includes(target.record))
         ?.reason ?? scheduled?.reason;
-    const attempted = !item.memberChoice && !namedReason;
+    const attempted = !!reported && !item.memberChoice && !namedReason;
     const reason =
       namedReason ??
       (item.memberChoice
@@ -153,7 +158,7 @@ export async function closeCohortAssignments(
           cohort.error ??
           cohort.failure ??
           reported ??
-          "The coordinator turn ended without a verified write, hold or evidence wait."));
+          "The coordinator turn ended before recording an attempt for this assignment."));
     const key = { runId, operationId: item.operationId };
     const outcome = {
       ...target,
@@ -166,6 +171,7 @@ export async function closeCohortAssignments(
         gap: offer?.gap ?? null,
         shared: offer?.shared ?? false,
         fields: offer?.fields ?? [],
+        ...(offer?.sourceChecksum && { sourceChecksum: offer.sourceChecksum }),
       },
     };
     if (item.memberChoice || namedReason) {
@@ -173,7 +179,7 @@ export async function closeCohortAssignments(
       await completeOperation(tx, key, outcome);
     } else {
       unverified += 1;
-      await failOperation(tx, key, reason, outcome);
+      await failOperation(tx, key, reason, attempted ? outcome : target);
     }
   }
 

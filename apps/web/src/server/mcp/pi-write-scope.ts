@@ -1197,7 +1197,7 @@ async function checkCohortScope(
     await unchanged([prep.id]);
     return;
   }
-  if (action === "machinery.decide" || action === "suggestions.research") {
+  if (action === "machinery.decide") {
     const target = z.object({ entity: z.string(), id: z.string() }).parse(args);
     await assigned([target]);
     const resolved = await (
@@ -1210,12 +1210,9 @@ async function checkCohortScope(
     )
       throw notAssigned();
     await unchanged([resolved.id]);
-    if (action === "suggestions.research")
-      requireAssigned(args.run === owner.shortcode);
-    else
-      (
-        await import("~/server/domains/run/repo/agent-capabilities")
-      ).assertCohortDecision(claim.data.work, args);
+    (
+      await import("~/server/domains/run/repo/agent-capabilities")
+    ).assertCohortDecision(claim.data.work, args);
     return;
   }
   throw notAssigned();

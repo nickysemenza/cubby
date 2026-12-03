@@ -398,7 +398,7 @@ export const withTransaction = async <T>(
 export const withHouseholdWrite = async <T>(
   db: Database,
   fn: (tx: DrizzleTransaction) => Promise<T>,
-  mode: "member" | "background" = "member",
+  mode: "member" | "background" | "queued" = "member",
 ): Promise<T> => {
   const { openHouseholdWriteTransaction } =
     await import("~/server/kernel/gate");
@@ -459,7 +459,7 @@ export const databaseForTransaction = (tx: DrizzleTransaction): Database => {
 export const withHouseholdWriteDatabase = <T>(
   db: Database,
   fn: (transactionDb: Database) => Promise<T>,
-  mode?: "member" | "background",
+  mode?: "member" | "background" | "queued",
 ): Promise<T> =>
   withHouseholdWrite(db, (tx) => fn(databaseForTransaction(tx)), mode);
 
