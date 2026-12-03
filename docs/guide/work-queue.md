@@ -241,8 +241,9 @@ Problems repair action remains available when a member has the conversion.
 
 Needs you admits four answerable hold kinds: duplicate, settlement conflict,
 identity ambiguity and paid spend. Missing facts name their Evidence wait.
-A Pi cohort uses included provider routes. A priced coordinator request needs
-member approval of the exact request. Unknown pricing is an Evidence wait.
+A Pi cohort may reserve one priced batch below $1 automatically when its
+current funding window can cover it. Larger batches and additional paid work
+need member approval of the exact price. Unknown pricing is an Evidence wait.
 Pi and Member sessions investigate or act on the remaining work. The Pi may
 lease ownerless records under the same proof and receipt rules as owned
 records. Private sources still require the owning member’s authority. A proposed

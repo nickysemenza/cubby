@@ -81,7 +81,7 @@ describe("fresh paid grant lineage reads", () => {
       quote.mockRestore();
     }
   });
-  it("requires the member’s priced approval before a Pi cohort can send", async () => {
+  it("reserves one sub-dollar cohort send and asks before additional paid work", async () => {
     const { authorizePurchaseAgent } =
       await import("~/server/domains/purchase-import/repo/purchase-agent-workerd.fixtures");
     const { reservePricedCohort } = await import("~/server/ai/priced-cohort");
@@ -115,7 +115,12 @@ describe("fresh paid grant lineage reads", () => {
         reservePricedCohort,
       );
     const small = await createCohort("synthetic-small");
-    await expect(send(small, "first request", 0.99)).rejects.toThrow("$0.99");
+    await expect(send(small, "first request", 0.99)).resolves.toBe(
+      "synthetic-small",
+    );
+    await expect(send(small, "different request", 0.99)).rejects.toThrow(
+      "$0.99",
+    );
     const large = await createCohort("synthetic-large");
     await expect(send(large, "priced request", 1)).rejects.toThrow("$1.00");
     expect((await readAiBudget(ctx.db, new Date(), true)).paid.spentUsd).toBe(

@@ -42,6 +42,7 @@ import {
   completeOperation,
   failOperation,
   insertOperation,
+  readOperation,
   setOperationResult,
 } from "./run-operation";
 
@@ -389,6 +390,38 @@ export async function reserveAgentPaidSend(
         offer,
         "The request's enforceable maximum increased.",
       );
+    if (
+      owner.purpose === "agent_work" &&
+      pricedCohort(quote.maxCostUsd).kind === "automatic"
+    ) {
+      const cohort = await readOperation(q, { runId, operationId: "cohort" });
+      if (!cohort) throw new Error("The Run has no priced cohort.");
+      const fundingBasis = cohort.inputFingerprint;
+      const reservation = await reserveQuote(
+        tx,
+        fundingBasis,
+        quote.maxCostUsd,
+      );
+      if (reservation === "reserved") {
+        await insertOperation(q, {
+          runId,
+          operationId: crypto.randomUUID(),
+          kind: offerKind,
+          state: "completed",
+          inputFingerprint: basis,
+          result: { maxCostUsd: quote.maxCostUsd, authorization: "automatic" },
+        });
+        return { fundingBasis };
+      }
+      if (reservation === "budget") {
+        const message =
+          "Waiting for the next household funding window to reserve the priced batch.";
+        await (
+          await import("./execution-context")
+        ).pauseExecutionRun(tx, runId, message);
+        return message;
+      }
+    }
     const operationId = crypto.randomUUID();
     const price = formatCurrency(Math.ceil(quote.maxCostUsd * 100) / 100);
     const message = `${paidSendOfferPrefix}to ${quote.model} for up to ${price} on ${owner.shortcode}. Offer ${operationId}.`;
