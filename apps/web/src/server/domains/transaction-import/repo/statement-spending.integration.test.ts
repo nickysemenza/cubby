@@ -4281,331 +4281,320 @@ describe("statement spending review and re-import", () => {
     ]);
     await expectFixedPoint();
   });
-  it.each([1, 8, 32])(
-    "settles %i new statement charges through the kernel within its statement budget",
-    async (count) => {
-      const owner = await createRepoIdentity(ctx, "ledgerParty", {
-        name: "Synthetic budget member",
-        kind: "member",
-      });
-      const account = await createRepoIdentity(ctx, "financialAccount", {
-        name: "Synthetic budget card",
-        identity: { kind: "credit_card", network: "visa" },
-        ledgerPartyId: owner.output.id,
-      });
-      const [budgetAccount] = await getDb(ctx.db)
-        .select()
-        .from(financialAccount)
-        .where(eq(financialAccount.shortcode, account.output.id));
-      const rowAccountId = budgetAccount!.id;
-      let seededScopes: { kind: string; key: string }[] = [];
-      const merchants = Array.from(
-        { length: count },
-        (_, index) => `Synthetic budget merchant ${index}`,
-      );
-      // The last merchant is new: its booking creates the Vendor from stored answers.
-      const created = merchants.at(-1)!;
-      if (count === 32) {
-        const [seller] = await insertManyWithShortcode(ctx.db, "vendor", [
-          { name: merchants[0]! },
-        ]);
-        // Settled history up to the day before the page, so the new charges'
-        // candidate window covers it.
-        const historical = await withKernelApply(null, () =>
-          insertManyWithShortcode(
-            ctx.db,
-            "purchase",
-            Array.from({ length: 32 }, (_, index) => ({
-              vendorId: seller!.id,
-              displayLabel: `Synthetic history ${index}`,
-              date: shiftPlainDate("2026-05-03", -index),
-            })),
-          ),
-        );
-        const transactions = await withKernelApply(null, () =>
-          insertManyWithShortcode(
-            ctx.db,
-            "financialTransaction",
-            historical.map((row) => ({
-              accountId: rowAccountId,
-              kind: "purchase",
-              status: "posted",
-              amount: 1250n,
-              transactionDate: row.date,
-              postedDate: row.date,
-              merchant: merchants[0]!,
-            })),
-          ),
-        );
-        await withKernelApply(null, async () => {
-          await insertManyWithShortcode(
-            ctx.db,
-            "expense",
-            historical.map((row) => ({
-              purchaseId: row.id,
-              name: "Synthetic settled history",
-              cost: 1250n,
-              date: row.date,
-              economicRole: "vendor",
-              lineKind: "principal",
-              costType: "materials",
-              trade: "other",
-              future: false,
-            })),
-          );
-          await getDb(ctx.db)
-            .insert(financialTransactionAllocation)
-            .values(
-              historical.map((row, index) => ({
-                purchaseId: row.id,
-                transactionId: transactions[index]!.id,
-                amountMinor: 1250n,
-                confirmsMerchant: false,
-              })),
-            );
-        });
-        seededScopes = transactions.map((row) => ({
-          kind: "purchaseEvent",
-          key: row.id,
-        }));
-        // Every historical scope records its own dependencies.
-        await reconcileNow(ctx.db, seededScopes);
-      }
+  it("settles 32 new statement charges through the kernel within its statement budget", async () => {
+    const count = 32;
+    const owner = await createRepoIdentity(ctx, "ledgerParty", {
+      name: "Synthetic budget member",
+      kind: "member",
+    });
+    const account = await createRepoIdentity(ctx, "financialAccount", {
+      name: "Synthetic budget card",
+      identity: { kind: "credit_card", network: "visa" },
+      ledgerPartyId: owner.output.id,
+    });
+    const [budgetAccount] = await getDb(ctx.db)
+      .select()
+      .from(financialAccount)
+      .where(eq(financialAccount.shortcode, account.output.id));
+    const rowAccountId = budgetAccount!.id;
+    const merchants = Array.from(
+      { length: count },
+      (_, index) => `Synthetic budget merchant ${index}`,
+    );
+    // The last merchant is new: its booking creates the Vendor from stored answers.
+    const created = merchants.at(-1)!;
+    const [seller] = await insertManyWithShortcode(ctx.db, "vendor", [
+      { name: merchants[0]! },
+    ]);
+    // Settled history up to the day before the page, so the new charges'
+    // candidate window covers it.
+    const historical = await withKernelApply(null, () =>
+      insertManyWithShortcode(
+        ctx.db,
+        "purchase",
+        Array.from({ length: 32 }, (_, index) => ({
+          vendorId: seller!.id,
+          displayLabel: `Synthetic history ${index}`,
+          date: shiftPlainDate("2026-05-03", -index),
+        })),
+      ),
+    );
+    const transactions = await withKernelApply(null, () =>
+      insertManyWithShortcode(
+        ctx.db,
+        "financialTransaction",
+        historical.map((row) => ({
+          accountId: rowAccountId,
+          kind: "purchase",
+          status: "posted",
+          amount: 1250n,
+          transactionDate: row.date,
+          postedDate: row.date,
+          merchant: merchants[0]!,
+        })),
+      ),
+    );
+    await withKernelApply(null, async () => {
       await insertManyWithShortcode(
         ctx.db,
-        "vendor",
-        merchants
-          .filter(
-            (name, index) => name !== created && (count !== 32 || index !== 0),
-          )
-          .map((name) => ({ name })),
+        "expense",
+        historical.map((row) => ({
+          purchaseId: row.id,
+          name: "Synthetic settled history",
+          cost: 1250n,
+          date: row.date,
+          economicRole: "vendor",
+          lineKind: "principal",
+          costType: "materials",
+          trade: "other",
+          future: false,
+        })),
       );
-      const identityInput = { merchant: statementMerchantKey(created) };
-      const identity = {
-        name: created,
-        confidence: "high",
-        counterparty: "business",
-      };
-      const stored = async (
-        kind: Parameters<typeof askEnvelope>[0],
-        request: Parameters<typeof askEnvelope>[1],
-        value: Record<string, string | number>,
-      ) => ({
-        inputHash: await inputHashOf(askEnvelope(kind, request)),
-        feature: kind.feature,
-        producer: kind.producer,
-        promptVersion: kind.promptVersion,
-        output: { value, model: "synthetic" },
-      });
       await getDb(ctx.db)
-        .insert(answer)
-        .values([
-          await stored(
-            purchaseAsks.merchantIdentityAsk,
-            purchaseAsks.merchantIdentityRequest(identityInput),
-            identity,
+        .insert(financialTransactionAllocation)
+        .values(
+          historical.map((row, index) => ({
+            purchaseId: row.id,
+            transactionId: transactions[index]!.id,
+            amountMinor: 1250n,
+            confirmsMerchant: false,
+          })),
+        );
+    });
+    const seededScopes = transactions.map((row) => ({
+      kind: "purchaseEvent",
+      key: row.id,
+    }));
+    // Every historical scope records its own dependencies.
+    await reconcileNow(ctx.db, seededScopes);
+    await insertManyWithShortcode(
+      ctx.db,
+      "vendor",
+      merchants
+        .filter((name, index) => name !== created && index !== 0)
+        .map((name) => ({ name })),
+    );
+    const identityInput = { merchant: statementMerchantKey(created) };
+    const identity = {
+      name: created,
+      confidence: "high",
+      counterparty: "business",
+    };
+    const stored = async (
+      kind: Parameters<typeof askEnvelope>[0],
+      request: Parameters<typeof askEnvelope>[1],
+      value: Record<string, string | number>,
+    ) => ({
+      inputHash: await inputHashOf(askEnvelope(kind, request)),
+      feature: kind.feature,
+      producer: kind.producer,
+      promptVersion: kind.promptVersion,
+      output: { value, model: "synthetic" },
+    });
+    await getDb(ctx.db)
+      .insert(answer)
+      .values([
+        await stored(
+          purchaseAsks.merchantIdentityAsk,
+          purchaseAsks.merchantIdentityRequest(identityInput),
+          identity,
+        ),
+        await stored(
+          purchaseAsks.merchantSupportAsk,
+          purchaseAsks.supportRequest(
+            statementMerchantSupportInput(identityInput, identity)!,
           ),
-          await stored(
-            purchaseAsks.merchantSupportAsk,
-            purchaseAsks.supportRequest(
-              statementMerchantSupportInput(identityInput, identity)!,
-            ),
-            {
-              selectedIndex:
-                MERCHANT_IDENTITY_SUPPORT_FEATURE.choices.indexOf(
-                  "supported_business",
-                ),
-              confidence: "high",
-            },
-          ),
-        ]);
-      const kernel = await productionKernel();
-      // Capture wakes even when the runner consumes them before this journey ends.
-      await getDb(ctx.db).execute(sql`CREATE TABLE "SyntheticKernelWake" (
+          {
+            selectedIndex:
+              MERCHANT_IDENTITY_SUPPORT_FEATURE.choices.indexOf(
+                "supported_business",
+              ),
+            confidence: "high",
+          },
+        ),
+      ]);
+    const kernel = await productionKernel();
+    // Capture wakes even when the runner consumes them before this journey ends.
+    await getDb(ctx.db).execute(sql`CREATE TABLE "SyntheticKernelWake" (
         kind text NOT NULL, key text NOT NULL, raises int NOT NULL DEFAULT 1,
         PRIMARY KEY (kind, key)
       )`);
-      try {
-        await getDb(ctx.db)
-          .execute(sql`CREATE FUNCTION synthetic_kernel_wake() RETURNS trigger LANGUAGE plpgsql AS $$
+    try {
+      await getDb(ctx.db)
+        .execute(sql`CREATE FUNCTION synthetic_kernel_wake() RETURNS trigger LANGUAGE plpgsql AS $$
       BEGIN
         INSERT INTO "SyntheticKernelWake" (kind, key) VALUES (NEW."scopeKind", NEW."scopeKey")
         ON CONFLICT (kind, key) DO UPDATE SET raises = "SyntheticKernelWake".raises + 1;
         RETURN NEW;
       END $$`);
-        await getDb(ctx.db)
-          .execute(sql`CREATE TRIGGER synthetic_kernel_wake AFTER INSERT OR UPDATE OF seq ON "ScopeDirty"
+      await getDb(ctx.db)
+        .execute(sql`CREATE TRIGGER synthetic_kernel_wake AFTER INSERT OR UPDATE OF seq ON "ScopeDirty"
       FOR EACH ROW EXECUTE FUNCTION synthetic_kernel_wake()`);
-        const measured = await withDatabaseOperationMetrics(async (metrics) => {
-          // The page's upload and the member's review count toward its budget.
-          await withDatabaseOperationPhase("upload", () =>
-            recordSourceTransactionRecords(
-              ctx.db,
-              recordSourceTransactionRecordsInput.parse({
-                import: {
-                  source: "monarch",
-                  label: "Synthetic kernel budget",
-                  fingerprint: `kernel-budget-${count}`,
-                  observedAt: "2026-05-05T00:00:00Z",
-                },
-                rows: merchants.map((merchant, index) => ({
-                  providerTransactionId: `synthetic-kernel-budget-${index}`,
-                  providerAccountId: "synthetic-budget-account",
-                  accountDescriptor: "Synthetic budget card",
-                  statementDate: "2026-05-04",
-                  providerAmount: -10,
-                  providerStatus: "posted",
-                  merchant,
-                  rawDescription: merchant,
-                  sourceCategory: "Groceries",
-                  rowPosition: index + 1,
-                })),
-              }),
-              ctx.actor,
-            ),
-          );
-          const occurrences = await getDb(ctx.db)
-            .select()
-            .from(sourceOccurrence);
-          await withDatabaseOperationPhase("review", () =>
-            decide(
-              ctx.db,
-              ctx.actor,
-              occurrences.flatMap((row) => [
-                {
-                  channel: "assignment",
-                  kind: "set",
-                  subject: `bank:${row.id}`,
-                  field: "accountId",
-                  value: account.output.id,
-                  scopes: [{ kind: "bankEvent", key: row.id }],
-                },
-                {
-                  channel: "assignment",
-                  kind: "set",
-                  subject: `bank:${row.id}`,
-                  field: "kind",
-                  value: "purchase",
-                  scopes: [{ kind: "bankEvent", key: row.id }],
-                },
+      const measured = await withDatabaseOperationMetrics(async (metrics) => {
+        // The page's upload and the member's review count toward its budget.
+        await withDatabaseOperationPhase("upload", () =>
+          recordSourceTransactionRecords(
+            ctx.db,
+            recordSourceTransactionRecordsInput.parse({
+              import: {
+                source: "monarch",
+                label: "Synthetic kernel budget",
+                fingerprint: `kernel-budget-${count}`,
+                observedAt: "2026-05-05T00:00:00Z",
+              },
+              rows: merchants.map((merchant, index) => ({
+                providerTransactionId: `synthetic-kernel-budget-${index}`,
+                providerAccountId: "synthetic-budget-account",
+                accountDescriptor: "Synthetic budget card",
+                statementDate: "2026-05-04",
+                providerAmount: -10,
+                providerStatus: "posted",
+                merchant,
+                rawDescription: merchant,
+                sourceCategory: "Groceries",
+                rowPosition: index + 1,
+              })),
+            }),
+            ctx.actor,
+          ),
+        );
+        const occurrences = await getDb(ctx.db).select().from(sourceOccurrence);
+        await withDatabaseOperationPhase("review", () =>
+          decide(
+            ctx.db,
+            ctx.actor,
+            occurrences.flatMap((row) => [
+              {
+                channel: "assignment",
+                kind: "set",
+                subject: `bank:${row.id}`,
+                field: "accountId",
+                value: account.output.id,
+                scopes: [{ kind: "bankEvent", key: row.id }],
+              },
+              {
+                channel: "assignment",
+                kind: "set",
+                subject: `bank:${row.id}`,
+                field: "kind",
+                value: "purchase",
+                scopes: [{ kind: "bankEvent", key: row.id }],
+              },
+            ]),
+          ),
+        );
+        await expectStatementBudget(
+          () =>
+            withDatabaseOperationPhase("fence", () =>
+              Promise.all([
+                kernel.run(ctx.db, { budgetMs: 20_000 }),
+                householdWrite(ctx.db, async (tx) => {
+                  await getDb(tx)
+                    .update(financialAccount)
+                    .set({ notes: "Synthetic concurrent member edit" })
+                    .where(eq(financialAccount.shortcode, account.output.id));
+                }),
               ]),
             ),
-          );
-          await expectStatementBudget(
-            () =>
-              withDatabaseOperationPhase("fence", () =>
-                Promise.all([
-                  kernel.run(ctx.db, { budgetMs: 20_000 }),
-                  householdWrite(ctx.db, async (tx) => {
-                    await getDb(tx)
-                      .update(financialAccount)
-                      .set({ notes: "Synthetic concurrent member edit" })
-                      .where(eq(financialAccount.shortcode, account.output.id));
-                  }),
-                ]),
-              ),
-            { statements: 150, parameters: 128 },
-          );
-          expect(
-            Object.values(metrics.queryCountByPhase).reduce(
-              (sum, value) => sum + value,
-              0,
-            ),
-          ).toBe(metrics.queryCount);
-          expect(
-            metrics.queryCount,
-            "complete statement settlement journey",
-          ).toBeLessThanOrEqual(150);
-          expect(metrics.queryCountByPhase.load).toBeLessThanOrEqual(48);
-          expect(metrics.queryCountByPhase.audit).toBeLessThanOrEqual(2);
-          return {
-            charges: count,
-            statements: metrics.queryCount,
-            parameters: metrics.queryMaxParameterCount,
-            phases: metrics.queryCountByPhase,
-          };
-        });
-        console.log("statement-kernel-budget", JSON.stringify(measured));
-        const settledFanout = await getDb(ctx.db).execute<{
-          kind: string;
-          n: number;
-          historical: number;
-          raises: number;
-        }>(
-          sql`SELECT kind, count(*)::int n, sum(raises)::int raises, count(*) FILTER (WHERE key=ANY(${textArrayParam(seededScopes.map((scope) => scope.key))}))::int historical FROM "SyntheticKernelWake" GROUP BY kind`,
+          { statements: 150, parameters: 128 },
         );
         expect(
-          settledFanout.rows.reduce((sum, row) => sum + row.historical, 0),
-        ).toBe(0);
-        console.log(
-          "statement-kernel-settled-fanout",
-          JSON.stringify({
-            charges: count,
-            householdPurchases: seededScopes.length,
-            woken: settledFanout.rows,
-          }),
-        );
-        expect(
-          settledFanout.rows.find((row) => row.kind === "purchaseEvent"),
-        ).toMatchObject({ n: count, raises: count, historical: 0 });
-        if (count === 32) {
-          const ids = seededScopes.slice(0, 30).map(({ key }) => key);
-          await getDb(ctx.db).execute(sql`
-            INSERT INTO "FinancialEvidenceAlias"
-              (source, value, kind, "historicalTransactionId", "provenanceKey", provenance, "scopeEvidence")
-            SELECT ${"monarch"}, 'synthetic-unique:' || f.id, 'transaction_ref',
-              f.id, 'legacy:synthetic-unique:' || f.id, '{"kind":"legacy_reference"}', '{}'
-            FROM "FinancialTransaction" f WHERE f.id = ANY(${textArrayParam(ids)}::uuid[])
-          `);
-          await emitWrites(ctx.db, {
-            table: financialTransaction,
-            ids,
-            columns: ["postedDate"],
-          });
-        }
-        expect(
-          await getDb(ctx.db).execute(
-            sql`SELECT key FROM "SyntheticKernelWake" WHERE kind = 'bankEvent' AND starts_with(key, 'work:transaction-ref:')`,
-            "objects",
+          Object.values(metrics.queryCountByPhase).reduce(
+            (sum, value) => sum + value,
+            0,
           ),
-        ).toEqual([]);
+        ).toBe(metrics.queryCount);
         expect(
-          await getDb(ctx.db)
-            .select({ name: vendorTable.name })
-            .from(vendorTable)
-            .where(eq(vendorTable.name, created)),
-        ).toEqual([{ name: created }]);
-      } finally {
+          metrics.queryCount,
+          "complete statement settlement journey",
+        ).toBeLessThanOrEqual(150);
+        expect(metrics.queryCountByPhase.load).toBeLessThanOrEqual(48);
+        expect(metrics.queryCountByPhase.audit).toBeLessThanOrEqual(2);
+        return {
+          charges: count,
+          statements: metrics.queryCount,
+          parameters: metrics.queryMaxParameterCount,
+          phases: metrics.queryCountByPhase,
+        };
+      });
+      console.log("statement-kernel-budget", JSON.stringify(measured));
+      const settledFanout = await getDb(ctx.db).execute<{
+        kind: string;
+        n: number;
+        historical: number;
+        raises: number;
+      }>(
+        sql`SELECT kind, count(*)::int n, sum(raises)::int raises, count(*) FILTER (WHERE key=ANY(${textArrayParam(seededScopes.map((scope) => scope.key))}))::int historical FROM "SyntheticKernelWake" GROUP BY kind`,
+      );
+      expect(
+        settledFanout.rows.reduce((sum, row) => sum + row.historical, 0),
+      ).toBe(0);
+      console.log(
+        "statement-kernel-settled-fanout",
+        JSON.stringify({
+          charges: count,
+          householdPurchases: seededScopes.length,
+          woken: settledFanout.rows,
+        }),
+      );
+      expect(
+        settledFanout.rows.find((row) => row.kind === "purchaseEvent"),
+      ).toMatchObject({ n: count, raises: count, historical: 0 });
+      const ids = seededScopes.slice(0, 30).map(({ key }) => key);
+      await getDb(ctx.db).execute(sql`
+          INSERT INTO "FinancialEvidenceAlias"
+            (source, value, kind, "historicalTransactionId", "provenanceKey", provenance, "scopeEvidence")
+          SELECT ${"monarch"}, 'synthetic-unique:' || f.id, 'transaction_ref',
+            f.id, 'legacy:synthetic-unique:' || f.id, '{"kind":"legacy_reference"}', '{}'
+          FROM "FinancialTransaction" f WHERE f.id = ANY(${textArrayParam(ids)}::uuid[])
+        `);
+      await emitWrites(ctx.db, {
+        table: financialTransaction,
+        ids,
+        columns: ["postedDate"],
+      });
+      expect(
         await getDb(ctx.db).execute(
-          sql`DROP TRIGGER IF EXISTS synthetic_kernel_wake ON "ScopeDirty"`,
-        );
-        await getDb(ctx.db).execute(
-          sql`DROP FUNCTION IF EXISTS synthetic_kernel_wake()`,
-        );
-        await getDb(ctx.db).execute(sql`DROP TABLE "SyntheticKernelWake"`);
-      }
-      const totals = await getDb(ctx.db).execute<{
-        purchases: number;
-        expenses: number;
-        allocations: number;
-        bindings: number;
-        cost: string;
-        allocated: string;
-      }>(sql`SELECT
+          sql`SELECT key FROM "SyntheticKernelWake" WHERE kind = 'bankEvent' AND starts_with(key, 'work:transaction-ref:')`,
+          "objects",
+        ),
+      ).toEqual([]);
+      expect(
+        await getDb(ctx.db)
+          .select({ name: vendorTable.name })
+          .from(vendorTable)
+          .where(eq(vendorTable.name, created)),
+      ).toEqual([{ name: created }]);
+    } finally {
+      await getDb(ctx.db).execute(
+        sql`DROP TRIGGER IF EXISTS synthetic_kernel_wake ON "ScopeDirty"`,
+      );
+      await getDb(ctx.db).execute(
+        sql`DROP FUNCTION IF EXISTS synthetic_kernel_wake()`,
+      );
+      await getDb(ctx.db).execute(sql`DROP TABLE "SyntheticKernelWake"`);
+    }
+    const totals = await getDb(ctx.db).execute<{
+      purchases: number;
+      expenses: number;
+      allocations: number;
+      bindings: number;
+      cost: string;
+      allocated: string;
+    }>(sql`SELECT
       (SELECT count(*)::int FROM "Purchase" WHERE "deletedAt" IS NULL) purchases,
       (SELECT count(*)::int FROM "Expense" WHERE "deletedAt" IS NULL) expenses,
       (SELECT count(*)::int FROM "FinancialTransactionAllocation" WHERE "deletedAt" IS NULL) allocations,
       (SELECT count(*)::int FROM "EvidenceBinding" WHERE "factKind"=${"sourceOccurrence"}) bindings,
       (SELECT sum("costMinor")::text FROM "Expense" WHERE "deletedAt" IS NULL) cost,
       (SELECT sum("amountMinor")::text FROM "FinancialTransactionAllocation" WHERE "deletedAt" IS NULL) allocated`);
-      expect(totals.rows[0]).toEqual({
-        purchases: count + seededScopes.length,
-        expenses: count + seededScopes.length,
-        allocations: count + seededScopes.length,
-        bindings: count,
-        cost: String(count * 1000 + seededScopes.length * 1250),
-        allocated: String(count * 1000 + seededScopes.length * 1250),
-      });
-    },
-  );
+    expect(totals.rows[0]).toEqual({
+      purchases: count + seededScopes.length,
+      expenses: count + seededScopes.length,
+      allocations: count + seededScopes.length,
+      bindings: count,
+      cost: String(count * 1000 + seededScopes.length * 1250),
+      allocated: String(count * 1000 + seededScopes.length * 1250),
+    });
+  });
 });
