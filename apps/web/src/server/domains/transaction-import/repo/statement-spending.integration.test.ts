@@ -83,7 +83,6 @@ import {
   statementAsks,
 } from "~/server/domains/financial-transaction/service/purchase-asks";
 import { deletePurchases } from "~/server/domains/purchase/repo/purchase";
-import { purchaseWorkFacts } from "~/server/domains/purchase/repo/work-facts";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { authorizeMailClassificationBatch } from "~/server/domains/run/repo/paid-send";
 import { controlRun } from "~/server/domains/run/repo/run-control";
@@ -203,7 +202,7 @@ describe("statement spending review and re-import", () => {
       categoryId: parseShortcodeFor("spendingCategory", category.id),
     };
   }
-  it("matches statement lumps in cents and reports work amounts in dollars", async () => {
+  it("stores statement lumps in cents and reports candidate amounts in dollars", async () => {
     const setup = await fixture("money-unit-boundary", "member", 19.99);
     const [observation] = await getDb(ctx.db)
       .select()
@@ -243,9 +242,10 @@ describe("statement spending review and re-import", () => {
     ]);
     expect(
       await getDb(ctx.db)
-        .select({ amount: purchaseWorkFacts().amount })
-        .from(purchaseTable),
-    ).toEqual([{ amount: 19.99 }]);
+        .select({ amountMinor: sql`sum(${expense.cost})::int` })
+        .from(expense)
+        .innerJoin(purchaseTable, eq(expense.purchaseId, purchaseTable.id)),
+    ).toEqual([{ amountMinor: 1999 }]);
     await expectFixedPoint();
   });
 

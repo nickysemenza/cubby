@@ -89,9 +89,7 @@ const readRun = async (runId: string) => {
 };
 
 describe("settled coordinator retirement", () => {
-  // Obsolete execution alerts must close for both new and historical retirements;
-  // source review and live coordinator alerts must retain their evidence and status.
-  it("dismisses only obsolete execution alerts on new and existing retired Runs", async () => {
+  it("keeps unoffered findings in Run history across coordinator retirement", async () => {
     const historical = await agentRun();
     await settle(historical);
     await retire(historical);
@@ -150,31 +148,16 @@ describe("settled coordinator retirement", () => {
           memberPartyId: owner,
           memberOnly: true,
         })
-      ).items
-        .map((row) => row.key.slice("import-evidence:".length))
-        .sort();
-    const executionAlert = (row: (typeof before)[number]) =>
-      row.entityKind === "run" &&
-      row.entityId === row.runId &&
-      row.summary !== "Synthetic source still needs review";
-    expect(await visible()).toEqual(
-      before
-        .filter((row) => !(row.runId === historical && executionAlert(row)))
-        .map(({ id }) => id)
-        .sort(),
-    );
+      ).items;
+    expect(await visible()).toEqual([]);
     await retireSettledCoordinators(
       ctx.db,
       () => ({ retire: async () => ({ disposed: true }) }),
       new Date(),
     );
-    expect(await visible()).toEqual(
-      before
-        .filter((row) => !(row.runId !== live && executionAlert(row)))
-        .map(({ id }) => id)
-        .sort(),
-    );
+    expect(await visible()).toEqual([]);
     expect(await getDb(ctx.db).select().from(runFinding)).toEqual(before);
+    expect((await readRun(newlySettled))!.retiredAt).toBeInstanceOf(Date);
     expect((await readRun(live))!.retiredAt).toBeNull();
   });
 

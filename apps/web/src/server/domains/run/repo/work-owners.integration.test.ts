@@ -10,7 +10,10 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import { user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
 import { run } from "~/server/db/schema";
-import { publishImportReview } from "~/server/domains/run/repo/import-review-gaps";
+import {
+  loadRunReportedWork,
+  publishImportReview,
+} from "~/server/domains/run/repo/import-review-gaps";
 import { importReviewGap as runFinding } from "~/server/domains/run/repo/import-review-read";
 import { readRecordWorkQueue } from "~/server/domains/work/service/work-queue-read";
 import { insertEntityFixtures } from "~/server/testing/repo.fixtures";
@@ -206,8 +209,13 @@ describe("Run review authority query work", () => {
       sourceReview.items.filter((row) =>
         row.key.startsWith("import-evidence:"),
       ),
-    ).toMatchObject([
-      { key: `import-evidence:${finding.id}`, id: sourceRun.shortcode },
+    ).toEqual([]);
+    expect(await loadRunReportedWork(ctx.db, sourceRun.id)).toMatchObject([
+      {
+        id: finding.id,
+        target: { entity: "run", id: sourceRun.shortcode },
+        summary: "Synthetic source evidence still needs review",
+      },
     ]);
     expect(
       await getDb(ctx.db)
