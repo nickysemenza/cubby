@@ -30,11 +30,7 @@ import {
   bindWriteContext,
   selectOperationContext,
 } from "~/server/http/request-context";
-import {
-  householdWrite,
-  HouseholdWriteBusyError,
-  retryWriteAdmission,
-} from "~/server/kernel/gate";
+import { householdWrite } from "~/server/kernel/gate";
 
 /**
  * Writers that enforce the purchase agent's run protocol themselves (stable
@@ -70,30 +66,28 @@ export async function inPurchaseAgentTransaction<T>(
   run: (transactional: Principal, db: Database) => Promise<T>,
 ): Promise<T> {
   const selected = await selectOperationContext(principal.context, "strong");
-  const write = () =>
-    householdWrite(
-      selected.db,
-      async (transactionDb) =>
-        run(
-          {
-            ...principal,
-            budget: null,
-            context: bindWriteContext(selected, transactionDb),
-          },
-          transactionDb,
-        ),
-      { mode: "queued" },
-    );
-  try {
-    return await retryWriteAdmission(write);
-  } catch (error) {
-    if (!(error instanceof HouseholdWriteBusyError)) throw error;
-    throw createAppError(
-      "DATABASE_WRITE_BUSY",
-      "Cubby is applying other changes. Retry the unchanged operation with the same operation ID.",
-      error,
-    );
-  }
+  return householdWrite(
+    selected.db,
+    async (transactionDb) =>
+      run(
+        {
+          ...principal,
+          budget: null,
+          context: bindWriteContext(selected, transactionDb),
+        },
+        transactionDb,
+      ),
+    {
+      mode: "queued",
+      onAdmissionBusy: (error) => {
+        throw createAppError(
+          "DATABASE_WRITE_BUSY",
+          "Cubby is applying other changes. Retry the unchanged operation with the same operation ID.",
+          error,
+        );
+      },
+    },
+  );
 }
 
 function cohortWaitTargets(args: unknown) {
