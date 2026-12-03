@@ -1796,7 +1796,7 @@ export function createPurchaseEvent({
           ] as const;
         }),
       );
-      const peerChargesByScope = new Map(
+      const peerChargesByScope = new Map<string, readonly StatementCharge[]>(
         await Promise.all(
           inputs.map(async ([key, input]) => {
             const charge = input.transactions.find((row) => row.id === key);

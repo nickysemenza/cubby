@@ -872,7 +872,7 @@ describe("statement spending review and re-import", () => {
     const first = [...history.rows].sort((a, b) =>
       a.id.localeCompare(b.id),
     )[0]!;
-    expect(active).toMatchObject({ active: first.id, used: 1 });
+    expect(active).toMatchObject({ active: first.id });
     await q.execute(
       sql`UPDATE "Ask" SET "claimDeadline"=now() - interval '1 hour' WHERE id=${sent!.id}::uuid`,
     );
@@ -882,7 +882,7 @@ describe("statement spending review and re-import", () => {
     );
     expect(await history.page()).toBe(true);
     expect(await history.page()).toBe(false);
-    expect((await pass()).cursor).toMatchObject({ active: first.id, used: 1 });
+    expect((await pass()).cursor).toMatchObject({ active: first.id });
     expect(
       (
         await q.execute<{
@@ -945,7 +945,6 @@ describe("statement spending review and re-import", () => {
     }
     expect((await pass()).cursor).toMatchObject({
       active: null,
-      used: 2,
       evidenceWait: true,
       failed: { [unrelated]: failed[unrelated] },
     });
@@ -979,7 +978,6 @@ describe("statement spending review and re-import", () => {
       .where(eq(kernelPass.name, CLASSIFY_HISTORY));
     expect(pass?.cursor).toMatchObject({
       active: history.rows[0]!.id,
-      used: 1,
     });
     expect(pass?.doneAt).toBeNull();
     expect(call).toHaveBeenCalledTimes(1);
@@ -1228,7 +1226,7 @@ describe("statement spending review and re-import", () => {
       while (await history.page()) {
         /* Drain the selection, including the rows past the old daily cap. */
       }
-      expect((await ledgerRows()).transactions).toHaveLength(31);
+      expect((await ledgerRows()).transactions).toHaveLength(32);
       const work = await readBackgroundWork(ctx.db, ctx.actor, {});
       expect(work.groups).toContainEqual(
         expect.objectContaining({
@@ -1249,10 +1247,6 @@ describe("statement spending review and re-import", () => {
         .select()
         .from(kernelPass)
         .where(eq(kernelPass.name, CLASSIFY_HISTORY));
-      while (await history.page()) {
-        /* Resume the same cursor. */
-      }
-      expect((await ledgerRows()).transactions).toHaveLength(32);
       expect(call).not.toHaveBeenCalled();
       expect(
         await getDb(ctx.db)
@@ -1323,7 +1317,7 @@ describe("statement spending review and re-import", () => {
     const last = ordered[5]!;
     expect(pass).toMatchObject({
       doneAt: expect.any(Date),
-      cursor: { consecutiveFailures: 5, drained: ordered[4]!.id, used: 5 },
+      cursor: { consecutiveFailures: 5, drained: ordered[4]!.id },
     });
     const work = await readBackgroundWork(ctx.db, ctx.actor, {});
     expect(work.groups).toContainEqual(

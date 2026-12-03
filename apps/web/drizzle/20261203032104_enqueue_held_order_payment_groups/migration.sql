@@ -28,8 +28,6 @@ UPDATE "Pass" SET "availableAt" = least("availableAt", now() + interval '15 minu
 WHERE name = 'statement.classify-history' AND "doneAt" IS NULL
   AND "claimToken" IS NULL AND "admittedAt" IS NOT NULL AND "waitCause" IS NULL
   AND "availableAt" > now() AND cursor->>'active' IS NULL
-  AND coalesce(cursor->>'evidenceWait', 'false') = 'false'
+  AND cursor->>'evidenceWait' = 'false'
   AND cursor ? 'used' AND cursor->>'stoppedError' IS NULL
-  AND "availableAt" = CASE WHEN pg_input_is_valid(cursor->>'day', 'date') THEN
-    (((cursor->>'day')::date + 1 + time '07:00') AT TIME ZONE 'America/Los_Angeles') AT TIME ZONE 'UTC'
-  END;
+  AND (("availableAt" AT TIME ZONE 'UTC') AT TIME ZONE 'America/Los_Angeles')::time = time '07:00';

@@ -76,7 +76,7 @@ not deferred.
    authority and tools as the Pi, however it connects. A member is asked only to
    choose between likely duplicates, settle a money conflict, resolve an
    identity ambiguity, or authorize new spending. Each question offers an
-   answer action. A priced batch under $1 is pre-approved; other paid batches
+   answer action. Paid batches under $1 are pre-approved. Other paid batches
    show their price once for approval.
    A missing fact is an Evidence wait that names the fact.
 8. **Accepted history stands.** A rules or prompt change applies to new
