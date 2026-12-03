@@ -165,12 +165,15 @@ export async function admitHouseholdGate(q: Q): Promise<void> {
   await enterGate(q, "member", { requireFirstLock: false });
 }
 
-/** Whether this transaction holds the household write gate. */
-export const holdsHouseholdGate = sql`EXISTS (
-  SELECT 1 FROM pg_locks WHERE pid = pg_backend_pid() AND locktype = 'advisory'
+/** Identify the household gate in pg_locks. */
+export const householdGateLock = sql`locktype = 'advisory'
     AND classid = ((hashtextextended('cubby:household-write', 0) >> 32) & 4294967295)::oid
     AND objid = (hashtextextended('cubby:household-write', 0) & 4294967295)::oid
-    AND objsubid = 1 AND granted
+    AND objsubid = 1`;
+
+/** Whether this transaction holds the household write gate. */
+export const holdsHouseholdGate = sql`EXISTS (
+  SELECT 1 FROM pg_locks WHERE pid = pg_backend_pid() AND ${householdGateLock} AND granted
 )`;
 
 /** How often a background writer probes while the gate is held or awaited. */
@@ -247,8 +250,12 @@ async function enterGate(
       await sleep(QUEUED_POLL_MS);
     }
   } catch (error) {
-    noteDatabaseWriteTiming(error, mode, performance.now() - started);
-    throw error;
+    const refusal =
+      findPgError(error)?.code === "55P03"
+        ? new HouseholdWriteBusyError(error)
+        : error;
+    noteDatabaseWriteTiming(refusal, mode, performance.now() - started);
+    throw refusal;
   }
 }
 
@@ -294,13 +301,7 @@ export async function openHouseholdWriteTransaction(
   q: Q,
   mode: WriteMode,
 ): Promise<void> {
-  try {
-    await enterWriteTransaction(q, { lane: "money", mode });
-  } catch (error) {
-    if (findPgError(error)?.code === "55P03")
-      throw new HouseholdWriteBusyError(error);
-    throw error;
-  }
+  await enterWriteTransaction(q, { lane: "money", mode });
 }
 
 /**
@@ -310,22 +311,13 @@ export async function openHouseholdWriteTransaction(
 export async function householdWrite<T>(
   db: Database,
   work: (tx: Database) => Promise<T>,
-  options: {
-    mode?: WriteMode;
-    onAdmissionBusy?: (error: HouseholdWriteBusyError) => never;
-  } = {},
+  options: { mode?: WriteMode } = {},
 ): Promise<T> {
   return repositoryTransactionDatabase(db, async (tx) => {
-    try {
-      await openHouseholdWriteTransaction(
-        repositoryQueries(tx),
-        options.mode ?? "member",
-      );
-    } catch (error) {
-      if (error instanceof HouseholdWriteBusyError)
-        options.onAdmissionBusy?.(error);
-      throw error;
-    }
+    await openHouseholdWriteTransaction(
+      repositoryQueries(tx),
+      options.mode ?? "member",
+    );
     return work(tx);
   });
 }

@@ -178,7 +178,7 @@ export async function readBackgroundWork(
   // A targeted control lookup resolves the same visibility rules for just its candidate.
   const itemId = input.itemId;
   const researchKey = sql`s."scopeKey" || ':' || md5(s.reason)`;
-  const recovering = sql`"waitCause" IN ('late_answer_check', 'late_answer_cache')`;
+  const recovering = sql`"waitCause" IN ('late_answer_check', 'late_answer_cache', 'hosted_answer_publication')`;
   const waitingOnRun = sql`"waitCause" = 'run_paused'`;
   const autoRetry = sql`"waitCause" IN ('pass_retry', ${"attempt_limit_retrying"})`;
   const passesAttemptGate = sql`(attempts<maximum OR kind = ${"scope"} OR ${autoRetry})`;
@@ -426,6 +426,7 @@ export async function readBackgroundWork(
         a."claimDeadline", a."claimToken",
         CASE WHEN a."lateAnswerCheck" AND a."waitCause" = ${"in_flight"} THEN 'late_answer_cache'
           WHEN a."lateAnswerCheck" THEN 'late_answer_check'
+          WHEN a.hosted AND a.state = ${"sent"} AND a."waitCause" = ${"in_flight"} THEN 'hosted_answer_publication'
           WHEN a."runPaused" AND producer.key IS NULL THEN 'run_paused_member'
           WHEN a."runPaused" THEN 'run_paused'
           WHEN ${askFeatureIn(sql`a`, recovery.retainedMail)}
@@ -458,7 +459,8 @@ export async function readBackgroundWork(
         OFFSET 0
       )
     ), classified AS (
-      SELECT *, CASE WHEN kind <> ${"finding"}::text AND NOT uncertain AND "claimToken" IS NOT NULL AND "claimDeadline">${observed} THEN ${"active"}::text
+      SELECT *, CASE WHEN kind <> ${"finding"}::text AND NOT uncertain AND "claimToken" IS NOT NULL AND "claimDeadline">${observed}
+          AND "waitCause" IS DISTINCT FROM 'hosted_answer_publication' THEN ${"active"}::text
         WHEN runnable AND (NOT routine OR ${routineAdmissionOpen}) AND ${passesAttemptGate} AND NOT uncertain AND "availableAt"<=${observed} THEN ${"eligible"}::text
         ELSE ${"waiting"}::text END AS state FROM visible
     ), explained AS MATERIALIZED (
@@ -467,6 +469,7 @@ export async function readBackgroundWork(
         CASE WHEN state=${"active"}::text THEN 'In progress'
           WHEN "waitCause" = 'late_answer_check' THEN 'Checking for a late answer'
           WHEN "waitCause" = 'late_answer_cache' THEN 'Waiting for the late-answer cache'
+          WHEN "waitCause" = 'hosted_answer_publication' THEN 'Waiting to publish the retained model response'
           WHEN "waitCause" = 'retained_original' THEN 'Waiting for the original Email to be retained'
           WHEN "waitCause" = 'run_paused_member' OR (${waitingOnRun} AND "availableAt" IS NULL)
             THEN 'Open the Run to resolve its pause'
@@ -515,6 +518,7 @@ export async function readBackgroundWork(
       LEFT JOIN ask_slot_labels slot ON kind = ${"ask"} AND name=slot.feature AND explained.reason='Waiting for a Cubby slot'
       WHERE true
         ${input.groupKey ? sql`AND ${groupId}=${input.groupKey}` : sql``}
+        ${input.itemId ? sql`AND "itemId"=${input.itemId}` : sql``}
     ), for_group AS MATERIALIZED (
       SELECT kind, name, label, routine, state, "displayReason" AS reason, "recordKind", "recordCode", "runCode", "availableAt",
         "itemId", "canRunNow", ${visibleEligibility} AS "visibleEligibility",
@@ -543,7 +547,6 @@ export async function readBackgroundWork(
       FROM ranked_group_targets WHERE rank<=3 GROUP BY "groupId"
     ), page AS (
       SELECT * FROM selected WHERE ${input.summary ? sql`false` : sql`true`}
-      ${input.itemId ? sql`AND "itemId"=${input.itemId}` : sql``}
       ${cursor ? sql`AND "itemId" > ${cursor.after}` : sql``}
       ORDER BY ${pageOrder} LIMIT ${input.groupKey ? limit + 1 : limit}
     )
@@ -583,7 +586,7 @@ export async function readBackgroundWork(
         g."nextEligibleAt", g.label, g.reason, g."groupId")
       FROM group_rollups g LEFT JOIN group_samples s USING ("groupId")), '[]'::jsonb) AS groups,
       coalesce((SELECT jsonb_agg(jsonb_build_object(
-        ${"id"}::text, "itemId", ${"kind"}::text, kind, ${"label"}::text, label,
+        ${"id"}::text, "itemId", ${"kind"}::text, kind, ${"label"}::text, label, ${"producer"}::text, name,
         ${"workClass"}::text, CASE WHEN routine THEN ${"routine"}::text ELSE ${"immediate"}::text END,
         ${"actor"}::text, CASE WHEN kind=${"run"}::text OR name IN (${"image.process"}, ${"image.process.lift"}) THEN ${"agent"}::text END, ${"state"}::text, state, ${"reason"}::text, "displayReason", ${"canRunNow"}::text, "canRunNow",
         ${"eligibleAt"}::text, CASE WHEN ${visibleEligibility} THEN ${isoText(sql`"availableAt"`)} END,

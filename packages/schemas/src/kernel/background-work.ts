@@ -40,6 +40,7 @@ export const backgroundWork = z.object({
   items: z.array(
     workSummary.extend({
       ...target.shape,
+      producer: z.string().optional(),
       eligibleAt: z.iso.datetime().nullable(),
       canRunNow: z.boolean(),
     }),

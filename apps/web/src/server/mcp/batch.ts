@@ -7,6 +7,10 @@ import { withAfterCommitScope } from "~/server/db/helpers/core";
 import { checkPiWriteScope } from "~/server/db/pi-write-context";
 import { assertPiControl } from "~/server/domains/run/repo/agent-capabilities";
 import {
+  translateDatabaseWriteFailure,
+  withDatabaseWriteOutcome,
+} from "~/server/errors/db-errors";
+import {
   MCP_TOOL_DEADLINE_MS,
   type Principal,
 } from "~/server/http/authenticate";
@@ -210,83 +214,87 @@ export async function runMcpBatch<TItemInput extends z.ZodType, TItemOutput>(
         continue;
       }
       const itemStartedAt = Date.now();
-      let stage: "run" | "output" = "run";
-      try {
-        const produced = trusted
-          ? await executePurchaseAgentMutation({
-              principal,
-              delegation: trusted,
-              toolName: config.name,
-              args: { index, item },
-              execution: {
-                // SAFETY: `trusted` implies the envelope checks above passed.
-                runId: execution!.runId,
-                operationId: execution!.itemOperationIds![index]!,
-              },
-              run: async (transactional) => {
-                const raw = z.record(z.string(), z.unknown()).parse(item);
-                const action =
-                  config.name === "entity.commands"
-                    ? `entity.${z.enum(["create", "update"]).parse(raw.action)}`
-                    : config.name;
-                assertPiControl(action, raw);
-                await checkPiWriteScope(transactional.context.db, {
-                  action,
-                  args: raw,
-                });
-                return config.run(
-                  item,
-                  transactional,
-                  input.resultDetail,
-                  index,
-                );
-              },
-            })
-          : await config.run(
-              item,
-              sessionItem(principal, index),
-              input.resultDetail,
+      await withDatabaseWriteOutcome(async () => {
+        let stage: "run" | "output" = "run";
+        try {
+          const produced = trusted
+            ? await executePurchaseAgentMutation({
+                principal,
+                delegation: trusted,
+                toolName: config.name,
+                args: { index, item },
+                execution: {
+                  // SAFETY: `trusted` implies the envelope checks above passed.
+                  runId: execution!.runId,
+                  operationId: execution!.itemOperationIds![index]!,
+                },
+                run: async (transactional) => {
+                  const raw = z.record(z.string(), z.unknown()).parse(item);
+                  const action =
+                    config.name === "entity.commands"
+                      ? `entity.${z.enum(["create", "update"]).parse(raw.action)}`
+                      : config.name;
+                  assertPiControl(action, raw);
+                  await checkPiWriteScope(transactional.context.db, {
+                    action,
+                    args: raw,
+                  });
+                  return config.run(
+                    item,
+                    transactional,
+                    input.resultDetail,
+                    index,
+                  );
+                },
+              })
+            : await config.run(
+                item,
+                sessionItem(principal, index),
+                input.resultDetail,
+                index,
+              );
+          stage = "output";
+          if (input.resultDetail === "summary" && config.summaryOutput) {
+            results.push({
               index,
-            );
-        stage = "output";
-        if (input.resultDetail === "summary" && config.summaryOutput) {
-          results.push({
+              status: "succeeded",
+              reference: config.summaryOutput.parse(produced).reference,
+            });
+            return;
+          }
+          const completed =
+            input.resultDetail === "full" && config.completeOutput
+              ? await config.completeOutput(produced, item, principal)
+              : produced;
+          const parsed = config.itemOutput.parse(completed);
+          const success: BatchSuccess<TItemOutput> = {
             index,
             status: "succeeded",
-            reference: config.summaryOutput.parse(produced).reference,
+            reference: config.reference(parsed),
+          };
+          if (input.resultDetail === "full") success.item = parsed;
+          results.push(success);
+        } catch (error) {
+          results.push({
+            index,
+            status: "failed",
+            error: describeToolError(
+              (config.mutation && stage === "run"
+                ? translateDatabaseWriteFailure(error)
+                : null) ?? error,
+              {
+                operation: config.name,
+                authenticated: true,
+                entity: config.telemetryEntity?.(input.items),
+                batchIndex: index,
+              },
+              stage,
+            ),
           });
-          continue;
+        } finally {
+          slowestMs = Math.max(slowestMs, Date.now() - itemStartedAt);
         }
-        const completed =
-          input.resultDetail === "full" && config.completeOutput
-            ? await config.completeOutput(produced, item, principal)
-            : produced;
-        const parsed = config.itemOutput.parse(completed);
-        const success: BatchSuccess<TItemOutput> = {
-          index,
-          status: "succeeded",
-          reference: config.reference(parsed),
-        };
-        if (input.resultDetail === "full") success.item = parsed;
-        results.push(success);
-      } catch (error) {
-        results.push({
-          index,
-          status: "failed",
-          error: describeToolError(
-            error,
-            {
-              operation: config.name,
-              authenticated: true,
-              entity: config.telemetryEntity?.(input.items),
-              batchIndex: index,
-            },
-            stage,
-          ),
-        });
-      } finally {
-        slowestMs = Math.max(slowestMs, Date.now() - itemStartedAt);
-      }
+      }, true);
     }
   }, afterResponse);
   const count = (status: BatchResult<TItemOutput>["status"]) =>

@@ -46,6 +46,7 @@ import {
   translateDatabaseError,
   databaseWriteFailure,
   translateDatabaseWriteFailure,
+  withDatabaseWriteOutcome,
 } from "~/server/errors/db-errors";
 import {
   reportServerError,
@@ -272,9 +273,13 @@ export function normalizeOperationError<TError>(
   const normalized = normalizePublicError(error, stage, requestId);
   if (!context) return normalized;
   const { publicError } = normalized;
-  if (publicError.reason === "DATABASE_WRITE_BUSY") {
+  if (
+    publicError.reason === "DATABASE_WRITE_BUSY" ||
+    publicError.reason === "DATABASE_WRITE_OUTCOME_UNCERTAIN"
+  ) {
     const failure = databaseWriteFailure(error);
-    log.warn("database write refused", {
+    log.warn("database write interrupted", {
+      reason: publicError.reason,
       operation: context.operation,
       failureClass: failure?.failureClass ?? "unclassified",
       lane: failure?.lane ?? "untracked",
@@ -878,7 +883,7 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
                 return inspection;
               },
             },
-            (span) => execute(span, signal),
+            (span) => withDatabaseWriteOutcome(() => execute(span, signal)),
           ),
         async (budgetMs) => {
           log.warn("operation deadline exceeded", {

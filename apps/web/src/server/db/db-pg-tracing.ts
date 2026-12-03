@@ -12,6 +12,7 @@ import {
   WorkReadSliceExpired,
 } from "~/server/db/work-read-budget";
 import { createAppError } from "~/server/errors/app-error";
+import { observeDatabaseWriteStatement } from "~/server/errors/db-errors";
 
 import {
   databaseTraceCaller,
@@ -327,6 +328,7 @@ const serializeQueries = (
 ): QueryBridge => {
   let tail: Promise<unknown> = Promise.resolve();
   const implementation: PgQueryImplementation = (...args) => {
+    observeDatabaseWriteStatement(observableStatement(args[0]));
     if (isCallbackQuery(args)) return run(...args);
     if (isStreamQuery(args)) return run(...args);
     const predecessor = tail;
@@ -547,6 +549,7 @@ export const tracePool = (
     });
 
   const queryImplementation: PgQueryImplementation = (...args) => {
+    observeDatabaseWriteStatement(observableStatement(args[0]));
     if (isCallbackQuery(args)) return rawQuery(...args);
     if (isStreamQuery(args)) return rawQuery(...args);
     spendWorkStatement();

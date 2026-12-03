@@ -28,6 +28,10 @@ import {
 import { run as runTable } from "~/server/db/schema";
 import { assertPiControl } from "~/server/domains/run/repo/agent-capabilities";
 import {
+  translateDatabaseWriteFailure,
+  withDatabaseWriteOutcome,
+} from "~/server/errors/db-errors";
+import {
   errorReportingHeaders,
   withErrorReporting,
 } from "~/server/errors/report-error";
@@ -1133,7 +1137,11 @@ function registerCompiledTool(
           action.parsesOutput ? undefined : action.output,
         );
       } catch (error) {
-        return answer(error);
+        return answer(
+          (mutation && stage === "run"
+            ? translateDatabaseWriteFailure(error)
+            : null) ?? error,
+        );
       }
     });
 
@@ -1141,9 +1149,11 @@ function registerCompiledTool(
     action: z.string(),
     input: z.looseObject({}).optional(),
   });
+  const scopedCallback = (params: ToolArguments, extra: ToolExtra) =>
+    withDatabaseWriteOutcome(() => callback(params, extra));
   const registeredCallback = tool.compact
-    ? withProgressiveDisclosure(callback, tool, sibling)
-    : callback;
+    ? withProgressiveDisclosure(scopedCallback, tool, sibling)
+    : scopedCallback;
   server.registerTool(
     tool.name,
     {

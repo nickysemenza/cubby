@@ -38,6 +38,7 @@ import {
   type Pure,
   type DriftPolicy,
 } from "~/server/kernel/api";
+import { entityShortcodes } from "~/server/kernel/identity-keys";
 
 const transferRecords = writes(
   ledgerTransfer,
@@ -225,6 +226,7 @@ function automaticLegs(
 
 const transferPair = defineReconciler<Input>({
   scope: "transferPair",
+  identityKinds: ["financialTransaction"],
   lane: "money",
   version: 1,
   after: ["purchaseEvent"],
@@ -269,7 +271,7 @@ const transferPair = defineReconciler<Input>({
       [transactionAllocations],
     ),
     source.table(decision, ["channel", "subject", "field", "value"]),
-    source.table(entityIdentity, ["shortcode"]),
+    source.table(entityIdentity, ["shortcode"], [entityShortcodes]),
   ],
   writes: targets,
   drift: { keyedMatch: keyedTransfer },
@@ -323,18 +325,11 @@ const transferPair = defineReconciler<Input>({
     const codes = chosen.map((values) =>
       values.filter((value) => !canonicalUuids([value]).length),
     );
-    const named = codes.some((values) => values.length)
-      ? await reads.selectEach(
-          entityIdentity,
-          new Map(
-            keys.map((key, index) => [
-              key,
-              codes[index]!.length ? [decisionKey(subjectOf(key))] : [],
-            ]),
-          ),
-          sql`${entityIdentity.shortcode} = ANY(${textArrayParam(codes.flat())})`,
-        )
-      : [];
+    const named = await Promise.all(
+      scopes.map(({ scoped }, index) =>
+        scoped.lookup(entityIdentity, entityShortcodes, codes[index]!),
+      ),
+    );
     const ownIds = keys.map((key) =>
       owned.filter((row) => row.key === key).map((row) => row.id),
     );
@@ -355,7 +350,6 @@ const transferPair = defineReconciler<Input>({
                 amountDayValue(anchor.amount, shiftPlainDate(date, offset - 5)),
               )
             : [];
-        const own = new Set(codes[index]);
         return Promise.all([
           scoped.lookup(financialTransaction, transactionCandidates, window),
           scoped.lookup(financialTransaction, linkedLegs, ownIds[index]!),
@@ -364,9 +358,7 @@ const transferPair = defineReconciler<Input>({
             canonicalUuids([
               ...manualIds,
               ...chosen[index]!,
-              ...named.flatMap((row) =>
-                row.shortcode && own.has(row.shortcode) ? [row.id] : [],
-              ),
+              ...named[index]!.map((row) => row.id),
             ]),
           ),
         ]).then(([candidates, linked, decided]) => {
