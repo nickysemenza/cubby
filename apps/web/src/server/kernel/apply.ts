@@ -2208,6 +2208,10 @@ function ordinaryVisit(options: ApplyOptions, claims: readonly ClaimedScope[]) {
         .filter(
           ({ reason }) =>
             reason === "decision" ||
+            reason === "identity" ||
+            reason === "merge" ||
+            reason === "reference-repoint" ||
+            reason?.startsWith("merged:") ||
             reason?.startsWith("write:") ||
             reason?.startsWith("output:"),
         )
