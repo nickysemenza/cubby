@@ -2,12 +2,6 @@ import { type ExpenseId, type PurchaseId } from "@cubby/schemas/identifiers";
 import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { groupBy, isEqual } from "es-toolkit";
 
-import {
-  expense,
-  expenseAttribution,
-  importSourceProduct,
-  ledgerParty,
-} from "~/server/db/generated/entity-table-definitions.gen";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   decision,
@@ -15,6 +9,12 @@ import {
   recordKey,
 } from "~/server/db/kernel-schema";
 import type { RepositoryQueryClient } from "~/server/db/repository-access.boundary";
+import {
+  expense,
+  expenseAttribution,
+  importSourceProduct,
+  ledgerParty,
+} from "~/server/db/retained-tables";
 import {
   entityAttachment,
   ledgerSourceClaim,

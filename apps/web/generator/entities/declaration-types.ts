@@ -1,6 +1,5 @@
 import type { GeneratedEntityFieldModel } from "@cubby/schemas/entity-projection-types";
 import type { CompiledEntityListFields } from "./list-field-types.ts";
-import type { ChildTableMetadata } from "@cubby/schemas/compiler/entity-definitions/child-definition";
 
 import type {
   CompiledEntityPresentation,
@@ -337,7 +336,7 @@ export type CompiledEntityTable = Readonly<{
   columns: readonly EntityTableColumn[];
   indexes: readonly EntityTableIndex[];
   checks: readonly EntityTableCheck[];
-  foreignKeys: ChildTableMetadata["foreignKeys"];
+  foreignKeys: NonNullable<EntityDeclarationMetadata["storage"]>["foreignKeys"];
   uniqueKeys: readonly { name: string; columns: readonly string[] }[];
   relations: readonly EntityTableRelation[];
 }>;
@@ -412,7 +411,6 @@ export type CompiledEntity = Readonly<{
   listFields: CompiledEntityListFields;
   /** The entity's own table, or null for a table-less entity (usda-food). */
   table: CompiledEntityTable | null;
-  children: readonly ChildTableMetadata[];
   /** `capabilities.dataQuality`, or null for an unscored entity. */
   dataQuality: EntityDeclarationMetadata["capabilities"]["dataQuality"];
   /** `search.inputs`: related rows a search document reads (ADR 0021). */

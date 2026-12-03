@@ -1,4 +1,3 @@
-import type { ChildTableDeclaration } from "@cubby/schemas/compiler/entity-definitions/child-definition";
 import type { CompiledEntity, EntityArtifacts } from "../declarations.ts";
 import { renderEntityEditValidationArtifacts } from "./edit-validation.ts";
 import { renderFieldSchemaArtifacts } from "./field-schemas.ts";
@@ -27,7 +26,6 @@ export {
 /** One compiled declaration spine, projected by each artifact's owner. */
 export const renderEntityArtifacts = (
   entities: readonly CompiledEntity[],
-  moduleChildren: readonly ChildTableDeclaration[] = [],
 ): EntityArtifacts[] => [
   ...renderRelatedViewArtifacts(entities),
   ...renderDataQualityArtifacts(entities),
@@ -36,7 +34,7 @@ export const renderEntityArtifacts = (
   ...renderImagePolicyArtifacts(entities),
   ...renderFieldExplanationReference(entities),
   ...renderEntityMetadataArtifacts(entities),
-  ...renderEntityDatabaseArtifacts(entities, moduleChildren),
+  ...renderEntityDatabaseArtifacts(entities),
   ...renderFieldSchemaArtifacts(entities),
   ...renderFieldEnvelopeArtifacts(entities),
   ...renderEntityReadArtifacts(entities),

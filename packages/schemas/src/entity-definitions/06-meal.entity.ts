@@ -1,12 +1,19 @@
+import { presenceOptions, relatedFilterTriplet } from "./filter-helpers";
 import { fkEdge } from "./edges";
 import { galleryImagesField, galleryWriteFields } from "./image-fields";
-import { idField, readOnly, timestampField } from "./field-policy";
+import {
+  idField,
+  optionalVal,
+  readField,
+  readOnly,
+  requiredVal,
+  timestampField,
+} from "./field-policy";
 import {
   attachedImageInputs,
   imageDescriptionInputs,
 } from "./image-description-inputs";
 import { mealReadSchemas } from "../meal-fields";
-import { mealChildren } from "../child-tables/meal.js";
 import { defineEntity, defineEntityModel } from "./definition.js";
 import { selectControlOptions } from "./select-control-options.js";
 import { mealShortcode } from "../identifier-fields.js";
@@ -122,7 +129,6 @@ export const { definition, readSchemas } = defineEntityModel(
       basePath: "meals",
     },
     table: "Meal",
-    children: mealChildren,
     identifiers: { brand: "MealId", shortcode: "MEL-" },
     presentation: {
       searchFacts: ["date", "mealType"],
@@ -271,11 +277,7 @@ export const { definition, readSchemas } = defineEntityModel(
             format: "plainDate",
             mobile: { slot: "subtitle", priority: 10 },
           },
-          validation: {
-            read: mealDate,
-            create: mealDate,
-            update: mealDate.optional(),
-          },
+          validation: requiredVal(mealDate),
         },
         {
           audit: false,
@@ -284,11 +286,7 @@ export const { definition, readSchemas } = defineEntityModel(
           nullable: true,
           control: { kind: "text", placeholder: "Meal name (optional)" },
           display: {},
-          validation: {
-            read: z.string().nullable(),
-            create: z.string().nullable().optional(),
-            update: z.string().nullable().optional(),
-          },
+          validation: optionalVal(z.string().nullable()),
         },
         {
           audit: false,
@@ -297,11 +295,7 @@ export const { definition, readSchemas } = defineEntityModel(
           nullable: true,
           control: { kind: "number" },
           display: { columnGroup: "Meal" },
-          validation: {
-            read: z.number().int().nullable(),
-            create: z.number().int().nullable().optional(),
-            update: z.number().int().nullable().optional(),
-          },
+          validation: optionalVal(z.number().int().nullable()),
         },
         {
           audit: false,
@@ -441,37 +435,37 @@ Rules:
         },
         // Flat preview projections of `totals` (`totalsPreview`): a partial
         // estimate shows what is known, anything else reads as absent.
-        {
-          key: "cost",
-          kind: "number",
-          nullable: true,
-          display: {
-            detail: false,
-            list: false,
-            preview: true,
-            format: "currency",
+        readField(
+          "cost",
+          "number",
+          z
+            .number()
+            .nullable()
+            .default(null)
+            .describe("Known cost of the totals, in dollars"),
+          {
+            nullable: true,
+            display: {
+              detail: false,
+              list: false,
+              preview: true,
+              format: "currency",
+            },
           },
-          validation: readOnly(
-            z
-              .number()
-              .nullable()
-              .default(null)
-              .describe("Known cost of the totals, in dollars"),
-          ),
-        },
-        {
-          key: "calories",
-          kind: "number",
-          nullable: true,
-          display: { detail: false, list: false, preview: true },
-          validation: readOnly(
-            z
-              .number()
-              .nullable()
-              .default(null)
-              .describe("Known kilocalories of the totals"),
-          ),
-        },
+        ),
+        readField(
+          "calories",
+          "number",
+          z
+            .number()
+            .nullable()
+            .default(null)
+            .describe("Known kilocalories of the totals"),
+          {
+            nullable: true,
+            display: { detail: false, list: false, preview: true },
+          },
+        ),
         {
           output: false,
           key: "costTotal",
@@ -704,10 +698,7 @@ Rules:
           urlKey: "related-recipe",
           kind: "presence",
           placeholder: "Filter recipes...",
-          options: [
-            { value: "has", label: "Has recipes", meta: true },
-            { value: "none", label: "(none)", meta: true },
-          ],
+          options: presenceOptions("Has recipes"),
         },
         {
           columnId: "recipeId",
@@ -715,42 +706,24 @@ Rules:
           placeholder: "Filter by related recipe id...",
           brandRef: { entity: "recipe" },
         },
-        {
+        ...relatedFilterTriplet({
           columnId: "related:meal.foodProducts",
           field: "foodProductSearch",
           urlKey: "related-foodProduct",
-          kind: "text",
-          placeholder: "Search related food products...",
-        },
-        {
-          columnId: "foodProductId",
-          kind: "idMulti",
-          placeholder: "Filter by related food products id...",
-          brandRef: { entity: "product" },
-        },
-        {
-          columnId: "foodProductPresenceFilter",
-          kind: "presence",
-          placeholder: "Filter related food products presence...",
-        },
-        {
+          entity: "product",
+          label: "related food products",
+          idColumnId: "foodProductId",
+          presenceColumnId: "foodProductPresenceFilter",
+        }),
+        ...relatedFilterTriplet({
           columnId: "related:meal.foodIngredients",
           field: "foodIngredientSearch",
           urlKey: "related-foodIngredient",
-          kind: "text",
-          placeholder: "Search related food ingredients...",
-        },
-        {
-          columnId: "foodIngredientId",
-          kind: "idMulti",
-          placeholder: "Filter by related food ingredients id...",
-          brandRef: { entity: "ingredient" },
-        },
-        {
-          columnId: "foodIngredientPresenceFilter",
-          kind: "presence",
-          placeholder: "Filter related food ingredients presence...",
-        },
+          entity: "ingredient",
+          label: "related food ingredients",
+          idColumnId: "foodIngredientId",
+          presenceColumnId: "foodIngredientPresenceFilter",
+        }),
         {
           columnId: "related:meal.eaters",
           field: "eaterSearch",

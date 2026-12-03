@@ -1,3 +1,8 @@
+import {
+  booleanOptions,
+  presenceOptions,
+  relatedFilterTriplet,
+} from "./filter-helpers";
 import { fkEdge } from "./edges";
 import { borrowedImagesField } from "./image-fields";
 import { aliasList, idField, readOnly, timestampField } from "./field-policy";
@@ -536,10 +541,7 @@ export const { definition, readSchemas } = defineEntityModel(
           kind: "presence",
           derived: "hasProduct",
           placeholder: "Filter product...",
-          options: [
-            { value: "has", label: "Has product", meta: true },
-            { value: "none", label: "(none)", meta: true },
-          ],
+          options: presenceOptions("Has product"),
         },
         {
           columnId: "mappingGap",
@@ -555,20 +557,14 @@ export const { definition, readSchemas } = defineEntityModel(
           placeholder: "Filter pantry staples...",
           deriveSchema: true,
           schemaDescription: "Filter by ingredients usually kept on hand",
-          options: [
-            { value: "true", label: "Usually on hand" },
-            { value: "false", label: "Not usually on hand" },
-          ],
+          options: booleanOptions("Usually on hand", "Not usually on hand"),
         },
         {
           columnId: "ownRecipes",
           field: "ownRecipePresenceFilter",
           kind: "presence",
           placeholder: "Filter own recipes...",
-          options: [
-            { value: "has", label: "Has own recipes", meta: true },
-            { value: "none", label: "(none)", meta: true },
-          ],
+          options: presenceOptions("Has own recipes"),
         },
         {
           columnId: "appearsInRecipes",
@@ -576,29 +572,17 @@ export const { definition, readSchemas } = defineEntityModel(
           kind: "presence",
           derived: "inRecipes",
           placeholder: "Filter recipes...",
-          options: [
-            { value: "has", label: "Has recipes", meta: true },
-            { value: "none", label: "(none)", meta: true },
-          ],
+          options: presenceOptions("Has recipes"),
         },
-        {
+        ...relatedFilterTriplet({
           columnId: "related:ingredient.meals",
           field: "mealSearch",
           urlKey: "related-meal",
-          kind: "text",
-          placeholder: "Search related meals...",
-        },
-        {
-          columnId: "mealId",
-          kind: "idMulti",
-          placeholder: "Filter by related meals id...",
-          brandRef: { entity: "meal" },
-        },
-        {
-          columnId: "mealPresenceFilter",
-          kind: "presence",
-          placeholder: "Filter related meals presence...",
-        },
+          entity: "meal",
+          label: "related meals",
+          idColumnId: "mealId",
+          presenceColumnId: "mealPresenceFilter",
+        }),
         {
           columnId: "related:ingredient.eaters",
           field: "eaterSearch",

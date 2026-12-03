@@ -1,6 +1,15 @@
+import { relatedFilterTriplet } from "./filter-helpers";
 import { borrowedImagesField } from "./image-fields";
 import { historicalDateRangePresets } from "../date-range";
-import { idField, readOnly, timestampField } from "./field-policy";
+import {
+  defaultVal,
+  entitySelect,
+  idField,
+  readField,
+  readOnly,
+  requiredVal,
+  timestampField,
+} from "./field-policy";
 import { INVENTORY_OWNERSHIP_INPUTS } from "./ownership-inputs";
 import { storedInventoryOwnership } from "@cubby/schemas/inventory-ownership";
 import { productPricingInputsFor } from "./product-pricing-inputs";
@@ -287,7 +296,7 @@ export const { definition, readSchemas } = defineEntityModel(
           key: "productId",
           kind: "identifier",
           reference: { entity: "product" },
-          control: { kind: "specialized", renderer: "entity-select" },
+          control: entitySelect(),
           display: { list: false },
           validation: {
             read: null,
@@ -306,11 +315,7 @@ export const { definition, readSchemas } = defineEntityModel(
             suggest: { basis: ["productId"], apply: "review" },
           },
           display: { list: false },
-          validation: {
-            read: locationShortcode,
-            create: locationShortcode,
-            update: locationShortcode.optional(),
-          },
+          validation: requiredVal(locationShortcode),
         },
         {
           key: "amount",
@@ -405,7 +410,7 @@ export const { definition, readSchemas } = defineEntityModel(
             entity: "ledgerParty",
             filters: [{ field: "kind", values: ["member", "guest"] }],
           },
-          control: { kind: "specialized", renderer: "entity-select" },
+          control: entitySelect(),
           display: {
             columnGroup: "Ownership",
             // Owner leads; the Stock band (valuation, verified) follows it.
@@ -451,11 +456,7 @@ export const { definition, readSchemas } = defineEntityModel(
               },
             ],
           },
-          validation: {
-            read: ledgerPartyShortcode.nullable(),
-            create: ledgerPartyShortcode.nullable().default(null),
-            update: ledgerPartyShortcode.nullable().optional(),
-          },
+          validation: defaultVal(ledgerPartyShortcode.nullable(), null),
         },
         {
           display: { detail: false, list: false },
@@ -519,24 +520,22 @@ export const { definition, readSchemas } = defineEntityModel(
           kind: "text",
           validation: readOnly(z.string()),
         },
-        {
-          key: "verifiedAt",
-          kind: "timestamp",
-          nullable: true,
-          display: {
-            columnGroup: "Stock",
-            format: "timestamp",
-            mobile: { slot: "meta", priority: 60 },
+        readField(
+          "verifiedAt",
+          "timestamp",
+          z
+            .date()
+            .nullable()
+            .describe("When last verified in an audit session (null = never)"),
+          {
+            nullable: true,
+            display: {
+              columnGroup: "Stock",
+              format: "timestamp",
+              mobile: { slot: "meta", priority: 60 },
+            },
           },
-          validation: readOnly(
-            z
-              .date()
-              .nullable()
-              .describe(
-                "When last verified in an audit session (null = never)",
-              ),
-          ),
-        },
+        ),
         timestampField("createdAt", { detail: false, list: false }),
         timestampField("updatedAt", { detail: false, list: false }),
         borrowedImagesField([{ entity: "product", relation: "product" }]),
@@ -938,24 +937,15 @@ export const { definition, readSchemas } = defineEntityModel(
           ],
           deriveSchema: true,
         },
-        {
+        ...relatedFilterTriplet({
           columnId: "related:inventory.ingredient",
           field: "ingredientSearch",
           urlKey: "related-ingredient",
-          kind: "text",
-          placeholder: "Search related ingredient...",
-        },
-        {
-          columnId: "ingredientId",
-          kind: "idMulti",
-          placeholder: "Filter by related ingredient id...",
-          brandRef: { entity: "ingredient" },
-        },
-        {
-          columnId: "ingredientPresenceFilter",
-          kind: "presence",
-          placeholder: "Filter related ingredient presence...",
-        },
+          entity: "ingredient",
+          label: "related ingredient",
+          idColumnId: "ingredientId",
+          presenceColumnId: "ingredientPresenceFilter",
+        }),
       ],
     },
 

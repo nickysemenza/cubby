@@ -1,5 +1,19 @@
+import {
+  booleanOptions,
+  presenceOptions,
+  relatedFilterTriplet,
+} from "./filter-helpers";
 import { fkEdge } from "./edges";
-import { idField, readOnly, timestampField } from "./field-policy";
+import {
+  defaultVal,
+  entitySelect,
+  hiddenField,
+  idField,
+  optionalVal,
+  readOnly,
+  requiredVal,
+  timestampField,
+} from "./field-policy";
 import {
   attachedImageInputs,
   imageDescriptionInputs,
@@ -246,11 +260,7 @@ export const { definition, readSchemas } = defineEntityModel({
         kind: "text",
         control: { kind: "text" },
         display: {},
-        validation: {
-          read: z.string().min(1),
-          create: z.string().min(1),
-          update: z.string().min(1).optional(),
-        },
+        validation: requiredVal(z.string().min(1)),
       },
       {
         key: "identity",
@@ -298,11 +308,7 @@ export const { definition, readSchemas } = defineEntityModel({
           optionColor: "domain-finance",
           optionGlyph: { phosphor: "CreditCard", sfSymbol: "creditcard" },
         },
-        validation: {
-          read: financialAccountIdentity,
-          create: financialAccountIdentity,
-          update: financialAccountIdentity.optional(),
-        },
+        validation: requiredVal(financialAccountIdentity),
       },
       {
         audit: false,
@@ -363,11 +369,7 @@ export const { definition, readSchemas } = defineEntityModel({
           optionColor: "domain-finance",
           optionGlyph: { phosphor: "CreditCard", sfSymbol: "creditcard" },
         },
-        validation: {
-          read: financialAccountNetwork.nullable(),
-          create: financialAccountNetwork.nullable().optional(),
-          update: financialAccountNetwork.nullable().optional(),
-        },
+        validation: optionalVal(financialAccountNetwork.nullable()),
       },
       {
         key: "sourceAliases",
@@ -382,11 +384,7 @@ export const { definition, readSchemas } = defineEntityModel({
           format: "arrayCount",
           detailLabelPath: "sourceAliasesLabel",
         },
-        validation: {
-          read: financialAccountSourceAliases,
-          create: financialAccountSourceAliases.default([]),
-          update: financialAccountSourceAliases.optional(),
-        },
+        validation: defaultVal(financialAccountSourceAliases, []),
       },
       {
         key: "cardNumbers",
@@ -396,11 +394,7 @@ export const { definition, readSchemas } = defineEntityModel({
           "Every last four this account has presented, dated: the primary card the statement labels it with (a reissue is an older primary with validTo), wallet device numbers, sibling cards, or gift-card instances.",
         control: { kind: "specialized", renderer: "structured-field" },
         display: { list: false, detailLabelPath: "cardNumbersLabel" },
-        validation: {
-          read: financialAccountCardNumbers,
-          create: financialAccountCardNumbers.default([]),
-          update: financialAccountCardNumbers.optional(),
-        },
+        validation: defaultVal(financialAccountCardNumbers, []),
       },
       {
         key: "providerVendorId",
@@ -409,20 +403,14 @@ export const { definition, readSchemas } = defineEntityModel({
         description:
           "The organization providing or servicing this account: bank, card issuer, loan servicer, wallet or stored-value provider. Multiple accounts may share a provider; card co-branding does not establish the provider.",
         reference: { entity: "vendor" },
-        control: {
-          kind: "specialized",
-          renderer: "entity-select",
+        control: entitySelect({
           suggest: {
             basis: ["name", "identity", "notes", "sourceAliases"],
             apply: "review",
           },
-        },
+        }),
         display: { columnGroup: "Account", columnLabel: "Provider" },
-        validation: {
-          read: vendorShortcode.nullable(),
-          create: vendorShortcode.nullable().default(null),
-          update: vendorShortcode.nullable().optional(),
-        },
+        validation: defaultVal(vendorShortcode.nullable(), null),
       },
       {
         key: "primaryCardholderId",
@@ -474,11 +462,7 @@ export const { definition, readSchemas } = defineEntityModel({
           },
         },
         display: { columnGroup: "People" },
-        validation: {
-          read: ledgerPartyShortcode.nullable(),
-          create: ledgerPartyShortcode.nullable().default(null),
-          update: ledgerPartyShortcode.nullable().optional(),
-        },
+        validation: defaultVal(ledgerPartyShortcode.nullable(), null),
       },
       {
         output: false,
@@ -498,11 +482,7 @@ export const { definition, readSchemas } = defineEntityModel({
           "Members authorized to use this credit card, with inclusive membership dates.",
         control: { kind: "specialized", renderer: "structured-field" },
         display: { list: false, itemsPath: "authorizedUserItems" },
-        validation: {
-          read: financialAccountAuthorizedUsers,
-          create: financialAccountAuthorizedUsers.default([]),
-          update: financialAccountAuthorizedUsers.optional(),
-        },
+        validation: defaultVal(financialAccountAuthorizedUsers, []),
       },
       {
         key: "fundingPeriods",
@@ -512,35 +492,23 @@ export const { definition, readSchemas } = defineEntityModel({
           "Dated funding parties. Empty uses the account Ledger Party; gaps in a nonempty history are unknown. Does not change inventory ownership.",
         control: { kind: "specialized", renderer: "structured-field" },
         display: { list: false, itemsPath: "fundingPeriodItems" },
-        validation: {
-          read: financialAccountFundingPeriods,
-          create: financialAccountFundingPeriods.default([]),
-          update: financialAccountFundingPeriods.optional(),
-        },
+        validation: defaultVal(financialAccountFundingPeriods, []),
       },
       {
         key: "ledgerPartyId",
         kind: "identifier",
         nullable: true,
         reference: { entity: "ledgerParty" },
-        control: { kind: "specialized", renderer: "entity-select" },
+        control: entitySelect(),
         display: { columnGroup: "People", width: "md" },
-        validation: {
-          read: ledgerPartyShortcode.nullable(),
-          create: ledgerPartyShortcode.nullable().default(null),
-          update: ledgerPartyShortcode.nullable().optional(),
-        },
+        validation: defaultVal(ledgerPartyShortcode.nullable(), null),
       },
       {
         key: "inventoryOwnerDefaultEnabled",
         kind: "boolean",
         control: { kind: "checkbox" },
         display: { list: false },
-        validation: {
-          read: z.boolean(),
-          create: z.boolean().default(false),
-          update: z.boolean().optional(),
-        },
+        validation: defaultVal(z.boolean(), false),
       },
       {
         key: "notes",
@@ -548,27 +516,15 @@ export const { definition, readSchemas } = defineEntityModel({
         nullable: true,
         control: { kind: "textarea" },
         display: { columnGroup: "Evidence", width: "xl" },
-        validation: {
-          read: z.string().nullable(),
-          create: z.string().nullable().default(null),
-          update: z.string().nullable().optional(),
-        },
+        validation: defaultVal(z.string().nullable(), null),
       },
       idField(financialAccountShortcode),
-      {
-        display: { detail: false, list: false },
-        key: "ledgerPartyName",
-        kind: "text",
+      hiddenField("ledgerPartyName", "text", z.string().nullable(), {
         nullable: true,
-        validation: readOnly(z.string().nullable()),
-      },
-      {
-        display: { detail: false, list: false },
-        key: "providerVendorName",
-        kind: "text",
+      }),
+      hiddenField("providerVendorName", "text", z.string().nullable(), {
         nullable: true,
-        validation: readOnly(z.string().nullable()),
-      },
+      }),
       {
         key: "transactionCount",
         kind: "number",
@@ -758,10 +714,7 @@ export const { definition, readSchemas } = defineEntityModel({
         kind: "boolean",
         deriveSchema: true,
         placeholder: "Filter by inventory owner default...",
-        options: [
-          { value: "true", label: "Owner default on" },
-          { value: "false", label: "Owner default off" },
-        ],
+        options: booleanOptions("Owner default on", "Owner default off"),
       },
       {
         columnId: "primaryCardholderId",
@@ -817,10 +770,7 @@ export const { definition, readSchemas } = defineEntityModel({
         kind: "presence",
         derived: "hasSourceAlias",
         placeholder: "Filter aliases...",
-        options: [
-          { value: "has", label: "Has aliases", meta: true },
-          { value: "none", label: "(none)", meta: true },
-        ],
+        options: presenceOptions("Has aliases"),
       },
       {
         columnId: "last4",
@@ -837,60 +787,33 @@ export const { definition, readSchemas } = defineEntityModel({
         kind: "multiselect",
         placeholder: "Filter by external account id...",
       },
-      {
+      ...relatedFilterTriplet({
         columnId: "related:financialAccount.transactions",
         field: "financialTransactionSearch",
         urlKey: "related-financialTransaction",
-        kind: "text",
-        placeholder: "Search related transactions...",
-      },
-      {
-        columnId: "financialTransactionId",
-        kind: "idMulti",
-        placeholder: "Filter by related transactions id...",
-        brandRef: { entity: "financialTransaction" },
-      },
-      {
-        columnId: "financialTransactionPresenceFilter",
-        kind: "presence",
-        placeholder: "Filter related transactions presence...",
-      },
-      {
+        entity: "financialTransaction",
+        label: "related transactions",
+        idColumnId: "financialTransactionId",
+        presenceColumnId: "financialTransactionPresenceFilter",
+      }),
+      ...relatedFilterTriplet({
         columnId: "related:financialAccount.purchases",
         field: "purchaseSearch",
         urlKey: "related-purchase",
-        kind: "text",
-        placeholder: "Search related purchases...",
-      },
-      {
-        columnId: "purchaseId",
-        kind: "idMulti",
-        placeholder: "Filter by related purchases id...",
-        brandRef: { entity: "purchase" },
-      },
-      {
-        columnId: "purchasePresenceFilter",
-        kind: "presence",
-        placeholder: "Filter related purchases presence...",
-      },
-      {
+        entity: "purchase",
+        label: "related purchases",
+        idColumnId: "purchaseId",
+        presenceColumnId: "purchasePresenceFilter",
+      }),
+      ...relatedFilterTriplet({
         columnId: "related:financialAccount.vendors",
         field: "vendorSearch",
         urlKey: "related-vendor",
-        kind: "text",
-        placeholder: "Search related vendors...",
-      },
-      {
-        columnId: "vendorId",
-        kind: "idMulti",
-        placeholder: "Filter by related vendors id...",
-        brandRef: { entity: "vendor" },
-      },
-      {
-        columnId: "vendorPresenceFilter",
-        kind: "presence",
-        placeholder: "Filter related vendors presence...",
-      },
+        entity: "vendor",
+        label: "related vendors",
+        idColumnId: "vendorId",
+        presenceColumnId: "vendorPresenceFilter",
+      }),
     ],
   },
 

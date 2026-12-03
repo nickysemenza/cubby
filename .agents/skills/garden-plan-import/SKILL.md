@@ -87,12 +87,12 @@ Location (bed/planter/area) ──< Planting >── Plant (cultivar/species; ga
    Product already exists; never create one for a not-yet-bought line.
 6. Resolve cultivars in one batch with `entity.resolve`
    (`{ entity: "plant", plants: { name, gardenGuideKey?, ingredientName? }[] }`). `gardenGuideKey` must be
-   an existing key in `packages/schemas/src/garden-practice.ts`
+   an existing key in `packages/schemas/src/garden-guide.ts`
    (`gardenCropKeys`) — never invent one. Then set on each Plant what the
    plan states: `verdict` from its grow/maybe/skip lists (reason in
    `notes`), and `daysFromSowMin/Max` or `daysFromTransplantMin/Max` only
    from a packet or vendor listing the plan cites (URL in `notes`) — crop
-   estimates already live in `garden-practice.ts`.
+   estimates already live in `apps/web/src/lib/garden-practice.ts`.
 7. Create the planned Plantings: `status: "planned"`, `locationId`,
    `plantId`, `quantity` (text, as the plan states it — count or weight),
    `plannedWindow` (text, as the plan states timing), `taskId` pointing at

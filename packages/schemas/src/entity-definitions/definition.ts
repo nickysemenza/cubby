@@ -22,7 +22,6 @@ import {
 } from "../data-quality-facets";
 import { fieldPolicyValue } from "../field-policy-fields";
 import { photoCategoryKeys } from "../photo-categories";
-import { childTableMetadataSchema } from "./child-definition";
 import { listGroupMetricKeys } from "./list-group-metrics";
 import { createRelationships } from "./relationships";
 import {
@@ -364,6 +363,10 @@ const buildMetadataSchemas = () => {
 
   const nonEmptyString = (message = "must be a non-empty string") =>
     z.string({ error: message }).min(1, { error: message });
+  const bool = () => z.boolean({ error: "must be a boolean" });
+  const optText = () => nonEmptyString().nullable().optional();
+  const list = <T extends z.ZodType>(item: T) =>
+    z.array(item).optional().default([]);
 
   const entityFieldValidationMetadataSchema = z.strictObject({
     read: orNull(declaredZodSchema),
@@ -382,12 +385,10 @@ const buildMetadataSchemas = () => {
      */
     scope: z
       .array(
-        z
-          .object({
-            sourceField: nonEmptyString(),
-            targetField: nonEmptyString(),
-          })
-          .strict(),
+        z.strictObject({
+          sourceField: nonEmptyString(),
+          targetField: nonEmptyString(),
+        }),
       )
       .optional()
       .default([]),
@@ -429,26 +430,24 @@ const buildMetadataSchemas = () => {
       renderer: orNull(nonEmptyString()),
       options: orNull(
         z.array(
-          z
-            .object({
-              value: nonEmptyString(),
-              label: nonEmptyString(),
-              /** What choosing this option means, shown where it is displayed. */
-              description: nonEmptyString().optional(),
-              /** Named design token; compilation emits the client color. */
-              color: colorTokenSchema.optional(),
-              /** Contextual glyph, or the explicitly selected status tone's default. */
-              glyph: enumOptionIconSchema.optional(),
-              /** Explicit option role, otherwise the declared roster role. */
-              role: z.enum(enumRoles).optional(),
-              /** The expected value native rows leave unsaid; one per roster. */
-              quiet: z.literal(true).optional(),
-              /** A terminal value (a task's Done): the record's work is over, so a passed
-               * deadline no longer reads as overdue. */
-              closed: z.literal(true).optional(),
-              ...enumOptionStateFields,
-            })
-            .strict(),
+          z.strictObject({
+            value: nonEmptyString(),
+            label: nonEmptyString(),
+            /** What choosing this option means, shown where it is displayed. */
+            description: nonEmptyString().optional(),
+            /** Named design token; compilation emits the client color. */
+            color: colorTokenSchema.optional(),
+            /** Contextual glyph, or the explicitly selected status tone's default. */
+            glyph: enumOptionIconSchema.optional(),
+            /** Explicit option role, otherwise the declared roster role. */
+            role: z.enum(enumRoles).optional(),
+            /** The expected value native rows leave unsaid; one per roster. */
+            quiet: z.literal(true).optional(),
+            /** A terminal value (a task's Done): the record's work is over, so a passed
+             * deadline no longer reads as overdue. */
+            closed: z.literal(true).optional(),
+            ...enumOptionStateFields,
+          }),
         ),
       ),
       /** A short field the generic editor pairs with the next consecutive
@@ -465,11 +464,9 @@ const buildMetadataSchemas = () => {
       initial: orNull(
         z.union([
           z.literal("today"),
-          z
-            .object({
-              value: z.union([z.string(), z.number(), z.boolean(), z.null()]),
-            })
-            .strict(),
+          z.strictObject({
+            value: z.union([z.string(), z.number(), z.boolean(), z.null()]),
+          }),
         ]),
       ),
       /**
@@ -478,7 +475,7 @@ const buildMetadataSchemas = () => {
        * a value the schema merely allows (a brandName); `false` exempts a
        * value the schema requires but a more specific validator reports.
        */
-      required: orNull(z.boolean({ error: "must be a boolean" })),
+      required: orNull(bool()),
       /**
        * A field whose value the decision tier infers from the named
        * sibling fields (`basis`, model field keys of the same entity). The
@@ -493,58 +490,51 @@ const buildMetadataSchemas = () => {
        * for prune.
        */
       suggest: orNull(
-        z
-          .object({
-            basis: z.array(nonEmptyString()).min(1),
-            backedBy: z
-              .array(
-                z.union([
-                  z.object({ column: nonEmptyString() }).strict(),
-                  z
-                    .object({
-                      entity: nonEmptyString(),
-                      column: nonEmptyString(),
-                      via: nonEmptyString(),
-                    })
-                    .strict(),
-                ]),
-              )
-              .optional(),
-            rules: z.array(nonEmptyString()).optional(),
-            allowNone: z.boolean().optional().default(false),
-            mode: z.enum(["fill", "prune"]).optional().default("fill"),
-            /**
-             * Who decides once Cubby is confident. `auto`: Cubby saves it.
-             * `review`: it waits in the queue for a member. `offer`: it waits
-             * as the picker's guess and is never written automatically.
-             */
-            apply: z
-              .enum(["auto", "review", "offer"])
-              .optional()
-              .default("auto"),
-            /**
-             * Other records inherit this value, so Cubby fills it when empty
-             * but never replaces its own earlier value: one flip would move
-             * every inheriting record at once.
-             */
-            fillOnly: z.boolean().optional().default(false),
-            /**
-             * A stored value that records no decision, such as a required
-             * enum's placeholder default. Cubby treats it as empty when it
-             * decides whether the field is open to automatic fill.
-             */
-            undecided: nonEmptyString().optional(),
-            /**
-             * Saved-record spending review: the proposal carries an evidence
-             * fingerprint and applies through the fenced finance writer.
-             * `finance` reviews a Purchase/Expense category from its lines;
-             * `vendor` reviews a Vendor's defaults from its purchases.
-             */
-            financeReview: z
-              .strictObject({ context: z.enum(["finance", "vendor"]) })
-              .optional(),
-          })
-          .strict(),
+        z.strictObject({
+          basis: z.array(nonEmptyString()).min(1),
+          backedBy: z
+            .array(
+              z.union([
+                z.strictObject({ column: nonEmptyString() }),
+                z.strictObject({
+                  entity: nonEmptyString(),
+                  column: nonEmptyString(),
+                  via: nonEmptyString(),
+                }),
+              ]),
+            )
+            .optional(),
+          rules: z.array(nonEmptyString()).optional(),
+          allowNone: flag(false),
+          mode: z.enum(["fill", "prune"]).optional().default("fill"),
+          /**
+           * Who decides once Cubby is confident. `auto`: Cubby saves it.
+           * `review`: it waits in the queue for a member. `offer`: it waits
+           * as the picker's guess and is never written automatically.
+           */
+          apply: z.enum(["auto", "review", "offer"]).optional().default("auto"),
+          /**
+           * Other records inherit this value, so Cubby fills it when empty
+           * but never replaces its own earlier value: one flip would move
+           * every inheriting record at once.
+           */
+          fillOnly: flag(false),
+          /**
+           * A stored value that records no decision, such as a required
+           * enum's placeholder default. Cubby treats it as empty when it
+           * decides whether the field is open to automatic fill.
+           */
+          undecided: nonEmptyString().optional(),
+          /**
+           * Saved-record spending review: the proposal carries an evidence
+           * fingerprint and applies through the fenced finance writer.
+           * `finance` reviews a Purchase/Expense category from its lines;
+           * `vendor` reviews a Vendor's defaults from its purchases.
+           */
+          financeReview: z
+            .strictObject({ context: z.enum(["finance", "vendor"]) })
+            .optional(),
+        }),
       ),
     })
     .transform(
@@ -571,8 +561,8 @@ const buildMetadataSchemas = () => {
 
   const entityFieldDisplayMetadataSchema = z
     .strictObject({
-      list: z.boolean({ error: "must be a boolean" }).optional(),
-      detail: z.boolean({ error: "must be a boolean" }).optional(),
+      list: bool().optional(),
+      detail: bool().optional(),
       columnId: orNull(nonEmptyString()),
       standard: orNull(z.enum(["name", "image"])),
       /**
@@ -655,22 +645,18 @@ const buildMetadataSchemas = () => {
        * each platform keeps the executable component in its typed registry.
        */
       renderer: orNull(
-        z
-          .object({
-            list: nonEmptyString().nullable().optional().default(null),
-            detail: nonEmptyString().nullable().optional().default(null),
-          })
-          .strict(),
+        z.strictObject({
+          list: optText().default(null),
+          detail: optText().default(null),
+        }),
       ),
       /** Mobile card placement for the list column. */
       mobile: orNull(
-        z
-          .object({
-            slot: nonEmptyString(),
-            priority: z.number().int().nonnegative(),
-            interactive: z.boolean({ error: "must be a boolean" }).optional(),
-          })
-          .strict(),
+        z.strictObject({
+          slot: nonEmptyString(),
+          priority: z.number().int().nonnegative(),
+          interactive: bool().optional(),
+        }),
       ),
       /**
        * Hidden by default in the generated column's initial visibility, but
@@ -692,7 +678,7 @@ const buildMetadataSchemas = () => {
       /** Optional thematic column band; identical labels form one movable group. */
       columnGroup: orNull(nonEmptyString()),
       /** Supplement the numeric value with a shared loaded-row magnitude scale. */
-      columnBar: z.boolean().optional().default(false),
+      columnBar: flag(false),
       /**
        * Roster (label, tone) for the enum-like value this field renders when
        * it has no select control of its own: a derived status, or the
@@ -701,22 +687,20 @@ const buildMetadataSchemas = () => {
        */
       valueOptions: orNull(
         z.array(
-          z
-            .object({
-              value: nonEmptyString(),
-              label: nonEmptyString(),
-              color: colorTokenSchema.optional(),
-              glyph: enumOptionIconSchema.optional(),
-              /** Explicit option role, otherwise the declared roster role. */
-              role: z.enum(enumRoles).optional(),
-              /** The expected value native rows leave unsaid; one per roster. */
-              quiet: z.literal(true).optional(),
-              /** A terminal value (a task's Done): the record's work is over, so a passed
-               * deadline no longer reads as overdue. */
-              closed: z.literal(true).optional(),
-              ...enumOptionStateFields,
-            })
-            .strict(),
+          z.strictObject({
+            value: nonEmptyString(),
+            label: nonEmptyString(),
+            color: colorTokenSchema.optional(),
+            glyph: enumOptionIconSchema.optional(),
+            /** Explicit option role, otherwise the declared roster role. */
+            role: z.enum(enumRoles).optional(),
+            /** The expected value native rows leave unsaid; one per roster. */
+            quiet: z.literal(true).optional(),
+            /** A terminal value (a task's Done): the record's work is over, so a passed
+             * deadline no longer reads as overdue. */
+            closed: z.literal(true).optional(),
+            ...enumOptionStateFields,
+          }),
         ),
       ),
       /**
@@ -759,7 +743,7 @@ const buildMetadataSchemas = () => {
       key: nonEmptyString(),
       kind: z.enum(entityFieldKinds),
       /** Raw record membership; storage-only and write-only fields explicitly opt out. */
-      output: z.boolean().optional().default(true),
+      output: flag(true),
       /** Writable fields audit by default; retained source facts can opt in explicitly. */
       audit: z.boolean().optional(),
       /** One public value backed by existing calendar-date columns. */
@@ -775,7 +759,7 @@ const buildMetadataSchemas = () => {
       nullable: flag(false),
       label: nonEmptyString().optional(),
       description: orNull(nonEmptyString()),
-      readKey: nonEmptyString().nullable().optional(),
+      readKey: optText(),
       /** Existing DerivedValue key supplying this public field snapshot. */
       storedKey: nonEmptyString().optional(),
       /** Typed object or scalar member of the stored snapshot supplying this field. */
@@ -981,14 +965,14 @@ const buildMetadataSchemas = () => {
     z
       .strictObject({
         key: nonEmptyString(),
-        nullableOverride: z.boolean({ error: "must be a boolean" }).optional(),
+        nullableOverride: bool().optional(),
         defaultOverride: z.enum(entityStorageDefaultKinds).optional(),
         defaultValue: z
           .union([z.string(), z.number(), z.boolean(), z.null()])
           .optional(),
-        reference: nonEmptyString().nullable().optional(),
+        reference: optText(),
         referenceOptions: z
-          .object({
+          .strictObject({
             column: nonEmptyString(),
             onDelete: z
               .enum([
@@ -1009,7 +993,6 @@ const buildMetadataSchemas = () => {
               ])
               .optional(),
           })
-          .strict()
           .optional(),
         defaultSql: nonEmptyString().optional(),
         /** The stored value type; array wraps the referenced item type once. */
@@ -1017,10 +1000,9 @@ const buildMetadataSchemas = () => {
           .extend({ array: z.literal(true).optional() })
           .optional(),
         enum: z
-          .object({ values: z.array(nonEmptyString()).min(1) })
-          .strict()
+          .strictObject({ values: z.array(nonEmptyString()).min(1) })
           .optional(),
-        specialized: nonEmptyString().nullable().optional(),
+        specialized: optText(),
       })
       .transform(
         ({
@@ -1078,7 +1060,7 @@ const buildMetadataSchemas = () => {
     fields: z.record(nonEmptyString(), z.array(nonEmptyString()).min(1)),
     create: z.array(nonEmptyString()),
     update: z.array(nonEmptyString()).min(1),
-    editorFields: z.array(nonEmptyString()).optional().default([]),
+    editorFields: list(nonEmptyString()),
     /**
      * Fields an intent's editor refuses to leave blank although the
      * canonical contract allows it (`schedule` needs its `dueDate`).
@@ -1146,8 +1128,7 @@ const buildMetadataSchemas = () => {
           /** Only rows holding these column values continue the path. */
           where: z.record(nonEmptyString(), nonEmptyString()).optional(),
           recursive: z
-            .object({ maxDepth: z.number().int().positive() })
-            .strict()
+            .strictObject({ maxDepth: z.number().int().positive() })
             .optional(),
         })
         .refine(
@@ -1174,28 +1155,24 @@ const buildMetadataSchemas = () => {
       targetWhere: derivedTargetWhereSchema.optional(),
       capture: z.literal(false).optional(),
       selection: z
-        .object({
+        .strictObject({
           key: nonEmptyString(),
           path: derivedPathSchema.optional(),
-          retained: z
-            .object({
-              array: z.array(nonEmptyString()).min(1),
-              key: nonEmptyString(),
-            })
-            .strict(),
+          retained: z.strictObject({
+            array: z.array(nonEmptyString()).min(1),
+            key: nonEmptyString(),
+          }),
         })
-        .strict()
         .optional(),
       /**
        * The matched column is JSON: read `key` from the object, or from each
        * element at `array` (a mail-import Run's `input.sources`).
        */
       json: z
-        .object({
+        .strictObject({
           array: z.array(nonEmptyString()).min(1).optional(),
           key: nonEmptyString(),
         })
-        .strict()
         .optional(),
     })
     .refine(
@@ -1211,7 +1188,7 @@ const buildMetadataSchemas = () => {
     compute: nonEmptyString(),
     reconciler: nonEmptyString().optional(),
     snapshotSource: z
-      .object({
+      .strictObject({
         table: nonEmptyString(),
         value: z.union([
           nonEmptyString(),
@@ -1223,7 +1200,6 @@ const buildMetadataSchemas = () => {
         storage: z.enum(["json", "number", "text"]).optional(),
         view: z.boolean().optional(),
       })
-      .strict()
       .optional(),
     rebuildPhase: z
       .enum(["facts", "quality", "search", "diagnostics"])
@@ -1233,45 +1209,33 @@ const buildMetadataSchemas = () => {
     dependsOn: z
       .array(
         z.union([
-          z
-            .object({
-              entity: nonEmptyString(),
-              key: derivedKey,
-              targetWhere: derivedTargetWhereSchema,
-            })
-            .strict(),
-          z
-            .object({
-              entity: nonEmptyString(),
-              key: derivedKey,
-              match: derivedMatchSchema,
-            })
-            .strict(),
+          z.strictObject({
+            entity: nonEmptyString(),
+            key: derivedKey,
+            targetWhere: derivedTargetWhereSchema,
+          }),
+          z.strictObject({
+            entity: nonEmptyString(),
+            key: derivedKey,
+            match: derivedMatchSchema,
+          }),
           /** From the changed record's id along a join path to the records to mark. */
-          z
-            .object({
-              entity: nonEmptyString(),
-              key: derivedKey,
-              path: derivedPathSchema,
-            })
-            .strict(),
+          z.strictObject({
+            entity: nonEmptyString(),
+            key: derivedKey,
+            path: derivedPathSchema,
+          }),
           /** Through a link table: `source` holds the changed record, `dependent` the record to mark. */
-          z
-            .object({
-              entity: nonEmptyString(),
-              key: derivedKey,
-              through: z
-                .object({
-                  table: nonEmptyString(),
-                  source: nonEmptyString(),
-                  dependent: nonEmptyString(),
-                  where: z
-                    .record(nonEmptyString(), nonEmptyString())
-                    .optional(),
-                })
-                .strict(),
-            })
-            .strict(),
+          z.strictObject({
+            entity: nonEmptyString(),
+            key: derivedKey,
+            through: z.strictObject({
+              table: nonEmptyString(),
+              source: nonEmptyString(),
+              dependent: nonEmptyString(),
+              where: z.record(nonEmptyString(), nonEmptyString()).optional(),
+            }),
+          }),
         ]),
       )
       .optional()
@@ -1316,11 +1280,10 @@ const buildMetadataSchemas = () => {
       stored: derivedStoreSchema.optional(),
       /** A scalar projection of one atomically published typed result. */
       fromResult: z
-        .object({
+        .strictObject({
           key: derivedKey,
           path: z.array(nonEmptyString()).min(1),
         })
-        .strict()
         .optional(),
       /** A contextual SQL value whose membership needs this published result. */
       requiresResult: derivedKey.optional(),
@@ -1371,12 +1334,10 @@ const buildMetadataSchemas = () => {
       label: nonEmptyString(),
       path: z
         .array(
-          z
-            .object({
-              edge: nonEmptyString(),
-              direction: z.enum(["incoming", "outgoing"]),
-            })
-            .strict(),
+          z.strictObject({
+            edge: nonEmptyString(),
+            direction: z.enum(["incoming", "outgoing"]),
+          }),
         )
         .min(1),
       where: z.record(nonEmptyString(), nonEmptyString()).optional(),
@@ -1389,12 +1350,10 @@ const buildMetadataSchemas = () => {
         derivedKey,
         z.union([
           z.enum(["text", "number", "date", "boolean"]),
-          z
-            .object({
-              reference: nonEmptyString(),
-              connection: z.boolean().optional(),
-            })
-            .strict(),
+          z.strictObject({
+            reference: nonEmptyString(),
+            connection: z.boolean().optional(),
+          }),
         ]),
       ),
     }),
@@ -1406,8 +1365,7 @@ const buildMetadataSchemas = () => {
       storage: z.array(entityStorageMetadataSchema),
       /** Evidence-backed research may fill these ordinary editable fields. */
       research: z
-        .object({ fillFields: z.array(nonEmptyString()).min(1) })
-        .strict()
+        .strictObject({ fillFields: z.array(nonEmptyString()).min(1) })
         .optional(),
       sort: entityFieldModelSortMetadataSchema.optional(),
       derived: z
@@ -1426,12 +1384,11 @@ const buildMetadataSchemas = () => {
             resultSchema: declaredZodSchema.optional(),
             /** A sink publication already stored on the entity's own row. */
             recordSource: z
-              .object({
+              .strictObject({
                 value: nonEmptyString(),
                 computedAt: nonEmptyString(),
                 freshAt: nonEmptyString().optional(),
               })
-              .strict()
               .optional(),
             publishes: z
               .enum(["derivedValue", "ownTable"])
@@ -1447,7 +1404,7 @@ const buildMetadataSchemas = () => {
         .default({}),
       hierarchy: entityHierarchyMetadataSchema.optional(),
       /** Explicit menu order and opt-in text choices; bounded scalar and reference choices are inferred. */
-      grouping: z.array(nonEmptyString()).optional().default([]),
+      grouping: list(nonEmptyString()),
       intents: entityFieldModelIntentsMetadataSchema.optional(),
     })
     .transform((model) => ({
@@ -1578,30 +1535,26 @@ const buildMetadataSchemas = () => {
       kind: z.literal("relation"),
       ...sectionBase,
       /** Scalar context displayed above this relation table. */
-      contextFields: z.array(fieldKey).optional().default([]),
+      contextFields: list(fieldKey),
       relation: nonEmptyString("must name a declared relation"),
       /** Web section-header label for the existing scoped create action. */
       createLabel: nonEmptyString().optional(),
-      filter: z.object({ descriptor: nonEmptyString() }).strict(),
+      filter: z.strictObject({ descriptor: nonEmptyString() }),
       columns: orNull(z.array(nonEmptyString()).min(1)),
       /** Explicit create-field prefill for relation sections whose target
        * reference is not named by the target filter descriptor (including
        * multiple-reference fields such as `plantingIds`). */
       prefill: orNull(
-        z
-          .object({
-            field: fieldKey,
-            intent: nonEmptyString().optional(),
-          })
-          .strict(),
+        z.strictObject({
+          field: fieldKey,
+          intent: nonEmptyString().optional(),
+        }),
       ),
       sort: orNull(
-        z
-          .object({
-            field: nonEmptyString(),
-            direction: sortDirection,
-          })
-          .strict(),
+        z.strictObject({
+          field: nonEmptyString(),
+          direction: sortDirection,
+        }),
       ),
       limit: orNull(z.number().int().positive()),
       /**
@@ -1676,7 +1629,7 @@ const buildMetadataSchemas = () => {
       id: sectionId,
       label: nonEmptyString(),
       /** Route-only search keys the slot view reads (`urlStringParam`). */
-      searchKeys: z.array(nonEmptyString()).optional().default([]),
+      searchKeys: list(nonEmptyString()),
     }),
   ]);
 
@@ -1702,13 +1655,11 @@ const buildMetadataSchemas = () => {
      * links. Web navigation ignores it.
      */
     nativeBrowse: flag(true),
-    emptyState: z
-      .object({
-        title: nonEmptyString(),
-        description: nonEmptyString(),
-        actionLabel: nonEmptyString().optional(),
-      })
-      .strict(),
+    emptyState: z.strictObject({
+      title: nonEmptyString(),
+      description: nonEmptyString(),
+      actionLabel: nonEmptyString().optional(),
+    }),
     recordEmojiField: orNull(fieldKey),
     /**
      * A readable text field whose value this record's title usually repeats
@@ -1747,18 +1698,16 @@ const buildMetadataSchemas = () => {
     ),
     /** The roster field naming what kind of record this is: a title tag, and its option `explanation`. */
     kind: orNull(z.strictObject({ field: fieldKey })),
-    icons: z
-      .object({
-        /** A `@phosphor-icons/react` export name; the browser registry resolves it. */
-        phosphor: nonEmptyString(),
-        /** An SF Symbol name for the native app. */
-        sfSymbol: nonEmptyString(),
-        /** Text fallback where an SF Symbol can't render: CLI output, notifications, share text. */
-        emoji: nonEmptyString(),
-      })
-      .strict(),
+    icons: z.strictObject({
+      /** A `@phosphor-icons/react` export name; the browser registry resolves it. */
+      phosphor: nonEmptyString(),
+      /** An SF Symbol name for the native app. */
+      sfSymbol: nonEmptyString(),
+      /** Text fallback where an SF Symbol can't render: CLI output, notifications, share text. */
+      emoji: nonEmptyString(),
+    }),
     detail: z
-      .object({
+      .strictObject({
         summary: detailSummarySchema.optional().default([]),
         /**
          * `journal`: the first (relation) section renders before the
@@ -1770,7 +1719,7 @@ const buildMetadataSchemas = () => {
           .optional()
           .default("standard"),
         hero: z
-          .object({
+          .strictObject({
             /** An enum or boolean field rendered as the title chip. */
             chip: orNull(fieldKey),
             /**
@@ -1785,14 +1734,11 @@ const buildMetadataSchemas = () => {
              * field's label.
              */
             when: orNull(
-              z
-                .object({ field: fieldKey, label: z.string().optional() })
-                .strict(),
+              z.strictObject({ field: fieldKey, label: z.string().optional() }),
             ),
             /** Workflow verbs after the derived `edit` (present with an update contract). */
-            extraActions: z.array(actionKey).optional().default([]),
+            extraActions: list(actionKey),
           })
-          .strict()
           .prefault({})
           .transform(({ chip, breadcrumb, when, extraActions }) => ({
             chip,
@@ -1809,18 +1755,16 @@ const buildMetadataSchemas = () => {
          * Updatable fields offered as tonal action-bar tiles after the quick
          * actions (four tiles in all); each opens the field's inline editor.
          */
-        quickFields: z.array(fieldKey).optional().default([]),
+        quickFields: list(fieldKey),
         /** Native phone hero image: a tile beside the title, or a full-width banner. */
         heroMedia: z.enum(["tile", "banner"]).optional().default("tile"),
         /** Only these relations contribute dated records to merged activity. */
         activityRelations: z
           .array(
-            z
-              .object({
-                relation: nonEmptyString(),
-                dateField: fieldKey,
-              })
-              .strict(),
+            z.strictObject({
+              relation: nonEmptyString(),
+              dateField: fieldKey,
+            }),
           )
           .optional()
           .default([]),
@@ -1853,19 +1797,16 @@ const buildMetadataSchemas = () => {
         relationFilterOverrides: z
           .record(
             nonEmptyString(),
-            z
-              .object({
-                descriptor: nonEmptyString(),
-                prefill: z
-                  .object({
-                    field: nonEmptyString(),
-                    intent: nonEmptyString().optional(),
-                  })
-                  .strict()
-                  .nullable()
-                  .optional(),
-              })
-              .strict(),
+            z.strictObject({
+              descriptor: nonEmptyString(),
+              prefill: z
+                .strictObject({
+                  field: nonEmptyString(),
+                  intent: nonEmptyString().optional(),
+                })
+                .nullable()
+                .optional(),
+            }),
           )
           .optional()
           .default({}),
@@ -1880,7 +1821,6 @@ const buildMetadataSchemas = () => {
           .optional()
           .default({}),
       })
-      .strict()
       .transform(
         ({
           sections,
@@ -1913,7 +1853,7 @@ const buildMetadataSchemas = () => {
         }),
       ),
     list: z
-      .object({
+      .strictObject({
         /** The first view is the default; `table` when omitted. */
         views: z.array(listViewSchema).min(1).optional().default(["table"]),
         /** URL-compatible aliases for retired view ids, mapped before rendering. */
@@ -1932,7 +1872,7 @@ const buildMetadataSchemas = () => {
               /** The contributor grain, used in coverage and average guidance. */
               unit: nonEmptyString(),
               /** Visible in the compact totals; all metrics remain in details. */
-              summary: z.boolean().optional().default(true),
+              summary: flag(true),
               rows: derivedKey,
               identity: derivedKey,
               value: derivedKey,
@@ -1950,7 +1890,7 @@ const buildMetadataSchemas = () => {
         totals: z
           .array(
             z
-              .object({
+              .strictObject({
                 id: nonEmptyString(),
                 label: nonEmptyString(),
                 keys: z.union([
@@ -1963,11 +1903,10 @@ const buildMetadataSchemas = () => {
                  * Needs a canonical additive SQL value (Expense-derived for
                  * money).
                  */
-                group: z.boolean().optional().default(false),
+                group: flag(false),
                 /** Cached contributors required before this total is complete. */
                 requiresResults: z.array(derivedKey).min(1).optional(),
               })
-              .strict()
               .refine(
                 (total) =>
                   (total.format === "currencyRange") ===
@@ -1985,7 +1924,7 @@ const buildMetadataSchemas = () => {
          * draw only the name and two-line rows (Display › Rows) draw the
          * subtitle fields under it.
          */
-        titleSubtitle: z.boolean().optional().default(false),
+        titleSubtitle: flag(false),
         /**
          * The filter a fresh list opens with, as column filters (`id` is a
          * field key, the value what its filter control would hold). Applies
@@ -1996,12 +1935,10 @@ const buildMetadataSchemas = () => {
          */
         initialFilter: z
           .array(
-            z
-              .object({
-                id: fieldKey,
-                value: z.union([z.string(), z.array(z.string()).min(1)]),
-              })
-              .strict(),
+            z.strictObject({
+              id: fieldKey,
+              value: z.union([z.string(), z.array(z.string()).min(1)]),
+            }),
           )
           .optional()
           .default([]),
@@ -2016,92 +1953,73 @@ const buildMetadataSchemas = () => {
          */
         savedViews: z
           .array(
-            z
-              .object({
-                id: nonEmptyString(),
-                label: nonEmptyString(),
-                description: nonEmptyString(),
-                filters: z
-                  .array(
-                    z
-                      .object({
-                        id: nonEmptyString(),
-                        value: z.union([
-                          z.string(),
-                          z.array(z.string()).min(1),
-                        ]),
-                      })
-                      .strict(),
-                  )
-                  .min(1),
-                /** A guided pass the view leads into. */
-                flow: orNull(
-                  z
-                    .object({
-                      kind: z.literal("shelf-triage"),
-                      label: nonEmptyString(),
-                    })
-                    .strict(),
+            z.strictObject({
+              id: nonEmptyString(),
+              label: nonEmptyString(),
+              description: nonEmptyString(),
+              filters: z
+                .array(
+                  z.strictObject({
+                    id: nonEmptyString(),
+                    value: z.union([z.string(), z.array(z.string()).min(1)]),
+                  }),
+                )
+                .min(1),
+              /** A guided pass the view leads into. */
+              flow: orNull(
+                z.strictObject({
+                  kind: z.literal("shelf-triage"),
+                  label: nonEmptyString(),
+                }),
+              ),
+              sort: orNull(
+                z.array(
+                  z.strictObject({
+                    id: nonEmptyString(),
+                    desc: bool(),
+                  }),
                 ),
-                sort: orNull(
-                  z.array(
-                    z
-                      .object({
-                        id: nonEmptyString(),
-                        desc: z.boolean({ error: "must be a boolean" }),
-                      })
-                      .strict(),
-                  ),
-                ),
-                /** The list view (`table`, `shelf`, ...) the view opens in. */
-                view: orNull(nonEmptyString()),
-                /** The `model.grouping` field the view opens grouped by. */
-                groupBy: listGroupByDimensionsSchema.optional().default([]),
-                /** The Pivot cell share (`?share=`) the view opens with. */
-                share: orNull(z.enum(pivotShares)),
-                /**
-                 * A shortcut on another surface. `home` lists the view in
-                 * the home "Your views" row on web and Apple, by `order`.
-                 */
-                pin: orNull(
-                  z
-                    .object({
-                      surface: z.literal("home"),
-                      order: z.number().int().nonnegative(),
-                    })
-                    .strict(),
-                ),
-                /** Columns the view reveals (or hides) when applied. */
-                layout: orNull(
-                  z
-                    .object({
-                      columnVisibility: z.record(
-                        nonEmptyString(),
-                        z.boolean({ error: "must be a boolean" }),
-                      ),
-                    })
-                    .strict(),
-                ),
-                problem: orNull(
-                  z
-                    .object({
-                      key: nonEmptyString(),
-                      title: nonEmptyString(),
-                      description: nonEmptyString(),
-                      emptyMessage: nonEmptyString(),
-                    })
-                    .strict(),
-                ),
-              })
-              .strict(),
+              ),
+              /** The list view (`table`, `shelf`, ...) the view opens in. */
+              view: orNull(nonEmptyString()),
+              /** The `model.grouping` field the view opens grouped by. */
+              groupBy: listGroupByDimensionsSchema.optional().default([]),
+              /** The Pivot cell share (`?share=`) the view opens with. */
+              share: orNull(z.enum(pivotShares)),
+              /**
+               * A shortcut on another surface. `home` lists the view in
+               * the home "Your views" row on web and Apple, by `order`.
+               */
+              pin: orNull(
+                z.strictObject({
+                  surface: z.literal("home"),
+                  order: z.number().int().nonnegative(),
+                }),
+              ),
+              /** Columns the view reveals (or hides) when applied. */
+              layout: orNull(
+                z.strictObject({
+                  columnVisibility: z.record(nonEmptyString(), bool()),
+                }),
+              ),
+              problem: orNull(
+                z.strictObject({
+                  key: nonEmptyString(),
+                  title: nonEmptyString(),
+                  description: nonEmptyString(),
+                  emptyMessage: nonEmptyString(),
+                }),
+              ),
+            }),
           )
           .optional()
           .default([]),
         /** A declared filter column promoted to search, or a custom transport parameter (for example USDA nameFilter). */
         primarySearch: orNull(
-          z
-            .object({ key: nonEmptyString(), placeholder: nonEmptyString() })
-            .strict(),
+          z.strictObject({
+            key: nonEmptyString(),
+            placeholder: nonEmptyString(),
+          }),
         ),
         /**
          * Stored fields pinned to NULL on every list and count read: the
@@ -2109,7 +2027,7 @@ const buildMetadataSchemas = () => {
          * never a recipe's own). It shows no chip, and a request cannot
          * lift it.
          */
-        scope: z.array(fieldKey).optional().default([]),
+        scope: list(fieldKey),
         /**
          * Related scopes: a request key whose value is the `filters`
          * entity's own list filter record, matched through `via` (a path or
@@ -2121,9 +2039,10 @@ const buildMetadataSchemas = () => {
         scopes: z
           .record(
             nonEmptyString(),
-            z
-              .object({ via: nonEmptyString(), filters: nonEmptyString() })
-              .strict(),
+            z.strictObject({
+              via: nonEmptyString(),
+              filters: nonEmptyString(),
+            }),
           )
           .optional()
           .default({}),
@@ -2136,34 +2055,29 @@ const buildMetadataSchemas = () => {
          * opening state is `defaultNested`.
          */
         tree: orNull(
-          z
-            .object({
-              toggle: z.boolean().optional().default(false),
-              defaultNested: z.boolean().optional().default(true),
-              /**
-               * Folds sibling rows into one batch row per `by` value when a
-               * request asks for `nesting.batches`. A row joins only while
-               * every `when` filter matches, it is not member-started, and
-               * its phase is not `needs`; a value needs two such rows.
-               */
-              batch: orNull(
-                z.strictObject({
-                  by: fieldKey,
-                  when: z
-                    .array(
-                      z.strictObject({
-                        id: fieldKey,
-                        value: z.union([
-                          z.string(),
-                          z.array(z.string()).min(1),
-                        ]),
-                      }),
-                    )
-                    .min(1),
-                }),
-              ),
-            })
-            .strict(),
+          z.strictObject({
+            toggle: flag(false),
+            defaultNested: flag(true),
+            /**
+             * Folds sibling rows into one batch row per `by` value when a
+             * request asks for `nesting.batches`. A row joins only while
+             * every `when` filter matches, it is not member-started, and
+             * its phase is not `needs`; a value needs two such rows.
+             */
+            batch: orNull(
+              z.strictObject({
+                by: fieldKey,
+                when: z
+                  .array(
+                    z.strictObject({
+                      id: fieldKey,
+                      value: z.union([z.string(), z.array(z.string()).min(1)]),
+                    }),
+                  )
+                  .min(1),
+              }),
+            ),
+          }),
         ),
         /**
          * Bumped when a list's default layout changes enough that saved
@@ -2174,7 +2088,7 @@ const buildMetadataSchemas = () => {
          * Workflow verbs from `action-verbs.ts`, ahead of the verbs derived
          * from eligible updates (`bulkEdit`) and capabilities (kernel `merge`, kernel `delete`).
          */
-        extraActions: z.array(actionKey).optional().default([]),
+        extraActions: list(actionKey),
         /**
          * One or two `extraActions` verbs a row offers first: the leading
          * swipe and the first row-menu items.
@@ -2216,44 +2130,38 @@ const buildMetadataSchemas = () => {
           .default(null),
         links: z
           .array(
-            z
-              .object({
-                label: nonEmptyString(),
-                path: nonEmptyString(),
-                search: z.record(z.string(), z.string()).optional(),
-              })
-              .strict(),
+            z.strictObject({
+              label: nonEmptyString(),
+              path: nonEmptyString(),
+              search: z.record(z.string(), z.string()).optional(),
+            }),
           )
           .optional()
           .default([]),
         timeline: orNull(
-          z
-            .object({
-              /** Date fields the default timeline emits `field:<key>` events for. */
-              fields: z.array(fieldKey).optional().default([]),
-              lifecycle: z
-                .object({
-                  /**
-                   * An ordered fallback: the first key with a non-null value
-                   * on a record starts its interval (e.g. a nursery-bought
-                   * planting starts at `transplantedOn`, not `sowedOn`).
-                   */
-                  start: z.union([
-                    fieldKey.transform((key) => [key]),
-                    z.array(fieldKey).min(1),
-                  ]),
-                  milestones: z.array(fieldKey).optional().default([]),
-                  end: fieldKey.nullable().optional().default(null),
-                })
-                .strict()
-                .nullable()
-                .optional()
-                .default(null),
-            })
-            .strict(),
+          z.strictObject({
+            /** Date fields the default timeline emits `field:<key>` events for. */
+            fields: list(fieldKey),
+            lifecycle: z
+              .strictObject({
+                /**
+                 * An ordered fallback: the first key with a non-null value
+                 * on a record starts its interval (e.g. a nursery-bought
+                 * planting starts at `transplantedOn`, not `sowedOn`).
+                 */
+                start: z.union([
+                  fieldKey.transform((key) => [key]),
+                  z.array(fieldKey).min(1),
+                ]),
+                milestones: list(fieldKey),
+                end: fieldKey.nullable().optional().default(null),
+              })
+              .nullable()
+              .optional()
+              .default(null),
+          }),
         ),
       })
-      .strict()
       .prefault({})
       .transform(
         ({
@@ -2305,7 +2213,7 @@ const buildMetadataSchemas = () => {
         }),
       ),
     edit: z
-      .object({
+      .strictObject({
         /**
          * Titled editor sections, in order. Every controlled field no
          * section names joins the untitled `main` section, which leads
@@ -2314,15 +2222,14 @@ const buildMetadataSchemas = () => {
         sections: z
           .array(
             z
-              .object({
+              .strictObject({
                 id: sectionId,
                 title: nonEmptyString().optional(),
                 fields: z.array(fieldKey).min(1).optional(),
                 /** Render the section's body behind a disclosure that
                  * starts closed (a rarely-used section, e.g. Nutrition). */
-                collapsed: z.boolean().optional().default(false),
+                collapsed: flag(false),
               })
-              .strict()
               .superRefine((section, context) => {
                 const named =
                   section.title !== undefined || section.fields !== undefined;
@@ -2359,18 +2266,15 @@ const buildMetadataSchemas = () => {
          */
         hiddenWhen: z
           .array(
-            z
-              .object({
-                field: fieldKey,
-                present: z.boolean({ error: "must be a boolean" }),
-                fields: z.array(fieldKey).min(1),
-              })
-              .strict(),
+            z.strictObject({
+              field: fieldKey,
+              present: bool(),
+              fields: z.array(fieldKey).min(1),
+            }),
           )
           .optional()
           .default([]),
       })
-      .strict()
       .prefault({})
       .transform(({ sections, hiddenWhen }) => ({
         sections,
@@ -2380,7 +2284,7 @@ const buildMetadataSchemas = () => {
 
   const entityDeleteMetadataSchema = z.strictObject({
     mode: z.enum(["soft", "hard"]),
-    bulk: z.boolean({ error: "must be a boolean" }),
+    bulk: bool(),
   });
 
   /**
@@ -2392,9 +2296,9 @@ const buildMetadataSchemas = () => {
    */
   const entityResolveMetadataSchema = z.strictObject({
     match: z.array(nonEmptyString()).min(1),
-    createMissing: z.boolean({ error: "must be a boolean" }),
+    createMissing: bool(),
     candidates: z.number().int().positive().optional(),
-    scope: z.array(nonEmptyString()).optional().default([]),
+    scope: list(nonEmptyString()),
   });
 
   /**
@@ -2446,14 +2350,12 @@ const buildMetadataSchemas = () => {
     z.strictObject({
       field: nonEmptyString(),
       from: z.literal("relation-items"),
-      item: z
-        .object({
-          field: nonEmptyString(),
-          from: z.enum(["source-id", "source-field", "constant"]),
-          sourceField: nonEmptyString().optional(),
-          value: imageIngressBindingValueSchema.optional(),
-        })
-        .strict(),
+      item: z.strictObject({
+        field: nonEmptyString(),
+        from: z.enum(["source-id", "source-field", "constant"]),
+        sourceField: nonEmptyString().optional(),
+        value: imageIngressBindingValueSchema.optional(),
+      }),
     }),
   ]);
   /** `createSelf` has no source record, so its bindings may only draw from the photo itself. */
@@ -2476,16 +2378,12 @@ const buildMetadataSchemas = () => {
    * of it (`validateImageIngress` in `apps/web/generator/entities/compile.ts`).
    */
   const imageIngressConditionalChoiceMetadataSchema = z.strictObject({
-    primary: z
-      .object({
-        when: z
-          .object({
-            field: nonEmptyString(),
-            oneOf: z.array(nonEmptyString()).min(1),
-          })
-          .strict(),
-      })
-      .strict(),
+    primary: z.strictObject({
+      when: z.strictObject({
+        field: nonEmptyString(),
+        oneOf: z.array(nonEmptyString()).min(1),
+      }),
+    }),
     otherwise: z.enum(["alternate", "prompt"]),
   });
   const imageIngressChoiceMetadataSchema = z.union([
@@ -2519,7 +2417,7 @@ const buildMetadataSchemas = () => {
        * to use the entity's declared storage (the common case — target === source here). */
       storage: imageStorageMetadataSchema.optional(),
       bindings: z.array(imageIngressSelfBindingMetadataSchema).default([]),
-      enabled: z.boolean({ error: "must be a boolean" }),
+      enabled: bool(),
       /** Required exactly when `enabled` is false (`validateImageIngress` enforces this). */
       disabledReason: nonEmptyString().optional(),
       choice: imageIngressChoiceMetadataSchema.default("alternate"),
@@ -2531,27 +2429,22 @@ const buildMetadataSchemas = () => {
     lifecycleFilters: z
       .array(
         z.union([
-          z
-            .object({
-              field: nonEmptyString(),
-              equals: z.union([z.string(), z.boolean()]),
-            })
-            .strict(),
-          z
-            .object({
-              field: nonEmptyString(),
-              oneOf: z.array(z.union([z.string(), z.boolean()])).min(1),
-            })
-            .strict(),
+          z.strictObject({
+            field: nonEmptyString(),
+            equals: z.union([z.string(), z.boolean()]),
+          }),
+          z.strictObject({
+            field: nonEmptyString(),
+            oneOf: z.array(z.union([z.string(), z.boolean()])).min(1),
+          }),
         ]),
       )
       .default([]),
     signals: z
-      .object({
+      .strictObject({
         ocrFields: z.array(nonEmptyString()).default([]),
         classifierLabels: z.array(nonEmptyString()).default([]),
       })
-      .strict()
       .default({ ocrFields: [], classifierLabels: [] }),
     /**
      * The photo category (`packages/schemas/src/photo-categories.ts`) this entity's
@@ -2570,12 +2463,10 @@ const buildMetadataSchemas = () => {
       .array(imageVisualEvidenceMetadataSchema)
       .optional()
       .default([]),
-    abstention: z
-      .object({
-        minimumScore: z.number().min(0).max(1),
-        minimumMargin: z.number().min(0).max(1),
-      })
-      .strict(),
+    abstention: z.strictObject({
+      minimumScore: z.number().min(0).max(1),
+      minimumMargin: z.number().min(0).max(1),
+    }),
   });
   const imagePolicyMetadataSchema = z
     .strictObject({
@@ -2659,8 +2550,8 @@ const buildMetadataSchemas = () => {
     /** One field or section owns the contribution; null keeps it in Quality. */
     placement: z
       .union([
-        z.object({ field: nonEmptyString() }).strict(),
-        z.object({ section: nonEmptyString() }).strict(),
+        z.strictObject({ field: nonEmptyString() }),
+        z.strictObject({ section: nonEmptyString() }),
       ])
       .nullable()
       .default(null),
@@ -2674,14 +2565,14 @@ const buildMetadataSchemas = () => {
   const entityDataQualityMetadataSchema = z.strictObject({
     checks: z.array(entityDataQualityCheckMetadataSchema).min(1),
     /** Disable when quality measures evidence completeness independently of imagery. */
-    displayImage: z.boolean().optional().default(true),
+    displayImage: flag(true),
     /**
      * True where the entity may record `DataException` rows: durable member
      * waivers that hold until cleared.
      */
     exceptions: flag(false),
     /** Scored entities whose gaps roll up into this one (`relatedGaps`). */
-    related: z.array(nonEmptyString()).optional().default([]),
+    related: list(nonEmptyString()),
     /**
      * Rows the stored quality evaluation reads beyond the record's own row,
      * its waivers and its attachments (ADR 0021): a change marks the
@@ -2726,8 +2617,7 @@ const buildMetadataSchemas = () => {
       classifier: nonEmptyString(),
       /** Omit target to classify fields on this same record. */
       target: z
-        .object({ entity: nonEmptyString(), reference: nonEmptyString() })
-        .strict()
+        .strictObject({ entity: nonEmptyString(), reference: nonEmptyString() })
         .optional(),
       /**
        * Same-record policies only: generate a CHECK so every write path
@@ -2778,7 +2668,7 @@ const buildMetadataSchemas = () => {
       /** Rows carry `deletedAt`; opt out with `false`. */
       softDelete: flag(true),
       delete: entityDeleteMetadataSchema.nullable(),
-      merge: z.boolean({ error: "must be a boolean" }),
+      merge: bool(),
       /**
        * `specialized`: web merges through its own flow (a reviewed preview, a
        * domain merge operation or an extra rule) rather than the generic kernel
@@ -2794,11 +2684,10 @@ const buildMetadataSchemas = () => {
        * capability; declare it only when a workflow owns one (cookbook).
        */
       operationOwners: z
-        .object({
+        .strictObject({
           delete: z.enum(["kernel", "workflow"]).nullable(),
           merge: z.enum(["kernel", "workflow"]).nullable(),
         })
-        .strict()
         .optional(),
       /**
        * MCP operations, only for an entity without a kernel repository (USDA).
@@ -2866,79 +2755,77 @@ const buildMetadataSchemas = () => {
     mcpDetail: sourceRefMetadataSchema.optional(),
     embedded: z
       .array(
-        z
-          .object({
-            path: z.array(nonEmptyString()).min(1),
-            entity: nonEmptyString(),
-            recursive: z.boolean().optional(),
-            projections: z
-              .array(
-                z.enum([
-                  "output",
-                  "list",
-                  "detail",
-                  "mcpOutput",
-                  "mcpList",
-                  "mcpDetail",
-                ]),
-              )
-              .min(1),
-          })
-          .strict(),
+        z.strictObject({
+          path: z.array(nonEmptyString()).min(1),
+          entity: nonEmptyString(),
+          recursive: z.boolean().optional(),
+          projections: z
+            .array(
+              z.enum([
+                "output",
+                "list",
+                "detail",
+                "mcpOutput",
+                "mcpList",
+                "mcpDetail",
+              ]),
+            )
+            .min(1),
+        }),
       )
       .optional(),
   });
 
   const entityFilterDescriptorMetadataSchema = z.strictObject({
     columnId: nonEmptyString(),
-    field: nonEmptyString().nullable().optional(),
-    urlKey: nonEmptyString().nullable().optional(),
+    field: optText(),
+    urlKey: optText(),
     /** A reference filter's independent descendant-mode parameter. */
     subtreeParam: nonEmptyString().optional(),
     kind: nonEmptyString(),
     placeholder: nonEmptyString(),
     options: z
       .array(
-        z
-          .object({
-            value: nonEmptyString(),
-            label: nonEmptyString(),
-            meta: z.boolean({ error: "must be a boolean" }).optional(),
-            color: nonEmptyString().optional(),
-            role: z.enum(enumRoles).optional(),
-            /** A state roster's stage word; filters carry it with the option. */
-            stage: kernelStage.optional(),
-            glyph: enumIconSchema.optional(),
-            /**
-             * The filter fields this preset sets on a `range` descriptor
-             * (`{ costMin: 500 }`); the generator turns the roster into the
-             * descriptor's expander. Dynamic presets (today-relative dates,
-             * open-ended counts) keep an `expandRef`.
-             */
-            expand: z
-              .record(
-                nonEmptyString(),
-                z.union([z.string(), z.number(), z.boolean()]),
-              )
-              .optional(),
-          })
-          .strict(),
+        z.strictObject({
+          value: nonEmptyString(),
+          label: nonEmptyString(),
+          meta: bool().optional(),
+          color: nonEmptyString().optional(),
+          role: z.enum(enumRoles).optional(),
+          /** A state roster's stage word; filters carry it with the option. */
+          stage: kernelStage.optional(),
+          glyph: enumIconSchema.optional(),
+          /**
+           * The filter fields this preset sets on a `range` descriptor
+           * (`{ costMin: 500 }`); the generator turns the roster into the
+           * descriptor's expander. Dynamic presets (today-relative dates,
+           * open-ended counts) keep an `expandRef`.
+           */
+          expand: z
+            .record(
+              nonEmptyString(),
+              z.union([z.string(), z.number(), z.boolean()]),
+            )
+            .optional(),
+        }),
       )
       .nullable()
       .optional(),
     optionsRef: sourceRefMetadataSchema.nullable().optional(),
-    optionsKey: nonEmptyString().nullable().optional(),
+    optionsKey: optText(),
     /** Restricts a record roster to targets witnessed by this declared relation. */
     optionSource: z
-      .object({ kind: z.literal("relation"), relationKey: nonEmptyString() })
-      .strict()
+      .strictObject({
+        kind: z.literal("relation"),
+        relationKey: nonEmptyString(),
+      })
       .optional(),
-    label: nonEmptyString().nullable().optional(),
-    schemaDescription: nonEmptyString().nullable().optional(),
-    deriveSchema: z.boolean({ error: "must be a boolean" }).optional(),
-    schemaFromRead: z.boolean({ error: "must be a boolean" }).optional(),
+    label: optText(),
+    schemaDescription: optText(),
+    deriveSchema: bool().optional(),
+    schemaFromRead: bool().optional(),
     brandRef: z
-      .object({
+      .strictObject({
         entity: nonEmptyString(),
         optionsKind: z
           .enum([
@@ -2948,7 +2835,6 @@ const buildMetadataSchemas = () => {
           ])
           .optional(),
       })
-      .strict()
       .nullable()
       .optional(),
     expandRef: sourceRefMetadataSchema.nullable().optional(),
@@ -2965,13 +2851,11 @@ const buildMetadataSchemas = () => {
      */
     stored: z
       .union([
-        z.boolean({ error: "must be a boolean" }),
-        z
-          .object({
-            columns: z.array(nonEmptyString()).min(1).optional(),
-            array: z.boolean({ error: "must be a boolean" }).optional(),
-          })
-          .strict(),
+        bool(),
+        z.strictObject({
+          columns: z.array(nonEmptyString()).min(1).optional(),
+          array: bool().optional(),
+        }),
       ])
       .optional(),
     /**
@@ -3014,17 +2898,15 @@ const buildMetadataSchemas = () => {
     terms: nonEmptyString().optional(),
     /** Range bounds; `kind` is inferred from the model field when omitted. */
     range: z
-      .object({
+      .strictObject({
         kind: z.enum(["number", "date"]).optional(),
-        int: z.boolean({ error: "must be a boolean" }).optional(),
-        nonnegative: z.boolean({ error: "must be a boolean" }).optional(),
+        int: bool().optional(),
+        nonnegative: bool().optional(),
         /** MCP prose for the two bounds the range derives. */
         describe: z
-          .object({ lower: nonEmptyString(), upper: nonEmptyString() })
-          .strict()
+          .strictObject({ lower: nonEmptyString(), upper: nonEmptyString() })
           .optional(),
       })
-      .strict()
       .nullable()
       .optional(),
     /**
@@ -3033,8 +2915,7 @@ const buildMetadataSchemas = () => {
      * generated (`<columnId>PresenceFilter`) and never declares it.
      */
     nullable: z
-      .object({ field: nonEmptyString(), label: nonEmptyString() })
-      .strict()
+      .strictObject({ field: nonEmptyString(), label: nonEmptyString() })
       .nullable()
       .optional(),
     /**
@@ -3049,11 +2930,10 @@ const buildMetadataSchemas = () => {
      * one value: picking one clears the rest.
      */
     singleValue: z
-      .object({
+      .strictObject({
         reason: nonEmptyString(),
         group: nonEmptyString().optional(),
       })
-      .strict()
       .optional(),
     /**
      * Named states an `idMulti` filter accepts beside entity codes (an
@@ -3062,7 +2942,7 @@ const buildMetadataSchemas = () => {
      */
     sentinels: z
       .array(
-        z.object({ value: nonEmptyString(), label: nonEmptyString() }).strict(),
+        z.strictObject({ value: nonEmptyString(), label: nonEmptyString() }),
       )
       .min(1)
       .nullable()
@@ -3074,15 +2954,13 @@ const buildMetadataSchemas = () => {
      */
     wire: z
       .union([
-        z.object({ kind: z.literal("param"), name: nonEmptyString() }).strict(),
-        z
-          .object({
-            kind: z.literal("range"),
-            from: nonEmptyString(),
-            to: nonEmptyString(),
-            presence: nonEmptyString().optional(),
-          })
-          .strict(),
+        z.strictObject({ kind: z.literal("param"), name: nonEmptyString() }),
+        z.strictObject({
+          kind: z.literal("range"),
+          from: nonEmptyString(),
+          to: nonEmptyString(),
+          presence: nonEmptyString().optional(),
+        }),
       ])
       .nullable()
       .optional(),
@@ -3123,10 +3001,8 @@ const buildMetadataSchemas = () => {
         .array(
           z.union([
             nonEmptyString().transform((column) => ({ column, desc: false })),
-            z
-              .object({ column: nonEmptyString(), desc: z.literal(true) })
-              .strict(),
-            z.object({ sql: nonEmptyString() }).strict(),
+            z.strictObject({ column: nonEmptyString(), desc: z.literal(true) }),
+            z.strictObject({ sql: nonEmptyString() }),
           ]),
         )
         .min(1),
@@ -3177,12 +3053,29 @@ const buildMetadataSchemas = () => {
     }),
   ]);
 
+  const tableIdentifier = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/);
+  const foreignKeyActionSchema = z.enum([
+    "cascade",
+    "restrict",
+    "no action",
+    "set null",
+    "set default",
+  ]);
+  const entityTableForeignKeySchema = z.strictObject({
+    name: tableIdentifier,
+    columns: z.array(tableIdentifier).min(1),
+    table: tableIdentifier,
+    references: z.array(tableIdentifier).min(1),
+    onDelete: foreignKeyActionSchema.optional(),
+    onUpdate: foreignKeyActionSchema.optional(),
+  });
+
   const entityTableStorageMetadataSchema = z.strictObject({
     /** Operational columns no model field declares. */
     columns: z.array(entityTableColumnMetadataSchema).optional().default([]),
     indexes: z.array(entityTableIndexMetadataSchema).optional().default([]),
     checks: z.array(entityTableCheckMetadataSchema).optional().default([]),
-    foreignKeys: childTableMetadataSchema.shape.foreignKeys,
+    foreignKeys: z.array(entityTableForeignKeySchema).optional().default([]),
     uniqueKeys: z
       .array(
         z.strictObject({
@@ -3213,55 +3106,50 @@ const buildMetadataSchemas = () => {
 
   const entityExtensionsMetadataSchema = z.strictObject({
     relatednessSignals: z.array(relatedRecordSignalSchema).default([]),
-    ports: z
-      .object({
-        repository: orNull(sourceRefMetadataSchema),
-        reports: orNull(sourceRefMetadataSchema),
-        /** Pure final projection over selected envelopes and already loaded facts. */
-        fieldEnvelope: orNull(
-          sourceRefMetadataSchema.extend({
-            dependencies: z
-              .record(nonEmptyString(), z.array(nonEmptyString()))
-              .default({}),
-          }),
-        ),
-        references: z
-          .object({
-            label: sourceRefMetadataSchema.nullable(),
-            resolver: sourceRefMetadataSchema.nullable(),
-          })
-          .strict()
-          .optional()
-          .default({
-            label: { module: "~/entity/entities", export: "entityLabel" },
-            resolver: {
-              module: "~/server/generic/shortcode/repo/shortcode-resolver",
-              export: "resolveLiveShortcode",
-            },
-          }),
-        filters: sourceRefMetadataSchema.nullable().optional().default({
-          module: "~/entity/filter-manifest",
-          export: "getEntityFilters",
+    ports: z.strictObject({
+      repository: orNull(sourceRefMetadataSchema),
+      reports: orNull(sourceRefMetadataSchema),
+      /** Pure final projection over selected envelopes and already loaded facts. */
+      fieldEnvelope: orNull(
+        sourceRefMetadataSchema.extend({
+          dependencies: z
+            .record(nonEmptyString(), z.array(nonEmptyString()))
+            .default({}),
         }),
-        search: z
-          .union([
-            z.literal("document").transform(() => documentSearchPorts),
-            z
-              .object({
-                read: orNull(sourceRefMetadataSchema),
-                projection: sourceRefMetadataSchema.nullable(),
-              })
-              .strict(),
-          ])
-          .optional()
-          .default({
-            read: null,
-            projection: null,
+      ),
+      references: z
+        .strictObject({
+          label: sourceRefMetadataSchema.nullable(),
+          resolver: sourceRefMetadataSchema.nullable(),
+        })
+        .optional()
+        .default({
+          label: { module: "~/entity/entities", export: "entityLabel" },
+          resolver: {
+            module: "~/server/generic/shortcode/repo/shortcode-resolver",
+            export: "resolveLiveShortcode",
+          },
+        }),
+      filters: sourceRefMetadataSchema.nullable().optional().default({
+        module: "~/entity/filter-manifest",
+        export: "getEntityFilters",
+      }),
+      search: z
+        .union([
+          z.literal("document").transform(() => documentSearchPorts),
+          z.strictObject({
+            read: orNull(sourceRefMetadataSchema),
+            projection: sourceRefMetadataSchema.nullable(),
           }),
-        /** `(context, input) => EntityTimelineOut` for `capabilities.timeline: "custom"`. */
-        timeline: orNull(sourceRefMetadataSchema),
-      })
-      .strict(),
+        ])
+        .optional()
+        .default({
+          read: null,
+          projection: null,
+        }),
+      /** `(context, input) => EntityTimelineOut` for `capabilities.timeline: "custom"`. */
+      timeline: orNull(sourceRefMetadataSchema),
+    }),
   });
 
   /**
@@ -3273,35 +3161,29 @@ const buildMetadataSchemas = () => {
   const entityDeclarationMetadataSchema = z
     .strictObject({
       key: nonEmptyString(),
-      names: z
-        .object({
-          singular: nonEmptyString(),
-          plural: nonEmptyString().nullable(),
-        })
-        .strict(),
+      names: z.strictObject({
+        singular: nonEmptyString(),
+        plural: nonEmptyString().nullable(),
+      }),
       route: entityRouteMetadataSchema.nullable(),
       table: nonEmptyString().nullable(),
       identifiers: entityIdentifiersMetadataSchema,
       presentation: entityPresentationMetadataSchema,
       fields: entityContractMetadataSchema.nullable().optional(),
       readSchemas: z
-        .object({
+        .strictObject({
           output: declaredZodSchema,
           list: declaredZodSchema,
           detail: declaredZodSchema,
         })
-        .strict()
         .optional(),
       model: entityFieldModelMetadataSchema.optional(),
       storage: entityTableStorageMetadataSchema.optional(),
-      children: z.array(childTableMetadataSchema).optional().default([]),
-      filters: z
-        .object({
-          audit: z.boolean({ error: "must be a boolean" }).optional(),
-          schema: sourceRefMetadataSchema.nullable().optional(),
-          descriptors: z.array(entityFilterDescriptorMetadataSchema),
-        })
-        .strict(),
+      filters: z.strictObject({
+        audit: bool().optional(),
+        schema: sourceRefMetadataSchema.nullable().optional(),
+        descriptors: z.array(entityFilterDescriptorMetadataSchema),
+      }),
       relations: z.array(entityRelationMetadataSchema),
       edges: z.array(edgeDefinitionSchema).optional().default([]),
       /**
@@ -3319,12 +3201,10 @@ const buildMetadataSchemas = () => {
            * also reads (ADR 0021), beyond the record's own row, attachments
            * and attached images.
            */
-          z
-            .object({
-              mode: z.enum(["semantic", "lexical"]),
-              inputs: z.array(derivedInputSchema).min(1),
-            })
-            .strict(),
+          z.strictObject({
+            mode: z.enum(["semantic", "lexical"]),
+            inputs: z.array(derivedInputSchema).min(1),
+          }),
         ])
         .transform((search) => {
           const mode = typeof search === "object" ? search.mode : search;

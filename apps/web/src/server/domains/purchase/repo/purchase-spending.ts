@@ -19,18 +19,18 @@ import {
 import { groupBy } from "es-toolkit";
 
 import { minorToDollarsSql } from "~/server/db/computed/money";
-import {
-  expense,
-  financialTransaction,
-  financialTransactionAllocation,
-  purchase,
-} from "~/server/db/generated/entity-table-definitions.gen";
 import { vendor } from "~/server/db/generated/identity-storage-tables.gen";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   repositoryQueries as unwrapDb,
   type RepositoryQueryInput,
 } from "~/server/db/repository-access.boundary";
+import {
+  expense,
+  financialTransaction,
+  financialTransactionAllocation,
+  purchase,
+} from "~/server/db/retained-tables";
 import { ledgerSourceClaim } from "~/server/db/retained-tables";
 import {
   buildPurchaseSpendingEvents,

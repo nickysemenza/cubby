@@ -1,6 +1,14 @@
 import { fkEdge } from "./edges";
 import { galleryImagesField, galleryWriteFields } from "./image-fields";
-import { idField, readOnly, timestampField } from "./field-policy";
+import {
+  defaultVal,
+  entitySelect,
+  hiddenField,
+  readField,
+  readOnly,
+  recordBaseFields,
+  requiredVal,
+} from "./field-policy";
 import { imageDescriptionInputs } from "./image-description-inputs";
 import { defineEntity, defineEntityModel } from "./definition.js";
 import { plainDate } from "@cubby/schemas/base-entity";
@@ -135,16 +143,12 @@ export const { definition, readSchemas } = defineEntityModel({
         key: "locationId",
         kind: "identifier",
         reference: { entity: "location" },
-        control: { kind: "specialized", renderer: "entity-select" },
+        control: entitySelect(),
         display: {
           mobile: { slot: "subtitle", priority: 10 },
           columnGroup: "Observation",
         },
-        validation: {
-          read: locationShortcode,
-          create: locationShortcode,
-          update: locationShortcode.optional(),
-        },
+        validation: requiredVal(locationShortcode),
       },
       {
         display: { detail: false, list: false },
@@ -159,11 +163,7 @@ export const { definition, readSchemas } = defineEntityModel({
           ],
         },
         control: { kind: "specialized", renderer: "entity-multi-select" },
-        validation: {
-          read: z.array(plantingShortcode),
-          create: z.array(plantingShortcode).default([]),
-          update: z.array(plantingShortcode).optional(),
-        },
+        validation: defaultVal(z.array(plantingShortcode), []),
       },
       {
         key: "kind",
@@ -201,22 +201,14 @@ export const { definition, readSchemas } = defineEntityModel({
           optionRole: "category",
           optionColor: "domain-garden",
         },
-        validation: {
-          read: gardenEntryKind,
-          create: gardenEntryKind.default("note"),
-          update: gardenEntryKind.optional(),
-        },
+        validation: defaultVal(gardenEntryKind, "note"),
       },
       {
         key: "observedOn",
         kind: "date",
         control: { kind: "date", initial: "today" },
         display: { columnGroup: "Observation", format: "plainDate" },
-        validation: {
-          read: plainDate,
-          create: plainDate,
-          update: plainDate.optional(),
-        },
+        validation: requiredVal(plainDate),
       },
       {
         key: "notes",
@@ -226,11 +218,7 @@ export const { definition, readSchemas } = defineEntityModel({
         nullable: true,
         control: { kind: "textarea" },
         display: { columnGroup: "Observation", width: "xl" },
-        validation: {
-          read: optionalText,
-          create: optionalText.default(null),
-          update: optionalText.optional(),
-        },
+        validation: defaultVal(optionalText, null),
       },
       {
         key: "harvestAmount",
@@ -242,29 +230,20 @@ export const { definition, readSchemas } = defineEntityModel({
           columnGroup: "Plantings & harvest",
           columnLabel: "Harvest",
         },
-        validation: {
-          read: optionalText,
-          create: optionalText.default(null),
-          update: optionalText.optional(),
-        },
+        validation: defaultVal(optionalText, null),
       },
       ...galleryWriteFields(),
       galleryImagesField("gardenEntry", "Garden entry", z.array(imageOut)),
-      {
-        display: { detail: false, list: false },
-        key: "locationName",
-        kind: "text",
-        validation: readOnly(z.string()),
-      },
-      {
-        key: "plantings",
-        kind: "identifier",
-        reference: { entity: "planting", multiple: true },
-        display: { columnGroup: "Plantings & harvest" },
-        validation: readOnly(
-          z.array(z.object({ id: plantingShortcode, name: z.string() })),
-        ),
-      },
+      hiddenField("locationName", "text", z.string()),
+      readField(
+        "plantings",
+        "identifier",
+        z.array(z.object({ id: plantingShortcode, name: z.string() })),
+        {
+          reference: { entity: "planting", multiple: true },
+          display: { columnGroup: "Plantings & harvest" },
+        },
+      ),
       {
         display: { detail: false, list: false },
         // `"<Kind> · <YYYY-MM-DD> · <location name>"` — gardenEntry has no
@@ -274,11 +253,7 @@ export const { definition, readSchemas } = defineEntityModel({
         kind: "text",
         validation: readOnly(z.string()),
       },
-      idField(gardenEntryShortcode),
-      timestampField("createdAt", { detail: false, list: false }),
-      timestampField("updatedAt", { detail: false, list: false }),
-      { output: false, key: "shortcode", kind: "text" },
-      { output: false, key: "deletedAt", kind: "timestamp", nullable: true },
+      ...recordBaseFields(gardenEntryShortcode, { detail: false, list: false }),
     ],
     storage: [
       {

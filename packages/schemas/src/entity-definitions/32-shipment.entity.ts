@@ -1,9 +1,9 @@
+import { booleanOptions, presenceOptions } from "./filter-helpers";
 import { fkEdge } from "./edges";
-import { readOnly, timestampField } from "./field-policy";
+import { readField, readOnly, timestampField } from "./field-policy";
 import type { ColorToken, EnumIcon } from "@cubby/shared/enum-palette";
 import { capitalize } from "@cubby/shared/text-case";
 import { z } from "zod";
-import { shipmentChildren } from "../child-tables/shipment";
 import { shortcodeSchema } from "../identifier-fields";
 import {
   type ShipmentPurpose,
@@ -93,7 +93,6 @@ export const { definition, readSchemas } = defineEntityModel({
   table: "Shipment",
   identifiers: { brand: "ShipmentId", shortcode: "SHIP-" },
   route: { basePath: "shipments" },
-  children: shipmentChildren,
   presentation: {
     searchFacts: ["lastEventDate", "carrierName"],
     titleField: "name",
@@ -197,19 +196,13 @@ export const { definition, readSchemas } = defineEntityModel({
   model: {
     grouping: ["purchaseAssociationReviewed"],
     fields: [
-      {
-        key: "id",
-        kind: "identifier",
+      readField("id", "identifier", shortcodeSchema("shipment"), {
         display: { list: false },
-        validation: readOnly(shortcodeSchema("shipment")),
-      },
-      {
+      }),
+      readField("name", "text", z.string().min(1), {
         audit: true,
-        key: "name",
-        kind: "text",
         display: {},
-        validation: readOnly(z.string().min(1)),
-      },
+      }),
       {
         audit: true,
         key: "purchaseId",
@@ -242,12 +235,9 @@ export const { definition, readSchemas } = defineEntityModel({
         display: { labelPath: "vendorName" },
         validation: readOnly(shortcodeSchema("vendor").nullable()),
       },
-      {
-        key: "vendorName",
-        kind: "text",
+      readField("vendorName", "text", z.string().nullable(), {
         nullable: true,
-        validation: readOnly(z.string().nullable()),
-      },
+      }),
       {
         audit: true,
         key: "carrierId",
@@ -265,13 +255,10 @@ export const { definition, readSchemas } = defineEntityModel({
           update: shortcodeSchema("vendor").nullable().optional(),
         },
       },
-      {
+      readField("purchaseAssociationReviewed", "boolean", z.boolean(), {
         output: false,
-        key: "purchaseAssociationReviewed",
-        kind: "boolean",
         display: {},
-        validation: readOnly(z.boolean()),
-      },
+      }),
       {
         audit: true,
         key: "trackingNumber",
@@ -525,10 +512,7 @@ export const { definition, readSchemas } = defineEntityModel({
         kind: "boolean",
         deriveSchema: true,
         placeholder: "Filter by purchase association review...",
-        options: [
-          { value: "true", label: "Reviewed" },
-          { value: "false", label: "Not reviewed" },
-        ],
+        options: booleanOptions("Reviewed", "Not reviewed"),
       },
       {
         columnId: "firstEventDate",
@@ -544,10 +528,7 @@ export const { definition, readSchemas } = defineEntityModel({
           presence: "firstEventDatePresenceFilter",
         },
         placeholder: "Filter by first event...",
-        options: [
-          { value: "has", label: "Has date", meta: true },
-          { value: "none", label: "(none)", meta: true },
-        ],
+        options: presenceOptions("Has date"),
       },
       {
         columnId: "lastEventDate",
@@ -563,10 +544,7 @@ export const { definition, readSchemas } = defineEntityModel({
           presence: "lastEventDatePresenceFilter",
         },
         placeholder: "Filter by last event...",
-        options: [
-          { value: "has", label: "Has date", meta: true },
-          { value: "none", label: "(none)", meta: true },
-        ],
+        options: presenceOptions("Has date"),
       },
       {
         columnId: "name",

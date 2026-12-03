@@ -1,5 +1,11 @@
+import { presenceOptions } from "./filter-helpers";
 import { fkEdge } from "./edges";
-import { timestampField, readOnly } from "./field-policy";
+import {
+  hiddenField,
+  readField,
+  readOnly,
+  timestampField,
+} from "./field-policy";
 import { withQuiet } from "./select-control-options.js";
 import type { EnumIcon } from "@cubby/shared/enum-palette";
 import { z } from "zod";
@@ -245,16 +251,8 @@ export const { definition, readSchemas } = defineEntityModel({
   },
   model: {
     fields: [
-      {
-        display: { detail: false, list: false },
-        key: "id",
-        kind: "identifier",
-        validation: readOnly(shortcodeSchema("imageJob")),
-      },
-      {
-        display: { detail: false, list: false },
-        key: "displayName",
-        kind: "text",
+      hiddenField("id", "identifier", shortcodeSchema("imageJob")),
+      hiddenField("displayName", "text", z.string().min(1), {
         provenance: {
           kind: "derived",
           sources: [{ label: "Kind" }, { label: "Image" }],
@@ -263,11 +261,8 @@ export const { definition, readSchemas } = defineEntityModel({
           ruleId: "image-job.display-name",
           description: "The kind of work and the Image it processes.",
         },
-        validation: readOnly(z.string().min(1)),
-      },
-      {
-        key: "kind",
-        kind: "enum",
+      }),
+      readField("kind", "enum", imageProcessingJobKind, {
         control: { kind: "select", options: kindOptions },
         display: {
           mobile: { slot: "subtitle", priority: 10 },
@@ -275,8 +270,7 @@ export const { definition, readSchemas } = defineEntityModel({
           optionRole: "category",
           optionColor: "neutral-status",
         },
-        validation: readOnly(imageProcessingJobKind),
-      },
+      }),
       {
         key: "state",
         kind: "enum",
@@ -295,13 +289,10 @@ export const { definition, readSchemas } = defineEntityModel({
             "Satisfied by cloud means a current preferred cloud description covers this source. The Apple evaluation still failed; its error, attempts and explicit image retry remain available.",
         },
       },
-      {
-        key: "imageId",
-        kind: "identifier",
+      readField("imageId", "identifier", imageShortcode, {
         reference: { entity: "image" },
         display: { columnGroup: "Scope" },
-        validation: readOnly(imageShortcode),
-      },
+      }),
       {
         key: "runId",
         kind: "identifier",
@@ -311,12 +302,9 @@ export const { definition, readSchemas } = defineEntityModel({
         display: { columnGroup: "Scope" },
         validation: readOnly(runShortcode.nullable()),
       },
-      {
-        key: "attempts",
-        kind: "number",
+      readField("attempts", "number", z.int().nonnegative(), {
         display: { columnGroup: "Execution" },
-        validation: readOnly(z.int().nonnegative()),
-      },
+      }),
       {
         key: "lastExecutor",
         kind: "text",
@@ -333,13 +321,10 @@ export const { definition, readSchemas } = defineEntityModel({
         },
         validation: readOnly(z.string().nullable()),
       },
-      {
-        key: "lastError",
-        kind: "text",
+      readField("lastError", "text", z.string().nullable(), {
         nullable: true,
         display: { columnGroup: "Execution", columnLabel: "Last error" },
-        validation: readOnly(z.string().nullable()),
-      },
+      }),
       {
         key: "waitingOn",
         kind: "text",
@@ -441,26 +426,17 @@ export const { definition, readSchemas } = defineEntityModel({
         },
         validation: readOnly(z.number()),
       },
-      {
-        key: "processorRevision",
-        kind: "number",
+      readField("processorRevision", "number", z.int(), {
         display: { list: false },
-        validation: readOnly(z.int()),
-      },
-      {
-        key: "dispatchedAt",
-        kind: "timestamp",
+      }),
+      readField("dispatchedAt", "timestamp", dateTime.nullable(), {
         nullable: true,
         display: { list: false, format: "timestamp" },
-        validation: readOnly(dateTime.nullable()),
-      },
-      {
-        key: "completedAt",
-        kind: "timestamp",
+      }),
+      readField("completedAt", "timestamp", dateTime.nullable(), {
         nullable: true,
         display: { columnGroup: "Execution", format: "timestamp" },
-        validation: readOnly(dateTime.nullable()),
-      },
+      }),
       timestampField("createdAt", { format: "timestamp" }),
       timestampField("updatedAt"),
       { output: false, key: "shortcode", kind: "text" },
@@ -645,10 +621,7 @@ export const { definition, readSchemas } = defineEntityModel({
           presence: "dispatchedAtPresenceFilter",
         },
         placeholder: "Filter by dispatch time...",
-        options: [
-          { value: "has", label: "Dispatched", meta: true },
-          { value: "none", label: "(none)", meta: true },
-        ],
+        options: presenceOptions("Dispatched"),
       },
       {
         columnId: "completedAt",
@@ -663,10 +636,7 @@ export const { definition, readSchemas } = defineEntityModel({
           presence: "completedAtPresenceFilter",
         },
         placeholder: "Filter by completion time...",
-        options: [
-          { value: "has", label: "Completed", meta: true },
-          { value: "none", label: "(none)", meta: true },
-        ],
+        options: presenceOptions("Completed"),
       },
       {
         columnId: "updatedAt",

@@ -1,0 +1,325 @@
+import type { EntityId } from "@cubby/schemas/identifiers";
+import type {
+  DeviceId,
+  ImageId,
+  LedgerPartyId,
+} from "@cubby/schemas/identifiers";
+import {
+  imageDerivativePurpose,
+  imageDerivativeStatus,
+  type ImageDerivativePurpose,
+  type ImageDerivativeStatus,
+} from "@cubby/schemas/image-processing";
+import {
+  imageSightingMatchKind,
+  imageSightingSourceType,
+  type ImageSightingCamera,
+  type ImageSightingLocation,
+} from "@cubby/schemas/image-sighting-fields";
+import { sql, getTableName } from "drizzle-orm";
+import {
+  type PgTableExtraConfigValue,
+  boolean,
+  check,
+  foreignKey,
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  text,
+  timestamp,
+  uniqueIndex,
+  uuid,
+} from "drizzle-orm/pg-core";
+import { z } from "zod";
+
+import {
+  device,
+  image,
+  imageProcessingJob,
+  ledgerParty,
+} from "../generated/entity-table-definitions.gen";
+import { sqlEnumConstant, sqlEnumList } from "../sql-enum";
+
+const imageProcessingSubmissionJobDisposition = z.enum([
+  "new",
+  "reused",
+  "running",
+  "retry",
+]);
+const pngContentType = z.enum(["image/png"]);
+
+export const imageSighting = pgTable(
+  "ImageSighting",
+  {
+    id: uuid("id")
+      .primaryKey()
+      .default(sql`gen_random_uuid()`),
+    imageId: uuid("imageId").notNull().$type<EntityId<"image">>(),
+    ledgerPartyId: uuid("ledgerPartyId").notNull().$type<LedgerPartyId>(),
+    deviceId: uuid("deviceId").notNull().$type<DeviceId>(),
+    assetKey: text("assetKey").notNull(),
+    cloudIdentifier: text("cloudIdentifier"),
+    localIdentifier: text("localIdentifier"),
+    sourceType: text("sourceType", {
+      enum: ["userLibrary", "cloudShared", "iTunesSynced"],
+    }).notNull(),
+    mediaSubtypes: text("mediaSubtypes")
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    originalFilename: text("originalFilename"),
+    pixelWidth: integer("pixelWidth"),
+    pixelHeight: integer("pixelHeight"),
+    hasAdjustments: boolean("hasAdjustments").notNull().default(false),
+    capturedAt: timestamp("capturedAt", { mode: "date" }),
+    capturedAtOffsetMinutes: integer("capturedAtOffsetMinutes"),
+    addedAt: timestamp("addedAt", { mode: "date" }),
+    location: jsonb("location").$type<ImageSightingLocation | null>(),
+    placeName: text("placeName"),
+    camera: jsonb("camera").$type<ImageSightingCamera | null>(),
+    matchKind: text("matchKind", {
+      enum: ["import", "libraryMatch"],
+    }).notNull(),
+    hashDistance: integer("hashDistance"),
+    aspectGate: boolean("aspectGate"),
+    observedAt: timestamp("observedAt", { mode: "date" }).notNull(),
+    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
+    updatedAt: timestamp("updatedAt", { mode: "date" })
+      .notNull()
+      .defaultNow()
+      .$onUpdate(() => new Date()),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    foreignKey({
+      name: ["ImageSighting", "imageId", getTableName(image), "id", "fk"]
+        .join("_")
+        .slice(0, 63),
+      columns: [table.imageId],
+      foreignColumns: [image.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: [
+        "ImageSighting",
+        "ledgerPartyId",
+        getTableName(ledgerParty),
+        "id",
+        "fk",
+      ]
+        .join("_")
+        .slice(0, 63),
+      columns: [table.ledgerPartyId],
+      foreignColumns: [ledgerParty.id],
+    }),
+    foreignKey({
+      name: ["ImageSighting", "deviceId", getTableName(device), "id", "fk"]
+        .join("_")
+        .slice(0, 63),
+      columns: [table.deviceId],
+      foreignColumns: [device.id],
+    }),
+    uniqueIndex("ImageSighting_image_party_asset_key").on(
+      table.imageId,
+      table.ledgerPartyId,
+      table.assetKey,
+    ),
+    index("ImageSighting_imageId_idx").on(table.imageId),
+    index("ImageSighting_ledgerPartyId_idx").on(table.ledgerPartyId),
+    index("ImageSighting_deviceId_idx").on(table.deviceId),
+    check(
+      "ImageSighting_sourceType_check",
+      sql`${table.sourceType} IN (${sqlEnumList(imageSightingSourceType)})`,
+    ),
+    check(
+      "ImageSighting_matchKind_check",
+      sql`${table.matchKind} IN (${sqlEnumList(imageSightingMatchKind)})`,
+    ),
+  ],
+);
+
+export const imageDerivative = pgTable(
+  "ImageDerivative",
+  {
+    id: uuid("id")
+      .primaryKey()
+      .default(sql`gen_random_uuid()`),
+    imageId: uuid("imageId").notNull().$type<ImageId>(),
+    purpose: text("purpose").notNull().$type<ImageDerivativePurpose>(),
+    status: text("status").notNull().$type<ImageDerivativeStatus>(),
+    key: text("key").notNull(),
+    sourceContentHash: text("sourceContentHash").notNull(),
+    processorRevision: integer("processorRevision").notNull(),
+    contentType: text("contentType"),
+    sha256: text("sha256"),
+    width: integer("width"),
+    height: integer("height"),
+    failureReason: text("failureReason"),
+    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
+    updatedAt: timestamp("updatedAt", { mode: "date" })
+      .notNull()
+      .defaultNow()
+      .$onUpdate(() => new Date()),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    foreignKey({
+      name: ["ImageDerivative", "imageId", getTableName(image), "id", "fk"]
+        .join("_")
+        .slice(0, 63),
+      columns: [table.imageId],
+      foreignColumns: [image.id],
+    }),
+    uniqueIndex("ImageDerivative_image_purpose_source_revision_key").on(
+      table.imageId,
+      table.purpose,
+      table.sourceContentHash,
+      table.processorRevision,
+    ),
+    uniqueIndex("ImageDerivative_storage_key_key").on(table.key),
+    index("ImageDerivative_image_idx").on(table.imageId),
+    index("ImageDerivative_status_idx").on(table.status),
+    check(
+      "ImageDerivative_purpose_check",
+      sql`${table.purpose} IN (${sqlEnumList(imageDerivativePurpose)})`,
+    ),
+    check(
+      "ImageDerivative_status_check",
+      sql`${table.status} IN (${sqlEnumList(imageDerivativeStatus)})`,
+    ),
+    check(
+      "ImageDerivative_ready_metadata_check",
+      sql`${table.status} <> ${sqlEnumConstant(imageDerivativeStatus, "ready")} OR (${table.contentType} IS NOT NULL AND ${table.contentType} = ${sqlEnumConstant(pngContentType, "image/png")} AND ${table.sha256} IS NOT NULL AND ${table.width} IS NOT NULL AND ${table.width} > 0 AND ${table.height} IS NOT NULL AND ${table.height} > 0)`,
+    ),
+  ],
+);
+
+export const imageProcessingOrphan = pgTable(
+  "ImageProcessingOrphan",
+  {
+    id: uuid("id")
+      .primaryKey()
+      .default(sql`gen_random_uuid()`),
+    key: text("key").notNull(),
+    attemptId: uuid("attemptId"),
+    reason: text("reason").notNull(),
+    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    uniqueIndex("ImageProcessingOrphan_key_key").on(table.key),
+    index("ImageProcessingOrphan_createdAt_idx").on(table.createdAt),
+  ],
+);
+
+export const imageProcessingEvent = pgTable(
+  "ImageProcessingEvent",
+  {
+    id: uuid("id")
+      .primaryKey()
+      .default(sql`gen_random_uuid()`),
+    jobId: uuid("jobId").notNull().$type<EntityId<"imageJob">>(),
+    eventKey: text("eventKey").notNull(),
+    attempt: integer("attempt"),
+    event: text("event").notNull(),
+    level: text("level").notNull().default("info"),
+    source: text("source").notNull().default("server"),
+    details: jsonb("details").$type<unknown>(),
+    occurredAt: timestamp("occurredAt", { mode: "date" })
+      .notNull()
+      .defaultNow(),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    foreignKey({
+      name: [
+        "ImageProcessingEvent",
+        "jobId",
+        getTableName(imageProcessingJob),
+        "id",
+        "fk",
+      ]
+        .join("_")
+        .slice(0, 63),
+      columns: [table.jobId],
+      foreignColumns: [imageProcessingJob.id],
+    }).onDelete("cascade"),
+    uniqueIndex("ImageProcessingEvent_job_event_key").on(
+      table.jobId,
+      table.eventKey,
+    ),
+    index("ImageProcessingEvent_job_time_idx").on(
+      table.jobId,
+      table.occurredAt,
+      table.id,
+    ),
+    index("ImageProcessingEvent_prune_idx")
+      .on(table.occurredAt, table.id)
+      .where(sql`${table.event} <> 'image.answer'`),
+  ],
+);
+
+export const imageProcessingSubmission = pgTable(
+  "ImageProcessingSubmission",
+  {
+    id: uuid("id")
+      .primaryKey()
+      .default(sql`gen_random_uuid()`),
+    publicId: text("publicId")
+      .notNull()
+      .default(sql`'IPS-' || upper(replace(gen_random_uuid()::text, '-', ''))`),
+    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    uniqueIndex("ImageProcessingSubmission_publicId_key").on(table.publicId),
+  ],
+);
+
+export const imageProcessingSubmissionJob = pgTable(
+  "ImageProcessingSubmissionJob",
+  {
+    id: uuid("id")
+      .primaryKey()
+      .default(sql`gen_random_uuid()`),
+    submissionId: uuid("submissionId").notNull(),
+    jobId: uuid("jobId").notNull().$type<EntityId<"imageJob">>(),
+    disposition: text("disposition").notNull(),
+    baselineAttempts: integer("baselineAttempts").notNull(),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    foreignKey({
+      name: [
+        "ImageProcessingSubmissionJob",
+        "submissionId",
+        getTableName(imageProcessingSubmission),
+        "id",
+        "fk",
+      ]
+        .join("_")
+        .slice(0, 63),
+      columns: [table.submissionId],
+      foreignColumns: [imageProcessingSubmission.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: [
+        "ImageProcessingSubmissionJob",
+        "jobId",
+        getTableName(imageProcessingJob),
+        "id",
+        "fk",
+      ]
+        .join("_")
+        .slice(0, 63),
+      columns: [table.jobId],
+      foreignColumns: [imageProcessingJob.id],
+    }).onDelete("cascade"),
+    uniqueIndex("ImageProcessingSubmissionJob_membership_key").on(
+      table.submissionId,
+      table.jobId,
+    ),
+    check(
+      "ImageProcessingSubmissionJob_disposition_check",
+      sql`${table.disposition} IN (${sqlEnumList(imageProcessingSubmissionJobDisposition, undefined, ",")})`,
+    ),
+    check(
+      "ImageProcessingSubmissionJob_baseline_check",
+      sql`${table.baselineAttempts} >= 0`,
+    ),
+  ],
+);

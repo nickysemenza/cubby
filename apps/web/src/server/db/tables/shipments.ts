@@ -1,0 +1,268 @@
+import type { EntityId } from "@cubby/schemas/identifiers";
+import type { ShipmentId } from "@cubby/schemas/identifiers";
+import type { KernelJson } from "@cubby/schemas/kernel/machinery";
+import type { RetainedMailContent } from "@cubby/schemas/mailbox-research";
+import type {
+  ShipmentEvidenceSource,
+  ShipmentObservationInput,
+} from "@cubby/schemas/shipment-evidence";
+import { sql, getTableName } from "drizzle-orm";
+import {
+  type PgTableExtraConfigValue,
+  boolean,
+  foreignKey,
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  text,
+  timestamp,
+  uniqueIndex,
+  uuid,
+} from "drizzle-orm/pg-core";
+
+import { user } from "../auth.schema";
+import { email, shipment } from "../generated/entity-table-definitions.gen";
+
+export const shipmentPackageObservation = pgTable(
+  "ShipmentPackageObservation",
+  {
+    id: uuid("id")
+      .primaryKey()
+      .default(sql`gen_random_uuid()`),
+    scopeKey: text("scopeKey").notNull(),
+    sourceKey: text("sourceKey").notNull(),
+    packageKey: text("packageKey").notNull(),
+    actorUserId: text("actorUserId"),
+    values: jsonb("values").notNull().$type<KernelJson>(),
+    manual: boolean("manual").notNull().default(false),
+    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    index("ShipmentPackageObservation_scope_idx").on(
+      table.scopeKey,
+      table.createdAt,
+    ),
+  ],
+);
+
+export const shipmentIdentityLock = pgTable(
+  "ShipmentIdentityLock",
+  {
+    key: text("key").primaryKey(),
+    revision: integer("revision").notNull().default(0),
+  },
+  (_table): PgTableExtraConfigValue[] => [],
+);
+
+export const shipmentSourceCapture = pgTable(
+  "ShipmentSourceCapture",
+  {
+    id: uuid("id")
+      .primaryKey()
+      .default(sql`gen_random_uuid()`),
+    sourceKey: text("sourceKey").notNull(),
+    checksum: text("checksum").notNull(),
+    originalContent: jsonb("originalContent").$type<RetainedMailContent>(),
+    source: jsonb("source").notNull().$type<ShipmentEvidenceSource>(),
+    emailId: uuid("emailId").$type<EntityId<"email">>(),
+    actorUserId: text("actorUserId").notNull(),
+    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    foreignKey({
+      name: [
+        "ShipmentSourceCapture",
+        "emailId",
+        getTableName(email),
+        "id",
+        "fk",
+      ]
+        .join("_")
+        .slice(0, 63),
+      columns: [table.emailId],
+      foreignColumns: [email.id],
+    }),
+    foreignKey({
+      name: [
+        "ShipmentSourceCapture",
+        "actorUserId",
+        getTableName(user),
+        "id",
+        "fk",
+      ]
+        .join("_")
+        .slice(0, 63),
+      columns: [table.actorUserId],
+      foreignColumns: [user.id],
+    }),
+    uniqueIndex("ShipmentSourceCapture_source_checksum_key").on(
+      table.sourceKey,
+      table.checksum,
+    ),
+    index("ShipmentSourceCapture_text_gin_idx")
+      .using(
+        "gin",
+        sql`(upper(regexp_replace(coalesce(${table.originalContent}->>'bodyText', '') || ' ' || coalesce(${table.originalContent}->>'bodyHtml', '') || ' ' || coalesce(${table.source}->>'content', '') || ' ' || coalesce(${table.source}->>'url', ''), '[[:space:]]', '', 'g'))) gin_trgm_ops`,
+      )
+      .with({ fastupdate: "off" }),
+  ],
+);
+
+export const shipmentSourcePackage = pgTable(
+  "ShipmentSourcePackage",
+  {
+    id: uuid("id")
+      .primaryKey()
+      .default(sql`gen_random_uuid()`),
+    shipmentId: uuid("shipmentId").notNull().$type<ShipmentId>(),
+    sourceKey: text("sourceKey").notNull(),
+    packageKey: text("packageKey").notNull(),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    foreignKey({
+      name: [
+        "ShipmentSourcePackage",
+        "shipmentId",
+        getTableName(shipment),
+        "id",
+        "fk",
+      ]
+        .join("_")
+        .slice(0, 63),
+      columns: [table.shipmentId],
+      foreignColumns: [shipment.id],
+    }),
+    uniqueIndex("ShipmentSourcePackage_source_package_key").on(
+      table.sourceKey,
+      table.packageKey,
+    ),
+    index("ShipmentSourcePackage_shipment_idx").on(table.shipmentId),
+  ],
+);
+
+export const shipmentObservation = pgTable(
+  "ShipmentObservation",
+  {
+    id: uuid("id")
+      .primaryKey()
+      .default(sql`gen_random_uuid()`),
+    shipmentId: uuid("shipmentId").notNull().$type<ShipmentId>(),
+    sourceCaptureId: uuid("sourceCaptureId").notNull(),
+    sourceKey: text("sourceKey").notNull(),
+    sourcePackageId: uuid("sourcePackageId").notNull(),
+    sourceEventKey: text("sourceEventKey"),
+    occurrenceKey: text("occurrenceKey").notNull(),
+    fingerprint: text("fingerprint").notNull(),
+    memberReviewed: boolean("memberReviewed").notNull().default(false),
+    event: jsonb("event").notNull().$type<ShipmentObservationInput>(),
+    firstSeenAt: timestamp("firstSeenAt", { mode: "date" }).notNull(),
+    lastSeenAt: timestamp("lastSeenAt", { mode: "date" }).notNull(),
+    supersededById: uuid("supersededById"),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    foreignKey({
+      name: [
+        "ShipmentObservation",
+        "shipmentId",
+        getTableName(shipment),
+        "id",
+        "fk",
+      ]
+        .join("_")
+        .slice(0, 63),
+      columns: [table.shipmentId],
+      foreignColumns: [shipment.id],
+    }),
+    foreignKey({
+      name: [
+        "ShipmentObservation",
+        "sourceCaptureId",
+        getTableName(shipmentSourceCapture),
+        "id",
+        "fk",
+      ]
+        .join("_")
+        .slice(0, 63),
+      columns: [table.sourceCaptureId],
+      foreignColumns: [shipmentSourceCapture.id],
+    }),
+    foreignKey({
+      name: [
+        "ShipmentObservation",
+        "sourcePackageId",
+        getTableName(shipmentSourcePackage),
+        "id",
+        "fk",
+      ]
+        .join("_")
+        .slice(0, 63),
+      columns: [table.sourcePackageId],
+      foreignColumns: [shipmentSourcePackage.id],
+    }),
+    foreignKey({
+      name: [
+        "ShipmentObservation",
+        "supersededById",
+        getTableName(shipmentObservation),
+        "id",
+        "fk",
+      ]
+        .join("_")
+        .slice(0, 63),
+      columns: [table.supersededById],
+      foreignColumns: [shipmentObservation.id],
+    }),
+    index("ShipmentObservation_source_fingerprint_idx").on(
+      table.shipmentId,
+      table.sourceKey,
+      table.fingerprint,
+    ),
+    index("ShipmentObservation_shipment_idx").on(table.shipmentId),
+  ],
+);
+
+export const shipmentObservationCapture = pgTable(
+  "ShipmentObservationCapture",
+  {
+    id: uuid("id")
+      .primaryKey()
+      .default(sql`gen_random_uuid()`),
+    observationId: uuid("observationId").notNull(),
+    captureId: uuid("captureId").notNull(),
+    firstSeenAt: timestamp("firstSeenAt", { mode: "date" }).notNull(),
+    lastSeenAt: timestamp("lastSeenAt", { mode: "date" }).notNull(),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    foreignKey({
+      name: [
+        "ShipmentObservationCapture",
+        "observationId",
+        getTableName(shipmentObservation),
+        "id",
+        "fk",
+      ]
+        .join("_")
+        .slice(0, 63),
+      columns: [table.observationId],
+      foreignColumns: [shipmentObservation.id],
+    }),
+    foreignKey({
+      name: [
+        "ShipmentObservationCapture",
+        "captureId",
+        getTableName(shipmentSourceCapture),
+        "id",
+        "fk",
+      ]
+        .join("_")
+        .slice(0, 63),
+      columns: [table.captureId],
+      foreignColumns: [shipmentSourceCapture.id],
+    }),
+    uniqueIndex("ShipmentObservationCapture_observation_capture_key").on(
+      table.observationId,
+      table.captureId,
+    ),
+  ],
+);

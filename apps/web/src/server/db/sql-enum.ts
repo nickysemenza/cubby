@@ -8,3 +8,15 @@ export function sqlEnumConstant<const Values extends Record<string, string>>(
 ): SQL {
   return sql.raw("'" + schema.parse(value).replaceAll("'", "''") + "'");
 }
+
+/** Join schema-validated SQL enum literals for DDL `IN (...)` checks. */
+export function sqlEnumList<const Values extends Record<string, string>>(
+  schema: z.ZodEnum<Values>,
+  values: readonly Values[keyof Values][] = schema.options,
+  separator = ", ",
+): SQL {
+  return sql.join(
+    values.map((value) => sqlEnumConstant(schema, value)),
+    sql.raw(separator),
+  );
+}

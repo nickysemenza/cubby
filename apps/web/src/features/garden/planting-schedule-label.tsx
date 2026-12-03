@@ -1,6 +1,5 @@
 import type { EntityRef } from "@cubby/schemas/entity";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import { plantingGuides } from "@cubby/schemas/garden-guides";
 import { useCallback, useMemo } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -10,6 +9,7 @@ import {
   useEntityDisplayImages,
 } from "~/entity/entity-media/entity-display-images";
 import type { ScheduleRow } from "~/features/schedule/schedule-grid";
+import { plantingGuides } from "~/lib/garden-guides";
 
 export function usePlantingScheduleLabel(
   rows: readonly ScheduleRow[],

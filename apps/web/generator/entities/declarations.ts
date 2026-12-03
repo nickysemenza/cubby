@@ -1,5 +1,4 @@
 import { compileEntityDeclarations } from "./compile.ts";
-import { modulesChildren } from "@cubby/schemas/compiler/child-tables/modules";
 import { readdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -17,7 +16,7 @@ export * from "./declaration-types.ts";
 export const compileLoadedEntityDeclarations = (
   loaded: readonly DeclarationObject[],
 ): CompiledEntity[] => {
-  return compileEntityDeclarations(loaded, modulesChildren);
+  return compileEntityDeclarations(loaded);
 };
 
 export const loadEntityDeclarationBundle = async (): Promise<{

@@ -1,33 +1,28 @@
+import { getTableName, is } from "drizzle-orm";
+import { getTableConfig, PgTable } from "drizzle-orm/pg-core";
 import { generatedHeader, rawSource } from "../../artifacts.ts";
-import {
-  childTableMetadataSchema,
-  type ChildTableDeclaration,
-} from "@cubby/schemas/compiler/entity-definitions/child-definition";
-import { validateChildTables } from "../child-tables.ts";
-import {
-  retainedSoftDeletedTables,
-  retainedTableExports,
-} from "@cubby/schemas/compiler/child-tables/retained";
-import {
-  childTableDependencies,
-  liveRelationWhere,
-  renderChildTables,
-  renderChildRelations,
-} from "./children.ts";
 import type {
   CompiledEntity,
   CompiledEntityTable,
+  EntityArtifacts,
   EntityTableColumn,
   EntityTableIndex,
   EntityTableRelation,
   EntityStorageField,
 } from "../declarations.ts";
-import { sqlTemplate, validateEntityTables } from "../table-storage.ts";
+import { sqlTemplate } from "../table-storage.ts";
 import {
   renderStorageColumn,
   referencedImports,
   storageColumnImportsFor,
 } from "./columns.ts";
+
+/**
+ * To-many relations into soft-deletable tables load live rows only, so nested
+ * reads never repeat the liveness filter. To-one relations stay unfiltered: a
+ * deleted parent still resolves, and readers decide how to present it.
+ */
+const liveRelationWhere = "where: { deletedAt: { isNull: true } }";
 
 type TabledEntity = CompiledEntity & { table: CompiledEntityTable };
 
@@ -287,12 +282,10 @@ const renderRelations = (
   return `${table.exportName}: {${entries.join(",")}}`;
 };
 
-/** Canonical definitions and downstream relational assembly share one render context. */
-export const renderEntityTableArtifacts = (
+/** Entity table definitions only; hand-written child/infrastructure tables live under `db/`. */
+export const renderEntityTableDefinitionsArtifact = (
   entities: readonly CompiledEntity[],
-  moduleChildren: readonly ChildTableDeclaration[] = [],
-) => {
-  validateEntityTables(entities, moduleChildren);
+): string => {
   const tabled = entities.filter(
     (entity): entity is TabledEntity => entity.table !== null,
   );
@@ -304,85 +297,86 @@ export const renderEntityTableArtifacts = (
   const exports = new Map(
     tabled.map((entity) => [entity.key, entity.table.exportName]),
   );
-  const exportOf = (entity: string) => {
-    const name =
-      exports.get(entity) ??
-      (retainedTableExports.includes(entity) ? entity : undefined);
-    if (name === undefined)
-      throw new Error(`Entity ${entity} has no generated table.`);
-    return name;
-  };
-  const declaredChildren = validateChildTables(
-    [
-      ...entities.flatMap((entity) => entity.children),
-      ...moduleChildren.map((child) => childTableMetadataSchema.parse(child)),
-    ],
-    new Set([
-      ...exports.values(),
-      ...retainedTableExports,
-      "user",
-      "entityIdentity",
-    ]),
-  );
-  for (const child of declaredChildren)
-    exports.set(child.exportName, child.exportName);
-  const tableNames = new Set(tabled.map(({ table }) => table.name));
-  for (const child of declaredChildren)
-    if (tableNames.has(child.name))
-      throw new Error(`Duplicate table ${child.name}.`);
-  const tableExports = new Set([
-    ...exports.values(),
-    ...declaredChildren.map((table) => table.exportName),
-  ]);
-  const childTables = [
-    ...new Set([
-      ...tabled.flatMap((entity) =>
-        entity.fieldModel.storage.flatMap(({ reference }) =>
-          reference !== null && retainedTableExports.includes(reference)
+  // Non-entity FK targets resolve to hand-written Drizzle exports from
+  // `retained-tables.ts` and are validated against the loaded module in Stage 2.
+  const exportOf = (target: string) => exports.get(target) ?? target;
+  const entityTableExports = new Set(exports.values());
+  const externalTables = [
+    ...new Set(
+      tabled.flatMap((entity) => [
+        ...entity.fieldModel.storage.flatMap(({ reference }) =>
+          reference !== null &&
+          reference !== "user" &&
+          reference !== "entityIdentity" &&
+          !exports.has(reference)
             ? [reference]
             : [],
         ),
-      ),
-      ...childTableDependencies(declaredChildren).filter(
-        (name) =>
-          !tableExports.has(name) &&
-          name !== "user" &&
-          name !== "entityIdentity",
-      ),
-      ...tabled.flatMap(({ table }) =>
-        table.relations.flatMap((relation) =>
-          "table" in relation.target && !tableExports.has(relation.target.table)
-            ? [relation.target.table]
+        ...entity.table.columns.flatMap(({ reference }) =>
+          reference !== null &&
+          reference !== "user" &&
+          reference !== "entityIdentity" &&
+          !exports.has(reference)
+            ? [reference]
             : [],
         ),
-      ),
-    ]),
+        ...entity.table.foreignKeys.flatMap(({ table }) =>
+          !entityTableExports.has(table) &&
+          table !== "user" &&
+          table !== "entityIdentity"
+            ? [table]
+            : [],
+        ),
+      ]),
+    ),
   ].sort();
-  const typeImports = new Map<string, Set<string>>();
-  for (const table of declaredChildren)
-    for (const { module, exports: names } of table.types)
-      for (const name of names) {
-        const imports = typeImports.get(module) ?? new Set<string>();
-        imports.add(name);
-        typeImports.set(module, imports);
-      }
-  declaredColumnTypeImports(
+  const typeImports = declaredColumnTypeImports(
     tabled.filter((entity) => !identityKeys.has(entity.key)),
-    typeImports,
   );
-  const ownedDefinitions = tabled
+  const definitionSource = tabled
     .filter((entity) => !identityKeys.has(entity.key))
     .map((entity) => renderTable(entity, exportOf))
     .join("\n\n");
-  const childDefinitions = renderChildTables(
-    declaredChildren,
-    new Map(
-      tabled
-        .filter((entity) => entity.shortcode !== null)
-        .map((entity) => [entity.table.exportName, entity.key]),
-    ),
+  const retainedImports = externalTables.length
+    ? `import { ${externalTables.join(", ")} } from "~/server/db/retained-tables";\n`
+    : "";
+  const sharedImports =
+    'import { user } from "~/server/db/auth.schema";\n' +
+    'import { entityIdentity, entityIdentityFk } from "~/server/db/entity-identity-schema";\n';
+  return rawSource(
+    generatedHeader +
+      storageColumnImportsFor(
+        definitionSource,
+        renderTypeImports(typeImports),
+      ) +
+      referencedImports(
+        'import { sql, getTableName } from "drizzle-orm";\n' +
+          'import { type AnyPgColumn, type PgTableExtraConfigValue, bigint, boolean, check, date, doublePrecision, foreignKey, index, integer, jsonb, pgTable, real, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";\n' +
+          sharedImports +
+          retainedImports,
+        definitionSource,
+      ) +
+      (identityExports.length
+        ? `import { ${identityExports.join(", ")} } from "~/server/db/generated/identity-storage-tables.gen";\nexport { ${identityExports.join(", ")} };\n`
+        : "") +
+      "\n" +
+      definitionSource +
+      "\n",
   );
-  const definitionSource = ownedDefinitions + "\n\n" + childDefinitions;
+};
+
+/** Drizzle relations for generated entity tables, using introspected soft-delete sets. */
+export const renderEntityTableRelationsArtifact = (
+  entities: readonly CompiledEntity[],
+  softDeletedTables: ReadonlySet<string>,
+): EntityArtifacts => {
+  const tabled = entities.filter(
+    (entity): entity is TabledEntity => entity.table !== null,
+  );
+  const exports = new Map(
+    tabled.map((entity) => [entity.key, entity.table.exportName]),
+  );
+  const exportOf = (target: string) => exports.get(target) ?? target;
   const softDeleted = new Set<string>([
     ...tabled
       .filter(({ table, fieldModel }) =>
@@ -391,78 +385,78 @@ export const renderEntityTableArtifacts = (
         ),
       )
       .map(({ table }) => table.exportName),
-    ...declaredChildren
-      .filter((table) =>
-        table.columns.some((column) => column.key === "deletedAt"),
-      )
-      .map((table) => table.exportName),
-    ...retainedSoftDeletedTables,
+    ...softDeletedTables,
   ]);
-  const reverseMany = new Set([
-    ...tabled.flatMap(({ table }) =>
+  const reverseMany = new Set(
+    tabled.flatMap(({ table }) =>
       table.relations.flatMap((relation) =>
         relation.kind === "many"
           ? [`${table.exportName}->${relation.target.table}`]
           : [],
       ),
     ),
-    ...declaredChildren.flatMap((child) =>
-      child.relations.flatMap((relation) =>
-        relation.kind === "many"
-          ? [`${child.exportName}->${relation.table}`]
-          : [],
+  );
+  const relationSource = tabled
+    .map(({ table, fieldModel }) =>
+      renderRelations(
+        table,
+        exportOf,
+        fieldModel.storage,
+        softDeleted,
+        reverseMany,
       ),
-    ),
-  ]);
-  const relationSource =
-    tabled
-      .map(({ table, fieldModel }) =>
-        renderRelations(
-          table,
-          exportOf,
-          fieldModel.storage,
-          softDeleted,
-          reverseMany,
-        ),
-      )
-      .join(",\n") +
-    ",\n" +
-    renderChildRelations(declaredChildren, softDeleted);
-  const retainedImports = childTables.length
-    ? `import { ${childTables.join(", ")} } from "~/server/db/retained-tables";\n`
-    : "";
-  const sharedImports =
-    'import { user } from "~/server/db/auth.schema";\n' +
-    'import { entityIdentity, entityIdentityFk } from "~/server/db/entity-identity-schema";\n';
-  const definitions =
-    generatedHeader +
-    storageColumnImportsFor(definitionSource, renderTypeImports(typeImports)) +
-    referencedImports(
-      'import { sql, getTableName } from "drizzle-orm";\n' +
-        'import { type AnyPgColumn, type PgTableExtraConfigValue, bigint, boolean, check, date, doublePrecision, foreignKey, index, integer, jsonb, pgTable, real, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";\n' +
-        sharedImports +
-        retainedImports,
-      definitionSource,
-    ) +
-    (identityExports.length
-      ? `import { ${identityExports.join(", ")} } from "~/server/db/generated/identity-storage-tables.gen";\nexport { ${identityExports.join(", ")} };\n`
-      : "") +
-    "\n" +
-    definitionSource +
-    "\n";
-  const relations =
-    generatedHeader +
-    'export * from "~/server/db/generated/entity-table-definitions.gen";\n' +
-    'import type { RelationsBuilder, ExtractTablesFromSchema } from "drizzle-orm";\n' +
-    'import * as definitions from "~/server/db/generated/entity-table-definitions.gen";\n' +
-    'import * as retained from "~/server/db/retained-tables";\n' +
-    "export const relationTables = {...definitions, ...retained};\n" +
-    "export const generatedRelations = (r: RelationsBuilder<ExtractTablesFromSchema<typeof relationTables>>) => ({\n" +
-    relationSource +
-    "\n});\n";
+    )
+    .join(",\n");
   return {
-    definitions: rawSource(definitions),
-    relations: rawSource(relations),
+    relativePath: "apps/web/src/server/db/generated/entity-tables.gen.ts",
+    source: rawSource(
+      generatedHeader +
+        'export * from "~/server/db/generated/entity-table-definitions.gen";\n' +
+        'import type { RelationsBuilder, ExtractTablesFromSchema } from "drizzle-orm";\n' +
+        'import * as definitions from "~/server/db/generated/entity-table-definitions.gen";\n' +
+        'import * as retained from "~/server/db/retained-tables";\n' +
+        "export const relationTables = {...definitions, ...retained};\n" +
+        "export const generatedRelations = (r: RelationsBuilder<ExtractTablesFromSchema<typeof relationTables>>) => ({\n" +
+        relationSource +
+        "\n});\n",
+    ),
+  };
+};
+
+/** Type-only FK edges of non-entity Drizzle tables for `relationship-catalog.ts`. */
+export const renderChildEdgesArtifact = (
+  entities: readonly CompiledEntity[],
+  schemaModule: Record<string, unknown>,
+): EntityArtifacts => {
+  const entityTableNames = new Set(
+    entities.flatMap((entity) => (entity.table ? [entity.table.name] : [])),
+  );
+  const edges = new Map<string, { key: string; from: string; to: string }>();
+  for (const value of Object.values(schemaModule)) {
+    if (!is(value, PgTable)) continue;
+    const config = getTableConfig(value);
+    if (entityTableNames.has(config.name)) continue;
+    for (const fk of config.foreignKeys) {
+      const ref = fk.reference();
+      const target = getTableName(ref.foreignTable);
+      for (const column of ref.columns) {
+        const key = `${config.name}.${column.name}`;
+        edges.set(`${key}->${target}`, { key, from: config.name, to: target });
+      }
+    }
+  }
+  const members = [...edges.values()]
+    .sort((a, b) => `${a.key}\0${a.to}`.localeCompare(`${b.key}\0${b.to}`))
+    .map(
+      ({ key, from, to }) =>
+        `  | { key: ${JSON.stringify(key)}; from: ${JSON.stringify(from)}; to: ${JSON.stringify(to)} }`,
+    );
+  const body = members.length
+    ? `export type ChildTableEdge =\n${members.join("\n")};\n`
+    : "export type ChildTableEdge = never;\n";
+  return {
+    relativePath: "packages/schemas/src/entity-definitions/child-edges.gen.ts",
+    source: rawSource(generatedHeader + body),
   };
 };
 

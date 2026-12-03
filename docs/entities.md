@@ -2778,26 +2778,25 @@ metadata, key, scope and retry ownership; the outer one supplies loading state a
 
 ## Child storage
 
-An entity's `children` declares its physical child tables with `defineChildTable`
-(`entity-definitions/child-definition.ts`). Family modules in `packages/schemas/src/child-tables`
-own columns, branded types, SQL defaults, update callbacks, indexes, checks, foreign-key actions and
-Drizzle relations. Child storage acquires no entity identity, shortcode, client manifest or automatic
-indexes. SQL constraint expressions use `{columnKey}` placeholders validated against the child's
-columns. A column's `generated` SQL uses the same placeholders and emits a stored PostgreSQL
-generated column (no default or update callback); retained mail stores text presence this way, so
-Email quality reads a scalar instead of decompressing bodies. Child bigint columns can declare
-`bigintMode: "bigint"` for exact money; the checked money owner converts only at public dollar
-boundaries, raw verification sets keep bigints as integer strings, and SQL dollar reads use
-`minorToDollarsSql`.
+Physical child and non-entity tables live as direct Drizzle `pgTable` definitions under
+`apps/web/src/server/db/tables/` (grouped by domain: `finance.ts`, `food.ts`, `imports.ts`,
+`mail.ts`, `media.ts`, `runs.ts`, `shipments.ts`) alongside infrastructure schemas in
+`apps/web/src/server/db/` (`auth.schema.ts`, `kernel-schema.ts`, `entity-link-schema.ts`,
+`entity-identity-schema.ts`, `read-snapshot-schema.ts`, `quality-snapshot-schema.ts`), re-exported
+through `apps/web/src/server/db/retained-tables.ts` and wired with Drizzle relations in
+`apps/web/src/server/db/schema.ts`. `image-processing-schema.ts` remains a re-export. Child storage
+acquires no entity identity, shortcode, client manifest or automatic indexes. Stored PostgreSQL
+generated columns (`generatedAlwaysAs`) are written directly on the Drizzle column (for example,
+retained mail stores text presence this way so Email quality reads a scalar instead of decompressing
+bodies). Child bigint columns use `{ mode: "bigint" }` for exact money; the checked money owner
+converts only at public dollar boundaries, raw verification sets keep bigints as integer strings,
+and SQL dollar reads use `minorToDollarsSql`.
 
-Mail, transaction-import and image-processing storage belongs to the module registry
-(`child-tables/modules.ts`) because those rows are not owned by one entity. Both registries generate
-definitions in `entity-table-definitions.gen.ts` and relations in `entity-tables.gen.ts`, exposed
-through `server/db/schema.ts`; `image-processing-schema.ts` remains a re-export. Shared
-infrastructure stays hand-written only where `child-tables/retained.ts` records an ownership reason;
-generation checks the schema AST against that shrink-only baseline, and a new hand-written `pgTable`
-requires declaration storage. Moving storage into declarations must preserve the Drizzle catalog and
-emit no migration.
+`pnpm generate` introspects `retained-tables.ts` directly from Drizzle's table metadata to derive
+physical foreign-key edges and soft-delete flags for `declared-edges.gen.ts`, `entity-tables.gen.ts`,
+and `packages/schemas/src/entity-definitions/child-edges.gen.ts`. Every physical FK from a child
+table into a manifest entity must still declare an explicit lifecycle/ownership edge in the target
+entity's `edges` declaration (checked by `validateEntityTables` and `validateEdgeCoverage`).
 
 Before retiring any stored table, column or workflow, recheck its current readers and usage: empty
 queues and null values alone do not prove a contract unnecessary. `MailboxCursor` backs Gmail
@@ -3097,7 +3096,8 @@ the physical graph meaning and lifecycle policy. `r.link(kind, direction)` and
 label, options)` supplies presentation and explicit mutation policy; `.source(key, label)` adds a
 named evidence source. Traversable handles derive inverses mechanically, and `.through(next)`
 requires compatible endpoints. `r.path(target, cardinality, steps)` checks edge keys, direction,
-adjacency and the final entity against field and child-storage declarations. The type-only
+adjacency and the final entity against entity field declarations and generated `child-edges.gen.ts`
+(introspected from Drizzle child tables in `retained-tables.ts`). The type-only
 `relationship-catalog.ts` assembles these definitions from the bootstrap's automatically discovered
 `definition-catalog.gen.ts`, with no manual entity roster; generation still verifies the complete
 physical catalog and semantic policies.

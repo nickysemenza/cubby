@@ -1,9 +1,8 @@
-import type { ChildTableDeclaration } from "@cubby/schemas/compiler/entity-definitions/child-definition";
 import { tsModule, tsReference } from "../../artifacts.ts";
 import { stringValue } from "../declarations.ts";
 import type { CompiledEntity, EntityArtifacts } from "../declarations.ts";
 import {
-  renderEntityTableArtifacts,
+  renderEntityTableDefinitionsArtifact,
   renderIdentityStorageTablesArtifact,
 } from "./tables.ts";
 import { renderEntityEdgesArtifact } from "./physical-edges.ts";
@@ -11,9 +10,8 @@ import { lowerCamelCase } from "./routes.ts";
 
 export const renderEntityDatabaseArtifacts = (
   entities: readonly CompiledEntity[],
-  moduleChildren: readonly ChildTableDeclaration[],
 ): EntityArtifacts[] => {
-  const entityTables = renderEntityTableArtifacts(entities, moduleChildren);
+  const definitions = renderEntityTableDefinitionsArtifact(entities);
   const shortcodeTableEntities = entities
     .flatMap((entity) => {
       const { dbTable } = entity.descriptor;
@@ -39,13 +37,9 @@ export const renderEntityDatabaseArtifacts = (
   return [
     renderEntityEdgesArtifact(entities),
     {
-      relativePath: "apps/web/src/server/db/generated/entity-tables.gen.ts",
-      source: entityTables.relations,
-    },
-    {
       relativePath:
         "apps/web/src/server/db/generated/entity-table-definitions.gen.ts",
-      source: entityTables.definitions,
+      source: definitions,
     },
     {
       relativePath:

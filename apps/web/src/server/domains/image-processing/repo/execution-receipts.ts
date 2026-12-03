@@ -3,7 +3,7 @@ import { and, desc, eq, sql, type SQLWrapper } from "drizzle-orm";
 import { QueryBuilder } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
-import { imageProcessingEvent } from "~/server/db/generated/entity-table-definitions.gen";
+import { imageProcessingEvent } from "~/server/db/retained-tables";
 
 export const receipt = z.object({
   id: z.uuid(),

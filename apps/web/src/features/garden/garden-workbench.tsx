@@ -1,12 +1,9 @@
-import { plantingGuides } from "@cubby/schemas/garden-guides";
 import {
   type GardenCropKey,
   type GardenPracticeEntry,
   gardenCropKey,
   gardenCropKeys,
-  gardenPractice,
-  gardenPracticeSources,
-} from "@cubby/schemas/garden-practice";
+} from "@cubby/schemas/garden-guide";
 import { CalendarBlankIcon } from "@phosphor-icons/react/dist/csr/CalendarBlank";
 import { ListChecksIcon } from "@phosphor-icons/react/dist/csr/ListChecks";
 import { PlantIcon } from "@phosphor-icons/react/dist/csr/Plant";
@@ -20,6 +17,8 @@ import {
   ScheduleGrid,
   type ScheduleRow,
 } from "~/features/schedule/schedule-grid";
+import { plantingGuides } from "~/lib/garden-guides";
+import { gardenPractice, gardenPracticeSources } from "~/lib/garden-practice";
 import { Picker } from "~/ui/combobox/picker";
 import type { PickerOption } from "~/ui/combobox/picker-option";
 import { StaticTable } from "~/ui/data-table/static-table";

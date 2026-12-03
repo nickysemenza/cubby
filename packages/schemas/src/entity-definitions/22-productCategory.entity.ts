@@ -1,6 +1,16 @@
+import { booleanOptions } from "./filter-helpers";
 import { fkEdge } from "./edges";
 import { attachedImageInputs } from "./image-description-inputs";
-import { aliasList, idField, readOnly, timestampField } from "./field-policy";
+import {
+  aliasList,
+  defaultVal,
+  entitySelect,
+  hiddenField,
+  optionalVal,
+  readField,
+  readOnly,
+  recordBaseFields,
+} from "./field-policy";
 import { categoryMappingSchema } from "../spending-classification";
 import { recordEmojiField } from "../emoji";
 import { z } from "zod";
@@ -203,12 +213,11 @@ export const { definition, readSchemas } = defineEntityModel({
       maxDepth: PRODUCT_CATEGORY_MAX_DEPTH - 1,
     },
     fields: [
-      {
-        display: { detail: false, list: false },
-        key: "spendingCategoryMapping",
-        kind: "json",
-        validation: readOnly(categoryMappingSchema.optional()),
-      },
+      hiddenField(
+        "spendingCategoryMapping",
+        "json",
+        categoryMappingSchema.optional(),
+      ),
       {
         key: "effectiveSpendingCategory",
         kind: "identifier",
@@ -241,19 +250,18 @@ export const { definition, readSchemas } = defineEntityModel({
         },
         validation: readOnly(categoryMappingSchema.shape.category.optional()),
       },
-      {
-        key: "spendingCategoryName",
-        kind: "text",
-        nullable: true,
-        validation: readOnly(z.string().nullable().optional()),
-      },
-      {
-        display: { detail: false, list: false },
-        key: "spendingCategoryEmoji",
-        kind: "text",
-        nullable: true,
-        validation: readOnly(z.string().nullable().optional()),
-      },
+      readField(
+        "spendingCategoryName",
+        "text",
+        z.string().nullable().optional(),
+        { nullable: true },
+      ),
+      hiddenField(
+        "spendingCategoryEmoji",
+        "text",
+        z.string().nullable().optional(),
+        { nullable: true },
+      ),
 
       {
         audit: false,
@@ -316,7 +324,7 @@ export const { definition, readSchemas } = defineEntityModel({
         kind: "identifier",
         nullable: true,
         reference: { entity: "spendingCategory" },
-        control: { kind: "specialized", renderer: "entity-select" },
+        control: entitySelect(),
         display: {
           columnGroup: "Spending policy",
           labelPath: "spendingCategoryName",
@@ -380,7 +388,7 @@ export const { definition, readSchemas } = defineEntityModel({
         kind: "identifier",
         nullable: true,
         reference: { entity: "productCategory" },
-        control: { kind: "specialized", renderer: "entity-select" },
+        control: entitySelect(),
         display: {
           columnGroup: "Classification",
           listHidden: true,
@@ -396,11 +404,7 @@ export const { definition, readSchemas } = defineEntityModel({
         kind: "number",
         control: { kind: "number" },
         display: { list: false },
-        validation: {
-          read: z.number().int(),
-          create: z.number().int().default(0),
-          update: z.number().int().optional(),
-        },
+        validation: defaultVal(z.number().int(), 0),
       },
       {
         key: "feature",
@@ -599,11 +603,7 @@ Rules:
             },
           ],
         },
-        validation: {
-          read: productCategoryFeature.nullable(),
-          create: productCategoryFeature.nullable().default(null),
-          update: productCategoryFeature.nullable().optional(),
-        },
+        validation: defaultVal(productCategoryFeature.nullable(), null),
       },
       {
         // ADR 0013: a default for the whole subtree; a Product's own decision
@@ -644,11 +644,7 @@ Rules:
             },
           ],
         },
-        validation: {
-          read: z.boolean().nullable(),
-          create: z.boolean().nullable().optional(),
-          update: z.boolean().nullable().optional(),
-        },
+        validation: optionalVal(z.boolean().nullable()),
       },
       {
         key: "parentName",
@@ -664,22 +660,23 @@ Rules:
         },
         validation: readOnly(z.string().nullable()),
       },
-      {
-        key: "effectiveFeature",
-        kind: "text",
-        nullable: true,
-        display: { list: false, detail: false },
-        provenance: {
-          kind: "derived",
-          sources: [{ label: "Category ancestry" }],
+      hiddenField(
+        "effectiveFeature",
+        "text",
+        productCategoryFeature.nullable(),
+        {
+          nullable: true,
+          provenance: {
+            kind: "derived",
+            sources: [{ label: "Category ancestry" }],
+          },
+          explanation: {
+            ruleId: "productCategory.effective-feature",
+            description:
+              "The category's permanent feature binding or nearest live ancestor fallback.",
+          },
         },
-        explanation: {
-          ruleId: "productCategory.effective-feature",
-          description:
-            "The category's permanent feature binding or nearest live ancestor fallback.",
-        },
-        validation: readOnly(productCategoryFeature.nullable()),
-      },
+      ),
       {
         key: "path",
         kind: "json",
@@ -719,11 +716,7 @@ Rules:
         },
         validation: readOnly(z.number().int().min(0)),
       },
-      idField(productCategoryShortcode),
-      timestampField("createdAt"),
-      timestampField("updatedAt"),
-      { output: false, key: "shortcode", kind: "text" },
-      { output: false, key: "deletedAt", kind: "timestamp", nullable: true },
+      ...recordBaseFields(productCategoryShortcode),
       // Server-composed text for the structured detail field above (`display.detailLabelPath`).
       labelField("pathLabel", "Category ancestry"),
     ],
@@ -836,10 +829,7 @@ Rules:
         kind: "boolean",
         deriveSchema: true,
         placeholder: "Filter by stock tracking...",
-        options: [
-          { value: "true", label: "Tracked" },
-          { value: "false", label: "Not tracked" },
-        ],
+        options: booleanOptions("Tracked", "Not tracked"),
       },
       {
         columnId: "effectiveSpendingCategory",

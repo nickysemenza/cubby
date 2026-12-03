@@ -1,11 +1,11 @@
 import { purchaseSettlementKinds } from "@cubby/schemas/financial-transaction";
 import { and, inArray, ne, type SQL } from "drizzle-orm";
 
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   financialTransaction,
   financialTransactionAllocation,
-} from "~/server/db/generated/entity-table-definitions.gen";
-import { notDeleted } from "~/server/db/helpers/predicates";
+} from "~/server/db/retained-tables";
 
 export const SETTLEMENT_CANDIDATE_WINDOW_DAYS = 45;
 

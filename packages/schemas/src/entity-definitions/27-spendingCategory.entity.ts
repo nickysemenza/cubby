@@ -1,5 +1,13 @@
+import { booleanOptions } from "./filter-helpers";
 import { fkEdge } from "./edges";
-import { aliasList, idField, readOnly, timestampField } from "./field-policy";
+import {
+  aliasList,
+  defaultVal,
+  entitySelect,
+  optionalVal,
+  readField,
+  recordBaseFields,
+} from "./field-policy";
 import { productCategoryShortcode } from "../identifier-fields";
 import { recordEmojiField } from "../emoji";
 import { z } from "zod";
@@ -272,36 +280,36 @@ export const { definition, readSchemas } = defineEntityModel({
   model: {
     hierarchy: { parentField: "parentId", maxDepth: 10 },
     fields: [
-      {
-        key: "productCategories",
-        kind: "identifier",
-        reference: {
-          entity: "productCategory",
-          multiple: true,
-          scope: [
-            { sourceField: "id", targetField: "effectiveSpendingCategoryId" },
-          ],
+      readField(
+        "productCategories",
+        "identifier",
+        z
+          .array(
+            z.object({
+              id: productCategoryShortcode,
+              name: z.string(),
+              emoji: z.string().nullable(),
+              inherited: z.boolean(),
+            }),
+          )
+          .optional(),
+        {
+          reference: {
+            entity: "productCategory",
+            multiple: true,
+            scope: [
+              { sourceField: "id", targetField: "effectiveSpendingCategoryId" },
+            ],
+          },
+          display: {
+            listHidden: true,
+            mobile: { slot: "meta", priority: 20 },
+            columnGroup: "Catalog",
+            width: "lg",
+            referencePreviewLimit: 2,
+          },
         },
-        display: {
-          listHidden: true,
-          mobile: { slot: "meta", priority: 20 },
-          columnGroup: "Catalog",
-          width: "lg",
-          referencePreviewLimit: 2,
-        },
-        validation: readOnly(
-          z
-            .array(
-              z.object({
-                id: productCategoryShortcode,
-                name: z.string(),
-                emoji: z.string().nullable(),
-                inherited: z.boolean(),
-              }),
-            )
-            .optional(),
-        ),
-      },
+      ),
       {
         audit: false,
         ...recordEmojiField,
@@ -342,13 +350,9 @@ export const { definition, readSchemas } = defineEntityModel({
         kind: "identifier",
         nullable: true,
         reference: { entity: "spendingCategory" },
-        control: { kind: "specialized", renderer: "entity-select" },
+        control: entitySelect(),
         display: { list: false },
-        validation: {
-          read: code.nullable(),
-          create: code.nullable().default(null),
-          update: code.nullable().optional(),
-        },
+        validation: defaultVal(code.nullable(), null),
       },
       {
         key: "itemizationExpectation",
@@ -398,11 +402,7 @@ export const { definition, readSchemas } = defineEntityModel({
           optionRole: "status",
           optionColor: "neutral-status",
         },
-        validation: {
-          read: expectation,
-          create: expectation.default("unknown"),
-          update: expectation.optional(),
-        },
+        validation: defaultVal(expectation, "unknown"),
       },
       {
         key: "productExpectation",
@@ -458,11 +458,7 @@ export const { definition, readSchemas } = defineEntityModel({
           optionRole: "status",
           optionColor: "neutral-status",
         },
-        validation: {
-          read: productExpectation,
-          create: productExpectation.default("unknown"),
-          update: productExpectation.optional(),
-        },
+        validation: defaultVal(productExpectation, "unknown"),
       },
       {
         // Gates only the import arrival prompt for Products whose own stock
@@ -503,17 +499,9 @@ export const { definition, readSchemas } = defineEntityModel({
             },
           ],
         },
-        validation: {
-          read: z.boolean().nullable(),
-          create: z.boolean().nullable().optional(),
-          update: z.boolean().nullable().optional(),
-        },
+        validation: optionalVal(z.boolean().nullable()),
       },
-      idField(code),
-      timestampField("createdAt", { detail: false, list: false }),
-      timestampField("updatedAt", { detail: false, list: false }),
-      { output: false, key: "shortcode", kind: "text" },
-      { output: false, key: "deletedAt", kind: "timestamp", nullable: true },
+      ...recordBaseFields(code, { detail: false, list: false }),
     ],
     storage: [
       "emoji",
@@ -588,10 +576,7 @@ export const { definition, readSchemas } = defineEntityModel({
         kind: "boolean",
         deriveSchema: true,
         placeholder: "Filter by stock tracking...",
-        options: [
-          { value: "true", label: "Tracked" },
-          { value: "false", label: "Not tracked" },
-        ],
+        options: booleanOptions("Tracked", "Not tracked"),
       },
       {
         columnId: "name",

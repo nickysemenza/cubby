@@ -129,8 +129,135 @@ const auditLogRelations = (
   },
 });
 
+const childTableRelations = (
+  r: RelationsBuilder<ExtractTablesFromSchema<typeof tables>>,
+) => ({
+  productUnitMappings: {
+    product: r.one.product({
+      from: [r.productUnitMappings.productId],
+      to: [r.product.id],
+      optional: false,
+    }),
+  },
+  productConversionCoverage: {
+    product: r.one.product({
+      from: [r.productConversionCoverage.productId],
+      to: [r.product.id],
+    }),
+  },
+  recipeSection: {
+    recipe: r.one.recipe({
+      from: [r.recipeSection.recipeId],
+      to: [r.recipe.id],
+      optional: false,
+    }),
+    ingredients: r.many.recipeSectionIngredient({
+      where: { deletedAt: { isNull: true } },
+    }),
+  },
+  recipeSectionIngredient: {
+    recipeSection: r.one.recipeSection({
+      from: [r.recipeSectionIngredient.recipeSectionId],
+      to: [r.recipeSection.id],
+      optional: false,
+    }),
+    ingredient: r.one.ingredient({
+      from: [r.recipeSectionIngredient.ingredientId],
+      to: [r.ingredient.id],
+      optional: false,
+    }),
+  },
+  mealRecipe: {
+    meal: r.one.meal({
+      from: [r.mealRecipe.mealId],
+      to: [r.meal.id],
+      optional: false,
+    }),
+    recipe: r.one.recipe({
+      from: [r.mealRecipe.recipeId],
+      to: [r.recipe.id],
+      optional: false,
+    }),
+    portions: r.many.mealRecipePortion({
+      where: { deletedAt: { isNull: true } },
+    }),
+  },
+  mealRecipePortion: {
+    mealRecipe: r.one.mealRecipe({
+      from: [r.mealRecipePortion.mealRecipeId],
+      to: [r.mealRecipe.id],
+      optional: false,
+    }),
+    meal: r.one.meal({
+      from: [r.mealRecipePortion.mealId],
+      to: [r.meal.id],
+      optional: false,
+    }),
+    ledgerParty: r.one.ledgerParty({
+      from: [r.mealRecipePortion.ledgerPartyId],
+      to: [r.ledgerParty.id],
+      optional: false,
+    }),
+  },
+  mealFoodEntry: {
+    meal: r.one.meal({
+      from: [r.mealFoodEntry.mealId],
+      to: [r.meal.id],
+      optional: false,
+    }),
+    ledgerParty: r.one.ledgerParty({
+      from: [r.mealFoodEntry.ledgerPartyId],
+      to: [r.ledgerParty.id],
+      optional: false,
+    }),
+    ingredient: r.one.ingredient({
+      from: [r.mealFoodEntry.ingredientId],
+      to: [r.ingredient.id],
+    }),
+    product: r.one.product({
+      from: [r.mealFoodEntry.productId],
+      to: [r.product.id],
+    }),
+  },
+  importSourceProduct: {
+    sourceOrder: r.one.importSourceOrder({
+      from: [r.importSourceProduct.sourceOrderId],
+      to: [r.importSourceOrder.id],
+      optional: false,
+    }),
+    product: r.one.product({
+      from: [r.importSourceProduct.productId],
+      to: [r.product.id],
+    }),
+  },
+  financialTransactionAllocation: {
+    transaction: r.one.financialTransaction({
+      from: [r.financialTransactionAllocation.transactionId],
+      to: [r.financialTransaction.id],
+      optional: false,
+    }),
+    purchase: r.one.purchase({
+      from: [r.financialTransactionAllocation.purchaseId],
+      to: [r.purchase.id],
+      optional: false,
+    }),
+  },
+  expenseAttribution: {
+    expense: r.one.expense({
+      from: [r.expenseAttribution.expenseId],
+      to: [r.expense.id],
+      optional: false,
+    }),
+    ledgerParty: r.one.ledgerParty({
+      from: [r.expenseAttribution.ledgerPartyId],
+      to: [r.ledgerParty.id],
+    }),
+  },
+});
+
 export const relationalSchema = defineRelations(tables, (r) => ({
   ...generatedRelations(r),
+  ...childTableRelations(r),
   ...entityExternalIdRelations(r),
   ...entityAttachmentRelations(r),
   ...ledgerSourceClaimRelations(r),

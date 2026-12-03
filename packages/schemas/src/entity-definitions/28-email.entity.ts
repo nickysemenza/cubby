@@ -1,5 +1,11 @@
+import { booleanOptions } from "./filter-helpers";
 import { fkEdge } from "./edges";
-import { timestampField, readOnly } from "./field-policy";
+import {
+  hiddenField,
+  readField,
+  readOnly,
+  timestampField,
+} from "./field-policy";
 import { withQuiet } from "./select-control-options.js";
 import { emailRelationshipResult } from "../email-relationship-facts";
 import { EMAIL_RELATIONSHIP_INPUTS } from "./email-relationship-inputs";
@@ -445,35 +451,19 @@ export const { definition, readSchemas } = defineEntityModel({
   },
   model: {
     fields: [
-      {
-        display: { detail: false, list: false },
-        key: "id",
-        kind: "identifier",
-        validation: readOnly(shortcodeSchema("email")),
-      },
-      {
-        display: { detail: false, list: false },
-        key: "displayName",
-        kind: "text",
-        validation: readOnly(z.string().min(1)),
-      },
-      {
-        key: "sender",
-        kind: "text",
+      hiddenField("id", "identifier", shortcodeSchema("email")),
+      hiddenField("displayName", "text", z.string().min(1)),
+      readField("sender", "text", z.string().nullable(), {
         nullable: true,
         display: {
           mobile: { slot: "subtitle", priority: 10 },
           columnGroup: "Message",
         },
-        validation: readOnly(z.string().nullable()),
-      },
-      {
-        key: "subject",
-        kind: "text",
+      }),
+      readField("subject", "text", z.string().nullable(), {
         nullable: true,
         display: { listHidden: true },
-        validation: readOnly(z.string().nullable()),
-      },
+      }),
       {
         key: "receivedAt",
         kind: "timestamp",
@@ -567,9 +557,7 @@ export const { definition, readSchemas } = defineEntityModel({
         },
         validation: readOnly(z.string().nullable()),
       },
-      {
-        key: "status",
-        kind: "enum",
+      readField("status", "enum", emailStatus, {
         control: {
           kind: "select",
           options: withQuiet(statusOptions, "completed"),
@@ -580,15 +568,11 @@ export const { definition, readSchemas } = defineEntityModel({
           optionRole: "status",
           optionColor: "neutral-status",
         },
-        validation: readOnly(emailStatus),
-      },
-      {
-        key: "mailboxId",
-        kind: "text",
+      }),
+      readField("mailboxId", "text", z.string(), {
         label: "Mailbox",
         display: { columnGroup: "Message", listHidden: true },
-        validation: readOnly(z.string()),
-      },
+      }),
       {
         key: "ledgerPartyId",
         kind: "identifier",
@@ -604,46 +588,24 @@ export const { definition, readSchemas } = defineEntityModel({
         provenance: { kind: "derived", sources: [{ label: "Email owner" }] },
         validation: readOnly(z.string().nullable()),
       },
-      {
-        key: "provider",
-        kind: "text",
-        display: { list: false },
-        validation: readOnly(z.string()),
-      },
-      {
-        key: "messageId",
-        kind: "text",
+      readField("provider", "text", z.string(), { display: { list: false } }),
+      readField("messageId", "text", z.string(), {
         label: "Provider message ID",
         display: { list: false },
-        validation: readOnly(z.string()),
-      },
-      {
-        key: "threadId",
-        kind: "text",
+      }),
+      readField("threadId", "text", z.string().nullable(), {
         nullable: true,
         display: { list: false },
-        validation: readOnly(z.string().nullable()),
-      },
-      {
-        key: "historyId",
-        kind: "text",
+      }),
+      readField("historyId", "text", z.string().nullable(), {
         nullable: true,
         display: { list: false },
-        validation: readOnly(z.string().nullable()),
-      },
-      {
-        key: "checksum",
-        kind: "text",
-        display: { list: false },
-        validation: readOnly(z.string()),
-      },
-      {
-        key: "classificationVersion",
-        kind: "text",
+      }),
+      readField("checksum", "text", z.string(), { display: { list: false } }),
+      readField("classificationVersion", "text", z.string().nullable(), {
         nullable: true,
         display: { list: false },
-        validation: readOnly(z.string().nullable()),
-      },
+      }),
       {
         key: "runId",
         kind: "identifier",
@@ -766,10 +728,7 @@ export const { definition, readSchemas } = defineEntityModel({
         },
         validation: readOnly(z.array(emailPurchaseLink).nullable()),
       },
-      {
-        display: { detail: false, list: false },
-        key: "ownedByViewer",
-        kind: "boolean",
+      hiddenField("ownedByViewer", "boolean", z.boolean(), {
         provenance: {
           kind: "derived",
           sources: [
@@ -779,8 +738,7 @@ export const { definition, readSchemas } = defineEntityModel({
             },
           ],
         },
-        validation: readOnly(z.boolean()),
-      },
+      }),
       {
         key: "importOutcome",
         storedKey: "relationshipFacts",
@@ -821,22 +779,23 @@ export const { definition, readSchemas } = defineEntityModel({
         },
         validation: readOnly(emailImportOutcome.nullable()),
       },
-      {
-        key: "importOutcomeDetail",
-        kind: "json",
-        label: "Import detail",
-        provenance: {
-          kind: "derived",
-          sources: [
-            {
-              label:
-                "The import outcome with its gap category, who settles it, its reason, the source it waits on and its Run",
-            },
-          ],
+      hiddenField(
+        "importOutcomeDetail",
+        "json",
+        emailImportOutcomeDetail.nullable(),
+        {
+          label: "Import detail",
+          provenance: {
+            kind: "derived",
+            sources: [
+              {
+                label:
+                  "The import outcome with its gap category, who settles it, its reason, the source it waits on and its Run",
+              },
+            ],
+          },
         },
-        display: { list: false, detail: false },
-        validation: readOnly(emailImportOutcomeDetail.nullable()),
-      },
+      ),
       timestampField("createdAt"),
       timestampField("updatedAt"),
       { output: false, key: "shortcode", kind: "text" },
@@ -1180,10 +1139,7 @@ export const { definition, readSchemas } = defineEntityModel({
         kind: "boolean",
         placeholder: "Filter by Purchase association...",
         deriveSchema: true,
-        options: [
-          { value: "true", label: "Linked" },
-          { value: "false", label: "Unlinked" },
-        ],
+        options: booleanOptions("Linked", "Unlinked"),
       },
       {
         columnId: "linkState",
@@ -1229,10 +1185,10 @@ export const { definition, readSchemas } = defineEntityModel({
         kind: "boolean",
         placeholder: "Stage disagrees with review",
         deriveSchema: true,
-        options: [
-          { value: "true", label: "Stage disagrees with review" },
-          { value: "false", label: "No review conflict" },
-        ],
+        options: booleanOptions(
+          "Stage disagrees with review",
+          "No review conflict",
+        ),
       },
     ],
   },

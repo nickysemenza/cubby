@@ -1,12 +1,19 @@
+import { presenceOptions, relatedFilterTriplet } from "./filter-helpers";
 import { fkEdge } from "./edges";
 import { galleryImagesField, galleryWriteFields } from "./image-fields";
-import { idField, readOnly, timestampField } from "./field-policy";
+import {
+  entitySelect,
+  hiddenField,
+  idField,
+  readField,
+  readOnly,
+  timestampField,
+} from "./field-policy";
 import {
   attachedImageInputs,
   imageDescriptionInputs,
 } from "./image-description-inputs";
 import { recipeReadSchemas } from "../recipe-fields";
-import { recipeChildren } from "../child-tables/recipe.js";
 import { defineEntity, defineEntityModel } from "./definition.js";
 import { cookbookShortcode, recipeShortcode } from "../identifier-fields.js";
 import { imageOut } from "./field-primitives.js";
@@ -142,7 +149,6 @@ export const { definition, readSchemas } = defineEntityModel(
       detail: null,
     },
     table: "Recipe",
-    children: recipeChildren,
     identifiers: { brand: "RecipeId", shortcode: "RCP-" },
     presentation: {
       searchFacts: ["totalMinutes", "servings"],
@@ -562,37 +568,37 @@ export const { definition, readSchemas } = defineEntityModel(
         },
         // Flat preview projections of `totals` (`totalsPreview`): a partial
         // estimate shows what is known, anything else reads as absent.
-        {
-          key: "cost",
-          kind: "number",
-          nullable: true,
-          display: {
-            detail: false,
-            list: false,
-            preview: true,
-            format: "currency",
+        readField(
+          "cost",
+          "number",
+          z
+            .number()
+            .nullable()
+            .default(null)
+            .describe("Known cost of the totals, in dollars"),
+          {
+            nullable: true,
+            display: {
+              detail: false,
+              list: false,
+              preview: true,
+              format: "currency",
+            },
           },
-          validation: readOnly(
-            z
-              .number()
-              .nullable()
-              .default(null)
-              .describe("Known cost of the totals, in dollars"),
-          ),
-        },
-        {
-          key: "calories",
-          kind: "number",
-          nullable: true,
-          display: { detail: false, list: false, preview: true },
-          validation: readOnly(
-            z
-              .number()
-              .nullable()
-              .default(null)
-              .describe("Known kilocalories of the totals"),
-          ),
-        },
+        ),
+        readField(
+          "calories",
+          "number",
+          z
+            .number()
+            .nullable()
+            .default(null)
+            .describe("Known kilocalories of the totals"),
+          {
+            nullable: true,
+            display: { detail: false, list: false, preview: true },
+          },
+        ),
         {
           key: "protein",
           label: "Protein (g)",
@@ -669,7 +675,7 @@ export const { definition, readSchemas } = defineEntityModel(
           kind: "identifier",
           nullable: true,
           reference: { entity: "cookbook" },
-          control: { kind: "specialized", renderer: "entity-select" },
+          control: entitySelect(),
           validation: {
             read: null,
             create: null,
@@ -681,7 +687,7 @@ export const { definition, readSchemas } = defineEntityModel(
           kind: "identifier",
           nullable: true,
           reference: { entity: "recipe" },
-          control: { kind: "specialized", renderer: "entity-select" },
+          control: entitySelect(),
           display: { list: false },
           validation: {
             read: rawRecipeTopLevelFields.forkedFromRecipeId,
@@ -692,13 +698,12 @@ export const { definition, readSchemas } = defineEntityModel(
         // Derived, read-only: the forked-from recipe's name, joined at read time
         // (same "<ref>Id" + "<ref>Name" pairing as Task.parentTaskId/parentTaskName)
         // so the UI can render a real link label instead of a bare shortcode.
-        {
-          display: { detail: false, list: false },
-          key: "forkedFromRecipeName",
-          kind: "text",
-          nullable: true,
-          validation: readOnly(rawRecipeTopLevelFields.forkedFromRecipeName),
-        },
+        hiddenField(
+          "forkedFromRecipeName",
+          "text",
+          rawRecipeTopLevelFields.forkedFromRecipeName,
+          { nullable: true },
+        ),
         {
           output: false,
           key: "totalsComputedAt",
@@ -1133,30 +1138,21 @@ export const { definition, readSchemas } = defineEntityModel(
           field: "mealPresenceFilter",
           kind: "presence",
           placeholder: "Filter meals...",
-          options: [
-            { value: "has", label: "Has meals", meta: true },
-            { value: "none", label: "(none)", meta: true },
-          ],
+          options: presenceOptions("Has meals"),
         },
         {
           columnId: "image",
           field: "imagePresenceFilter",
           kind: "presence",
           placeholder: "Filter images...",
-          options: [
-            { value: "has", label: "Has image", meta: true },
-            { value: "none", label: "(none)", meta: true },
-          ],
+          options: presenceOptions("Has image"),
         },
         {
           columnId: "instructions",
           field: "instructionsPresenceFilter",
           kind: "presence",
           placeholder: "Filter instructions...",
-          options: [
-            { value: "has", label: "Has instructions", meta: true },
-            { value: "none", label: "(none)", meta: true },
-          ],
+          options: presenceOptions("Has instructions"),
         },
         {
           columnId: "sourceType",
@@ -1254,24 +1250,15 @@ export const { definition, readSchemas } = defineEntityModel(
           brandRef: { entity: "ingredient" },
           nullable: { field: "ingredientPresenceFilter", label: "ingredient" },
         },
-        {
+        ...relatedFilterTriplet({
           columnId: "related:recipe.meals",
           field: "mealSearch",
           urlKey: "related-meal",
-          kind: "text",
-          placeholder: "Search related meals...",
-        },
-        {
-          columnId: "mealId",
-          kind: "idMulti",
-          placeholder: "Filter by related meals id...",
-          brandRef: { entity: "meal" },
-        },
-        {
-          columnId: "mealPresenceFilter",
-          kind: "presence",
-          placeholder: "Filter related meals presence...",
-        },
+          entity: "meal",
+          label: "related meals",
+          idColumnId: "mealId",
+          presenceColumnId: "mealPresenceFilter",
+        }),
       ],
     },
 

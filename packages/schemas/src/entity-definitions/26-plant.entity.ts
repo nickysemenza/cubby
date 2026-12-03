@@ -1,5 +1,11 @@
 import { fkEdge, unsupported } from "./edges";
-import { idField, readOnly, timestampField } from "./field-policy";
+import {
+  defaultVal,
+  entitySelect,
+  readField,
+  readOnly,
+  recordBaseFields,
+} from "./field-policy";
 import {
   attachedImageInputs,
   imageDescriptionInputs,
@@ -11,7 +17,7 @@ import {
   gardenCropKey,
   gardenCropKeys,
   gardenCropLabel,
-} from "@cubby/schemas/garden-practice";
+} from "@cubby/schemas/garden-guide";
 import { z } from "zod";
 
 const optionalText = z.string().trim().min(1).nullable();
@@ -24,11 +30,7 @@ const daysField = <const K extends string>(key: K, _label: string) =>
 
     control: { kind: "number" },
     display: { list: false },
-    validation: {
-      read: optionalDays,
-      create: optionalDays.default(null),
-      update: optionalDays.optional(),
-    },
+    validation: defaultVal(optionalDays, null),
   }) as const;
 const derivedText = <const K extends string>(
   key: K,
@@ -239,11 +241,7 @@ export const { definition, readSchemas } = defineEntityModel({
           optionColor: "domain-garden",
           optionGlyph: { phosphor: "Plant", sfSymbol: "leaf" },
         },
-        validation: {
-          read: gardenCropKey.nullable(),
-          create: gardenCropKey.nullable().default(null),
-          update: gardenCropKey.nullable().optional(),
-        },
+        validation: defaultVal(gardenCropKey.nullable(), null),
       },
       {
         key: "verdict",
@@ -276,24 +274,16 @@ export const { definition, readSchemas } = defineEntityModel({
           optionRole: "status",
           optionColor: "neutral-status",
         },
-        validation: {
-          read: plantVerdict.nullable(),
-          create: plantVerdict.nullable().default(null),
-          update: plantVerdict.nullable().optional(),
-        },
+        validation: defaultVal(plantVerdict.nullable(), null),
       },
       {
         key: "ingredientId",
         kind: "identifier",
         nullable: true,
         reference: { entity: "ingredient" },
-        control: { kind: "specialized", renderer: "entity-select" },
+        control: entitySelect(),
         display: { list: false, labelPath: "ingredientName" },
-        validation: {
-          read: ingredientShortcode.nullable(),
-          create: ingredientShortcode.nullable().default(null),
-          update: ingredientShortcode.nullable().optional(),
-        },
+        validation: defaultVal(ingredientShortcode.nullable(), null),
       },
       {
         audit: false,
@@ -302,11 +292,7 @@ export const { definition, readSchemas } = defineEntityModel({
         nullable: true,
         control: { kind: "text" },
         display: { list: false, mobile: { slot: "subtitle", priority: 10 } },
-        validation: {
-          read: optionalText,
-          create: optionalText.default(null),
-          update: optionalText.optional(),
-        },
+        validation: defaultVal(optionalText, null),
       },
       {
         audit: false,
@@ -332,11 +318,7 @@ export const { definition, readSchemas } = defineEntityModel({
           optionColor: "domain-garden",
           optionGlyph: { phosphor: "Flower", sfSymbol: "camera.macro" },
         },
-        validation: {
-          read: plantBreeding.nullable(),
-          create: plantBreeding.nullable().default(null),
-          update: plantBreeding.nullable().optional(),
-        },
+        validation: defaultVal(plantBreeding.nullable(), null),
       },
       // Cultivar days to first harvest, from the packet or vendor listing only;
       // crop-level estimates live in `garden-practice.ts`.
@@ -362,18 +344,11 @@ export const { definition, readSchemas } = defineEntityModel({
         nullable: true,
         control: { kind: "textarea" },
         display: { list: false },
-        validation: {
-          read: optionalText,
-          create: optionalText.default(null),
-          update: optionalText.optional(),
-        },
+        validation: defaultVal(optionalText, null),
       },
-      {
-        key: "ingredientName",
-        kind: "text",
+      readField("ingredientName", "text", z.string().nullable(), {
         nullable: true,
-        validation: readOnly(z.string().nullable()),
-      },
+      }),
       derivedText(
         "guideSowWindow",
         "Guide sow window",
@@ -397,11 +372,7 @@ export const { definition, readSchemas } = defineEntityModel({
         kind: "text",
         validation: readOnly(z.string()),
       },
-      idField(plantShortcode),
-      timestampField("createdAt", { detail: false, list: false }),
-      timestampField("updatedAt", { detail: false, list: false }),
-      { output: false, key: "shortcode", kind: "text" },
-      { output: false, key: "deletedAt", kind: "timestamp", nullable: true },
+      ...recordBaseFields(plantShortcode, { detail: false, list: false }),
     ],
     storage: [
       {
@@ -483,7 +454,7 @@ export const { definition, readSchemas } = defineEntityModel({
         placeholder: "Filter by crop...",
         deriveSchema: true,
         schemaRef: {
-          module: "@cubby/schemas/garden-practice",
+          module: "@cubby/schemas/garden-guide",
           export: "gardenCropKey",
         },
         options: gardenCropKeys.map((key) => ({

@@ -1,6 +1,9 @@
-import { z } from "zod";
-
-import { gardenGuideKeys, plantingGuides } from "./garden-guides";
+import type {
+  GardenCropKey,
+  gardenPracticeEntry,
+  gardenPracticeSource,
+} from "@cubby/schemas/garden-guide";
+import type { z } from "zod";
 
 /**
  * Household growing practice per crop: how a crop is started, how often it is
@@ -16,80 +19,6 @@ import { gardenGuideKeys, plantingGuides } from "./garden-guides";
  * and trees bought as plants have no maturity. Cultivar packet figures
  * belong on the Plant, never here.
  */
-
-/** Crops with practice but no citable source window yet. */
-const gardenPracticeOnlyKeys = [
-  "asian-greens",
-  "broccoli-raab",
-  "cilantro",
-  "dill",
-  "parsley",
-  "sorrel",
-  "shiso",
-  "tomatillo",
-  "epazote",
-  "fenugreek",
-  "scallion",
-  "bean-yardlong",
-  "saffron",
-  "celery-leaf",
-  "alyssum",
-  "nasturtium",
-  "marigold",
-  "mint",
-  "thyme",
-  "oregano",
-  "mexican-oregano",
-  "chives",
-  "garlic-chives",
-  "rau-ram",
-  "hoja-santa",
-  "strawberry",
-  "passion-fruit",
-  "citrus",
-  "curry-leaf",
-  "sichuan-pepper",
-  "plum",
-  "poppy",
-] as const;
-
-/** Every crop key a Plant may carry: source guide keys plus practice-only keys. */
-export const gardenCropKeys = [
-  ...gardenGuideKeys,
-  ...gardenPracticeOnlyKeys,
-] as const;
-export const gardenCropKey = z.enum(gardenCropKeys);
-export type GardenCropKey = z.infer<typeof gardenCropKey>;
-
-const gardenStart = z.enum(["direct", "tray", "indoor", "bought"]);
-
-const days = z.number().int().positive();
-const dayRange = z
-  .tuple([days, days])
-  .refine(([min, max]) => min <= max, "min must not exceed max");
-
-export const gardenPracticeSource = z.object({
-  id: z.string().min(1),
-  name: z.string().min(1),
-  url: z.url(),
-  reviewedAt: z.iso.date(),
-});
-
-export const gardenPracticeEntry = z.object({
-  /** Required for practice-only keys; guide keys take the guide's name. */
-  name: z.string().min(1).optional(),
-  starts: z.array(gardenStart).min(1),
-  successionWeeks: z.number().int().positive().nullable(),
-  maturity: z
-    .object({
-      fromSow: dayRange.nullable(),
-      fromTransplant: dayRange.nullable(),
-      source: z.string().min(1),
-      note: z.string().min(1).optional(),
-    })
-    .nullable(),
-});
-export type GardenPracticeEntry = z.infer<typeof gardenPracticeEntry>;
 
 export const gardenPracticeSources: z.input<typeof gardenPracticeSource>[] = [
   {
@@ -848,13 +777,3 @@ export const gardenPractice = {
     },
   },
 } satisfies Record<GardenCropKey, z.input<typeof gardenPracticeEntry>>;
-
-/** Display label for a crop key: the source guide name, else the practice name. */
-export const gardenCropLabel = (key: GardenCropKey): string => {
-  const practice: z.input<typeof gardenPracticeEntry> = gardenPractice[key];
-  return (
-    plantingGuides.guides.find((guide) => guide.key === key)?.name ??
-    practice.name ??
-    key
-  );
-};

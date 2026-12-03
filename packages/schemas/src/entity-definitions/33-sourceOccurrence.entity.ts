@@ -1,3 +1,4 @@
+import { presenceOptions } from "./filter-helpers";
 import { fkEdge } from "./edges";
 import { z } from "zod";
 import { dateTime } from "../codec";
@@ -12,7 +13,7 @@ import {
   sourceTransactionRecordDispositionReason,
 } from "../source-transaction-record-fields";
 import { defineEntity, defineEntityModel } from "./definition";
-import { readOnly, timestampField } from "./field-policy";
+import { readField, readOnly, timestampField } from "./field-policy";
 
 const enumPresentation = (values: readonly string[], quiet?: string) => ({
   display: {
@@ -164,64 +165,43 @@ export const { definition, readSchemas } = defineEntityModel(
     },
     model: {
       fields: [
-        {
-          key: "id",
-          kind: "identifier",
-          validation: readOnly(shortcodeSchema("sourceOccurrence")),
-        },
-        {
-          key: "shortcode",
-          kind: "text",
-          output: false,
-          validation: readOnly(z.string()),
-        },
-        { key: "source", kind: "text", validation: readOnly(z.string()) },
+        readField("id", "identifier", shortcodeSchema("sourceOccurrence")),
+        readField("shortcode", "text", z.string(), { output: false }),
+        readField("source", "text", z.string()),
         {
           key: "identityKind",
           kind: "enum",
           ...enumPresentation(sourceOccurrenceIdentityKind.options),
           validation: readOnly(sourceOccurrenceIdentityKind),
         },
-        {
-          key: "identityScope",
-          kind: "text",
-          validation: readOnly(z.string()),
-        },
-        {
-          key: "providerIdentity",
-          kind: "text",
+        readField("identityScope", "text", z.string()),
+        readField("providerIdentity", "text", z.string().nullable(), {
           nullable: true,
-          validation: readOnly(z.string().nullable()),
-        },
-        {
-          key: "physicalImportId",
-          kind: "identifier",
-          nullable: true,
-          reference: { entity: "transactionImport" },
-          validation: readOnly(shortcodeSchema("transactionImport").nullable()),
-        },
-        {
-          key: "physicalPosition",
-          kind: "number",
-          nullable: true,
-          validation: readOnly(z.number().int().positive().nullable()),
-        },
-        {
-          key: "currentObservationId",
-          kind: "identifier",
-          nullable: true,
-          reference: { entity: "sourceTransactionRecord" },
-          validation: readOnly(
-            shortcodeSchema("sourceTransactionRecord").nullable(),
-          ),
-        },
-        {
-          key: "accountId",
-          kind: "identifier",
-          nullable: true,
-          reference: { entity: "financialAccount" },
-          validation: readOnly(shortcodeSchema("financialAccount").nullable()),
-        },
+        }),
+        readField(
+          "physicalImportId",
+          "identifier",
+          shortcodeSchema("transactionImport").nullable(),
+          { nullable: true, reference: { entity: "transactionImport" } },
+        ),
+        readField(
+          "physicalPosition",
+          "number",
+          z.number().int().positive().nullable(),
+          { nullable: true },
+        ),
+        readField(
+          "currentObservationId",
+          "identifier",
+          shortcodeSchema("sourceTransactionRecord").nullable(),
+          { nullable: true, reference: { entity: "sourceTransactionRecord" } },
+        ),
+        readField(
+          "accountId",
+          "identifier",
+          shortcodeSchema("financialAccount").nullable(),
+          { nullable: true, reference: { entity: "financialAccount" } },
+        ),
         {
           key: "disposition",
           kind: "enum",
@@ -237,72 +217,45 @@ export const { definition, readSchemas } = defineEntityModel(
             sourceTransactionRecordDispositionReason.nullable(),
           ),
         },
-        {
-          key: "dispositionNote",
-          kind: "text",
+        readField("dispositionNote", "text", z.string().nullable(), {
           nullable: true,
-          validation: readOnly(z.string().nullable()),
-        },
-        {
-          key: "supersededByOccurrenceId",
-          kind: "identifier",
+        }),
+        readField(
+          "supersededByOccurrenceId",
+          "identifier",
+          shortcodeSchema("sourceOccurrence").nullable(),
+          { nullable: true, reference: { entity: "sourceOccurrence" } },
+        ),
+        readField(
+          "replacementObservationId",
+          "identifier",
+          shortcodeSchema("sourceTransactionRecord").nullable(),
+          { nullable: true, reference: { entity: "sourceTransactionRecord" } },
+        ),
+        readField("withdrawnAt", "timestamp", dateTime.nullable(), {
           nullable: true,
-          reference: { entity: "sourceOccurrence" },
-          validation: readOnly(shortcodeSchema("sourceOccurrence").nullable()),
-        },
-        {
-          key: "replacementObservationId",
-          kind: "identifier",
-          nullable: true,
-          reference: { entity: "sourceTransactionRecord" },
-          validation: readOnly(
-            shortcodeSchema("sourceTransactionRecord").nullable(),
-          ),
-        },
-        {
-          key: "withdrawnAt",
-          kind: "timestamp",
-          nullable: true,
-          validation: readOnly(dateTime.nullable()),
-        },
-        {
-          key: "withdrawalImportId",
-          kind: "identifier",
-          nullable: true,
-          reference: { entity: "transactionImport" },
-          validation: readOnly(shortcodeSchema("transactionImport").nullable()),
-        },
-        {
-          key: "lastObservedAt",
-          kind: "timestamp",
-          validation: readOnly(dateTime),
-        },
-        {
-          key: "acceptedTransactionId",
-          kind: "identifier",
-          nullable: true,
-          reference: { entity: "financialTransaction" },
-          validation: readOnly(
-            shortcodeSchema("financialTransaction").nullable(),
-          ),
-        },
+        }),
+        readField(
+          "withdrawalImportId",
+          "identifier",
+          shortcodeSchema("transactionImport").nullable(),
+          { nullable: true, reference: { entity: "transactionImport" } },
+        ),
+        readField("lastObservedAt", "timestamp", dateTime),
+        readField(
+          "acceptedTransactionId",
+          "identifier",
+          shortcodeSchema("financialTransaction").nullable(),
+          { nullable: true, reference: { entity: "financialTransaction" } },
+        ),
         {
           key: "reviewState",
           kind: "enum",
           ...enumPresentation(sourceOccurrenceReviewState.options, "ready"),
           validation: readOnly(sourceOccurrenceReviewState),
         },
-        {
-          key: "version",
-          kind: "number",
-          validation: readOnly(z.number().int().positive()),
-        },
-        {
-          key: "identityProof",
-          kind: "json",
-          output: false,
-          validation: readOnly(z.json()),
-        },
+        readField("version", "number", z.number().int().positive()),
+        readField("identityProof", "json", z.json(), { output: false }),
         {
           key: "closure",
           kind: "json",
@@ -317,13 +270,10 @@ export const { definition, readSchemas } = defineEntityModel(
         },
         timestampField("createdAt"),
         timestampField("updatedAt"),
-        {
-          key: "deletedAt",
-          kind: "timestamp",
+        readField("deletedAt", "timestamp", dateTime.nullable(), {
           nullable: true,
           output: false,
-          validation: readOnly(dateTime.nullable()),
-        },
+        }),
       ],
       storage: [
         { key: "id", specialized: "primary-key:SourceOccurrenceId" },
@@ -508,10 +458,7 @@ export const { definition, readSchemas } = defineEntityModel(
             presence: "withdrawnAtPresenceFilter",
           },
           placeholder: "Filter by withdrawal time...",
-          options: [
-            { value: "has", label: "Withdrawn", meta: true },
-            { value: "none", label: "(none)", meta: true },
-          ],
+          options: presenceOptions("Withdrawn"),
         },
         {
           columnId: "lastObservedAt",

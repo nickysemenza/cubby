@@ -21,7 +21,6 @@ import {
 } from "drizzle-orm";
 import { z } from "zod";
 
-import { runOperation } from "~/server/db/generated/entity-table-definitions.gen";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam } from "~/server/db/helpers/query";
 import { requested } from "~/server/db/helpers/requested";
@@ -31,6 +30,7 @@ import {
   type RepositoryQueryClient as DrizzleClient,
   type RepositoryQueryTransaction as DrizzleTransaction,
 } from "~/server/db/repository-access.boundary";
+import { runOperation } from "~/server/db/retained-tables";
 import { email as emailTable, run } from "~/server/db/retained-tables";
 import type { RetainedMail } from "~/server/domains/mail/repo/retained-mail";
 import { runPassWorking } from "~/server/domains/run/repo/run-execution";

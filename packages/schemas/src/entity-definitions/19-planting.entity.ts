@@ -1,4 +1,12 @@
-import { idField, readOnly, timestampField } from "./field-policy";
+import { presenceOptions } from "./filter-helpers";
+import {
+  defaultVal,
+  entitySelect,
+  hiddenField,
+  readOnly,
+  recordBaseFields,
+  requiredVal,
+} from "./field-policy";
 import {
   attachedImageInputs,
   imageDescriptionInputs,
@@ -159,13 +167,9 @@ export const { definition, readSchemas } = defineEntityModel({
         key: "plantId",
         kind: "identifier",
         reference: { entity: "plant" },
-        control: { kind: "specialized", renderer: "entity-select" },
+        control: entitySelect(),
         display: { columnGroup: "Planting" },
-        validation: {
-          read: plantShortcode,
-          create: plantShortcode,
-          update: plantShortcode.optional(),
-        },
+        validation: requiredVal(plantShortcode),
       },
       {
         key: "outcome",
@@ -191,11 +195,7 @@ export const { definition, readSchemas } = defineEntityModel({
           optionRole: "status",
           optionColor: "neutral-status",
         },
-        validation: {
-          read: plantingOutcome.nullable(),
-          create: plantingOutcome.nullable().default(null),
-          update: plantingOutcome.nullable().optional(),
-        },
+        validation: defaultVal(plantingOutcome.nullable(), null),
       },
       {
         audit: false,
@@ -203,42 +203,30 @@ export const { definition, readSchemas } = defineEntityModel({
         kind: "identifier",
         nullable: true,
         reference: { entity: "product" },
-        control: { kind: "specialized", renderer: "entity-select" },
+        control: entitySelect(),
         display: { list: false },
-        validation: {
-          read: productShortcode.nullable(),
-          create: productShortcode.nullable().default(null),
-          update: productShortcode.nullable().optional(),
-        },
+        validation: defaultVal(productShortcode.nullable(), null),
       },
       {
         key: "locationId",
         kind: "identifier",
         nullable: true,
         reference: { entity: "location" },
-        control: { kind: "specialized", renderer: "entity-select" },
+        control: entitySelect(),
         display: {
           columnGroup: "Planting",
           mobile: { slot: "subtitle", priority: 10 },
         },
-        validation: {
-          read: locationShortcode.nullable(),
-          create: locationShortcode.nullable().default(null),
-          update: locationShortcode.nullable().optional(),
-        },
+        validation: defaultVal(locationShortcode.nullable(), null),
       },
       {
         key: "taskId",
         kind: "identifier",
         nullable: true,
         reference: { entity: "task" },
-        control: { kind: "specialized", renderer: "entity-select" },
+        control: entitySelect(),
         display: { list: false },
-        validation: {
-          read: taskShortcode.nullable(),
-          create: taskShortcode.nullable().default(null),
-          update: taskShortcode.nullable().optional(),
-        },
+        validation: defaultVal(taskShortcode.nullable(), null),
       },
       {
         key: "status",
@@ -280,11 +268,7 @@ export const { definition, readSchemas } = defineEntityModel({
           optionRole: "status",
           optionColor: "neutral-status",
         },
-        validation: {
-          read: plantingStatus,
-          create: plantingStatus.default("planned"),
-          update: plantingStatus.optional(),
-        },
+        validation: defaultVal(plantingStatus, "planned"),
       },
       {
         audit: false,
@@ -293,11 +277,7 @@ export const { definition, readSchemas } = defineEntityModel({
         nullable: true,
         control: { kind: "text" },
         display: { list: false },
-        validation: {
-          read: optionalText,
-          create: optionalText.default(null),
-          update: optionalText.optional(),
-        },
+        validation: defaultVal(optionalText, null),
       },
       {
         audit: false,
@@ -306,11 +286,7 @@ export const { definition, readSchemas } = defineEntityModel({
         nullable: true,
         control: { kind: "textarea" },
         display: { list: false },
-        validation: {
-          read: optionalText,
-          create: optionalText.default(null),
-          update: optionalText.optional(),
-        },
+        validation: defaultVal(optionalText, null),
       },
       {
         audit: false,
@@ -319,11 +295,7 @@ export const { definition, readSchemas } = defineEntityModel({
         nullable: true,
         control: { kind: "text" },
         display: { list: false },
-        validation: {
-          read: optionalText,
-          create: optionalText.default(null),
-          update: optionalText.optional(),
-        },
+        validation: defaultVal(optionalText, null),
       },
       {
         audit: false,
@@ -355,41 +327,21 @@ export const { definition, readSchemas } = defineEntityModel({
           columnLabel: "Transplanted",
           format: "plainDate",
         },
-        validation: {
-          read: plainDate.nullable(),
-          create: plainDate.nullable().default(null),
-          update: plainDate.nullable().optional(),
-        },
+        validation: defaultVal(plainDate.nullable(), null),
       },
       { output: false, key: "finishedOn", kind: "date", nullable: true },
-      {
-        display: { detail: false, list: false },
-        key: "plantName",
-        kind: "text",
+      hiddenField("plantName", "text", z.string().nullable(), {
         nullable: true,
-        validation: readOnly(z.string().nullable()),
-      },
-      {
-        display: { detail: false, list: false },
-        key: "sourceProductName",
-        kind: "text",
+      }),
+      hiddenField("sourceProductName", "text", z.string().nullable(), {
         nullable: true,
-        validation: readOnly(z.string().nullable()),
-      },
-      {
-        display: { detail: false, list: false },
-        key: "locationName",
-        kind: "text",
+      }),
+      hiddenField("locationName", "text", z.string().nullable(), {
         nullable: true,
-        validation: readOnly(z.string().nullable()),
-      },
-      {
-        display: { detail: false, list: false },
-        key: "taskName",
-        kind: "text",
+      }),
+      hiddenField("taskName", "text", z.string().nullable(), {
         nullable: true,
-        validation: readOnly(z.string().nullable()),
-      },
+      }),
       {
         // Derived on read from the plant's crop guide, for the household's
         // microclimate — formatted month range (e.g. "Feb–Apr") or null.
@@ -458,13 +410,9 @@ export const { definition, readSchemas } = defineEntityModel({
         },
         validation: readOnly(plainDate.nullable()),
       },
-      {
-        display: { detail: false, list: false },
-        key: "expectedHarvestEnd",
-        kind: "date",
+      hiddenField("expectedHarvestEnd", "date", plainDate.nullable(), {
         nullable: true,
-        validation: readOnly(plainDate.nullable()),
-      },
+      }),
       {
         // e.g. "Jul 14–24 (crop estimate)"; the basis says whether the days
         // came from the cultivar packet, a cited crop source, or an estimate.
@@ -492,11 +440,7 @@ export const { definition, readSchemas } = defineEntityModel({
         kind: "text",
         validation: readOnly(z.string()),
       },
-      idField(plantingShortcode),
-      timestampField("createdAt", { detail: false, list: false }),
-      timestampField("updatedAt", { detail: false, list: false }),
-      { output: false, key: "shortcode", kind: "text" },
-      { output: false, key: "deletedAt", kind: "timestamp", nullable: true },
+      ...recordBaseFields(plantingShortcode, { detail: false, list: false }),
     ],
     storage: [
       {
@@ -633,10 +577,7 @@ export const { definition, readSchemas } = defineEntityModel({
           presence: "sowedPresenceFilter",
         },
         placeholder: "Filter by sow date...",
-        options: [
-          { value: "has", label: "Has sow date", meta: true },
-          { value: "none", label: "(none)", meta: true },
-        ],
+        options: presenceOptions("Has sow date"),
       },
       {
         columnId: "transplantedOn",
@@ -651,10 +592,7 @@ export const { definition, readSchemas } = defineEntityModel({
           presence: "transplantedOnPresenceFilter",
         },
         placeholder: "Filter by transplant date...",
-        options: [
-          { value: "has", label: "Has transplant date", meta: true },
-          { value: "none", label: "(none)", meta: true },
-        ],
+        options: presenceOptions("Has transplant date"),
       },
       {
         columnId: "finished",
@@ -670,10 +608,7 @@ export const { definition, readSchemas } = defineEntityModel({
           presence: "finishedPresenceFilter",
         },
         placeholder: "Filter by finish date...",
-        options: [
-          { value: "has", label: "Has finish date", meta: true },
-          { value: "none", label: "(none)", meta: true },
-        ],
+        options: presenceOptions("Has finish date"),
       },
       {
         columnId: "plantId",

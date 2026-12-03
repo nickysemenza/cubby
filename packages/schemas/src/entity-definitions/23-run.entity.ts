@@ -1,10 +1,15 @@
+import { booleanOptions, presenceOptions } from "./filter-helpers";
 import { fkEdge } from "./edges";
 import { attachedImageInputs } from "./image-description-inputs";
-import { timestampField, readOnly } from "./field-policy";
+import {
+  hiddenField,
+  readField,
+  readOnly,
+  timestampField,
+} from "./field-policy";
 import { withQuiet } from "./select-control-options.js";
 import type { ColorToken, EnumIcon } from "@cubby/shared/enum-palette";
 import type { KernelStage } from "../kernel/stage";
-import { runChildren } from "../child-tables/run.js";
 import { z } from "zod";
 import { dateTime } from "../codec";
 import {
@@ -521,7 +526,6 @@ export const { definition, readSchemas } = defineEntityModel({
   names: { singular: "Run", plural: "Runs" },
   route: { basePath: "runs" },
   table: "Run",
-  children: runChildren,
   identifiers: { brand: "RunId", shortcode: "RUN-" },
   presentation: {
     titleField: "displayName",
@@ -979,21 +983,9 @@ export const { definition, readSchemas } = defineEntityModel({
         },
         validation: readOnly(runAiSummary.nullable().default(null)),
       },
-      {
-        display: { detail: false, list: false },
-        key: "iconEntity",
-        kind: "text",
-        validation: readOnly(z.string()),
-      },
-      {
-        display: { detail: false, list: false },
-        key: "displayName",
-        kind: "text",
-        validation: readOnly(z.string().min(1)),
-      },
-      {
-        key: "status",
-        kind: "enum",
+      hiddenField("iconEntity", "text", z.string()),
+      hiddenField("displayName", "text", z.string().min(1)),
+      readField("status", "enum", runStatus, {
         control: {
           kind: "select",
           options: withQuiet(RUN_STATUS_OPTIONS, "completed"),
@@ -1006,8 +998,7 @@ export const { definition, readSchemas } = defineEntityModel({
           optionRole: "status",
           optionColor: "neutral-status",
         },
-        validation: readOnly(runStatus),
-      },
+      }),
       {
         // The header reads this, so a Run whose open work moved to a retry
         // successor no longer reads "Needs review"; `status` stays the
@@ -1153,9 +1144,7 @@ export const { definition, readSchemas } = defineEntityModel({
         display: { list: false, detail: false },
         validation: readOnly(mailRunOutcomeCounts.nullable().default(null)),
       },
-      {
-        key: "purpose",
-        kind: "enum",
+      readField("purpose", "enum", runPurpose, {
         control: {
           kind: "select",
           options: runPurpose.options.map((value) => ({
@@ -1174,11 +1163,8 @@ export const { definition, readSchemas } = defineEntityModel({
           optionRole: "category",
           optionColor: "domain-finance",
         },
-        validation: readOnly(runPurpose),
-      },
-      {
-        key: "trigger",
-        kind: "enum",
+      }),
+      readField("trigger", "enum", runTrigger, {
         control: {
           kind: "select",
           options: [
@@ -1227,8 +1213,7 @@ export const { definition, readSchemas } = defineEntityModel({
           optionRole: "category",
           optionColor: "domain-finance",
         },
-        validation: readOnly(runTrigger),
-      },
+      }),
       {
         // Written when a scheduled run finishes: it completed and its purpose's
         // own count of useful work is zero (`mail_discovery`: no message saved
@@ -1279,40 +1264,26 @@ export const { definition, readSchemas } = defineEntityModel({
         },
         validation: readOnly(ledgerPartyShortcode.nullable()),
       },
-      {
-        key: "actorName",
-        kind: "text",
-        display: { list: false },
-        validation: readOnly(z.string()),
-      },
-      {
-        key: "startedAt",
-        kind: "timestamp",
+      readField("actorName", "text", z.string(), { display: { list: false } }),
+      readField("startedAt", "timestamp", dateTime, {
         display: {
           columnGroup: "Execution",
           listHidden: true,
           format: "timestamp",
         },
-        validation: readOnly(dateTime),
-      },
-      {
-        key: "endedAt",
-        kind: "timestamp",
+      }),
+      readField("endedAt", "timestamp", dateTime.nullable(), {
         nullable: true,
         display: {
           columnGroup: "Execution",
           listHidden: true,
           format: "timestamp",
         },
-        validation: readOnly(dateTime.nullable()),
-      },
-      {
-        key: "retiredAt",
-        kind: "timestamp",
+      }),
+      readField("retiredAt", "timestamp", dateTime.nullable(), {
         nullable: true,
         display: { list: false, format: "timestamp" },
-        validation: readOnly(dateTime.nullable()),
-      },
+      }),
       {
         key: "retirementReason",
         kind: "enum",
@@ -1358,9 +1329,7 @@ export const { definition, readSchemas } = defineEntityModel({
         },
         validation: readOnly(z.string()),
       },
-      {
-        key: "ordersSeen",
-        kind: "number",
+      readField("ordersSeen", "number", z.number().int().nonnegative(), {
         display: {
           columnGroup: "Results",
           detail: false,
@@ -1368,11 +1337,8 @@ export const { definition, readSchemas } = defineEntityModel({
           priority: "optional",
           width: "sm",
         },
-        validation: readOnly(z.number().int().nonnegative()),
-      },
-      {
-        key: "imported",
-        kind: "number",
+      }),
+      readField("imported", "number", z.number().int().nonnegative(), {
         display: {
           columnGroup: "Results",
           detail: false,
@@ -1380,11 +1346,8 @@ export const { definition, readSchemas } = defineEntityModel({
           priority: "optional",
           width: "sm",
         },
-        validation: readOnly(z.number().int().nonnegative()),
-      },
-      {
-        key: "updated",
-        kind: "number",
+      }),
+      readField("updated", "number", z.number().int().nonnegative(), {
         display: {
           columnGroup: "Results",
           detail: false,
@@ -1392,11 +1355,8 @@ export const { definition, readSchemas } = defineEntityModel({
           priority: "optional",
           width: "sm",
         },
-        validation: readOnly(z.number().int().nonnegative()),
-      },
-      {
-        key: "skipped",
-        kind: "number",
+      }),
+      readField("skipped", "number", z.number().int().nonnegative(), {
         display: {
           columnGroup: "Results",
           detail: false,
@@ -1404,46 +1364,27 @@ export const { definition, readSchemas } = defineEntityModel({
           priority: "optional",
           width: "sm",
         },
-        validation: readOnly(z.number().int().nonnegative()),
-      },
-      {
-        key: "failureCode",
-        kind: "text",
+      }),
+      readField("failureCode", "text", z.string().nullable(), {
         nullable: true,
         display: { list: false },
-        validation: readOnly(z.string().nullable()),
-      },
-      {
-        key: "notes",
-        kind: "text",
+      }),
+      readField("notes", "text", z.string().nullable(), {
         nullable: true,
         display: { list: false },
-        validation: readOnly(z.string().nullable()),
-      },
-      {
-        key: "coordinatorModel",
-        kind: "text",
+      }),
+      readField("coordinatorModel", "text", z.string(), {
         display: { list: false },
-        validation: readOnly(z.string()),
-      },
-      {
-        key: "skillRevision",
-        kind: "text",
+      }),
+      readField("skillRevision", "text", z.string(), {
         display: { list: false },
-        validation: readOnly(z.string()),
-      },
-      {
-        key: "runtimeRevision",
-        kind: "text",
+      }),
+      readField("runtimeRevision", "text", z.string(), {
         display: { list: false },
-        validation: readOnly(z.string()),
-      },
-      {
-        key: "decisionRevision",
-        kind: "number",
+      }),
+      readField("decisionRevision", "number", z.number().int(), {
         display: { list: false },
-        validation: readOnly(z.number().int()),
-      },
+      }),
       {
         key: "dispatchError",
         label: "Failure details",
@@ -1452,20 +1393,14 @@ export const { definition, readSchemas } = defineEntityModel({
         display: { list: false, renderer: { detail: "run-failure-details" } },
         validation: readOnly(z.string().nullable()),
       },
-      {
-        key: "coordinatorStartedAt",
-        kind: "timestamp",
+      readField("coordinatorStartedAt", "timestamp", dateTime.nullable(), {
         nullable: true,
         display: { list: false, format: "timestamp" },
-        validation: readOnly(dateTime.nullable()),
-      },
-      {
-        key: "auditedAt",
-        kind: "timestamp",
+      }),
+      readField("auditedAt", "timestamp", dateTime.nullable(), {
         nullable: true,
         display: { list: false, format: "timestamp" },
-        validation: readOnly(dateTime.nullable()),
-      },
+      }),
       {
         key: "predecessorRunId",
         kind: "identifier",
@@ -1527,26 +1462,17 @@ export const { definition, readSchemas } = defineEntityModel({
         },
         validation: readOnly(runCause.nullable()),
       },
-      {
-        key: "attempt",
-        kind: "number",
+      readField("attempt", "number", z.number().int().positive().nullable(), {
         nullable: true,
         display: { list: false },
-        validation: readOnly(z.number().int().positive().nullable()),
-      },
-      {
+      }),
+      readField("vendorAccountLabel", "text", z.string().nullable(), {
         display: {},
-        key: "vendorAccountLabel",
-        kind: "text",
         nullable: true,
-        validation: readOnly(z.string().nullable()),
-      },
-      {
-        key: "vendorName",
-        kind: "text",
+      }),
+      readField("vendorName", "text", z.string().nullable(), {
         nullable: true,
-        validation: readOnly(z.string().nullable()),
-      },
+      }),
       {
         key: "ledgerPartyName",
         kind: "text",
@@ -1554,12 +1480,7 @@ export const { definition, readSchemas } = defineEntityModel({
         nullable: true,
         validation: readOnly(z.string().nullable()),
       },
-      {
-        display: { detail: false, list: false },
-        key: "id",
-        kind: "identifier",
-        validation: readOnly(runShortcode),
-      },
+      hiddenField("id", "identifier", runShortcode),
       timestampField("createdAt"),
       timestampField("updatedAt"),
       { output: false, key: "shortcode", kind: "text" },
@@ -1903,10 +1824,7 @@ export const { definition, readSchemas } = defineEntityModel({
         placeholder: "Needs attention",
         deriveSchema: true,
         derived: true,
-        options: [
-          { value: "true", label: "Needs attention" },
-          { value: "false", label: "No attention needed" },
-        ],
+        options: booleanOptions("Needs attention", "No attention needed"),
       },
       {
         columnId: "stalled",
@@ -1914,10 +1832,7 @@ export const { definition, readSchemas } = defineEntityModel({
         placeholder: "Stalled",
         deriveSchema: true,
         derived: true,
-        options: [
-          { value: "true", label: "Stalled" },
-          { value: "false", label: "Not stalled" },
-        ],
+        options: booleanOptions("Stalled", "Not stalled"),
       },
       {
         columnId: "routine",
@@ -1927,10 +1842,7 @@ export const { definition, readSchemas } = defineEntityModel({
         deriveSchema: true,
         schemaDescription:
           "Filter scheduled runs that completed without finding anything",
-        options: [
-          { value: "true", label: "Routine" },
-          { value: "false", label: "Not routine" },
-        ],
+        options: booleanOptions("Routine", "Not routine"),
       },
       {
         columnId: "vendorAccountId",
@@ -1982,10 +1894,7 @@ export const { definition, readSchemas } = defineEntityModel({
           presence: "endedAtPresenceFilter",
         },
         placeholder: "Filter by end time...",
-        options: [
-          { value: "has", label: "Has ended", meta: true },
-          { value: "none", label: "(none)", meta: true },
-        ],
+        options: presenceOptions("Has ended"),
       },
       {
         columnId: "retiredAt",
@@ -2000,10 +1909,7 @@ export const { definition, readSchemas } = defineEntityModel({
           presence: "retiredAtPresenceFilter",
         },
         placeholder: "Filter by retirement time...",
-        options: [
-          { value: "has", label: "Retired", meta: true },
-          { value: "none", label: "(none)", meta: true },
-        ],
+        options: presenceOptions("Retired"),
       },
       {
         columnId: "coordinatorStartedAt",
@@ -2018,10 +1924,7 @@ export const { definition, readSchemas } = defineEntityModel({
           presence: "coordinatorStartedAtPresenceFilter",
         },
         placeholder: "Filter by coordinator start...",
-        options: [
-          { value: "has", label: "Coordinator started", meta: true },
-          { value: "none", label: "(none)", meta: true },
-        ],
+        options: presenceOptions("Coordinator started"),
       },
       {
         columnId: "auditedAt",
@@ -2036,10 +1939,7 @@ export const { definition, readSchemas } = defineEntityModel({
           presence: "auditedAtPresenceFilter",
         },
         placeholder: "Filter by audit time...",
-        options: [
-          { value: "has", label: "Audited", meta: true },
-          { value: "none", label: "(none)", meta: true },
-        ],
+        options: presenceOptions("Audited"),
       },
       {
         columnId: "createdAt",

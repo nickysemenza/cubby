@@ -7,17 +7,17 @@ import {
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { groupBy } from "es-toolkit";
 
-import {
-  financialTransaction,
-  financialTransactionAllocation,
-  purchase,
-} from "~/server/db/generated/entity-table-definitions.gen";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { drift, recordKey } from "~/server/db/kernel-schema";
 import {
   repositoryQueries,
   type RepositoryQueryInput,
 } from "~/server/db/repository-access.boundary";
+import {
+  financialTransaction,
+  financialTransactionAllocation,
+  purchase,
+} from "~/server/db/retained-tables";
 import {
   readBookingLineFacts,
   readFoldLines,
