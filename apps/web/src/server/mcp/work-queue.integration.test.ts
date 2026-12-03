@@ -3,7 +3,10 @@ import { createHash } from "node:crypto";
 import { buildActorContext, systemActor } from "@cubby/schemas/context";
 import { backgroundWork } from "@cubby/schemas/kernel/background-work";
 import { needsYouPage, recordGapsPage } from "@cubby/schemas/kernel/work";
-import { MAIL_DISCOVERY_ADMISSION_WAIT } from "@cubby/schemas/mailbox-research";
+import {
+  mailboxDiscoveryProgress,
+  MAIL_DISCOVERY_ADMISSION_WAIT,
+} from "@cubby/schemas/mailbox-research";
 import { importExtractionOutcome } from "@cubby/schemas/purchase-import";
 import { testUserId } from "@cubby/schemas/testing";
 import { workCauseQueueOutput } from "@cubby/schemas/work-queue";
@@ -1189,12 +1192,11 @@ describe("machinery.backgroundWork MCP read", () => {
             scopedQueries: [],
             executionPolicy: "classification_only" as const,
           },
-          progress: {
+          progress: mailboxDiscoveryProgress.parse({
             attempt: 1,
-            phase: "paused" as const,
-            pagesDone: 0,
-            admissionRecovery: { reason: "capacity" as const, checks: 1 },
-          },
+            phase: "paused",
+            admissionRecovery: { reason: "capacity", checks: 1 },
+          }),
         }),
         actorUserId: ctx.actor.userId,
         actorName: "Synthetic snapshot actor",
