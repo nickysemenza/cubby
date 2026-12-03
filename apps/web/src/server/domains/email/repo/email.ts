@@ -207,9 +207,8 @@ export async function isEmailLinked(
 export const emailAcceptedAssociationSql = () =>
   sql<boolean>`(${emailLinkedSql()} OR EXISTS (
       SELECT 1 FROM ${emailFinancialAssociationsForEmailSql(sql`"Email"."id"`)} reviewed_financial_evidence
-    ) OR EXISTS (
-      SELECT 1 FROM ${shipmentSourceCapture} shipment_evidence
-      WHERE shipment_evidence."emailId" = "Email"."id"
+    ) OR "Email"."id" IN (
+      SELECT "emailId" FROM ${shipmentSourceCapture} WHERE "emailId" IS NOT NULL
     ))`;
 
 export async function hasAcceptedEmailAssociation(
