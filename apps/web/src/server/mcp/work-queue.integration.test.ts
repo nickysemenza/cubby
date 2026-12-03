@@ -3,6 +3,10 @@ import { createHash } from "node:crypto";
 import { buildActorContext, systemActor } from "@cubby/schemas/context";
 import { backgroundWork } from "@cubby/schemas/kernel/background-work";
 import { needsYouPage, recordGapsPage } from "@cubby/schemas/kernel/work";
+import {
+  mailboxDiscoveryProgress,
+  MAIL_DISCOVERY_ADMISSION_WAIT,
+} from "@cubby/schemas/mailbox-research";
 import { importExtractionOutcome } from "@cubby/schemas/purchase-import";
 import { testUserId } from "@cubby/schemas/testing";
 import { workCauseQueueOutput } from "@cubby/schemas/work-queue";
@@ -1167,12 +1171,33 @@ describe("machinery.backgroundWork MCP read", () => {
   it("reports the runner's Ask classes and routine scope eligibility outside a window", async () => {
     const now = new Date("2026-11-29T10:00:00Z");
     const due = new Date("2026-11-29T09:59:00Z");
-    const makeRun = (manual = false, finished = false) =>
+    const searchWake = new Date("2099-01-01T19:07:00Z");
+    const member = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic mailbox owner",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const makeRun = (manual = false, finished = false, search = false) =>
       insertFieldsFixture(ctx.db, "run", {
-        purpose: "background",
+        purpose: search ? "mail_discovery" : "background",
         trigger: manual ? "manual" : "scheduled",
         cause: manual ? "member_request" : "scheduled",
         status: finished ? "completed" : "paused",
+        ...(search && {
+          ledgerPartyId: member.id,
+          actorLedgerPartyShortcode: member.shortcode,
+          failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
+          input: {
+            mailboxId: "synthetic-ask-mailbox",
+            scopedQueries: [],
+            executionPolicy: "classification_only" as const,
+          },
+          progress: mailboxDiscoveryProgress.parse({
+            attempt: 1,
+            phase: "paused",
+            admissionRecovery: { reason: "capacity", checks: 1 },
+          }),
+        }),
         actorUserId: ctx.actor.userId,
         actorName: "Synthetic snapshot actor",
         actorEmail: "snapshot@example.test",
@@ -1184,6 +1209,13 @@ describe("machinery.backgroundWork MCP read", () => {
         terminal: true,
         expectedState: "waiting",
         expectedClass: "routine",
+      },
+      {
+        key: "mail-search",
+        state: "queued" as const,
+        search: true,
+        expectedState: "waiting",
+        expectedClass: "immediate",
       },
       {
         key: "routine",
@@ -1255,11 +1287,14 @@ describe("machinery.backgroundWork MCP read", () => {
     ];
     const seeded = [];
     for (const entry of cases) {
-      const owner = await makeRun(entry.manual, entry.terminal);
+      const owner = await makeRun(entry.manual, entry.terminal, entry.search);
       const [question] = await getDb(ctx.db)
         .insert(ask)
         .values({
-          feature: entry.terminal ? "uncertain-mail" : fieldAsk.feature,
+          feature:
+            entry.terminal || entry.search
+              ? "uncertain-mail"
+              : fieldAsk.feature,
           producer: "model",
           promptVersion: fieldAsk.promptVersion,
           inputHash: `synthetic-class-${entry.key}`,
@@ -1287,15 +1322,17 @@ describe("machinery.backgroundWork MCP read", () => {
         runId: owner.id,
         createdAt: due,
       });
-      if (entry.promoted)
+      if (entry.promoted || entry.search)
         await getDb(ctx.db)
           .insert(kernelPass)
           .values({
             name: "run.execute",
             key: owner.id,
             runId: owner.id,
-            cursor: { [PASS_MEMBER_KEY]: due.toISOString() },
-            availableAt: due,
+            cursor: entry.promoted
+              ? { [PASS_MEMBER_KEY]: due.toISOString() }
+              : { runId: owner.id, generation: 1, purpose: "mail_discovery" },
+            availableAt: entry.search ? searchWake : due,
           });
       if (entry.mixed) {
         const member = await makeRun(true);
@@ -1357,8 +1394,9 @@ describe("machinery.backgroundWork MCP read", () => {
       const item = snapshot.items.find(
         (item) => item.kind === "ask" && item.run?.id === entry.owner.shortcode,
       );
-      const expectedEligibleAt =
-        entry.expectedClass === "routine"
+      const expectedEligibleAt = entry.search
+        ? searchWake.toISOString()
+        : entry.expectedClass === "routine"
           ? "2026-11-29T15:00:00.000Z"
           : entry.expectedState === "eligible"
             ? due.toISOString()
@@ -1372,6 +1410,13 @@ describe("machinery.backgroundWork MCP read", () => {
         },
       });
     }
+    expect(snapshot.groups).toContainEqual(
+      expect.objectContaining({
+        kind: "ask",
+        reason: "Waiting for its Run’s mailbox search slot",
+        nextEligibleAt: searchWake.toISOString(),
+      }),
+    );
     expect(
       snapshot.items.find(
         (item) => item.kind === "scope" && item.record?.id === routineTarget.id,

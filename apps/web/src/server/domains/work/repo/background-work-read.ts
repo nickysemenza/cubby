@@ -163,7 +163,9 @@ export async function readBackgroundWork(
   // A targeted control lookup resolves the same visibility rules for just its candidate.
   const itemId = input.itemId;
   const recovering = sql`"waitCause" IN ('late_answer_check', 'late_answer_cache')`;
-  const visibleEligibility = sql`(${recovering} OR ((runnable OR "waitCause"='hosted_run_pass') AND NOT uncertain AND attempts<maximum))`;
+  const waitingOnRun = sql`"waitCause" IN ('run_paused', 'run_mail_capacity', 'run_mail_cursor', 'run_mail_outcome')`;
+  const visibleEligibility = sql`(${recovering} OR ${waitingOnRun}
+    OR ((runnable OR "waitCause"='hosted_run_pass') AND NOT uncertain AND attempts<maximum))`;
   const groupId = sql`md5(jsonb_build_array(kind, name, label, routine, state, reason)::text)`;
   const read = await repositoryQueries(db).execute<{
     items: unknown;
@@ -426,11 +428,11 @@ export async function readBackgroundWork(
         CASE WHEN state=${"active"}::text THEN 'In progress'
           WHEN "waitCause" = 'late_answer_check' THEN 'Checking for a late answer'
           WHEN "waitCause" = 'late_answer_cache' THEN 'Waiting for the late-answer cache'
+          WHEN "waitCause" = 'run_mail_outcome' THEN 'Open the Run to settle its shared search cursor'
+          WHEN "waitCause" = 'run_paused_member' OR (${waitingOnRun} AND "availableAt" IS NULL)
+            THEN 'Open the Run to resolve its pause'
           WHEN "waitCause" = 'run_mail_capacity' THEN 'Waiting for its Run’s mailbox search slot'
           WHEN "waitCause" = 'run_mail_cursor' THEN 'Waiting for its Run’s shared search cursor'
-          WHEN "waitCause" = 'run_mail_outcome' THEN 'Open the Run to settle its shared search cursor'
-          WHEN "waitCause" = 'run_paused_member' OR ("waitCause" = 'run_paused' AND "availableAt" IS NULL)
-            THEN 'Open the Run to resolve its pause'
           WHEN "waitCause" = 'run_paused' THEN 'Waiting for its Run to resume'
           WHEN "waitCause" = 'hosted_run_pass' THEN 'Waiting for its Run to resume the model turn'
           WHEN uncertain THEN coalesce("waitCause", 'Retry state is being published')
