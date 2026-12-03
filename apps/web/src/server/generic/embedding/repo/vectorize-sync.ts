@@ -153,6 +153,8 @@ export async function stageVectorArtifact(
   );
   // A prior revision can still be uploading outside Postgres. Once its claim
   // ends, the document lock prevents it from staging another upload.
+  // A remote upload that outlives its lease may leave an orphan after cleanup.
+  // Its expired claim cannot publish it, and search only uses selected rows.
   const prefix = `${doc.entityId}:`;
   const {
     rows: [prior],

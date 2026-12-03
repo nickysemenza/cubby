@@ -626,11 +626,6 @@ describe("semantic search background tasks", () => {
         gen_random_uuid(), now() + interval '5 minutes')
     `);
 
-    const { markEmbeddingRefresh } =
-      await import("~/server/generic/embedding/repo/embedding-work");
-    expect(
-      await markEmbeddingRefresh(ctx.db, [ref.entityId], { config, limit: 1 }),
-    ).toBe(1);
     const calls: string[][] = [];
     const remote = fakeVectorStore();
     const port = fakeEmbeddingPort(calls, remote);
@@ -649,7 +644,7 @@ describe("semantic search background tasks", () => {
     expect(remote.vectors.size).toBe(0);
 
     await db.execute(sql`
-      UPDATE "Pass" SET "claimToken" = NULL, "claimDeadline" = NULL
+      UPDATE "Pass" SET "claimToken" = NULL, "claimDeadline" = NULL, attempts = "maxAttempts"
       WHERE name = ${vectorizeSync.name} AND key = ${oldKey}
     `);
     await advanceEmbeddingFixture(ctx.db, port);

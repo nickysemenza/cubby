@@ -823,6 +823,8 @@ export type Pass = {
   readonly name: string;
   readonly activeStart?: "restart" | "restart-now" | "restart-on-member";
   readonly restartFloorMs?: number;
+  /** Owns an automatic retry after the final backoff instead of requiring a member start. */
+  readonly retryExhausted?: true;
   /** Last page result to keep visible while the next cycle waits to start. */
   readonly resultCursorField?: string;
   /** A child of the current admitted operation, including inline member writes. */

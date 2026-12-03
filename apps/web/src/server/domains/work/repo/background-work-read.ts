@@ -184,7 +184,7 @@ export async function readBackgroundWork(
     nextRoutineAt: string | null;
   }>(sql`
     WITH consumers AS (SELECT * FROM jsonb_to_recordset(${JSON.stringify(consumerScopes)}::jsonb) c(kind text, entity text)),
-    kernel_work AS NOT MATERIALIZED (${kernelWorkRows(runnerFeatures, recovery.runOwned, itemId)}),
+    kernel_work AS NOT MATERIALIZED (${kernelWorkRows(runnerFeatures, recovery.runOwned, kernel.registry.passes.values(), itemId)}),
     ask_rows AS NOT MATERIALIZED (
       SELECT a.*, a.name AS feature, a.key AS "inputHash", a."lastError" IS NOT NULL AS retrying
       FROM kernel_work a WHERE a.type = ${"ask"}
@@ -493,6 +493,7 @@ export async function readBackgroundWork(
               WHEN ${kernelWaitCause.enum.provider_capacity} THEN 'Waiting to retry'
               WHEN ${kernelWaitCause.enum.rate_limit} THEN 'Waiting for a provider rate limit'
               WHEN 'claim_slots' THEN 'Waiting for a Cubby slot'
+              WHEN 'pass_retry' THEN 'Waiting for its next automatic retry'
               WHEN ${"in_flight"}::text THEN 'Waiting for its answers'
               ELSE 'Waiting for ' || replace("waitCause", '_', ' ') END
           WHEN NOT runnable THEN 'Waiting for its producer'

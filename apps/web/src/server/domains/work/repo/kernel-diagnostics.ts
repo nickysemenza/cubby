@@ -23,9 +23,11 @@ import {
   runnerAsk,
   runnerAskKinds,
   MAX_SCOPE_ATTEMPTS,
+  passRetriesExhaustion,
   promotedPassCursorSql,
   UNREGISTERED_RECONCILER,
 } from "~/server/kernel/claim";
+import type { Pass } from "~/server/kernel/define";
 import { machineryErrorText } from "~/server/kernel/error-presentation";
 import { productionKernel } from "~/server/kernel/kernel";
 import { passRoutineSql } from "~/server/kernel/pass-timing";
@@ -36,6 +38,7 @@ import { wakeAfterCommit } from "~/server/kernel/wake";
 export function kernelWorkRows(
   features: readonly string[],
   runOwned: readonly string[],
+  passes: Iterable<Pass>,
   itemId?: string,
 ): SQL {
   // Targeted Background Work lookups keep the public item IDs of each kind.
@@ -43,7 +46,9 @@ export function kernelWorkRows(
     itemId
       ? sql`AND md5(${type} || ':' || ${name} || ':' || ${key})=${itemId}`
       : sql``;
-  const shared = sql`"availableAt", "createdAt", "updatedAt", "claimDeadline", "claimToken", "admittedAt", "waitCause", attempts, "lastError"`;
+  const timing = sql`"availableAt", "createdAt", "updatedAt", "claimDeadline", "claimToken", "admittedAt"`;
+  const shared = sql`${timing}, "waitCause", attempts, "lastError"`;
+  const retriesExhausted = passRetriesExhaustion(sql`p`, passes);
   return sql`
     SELECT ${"scope"}::text AS type, "scopeKind" AS name, "scopeKey" AS key, NULL::uuid AS id,
       ${shared}, ${MAX_SCOPE_ATTEMPTS}::int AS "maxAttempts",
@@ -60,7 +65,11 @@ export function kernelWorkRows(
     FROM "Ask" a WHERE ${openAskWorkWhere(sql`a.state`, sql`a."cancelledAt"`)}
       ${target("ask", sql`a.feature`, sql`a.id::text`)}
     UNION ALL
-    SELECT ${"pass"}, p.name, p.key, NULL, ${shared}, p."maxAttempts",
+    SELECT ${"pass"}, p.name, p.key, NULL, ${timing},
+      CASE WHEN p.attempts >= p."maxAttempts" AND ${retriesExhausted} THEN 'pass_retry'
+        ELSE p."waitCause" END, p.attempts, p."lastError",
+      CASE WHEN ${retriesExhausted} THEN greatest(p."maxAttempts", p.attempts + 1)
+        ELSE p."maxAttempts" END,
       NULL, false, NULL, p."claimPartition", p."runId", p.cursor, p."doneAt", p."cancelledAt",
       p."transientFailures", ${passRoutineSql(sql`p`)}, true, false, NULL
     FROM "Pass" p WHERE p."doneAt" IS NULL AND p."cancelledAt" IS NULL
@@ -83,6 +92,7 @@ async function workQueueSql() {
   const rows = kernelWorkRows(
     runnerAskKinds(registry).map((kind) => kind.feature),
     askRecoveryPolicies(registry.asks.values()).runOwned,
+    registry.passes.values(),
   );
   // A scope reported unregistered keeps its attempts but counts as Stuck until claimed.
   return sql`SELECT w.*, name AS kind, coalesce(state = ${ASK.unknown}, false) AS unknown,

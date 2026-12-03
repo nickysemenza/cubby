@@ -2546,12 +2546,14 @@ failures. Interrupted passes resume their committed cursor. A daytime check duri
 one fresh cycle to revisit records behind the cursor. Only a healthy cycle clears failures.
 A manual request joins an active cycle without resetting its cursor. A duplicate delivery waits
 for the shared claim.
+Each queue claim publishes one bounded snapshot page and releases the claim. An exhausted
+snapshot or Vectorize Pass resumes from its stored position after backoff.
 Pass errors schedule a retry without blocking purchase dispatch reconciliation. Search
 publication uses a sorted upsert and retires missing documents in the same transaction. A snapshot
 cycle can admit up to 200 revision-keyed `vectorize.sync` Passes. Later cycles revisit any remaining
 coverage gaps. A selected vector covers a document when its normalized semantic text, provider,
-model and dimensions match. Automatic admission skips covered revisions and active work. The next snapshot cycle
-retries an exhausted, uncovered revision once its backoff is due.
+model and dimensions match. Automatic admission skips covered revisions and outstanding work.
+A Vectorize retry checks the current revision even if the snapshot is busy.
 An automatic Pass for a covered or superseded revision completes before any provider or Vectorize
 call. Its page can settle up to 63 other due automatic revisions with the same proof, without
 settling their Asks. Missing bindings skip automatic admission and park existing work until the

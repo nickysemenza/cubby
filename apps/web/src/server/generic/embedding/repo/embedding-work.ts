@@ -37,8 +37,7 @@ export async function markEmbeddingRefresh(
             isNull(entityEmbedding.id),
             sql`NOT EXISTS (SELECT FROM "Pass" p WHERE p.name = ${vectorizeSync.name}
               AND p.key = ${searchDocument.entityId}::text || ':' || ${searchDocument.sourceHash}
-              AND p."doneAt" IS NULL AND p."cancelledAt" IS NULL
-              AND (p.attempts < p."maxAttempts" OR p."availableAt" > now()))`,
+              AND p."doneAt" IS NULL AND p."cancelledAt" IS NULL)`,
           ),
         )
         .orderBy(searchDocument.entityId)
@@ -50,7 +49,6 @@ export async function markEmbeddingRefresh(
       key: `${doc.entityId}:${doc.sourceHash}`,
       cursor: automatic ? doc : { ...doc, verifySelected: true },
       memberRequested: !automatic,
-      revive: true,
     });
   return docs.length;
 }

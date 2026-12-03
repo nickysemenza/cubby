@@ -14,7 +14,10 @@ import {
 } from "~/server/domains/run/repo/automatic-ai-stop";
 import { machineryHandlers } from "~/server/domains/work/operations/machinery.server";
 import { workQueueHandlers } from "~/server/domains/work/operations/work-queue.server";
-import { readKernelDiagnostics } from "~/server/domains/work/repo/kernel-diagnostics";
+import {
+  readKernelDiagnostics,
+  readKernelHealth,
+} from "~/server/domains/work/repo/kernel-diagnostics";
 import { requestDerivedRebuild } from "~/server/generic/derived/repo/rebuild";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { runProductionKernel } from "~/server/kernel/api";
@@ -258,6 +261,37 @@ it("continues a claimed page at night while independent follow-on work waits for
   expect(await claimPass(ctx.db, passes)).toBeNull();
   vi.unstubAllGlobals();
   expect((await claimPass(ctx.db, passes))?.name).toBe("derived.snapshot");
+});
+
+it("resumes an exhausted snapshot at its next eligible time", async () => {
+  const { registry } = await productionKernel();
+  const pass = registry.passes.get("derived.snapshot")!;
+  const saved = { startedAt: "2026-01-15T17:00:00.000Z", pages: 10 };
+  const snapshot = { name: pass.name, key: "default" };
+  await seedPass(ctx.db, {
+    ...snapshot,
+    cursor: saved,
+    attempts: 4,
+    claimToken: crypto.randomUUID(),
+    claimDeadline: new Date(Date.now() - 60_000),
+    admittedAt: new Date(),
+  });
+
+  expect(await claimPass(ctx.db, [pass])).toBeNull();
+  expect(await readPasses(ctx.db, snapshot)).toMatchObject([
+    { attempts: 5, availableAt: expect.any(Date), claimToken: null },
+  ]);
+  expect((await readKernelHealth(ctx.db, new Date())).stuckCount).toBe(0);
+  await requestDerivedRebuild(ctx.db, { force: false });
+  expect(await claimPass(ctx.db, [pass])).toBeNull();
+
+  await getDb(ctx.db).execute(sql`
+    UPDATE "Pass" SET "availableAt" = now() WHERE name = ${pass.name} AND key = ${snapshot.key}
+  `);
+  expect(await claimPass(ctx.db, [pass])).toMatchObject({
+    attempts: 0,
+    cursor: saved,
+  });
 });
 
 it("runs member-promoted routine Passes during quiet hours", async () => {

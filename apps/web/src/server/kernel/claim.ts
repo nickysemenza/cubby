@@ -410,7 +410,10 @@ export const runnerAsk = (
 export const askHasLiveWaiter = (a: SQL): SQL =>
   sql`EXISTS (SELECT 1 FROM "AskScope" s WHERE s."askId" = ${a}.id AND s."cancelledAt" IS NULL)`;
 
-/** Unfinished Passes of these names with attempts left; exhausted ones wait for a member retry. */
+export const passRetriesExhaustion = (p: SQL, passes: Iterable<Pass>): SQL =>
+  sql`${p}.name = ANY(${textArrayParam([...passes].filter((pass) => pass.retryExhausted).map((pass) => pass.name))})`;
+
+/** Unfinished Passes with attempts left or a declared automatic retry. */
 const runnerPass = (p: SQL, passes: readonly Pass[]): SQL => {
   const withinDrain = inExplicitDrain();
   const eligible = withinDrain
@@ -426,7 +429,7 @@ const runnerPass = (p: SQL, passes: readonly Pass[]): SQL => {
           : [],
       )
     : [];
-  return sql`${p}."doneAt" IS NULL AND ${p}."cancelledAt" IS NULL AND ${p}.attempts < ${p}."maxAttempts"
+  return sql`${p}."doneAt" IS NULL AND ${p}."cancelledAt" IS NULL AND (${p}.attempts < ${p}."maxAttempts" OR ${passRetriesExhaustion(p, eligible)})
     AND ${p}.name = ANY(${textArrayParam(allowed)}) ${sql.join(exclusions, sql` `)}`;
 };
 
@@ -970,7 +973,9 @@ async function claimPassGroup(
       }>(sql`
     WITH picked AS (
       SELECT name, key,
-        attempts + ("claimToken" IS NOT NULL AND "claimPartition" IS DISTINCT FROM ${PASS_DEPLOY_FENCE})::int AS spent,
+        CASE WHEN ${pass.retryExhausted === true} AND attempts >= "maxAttempts" THEN 0
+          ELSE attempts + ("claimToken" IS NOT NULL AND "claimPartition" IS DISTINCT FROM ${PASS_DEPLOY_FENCE})::int END AS spent,
+        attempts >= "maxAttempts" AS exhausted,
         "claimToken" IS NOT NULL AND "claimPartition" IS DISTINCT FROM ${PASS_DEPLOY_FENCE} AS lapsed, "maxAttempts",
         ${passRoutineSql(sql`"Pass"`)} AS routine
       FROM "Pass"
@@ -979,7 +984,9 @@ async function claimPassGroup(
       FOR UPDATE SKIP LOCKED
     )
     UPDATE "Pass" p SET attempts = picked.spent,
-      "transientFailures" = CASE WHEN picked.lapsed THEN 0 ELSE p."transientFailures" END,
+      "transientFailures" = CASE WHEN picked.lapsed OR picked.exhausted THEN 0 ELSE p."transientFailures" END,
+      "availableAt" = CASE WHEN ${pass.retryExhausted === true} AND picked.spent >= picked."maxAttempts"
+        THEN now() + ${backoffInterval(sql`picked.spent`)} ELSE p."availableAt" END,
       "lastError" = CASE WHEN picked.lapsed THEN ${rawError(new ClaimLapsedError())} ELSE p."lastError" END,
       "admittedAt" = CASE WHEN picked.routine AND ${drainAdmitsOvernight()} THEN p."admittedAt"
         ELSE coalesce(p."admittedAt", now()) END,

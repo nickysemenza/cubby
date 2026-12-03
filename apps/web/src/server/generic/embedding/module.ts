@@ -90,6 +90,7 @@ export const vectorizeSync = definePass({
   name: "vectorize.sync",
   continuation: true,
   activeStart: "restart-on-member",
+  retryExhausted: true,
   async run(db, cursor, claim) {
     try {
       return await (
