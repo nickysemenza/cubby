@@ -34,7 +34,7 @@ import {
 } from "~/server/testing/repo.fixtures";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
-import { suggestFields } from "./suggest-fields";
+import { suggestFields } from "./suggest";
 
 // Failure modes: linked receipt evidence omitted; proposing writes before review;
 // changed Product or line evidence still permits a reviewed category to overwrite

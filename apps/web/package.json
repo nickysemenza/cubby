@@ -22,7 +22,7 @@
     "eval:mail-replay:stdin": "tsx tooling/ai/mail-replay-stdin.ts",
     "eval:agent-models": "nx run @cubby/web:build-cf --outputStyle=stream && NODE_ENV=test node tooling/dev-services/test-services.ts -- vitest run --project live-eval src/server/domains/purchase-import/repo/agent-model-eval.live-eval.ts",
     "eval:mail-prompts:stdin": "tsx tooling/ai/mail-prompt-stdin.ts",
-    "eval:mail-prompts": "NODE_ENV=test node tooling/dev-services/test-services.ts -- vitest run --project live-eval --silent=false src/server/ai/mail-prompt.live-eval.ts",
+    "eval:mail-prompts": "NODE_ENV=test node tooling/dev-services/test-services.ts -- vitest run --project live-eval --silent=false tooling/ai/mail-prompt.live-eval.ts",
     "test:e2e:hmr": "playwright test --config=playwright.dev.config.ts",
     "test:e2e:affected": "pnpm test:e2e --only-changed=origin/main",
     "test:e2e:watch": "nx run @cubby/web:build-cf --outputStyle=stream && NODE_ENV=test node tooling/dev-services/test-services.ts -- concurrently -k -n build,test \"tsx tooling/build-cf.ts --watch\" \"playwright test --ui\"",

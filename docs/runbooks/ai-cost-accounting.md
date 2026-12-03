@@ -24,9 +24,10 @@ a discount. Explicit charge adjustments take precedence; provider-reported
 charges then take precedence over discounted-rate estimates, which override
 nominal SDK estimates. Published prompt-cache rates are part of the standard
 comparison.
-Standard comparisons prefer the captured models.dev registry on every AI path.
-A call OpenAI served at the `flex` service tier records that tier's published
-rates, half of each standard rate, as its standard comparison and snapshot.
+Standard comparisons on pi-ai chat calls keep pi-ai's captured `usage.cost` and
+rate snapshot (`pi_sdk`), including context tiers and OpenAI `flex` half-rates.
+Non-pi paths (embeddings, decision models, cookbook forwarding, and
+application-cache avoided usage) price from the captured models.dev registry.
 An unavailable registry may retain a caller or SDK comparison with its explicit
 pricing source. Provider-reported amounts remain distinguishable from
 usage-based estimates.

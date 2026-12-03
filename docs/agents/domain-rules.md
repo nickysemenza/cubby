@@ -211,7 +211,7 @@ than the fitting's own Brand. A single occurrence alone does not make a
 compatibility token redundant. The
 shared rule lives in `redundantTokens` (`@cubby/shared/redundant-tokens`) —
 both the browser form's deterministic chip marking and the server's
-`ArrayPruneSuggestSpec` entries (`apps/web/src/server/ai/field-suggest/registry.ts`)
+`ArrayPruneSuggestSpec` entries (`apps/web/src/server/ai/fields/registry.ts`)
 call it, so a new prune target never re-derives the redundancy check.
 
 ## IDs and runtime traps

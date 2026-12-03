@@ -7,6 +7,7 @@ import {
   suggestFieldKeys,
   type GeneratedSuggestFieldKey,
 } from "@cubby/schemas/entity-fields";
+import { financialAccountIdentity } from "@cubby/schemas/financial-account-fields";
 import { MAX_PAGE_SIZE } from "@cubby/schemas/pagination";
 import {
   TRADE_LABELS,
@@ -19,7 +20,7 @@ import {
  * as, its vocabulary/roster, and how to render the subject the model sees.
  * The declarative half lives in `ai/policy/field-suggest.ts`; each entry here
  * spreads it and adds the database-backed roster or candidates.
- * `suggest-fields.ts` is the only reader; it resolves basis values and walks
+ * `fields/suggest.ts` is the only reader; it resolves basis values and walks
  * this table, so adding a field is one manifest line (step 1) plus one entry
  * in each file — the `satisfies Record<Exclude<GeneratedSuggestFieldKey, `${string}.emoji`>, FieldSuggestSpec>`
  * below makes a missing entry a typecheck failure in both directions.
@@ -74,8 +75,55 @@ import {
   type InternalSearchCandidate,
 } from "~/server/generic/search/service/search.service";
 
-import { hasCreditCardIdentity } from "./account-evidence";
-import { rankCategoryCandidates } from "./category-ranking";
+function hasCreditCardIdentity(basis: ResolvedBasis): boolean {
+  if (!basis.identity) return false;
+  return (
+    parseJsonAs(financialAccountIdentity, basis.identity)?.kind ===
+    "credit_card"
+  );
+}
+
+interface ClassificationCandidate {
+  name: string;
+  aliases?: readonly string[];
+  description?: string | null;
+  path: readonly { name: string }[];
+}
+
+/** Prioritize relevant lexical evidence without discarding broad choices. */
+function rankCategoryCandidates<C extends ClassificationCandidate>(
+  candidates: readonly C[],
+  basis: Readonly<Record<string, string | null>>,
+): C[] {
+  const words = new Set(
+    Object.values(basis)
+      .join(" ")
+      .toLowerCase()
+      .match(/[\p{L}\p{N}]{3,}/gu) ?? [],
+  );
+  const score = (candidate: C) => {
+    const primary = [candidate.name, ...(candidate.aliases ?? [])]
+      .join(" ")
+      .toLowerCase();
+    const context = [
+      candidate.description,
+      ...candidate.path.map((node) => node.name),
+    ]
+      .join(" ")
+      .toLowerCase();
+    return [...words].reduce(
+      (total, word) =>
+        total +
+        (primary.includes(word) ? 3 : 0) +
+        (context.includes(word) ? 1 : 0),
+      0,
+    );
+  };
+  return candidates
+    .map((candidate, index) => ({ candidate, index, score: score(candidate) }))
+    .sort((a, b) => b.score - a.score || a.index - b.index)
+    .map(({ candidate }) => candidate);
+}
 
 export type ProductCategoryOptionsReader = () => ReturnType<
   typeof listProductCategoryTreeOptions
@@ -126,7 +174,7 @@ interface TextRosterSuggestSpec extends TextRosterSuggestDecision {
 /**
  * A `control.suggest.mode: "prune"` target: instead of picking a value, it
  * proposes *removing* entries from its own current array (an implicit
- * self-basis — `docs/entities.md`). `suggest-fields.ts`'s `resolvePruneTarget`
+ * self-basis — `docs/entities.md`). `fields/suggest.ts`'s `resolvePruneTarget`
  * is the only reader: it parses the self-basis JSON array via `candidates`,
  * asks `deterministic` for the subset `redundantTokens` already flags at
  * probability 1, then spends at most `maxDecisionCandidates` per-tag decision binary

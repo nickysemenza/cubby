@@ -11,12 +11,6 @@ import {
   withAiInputs,
   type QueryEmbeddingReader,
 } from "~/server/ai/evaluation-inputs";
-import { createProductCategoryOptionsReader } from "~/server/ai/field-suggest/registry";
-import {
-  suggestFields,
-  resolveFieldReferenceLabels,
-  type SuggestFieldsPorts,
-} from "~/server/ai/field-suggest/suggest-fields";
 import {
   prepareSavedFields,
   type PreparedField,
@@ -34,8 +28,14 @@ import { refusedBeforeSending } from "~/server/kernel/produce-ledger";
 import { WorkEvidenceObsoleteError } from "~/server/kernel/work-errors";
 
 import type { FieldAskInput } from "./ask";
+import { createProductCategoryOptionsReader } from "./registry";
 import type { FieldAnswer } from "./repo/field-answer";
 import { readStoredRows, storedReferenceId } from "./repo/stored-field";
+import {
+  suggestFields,
+  resolveFieldReferenceLabels,
+  type SuggestFieldsPorts,
+} from "./suggest";
 
 export type PreparedFieldQuestions = {
   questions: NonNullable<FieldAskInput["questions"]>;

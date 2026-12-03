@@ -21,7 +21,7 @@ import type { AiRunContext } from "~/server/ai/usage";
  * `features.ts` + `run-feature.ts`, so none of it is repeated per method.
  * Closed-set field picks (category, location type, put-away location, …) go
  * through `ai.suggestFields` / `FIELD_SUGGEST_REGISTRY` instead — see
- * `server/ai/field-suggest/`.
+ * `server/ai/fields/`.
  */
 class AiClient {
   async describeLocation(

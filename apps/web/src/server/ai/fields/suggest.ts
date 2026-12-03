@@ -56,17 +56,6 @@ import {
   type DecisionPort,
 } from "~/server/ai/decision-model";
 import { preparingAiInputs } from "~/server/ai/evaluation-inputs";
-import {
-  normalizeSuggestionDraft,
-  resolveFieldSuggestionDraft,
-} from "~/server/ai/field-suggest/draft-policy";
-import { fieldPrecedents } from "~/server/ai/field-suggest/precedents";
-import {
-  createProductCategoryOptionsReader,
-  type ProductCategoryOptionsReader,
-  fieldSuggestSpecFor,
-  type FieldSuggestSpec,
-} from "~/server/ai/field-suggest/registry";
 import { type AiCallOwner } from "~/server/ai/policy/call-owner";
 import {
   type AiSelectionSpec,
@@ -99,6 +88,18 @@ import {
   resolveShortcodes,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insideProduce } from "~/server/kernel/produce-ledger";
+
+import {
+  normalizeSuggestionDraft,
+  resolveFieldSuggestionDraft,
+} from "./draft-policy";
+import {
+  createProductCategoryOptionsReader,
+  type ProductCategoryOptionsReader,
+  fieldSuggestSpecFor,
+  type FieldSuggestSpec,
+} from "./registry";
+import { fieldPrecedents } from "./repo/precedents";
 
 /** A client-supplied basis value beyond this length is truncated, not rejected. */
 

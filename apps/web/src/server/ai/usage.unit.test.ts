@@ -226,7 +226,7 @@ describe("recordAiUsage", () => {
     ).toMatchObject({ standardCost: 0.003, chargedCost: 0 });
   });
 
-  it("uses the same canonical standard rates for SDK and token-only calls", async () => {
+  it("retains pi-ai usage.cost and snapshot without re-quoting models.dev, while quoting token-only calls", async () => {
     const canonical = {
       source: "estimate" as const,
       pricingSource: "models.dev" as const,
@@ -245,6 +245,7 @@ describe("recordAiUsage", () => {
         rates: { input: 3, output: 0 },
       },
     };
+    snapshot.mockClear();
     snapshot.mockResolvedValue({ amount: 0.002, evidence: canonical });
     const usage = { inputTokens: 1000, outputTokens: 0 };
     const sdkCall = await emitted({
@@ -253,11 +254,13 @@ describe("recordAiUsage", () => {
       chargedCost: 0.003,
       costEvidence: { standard: sdk, charged: sdk, billingReason: "standard" },
     });
+    expect(snapshot).not.toHaveBeenCalled();
     const tokenCall = await emitted(usage);
+    expect(snapshot).toHaveBeenCalledOnce();
     expect(sdkCall).toMatchObject({
-      standardCost: 0.002,
+      standardCost: 0.003,
       chargedCost: 0.003,
-      costEvidence: { standard: canonical, charged: sdk },
+      costEvidence: { standard: sdk, charged: sdk },
     });
     expect(tokenCall).toMatchObject({
       standardCost: 0.002,

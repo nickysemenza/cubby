@@ -14,7 +14,6 @@ import {
 } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { snapshotAiUsagePrice } from "~/server/ai/pricing";
 import { setCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
 import { run, aiUsage } from "~/server/db/schema";
@@ -129,12 +128,6 @@ describe("non-agent host service authority", () => {
     const accounting = piTokenUsage(message);
     expect(accounting.standardCost).toBeGreaterThan(0);
     expect(accounting.chargedCost).toBe(0);
-    const canonical = await snapshotAiUsagePrice(
-      "openai",
-      model.id,
-      accounting,
-    );
-    expect(canonical.amount).toBeGreaterThan(0);
     await runServicesFor(
       env,
       { waitUntil: () => {} },
@@ -156,18 +149,10 @@ describe("non-agent host service authority", () => {
       .from(aiUsage)
       .where(eq(aiUsage.runId, owned.id));
     expect(recorded).toMatchObject({
-      standardCost: canonical.amount,
+      standardCost: accounting.standardCost,
       chargedCost: 0,
       costEvidence: {
-        standard: {
-          source: "estimate",
-          pricingSource: "models.dev",
-          pricingSnapshot: {
-            provider: canonical.evidence?.pricingSnapshot.provider,
-            model: canonical.evidence?.pricingSnapshot.model,
-            rates: canonical.evidence?.pricingSnapshot.rates,
-          },
-        },
+        standard: accounting.costEvidence?.standard,
         charged: accounting.costEvidence?.charged,
         billingReason: "plan",
       },

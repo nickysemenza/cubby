@@ -5,7 +5,7 @@
  * and resolve at `probability: 1` with no model call. Everything else (a
  * brandName's own item number, a distributor's catalog number, a
  * retailer's SKU) is genuine judgment and goes to the decision model, same as every other
- * enum `control.suggest` target (`field-suggest/registry.ts`), except this
+ * enum `control.suggest` target (`fields/registry.ts`), except this
  * one has no manifest field behind it — `externalIds[]` is a repeatable
  * array, not a singular reference/enum column `resolveEnumTarget` can name.
  */

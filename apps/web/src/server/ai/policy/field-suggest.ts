@@ -2,7 +2,7 @@
  * The declarative half of each field suggestion: the decision kind, its rules,
  * vocabulary or roster bound, and the subject the model sees. The Decisions
  * catalog and the AI refresh manifest read it without a database;
- * `field-suggest/registry.ts` adds each field's rosters and candidates.
+ * `fields/registry.ts` adds each field's rosters and candidates.
  */
 import { emojiCandidates } from "@cubby/schemas/emoji";
 import {

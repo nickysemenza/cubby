@@ -9,16 +9,16 @@ import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import type { DecisionPort } from "~/server/ai/decision-model";
+import type { RawBasis } from "~/server/ai/policy/field-suggest";
+import type { Database } from "~/server/db";
+
 import type {
   ArrayPruneSuggestSpec,
   FieldSuggestSpec,
   ReferenceSuggestSpec,
-} from "~/server/ai/field-suggest/registry";
-import { FIELD_SUGGEST_REGISTRY } from "~/server/ai/field-suggest/registry";
-import type { RawBasis } from "~/server/ai/policy/field-suggest";
-import type { Database } from "~/server/db";
-
-import { suggestFields } from "./suggest-fields";
+} from "./registry";
+import { FIELD_SUGGEST_REGISTRY } from "./registry";
+import { suggestFields } from "./suggest";
 
 const fakeDb = {} as Database;
 const fixtureRunId = runEntityId.parse("00000000-0000-4000-8000-000000000001");

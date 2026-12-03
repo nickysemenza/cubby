@@ -534,7 +534,7 @@ export default defineConfig({
             globalSetup: ["./tooling/test-setup.ts"],
             setupFiles: ["./tooling/integration-teardown.ts"],
             name: "live-eval",
-            include: ["src/**/*.live-eval.ts"],
+            include: ["src/**/*.live-eval.ts", "tooling/**/*.live-eval.ts"],
             pool: "forks",
             testTimeout: 24 * 60 * 60_000,
             hookTimeout: 30000,
