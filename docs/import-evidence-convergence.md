@@ -306,7 +306,17 @@ prove identity. One exception settles automatically: a positive purchase charge
 whose only exact match is one unpaid same-Vendor receipt within three days, with
 no retained payment evidence, open capacity equal to the charge, no older blocking spending, and no other
 unbooked charge or Transaction for that amount within three days of the
-receipt. That link is the same capacity-checked link a member would choose.
+receipt. For an ambiguous group of same-amount charges on one Account and
+same-Vendor orders in the same posting window, compare the complete unsettled
+group. Equal groups with a distinct chronology pair oldest-to-oldest when
+every pair proves exact USD spending, purchaser and account, posted source,
+date, and open settlement capacity. Use the printed payment day when present
+and the order day for orders without a payment. A larger open order for the
+same purchaser and Vendor in the window can account for a partial charge and
+requires a member decision, including for a single otherwise exact match.
+A refused pair, conflicting provenance, unequal counts or indeterminate
+chronology also leaves a member question. Date-ordered settlements use the
+ordinary settlement write and record the pairing rule on the receipt.
 A complete retained-payment target, like that receipt, settles past weak nearby
 candidates unless the member chose standalone spending; older review-only spending, or a candidate that another charge
 already settles and that may be this same charge, still needs review.

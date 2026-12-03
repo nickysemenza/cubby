@@ -91,6 +91,7 @@ import {
   decide,
   needsYou,
   reconcileNow,
+  recordSubject,
   resolveForRead,
 } from "~/server/kernel/api";
 import { append, evidenceRow } from "~/server/kernel/api";
@@ -3371,17 +3372,60 @@ describe("statement spending review and re-import", () => {
       return purchase;
     };
     const april = await order("SYN-APR-1", "2026-04-04");
-    const next = await order("SYN-APR-2", "2026-04-06");
+    const mid = await order("SYN-APR-2", "2026-04-05");
+    const next = await order("SYN-APR-3", "2026-04-06");
     await order("SYN-MAY-1", "2026-05-05");
-    await order("SYN-MAY-2", "2026-05-05");
+    await order("SYN-MAY-2", "2026-05-06");
+    const refused = await order("SYN-AUG-1", "2026-08-04");
+    await order("SYN-AUG-2", "2026-08-05");
+    await order("SYN-AUG-3", "2026-08-06");
     await order("SYN-JUN-CENT", "2026-06-05", 4_499n);
     await order("SYN-JUL-OWNER", "2026-07-05", 4_500n, false);
+    const laterPayment = await order("SYN-SEP-A", "2026-09-01");
+    const earlierPayment = await order("SYN-SEP-B", "2026-09-02");
+    const splitOrder = await order("SYN-OCT-SPLIT", "2026-10-01", 9_000n);
+    await order("SYN-OCT-A", "2026-10-01");
+    await order("SYN-OCT-B", "2026-10-02");
+    const singleSplit = await order("SYN-NOV-SPLIT", "2026-11-01", 9_000n);
+    await order("SYN-NOV-A", "2026-11-02");
+    await getDb(ctx.db)
+      .insert(purchasePaymentEvidence)
+      .values(
+        (
+          [
+            [laterPayment.id, "2026-09-06", 0],
+            [earlierPayment.id, "2026-09-03", 0],
+            [splitOrder.id, "2026-10-01", 0],
+            [splitOrder.id, "2026-10-02", 1],
+            [singleSplit.id, "2026-11-02", 0],
+          ] as const
+        ).map<typeof purchasePaymentEvidence.$inferInsert>(
+          ([purchaseId, day, evidenceIndex]) => ({
+            purchaseId,
+            chargedAt: new Date(`${day}T19:00:00Z`),
+            evidenceIndex,
+            amountMinor: 4_500n,
+            tender: "card",
+          }),
+        ),
+      );
     const dates = [
       "2026-04-04",
+      "2026-04-05",
       "2026-04-07",
+      "2026-05-04",
       "2026-05-05",
+      "2026-05-06",
       "2026-06-05",
       "2026-07-05",
+      "2026-08-04",
+      "2026-08-05",
+      "2026-08-06",
+      "2026-09-03",
+      "2026-09-06",
+      "2026-10-01",
+      "2026-10-02",
+      "2026-11-02",
     ];
     const sourceIds = dates.map((_, index) => `synthetic-series-${index}`);
     await recordSourceTransactionRecords(
@@ -3413,7 +3457,7 @@ describe("statement spending review and re-import", () => {
       .from(sourceOccurrence)
       .where(inArray(sourceOccurrence.providerIdentity, sourceIds));
     // Install the accepted statement heads and predecessor charge scopes.
-    const movements = [];
+    const movements: Awaited<ReturnType<typeof seedBankTransaction>>[] = [];
     for (const [index, date] of dates.entries()) {
       const charge = await seedBankTransaction(ctx.db, {
         accountId: card.id,
@@ -3447,27 +3491,28 @@ describe("statement spending review and re-import", () => {
       );
       movements.push(charge);
     }
+    const refusedMovement = movements.find(
+      (row) => row.postedDate === "2026-08-04",
+    )!;
+    await decide(ctx.db, ctx.actor, [
+      {
+        channel: "identity",
+        kind: "distinct",
+        subject: recordSubject("financialTransaction", refusedMovement.id),
+        field: recordSubject("purchase", refused.id),
+      },
+    ]);
     const before = await liveMoney();
     const scopes = movements.map((row) => ({
       kind: "purchaseEvent",
       key: row.id,
     }));
     await reconcileNow(ctx.db, scopes, { followUp: true });
-    const nextWave = await getDb(ctx.db)
-      .select()
-      .from(scopeDirty)
-      .where(eq(scopeDirty.scopeKey, movements[1]!.id));
-    expect(nextWave).toContainEqual(
-      expect.objectContaining({
-        scopeKind: "purchaseEvent",
-        reason: "follow-up",
-      }),
-    );
     await (await productionKernel()).run(ctx.db, { budgetMs: 20_000 });
     expect(await liveMoney()).toMatchObject({
       cost: before.cost,
       purchases: before.purchases,
-      allocated: 9_000n,
+      allocated: 22_500n,
     });
     const settlements = await getDb(ctx.db)
       .select()
@@ -3478,28 +3523,69 @@ describe("statement spending review and re-import", () => {
     ).toEqual(
       [
         [movements[0]!.id, april.id],
-        [movements[1]!.id, next.id],
+        [movements[1]!.id, mid.id],
+        [movements[2]!.id, next.id],
+        [movements[11]!.id, earlierPayment.id],
+        [movements[12]!.id, laterPayment.id],
       ].sort(),
     );
     const readReceipts = async () =>
       (
         await getDb(ctx.db)
-          .select()
+          .select({
+            id: auditLog.entityId,
+            rule: sql<string>`${auditLog.provenance}->>'rule'`,
+          })
           .from(auditLog)
           .where(
-            sql`${auditLog.provenance}->>'rule' = 'unique-charge-settlement'`,
+            sql`${auditLog.provenance}->>'rule' IN ('unique-charge-settlement','date-ordered-charge-settlement')`,
           )
-      )
-        .map((row) => row.entityId)
-        .sort();
-    expect(await readReceipts()).toEqual(
-      movements
-        .slice(0, 2)
-        .map((row) => row.id)
-        .sort(),
+      ).sort((a, b) => a.id.localeCompare(b.id));
+    const receipts = await readReceipts();
+    expect(receipts.map(({ id }) => id)).toEqual(
+      [0, 1, 2, 11, 12].map((index) => movements[index]!.id).sort(),
+    );
+    for (const cohort of [movements.slice(0, 3), movements.slice(11, 13)])
+      expect(
+        receipts.some(
+          ({ id, rule }) =>
+            rule === "date-ordered-charge-settlement" &&
+            cohort.some((movement) => movement.id === id),
+        ),
+      ).toBe(true);
+    const held = await getDb(ctx.db)
+      .select()
+      .from(scopeState)
+      .where(eq(scopeState.scopeKind, "purchaseEvent"));
+    const unresolved = movements.filter(
+      (row) =>
+        row.postedDate?.startsWith("2026-05") ||
+        row.postedDate?.startsWith("2026-08") ||
+        row.postedDate?.startsWith("2026-10") ||
+        row.postedDate?.startsWith("2026-11"),
+    );
+    expect(held).toEqual(
+      expect.arrayContaining(
+        unresolved.map((row) =>
+          expect.objectContaining({
+            scopeKey: row.id,
+            gaps: expect.arrayContaining([
+              expect.objectContaining({
+                holdKind: "duplicate",
+                actions: expect.arrayContaining([
+                  expect.objectContaining({
+                    channel: "identity",
+                    kind: "same",
+                  }),
+                ]),
+              }),
+            ]),
+          }),
+        ),
+      ),
     );
     await reconcileNow(ctx.db, scopes);
-    expect(await readReceipts()).toHaveLength(2);
+    expect(await readReceipts()).toEqual(receipts);
     await updateFinancialTransaction(
       ctx.db,
       parseShortcodeFor("financialTransaction", movements[0]!.shortcode),
@@ -3509,9 +3595,9 @@ describe("statement spending review and re-import", () => {
     await reconcileNow(ctx.db, [scopes[0]!]);
     expect(await liveMoney()).toMatchObject({
       cost: before.cost,
-      allocated: 4_500n,
+      allocated: 18_000n,
     });
-    expect(await readReceipts()).toHaveLength(2);
+    expect(await readReceipts()).toEqual(receipts);
   });
 
   it("links a charge to an existing Purchase only where its lines leave room", async () => {

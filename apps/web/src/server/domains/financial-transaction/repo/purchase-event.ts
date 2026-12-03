@@ -108,6 +108,7 @@ import {
   defineReconciler,
   indexKey,
   recordSubject,
+  scopeOwnerKey,
   source,
   type ColumnRef,
   type Pure,
@@ -127,6 +128,7 @@ import {
 } from "./financial-reconciliation";
 import {
   chargeSettlementRule,
+  orderedChargeSettlementRule,
   keyedChargeSettlement,
 } from "./keyed-charge-settlement";
 import {
@@ -175,6 +177,7 @@ type ChargeRoutingInput = Input & {
   vendorAccounts: readonly (typeof vendorAccount.$inferSelect)[];
   peerCharges: readonly (typeof financialTransaction.$inferSelect)[];
   peerAllocations: readonly (typeof financialTransactionAllocation.$inferSelect)[];
+  peerPurchaseOwners: ReadonlySet<string>;
   bookedExpenses: readonly (typeof expense.$inferSelect)[];
   statementHeads: readonly (typeof sourceTransactionRecord.$inferSelect)[];
   statementOwners: readonly (typeof sourceOccurrence.$inferSelect)[];
@@ -491,7 +494,11 @@ function statementHeadProof(
   input: ChargeRoutingInput,
   charge: StatementCharge,
 ) {
-  const liveHeads = input.statementOwners.filter(
+  const owners =
+    charge.id === input.key
+      ? input.statementOwners
+      : (input.sourcesByTransaction.get(charge.id) ?? []);
+  const liveHeads = owners.filter(
     (owner) =>
       !owner.deletedAt &&
       !owner.withdrawnAt &&
@@ -579,6 +586,64 @@ function paymentFitsAccount(
   );
 }
 
+function blocksAutomaticCharge(
+  input: ChargeRoutingInput,
+  charge: StatementCharge,
+  row: ChargeRoutingInput["purchases"][number],
+  capacity: CapacityRead,
+  remaining: bigint | null,
+) {
+  const date = charge.transactionDate ?? charge.postedDate;
+  return (
+    (remaining === 0n &&
+      capacity.settlements.some((leg) => {
+        const settled = input.transactions.find(
+          (row) => row.id === leg.transactionId,
+        );
+        const day = settled?.transactionDate ?? settled?.postedDate ?? row.date;
+        return (
+          leg.transactionId !== charge.id &&
+          leg.transactionAmountMinor === charge.amount &&
+          (!day ||
+            !date ||
+            Math.abs(plainDateDaysBetween(day, date)) <=
+              PURCHASE_CANDIDATE_DAYS) &&
+          !distinctBankEvents(
+            input.sourcesByTransaction.get(charge.id) ?? [],
+            input.sourcesByTransaction.get(leg.transactionId) ?? [],
+          )
+        );
+      })) ||
+    (remaining !== 0n &&
+      (remaining === null ||
+        (charge.amount < 0n
+          ? remaining > charge.amount
+          : remaining < charge.amount)) &&
+      input.payments.some(
+        (payment) =>
+          payment.purchaseId === row.id &&
+          payment.amountMinor === charge.amount &&
+          payment.chargedAt === null,
+      ))
+  );
+}
+
+function soleKeyedSeller(
+  input: ChargeRoutingInput,
+  charge: StatementCharge,
+  vendorId: string,
+) {
+  const key = statementSellerKey(charge.rawDescription ?? charge.merchant);
+  const matches = input.vendors.filter(
+    (row) =>
+      !row.deletedAt &&
+      [row.name, ...row.aliases].some(
+        (name) => statementMerchantKey(name) === key,
+      ),
+  );
+  return matches.length === 1 && matches[0]!.id === vendorId;
+}
+
 /** The same amount/date edges drive discovery in both directions. */
 function keyedPurchase(
   input: ChargeRoutingInput,
@@ -588,6 +653,7 @@ function keyedPurchase(
   purchaser: string,
   // Counterfactuals classify a gap only. The allocation caller supplies no preview.
   preview?: KeyedProofPreview,
+  blocked = false,
 ) {
   const vendor = input.vendors.find(
     (row) => row.id === vendorId && !row.deletedAt,
@@ -599,7 +665,9 @@ function keyedPurchase(
     charge.kind !== "purchase" ||
     (charge.status !== "posted" && preview?.fact !== "posted statement") ||
     charge.amount <= 0n ||
-    input.bookedExpenses.length
+    input.bookedExpenses.some(
+      (row) => row.bookingTransactionCode === charge.shortcode,
+    )
   )
     return null;
   if (
@@ -626,40 +694,64 @@ function keyedPurchase(
     );
   const accountOf = (peer: typeof charge) =>
     input.accounts.find((row) => row.id === peer.accountId && !row.deletedAt);
+  const splitOrders: Array<{
+    row: ChargeRoutingInput["purchases"][number];
+    days: string[];
+  }> = [];
   const orders = input.purchases.flatMap((row) => {
     if (row.deletedAt || row.vendorId !== vendorId || !row.orderId) return [];
     if (orderPurchaser(input, row) !== purchaser) return [];
     const capacity = graph(input, row.id);
+    const remaining = availableSpendingMinor(capacity, charge.amount);
+    const payments = input.payments.filter(
+      (payment) => payment.purchaseId === row.id,
+    );
+    if (remaining !== null && remaining > charge.amount) {
+      const paymentDays = payments.flatMap((payment) =>
+        payment.chargedAt ? [householdLocalDate(payment.chargedAt)] : [],
+      );
+      splitOrders.push({
+        row,
+        days: paymentDays.length ? paymentDays : row.date ? [row.date] : [],
+      });
+      return [];
+    }
     if (
-      availableSpendingMinor(capacity, charge.amount) !== charge.amount ||
+      remaining !== charge.amount ||
       capacity.lines.some(
         (line) => line.bookingTransactionCode || line.economicRole !== "vendor",
       )
     )
       return [];
-    const payments = input.payments.filter(
-      (payment) => payment.purchaseId === row.id,
-    );
     const [payment] = payments;
     const paymentDay = payment?.chargedAt
       ? householdLocalDate(payment.chargedAt)
       : preview?.fact === "dated payment" && preview.purchaseId === row.id
         ? preview.day
         : null;
-    if (
-      payment &&
-      (payments.length !== 1 ||
-        payment.amountMinor !== charge.amount ||
-        !paymentDay)
-    )
-      return [];
-    const day = payment ? paymentDay : row.date;
-    return day ? [{ row, day, payment }] : [];
+    const provenPayment =
+      !payment ||
+      (payments.length === 1 &&
+        payment.amountMinor === charge.amount &&
+        !!paymentDay);
+    const day = payment ? (paymentDay ?? row.date) : row.date;
+    // The keyed writer checks the whole signed USD roster, including refunds.
+    const signedTotal = input.expenses
+      .filter(
+        (line) =>
+          line.purchaseId === row.id &&
+          !line.deletedAt &&
+          !line.future &&
+          line.economicRole === "vendor",
+      )
+      .reduce((total, line) => total + (line.cost ?? 0n), 0n);
+    return day ? [{ row, day, payment, provenPayment, signedTotal }] : [];
   });
   const eligible = (order: (typeof orders)[number], peer: typeof charge) => {
     const day = peer.transactionDate ?? peer.postedDate;
     if (
       !day ||
+      !order.provenPayment ||
       Math.abs(plainDateDaysBetween(order.day, day)) > KEYED_PAYMENT_DAYS ||
       c.decision(
         "identity",
@@ -685,6 +777,170 @@ function keyedPurchase(
     const [first, second] = [...choices].sort((a, b) => rank(a) - rank(b));
     return first && (!second || rank(second) - rank(first) >= 2) ? first : null;
   };
+  const peers = [
+    charge,
+    ...input.peerCharges.filter((peer) => peer.id !== charge.id),
+  ].filter((peer) => unused(peer) && sameSeller(peer));
+  const splitCandidates = (peers: Iterable<StatementCharge>) => {
+    const charges = [...peers];
+    return splitOrders
+      .filter(({ row, days }) =>
+        charges.some((peer) => {
+          const day = peer.transactionDate ?? peer.postedDate;
+          return (
+            !!day &&
+            days.some(
+              (candidate) =>
+                Math.abs(plainDateDaysBetween(candidate, day)) <=
+                KEYED_PAYMENT_DAYS,
+            ) &&
+            c.decision(
+              "identity",
+              recordSubject("financialTransaction", peer.id),
+              recordSubject("purchase", row.id),
+            )?.kind !== "distinct"
+          );
+        }),
+      )
+      .map(({ row }) => row);
+  };
+  if (preview && splitCandidates([charge]).length) return null;
+  if (!preview) {
+    const sameAccount = peers.filter(
+      (peer) => peer.accountId === charge.accountId,
+    );
+    const dayOf = (peer: StatementCharge) =>
+      peer.transactionDate ?? peer.postedDate ?? "";
+    // Keep refusals and other negative proof in the roster. They can veto
+    // the group, but removing them first could pair the wrong remaining lines.
+    const groupCharges = new Set<StatementCharge>([charge]);
+    const groupOrders = new Set<(typeof orders)[number]>();
+    let changed = true;
+    while (changed) {
+      const size = groupCharges.size + groupOrders.size;
+      for (const order of orders)
+        if (
+          [...groupCharges].some(
+            (peer) => distance(order, peer) <= KEYED_PAYMENT_DAYS,
+          )
+        )
+          groupOrders.add(order);
+      for (const peer of sameAccount)
+        if (
+          dayOf(peer) &&
+          [...groupOrders].some(
+            (order) => distance(order, peer) <= KEYED_PAYMENT_DAYS,
+          )
+        )
+          groupCharges.add(peer);
+      changed = size !== groupCharges.size + groupOrders.size;
+    }
+    const splits = splitCandidates(groupCharges);
+    if (groupOrders.size && splits.length)
+      return {
+        kind: "review" as const,
+        orders: [...[...groupOrders].map(({ row }) => row), ...splits],
+      };
+    if (groupOrders.size && (groupCharges.size > 1 || groupOrders.size > 1)) {
+      const charges = [...groupCharges].sort((a, b) =>
+        dayOf(a).localeCompare(dayOf(b)),
+      );
+      const ordered = [...groupOrders].sort((a, b) =>
+        a.day.localeCompare(b.day),
+      );
+      const distinctDays = (days: string[]) =>
+        new Set(days).size === days.length;
+      if (
+        charges.length !== ordered.length ||
+        !distinctDays(charges.map(dayOf)) ||
+        !distinctDays(ordered.map((order) => order.day)) ||
+        charges.some((peer, index) => {
+          const order = ordered[index]!;
+          const choices = c.assignments(`purchaseEvent:${peer.id}`);
+          const peersMayBeCopies = charges
+            .slice(index + 1)
+            .some(
+              (other) =>
+                !distinctBankEvents(
+                  input.sourcesByTransaction.get(peer.id) ?? [],
+                  input.sourcesByTransaction.get(other.id) ?? [],
+                ),
+            );
+          return (
+            peer.status !== "posted" ||
+            order.signedTotal !== peer.amount ||
+            input.peerPurchaseOwners.has(peer.id) ||
+            c.decision("rejection", `purchaseEvent:${peer.id}`)?.kind ===
+              "reject" ||
+            !soleKeyedSeller(input, peer, vendorId) ||
+            statementHeadProof(input, peer) !== "posted" ||
+            input.purchases.some((candidate) => {
+              if (
+                candidate.deletedAt ||
+                candidate.vendorId !== vendorId ||
+                c.decision(
+                  "identity",
+                  recordSubject("financialTransaction", peer.id),
+                  recordSubject("purchase", candidate.id),
+                )?.kind === "distinct"
+              )
+                return false;
+              const capacity = graph(input, candidate.id);
+              return blocksAutomaticCharge(
+                input,
+                peer,
+                candidate,
+                capacity,
+                availableSpendingMinor(capacity, peer.amount, peer.id),
+              );
+            }) ||
+            peersMayBeCopies ||
+            choices.has("purchaseId") ||
+            choices.has("book") ||
+            input.bookedExpenses.some(
+              (row) => row.bookingTransactionCode === peer.shortcode,
+            ) ||
+            !eligible(order, peer) ||
+            input.allocations.some(
+              (row) => !row.deletedAt && row.purchaseId === order.row.id,
+            ) ||
+            input.peerAllocations.some(
+              (row) =>
+                row.deletedAt &&
+                row.transactionId === peer.id &&
+                row.purchaseId === order.row.id,
+            ) ||
+            ordered.some(
+              ({ row }) =>
+                c.decision(
+                  "identity",
+                  recordSubject("financialTransaction", peer.id),
+                  recordSubject("purchase", row.id),
+                )?.kind === "same",
+            )
+          );
+        }) ||
+        // An eligible charge on another Account means the orders do not
+        // identify one Account cohort. Preserve the existing review.
+        peers.some(
+          (peer) =>
+            peer.accountId !== charge.accountId &&
+            ordered.some((order) => eligible(order, peer)),
+        )
+      )
+        return {
+          kind: "review" as const,
+          orders: ordered.map(({ row }) => row),
+        };
+      return {
+        kind: "matched" as const,
+        row: ordered[charges.indexOf(charge)]!.row,
+        peers: charges,
+        rule: orderedChargeSettlementRule,
+      };
+    }
+  }
+  if (blocked) return null;
   const candidate = unique(
     orders.filter(
       (order) =>
@@ -700,15 +956,26 @@ function keyedPurchase(
   );
   if (!candidate) return null;
   const peer = unique(
-    [
-      charge,
-      ...input.peerCharges.filter((peer) => peer.id !== charge.id),
-    ].filter(
-      (peer) => unused(peer) && sameSeller(peer) && eligible(candidate, peer),
-    ),
+    peers.filter((peer) => eligible(candidate, peer)),
     (peer) => distance(candidate, peer),
   );
-  return peer?.id === charge.id ? candidate.row : null;
+  return peer?.id === charge.id
+    ? {
+        kind: "matched" as const,
+        row: candidate.row,
+        rule: chargeSettlementRule,
+        peers: peers.filter(
+          (peer) =>
+            Math.abs(
+              plainDateDaysBetween(
+                date,
+                (peer.transactionDate ?? peer.postedDate)!,
+              ),
+            ) <=
+            2 * KEYED_PAYMENT_DAYS,
+        ),
+      }
+    : null;
 }
 
 /** Check that supplying one missing fact can complete the unchanged proof. */
@@ -722,9 +989,17 @@ function exactPurchaseEvidenceWait(
 ) {
   const vendorId = candidate.vendorId;
   if (!vendorId) return null;
-  const completesProof = (preview: KeyedProofPreview) =>
-    keyedPurchase(input, c, charge, vendorId, purchaser, preview)?.id ===
-    candidate.id;
+  const completesProof = (preview: KeyedProofPreview) => {
+    const result = keyedPurchase(
+      input,
+      c,
+      charge,
+      vendorId,
+      purchaser,
+      preview,
+    );
+    return result?.kind === "matched" && result.row.id === candidate.id;
+  };
   if (
     statementHeadProof(input, charge) === "pending" &&
     completesProof({ fact: "posted statement" })
@@ -1585,15 +1860,77 @@ export function createPurchaseEvent({
           ] as const;
         }),
       );
+      const peerChargesByScope = new Map<string, readonly StatementCharge[]>(
+        await Promise.all(
+          inputs.map(async ([key, input]) => {
+            const charge = input.transactions.find((row) => row.id === key);
+            const date = charge?.transactionDate ?? charge?.postedDate;
+            if (
+              charge?.kind !== "purchase" ||
+              !date ||
+              !input.purchases.some((row) => !row.deletedAt && row.orderId) ||
+              input.allocations.some(
+                (row) => !row.deletedAt && row.transactionId === key,
+              )
+            )
+              return [key, []] as const;
+            const near = Array.from({ length: 13 }, (_, offset) =>
+              shiftPlainDate(date, offset - 6),
+            );
+            const openOrders = input.purchases.filter(
+              (row) =>
+                !row.deletedAt &&
+                row.orderId &&
+                !input.allocations.some(
+                  (allocation) =>
+                    allocation.purchaseId === row.id && !allocation.deletedAt,
+                ),
+            );
+            const orderDays = new Set(
+              openOrders.flatMap((row) => [
+                ...(row.date ? [row.date] : []),
+                ...input.payments.flatMap((payment) =>
+                  payment.purchaseId === row.id &&
+                  payment.amountMinor === charge.amount &&
+                  payment.chargedAt
+                    ? [householdLocalDate(payment.chargedAt)]
+                    : [],
+                ),
+              ]),
+            );
+            const days = new Set([
+              ...near,
+              ...[...orderDays].flatMap((day) =>
+                Array.from(
+                  { length: KEYED_PAYMENT_DAYS * 2 + 1 },
+                  (_, offset) =>
+                    shiftPlainDate(day, offset - KEYED_PAYMENT_DAYS),
+                ),
+              ),
+            ]);
+            const peers = await reads.for(key).lookup(
+              financialTransaction,
+              transactionCandidates,
+              [...days].map((day) => amountDayValue(charge.amount, day)),
+            );
+            return [key, peers] as const;
+          }),
+        ),
+      );
       const transactionIds = new Map(
         inputs.map(([key, input]) => {
           const charge = input.transactions.find((row) => row.id === key);
           return [
             key,
             charge
-              ? input.transactions
-                  .filter((row) => row.amount === charge.amount)
-                  .map((row) => row.id)
+              ? [
+                  ...new Set([
+                    ...input.transactions
+                      .filter((row) => row.amount === charge.amount)
+                      .map((row) => row.id),
+                    ...(peerChargesByScope.get(key) ?? []).map((row) => row.id),
+                  ]),
+                ]
               : [],
           ] as const;
         }),
@@ -1663,35 +2000,24 @@ export function createPurchaseEvent({
               ]);
               const statementHeads = await scoped.rows(
                 sourceTransactionRecord,
-                statementOwners.flatMap((row) =>
-                  row.currentObservationId ? [row.currentObservationId] : [],
+                [...sourcesByTransaction.values(), statementOwners].flatMap(
+                  (owners) =>
+                    owners.flatMap((row) =>
+                      row.currentObservationId
+                        ? [row.currentObservationId]
+                        : [],
+                    ),
                 ),
               );
               const charge = input.transactions.find((row) => row.id === key);
-              const date = charge?.transactionDate ?? charge?.postedDate;
-              const peerCharges =
-                charge?.kind === "purchase" &&
-                date &&
-                input.purchases.some((row) => !row.deletedAt && row.orderId) &&
-                !input.allocations.some(
-                  (row) => !row.deletedAt && row.transactionId === key,
-                )
-                  ? await scoped.lookup(
-                      financialTransaction,
-                      transactionCandidates,
-                      Array.from({ length: 13 }, (_, offset) =>
-                        amountDayValue(
-                          charge.amount,
-                          shiftPlainDate(date, offset - 6),
-                        ),
-                      ),
-                    )
-                  : [];
+              const peerCharges = peerChargesByScope.get(key) ?? [];
               const [
                 accounts,
                 vendorAccounts,
                 peerAllocations,
                 bookedExpenses,
+                peerVendors,
+                peerOwners,
               ] = await Promise.all([
                 scoped.lookup(
                   financialAccount,
@@ -1714,8 +2040,35 @@ export function createPurchaseEvent({
                 scoped.lookup(
                   expense,
                   bookingExpenses,
-                  charge && peerCharges.length ? [charge.shortcode] : [],
+                  charge && peerCharges.length
+                    ? [
+                        ...new Set([
+                          charge.shortcode,
+                          ...peerCharges.map((row) => row.shortcode),
+                        ]),
+                      ]
+                    : [],
                 ),
+                scoped.lookup(vendor, vendorMerchants, [
+                  ...new Set(
+                    peerCharges.flatMap((peer) => {
+                      const seller = statementSellerKey(
+                        peer.rawDescription ?? peer.merchant,
+                      );
+                      return seller ? [seller] : [];
+                    }),
+                  ),
+                ]),
+                peerCharges.length
+                  ? scoped.select(
+                      recordKey,
+                      peerCharges.map((peer) =>
+                        scopeOwnerKey({ kind: "purchaseEvent", key: peer.id }),
+                      ),
+                      sql`${recordKey.scopeKind} = 'purchaseEvent' AND ${recordKey.scopeKey} = ANY(${textArrayParam(peerCharges.map((peer) => peer.id))})
+                        AND ${recordKey.entity} = ${"purchase"} AND ${recordKey.rejectedAt} IS NULL AND ${recordKey.mergedAt} IS NULL`,
+                    )
+                  : [],
               ]);
               const parties = await scoped.rows(ledgerParty, [
                 ...referenceIdsOf(key, "ledgerParty"),
@@ -1752,6 +2105,7 @@ export function createPurchaseEvent({
                     scoped,
                     {
                       ...input,
+                      vendors: unique([...input.vendors, ...peerVendors]),
                       accounts,
                       parties: unique([
                         ...parties.values(),
@@ -1767,6 +2121,9 @@ export function createPurchaseEvent({
                   vendorAccounts: [...vendorAccounts.values()],
                   peerCharges,
                   peerAllocations,
+                  peerPurchaseOwners: new Set(
+                    peerOwners.map((row) => row.scopeKey),
+                  ),
                   bookedExpenses: bookedExpenses.filter(
                     (row) => !row.deletedAt,
                   ),
@@ -2423,15 +2780,6 @@ export function createPurchaseEvent({
       );
       const candidateDecision = (id: string) =>
         c.decision("identity", identitySubject, recordSubject("purchase", id));
-      const withinCopyWindow = (id: string, purchaseDate: string | null) => {
-        const settled = input.transactions.find((row) => row.id === id);
-        const day =
-          settled?.transactionDate ?? settled?.postedDate ?? purchaseDate;
-        return (
-          !day ||
-          Math.abs(plainDateDaysBetween(day, date)) <= PURCHASE_CANDIDATE_DAYS
-        );
-      };
       const identityActions = (
         candidate: { id: string; shortcode: string },
         kinds: readonly ("same" | "distinct")[],
@@ -2460,37 +2808,24 @@ export function createPurchaseEvent({
             transaction.amount,
             transaction.id,
           );
-          const uncertainCopy =
-            remaining === 0n &&
-            capacity.settlements.some(
-              (leg) =>
-                leg.transactionId !== transaction.id &&
-                leg.transactionAmountMinor === transaction.amount &&
-                withinCopyWindow(leg.transactionId, row.date) &&
-                !distinctBankEvents(
-                  input.sourcesByTransaction.get(transaction.id) ?? [],
-                  input.sourcesByTransaction.get(leg.transactionId) ?? [],
-                ),
-            );
           const fits =
             remaining !== null &&
             (transaction.amount < 0n
               ? remaining <= transaction.amount
               : remaining >= transaction.amount);
-          const undatedPayment = input.payments.some(
-            (payment) =>
-              payment.purchaseId === row.id &&
-              payment.amountMinor === transaction.amount &&
-              payment.chargedAt === null,
-          );
           return [
             {
               ...row,
               decision,
               remaining,
               fits,
-              hardBlock:
-                uncertainCopy || (undatedPayment && !fits && remaining !== 0n),
+              hardBlock: blocksAutomaticCharge(
+                input,
+                transaction,
+                row,
+                capacity,
+                remaining,
+              ),
             },
           ];
         })
@@ -2558,7 +2893,6 @@ export function createPurchaseEvent({
           ? purchaserChoice
           : null;
       const keyedPurchaser =
-        !hardBlock &&
         !recorded.length &&
         !existingPurchase &&
         !same.length &&
@@ -2567,8 +2901,43 @@ export function createPurchaseEvent({
           ? matchingPurchaser
           : null;
       const automatic = keyedPurchaser
-        ? keyedPurchase(input, c, transaction, vendorRow.id, keyedPurchaser)
+        ? keyedPurchase(
+            input,
+            c,
+            transaction,
+            vendorRow.id,
+            keyedPurchaser,
+            undefined,
+            !!hardBlock,
+          )
         : null;
+      if (automatic?.kind === "review") {
+        c.gap.choose(
+          `whether this charge matches one of ${automatic.orders.length} candidate Purchases`,
+          {
+            holdKind: "duplicate",
+            actions: [
+              ...candidates
+                .filter((candidate) =>
+                  automatic.orders.some((order) => order.id === candidate.id),
+                )
+                .flatMap((candidate) =>
+                  identityActions(candidate, ["same", "distinct"]),
+                ),
+              {
+                channel: "assignment",
+                kind: "none",
+                subject,
+                field: "purchaseId",
+                label: "Book it on its own",
+              },
+            ],
+            cohort: JSON.stringify([vendorRow.shortcode, account.shortcode]),
+          },
+        );
+        retained(c);
+        return c.done();
+      }
       if (automatic) {
         record(
           c,
@@ -2576,16 +2945,16 @@ export function createPurchaseEvent({
           "allocation",
           {
             transactionId: transaction.id,
-            purchaseId: automatic.id,
+            purchaseId: automatic.row.id,
             amountMinor: transaction.amount,
             confirmsMerchant: true,
           },
-          { amountMinor: chargeSettlementRule },
+          { amountMinor: automatic.rule },
         );
         for (const target of targets)
           if (target !== allocationRecords)
             for (const key of c.existing(target)) keep(c, target, key);
-        for (const peer of input.peerCharges)
+        for (const peer of automatic.peers)
           if (
             peer.id !== transaction.id &&
             peer.kind === "purchase" &&
@@ -2671,7 +3040,7 @@ export function createPurchaseEvent({
           );
         } else {
           const wait =
-            exact.length === 1 && keyedPurchaser
+            !hardBlock && exact.length === 1 && keyedPurchaser
               ? exactPurchaseEvidenceWait(
                   input,
                   c,
