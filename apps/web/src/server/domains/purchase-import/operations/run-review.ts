@@ -64,6 +64,7 @@ import {
   publishImportReview,
   reviseImportReview,
 } from "~/server/domains/run/repo/import-review-gaps";
+import { liveRecordAssignment } from "~/server/domains/run/repo/member-session-lease";
 import {
   loadRunScope,
   STALE_RUN_MS,
@@ -372,13 +373,13 @@ async function reconcileSettledRunOnce(
 
 /** The existing two-hour backstop excludes Workflow sleeps and undispatched native uploads. */
 function staleRunWhere(cutoff: Date) {
-  const sessionCutoff = new Date(cutoff.getTime() + STALE_RUN_MS - 30 * 60_000);
+  const sessionObservedAt = new Date(cutoff.getTime() + STALE_RUN_MS);
   return and(
     eq(runTable.status, "running"),
     or(
       and(
         eq(runTable.purpose, runPurpose.enum.member_session),
-        sql`NOT EXISTS (SELECT 1 FROM ${runOperation} WHERE ${runOperation.runId} = ${runTable.id} AND ${runOperation.kind} = 'member_session_assignment' AND ${eq(runOperation.state, importOperationStatusOut.shape.state.enum.started)} AND ${runOperation.updatedAt} >= ${sessionCutoff.toISOString()}::timestamp)`,
+        sql`NOT EXISTS (SELECT 1 FROM ${runOperation} WHERE ${runOperation.runId} = ${runTable.id} AND ${runOperation.kind} = 'member_session_assignment' AND ${eq(runOperation.state, importOperationStatusOut.shape.state.enum.started)} AND ${liveRecordAssignment(sessionObservedAt)})`,
       ),
       and(
         ne(runTable.purpose, runPurpose.enum.member_session),

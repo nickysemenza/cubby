@@ -44,8 +44,8 @@ import {
   startMemberSession,
   completeMemberSessionAssignment,
   cohortOutcomeAssignments,
-  liveRecordAssignment,
 } from "~/server/domains/run/repo/member-session";
+import { liveRecordAssignment } from "~/server/domains/run/repo/member-session-lease";
 import { preparedImportReady } from "~/server/domains/run/repo/prepared-import-work";
 import { readRecordGaps } from "~/server/domains/work/service/record-gaps";
 import { AppError } from "~/server/errors/app-error";

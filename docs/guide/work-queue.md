@@ -88,7 +88,12 @@ names an Evidence wait. Stocking waits on eligible Product lines. Use the
 MCP reads offered answers with `machinery_read.needs_you`, Agent work and waits
 with `machinery_read.gaps`, and full record machinery with `machinery_read.read`.
 Agent work and member research rows in Waiting can start a Member session. See [record work](../../.agents/skills/record-work/SKILL.md)
-for claims, receipts and completion.
+for claims, receipts and completion. Member-session heartbeats renew the
+30-minute record assignment. Assignment-bound writes and completion check the
+lease under the household write gate. A Pi assignment is bounded by its cohort's
+lifetime. The assignment's lease boundary also bounds the session's own writes
+for reopening a research wait. Purchase and expense evidence can reopen it
+regardless of which Run produced that evidence.
 
 ## Dependencies and resumption
 
