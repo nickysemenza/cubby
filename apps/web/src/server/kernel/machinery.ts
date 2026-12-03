@@ -42,6 +42,7 @@ import {
 } from "~/server/db/repository-access.boundary";
 import { isShortcodeEntity } from "~/server/entity-kernel/repo/entity-identity";
 import { inheritedResetPreview } from "~/server/generic/field-explanation/repo/inherited-reset-preview";
+import { classifiedGapSql } from "~/server/kernel/held-gap-classification";
 import { isoText } from "~/server/kernel/sql-time";
 
 import {
@@ -54,7 +55,7 @@ import { MAX_SCOPE_ATTEMPTS } from "./claim";
 import { computeBatch } from "./compute";
 import { evidenceVisibleTo, type Json, type ScopeRef } from "./define";
 import { machineryErrorText as rawText } from "./error-presentation";
-import { classifiedGapSql, gapSinceSql } from "./held-gap";
+import { gapSinceSql } from "./held-gap";
 import { resolveForRead } from "./identity";
 import { recordSubject } from "./keys";
 import { memberActionScopes } from "./projection";

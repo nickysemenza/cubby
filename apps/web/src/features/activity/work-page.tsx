@@ -159,42 +159,29 @@ interface StuckKind {
   failures: Failure[];
 }
 
-/**
- * Counts come from the per-kind groups; items from the 100 oldest failures.
- * An Ask failure names no kind, so several stuck Ask kinds share one line.
- */
+/** Match bounded failure details to the same cause as the full count. */
 function stuckKinds(data: Diagnostics): StuckKind[] {
-  const asks = data.groups.filter((group) => group.type === "ask");
-  const askKey = asks.length === 1 && asks[0] ? `ask:${asks[0].kind}` : "ask:*";
-  const kinds = new Map<string, StuckKind>();
-  const lineFor = (key: string, type: StuckKind["type"], title: string) => {
-    const existing = kinds.get(key);
-    if (existing) return existing;
-    const line: StuckKind = { key, title, type, stuck: 0, failures: [] };
-    kinds.set(key, line);
-    return line;
-  };
-  for (const group of data.groups) {
-    const key = group.type === "ask" ? askKey : `${group.type}:${group.kind}`;
-    const title = key === "ask:*" ? "Answers" : kindLabel(group.kind);
-    lineFor(key, group.type, title).stuck += group.stuck;
-  }
+  const keyFor = (type: string, kind: string, reason: string) =>
+    JSON.stringify([type, kind, reason]);
+  const failures = new Map<string, Failure[]>();
   for (const failure of data.failures) {
-    const target = failure.target;
-    const key =
-      target.type === "ask" ? askKey : `${target.type}:${target.kind}`;
-    const line = lineFor(
-      key,
-      target.type,
-      target.type === "ask" ? failure.label : kindLabel(target.kind),
-    );
-    line.failures.push(failure);
+    const key = keyFor(failure.target.type, failure.kind, failure.reason);
+    const group = failures.get(key) ?? [];
+    group.push(failure);
+    failures.set(key, group);
   }
-  for (const line of kinds.values())
-    line.stuck = Math.max(line.stuck, line.failures.length);
-  return [...kinds.values()].sort(
-    (a, b) => b.stuck - a.stuck || a.title.localeCompare(b.title),
-  );
+  return data.groups
+    .map((group) => {
+      const key = keyFor(group.type, group.kind, group.reason);
+      return {
+        key,
+        title: `${kindLabel(group.kind)} · ${kindLabel(group.reason)}`,
+        type: group.type,
+        stuck: group.count,
+        failures: failures.get(key) ?? [],
+      };
+    })
+    .sort((a, b) => b.stuck - a.stuck || a.title.localeCompare(b.title));
 }
 
 const failureKey = (failure: Failure) => JSON.stringify(failure.target);
@@ -352,9 +339,7 @@ function StuckLine({
   // Failures arrive oldest first, so the first loaded one is the kind's oldest.
   const oldest = line.failures[0]?.at;
   const digest = [
-    line.type === "ask" && line.key !== "ask:*"
-      ? (line.failures[0]?.label ?? TYPE_LABEL.ask)
-      : TYPE_LABEL[line.type],
+    TYPE_LABEL[line.type],
     oldest ? `oldest ${ago(oldest, now)}` : null,
   ]
     .filter(Boolean)
@@ -438,6 +423,24 @@ function StuckWork({ read, now }: { read: DiagnosticsRead; now: number }) {
   );
 }
 
+function WriteGate({ gate }: { gate: Diagnostics["writeGate"] }) {
+  const duration = (ms: number | null) =>
+    ms === null ? "unknown" : `${formatCount(ms)} ms`;
+  return (
+    <Disclosure summary="Household write gate">
+      <p className="text-sm text-muted-foreground">
+        {formatCount(gate.waiting)} database waiters · longest current wait{" "}
+        {duration(gate.longestCurrentWaitMs)} · holder transaction age{" "}
+        {duration(gate.holderTransactionAgeMs)}
+      </p>
+      <p className="text-sm text-muted-foreground">
+        {formatCount(gate.retainedRefusalCount)} open items retain a gate
+        refusal. Historical refusal totals and holder class are unknown.
+      </p>
+    </Disclosure>
+  );
+}
+
 /** Kernel health, member gaps and stuck work; the Work tabs reach the queue, research and history. */
 export function WorkPage({ fromRetiredJobs }: { fromRetiredJobs: boolean }) {
   const now = useDisplayNow() ?? Date.now();
@@ -452,6 +455,9 @@ export function WorkPage({ fromRetiredJobs }: { fromRetiredJobs: boolean }) {
       ) : null}
       <NeedsYou />
       <StuckWork read={diagnostics} now={now} />
+      {diagnostics.data ? (
+        <WriteGate gate={diagnostics.data.writeGate} />
+      ) : null}
     </Stack>
   );
 }

@@ -125,7 +125,12 @@ describe("Work health", () => {
       queries: 1,
     });
     expect(baseline.diagnostics.groups).toEqual([
-      { type: "ask", kind: "synthetic-health", stuck: 100 },
+      {
+        type: "ask",
+        kind: "synthetic-health",
+        reason: "unknown_outcome",
+        count: 100,
+      },
     ]);
     expect(baseline.diagnostics.failures).toHaveLength(100);
     expect(baseline.queries).toBeGreaterThan(actual.queries);
