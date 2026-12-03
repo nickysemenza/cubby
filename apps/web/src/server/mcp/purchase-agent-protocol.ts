@@ -27,10 +27,7 @@ import {
   readOperation,
 } from "~/server/domains/run/repo/run-operation";
 import { createAppError } from "~/server/errors/app-error";
-import {
-  isWriteBudgetTimeout,
-  translateDatabaseWriteFailure,
-} from "~/server/errors/db-errors";
+import { translateDatabaseWriteFailure } from "~/server/errors/db-errors";
 import type { Principal, RunDelegation } from "~/server/http/authenticate";
 import {
   bindWriteContext,
@@ -85,21 +82,9 @@ export async function inPurchaseAgentTransaction<T>(
         },
         transactionDb,
       ),
-    {
-      mode: "queued",
-      onAdmissionBusy: (error) => {
-        throw createAppError(
-          "DATABASE_WRITE_BUSY",
-          "Cubby is applying other changes. Retry the unchanged operation with the same operation ID.",
-          error,
-        );
-      },
-    },
+    { mode: "queued" },
   ).catch((error: unknown) => {
-    throw (
-      (isWriteBudgetTimeout(error) && translateDatabaseWriteFailure(error)) ||
-      error
-    );
+    throw translateDatabaseWriteFailure(error) ?? error;
   });
 }
 

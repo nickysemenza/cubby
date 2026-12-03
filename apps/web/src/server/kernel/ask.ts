@@ -40,7 +40,7 @@ import {
   repositoryTransactionDatabase,
   type RepositoryQueryClient,
 } from "~/server/db/repository-access.boundary";
-import { findPgError } from "~/server/errors/db-errors";
+import { findPgError, isHouseholdGateRefusal } from "~/server/errors/db-errors";
 import {
   askRecoveryPolicies,
   askFeatureIn,
@@ -704,7 +704,7 @@ async function publishAnswer(
         produced,
         runId,
         kind.hosted ? "background" : mode,
-        refused === undefined ? undefined : ask.token,
+        kind.hosted || refused !== undefined ? ask.token : undefined,
       );
       if (published) return published.output;
       throw refused ?? new ClaimLapsedError();
@@ -734,6 +734,27 @@ async function publishAnswer(
       if (Date.now() + BACKGROUND_GATE_WAIT_MS >= deadline) throw refused;
     }
   }
+}
+
+/** The expiry owner can publish a receipt or settle an unknown send. Keep a
+ * hosted send fenced while it waits for that owner, even when cache storage failed. */
+async function deferHostedAnswer(
+  db: Database,
+  ask: Pick<ClaimedAsk, "id" | "token">,
+  error: UnparsedError,
+): Promise<WorkDeferredError> {
+  const at = new Date(Date.now() + IN_FLIGHT_WAIT_MS);
+  const { rows } = await repositoryQueries(db).execute<{ id: string }>(sql`
+    UPDATE "Ask" SET state = ${ASK.sent}, "sentAt" = coalesce("sentAt", now()),
+      "claimDeadline" = ${at.toISOString()}::timestamp, "lastError" = ${rawError(error)}
+    WHERE id = ${ask.id}::uuid AND "claimToken" = ${ask.token}::uuid
+      AND "cancelledAt" IS NULL
+    RETURNING id`);
+  if (rows.length) await wakeAtDeadline(db, at, "kernel.hosted-answer");
+  return inFlight(
+    "Waiting for the retained model response to publish.",
+    at.getTime(),
+  );
 }
 
 /** An unsent replacement still owes the pin of its earlier ambiguous send.
@@ -767,6 +788,10 @@ async function settleSent(
   hosted: boolean,
 ): Promise<void> {
   const { unsent, rejected } = ledger;
+  if (hosted && !unsent && !rejected) {
+    await deferHostedAnswer(db, ask, error);
+    return;
+  }
   const stale = unsent instanceof WorkEvidenceObsoleteError;
   // A hosted Ask's in-line host owns its refusal ladder.
   const final = !stale && !hosted && rejectsContent(rejected);
@@ -1016,7 +1041,14 @@ async function executeClaimedCalls(
           replay,
           requesters.get(entry.ask.id) ?? null,
           background || routineGate() ? "background" : "member",
-        );
+        ).catch(async (error: UnparsedError) => {
+          if (!entry.kind.hosted || !gateRefused(error)) throw error;
+          results[index] = {
+            status: "failed",
+            error: await deferHostedAnswer(db, entry.ask, error),
+          };
+        });
+        if (output === undefined) continue;
         results[index] = {
           status: "answered",
           output: entry.kind.output.parse(output),
@@ -1214,6 +1246,15 @@ async function executeClaimedCalls(
         );
         results[index] = { status: "answered", output };
       } catch (error) {
+        if (kind.hosted) {
+          const deferred = await deferHostedAnswer(db, ask, error);
+          results[index] = {
+            status: "failed",
+            error: cached ? deferred : error,
+            uncertain: !cached,
+          };
+          return;
+        }
         if (!cached) {
           await settleSent(
             db,
@@ -1799,7 +1840,7 @@ async function settleUncertainSends(
         state = CASE WHEN c.answered THEN ${ASK.answered} WHEN c.included THEN ${ASK.queued} ELSE ${ASK.unknown} END,
         "includedRoute" = CASE WHEN c.included THEN a."includedRoute" END,
         "sentAt" = CASE WHEN NOT c.included OR c.answered THEN a."sentAt" END,
-        "lastError" = CASE WHEN NOT c.answered THEN coalesce(CASE WHEN a.state = ${ASK.unknown} THEN a."lastError" END, ${error}) END,
+        "lastError" = CASE WHEN NOT c.answered THEN coalesce(CASE WHEN a.state = ${ASK.unknown} OR a.hosted THEN a."lastError" END, ${error}) END,
         attempts = a.attempts + (c.included AND NOT c.answered)::int,
         "availableAt" = CASE WHEN c.included AND NOT c.answered THEN now() + ${backoffInterval(sql`a.attempts + 1`)} ELSE a."availableAt" END,
         "claimToken" = CASE WHEN NOT c.answered AND a.executor <> ${RUNNER_ASK_EXECUTOR} THEN a."claimToken" END,
@@ -1857,13 +1898,15 @@ export async function expireAsks(
         inputHash: string;
         feature: string;
         promptVersion: string;
+        hosted: boolean;
+        token: string | null;
       }[];
       terminal: TerminalAsk[];
       expiredPinned: boolean;
       retryCandidates: boolean;
     }>(sql`
     SELECT coalesce((SELECT jsonb_agg(to_jsonb(lapsed)) FROM (
-      SELECT id, "inputHash", feature, "promptVersion" FROM "Ask"
+      SELECT id, "inputHash", feature, "promptVersion", hosted, "claimToken" AS token FROM "Ask"
       WHERE state = ${ASK.sent} AND "claimDeadline" <= now() AND "cancelledAt" IS NULL
         AND NOT (${terminalAskRecovery(sql`"Ask"`, recovery)})
     ) lapsed), '[]'::jsonb) AS lapsed,
@@ -1906,7 +1949,10 @@ export async function expireAsks(
         storedProduced.parse(JSON.parse(cached.value)),
         null,
         "background",
-      );
+      ).catch(async (error: UnparsedError) => {
+        if (!row.hosted || !row.token || !gateRefused(error)) throw error;
+        await deferHostedAnswer(db, { id: row.id, token: row.token }, error);
+      });
     else if (cached.kind === "claimed")
       await askResponseClaims.release(row.inputHash, cached.token);
   }
@@ -1920,6 +1966,17 @@ export async function expireAsks(
             sql`NOT (${terminalAskRecovery(sql`a`, recovery)}) AND (a.state = ${ASK.sent} AND a."claimDeadline" <= now() OR (${expiredPinned}))`,
             LAPSED_SEND_ERROR,
           );
+        }).catch(async (error: UnparsedError) => {
+          const hosted = work.lapsed.filter((row) => row.hosted && row.token);
+          if (!hosted.length || !isHouseholdGateRefusal(error)) throw error;
+          await Promise.all(
+            hosted.map(
+              (row) =>
+                row.token &&
+                deferHostedAnswer(db, { id: row.id, token: row.token }, error),
+            ),
+          );
+          return false;
         })
       : false;
   if (work?.retryCandidates)

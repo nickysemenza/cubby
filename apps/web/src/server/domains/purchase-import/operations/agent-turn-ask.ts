@@ -117,6 +117,7 @@ export async function runAgentTurn(
         runId,
         pass: { name: "run.execute", key: runId },
         initialOutcome: input.recovery,
+        waitForUnknown: true,
       },
     );
     return new Response(answer.body, {

@@ -15,6 +15,7 @@ import type { RepositoryQueryTransaction } from "~/server/db/repository-access.b
 import {
   isTransactionTimeout,
   isTransientConnectionError,
+  noteDatabaseWriteCommitted,
   noteDatabaseWriteTiming,
   transactionGateAdmissions,
 } from "~/server/errors/db-errors";
@@ -375,6 +376,9 @@ export const withTransaction = async <T>(
       throw original;
     });
   });
+  // Savepoints do not commit. Track root commits before running their effects.
+  if (!isTransaction(getDb(db)) && config?.accessMode !== "read only")
+    noteDatabaseWriteCommitted();
   // Commit succeeded: effect failures must never roll the business result back.
   if (parentBefore)
     for (const entry of before) enrollBeforeCommit(parentBefore, entry);

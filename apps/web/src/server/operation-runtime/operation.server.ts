@@ -46,6 +46,7 @@ import {
   translateDatabaseError,
   databaseWriteFailure,
   translateDatabaseWriteFailure,
+  withDatabaseWriteOutcome,
 } from "~/server/errors/db-errors";
 import {
   reportServerError,
@@ -878,7 +879,7 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
                 return inspection;
               },
             },
-            (span) => execute(span, signal),
+            (span) => withDatabaseWriteOutcome(() => execute(span, signal)),
           ),
         async (budgetMs) => {
           log.warn("operation deadline exceeded", {

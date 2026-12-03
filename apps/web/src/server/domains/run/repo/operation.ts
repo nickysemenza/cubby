@@ -12,7 +12,8 @@ import {
   readOperation,
   reclaimOperation,
 } from "~/server/domains/run/repo/run-operation";
-import { AppError, createAppError } from "~/server/errors/app-error";
+import { createAppError } from "~/server/errors/app-error";
+import { isHouseholdGateRefusal } from "~/server/errors/db-errors";
 
 /** A `started` row younger than this belongs to a live attempt. */
 const LEASE_MS = 5 * 60_000;
@@ -186,12 +187,7 @@ export async function executeAtomicOperation<T>(
   try {
     return await work(ledger);
   } catch (error) {
-    if (
-      !started &&
-      error instanceof AppError &&
-      error.reason === "IMPORT_WRITE_BUSY"
-    )
-      throw error;
+    if (!started && isHouseholdGateRefusal(error)) throw error;
     const persistFailure = async (tx: Database) => {
       const recorded = await insertOperation(
         getDb(tx),
