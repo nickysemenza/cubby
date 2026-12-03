@@ -246,7 +246,7 @@ async function trackFieldReferences(
         }
         const rows = await scoped.prepare([{ index, values: keys }], (db) =>
           repositoryQueries(db)
-            .select({ parent: sql<string | null>`\${sql.identifier(parent)}` })
+            .select({ parent: sql<string | null>`${sql.identifier(parent)}` })
             .from(table)
             .where(sql`${table.id} = ANY(${uuidArrayParam(keys)})`),
         );
