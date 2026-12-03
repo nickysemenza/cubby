@@ -18,10 +18,14 @@ import {
   type RepositoryQueryClient,
   type RepositoryQueryTransaction,
 } from "~/server/db/repository-access.boundary";
-import { findPgError } from "~/server/errors/db-errors";
+import {
+  findPgError,
+  noteDatabaseWriteTiming,
+  transactionGateAdmissions,
+} from "~/server/errors/db-errors";
 import { WorkRetryableError } from "~/server/kernel/work-errors";
 
-import { inPassPage, routineGate } from "./context";
+import { inPassPage, inWorkContext, routineGate } from "./context";
 
 type Q = Pick<RepositoryQueryClient, "execute">;
 
@@ -29,10 +33,16 @@ export type WriteMode = "background" | "member" | "queued";
 
 const ROUTINE_HOLD_MS = 1_500;
 const QUEUED_WAIT_MS = 15_000;
+export const BACKGROUND_GATE_WAIT_MS = 500;
+const MEMBER_GATE_WAIT_MS = 10_000;
 
 const TIMEOUTS = {
-  // A member waits at most 2 s behind a background apply.
-  member: { lock: 2_000, statement: 15_000, idle: 20_000, transaction: 20_000 },
+  member: {
+    lock: MEMBER_GATE_WAIT_MS,
+    statement: 15_000,
+    idle: 20_000,
+    transaction: 20_000,
+  },
   queued: {
     lock: 500,
     statement: ROUTINE_HOLD_MS,
@@ -40,7 +50,6 @@ const TIMEOUTS = {
     transaction: ROUTINE_HOLD_MS,
   },
   background: {
-    // A held member gate must produce 55P03 before the transaction deadline.
     lock: 500,
     statement: 20_000,
     idle: 30_000,
@@ -115,11 +124,9 @@ const writeLimits = (mode: WriteMode) => {
 const GATE_LOCK = sql`pg_advisory_xact_lock(hashtextextended('cubby:household-write', 0))`;
 
 const effectiveMode = (mode: WriteMode): WriteMode =>
-  mode === "member" && (inPassPage() || routineGate()) ? "queued" : mode;
-
-// Inline revision statements are composed once. Render the limits in the
-// work context that executes the statement, preserving the outer timer.
-export const takeHouseholdGate = sql`${{ getSQL: () => writeLimits(inPassPage() || routineGate() ? "background" : "member") }} AS limits, ${GATE_LOCK} AS gate`;
+  mode === "member" && (inPassPage() || routineGate() || inWorkContext())
+    ? "queued"
+    : mode;
 
 /**
  * Top-level transactions whose first statement took the gate
@@ -154,8 +161,7 @@ const gateHeld = (q: Q): boolean => {
  * at read committed a statement's snapshot predates a gate wait inside it.
  */
 export async function admitHouseholdGate(q: Q): Promise<void> {
-  if (gateHeld(q)) return;
-  await q.execute(sql`SELECT ${takeHouseholdGate}`);
+  await enterGate(q, "member", { requireFirstLock: false });
 }
 
 /** Whether this transaction holds the household write gate. */
@@ -166,60 +172,68 @@ export const holdsHouseholdGate = sql`EXISTS (
     AND objsubid = 1 AND granted
 )`;
 
-/**
- * One statement: refuse unless the gate is held or the transaction has taken
- * no lock yet, then apply the limits and take the gate. A writer that held a
- * row while waiting for the gate could deadlock a gated apply, so every path
- * that takes the gate ahead of its row locks enters here.
- */
-async function enterGate(
-  q: Q,
-  mode: WriteMode,
-  nonblocking = false,
-): Promise<boolean> {
-  mode = effectiveMode(mode);
-  if (gateHeld(q)) return true;
-  if (mode === "queued" && !nonblocking) return enterQueuedGate(q);
-  const lock = nonblocking
-    ? sql`pg_try_advisory_xact_lock(hashtextextended('cubby:household-write', 0))`
-    : sql`${GATE_LOCK}::text IS NOT NULL`;
-  // Arm the queued holder's timer only after acquisition. Time spent polling
-  // owns no gate and has its own admission deadline.
-  const acquire =
-    mode === "queued"
-      ? sql`CASE WHEN ${lock} THEN ${writeLimits(mode)} IS NOT NULL
-          WHEN current_setting('idle_in_transaction_session_timeout')::interval = interval '0'
-          THEN set_config('idle_in_transaction_session_timeout', ${String(QUEUED_WAIT_MS)}, true) IS NULL
-          ELSE false END`
-      : sql`CASE WHEN ${writeLimits(mode)} IS NOT NULL THEN ${lock} END`;
-  const state = await q.execute<{ ordered: boolean; acquired: boolean }>(sql`
-    WITH state AS MATERIALIZED (SELECT ${holdsHouseholdGate} OR (
-      pg_current_xact_id_if_assigned() IS NULL AND NOT EXISTS (
-        SELECT 1 FROM pg_locks WHERE pid = pg_backend_pid() AND locktype = 'advisory'
-      )) AS ordered)
-    SELECT ordered, CASE WHEN ordered THEN ${acquire} END AS acquired FROM state`);
-  if (!state.rows[0]?.ordered)
-    throw new Error(
-      "The household write gate must be the transaction's first lock; open householdWrite at the mutation boundary",
-    );
-  return state.rows[0].acquired;
-}
-
-/** How often a queued writer looks again while the gate is held or awaited. */
+/** How often a background writer probes while the gate is held or awaited. */
 const QUEUED_POLL_MS = 50;
 
-/**
- * Bulk output never waits in the gate's lock queue: it takes the gate only
- * when it is free and no writer waits for it (a waiting request makes a
- * non-blocking one fail), and looks again until its lock budget is spent. A
- * member write therefore waits for at most the page that holds the gate.
- */
-async function enterQueuedGate(q: Q): Promise<boolean> {
-  const until = Date.now() + QUEUED_WAIT_MS;
-  for (;;) {
-    if (await enterGate(q, "queued", true)) return true;
-    if (Date.now() >= until) throw new QueuedHouseholdGateBusyError();
-    await sleep(QUEUED_POLL_MS);
+async function enterGate(
+  q: Q,
+  requestedMode: WriteMode,
+  { requireFirstLock = true, probeOnly = false } = {},
+): Promise<void> {
+  if (gateHeld(q)) return;
+  const mode = effectiveMode(requestedMode);
+  const started = performance.now();
+  const member = mode === "member";
+  const waitMs =
+    mode === "background" ? BACKGROUND_GATE_WAIT_MS : QUEUED_WAIT_MS;
+  const acquire = member
+    ? sql`CASE WHEN ${writeLimits(mode)} IS NOT NULL THEN ${GATE_LOCK}::text IS NOT NULL END`
+    : sql`CASE WHEN pg_try_advisory_xact_lock(hashtextextended('cubby:household-write', 0))
+        THEN ${writeLimits(mode)} IS NOT NULL
+        WHEN current_setting('idle_in_transaction_session_timeout')::interval = interval '0'
+          THEN set_config('idle_in_transaction_session_timeout', ${String(QUEUED_WAIT_MS)}, true) IS NULL
+        ELSE false END`;
+  try {
+    for (;;) {
+      const {
+        rows: [state],
+      } = await q.execute<{
+        held: boolean;
+        first: boolean;
+        acquired: boolean;
+      }>(sql`
+        WITH state AS MATERIALIZED (SELECT ${holdsHouseholdGate} AS held,
+          pg_current_xact_id_if_assigned() IS NULL AND NOT EXISTS (
+            SELECT 1 FROM pg_locks WHERE pid = pg_backend_pid() AND locktype = 'advisory'
+          ) AS first)
+        SELECT held, first, CASE WHEN held THEN true
+          WHEN first OR ${!requireFirstLock} THEN ${acquire} END AS acquired FROM state`);
+      if (!state?.held && !state?.first && requireFirstLock)
+        throw new Error(
+          "The household write gate must be the transaction's first lock; open householdWrite at the mutation boundary",
+        );
+      if (state?.acquired) {
+        if (!state.held)
+          transactionGateAdmissions.set(q, {
+            lane: mode,
+            waitedMs: performance.now() - started,
+          });
+        return;
+      }
+      // An inline writer may already own rows that the gate holder needs.
+      // Abandon that transaction on a busy probe, leaving no waiter behind.
+      if (probeOnly || !state?.first) throw new HouseholdWriteBusyError();
+      // Try-lock honors PostgreSQL's waiting members without queueing behind
+      // them. The short transaction budget is armed only after acquisition.
+      if (performance.now() - started >= waitMs) {
+        if (mode === "queued") throw new QueuedHouseholdGateBusyError();
+        throw new HouseholdWriteBusyError();
+      }
+      await sleep(QUEUED_POLL_MS);
+    }
+  } catch (error) {
+    noteDatabaseWriteTiming(error, mode, performance.now() - started);
+    throw error;
   }
 }
 
@@ -235,14 +249,11 @@ export async function enterHouseholdGate(
 }
 
 /**
- * Session limits for this transaction only, then the gate, in one statement.
- * A money write enters with the gate as its first lock. A catalog apply takes
- * it the way a kernel statement carries it, since a synchronous reconcile may
- * run nested in a transaction that already holds other locks. A locked
- * background computation tries the gate before spending its budget on reads;
- * busy admission throws the existing retryable gate error.
+ * Catalog applies and inline revision writers may be nested in an existing
+ * transaction. If they already own locks, background admission takes one
+ * nonblocking probe so it can release those locks promptly on contention.
  */
-export async function enterWriteTransaction(
+export function enterWriteTransaction(
   q: Q,
   options: {
     lane: KernelLane | null;
@@ -250,16 +261,11 @@ export async function enterWriteTransaction(
     nonblockingGate?: boolean;
   },
 ): Promise<void> {
-  const mode = effectiveMode(options.mode);
-  if (options.lane === "money" || options.nonblockingGate) {
-    const acquired = await enterGate(q, options.mode, options.nonblockingGate);
-    if (!acquired) throw new HouseholdWriteBusyError();
-    return;
-  }
-  if (gateHeld(q)) return;
-  await q.execute(
-    sql`SELECT ${writeLimits(mode)} AS limits, ${GATE_LOCK}::text IS NOT NULL AS gate`,
-  );
+  return enterGate(q, options.mode, {
+    requireFirstLock:
+      options.lane === "money" || options.nonblockingGate === true,
+    probeOnly: options.nonblockingGate ?? false,
+  });
 }
 
 /**

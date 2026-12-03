@@ -516,7 +516,6 @@ export async function runOnePass(
             claimed.attempts,
             error,
             claimed.wakeVersion,
-            mode === "queued",
           );
         if (pass.afterFailure) {
           await repositoryTransactionDatabase(db, async (tx) => {

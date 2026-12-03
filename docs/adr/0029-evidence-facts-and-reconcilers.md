@@ -54,8 +54,9 @@ cannot publish money without publishing the evidence that accounts for it.
 
 The gate covers the transaction that reads a proposed destructive or financial
 effect as well as the write. A second writer must not slip between that read
-and acceptance. Background work yields on contention, retains its checkpoint
-and retries. A member correction and an automated apply use the same ordering.
+and acceptance. Only member writes wait in PostgreSQL's household gate queue.
+Background writers acquire the gate by probing and yield to queued members.
+A background transaction that already has locks rolls back if its probe fails. A member correction and an automated apply use the same ordering.
 Keep model calls and external I/O outside the gate. Page large independent
 selections so one Run cannot monopolize interactive writes.
 

@@ -240,15 +240,15 @@ export const runHandlers = implementOperationDomain(runContract, {
       context.db,
       context.actorContext,
       input.records,
-      async (tx, id) =>
+      async (db, id) =>
         (await hasMailClassificationWork(
-          tx,
+          db,
           context.actorContext,
           id,
           party.id,
         )) ||
         (
-          await readRecordWorkQueue(tx, {
+          await readRecordWorkQueue(db, {
             id,
             memberPartyId: party.id,
             memberOnly: true,
@@ -274,17 +274,17 @@ export const runHandlers = implementOperationDomain(runContract, {
       context.actorContext,
       input.run,
       input.record,
-      async (tx, id) => {
+      async (db, id) => {
         if (
           await hasMailClassificationWork(
-            tx,
+            db,
             context.actorContext,
             id,
             party.id,
           )
         )
           return true;
-        const work = await readRecordWorkQueue(tx, {
+        const work = await readRecordWorkQueue(db, {
           id,
           memberPartyId: party.id,
           memberOnly: true,

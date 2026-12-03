@@ -44,6 +44,7 @@ import {
 } from "~/server/errors/app-error";
 import {
   translateDatabaseError,
+  databaseWriteFailure,
   translateDatabaseWriteFailure,
 } from "~/server/errors/db-errors";
 import {
@@ -248,6 +249,7 @@ export type OperationFailureContext = {
   entity?: string;
   headers?: Headers;
   batchIndex?: number;
+  elapsedMs?: number;
 };
 
 function unauthenticatedErrorMessage(
@@ -270,6 +272,16 @@ export function normalizeOperationError<TError>(
   const normalized = normalizePublicError(error, stage, requestId);
   if (!context) return normalized;
   const { publicError } = normalized;
+  if (publicError.reason === "DATABASE_WRITE_BUSY") {
+    const failure = databaseWriteFailure(error);
+    log.warn("database write refused", {
+      operation: context.operation,
+      failureClass: failure?.failureClass ?? "unclassified",
+      lane: failure?.lane ?? "untracked",
+      waitedMs: failure?.waitedMs ?? null,
+      elapsedMs: context.elapsedMs ?? null,
+    });
+  }
   const eventId = reportOperationFailure(error, normalized.observedError, {
     operation: context.operation,
     stage,
@@ -668,6 +680,7 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
       span: AppSpan,
       signal: AbortSignal,
     ): Promise<ObservedStartResult<z.output<OutputSchema>>> => {
+      const started = performance.now();
       try {
         // Client cancellation, not the budget: work that finishes past its
         // deadline still parses its output and schedules its side effects.
@@ -824,7 +837,10 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
             : null) ?? error,
           state.stage,
           requestId,
-          failureContext(),
+          {
+            ...failureContext(),
+            elapsedMs: Math.round(performance.now() - started),
+          },
         );
         const result: OperationResult<z.output<OutputSchema>> = {
           ok: false,

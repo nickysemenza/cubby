@@ -10,7 +10,13 @@ import { z } from "zod";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { run, runOperation, runStep } from "~/server/db/schema";
+import {
+  auditLog,
+  entityIdentity,
+  run,
+  runOperation,
+  runStep,
+} from "~/server/db/schema";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import {
   completeOperation,
@@ -101,7 +107,7 @@ export async function startMemberSession(
   db: Database,
   actor: ActorContext,
   records: string[],
-  eligible: (tx: Database, id: string) => Promise<boolean>,
+  eligible: (source: Database, id: string) => Promise<boolean>,
   now = Date.now(),
   routine?: {
     cause: string;
@@ -120,6 +126,30 @@ export async function startMemberSession(
       "MACHINERY_DECISION_NOT_OFFERED",
       "Select each record once from a member session.",
     );
+  const changed = () =>
+    createAppError(
+      "MACHINERY_DECISION_NOT_OFFERED",
+      "A selected record changed. Refresh the queue.",
+    );
+  const targets: {
+    result: { record: string; entityId: string; entityKind: string };
+    operationId: string;
+    inputFingerprint: string;
+  }[] = [];
+  for (const id of records) {
+    if (!(await eligible(db, id)))
+      throw createAppError(
+        "MACHINERY_DECISION_NOT_OFFERED",
+        "A selected record no longer has Agent work.",
+      );
+    const record = await resolveForRead(db, id);
+    if (!record || record.shortcode !== id) throw changed();
+    targets.push({
+      result: { record: id, entityId: record.id, entityKind: record.entity },
+      operationId: operationId(id),
+      inputFingerprint: await sha256Hex(id),
+    });
+  }
   return householdWrite(db, async (tx) => {
     const q = getDb(tx);
     const claimed = await q
@@ -142,25 +172,20 @@ export async function startMemberSession(
         "MACHINERY_DECISION_NOT_OFFERED",
         "A selected record is already claimed by a Member session.",
       );
-    const targets = [];
-    for (const id of records) {
-      if (!(await eligible(tx, id)))
-        throw createAppError(
-          "MACHINERY_DECISION_NOT_OFFERED",
-          "A selected record no longer has Agent work.",
-        );
-      const record = await resolveForRead(tx, id);
-      if (!record || record.shortcode !== id)
-        throw createAppError(
-          "MACHINERY_DECISION_NOT_OFFERED",
-          "A selected record changed. Refresh the queue.",
-        );
-      targets.push({
-        record: id,
-        entityId: record.id,
-        entityKind: record.entity,
-      });
-    }
+    const live = await q
+      .select({ id: entityIdentity.id })
+      .from(entityIdentity)
+      .where(
+        and(
+          inArray(
+            entityIdentity.id,
+            targets.map(({ result }) => result.entityId),
+          ),
+          notDeleted(entityIdentity),
+          isNull(entityIdentity.mergedIntoId),
+        ),
+      );
+    if (live.length !== targets.length) throw changed();
     if (
       !routine &&
       actor.channel !== "system" &&
@@ -184,15 +209,13 @@ export async function startMemberSession(
     if (!created) throw new Error("Member session Run was not created");
     await insertOperation(
       q,
-      await Promise.all(
-        targets.map(async (target) => ({
-          runId,
-          operationId: operationId(target.record),
-          kind: KIND,
-          inputFingerprint: await sha256Hex(target.record),
-          result: target,
-        })),
-      ),
+      targets.map(({ operationId, inputFingerprint, result }) => ({
+        runId,
+        operationId,
+        kind: KIND,
+        inputFingerprint,
+        result,
+      })),
     );
     if (routine) {
       const { dispatchStartedRun } = await import("./coordinator-dispatch");
@@ -356,10 +379,18 @@ export async function completeMemberSessionAssignment(
   actor: ActorContext,
   code: string,
   record: string,
-  hasAgentWork: (tx: Database, id: string) => Promise<boolean>,
-  cohortGeneration?: string | null,
-  expiredAt?: Date,
+  work:
+    | ((source: Database, id: string) => Promise<boolean>)
+    | { generation: string | null; expiredAt?: Date; checkedAt: Date },
 ) {
+  const incomplete = () =>
+    createAppError(
+      "MACHINERY_DECISION_NOT_OFFERED",
+      "A matching session receipt and no remaining Agent work are required.",
+    );
+  const cohort = typeof work === "function" ? undefined : work;
+  if (typeof work === "function" && (await work(db, record)))
+    throw incomplete();
   return householdWrite(db, async (tx) => {
     const q = getDb(tx);
     const [assignment] = await q
@@ -374,9 +405,9 @@ export async function completeMemberSessionAssignment(
         and(
           eq(run.shortcode, code),
           actor.runId ? eq(run.id, actor.runId) : undefined,
-          cohortGeneration === undefined
+          !cohort
             ? undefined
-            : sql`${run.dispatchEventId} IS NOT DISTINCT FROM ${cohortGeneration}::text`,
+            : sql`${run.dispatchEventId} IS NOT DISTINCT FROM ${cohort.generation}::text`,
           eq(run.purpose, actor.runId ? "agent_work" : "member_session"),
           eq(run.status, "running"),
           eq(run.actorUserId, actor.userId),
@@ -384,8 +415,8 @@ export async function completeMemberSessionAssignment(
           eq(runOperation.kind, KIND),
           eq(runOperation.operationId, operationId(record)),
           eq(runOperation.state, "started"),
-          actor.runId && expiredAt
-            ? sql`${cohortLeaseEndsAt} <= ${expiredAt.toISOString()}::timestamp`
+          actor.runId && cohort?.expiredAt
+            ? sql`${cohortLeaseEndsAt} <= ${cohort.expiredAt.toISOString()}::timestamp`
             : liveRecordAssignment(),
         ),
       )
@@ -409,8 +440,8 @@ export async function completeMemberSessionAssignment(
             eq(runStep.state, "done"),
             eq(runStep.failed, 0),
             gt(runStep.done, 0),
-            expiredAt
-              ? sql`${run.endedAt} <= ${expiredAt.toISOString()}::timestamp`
+            cohort?.expiredAt
+              ? sql`${run.endedAt} <= ${cohort.expiredAt.toISOString()}::timestamp`
               : undefined,
             eq(run.parentRunId, actor.runId),
             eq(run.purpose, "sweep"),
@@ -443,11 +474,21 @@ export async function completeMemberSessionAssignment(
         receipt = true;
       }
     }
-    if (!receipt || (await hasAgentWork(tx, record)))
-      throw createAppError(
-        "MACHINERY_DECISION_NOT_OFFERED",
-        "A matching session receipt and no remaining Agent work are required.",
-      );
+    if (!receipt) throw incomplete();
+    if (cohort) {
+      const target = z.object({ entityId: z.uuid() }).parse(assignment.result);
+      const [changed] = await q
+        .select({ id: auditLog.id })
+        .from(auditLog)
+        .where(
+          and(
+            eq(auditLog.entityId, target.entityId),
+            gt(auditLog.createdAt, cohort.checkedAt),
+          ),
+        )
+        .limit(1);
+      if (changed) throw incomplete();
+    }
     await completeOperation(
       q,
       { runId: assignment.runId, operationId: operationId(record) },

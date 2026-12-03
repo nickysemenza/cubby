@@ -15,6 +15,8 @@ import type { RepositoryQueryTransaction } from "~/server/db/repository-access.b
 import {
   isTransactionTimeout,
   isTransientConnectionError,
+  noteDatabaseWriteTiming,
+  transactionGateAdmissions,
 } from "~/server/errors/db-errors";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
 
@@ -332,7 +334,9 @@ export const withTransaction = async <T>(
   const before: BeforeCommitEntry[] = [];
   const result = await withTrace(TraceNames.db("transaction"), async () => {
     let timeout: { error: unknown } | undefined;
-    const transaction = getDb(db).transaction(async (tx) => {
+    const client = getDb(db);
+    let admission = transactionGateAdmissions.get(client);
+    const transaction = client.transaction(async (tx) => {
       afterCommitQueues.set(tx, pending);
       committedChanges.set(tx, changes);
       beforeCommitQueues.set(tx, before);
@@ -358,13 +362,17 @@ export const withTransaction = async <T>(
         if (isTransactionTimeout(error)) timeout = { error };
         throw error;
       } finally {
+        admission ??= transactionGateAdmissions.get(tx);
         transactionParents.delete(tx);
       }
     }, config);
     return transaction.catch((error: unknown) => {
       // ROLLBACK cannot run on a session PostgreSQL has already terminated.
-      if (timeout && isTransientConnectionError(error)) throw timeout.error;
-      throw error;
+      const original =
+        timeout && isTransientConnectionError(error) ? timeout.error : error;
+      if (admission)
+        noteDatabaseWriteTiming(original, admission.lane, admission.waitedMs);
+      throw original;
     });
   });
   // Commit succeeded: effect failures must never roll the business result back.

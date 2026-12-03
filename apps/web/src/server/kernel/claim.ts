@@ -28,6 +28,7 @@ import {
   repositoryTransactionDatabase,
   type RepositoryQueryClient,
 } from "~/server/db/repository-access.boundary";
+import { databaseWriteFailure } from "~/server/errors/db-errors";
 import {
   askRecoveryPolicies,
   askFeatureIn,
@@ -36,11 +37,7 @@ import {
   terminalAskRecovery,
   terminalAskRecoveryAt,
 } from "~/server/kernel/ask-rejection";
-import {
-  classifyWorkFailure,
-  databaseBudgetExpired,
-  type WorkFailure,
-} from "~/server/kernel/failure";
+import { classifyWorkFailure, type WorkFailure } from "~/server/kernel/failure";
 import { QueuedHouseholdGateBusyError } from "~/server/kernel/gate";
 import { contentionBackoff } from "~/server/kernel/pass-timing";
 import {
@@ -131,7 +128,9 @@ const WAIT_CAUSE = {
 /** Store driver causes before large wrappers can consume the 16 KB raw-error cap. */
 export function rawError(error: UnparsedError): string {
   const details = describeErrorCauses(error);
+  const writeFailure = databaseWriteFailure(error);
   const text = JSON.stringify({
+    ...(writeFailure && { writeFailure }),
     ...details,
     causes: [...details.causes].reverse(),
   });
@@ -210,7 +209,6 @@ export async function settleFailure(
   attempts: number,
   error: UnparsedError,
   wakeVersion?: number,
-  cappedPage = false,
 ): Promise<WorkFailure> {
   const failure = classifyWorkFailure(error);
   const raw = rawError(error);
@@ -251,18 +249,6 @@ export async function settleFailure(
             UPDATE "Pass" SET "claimToken" = NULL, "claimDeadline" = NULL,
               "availableAt" = now() + ${contentionBackoff(sql`"Pass"`)}, "updatedAt" = now(),
               "waitCause" = NULL, "lastError" = ${raw}
-            WHERE ${owned}`);
-          return failure;
-        }
-        // A publisher that hit the short holder budget resumes the same cursor
-        // with fewer items. A singleton remains eligible even when the database
-        // repeatedly takes longer than its budget.
-        if (cappedPage && databaseBudgetExpired(error)) {
-          await q.execute(sql`
-            UPDATE "Pass" SET "claimToken" = NULL, "claimDeadline" = NULL,
-              "transientFailures" = "transientFailures" + 1,
-              "availableAt" = now() + ${backoffInterval(sql`"transientFailures" + 1`)},
-              "waitCause" = NULL, "lastError" = NULL
             WHERE ${owned}`);
           return failure;
         }

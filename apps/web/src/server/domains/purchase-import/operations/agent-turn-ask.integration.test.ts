@@ -1,7 +1,7 @@
 import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { receivedGatewayResponse } from "~/server/ai/gateway-egress-client";
 import {
@@ -9,8 +9,10 @@ import {
   repositoryTransactionDatabase,
 } from "~/server/db/repository-access.boundary";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
-import { findPgError } from "~/server/errors/db-errors";
-import { admitHouseholdGate } from "~/server/kernel/gate";
+import {
+  admitHouseholdGate,
+  HouseholdWriteBusyError,
+} from "~/server/kernel/gate";
 import { refusedBeforeSending } from "~/server/kernel/produce-ledger";
 import { WorkDeferredError } from "~/server/kernel/work-errors";
 
@@ -31,28 +33,24 @@ describe("agent model turn", () => {
           (SELECT count(*)::int FROM "Answer" r WHERE r."inputHash" = a."inputHash") AS answers
         FROM "Ask" a WHERE a.input->${"input"}->>${"generation"} = ${generation}`)
     ).rows;
-  const gateWaiters = async () =>
-    (
-      await repositoryQueries(ctx.db).execute<{ n: number }>(sql`
-        SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
-          AND objid = (hashtextextended('cubby:household-write', 0) & 4294967295)::oid`)
-    ).rows[0]!.n;
-  const pause = () => new Promise((resolve) => setTimeout(resolve, 25));
-  /**
-   * Another writer takes the household gate and holds it until the first
-   * publication attempt's lock wait gives up, then lets any later one in.
-   */
   const holdGate = async () => {
     const locked = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
     const holder = repositoryTransactionDatabase(ctx.db, async (tx) => {
       await admitHouseholdGate(repositoryQueries(tx));
       locked.resolve();
-      while (!(await gateWaiters())) await pause();
-      while (await gateWaiters()) await pause();
+      await release.promise;
     });
     await locked.promise;
-    return { holder };
+    return { holder, release: release.resolve };
   };
+  const readDeadline = async (generation: string) =>
+    (
+      await repositoryQueries(ctx.db).execute<{ deadline: number }>(sql`
+        SELECT extract(epoch from "claimDeadline")::float8 * 1000 AS deadline
+        FROM "Ask" WHERE input->${"input"}->>${"generation"} = ${generation}
+      `)
+    ).rows[0]!.deadline;
 
   it("stores no Answer for a failed response, re-queues a refusal or rejection and leaves it no waiters", async () => {
     const runId = await ensureRun(ctx.db, ctx.actor, {
@@ -160,7 +158,7 @@ describe("agent model turn", () => {
       trigger: "manual",
     });
     let transmitted = 0;
-    let holder: Promise<void> | undefined;
+    const gate = Promise.withResolvers<Awaited<ReturnType<typeof holdGate>>>();
     const firstSent = Promise.withResolvers<void>();
     const respond = Promise.withResolvers<void>();
     const input = { runId, generation: "synthetic-gate", request: { turn: 1 } };
@@ -168,31 +166,39 @@ describe("agent model turn", () => {
       transmitted += 1;
       firstSent.resolve();
       await respond.promise;
-      ({ holder } = await holdGate());
+      gate.resolve(await holdGate());
       return receivedGatewayResponse(Response.json({ output: "synthetic" }));
     };
     const fence = async () => {};
     const first = runAgentTurn(ctx.db, input, send, fence);
     await firstSent.promise;
+    let deadline = 0;
     try {
-      const lease = await repositoryQueries(ctx.db).execute<{
-        deadline: number;
-      }>(sql`
-        SELECT extract(epoch from "claimDeadline")::float8 * 1000 AS deadline
-        FROM "Ask" WHERE input->${"input"}->>${"generation"} = ${input.generation}
-      `);
+      deadline = await readDeadline(input.generation);
       await expect(runAgentTurn(ctx.db, input, send, fence)).rejects.toSatisfy(
         (error: unknown) =>
           error instanceof WorkDeferredError &&
           error.reason === "provider_capacity" &&
-          error.until.getTime() >= Math.floor(lease.rows[0]!.deadline),
+          error.until.getTime() >= Math.floor(deadline),
       );
       expect(transmitted).toBe(1);
     } finally {
       respond.resolve();
+      const { holder, release } = await gate.promise;
+      try {
+        await vi.waitUntil(
+          async () => (await readDeadline(input.generation)) > deadline,
+          {
+            timeout: 5_000,
+            interval: 20,
+          },
+        );
+      } finally {
+        release();
+        await holder;
+      }
     }
     expect((await first).status).toBe(200);
-    await holder;
     const replay = await runAgentTurn(ctx.db, input, send, fence);
     expect(await replay.json()).toEqual({ output: "synthetic" });
     expect(transmitted).toBe(1);
@@ -208,13 +214,13 @@ describe("agent model turn", () => {
     });
     const other = crypto.randomUUID();
     let transmitted = 0;
-    let holder: Promise<void> | undefined;
+    let gate: Awaited<ReturnType<typeof holdGate>> | undefined;
     const turn = runAgentTurn(
       ctx.db,
       { runId, generation: "synthetic-moved", request: { turn: 1 } },
       async () => {
         transmitted += 1;
-        ({ holder } = await holdGate());
+        gate = await holdGate();
         // The claim passes to another caller while this response is in hand;
         // the gate admits a retry, so only the failed renewal stops one.
         await repositoryQueries(ctx.db).execute(sql`
@@ -224,10 +230,12 @@ describe("agent model turn", () => {
       },
       async () => {},
     );
-    await expect(turn).rejects.toSatisfy(
-      (error) => findPgError(error)?.code === "55P03",
-    );
-    await holder;
+    try {
+      await expect(turn).rejects.toBeInstanceOf(HouseholdWriteBusyError);
+    } finally {
+      gate?.release();
+      await gate?.holder;
+    }
     expect(transmitted).toBe(1);
     expect(await turnState("synthetic-moved")).toEqual([
       { state: "sent", attempts: 0, token: other, answers: 0 },

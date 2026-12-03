@@ -67,15 +67,17 @@ export function repositoryQueries(
   return "rollback" in db ? db : getDb(db);
 }
 
-/** A collision retry needs a native savepoint even inside a caller-owned transaction. */
+/** Open a native transaction or a savepoint on the caller's client. */
 export function repositorySavepoint<T>(
-  db: RepositoryQueryInput,
+  db: RepositoryQueryInput | Pick<RepositoryQueryClient, "execute">,
   run: (tx: RepositoryQueryTransaction) => Promise<T>,
 ): Promise<T> {
   // SAFETY: repositoryQueries projects the native pool/transaction without
   // replacing it. Its native transaction method is deliberately erased from
   // RepositoryQueryClient so schema-specific transaction types cannot escape.
-  const client = repositoryQueries(db) as RepositoryQueryClient & {
+  const client = (
+    "execute" in db ? db : repositoryQueries(db)
+  ) as RepositoryQueryClient & {
     transaction<R>(
       run: (tx: RepositoryQueryTransaction) => Promise<R>,
     ): Promise<R>;
@@ -106,6 +108,14 @@ export function repositoryTransactionDatabase<T>(
   config?: PgTransactionConfig,
 ): Promise<T> {
   return withTransactionDatabase(db, run, config);
+}
+
+/** Admit the household gate on the current native SQL transaction. */
+export async function repositoryAdmitHouseholdGate(
+  q: Pick<RepositoryQueryClient, "execute">,
+): Promise<void> {
+  const { admitHouseholdGate } = await import("~/server/kernel/gate");
+  await admitHouseholdGate(q);
 }
 
 /** A write under the household gate, taken before any row lock. */

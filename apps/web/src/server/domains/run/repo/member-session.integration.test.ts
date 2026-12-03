@@ -12,7 +12,11 @@ import { runOperation, run } from "~/server/db/schema";
 import { expireStaleRuns } from "~/server/domains/purchase-import/operations/run-review";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
-import { resolveForRead, type Claim } from "~/server/kernel/api";
+import {
+  householdWrite,
+  resolveForRead,
+  type Claim,
+} from "~/server/kernel/api";
 import { createMcpServer } from "~/server/mcp/server";
 import { createOperationDispatch } from "~/server/operation-runtime/operation-dispatch.server";
 import { callMcpTool, listMcpTools } from "~/server/testing/mcp-test-utils";
@@ -92,7 +96,20 @@ describe("Member session assignments", () => {
     const id = vendor.output.id;
     const now = Date.now();
     const start = () =>
-      startMemberSession(ctx.db, ctx.actor, [id], async () => true, now);
+      startMemberSession(
+        ctx.db,
+        ctx.actor,
+        [id],
+        async (source) => {
+          expect(source).toBe(ctx.db);
+          // An independent writer can enter while this eligibility read is open.
+          await householdWrite(ctx.db, async (tx) => {
+            await getDb(tx).execute(sql`SELECT 1`);
+          });
+          return true;
+        },
+        now,
+      );
     const attempts = await Promise.allSettled([start(), start()]);
     const winner = attempts.find((item) => item.status === "fulfilled");
     expect(attempts.filter((item) => item.status === "fulfilled")).toHaveLength(

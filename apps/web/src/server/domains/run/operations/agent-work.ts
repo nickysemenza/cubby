@@ -557,11 +557,10 @@ export async function settleCohortReceipts(
   );
   for (const assignment of assignments) {
     if (!assignment.userId || !assignment.party) continue;
-    const { record, entityKind, entityId } = z
+    const { record, entityKind } = z
       .object({
         record: z.string(),
         entityKind: z.string(),
-        entityId: z.string(),
       })
       .parse(assignment.target);
     const since = new Date();
@@ -596,21 +595,11 @@ export async function settleCohortReceipts(
         actor,
         assignment.code,
         record,
-        async (tx) =>
-          (
-            await getDb(tx)
-              .select({ id: auditLog.id })
-              .from(auditLog)
-              .where(
-                and(
-                  eq(auditLog.entityId, entityId),
-                  gt(auditLog.createdAt, since),
-                ),
-              )
-              .limit(1)
-          ).length > 0,
-        assignment.generation,
-        expiry?.at,
+        {
+          generation: assignment.generation,
+          expiredAt: expiry?.at,
+          checkedAt: since,
+        },
       );
     } catch (error) {
       if (

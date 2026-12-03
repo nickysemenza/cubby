@@ -105,7 +105,13 @@ import type {
 } from "./define";
 import { markDirty } from "./dirty";
 import { askEnvelope, inputHashOf, type AskEnvelope } from "./envelope";
-import { enterHouseholdGate, type WriteMode } from "./gate";
+import {
+  enterHouseholdGate,
+  enterWriteTransaction,
+  BACKGROUND_GATE_WAIT_MS,
+  HouseholdWriteBusyError,
+  type WriteMode,
+} from "./gate";
 import { answerKey } from "./keys";
 import { rejectsContent, runProduce } from "./produce-ledger";
 import { KernelContractError } from "./reads";
@@ -583,7 +589,7 @@ async function waitingScopes(
   return result.rows;
 }
 
-/** Errors {@link commitAnswer} met entering the gate: a lock wait that gave up (55P03). */
+/** Refusals from gate admission, before starting Answer publication. */
 const gateRefusals = new WeakSet<object>();
 const gateRefused = (error: unknown) =>
   error instanceof Object && gateRefusals.has(error);
@@ -603,7 +609,10 @@ async function commitAnswer(
       await enterHouseholdGate(tx, mode);
     } catch (error) {
       // Marked, not wrapped: every caller still observes the error it threw.
-      if (error instanceof Object && findPgError(error)?.code === "55P03")
+      if (
+        error instanceof HouseholdWriteBusyError ||
+        (error instanceof Object && findPgError(error)?.code === "55P03")
+      )
         gateRefusals.add(error);
       throw error;
     }
@@ -664,8 +673,6 @@ async function commitAnswer(
  * transaction limits.
  */
 const HOSTED_PUBLISH_BUDGET_MS = 20_000;
-/** The member lock wait a publication's gate entry may take. */
-const GATE_LOCK_WAIT_MS = 2_000;
 
 /**
  * Publish a response already in hand. The in-line host of a hosted Ask retries
@@ -699,7 +706,7 @@ async function publishAnswer(
         ask,
         produced,
         runId,
-        mode,
+        kind.hosted ? "background" : mode,
         refused === undefined ? undefined : ask.token,
       );
       if (published) return published.output;
@@ -709,7 +716,8 @@ async function publishAnswer(
       refused ??= error;
       if (!kind.hosted || !gateRefused(error)) throw error;
       // The whole of the next try, lock wait included, stays inside the budget.
-      if (Date.now() + delay + GATE_LOCK_WAIT_MS >= deadline) throw refused;
+      if (Date.now() + delay + BACKGROUND_GATE_WAIT_MS >= deadline)
+        throw refused;
       // Extend the claim before waiting, at the moment the caller would
       // otherwise settle the failure, so it cannot lapse during the wait and
       // let expiry settle a held response as unknown. The token alone decides:
@@ -726,7 +734,7 @@ async function publishAnswer(
         .catch(() => false);
       if (!renewed) throw refused;
       await new Promise((resolve) => setTimeout(resolve, delay));
-      if (Date.now() + GATE_LOCK_WAIT_MS >= deadline) throw refused;
+      if (Date.now() + BACKGROUND_GATE_WAIT_MS >= deadline) throw refused;
     }
   }
 }

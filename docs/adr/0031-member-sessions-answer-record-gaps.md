@@ -16,7 +16,7 @@ suggestion settles the gap, and any queued Ask for that gap is retired. Answers
 need not match the Worker's prompt: better answers come before comparability.
 
 An explicitly started session records selected record assignments on its Run,
-with a renewable lease. The Pi uses the same assignments for a routine Run of up to five records with one cause. A live lease excludes both another Pi Run and a Member session. The purchase coordinator's six turn slots and household funding policy apply. The Agent admission Pass retries partial work reads independently of purchase discovery. A member cancellation holds its cause and outstanding records. A same-Run outcome receipt and a complete current Work
+with a renewable lease. The Pi uses the same assignments for a routine Run of up to five records with one cause. Queue eligibility is read before taking the household write gate. Claim publication rechecks that the records are live and unleased. Session completion fences the live assignment and its outcome receipt after reading the queue. A live lease excludes both another Pi Run and a Member session. The purchase coordinator's six turn slots and household funding policy apply. The Agent admission Pass retries partial work reads independently of purchase discovery. A member cancellation holds its cause and outstanding records. A same-Run outcome receipt and a complete current Work
 read with no remaining Agent work are required to complete an assignment.
 
 The Pi answers Agent work and Evidence waits only. Member holds belong to

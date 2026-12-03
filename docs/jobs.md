@@ -103,8 +103,12 @@ starts before the queued census begins share that census. An active
 | `calendar.invalidate`        | origin      | Retries an idempotent dirty mark after the post-commit fast path failed                                                                                                                                                                                                   |
 
 Retained admission caps statements at 3 seconds after the household gate.
-The gate arms the 20-second transaction limit before waiting up to 2 seconds.
-It stops starting transactions with 30 seconds left on the
+Member writes can wait up to 10 seconds for the gate within a 20-second
+transaction budget. Background writers probe without joining PostgreSQL's
+gate queue. Each gated Pass page has a 1.5-second publication budget. Repeated
+publication timeouts reduce an adaptive page size and spend the ordinary Pass
+retry budget.
+Retained admission stops starting transactions with 30 seconds left on the
 90-second claim, giving roughly 60 seconds to start work on a page. A budget
 stop settles the partial page successfully and the next claim resumes at the
 saved mailbox, admission stage and sources. The next clean page clears the
@@ -293,6 +297,11 @@ recovery. Daily upkeep also reconciles stopped Runs.
 
 `machinery` reads a record's scopes, gaps, inputs and Passes. `runWork` reads a Run's scopes, requesting Asks and Passes with stages and costs; Run waiting summaries read those claims. A Pass that reports a page duration keeps the latest twelve samples for pace and ETA. Recording a sample requires only the Pass claim fence. `needsYou` reports records requiring member input and serves the Work page, Home, navigation and MCP. The browser combines kernel gaps with distinct records from the member's human Work queue. Kernel rows come first, with their actions and ordering preserved. One kernel statement returns the requested page and exact combined count. The browser's filtered `/work/queue` list evaluates its sources live.
 
+Work diagnostics group the latest retained database write failure per open item
+by class. The `database write refused` operation log counts individual refusal
+responses by class and gate lane, with gate wait when measured and operation
+elapsed time when available.
+
 Work health and navigation read aggregate kernel status. The status groups
 every stuck queue item by kind and reason, including work with no visible
 record, and sums the groups for the stuck count. Technical details resolves
@@ -317,7 +326,7 @@ original commit appears as Agent work with the reason “Prepared, waiting to
 commit” when the preparation resolves its Product identities. Preparations with unresolved identities name that missing evidence. The read creates no work. The page
 refreshes on open or demand and derives its observation age and countdown locally.
 
-The derived snapshot Pass walks views and typed snapshots in one scheduled bulk cycle. Reads use the last published page while the next snapshot waits for daylight; its page writes queue for the household write gate and get an early turn among
+The derived snapshot Pass walks views and typed snapshots in one scheduled bulk cycle. Reads use the last published page while the next snapshot waits for daylight; its page writes probe the household write gate and get an early turn among
 routine Passes. A claim publishes and checkpoints each page before starting
 another, until its lease runs short. The next claim
 continues an unfinished cycle from its saved cursor. A page's attempt record fences the claim without the gate. `machinery.gaps` re-evaluates its page's quality checks live without publishing, so a write that closes a gap drops the row before the next cycle. The cursor lives in Pass; current snapshot state is the derived progress read.
