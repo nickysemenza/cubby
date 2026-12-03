@@ -591,6 +591,16 @@ export function BackgroundWorkPage() {
             >
               {showFlow ? <WorkFlowTable /> : null}
             </Disclosure>
+            {data.imagesWaitingForDevice ? (
+              <Section headingAs="h2" title="Evidence waits">
+                <p>
+                  {countLabel(data.imagesWaitingForDevice, "image", {
+                    formatted: true,
+                  })}{" "}
+                  waiting for an Apple device
+                </p>
+              </Section>
+            ) : null}
             {runResult ? <output>{runResult}</output> : null}
             {run.isError ? (
               <ErrorDisplay

@@ -105,8 +105,7 @@ detail reads its sightings from the child table.
 - `Image.source` gains `screenshot`; every hand-typed union mirroring it
   (transform/vendor mappers, the pending-upload UI state) needed updating
   alongside the generated one.
-- `attach_files` previously dropped a caller-supplied `source`/`url` on the
-  floor; it now defaults `source` to `catalog` when a URL drove the
+- `attach_files` defaults `source` to `catalog` when a URL drove the
   attachment and records `provenanceEvidence: {basis: "import-url"}`,
   participating in the same precedence order derivation respects.
 - The glossary (now docs/guide/terminology.md) gains _Image Sighting_, _Capture Attribution_, and _Device_, and

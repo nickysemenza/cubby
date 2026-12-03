@@ -141,7 +141,6 @@ describe("external Ask lifecycle", () => {
         id: orphan,
         executor: "synthetic-device",
         leaseMs: 60_000,
-        takeDeviceOpportunity: true,
       }),
     ).toBeNull();
   });

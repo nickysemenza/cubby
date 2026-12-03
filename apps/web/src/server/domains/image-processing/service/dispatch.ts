@@ -1,9 +1,5 @@
 import { executionWaitReason } from "@cubby/schemas/execution";
-import {
-  parseEntityId,
-  type ImageJobId,
-  type RunId,
-} from "@cubby/schemas/identifiers";
+import { type ImageJobId, type RunId } from "@cubby/schemas/identifiers";
 import { IMAGE_IDENTIFICATION_MODEL } from "@cubby/schemas/image-identification";
 import {
   IMAGE_DESCRIPTION_PROMPT_REVISION,
@@ -24,14 +20,11 @@ import {
   generatePresignedUploadUrl,
 } from "~/server/clients/s3";
 import type { Database } from "~/server/db";
-import { markCompanionWorkAvailableAfterCommit } from "~/server/domains/image-processing/repo/companion-doorbell";
-import { parkStoppedImageAsk } from "~/server/domains/image-processing/repo/image-asks";
 import {
   assertImageLeaseHeld,
   claimImageProcessingJob,
   completeImageProcessingJob,
   failCurrentImageAsk,
-  readImageJobRequester,
 } from "~/server/domains/image-processing/repo/image-processing";
 import {
   assignImageProcessingExecutor,
@@ -102,32 +95,6 @@ async function descriptionFunding(
     fundingResumeAt(status.windowEnd),
     executionWaitReason.enum.ai_funding_window,
   );
-}
-
-export async function finishDeviceOpportunity(
-  db: Database,
-  receiptId: string,
-  claim: RunnerClaim,
-) {
-  if (await readAutomaticAiStop(db)) {
-    await parkStoppedImageAsk(db, claim.id, claim.token);
-    return;
-  }
-  const runId = await readImageJobRequester(
-    db,
-    parseEntityId("imageJob", receiptId),
-  );
-  const requester = await readImageWorkRequester(db, runId);
-  await failCurrentImageAsk(
-    db,
-    claim.id,
-    requester.cancelled ? "requester_cancelled" : "device_unavailable",
-    claim.token,
-  );
-  // A capable device's next pull reopens unavailable cutouts, even after an
-  // idle pull found nothing to claim.
-  if (!requester.cancelled)
-    await markCompanionWorkAvailableAfterCommit(db, "subject_lift");
 }
 
 export async function dispatchImageProcessingWakeup(

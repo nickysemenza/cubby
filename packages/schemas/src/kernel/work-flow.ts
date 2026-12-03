@@ -18,6 +18,11 @@ export const workFlow = z.object({
       routineEnd: z.iso.datetime(),
     }),
   ),
+  coverage: z.object({
+    needs_you: z.string(),
+    agent_work: z.string(),
+    background: z.string(),
+  }),
   rows: z.array(
     z.object({
       population: z.enum(["needs_you", "agent_work", "background"]),
@@ -25,6 +30,7 @@ export const workFlow = z.object({
       producer: z.string(),
       cause: z.string(),
       day: z.iso.date(),
+      coverage: z.string(),
       daily: flowCounts,
       routine: flowCounts,
     }),

@@ -113,7 +113,11 @@ Open **Work flow** on Background Work to read counts by producer and cause for
 the last seven Pacific calendar days. Routine hours filter to the daytime
 admission schedule. The series counts dated gaps still in the current projection,
 dirty scopes still in the queue, and retained Ask and Pass timestamps. Earlier
-episodes can be missing. Resolutions for gaps and dirty scopes are unknown.
+episodes can be missing. The read reports coverage per population and per row.
+Needs you and Agent work include dated gaps that are still open, so their
+resolution counts are null. Background Work reports null resolutions for dirty
+scopes. A zero on an Ask or Pass row counts zero resolutions in the retained
+timestamps for that bucket.
 The same counts are available through `machinery_read.work_flow` or
 `cubby call machinery.workFlow --json-body '{}'`.
 

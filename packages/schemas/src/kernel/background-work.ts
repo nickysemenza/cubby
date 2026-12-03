@@ -62,6 +62,7 @@ export const backgroundWork = z.object({
     }),
   ),
   count: z.number().int().nonnegative().optional(),
+  imagesWaitingForDevice: z.number().int().nonnegative().optional(),
   nextCursor: z.string().nullable(),
   groupKey: z.string().optional(),
   partialReason: z.enum(["time_budget", "statement_budget"]).optional(),

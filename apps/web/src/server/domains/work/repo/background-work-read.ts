@@ -1,4 +1,9 @@
 import type { ActorContext } from "@cubby/schemas/context";
+import { ImageStatus } from "@cubby/schemas/image";
+import {
+  imageProcessingJobKind,
+  imageProcessingJobState,
+} from "@cubby/schemas/image-processing";
 import {
   backgroundWork,
   PREPARED_IMPORT_SCOPE,
@@ -8,7 +13,7 @@ import {
   STALE_STATEMENT_OBSERVATION,
   type BackgroundWork,
 } from "@cubby/schemas/kernel/background-work";
-import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
+import { askState, kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import {
   MAIL_DISCOVERY_ADMISSION_WAIT,
   mailboxDiscoveryProgress,
@@ -22,6 +27,7 @@ import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { openScopeWorkWhere } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION } from "~/server/domains/image-processing/repo/processor-policy";
 import { loadRunController } from "~/server/domains/run/repo/control-scope";
 import { parkedMailDiscoveryPredicate } from "~/server/domains/run/repo/work-attention";
 import { workRunVisibleTo } from "~/server/domains/run/repo/work-owners";
@@ -183,6 +189,7 @@ export async function readBackgroundWork(
     items: unknown;
     groups: unknown;
     count: number;
+    imagesWaitingForDevice: number | null;
     nextAt: string | null;
     nextRoutineAt: string | null;
   }>(sql`
@@ -541,6 +548,25 @@ export async function readBackgroundWork(
       ORDER BY ${pageOrder} LIMIT ${input.groupKey ? limit + 1 : limit}
     )
     SELECT (SELECT count(*)::int FROM selected) AS count,
+      ${
+        input.groupKey || input.itemId
+          ? sql`NULL`
+          : sql`(
+        SELECT count(DISTINCT j."imageId")::int
+        FROM "ImageProcessingJob" j
+        JOIN "Image" i ON i.id = j."imageId" AND ${notDeleted("i")}
+          AND i.status = ${ImageStatus.enum.UPLOADED} AND i.sha256 = j."sourceContentHash"
+        WHERE ${notDeleted("j")} AND j.state = ${imageProcessingJobState.enum.pending}
+          AND j.lane = ${"device"} AND j."leaseUntil" IS NULL AND j."runAt" <= ${observed}
+          AND (j."supersededAt" IS NULL OR (
+            j.kind = ${imageProcessingJobKind.enum.describe_image}
+            AND j."processorRevision" = ${IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION}
+          ))
+          AND NOT EXISTS (SELECT 1 FROM "Ask" a
+            WHERE a.id = j."askId" AND a."cancelledAt" IS NULL
+              AND a.state <> ${askState.enum.answered})
+      )`
+      } AS "imagesWaitingForDevice",
       (SELECT ${isoText(sql`min(at)`)} FROM (
         SELECT CASE WHEN settling THEN greatest("availableAt", ${observed}) ELSE "availableAt" END AS at
         FROM classified WHERE state=${"waiting"}::text AND NOT routine AND NOT uncertain
@@ -574,6 +600,7 @@ export async function readBackgroundWork(
     groupKey: input.groupKey,
     groups: read.rows[0]?.groups ?? [],
     count: read.rows[0]?.count ?? 0,
+    imagesWaitingForDevice: read.rows[0]?.imagesWaitingForDevice ?? undefined,
     nextRelevantAt:
       [
         read.rows[0]?.nextAt,

@@ -193,7 +193,7 @@ export async function readKernelDiagnostics(
           FILTER (WHERE NOT l.granted)) * 1000)::int AS "longestCurrentWaitMs",
         round(extract(epoch FROM max(clock_timestamp() - a.xact_start)
           FILTER (WHERE l.granted)) * 1000)::int AS "holderTransactionAgeMs",
-        NULL AS "refusalCount", NULL AS "longestHolderClass"
+        NULL AS "refusalCount"
       FROM pg_locks l LEFT JOIN pg_stat_activity a USING (pid)
       WHERE ${householdGateLock}
         AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())`),

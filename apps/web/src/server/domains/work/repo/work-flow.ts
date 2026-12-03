@@ -125,7 +125,24 @@ export async function readWorkFlow(
     observedAt,
     timeZone: HOUSEHOLD_TIMEZONE,
     buckets,
-    rows: rows.slice(0, 200),
+    coverage: {
+      needs_you:
+        "Arrivals cover dated open gaps. Resolutions are not retained for gaps.",
+      agent_work:
+        "Arrivals cover dated open gaps. Resolutions are not retained for gaps.",
+      background:
+        "Counts cover retained Ask, Pass and dirty scope timestamps. Dirty scope resolutions are not retained.",
+    },
+    rows: rows.slice(0, 200).map((row) => ({
+      ...row,
+      coverage: {
+        gap: "Arrivals cover dated open gaps. Resolutions are not retained for gaps.",
+        scope:
+          "Arrivals cover currently dirty scopes. Resolutions are not retained.",
+        ask: "Counts cover retained open Ask and recorded answer timestamps.",
+        pass: "Counts cover retained Pass timestamps. Earlier episodes may have been overwritten.",
+      }[row.source],
+    })),
     partial: rows.length > 200,
   };
 }

@@ -770,7 +770,6 @@ export async function claimExternalAskRow(
     id: string;
     executor: string;
     leaseMs: number;
-    takeDeviceOpportunity?: boolean;
   },
 ): Promise<{
   id: string;
@@ -800,7 +799,7 @@ export async function claimExternalAskRow(
         WHERE id=${options.id}::uuid AND feature=${kind.feature} AND "cancelledAt" IS NULL
           AND "waitCause" IS DISTINCT FROM ${kernelWaitCause.enum.stopped}
           AND NOT ${settledWithoutAnswerSql(sql`"Ask"`)}
-          AND ("availableAt"<=clock_timestamp() OR (${options.takeDeviceOpportunity === true} AND "includedRoute" IS NULL AND ("waitCause" IS NULL OR "waitCause" = ${kernelWaitCause.enum.device}))) AND attempts < "maxAttempts"
+          AND "availableAt"<=clock_timestamp() AND attempts < "maxAttempts"
           AND state=${ASK.queued} AND ("claimDeadline" IS NULL OR "claimDeadline"<=clock_timestamp())
         RETURNING id, input, ${isoText(sql`"claimDeadline"`)} AS deadline`);
       return result.rows[0] ?? null;

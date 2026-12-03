@@ -435,7 +435,7 @@ function WriteGate({ gate }: { gate: Diagnostics["writeGate"] }) {
       </p>
       <p className="text-sm text-muted-foreground">
         {formatCount(gate.retainedRefusalCount)} open items retain a gate
-        refusal. Historical refusal totals and holder class are unknown.
+        refusal. Historical refusal totals are unknown.
       </p>
     </Disclosure>
   );

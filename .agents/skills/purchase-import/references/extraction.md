@@ -63,6 +63,8 @@ promotion; leave a field null rather than compose or guess a URL. Cubby keeps
 only URLs that appear verbatim in the email, and only product links on the
 Vendor's own site.
 
+## Discounts and tender
+
 Free promotional rewards and coupons are negative `discount` Expense lines,
 with their printed description and receipt evidence. Gross $201.57 less a free
 $5 reward means $196.57 owed. Purchased store credit or gift cards are payment

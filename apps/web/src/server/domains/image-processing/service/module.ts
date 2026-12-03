@@ -70,11 +70,6 @@ const imageProcessor: typeof imageProcessAsk = {
 };
 const liftProcessor: typeof imageLiftAsk = {
   ...imageLiftAsk,
-  async executeClaim(db, input, claim) {
-    await (
-      await import("./dispatch")
-    ).finishDeviceOpportunity(db, input.receiptId, claim);
-  },
   exhausted: imageProcessor.exhausted,
 };
 export const imageKernelModule = defineModule({

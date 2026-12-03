@@ -328,7 +328,7 @@ describe("durable image representations", () => {
       });
       expect(stale).toEqual({ adopted: false, orphanKey: null });
       const result = {
-        jobId: row.jobId,
+        jobId: second.id,
         attemptId: second.attemptId,
         completedAt: new Date().toISOString(),
         outcome: {

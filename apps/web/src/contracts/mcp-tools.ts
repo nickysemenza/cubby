@@ -125,7 +125,7 @@ export const MCP_TOOL_DESCRIPTIONS = {
   },
   playbook: {
     description:
-      "Cubby's household playbooks: the step-by-step rules for purchase and receipt import, product enrichment, meal logging, household maintenance logging, photo inventory import, and garden plan import. Before starting one of those tasks, call playbook.list, then playbook.get the matching playbook and follow it.",
+      "Cubby's household playbooks. Call playbook.list to discover workflows and playbook.get to read the matching instructions.",
   },
   product_enrichment: {
     description:

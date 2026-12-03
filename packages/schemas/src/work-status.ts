@@ -53,7 +53,6 @@ export const workDiagnostics = z.object({
     holderTransactionAgeMs: z.number().int().nonnegative().nullable(),
     retainedRefusalCount: z.number().int().nonnegative(),
     refusalCount: z.number().int().nonnegative().nullable(),
-    longestHolderClass: z.string().nullable(),
   }),
   failures: z.array(
     z.object({

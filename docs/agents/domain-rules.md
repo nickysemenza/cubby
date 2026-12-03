@@ -34,7 +34,7 @@ iOS/macOS, HTTP, MCP connections), so change contracts in place:
 ## Production changes
 
 The [production migration runbook](../runbooks/production-migrations.md) owns
-the cutover sequence, locks and retained queue work. Merging to `main` applies
+the deployment sequence, locks and retained queue work. Merging to `main` applies
 pending committed migrations, then deploys; a migration ships with the code and
 clients that need it in one PR.
 
@@ -127,9 +127,7 @@ keeps imports flowing operations → service → repo → db (`http/`, `mcp/`,
 operations), keeps `ai/` out of repos, keeps `db/`
 out of services, and keeps platform and generic code off a domain's service
 and operations. It has no baseline, so a new violation is fixed by moving
-code to the right role, never by an exemption. No `index.ts` re-export barrels
-under `apps/web/src` apart from the operation-contract registry
-`contracts/index.ts` (`cubby/no-domain-barrel`).
+code to the right role, never by an exemption. See the [barrel rule](../adr/0019-domain-first-server-layout.md#decision).
 
 Entity reads go through the repository's read declaration
 ([ADR 0024](../adr/0024-repository-read-declaration.md)): a page is
@@ -402,7 +400,7 @@ Entity route modules: the generator emits the list/detail modules from
 and `.$shortcode.tsx`) beside the hand-written routes with no `.gen.`
 suffix, because TanStack's file router needs physical files there and a
 `__virtual.ts` would take over the whole directory. A generated `.gitignore`
-in that directory ignores them, and `pnpm generate` deletes one it no longer
+in that directory ignores them, and `pnpm generate` deletes one it does not
 emits. To customize one, set that `route.list` / `route.detail` to `null` in
 the declaration and write the file. Entities with `route.create: "dialog"`
 also get a generated `<basePath>.new.tsx` that redirects to the list with
