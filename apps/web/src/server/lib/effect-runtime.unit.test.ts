@@ -100,7 +100,8 @@ describe("leased", () => {
 
 // Failure modes: a wave dispatches before every participant reported (one
 // paid call becomes many); the call leaves the last reporter's context (its
-// cost is booked elsewhere); one failed call strands or fails its siblings.
+// cost is booked elsewhere); one failed call strands or fails its siblings;
+// a call that throws while it is built interrupts a sibling's billed call.
 describe("Wave", () => {
   it("closes on the last report, inside that reporter's call", async () => {
     const context = new AsyncLocalStorage<string>();
@@ -135,6 +136,33 @@ describe("Wave", () => {
       ["c", 2],
     ]);
     await expect(wave.ask(0, { n: 5 })).resolves.toBe(50);
+  });
+
+  it("fails only the chunk whose call throws while it is built", async () => {
+    const failure = new Error("synthetic synchronous failure");
+    let interrupted = false;
+    const wave = new Wave<{ n: number }, number>(
+      "synthetic.wave",
+      2,
+      ([question]) => {
+        if (question!.n === 1) throw failure;
+        return Effect.promise(
+          (signal) =>
+            new Promise<number[]>((resolve) => {
+              signal.addEventListener("abort", () => {
+                interrupted = true;
+              });
+              setTimeout(() => resolve([question!.n * 10]), 10);
+            }),
+        );
+      },
+      { fits: () => false },
+    );
+    const sibling = wave.ask(0, { n: 2 });
+    const thrower = wave.ask(1, { n: 1 });
+    await expect(thrower).rejects.toBe(failure);
+    await expect(sibling).resolves.toBe(20);
+    expect(interrupted).toBe(false);
   });
 
   it("fails every question of a wave that cannot be chunked", async () => {

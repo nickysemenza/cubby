@@ -166,9 +166,10 @@ export const leased = <A, E>(
  * closes when the last one has reported, never on a timer. Questions of one
  * `group` then share a call while the next one `fits`, and `answer` places
  * one call for such a chunk and returns its answers in the chunk's order; a
- * failed call fails only its own chunk. A question asked after the wave
- * closed settles alone. The calls start inside the last reporter's own call,
- * at most `concurrency` at once, and nothing interrupts one in flight.
+ * call that throws, rejects or fails fails only its own chunk. A question
+ * asked after the wave closed settles alone. The calls start inside the last
+ * reporter's own call, at most `concurrency` at once, and nothing interrupts
+ * one in flight.
  */
 export class Wave<Q extends object, A> {
   private readonly preparing: Set<number>;
@@ -205,8 +206,10 @@ export class Wave<Q extends object, A> {
         for (const question of questions)
           asked.get(question)!.reject(thrownBy(cause));
       });
+    // `answer` starts inside the chunk's own boundary: a throw while it
+    // builds the call fails that chunk and never interrupts a sibling's call.
     const settle = (chunk: readonly Q[]) =>
-      this.answer(chunk).pipe(
+      Effect.suspend(() => this.answer(chunk)).pipe(
         Effect.map((answers) =>
           chunk.forEach((question, at) =>
             asked.get(question)!.resolve(answers[at]!),
