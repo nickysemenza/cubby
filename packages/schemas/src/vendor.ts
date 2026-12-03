@@ -4,7 +4,7 @@ import {
 } from "@cubby/schemas/entities/vendor";
 import { z } from "zod";
 
-import { vendorShortcode } from "./identifiers";
+import { purchaseShortcode, vendorShortcode } from "./identifiers";
 import { presenceFilter } from "./pagination";
 
 /** Comparison key for photo Brand evidence, member rejections and batch choices. */
@@ -53,10 +53,18 @@ const vendorOptionsOut = z.array(
 );
 export type VendorOptionsOut = z.infer<typeof vendorOptionsOut>;
 
+const vendorOrderChoice = z.object({
+  survivor: purchaseShortcode,
+  absorbed: purchaseShortcode,
+  choice: z.enum(["same", "distinct"]),
+});
+
 export const mergeVendorsInput = z.object({
   keepId: vendorShortcode,
   mergeIds: z.array(vendorShortcode).min(1),
+  orderChoices: z.array(vendorOrderChoice).optional(),
 });
+export type MergeVendorsInput = z.infer<typeof mergeVendorsInput>;
 
 const purchaseBookingPreview = z.object({
   purchaseId: z.string(),
@@ -75,6 +83,12 @@ const vendorMergeSpend = z.array(
 export const vendorMergePreviewOut = z.object({
   keepId: vendorShortcode,
   notice: z.string(),
+  orderChoices: z.array(
+    vendorOrderChoice.omit({ choice: true }).extend({
+      orderId: z.string(),
+      choice: vendorOrderChoice.shape.choice.nullable(),
+    }),
+  ),
   folds: z.array(
     z
       .object({
@@ -138,6 +152,11 @@ export const vendorMergePreviewOut = z.object({
 });
 
 export type VendorMergePreviewOut = z.infer<typeof vendorMergePreviewOut>;
+export const vendorMergeOrderReviewOut = vendorMergePreviewOut
+  .pick({
+    orderChoices: true,
+  })
+  .extend({ blockedFolds: z.array(z.string()) });
 
 /**
  * What a vendor merge actually moved or carried — populated straight from the

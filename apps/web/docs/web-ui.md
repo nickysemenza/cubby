@@ -571,6 +571,11 @@ props are a discriminated union: `variant="detail"` requires `entity`. Pages
 never call `PageWrapper` directly. Detail bodies use `DetailSections`
 (`~/entity/table/detail-page`) as children.
 
+- A pending record route shows its identity in the record frame. Lists,
+  search and inspectors can pass display text and an available cover in
+  navigation state. A direct link uses its route identifier. Pending identity
+  is read-only and reflects the source's last visible values. The canonical
+  record replaces it as soon as the route is ready.
 - A record page passes `workspace` to `Page`: its identity (breadcrumb with the
   previous and next step, cover, title, code, `KindTag` or the hero chip,
   commands, the context line and the AI summary) draws as the

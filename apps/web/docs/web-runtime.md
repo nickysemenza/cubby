@@ -298,8 +298,10 @@ breaking router setup.
 
 ## Entity metadata transport
 
-Entity route `beforeLoad` awaits `ensureEntityMetadata(queryClient, entity)`
-before list-filter compilation or rendering. The server returns the requested
+List route `beforeLoad` awaits `ensureEntityMetadata(queryClient, entity)`
+before list-filter compilation or rendering. Shortcode detail loaders admit
+metadata alongside the canonical record read and await both before making the
+record actionable. The server returns the requested
 entity slice and its directly declared relation/reference dependencies, each
 validated and frozen, in one local loader read; dependencies are not traversed
 transitively. A document's QueryClient owns the admitted bundles and accessors

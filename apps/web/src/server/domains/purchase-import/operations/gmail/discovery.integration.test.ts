@@ -55,9 +55,16 @@ import { readRunPass } from "~/server/domains/run/repo/run-execution";
 import { machineryHandlers } from "~/server/domains/work/operations/machinery.server";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { createKernel, defineModule } from "~/server/kernel/api";
+import { queueAsk } from "~/server/kernel/ask";
+import { claimPass, releaseClaim } from "~/server/kernel/claim";
+import { withExplicitDrain } from "~/server/kernel/context";
 import { controlWorkflowRun } from "~/server/workflows/runs/control";
 import { launchWorkflowRun } from "~/server/workflows/runs/lifecycle";
 import { withRunPassFixture } from "~/server/workflows/runs/pass.fixtures";
+import {
+  cancelRunPass,
+  runExecutePass,
+} from "~/server/workflows/runs/run-pass";
 
 import { GmailAuthorizationError } from "../../repo/gmail/tokens";
 import type { GmailProvider } from "../../repo/gmail/types";
@@ -1513,6 +1520,16 @@ describe("scheduled Gmail discovery", () => {
           .where(eq(kernelPass.key, broad.runId))
       )[0]?.cursor,
     ).toMatchObject({ broadMail: true });
+    await cancelRunPass(ctx.db, state.params.runId);
+    const claimed = await withExplicitDrain(() =>
+      claimPass(ctx.db, [runExecutePass]),
+    );
+    expect(claimed?.key).toBe(broad.runId);
+    await releaseClaim(
+      repositoryQueries(ctx.db),
+      { table: "Pass", name: runExecutePass.name, key: broad.runId },
+      claimed!.token,
+    );
     const search = vi.fn(async () => ({ messages: [{ id: "source-one" }] }));
     const seam = {
       ...ports(gmail({ listMessages: search })),
@@ -1595,6 +1612,19 @@ describe("scheduled Gmail discovery", () => {
       hasMailClassificationWork,
       classifySessionMail,
     } = await import("./session-classification");
+    const oldRun = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "mail_import",
+      trigger: "manual",
+      status: "completed",
+      execution: false,
+    });
+    await getDb(ctx.db)
+      .update(emailTable)
+      .set({
+        status: "unsettled",
+        runId: oldRun,
+      })
+      .where(eq(emailTable.messageId, "source-one"));
     const { startMemberSession, completeMemberSessionAssignment } =
       await import("~/server/domains/run/repo/member-session");
     const queue = await mailClassificationQueue(ctx.db, ctx.actor, {
@@ -1613,11 +1643,37 @@ describe("scheduled Gmail discovery", () => {
     const [source] = await getDb(ctx.db).select().from(emailTable);
     if (!source?.checksum)
       throw new Error("Synthetic original checksum missing");
+    const { uncertainMailAsk } =
+      await import("../../service/gmail/uncertain-mail");
+    const obsolete = await queueAsk(
+      ctx.db,
+      uncertainMailAsk,
+      {
+        owner: {
+          ledgerPartyId: source.ledgerPartyId,
+          mailboxId: source.mailboxId,
+        },
+        message: { messageId: source.messageId, checksum: source.checksum },
+      },
+      { runId: oldRun },
+    );
     const provider = await import("../../repo/gmail/provider");
     const bound = vi
       .spyOn(provider, "gmailProviderForUser")
       .mockResolvedValue(gmail());
     try {
+      await expect(
+        classifySessionMail(ctx.db, ctx.actor, {
+          id: candidate.id,
+          run: session.run,
+          checksum: "a".repeat(64),
+          classification: "related",
+          reason: "The original confirms a subscription renewal.",
+        }),
+      ).rejects.toMatchObject({
+        code: "CONFLICT",
+        reason: "MAIL_EVIDENCE_STALE",
+      });
       await expect(
         classifySessionMail(ctx.db, ctx.actor, {
           id: candidate.id,
@@ -1640,8 +1696,23 @@ describe("scheduled Gmail discovery", () => {
     expect((await getDb(ctx.db).select().from(emailTable))[0]).toMatchObject({
       id: source.id,
       classification: "related",
+      runId: null,
       orderMailId: expect.any(String),
     });
+    expect(
+      (
+        await getDb(ctx.db)
+          .select()
+          .from(askTable)
+          .where(eq(askTable.id, obsolete))
+      )[0],
+    ).toMatchObject({
+      cancelledAt: expect.any(Date),
+      attempts: 0,
+    });
+    expect(
+      await getDb(ctx.db).select({ id: aiUsage.id }).from(aiUsage),
+    ).toEqual([]);
     expect(
       (await mailClassificationQueue(ctx.db, ctx.actor, { pageSize: 10 }))
         .items,

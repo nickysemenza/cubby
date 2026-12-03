@@ -19,6 +19,7 @@ import {
 } from "~/entity/fields/field-provenance";
 import { fieldResolutionFor } from "~/entity/fields/field-resolution";
 import { rowDisplayCover } from "~/entity/model/row-display-cover";
+import { recordOpeningState } from "~/entity/navigation/record-opening-state";
 import { extractEntityTitle } from "~/ui/data-table/entity-utils";
 import type { MobileMetaValue } from "~/ui/data-table/mobile-card";
 import type { MobileColumnMeta, MobileSlot } from "~/ui/data-table/table-meta";
@@ -39,6 +40,7 @@ interface SlotValue {
   interactive?: boolean;
   id: string;
   label: string;
+  previewText?: string;
 }
 
 export interface MobileListRowModel<TItem extends RowData> {
@@ -51,6 +53,7 @@ export interface MobileListRowModel<TItem extends RowData> {
   rightValueInteractive: boolean[];
   metaValues: MobileMetaValue[];
   detailsHref?: string;
+  detailsState?: ReturnType<typeof recordOpeningState>;
 }
 
 function isObjectCellValue(value: CellData): value is object {
@@ -340,6 +343,7 @@ function collectMobileSlots<TItem extends RowData>(
       interactive: meta?.mobile?.interactive || inspectable,
       id: colId,
       label: mobileColumnLabel(cell.column),
+      previewText: typeof rendered === "string" ? rendered : undefined,
     };
     if (slot === "subtitle") subtitleCandidates.push(entry);
     else if (slot === "trailing") trailingValues.push(entry);
@@ -398,6 +402,17 @@ function projectMobileRow<TItem extends RowData>({
       }),
     ),
     detailsHref,
+    detailsState:
+      detailsHref && shortcode && typeof slots.title === "string"
+        ? recordOpeningState(shortcode, {
+            title: slots.title,
+            image:
+              typeof row.original === "object" && row.original !== null
+                ? rowDisplayCover(row.original).image
+                : undefined,
+            context: leadingSubtitle?.previewText,
+          })
+        : undefined,
   };
 }
 

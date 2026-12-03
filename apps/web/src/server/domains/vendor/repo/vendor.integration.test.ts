@@ -4,7 +4,10 @@ import type {
   VendorShortcode,
 } from "@cubby/schemas/identifiers";
 import { parseEntityId } from "@cubby/schemas/identifiers";
-import { vendorMergePreviewOut } from "@cubby/schemas/vendor";
+import {
+  vendorMergePreviewOut,
+  type VendorMergePreviewOut,
+} from "@cubby/schemas/vendor";
 import { and, eq, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { createRepoEntity } from "tooling/factories/repo";
@@ -83,6 +86,13 @@ import {
  */
 
 const page = { pageIndex: 0, pageSize: 50 };
+
+const sameOrders = (preview: VendorMergePreviewOut) =>
+  preview.orderChoices.map(({ survivor, absorbed }) => ({
+    survivor,
+    absorbed,
+    choice: "same" as const,
+  }));
 
 describe("Brand lifecycle serialization", () => {
   const ctx = withTestDb();
@@ -411,7 +421,7 @@ describe("vendor repository — mergeVendors", () => {
       orderId: "SYNTHETIC-LOCKED-ORDER",
       notes: "Keeper research",
     });
-    await createRepoEntity(ctx, "purchase", {
+    const donor = await createRepoEntity(ctx, "purchase", {
       vendorId: lose.output.id,
       orderId: "SYNTHETIC-LOCKED-ORDER",
       notes: "Donor research",
@@ -452,7 +462,17 @@ describe("vendor repository — mergeVendors", () => {
     const pid = await locked.promise;
     const merging = mergeVendors(
       ctx.db,
-      { keepId: keep.output.id, mergeIds: [lose.output.id] },
+      {
+        keepId: keep.output.id,
+        mergeIds: [lose.output.id],
+        orderChoices: [
+          {
+            survivor: keeper.output.id,
+            absorbed: donor.output.id,
+            choice: "same",
+          },
+        ],
+      },
       ctx.actor,
     );
     try {
@@ -738,7 +758,11 @@ describe("vendor repository — mergeVendors", () => {
 
     const { vendor: merged, mergeSummary } = await mergeVendors(
       ctx.db,
-      { keepId: keeperCode, mergeIds: [loserCode] },
+      {
+        keepId: keeperCode,
+        mergeIds: [loserCode],
+        orderChoices: sameOrders(preview),
+      },
       ctx.actor,
     );
 
@@ -941,7 +965,9 @@ describe("vendor repository — mergeVendors", () => {
       mergeIds: [donor.shortcode],
     };
     const preview = await previewVendorMerge(ctx.db, input);
-    expect(preview.blockers).toEqual([]);
+    expect(preview.blockers).toEqual([
+      expect.stringContaining("Choose whether"),
+    ]);
     expect(preview.folds).toMatchObject([
       {
         rule: "b",
@@ -951,7 +977,11 @@ describe("vendor repository — mergeVendors", () => {
         ],
       },
     ]);
-    await mergeVendors(ctx.db, input, ctx.actor);
+    await mergeVendors(
+      ctx.db,
+      { ...input, orderChoices: sameOrders(preview) },
+      ctx.actor,
+    );
     expect(await projectCost(survivor)).toBe(before);
   });
 
@@ -1001,7 +1031,9 @@ describe("vendor repository — mergeVendors", () => {
     expect(receipt.id).not.toBe(history.id);
     const before = await liveExpenseTotal();
     const preview = await previewVendorMerge(ctx.db, input);
-    expect(preview.blockers).toEqual([]);
+    expect(preview.blockers).toEqual([
+      expect.stringContaining("Choose whether"),
+    ]);
     expect(preview.folds).toMatchObject([
       {
         rule: "b",
@@ -1010,7 +1042,11 @@ describe("vendor repository — mergeVendors", () => {
         acceptedSourceMoves: [{ lines: [{ lineIndex: 0 }, { lineIndex: 1 }] }],
       },
     ]);
-    await mergeVendors(ctx.db, input, ctx.actor);
+    await mergeVendors(
+      ctx.db,
+      { ...input, orderChoices: sameOrders(preview) },
+      ctx.actor,
+    );
     expect(await liveExpenseTotal()).toBe(before - 4000);
     const accepted = acceptedOrdersBoundTo((id) => eq(id, history.id));
     expect(
@@ -1148,9 +1184,13 @@ describe("vendor repository — mergeVendors", () => {
       },
     ]);
     expect(preview.spendAfter).toEqual(preview.spendBefore);
-    await expect(mergeVendors(ctx.db, pair.input, ctx.actor)).rejects.toThrow(
-      reason,
-    );
+    await expect(
+      mergeVendors(
+        ctx.db,
+        { ...pair.input, orderChoices: sameOrders(preview) },
+        ctx.actor,
+      ),
+    ).rejects.toThrow(reason);
     expect((await readPurchaseById(ctx.db, pair.survivor)).id).toBe(survivorId);
     expect((await readPurchaseById(ctx.db, pair.absorbed)).id).toBe(absorbedId);
     return preview.blockers.join("\n");
@@ -1164,6 +1204,28 @@ describe("vendor repository — mergeVendors", () => {
     expect(await expectRefused(pair, /equivalent amounts and refunds/)).toMatch(
       /equivalent amounts and refunds/,
     );
+    await expect(mergeVendors(ctx.db, pair.input, ctx.actor)).rejects.toThrow(
+      "Review the shared orders",
+    );
+    const before = await liveExpenseTotal();
+    const preview = await previewVendorMerge(ctx.db, pair.input);
+    const merged = await mergeVendors(
+      ctx.db,
+      {
+        ...pair.input,
+        orderChoices: sameOrders(preview).map((row) => ({
+          ...row,
+          choice: "distinct",
+        })),
+      },
+      ctx.actor,
+    );
+    expect(merged.mergeSummary).toMatchObject({
+      purchasesRepointed: 1,
+      purchasesFolded: 0,
+    });
+    expect(merged.vendor.purchaseCount).toBe(2);
+    expect(await liveExpenseTotal()).toBe(before);
   });
 
   it("refuses different stated totals including a zero stored-value total", async () => {
@@ -1247,8 +1309,10 @@ describe("vendor repository — mergeVendors", () => {
     expect(await readPurchaseById(ctx.db, pair.absorbed)).toMatchObject({
       expenseTotal: 40,
     });
-    const merged = await mergeVendors(ctx.db, pair.input, ctx.actor);
-    expect(preview.spendAfter).toEqual([
+    const approved = { ...pair.input, orderChoices: sameOrders(preview) };
+    const approvedPreview = await previewVendorMerge(ctx.db, approved);
+    const merged = await mergeVendors(ctx.db, approved, ctx.actor);
+    expect(approvedPreview.spendAfter).toEqual([
       { vendorId: merged.vendor.id, spend: merged.vendor.spend },
     ]);
     expect(await readPurchaseById(ctx.db, pair.survivor)).toMatchObject({

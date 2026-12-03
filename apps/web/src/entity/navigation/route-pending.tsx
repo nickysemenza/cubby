@@ -1,7 +1,10 @@
 import { useLocation, useParams } from "@tanstack/react-router";
 
+import { EntityCover } from "~/entity/components/entity-cover";
 import { hubTabForPath } from "~/entity/navigation/hubs";
 import { completeNavLeaves, findActiveTo } from "~/entity/navigation/nav-items";
+import { readRecordOpening } from "~/entity/navigation/record-opening-state";
+import { RecordTitle } from "~/entity/page/record-title";
 import {
   DashboardSectionLoading,
   DetailSpecPlateLoading,
@@ -40,25 +43,51 @@ export function RoutePending() {
 /** Standard pending/loading component for detail pages. Mirrors the real
  * ruled specification plate so the transition retains record identity. */
 export function DetailPagePending() {
-  // The tab title too, not just the layout. TanStack runs a route's `head`
-  // AFTER its loader resolves, so during a cold detail navigation the pending
-  // match contributes no title and `HeadContent` falls back to the root default
-  // — a ~2s window of a bare "Cubby". The shortcode is in the params already,
-  // so the pending page can say what it's loading. `strict: false` because this
-  // component is shared across every detail route (and `$id` ones have no
-  // `shortcode` param at all).
-  const shortcode = useParams({
+  const id = useParams({
     strict: false,
-    select: (params) => params.shortcode,
+    select: (params) => params.shortcode ?? params.id,
   });
-  useDocumentTitle(shortcode);
-  const label = shortcode
-    ? `Loading ${shortcode} details…`
-    : "Loading record details…";
+  const historyState = useLocation({ select: ({ state }) => state });
+  const hint = id ? readRecordOpening(historyState, id) : undefined;
+  const title = hint?.title || id;
+  useDocumentTitle(title);
 
+  if (!title)
+    return (
+      <PageWrapper>
+        <DetailSpecPlateLoading label="Loading record details…" />
+      </PageWrapper>
+    );
   return (
-    <PageWrapper>
-      <DetailSpecPlateLoading label={label} />
+    <PageWrapper layout="full">
+      <div data-record-page>
+        <div className="record-workspace">
+          <header className="record-title flex min-w-0 flex-wrap items-start gap-x-3 gap-y-2 pt-7">
+            {hint?.image && <EntityCover images={[hint.image]} size={56} />}
+            <div className="min-w-0 flex-1 basis-64 space-y-1">
+              <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+                <RecordTitle>{title}</RecordTitle>
+                {id !== title && (
+                  <span className="flex min-h-11 items-center rounded-full bg-muted px-2 font-mono text-xs text-muted-foreground md:min-h-(--pill-height)">
+                    {id}
+                  </span>
+                )}
+              </div>
+              {hint?.context && (
+                <p className="text-xs/4 text-muted-foreground">
+                  {hint.context}
+                </p>
+              )}
+            </div>
+          </header>
+          <div className="record-card record-glance">
+            <DetailSpecPlateLoading
+              label={`Loading ${title} details…`}
+              showHeading={false}
+            />
+          </div>
+        </div>
+      </div>
     </PageWrapper>
   );
 }

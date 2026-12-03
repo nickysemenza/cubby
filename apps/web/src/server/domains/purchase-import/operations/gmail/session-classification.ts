@@ -5,6 +5,7 @@ import type {
   mailClassificationQueueOut,
   sessionMailClassificationInput,
 } from "@cubby/schemas/mailbox-research";
+import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { and, eq, gt, isNull, sql } from "drizzle-orm";
 import type { z } from "zod";
@@ -16,7 +17,6 @@ import { account, email, ledgerParty, run } from "~/server/db/schema";
 import { hasAcceptedEmailAssociation } from "~/server/domains/email/repo/email";
 import { emailMemberClassificationSql } from "~/server/domains/email/repo/email-sql";
 import { writeEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
-import { deferClassificationRefresh } from "~/server/domains/purchase-import/repo/gmail/admitted-source";
 import { gmailProviderForUser } from "~/server/domains/purchase-import/repo/gmail/provider";
 import { exactMemberEmail } from "~/server/domains/purchase-import/repo/gmail/real-time";
 import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/server/domains/purchase-import/repo/mail-source-identity";
@@ -26,7 +26,10 @@ import {
   insertOperation,
   readOperation,
 } from "~/server/domains/run/repo/run-operation";
+import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { retireObsoleteAsks } from "~/server/kernel/api";
+import { MAIL_CLASSIFICATION_ASK } from "~/server/kernel/ask-rejection";
 
 const classificationPending = () => sql`
   ${email.provider} = 'gmail' AND ${notDeleted(email)}
@@ -34,6 +37,15 @@ const classificationPending = () => sql`
   AND (${email.classification} IS NULL OR ${email.classification} = ${"uncertain"})
   AND ${email.classificationStage} IS DISTINCT FROM ${"resolution"}
   AND ${email.classificationVersion} IS DISTINCT FROM ${HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION}
+  AND NOT EXISTS (
+    SELECT 1 FROM "Run" holder WHERE holder.id = ${email.runId}
+      AND holder.purpose <> ${"mail_discovery"} AND ${notDeleted("holder")}
+      AND holder."retiredAt" IS NULL
+      AND holder.status IN (${sql.join(
+        ACTIVE_RUN_STATUSES.map((status) => sql`${status}`),
+        sql`, `,
+      )})
+  )
   AND (${emailMemberClassificationSql()}) IS NULL`;
 
 function ownedPendingMail(db: Database, actor: ActorContext) {
@@ -140,7 +152,10 @@ export async function classifySessionMail(
       ),
     );
   if (!session || actor.runId)
-    throw new Error("Classification requires your own Member session.");
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "Classification requires your own Member session.",
+    );
   const key = {
     runId,
     operationId: `mail-classification:${input.id}:${input.checksum}`,
@@ -151,14 +166,19 @@ export async function classifySessionMail(
   if (replay) {
     if (replay.inputFingerprint === fingerprint && replay.state === "completed")
       return output;
-    throw new Error(
+    throw createAppError(
+      "MAIL_EVIDENCE_STALE",
       "This session already classified the original differently.",
     );
   }
   const [candidate] = await ownedPendingMail(db, actor)
     .where(and(classificationPending(), eq(email.shortcode, input.id)))
     .limit(1);
-  if (!candidate) throw new Error("The Email no longer awaits classification.");
+  if (!candidate)
+    throw createAppError(
+      "MAIL_EVIDENCE_STALE",
+      "This Email no longer awaits classification or is held by an active import.",
+    );
   const { email: source } = await exactMemberEmail(db, candidate, actor);
   await assertMemberSessionAssignment(db, actor, runId, "email", source.id);
   const provider = await gmailProviderForUser(
@@ -186,10 +206,12 @@ export async function classifySessionMail(
             actor,
             input.id,
             source.ledgerPartyId,
-          )) ||
-          (await deferClassificationRefresh(tx, "classification_only", current))
+          ))
         )
-          throw new Error("The Email's routing or accepted evidence changed.");
+          throw createAppError(
+            "MAIL_EVIDENCE_STALE",
+            "The Email's routing or accepted evidence changed.",
+          );
         await assertMemberSessionAssignment(
           tx,
           actor,
@@ -203,6 +225,27 @@ export async function classifySessionMail(
             { checksum: input.checksum },
             eq(email.id, current.id),
           );
+        if (
+          current.status === "unsettled" &&
+          input.classification === "related" &&
+          current.runId
+        )
+          await writeEmailStateWhere(
+            tx,
+            { runId: null },
+            and(
+              eq(email.id, current.id),
+              sql`EXISTS (SELECT 1 FROM "Run" holder WHERE holder.id = ${current.runId}::uuid AND holder.purpose = ${"mail_import"} AND ${notDeleted("holder")})`,
+            ),
+          );
+        await retireObsoleteAsks(
+          tx,
+          MAIL_CLASSIFICATION_ASK,
+          sql`
+          a.input->'input'->'owner'->>'ledgerPartyId' = ${current.ledgerPartyId}
+          AND a.input->'input'->'owner'->>'mailboxId' = ${current.mailboxId}
+          AND a.input->'input'->'message'->>'messageId' = ${current.messageId}`,
+        );
         await insertOperation(getDb(tx), {
           ...key,
           kind: "member_session_evidence",
@@ -223,5 +266,8 @@ export async function classifySessionMail(
   if (result.saved.length || result.unrelated.length) return output;
   if ((await readOperation(q, key))?.inputFingerprint === fingerprint)
     return output;
-  throw new Error("The assigned Gmail original changed or is unavailable.");
+  throw createAppError(
+    "MAIL_EVIDENCE_STALE",
+    "Gmail no longer exposes the original, or its Email changed before publication. Read it again before classifying.",
+  );
 }

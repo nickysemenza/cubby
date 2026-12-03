@@ -167,9 +167,25 @@ export function pendingLockTargets(statements: readonly string[]) {
     .map((statement) => statement.replace(/--[^\n]*/g, ""))
     .join("\n");
   const shareLock = String.raw`\bLOCK\s+(?:TABLE\s+)?(?:ONLY\s+)?(${NAMES})\s+IN\s+SHARE\s+MODE\b`;
-  const exclusive = text.replace(new RegExp(shareLock, "gi"), "");
+  const writeLock = String.raw`\bLOCK\s+(?:TABLE\s+)?(?:ONLY\s+)?(${NAMES})\s+IN\s+SHARE\s+ROW\s+EXCLUSIVE\s+MODE\b`;
+  const exclusive = text
+    .replace(new RegExp(shareLock, "gi"), "")
+    .replace(new RegExp(writeLock, "gi"), "");
   return {
-    shared: matches(text, shareLock).flatMap(names),
+    shared: [
+      ...matches(text, shareLock),
+      ...matches(
+        text,
+        String.raw`\bCREATE\s+(?:UNIQUE\s+)?INDEX\b[^;]*?\bON\s+(?:ONLY\s+)?(${NAME})`,
+      ),
+    ].flatMap(names),
+    writes: [
+      ...matches(text, writeLock),
+      ...matches(
+        text,
+        String.raw`\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:CONSTRAINT\s+)?TRIGGER\b[^;]*?\bON\s+(${NAME})`,
+      ),
+    ].flatMap(names),
     tables: [
       ...matches(
         exclusive,
@@ -182,14 +198,6 @@ export function pendingLockTargets(statements: readonly string[]) {
       ...matches(
         text,
         String.raw`\bTRUNCATE\s+(?:TABLE\s+)?(?:ONLY\s+)?(${NAMES})`,
-      ),
-      ...matches(
-        text,
-        String.raw`\bCREATE\s+(?:UNIQUE\s+)?INDEX\b[^;]*?\bON\s+(?:ONLY\s+)?(${NAME})`,
-      ),
-      ...matches(
-        text,
-        String.raw`\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:CONSTRAINT\s+)?TRIGGER\b[^;]*?\bON\s+(${NAME})`,
       ),
       ...matches(text, String.raw`\bREFERENCES\s+(${NAME})`),
     ].flatMap(names),
@@ -221,7 +229,7 @@ async function lockPendingTables(
   const targets = pendingLockTargets(statements);
   const list = (values: readonly string[]) =>
     JSON.stringify([...new Set(values)]);
-  const { rows } = await tx.execute<{ name: string; exclusive: boolean }>(sql`
+  const { rows } = await tx.execute<{ name: string; mode: 1 | 2 | 3 }>(sql`
     WITH pending_lock_targets(oid) AS (
       SELECT to_regclass(name) FROM jsonb_array_elements_text(${list([...targets.tables, ...targets.dropped])}::jsonb) target(name)
       UNION SELECT i.indrelid FROM jsonb_array_elements_text(${list(targets.indexes)}::jsonb) target(name)
@@ -233,11 +241,13 @@ async function lockPendingTables(
         CROSS JOIN LATERAL (SELECT to_regclass(name) oid) d
         JOIN pg_constraint c ON c.contype = 'f' AND d.oid IN (c.conrelid, c.confrelid)
     ), locks AS (
-      SELECT oid, true AS exclusive FROM pending_lock_targets
+      SELECT oid, 3 AS mode FROM pending_lock_targets
       UNION ALL
-      SELECT to_regclass(name), false FROM jsonb_array_elements_text(${list(targets.shared)}::jsonb) target(name)
+      SELECT to_regclass(name), 2 FROM jsonb_array_elements_text(${list(targets.writes)}::jsonb) target(name)
+      UNION ALL
+      SELECT to_regclass(name), 1 FROM jsonb_array_elements_text(${list(targets.shared)}::jsonb) target(name)
     )
-    SELECT format('%I.%I', n.nspname, c.relname) AS name, bool_or(t.exclusive) AS exclusive
+    SELECT format('%I.%I', n.nspname, c.relname) AS name, max(t.mode) AS mode
     FROM locks t
     JOIN pg_class c ON c.oid = t.oid
     JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -245,15 +255,17 @@ async function lockPendingTables(
     GROUP BY 1
     ORDER BY 1`);
   for (let first = 0; first < rows.length;) {
-    const mode = rows[first]!.exclusive;
+    const mode = rows[first]!.mode;
     let end = first + 1;
-    while (end < rows.length && rows[end]!.exclusive === mode) end++;
+    while (end < rows.length && rows[end]!.mode === mode) end++;
     await tx.execute(
       sql.raw(
         `LOCK TABLE ${rows
           .slice(first, end)
           .map((row) => row.name)
-          .join(", ")} IN ${mode ? "ACCESS EXCLUSIVE" : "SHARE"} MODE`,
+          .join(
+            ", ",
+          )} IN ${{ 1: "SHARE", 2: "SHARE ROW EXCLUSIVE", 3: "ACCESS EXCLUSIVE" }[mode]} MODE`,
       ),
     );
     first = end;
@@ -357,6 +369,22 @@ export async function migrateDatabase(
     .slice(0, boundary + 1)
     .filter((entry) => !applied.has(entry.name));
   if (!pending.length) return;
+  const lateIndexDrops = pending
+    .flatMap((entry) => entry.sql)
+    .filter((statement) =>
+      statement.trimStart().startsWith("-- cubby:late-index-drop\n"),
+    );
+  for (const statement of lateIndexDrops) {
+    if (
+      !new RegExp(
+        String.raw`^\s*-- cubby:late-index-drop\s+DROP INDEX ${NAME};\s*$`,
+        "i",
+      ).test(statement)
+    )
+      throw new Error(
+        "A late index drop must contain one DROP INDEX statement.",
+      );
+  }
   // All pending DDL, retained data and receipts share one rollback boundary.
   // Historical files used concurrent indexes and repeatable batches. Keep their
   // immutable hashes while building indexes transactionally and draining batches.
@@ -369,10 +397,13 @@ export async function migrateDatabase(
         await tx.execute(sql`SET LOCAL lock_timeout = '30s'`);
         await lockPendingTables(
           tx,
-          pending.flatMap((migration) => migration.sql),
+          pending
+            .flatMap((migration) => migration.sql)
+            .filter((statement) => !lateIndexDrops.includes(statement)),
         );
         for (const migration of pending) {
           for (const source of migration.sql) {
+            if (lateIndexDrops.includes(source)) continue;
             const statement = source.replace(/\bCONCURRENTLY\b/gi, "");
             if (source.includes("-- cubby:outside-transaction")) {
               const { rows } = await tx.execute<{ name: string }>(sql`
@@ -400,6 +431,8 @@ export async function migrateDatabase(
           await tx.execute(sql`INSERT INTO drizzle.__drizzle_migrations (hash, created_at, name)
           VALUES (${migration.hash}, ${migration.folderMillis}, ${migration.name})`);
         }
+        for (const statement of lateIndexDrops.sort())
+          await tx.execute(sql.raw(statement));
       }),
     {
       retries: TRANSACTION_LOCK_RETRIES,

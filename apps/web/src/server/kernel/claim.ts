@@ -32,6 +32,8 @@ import {
   classificationRunFinished,
   classificationRunPaused,
   settledWithoutAnswerSql,
+  terminalAskRecovery,
+  terminalAskRecoveryAt,
 } from "~/server/kernel/ask-rejection";
 import {
   classifyWorkFailure,
@@ -1068,6 +1070,11 @@ export const nextWakeSql = async (
         sql`"Ask"`,
         runnerAskKinds(registry).map((kind) => kind.feature),
       )} ${ofClass(askRoutineSql(sql`"Ask"`))})`;
+  const recoveryTerm =
+    options.only === "immediate"
+      ? sql`NULL::timestamp`
+      : sql`(SELECT min(${firstStartAtSql(terminalAskRecoveryAt(sql`a`), sql`true`)})
+      FROM "Ask" a WHERE ${terminalAskRecovery(sql`a`)})`;
   const kinds = [...registry.reconcilers.values()];
   const known = sql`(VALUES ${sql.join(
     kinds.map(
@@ -1094,11 +1101,12 @@ export const nextWakeSql = async (
         AND (d.lane, d."scopeKind") IN (SELECT lane, kind FROM ${known}) ${scopeClass})`
     : sql`NULL::timestamp`;
   if (options.only === "routine")
-    return sql`(SELECT least(${scopes}, ${askTerm}, ${passTerm})::timestamp)`;
+    return sql`(SELECT least(${scopes}, ${askTerm}, ${passTerm}, ${recoveryTerm})::timestamp)`;
   return sql`(
   SELECT least(
     ${scopes},
     ${askTerm},
+    ${recoveryTerm},
     (SELECT min("claimDeadline") FROM "Ask" WHERE state = ${ASK.sent} AND "cancelledAt" IS NULL
       AND feature = ANY(${textArrayParam([...registry.asks.keys()])})),
     ${passTerm}
@@ -1213,8 +1221,10 @@ export async function drainWorkState(db: Database, registry: KernelRegistry) {
       SELECT ${passFreeAt(sql`p`)} AS at, ${"pass"}::text AS kind, p.name, p.key FROM "Pass" p
       WHERE ${runnerPass(sql`p`, passes)} AND ${match("pass", sql`p.name`, sql`p.key`)}
       UNION ALL
-      SELECT ${coalesceAskAvailability(sql`a`)} , ${"ask"}::text, '', a.id::text FROM "Ask" a
-      WHERE ${runnerAsk(sql`a`, features)} AND ${match("ask", sql`''::text`, sql`a.id::text`)}
+      SELECT CASE WHEN ${terminalAskRecovery(sql`a`)} THEN ${terminalAskRecoveryAt(sql`a`)}
+        ELSE ${coalesceAskAvailability(sql`a`)} END, ${"ask"}::text, '', a.id::text FROM "Ask" a
+      WHERE (${runnerAsk(sql`a`, features)} OR ${terminalAskRecovery(sql`a`)})
+        AND ${match("ask", sql`''::text`, sql`a.id::text`)}
       UNION ALL
       SELECT ${freeAt(sql`d`)} , ${"scope"}::text, d."scopeKind", d."scopeKey" FROM "ScopeDirty" d
       WHERE d.attempts < ${MAX_SCOPE_ATTEMPTS} AND d."scopeKind" = ANY(${textArrayParam(scopes)})

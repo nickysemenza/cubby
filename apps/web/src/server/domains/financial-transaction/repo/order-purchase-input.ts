@@ -34,10 +34,12 @@ import { parseMailSourceKey } from "~/server/domains/purchase-import/repo/import
 import {
   orderClaimPurchaseKey,
   orderEvidence,
+  withOrderVendors,
 } from "~/server/domains/purchase-import/repo/order-evidence";
 import { unpricedForeignExpenseSql } from "~/server/domains/purchase-import/repo/writer-policy";
 import type { Binding, ScopeReads } from "~/server/kernel/api";
 import { decisionKey, rowKey } from "~/server/kernel/keys";
+import { effectiveBindings } from "~/server/kernel/reads";
 
 import {
   accountCore,
@@ -263,11 +265,14 @@ export async function loadOrderPurchaseInput(
       row.orderObservationId ? [row.orderObservationId] : [],
     ),
   );
-  const captures = unique([
-    ...(facts.get(input.key) ?? []),
-    ...boundOrders.values(),
-    ...paymentOrders.values(),
-  ]);
+  const captures = await withOrderVendors(
+    reads,
+    unique([
+      ...(facts.get(input.key) ?? []),
+      ...boundOrders.values(),
+      ...paymentOrders.values(),
+    ]),
+  );
   // A merchant cancellation binds to no payment: the scope booking its order
   // reads it by the order's event key.
   const orderEvents = [...new Set(captures.map(orderEventKey))].filter(
@@ -278,9 +283,12 @@ export async function loadOrderPurchaseInput(
     : new Map<string, (typeof sourceOrderObservation.$inferSelect)[]>();
   const observations = unique([
     ...captures,
-    ...[...related.values()]
-      .flat()
-      .filter((row) => row.extraction.candidate?.sourceEvent === "cancelled"),
+    ...(await withOrderVendors(
+      reads,
+      [...related.values()]
+        .flat()
+        .filter((row) => row.extraction.candidate?.sourceEvent === "cancelled"),
+    )),
   ]);
   const unreadAccepted = await unreadAcceptedBindings(
     reads,
@@ -337,6 +345,11 @@ export async function loadOrderPurchaseInput(
       ...payments.map((row) => ({ kind: "retainedPayment", id: row.id })),
     ],
   });
+  const effectiveOrderBindings = new Map(
+    effectiveBindings(orderBindings)
+      .filter((binding) => binding.fact.kind === "orderObservation")
+      .map((binding) => [binding.fact.id, binding]),
+  );
   const bankIds = [
     ...new Set(
       orderBindings.flatMap((row) =>
@@ -351,7 +364,20 @@ export async function loadOrderPurchaseInput(
     [],
     sql`
     ${recordKey.scopeKind} = 'purchaseEvent'
-    AND ${recordKey.scopeKey} = ANY(${textArrayParam([input.key, ...bankIds])})
+    AND ${recordKey.scopeKey} = ANY(${textArrayParam([
+      input.key,
+      ...orderEvents,
+      ...bankIds,
+      ...orderBindings.flatMap((binding) =>
+        binding.fact.kind === "orderObservation"
+          ? [
+              binding.basis === "baseline"
+                ? binding.scope.key
+                : binding.eventKey,
+            ]
+          : [],
+      ),
+    ])})
   `,
   );
   const purchaseIds = [
@@ -479,18 +505,14 @@ export async function loadOrderPurchaseInput(
   return {
     ...input,
     orders: observations.map((observation) => {
-      const binding = orderBindings.find(
-        (row) =>
-          row.fact.kind === "orderObservation" &&
-          row.fact.id === observation.id,
-      );
+      const binding = effectiveOrderBindings.get(observation.id);
       const event =
         binding?.basis === "baseline" && binding.scope.kind === "purchaseEvent"
           ? binding.scope.key
           : binding?.eventKey;
       const scope = event?.startsWith("bank:")
         ? event.slice(5)
-        : (event ?? input.key);
+        : (event ?? orderEventKey(observation));
       const owner = owners.find(
         (row) =>
           row.entity === "purchase" &&
@@ -518,6 +540,10 @@ export async function loadOrderPurchaseInput(
       return orderBookingInput(observation, {
         purchaseDate: target?.date ?? null,
         receivedAt: sameOriginal ? original.receivedAt : null,
+        purchaseOwner:
+          target && owner
+            ? { id: target.id, scope: owner.scopeKey }
+            : undefined,
       });
     }),
     orderBindings,

@@ -119,6 +119,7 @@ import {
   releaseFundingWaits,
   renewScopeClaims,
   nextWakeSql,
+  drainWorkState,
   stopUnregisteredWork,
   claimAsk,
   claimAsks,
@@ -4095,6 +4096,21 @@ describe("evidence-facts kernel", () => {
     const endedAsk = await queueAsk(ctx.db, mail, "Synthetic finished mail", {
       runId: ended,
     });
+    await q.execute(sql`
+      WITH extra AS (
+        INSERT INTO "Ask" ("inputHash", feature, producer, "promptVersion", input)
+        SELECT 'synthetic-terminal-' || n, feature, producer, "promptVersion", input
+        FROM "Ask", generate_series(1, 64) n WHERE id = ${endedAsk}::uuid
+        RETURNING id
+      )
+      INSERT INTO "AskScope" ("askId", "scopeKind", "scopeKey", "runId")
+      SELECT id, ${"run"}, ${ended}, ${ended}::uuid FROM extra`);
+    expect(
+      (
+        await q.execute<{ due: boolean }>(sql`
+      SELECT ${await nextWakeSql(kernel.registry, { only: "routine" })} IS NOT NULL AS due`)
+      ).rows[0]?.due,
+    ).toBe(true);
     const missing = await queueAsk(ctx.db, field, "Synthetic failed field");
     const late = await queueAsk(ctx.db, field, "Synthetic late field");
     const expired = await queueAsk(ctx.db, field, "Synthetic expired field");
@@ -4124,7 +4140,13 @@ describe("evidence-facts kernel", () => {
           : claim(hash),
       );
     try {
-      await withExplicitDrain(() => kernel.run(ctx.db, RUN));
+      await withExplicitDrain(async () => {
+        await kernel.run(ctx.db, RUN);
+        expect(
+          (await drainWorkState(ctx.db, kernel.registry)).runnable,
+        ).toBeGreaterThan(0);
+        await kernel.run(ctx.db, RUN);
+      });
     } finally {
       restore.mockRestore();
     }
@@ -4148,6 +4170,13 @@ describe("evidence-facts kernel", () => {
       true,
     );
     expect(byId.get(endedAsk)?.attempts).toBe(0);
+    expect(
+      states.filter(
+        (row) =>
+          row.inputHash.startsWith("synthetic-terminal-") &&
+          settledWithoutAnswer(row.lastError),
+      ),
+    ).toHaveLength(64);
     expect(settledWithoutAnswer(byId.get(missing)?.lastError ?? null)).toBe(
       true,
     );

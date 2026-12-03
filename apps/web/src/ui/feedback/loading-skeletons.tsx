@@ -87,14 +87,27 @@ export function ListLoadingSkeleton({
 }
 
 /** Detail transition shaped like the destination's ruled specification plate. */
-export function DetailSpecPlateLoading({ label }: { label: string }) {
+export function DetailSpecPlateLoading({
+  label,
+  showHeading = true,
+}: {
+  label: string;
+  showHeading?: boolean;
+}) {
   return (
     <FlowContentStatus label={label}>
-      <div className="border border-border bg-card px-4 py-3">
-        <p className="text-xs text-muted-foreground">{label}</p>
-        <Skeleton className="mt-2 h-8 w-64 max-w-full" />
-      </div>
-      <div className="grid border-x border-border sm:grid-cols-2">
+      {showHeading && (
+        <div className="border border-border bg-card px-4 py-3">
+          <p className="text-xs text-muted-foreground">{label}</p>
+          <Skeleton className="mt-2 h-8 w-64 max-w-full" />
+        </div>
+      )}
+      <div
+        className={cn(
+          "grid border-border sm:grid-cols-2",
+          showHeading && "border-x",
+        )}
+      >
         {Array.from({ length: 6 }, (_, index) => (
           <div
             key={index}

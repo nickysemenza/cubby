@@ -241,6 +241,8 @@ export async function publishGmailEvidence<T>(
     runId?: string;
     executionPolicy: EmailExecutionPolicy;
     expected: typeof emailTable.$inferSelect | null;
+    /** The caller fences a Member-session lease and the current import holder in its publish callback. */
+    sessionClassification?: true;
     /** Extraction-preview publication is auxiliary evidence, not message handling. */
     recordHandlingReceipt?: boolean;
     observationId?: string | null;
@@ -369,6 +371,7 @@ export async function publishGmailEvidence<T>(
       current?.classificationVersion ===
         HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION ||
       (!restoresExactOriginal &&
+        !input.sessionClassification &&
         (await deferClassificationRefresh(
           txDb,
           input.executionPolicy,

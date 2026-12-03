@@ -1,20 +1,27 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { type ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
-import { eq, isNull } from "drizzle-orm";
+import { eq, isNull, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
-import { getDb, withTransaction } from "~/server/db/helpers/core";
+import {
+  getDb,
+  withTransaction,
+  withTransactionDatabase,
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { expense, purchase, run } from "~/server/db/schema";
 import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
+import { normalizeOrderKey } from "~/server/domains/purchase-import/policy/order-identity";
 import { acceptedOrders } from "~/server/domains/purchase-import/repo/accepted-order-read";
+import { normalizedOrderIdSql } from "~/server/domains/purchase-import/repo/order-identity-sql";
 import {
   findOrCreatePurchase,
   mergePurchases,
   renameChargeOrderId,
 } from "~/server/domains/purchase/repo/purchase";
+import { decide, recordSubject } from "~/server/kernel/api";
 
 import {
   mailSource,
@@ -86,6 +93,19 @@ describe("one order from two source documents", () => {
       .where(isNull(purchase.deletedAt));
 
   it("stores the canonical order id and converges a label-variant id on it", async () => {
+    const variants = [
+      { printed: "Order #", key: "" },
+      { printed: "  Trip ID:\u00a0#", key: "" },
+      { printed: "\u2003Trip ID: 00Straße-a\uFEFF", key: "00STRASSE-A" },
+      { printed: "\t##\u202f00é-2\n", key: "00É-2" },
+    ];
+    for (const { printed, key } of variants) {
+      const { rows } = await getDb(ctx.db).execute<{ normalized: string }>(
+        sql`SELECT ${normalizedOrderIdSql(sql`${printed}::text`)} AS normalized`,
+      );
+      expect(rows[0]?.normalized).toBe(key);
+      expect(normalizeOrderKey(printed)).toBe(key);
+    }
     const { vendor } = await memberImportWorld(ctx.db, ctx.actor);
     const first = await memberImport(ctx.db, ctx.actor, {
       key: "labelled",
@@ -375,16 +395,32 @@ describe("one order from two source documents", () => {
       whitespace: ["WS-2", "WS-2 "],
     } as const;
     const owners: Record<string, string[]> = {};
-    for (const [variant, orderIds] of Object.entries(stored))
-      for (const orderId of orderIds)
-        (owners[variant] ??= []).push(
-          (
-            await createPurchaseEventRecord(ctx.db, "purchase", {
-              vendorId: vendor.id,
-              orderId,
-            })
-          ).shortcode,
+    for (const [variant, [firstId, secondId]] of Object.entries(stored)) {
+      const first = await createPurchaseEventRecord(ctx.db, "purchase", {
+        vendorId: vendor.id,
+        orderId: firstId,
+      });
+      const second = await createPurchaseEventRecord(ctx.db, "purchase", {
+        vendorId: vendor.id,
+      });
+      await withTransactionDatabase(ctx.db, async (tx) => {
+        await decide(tx, ctx.actor, [
+          {
+            channel: "identity",
+            kind: "distinct",
+            subject: recordSubject("purchase", first.id),
+            field: recordSubject("purchase", second.id),
+          },
+        ]);
+        await updatePurchaseEventWhere(
+          tx,
+          "purchase",
+          { orderId: secondId },
+          eq(purchase.id, second.id),
         );
+      });
+      owners[variant] = [first.shortcode, second.shortcode];
+    }
     const order = (key: string, orderId: string, target?: string) => ({
       stableOrderId: key,
       vendorId: vendor.shortcode,
@@ -407,7 +443,7 @@ describe("one order from two source documents", () => {
           key,
           orders: [order(key, orderId)],
         }),
-      ).rejects.toThrow(/Several Purchases of this Vendor carry this order id/);
+      ).rejects.toThrow(/Several Purchases of this Vendor carry this order ID/);
     // A reviewed target settles the ambiguity while the other owner has no lines.
     const reviewed = await memberImport(ctx.db, ctx.actor, {
       key: "reviewed-variant",

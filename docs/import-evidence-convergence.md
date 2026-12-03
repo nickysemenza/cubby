@@ -1872,8 +1872,16 @@ operation ID recovers an interrupted write. The original capture and its first
 Run remain identifiable after a member reviews a Product binding or a later Run
 accepts a new source head.
 
-When an order lacks a printed identifier, include the source kind and stable
-source key in its identity. Request line handles establish correspondence within
+An identified order uses the surviving Vendor and the proven printed order ID.
+Strip field labels and boundary whitespace, compare case insensitively, and
+retain leading zeros, hyphens, and suffixes. The source account still determines
+who can see and act on the original. An order without a printed ID keeps its
+immutable source occurrence. A reused ID outside the 60-day order window or
+multiple live owners requires a duplicate decision. Accepted distinct Purchases
+keep their own records and evidence. Vendor merge presents each shared order
+for a Same or Separate decision before applying any booking fold.
+
+Request line handles establish correspondence within
 one preparation. Accepted lines use canonical content and occurrence, so two
 identical lines on one receipt both survive. A review records explicit line
 correspondences. A member's later rename or cost override stays attached to

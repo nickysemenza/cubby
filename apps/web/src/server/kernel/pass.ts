@@ -51,6 +51,19 @@ const restartCursor = (pass: Pass, fresh: SQL, previous: SQL) =>
         || jsonb_build_object(${pass.resultCursorField}::text, ${previous}->${pass.resultCursorField}::text)`
     : fresh;
 
+function touchPassDrainWork(pass: Pass, key: string, cursor: unknown) {
+  const separate = pass.separateFromDrain;
+  if (separate === true) return;
+  if (
+    cursor &&
+    typeof cursor === "object" &&
+    (separate?.cursorFlags.some((flag) => flag in cursor) ||
+      pass.untrackedDrainCursorFlags?.some((flag) => flag in cursor))
+  )
+    return;
+  touchDrainWork("pass", pass.name, key);
+}
+
 /**
  * Start (or restart a finished) pass instance; a pending one keeps its cursor.
  * `revive` is a scheduled start: a pending instance that spent its attempts
@@ -149,19 +162,8 @@ export async function startPass(
         AND (NOT ${coalesceActive} OR "claimToken" IS NULL
         OR "claimDeadline" <= now()) AS claimable`);
   const row = started.rows[0];
-  const cursor = options.cursor;
-  const separate = pass.separateFromDrain;
-  if (
-    row?.live &&
-    separate !== true &&
-    !(
-      separate &&
-      cursor &&
-      typeof cursor === "object" &&
-      separate.cursorFlags.some((flag) => flag in cursor)
-    )
-  )
-    touchDrainWork("pass", pass.name, options.key ?? "default");
+  if (row?.live)
+    touchPassDrainWork(pass, options.key ?? "default", options.cursor);
   // A pending Pass that spent its attempts keeps them until a member retries
   // it or a scheduled start revives it, so no runner can claim it and no wake
   // is owed. One revival per scheduled start bounds a Pass that always fails.
@@ -363,9 +365,9 @@ export async function runOnePass(
       span.setAttribute("kernel.pass.claimed", claimed !== null);
       if (!claimed) return false;
       span.setAttribute("kernel.pass.name", claimed.name);
-      touchDrainWork("pass", claimed.name, claimed.key);
-      onPage?.(claimed.name);
       const pass = registry.passes.get(claimed.name)!;
+      touchPassDrainWork(pass, claimed.key, claimed.cursor);
+      onPage?.(claimed.name);
       const target = {
         table: "Pass" as const,
         name: claimed.name,

@@ -22,6 +22,7 @@ import { ImageChainPopover } from "~/entity/fields/explanation/image-chain";
 import { useEntityMetadata } from "~/entity/metadata";
 import { hubForRoute, hubTabForPath } from "~/entity/navigation/hubs";
 import { getEntityNavGroup } from "~/entity/navigation/nav-items";
+import { RecordTitle } from "~/entity/page/record-title";
 import { formatCount } from "~/lib/number-format";
 import { PageHeader } from "~/ui/layout/page-header";
 import {
@@ -383,9 +384,7 @@ export function RecordTitleBar({
         ) : null}
         <div className="min-w-0 flex-1 basis-64 space-y-1">
           <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
-            <h1 className="min-w-0 text-xl font-semibold break-words text-foreground-strong">
-              {title}
-            </h1>
+            <RecordTitle>{title}</RecordTitle>
             {heroNo || status ? (
               <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs">
                 {heroNo ? (

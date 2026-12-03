@@ -802,6 +802,8 @@ export type Pass = {
   readonly routinePriority?: true;
   /** Run this page in its own queue slice, outside the explicit drain. */
   readonly separateFromDrain?: true | { cursorFlags: readonly string[] };
+  /** The drain can claim these pages but leaves future pages to their own wake. */
+  readonly untrackedDrainCursorFlags?: readonly string[];
   /** Release work waiting on a failed page in its settlement transaction. */
   afterFailure?(tx: Database, cursor: Json | null): Promise<void>;
   readonly key?: (input: Json) => string;
