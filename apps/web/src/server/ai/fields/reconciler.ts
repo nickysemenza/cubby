@@ -1043,6 +1043,20 @@ export function fieldsReconciler(
       analysisAsk("run"),
     ],
     load: (reads, keys) => load(reads, keys, ask === fieldAsk),
+    async publishGaps(tx, scope, gaps) {
+      if (gaps.some((gap) => gap.cohort === "brand_collision")) {
+        const { publishBrandResearchCollision } =
+          await import("~/server/generic/data-quality/repo/exceptions");
+        for (const gap of gaps)
+          if (gap.cohort === "brand_collision" && gap.relatedSubjects?.[0])
+            await publishBrandResearchCollision(
+              tx,
+              scope.key,
+              gap.relatedSubjects[0],
+            );
+      }
+      return gaps.filter((gap) => gap.cohort !== "brand_collision");
+    },
     // oxlint-disable-next-line complexity -- the value, current authority and evidence share a single field decision.
     reconcile(input, c) {
       const plan = fieldsPlans().get(input.entity)!;
@@ -1172,9 +1186,10 @@ export function fieldsReconciler(
         if (verdict.kind === "write" && target) {
           const collision = fieldIdentityConflict(input, field, verdict.value);
           if (collision) {
-            c.gap.unsupported(
-              `Assigning this brand would duplicate another Product (${collision.shortcode}). Review the Products before assigning it.`,
-            );
+            c.gap.agent("Proposed brand matches another Product.", {
+              cohort: "brand_collision",
+              relatedSubjects: [recordSubject("product", collision.id)],
+            });
             continue;
           }
           const supportedFill =

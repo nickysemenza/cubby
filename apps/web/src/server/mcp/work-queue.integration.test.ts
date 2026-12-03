@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 
 import { buildActorContext, systemActor } from "@cubby/schemas/context";
 import { dataExceptionReasonLabel } from "@cubby/schemas/data-quality";
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { backgroundWork } from "@cubby/schemas/kernel/background-work";
 import { FIELDS_SCOPE, recordScopeKey } from "@cubby/schemas/kernel/capability";
 import { needsYouPage, recordGapsPage } from "@cubby/schemas/kernel/work";
@@ -49,7 +50,10 @@ import {
   sourceOrderObservation,
 } from "~/server/db/schema";
 import { withWorkCauseBudget } from "~/server/db/work-read-budget";
-import { deleteProducts } from "~/server/domains/product/repo/crud";
+import {
+  deleteProducts,
+  updateProduct,
+} from "~/server/domains/product/repo/crud";
 import { mergeProducts } from "~/server/domains/product/repo/merge";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { insertOperation } from "~/server/domains/run/repo/run-operation";
@@ -95,10 +99,15 @@ describe("machinery.needsYou MCP read", () => {
       );
       return new Date(clock!.time).toISOString();
     };
+    const category = await insertFieldsFixture(ctx.db, "productCategory", {
+      name: "Synthetic parts",
+    });
     const first = await createProductIdentityFixture(
       ctx.db,
       makeProductInput({
         name: "Synthetic replacement part",
+        model: "Synthetic-model",
+        categoryId: category.shortcode,
       }),
       ctx.actor,
     );
@@ -119,19 +128,45 @@ describe("machinery.needsYou MCP read", () => {
       field: "brandId",
     } as const;
     const { basis } = await readResearchBasis(ctx.db, target);
+    const runId = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "agent_work",
+      trigger: "scheduled",
+      status: "running",
+      execution: false,
+    });
+    const [session] = await getDb(ctx.db)
+      .select({ code: run.shortcode })
+      .from(run)
+      .where(eq(run.id, runId));
+    await insertOperation(getDb(ctx.db), {
+      runId,
+      operationId: `member-session:${first.id}`,
+      kind: "member_session_assignment",
+      inputFingerprint: "synthetic",
+      result: {
+        record: first.id,
+        entityId: first.entityId,
+        entityKind: "product",
+      },
+    });
     const fileAnswer = () =>
-      recordFieldResearch(
-        ctx.db,
-        ctx.actor,
-        {
-          ...target,
-          basis,
-          value: brand.shortcode,
-          confidence: 0.99,
-          model: "synthetic-research",
-          sources: [{ note: "Synthetic packaging names the maker." }],
-        },
+      withPiPublicationCheck(
         async () => {},
+        () =>
+          recordFieldResearch(
+            ctx.db,
+            { ...ctx.actor, runId, agentId: "pi:synthetic" },
+            {
+              ...target,
+              run: parseShortcodeFor("run", session!.code),
+              basis,
+              value: brand.shortcode,
+              confidence: 0.99,
+              model: "synthetic-research",
+              sources: [{ note: "Synthetic packaging names the maker." }],
+            },
+            async () => {},
+          ),
       );
     expect(await fileAnswer()).toMatchObject({ status: "recorded" });
     const reconcile = () =>
@@ -141,7 +176,13 @@ describe("machinery.needsYou MCP read", () => {
           key: recordScopeKey("product", first.entityId),
         },
       ]);
-    expect((await reconcile())[0]?.error).toBeUndefined();
+    const [reconciled] = await reconcile();
+    expect(reconciled?.error).toBeUndefined();
+    expect(
+      reconciled?.gaps.some(
+        (gap) => gap.cohort === "brand_collision" || gap.kind === "unsupported",
+      ),
+    ).toBe(false);
     expect((await readResearchBasis(ctx.db, target)).value).toBeNull();
     const page = () =>
       needsYou(ctx.db, { memberPartyId: party.id, entities: ["product"] });
@@ -154,7 +195,7 @@ describe("machinery.needsYou MCP read", () => {
       {
         channel: "identity",
         kind: "same",
-        value: { researchMerge: { records: [other.id, first.id] } },
+        value: { researchMerge: { records: [first.id, other.id] } },
       },
       { channel: "identity", kind: "distinct" },
     ]);
@@ -181,10 +222,22 @@ describe("machinery.needsYou MCP read", () => {
       },
     });
     expect(response.ok).toBe(true);
-    expect(await fileAnswer()).toMatchObject({ status: "already_answered" });
     expect((await reconcile())[0]?.error).toBeUndefined();
+    expect((await reconcile())[0]?.error).toBeUndefined();
+    expect(await fileAnswer()).toMatchObject({ status: "already_answered" });
     expect(
       (await page()).items.some((item) => item.holdKind === "duplicate"),
+    ).toBe(false);
+    const { readRecordWorkQueue } =
+      await import("~/server/domains/work/service/work-queue-read");
+    expect(
+      (
+        await readRecordWorkQueue(ctx.db, {
+          id: first.id,
+          memberPartyId: party.id,
+          memberOnly: true,
+        })
+      ).items.some((item) => item.family === "research"),
     ).toBe(false);
     const report = async (record: string, candidate: string) =>
       reportResearchDuplicate(ctx.db, ctx.actor, {
@@ -279,7 +332,7 @@ describe("machinery.needsYou MCP read", () => {
     const actor = { ...ctx.actor, runId, agentId: "pi:synthetic" };
     await withPiPublicationCheck(
       async (ids) => {
-        expect(ids).toEqual([record.entityId]);
+        expect(ids.every((id) => id === record.entityId)).toBe(true);
       },
       async () => {
         await setDataException(
@@ -302,11 +355,21 @@ describe("machinery.needsYou MCP read", () => {
           order: "oldest",
           limit: 10,
         } as const;
-        const work = await readRecordGaps(ctx.db, null, {
-          ...researchGaps,
-          workClass: "evidence_wait",
-          cause: "kernel-gap/quality/evidence/evidence_wait",
-        });
+        const waits = () =>
+          readRecordGaps(ctx.db, null, {
+            ...researchGaps,
+            workClass: "evidence_wait",
+            cause: "kernel-gap/quality/evidence/evidence_wait",
+          });
+        await updateProduct(
+          ctx.db,
+          record.entityId,
+          {
+            notes: "The same research Run adds its notes after parking.",
+          },
+          actor,
+        );
+        const work = await waits();
         expect(work.items).toMatchObject([
           { shortcode: record.id, reason: expect.stringContaining(wait) },
         ]);
@@ -337,6 +400,20 @@ describe("machinery.needsYou MCP read", () => {
             }),
           ]),
         );
+        await updateProduct(
+          ctx.db,
+          record.entityId,
+          {
+            notes: "A member adds independent source evidence.",
+          },
+          ctx.actor,
+        );
+        expect((await waits()).items).toEqual([]);
+        expect(
+          (
+            await readBackgroundWork(ctx.db, ctx.actor, { summary: true })
+          ).groups.some((group) => group.label === "Research evidence"),
+        ).toBe(false);
         const [clock] = await getDb(ctx.db).execute<{ time: string }>(
           sql`SELECT clock_timestamp()::text AS time`,
           "objects",

@@ -174,9 +174,27 @@ export const gapPublicationRead = ({
   const publication = alias(qualitySnapshot, `work_${entity}_quality`);
   const own = new Set<DataCheck>(dataChecksByEntity[entity].options);
   const table = storedEntryFor(entity).table;
+  const computed = scope.record
+    ? []
+    : workQueueGapChecks(gapView(entity)).flatMap((check) => {
+        const expression = liveQualityGap(entity, check, table);
+        return expression ? [{ check, expression }] : [];
+      });
+  const computedChecks = new Set(computed.map(({ check }) => check));
+  const live = computed.length
+    ? sql`LATERAL (SELECT ${sql.join(
+        computed.map(
+          ({ check, expression }) =>
+            sql`${expression} AS ${sql.identifier(check)}`,
+        ),
+        sql`, `,
+      )} OFFSET 0) live_checks`
+    : undefined;
   const ownGap = (check: DataCheck) =>
-    liveQualityGap(entity, check, table) ??
-    sql`coalesce(${publication.checks}->>${check} = ${entityQualityCheckState.enum.gap}, false)`;
+    computedChecks.has(check)
+      ? sql`live_checks.${sql.identifier(check)}`
+      : (liveQualityGap(entity, check, table) ??
+        sql`coalesce(${publication.checks}->>${check} = ${entityQualityCheckState.enum.gap}, false)`);
   const admittedChecks = (oneOrManyValues(dataGap) ?? []).map((check) =>
     dataCheck.parse(check),
   );
@@ -184,6 +202,7 @@ export const gapPublicationRead = ({
   return {
     filters: otherFilters,
     publication,
+    live,
     match: eq(publication.entityId, table.id),
     columns,
     /** Whether the row fails one check, for per-row executor routing. */
@@ -240,6 +259,7 @@ export const selectWorkGapCandidates = (
     missingColumns,
     missingInputs,
     publication,
+    live,
   } = readGap;
   const incomplete = sql<boolean>`gap_input.input_incomplete`;
   return {
@@ -251,6 +271,7 @@ export const selectWorkGapCandidates = (
     })
       .from(table)
       .leftJoin(publication, match)
+      .innerJoin(live ?? sql`(SELECT 1) AS live_checks`, sql`true`)
       .where(and(where, admission)),
     queryWithMissingInputs: selectWorkCandidates(
       db,
@@ -267,6 +288,7 @@ export const selectWorkGapCandidates = (
     )
       .from(table)
       .leftJoin(publication, match)
+      .innerJoin(live ?? sql`(SELECT 1) AS live_checks`, sql`true`)
       .innerJoin(
         sql`LATERAL (
           SELECT input_incomplete

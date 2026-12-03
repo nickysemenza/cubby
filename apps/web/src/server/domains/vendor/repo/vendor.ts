@@ -848,7 +848,7 @@ export const updateVendor = defineMutationWriter({
         {
           entity: "vendor",
           table: vendor,
-          fields: entityFieldModels.vendor.audit,
+          fields: [...entityFieldModels.vendor.audit, "notes"],
         },
         [id],
         { ...data, defaultSpendingCategoryId, name: data.name?.trim() },

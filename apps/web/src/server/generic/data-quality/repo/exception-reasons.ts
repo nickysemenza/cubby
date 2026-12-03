@@ -15,10 +15,14 @@ export const researchWaitReasons = [
 export const isResearchWaitReason = (reason: string) =>
   researchWaitReasons.some((candidate) => candidate === reason);
 
+export const researchDistinctReason = "research_duplicate_distinct";
+
 export const researchDuplicateReason = "research_duplicate_pending";
 
 export const isResearchOutcome = (reason: string) =>
-  isResearchWaitReason(reason) || reason === researchDuplicateReason;
+  isResearchWaitReason(reason) ||
+  reason === researchDuplicateReason ||
+  reason === researchDistinctReason;
 
 const protectedResearchChecks = new Set<DataCheck>([
   "purchase_itemization",

@@ -283,7 +283,7 @@ describe("fields scope", () => {
       entity: "product",
       id: second.id,
     });
-    expect(JSON.stringify(report)).toContain("another Product");
+    expect(JSON.stringify(report)).toContain("Review a possible duplicate");
     const pending = await getDb(ctx.db)
       .select()
       .from(scopeDirty)

@@ -177,7 +177,7 @@ describe("Member session assignments", () => {
         readWork,
       ),
     ).rejects.toThrow(/receipt/);
-    expect(readWork).not.toHaveBeenCalled();
+    expect(readWork).toHaveBeenCalledExactlyOnceWith(ctx.db, id, false);
     await insertOperation(getDb(ctx.db), {
       runId: session.id,
       operationId: "synthetic-outcome",
@@ -212,14 +212,24 @@ describe("Member session assignments", () => {
       },
       ctx.actor,
     );
+    await expect(
+      completeMemberSessionAssignment(
+        ctx.db,
+        ctx.actor,
+        replacement.run,
+        id,
+        async () => true,
+      ),
+    ).rejects.toThrow(/remaining Agent work/);
     expect(
       await completeMemberSessionAssignment(
         ctx.db,
         ctx.actor,
         replacement.run,
         id,
-        async () => {
-          throw new Error("Unrelated Work coverage was unavailable");
+        async (_db, _record, researchReceipt) => {
+          expect(researchReceipt).toBe(true);
+          return false;
         },
       ),
     ).toEqual({ completed: true, runCompleted: true });

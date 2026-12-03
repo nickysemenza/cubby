@@ -1,5 +1,7 @@
 import {
   dataCheckExemptible,
+  dataCheckMessage,
+  dataExceptionReasonLabel,
   type DataCheck,
   type DataQualityStatus,
   dataCheckEntity,
@@ -13,6 +15,7 @@ import {
   type ScoredEntity,
 } from "@cubby/schemas/data-quality";
 import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
+import { RESEARCH_EVIDENCE_ACTOR } from "@cubby/schemas/work-queue-policy";
 import { type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -23,6 +26,7 @@ import { dataExceptionRecord } from "~/server/db/retained-tables";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
   researchDuplicateReason,
+  researchDistinctReason,
   researchWaitReasons,
 } from "~/server/generic/data-quality/repo/exception-reasons";
 import type { ScoredTable } from "~/server/generic/data-quality/repo/registry";
@@ -62,8 +66,35 @@ export const activeExceptionSql = (
     : null;
 
 /** The same evidence fence serves catalog admission and published quality. */
-export const currentQualityException =
-  () => sql<boolean>`CASE WHEN ${dataExceptionRecord.reason} = ${researchDuplicateReason}
+export const currentQualityException = () => {
+  const entityId = outer(dataExceptionRecord.entityId);
+  const updatedAt = outer(dataExceptionRecord.updatedAt);
+  const parkRun = sql`(SELECT park."runId" FROM "AuditLog" park
+      WHERE park."entityId" = ${entityId} AND park."createdAt" = ${updatedAt}
+        AND park.changes ? 'dataExceptions' ORDER BY park.id LIMIT 1)`;
+  const outsideRun = (row: string) => sql`NOT EXISTS (SELECT FROM "AuditLog" own
+      WHERE own."entityId" = ${sql.identifier(row)}.id
+        AND own."createdAt" = ${sql.identifier(row)}."createdAt" AND own."runId" = ${parkRun})`;
+  const recordEvidence = (
+    row: string,
+    fields: readonly string[],
+  ) => sql`NOT EXISTS (SELECT FROM "AuditLog" own
+      WHERE own."entityId" = ${entityId} AND own."createdAt" = ${sql.identifier(row)}."createdAt"
+        AND own."runId" = ${parkRun} AND own.changes ?| ${textArrayParam(fields)})`;
+  return sql<boolean>`CASE WHEN ${dataExceptionRecord.reason} = ${researchDistinctReason} THEN EXISTS (
+      SELECT FROM "Decision" answer JOIN "Product" peer ON
+        'product:' || peer.id::text = CASE WHEN answer.subject = 'product:' || ${entityId}::text
+          THEN answer.slot ELSE answer.subject END
+      WHERE answer.id = CASE WHEN pg_input_is_valid(split_part(${dataExceptionRecord.note}, 'Decision ', 2), ${"uuid"})
+        THEN split_part(${dataExceptionRecord.note}, 'Decision ', 2)::uuid END
+        AND answer.kind = ${"distinct"} AND answer.channel = ${"identity"} AND ${notDeleted("peer")}
+        AND NOT EXISTS (SELECT FROM "Decision" newer WHERE newer.channel = answer.channel
+          AND newer.subject = answer.subject AND newer.slot = answer.slot
+          AND (newer.at, newer.id) > (answer.at, answer.id))
+        AND NOT EXISTS (SELECT FROM "AuditLog" change
+          WHERE change."entityId" IN (${entityId}, peer.id) AND change."createdAt" > answer.at
+            AND change.provenance IS NULL AND (${parkRun} IS NULL OR change."runId" IS DISTINCT FROM ${parkRun}) AND change.changes ?| ${textArrayParam(["name", "notes", "brandId", "model", "externalIds", "images"])})
+    ) WHEN ${dataExceptionRecord.reason} = ${researchDuplicateReason}
         THEN EXISTS (SELECT FROM "ScopeState" held
           WHERE held."scopeKind" = ${RESEARCH_DUPLICATE_SCOPE} AND held."mergedIntoKey" IS NULL
             AND (held.gaps @> jsonb_build_array(jsonb_build_object('actions', jsonb_build_array(
@@ -78,33 +109,47 @@ export const currentQualityException =
               AND change."entityId" = ${outer(dataExceptionRecord.entityId)}
               AND change."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
               AND change.provenance IS NULL
-              AND change.changes ?| ${textArrayParam(["name", "description", "model", "brandId", "vendorId", "orderId", "notes", "website", "externalIds", "aliases"])})
+              AND (${parkRun} IS NULL OR change."runId" IS DISTINCT FROM ${parkRun})
+              AND (change.changes ?| ${textArrayParam(["name", "description", "notes", "aliases"])}
+                OR change.changes ?| CASE ${dataExceptionRecord.check}
+                  WHEN ${"product_brand"} THEN ${textArrayParam(["brandId", "model", "externalIds"])}
+                  WHEN ${"product_external_id"} THEN ${textArrayParam(["brandId", "model", "externalIds"])}
+                  WHEN ${"product_category"} THEN ${textArrayParam(["categoryId", "model", "externalIds"])}
+                  WHEN ${"product_image"} THEN ${textArrayParam(["brandId", "model", "externalIds", "imageOrder"])}
+                  WHEN ${"vendor_website"} THEN ${textArrayParam(["website"])}
+                  WHEN ${"vendor_logo"} THEN ${textArrayParam(["website", "logoImageId"])}
+                  ELSE ${textArrayParam(["model", "brandId", "vendorId", "orderId", "website", "externalIds"])}
+                END))
           OR EXISTS (SELECT FROM "EntityAttachment" evidence
             WHERE evidence."entityId" = ${outer(dataExceptionRecord.entityId)}
               AND evidence."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
-              AND ${notDeleted("evidence")})
+              AND ${notDeleted("evidence")} AND ${recordEvidence("evidence", ["images", "imageOrder", "logoImageId"])})
           OR EXISTS (SELECT FROM "EntityExternalId" evidence
             WHERE evidence."entityId" = ${outer(dataExceptionRecord.entityId)}
               AND evidence."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
-              AND ${notDeleted("evidence")})
+              AND ${notDeleted("evidence")} AND ${recordEvidence("evidence", ["externalIds"])})
           OR EXISTS (SELECT FROM "Expense" line
             WHERE line."productId" = ${outer(dataExceptionRecord.entityId)}
               AND line."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
-              AND ${notDeleted("line")})
+              AND ${notDeleted("line")} AND ${outsideRun("line")})
           OR EXISTS (SELECT FROM "Purchase" source
             WHERE source."vendorId" = ${outer(dataExceptionRecord.entityId)}
               AND ${notDeleted("source")}
-              AND (source."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
+              AND ((source."createdAt" > ${outer(dataExceptionRecord.updatedAt)} AND ${outsideRun("source")})
                 OR EXISTS (SELECT FROM "AuditLog" change
                   WHERE change."entityKind" = ${"purchase"} AND change."entityId" = source.id
                     AND change."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
-                    AND change.provenance IS NULL AND change.changes ? 'vendorId')))
+                    AND change.provenance IS NULL AND (${parkRun} IS NULL OR change."runId" IS DISTINCT FROM ${parkRun}) AND change.changes ? 'vendorId')))
           OR EXISTS (SELECT FROM "EntityLink" source
             WHERE ${outer(dataExceptionRecord.entityId)} IN (source."fromEntityId", source."toEntityId")
               AND source.kind = ${"purchaseProduct"}
               AND source."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
-              AND ${notDeleted("source")})
+              AND ${notDeleted("source")}
+              AND NOT EXISTS (SELECT FROM "AuditLog" own
+                WHERE own."entityId" = source."fromEntityId" AND own."createdAt" = source."createdAt"
+                  AND own."runId" = ${parkRun} AND own.changes ? 'linkedProductIds'))
         ) ELSE true END`;
+};
 
 /** Catalog Research is decided from the current record and evidence. */
 export function liveQualityGap(
@@ -118,6 +163,35 @@ export function liveQualityGap(
     sql`${predicate} = ${state("gap")} AND NOT ${liveWaiver(entity, check, t)}`,
   );
 }
+
+/** Catalog evidence waits are projected from the same live check and waiver. */
+export function catalogResearchWaits() {
+  const checks = (["product", "vendor"] as const).map((entity) => {
+    const entry = storedEntryFor(entity);
+    const t = entry.table;
+    const predicates = Object.entries(entry.liveChecks?.(t) ?? {}).map(
+      ([check, expression]) =>
+        sql`WHEN ${check} THEN (${expression}) = ${state("gap")}`,
+    );
+    return sql`SELECT ${entity}::text || ':' || ${t.id}::text AS "scopeKey",
+      ${dataExceptionRecord.updatedAt} AS at,
+      concat(labels.reasons->>${dataExceptionRecord.reason}, '. Reopens on new evidence for this record. ', labels.checks->>${dataExceptionRecord.check}) AS reason
+      FROM ${dataExceptionRecord}
+      JOIN ${t} ON ${t.id} = ${dataExceptionRecord.entityId}
+      CROSS JOIN (SELECT ${JSON.stringify(dataExceptionReasonLabel)}::jsonb AS reasons,
+        ${JSON.stringify(dataCheckMessage)}::jsonb AS checks) labels
+      WHERE ${dataExceptionRecord.entityKind} = ${entity} AND ${notDeleted(t)}
+        AND ${dataExceptionRecord.reason} = ANY(${textArrayParam(researchWaitReasons)})
+        AND CASE ${dataExceptionRecord.check} ${sql.join(predicates, sql` `)} ELSE false END
+        AND ${currentQualityException()}`;
+  });
+  // Keep the table's name for the correlated evidence predicate.
+  return sql.join(checks, sql` UNION ALL `);
+}
+
+export const storedCatalogResearchWait = (kind: SQL, key: SQL, gap: SQL) =>
+  sql`(${kind} = 'quality' AND split_part(${key}, ':', 1) IN (${"product"}, ${"vendor"})
+    AND ${gap}->>'actor' = ${RESEARCH_EVIDENCE_ACTOR})`;
 
 function liveWaiver(entity: ScoredEntity, check: DataCheck, t: ScoredTable) {
   if (!dataCheckExemptible[check]) return sql`false`;

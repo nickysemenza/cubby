@@ -1,3 +1,4 @@
+import type { ActorContext } from "@cubby/schemas/context";
 import type {
   ImageId,
   ImageShortcode,
@@ -923,6 +924,7 @@ const attachFileToEntityWithPorts = async <TDatabase>(
   ports: ImageStoragePorts<TDatabase>,
   db: TDatabase,
   input: McpAttachFileInput,
+  actor?: ActorContext,
 ): Promise<AttachFileResponse> => {
   // Fail a bad target id before we touch R2, so we never orphan an object.
   const entityId = await ports.shortcode.resolveLive(
@@ -995,6 +997,7 @@ const attachFileToEntityWithPorts = async <TDatabase>(
       },
       entity,
       input.documentKind,
+      actor,
     );
   } catch (error) {
     try {
@@ -1132,8 +1135,11 @@ export function createImageStorageService<TDatabase>(
         );
       return source.stagedImageId;
     },
-    attachFileToEntity: (database: TDatabase, input: McpAttachFileInput) =>
-      attachFileToEntityWithPorts(ports, database, input),
+    attachFileToEntity: (
+      database: TDatabase,
+      input: McpAttachFileInput,
+      actor?: ActorContext,
+    ) => attachFileToEntityWithPorts(ports, database, input, actor),
     cullPendingImageStorage: (database: TDatabase, olderThanHours: number) =>
       cullPendingImageStorageWithPorts(ports, database, olderThanHours),
     createFileUpload: (database: TDatabase, input: CreateFileUploadInput) =>
@@ -1169,9 +1175,10 @@ const productionImageStorage = createImageStorageService(
 export const attachFileToEntity = (
   db: Database,
   input: McpAttachFileInput,
+  actor?: ActorContext,
 ): Promise<AttachFileResponse> => {
   assertImageIoOutsideTransaction(db);
-  return productionImageStorage.attachFileToEntity(db, input);
+  return productionImageStorage.attachFileToEntity(db, input, actor);
 };
 export const validateStagedImageUpload =
   productionImageStorage.validateStagedImageUpload;

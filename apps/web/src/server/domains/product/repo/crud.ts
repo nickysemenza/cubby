@@ -2097,7 +2097,7 @@ export async function updateProduct<TOutput>(
       const scalarChanges = computeChanges(
         { ...beforeProduct, externalIds: beforeExternalIds },
         { ...updated, externalIds: currentExternalIdRows },
-        [...entityFieldModels.product.audit],
+        [...entityFieldModels.product.audit, "notes", "externalIds"],
       );
       const changes = galleryRequested
         ? {

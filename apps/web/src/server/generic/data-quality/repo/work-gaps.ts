@@ -7,7 +7,6 @@ import {
 import type { KernelGap } from "@cubby/schemas/kernel/stage";
 import { workQueueGapViews } from "@cubby/schemas/work-queue";
 import {
-  MEMBER_RESEARCH_WAIT,
   RESEARCH_EVIDENCE_ACTOR,
   workQueueGapChecks,
 } from "@cubby/schemas/work-queue-policy";
@@ -25,7 +24,9 @@ export const qualityWorkGaps = (
   waits: readonly { check: DataCheck; reason: DataExceptionReason }[] = [],
 ): KernelGap[] => {
   const view = workQueueGapViews.find((view) => view.entity === kind)!;
-  const research: KernelGap[] = waits
+  const research: KernelGap[] = (
+    kind === "product" || kind === "vendor" ? [] : waits
+  )
     .filter(({ reason }) => isResearchWaitReason(reason))
     .map(({ check, reason }) => ({
       kind: "evidence",
@@ -37,7 +38,7 @@ export const qualityWorkGaps = (
       inputHash: null,
       actions: [],
     }));
-  if (kind !== "email" && kind !== "product") return research;
+  if (kind !== "email") return research;
   return [
     ...research,
     ...workQueueGapChecks(view).flatMap((check): KernelGap[] =>
@@ -46,18 +47,13 @@ export const qualityWorkGaps = (
             {
               kind: "evidence",
               input:
-                kind === "product"
-                  ? MEMBER_RESEARCH_WAIT
-                  : check === "email_original_missing"
-                    ? "Waiting for the mailbox to supply the retained Email original."
-                    : check === "email_relevance_undecided"
-                      ? "Waiting for an original Email classification with retained proof."
-                      : dataCheckMessage[check],
+                check === "email_original_missing"
+                  ? "Waiting for the mailbox to supply the retained Email original."
+                  : check === "email_relevance_undecided"
+                    ? "Waiting for an original Email classification with retained proof."
+                    : dataCheckMessage[check],
               cohort: check,
-              actor:
-                kind === "product"
-                  ? "source:member research session"
-                  : "source:mail import",
+              actor: "source:mail import",
               workClass: "evidence_wait",
               since: null,
               until: null,

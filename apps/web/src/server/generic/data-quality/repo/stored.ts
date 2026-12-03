@@ -20,6 +20,7 @@ import { dataExceptionRecord } from "~/server/db/retained-tables";
 import {
   isResearchOutcome,
   researchDuplicateReason,
+  researchDistinctReason,
   researchWaitReasons,
 } from "~/server/generic/data-quality/repo/exception-reasons";
 import { liveQualityRow } from "~/server/generic/data-quality/repo/registry";
@@ -77,6 +78,7 @@ async function loadExceptions(
           ? inArray(dataExceptionRecord.reason, [
               ...researchWaitReasons,
               researchDuplicateReason,
+              researchDistinctReason,
             ])
           : undefined,
       ),

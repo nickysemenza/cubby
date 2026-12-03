@@ -15,6 +15,7 @@ import {
   type RunWork,
 } from "@cubby/schemas/kernel/work";
 import { emailStatus } from "@cubby/schemas/mailbox-research";
+import { RESEARCH_EVIDENCE_ACTOR } from "@cubby/schemas/work-queue-policy";
 import { getTableColumns, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { z } from "zod";
@@ -32,6 +33,10 @@ import {
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { financialClaimGroupVisible } from "~/server/domains/financial-transaction/repo/work-facts";
 import { cohortDecisionExists } from "~/server/domains/run/repo/agent-capabilities";
+import {
+  catalogResearchWaits,
+  storedCatalogResearchWait,
+} from "~/server/generic/data-quality/repo/sql";
 import { askRejectedSql } from "~/server/kernel/ask-rejection";
 import { isoText } from "~/server/kernel/sql-time";
 
@@ -144,6 +149,20 @@ const machineryConsumers = (registry: KernelRegistry) =>
     })),
   );
 /** The scope gap relation shared by Needs you and the Work queue. */
+function includeCatalogWaits(
+  options: NonNullable<Parameters<typeof scopeGapRecordsSql>[1]>,
+) {
+  return (
+    (!options.workClass || options.workClass === "evidence_wait") &&
+    (!options.selectedCause?.workClass ||
+      options.selectedCause.workClass === "evidence_wait") &&
+    (!options.selectedCause?.gapKind ||
+      options.selectedCause.gapKind === "evidence") &&
+    (!options.selectedCause?.reconciler ||
+      options.selectedCause.reconciler === "quality")
+  );
+}
+
 export function scopeGapRecordsSql(
   registry: KernelRegistry,
   options: {
@@ -234,6 +253,7 @@ export function scopeGapRecordsSql(
       CROSS JOIN LATERAL jsonb_array_elements(s.gaps) stored(gap)
       CROSS JOIN LATERAL (${classifiedGapSql(sql`stored.gap`, sql`s."scopeKind"`, sql`s."scopeKey"`, sql`p.difference`)}) detail
       WHERE s."scopeKind" NOT IN (${askRetryScope}, 'importReview') AND ${openScopeWorkWhere(sql`s.gaps`, sql`s."mergedIntoKey"`)}
+        AND NOT ${storedCatalogResearchWait(sql`s."scopeKind"`, sql`s."scopeKey"`, sql`stored.gap`)}
         AND ${livePublishedPair(sql`s."scopeKind"`, sql`s."scopeKey"`)}
         ${options.memberPartyId === undefined ? sql`` : sql`AND ${financialClaimGroupVisible(sql`detail.gap`, sql`${options.memberPartyId}::uuid`)}`}
         ${options.selectedCause?.reconciler ? sql`AND s."scopeKind" = ${options.selectedCause.reconciler}` : sql``}
@@ -266,6 +286,17 @@ export function scopeGapRecordsSql(
               AND jsonb_array_length(coalesce(detail.gap->'actions', '[]'::jsonb)) > 0`
             : sql``
         }
+      ${
+        includeCatalogWaits(options)
+          ? sql`
+        UNION ALL
+        SELECT 'quality', "scopeKey", ${STAGE.waiting},
+          jsonb_build_object('kind', ${"evidence"}::text, 'workClass', ${"evidence_wait"}::text, 'input', reason,
+            'actor', ${RESEARCH_EVIDENCE_ACTOR}::text, 'actions', '[]'::jsonb),
+          ${isoText(sql`live.at`)}, ARRAY[]::text[]
+        FROM (${catalogResearchWaits()}) live`
+          : sql``
+      }
       ${
         !options.executableAgentOnly &&
         (!options.workClass || options.workClass === "agent_work") &&

@@ -393,7 +393,11 @@ export async function completeMemberSessionAssignment(
   code: string,
   record: string,
   work:
-    | ((source: Database, id: string) => Promise<boolean>)
+    | ((
+        source: Database,
+        id: string,
+        researchReceipt: boolean,
+      ) => Promise<boolean>)
     | { generation: string | null; expiredAt?: Date; checkedAt: Date },
 ) {
   const incomplete = () =>
@@ -442,10 +446,8 @@ export async function completeMemberSessionAssignment(
   };
   if (typeof work === "function") {
     const assignment = await requireAssignment(db);
-    if (
-      (!actor.runId && !assignment.hasReceipt) ||
-      (!assignment.researchOutcome && (await work(db, record)))
-    )
+    const remaining = await work(db, record, assignment.researchOutcome);
+    if ((!actor.runId && !assignment.hasReceipt) || remaining)
       throw incomplete();
   }
   return householdWrite(db, async (tx) => {
@@ -511,7 +513,7 @@ export async function completeMemberSessionAssignment(
     const research = workQueueGapViews.find(
       (view) => view.family === "research" && view.entity === target.entityKind,
     );
-    if (research && !assignment.researchOutcome) {
+    if (research) {
       const { prepareQualityPublications, publishQualitySnapshots } =
         await import("~/server/generic/data-quality/repo/stored");
       const ids = [target.entityId];
