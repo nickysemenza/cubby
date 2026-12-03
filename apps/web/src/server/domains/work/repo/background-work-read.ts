@@ -12,6 +12,7 @@ import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import { gapWorkClass } from "@cubby/schemas/kernel/stage";
 import { MAIL_DISCOVERY_ADMISSION_WAIT } from "@cubby/schemas/mailbox-research";
 import { RUN_ASK_OUTCOME_WAIT } from "@cubby/schemas/run-fields";
+import { RESEARCH_EVIDENCE_ACTOR } from "@cubby/schemas/work-queue-policy";
 import { getTableColumns, getTableName, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -48,7 +49,6 @@ import { evidenceVisibleTo } from "~/server/kernel/define";
 import { productionKernel } from "~/server/kernel/kernel";
 import { passEligibleAt, passFreeAt } from "~/server/kernel/pass-timing";
 import { isoText } from "~/server/kernel/sql-time";
-import { RESEARCH_EVIDENCE_ACTOR } from "~/server/kernel/work-publication";
 import { jsonCursor } from "~/server/lib/json-cursor";
 
 const researchEvidence = {

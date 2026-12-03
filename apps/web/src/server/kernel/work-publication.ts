@@ -5,7 +5,6 @@ import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import type { ScopeRef } from "~/server/kernel/define";
-export const RESEARCH_EVIDENCE_ACTOR = "source:record evidence";
 export const RESEARCH_DUPLICATE_SCOPE = "researchDuplicate";
 
 export const researchDuplicateScope = (subject: string, other: string) => ({

@@ -8,6 +8,7 @@ import type { KernelGap } from "@cubby/schemas/kernel/stage";
 import { workQueueGapViews } from "@cubby/schemas/work-queue";
 import {
   MEMBER_RESEARCH_WAIT,
+  RESEARCH_EVIDENCE_ACTOR,
   workQueueGapChecks,
 } from "@cubby/schemas/work-queue-policy";
 import { sql } from "drizzle-orm";
@@ -15,7 +16,6 @@ import { sql } from "drizzle-orm";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import type { RepositoryQueryClient } from "~/server/db/repository-access.boundary";
 import { isResearchWaitReason } from "~/server/generic/data-quality/repo/exception-reasons";
-import { RESEARCH_EVIDENCE_ACTOR } from "~/server/kernel/work-publication";
 
 type WorkQualityKind = (typeof workQueueGapViews)[number]["entity"];
 
