@@ -37,10 +37,7 @@ import { groupBy, sumBy } from "es-toolkit";
 import { householdLocalDate } from "~/lib/household-date";
 import { formatCurrency } from "~/lib/number-format";
 import type { Database } from "~/server/db";
-import {
-  actualExpense,
-  expenseCostDollarsSql,
-} from "~/server/db/computed/expense-aggregate-sql";
+import { actualExpense } from "~/server/db/computed/expense-aggregate-sql";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
@@ -55,6 +52,8 @@ import { effectiveExpenseProjectSql } from "~/server/domains/expense/repo/expens
 import {
   buildConfidentOwnershipIntervals,
   classifyProductMovement,
+  effectiveProductMovementDate,
+  toProductMovementMarkers,
   type ProductOwnershipInterval,
 } from "~/server/domains/product/repo/product-movement";
 import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
@@ -62,6 +61,7 @@ import type { EntityTimelineImplementation } from "~/server/generic/entity-timel
 import { resolveLiveShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 import { productScaffold } from "./crud";
+import { loadProductMovementExpenseDetails } from "./quantity-ledger";
 
 const movementProduct = rawProductDetail.pick({
   id: true,
@@ -342,36 +342,12 @@ export async function getProductMovementTimeline(
   const productIds = [...idByCode.values()];
   if (productIds.length === 0) return empty();
 
-  const rows = await getDb(db)
-    .select({
-      expenseCode: expense.shortcode,
-      expenseName: expense.name,
-      expenseDate: expense.date,
-      cost: expenseCostDollarsSql(),
-      quantity: expense.productQuantity,
-      future: expense.future,
-      productId: expense.productId,
-      purchaseId: purchase.id,
-      purchaseCode: purchase.shortcode,
-      purchaseDate: purchase.date,
-      purchaseDisplayLabel: purchase.displayLabel,
-      orderId: purchase.orderId,
-      vendorCode: vendor.shortcode,
-      vendorName: vendor.name,
-      projectCode: project.shortcode,
-      projectName: project.name,
-    })
-    .from(expense)
-    .leftJoin(
-      purchase,
-      and(eq(purchase.id, expense.purchaseId), notDeleted(purchase)),
-    )
-    .leftJoin(vendor, and(eq(vendor.id, purchase.vendorId), notDeleted(vendor)))
-    .leftJoin(
-      project,
-      and(eq(project.id, effectiveExpenseProjectSql()), notDeleted(project)),
-    )
-    .where(and(notDeleted(expense), inArray(expense.productId, productIds)));
+  const rows = await loadProductMovementExpenseDetails(
+    getDb(db),
+    productIds,
+    effectiveExpenseProjectSql(),
+    { includePlanned: true },
+  );
 
   const actualRows = rows.filter(
     (row) => !row.future && row.productId !== null,
@@ -429,12 +405,35 @@ export async function getProductMovementTimeline(
       ),
   );
 
+  const toMovementPurchase = (row: {
+    purchaseCode: string;
+    purchaseDisplayLabel: string | null;
+    orderId: string | null;
+    purchaseDate: string | null;
+    vendorCode: string | null;
+    vendorName: string | null;
+  }): ProductMovementPurchase => ({
+    id: parseShortcodeFor("purchase", row.purchaseCode),
+    displayLabel: row.purchaseDisplayLabel,
+    orderId: row.orderId,
+    date: row.purchaseDate,
+    vendor:
+      row.vendorCode && row.vendorName
+        ? {
+            id: parseShortcodeFor("vendor", row.vendorCode),
+            name: row.vendorName,
+          }
+        : null,
+  });
+
   const expenseMovementRows = actualRows.flatMap((row) => {
     const productId = row.productId ? codeById.get(row.productId) : undefined;
     if (!productId) return [];
     const classification = classifyProductMovement(row.cost, row.quantity);
-    const date =
-      row.expenseDate === null ? null : (row.purchaseDate ?? row.expenseDate);
+    const date = effectiveProductMovementDate(
+      row.expenseDate,
+      row.purchaseDate,
+    );
     if (input.from && (date === null || date < input.from)) return [];
     if (input.to && (date === null || date > input.to)) return [];
     const movement: ProductMovementLine = {
@@ -466,19 +465,7 @@ export async function getProductMovementTimeline(
         date,
         purchase:
           row.purchaseId && row.purchaseCode
-            ? {
-                id: parseShortcodeFor("purchase", row.purchaseCode),
-                displayLabel: row.purchaseDisplayLabel,
-                orderId: row.orderId,
-                date: row.purchaseDate,
-                vendor:
-                  row.vendorCode && row.vendorName
-                    ? {
-                        id: parseShortcodeFor("vendor", row.vendorCode),
-                        name: row.vendorName,
-                      }
-                    : null,
-              }
+            ? toMovementPurchase({ ...row, purchaseCode: row.purchaseCode })
             : null,
         movement,
       },
@@ -515,19 +502,7 @@ export async function getProductMovementTimeline(
       {
         key: `purchase:${row.purchaseCode}`,
         date: row.purchaseDate,
-        purchase: {
-          id: parseShortcodeFor("purchase", row.purchaseCode),
-          displayLabel: row.purchaseDisplayLabel,
-          orderId: row.orderId,
-          date: row.purchaseDate,
-          vendor:
-            row.vendorCode && row.vendorName
-              ? {
-                  id: parseShortcodeFor("vendor", row.vendorCode),
-                  name: row.vendorName,
-                }
-              : null,
-        },
+        purchase: toMovementPurchase(row),
         movement,
       },
     ];
@@ -589,12 +564,7 @@ export async function getProductMovementTimeline(
     if (!productCodesWithMovements.has(item.id)) return [];
     const privateId = idByCode.get(item.id);
     if (!privateId) return [];
-    const markers = (markersByProduct[privateId] ?? []).map((row) => ({
-      date:
-        row.expenseDate === null ? null : (row.purchaseDate ?? row.expenseDate),
-      signedQuantity: classifyProductMovement(row.cost, row.quantity)
-        .signedQuantity,
-    }));
+    const markers = toProductMovementMarkers(markersByProduct[privateId] ?? []);
     const ownership = buildConfidentOwnershipIntervals(markers, today);
     return [
       {

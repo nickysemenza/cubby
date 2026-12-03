@@ -27,17 +27,13 @@ import {
   isProjectResourceFeature,
   projectResourceFeatureLabels,
 } from "@cubby/schemas/product-category-relations";
-import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { sumBy, uniq } from "es-toolkit";
 
 import { wasm } from "~/lib/wasm";
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
-import {
-  productBrandNameSql,
-  productBrandCodeSql,
-} from "~/server/db/computed/product-brand-sql";
 import { DECLARED_EDGE_MERGE_POLICIES } from "~/server/db/generated/declared-edges.gen";
 import { DECLARED_EDGE_MERGE_HOOKS } from "~/server/db/generated/declared-edges.gen";
 import {
@@ -629,6 +625,14 @@ interface ProductMergePlan {
   carriedFields: CarriedColumn[];
 }
 
+const partitionByKeeper = <Row extends { productId: ProductId }>(
+  rows: readonly Row[],
+  keepId: ProductId,
+) => ({
+  keeperRows: rows.filter((row) => row.productId === keepId),
+  loserRows: rows.filter((row) => row.productId !== keepId),
+});
+
 const planAssociation = <Row extends ProductAssociationRow>(args: {
   rows: Row[];
   keepId: ProductId;
@@ -636,11 +640,37 @@ const planAssociation = <Row extends ProductAssociationRow>(args: {
 }): PlannedAssociation<Row> => ({
   rows: args.rows,
   collision: planSlotCollisions({
-    keeperRows: args.rows.filter((row) => row.productId === args.keepId),
-    loserRows: args.rows.filter((row) => row.productId !== args.keepId),
+    ...partitionByKeeper(args.rows, args.keepId),
     slotKey: args.slotKey,
   }),
 });
+
+const loadLoserAssociations = async <TTable extends PgTable>(
+  db: DrizzleClient | DrizzleTransaction,
+  table: TTable,
+  idColumn: Parameters<typeof inArray>[0],
+  productColumn: Parameters<typeof inArray>[0],
+  liveLoserIds: readonly ProductId[],
+  liveOnly = true,
+): Promise<ProductAssociationRow[]> => {
+  if (liveLoserIds.length === 0) return [];
+  const rows = await db
+    .select({
+      id: sql<string>`${idColumn}`,
+      productId: sql<ProductId | null>`${productColumn}`,
+    })
+    .from(table)
+    .where(
+      liveOnly
+        ? and(inArray(productColumn, [...liveLoserIds]), notDeleted(table))
+        : inArray(productColumn, [...liveLoserIds]),
+    );
+  return rows.flatMap((row) =>
+    row.productId
+      ? [{ id: row.id, productId: parseEntityId("product", row.productId) }]
+      : [],
+  );
+};
 
 /**
  * Load and decide every Product-merge consequence without writing.
@@ -670,18 +700,6 @@ async function buildProductMergePlan(
   // already executing one.
   const productRows = (
     await db.query.product.findMany({
-      extras: {
-        brandName: (table: PgTable) =>
-          relationalSql(
-            table,
-            productBrandNameSql(product.brandId).as("brandName"),
-          ),
-        brandCode: (table: PgTable) =>
-          relationalSql(
-            table,
-            productBrandCodeSql(product.brandId).as("brandCode"),
-          ),
-      },
       where: {
         RAW: (table: PgTable) =>
           relationalSql(
@@ -882,100 +900,64 @@ async function buildProductMergePlan(
       purchaseId: parseEntityId("purchase", row.ownerId),
     }),
   );
-  const expenses = (
-    await db
-      .select({ id: expense.id, productId: expense.productId })
-      .from(expense)
-      .where(and(inArray(expense.productId, liveLoserIds), notDeleted(expense)))
-  ).map((row): ProductAssociationRow => ({
-    ...row,
-    productId: parseEntityId("product", row.productId),
-  }));
-  const originalOrderLines = await db
-    .select({
-      id: importSourceProduct.id,
-      productId: importSourceProduct.productId,
-    })
-    .from(importSourceProduct)
-    .where(inArray(importSourceProduct.productId, liveLoserIds))
-    .then((rows) =>
-      rows.flatMap((row) =>
-        row.productId ? [{ ...row, productId: row.productId }] : [],
-      ),
-    );
-  const tasks = (
-    await db
-      .select({ id: task.id, productId: task.subjectProductId })
-      .from(task)
-      .where(
-        and(inArray(task.subjectProductId, liveLoserIds), notDeleted(task)),
-      )
-  ).map((row): ProductAssociationRow => ({
-    ...row,
-    productId: parseEntityId("product", row.productId),
-  }));
-  const locations = (
-    await db
-      .select({ id: location.id, productId: location.productId })
-      .from(location)
-      .where(
-        and(inArray(location.productId, liveLoserIds), notDeleted(location)),
-      )
-  ).map((row): ProductAssociationRow => ({
-    ...row,
-    productId: parseEntityId("product", row.productId),
-  }));
-  const cookbooks = (
-    await db
-      .select({ id: cookbook.id, productId: cookbook.productId })
-      .from(cookbook)
-      .where(
-        and(inArray(cookbook.productId, liveLoserIds), notDeleted(cookbook)),
-      )
-  ).map((row): ProductAssociationRow => ({
-    ...row,
-    productId: parseEntityId("product", row.productId),
-  }));
-  const mealFoodEntries = (
-    await db
-      .select({ id: mealFoodEntry.id, productId: mealFoodEntry.productId })
-      .from(mealFoodEntry)
-      .where(
-        and(
-          inArray(mealFoodEntry.productId, liveLoserIds),
-          notDeleted(mealFoodEntry),
-        ),
-      )
-  ).map((row): ProductAssociationRow => ({
-    ...row,
-    productId: parseEntityId("product", row.productId),
-  }));
-  const conversionCoverage = (
-    await db
-      .select({
-        id: productConversionCoverage.productId,
-        productId: productConversionCoverage.productId,
-      })
-      .from(productConversionCoverage)
-      .where(inArray(productConversionCoverage.productId, liveLoserIds))
-  ).map((row): ProductAssociationRow => ({
-    ...row,
-    productId: parseEntityId("product", row.productId),
-  }));
-  const sourcePlantings = (
-    await db
-      .select({ id: planting.id, productId: planting.sourceProductId })
-      .from(planting)
-      .where(
-        and(
-          inArray(planting.sourceProductId, liveLoserIds),
-          notDeleted(planting),
-        ),
-      )
-  ).map((row): ProductAssociationRow => ({
-    ...row,
-    productId: parseEntityId("product", row.productId),
-  }));
+  const expenses = await loadLoserAssociations(
+    db,
+    expense,
+    expense.id,
+    expense.productId,
+    liveLoserIds,
+  );
+  const originalOrderLines = await loadLoserAssociations(
+    db,
+    importSourceProduct,
+    importSourceProduct.id,
+    importSourceProduct.productId,
+    liveLoserIds,
+    false,
+  );
+  const tasks = await loadLoserAssociations(
+    db,
+    task,
+    task.id,
+    task.subjectProductId,
+    liveLoserIds,
+  );
+  const locations = await loadLoserAssociations(
+    db,
+    location,
+    location.id,
+    location.productId,
+    liveLoserIds,
+  );
+  const cookbooks = await loadLoserAssociations(
+    db,
+    cookbook,
+    cookbook.id,
+    cookbook.productId,
+    liveLoserIds,
+  );
+  const mealFoodEntries = await loadLoserAssociations(
+    db,
+    mealFoodEntry,
+    mealFoodEntry.id,
+    mealFoodEntry.productId,
+    liveLoserIds,
+  );
+  const conversionCoverage = await loadLoserAssociations(
+    db,
+    productConversionCoverage,
+    productConversionCoverage.productId,
+    productConversionCoverage.productId,
+    liveLoserIds,
+    false,
+  );
+  const sourcePlantings = await loadLoserAssociations(
+    db,
+    planting,
+    planting.id,
+    planting.sourceProductId,
+    liveLoserIds,
+  );
   const aliases = uniq([
     ...keeper.aliases,
     ...losers.map((row) => row.name),
@@ -1009,37 +991,20 @@ async function buildProductMergePlan(
     losers,
     inventory: {
       rows: inventoryRows,
-      ...planInventoryFold({
-        keeperRows: inventoryRows.filter(
-          (row) => row.productId === input.keepId,
-        ),
-        loserRows: inventoryRows.filter(
-          (row) => row.productId !== input.keepId,
-        ),
-      }),
+      ...planInventoryFold(partitionByKeeper(inventoryRows, input.keepId)),
     },
     components: planProductComponentMerge({
       keepId: input.keepId,
       loserIds: liveLoserIds,
       rows: componentRows,
     }),
-    unitMappings: planUnitMappingFold({
-      keeperRows: unitMappingRows.filter(
-        (row) => row.productId === input.keepId,
-      ),
-      loserRows: unitMappingRows.filter(
-        (row) => row.productId !== input.keepId,
-      ),
-    }),
+    unitMappings: planUnitMappingFold(
+      partitionByKeeper(unitMappingRows, input.keepId),
+    ),
     externalIds: {
       rows: externalIdRows,
       collision: planSlotCollisions({
-        keeperRows: externalIdRows.filter(
-          (row) => row.productId === input.keepId,
-        ),
-        loserRows: externalIdRows.filter(
-          (row) => row.productId !== input.keepId,
-        ),
+        ...partitionByKeeper(externalIdRows, input.keepId),
         slotKey: externalIdSlot,
       }),
     },
@@ -1133,19 +1098,39 @@ const admitMergedProductCategory = async (
   };
 };
 
+/** Evaluate all six merge blockers once so preview and atomic execution enforce the same rules. */
+const evaluateMergeBlockers = (
+  plan: ProductMergePlan,
+  admission: ProductMergeCategoryAdmission,
+) => {
+  const isbns = distinctIsbns(plan.externalIds.rows);
+  return {
+    distinctIsbns: isbns.length > 1 ? isbns : [],
+    inventoryMismatches: plan.inventory.mismatches,
+    componentCycle: plan.components.cycle,
+    componentConflicts: plan.components.kit.conflicts,
+    projectResourceIneligible:
+      admission.hasProjectUses && !isProjectResourceFeature(admission.feature),
+    gardenSourceFoodCategory:
+      admission.keeperIsGardenSource &&
+      !isPlantingSourceFeature(admission.feature),
+  };
+};
+
 const validateProductMergePlan = async (
   tx: DrizzleTransaction,
   plan: ProductMergePlan,
 ): Promise<ProductMergeCategoryAdmission> => {
-  const isbns = distinctIsbns(plan.externalIds.rows);
-  if (isbns.length > 1) {
+  const admission = await admitMergedProductCategory(tx, plan);
+  const blockers = evaluateMergeBlockers(plan, admission);
+  if (blockers.distinctIsbns.length > 0) {
     throw createAppError(
       "PRODUCT_MERGE_DISTINCT_ISBNS",
-      `Cannot merge Products with different ISBN editions (${isbns.join(", ")}). Correct or remove an ISBN first.`,
+      `Cannot merge Products with different ISBN editions (${blockers.distinctIsbns.join(", ")}). Correct or remove an ISBN first.`,
     );
   }
-  if (plan.inventory.mismatches.length > 0) {
-    const detail = plan.inventory.mismatches
+  if (blockers.inventoryMismatches.length > 0) {
+    const detail = blockers.inventoryMismatches
       .map(({ row, into }) => `${row.amount.unit} vs ${into.amount.unit}`)
       .join(", ");
     throw createAppError(
@@ -1153,18 +1138,17 @@ const validateProductMergePlan = async (
       `Cannot merge products stocked in the same location under different units (${detail}). Convert one entry first.`,
     );
   }
-
   // Both component refusals are computed before anything is written so
   // preview and mutation reject the same plan at the same boundary.
-  if (plan.components.cycle) {
+  if (blockers.componentCycle) {
     throw createAppError(
       "PRODUCT_MERGE_COMPONENT_CYCLE",
-      `Cannot merge: the result would contain itself (${await describeProductPath(tx, plan.components.cycle)}). Detach the kit link first.`,
+      `Cannot merge: the result would contain itself (${await describeProductPath(tx, blockers.componentCycle)}). Detach the kit link first.`,
     );
   }
-  if (plan.components.kit.conflicts.length > 0) {
+  if (blockers.componentConflicts.length > 0) {
     const detail = await Promise.all(
-      plan.components.kit.conflicts.map(async ({ into, rows }) => {
+      blockers.componentConflicts.map(async ({ into, rows }) => {
         const part = await describeProductPath(tx, [into.componentProductId]);
         const quantities = uniq([
           into.quantity,
@@ -1178,20 +1162,13 @@ const validateProductMergePlan = async (
       `Cannot merge kits that list the same component in different quantities: ${detail.join(", ")}. Correct one list first.`,
     );
   }
-  const admission = await admitMergedProductCategory(tx, plan);
-  if (
-    admission.hasProjectUses &&
-    !isProjectResourceFeature(admission.feature)
-  ) {
+  if (blockers.projectResourceIneligible) {
     throw createAppError(
       "PRODUCT_CATEGORY_INELIGIBLE",
       `A Product used as a project resource must be in a category that allows project resources (${projectResourceFeatureLabels}). Choose an eligible category or remove the project resource links before merging.`,
     );
   }
-  if (
-    admission.keeperIsGardenSource &&
-    !isPlantingSourceFeature(admission.feature)
-  ) {
+  if (blockers.gardenSourceFoodCategory) {
     throw createAppError(
       "CONSTRAINT_VIOLATION",
       "A planting source Product must be a garden product, not a food Product. Choose a garden Product or change the Product category before using it as a planting source.",
@@ -1548,6 +1525,8 @@ export const previewMergeProducts = async (
   return previewMergeProductsFromPlan(db, plan);
 };
 
+type ProductMergeEdgeKey = keyof typeof DECLARED_EDGE_MERGE_POLICIES.product;
+
 const previewMergeProductsFromPlan = async (
   db: Database,
   plan: ProductMergePlan,
@@ -1563,7 +1542,6 @@ const previewMergeProductsFromPlan = async (
   const inventoryPlan = plan.inventory;
   const unitMappingPlan = plan.unitMappings;
   const componentPlan = plan.components;
-  const isbns = distinctIsbns(plan.externalIds.rows);
   // Read-only admission uses a transaction so it resolves the same inherited
   // category feature and keeper planting edge as the atomic executor.
   const categoryAdmission =
@@ -1571,11 +1549,12 @@ const previewMergeProductsFromPlan = async (
     (await withTransaction(db, async (tx) =>
       admitMergedProductCategory(tx, plan),
     ));
+  const evaluated = evaluateMergeBlockers(plan, categoryAdmission);
   // Blockers are labelled, not just described: `ImpactRow` renders
   // total/label/code and never `description`, so naming the cycle or the
   // disagreeing quantities anywhere else would make them invisible in the UI.
-  const cycleLabel = componentPlan.cycle
-    ? `merge would make a product contain itself (${await describeProductPath(dbClient, componentPlan.cycle)})`
+  const cycleLabel = evaluated.componentCycle
+    ? `merge would make a product contain itself (${await describeProductPath(dbClient, evaluated.componentCycle)})`
     : null;
 
   const byProduct = (rows: Array<{ productId: ProductId }>) => {
@@ -1583,396 +1562,308 @@ const previewMergeProductsFromPlan = async (
     for (const row of rows) out[row.productId] = (out[row.productId] ?? 0) + 1;
     return out;
   };
+  const absorbedRows = <Row>(groups: ReadonlyArray<{ rows: Row[] }>) =>
+    groups.flatMap(({ rows }) => rows);
+  const declaredEdgeImpact = (
+    edgeKey: ProductMergeEdgeKey,
+    label: string,
+    rows: Array<{ productId: ProductId }>,
+  ) =>
+    impact({
+      disposition: DECLARED_EDGE_MERGE_POLICIES.product[edgeKey],
+      edgeKey,
+      label,
+      byTargetId: byProduct(rows),
+    });
+  const customImpact = (
+    effect: "block" | "move-dedupe" | "preserve" | "soft-delete",
+    code: string,
+    label: string,
+    description: string,
+    byTargetId: Record<string, number>,
+    edgeKey?: ProductMergeEdgeKey,
+  ) =>
+    impact({
+      disposition: { code, effect, description },
+      ...(edgeKey ? { edgeKey } : {}),
+      label,
+      byTargetId,
+    });
 
   const blockers = present([
-    impact({
-      disposition: {
-        code: "block-distinct-isbn-editions",
-        effect: "block",
-        description:
-          "Different ISBNs identify different physical editions or formats. Correct or remove an ISBN before merging these Products.",
-      },
-      edgeKey: "EntityExternalId.entityId",
-      label:
-        isbns.length > 1
-          ? `distinct ISBN editions (${isbns.join(", ")})`
-          : "distinct ISBN editions",
-      byTargetId:
-        isbns.length > 1
-          ? byProduct(
-              plan.externalIds.rows.filter(
-                (row) =>
-                  row.source === "gtin" &&
-                  wasm.isbn_from_gtin(row.externalId) != null,
-              ),
-            )
-          : {},
-    }),
-    impact({
-      disposition: {
-        code: "block-component-cycle",
-        effect: "block",
-        description:
-          "A product cannot be its own component, at any depth. Merging these would close a loop in the kit graph; detach the kit link first.",
-      },
-      edgeKey: "EntityLink[productComponent].from",
-      label: cycleLabel ?? "kit graph cycles",
-      byTargetId: cycleLabel
-        ? Object.fromEntries(losers.map((id) => [id, 1]))
+    customImpact(
+      "block",
+      "block-distinct-isbn-editions",
+      evaluated.distinctIsbns.length > 0
+        ? `distinct ISBN editions (${evaluated.distinctIsbns.join(", ")})`
+        : "distinct ISBN editions",
+      "Different ISBNs identify different physical editions or formats. Correct or remove an ISBN before merging these Products.",
+      evaluated.distinctIsbns.length > 0
+        ? byProduct(
+            plan.externalIds.rows.filter(
+              (row) =>
+                row.source === "gtin" &&
+                wasm.isbn_from_gtin(row.externalId) != null,
+            ),
+          )
         : {},
-    }),
-    impact({
-      disposition: {
-        code: "block-component-quantity-mismatch",
-        effect: "block",
-        description:
-          "Both kits list the same component but disagree on how many, and only one row can survive the (parentProductId, componentProductId) index. Correct one list first.",
-      },
-      edgeKey: "EntityLink[productComponent].from",
-      label: "components listed at conflicting quantities",
-      byTargetId: byProduct(
-        componentPlan.kit.conflicts.flatMap(({ rows }) =>
-          rows.map((row) => ({ productId: row.parentProductId })),
-        ),
+      "EntityExternalId.entityId",
+    ),
+    customImpact(
+      "block",
+      "block-component-cycle",
+      cycleLabel ?? "kit graph cycles",
+      "A product cannot be its own component, at any depth. Merging these would close a loop in the kit graph; detach the kit link first.",
+      cycleLabel ? Object.fromEntries(losers.map((id) => [id, 1])) : {},
+      "EntityLink[productComponent].from",
+    ),
+    customImpact(
+      "block",
+      "block-component-quantity-mismatch",
+      "components listed at conflicting quantities",
+      "Both kits list the same component but disagree on how many, and only one row can survive the (parentProductId, componentProductId) index. Correct one list first.",
+      byProduct(
+        absorbedRows(evaluated.componentConflicts).map((row) => ({
+          productId: row.parentProductId,
+        })),
       ),
-    }),
-    impact({
-      disposition: {
-        code: "block-inventory-unit-mismatch",
-        effect: "block",
-        description:
-          "Two entries in the same location carry different units, so their quantities can't be summed. Convert one first.",
-      },
-      edgeKey: "InventoryEntry.productId",
-      label: "stock entries that can't be merged",
-      byTargetId: byProduct(inventoryPlan.mismatches.map(({ row }) => row)),
-    }),
-    impact({
-      disposition: {
-        code: "block-project-resource-category-ineligible",
-        effect: "block",
-        description:
-          "Project resource usage requires a category that allows project resources (Tools, Tool accessories, Software). The merged survivor would no longer be eligible.",
-      },
-      edgeKey: "EntityLink[projectTool].to",
-      label: "project uses that require an eligible category",
-      byTargetId:
-        categoryAdmission.hasProjectUses &&
-        !isProjectResourceFeature(categoryAdmission.feature)
-          ? byProduct(plan.projectUses.rows)
-          : {},
-    }),
-    impact({
-      disposition: {
-        code: "block-garden-source-food-category",
-        effect: "block",
-        description:
-          "A planting source Product cannot be classified as Food. The keeper remains the source after merging. Choose a garden category or change the planting source before merging.",
-      },
-      edgeKey: "Planting.sourceProductId",
-      label: "planting source that cannot become Food",
-      byTargetId:
-        categoryAdmission.keeperIsGardenSource &&
-        !isPlantingSourceFeature(categoryAdmission.feature)
-          ? { [keepId]: 1 }
-          : {},
-    }),
+      "EntityLink[productComponent].from",
+    ),
+    customImpact(
+      "block",
+      "block-inventory-unit-mismatch",
+      "stock entries that can't be merged",
+      "Two entries in the same location carry different units, so their quantities can't be summed. Convert one first.",
+      byProduct(evaluated.inventoryMismatches.map(({ row }) => row)),
+      "InventoryEntry.productId",
+    ),
+    customImpact(
+      "block",
+      "block-project-resource-category-ineligible",
+      "project uses that require an eligible category",
+      "Project resource usage requires a category that allows project resources (Tools, Tool accessories, Software). The merged survivor would no longer be eligible.",
+      evaluated.projectResourceIneligible
+        ? byProduct(plan.projectUses.rows)
+        : {},
+      "EntityLink[projectTool].to",
+    ),
+    customImpact(
+      "block",
+      "block-garden-source-food-category",
+      "planting source that cannot become Food",
+      "A planting source Product cannot be classified as Food. The keeper remains the source after merging. Choose a garden category or change the planting source before merging.",
+      evaluated.gardenSourceFoodCategory ? { [keepId]: 1 } : {},
+      "Planting.sourceProductId",
+    ),
   ]);
 
   const changes = present([
-    impact({
-      disposition: {
-        code: "soft-delete-merged-product",
-        effect: "soft-delete",
-        description:
-          "Each merged-away Product becomes a permanent shortcode tombstone after its consequences are folded into the survivor.",
-      },
-      label: "products merged into the survivor",
-      byTargetId: Object.fromEntries(plan.loserIds.map((id) => [id, 1])),
-    }),
-    impact({
-      disposition: {
-        code: "carry-product-aliases",
-        effect: "preserve",
-        description:
-          "Merged names and aliases are added to the survivor so old descriptions remain searchable.",
-      },
-      label: "names or aliases added to the survivor",
-      byTargetId:
-        plan.aliasesAdded.length > 0
-          ? { [keepId]: plan.aliasesAdded.length }
-          : {},
-    }),
-    impact({
-      disposition: {
-        code: "carry-product-fields",
-        effect: "preserve",
-        description: `Survivor fields carried (notes combine both records): ${
-          plan.carriedFields
-            .map((field) => CARRIED_FIELD_LABELS[field])
-            .join(", ") || "none"
-        }.`,
-      },
-      label: "survivor fields preserved",
-      byTargetId:
-        plan.carriedFields.length > 0
-          ? { [keepId]: plan.carriedFields.length }
-          : {},
-    }),
-    impact({
-      disposition: {
-        code: "carry-product-tags",
-        effect: "preserve",
-        description:
-          "Tags present only on merged-away Products are added to the survivor.",
-      },
-      label: "tags added to the survivor",
-      byTargetId: {
+    customImpact(
+      "soft-delete",
+      "soft-delete-merged-product",
+      "products merged into the survivor",
+      "Each merged-away Product becomes a permanent shortcode tombstone after its consequences are folded into the survivor.",
+      Object.fromEntries(plan.loserIds.map((id) => [id, 1])),
+    ),
+    customImpact(
+      "preserve",
+      "carry-product-aliases",
+      "names or aliases added to the survivor",
+      "Merged names and aliases are added to the survivor so old descriptions remain searchable.",
+      plan.aliasesAdded.length > 0
+        ? { [keepId]: plan.aliasesAdded.length }
+        : {},
+    ),
+    customImpact(
+      "preserve",
+      "carry-product-fields",
+      "survivor fields preserved",
+      `Survivor fields carried (notes combine both records): ${
+        plan.carriedFields
+          .map((field) => CARRIED_FIELD_LABELS[field])
+          .join(", ") || "none"
+      }.`,
+      plan.carriedFields.length > 0
+        ? { [keepId]: plan.carriedFields.length }
+        : {},
+    ),
+    customImpact(
+      "preserve",
+      "carry-product-tags",
+      "tags added to the survivor",
+      "Tags present only on merged-away Products are added to the survivor.",
+      {
         [keepId]: plan.tags.filter((tag) => !plan.keeper.tags.includes(tag))
           .length,
       },
-    }),
-    impact({
-      disposition:
-        DECLARED_EDGE_MERGE_POLICIES.product["InventoryEntry.productId"],
-      edgeKey: "InventoryEntry.productId",
-      label: "stock entries moved",
-      byTargetId: byProduct(inventoryPlan.repoint),
-    }),
-    impact({
-      disposition: {
-        code: "sum-same-location-stock",
-        effect: "move-dedupe",
-        description:
-          "Stock in a location the survivor already stocks is summed into the survivor's entry and the absorbed entry is soft-deleted.",
-      },
-      edgeKey: "InventoryEntry.productId",
-      label: "stock entries summed into the survivor",
-      byTargetId: byProduct(inventoryPlan.absorb.flatMap(({ rows }) => rows)),
-    }),
-    impact({
-      disposition:
-        DECLARED_EDGE_MERGE_POLICIES.product["EntityExternalId.entityId"],
-      edgeKey: "EntityExternalId.entityId",
-      label: "external ids moved",
-      byTargetId: byProduct(plan.externalIds.collision.repoint),
-    }),
-    impact({
-      disposition: {
-        code: "demote-conflicting-external-id",
-        effect: "move-dedupe",
-        description:
-          "The survivor already fills this source and kind slot. The merged identifier is retained as a secondary while the survivor's identifier stays primary.",
-      },
-      edgeKey: "EntityExternalId.entityId",
-      label: "conflicting external ids kept as secondary",
-      byTargetId: byProduct(
-        plan.externalIds.collision.absorb.flatMap(({ rows }) => rows),
-      ),
-    }),
-    impact({
-      disposition: DECLARED_EDGE_MERGE_POLICIES.product["Expense.productId"],
-      edgeKey: "Expense.productId",
-      label: "ledger lines re-pointed",
-      byTargetId: byProduct(plan.expenses),
-    }),
-    impact({
-      disposition:
-        DECLARED_EDGE_MERGE_POLICIES.product["ImportSourceProduct.productId"],
-      edgeKey: "ImportSourceProduct.productId",
-      label: "original order lines re-pointed",
-      byTargetId: byProduct(plan.originalOrderLines),
-    }),
-    impact({
-      disposition:
-        DECLARED_EDGE_MERGE_POLICIES.product["ProductUnitMapping.productId"],
-      edgeKey: "ProductUnitMapping.productId",
-      label: "unit mappings re-pointed",
-      byTargetId: byProduct(unitMappingPlan.repoint),
-    }),
-    impact({
-      disposition: {
-        code: "drop-duplicate-conversion",
-        effect: "move-dedupe",
-        description:
-          "A conversion the survivor already states at the same ratio is dropped as a true duplicate.",
-      },
-      edgeKey: "ProductUnitMapping.productId",
-      label: "duplicate unit mappings dropped",
-      byTargetId: byProduct(
+    ),
+    declaredEdgeImpact(
+      "InventoryEntry.productId",
+      "stock entries moved",
+      inventoryPlan.repoint,
+    ),
+    customImpact(
+      "move-dedupe",
+      "sum-same-location-stock",
+      "stock entries summed into the survivor",
+      "Stock in a location the survivor already stocks is summed into the survivor's entry and the absorbed entry is soft-deleted.",
+      byProduct(absorbedRows(inventoryPlan.absorb)),
+      "InventoryEntry.productId",
+    ),
+    declaredEdgeImpact(
+      "EntityExternalId.entityId",
+      "external ids moved",
+      plan.externalIds.collision.repoint,
+    ),
+    customImpact(
+      "move-dedupe",
+      "demote-conflicting-external-id",
+      "conflicting external ids kept as secondary",
+      "The survivor already fills this source and kind slot. The merged identifier is retained as a secondary while the survivor's identifier stays primary.",
+      byProduct(absorbedRows(plan.externalIds.collision.absorb)),
+      "EntityExternalId.entityId",
+    ),
+    declaredEdgeImpact(
+      "Expense.productId",
+      "ledger lines re-pointed",
+      plan.expenses,
+    ),
+    declaredEdgeImpact(
+      "ImportSourceProduct.productId",
+      "original order lines re-pointed",
+      plan.originalOrderLines,
+    ),
+    declaredEdgeImpact(
+      "ProductUnitMapping.productId",
+      "unit mappings re-pointed",
+      unitMappingPlan.repoint,
+    ),
+    customImpact(
+      "move-dedupe",
+      "drop-duplicate-conversion",
+      "duplicate unit mappings dropped",
+      "A conversion the survivor already states at the same ratio is dropped as a true duplicate.",
+      byProduct(
         unitMappingPlan.absorbed
           .filter(({ redundant }) => redundant)
           .map(({ row }) => row),
       ),
-    }),
+      "ProductUnitMapping.productId",
+    ),
     // Its own row, and labelled rather than described: `ImpactRow` renders the
     // label and never `description`, so a contradiction folded into the line
     // above would be indistinguishable from a harmless duplicate — which is the
     // whole thing an operator needs to see before confirming.
-    impact({
-      disposition: {
-        code: "discard-conflicting-conversion",
-        effect: "move-dedupe",
-        description:
-          "The survivor already answers this unit pair with a DIFFERENT ratio. Its edge stands; the merged product's is dropped and named in the audit trail.",
-      },
-      edgeKey: "ProductUnitMapping.productId",
-      label: "conflicting unit mappings discarded (survivor's ratio wins)",
-      byTargetId: byProduct(
+    customImpact(
+      "move-dedupe",
+      "discard-conflicting-conversion",
+      "conflicting unit mappings discarded (survivor's ratio wins)",
+      "The survivor already answers this unit pair with a DIFFERENT ratio. Its edge stands; the merged product's is dropped and named in the audit trail.",
+      byProduct(
         unitMappingPlan.absorbed
           .filter(({ redundant }) => !redundant)
           .map(({ row }) => row),
       ),
-    }),
-    impact({
-      disposition:
-        DECLARED_EDGE_MERGE_POLICIES.product["EntityAttachment.entityId"],
-      edgeKey: "EntityAttachment.entityId",
-      label: "image associations moved",
-      byTargetId: byProduct(plan.images.collision.repoint),
-    }),
-    impact({
-      disposition: {
-        code: "drop-duplicate-image-association",
-        effect: "move-dedupe",
-        description:
-          "The survivor already has this image, so the duplicate association is soft-deleted and the survivor's existing image order wins.",
-      },
-      edgeKey: "EntityAttachment.entityId",
-      label: "duplicate image associations dropped",
-      byTargetId: byProduct(
-        plan.images.collision.absorb.flatMap(({ rows }) => rows),
-      ),
-    }),
-    impact({
-      disposition:
-        DECLARED_EDGE_MERGE_POLICIES.product["Task.subjectProductId"],
-      edgeKey: "Task.subjectProductId",
-      label: "tasks re-pointed",
-      byTargetId: byProduct(plan.tasks),
-    }),
-    impact({
-      disposition:
-        DECLARED_EDGE_MERGE_POLICIES.product["EntityLink[projectTool].to"],
-      edgeKey: "EntityLink[projectTool].to",
-      label: "project uses moved",
-      byTargetId: byProduct(plan.projectUses.collision.repoint),
-    }),
-    impact({
-      disposition: {
-        code: "drop-duplicate-project-use",
-        effect: "move-dedupe",
-        description:
-          "The project already lists the survivor, so the duplicate Product use is soft-deleted.",
-      },
-      edgeKey: "EntityLink[projectTool].to",
-      label: "duplicate project uses dropped",
-      byTargetId: byProduct(
-        plan.projectUses.collision.absorb.flatMap(({ rows }) => rows),
-      ),
-    }),
-    impact({
-      disposition:
-        DECLARED_EDGE_MERGE_POLICIES.product["EntityLink[purchaseProduct].to"],
-      edgeKey: "EntityLink[purchaseProduct].to",
-      label: "purchase links moved",
-      byTargetId: byProduct(plan.purchases.collision.repoint),
-    }),
-    impact({
-      disposition: {
-        code: "drop-duplicate-purchase-link",
-        effect: "move-dedupe",
-        description:
-          "The Purchase already links the survivor, so the duplicate Product link is soft-deleted.",
-      },
-      edgeKey: "EntityLink[purchaseProduct].to",
-      label: "duplicate purchase links dropped",
-      byTargetId: byProduct(
-        plan.purchases.collision.absorb.flatMap(({ rows }) => rows),
-      ),
-    }),
-    impact({
-      disposition:
-        DECLARED_EDGE_MERGE_POLICIES.product[
-          "EntityLink[productComponent].from"
-        ],
-      edgeKey: "EntityLink[productComponent].from",
-      label: "kit component rows moved",
-      byTargetId: byProduct(
-        componentPlan.kit.repoint.map((row) => ({
-          productId: row.parentProductId,
-        })),
-      ),
-    }),
-    impact({
-      disposition: {
-        code: "dedupe-identical-component",
-        effect: "move-dedupe",
-        description:
-          "The survivor already lists this component at the same quantity, so the duplicate row is soft-deleted rather than moved.",
-      },
-      edgeKey: "EntityLink[productComponent].from",
-      label: "duplicate component rows deduped",
-      byTargetId: byProduct(
+      "ProductUnitMapping.productId",
+    ),
+    declaredEdgeImpact(
+      "EntityAttachment.entityId",
+      "image associations moved",
+      plan.images.collision.repoint,
+    ),
+    customImpact(
+      "move-dedupe",
+      "drop-duplicate-image-association",
+      "duplicate image associations dropped",
+      "The survivor already has this image, so the duplicate association is soft-deleted and the survivor's existing image order wins.",
+      byProduct(absorbedRows(plan.images.collision.absorb)),
+      "EntityAttachment.entityId",
+    ),
+    declaredEdgeImpact("Task.subjectProductId", "tasks re-pointed", plan.tasks),
+    declaredEdgeImpact(
+      "EntityLink[projectTool].to",
+      "project uses moved",
+      plan.projectUses.collision.repoint,
+    ),
+    customImpact(
+      "move-dedupe",
+      "drop-duplicate-project-use",
+      "duplicate project uses dropped",
+      "The project already lists the survivor, so the duplicate Product use is soft-deleted.",
+      byProduct(absorbedRows(plan.projectUses.collision.absorb)),
+      "EntityLink[projectTool].to",
+    ),
+    declaredEdgeImpact(
+      "EntityLink[purchaseProduct].to",
+      "purchase links moved",
+      plan.purchases.collision.repoint,
+    ),
+    customImpact(
+      "move-dedupe",
+      "drop-duplicate-purchase-link",
+      "duplicate purchase links dropped",
+      "The Purchase already links the survivor, so the duplicate Product link is soft-deleted.",
+      byProduct(absorbedRows(plan.purchases.collision.absorb)),
+      "EntityLink[purchaseProduct].to",
+    ),
+    declaredEdgeImpact(
+      "EntityLink[productComponent].from",
+      "kit component rows moved",
+      componentPlan.kit.repoint.map((row) => ({
+        productId: row.parentProductId,
+      })),
+    ),
+    customImpact(
+      "move-dedupe",
+      "dedupe-identical-component",
+      "duplicate component rows deduped",
+      "The survivor already lists this component at the same quantity, so the duplicate row is soft-deleted rather than moved.",
+      byProduct(
         componentPlan.kit.dedupe.map((row) => ({
           productId: row.parentProductId,
         })),
       ),
-    }),
-    impact({
-      disposition:
-        DECLARED_EDGE_MERGE_POLICIES.product["EntityLink[productComponent].to"],
-      edgeKey: "EntityLink[productComponent].to",
-      label: "kit memberships moved",
-      byTargetId: byProduct(
-        componentPlan.part.repoint.map((row) => ({
+      "EntityLink[productComponent].from",
+    ),
+    declaredEdgeImpact(
+      "EntityLink[productComponent].to",
+      "kit memberships moved",
+      componentPlan.part.repoint.map((row) => ({
+        productId: row.componentProductId,
+      })),
+    ),
+    customImpact(
+      "move-dedupe",
+      "sum-same-kit-quantity",
+      "kit quantities summed into the survivor",
+      "One kit listed two of the merged products, so their quantities are summed into the survivor's row and the absorbed row is soft-deleted.",
+      byProduct(
+        absorbedRows(componentPlan.part.absorb).map((row) => ({
           productId: row.componentProductId,
         })),
       ),
-    }),
-    impact({
-      disposition: {
-        code: "sum-same-kit-quantity",
-        effect: "move-dedupe",
-        description:
-          "One kit listed two of the merged products, so their quantities are summed into the survivor's row and the absorbed row is soft-deleted.",
-      },
-      edgeKey: "EntityLink[productComponent].to",
-      label: "kit quantities summed into the survivor",
-      byTargetId: byProduct(
-        componentPlan.part.absorb.flatMap(({ rows }) =>
-          rows.map((row) => ({ productId: row.componentProductId })),
-        ),
-      ),
-    }),
-    impact({
-      disposition: DECLARED_EDGE_MERGE_POLICIES.product["Location.productId"],
-      edgeKey: "Location.productId",
-      label: "locations re-pointed",
-      byTargetId: byProduct(plan.locations),
-    }),
-    impact({
-      disposition: DECLARED_EDGE_MERGE_POLICIES.product["Cookbook.productId"],
-      edgeKey: "Cookbook.productId",
-      label: "cookbooks re-pointed",
-      byTargetId: byProduct(plan.cookbooks),
-    }),
-    impact({
-      disposition:
-        DECLARED_EDGE_MERGE_POLICIES.product["MealFoodEntry.productId"],
-      edgeKey: "MealFoodEntry.productId",
-      label: "meal food entries re-pointed",
-      byTargetId: byProduct(plan.mealFoodEntries),
-    }),
-    impact({
-      disposition:
-        DECLARED_EDGE_MERGE_POLICIES.product[
-          "ProductConversionCoverage.productId"
-        ],
-      edgeKey: "ProductConversionCoverage.productId",
-      label: "conversion coverage projections discarded",
-      byTargetId: byProduct(plan.conversionCoverage),
-    }),
+      "EntityLink[productComponent].to",
+    ),
+    declaredEdgeImpact(
+      "Location.productId",
+      "locations re-pointed",
+      plan.locations,
+    ),
+    declaredEdgeImpact(
+      "Cookbook.productId",
+      "cookbooks re-pointed",
+      plan.cookbooks,
+    ),
+    declaredEdgeImpact(
+      "MealFoodEntry.productId",
+      "meal food entries re-pointed",
+      plan.mealFoodEntries,
+    ),
+    declaredEdgeImpact(
+      "ProductConversionCoverage.productId",
+      "conversion coverage projections discarded",
+      plan.conversionCoverage,
+    ),
   ]);
 
   const sideEffects = [
@@ -2150,12 +2041,8 @@ export async function previewProductMergeDecisions(
     list(plan.tags),
     "combine",
   );
-  const keeperImages = plan.images.rows.filter(
-    (row) => row.productId === input.keepId,
-  ).length;
-  const incomingImages = plan.images.rows.filter(
-    (row) => row.productId === input.mergeId,
-  ).length;
+  const keeperImages = plan.survivorImageIds.length;
+  const incomingImages = plan.images.rows.length - keeperImages;
   const duplicateImages = plan.images.collision.absorb.flatMap(
     ({ rows }) => rows,
   ).length;

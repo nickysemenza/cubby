@@ -1,3 +1,4 @@
+import { parseEntityId } from "@cubby/schemas/identifiers";
 import type {
   ShipmentEvidenceSource,
   ShipmentObservationInput,
@@ -12,15 +13,48 @@ import { householdLocalDate } from "~/lib/household-date";
 import { roundTo } from "~/lib/round-to";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
+  shipment,
   shipmentObservation,
   shipmentSourceCapture,
   shipmentObservationCapture,
   purchase,
 } from "~/server/db/schema";
+import { resolveEntityIdentity } from "~/server/entity-kernel/repo/entity-identity";
+import { constraintViolation } from "~/server/errors/app-error";
 import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 
-import { canonicalShipment } from "./evidence-internal";
+export async function canonicalShipment(
+  db: Database,
+  code: string,
+  followRedirect = false,
+) {
+  const identity = await resolveEntityIdentity(db, code);
+  const id =
+    identity.state === "live" && identity.kind === "shipment"
+      ? identity.id
+      : followRedirect &&
+          identity.state === "redirected" &&
+          identity.kind === "shipment" &&
+          !identity.canonicalDeletedAt
+        ? identity.canonicalId
+        : null;
+  if (!id)
+    return constraintViolation(
+      "The Shipment is missing, deleted or merged; use its current SHIP reference for writes.",
+    );
+  const [row] = await getDb(db)
+    .select()
+    .from(shipment)
+    .where(
+      and(eq(shipment.id, parseEntityId("shipment", id)), notDeleted(shipment)),
+    )
+    .for("update")
+    .limit(1);
+  if (!row) return constraintViolation("The Shipment is no longer available.");
+  return row;
+}
 
 export function reconcileShipmentTimeline(
   events: readonly {

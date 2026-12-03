@@ -63,26 +63,21 @@ import {
   shipmentTrackingReferenceKey,
 } from "./carrier-references";
 import {
-  retainedRecordInput,
-  type ShipmentWriterInput,
-} from "./evidence-input";
-import {
   assertPurchaseSourceOwner,
   assertShipmentAssociation,
   canonical,
   canonicalDigest,
-  canonicalShipment,
   carrierReference,
   lockShipmentWrites,
-  purchaseReference,
-  shipmentPurposesDisagree,
-} from "./evidence-internal";
-import { validateNotificationDates } from "./evidence-packet-plan";
-import {
   processShipmentPacket,
+  purchaseReference,
+  retainedRecordInput,
+  retainSourceCapture,
+  shipmentPurposesDisagree,
   type PacketState,
-} from "./evidence-packet-stage";
-import { loadSourceCapture, applySourceCapture } from "./evidence-source";
+  type ShipmentWriterInput,
+} from "./evidence-intake";
+import { canonicalShipment } from "./timeline";
 
 export async function recordShipmentEvidence(
   db: Database,
@@ -115,14 +110,8 @@ async function writeShipmentEvidence(
 ) {
   return withTransactionDatabase(db, async (tdb) => {
     await lockShipmentWrites(tdb);
-    const source = await loadSourceCapture(tdb, input, actor, authority);
-    const capture = await applySourceCapture(tdb, source);
-    const { sourceKey, ownerId, notificationDate } = source;
-    validateNotificationDates({
-      sourceKind: input.source.kind,
-      notificationDate,
-      shipments: input.shipments,
-    });
+    const { capture, sourceKey, emailId, ownerId, notificationDate } =
+      await retainSourceCapture(tdb, input, actor, authority);
     const purchaseId = await purchaseReference(tdb, input.purchaseId);
     await assertPurchaseSourceOwner(tdb, purchaseId, ownerId);
     const observedAt =
@@ -155,9 +144,9 @@ async function writeShipmentEvidence(
         },
         state,
       );
-    if (source.emailId)
+    if (emailId)
       await recordShipmentOrderId(tdb, {
-        emailId: source.emailId,
+        emailId,
         purchaseId,
         shipmentIds: [...new Set(state.shipmentIds)],
       });

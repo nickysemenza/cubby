@@ -1,10 +1,11 @@
 import type { ProductId } from "@cubby/schemas/identifiers";
 import { isServiceProductCategory } from "@cubby/schemas/product-category-fields";
 import {
+  classifyProductOnHand,
   productStockFacts,
   type ProductStockFacts,
 } from "@cubby/schemas/product-read-fields";
-import { and, eq, exists, inArray, sql } from "drizzle-orm";
+import { and, eq, exists, sql } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { actualExpense } from "~/server/db/computed/expense-aggregate-sql";
@@ -19,14 +20,19 @@ import {
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
-import { expense, inventoryEntry, location, product } from "~/server/db/schema";
+import { expense, product } from "~/server/db/schema";
 import { resolveStockTrackingField } from "~/server/domains/inventory/repo/stock-tracking";
 import { deriveProductQuantitySummary } from "~/server/domains/product/repo/quantity-summary";
 import { loadStoredDerived } from "~/server/generic/derived/repo/read";
 
 import { ownershipExitExpensePredicate } from "./ownership";
 import { loadProductOwnershipEvidenceBatch } from "./ownership-evidence";
-import { enrichProductRowsWithQuantityLedger } from "./quantity-ledger";
+import {
+  EMPTY_QUANTITY_LEDGER,
+  loadLiveProductInventoryAmounts,
+  loadProductPlacementFacts,
+  loadProductQuantityProjections,
+} from "./quantity-ledger";
 import { productStockContext } from "./stock-context";
 import { partsAccountedKitsSql } from "./work-facts-sql";
 
@@ -70,47 +76,17 @@ export const loadProductStockFacts = async (
     .where(sql`${product.id} = ANY(${uuidArrayParam([...ids])})`);
   // Sequential: a transaction-bound client cannot run statements concurrently.
   const database = isTransaction(db) ? databaseForTransaction(db) : db;
-  const ledgers = await enrichProductRowsWithQuantityLedger(database, rows);
-  const ownership = await loadProductOwnershipEvidenceBatch(database, rows);
-  const entries =
-    rows.length === 0
-      ? []
-      : await unwrapDb(db)
-          .select({
-            productId: inventoryEntry.productId,
-            amountValue: inventoryEntry.amountValue,
-            amountUnit: inventoryEntry.amountUnit,
-          })
-          .from(inventoryEntry)
-          .innerJoin(
-            location,
-            and(
-              notDeleted(location),
-              eq(location.id, inventoryEntry.locationId),
-            ),
-          )
-          .where(
-            and(
-              notDeleted(inventoryEntry),
-              inArray(
-                inventoryEntry.productId,
-                rows.map((row) => row.id),
-              ),
-            ),
-          );
-  const inventories = new Map<
-    ProductId,
-    { amount: { value: number; unit: string } }[]
-  >();
-  for (const entry of entries) {
-    const bucket = inventories.get(entry.productId) ?? [];
-    bucket.push({
-      amount: { value: Number(entry.amountValue), unit: entry.amountUnit },
-    });
-    inventories.set(entry.productId, bucket);
-  }
+  const rowIds = rows.map((row) => row.id);
+  const placements = await loadProductPlacementFacts(database, rowIds);
+  const projections = await loadProductQuantityProjections(database, rowIds);
+  const ownership = await loadProductOwnershipEvidenceBatch(
+    database,
+    rows,
+    projections,
+  );
+  const inventories = await loadLiveProductInventoryAmounts(db, rowIds);
   return new Map(
-    ledgers.map((row) => {
+    rows.map((row) => {
       const ownershipEvidence = ownership.get(row.id);
       if (!ownershipEvidence)
         throw new Error("Product stock facts omitted an admitted row");
@@ -123,7 +99,8 @@ export const loadProductStockFacts = async (
       const stockTracked =
         tracking === true ? true : tracking === false ? false : null;
       const service = isServiceProductCategory(row.category);
-      const ledger = row.quantityLedger;
+      const ledger =
+        projections.get(row.id)?.quantityLedger ?? EMPTY_QUANTITY_LEDGER;
       const quantity = deriveProductQuantitySummary(inventory, ledger, service);
       const value = productStockFacts.parse({
         workFacts: {
@@ -146,13 +123,14 @@ export const loadProductStockFacts = async (
         },
         ...quantity,
         ledgerExpectedQuantity: service ? null : ledger.expectedQuantity,
-        pickerOnHand:
-          service || (inventory.length === 0 && ledger.locationCount === 0)
-            ? { state: "none" }
-            : quantity.onHandUnits === null
-              ? { state: "mixed" }
-              : { state: "counted", units: quantity.onHandUnits },
-        primaryPlacement: row.primaryPlacement,
+        pickerOnHand: service
+          ? { state: "none" }
+          : classifyProductOnHand({
+              units: quantity.onHandUnits,
+              inventoryCount: inventory.length,
+              locationCount: ledger.locationCount,
+            }),
+        primaryPlacement: placements.get(row.id)?.primaryPlacement ?? null,
         ownershipEvidence,
         stockEvidence: {
           inventoryAmounts: inventory.map((entry) => entry.amount),

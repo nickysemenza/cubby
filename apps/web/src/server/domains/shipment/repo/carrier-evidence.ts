@@ -195,6 +195,7 @@ export async function assessCarrierPacket(
     "trackingNumber" | "extraTrackingNumbers" | "carrierClaims"
   >,
   source: CarrierSourceEvidence,
+  knownDeliveryCodes?: ReadonlySet<string>,
 ) {
   const references = new Set(
     [
@@ -205,7 +206,7 @@ export async function assessCarrierPacket(
       .map(normalizeTrackingNumber),
   );
   const hints = packet.carrierClaims ?? [];
-  const deliveryCodes = deliveryFieldCodes(source);
+  const deliveryCodes = knownDeliveryCodes ?? deliveryFieldCodes(source);
   const claims = [
     ...hints,
     ...sourceCarrierClaims(source, [...references]).filter(

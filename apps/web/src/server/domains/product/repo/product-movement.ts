@@ -18,6 +18,27 @@ export type ProductOwnershipInterval = {
   end: string;
 };
 
+/** A line without its own date stays undated even on a dated Purchase; dated lines take their Purchase's date. */
+export const effectiveProductMovementDate = (
+  expenseDate: string | null,
+  purchaseDate: string | null,
+): string | null =>
+  expenseDate === null ? null : (purchaseDate ?? expenseDate);
+
+export const toProductMovementMarkers = (
+  rows: ReadonlyArray<{
+    expenseDate: string | null;
+    purchaseDate: string | null;
+    cost: number | null;
+    quantity: number | null;
+  }>,
+): ProductMovementMarker[] =>
+  rows.map((row) => ({
+    date: effectiveProductMovementDate(row.expenseDate, row.purchaseDate),
+    signedQuantity: classifyProductMovement(row.cost, row.quantity)
+      .signedQuantity,
+  }));
+
 /** Keep only the proven part of each interval visible in a date window. */
 export function clipOwnershipIntervals(
   intervals: readonly ProductOwnershipInterval[],

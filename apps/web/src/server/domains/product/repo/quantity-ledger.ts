@@ -4,22 +4,32 @@ import {
   locationId,
 } from "@cubby/schemas/identifiers";
 import type {
-  ProductPickerOnHandOut,
   ProductQuantityLedgerOut,
   ProductQuantitySummaryOut,
 } from "@cubby/schemas/product";
 import { productPrimaryPlacement } from "@cubby/schemas/product";
-import { classifyProductOnHand } from "@cubby/schemas/product-read-fields";
-import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, type SQL, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
-import type { Database, DrizzleTransaction } from "~/server/db";
+import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
+import {
+  actualExpense,
+  expenseCostDollarsSql,
+} from "~/server/db/computed/expense-aggregate-sql";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted, actualExpenseSql } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 /** Canonical read-time quantity ledger: known balance is acquired minus exited; unknown quantities stay explicit. */
-import { inventoryEntry, location, product } from "~/server/db/schema";
+import {
+  expense,
+  inventoryEntry,
+  location,
+  product,
+  project,
+  purchase,
+  vendor,
+} from "~/server/db/schema";
 import { inventoryAmountSql } from "~/server/domains/inventory/repo/helpers";
 import { loadLocationAncestors } from "~/server/domains/location/repo/tree";
 import {
@@ -33,10 +43,7 @@ import {
   projectionRows,
   unitWeighted,
 } from "~/server/domains/product/repo/kit-projection";
-import {
-  deriveProductQuantitySummary,
-  hasComparableQuantityHistory,
-} from "~/server/domains/product/repo/quantity-summary";
+import { deriveProductQuantitySummary } from "~/server/domains/product/repo/quantity-summary";
 import {
   serviceProductIdSql,
   serviceProductSqlText,
@@ -45,7 +52,7 @@ import { liveAliasSqlText } from "~/server/lib/live-row";
 
 export type QuantityLedger = ProductQuantityLedgerOut;
 
-const EMPTY_QUANTITY_LEDGER: QuantityLedger = {
+export const EMPTY_QUANTITY_LEDGER: QuantityLedger = {
   acquiredUnits: 0,
   exitedUnits: 0,
   expectedQuantity: 0,
@@ -61,6 +68,8 @@ const projectedQuantityRowSchema = z.object({
   unknownAcquisitionLines: z.number().int(),
   unknownExitLines: z.number().int(),
   ledgerLines: z.number().int(),
+  ownExpectedQuantity: z.number(),
+  hasKitContributions: z.boolean(),
 });
 
 /** Shared signed per-line SQL contribution; derive all ledger aggregates from this expression. */
@@ -174,45 +183,23 @@ export const quantityVarianceSql = (productAlias = '"product"') =>
       THEN ${onHandUnitsSql(productAlias)} - ${PROJECTED_EXPECTED} END
     ${QUANTITY_PROJECTION_FROM})`;
 
-const ownershipQuantityEvidenceRow = z.object({
-  productId,
-  ownExpectedQuantity: z.number(),
-  hasKitContributions: z.boolean(),
-});
-
-/** Direct intervals can only be compared with the direct Expense balance.
- * Ancestor evidence, including quantity-less lines, keeps ownership uncertain
- * until the ownership fold also models kit history. */
-export const loadProductOwnershipQuantityEvidence = async (
-  db: Database | DrizzleTransaction,
-  ids: readonly ProductId[],
-) => {
-  if (ids.length === 0)
-    return new Map<ProductId, z.infer<typeof ownershipQuantityEvidenceRow>>();
-  const query = sql`${kitAncestorCteSql(kitSeedForProductIds(ids))}
-    SELECT ka.target AS "productId",
-           COALESCE(${sql.raw(ownOnly(`"acquiredUnits"`))} - ${sql.raw(ownOnly(`"exitedUnits"`))}, 0)::double precision AS "ownExpectedQuantity",
-           COALESCE(bool_or(ka.depth > 0 AND ko."ledgerLines" > 0), false) AS "hasKitContributions"
-      ${sql.raw(QUANTITY_PROJECTION_FROM)}
-     GROUP BY ka.target`;
-  const rows = projectionRows(
-    await unwrapDb(db).execute(query),
-    ownershipQuantityEvidenceRow,
-  );
-  return new Map(rows.map((row) => [row.productId, row]));
-};
+export interface ProductQuantityProjection {
+  quantityLedger: QuantityLedger;
+  hasLedgerOrLocations: boolean;
+  ownExpectedQuantity: number;
+  hasKitContributions: boolean;
+}
 
 /**
- * Batch-load the quantity ledger for a page of products.
- *
- * Two queries: the projected Expense ledger, then the location count. A join
- * would multiply the already-grouped first aggregate by the second's
- * one-to-many.
+ * Single kit-projected ledger and direct-ownership quantity read for a batch of
+ * products, plus their identity-location counts. Both `loadProductQuantityLedgers`
+ * and `loadProductStockFacts` read through this one CTE rather than walking the
+ * kit graph twice.
  */
-export const loadProductQuantityLedgers = async (
+export const loadProductQuantityProjections = async (
   db: Database | DrizzleTransaction,
   ids: readonly ProductId[],
-): Promise<Map<ProductId, QuantityLedger>> => {
+): Promise<Map<ProductId, ProductQuantityProjection>> => {
   if (ids.length === 0) return new Map();
 
   const query = sql`${kitAncestorCteSql(kitSeedForProductIds(ids))}
@@ -221,7 +208,9 @@ export const loadProductQuantityLedgers = async (
            COALESCE(${sql.raw(PROJECTED_EXITED)}, 0)::double precision AS "exitedUnits",
            COALESCE(${sql.raw(`sum(ko."unknownAcquisitionLines")`)}, 0)::int AS "unknownAcquisitionLines",
            COALESCE(${sql.raw(`sum(ko."unknownExitLines")`)}, 0)::int AS "unknownExitLines",
-           COALESCE(sum(ko."ledgerLines"), 0)::int AS "ledgerLines"
+           COALESCE(sum(ko."ledgerLines"), 0)::int AS "ledgerLines",
+           COALESCE(${sql.raw(ownOnly(`"acquiredUnits"`))} - ${sql.raw(ownOnly(`"exitedUnits"`))}, 0)::double precision AS "ownExpectedQuantity",
+           COALESCE(bool_or(ka.depth > 0 AND ko."ledgerLines" > 0), false) AS "hasKitContributions"
       ${sql.raw(QUANTITY_PROJECTION_FROM)}
      GROUP BY ka.target`;
 
@@ -250,40 +239,166 @@ export const loadProductQuantityLedgers = async (
     locationCounts.set(row.productId, Number(row.locationCount));
   }
 
-  const byProduct = new Map<ProductId, QuantityLedger>();
+  const byProduct = new Map<ProductId, ProductQuantityProjection>();
   for (const row of rows) {
-    // Absence still means "no ledger at all", the way the grouped query this
-    // replaced did — the seed produces a row per requested product whether or
-    // not any Expense matched, so the line count is what tells the two apart.
-    // A genuine net-zero product (bought five, returned five) keeps its row, and
-    // so does a component whose only lines are its kit's.
-    if (Number(row.ledgerLines) === 0) continue;
-    const acquiredUnits = Number(row.acquiredUnits);
-    const exitedUnits = Number(row.exitedUnits);
+    const ledgerLines = Number(row.ledgerLines);
+    const locationCount = locationCounts.get(row.productId) ?? 0;
+    const acquiredUnits = ledgerLines === 0 ? 0 : Number(row.acquiredUnits);
+    const exitedUnits = ledgerLines === 0 ? 0 : Number(row.exitedUnits);
     byProduct.set(row.productId, {
-      acquiredUnits,
-      exitedUnits,
-      expectedQuantity: acquiredUnits - exitedUnits,
-      unknownAcquisitionLines: Number(row.unknownAcquisitionLines),
-      unknownExitLines: Number(row.unknownExitLines),
-      locationCount: locationCounts.get(row.productId) ?? 0,
-    });
-  }
-
-  // A product with locations but no ledger lines has no row above, and its
-  // count would otherwise vanish.
-  for (const [productId, locationCount] of locationCounts) {
-    if (byProduct.has(productId)) continue;
-    byProduct.set(productId, {
-      acquiredUnits: 0,
-      exitedUnits: 0,
-      expectedQuantity: 0,
-      unknownAcquisitionLines: 0,
-      unknownExitLines: 0,
-      locationCount,
+      quantityLedger: {
+        acquiredUnits,
+        exitedUnits,
+        expectedQuantity: acquiredUnits - exitedUnits,
+        unknownAcquisitionLines:
+          ledgerLines === 0 ? 0 : Number(row.unknownAcquisitionLines),
+        unknownExitLines: ledgerLines === 0 ? 0 : Number(row.unknownExitLines),
+        locationCount,
+      },
+      hasLedgerOrLocations: ledgerLines > 0 || locationCount > 0,
+      ownExpectedQuantity: Number(row.ownExpectedQuantity),
+      hasKitContributions: row.hasKitContributions,
     });
   }
   return byProduct;
+};
+
+/**
+ * Batch-load the quantity ledger for a page of products.
+ * Absence still means "no ledger lines and no identity locations".
+ */
+export const loadProductQuantityLedgers = async (
+  db: Database | DrizzleTransaction,
+  ids: readonly ProductId[],
+): Promise<Map<ProductId, QuantityLedger>> => {
+  const projections = await loadProductQuantityProjections(db, ids);
+  const byProduct = new Map<ProductId, QuantityLedger>();
+  for (const [id, projection] of projections) {
+    if (projection.hasLedgerOrLocations) {
+      byProduct.set(id, projection.quantityLedger);
+    }
+  }
+  return byProduct;
+};
+
+/**
+ * Live inventory amounts in live locations, grouped by product. Shared by
+ * stock facts and compact quantity summaries so both enforce live locations.
+ */
+export const loadLiveProductInventoryAmounts = async (
+  db: Database | DrizzleTransaction,
+  ids: readonly ProductId[],
+): Promise<
+  Map<ProductId, Array<{ amount: { value: number; unit: string } }>>
+> => {
+  if (ids.length === 0) return new Map();
+  const rows = await unwrapDb(db)
+    .select({
+      productId: inventoryEntry.productId,
+      amount: inventoryAmountSql,
+    })
+    .from(inventoryEntry)
+    .innerJoin(
+      location,
+      and(eq(location.id, inventoryEntry.locationId), notDeleted(location)),
+    )
+    .where(
+      and(
+        notDeleted(inventoryEntry),
+        inArray(inventoryEntry.productId, [...ids]),
+      ),
+    );
+  const byProduct = new Map<
+    ProductId,
+    Array<{ amount: { value: number; unit: string } }>
+  >();
+  for (const row of rows) {
+    const bucket = byProduct.get(row.productId) ?? [];
+    bucket.push({ amount: row.amount });
+    byProduct.set(row.productId, bucket);
+  }
+  return byProduct;
+};
+
+const productMovementExpenseWhere = (
+  productIds: readonly ProductId[],
+  options: { includePlanned?: boolean; excludeServices?: boolean } = {},
+) =>
+  and(
+    inArray(expense.productId, [...productIds]),
+    notDeleted(expense),
+    options.includePlanned ? undefined : actualExpense(),
+    options.excludeServices
+      ? sql`NOT ${serviceProductIdSql(sql`${expense.productId}`)}`
+      : undefined,
+  );
+
+/**
+ * Shared lean product-linked Expense + Purchase movement reader for ownership
+ * timelines (no vendor/project joins).
+ */
+export const loadProductMovementExpenses = async (
+  client: DrizzleClient | DrizzleTransaction,
+  productIds: readonly ProductId[],
+  options: { includePlanned?: boolean; excludeServices?: boolean } = {},
+) => {
+  if (productIds.length === 0) return [];
+  return client
+    .select({
+      productId: expense.productId,
+      expenseDate: expense.date,
+      purchaseDate: purchase.date,
+      cost: expenseCostDollarsSql(),
+      quantity: expense.productQuantity,
+      lineKind: expense.lineKind,
+    })
+    .from(expense)
+    .leftJoin(
+      purchase,
+      and(eq(purchase.id, expense.purchaseId), notDeleted(purchase)),
+    )
+    .where(productMovementExpenseWhere(productIds, options));
+};
+
+/**
+ * Detailed product-linked Expense + Purchase + Vendor + effective Project
+ * movement reader for the product movement timeline.
+ */
+export const loadProductMovementExpenseDetails = async (
+  client: DrizzleClient | DrizzleTransaction,
+  productIds: readonly ProductId[],
+  projectIdSql: SQL,
+  options: { includePlanned?: boolean; excludeServices?: boolean } = {},
+) => {
+  if (productIds.length === 0) return [];
+  return client
+    .select({
+      expenseCode: expense.shortcode,
+      expenseName: expense.name,
+      expenseDate: expense.date,
+      cost: expenseCostDollarsSql(),
+      quantity: expense.productQuantity,
+      future: expense.future,
+      lineKind: expense.lineKind,
+      productId: expense.productId,
+      purchaseId: purchase.id,
+      purchaseCode: purchase.shortcode,
+      purchaseDate: purchase.date,
+      purchaseDisplayLabel: purchase.displayLabel,
+      orderId: purchase.orderId,
+      vendorCode: vendor.shortcode,
+      vendorName: vendor.name,
+      projectCode: project.shortcode,
+      projectName: project.name,
+    })
+    .from(expense)
+    .leftJoin(
+      purchase,
+      and(eq(purchase.id, expense.purchaseId), notDeleted(purchase)),
+    )
+    .leftJoin(vendor, and(eq(vendor.id, purchase.vendorId), notDeleted(vendor)))
+    .leftJoin(project, and(eq(project.id, projectIdSql), notDeleted(project)))
+    .where(productMovementExpenseWhere(productIds, options));
 };
 
 const placementRowSchema = z.object({
@@ -368,57 +483,16 @@ export const loadProductPlacementFacts = async (
 };
 
 /**
- * Attach the ledger to loaded rows. A product with no product-linked Expense
- * gets the empty ledger rather than null. Its zero is a numeric identity,
- * not evidence that nothing is owned; presence explanations retain that distinction.
+ * Bounded batch of the same three quantity values the product list renders.
+ * Shares live-location, identity-location, and mixed-unit rules with stock facts.
  */
-export const enrichProductRowsWithQuantityLedger = async <
-  T extends { id: ProductId },
->(
-  db: Database,
-  products: readonly T[],
-): Promise<
-  Array<
-    T & {
-      quantityLedger: QuantityLedger;
-      primaryPlacement: z.infer<typeof productPrimaryPlacement> | null;
-    }
-  >
-> => {
-  const placements = await loadProductPlacementFacts(
-    db,
-    products.map((product) => product.id),
-  );
-  const ledgers = await loadProductQuantityLedgers(
-    db,
-    products.map((product) => product.id),
-  );
-  return products.map((product) => ({
-    ...product,
-    quantityLedger: ledgers.get(product.id) ?? EMPTY_QUANTITY_LEDGER,
-    primaryPlacement: placements.get(product.id)?.primaryPlacement ?? null,
-  }));
-};
-
-interface ProductPickerQuantity {
-  quantityLedger: QuantityLedger;
-  onHand: ProductPickerOnHandOut;
-}
-
-/**
- * Batch-load the compact stock state a picker needs without hydrating the full
- * product graph. It preserves the list/detail rules for live locations,
- * location-as-product ownership, and incompatible mixed inventory units.
- */
-const loadProductPickerQuantities = async (
+export const loadProductQuantitySummaries = async (
   db: Database | DrizzleTransaction,
   ids: readonly ProductId[],
-): Promise<Map<ProductId, ProductPickerQuantity>> => {
+): Promise<Map<ProductId, ProductQuantitySummaryOut>> => {
   if (ids.length === 0) return new Map();
 
-  // Keep these sequential: callers may pass a transaction-bound pg client,
-  // which cannot safely execute two queries concurrently (and pg@9 removes
-  // the old implicit queuing behavior).
+  // Keep these sequential: callers may pass a transaction-bound pg client.
   const ledgers = await loadProductQuantityLedgers(db, ids);
   const services = new Set(
     (
@@ -434,85 +508,18 @@ const loadProductPickerQuantities = async (
         )
     ).map((row) => row.id),
   );
-  const inventoryRows = await unwrapDb(db)
-    .select({
-      productId: inventoryEntry.productId,
-      amount: inventoryAmountSql,
-    })
-    .from(inventoryEntry)
-    .innerJoin(
-      location,
-      and(eq(location.id, inventoryEntry.locationId), notDeleted(location)),
-    )
-    .where(
-      and(
-        notDeleted(inventoryEntry),
-        inArray(inventoryEntry.productId, [...ids]),
+  const inventories = await loadLiveProductInventoryAmounts(db, ids);
+
+  const summaries = new Map<ProductId, ProductQuantitySummaryOut>();
+  for (const id of ids) {
+    summaries.set(
+      id,
+      deriveProductQuantitySummary(
+        inventories.get(id) ?? [],
+        ledgers.get(id) ?? EMPTY_QUANTITY_LEDGER,
+        services.has(id),
       ),
     );
-
-  const amountsByProduct = new Map<
-    ProductId,
-    Array<{ value: number; unit: string }>
-  >();
-  for (const row of inventoryRows) {
-    const amounts = amountsByProduct.get(row.productId) ?? [];
-    amounts.push(row.amount);
-    amountsByProduct.set(row.productId, amounts);
   }
-
-  const quantities = new Map<ProductId, ProductPickerQuantity>();
-  for (const id of ids) {
-    if (services.has(id)) {
-      quantities.set(id, {
-        quantityLedger: ledgers.get(id) ?? EMPTY_QUANTITY_LEDGER,
-        onHand: { state: "none" },
-      });
-      continue;
-    }
-    const quantityLedger = ledgers.get(id) ?? EMPTY_QUANTITY_LEDGER;
-    const amounts = amountsByProduct.get(id) ?? [];
-    const summary = deriveProductQuantitySummary(
-      amounts.map((amount) => ({ amount })),
-      quantityLedger,
-    );
-    const onHand = classifyProductOnHand({
-      units: summary.onHandUnits,
-      inventoryCount: amounts.length,
-      locationCount: quantityLedger.locationCount,
-    });
-
-    quantities.set(id, { quantityLedger, onHand });
-  }
-
-  return quantities;
-};
-
-/**
- * Bounded batch of the same three quantity values the product list renders.
- *
- * This deliberately builds on `loadProductPickerQuantities`: that loader owns
- * the live-location, identity-location, and mixed-unit rules for on-hand
- * quantity, so a recount cannot silently use a different interpretation.
- */
-export const loadProductQuantitySummaries = async (
-  db: Database | DrizzleTransaction,
-  ids: readonly ProductId[],
-): Promise<Map<ProductId, ProductQuantitySummaryOut>> => {
-  const pickerQuantities = await loadProductPickerQuantities(db, ids);
-  const summaries = new Map<ProductId, ProductQuantitySummaryOut>();
-
-  for (const [id, { quantityLedger, onHand }] of pickerQuantities) {
-    const onHandUnits = onHand.state === "counted" ? onHand.units : null;
-    summaries.set(id, {
-      quantityLedger,
-      onHandUnits,
-      quantityVariance:
-        onHandUnits === null || !hasComparableQuantityHistory(quantityLedger)
-          ? null
-          : onHandUnits - quantityLedger.expectedQuantity,
-    });
-  }
-
   return summaries;
 };
