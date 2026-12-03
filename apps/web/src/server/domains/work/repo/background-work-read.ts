@@ -9,6 +9,7 @@ import {
   type BackgroundWork,
 } from "@cubby/schemas/kernel/background-work";
 import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
+import { MAIL_DISCOVERY_ADMISSION_WAIT } from "@cubby/schemas/mailbox-research";
 import { RUN_ASK_OUTCOME_WAIT } from "@cubby/schemas/run-fields";
 import { getTableColumns, getTableName, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -277,7 +278,8 @@ export async function readBackgroundWork(
       UNION SELECT "runId" FROM candidate_ask_links WHERE "runId" IS NOT NULL
       UNION SELECT target.id FROM candidate_records target WHERE target.entity=${"run"}::text AND target.id IS NOT NULL
     ), visible_runs AS MATERIALIZED (
-      SELECT r.id, r.shortcode, (r.status=${"paused"}::text AND r."failureCode"=${RUN_ASK_OUTCOME_WAIT}) AS "awaitingOutcome"
+      SELECT r.id, r.shortcode, r.status, r."failureCode",
+        r.progress #>> '{admissionRecovery,reason}' AS "admissionReason", (r.status=${"paused"}::text AND r."failureCode"=${RUN_ASK_OUTCOME_WAIT}) AS "awaitingOutcome"
       FROM candidate_runs candidate JOIN LATERAL (
         SELECT r.* FROM "Run" r WHERE r.id=candidate.id
           AND ${notDeleted("r")} AND ${workRunVisibleTo(sql`r`, viewer.userId)}
@@ -305,12 +307,16 @@ export async function readBackgroundWork(
       WHERE target.entity=${"run"}::text AND NOT EXISTS (SELECT 1 FROM visible_runs r WHERE r.id=target.id)
     ), first_visible_ask_link AS (
       SELECT DISTINCT ON (s."askId") s."askId", s."runId", s."scopeKind", s."scopeKey"
-      FROM candidate_ask_links s
+      FROM candidate_ask_links s JOIN open_asks a ON a.id=s."askId"
       LEFT JOIN visible_runs requester ON requester.id=s."runId"
       WHERE NOT EXISTS (
         SELECT 1 FROM hidden_scopes h WHERE h."scopeKind"=s."scopeKind" AND h."scopeKey"=s."scopeKey"
       ) AND (s."runId" IS NULL OR requester.id IS NOT NULL)
-      ORDER BY s."askId", s."createdAt", s."scopeKind", s."scopeKey"
+      ORDER BY s."askId",
+        CASE WHEN NOT (${askFeatureIn(sql`a`, recovery.runOwned)}) THEN 0
+          WHEN requester.status = ${"running"} THEN 0
+          WHEN requester.status IN (${"paused"}, ${"paused_auth"}, ${"paused_offline"}) THEN 1 ELSE 2 END,
+        s."createdAt", s."scopeKind", s."scopeKey"
     ), visible_asks AS MATERIALIZED (
       SELECT a.*, link."runId" AS "waitingRunId", link."scopeKind", link."scopeKey",
         (${askFeatureIn(sql`a`, recovery.runOwned)} AND ${askRunPaused(sql`a`)}) AS "runPaused",
@@ -369,12 +375,18 @@ export async function readBackgroundWork(
       UNION ALL
       SELECT ${"ask"}::text, a.feature, a.id::text, asks.label,
         CASE WHEN a."lateAnswerCheck" THEN ${terminalAskRecoveryAt(sql`a`, observed)}
-          WHEN a.state=${"sent"}::text THEN a."claimDeadline"
-          WHEN a.hosted AND NOT a."runPaused" AND producer.key IS NOT NULL THEN ${passEligibleAt(sql`producer`)}
+          WHEN a.state=${"sent"}::text AND (NOT a."runPaused" OR a."claimDeadline" > ${observed}) THEN a."claimDeadline"
+          WHEN producer.key IS NOT NULL THEN ${passEligibleAt(sql`producer`)}
           WHEN NOT a."runPaused" THEN nullif(${freeAt(sql`a`)}, 'infinity'::timestamp) END,
         a."claimDeadline", a."claimToken",
         CASE WHEN a."lateAnswerCheck" AND a."waitCause" = ${"in_flight"} THEN 'late_answer_cache'
           WHEN a."lateAnswerCheck" THEN 'late_answer_check'
+          WHEN a."runPaused" AND owner."failureCode"=${MAIL_DISCOVERY_ADMISSION_WAIT}
+            AND producer.key IS NOT NULL THEN CASE owner."admissionReason"
+              WHEN ${"capacity"} THEN 'run_mail_capacity'
+              WHEN ${"ask_outcome"} THEN 'run_mail_outcome'
+              ELSE 'run_mail_cursor' END
+          WHEN a."runPaused" AND producer.key IS NULL THEN 'run_paused_member'
           WHEN a."runPaused" THEN 'run_paused'
           WHEN asks.partition=a."claimPartition" AND NOT a.retrying AND a."waitCause" = ${kernelWaitCause.enum.provider_capacity} THEN 'claim_slots'
           ELSE coalesce(retry.reason, a."retryReason", a."waitCause",
@@ -383,8 +395,10 @@ export async function readBackgroundWork(
         a."lateAnswerCheck" OR (a.runnable AND a.routine),
         a.runnable, a.state=${"sent"}::text, a.retrying, false
       FROM visible_asks a JOIN asks ON asks.feature=a.feature
-      LEFT JOIN "Pass" producer ON a.hosted AND producer.name='run.execute' AND producer.key=a."waitingRunId"::text
-        AND producer."doneAt" IS NULL AND producer."cancelledAt" IS NULL
+      LEFT JOIN visible_runs owner ON owner.id=a."waitingRunId"
+      LEFT JOIN "Pass" producer ON (a.hosted OR a."runPaused")
+        AND producer.name='run.execute' AND producer.key=a."waitingRunId"::text
+        AND producer."doneAt" IS NULL AND producer."cancelledAt" IS NULL AND producer.attempts < producer."maxAttempts"
       LEFT JOIN retry_reasons retry ON retry.hash=a."inputHash"
       UNION ALL
       SELECT ${"run"}::text, ${"file_import"}::text, r.id::text, 'Prepared import', NULL, NULL, NULL, r."firstGap", 0, 1,
@@ -412,6 +426,11 @@ export async function readBackgroundWork(
         CASE WHEN state=${"active"}::text THEN 'In progress'
           WHEN "waitCause" = 'late_answer_check' THEN 'Checking for a late answer'
           WHEN "waitCause" = 'late_answer_cache' THEN 'Waiting for the late-answer cache'
+          WHEN "waitCause" = 'run_mail_capacity' THEN 'Waiting for its Run’s mailbox search slot'
+          WHEN "waitCause" = 'run_mail_cursor' THEN 'Waiting for its Run’s shared search cursor'
+          WHEN "waitCause" = 'run_mail_outcome' THEN 'Open the Run to settle its shared search cursor'
+          WHEN "waitCause" = 'run_paused_member' OR ("waitCause" = 'run_paused' AND "availableAt" IS NULL)
+            THEN 'Open the Run to resolve its pause'
           WHEN "waitCause" = 'run_paused' THEN 'Waiting for its Run to resume'
           WHEN "waitCause" = 'hosted_run_pass' THEN 'Waiting for its Run to resume the model turn'
           WHEN uncertain THEN coalesce("waitCause", 'Retry state is being published')
