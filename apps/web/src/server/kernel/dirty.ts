@@ -95,6 +95,8 @@ export type DirtyInput = {
   captureRevisions?: boolean;
   /** Member controls and urgent Ask outcomes can override inherited routine work. */
   routine?: boolean;
+  /** An explicit member action may bring forward an exhausted scope. */
+  revive?: boolean;
 };
 
 export type DirtiedScopes = {
@@ -187,13 +189,15 @@ export async function markDirty(
         "admittedAt" = coalesce("ScopeDirty"."admittedAt", excluded."admittedAt"),
         attempts = CASE WHEN "ScopeDirty".attempts >= ${MAX_SCOPE_ATTEMPTS} THEN "ScopeDirty".attempts ELSE 0 END,
         "lastError" = CASE WHEN "ScopeDirty".attempts >= ${MAX_SCOPE_ATTEMPTS} THEN "ScopeDirty"."lastError" END,
-        "availableAt" = CASE WHEN "ScopeDirty".attempts >= ${MAX_SCOPE_ATTEMPTS} AND isfinite("ScopeDirty"."availableAt") THEN "ScopeDirty"."availableAt"
+        "availableAt" = CASE WHEN "ScopeDirty".attempts >= ${MAX_SCOPE_ATTEMPTS} AND ${!!input.revive} THEN now()
+          WHEN "ScopeDirty".attempts >= ${MAX_SCOPE_ATTEMPTS} AND isfinite("ScopeDirty"."availableAt") THEN "ScopeDirty"."availableAt"
           WHEN "ScopeDirty"."scopeKind" IN ('bankEvent', 'purchaseEvent')
           AND starts_with("ScopeDirty"."scopeKey", 'work:')
           AND "ScopeDirty"."claimToken" = 'ffffffff-ffff-4fff-bfff-ffffffffffff'::uuid
           AND "ScopeDirty"."claimDeadline" IS NULL THEN "ScopeDirty"."availableAt"
           ELSE LEAST("ScopeDirty"."availableAt", now()) END,
-        "waitCause" = NULL,
+        "waitCause" = CASE WHEN "ScopeDirty".attempts >= ${MAX_SCOPE_ATTEMPTS} AND NOT ${!!input.revive}
+          AND isfinite("ScopeDirty"."availableAt") THEN "ScopeDirty"."waitCause" END,
         "updatedAt" = now()
       RETURNING "admittedAt" IS NULL AS routine
     )

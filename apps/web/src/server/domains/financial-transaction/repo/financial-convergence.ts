@@ -32,7 +32,11 @@ export async function convergeFinancialEvidence(
     const observations = await q.select().from(sourceOrderObservation);
     await settleOrderEvidence(db, observations);
   }
-  const outcomes = await reconcileNow(db, [{ kind: "purchaseEvent", key: id }]);
+  const outcomes = await reconcileNow(
+    db,
+    [{ kind: "purchaseEvent", key: id }],
+    { revive: actor },
+  );
   const [saved] = await q
     .select({ purchaseId: purchase.shortcode, expenseId: expense.shortcode })
     .from(financialTransactionAllocation)

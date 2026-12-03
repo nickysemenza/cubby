@@ -143,11 +143,10 @@ function exhaustionRetry(limit: SQL) {
 
 const scopeRetry = exhaustionRetry(sql`${MAX_SCOPE_ATTEMPTS}`);
 const passRetry = exhaustionRetry(sql`"maxAttempts"`);
-export const scopeRetryAt = scopeRetry.at;
 
 /** Preserve the first exhaustion separately from a failed revival. */
 export const exhaustionWaitCause = (d: SQL, max: SQL, revives: SQL): SQL =>
-  sql`CASE WHEN ${revives} AND ${d}.attempts >= ${max} AND isfinite(${d}."availableAt")
+  sql`CASE WHEN ${revives} AND ${d}.attempts >= ${max} AND ${d}."waitCause" IS NULL AND isfinite(${d}."availableAt")
     THEN CASE WHEN ${d}.attempts > ${max} THEN ${"attempt_limit_retrying"} ELSE 'pass_retry' END
     ELSE ${d}."waitCause" END`;
 
@@ -515,6 +514,7 @@ export async function claimScopeBatch(
   kinds: readonly Reconciler[],
   limit: number,
   only?: readonly { kind: string; key: string }[],
+  options: { onLapse?: (kind: string) => void; revive?: boolean } = {},
 ): Promise<ClaimedScope[]> {
   if (!kinds.length) return [];
   const token = crypto.randomUUID();
@@ -535,8 +535,9 @@ export async function claimScopeBatch(
     ? settlementReady
     : sql`${settlementReady} AND ${firstStartAllowed(sql`d."admittedAt" IS NULL`)}`;
   const pick = sql`d."scopeKind", d."scopeKey",
-    d.attempts >= ${MAX_SCOPE_ATTEMPTS} AND d."claimToken" IS NOT NULL
+    d."claimToken" IS NOT NULL
       AND coalesce(d."claimDeadline" <= now(), false) AS lapsed`;
+  const release = sql`picked.lapsed AND NOT ${!!options.revive}`;
   const result = await q.execute<{
     scopeKind: string;
     scopeKey: string;
@@ -578,19 +579,22 @@ export async function claimScopeBatch(
     )
     UPDATE "ScopeDirty" d SET
       attempts = CASE WHEN picked.lapsed THEN ${scopeRetry.attempts(sql`d.attempts + 1`)} ELSE d.attempts END,
-      "availableAt" = CASE WHEN picked.lapsed THEN ${scopeRetry.at(sql`d.attempts`, sql`d."availableAt"`)} ELSE d."availableAt" END,
+      "availableAt" = CASE WHEN ${release} THEN ${scopeRetry.at(sql`d.attempts + 1`, sql`now() + ${backoffInterval(sql`d.attempts`)}`)} ELSE d."availableAt" END,
+      "waitCause" = CASE WHEN NOT picked.lapsed THEN d."waitCause" END,
       "lastError" = CASE WHEN picked.lapsed THEN ${rawError(new ClaimLapsedError())} ELSE d."lastError" END,
-      "claimToken" = CASE WHEN NOT picked.lapsed THEN ${token}::uuid END,
+      "claimToken" = CASE WHEN NOT (${release}) THEN ${token}::uuid END,
       "admittedAt" = CASE WHEN ${drainAdmitsOvernight()} THEN d."admittedAt"
         ELSE coalesce(d."admittedAt", now()) END,
-      "claimDeadline" = CASE WHEN NOT picked.lapsed THEN now() + ${leaseInterval(CLAIM_LEASE_MS)} END,
+      "claimDeadline" = CASE WHEN NOT (${release}) THEN now() + ${leaseInterval(CLAIM_LEASE_MS)} END,
       "claimedSeq" = d.seq
     FROM picked WHERE (d."scopeKind", d."scopeKey") = (picked."scopeKind", picked."scopeKey")
     RETURNING d."scopeKind", d."scopeKey", d.seq, d.attempts, d.conflicts, d.reason,
       d."admittedAt" IS NULL AS routine,
       ${isoText(sql`d."updatedAt"`)} AS "updatedAt", ${isoText(sql`d."claimDeadline"`)} AS deadline`);
-  for (const row of result.rows)
+  for (const row of result.rows) {
     touchDrainWork("scope", row.scopeKind, row.scopeKey);
+    if (!row.deadline) options.onLapse?.(row.scopeKind);
+  }
   return result.rows.flatMap((row) =>
     row.deadline
       ? [
@@ -618,12 +622,14 @@ export const claimScopes = (
   lane: string,
   limit: number,
   only?: readonly { kind: string; key: string }[],
+  revive = false,
 ): Promise<ClaimedScope[]> =>
   claimScopeBatch(
     q,
     scopeClaimOrder(registry).filter((reconciler) => reconciler.lane === lane),
     limit,
     only,
+    { revive },
   );
 
 /** Count the shared live slots used by both admission and Background Work. */

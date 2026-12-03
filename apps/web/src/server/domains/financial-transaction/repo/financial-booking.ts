@@ -1165,7 +1165,7 @@ export async function commitFinancialBooking(
       await (
         await import("~/server/domains/purchase-import/repo/settle-order-evidence")
       ).settleOrderEvidence(database, orders);
-    const outcomes = await reconcileNow(database, [scope]);
+    const outcomes = await reconcileNow(database, [scope], { revive: actor });
     const slices = await getDb(database)
       .select({ purchaseId: purchase.shortcode, expenseId: expense.shortcode })
       .from(financialTransactionAllocation)

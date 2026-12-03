@@ -5298,6 +5298,8 @@ describe("evidence-facts kernel", () => {
         hideBaseline: false,
       },
     );
+    await q.execute(sql`UPDATE "ScopeDirty" SET attempts = 5, "lastError" = 'synthetic exhaustion'
+      WHERE "scopeKind" = ${reconciler.scope} AND "scopeKey" IN ('b', 'c')`);
     await markDirty(q, kernel.registry, {
       keys: [`decision:${external}`],
       reason: "synthetic other writer",
@@ -5332,7 +5334,7 @@ describe("evidence-facts kernel", () => {
       ).rows,
     ).toEqual([
       { scopeKey: "b", conflicts: 0, attempts: 0, claimToken: null, due: true },
-      { scopeKey: "c", conflicts: 1, attempts: 0, claimToken: null, due: true },
+      { scopeKey: "c", conflicts: 1, attempts: 5, claimToken: null, due: true },
     ]);
   });
 

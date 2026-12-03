@@ -340,9 +340,11 @@ const mutateException = async (
     );
     await recordChange(tx, { kind: "source", categories: [entityKind] });
     if (moneyCheck)
-      await reconcileNow(databaseForTransaction(tx), [
-        { kind: "purchaseEvent", key: `work:purchase:${id}` },
-      ]);
+      await reconcileNow(
+        databaseForTransaction(tx),
+        [{ kind: "purchaseEvent", key: `work:purchase:${id}` }],
+        { revive: actor },
+      );
     const changes = computeChanges(
       { dataExceptions: current },
       { dataExceptions: next },

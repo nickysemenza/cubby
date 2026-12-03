@@ -259,9 +259,20 @@ export async function reconcileNow(
     runId?: string;
     sweep?: boolean;
     followUp?: boolean;
+    revive?: ActorContext;
   },
 ): Promise<Outcome[]> {
   return (await productionKernel()).reconcileNow(db, scopes, options);
+}
+
+/** Automated Sweeps leave a scope's existing retry deadline to the runner. */
+export async function scopeCoolingDown(db: Database, scope: ScopeRef) {
+  const { rows } = await repositoryQueries(db).execute<{ cooling: number }>(sql`
+    SELECT 1 AS cooling FROM "ScopeDirty"
+    WHERE "scopeKind" = ${scope.kind} AND "scopeKey" = ${scope.key}
+      AND attempts >= ${MAX_SCOPE_ATTEMPTS} AND "availableAt" > now()
+  `);
+  return rows.length !== 0;
 }
 
 /** Inspect a scope's normal pure result and pending hosted calls without filing work or applying writes. */

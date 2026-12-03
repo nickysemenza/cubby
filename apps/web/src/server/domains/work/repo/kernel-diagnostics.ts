@@ -52,18 +52,19 @@ export function kernelWorkRows(
   const timing = sql`"availableAt", "createdAt", "updatedAt", "claimDeadline", "claimToken", "admittedAt"`;
   const shared = sql`${timing}, "waitCause", attempts, "lastError"`;
   const retriesExhausted = passRetriesExhaustion(sql`p`, passes);
+  const registeredScope = sql`d."scopeKind" = ANY(${textArrayParam([...scopeKinds])})`;
   return sql`
     SELECT ${"scope"}::text AS type, "scopeKind" AS name, "scopeKey" AS key, NULL::uuid AS id,
       ${timing}, ${exhaustionWaitCause(
         sql`d`,
         sql`${MAX_SCOPE_ATTEMPTS}`,
-        sql`d."scopeKind" = ANY(${textArrayParam([...scopeKinds])})`,
+        registeredScope,
       )} AS "waitCause",
       attempts, "lastError", ${MAX_SCOPE_ATTEMPTS}::int AS "maxAttempts",
       NULL::text AS state, false AS hosted, NULL::text AS executor, NULL::text AS "claimPartition",
       NULL::uuid AS "runId", NULL::jsonb AS cursor, NULL::timestamp AS "doneAt",
       NULL::timestamp AS "cancelledAt", 0 AS "transientFailures",
-      "admittedAt" IS NULL AS routine, true AS runnable, false AS settled, NULL::text AS "includedRoute"
+      "admittedAt" IS NULL AS routine, ${registeredScope} AS runnable, false AS settled, NULL::text AS "includedRoute"
     FROM "ScopeDirty" d WHERE true ${target("scope", sql`"scopeKind"`, sql`"scopeKey"`)}
     UNION ALL
     SELECT ${"ask"}, a.feature, a."inputHash", a.id, ${shared}, a."maxAttempts",
@@ -84,9 +85,9 @@ export function kernelWorkRows(
 const stuckReason = sql`CASE WHEN unknown THEN ${"unknown_outcome"}::text
   WHEN max=0 THEN ${"unregistered_reconciler"}::text
   WHEN "waitCause" = ${"attempt_limit_retrying"} THEN ${"attempt_limit_retrying"}::text
-  WHEN attempts>=max AND "waitCause" IS DISTINCT FROM 'pass_retry' THEN ${"attempt_limit"}::text END`;
+  WHEN attempts>=max AND NOT (type = ${"scope"} AND runnable) AND "waitCause" IS DISTINCT FROM 'pass_retry' THEN ${"attempt_limit"}::text END`;
 const stuck = sql`(${stuckReason}) IS NOT NULL`;
-const waiting = sql`(attempts<max OR "waitCause" IN ('pass_retry', ${"attempt_limit_retrying"})) AND NOT unknown AND NOT coalesce("claimDeadline">now(),false)`;
+const waiting = sql`(attempts<max OR (type = ${"scope"} AND runnable) OR "waitCause" IN ('pass_retry', ${"attempt_limit_retrying"})) AND NOT unknown AND NOT coalesce("claimDeadline">now(),false)`;
 const lastFinished = sql`SELECT max(at) FROM (
   SELECT "reconciledAt" AS at FROM "ScopeState"
   UNION ALL SELECT "answeredAt" FROM "Ask"
@@ -262,7 +263,6 @@ export async function retryKernelWork(
   target: z.infer<typeof workRetryTarget>,
   actor: ActorContext,
 ) {
-  if (target.type === "scope") return { retried: false };
   const q = repositoryQueries(db);
   if (target.type === "ask") {
     const result = await q.execute<{ inputHash: string; state: string }>(

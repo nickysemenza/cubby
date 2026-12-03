@@ -24,11 +24,14 @@ export const workStatus = z.object({
 });
 export type WorkStatus = z.infer<typeof workStatus>;
 
-/** Durable queue diagnostics; retries name one exhausted item. */
+/** A member may explicitly retry an Ask or Pass. */
 export const workRetryTarget = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("scope"), kind: z.string(), key: z.string() }),
   z.object({ type: z.literal("ask"), id: z.uuid() }),
   z.object({ type: z.literal("pass"), kind: z.string(), key: z.string() }),
+]);
+const workDiagnosticTarget = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("scope"), kind: z.string(), key: z.string() }),
+  ...workRetryTarget.options,
 ]);
 export const workDiagnostics = z.object({
   /** Latest retained write failure per open work item, grouped by class. */
@@ -51,7 +54,7 @@ export const workDiagnostics = z.object({
   ),
   failures: z.array(
     z.object({
-      target: workRetryTarget,
+      target: workDiagnosticTarget,
       record: z
         .object({ entity: entitySchema, id: z.string() })
         .nullable()

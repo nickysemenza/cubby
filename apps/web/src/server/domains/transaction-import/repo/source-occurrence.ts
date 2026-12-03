@@ -264,6 +264,7 @@ export async function updateSourceObservationJudgments(
     await reconcileNow(
       database,
       owners.map((owner) => ({ kind: "bankEvent", key: owner.id })),
+      { revive: actor },
     );
     const after = await q
       .select(sourceObservationColumns)

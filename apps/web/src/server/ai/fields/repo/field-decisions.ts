@@ -274,7 +274,7 @@ export async function settleFieldEdits(
   if (scope) {
     const outcomes = await (
       await kernel()
-    ).reconcileNow(db, [scope], { waitMs: 2_000 });
+    ).reconcileNow(db, [scope], { waitMs: 2_000, revive: actor });
     const failed = outcomes.find((outcome) => outcome.status === "failed");
     if (failed)
       throw (

@@ -1,3 +1,4 @@
+import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import { BACKGROUND_TASK_MESSAGE_VERSION } from "@cubby/schemas/queue-messages";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { sql } from "drizzle-orm";
@@ -381,8 +382,8 @@ it("wakes an exhausted scope, keeps its cooldown on redirty and fences a lapsed 
   ]);
   const q = repositoryQueries(ctx.db);
   await q.execute(sql`INSERT INTO "ScopeDirty"
-    ("scopeKind", "scopeKey", lane, reason, attempts, "admittedAt")
-    VALUES (${scope.kind}, ${scope.key}, ${"catalog"}, 'synthetic', 4, now())`);
+    ("scopeKind", "scopeKey", lane, reason, attempts, "admittedAt", "claimToken", "claimDeadline")
+    VALUES (${scope.kind}, ${scope.key}, ${"catalog"}, 'synthetic', 3, now(), gen_random_uuid(), now())`);
   const run = () => kernel.run(ctx.db, { budgetMs: 1_000 });
   const next = await nextWakeSql(kernel.registry);
   const makeDue = () =>
@@ -399,6 +400,11 @@ it("wakes an exhausted scope, keeps its cooldown on redirty and fences a lapsed 
     ).rows;
 
   await run();
+  expect(await state()).toEqual([
+    { attempts: 4, hourly: false, hasWake: true },
+  ]);
+  await makeDue();
+  await run();
   await kernel.reconcileNow(ctx.db, [scope], { waitMs: 0 });
   expect(await state()).toEqual([{ attempts: 5, hourly: true, hasWake: true }]);
   expect(await claim()).toEqual([]);
@@ -413,6 +419,15 @@ it("wakes an exhausted scope, keeps its cooldown on redirty and fences a lapsed 
     }),
   );
 
+  await q.execute(
+    sql`UPDATE "ScopeDirty" SET "waitCause" = ${kernelWaitCause.enum.rate_limit} WHERE "scopeKey" = ${scope.key}`,
+  );
+  expect(
+    (await readBackgroundWork(ctx.db, ctx.actor, { summary: true })).groups,
+  ).toContainEqual(
+    expect.objectContaining({ reason: "Waiting for a provider rate limit" }),
+  );
+  expect((await readKernelHealth(ctx.db, new Date())).stuckCount).toBe(0);
   await makeDue();
   expect((await Promise.all([claim(), claim()])).flat()).toHaveLength(1);
   await q.execute(
@@ -432,9 +447,8 @@ it("wakes an exhausted scope, keeps its cooldown on redirty and fences a lapsed 
   await makeDue();
   await run();
   expect(await state()).toEqual([{ attempts: 6, hourly: true, hasWake: true }]);
-  await makeDue();
   failing = false;
-  await run();
+  await kernel.reconcileNow(ctx.db, [scope], { revive: ctx.actor, waitMs: 0 });
   expect(await state()).toEqual([]);
   expect((await readKernelHealth(ctx.db, new Date())).stuckCount).toBe(0);
 });

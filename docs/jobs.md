@@ -31,7 +31,9 @@ to isolate the affected record.
 Exhausted scopes keep their inputs and get one automatic retry per hour
 through the normal work wake. Work health counts them as stuck after a
 failed revival, and Background Work shows the next retry. Redirtying a scope
-does not restart an exhausted attempt ladder.
+does not restart an exhausted attempt ladder. A member edit, answer or
+member-started Reconciliation Sweep can bring a scope forward while keeping
+its attempt count. Automated Sweeps advance past scopes still cooling down.
 A sent Ask whose producer call failed is `unknown` unless the call proves it sent
 nothing: an admission hook refused it before the request, or the provider
 answered with a classified funding or configuration stop. That Ask returns to

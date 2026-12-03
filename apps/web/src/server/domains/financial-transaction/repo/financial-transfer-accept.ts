@@ -130,7 +130,7 @@ export async function acceptFinancialTransferPair(
         .map((row) => ({ id: row.id, values: { kind: "account_transfer" } })),
       actor,
     );
-    const [outcome] = await reconcileNow(database, [scope]);
+    const [outcome] = await reconcileNow(database, [scope], { revive: actor });
     const [owner] = await repositoryQueries(database)
       .select()
       .from(recordKey)

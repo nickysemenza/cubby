@@ -1,5 +1,5 @@
 import { MACHINERY_UNKNOWN_CALL_NOTE } from "@cubby/schemas/field-envelope-presentation";
-import type { WorkStatus } from "@cubby/schemas/work-status";
+import { workRetryTarget, type WorkStatus } from "@cubby/schemas/work-status";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
@@ -199,11 +199,6 @@ function stuckKinds(data: Diagnostics): StuckKind[] {
 
 const failureKey = (failure: Failure) => JSON.stringify(failure.target);
 
-function retryTargetText(failure: Failure) {
-  const target = failure.target;
-  return target.type === "ask" ? target.id : `${target.kind} ${target.key}`;
-}
-
 /** One stuck item: its record, failure time, and any offered retry. */
 function StuckItem({
   failure,
@@ -212,6 +207,8 @@ function StuckItem({
   failure: Failure;
   onRetried: () => void;
 }) {
+  const target = failure.target;
+  const retryTarget = workRetryTarget.safeParse(target).data;
   const retry = useMutation(
     workQueue.retry.mutationOptions({
       onSuccess: onRetried,
@@ -228,7 +225,7 @@ function StuckItem({
           />
         ) : (
           <span className="font-mono text-xs break-all text-muted-foreground">
-            {retryTargetText(failure)}
+            {target.type === "ask" ? target.id : `${target.kind} ${target.key}`}
           </span>
         )}
         <span className="text-xs text-muted-foreground">
@@ -247,16 +244,16 @@ function StuckItem({
           </output>
         ) : failure.unknown ? (
           <span className="text-xs text-muted-foreground">Outcome unknown</span>
-        ) : failure.target.type === "scope" ? null : (
+        ) : retryTarget ? (
           <Button
             size="xs"
             variant="outline"
             disabled={retry.isPending}
-            onClick={() => retry.mutate(failure.target)}
+            onClick={() => retry.mutate(retryTarget)}
           >
             Retry
           </Button>
-        )}
+        ) : null}
       </Row>
     </li>
   );
