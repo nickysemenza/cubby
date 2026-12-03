@@ -59,14 +59,8 @@ type ReportBindingModule = Readonly<{
   reportBindings: EntityReportBindingRecord;
 }>;
 
-const readBindingModules = import.meta.glob<ReadBindingModule>(
-  "../generated/entity-read-binding.*.gen.ts",
-);
-
-const reportBindingModules = import.meta.glob<ReportBindingModule>(
-  "../domains/*/repo/report-bindings.ts",
-);
-
+// Relative template imports, not `import.meta.glob`: Playwright fixtures load
+// these modules directly under Node, and Vite still splits one chunk per entity.
 export type EntityReadBindingEntry = Readonly<{
   load: () => Promise<LoadedKernelBinding>;
   title: () => SQL | undefined | Promise<SQL | undefined>;
@@ -83,11 +77,11 @@ export function buildEntityReadBindingLookup(
 ): (entity: Entity) => EntityReadBindingEntry {
   const entries = new Map<string, EntityReadBindingEntry>();
   for (const [entity, titleSql] of Object.entries(titleSqlByEntity)) {
-    const path = `../generated/entity-read-binding.${entity}.gen.ts`;
-    const loadModule = () => {
-      const loader = readBindingModules[path];
-      if (!loader) throw new Error(`No repository read binding for ${entity}`);
-      return loader().then((module) => module.readBinding);
+    const loadModule = async (): Promise<ReadBindingModule["readBinding"]> => {
+      const module: ReadBindingModule = await import(
+        `../generated/entity-read-binding.${entity}.gen.ts`
+      );
+      return module.readBinding;
     };
     entries.set(entity, {
       load: () => loadModule().then(({ binding }) => binding),
@@ -112,14 +106,23 @@ export function buildEntityReportBindings<
 >(
   paths: Paths,
 ): Readonly<Record<keyof Paths, () => Promise<EntityReportBindingRecord>>> {
-  const entries = Object.entries(paths).map(([entity, path]) => [
-    entity,
-    () => {
-      const loader = reportBindingModules[path];
-      if (!loader) throw new Error(`No report binding loader for ${entity}`);
-      return loader().then((module) => module.reportBindings);
-    },
-  ]);
+  const entries = Object.entries(paths).map(([entity, path]) => {
+    const match = /^\.\.\/domains\/([^/]+)\/repo\/report-bindings\.ts$/.exec(
+      path,
+    );
+    if (!match)
+      throw new Error(`Invalid report binding path for ${entity}: ${path}`);
+    const [, domain] = match;
+    return [
+      entity,
+      async (): Promise<EntityReportBindingRecord> => {
+        const module: ReportBindingModule = await import(
+          `../domains/${domain}/repo/report-bindings.ts`
+        );
+        return module.reportBindings;
+      },
+    ];
+  });
   // SAFETY: keys match `keyof Paths` one-for-one.
   return Object.fromEntries(entries) as Readonly<
     Record<keyof Paths, () => Promise<EntityReportBindingRecord>>

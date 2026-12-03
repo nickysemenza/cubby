@@ -11,23 +11,17 @@ type EditValidationModule = Readonly<{
   bulkUpdate: z.ZodType | null;
 }>;
 
-const modules = import.meta.glob<EditValidationModule>(
-  "../../../../../../packages/schemas/src/generated/entity-edit-validation.*.gen.ts",
-);
-
+// A relative template import, not `import.meta.glob`: Playwright fixtures load
+// server modules directly under Node, and Vite still splits one chunk per entity.
 /** Canonical schemas retain required checks, transforms and cross-field refinements. */
 export async function validateEntityEditInput(input: {
   entity: EditableEntity;
   operation: "create" | "update" | "bulkUpdate";
   value: unknown;
 }): Promise<CanonicalEditResult> {
-  const loader =
-    modules[
-      `../../../../../../packages/schemas/src/generated/entity-edit-validation.${input.entity}.gen.ts`
-    ];
-  if (!loader)
-    throw new Error(`No edit validation schemas for ${input.entity}`);
-  const schemas = await loader();
+  const schemas: EditValidationModule = await import(
+    `../../../../../../packages/schemas/src/generated/entity-edit-validation.${input.entity}.gen.ts`
+  );
   const schema = schemas[input.operation];
   if (!schema)
     throw new Error(`${input.entity} does not support ${input.operation}`);
