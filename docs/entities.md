@@ -2371,7 +2371,7 @@ an unchanged live value is never reported as superseded.
 ### Reconciler publication
 
 Only a member-initiated scoped Sweep can preview a rewrite of accepted
-history with unchanged evidence. Delegated Sweeps and changed follow-ups
+history with unchanged evidence. Delegated Sweeps and changed follow-ups to other scopes
 use the ordinary acceptance guard. Compare declared lookup projections
 and source content independently of dependency revisions.
 

@@ -201,15 +201,6 @@ const categoryQuestionColumns = [
   "defaultTrade",
   "commodity",
 ];
-const referenceLabelTables = new Set([
-  "Vendor",
-  "ProductCategory",
-  "SpendingCategory",
-  "LedgerParty",
-  "FinancialAccount",
-  "Product",
-  "Entity",
-]);
 const labelIndexes = new Map(
   fieldSourceTables.map((table) => {
     const name = getTableName(table);
@@ -228,7 +219,6 @@ const labelIndexes = new Map(
       table,
       defineReadIndex(table, {
         name: fieldLabelIndexName(table),
-        ...(referenceLabelTables.has(name) && { acceptedProjection: 1 }),
         values: (row) => [String(row.id)],
         where: (ids) => sql`${table.id} = ANY(${uuidArrayParam(ids)})`,
         related: {

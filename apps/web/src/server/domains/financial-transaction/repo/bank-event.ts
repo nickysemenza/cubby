@@ -1100,6 +1100,11 @@ export function createBankEvent({
           const current = observationsForScope.find(
             (row) => row.id === occurrence?.currentObservationId,
           );
+          const batch = current
+            ? (await scoped.rows(transactionImport, [current.batchId])).get(
+                current.batchId,
+              )
+            : null;
           if (!key.startsWith("manual:")) {
             const acceptedSource = occurrence
               ? [
@@ -1116,6 +1121,7 @@ export function createBankEvent({
                   occurrence.physicalPosition,
                   occurrence.replacementObservationId,
                   current ? statementEvidence.content!(current) : null,
+                  batch?.dateKind ?? "unknown",
                 ]
               : null;
             scoped.acceptedContent(
@@ -1226,11 +1232,6 @@ export function createBankEvent({
               : own
                 ? (stored.get(own) ?? null)
                 : null;
-          const batch = current
-            ? (await scoped.rows(transactionImport, [current.batchId])).get(
-                current.batchId,
-              )
-            : null;
           const peers: BankInput["peers"] = [];
           return [
             key,

@@ -655,8 +655,6 @@ describe("evidence-facts kernel", () => {
     ).toHaveLength(1);
   });
 
-  // Taking ownership of an independently recorded row is part of the held
-  // change: it must not publish while the Member hold is open.
   it("keeps accepted projected content through a changed follow-up and offers an explicit Sweep", async () => {
     const seller = await insertWithShortcode(ctx.db, "vendor", {
       name: "Synthetic original",
@@ -690,8 +688,14 @@ describe("evidence-facts kernel", () => {
       reads: [
         source.table(
           vendor,
-          ["name", "itemizationExpectation", "orderEvidence", "deletedAt"],
-          [vendorIdentityRows],
+          [
+            "name",
+            "aliases",
+            "itemizationExpectation",
+            "orderEvidence",
+            "deletedAt",
+          ],
+          [vendorIdentityRows, vendorMerchants],
         ),
         source.table(fixtureReceipt, ["sourceRef", "amountMinor"]),
       ],
@@ -701,8 +705,9 @@ describe("evidence-facts kernel", () => {
           await Promise.all(
             keys.map(async (key) => {
               const scoped = reads.for(key);
-              const [sellers, originals] = await Promise.all([
+              const [sellers, , originals] = await Promise.all([
                 scoped.lookup(vendor, vendorIdentityRows, [seller.id]),
+                scoped.lookup(vendor, vendorMerchants, ["synthetic new alias"]),
                 scoped.rows(fixtureReceipt, [sourceRow!.id]),
               ]);
               scoped.acceptedContent(
@@ -720,7 +725,9 @@ describe("evidence-facts kernel", () => {
     const kernel = createKernel([
       defineModule({ name: "acceptedProjection", reconcilers: [owner] }),
     ]);
-    await kernel.reconcileNow(ctx.db, [scope]);
+    expect((await kernel.reconcileNow(ctx.db, [scope]))[0]?.status).toBe(
+      "applied",
+    );
     await q.insert(evidenceBinding).values({
       factKind: "manualEntry",
       factId: crypto.randomUUID(),
@@ -764,13 +771,81 @@ describe("evidence-facts kernel", () => {
     await q.update(fixtureReceipt).set({ amountMinor: 300 });
     await markDirty(q, kernel.registry, {
       keys: [sourceKey],
-      reason: "write:FixtureReceipt",
+      reason: "follow-up",
     });
     await settle(kernel);
     expect(reconcile).toHaveBeenCalled();
     const [changed] = await q.select().from(drift);
     expect(changed?.proposalHash).not.toBe(preview?.proposalHash);
+    reconcile.mockClear();
+    const [aliased] = await q
+      .update(vendor)
+      .set({ aliases: ["synthetic new alias"] })
+      .where(eq(vendor.id, seller.id))
+      .returning();
+    await kernel.emitWrites(ctx.db, {
+      table: vendor,
+      ids: [seller.id],
+      columns: ["aliases"],
+      before: [seller],
+      after: [aliased!],
+    });
+    await settle(kernel);
+    expect(reconcile).toHaveBeenCalled();
     expect((await purchases(ctx.db))[0]?.amountMinor).toBe(100);
+  });
+
+  it("re-derives a dependent field after its own scope publishes the basis field", async () => {
+    const scope = { kind: "fields", key: "synthetic-record" };
+    const output = writes(fixturePurchase, [
+      "orderRef",
+      "amountMinor",
+      "merchant",
+      "category",
+    ]);
+    const id = recordIdentity(scope, PURCHASE_TABLE, scope.key);
+    const owner = defineReconciler({
+      scope: scope.kind,
+      lane: "catalog",
+      version: 1,
+      reads: [source.table(fixturePurchase, ["merchant"])],
+      writes: [output],
+      async load(reads, keys) {
+        return new Map(
+          await Promise.all(
+            keys.map(
+              async (key) =>
+                [
+                  key,
+                  (await reads.for(key).rows(fixturePurchase, [id])).get(id)
+                    ?.merchant ?? null,
+                ] as const,
+            ),
+          ),
+        );
+      },
+      reconcile(merchant, c) {
+        c.record(output, scope.key, {
+          orderRef: scope.key,
+          amountMinor: 100,
+          merchant: "Synthetic basis",
+          category: merchant ? "Synthetic dependent" : null,
+        });
+        c.emit(scope);
+        return c.done();
+      },
+    });
+    const kernel = createKernel([
+      defineModule({ name: "dependentFields", reconcilers: [owner] }),
+    ]);
+    const q = repositoryQueries(ctx.db);
+    await kernel.reconcileNow(ctx.db, [scope]);
+    expect((await q.select().from(scopeDirty))[0]?.reason).toBe(
+      "self-follow-up",
+    );
+    expect((await purchases(ctx.db))[0]?.category).toBeNull();
+    await settle(kernel);
+    expect((await purchases(ctx.db))[0]?.category).toBe("Synthetic dependent");
   });
 
   it("keeps a newly introduced cached model answer from reopening accepted history", async () => {
@@ -854,6 +929,8 @@ describe("evidence-facts kernel", () => {
     expect((await purchases(ctx.db))[0]?.amountMinor).toBe(100);
   });
 
+  // Taking ownership of an independently recorded row is part of the held
+  // change: it must not publish while the Member hold is open.
   it("publishes no new ownership while a baseline holds the change", async () => {
     let attach: string | null = null;
     const { kernel } = kernelWith({ attach: () => attach });
