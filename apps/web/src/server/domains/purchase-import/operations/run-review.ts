@@ -10,10 +10,7 @@ import {
   runEntityId,
   type RunId,
 } from "@cubby/schemas/identifiers";
-import {
-  COHORT_LIFETIME_MS,
-  importRunAgentIdentity,
-} from "@cubby/schemas/import-run-agent";
+import { COHORT_LIFETIME_MS } from "@cubby/schemas/import-run-agent";
 import type { AgentFailureCode } from "@cubby/schemas/purchase-agent-services";
 import {
   importOperationStatusOut,
@@ -26,7 +23,6 @@ import {
 } from "@cubby/schemas/run-fields";
 import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
 import { sha256Hex } from "@cubby/shared/sha256";
-import { createLogger } from "@cubby/worker-tracing";
 import {
   and,
   eq,
@@ -42,15 +38,10 @@ import {
 import { z } from "zod";
 
 import { stopForFunding } from "~/server/ai/funding-wait";
-import {
-  afterResponse,
-  getPurchaseImportRunAgentNamespace,
-} from "~/server/cf-env";
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
 import {
   databaseForTransaction,
   getDb,
-  runAfterCommit,
   withTransaction,
   withTransactionDatabase,
 } from "~/server/db/helpers/core";
@@ -68,6 +59,7 @@ import {
 import { emitEmailRunAssignment } from "~/server/domains/purchase-import/repo/mail-run-kernel";
 import { releaseUnsettledMailRunSources } from "~/server/domains/purchase-import/repo/mail-run-membership";
 import { closeCohortAssignments } from "~/server/domains/run/repo/cohort-terminal";
+import { abortCohortAfterCommit } from "~/server/domains/run/repo/coordinator-dispatch";
 import {
   publishImportReview,
   reviseImportReview,
@@ -192,6 +184,15 @@ async function reconcileSettledRunOnce(
     return { reconciled: false as const, status: scope.public.status };
   if (input.receivedEventIds && unreceivedWake(scope, input.receivedEventIds))
     return { reconciled: false as const, status: "running" as const };
+  if (scope.public.purpose === "agent_work" && !input.staleBefore) {
+    const { settleCohortReceipts } =
+      await import("~/server/domains/run/operations/agent-work");
+    await settleCohortReceipts(db, input.runId, true);
+    if ((await loadRunScope(db, input.runId)).public.status === "completed") {
+      await abortCohortAfterCommit(db, input.runId);
+      return { reconciled: true as const, status: "completed" as const };
+    }
+  }
   if (input.failure) {
     // ADR 0027: with no funding the Run waits for the next window and keeps its
     // Emails. Failing would release them to a discovery pass that fails the same way.
@@ -215,12 +216,13 @@ async function reconcileSettledRunOnce(
       ...input.failure,
       dispatchEventId: input.generation,
     });
-    return failed
-      ? { reconciled: true as const, status: "failed" as const }
-      : {
-          reconciled: false as const,
-          status: (await loadRunScope(db, input.runId)).public.status,
-        };
+    const status = failed
+      ? "failed"
+      : (await loadRunScope(db, input.runId)).public.status;
+    return {
+      reconciled: status === "failed" || status === "completed",
+      status,
+    };
   }
   if (scope.public.purpose === "photo_inventory") {
     const awaitingPhotoReview = await withTransaction(db, async (tx) => {
@@ -345,15 +347,6 @@ async function reconcileSettledRunOnce(
       });
       const status = (await loadRunScope(db, input.runId)).public.status;
       return { reconciled: status === "needs_review", status };
-    }
-  }
-  if (scope.public.purpose === "agent_work" && !input.staleBefore) {
-    const { settleCohortReceipts } =
-      await import("~/server/domains/run/operations/agent-work");
-    await settleCohortReceipts(db, input.runId, true);
-    if ((await loadRunScope(db, input.runId)).public.status === "completed") {
-      await abortCohortAfterCommit(db, input.runId);
-      return { reconciled: true as const, status: "completed" as const };
     }
   }
   await stopRunForReview(db, {
@@ -860,37 +853,6 @@ async function stopRunForReviewOnce(
   });
 }
 
-const abortLog = createLogger("pi-cohort-abort");
-
-/** Exit a parked request only after its Run outcome has committed. */
-async function abortCohortAfterCommit(db: Database, runId: RunId) {
-  const namespace = getPurchaseImportRunAgentNamespace();
-  if (!namespace) return;
-  const [cohort] = await getDb(db)
-    .select({ id: runTable.id })
-    .from(runTable)
-    .where(and(eq(runTable.id, runId), eq(runTable.purpose, "agent_work")))
-    .limit(1);
-  if (!cohort) return;
-  await runAfterCommit(db, async () => {
-    await afterResponse(
-      namespace
-        .getByName(importRunAgentIdentity(runId, "agent_work"))
-        .fetch("https://cubby.internal/abort", {
-          method: "POST",
-          headers: { "x-cubby-cohort-ended": "true" },
-        })
-        .then((response: Response) => {
-          if (!response.ok)
-            abortLog.error("Cohort abort refused", { status: response.status });
-        })
-        .catch((error: unknown) =>
-          abortLog.error("Cohort abort failed", { error }),
-        ),
-    );
-  });
-}
-
 /**
  * Settle a coordinator submission. A photo Run's lifecycle moves with it (review ready or stopped), so
  * its Live Activity is pushed after the commit.
@@ -899,8 +861,6 @@ export async function reconcileSettledRun(
   ...args: Parameters<typeof reconcileSettledRunOnce>
 ): ReturnType<typeof reconcileSettledRunOnce> {
   const outcome = await reconcileSettledRunOnce(...args);
-  if (outcome.status === "failed")
-    await abortCohortAfterCommit(args[0], args[1].runId);
   const { advancePhotoRunQuietly } =
     await import("~/server/domains/photo-import/repo/run/lifecycle");
   await advancePhotoRunQuietly(args[0], args[1].runId);

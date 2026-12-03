@@ -731,6 +731,10 @@ describe("Member session assignments", () => {
         runId: parent.id,
         generation: parent.dispatchEventId,
         operationId: "finish-with-wait",
+        failure: {
+          failureCode: "agent_transient",
+          detail: "Synthetic final turn failed",
+        },
       }),
     ).toMatchObject({ status: "completed" });
     const { readRecordWorkQueue } =

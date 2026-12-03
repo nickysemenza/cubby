@@ -445,11 +445,24 @@ export async function markRunFailed(
         ledgerPartyId: runTable.ledgerPartyId,
       });
     if (!failed) return failed;
+    let cohortCompleted = false;
     if (failed.purpose === "agent_work") {
-      await (
-        await import("~/server/domains/run/repo/cohort-terminal")
-      ).closeCohortAssignments(tx, runId);
+      const { closeCohortAssignments } =
+        await import("~/server/domains/run/repo/cohort-terminal");
+      const outcomes = await closeCohortAssignments(tx, runId);
+      cohortCompleted = outcomes?.unverified === 0;
+      if (cohortCompleted && outcomes)
+        await tx
+          .update(runTable)
+          .set({
+            status: "completed",
+            failureCode: null,
+            dispatchError: `${outcomes.settled} settled, ${outcomes.waiting} waiting on evidence, ${outcomes.memberChoices} waiting for a member decision.`,
+          })
+          .where(eq(runTable.id, runId));
       await failOperationsForRun(tx, runId, input.detail ?? input.failureCode);
+      const { abortCohortAfterCommit } = await import("./coordinator-dispatch");
+      await abortCohortAfterCommit(databaseForTransaction(tx), runId);
     }
     await kernel.emitWrites(databaseForTransaction(tx), write);
     await recordChange(tx, {
@@ -457,15 +470,16 @@ export async function markRunFailed(
       categories: ["run"],
       ringFromBackground: isMemberStartedRun(failed),
     });
-    await (
-      await runPurposeLifecycle(failed.purpose)
-    )?.failed?.(tx, {
-      runId,
-      ledgerPartyId: failed.ledgerPartyId,
-      failureCode: input.failureCode,
-      detail: input.detail,
-    });
-    return failed;
+    if (!cohortCompleted)
+      await (
+        await runPurposeLifecycle(failed.purpose)
+      )?.failed?.(tx, {
+        runId,
+        ledgerPartyId: failed.ledgerPartyId,
+        failureCode: input.failureCode,
+        detail: input.detail,
+      });
+    return !cohortCompleted;
   });
   return { failed: Boolean(run), detail: input.detail ?? null };
 }
