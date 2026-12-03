@@ -1,17 +1,9 @@
 import { getTableName, is } from "drizzle-orm";
 import { getTableConfig, PgTable } from "drizzle-orm/pg-core";
-import { renderLinkCatalog } from "./entities/render/link-catalog.ts";
-import { renderDeclaredEdges } from "./entities/render/declared-edges.ts";
-import {
-  renderChildEdgesArtifact,
-  renderEntityTableRelationsArtifact,
-} from "./entities/render/tables.ts";
-import { validateEntityTables } from "./entities/table-storage.ts";
 import { writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { curatedConnectionViews } from "@cubby/schemas/compiler/connected-view-definitions";
 import type {
   CompiledEntity,
   EntityArtifacts,
@@ -33,7 +25,9 @@ const traversableProvenance = z.object({
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 
-const validateConnectedViews = (entities: readonly CompiledEntity[]) => {
+const validateConnectedViews = async (entities: readonly CompiledEntity[]) => {
+  const { curatedConnectionViews } =
+    await import("@cubby/schemas/compiler/connected-view-definitions");
   const byKey = new Map(entities.map((entity) => [entity.key, entity]));
   for (const [source, views] of Object.entries(curatedConnectionViews)) {
     if (!byKey.has(source))
@@ -105,6 +99,13 @@ const main = async () => {
   // Raw schema constructors consume shortcode schemas. Bootstrap their registry
   // before loading any compiler or renderer that can reach those constructors.
   await settle(await renderShortcodeRegistryArtifacts());
+  const { renderLinkCatalog } =
+    await import("./entities/render/link-catalog.ts");
+  const { renderDeclaredEdges } =
+    await import("./entities/render/declared-edges.ts");
+  const { renderChildEdgesArtifact, renderEntityTableRelationsArtifact } =
+    await import("./entities/render/tables.ts");
+  const { validateEntityTables } = await import("./entities/table-storage.ts");
   const { declaredLinkEdges } =
     await import("@cubby/schemas/entity-definitions/link-edges");
   await settle([renderLinkCatalog(declaredLinkEdges)]);
@@ -140,7 +141,7 @@ const main = async () => {
     await import("./entities/render/entity-timelines.ts");
   validateEntityDeclarationImportBoundary();
   const { entities, declarations } = await loadEntityDeclarationBundle();
-  validateConnectedViews(entities);
+  await validateConnectedViews(entities);
   const edges = [
     ...collectEdgeDeclarations(declarations),
     ...declaredLinkEdges,
