@@ -413,26 +413,30 @@ export function settleDecisionWorkItems<T, V>(
   // Nested pair evaluations must join the owning page's wave; opening another
   // batch here dispatches one request per source despite shared usage groups.
   if (decisionWork.getStore()) return Promise.allSettled(items.map(work));
-  return settleDecisionWork<
-    T,
-    {
-      args: DecisionChoiceArgs;
-      run: ReturnType<typeof AsyncLocalStorage.snapshot>;
-    },
-    DecisionChoiceResult,
-    V
-  >(
-    items,
-    (item, ask) =>
-      decisionWork.run(
-        (args) => ask({ args, run: AsyncLocalStorage.snapshot() }),
-        () => work(item),
-      ),
-    (questions) =>
-      settleDecisionChoices(questions, (question) => question.args, {
-        runInContext: (question, execute) => question.run(execute),
-      }),
-    concurrency,
+  // A question runs in the context it was asked in, so the span opens before
+  // any item runs: that context carries it, and the waves nest under it.
+  return traced("ai.decisions", { items: items.length }, () =>
+    settleDecisionWork<
+      T,
+      {
+        args: DecisionChoiceArgs;
+        run: ReturnType<typeof AsyncLocalStorage.snapshot>;
+      },
+      DecisionChoiceResult,
+      V
+    >(
+      items,
+      (item, ask) =>
+        decisionWork.run(
+          (args) => ask({ args, run: AsyncLocalStorage.snapshot() }),
+          () => work(item),
+        ),
+      (questions) =>
+        settleDecisionChoices(questions, (question) => question.args, {
+          runInContext: (question, execute) => question.run(execute),
+        }),
+      concurrency,
+    ),
   );
 }
 
@@ -478,7 +482,9 @@ export async function runDecisionChoices(
 ): Promise<DecisionChoiceResult[]> {
   if (decisionWork.getStore() && !preparingAiInputs())
     return Promise.all(args.map(runDecisionChoice));
-  const settled = await settleDecisionChoices(args, (question) => question);
+  const settled = await traced("ai.decisions", { questions: args.length }, () =>
+    settleDecisionChoices(args, (question) => question),
+  );
   const failure = settled.find((result) => result.status === "rejected");
   if (failure) throw failure.reason;
   return settled.flatMap((result) =>
@@ -503,25 +509,23 @@ export async function settleDecisionChoices<T>(
   const cache = new AiResponseCacheBatch(args.length);
   const usages = new Map<AiRunContext, number>();
   const settle = () =>
-    traced("ai.decisions", { questions: args.length }, () =>
-      Promise.allSettled(
-        args.map((item, index) => {
-          if (!usages.has(item.usage)) usages.set(item.usage, usages.size);
-          const execute = () =>
-            runDecisionChoiceInternal(item, {
-              batch,
-              cache,
-              index,
-              usageGroup: usages.get(item.usage)!,
-            }).finally(() => {
-              cache.ready(index);
-              batch.ready(index);
-            });
-          return options.runInContext
-            ? options.runInContext(items[index]!, execute)
-            : execute();
-        }),
-      ),
+    Promise.allSettled(
+      args.map((item, index) => {
+        if (!usages.has(item.usage)) usages.set(item.usage, usages.size);
+        const execute = () =>
+          runDecisionChoiceInternal(item, {
+            batch,
+            cache,
+            index,
+            usageGroup: usages.get(item.usage)!,
+          }).finally(() => {
+            cache.ready(index);
+            batch.ready(index);
+          });
+        return options.runInContext
+          ? options.runInContext(items[index]!, execute)
+          : execute();
+      }),
     );
   const settled = await (options.cooperative
     ? withCooperativeAiWork(settle)
