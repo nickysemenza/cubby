@@ -9,6 +9,7 @@ import { z } from "zod";
 
 import { entityDetailFor } from "~/entity/entity-detail";
 import { GenericEntityDetail } from "~/entity/entity-detail/generic-entity-detail";
+import { ensureEntityMetadata } from "~/entity/metadata";
 import type { EntityDetailByEntity } from "~/entity/model/detail-contracts";
 import { DetailPagePending } from "~/entity/navigation/route-pending";
 import { Page } from "~/entity/page/page";
@@ -98,13 +99,19 @@ const RecipeDetailPage = detailPage({
 export const Route = createFileRoute("/_authenticated/recipes/$shortcode")({
   validateSearch: searchSchema,
   search: { middlewares: [stripSearchParams(searchDefaults)] },
-  loader: ({ params, context, location }) =>
-    ensureDetailRecord(
-      context.queryClient,
-      entityDetailFor("recipe").queryOptions(params.shortcode),
-      { shortcode: params.shortcode, href: location.href },
-    ),
+  loader: async ({ params, context, location }) => {
+    await Promise.all([
+      ensureDetailRecord(
+        context.queryClient,
+        entityDetailFor("recipe").queryOptions(params.shortcode),
+        { shortcode: params.shortcode, href: location.href },
+      ),
+      ensureEntityMetadata(context.queryClient, "recipe"),
+    ]);
+  },
   pendingComponent: DetailPagePending,
+  pendingMs: 0,
+  pendingMinMs: 0,
   errorComponent: RouteErrorComponent,
   notFoundComponent: RecipeNotFound,
   head: shortcodeHead,

@@ -9,6 +9,7 @@ import {
   entityLabel,
   isBrowserRoutedEntity,
 } from "~/entity/entities";
+import { recordOpeningState } from "~/entity/navigation/record-opening-state";
 import { PrevNextButtons } from "~/ui/navigation/prev-next-buttons";
 import {
   SidePanel,
@@ -20,7 +21,15 @@ import { Button } from "~/ui/primitives/button";
 
 export type InspectorTab = "overview" | "relations" | "activity";
 
-function OpenEntityLink({ entity, id }: { entity: Entity; id: string }) {
+function OpenEntityLink({
+  entity,
+  id,
+  name,
+}: {
+  entity: Entity;
+  id: string;
+  name?: string;
+}) {
   if (!isBrowserRoutedEntity(entity)) return null;
   const label = entityLabel(entity);
   return (
@@ -30,7 +39,12 @@ function OpenEntityLink({ entity, id }: { entity: Entity; id: string }) {
       mobileSize="compact"
       nativeButton={false}
       aria-label={`Open full ${label.toLowerCase()} details`}
-      render={<Link {...browserEntityDetailLink(entity, id)} />}
+      render={
+        <Link
+          {...browserEntityDetailLink(entity, id)}
+          state={name ? recordOpeningState(id, { title: name }) : undefined}
+        />
+      }
     >
       Open <ArrowSquareOutIcon />
     </Button>
@@ -151,7 +165,7 @@ export function EntityInspectorFrame({
             onPrev={prev}
             onNext={next}
           />
-          <OpenEntityLink entity={entity} id={id} />
+          <OpenEntityLink entity={entity} id={id} name={name} />
         </>
       }
       onClose={onClose}

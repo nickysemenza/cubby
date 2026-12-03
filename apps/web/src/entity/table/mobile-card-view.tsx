@@ -345,6 +345,7 @@ function RowContent<TItem extends RowData>({
   row,
   title,
   href,
+  detailsState,
   longPress,
   subtitleParts,
   trailingEntries,
@@ -358,6 +359,7 @@ function RowContent<TItem extends RowData>({
   title: ReactNode;
   /** The canonical route: the title becomes a link stretched over the row. */
   href?: string;
+  detailsState?: MobileListRowModel<TItem>["detailsState"];
   longPress: LongPressHandlers;
   subtitleParts: SubtitlePart[];
   trailingEntries: TrailingValueEntry[];
@@ -383,6 +385,7 @@ function RowContent<TItem extends RowData>({
           // buttons and pickers inside an <a>. Those sit above it at z-[1].
           <Link
             to={href}
+            state={detailsState}
             className={cn(
               titleClass,
               "text-foreground after:absolute after:inset-0 after:content-['']",
@@ -581,6 +584,7 @@ function PhoneListRow<TItem extends RowData>({
       row={row}
       title={model.title}
       href={isLink ? model.detailsHref : undefined}
+      detailsState={model.detailsState}
       longPress={longPress}
       subtitleParts={subtitleParts}
       trailingEntries={trailingEntries}
