@@ -1200,23 +1200,21 @@ async function executeClaimedCalls(
         return null;
       };
       // Both leases are held while the request is sent and its answer is
-      // published. A failed request leaves them before it is settled. A lost
-      // lease aborts the signal with ClaimLapsedError, as a Pass claim's does,
-      // and never the request, which is still billed.
-      const hold = (renew: () => Promise<boolean>) =>
-        call(async () => {
-          if (!(await renew())) lapsed.abort(new ClaimLapsedError());
-        });
-      const failed = await runEffect(
-        leased(
-          RENEW_EVERY_MS,
-          [
-            hold(() => renewClaim(q, { table: "Ask", id: ask.id }, ask.token)),
-            hold(() => askResponseClaims.renew(ask.inputHash, cacheToken)),
-          ],
-          call(send),
-        ),
-      );
+      // published. A failed request leaves them before it is settled. Once
+      // both renewals have settled, one that returned false aborts the signal
+      // with ClaimLapsedError, as a Pass claim's does; a rejected one does not.
+      // Nothing aborts the request, which is still billed.
+      const renew = call(async () => {
+        const leases = await Promise.allSettled([
+          renewClaim(q, { table: "Ask", id: ask.id }, ask.token),
+          askResponseClaims.renew(ask.inputHash, cacheToken),
+        ]);
+        if (
+          leases.some((lease) => lease.status === "fulfilled" && !lease.value)
+        )
+          lapsed.abort(new ClaimLapsedError());
+      });
+      const failed = await runEffect(leased(RENEW_EVERY_MS, renew, call(send)));
       if (!failed) return;
       const { error, outcome } = failed;
       await askResponseClaims

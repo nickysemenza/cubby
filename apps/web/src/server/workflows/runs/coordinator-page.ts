@@ -101,7 +101,7 @@ export async function runCoordinatorPage(
   return runEffect(
     leased(
       30_000,
-      [call(() => claim.renew())],
+      call(() => claim.renew()),
       call(async (): Promise<PassResult> => {
         for (const event of cursor.events) {
           await claim.fence(db);

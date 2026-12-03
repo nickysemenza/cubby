@@ -16,9 +16,11 @@ import {
 import {
   Cause,
   Context,
+  Duration,
   Effect,
   Exit,
   Fiber,
+  Predicate,
   Schedule,
   Scheduler,
   Tracer,
@@ -49,8 +51,13 @@ export const call = <A>(
     catch: (error) => new Thrown(error),
   });
 
-const thrownBy = (cause: Cause.Cause<Rejection>): UnparsedError =>
-  Cause.squash(Cause.map(cause, (failure) => failure.thrown));
+/** What a failed program throws: a {@link Rejection}'s `thrown`, else the defect. */
+const thrownBy = (cause: Cause.Cause<unknown>): UnparsedError =>
+  Cause.squash(
+    Cause.map(cause, (failure) =>
+      Predicate.hasProperty(failure, "thrown") ? failure.thrown : failure,
+    ),
+  );
 
 let tracing: CfTracing | null = null;
 void loadWorkerTracing().then((loaded) => {
@@ -88,8 +95,7 @@ class CloudflareSpan extends Tracer.NativeSpan {
   override end(endTime: bigint, exit: Exit.Exit<unknown, unknown>) {
     super.end(endTime, exit);
     if (Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause)) {
-      const error = Cause.squash(exit.cause);
-      this.span.recordException(error instanceof Thrown ? error.thrown : error);
+      this.span.recordException(thrownBy(exit.cause));
       this.span.setError();
     }
     this.close();
@@ -135,25 +141,41 @@ export const traced = <A>(
 ): Promise<A> =>
   runEffect(call(work).pipe(Effect.withSpan(name, { attributes })));
 
+// A tick every `everyMs` from the start, as `setInterval` fires. A renewal
+// that a tick lands during, or ends on, is followed at once by the next.
+// `Schedule.fixed` waits for a later tick, which can be after the lease expired.
+const ticks = (everyMs: number) =>
+  Schedule.fromStepWithMetadata(
+    Effect.sync(() => {
+      let due = everyMs;
+      return ({ elapsed }: Schedule.InputMetadata<unknown>) => {
+        const at = Math.max(due, elapsed);
+        due = (Math.floor(at / everyMs) + 1) * everyMs;
+        return Effect.succeed<[number, Duration.Duration]>([
+          at,
+          Duration.millis(at - elapsed),
+        ]);
+      };
+    }),
+  );
+
 /**
- * Hold leases while `use` runs. One fiber renews them every `everyMs`:
- * renewals never overlap, a slow one is followed at once by the next, and a
- * failed renewal neither skips the other leases nor ends the heartbeat.
- * `use` is never interrupted, because a paid request in flight is still
- * billed; a lease's owner signals its own loss, as a Pass claim's `renew`
- * does. Leaving waits for the renewal in flight, so nothing renews afterwards.
+ * Hold a lease while `use` runs. One fiber renews it on each tick of
+ * `everyMs`: renewals never overlap, a tick during one runs the next as soon
+ * as it settles, and a failed renewal does not end the heartbeat. `use` is
+ * never interrupted, because a paid request in flight is still billed; a
+ * lease's owner signals its own loss, as a Pass claim's `renew` does. Leaving
+ * drops a pending tick and waits for the renewal in flight, so nothing renews
+ * afterwards.
  */
 export const leased = <A, E>(
   everyMs: number,
-  renewals: readonly Effect.Effect<unknown, unknown>[],
+  renew: Effect.Effect<unknown, unknown>,
   use: Effect.Effect<A, E>,
 ): Effect.Effect<A, E> =>
-  Effect.forEach(renewals, Effect.exit, {
-    concurrency: "unbounded",
-    discard: true,
-  }).pipe(
+  Effect.exit(renew).pipe(
     Effect.uninterruptible,
-    Effect.schedule(Schedule.fixed(everyMs)),
+    Effect.schedule(ticks(everyMs)),
     Effect.forkChild,
     Effect.flatMap((heartbeat) =>
       Effect.ensuring(use, Fiber.interrupt(heartbeat)),
@@ -170,9 +192,9 @@ export const leased = <A, E>(
  * reporter's own call, at most `concurrency` at once, and nothing interrupts
  * one in flight.
  */
-export class Wave<Q extends object, A> {
+export class Wave<Q, A> {
   private readonly preparing: Set<number>;
-  private asked = new Map<Q, PromiseWithResolvers<A>>();
+  private asked: Asked<Q, A>[] = [];
 
   constructor(
     private readonly name: string,
@@ -196,36 +218,36 @@ export class Wave<Q extends object, A> {
 
   pass(index: number) {
     this.preparing.delete(index);
-    if (this.preparing.size || !this.asked.size) return;
+    if (this.preparing.size || !this.asked.length) return;
     const asked = this.asked;
-    this.asked = new Map();
+    this.asked = [];
     const { group = () => "", fits = () => true } = this.sharing;
-    const fail = (questions: Iterable<Q>) => (cause: Cause.Cause<Rejection>) =>
-      Effect.sync(() => {
-        for (const question of questions)
-          asked.get(question)!.reject(thrownBy(cause));
-      });
+    const questions = (chunk: readonly Asked<Q, A>[]) =>
+      chunk.map(({ question }) => question);
+    const fail =
+      (chunk: readonly Asked<Q, A>[]) => (cause: Cause.Cause<Rejection>) =>
+        Effect.sync(() => {
+          for (const { settled } of chunk) settled.reject(thrownBy(cause));
+        });
     // `answer` starts inside the chunk's own boundary: a throw while it
     // builds the call fails that chunk and never interrupts a sibling's call.
-    const settle = (chunk: readonly Q[]) =>
-      Effect.suspend(() => this.answer(chunk)).pipe(
+    const settle = (chunk: readonly Asked<Q, A>[]) =>
+      Effect.suspend(() => this.answer(questions(chunk))).pipe(
         Effect.map((answers) =>
-          chunk.forEach((question, at) =>
-            asked.get(question)!.resolve(answers[at]!),
-          ),
+          chunk.forEach(({ settled }, at) => settled.resolve(answers[at]!)),
         ),
         Effect.catchCause(fail(chunk)),
       );
     void runEffect(
       Effect.try({
         try: () => {
-          const groups = new Map<string, Q[][]>();
-          for (const question of asked.keys()) {
-            const chunks = groups.get(group(question)) ?? [];
+          const groups = new Map<string, Asked<Q, A>[][]>();
+          for (const entry of asked) {
+            const chunks = groups.get(group(entry.question)) ?? [];
             const last = chunks.at(-1);
-            if (last && fits(last, question)) last.push(question);
-            else chunks.push([question]);
-            groups.set(group(question), chunks);
+            if (last && fits(questions(last), entry.question)) last.push(entry);
+            else chunks.push([entry]);
+            groups.set(group(entry.question), chunks);
           }
           return [...groups.values()].flat();
         },
@@ -233,7 +255,7 @@ export class Wave<Q extends object, A> {
       }).pipe(
         Effect.tap((chunks) =>
           Effect.annotateCurrentSpan({
-            questions: asked.size,
+            questions: asked.length,
             calls: chunks.length,
           }),
         ),
@@ -245,7 +267,7 @@ export class Wave<Q extends object, A> {
         ),
         // A wave that cannot be chunked fails every question instead of
         // leaving the earlier askers pending.
-        Effect.catchCause(fail(asked.keys())),
+        Effect.catchCause(fail(asked)),
         Effect.withSpan(this.name),
       ),
     );
@@ -253,8 +275,11 @@ export class Wave<Q extends object, A> {
 
   ask(index: number, question: Q): Promise<A> {
     const settled = Promise.withResolvers<A>();
-    this.asked.set(question, settled);
+    this.asked.push({ question, settled });
     this.pass(index);
     return settled.promise;
   }
 }
+
+/** One call to {@link Wave.ask}; a question asked twice is two of these. */
+type Asked<Q, A> = { question: Q; settled: PromiseWithResolvers<A> };

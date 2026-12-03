@@ -462,7 +462,7 @@ export const runExecutePass = definePass({
     return runEffect(
       leased(
         30_000,
-        [call(() => claim.renew())],
+        call(() => claim.renew()),
         call(async (): Promise<PassResult> => {
           try {
             const withExecution = <T>(work: () => Promise<T>) =>

@@ -2209,7 +2209,7 @@ export async function runClaimedScopes(
   return runEffect(
     leased(
       20_000,
-      [call(() => renewScopeClaims(repositoryQueries(db), claimedScopes))],
+      call(() => renewScopeClaims(repositoryQueries(db), claimedScopes)),
       call(() =>
         withScopeWorkClass(
           options.mode === "background" && claimedScopes[0]?.routine === true,

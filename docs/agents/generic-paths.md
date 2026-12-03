@@ -223,8 +223,8 @@ and retain their behavior checks; passing the helper's own tests proves only tha
   and AI spans. `runEffect` rejects with the failure's own `thrown` value;
   `call` wraps promise code; `traced` and `Effect.withSpan` open Cloudflare
   spans. Every lease heartbeat is `leased`, never a hand-rolled `setInterval`:
-  renewals never overlap, a failed renewal never stops its siblings, leaving
-  awaits the one in flight, and the work is never interrupted. A claim's owner
+  renewals keep the start's tick grid and never overlap, leaving awaits the
+  one in flight, and the work is never interrupted. A claim's owner
   aborts its own signal with `ClaimLapsedError`. `Wave` closes a finite set of
   participants and places one call per chunk; a failing chunk fails alone. Add
   no other batcher or heartbeat. Effect stays out of every first-request

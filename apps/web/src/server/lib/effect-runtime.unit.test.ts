@@ -35,44 +35,47 @@ describe("program boundary", () => {
   });
 });
 
-// Failure modes: a renewal starts while the previous one is pending; one
-// failed lease ends the other's renewal; leaving interrupts a billed request;
-// a renewal runs after its owner released the claim.
+// Failure modes: a renewal starts while the previous one is pending; a tick
+// that lands during a renewal waits for a later tick, past the lease's expiry;
+// a failed renewal ends the heartbeat; leaving interrupts a billed request; a
+// renewal runs after its owner released the claim.
 describe("leased", () => {
-  it("renews every lease in turn and stops on leaving", async () => {
+  it("renews on every tick without overlap and stops on leaving", async () => {
     vi.useFakeTimers({ now: 0 });
-    const events: string[] = [];
+    const renewals: number[] = [];
     let release = () => {};
-    const slow = call(async () => {
-      events.push(`slow@${Date.now()}`);
+    // Every renewal fails once it is released.
+    const renew = call(async () => {
+      renewals.push(Date.now());
       await new Promise<void>((resolve) => {
         release = resolve;
       });
-    });
-    const failing = call(() => {
-      events.push(`failing@${Date.now()}`);
       throw new Error("synthetic renewal failure");
     });
+    const settleAfter = async (ms: number) => {
+      await vi.advanceTimersByTimeAsync(ms);
+      release();
+      await vi.advanceTimersByTimeAsync(0);
+    };
     const work = Promise.withResolvers<string>();
     const done = runEffect(
       leased(
         1_000,
-        [slow, failing],
+        renew,
         call(() => work.promise),
       ),
     );
-    await vi.advanceTimersByTimeAsync(3_500);
-    // Three ticks passed during one pending renewal: nothing overlapped.
-    expect(events).toEqual(["slow@1000", "failing@1000"]);
-    release();
-    await vi.advanceTimersByTimeAsync(0);
-    // The missed ticks collapse into one renewal, and the failed lease
-    // stopped neither its sibling nor the heartbeat.
-    expect(events.slice(2)).toEqual(["slow@3500", "failing@3500"]);
-    release();
-    await vi.advanceTimersByTimeAsync(500);
-    expect(events.slice(4)).toEqual(["slow@4000", "failing@4000"]);
-    // The work is never interrupted; leaving waits for the renewal in flight.
+    // The ticks at 2000 and 3000 land during the first renewal: nothing
+    // overlaps, and one renewal follows as soon as it settles.
+    await settleAfter(3_500);
+    expect(renewals).toEqual([1_000, 3_500]);
+    // A renewal that a tick lands during, or that ends on one, is followed
+    // at once, and the ticks keep the start's grid.
+    await settleAfter(1_000);
+    await settleAfter(500);
+    expect(renewals).toEqual([1_000, 3_500, 4_500, 5_000]);
+    // The work is never interrupted; leaving drops the pending ticks and
+    // waits for the renewal in flight.
     let left = false;
     work.resolve("billed answer");
     void done.then(() => {
@@ -83,16 +86,16 @@ describe("leased", () => {
     release();
     await expect(done).resolves.toBe("billed answer");
     await vi.advanceTimersByTimeAsync(10_000);
-    expect(events).toHaveLength(6);
+    expect(renewals).toHaveLength(4);
     // Failed work stops the heartbeat before its program goes on.
     const cleanup = Promise.withResolvers<void>();
     const failed = runEffect(
-      leased(1_000, [slow], Effect.fail(new Thrown("failed work"))).pipe(
+      leased(1_000, renew, Effect.fail(new Thrown("failed work"))).pipe(
         Effect.catch(() => call(() => cleanup.promise)),
       ),
     );
     await vi.advanceTimersByTimeAsync(5_000);
-    expect(events).toHaveLength(6);
+    expect(renewals).toHaveLength(4);
     cleanup.resolve();
     await failed;
   });

@@ -314,15 +314,13 @@ export async function withAiResponseCache<T>(args: {
   const answerUnder = (token: string) =>
     leased(
       15_000,
-      [
-        call(() => store.renew(key, token)).pipe(
-          Effect.tapError(({ thrown }) =>
-            Effect.sync(() =>
-              log.error("lease renewal failed", { error: thrown }),
-            ),
+      call(() => store.renew(key, token)).pipe(
+        Effect.tapError(({ thrown }) =>
+          Effect.sync(() =>
+            log.error("lease renewal failed", { error: thrown }),
           ),
         ),
-      ],
+      ),
       Effect.gen(function* () {
         const answer = yield* call(async () => {
           const kept = keptAnswer(key, args.validate);

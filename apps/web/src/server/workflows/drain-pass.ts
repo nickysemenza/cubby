@@ -45,7 +45,7 @@ export const drainPass = definePass({
     return runEffect(
       leased(
         30_000,
-        [call(() => claim.renew())],
+        call(() => claim.renew()),
         call(async () => {
           const { runProductionKernel } = await import("~/server/kernel/api");
           return withExplicitDrain(async () => {
