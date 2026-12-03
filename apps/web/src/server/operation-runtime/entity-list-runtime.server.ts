@@ -87,7 +87,6 @@ export const entityListHandlers = implementOperationDomain(entityListContract, {
         // SAFETY: the envelope builder validated each row against its selected
         // schema; re-parsing the page here only repeated that work. Only the
         // server-computed action states are added.
-        // oxlint-disable-next-line anti-slop/no-chained-type-assertions -- selected rows are validated but typed as generic records.
         return {
           items: withEntityActionStates(input.entity, [...result.items]),
           meta: result.meta,

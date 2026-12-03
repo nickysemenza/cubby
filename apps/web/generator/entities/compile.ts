@@ -2410,7 +2410,6 @@ const validateStoredTotalResults = (
 };
 
 export const compileEntity = (
-  // oxlint-disable-next-line anti-slop/no-unknown-parameters -- imported declaration boundary
   value: unknown,
   index: number,
 ): CompiledEntity => {

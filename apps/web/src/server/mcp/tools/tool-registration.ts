@@ -324,7 +324,6 @@ function memberInput(name: string, schema: z.ZodType) {
 }
 
 /** Def fields that differ per schema class; `clone` takes them back. */
-// oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- each schema class names its own child def fields.
 type DefChanges = Record<string, unknown>;
 
 /** The def fields of `schema` that hold child schemas, made strict; null for a leaf. */

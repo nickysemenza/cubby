@@ -16,7 +16,7 @@ export { originalLoggedError } from "./log-diagnostics";
 
 export type LogLevel = "debug" | "info" | "warn" | "error";
 
-// oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- free-form diagnostic fields; the sink only serializes them.
+// Free-form diagnostic fields are consumed only by the serialization sink.
 type LogFields = Record<string, unknown>;
 type LogSink = Pick<Console, LogLevel>;
 

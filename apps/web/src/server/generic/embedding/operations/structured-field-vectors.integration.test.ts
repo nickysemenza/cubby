@@ -53,7 +53,6 @@ describe("structured field read-to-input vectors", () => {
       }),
     );
 
-  // oxlint-disable-next-line anti-slop/no-object-parameters -- each case passes a different entity's create input; it is serialized to wire JSON at once.
   const create = async (entity: string, data: object) => {
     const created = await executeEntity(kernel(), {
       action: "create",

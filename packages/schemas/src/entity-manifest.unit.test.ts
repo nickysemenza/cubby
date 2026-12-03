@@ -119,7 +119,6 @@ describe("entity manifest", () => {
       const genModuleNamespace: unknown = await import(
         /* @vite-ignore */ `./generated/entity-field-schemas.${entity}.gen`
       );
-      // oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- dynamic import target is computed, so its namespace shape is unknown ahead of time; only enumerated via Object.keys below, never trusted as any concrete shape.
       const genModule = genModuleNamespace as Record<string, unknown>;
       const [fieldSchemasExportName] = Object.keys(genModule).filter((key) =>
         /^generated.*FieldSchemas$/.test(key),

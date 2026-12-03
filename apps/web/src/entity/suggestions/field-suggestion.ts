@@ -48,7 +48,6 @@ export function suggestionRecordFieldValue<TRecord extends object>(
   entity: ShortcodeEntity,
   record: TRecord,
   key: string,
-  // oxlint-disable-next-line anti-slop/no-unknown-returns -- Declared suggestion paths cross heterogeneous field types; callers parse the value or normalize it with basisValueOf.
 ): unknown {
   const field = fieldByKey(queryClient, entity, key);
   if (field?.readKey === null) {

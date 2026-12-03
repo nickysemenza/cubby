@@ -3397,7 +3397,6 @@ const valueIsMissingAt = (value: unknown, path: readonly PropertyKey[]) => {
 
 /** Parse an executable declaration once before compiler-only semantic checks. */
 export function parseEntityDeclarationMetadata(
-  // oxlint-disable-next-line anti-slop/no-unknown-parameters -- compiler parser boundary
   value: unknown,
   context: string,
 ): EntityDeclarationMetadata {

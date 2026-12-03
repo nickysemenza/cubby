@@ -136,7 +136,6 @@ export function useRedundantOverrideBulkAction<TData extends { id: string }>(
 }
 
 export function fieldResolutionFor(
-  // oxlint-disable-next-line anti-slop/no-unknown-parameters -- The canonical field parser owns this generic row boundary.
   record: unknown,
   field: string,
   path?: string,

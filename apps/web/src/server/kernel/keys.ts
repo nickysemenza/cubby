@@ -133,7 +133,6 @@ export function recordShortcode(
 export const VETO_SEPARATOR = "\u001f";
 
 /** JSON with object keys sorted, so equal values hash equally. */
-// oxlint-disable-next-line anti-slop/no-unknown-parameters -- hashes any JSON-shaped value; canonicalize checks every node and throws on the rest.
 export function canonicalJson(value: unknown): string {
   return JSON.stringify(canonicalize(value));
 }
@@ -156,7 +155,6 @@ function canonicalize(value: unknown): Json {
   throw new Error(`Kernel cannot hash a ${typeof value} value`);
 }
 
-// oxlint-disable-next-line anti-slop/no-unknown-parameters -- as canonicalJson.
 export const hashCanonical = (value: unknown) =>
   sha256Hex(canonicalJson(value));
 

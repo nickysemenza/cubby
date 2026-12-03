@@ -143,7 +143,6 @@ export function defineListOverride<
   // produced its rows, so the narrower row types only ever meet their own rows.
   // The module's callbacks are contravariant in that row, so no single
   // assertion reaches the registry's base-row view.
-  // oxlint-disable-next-line anti-slop/no-chained-type-assertions -- the one heterogeneous-registry widening; see SAFETY above
   return override as unknown as AnyEntityListOverride;
 }
 

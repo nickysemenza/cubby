@@ -67,7 +67,6 @@ export const entityActionReadFields = (entity: Entity): string[] => [
 /** Every roster verb's state for one public (enveloped) record. */
 export const entityActionStates = (
   entity: Entity,
-  // oxlint-disable-next-line anti-slop/no-unknown-parameters -- The projection boundary: a public row in, read only through `readPathValue`.
   record: unknown,
 ): EntityActionState[] => {
   const ported = readsActionReasons(entity)

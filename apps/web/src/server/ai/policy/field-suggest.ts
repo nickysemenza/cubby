@@ -310,7 +310,6 @@ export type EnumSuggestKey =
   | "spendingCategory.itemizationExpectation"
   | "spendingCategory.productExpectation";
 
-// oxlint-disable anti-slop/no-known-value-widening -- The closed generated key union is validated by the final registry satisfies check; this builder must return that map after enumerating model fields.
 function manifestEnumDecisions(): Record<
   EnumSuggestKey,
   EnumSuggestDecision<string>
@@ -353,7 +352,6 @@ function manifestEnumDecisions(): Record<
       };
     }
   // SAFETY: every declared EnumSuggestKey was visited above; missing keys fail the merged registry completeness check.
-  // oxlint-disable-next-line anti-slop/no-known-value-widening -- Runtime enumeration fills precisely the enum keys in this closed generated union.
   const completeSpecs = specs as Record<
     EnumSuggestKey,
     EnumSuggestDecision<string>
