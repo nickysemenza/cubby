@@ -25,7 +25,6 @@ import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
 import { sha256Hex } from "@cubby/shared/sha256";
 import {
   and,
-  desc,
   eq,
   inArray,
   isNotNull,
@@ -58,6 +57,7 @@ import {
 } from "~/server/db/schema";
 import { emitEmailRunAssignment } from "~/server/domains/purchase-import/repo/mail-run-kernel";
 import { releaseUnsettledMailRunSources } from "~/server/domains/purchase-import/repo/mail-run-membership";
+import { closeCohortAssignments } from "~/server/domains/run/repo/cohort-terminal";
 import {
   loadRunScope,
   STALE_RUN_MS,
@@ -69,11 +69,7 @@ import {
   publishRunFinding,
   updateRunFinding,
 } from "~/server/domains/run/repo/run-finding";
-import {
-  failOperation,
-  readOperation,
-  failOperationsForRun,
-} from "~/server/domains/run/repo/run-operation";
+import { failOperationsForRun } from "~/server/domains/run/repo/run-operation";
 import { recordChange } from "~/server/generic/changes/repo/change";
 
 import {
@@ -741,8 +737,7 @@ async function stopRunForReviewOnce(
     if (input.expiredCohortAt) return { findingId: null };
     throw new Error(`Import run is fenced in status ${scope.public.status}`);
   }
-  const cohort =
-    scope.public.purpose === "agent_work" && kind === "unresolved_targets";
+  const cohort = scope.public.purpose === "agent_work";
   // Audit before stopping when possible; a successor inspects matching
   // unaudited predecessor writes if this required audit fails.
   if (scope.public.purpose === "account_sync")
@@ -765,7 +760,6 @@ async function stopRunForReviewOnce(
         failureCode: runTable.failureCode,
         purpose: runTable.purpose,
         input: runTable.input,
-        progress: runTable.progressHistory,
       })
       .from(runTable)
       .where(eq(runTable.id, runId))
@@ -793,95 +787,9 @@ async function stopRunForReviewOnce(
     let finding;
     let cohortSummary: string | undefined;
     if (cohort) {
-      const receipt = await readOperation(tx, { runId, operationId: "cohort" });
-      const metadata = z
-        .object({
-          workCause: z.string().optional(),
-          cause: z.string(),
-          work: z
-            .array(
-              z.object({
-                record: z.string(),
-                gap: z.string().optional(),
-                fields: z.array(z.string()).optional(),
-              }),
-            )
-            .default([]),
-        })
-        .parse(receipt?.result);
-      const assignments = await tx
-        .select({
-          operationId: runOperation.operationId,
-          result: runOperation.result,
-          state: runOperation.state,
-        })
-        .from(runOperation)
-        .where(
-          and(
-            eq(runOperation.runId, runId),
-            eq(runOperation.kind, "member_session_assignment"),
-          ),
-        );
-      const toolWaits = await tx
-        .select({ result: runOperation.result })
-        .from(runOperation)
-        .where(
-          and(
-            eq(runOperation.runId, runId),
-            sql`${runOperation.result} ? 'recordWait'`,
-          ),
-        )
-        .orderBy(desc(runOperation.updatedAt));
-      const waitReasons = toolWaits.flatMap(({ result }) => {
-        const stored = z
-          .object({
-            recordWait: z.object({
-              records: z.array(z.string()),
-              reason: z.string(),
-            }),
-          })
-          .safeParse(result);
-        return stored.success ? [stored.data.recordWait] : [];
-      });
-      const remaining = assignments.filter((row) => row.state === "started");
-      const settled = assignments.filter(
-        (row) => row.state === "completed",
-      ).length;
-      cohortSummary = `${settled} settled, ${remaining.length} waiting on evidence. ${summary}`;
-      for (const item of remaining) {
-        const target = z
-          .object({
-            record: z.string(),
-            entityId: z.uuid(),
-            entityKind: z.string(),
-          })
-          .parse(item.result);
-        const reported = current.progress?.find(
-          (event) =>
-            event.phase === "record_wait" &&
-            event.currentItem === target.record,
-        )?.detail;
-        const offer = metadata.work.find(
-          (item) => item.record === target.record,
-        );
-        const fields = offer?.fields?.join(", ");
-        const reason =
-          waitReasons.find((wait) => wait.records.includes(target.record))
-            ?.reason ??
-          reported ??
-          (fields
-            ? `Waiting for source evidence that establishes ${fields}.`
-            : `Waiting for source evidence that proves a result for ${offer?.gap ?? metadata.cause}.`);
-        await failOperation(
-          tx,
-          { runId, operationId: item.operationId },
-          reason,
-          {
-            ...target,
-            wait: { cause: metadata.workCause ?? metadata.cause, reason },
-          },
-        );
-      }
+      const result = await closeCohortAssignments(tx, runId);
+      if (result)
+        cohortSummary = `${result.settled} settled, ${result.waiting} waiting on evidence. ${summary}`;
     } else {
       finding = await publishRunFinding(tx, {
         runId,
@@ -910,7 +818,7 @@ async function stopRunForReviewOnce(
     const [stopped] = await tx
       .update(runTable)
       .set({
-        status: cohort ? "completed" : "needs_review",
+        status: "needs_review",
         ...(cohortSummary && { dispatchError: cohortSummary }),
         auditedAt,
         endedAt: new Date(),
@@ -942,13 +850,6 @@ async function stopRunForReviewOnce(
         tx,
         (await releaseUnsettledMailRunSources(tx, runId)).map((row) => row.id),
       );
-    if (cohort && stopped) {
-      const { agentAdmissionPass } =
-        await import("~/server/workflows/purchase-discovery-pass");
-      await (
-        await import("~/server/kernel/api")
-      ).startPass(databaseForTransaction(tx), agentAdmissionPass);
-    }
     return { findingId: finding?.open ? finding.id : null };
   });
 }

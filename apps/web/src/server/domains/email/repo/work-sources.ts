@@ -83,11 +83,6 @@ const importGap: WorkSource = {
         .crossJoinLateral(sql`jsonb_array_elements(state.gaps) mail_gap(gap)`)
         .where(sql`state."scopeKind" = 'emailState'
           AND ${openScopeWorkWhere(sql`state.gaps`, sql`state."mergedIntoKey"`)}
-          AND (${reason} IS DISTINCT FROM ${EMAIL_IMPORT_RESEARCH} OR NOT EXISTS (
-            SELECT FROM jsonb_array_elements(state.gaps) wait(gap)
-            WHERE wait.gap->>'kind' = ${kernelGapKind.enum.evidence}
-              AND starts_with(wait.gap->>'actor', 'source:')
-          ))
           AND (mail_gap.gap->>'cohort' = 'email:import-gap' OR
             (${hold} AND (${reason} = ${PURCHASE_LINK_QUESTION_REASON}
               OR starts_with(${reason}, ${PURCHASER_QUESTION_REASON}))))`),

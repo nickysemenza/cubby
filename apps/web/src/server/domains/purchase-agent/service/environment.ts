@@ -86,6 +86,7 @@ type OperationRef = z.input<typeof purchaseAgentOperationRef>;
 
 /** One Run's services. No method takes a Run: the host bound it. */
 export interface RunServices {
+  latestCohortClaim?: () => Promise<string | null>;
   /** True once the Run's coordinator was destroyed; it never executes again. */
   coordinatorRetired(): Promise<boolean>;
   /**

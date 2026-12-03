@@ -963,7 +963,8 @@ export class PurchaseImportRunAgent
     );
     const mcpTools = await this.agentEnv.mcpTools();
     const readCode =
-      purpose === "mail_import" && this.agentEnv.readCodeSandbox !== undefined;
+      (purpose === "mail_import" || purpose === "agent_work") &&
+      this.agentEnv.readCodeSandbox !== undefined;
     this.registry.install(
       cubbyMcpExtension(
         mcpTools,
@@ -980,7 +981,11 @@ export class PurchaseImportRunAgent
     if (readCode && this.agentEnv.readCodeSandbox) {
       const { readCodeExtension } = await import("./read-code");
       this.registry.install(
-        readCodeExtension(await this.agentEnv.readCodeSandbox()),
+        readCodeExtension(
+          await this.agentEnv.readCodeSandbox(),
+          purpose,
+          () => this.services().latestCohortClaim?.() ?? Promise.resolve(null),
+        ),
       );
     }
     if (workflow.skills)

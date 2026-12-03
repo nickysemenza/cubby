@@ -1,7 +1,7 @@
 import { buildActorContext } from "@cubby/schemas/context";
 import type { LedgerPartyId, RunId, UserId } from "@cubby/schemas/identifiers";
 import { PREPARED_IMPORT_SCOPE } from "@cubby/schemas/kernel/background-work";
-import type { NeedsYouPage, RecordGapsPage } from "@cubby/schemas/kernel/work";
+import type { NeedsYouPage } from "@cubby/schemas/kernel/work";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { and, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -34,11 +34,13 @@ import { householdWrite, needsYou } from "~/server/kernel/api";
 import { workAdmissionQuietHoursEnd } from "~/server/kernel/quiet-hours";
 
 type ReadScope = { id: LedgerPartyId; userId: UserId };
-type GapRow = RecordGapsPage["items"][number];
+type GapsPage = Awaited<ReturnType<typeof readRecordGaps>>;
+type GapRow = GapsPage["items"][number];
 type Offer = {
   record: string;
   entity: GapRow["entity"];
   gap: string;
+  shared: boolean;
   action: "machinery.decide" | "suggestions.research" | "run.commit_prepared";
   workClass?: "agent_work";
   fields?: string[];
@@ -92,6 +94,7 @@ async function cohortOffers(
         offered.push({
           record: row.shortcode,
           entity: row.entity,
+          shared: row.shared,
           gap: row.reason,
           action: "run.commit_prepared",
           input: {
@@ -132,9 +135,13 @@ async function cohortOffers(
       offered.push({
         record: row.shortcode,
         entity: row.entity,
+        shared: row.shared,
         gap: gap.firstGap,
         action: "machinery.decide",
         workClass: "agent_work",
+        fields: gap.actions.flatMap((action) =>
+          action.channel === "assignment" && action.field ? [action.field] : [],
+        ),
         basis: { input: gap.firstGap, since: gap.since, actions: gap.actions },
       });
       continue;
@@ -152,6 +159,7 @@ async function cohortOffers(
       offered.push({
         record: row.shortcode,
         entity: row.entity,
+        shared: row.shared,
         gap: row.reason,
         action: "suggestions.research",
         fields,
@@ -211,7 +219,7 @@ async function selectCohort(
   let incomplete = false;
   const page = (cause?: string, cursor?: string) =>
     withWorkStatementLimit(6, () =>
-      workRead<RecordGapsPage>(
+      workRead<GapsPage>(
         db,
         (database) =>
           readRecordGaps(database, scope.id, {
@@ -234,7 +242,7 @@ async function selectCohort(
   const groups: Group[] = [];
   let cursor: string | null = null;
   do {
-    const summary: RecordGapsPage = await page(undefined, cursor ?? undefined);
+    const summary: GapsPage = await page(undefined, cursor ?? undefined);
     incomplete ||= Boolean(summary.partialReason);
     for (const cause of summary.causes) {
       if (cause.count === null) {

@@ -132,6 +132,7 @@ const cohortWorkWaitSource: WorkSource = {
       name: sql`waiting.shortcode`,
       key: sql`concat(${sourceId}::text, ':', waiting.shortcode, ':', waiting.cause)`,
       owners: sql`ARRAY[waiting.owner]`,
+      shared: sql`coalesce(waiting.shared, false)`,
       exclusiveOwner: sql`waiting.owner`,
       reason: sql`waiting.reason`,
       reasonKeys: [sourceId],
@@ -146,7 +147,9 @@ const cohortWorkWaitSource: WorkSource = {
       FROM (${currentCohortWaits(scope.record ? sql`${scope.record.id}` : undefined)}) candidates
       ORDER BY shortcode, cause, ended DESC
     ) waiting`)
-      .where(sql`waiting.owner = ${scope.memberPartyId ?? null}::uuid`),
+      .where(
+        sql`NOT waiting."memberHold" AND (waiting.shared OR waiting.owner = ${scope.memberPartyId ?? null}::uuid)`,
+      ),
   }),
 };
 

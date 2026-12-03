@@ -81,6 +81,55 @@ describe("fresh paid grant lineage reads", () => {
       quote.mockRestore();
     }
   });
+  it("reserves a sub-dollar cohort send once and asks at one dollar", async () => {
+    const { authorizePurchaseAgent } =
+      await import("~/server/domains/purchase-import/repo/purchase-agent-workerd.fixtures");
+    const { reservePricedCohort } = await import("~/server/ai/priced-cohort");
+    const { reserveAgentPaidSend } = await import("./paid-send");
+    const { insertOperation } = await import("./run-operation");
+    const { readAiBudget } = await import("~/server/ai/budget");
+    await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
+    const createCohort = async (basis: string) => {
+      const runId = await ensureRun(ctx.db, ctx.actor, {
+        purpose: "agent_work",
+        trigger: "manual",
+      });
+      await insertOperation(getDb(ctx.db), {
+        runId,
+        operationId: "cohort",
+        kind: "agent_work_cohort",
+        inputFingerprint: basis,
+        state: "completed",
+      });
+      return runId;
+    };
+    const send = (runId: RunId, basis: string, maxCostUsd: number) =>
+      reserveAgentPaidSend(
+        ctx.db,
+        runId,
+        basis,
+        {
+          model: coordinatorModelFor("agent_work"),
+          maxCostUsd,
+        },
+        reservePricedCohort,
+      );
+    const automatic = await createCohort("synthetic-automatic");
+    await expect(send(automatic, "first request", 0.99)).resolves.toBe(
+      "synthetic-automatic",
+    );
+    await expect(send(automatic, "different request", 0.99)).rejects.toThrow(
+      "provider outcome",
+    );
+    expect(
+      (await readAiBudget(ctx.db, new Date(), true)).paid.spentUsd,
+    ).toBeCloseTo(0.99);
+    const member = await createCohort("synthetic-member");
+    await expect(send(member, "priced request", 1)).rejects.toThrow("$1.00");
+    expect(
+      (await readAiBudget(ctx.db, new Date(), true)).paid.spentUsd,
+    ).toBeCloseTo(0.99);
+  });
   const create = () => ensureRun(ctx.db, ctx.actor, { purpose: "ai_suggest" });
   const grant = async (runId: RunId, amount: number, order: number) => {
     await recordPaidGrant(ctx.db, ctx.actor, {

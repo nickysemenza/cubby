@@ -1,0 +1,125 @@
+import type { RunId } from "@cubby/schemas/identifiers";
+import { and, desc, eq, sql } from "drizzle-orm";
+import { z } from "zod";
+
+import type { DrizzleTransaction } from "~/server/db";
+import { databaseForTransaction } from "~/server/db/helpers/core";
+import { run, runOperation } from "~/server/db/schema";
+import {
+  failOperation,
+  readOperation,
+} from "~/server/domains/run/repo/run-operation";
+
+/** Close an unsettled assignment once per cause and evidence revision, including failed dispatches. */
+export async function closeCohortAssignments(
+  tx: DrizzleTransaction,
+  runId: RunId,
+) {
+  const [cohort] = await tx
+    .select({ progress: run.progressHistory })
+    .from(run)
+    .where(and(eq(run.id, runId), eq(run.purpose, "agent_work")));
+  if (!cohort) return null;
+  const { progress } = cohort;
+  const receipt = await readOperation(tx, { runId, operationId: "cohort" });
+  const parsed = z
+    .object({
+      workCause: z.string().optional(),
+      cause: z.string(),
+      work: z
+        .array(
+          z.object({
+            record: z.string(),
+            action: z.string(),
+            gap: z.string().optional(),
+            shared: z.boolean().optional(),
+            fields: z.array(z.string()).optional(),
+          }),
+        )
+        .default([]),
+    })
+    .safeParse(receipt?.result);
+  if (!parsed.success) return null;
+  const metadata = parsed.data;
+  const assignments = await tx
+    .select({
+      operationId: runOperation.operationId,
+      result: runOperation.result,
+      state: runOperation.state,
+    })
+    .from(runOperation)
+    .where(
+      and(
+        eq(runOperation.runId, runId),
+        eq(runOperation.kind, "member_session_assignment"),
+      ),
+    );
+  const toolWaits = await tx
+    .select({ result: runOperation.result })
+    .from(runOperation)
+    .where(
+      and(
+        eq(runOperation.runId, runId),
+        sql`${runOperation.result} ? 'recordWait'`,
+      ),
+    )
+    .orderBy(desc(runOperation.updatedAt));
+  const waitReasons = toolWaits.flatMap(({ result }) => {
+    const stored = z
+      .object({
+        recordWait: z.object({
+          records: z.array(z.string()),
+          reason: z.string(),
+        }),
+      })
+      .safeParse(result);
+    return stored.success ? [stored.data.recordWait] : [];
+  });
+  const remaining = assignments.filter((row) => row.state === "started");
+  const settled = assignments.filter((row) => row.state === "completed").length;
+
+  for (const item of remaining) {
+    const target = z
+      .object({
+        record: z.string(),
+        entityId: z.uuid(),
+        entityKind: z.string(),
+      })
+      .parse(item.result);
+    const reported = progress
+      ?.slice()
+      .reverse()
+      .find(
+        (event) =>
+          event.phase === "record_wait" && event.currentItem === target.record,
+      )?.detail;
+    const offer = metadata.work.find((item) => item.record === target.record);
+    const fields = offer?.fields?.join(", ");
+    const reason =
+      waitReasons.find((wait) => wait.records.includes(target.record))
+        ?.reason ??
+      reported ??
+      (fields
+        ? `Waiting for source evidence that establishes ${fields}.`
+        : offer?.action === "run.commit_prepared"
+          ? "Waiting for a new file import preparation."
+          : "Waiting for a new scoped reconciliation result for this assignment.");
+    await failOperation(tx, { runId, operationId: item.operationId }, reason, {
+      ...target,
+      wait: {
+        cause: metadata.workCause ?? metadata.cause,
+        reason,
+        gap: offer?.gap ?? null,
+        shared: offer?.shared ?? false,
+        fields: offer?.fields ?? [],
+      },
+    });
+  }
+
+  const { agentAdmissionPass } =
+    await import("~/server/workflows/purchase-discovery-pass");
+  await (
+    await import("~/server/kernel/api")
+  ).startPass(databaseForTransaction(tx), agentAdmissionPass);
+  return { settled, waiting: remaining.length };
+}

@@ -421,6 +421,20 @@ function publishImportGap(
     !owner.retiredAt &&
     !owner.deletedAt &&
     !runStatusEnded(owner.status);
+  if (
+    outcome.outcome !== "waiting" &&
+    (outcome.outcome === "needs_research" ||
+      outcome.outcome === "needs_member") &&
+    outcome.waitingOn &&
+    outcome.category !== "transient_failure"
+  ) {
+    c.gap.evidence(
+      waitingEvidence(outcome.waitingOn),
+      sourceActor("the Email"),
+      { since },
+    );
+    return;
+  }
   if (outcome.outcome === "waiting") {
     if (
       live &&
@@ -496,17 +510,18 @@ function publishImportGap(
 function publishImportQuestion(
   input: Input,
   row: NonNullable<Input["row"]>,
-  outcome: string,
+  outcome: ReturnType<typeof outcomeFor>,
   c: Pure,
 ) {
   const question = input.importQuestion;
   if (
     question &&
-    (outcome === "needs_research" || outcome === "needs_member")
+    (outcome.outcome === "needs_research" || outcome.outcome === "needs_member")
   ) {
     const since = input.snapshot?.relationshipFactsComputedAt ?? row.createdAt;
     if (question.reason === EMAIL_IMPORT_RESEARCH) {
-      c.gap.agent(question.reason, { since, cohort: "email:import-gap" });
+      if (!outcome.waitingOn || outcome.category === "transient_failure")
+        c.gap.agent(question.reason, { since, cohort: "email:import-gap" });
     } else {
       const [first, ...rest] = question.actions;
       if (first)
@@ -1423,7 +1438,7 @@ export const emailState = defineReconciler<Input>({
       !linkOptions.size ||
       input.importQuestion?.reason !== PURCHASE_LINK_QUESTION_REASON
     )
-      publishImportQuestion(input, row, outcome.outcome, c);
+      publishImportQuestion(input, row, outcome, c);
     const value = emailRelationshipResult.parse({
       facts,
       evidence: facts.map((fact) => ({

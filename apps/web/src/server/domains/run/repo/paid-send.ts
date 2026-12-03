@@ -7,7 +7,9 @@ import {
 import { and, desc, eq, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
+import { quietHoursEnd } from "~/lib/household-date";
 import { formatCurrency } from "~/lib/number-format";
+import { pricedCohort } from "~/server/ai/policy/priced-cohort";
 import { advisoryXactLock } from "~/server/db/advisory-lock";
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
@@ -19,11 +21,14 @@ import { findActivePurchaseAgentGrant } from "~/server/domains/run/repo/agent-au
 import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
 import { createAppError } from "~/server/errors/app-error";
 import { settledWithoutAnswerSql } from "~/server/kernel/ask-rejection";
+import { householdWrite } from "~/server/kernel/gate";
 
 import { readAutomaticAiStop } from "./automatic-ai-stop";
 import { assertExecutableRun } from "./execution-context";
+import { readOperation } from "./run-operation";
 import {
   completeOperation,
+  failOperation,
   insertOperation,
   setOperationResult,
 } from "./run-operation";
@@ -168,10 +173,15 @@ export async function reserveAgentPaidSend(
   runId: RunId,
   basis: string,
   quote: { maxCostUsd: number; model: string } | null,
-  checkBudget: (db: Database) => Promise<void>,
+  reserveQuote: (
+    tx: Database,
+    basis: string,
+    ceiling: number,
+    approved?: { runId: RunId },
+  ) => Promise<"reserved" | "consumed" | "budget">,
   sessionActor?: ActorContext,
 ) {
-  const refusal = await withTransactionDatabase(db, async (tx) => {
+  const refusal = await householdWrite(db, async (tx) => {
     const q = getDb(tx);
     const [owner] = await q
       .select()
@@ -201,6 +211,16 @@ export async function reserveAgentPaidSend(
       )
         throw new Error("The coordinator grant is no longer active.");
     }
+    if (!session && (await readAutomaticAiStop(tx, true)))
+      throw new Error("A member stopped automatic AI work.");
+    // A nested paid tool can reach admission after its model turn began at 22:59.
+    // Leave the Run executable so its ordinary daytime dispatch can continue.
+    if (
+      !session &&
+      (owner.trigger === "scheduled" || owner.trigger === "discovery") &&
+      quietHoursEnd()
+    )
+      return "Routine paid requests wait until 07:00 Pacific.";
     const park = (message: string) =>
       q
         .update(run)
@@ -211,7 +231,7 @@ export async function reserveAgentPaidSend(
           updatedAt: new Date(),
         })
         .where(eq(run.id, runId));
-    if (!quote) {
+    if (!quote || pricedCohort(quote.maxCostUsd).kind === "unknown") {
       const message = "Paid request has no verified maximum price.";
       await park(message);
       return message;
@@ -219,21 +239,77 @@ export async function reserveAgentPaidSend(
     const offer = await latestOffer(
       tx,
       runId,
-      eq(runOperation.inputFingerprint, basis),
+      sql`${eq(runOperation.state, "started")} AND NOT (${runOperation.result} ? 'batch')`,
     );
     const state = offerState.safeParse(offer?.result).data;
+    if (offer && state && offer.inputFingerprint !== basis) {
+      // A different provider request must never consume the displayed request's
+      // authorization or replace its one outstanding question.
+      return state.approvedBy
+        ? "Waiting for the exact provider request the member authorized."
+        : state.message;
+    }
     if (
       offer?.state === "started" &&
       state &&
       quote.maxCostUsd <= state.maxCostUsd
     ) {
       if (state.approvedBy) {
-        await checkBudget(tx);
+        const fundingBasis = `member-offer:${runId}:${offer.operationId}`;
+        const result = await reserveQuote(tx, fundingBasis, quote.maxCostUsd, {
+          runId,
+        });
+        if (result !== "reserved") {
+          const message =
+            "Waiting for household funding for the approved maximum.";
+          if (!session)
+            await (
+              await import("./execution-context")
+            ).pauseExecutionRun(tx, runId, message);
+          else await park(message);
+          return message;
+        }
         await completeOperation(q, offer, state);
-        return null;
+        return { fundingBasis };
       }
       await park(state.message);
       return state.message;
+    }
+    if (offer && state)
+      await failOperation(
+        q,
+        offer,
+        "The request's enforceable maximum increased.",
+      );
+    if (
+      owner.purpose === "agent_work" &&
+      pricedCohort(quote.maxCostUsd).kind === "automatic"
+    ) {
+      // Rephrasing a request cannot buy another automatic send for this cohort.
+      const cohort = await readOperation(q, { runId, operationId: "cohort" });
+      if (!cohort) throw new Error("The Run has no priced cohort.");
+      const fundingBasis = cohort.inputFingerprint;
+      const consumed = await reserveQuote(tx, fundingBasis, quote.maxCostUsd);
+      if (consumed === "reserved") {
+        await insertOperation(q, {
+          runId,
+          operationId: crypto.randomUUID(),
+          kind: offerKind,
+          state: "completed",
+          inputFingerprint: basis,
+          result: { maxCostUsd: quote.maxCostUsd, authorization: "automatic" },
+        });
+        return { fundingBasis };
+      }
+      const message =
+        consumed === "budget"
+          ? "Waiting for the next household funding window to reserve the priced batch."
+          : "Waiting for the provider outcome after the automatic authorization for this cohort.";
+      if (consumed === "budget" && !session) {
+        const { pauseExecutionRun } = await import("./execution-context");
+        await pauseExecutionRun(tx, runId, message);
+      } else await park(message);
+      return message;
     }
     const operationId = crypto.randomUUID();
     const price = formatCurrency(Math.ceil(quote.maxCostUsd * 100) / 100);
@@ -248,7 +324,8 @@ export async function reserveAgentPaidSend(
     await park(message);
     return message;
   });
-  if (refusal) throw new Error(refusal);
+  if (typeof refusal === "string") throw new Error(refusal);
+  return refusal?.fundingBasis;
 }
 
 async function lockMailClassifierRun(db: Database, runId: RunId) {

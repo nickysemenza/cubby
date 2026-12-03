@@ -109,6 +109,18 @@ function cohortWaitTargets(args: unknown) {
   ].filter((id) => id !== undefined);
 }
 
+function cohortPublicationTarget(action: string, output: unknown) {
+  if (action === "entity.update")
+    return z
+      .object({ item: z.object({ id: z.string() }) })
+      .parse(purchaseAgentArguments.parse(output)).item.id;
+  if (action === "image.attach_existing")
+    return z
+      .object({ targetId: z.string() })
+      .parse(purchaseAgentArguments.parse(output)).targetId;
+  return null;
+}
+
 export async function executePurchaseAgentMutation<T>(input: {
   principal: Principal;
   delegation: RunDelegation;
@@ -368,11 +380,13 @@ export async function executePurchaseAgentMutation<T>(input: {
               merged: z.literal(1),
             })
             .safeParse(result);
+        const publicationTarget =
+          target ?? cohortPublicationTarget(input.toolName, result);
         const targets =
           merge && merge.success
             ? [merge.data.keepId, ...merge.data.deletedIds]
-            : target
-              ? [target]
+            : publicationTarget
+              ? [publicationTarget]
               : [];
         for (const code of targets) {
           const [record] = await database

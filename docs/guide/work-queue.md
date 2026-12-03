@@ -50,7 +50,7 @@ records. A cause is a source or reconciler, gap kind and work class. The
 overlapping total sums cause counts, so one record can contribute to several
 causes. Load more causes continues the summary. Coverage notices identify
 causes whose counts are unavailable or whose inputs remain unpublished.
-MCP admits shared kernel work and work owned solely by the signed-in member.
+MCP admits shared and ownerless Agent work and work owned solely by the signed-in member.
 Web also admits joint and unresolved kernel work. The ownership filter applies
 before counting or paging. Expense research pages recheck the returned rows
 against current data, so a resolved check can disappear before the next
@@ -151,8 +151,7 @@ totals. Only page rows receive display details such as thumbnails.
 
 Owners follow the authority a source needs, never inventory ownership. Shared
 work lists every member, so filtering by a member (including Me) includes it;
-Unresolved is the Owner filter's No value. An agent's MCP read sees shared work
-and work owned only by its own member.
+Unresolved is the Owner filter's No value. An agent's MCP read sees shared and ownerless Agent work and work owned only by its own member.
 Sources whose resolved authority can name only one current member may declare
 that necessary owner to narrow admission before routing. Full current authority
 checks still decide access and counts. Owner presence widens selected owners,
@@ -170,8 +169,8 @@ from retained import outcomes. Research goes to an agent session. Purchaser
 and Purchase-link questions with offered choices go to Needs you. An Email
 import Evidence wait names its stored target and the evidence that reopens it.
 A held source waits for its import Run to end, and a transient failure waits
-for the next eligible retry. Missing evidence without a target and a failed
-import without an Email outcome go to Agent work. The Email
+for the next eligible retry. Missing evidence without a target waits for the source that can establish it.
+A failed import without an Email outcome goes to Agent work. The Email
 and Product quality publishers and the Product conversion publisher also
 publish their open Work gaps. When a source awaits publication, Work shows
 its coverage warning. A
@@ -243,6 +242,10 @@ Problems repair action remains available when a member has the conversion.
 
 Needs you admits four answerable hold kinds: duplicate, settlement conflict,
 identity ambiguity and paid spend. Missing facts name their Evidence wait.
+A Pi cohort may reserve its first priced send automatically when the maximum
+is below $1 and the current funding window can cover it. A ceiling of $1 or
+more needs member approval of that exact request. Unknown pricing is an
+Evidence wait.
 Pi and Member sessions investigate or act on the remaining work. The Pi may
 lease ownerless records under the same proof and receipt rules as owned
 records. Private sources still require the owning member’s authority. A proposed

@@ -39,7 +39,11 @@ export async function readRecordGaps(
   db: Database,
   memberPartyId: LedgerPartyId | null,
   input: RecordGapsInput,
-): Promise<RecordGapsPage> {
+): Promise<
+  RecordGapsPage & {
+    items: (RecordGapsPage["items"][number] & { shared: boolean })[];
+  }
+> {
   const queue = await readWorkCauses(db, {
     input: {
       view: input.workClass === "evidence_wait" ? "external" : "agent",
@@ -108,6 +112,7 @@ export async function readRecordGaps(
         entity: row.entity,
         shortcode: row.id,
         name: row.name,
+        shared: row.shared || row.owners.length === 0,
         reason: row.reason,
         cause: row.cause ?? null,
         gaps: [

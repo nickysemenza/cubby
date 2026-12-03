@@ -95,7 +95,7 @@ export const importRunAgentManifest = {
   agent_work: {
     model: FAST_MODEL,
     effort: "low",
-    readCode: false,
+    readCode: true,
     agentTools: ["record_wait"],
     workItemContext: "current",
   },
@@ -131,3 +131,28 @@ export function coordinatorModelFor(
 /** Raw MCP arguments are decoded against the selected action contract. */
 const agentToolArguments = z.looseObject({});
 export type AgentToolArguments = z.output<typeof agentToolArguments>;
+
+/** A nested call's operation id binds its persisted invocation, claim and deadline.
+ * It can only narrow a delegated write; ordinary member calls need no script identity. */
+export function scriptOperationId(
+  invocation: string,
+  claim: string,
+  deadline: number,
+  child: string,
+) {
+  return `script:${invocation}:${claim}:${deadline}:${child}`;
+}
+
+export function scriptOperationScope(operationId: string) {
+  if (!operationId.startsWith("script:")) return undefined;
+  const [, invocation, claim, deadline] = z
+    .tuple([
+      z.literal("script"),
+      z.string().regex(/^[a-f0-9]{64}$/u),
+      z.uuid(),
+      z.coerce.number().int().positive(),
+      z.string().regex(/^[a-f0-9]{64}$/u),
+    ])
+    .parse(operationId.split(":"));
+  return { invocation, claim, deadline };
+}

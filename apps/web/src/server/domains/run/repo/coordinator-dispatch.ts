@@ -115,12 +115,16 @@ export async function reconcileCoordinatorDispatches(db: Database) {
         ids: rows.map((row) => row.id),
       });
     for (const { id, purpose } of rows) {
-      if (purpose === "agent_work")
+      if (purpose === "agent_work") {
+        await (
+          await import("~/server/domains/run/repo/cohort-terminal")
+        ).closeCohortAssignments(tx, id);
         await failOperationsForRun(
           tx,
           id,
           "Dispatch stopped before the cohort started",
         );
+      }
       await (await runPurposeLifecycle(purpose))?.dispatchFailed?.(tx, id);
     }
     return rows.length;

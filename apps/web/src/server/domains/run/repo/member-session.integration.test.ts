@@ -517,7 +517,7 @@ describe("Member session assignments", () => {
             .from(run)
             .where(eq(run.id, orphan!.id))
         )[0]?.status,
-      ).toBe("completed");
+      ).toBe("needs_review");
       const log = await (
         await import("./run-detail")
       ).loadRunLog(ctx.db, crash.run);
@@ -558,7 +558,18 @@ describe("Member session assignments", () => {
       [vendor.output.id],
       async () => true,
       Date.now(),
-      { cause: "research:vendor///agent_work", basis: "synthetic" },
+      {
+        cause: "research:vendor///agent_work",
+        basis: "synthetic",
+        work: [
+          {
+            record: vendor.output.id,
+            action: "suggestions.research",
+            fields: ["notes"],
+            shared: true,
+          },
+        ],
+      },
     );
     const [parent] = await getDb(ctx.db)
       .select()
@@ -583,7 +594,7 @@ describe("Member session assignments", () => {
         generation: parent.dispatchEventId,
         operationId: "finish-with-wait",
       }),
-    ).toMatchObject({ status: "completed" });
+    ).toMatchObject({ status: "needs_review" });
     const { readRecordWorkQueue } =
       await import("~/server/domains/work/service/work-queue-read");
     const read = () =>
@@ -753,7 +764,7 @@ describe("Member session assignments", () => {
           .where(eq(run.id, next.parent.id))
       )[0],
     ).toMatchObject({
-      status: "completed",
+      status: "needs_review",
       summary: expect.stringContaining("one-hour lifetime"),
     });
   });
