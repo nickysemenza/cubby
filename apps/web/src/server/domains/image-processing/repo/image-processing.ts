@@ -29,6 +29,7 @@ import type {
 } from "@cubby/schemas/image-processing";
 import type { ImageRepresentations } from "@cubby/schemas/image-summary";
 import { askState } from "@cubby/schemas/kernel/machinery";
+import { runStatus, VISIBLE_RUN_PURPOSES } from "@cubby/schemas/run-fields";
 import {
   and,
   asc,
@@ -558,7 +559,8 @@ export type DeviceImageClaimBatch = {
   candidateLimit: number;
   candidateIds?: ImageJobId[];
   handedOffIds: ImageJobId[];
-  refusedClaim?: boolean;
+  refusedIds: ImageJobId[];
+  refusedKind?: ImageProcessingJobKind;
 };
 
 /**
@@ -573,6 +575,17 @@ export async function lockDevicePulls(db: Database) {
       pg_advisory_xact_lock(hashtextextended('cubby:device-image-pull', 0))`,
   );
 }
+
+/** An active, member-visible Run's image work leads the claim order. */
+const imageRunOwned = () =>
+  sql<boolean>`(${imageProcessingJob.runId} IS NOT NULL AND EXISTS (
+    SELECT 1 FROM "Run" r WHERE r.id = ${imageProcessingJob.runId}
+      AND r.status = ${runStatus.enum.running}
+      AND r.purpose IN (${sql.join(
+        VISIBLE_RUN_PURPOSES.map((purpose) => sql`${purpose}`),
+        sql`, `,
+      )})
+      AND ${notDeleted("r")}))`;
 
 /** Throws `WorkSupersededError` once this attempt no longer holds a live lease on its row. */
 export async function assertImageLeaseHeld(
@@ -658,6 +671,9 @@ export async function claimImageProcessingJob(
             LIMIT 1
           ) = ${input.deviceId}, false)`
         : undefined;
+      const excludedIds = input.deviceBatch
+        ? [...input.deviceBatch.handedOffIds, ...input.deviceBatch.refusedIds]
+        : [];
       const candidates = (limit = 1, candidateIds?: readonly ImageJobId[]) =>
         tx
           .select({
@@ -704,11 +720,8 @@ export async function claimImageProcessingJob(
               input.attemptId
                 ? eq(imageProcessingJob.attemptId, input.attemptId)
                 : undefined,
-              input.deviceBatch?.handedOffIds.length
-                ? notInArray(
-                    imageProcessingJob.id,
-                    input.deviceBatch.handedOffIds,
-                  )
+              excludedIds.length
+                ? notInArray(imageProcessingJob.id, excludedIds)
                 : undefined,
               candidateIds
                 ? inArray(imageProcessingJob.id, [...candidateIds])
@@ -727,6 +740,14 @@ export async function claimImageProcessingJob(
             ),
           )
           .orderBy(
+            ...(input.deviceBatch?.refusedKind
+              ? [
+                  asc(
+                    eq(imageProcessingJob.kind, input.deviceBatch.refusedKind),
+                  ),
+                ]
+              : []),
+            ...(devicePull ? [desc(imageRunOwned())] : []),
             ...(ranOnThisDevice ? [asc(ranOnThisDevice)] : []),
             asc(
               devicePull
@@ -800,7 +821,6 @@ export async function claimImageProcessingJob(
           id,
           executor,
           leaseMs: input.leaseMs,
-          takeDeviceOpportunity: candidate.kind === "subject_lift",
         });
       };
       // A full claim partition must leave both the Ask and its job untouched.
@@ -816,7 +836,11 @@ export async function claimImageProcessingJob(
             })
           : await take(transactionDb);
       if (!claim) {
-        if (batch) batch.refusedClaim = true;
+        if (batch) {
+          batch.refusedIds.push(candidate.id);
+          batch.refusedKind = candidate.kind;
+          batch.candidateIds = undefined;
+        }
         return null;
       }
       const attemptId = claim.token;
@@ -1195,7 +1219,7 @@ export async function refileUnregisteredImageAsks(
   db: Database,
   limit: number,
 ): Promise<number> {
-  const { imageProcessAsk, imageLiftAsk } =
+  const { imageProcessAsk } =
     await import("~/server/domains/image-processing/module");
   const { cancelExternalAsk } = await import("~/server/kernel/api");
   return withTransaction(db, async (tx) => {
@@ -1206,7 +1230,7 @@ export async function refileUnregisteredImageAsks(
       .innerJoin(image, eq(image.id, imageProcessingJob.imageId))
       .where(
         and(
-          inArray(ask.feature, [imageProcessAsk.feature, imageLiftAsk.feature]),
+          eq(ask.feature, imageProcessAsk.feature),
           eq(ask.state, askState.enum.queued),
           eq(ask.lastError, sql`${UNREGISTERED_ASK_KIND} || ${ask.feature}`),
           sql`${ask.attempts} >= ${ask.maxAttempts}`,
@@ -1308,72 +1332,6 @@ export async function failCurrentImageAsk(
         ),
       });
     }
-  });
-}
-
-/** Return device work without a hand-off to the pending job that owns it. */
-export async function withdrawUnassignedDeviceImageAsks(
-  db: Database,
-  limit: number,
-): Promise<number> {
-  return withTransaction(db, async (tx) => {
-    const { cancelExternalAsk } = await import("~/server/kernel/api");
-    const jobs = await tx
-      .select({
-        id: imageProcessingJob.id,
-        askId: ask.id,
-        state: imageProcessingJob.state,
-      })
-      .from(imageProcessingJob)
-      .innerJoin(ask, eq(ask.id, imageProcessingJob.askId))
-      .where(
-        and(
-          eq(imageProcessingJob.lane, "device"),
-          notDeleted(imageProcessingJob),
-          or(
-            and(
-              eq(imageProcessingJob.state, "pending"),
-              eq(ask.state, askState.enum.queued),
-              isNull(ask.cancelledAt),
-              isNull(imageProcessingJob.leaseUntil),
-              or(
-                isNull(ask.claimToken),
-                lte(ask.claimDeadline, sql`clock_timestamp()`),
-              ),
-              isNull(ask.sentAt),
-            ),
-            and(
-              eq(imageProcessingJob.state, "failed"),
-              eq(imageProcessingJob.lastError, "device_unavailable"),
-              currentImageProcessingProcessor(),
-              sql`EXISTS (SELECT 1 FROM "Image" i WHERE i.id = ${imageProcessingJob.imageId} AND i.sha256 = ${imageProcessingJob.sourceContentHash} AND ${notDeleted("i")})`,
-            ),
-          ),
-        ),
-      )
-      .orderBy(asc(imageProcessingJob.id))
-      .limit(limit)
-      .for("update", { of: [imageProcessingJob, ask], skipLocked: true });
-    const restored = [];
-    for (const job of jobs) {
-      await cancelExternalAsk(databaseForTransaction(tx), job.askId);
-      if (job.state === "failed") restored.push(job.id);
-    }
-    if (restored.length) {
-      await tx
-        .update(imageProcessingJob)
-        .set({
-          state: "pending",
-          leaseUntil: null,
-          lastError: null,
-          completedAt: null,
-          waitReason: null,
-          failures: 0,
-        })
-        .where(inArray(imageProcessingJob.id, restored));
-      await ringImageProcessingCompanionsAfterCommit(tx);
-    }
-    return jobs.length;
   });
 }
 

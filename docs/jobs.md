@@ -229,12 +229,12 @@ hash and a fresh attempt budget. Cancelled Asks, uncertain sends and terminal
 job diagnostics are retained.
 
 A capable companion's pull files and claims device Asks together for its
-available slots, up to four concurrent cutouts. A pull takes the oldest
-eligible jobs, preferring a different device for retries when possible.
-Companions pull again as slots free up. Pending cutouts and Apple description
-comparisons stay on their image jobs between pulls, outside Background Work.
-Regular maintenance withdraws device Asks that have no assignment, keeping
-the underlying jobs available for a pull.
+available slots, up to four concurrent cutouts. Active Runs lead, then pulls
+take the oldest eligible jobs, preferring a different device for retries.
+Companions pull again as slots free up. A released assignment leaves Background
+Work when its Ask closes. An assignment recovering an expired lease can stay in
+Background Work until settlement or another pull. Between assignments, the
+Evidence waits section counts images waiting for an Apple device.
 
 The image-processing doorbell keeps companions idle without PostgreSQL. A
 pull that claims nothing marks its device's kinds drained for 10 minutes, unless a ring

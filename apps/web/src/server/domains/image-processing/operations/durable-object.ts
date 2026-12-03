@@ -100,7 +100,7 @@ export class ImageProcessingDurableObject
     });
   }
 
-  async markWorkAvailable(kind?: CompanionWorkKind): Promise<void> {
+  private async markWorkAvailable(kind?: CompanionWorkKind): Promise<void> {
     await this.ctx.storage.transaction(async (storage) => {
       const work = await readWork(storage);
       const drainedUntilByKind = kind ? { ...work.drainedUntilByKind } : {};

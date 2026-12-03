@@ -223,11 +223,19 @@ it("replays cutover-exhausted image work once and preserves the paid-uncertain r
          WHERE j."imageId"=$1 ORDER BY j.kind`,
         [imageId],
       );
-      expect(repaired.rows.map(({ attempts }) => attempts)).toEqual([0, 0, 0]);
+      const [description, identification, cutout] = repaired.rows;
       expect(
-        repaired.rows.every((row, i) => row.inputHash !== rows[i]?.inputHash),
-      ).toBe(true);
-      expect(repaired.rows.every((row) => row.cancelledAt === null)).toBe(true);
+        [description, identification].map(({ attempts }) => attempts),
+      ).toEqual([0, 0]);
+      expect(description).toMatchObject({ cancelledAt: null });
+      expect(identification).toMatchObject({ cancelledAt: null });
+      expect(description.inputHash).not.toBe(rows[0]?.inputHash);
+      expect(identification.inputHash).not.toBe(rows[1]?.inputHash);
+      expect(cutout).toMatchObject({
+        kind: "subject_lift",
+        inputHash: rows[2]?.inputHash,
+      });
+      expect(cutout.cancelledAt).not.toBeNull();
       expect(await runQueuedAsks(workerDb, registry, 1)).toBe(1);
       expect(await runQueuedAsks(workerDb, registry, 1)).toBe(1);
       expect(await runQueuedAsks(workerDb, registry, 1)).toBe(0);
@@ -256,5 +264,75 @@ it("replays cutover-exhausted image work once and preserves the paid-uncertain r
       [imageId],
     );
     expect(count).toEqual({ n: 3 });
+  });
+});
+
+it("withdraws unassigned device Asks, revives cutouts, and preserves assignments", async () => {
+  await withMigrationDatabase(async (client) => {
+    const migrate = (through?: string) =>
+      migrateDatabase(drizzle({ client, paramsInErrors: true }), { through });
+    await migrate("20261203152852_email_pending_relevance_read");
+    await client.query(`
+      INSERT INTO "Entity" (id, kind, shortcode)
+      SELECT md5(entity || n)::uuid, entity,
+        CASE WHEN entity = 'image' THEN 'IMG' ELSE 'IPR' END || '-CUT' || n
+      FROM generate_series(1, 3) n CROSS JOIN (VALUES ('image'), ('imageJob')) e(entity);
+      INSERT INTO "Image" (id, shortcode, key, filename, "contentType", size, status, sha256)
+      SELECT md5('image' || n)::uuid, 'IMG-CUT' || n, 'tests/cutout-' || n,
+        'synthetic.jpg', 'image/jpeg', 100, 'UPLOADED', repeat('b', 64)
+      FROM generate_series(1, 3) n;
+      INSERT INTO "Ask" (id, "inputHash", feature, producer, "promptVersion", input,
+        "availableAt", "claimToken", "claimDeadline", "cancelledAt")
+      SELECT md5('ask' || n)::uuid, 'synthetic-device-cutout-' || n,
+        'image.process.lift', 'image', '1', '{}', now() + interval '24 hours',
+        CASE WHEN n = 3 THEN gen_random_uuid() END,
+        CASE WHEN n = 3 THEN now() + interval '1 hour' END,
+        CASE WHEN n = 2 THEN now() END
+      FROM generate_series(1, 3) n;
+      INSERT INTO "ImageProcessingJob" (id, shortcode, "imageId", kind, state,
+        "sourceContentHash", "processorRevision", lane, "askId", "lastError", "leaseUntil")
+      SELECT md5('imageJob' || n)::uuid, 'IPR-CUT' || n, md5('image' || n)::uuid,
+        'subject_lift', CASE WHEN n = 2 THEN 'failed' ELSE 'pending' END,
+        repeat('b', 64), 2, 'device', md5('ask' || n)::uuid,
+        CASE WHEN n = 2 THEN 'device_unavailable' END,
+        CASE WHEN n = 3 THEN now() + interval '1 hour' END
+      FROM generate_series(1, 3) n;
+    `);
+    await migrate();
+    const read = () =>
+      client
+        .query(`
+      SELECT j.state, j."lastError", a."cancelledAt" IS NOT NULL AS cancelled,
+        a."claimToken" IS NOT NULL AS claimed, a."availableAt" <= now() AS due
+      FROM "ImageProcessingJob" j JOIN "Ask" a ON a.id = j."askId"
+      WHERE j.shortcode LIKE 'IPR-CUT%' ORDER BY j.shortcode
+    `)
+        .then(({ rows }) => rows);
+    const expected = [
+      {
+        state: "pending",
+        lastError: null,
+        cancelled: true,
+        claimed: false,
+        due: false,
+      },
+      {
+        state: "pending",
+        lastError: null,
+        cancelled: true,
+        claimed: false,
+        due: false,
+      },
+      {
+        state: "pending",
+        lastError: null,
+        cancelled: false,
+        claimed: true,
+        due: true,
+      },
+    ];
+    expect(await read()).toEqual(expected);
+    await migrate();
+    expect(await read()).toEqual(expected);
   });
 });

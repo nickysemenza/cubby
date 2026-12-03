@@ -144,7 +144,7 @@ describe("background companion leases", () => {
       userId,
     );
 
-  it("fills a batch oldest first and keeps the legacy first command", async () => {
+  it("fills a batch with an active Run's work first and keeps the legacy first command", async () => {
     const owner = await ensureRun(ctx.db, ctx.actor, {
       purpose: "ai_suggest",
       trigger: "manual",
@@ -163,7 +163,8 @@ describe("background companion leases", () => {
     expect(pulled.commands).toHaveLength(8);
     expect(pulled.command).toEqual(pulled.commands[0]);
     const order = pulled.commands.map((command) => command.jobId);
-    expect(order).toEqual([backfill, ...owned.slice(0, 7)]);
+    expect(order).toEqual(owned);
+    expect(order).not.toContain(backfill);
     expect(new Set(order).size).toBe(8);
     const attempts = await getDb(ctx.db).select().from(imageExecutionReceipts);
     expect(attempts).toHaveLength(8);
@@ -340,6 +341,21 @@ describe("background companion leases", () => {
     expect(await claim()).toBeNull();
   });
 
+  it("serves an active Run's device work before older backfill", async () => {
+    const backfill = await job(IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION);
+    const runId = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "ai_suggest",
+      trigger: "manual",
+    });
+    const owned = await job(
+      IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION,
+      "image/jpeg",
+      runId,
+    );
+    expect((await claim())?.id).toBe(owned);
+    expect((await claim())?.id).toBe(backfill);
+  });
+
   it("filters processor revision and exclusively claims each device job", async () => {
     const cloud = await job(IMAGE_DESCRIPTION_PROCESSOR_REVISION);
     const apple = await job(IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION);
@@ -440,7 +456,12 @@ describe("background companion leases", () => {
     const replacement = await claim(
       parseEntityId("device", crypto.randomUUID()),
     );
-    expect(replacement?.attemptId).toBeDefined();
+    if (!replacement) throw new Error("Expected replacement lease");
+    const [reclaimed] = await getDb(ctx.db)
+      .select({ id: imageProcessingJob.id })
+      .from(imageProcessingJob)
+      .where(eq(imageProcessingJob.askId, replacement.id));
+    expect(reclaimed?.id).toBe(jobId);
     expect(await renewAssignedImageProcessingLease(ctx.db, input)).toEqual({
       ok: false,
       reason: "lease_lost",

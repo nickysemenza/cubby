@@ -535,6 +535,7 @@ export async function claimCompanionImageCommands(
     await lockDevicePulls(tx);
     const claimBatch: DeviceImageClaimBatch = {
       handedOffIds: [],
+      refusedIds: [],
       candidateLimit:
         input.maxCommands > 1 ? input.maxCommands * COMPANION_CLAIM_TRIES : 0,
     };
@@ -546,6 +547,7 @@ export async function claimCompanionImageCommands(
       commands.length < input.maxCommands &&
       tries < COMPANION_CLAIM_TRIES
     ) {
+      const refused = claimBatch.refusedIds.length;
       const claimed = await claimImageProcessingJob(tx, {
         kinds,
         processorRevisions: revisions,
@@ -554,7 +556,11 @@ export async function claimCompanionImageCommands(
         deviceBatch: claimBatch,
       });
       if (!claimed) {
-        drained = !claimBatch.refusedClaim;
+        if (claimBatch.refusedIds.length > refused) {
+          tries += 1;
+          continue;
+        }
+        drained = refused === 0;
         break;
       }
       if (

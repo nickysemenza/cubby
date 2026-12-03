@@ -16,11 +16,9 @@ const imageEventPruneCursor = z.object({
 export const retentionPass = definePass({
   name: "retention",
   async run(db, cursor, claim) {
-    const { refileUnregisteredImageAsks, withdrawUnassignedDeviceImageAsks } =
+    const { refileUnregisteredImageAsks } =
       await import("~/server/domains/image-processing/repo/image-processing");
     const repairLimit = passPageLimit(8);
-    const withdrawn = await withdrawUnassignedDeviceImageAsks(db, repairLimit);
-    if (withdrawn === repairLimit) return { cursor, done: false };
     const repaired = await refileUnregisteredImageAsks(db, repairLimit);
     if (repaired === repairLimit) return { cursor, done: false };
     const { readImageEventPrunePage, pruneImageProcessingEvents } =
