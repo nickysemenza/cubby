@@ -124,7 +124,7 @@ export async function readRunRollups(
                 ? [[pass.group.kind, pass.perMinute]]
                 : [],
             ),
-            paceMinutes: 7 * 24 * 60,
+            paceMinutes: pass?.paceMinutes ?? 7 * 24 * 60,
             counts,
             expiredLeases: 0,
           }),

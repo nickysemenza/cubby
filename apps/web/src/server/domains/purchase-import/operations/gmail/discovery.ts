@@ -1197,6 +1197,8 @@ export async function continueMailDiscovery(
       and(
         eq(runTable.id, runEntityId.parse(params.runId)),
         eq(runTable.status, "completed"),
+        isNull(runTable.deletedAt),
+        isNull(runTable.retiredAt),
         attemptIs(params.attempt),
       ),
     )
@@ -1274,8 +1276,8 @@ async function continueMailDiscoveryFrom(
 /**
  * An ordinary Run reads its full roster only while it executes and when its
  * continuation fans out. Afterwards it keeps only the search it ran. Only
- * continuation reads a completed Run's roster, and only during its own Pass
- * attempt, which a completed Run never claims again. A member relaunches a
+ * continuation reads a completed Run's roster, including when its current
+ * Pass attempt replays the handoff. A member relaunches a
  * completed Run only while it owes queued Asks or steps, so a Run with any
  * Ask scope or step keeps its roster. Controlled Runs are never trimmed:
  * their roster is coverage evidence.
@@ -1367,6 +1369,9 @@ async function stopDiscoveryPage(
   params: WorkflowRunParams,
 ): Promise<{ done: boolean; cursor?: Json }> {
   const owner = await readRun(db, runEntityId.parse(params.runId));
+  // Completion and launch use separate transactions. A replay after a
+  // committed completion still owes the continuation and roster release.
+  if (owner?.status === "completed") await continueMailDiscovery(db, params);
   if (owner?.status === "paused_auth")
     throw new WorkPausedError(
       owner.dispatchError ?? "Mailbox requires authorization",

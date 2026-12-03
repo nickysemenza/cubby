@@ -71,6 +71,7 @@ import { GmailAuthorizationError } from "../../repo/gmail/tokens";
 import type { GmailProvider } from "../../repo/gmail/types";
 import { startMailImport } from "../../repo/mail-import-run";
 import {
+  advanceMailDiscoveryPage,
   startMailDiscovery,
   listMailDiscovery as listMailDiscoveryImplementation,
   saveMailDiscoveryBatch as saveMailDiscoveryBatchImplementation,
@@ -559,7 +560,12 @@ describe("scheduled Gmail discovery", () => {
       const [mailbox] = await getDb(ctx.db).select().from(mailboxCursor);
       if (!mailbox?.coverage)
         throw new Error("Synthetic mailbox coverage missing");
-      await continueMailDiscovery(ctx.db, state.params);
+      // A retry can arrive after completion committed and before its successor was launched.
+      await expect(
+        withRunPassFixture(ctx.db, state.params.runId, () =>
+          advanceMailDiscoveryPage(ctx.db, state.params, null, seam),
+        ),
+      ).resolves.toMatchObject({ done: true });
       const successor = (await created())[1];
       if (!successor) throw new Error("Synthetic continuation missing");
       expect((await readRun(successor.runId)).input).toMatchObject({
@@ -644,6 +650,9 @@ describe("scheduled Gmail discovery", () => {
       expect(completed).toMatchObject({
         status: "completed",
         progress: { pagesDone: 1 },
+      });
+      expect(await readRunPass(ctx.db, successor.runId)).toMatchObject({
+        targetedSearchesCompleted: 1,
       });
       expect(completed.input).toEqual(frozenRun.input);
       expect(completed.progressHistory).toEqual(

@@ -273,6 +273,8 @@ const PACED: ReadonlySet<RunWaitReason> = new Set([
   "queued",
 ]);
 
+export const TARGETED_MAIL_SEARCH_WAIT_KIND = "targeted mail searches";
+
 /** When `position` claims drain at `perMinute`; null without a pace. */
 function queueEtaAt(
   position: number,
