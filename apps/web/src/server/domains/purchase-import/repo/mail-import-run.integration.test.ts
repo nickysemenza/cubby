@@ -25,7 +25,6 @@ import {
   orderMail,
   email as emailTable,
   run,
-  runFinding,
   runOperation,
   vendor,
   vendorAccount,
@@ -36,6 +35,7 @@ import { updateEmailStateWhere } from "~/server/domains/email/repo/email-state-m
 import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { recordEmailClassificationObservation } from "~/server/domains/purchase-import/repo/gmail/observations";
+import { reviewEmailEvidence } from "~/server/domains/purchase-import/repo/mail-decision-review";
 import { paidRunPreflight } from "~/server/domains/purchase-import/service/execution-transport";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import {
@@ -47,7 +47,6 @@ import { loadRunDetail } from "~/server/domains/run/repo/run-detail";
 import { insertOperation } from "~/server/domains/run/repo/run-operation";
 import { kernelCtx } from "~/server/domains/run/service/suggestion-sweep.fixtures";
 import { machineryHandlers } from "~/server/domains/work/operations/machinery.server";
-import { reviewSuggestion } from "~/server/generic/suggestions/repo/review";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { reconcileNow } from "~/server/kernel/api";
 import { readPasses } from "~/server/kernel/pass.fixtures";
@@ -1355,8 +1354,10 @@ describe("mail research admission", () => {
       reason: "Synthetic retained prediction",
       classificationVersion: "synthetic-v1",
     });
-    await reviewSuggestion(ctx.db, kernelCtx(ctx), {
-      suggestionId: prediction.id,
+    await reviewEmailEvidence(ctx.db, kernelCtx(ctx), {
+      kind: "email_relevance",
+      id: prediction.id,
+      checksum: prediction.checksum,
       operationId: crypto.randomUUID(),
       verdict: "wrong",
       intent: "history",
@@ -1419,7 +1420,7 @@ describe("mail research admission", () => {
         producer: { kind: "rule", model: null, revision: "synthetic-rule-v1" },
       },
     ]);
-    const prediction = { id: history.items[0]!.suggestionId };
+    const prediction = history.items[0]!;
     expect(history.nextOffset).toBeNull();
     expect(history.items[0]?.producer?.runId).toMatch(/^RUN-/);
     await expect(
@@ -1432,12 +1433,14 @@ describe("mail research admission", () => {
         ctx.actor,
       ),
     ).rejects.toMatchObject({ code: "NOT_FOUND", reason: "EMAIL_NOT_FOUND" });
-    const { reviewSuggestion } =
-      await import("~/server/generic/suggestions/repo/review");
+    const { reviewEmailEvidence } =
+      await import("~/server/domains/purchase-import/repo/mail-decision-review");
     const { kernelCtx } =
       await import("~/server/domains/run/service/suggestion-sweep.fixtures");
-    await reviewSuggestion(ctx.db, kernelCtx(ctx), {
-      suggestionId: prediction.id,
+    await reviewEmailEvidence(ctx.db, kernelCtx(ctx), {
+      kind: "mail_import_outcome",
+      id: prediction.suggestionId,
+      checksum: prediction.checksum,
       operationId: "synthetic-member-grade",
       verdict: "wrong",
       intent: "history",
@@ -1448,8 +1451,10 @@ describe("mail research admission", () => {
       },
     });
     await expect(
-      reviewSuggestion(ctx.db, kernelCtx(ctx), {
-        suggestionId: prediction.id,
+      reviewEmailEvidence(ctx.db, kernelCtx(ctx), {
+        kind: "mail_import_outcome",
+        id: prediction.suggestionId,
+        checksum: prediction.checksum,
         operationId: "synthetic-apply-refused",
         verdict: "correct",
         intent: "apply",
@@ -1461,7 +1466,7 @@ describe("mail research admission", () => {
         .from(emailReview)
         .where(
           and(
-            eq(emailReview.subjectId, prediction.id),
+            eq(emailReview.subjectId, prediction.suggestionId),
             eq(emailReview.authority, "member"),
           ),
         ),
@@ -1666,7 +1671,7 @@ describe("mail research admission", () => {
 
   // Each automatic retry re-spends a coordinator: only a transient failure
   // retries, only unsettled Emails move, and the third attempt is the last.
-  it("retries a transient failure as escalated successors until its third attempt, then leaves one finding", async () => {
+  it("retries a transient failure as escalated successors until its third attempt, then leaves its final failure on the Run", async () => {
     const { party, mail } = await source();
     const settled = await retainedMailFixture(ctx.db, {
       ledgerPartyId: party.id,
@@ -1719,11 +1724,11 @@ describe("mail research admission", () => {
       attempts.push(successor!.id);
     }
     expect(await failTransiently(attempts.at(-1)!)).toBeUndefined();
-    const findings = await getDb(ctx.db)
-      .select({ runId: runFinding.runId, summary: runFinding.summary })
-      .from(runFinding)
-      .where(inArray(runFinding.runId, attempts));
-    expect(findings).toEqual([{ runId: attempts[2], summary: detail }]);
+    const [final] = await getDb(ctx.db)
+      .select({ status: run.status, summary: run.dispatchError })
+      .from(run)
+      .where(eq(run.id, attempts[2]!));
+    expect(final).toEqual({ status: "failed", summary: detail });
     const [held] = await getDb(ctx.db)
       .select({ runId: emailTable.runId, status: emailTable.status })
       .from(emailTable)

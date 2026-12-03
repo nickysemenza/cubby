@@ -1,3 +1,5 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
+
 import type { ActorContext } from "@cubby/schemas/context";
 import type { Entity } from "@cubby/schemas/entity";
 import { shortcodeEntities } from "@cubby/schemas/entity-manifest";
@@ -41,6 +43,7 @@ import {
   workReadFailure,
 } from "~/server/generic/work-queue/repo/work-read";
 import { buildCrudServices } from "~/server/http/request-context";
+import { getAuthSecret } from "~/server/lib/auth-configuration";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
 const shortcodeEntity = z.enum(shortcodeEntities);
@@ -318,44 +321,16 @@ async function decideForRecord(
         "MACHINERY_DECISION_NOT_OFFERED",
         `${decision.channel} ${decision.kind} is not offered for ${input.id}`,
       );
-  // A Member hold's offered approval applies its proposal, as approveDrift does.
-  const approval = input.decisions.find(
-    (decision) =>
-      decision.field === "approval" && decision.subject?.startsWith("drift:"),
-  );
-  if (approval && input.decisions.length === 1) {
-    if (input.basis)
-      throw createAppError(
-        "MACHINERY_DECISION_NOT_OFFERED",
-        "Approve the current proposal from its record.",
-      );
-    const scope = /^drift:([^:]+):(.+)$/u.exec(approval.subject ?? "");
-    const proposal = z
-      .object({ proposalHash: z.string() })
-      .parse(approval.value);
-    if (!scope?.[1] || !scope[2])
-      throw createAppError(
-        "MACHINERY_DECISION_NOT_OFFERED",
-        "Refresh the proposal before approving.",
-      );
-    const { approveDrift } = await import("~/server/kernel/api");
-    const outcome = await approveDrift(
-      db,
-      viewer,
-      { kind: scope[1], key: scope[2] },
-      proposal.proposalHash,
+  if (
+    input.decisions.some(
+      (decision) =>
+        decision.field === "approval" && decision.subject?.startsWith("drift:"),
+    )
+  )
+    throw createAppError(
+      "MACHINERY_DECISION_NOT_OFFERED",
+      "Preview the exact writes with machinery.previewDrift before approving.",
     );
-    return {
-      decisions: [],
-      ...(outcome === "stale" && {
-        notice: "The proposal changed. Check the current difference.",
-      }),
-      ...(outcome === "missing" && { notice: "There is no current proposal." }),
-      ...(outcome === "busy" && {
-        notice: "The record is being worked on. Try approval again.",
-      }),
-    };
-  }
   const decisions = await householdWrite(db, async (tx) => {
     if (input.basis) {
       const current = await machinery(tx, viewer, {
@@ -441,30 +416,94 @@ async function decideForRecord(
   return { decisions };
 }
 
-async function approveForRecord(
+const signDriftPreview = (viewer: ActorContext, payload: string) =>
+  createHmac("sha256", getAuthSecret())
+    .update(JSON.stringify(["cubby.drift-preview.1", viewer.userId, payload]))
+    .digest("base64url");
+
+async function previewForRecord(
   db: Database,
   viewer: ActorContext,
-  input: z.output<typeof machineryContract.ops.approveDrift.input>,
+  input: z.output<typeof machineryContract.ops.previewDrift.input>,
+  memberPartyId: LedgerPartyId | null,
 ) {
   requireMemberControl(viewer);
-  const { approveDrift, approveDriftClass } =
-    await import("~/server/kernel/api");
-  const counts = { applied: 0, stale: 0, busy: 0, missing: 0 };
+  const { previewDrift } = await import("~/server/kernel/api");
   const read = await readMachinery(db, viewer, input);
+  const proposal = read?.drift;
+  const offered = read?.gaps.items.some(
+    (gap) =>
+      gap.actor === "you" &&
+      gap.actions.some(
+        ({ field, value }) =>
+          field === "approval" &&
+          isEqual(value, { proposalHash: input.proposalHash }),
+      ),
+  );
+  if (!offered || !proposal || proposal.proposalHash !== input.proposalHash)
+    return { token: null, proposals: [] };
+  const group = input.scope === "class";
+  const rows = await previewDrift(
+    db,
+    proposal.scope,
+    input.proposalHash,
+    memberPartyId,
+    group,
+  );
+  const payload = Buffer.from(
+    JSON.stringify({
+      group,
+      memberPartyId,
+      reviewed: rows.map(({ review }) => review),
+    }),
+  ).toString("base64url");
+  return {
+    token: rows.length
+      ? `${payload}.${signDriftPreview(viewer, payload)}`
+      : null,
+    proposals: rows.map(
+      ({ review, record, difference, askCount, estimatedCostMicros }) => ({
+        key: signDriftPreview(viewer, JSON.stringify(review.scope)),
+        record: record ?? input.id,
+        difference,
+        askCount,
+        estimatedCostMicros,
+      }),
+    ),
+  };
+}
+
+async function approvePreview(
+  db: Database,
+  viewer: ActorContext,
+  token: string,
+  memberPartyId: LedgerPartyId | null,
+) {
+  requireMemberControl(viewer);
+  const invalid = () =>
+    createAppError(
+      "MACHINERY_DECISION_NOT_OFFERED",
+      "Open a new preview before approving.",
+    );
+  const [payload, signature, extra] = token.split(".");
+  if (!payload || !signature || extra !== undefined) throw invalid();
+  const expected = signDriftPreview(viewer, payload);
   if (
-    !read?.drift ||
-    (input.scope === "class" && read.drift.proposalHash !== input.proposalHash)
-  ) {
-    counts.missing = 1;
-    return counts;
-  }
-  const scope = read.drift.scope;
-  if (input.scope === "class") {
-    return approveDriftClass(db, viewer, scope.kind, input.proposalHash);
-  }
-  const outcome = await approveDrift(db, viewer, scope, input.proposalHash);
-  counts[outcome] += 1;
-  return counts;
+    !/^[\w-]{43}$/u.test(signature) ||
+    !timingSafeEqual(Buffer.from(signature), Buffer.from(expected))
+  )
+    throw invalid();
+  const { approveReviewedDrift, reviewedDrift } =
+    await import("~/server/kernel/api");
+  const preview = z
+    .object({
+      group: z.boolean(),
+      memberPartyId: z.string().nullable(),
+      reviewed: reviewedDrift.array().min(1),
+    })
+    .parse(JSON.parse(Buffer.from(payload, "base64url").toString("utf8")));
+  if (preview.memberPartyId !== memberPartyId) throw invalid();
+  return approveReviewedDrift(db, viewer, preview.reviewed, preview.group);
 }
 
 /** At most this many records take a cluster answer per call. */
@@ -824,8 +863,20 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
         : undefined,
     );
   },
-  approveDrift: (context, input) =>
-    approveForRecord(context.db, context.actorContext, input),
+  previewDrift: async (context, input) =>
+    previewForRecord(
+      context.db,
+      context.actorContext,
+      input,
+      (await context.currentParty())?.id ?? null,
+    ),
+  approveDrift: async (context, input) =>
+    approvePreview(
+      context.db,
+      context.actorContext,
+      input.token,
+      (await context.currentParty())?.id ?? null,
+    ),
   decideCluster: async (context, input) => {
     const party = context.actorContext.runId
       ? null

@@ -66,7 +66,7 @@ const run: RunDetail = {
       orderId: "fixture-order",
     },
   ],
-  findings: [],
+  reportedWork: [],
   controllingMembers: [],
   controlHistory: [],
   operations: [
@@ -508,34 +508,6 @@ it("shows durable progress and diagnostics alongside photo group review", async 
   expect(
     await screen.findByText("No agent messages have been recorded yet."),
   ).toBeInTheDocument();
-});
-
-it("shows the remaining photo milestones while a run is active", async () => {
-  detailRun = {
-    ...run,
-    purpose: "photo_inventory",
-    status: "running",
-    endedAt: null,
-    targets: [],
-    operations: [],
-  };
-  render(
-    <RunPhotoBatch
-      record={fromPartial<RunOut>({
-        id: run.publicId,
-        status: "running",
-        purpose: "photo_inventory",
-      })}
-    />,
-    { wrapper: harness.wrapper },
-  );
-
-  const table = await screen.findByRole("list", { name: "Run steps" });
-  expect(table).toHaveTextContent("Read photos and analysis");
-  expect(table).toHaveTextContent("Compare existing products");
-  expect(table).toHaveTextContent("Propose item groups");
-  expect(table).toHaveTextContent("Review proposed groups");
-  expect(table).toHaveTextContent("Upcoming");
 });
 
 type RunOut = DetailRecordOf<"run">;

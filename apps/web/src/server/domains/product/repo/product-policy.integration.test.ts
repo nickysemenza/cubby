@@ -8,7 +8,7 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import { getDb } from "~/server/db/helpers/core";
 import { expense, productCategory, purchase } from "~/server/db/schema";
 import { discardProductUnits } from "~/server/domains/product/repo/discard";
-import { resolveRunFinding } from "~/server/domains/purchase-import/repo/findings";
+import { reviewImportEvidence } from "~/server/domains/purchase-import/repo/findings";
 import {
   linkExpensesToPurchase,
   mergePurchases,
@@ -266,7 +266,11 @@ describe("not_allowed product expectation", () => {
     });
     if (!finding) throw new Error("test setup: finding not inserted");
     await expect(
-      resolveRunFinding(ctx.db, { id: finding.id, action: "apply" }, ctx.actor),
+      reviewImportEvidence(
+        ctx.db,
+        { id: finding.id, action: "apply" },
+        ctx.actor,
+      ),
     ).rejects.toThrow(/does not allow/i);
   });
 

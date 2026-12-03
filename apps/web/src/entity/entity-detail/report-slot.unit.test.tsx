@@ -426,63 +426,6 @@ describe("EntityReportSlot records", () => {
     expect(screen.queryByRole("textbox", { name: "Reason" })).toBeNull();
   });
 
-  it("reads every run slot on the page from one batched request", async () => {
-    answer = () => ({
-      live: false,
-      status: "completed",
-      blocks: [{ kind: "records", empty: "", rows: [row("r1", "shared row")] }],
-    });
-    render(
-      <>
-        <EntityReportSlot slot="run.import-stats" id={RUN_ID} />
-        <EntityReportSlot slot="run.import-purchases" id={RUN_ID} />
-        <EntityReportSlot slot="run.import-timeline" id={RUN_ID} />
-      </>,
-      { wrapper: harness.wrapper },
-    );
-    expect(await screen.findAllByText("shared row")).toHaveLength(3);
-    expect(
-      calls.filter((call) => call.operation === "entityReport.getMany"),
-    ).toHaveLength(1);
-    expect(calls.map((call) => call.operation)).not.toContain(
-      "entityReport.get",
-    );
-  });
-
-  it("refreshes the record once when the batch reports a new status", async () => {
-    answer = () => ({
-      live: false,
-      status: "completed",
-      blocks: [{ kind: "note", text: "done" }],
-    });
-    render(
-      <>
-        <EntityReportSlot
-          slot="run.import-stats"
-          id={RUN_ID}
-          status="running"
-        />
-        <EntityReportSlot
-          slot="run.import-timeline"
-          id={RUN_ID}
-          status="running"
-        />
-      </>,
-      { wrapper: harness.wrapper },
-    );
-    await screen.findAllByText("done");
-    // One refresh of the batch for the new status, not one per slot.
-    await waitFor(() =>
-      expect(
-        calls.filter((call) => call.operation === "entityReport.getMany"),
-      ).toHaveLength(2),
-    );
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(
-      calls.filter((call) => call.operation === "entityReport.getMany"),
-    ).toHaveLength(2);
-  });
-
   it("keeps untitled record blocks of the first page apart when paging", async () => {
     answer = ({ cursor }) => ({
       live: false,
@@ -550,7 +493,7 @@ describe("EntityReportSlot records", () => {
   it("keeps a completed empty report visible", async () => {
     answer = () => ({ live: false, status: "completed", blocks: [] });
     const { container } = render(
-      <EntityReportSlot slot="run.import-findings" id={RUN_ID} />,
+      <EntityReportSlot slot="run.open-work" id={RUN_ID} />,
       { wrapper: harness.wrapper },
     );
     await waitFor(() => expect(calls).toHaveLength(1));

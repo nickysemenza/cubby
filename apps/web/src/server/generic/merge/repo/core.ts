@@ -18,7 +18,6 @@ import type { IncomingEdgeKey } from "~/server/db/entity-incoming-edges";
 import { INCOMING_EDGES } from "~/server/db/entity-incoming-edges";
 import { databaseForTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { repointRunFindingTargetsTx } from "~/server/domains/run/repo/run-finding";
 import { recordMergeRedirects } from "~/server/entity-kernel/repo/entity-identity";
 import { createAppError } from "~/server/errors/app-error";
 import type { AuditEntryInput } from "~/server/generic/audit-log/repo/audit-log";
@@ -211,7 +210,6 @@ export const finalizeMerge = async <E extends RemovableEntity>(
   await assertNoOrdinaryReferences(tx, entity, ids);
   // Field, Email link and import finding projections follow the survivor; a
   // duplicate open finding is retired there, never deleted.
-  await repointRunFindingTargetsTx(tx, entity, keepId, loserIds);
 
   // The row removal stays here rather than moving into `cascadeRemoval`:
   // removal differs per entity (soft for products/purchases/vendors, hard for

@@ -10,6 +10,7 @@ import { quietHoursEnd } from "~/lib/household-date";
 import { fieldsPlanOf } from "~/server/ai/fields/repo/plan";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   auditLog,
   entityIdentity,
@@ -22,6 +23,7 @@ import { findActivePurchaseAgentGrant } from "~/server/domains/run/repo/agent-au
 import { cohortCanDecide } from "~/server/domains/run/repo/agent-capabilities";
 import { readAutomaticAiStop } from "~/server/domains/run/repo/automatic-ai-stop";
 import { cohortInputAt } from "~/server/domains/run/repo/cohort-input";
+import { importReviewGap } from "~/server/domains/run/repo/import-review-read";
 import {
   startMemberSession,
   completeMemberSessionAssignment,
@@ -41,7 +43,13 @@ type Offer = {
   entity: GapRow["entity"];
   gap: string;
   shared: boolean;
-  action: "machinery.decide" | "suggestions.research" | "run.commit_prepared";
+  action:
+    | "machinery.decide"
+    | "suggestions.research"
+    | "run.commit_prepared"
+    | "purchase_import.prepare_reconciliation"
+    | "entity_read.get";
+  reviewIds?: string[];
   workClass?: "agent_work";
   fields?: string[];
   input?: {
@@ -60,8 +68,69 @@ async function cohortOffers(
   db: Database,
   scope: ReadScope,
   rows: GapRow[],
+  source: string,
 ): Promise<Offer[]> {
   if (!rows.length) return [];
+  if (source === "reported-evidence")
+    return rows.map((row) => ({
+      record: row.shortcode,
+      entity: row.entity,
+      gap: row.reason,
+      shared: row.shared ?? false,
+      action: "entity_read.get",
+    }));
+  if (source === "order-source-review") {
+    const reviews = await getDb(db)
+      .select({
+        record: entityIdentity.shortcode,
+        id: importReviewGap.id,
+      })
+      .from(importReviewGap)
+      .innerJoin(
+        entityIdentity,
+        and(
+          eq(entityIdentity.id, importReviewGap.entityId),
+          eq(entityIdentity.kind, "purchase"),
+          notDeleted(entityIdentity),
+        ),
+      )
+      .where(
+        and(
+          eq(importReviewGap.ledgerPartyId, scope.id),
+          eq(importReviewGap.entityKind, "purchase"),
+          eq(importReviewGap.active, true),
+          inArray(
+            entityIdentity.shortcode,
+            rows.map((row) => row.shortcode),
+          ),
+          sql`${importReviewGap.proposedFix}->>'kind' = ${"reconcile_source_order"}`,
+          sql`(${importReviewGap.expiresAt} IS NULL OR ${importReviewGap.expiresAt} > now() AT TIME ZONE 'UTC')`,
+        ),
+      )
+      .orderBy(importReviewGap.createdAt, importReviewGap.id);
+    const byRecord = new Map<string, string[]>();
+    for (const { record, id } of reviews) {
+      if (record === null) continue;
+      const ids = byRecord.get(record) ?? [];
+      ids.push(id);
+      byRecord.set(record, ids);
+    }
+    return rows.flatMap((row) => {
+      const reviewed = byRecord.get(row.shortcode);
+      return reviewed
+        ? [
+            {
+              record: row.shortcode,
+              entity: row.entity,
+              gap: row.reason,
+              shared: row.shared ?? false,
+              action: "purchase_import.prepare_reconciliation" as const,
+              reviewIds: reviewed,
+            },
+          ]
+        : [];
+    });
+  }
   const offered: Offer[] = [];
   const prepared = rows.filter(
     (row) =>
@@ -170,6 +239,7 @@ async function cohortOffers(
 type Group = {
   cause: string;
   workCause: string;
+  source: string;
   count: number;
   page: (cursor?: string) => Promise<{
     records: GapRow[];
@@ -249,13 +319,10 @@ async function selectCohort(
         incomplete = true;
         continue;
       }
-      if (
-        cause.count > 0 &&
-        cause.workClass === "agent_work" &&
-        cause.source !== "finding"
-      )
+      if (cause.count > 0 && cause.workClass === "agent_work")
         groups.push({
           workCause: cause.key,
+          source: cause.source,
           cause: cause.key.startsWith(`kernel-gap/${PREPARED_IMPORT_SCOPE}/`)
             ? "Prepared file import"
             : cause.key,
@@ -316,6 +383,7 @@ async function selectCohort(
             database,
             scope,
             batch.records.filter((row) => !held.has(row.shortcode)),
+            group.source,
           ),
         () => null,
       );

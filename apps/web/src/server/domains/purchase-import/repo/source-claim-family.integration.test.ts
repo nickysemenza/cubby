@@ -23,7 +23,7 @@ import {
   type MemberImportOrder,
 } from "../operations/order-import.fixtures";
 import { startImportRunFixture } from "../service/import-run.fixtures";
-import { resolveRunFinding } from "./findings";
+import { reviewImportEvidence } from "./findings";
 import { prepareSourceOrderReconciliation } from "./reconciliation";
 import { readImportSourceClaimFamily } from "./source-claim-family";
 
@@ -337,9 +337,9 @@ describe("canonical source claim families", () => {
       action: "apply" as const,
       reviewedFingerprint: review.reviewedFingerprint,
     };
-    await resolveRunFinding(ctx.db, input, ctx.actor);
+    await reviewImportEvidence(ctx.db, input, ctx.actor);
     const acceptedPayments = await f.db.select().from(purchasePaymentEvidence);
-    await resolveRunFinding(ctx.db, input, ctx.actor);
+    await reviewImportEvidence(ctx.db, input, ctx.actor);
     expect(await f.db.select().from(purchasePaymentEvidence)).toEqual(
       acceptedPayments,
     );

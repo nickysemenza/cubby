@@ -37,7 +37,6 @@ import {
 import { writeEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
 import { reopenMissingOriginalResearchForOrders } from "~/server/domains/email/repo/missing-original-disposition";
 import { currentPurchaseLinkWait } from "~/server/domains/email/repo/purchase-link-choice";
-import { reconcileEmailAcceptedAssociationFindings } from "~/server/domains/purchase-import/repo/gmail/observations";
 import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -345,10 +344,6 @@ export async function decideEmailPurchase(
       );
     }
     await republishEmailRelationship(database, mail.row.id);
-    await reconcileEmailAcceptedAssociationFindings(
-      database,
-      parseEntityId("email", mail.row.id),
-    );
     return emailPurchaseDecisionOut.parse({
       id: input.id,
       purchaseId: input.purchaseId,
@@ -532,6 +527,11 @@ export async function purchaseLinkQuestionActions(
             link.proposedBy === "agent" &&
             link.eventId !== null,
         )
+        .concat(
+          historicalOptions.filter(
+            (link) => link.emailId === row.id && link.eventId,
+          ),
+        )
         .flatMap((link) => {
           const target = targets.find(
             (candidate) => candidate.id === link.purchaseId,
@@ -566,46 +566,7 @@ export async function purchaseLinkQuestionActions(
               label: `Mark distinct from ${target.shortcode}`,
             },
           ];
-        })
-        .concat(
-          historicalOptions
-            .filter((link) => link.emailId === row.id)
-            .flatMap((link) => {
-              const target = targets.find(
-                (candidate) => candidate.id === link.purchaseId,
-              );
-              if (!target || !link.eventId) return [];
-              const common = {
-                channel: "assignment" as const,
-                kind: "set" as const,
-                subject: recordSubject("email", row.id),
-                field: "emailPurchaseLink",
-              };
-              const valueFor = (decision: "linked" | "distinct") => ({
-                purchaseId: parseShortcodeFor("purchase", target.shortcode),
-                choiceBasis: emailPurchaseChoiceBasis({
-                  emailId: row.id,
-                  purchaseId: link.purchaseId,
-                  eventId: link.eventId,
-                  decisionId: link.id,
-                }),
-                expectedChecksum: row.checksum,
-                decision,
-              });
-              return [
-                {
-                  ...common,
-                  value: valueFor("linked"),
-                  label: `Link to ${target.shortcode}`,
-                },
-                {
-                  ...common,
-                  value: valueFor("distinct"),
-                  label: `Mark distinct from ${target.shortcode}`,
-                },
-              ];
-            }),
-        );
+        });
       return actions.length ? [[row.shortcode, actions] as const] : [];
     }),
   );

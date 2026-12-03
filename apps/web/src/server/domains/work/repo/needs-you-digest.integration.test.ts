@@ -2,19 +2,15 @@ import { testUserId } from "@cubby/schemas/testing";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
-import type { z } from "zod";
 
-import { todayNeedsYouInput } from "~/contracts/today.contract";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
 import { accountAliasPrefix } from "~/server/domains/financial-account/repo/account-alias-claims";
 import { externalAlias } from "~/server/domains/financial-transaction/policy/statement-account";
-import { reconcileNow } from "~/server/kernel/api";
+import { needsYou, reconcileNow } from "~/server/kernel/api";
 
-import { readTodayNeedsYou } from "./today-report";
-
-describe("Today report", () => {
+describe("Needs you digest", () => {
   const ctx = withTestDb();
 
   it("routes private Account claims to their owner before counting and leaves overdue tasks in their own view", async () => {
@@ -78,43 +74,34 @@ describe("Today report", () => {
       trade: "other",
     });
 
-    const read = (
-      memberPartyId: typeof mine.id,
-      raw: z.input<typeof todayNeedsYouInput> = {},
-    ) =>
-      readTodayNeedsYou({
-        db: ctx.db,
-        memberPartyId,
-        input: todayNeedsYouInput.parse(raw),
-        now: new Date("2026-03-01T12:00:00Z"),
-      });
-
-    const first = await read(mine.id);
-    const theirs = await read(other.id);
-    expect(first.rows.filter((row) => row.kind === "member_hold")).toHaveLength(
-      1,
-    );
-    expect(
-      theirs.rows.filter((row) => row.kind === "member_hold"),
-    ).toHaveLength(1);
-    expect(first.counts.member_hold).toBe(1);
-    expect(theirs.counts.member_hold).toBe(1);
-    expect(first.rows[0]?.id).not.toBe(theirs.rows[0]?.id);
-
-    const ids = first.rows.map((row) => row.id);
-    expect(ids).not.toContain(`overdue_task:${earlier.output.id}`);
-    expect(ids).not.toContain(`overdue_task:${later.output.id}`);
-    expect((await read(mine.id)).rows.map((row) => row.id)).toEqual(ids);
-    const filtered = await read(mine.id, {
-      kind: ["member_hold"],
-      limit: 1,
+    const digest = await needsYou(ctx.db, {
+      memberPartyId: mine.id,
+      summary: true,
     });
-    expect(filtered.rows.map((row) => row.id)).toEqual(
-      first.rows
-        .filter((row) => row.kind === "member_hold")
-        .map((row) => row.id),
+    const full = await needsYou(ctx.db, {
+      memberPartyId: mine.id,
+      summary: true,
+      limit: 50,
+    });
+    const theirs = await needsYou(ctx.db, {
+      memberPartyId: other.id,
+      summary: true,
+    });
+    expect(digest.groups).toEqual(full.groups?.slice(0, 5));
+    expect(digest.count).toBe(1);
+    expect(theirs.count).toBe(1);
+    const group = digest.groups?.[0];
+    expect(group?.key).not.toBe(theirs.groups?.[0]?.key);
+    const detail = await needsYou(ctx.db, {
+      memberPartyId: mine.id,
+      cluster: group!.key,
+    });
+    expect(detail.items).toHaveLength(1);
+    expect(detail.items.map((item) => item.shortcode)).not.toContain(
+      earlier.output.id,
     );
-    expect(filtered.total).toBe(1);
-    expect(filtered.nextCursor).toBeNull();
+    expect(detail.items.map((item) => item.shortcode)).not.toContain(
+      later.output.id,
+    );
   });
 });

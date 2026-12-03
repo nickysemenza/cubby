@@ -11,6 +11,12 @@ import {
   rerunEmailPreviewOut,
 } from "@cubby/schemas/email-actions";
 import {
+  emailDecisionsInput,
+  emailDecisionsOut,
+  reviewEmailEvidenceInput,
+  reviewEmailEvidenceOut,
+} from "@cubby/schemas/email-decision-review";
+import {
   mailImportOutcomesInput,
   mailImportOutcomesOut,
 } from "@cubby/schemas/mail-import-outcome";
@@ -39,6 +45,8 @@ import {
   historicalReconciliationDetails,
   prepareSourceOrderReconciliationInput,
   prepareSourceOrderReconciliationOut,
+  reviewImportEvidenceInput,
+  reviewImportEvidenceOut,
 } from "@cubby/schemas/purchase-import";
 import { z } from "zod";
 
@@ -55,6 +63,14 @@ export const purchaseImportContract = defineContract(
       input: commitAcceptedSourceOrderReconciliationInput,
       output: commitAcceptedSourceOrderReconciliationOut,
       invalidates: ["expense", "product", "purchase", "runOnly"],
+    }),
+    reviewImportEvidence: mutation({
+      description:
+        "Confirm or dismiss a source-backed import correction by its evidence ID. Applying a financial correction requires the current reviewed fingerprint and the displayed replacement plan when offered.",
+      command: { label: "Review import evidence", confirmation: null },
+      input: reviewImportEvidenceInput,
+      output: reviewImportEvidenceOut,
+      invalidates: ["purchase", "expense", "runOnly", "financialTransaction"],
     }),
     correctEmailRelevance: mutation({
       description:
@@ -152,11 +168,30 @@ export const purchaseImportContract = defineContract(
       input: importOperationStatusInput,
       output: importOperationStatusOut,
     }),
+    emailDecisions: query({
+      description:
+        "Read recorded relevance, Purchase link and import outcome judgments, with their immutable IDs and checksums. Read the original and lock a blind grade before revealing these judgments.",
+      input: emailDecisionsInput,
+      output: emailDecisionsOut,
+    }),
+    reviewEmailEvidence: mutation({
+      description:
+        "Save a member-confirmed review of one exact Email judgment by kind, ID and checksum. Use history for grading, which does not change classification, links, imported records or the ledger. Applying a correction requires the reviewed evidence fingerprint.",
+      input: reviewEmailEvidenceInput,
+      output: reviewEmailEvidenceOut,
+      invalidates: ["email", "purchase"],
+    }),
     mailImportOutcomes: query({
       description:
-        "Read bounded immutable import outcomes for one owned Email, newest first. Read purchase_import_read.mail_read and lock a blind grade before revealing these predictions. Includes Suggestion handles, imported lines/total or linked/unrelated/unresolved disposition and rule/model producer. Grade member-confirmed outcomes through suggestions.review with intent history; grades never change the ledger.",
+        "Read bounded immutable import outcomes for one owned Email, newest first. Read purchase_import_read.mail_read and lock a blind grade before revealing these predictions. Includes immutable outcome IDs, imported lines/total or linked/unrelated/unresolved disposition and rule/model producer. Grade member-confirmed outcomes through purchase_import.review_email_evidence with intent history; grades never change the ledger.",
       input: mailImportOutcomesInput,
-      output: mailImportOutcomesOut,
+      output: mailImportOutcomesOut.extend({
+        items: z.array(
+          mailImportOutcomesOut.shape.items.element
+            .omit({ suggestionId: true })
+            .extend({ id: z.uuid() }),
+        ),
+      }),
     }),
     mailClassificationQueue: query({
       description:

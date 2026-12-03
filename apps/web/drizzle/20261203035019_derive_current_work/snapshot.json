@@ -1,0 +1,176 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "7a55d731-88ba-43ff-ba95-c6445dd8c78a",
+  "prevIds": [
+    "4f26adc3-1ce9-4d59-a362-62f035e3d69c"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "RunFinding"
+      ],
+      "writes": [
+        "s|tbl|public.RunFinding",
+        "n|tbl|public.RunFinding",
+        "e|tbl|public.RunFinding",
+        "n|rel|public.RunFinding",
+        "n|type|public.RunFinding"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "Suggestion"
+      ],
+      "writes": [
+        "s|ck|public.Suggestion.Suggestion_domain_owned_family_check",
+        "n|ck|public.Suggestion.Suggestion_domain_owned_family_check",
+        "e|ck|public.Suggestion.Suggestion_domain_owned_family_check",
+        "n|con|public.Suggestion.Suggestion_domain_owned_family_check"
+      ],
+      "reads": [
+        "n|tbl|public.Suggestion",
+        "n|sch|public",
+        "n|col|public.Suggestion.family"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Suggestion",
+        "name": "Suggestion_domain_owned_family_check",
+        "value": "\"family\" NOT IN ('email_relevance', 'email_link', 'mail_import_outcome')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"RunFinding\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"RunFinding\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"RunFinding\",\"publicationKey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"RunFinding\",\"runId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"RunFinding\",\"ledgerPartyId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"RunFinding\",\"entityKind\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"RunFinding\",\"entityId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"RunFinding\",\"kind\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"RunFinding\",\"summary\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"RunFinding\",\"proposedFix\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"RunFinding\",\"probability\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"RunFinding\",\"expiresAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"RunFinding\",\"evidenceFingerprint\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"RunFinding\",\"judgment\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"RunFinding\",\"status\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"RunFinding\",\"active\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"RunFinding\",\"autoApplied\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"RunFinding\",\"resolutions\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"RunFinding\",\"createdAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"RunFinding\",\"updatedAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"RunFinding_publication_key\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"RunFinding_run_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"RunFinding_ledger_party_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"RunFinding_target_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"RunFinding_open_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"RunFinding\",\"RunFinding_runId_Run_id_fk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"RunFinding\",\"RunFinding_ledgerPartyId_LedgerParty_id_fk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"RunFinding\",\"RunFinding_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"RunFinding\",\"RunFinding_status_check\"]"
+    }
+  ]
+}

@@ -53,7 +53,7 @@ import {
 import { getRunHeaderByShortcode } from "~/server/domains/run/repo/run";
 import { DEBUG_EVENT_KIND } from "~/server/domains/run/repo/run-operation";
 
-import { loadRunFindings } from "./run-finding";
+import { loadRunReportedWork } from "./import-review-gaps";
 import { listRunTargetOutcomes, readMailRunGapCategories } from "./run-target";
 
 /**
@@ -349,7 +349,7 @@ export async function loadRunDetail(
     preparedOrders,
     progress,
     affectedPurchases,
-    findings,
+    reportedWork,
     controlHistory,
     targets,
     agentModelUsage,
@@ -385,7 +385,7 @@ export async function loadRunDetail(
       .where(
         and(eq(auditLog.runId, run.id), eq(auditLog.entityKind, "purchase")),
       ),
-    loadRunFindings(db, run.id),
+    loadRunReportedWork(db, run.id),
     database
       .select({
         action: runControlEvent.action,
@@ -558,7 +558,7 @@ export async function loadRunDetail(
       completedAt: iso(target.completedAt),
     })),
     affectedPurchases,
-    findings,
+    reportedWork,
     controllingMembers: [
       ...new Map(
         controlHistory.map((event) => [event.userId, controller(event)]),

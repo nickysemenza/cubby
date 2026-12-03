@@ -60,7 +60,7 @@ import {
   type MemberImportOrder,
 } from "../operations/order-import.fixtures";
 import { acceptedOrders, acceptedOrderLinesSql } from "./accepted-order-read";
-import { resolveRunFinding } from "./findings";
+import { reviewImportEvidence } from "./findings";
 import { prepareSourceOrderReconciliation } from "./reconciliation";
 import { commitAcceptedSourceOrderReconciliation } from "./reconciliation-accepted";
 
@@ -760,7 +760,7 @@ describe("incomplete itemized purchase identity", () => {
         ctx.actor,
       );
       expect(review.spend).toEqual({ before: 61, after: 61, delta: 0 });
-      await resolveRunFinding(
+      await reviewImportEvidence(
         ctx.db,
         {
           id: finding.id,

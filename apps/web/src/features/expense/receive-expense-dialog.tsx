@@ -201,9 +201,10 @@ const ReceiveBody: FC<ReceiveBodyProps> = ({
             {match.evidence ? ` · ${match.evidence}` : ""}.{" "}
             {match.warnings.map((warning) => `${warning} `)}
             <Link
-              to="/"
+              to="/work/suggestions"
               search={{
-                kind: "product_merge",
+                family: "product_pair",
+                candidate: match.candidate.id,
                 record: `product:${productId}`,
               }}
               className="font-medium text-primary hover:underline"

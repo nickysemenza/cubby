@@ -13,13 +13,16 @@ purchaser on a Vendor Account. Edit that fact from the owning record to correct
 the group. Exact bulk answers apply to the records selected on the page.
 A paid retry batch estimated below $1 is admitted automatically within the
 household budget while automatic AI work is running. A batch quoted at $1 or
-more appears with its price and a retry action. After the late-answer check,
-a repeat classification failure keeps the Email unclassified. A repeat field
-answer failure shows its error on the record. Ambiguous charge matches appear
+more appears under Paid retry approvals in Work with its price and a retry
+action. After the late-answer check, a repeat classification failure keeps the
+Email unclassified. A repeat field answer failure shows its error on the
+record. Ambiguous charge matches appear
 together by Vendor and account, with exact answers for each charge.
-Home, Work, sidebar and MCP read the same population.
-Approving a change to
-accepted records is per record and applies the exact proposal shown.
+Work and MCP page the same groups. Today on web and Apple shows the first five groups.
+Each opens its scoped Work review. The sidebar uses the full accessible count.
+An approval starts with the exact writes and Ask costs for one proposal or for
+every visible proposal of the same change shape. The confirmation covers the
+previewed proposals. The server skips proposals whose inputs or writes changed.
 Proposals follow changed inputs or an explicit Sweep. From an eligible
 record's Machinery panel, **Reconcile in a Sweep** starts a Run and opens
 a link to its progress. Approvals are specific to the reviewed proposals. Individual kernel questions offer an inline answer; the
@@ -35,10 +38,9 @@ The hub's other tabs are Background (`/work/background`), Queue (`/work/queue`
 with its executor, family, owner and reason facets, its Agent view of
 `executor: agent` work, newest first, and its Missing facts view of research
 work), Changes by Cubby (`/work/suggestions`: applied Suggestions and receipts grouped by rule) and
-History (`/work/history`: Run outcomes and recorded changes). Pending review is
-Today's Needs you: `/work/queue?view=human` and a `/work/suggestions` link that
-carries a review scope there with that scope. An explicit field or recommendation
-scope opens Suggestions there. Agent work never counts toward
+History (`/work/history`: Run outcomes and recorded changes). Member questions
+open in Work Overview. Explicit field or recommendation scopes open pending
+Suggestions on `/work/suggestions`. Agent work stays outside
 the sidebar badge or Home, and members keep every action on its items.
 Maintenance lives at Settings → Maintenance. `JOB-` codes open Work, or the
 Run when the link named one. List counts, detail and inspector suggestion
@@ -64,8 +66,7 @@ Work retains source links, record actions and Problem group actions. The URL
 keeps the layout, selected cause and order.
 
 Suggestion candidates use pending records and current authority. Work does
-not capture suggestion evidence or enroll refreshes on read. Today's Needs
-you and individual record Work sections retain their own queries and actions.
+not capture suggestion evidence or enroll refreshes on read. Individual record Work sections show the actions for their record.
 
 ## Standing rules
 
@@ -79,7 +80,7 @@ questions.
 ## Review a Run
 
 Run detail leads with its purpose, recorded outcomes and actionable work. Photo
-review, purchase findings, prepared orders and Suggestion review keep their own
+review, source-order evidence, prepared orders and Suggestion review keep their own
 domain tools within the same record workspace. Items and outcomes is an inline
 searchable table: a row opens evidence beside the list (a sheet on phones),
 while its record name opens the source record. Input-target status, published
@@ -113,9 +114,7 @@ research, review and waiting are views over that work. A change of executor
 does not create another copy of the underlying problem.
 
 Keep durable evidence, decisions and execution in their existing owners:
-entity declarations and data-quality checks describe missing facts; findings
-and Suggestions retain unresolved decisions; Runs record execution; domain
-commands own writes. Add a Work source in the owning domain rather than
+entity declarations and data-quality checks describe missing facts. Scope gaps, Asks, Passes and current Runs supply open work. Runs retain execution receipts. Domain commands own writes. Add a Work source in the owning domain rather than
 introducing another task ledger, workflow engine, or entity-specific queue
 state. Queue reads explain current work without launching inference or
 mutations.
@@ -143,7 +142,7 @@ The queue is declared over its sources' union, so its filters behave as entity
 list filters do: Type, Owner, Family, Executor and
 Reason each accept their `Exclude` input, Type and Owner accept No value, and
 Owner accepts Me. The Reason filter selects stable `reasonKeys`: data-check
-keys, Problem keys and source keys such as `finding:sum_mismatch`.
+keys, Problem keys and scope causes such as `kernel:agent-work`.
 A reason filter prunes sources that cannot emit any selected reason before the
 union, and search matches a row's name, reason and shortcode. The same read supplies totals, view counts and group counts when coverage is
 complete. Partial reads return available rows with coverage details and omit
@@ -296,17 +295,16 @@ missing originals go to an agent who can re-read the original. An Email a Mail i
 question can reach Needs you at any age. A held source, transient failure or
 Evidence wait reopens when the source settles or the named evidence arrives.
 
-Each open Run finding is one item named by its routing kind (reason key
-`finding:<kind>`). Source-order findings enter Agent work with the retained
-order for comparison. Findings with dedicated review tools stay available on
-the Run or affected record. Each Email in a Run's unresolved-targets finding
-has its own `email:import-gap` item. A finding closes when it is fixed or dismissed.
-Run needs attention follows the Run's
-stop: photo-inventory group proposals go to the member, a paused Run is
-Waiting, a failed or dispatch-failed Run is Automatic (Background work lists
-and retries it), and any other stop goes to an agent. Suggestions (statement
-transactions, product and transfer pairs, unapplied corrections) stay member
-work.
+Run work follows the affected record's reconciliation gap. The Run retains the
+original outcome and its execution details. A source-order review references the
+original and follows the current source and payment authority. The routine
+applies a uniquely proven, money-preserving attachment with the locked source
+approval command. The same command admits exact approvals on the Pi's leased
+Purchases. An approval that still needs research belongs to Agent work. Missing
+current source or payment authority names an Evidence wait. An independently
+verified settlement conflict follows the affected record's grouped approval.
+Physical receipt waits for the remaining eligible Product lines to be stocked.
+Member answers stay with the record and its reviewed basis.
 
 People resolve material ambiguity and conflicting accepted facts. Supported
 unambiguous work should complete automatically within the Mail import switch

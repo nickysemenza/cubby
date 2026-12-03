@@ -12,7 +12,7 @@ import type { KernelGapAction } from "@cubby/schemas/kernel/stage";
 import { sweepStartInput } from "@cubby/schemas/sweep";
 import { parseShortcode } from "@cubby/shared";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { isBrowserRoutedEntity } from "~/entity/entities";
@@ -22,6 +22,7 @@ import { run as runApi } from "~/integrations/tanstack-query/generated/domains/r
 import { formatCount } from "~/lib/number-format";
 import { MachineryPanel } from "~/ui/derived/machinery-panel";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
+import { Overlay } from "~/ui/overlays/overlay";
 import { Button } from "~/ui/primitives/button";
 import { StateBadge } from "~/ui/records/state-badge";
 
@@ -53,6 +54,7 @@ export function useMachineryActions(ref: MachineryRef) {
         ? (decide.data.notice ?? MACHINERY_DECIDED_NOTE)
         : null,
     error: decide.error ?? approve.error,
+    approvalError: approve.error,
     retry: () => {
       if (approve.error && approve.variables) approve.mutate(approve.variables);
       else if (decide.variables) decide.mutate(decide.variables);
@@ -71,13 +73,8 @@ export function useMachineryActions(ref: MachineryRef) {
           },
         ],
       }),
-    approveDrift: (proposalHash: string, scope: "item" | "class") =>
-      approve.mutate({
-        entity: ref.entity,
-        id: ref.id,
-        proposalHash,
-        scope,
-      }),
+    approveDrift: (token: string, onSuccess: () => void) =>
+      approve.mutate({ token }, { onSuccess }),
   };
 }
 
@@ -141,6 +138,7 @@ export function MachineryPanelFor({
 }) {
   const actions = useMachineryActions(target);
   const drift = read.drift;
+  const [preview, setPreview] = useState<"item" | "class" | null>(null);
   return (
     <div className="grid min-w-0 gap-3">
       <MachineryPanel
@@ -148,14 +146,22 @@ export function MachineryPanelFor({
         scope={scope}
         renderSource={(code) => <MachinerySource code={code} />}
         onAction={actions.act}
-        onApproveDrift={
-          drift
-            ? (driftScope) =>
-                actions.approveDrift(drift.proposalHash, driftScope)
-            : undefined
-        }
+        onApproveDrift={drift ? setPreview : undefined}
         pending={actions.pending}
       />
+      {drift && preview ? (
+        <DriftApproval
+          target={target}
+          proposalHash={drift.proposalHash}
+          scope={preview}
+          pending={actions.pending}
+          approvalError={actions.approvalError}
+          commit={(token) =>
+            actions.approveDrift(token, () => setPreview(null))
+          }
+          close={() => setPreview(null)}
+        />
+      ) : null}
       {scope === "record" ? <MachineryDiagnostics read={read} /> : null}
       {scope === "record" && read.scopes.some((entry) => entry.canSweep) ? (
         <ReconciliationSweepAction target={target} />
@@ -174,6 +180,92 @@ export function MachineryPanelFor({
         />
       ) : null}
     </div>
+  );
+}
+
+function DriftApproval({
+  target,
+  proposalHash,
+  scope,
+  pending,
+  approvalError,
+  commit,
+  close,
+}: {
+  target: MachineryRef;
+  proposalHash: string;
+  scope: "item" | "class";
+  pending: boolean;
+  approvalError: Error | null;
+  commit: (token: string) => void;
+  close: () => void;
+}) {
+  const read = useQuery({
+    ...machineryApi.previewDrift.queryOptions({
+      entity: target.entity,
+      id: target.id,
+      proposalHash,
+      scope,
+    }),
+    refetchOnMount: "always",
+  });
+  const preview = read.isFetching ? undefined : read.data;
+  return (
+    <Overlay
+      open
+      onOpenChange={(open) => {
+        if (!open && !pending) close();
+      }}
+      size="lg"
+      title="Review exact writes"
+      description="Approval covers the proposals shown here. Cubby skips any proposal whose inputs or writes change."
+      primary={
+        preview?.token
+          ? {
+              label:
+                preview.proposals.length === 1
+                  ? "Approve listed writes"
+                  : `Approve ${formatCount(preview.proposals.length)} proposals`,
+              pending,
+              disabled: read.isError,
+              onClick: () => {
+                if (preview.token) commit(preview.token);
+              },
+            }
+          : undefined
+      }
+    >
+      {read.isFetching ? <output>Reading proposed writes…</output> : null}
+      {approvalError ? (
+        <ErrorDisplay error={approvalError} title="approval" />
+      ) : null}
+      {read.isError ? (
+        <ErrorDisplay
+          error={read.error}
+          title="approval preview"
+          onRetry={() => void read.refetch()}
+        />
+      ) : null}
+      {!preview?.token && !read.isFetching && !read.isError ? (
+        <p>No current proposals match this review.</p>
+      ) : null}
+      {preview?.proposals.map((proposal) => (
+        <section key={proposal.key} className="grid gap-1">
+          <h3 className="font-medium">{proposal.record}</h3>
+          {proposal.askCount ? (
+            <p>
+              {formatCount(proposal.askCount)} Asks ·{" "}
+              {proposal.estimatedCostMicros === null
+                ? "Unknown cost"
+                : machineryCostLabel(proposal.estimatedCostMicros)}
+            </p>
+          ) : null}
+          <pre className="overflow-x-auto text-xs break-words whitespace-pre-wrap">
+            {JSON.stringify(proposal.difference, null, 2)}
+          </pre>
+        </section>
+      ))}
+    </Overlay>
   );
 }
 

@@ -60,21 +60,11 @@ export function RecordProposals({ id }: { id: string }) {
               });
           }}
         >
-          <RecordList
-            aria-label="Record suggestions"
-            state={loading ? { status: "pending" } : { status: "success" }}
-            empty={
-              query.error && !query.data
-                ? "Pending suggestions are unavailable."
-                : query.error
-                  ? "No known pending suggestions."
-                  : "No pending suggestions."
-            }
-          >
-            {query.data?.items.map((row) => (
-              <ScopedProposal key={row.id} row={row} />
-            ))}
-          </RecordList>
+          <ProposalRows
+            data={query.data}
+            pending={loading}
+            failed={!!query.error}
+          />
         </SuggestionReviewProvider>
         {query.data ? (
           <ScopedListPager
@@ -89,6 +79,34 @@ export function RecordProposals({ id }: { id: string }) {
     </section>
   );
 }
+export function ProposalRows({
+  data,
+  pending,
+  failed,
+}: {
+  data: { items: readonly SuggestionListRow[] } | undefined;
+  pending: boolean;
+  failed: boolean;
+}) {
+  return (
+    <RecordList
+      aria-label="Pending suggestions"
+      state={pending ? { status: "pending" } : { status: "success" }}
+      empty={
+        failed && !data
+          ? "Pending suggestions are unavailable."
+          : failed
+            ? "No known pending suggestions."
+            : "No pending suggestions."
+      }
+    >
+      {data?.items.map((row) => (
+        <ScopedProposal key={row.id} row={row} />
+      ))}
+    </RecordList>
+  );
+}
+
 function ScopedProposal({ row }: { row: SuggestionListRow }) {
   return (
     <RecordRow

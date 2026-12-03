@@ -7,7 +7,6 @@ import {
   WorkActionDialogTrigger,
   type WorkActionProps,
 } from "~/entity/work-queue/work-actions";
-import { problems } from "~/integrations/tanstack-query/generated/domains/problems.gen";
 import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/purchaseImport.gen";
 import { formatCurrency } from "~/lib/number-format";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
@@ -32,7 +31,9 @@ function OrderReview({ id, close }: { id: string; close: () => void }) {
   const preview = useMutation(
     purchaseImport.prepareReconciliation.mutationOptions(),
   );
-  const resolve = useMutation(problems.resolveRunFinding.mutationOptions());
+  const resolve = useMutation(
+    purchaseImport.reviewImportEvidence.mutationOptions(),
+  );
   const [bindings, setBindings] = useState<Partial<Record<number, ExpenseId>>>(
     {},
   );
@@ -235,9 +236,9 @@ export function HistoricalOrderReviewAction({
   action,
   target,
 }: WorkActionProps) {
-  if (target.scope !== "item" || !target.row.key.startsWith("finding:"))
+  if (target.scope !== "item" || !target.row.key.startsWith("import-evidence:"))
     return null;
-  const id = target.row.key.slice("finding:".length);
+  const id = target.row.key.slice("import-evidence:".length);
   return (
     <WorkActionDialogTrigger action={action}>
       {(close) => <OrderReview id={id} close={close} />}

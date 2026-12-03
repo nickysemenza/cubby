@@ -10,7 +10,7 @@ private final class FakeReports: ReportServing {
     struct Calls {
         var reads: [String] = []
         var controls: [JSONValue] = []
-        var findings: [ResolveRunFindingInput] = []
+        var findings: [ReviewImportEvidenceInput] = []
         var reparses: [RecipeReparseLineInput] = []
         var flows: [RecipeFlowGenerateInput] = []
         var reprocessed: [CookbookReprocessChunkInput] = []
@@ -66,8 +66,8 @@ private final class FakeReports: ReportServing {
             let successor = try await controlRun(body)
             return successor.map { ["successor": ["publicId": .string($0)]] } ?? [:]
         case "run.retryStep": try await retryRunStep(body.decoded())
-        case "problems.resolveRunFinding":
-            let applied = try await resolveFinding(body.decoded())
+        case "purchaseImport.reviewImportEvidence":
+            let applied = try await reviewImportEvidence(body.decoded())
             return ["status": .string(applied ? "applied" : "dismissed")]
         case "recipe.reparseLine": return try JSONValue(encoding: await reparseLine(body.decoded()))
         case "recipe.generateFlow": try await generateFlow(body.decoded())
@@ -91,7 +91,7 @@ private final class FakeReports: ReportServing {
     func retryRunStep(_ input: RunRetryStepInput) async throws {
         calls.withLock { $0.stepRetries.append(input) }
     }
-    func resolveFinding(_ input: ResolveRunFindingInput) async throws -> Bool {
+    func reviewImportEvidence(_ input: ReviewImportEvidenceInput) async throws -> Bool {
         calls.withLock { $0.findings.append(input) }
         return input.action == .apply
     }
@@ -171,7 +171,7 @@ private let cancel = #"""
 
 private let dismiss = #"""
     {"id": "f:dismiss", "label": "Dismiss", "prominent": false, "confirm": null,
-     "request": {"kind": "operation", "operation": "problems.resolveRunFinding", "body": {"id": "8f0d4c2a-6b1e-4c7a-9a52-0d3f1e5b7c91", "action": "dismiss"}}}
+     "request": {"kind": "operation", "operation": "purchaseImport.reviewImportEvidence", "body": {"id": "8f0d4c2a-6b1e-4c7a-9a52-0d3f1e5b7c91", "action": "dismiss"}}}
     """#
 
 private let reparse = #"""
@@ -254,7 +254,7 @@ struct ReportSlotModelTests {
         _ service: FakeReports, shown: String? = nil, polls: Gate = Gate()
     ) -> ReportSlotModel {
         ReportSlotModel(
-            slot: .runImportFindings, id: "RUN-4K7M", shownStatus: shown, service: service,
+            slot: .runOpenWork, id: "RUN-4K7M", shownStatus: shown, service: service,
             waitForNextPoll: { try await polls.pass() })
     }
 
@@ -615,7 +615,7 @@ struct ReportSlotModelTests {
         await model.loadMore()
         #expect(rowIDs(model.presentation) == ["call-1", "call-2"])
         #expect(!model.canLoadMore)
-        #expect(service.calls.withLock { $0.reads } == ["run.import-findings|-", "run.import-findings|c2"])
+        #expect(service.calls.withLock { $0.reads } == ["run.open-work|-", "run.open-work|c2"])
     }
 
     @Test("A status the screen does not show asks the screen to reload once")

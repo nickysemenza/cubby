@@ -8,12 +8,10 @@ import { recordSourceTransactionRecordsOut } from "@cubby/schemas/source-transac
 import type { ConvergenceNames } from "#web/tooling/convergence-harness.ts";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import {
-  resolveRunFindingOut,
-  type ResolveRunFindingInput,
-} from "@cubby/schemas/problems";
-import {
   prepareSourceOrderReconciliationOut,
   proposedImportFix,
+  reviewImportEvidenceOut,
+  type ReviewImportEvidenceInput,
   type PrepareSourceOrderReconciliationInput,
 } from "@cubby/schemas/purchase-import";
 import type { Page } from "@playwright/test";
@@ -149,7 +147,7 @@ export async function applyReviewedSourceReconciliation(
   const before = await preserved();
   const send = async <Output>(
     path: string,
-    data: PrepareSourceOrderReconciliationInput | ResolveRunFindingInput,
+    data: PrepareSourceOrderReconciliationInput | ReviewImportEvidenceInput,
     output: { parse(value: unknown): Output },
   ) => {
     const operation = path.replace("/", ".");
@@ -191,11 +189,7 @@ export async function applyReviewedSourceReconciliation(
     .where(eq(runFinding.id, finding.id));
   if (!run) throw new Error("Reconciliation Run missing");
   const apply = page.getByRole("button", { name: "Apply fix", exact: true });
-  await gotoAuthenticatedPage(
-    page,
-    `/runs/${run.shortcode}#import-findings`,
-    apply,
-  );
+  await gotoAuthenticatedPage(page, `/runs/${run.shortcode}#open-work`, apply);
   await expect(apply).toHaveCount(1);
   await apply.click();
   const confirmation = page.getByRole("dialog", {
@@ -208,18 +202,18 @@ export async function applyReviewedSourceReconciliation(
   await expect(confirmation).toHaveCount(0);
   await expect(apply).toHaveCount(0);
   await expect(
-    page.locator("#import-findings").getByText("applied", { exact: true }),
+    page.locator("#open-work").getByText("applied", { exact: true }),
   ).toBeVisible();
   // A repeated apply of the same reviewed fingerprint is a no-op.
   expect(
     await send(
-      "problems/resolveRunFinding",
+      "purchaseImport/reviewImportEvidence",
       {
         id: finding.id,
         action: "apply",
         reviewedFingerprint: review.reviewedFingerprint,
       },
-      resolveRunFindingOut,
+      reviewImportEvidenceOut,
     ),
   ).toEqual({ id: finding.id, status: "applied" });
   const productId = await resolveOrThrow(

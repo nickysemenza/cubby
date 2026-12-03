@@ -13,7 +13,7 @@ import { type RunId, runEntityId } from "@cubby/schemas/identifiers";
 import type { purchaseImportDebugEvent } from "@cubby/schemas/purchase-import-debug";
 import { scrubErrorMessage } from "@cubby/worker-tracing/scrub-error-message";
 import { and, asc, eq, inArray } from "drizzle-orm";
-import type { z } from "zod";
+import { z } from "zod";
 
 import type { DrizzleClient, DrizzleTransaction } from "~/server/db";
 import { run, runOperation } from "~/server/db/schema";

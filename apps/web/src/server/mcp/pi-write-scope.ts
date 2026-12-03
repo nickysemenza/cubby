@@ -253,7 +253,7 @@ export async function assertPiWriteScope(
     return checkCohortScope(
       db,
       id,
-      { shortcode: owner.shortcode, userId: owner.userId },
+      { shortcode: owner.shortcode, userId: owner.userId, party: owner.party },
       latest?.result,
       action,
       args,
@@ -589,6 +589,7 @@ async function checkCohortScope(
   owner: {
     shortcode: string;
     userId: NonNullable<typeof run.$inferSelect.actorUserId>;
+    party: typeof run.$inferSelect.ledgerPartyId;
   },
   result: unknown,
   action: string,
@@ -765,6 +766,49 @@ async function checkCohortScope(
       ])
       .parse(args.families);
     return assigned(families[0].records);
+  }
+  if (
+    action === "purchase_import.prepare_reconciliation" ||
+    action === "purchase_import.review_import_evidence"
+  ) {
+    const { id: reviewId } = z.object({ id: z.uuid() }).parse(args);
+    requireAssigned(
+      action !== "purchase_import.review_import_evidence" ||
+        args.action === "apply",
+    );
+    const { sourceOrderReviewOffer } =
+      await import("~/server/domains/run/repo/agent-capabilities");
+    const offer = claim.data.work
+      .map((work) => sourceOrderReviewOffer.safeParse(work).data)
+      .find((work) => work?.reviewIds.includes(reviewId));
+    if (!offer) throw notAssigned();
+    await assigned([{ entity: offer.entity, id: offer.record }]);
+    const { importReviewGap } =
+      await import("~/server/domains/run/repo/import-review-read");
+    const purchaseId = await resolveOrThrow(db, offer.entity, offer.record);
+    const [review] = await q
+      .select({ id: importReviewGap.id })
+      .from(importReviewGap)
+      .where(
+        and(
+          eq(importReviewGap.id, reviewId),
+          eq(importReviewGap.entityKind, "purchase"),
+          eq(importReviewGap.entityId, purchaseId),
+          eq(importReviewGap.active, true),
+          sql`${importReviewGap.proposedFix}->>'kind' = ${"reconcile_source_order"}`,
+        ),
+      );
+    if (!review) throw noProof();
+    await unchanged([purchaseId]);
+    const { hasExclusivePurchaseReviewAuthority } =
+      await import("~/server/domains/purchase/repo/work-owners");
+    if (
+      !(await hasExclusivePurchaseReviewAuthority(q, purchaseId, owner.party))
+    )
+      throw new PiCohortEvidenceWait(
+        "Waiting for current source and payment ownership.",
+      );
+    return;
   }
   if (action === "run.commit_prepared") {
     const input = z

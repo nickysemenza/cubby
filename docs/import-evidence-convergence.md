@@ -621,14 +621,11 @@ identifiers. Twelve numeric digits therefore match both; unsupported format
 means outside the small catalog, not invalid. There is no exhaustive catalog,
 checksum rule set, regex database or live carrier lookup.
 
-Carrier/identity findings reuse generic Problems: Shipment when known, Email
-for owned mail, and the acting member LedgerParty for unresolved non-Email
-sources. No speculative Shipment is created for a finding. Unlinked logins keep
-sources and receive unresolved outcomes without a member-scoped finding.
-Publication preserves dismissals for unchanged evidence. Reviewing older
-carrier assignments is a read-only maintenance activity over retained sources,
-not a carrier audit command or public operation; its reports stay private, and
-it publishes no findings, replays no imports and applies no corrections.
+Carrier and identity ambiguity leaves Agent work on the source packet's scope.
+It opens the affected Shipment, owned Email or the Run that captured the packet.
+Member-owned sources without a record can be reviewed from the member's Work.
+A verified assignment settles the packet's work. The original capture and the
+carrier checks stay available for evidence review.
 
 ### Timeline and quality
 
@@ -1662,9 +1659,9 @@ existing Vendor. A matched Expense keeps its title when only case or whitespace
 differs. The receipt retains its original text. An accepted Expense keeps its
 recorded quantity, including an unspecified quantity, when the source supplies
 no quantity and the Product association is unchanged.
-The review's Run finding stays in Needs you while the owning
-`purchaseEvent` asks a member for a decision. Evidence research and automatic
-checks keep their owning work while the finding and its evidence remain readable.
+The source-order review offers the recorded and proposed Expenses with the reviewed
+basis. Evidence research, background checks and current PurchaseEvent questions
+appear with their owning scopes on Work and the Run.
 Stored `replace_aggregate_line` approvals remain applicable through their
 reviewed-snapshot consumer. Photo groups remain editable and require approval
 before Product and inventory writes. Imported source claims alone do not

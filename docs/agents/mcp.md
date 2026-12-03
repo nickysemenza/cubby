@@ -9,7 +9,7 @@ what.
 
 A generated tool takes `{action, input}`. When that operation also accepts an
 `action`, MCP publishes it as `operationAction` inside `input` and maps it back
-before validation (`activity.resolve_run_finding` takes
+before validation (`purchase_import.review_import_evidence` takes
 `input.operationAction: "apply" | "dismiss"`). Batched items retain their own
 nested `action` field. HTTP and native operation inputs keep their original
 shape. The `entity` and `entity_read` kernel tools keep `{action, ...fields}`;

@@ -428,7 +428,7 @@ export const nativeCoverage = {
       "run.diagnostics",
       "run.changes",
       "run.import-debug-log",
-      "run.import-findings",
+      "run.open-work",
       // Approve-and-import: the server's prepared lines are `records` rows with a `choice`
       // each (ranked Product candidates, the existing-Product picker, new, or unresolved with a
       // reason), the block's trade choice and one confirmed approve command.

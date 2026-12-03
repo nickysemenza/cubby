@@ -12,7 +12,9 @@ import {
   searchMail,
 } from "~/server/domains/purchase-import/operations/mail-tool";
 import { startEmailImport } from "~/server/domains/purchase-import/repo/email-actions";
+import { listEmailDecisions } from "~/server/domains/purchase-import/repo/email-decisions";
 import { correctEmailRelevance } from "~/server/domains/purchase-import/repo/gmail/relevance-correction";
+import { reviewEmailEvidence } from "~/server/domains/purchase-import/repo/mail-decision-review";
 import {
   readHistoricalReconciliation,
   prepareSourceOrderReconciliation,
@@ -38,6 +40,30 @@ export const purchaseImportHandlers = implementOperationDomain(
         input,
         context.actorContext,
       ),
+    reviewImportEvidence: async (context, input) => {
+      const actor = context.actorContext;
+      if (actor.runId && !actor.agentId?.startsWith("pi:"))
+        throw new Error(
+          "Reviewing import evidence requires a household member.",
+        );
+      const { reviewImportEvidence } =
+        await import("~/server/domains/purchase-import/repo/findings");
+      try {
+        return await reviewImportEvidence(
+          context.db,
+          input,
+          context.actorContext,
+        );
+      } finally {
+        const { settleReviewedMailRun } =
+          await import("~/server/domains/purchase-import/repo/mail-run-settlement");
+        await settleReviewedMailRun(
+          context.db,
+          input.id,
+          context.actorContext.userId,
+        );
+      }
+    },
     emailImport: (context, input) =>
       startEmailImport(context.db, input, context.actorContext),
     emailPurchaseDecide: (context, input) =>
@@ -61,8 +87,23 @@ export const purchaseImportHandlers = implementOperationDomain(
       }),
     operationStatus: (context, input) =>
       purchaseImportOperationStatus(context.db, input, context.actorContext),
-    mailImportOutcomes: (context, input) =>
-      readMailImportOutcomes(context.db, input, context.actorContext),
+    emailDecisions: (context, input) => listEmailDecisions(context.db, input),
+    reviewEmailEvidence: (context, input) =>
+      reviewEmailEvidence(context.db, context, input),
+    mailImportOutcomes: async (context, input) => {
+      const result = await readMailImportOutcomes(
+        context.db,
+        input,
+        context.actorContext,
+      );
+      return {
+        ...result,
+        items: result.items.map(({ suggestionId, ...item }) => ({
+          ...item,
+          id: suggestionId,
+        })),
+      };
+    },
     mailClassificationQueue: async (context, input) =>
       (await import("./gmail/session-classification")).mailClassificationQueue(
         context.db,

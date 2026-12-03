@@ -25,16 +25,20 @@ function recordShortcode(pathname: string) {
 
 export function isNativeRunEvidence(
   pathname: string,
-  mode: "run-evidence" | "connections" | undefined,
+  mode: "run-evidence" | "connections" | "work" | undefined,
 ) {
   return mode === "run-evidence" && recordShortcode(pathname)?.type === "run";
 }
 
 export function isNativeConnections(
   pathname: string,
-  mode: "run-evidence" | "connections" | undefined,
+  mode: "run-evidence" | "connections" | "work" | undefined,
 ) {
   return mode === "connections" && pathname === "/connections";
+}
+
+export function isNativeWork(pathname: string, mode: string | undefined) {
+  return mode === "work" && pathname === "/work";
 }
 
 function recordDestination(url: URL) {
@@ -77,16 +81,16 @@ export function NativeWorkspaceBridge() {
         return true;
       }
       const current = new URL(window.location.href);
+      const surface = current.searchParams.get("nativeWorkspace");
       if (
-        isNativeConnections(
-          current.pathname,
-          current.searchParams.get("nativeWorkspace") === "connections"
-            ? "connections"
-            : undefined,
-        ) &&
+        (isNativeWork(current.pathname, surface ?? undefined) ||
+          isNativeConnections(
+            current.pathname,
+            surface === "connections" ? surface : undefined,
+          )) &&
         next.pathname === current.pathname &&
         next.searchParams.getAll("nativeWorkspace").length === 1 &&
-        next.searchParams.get("nativeWorkspace") === "connections"
+        next.searchParams.get("nativeWorkspace") === surface
       )
         return false;
       const insideEvidence =

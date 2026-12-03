@@ -1,10 +1,8 @@
-import { mailDecisionFamily } from "@cubby/schemas/suggestion";
 import { and, eq, notInArray, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { suggestionTable } from "~/server/db/schema";
-import { resolveMailDecisionHandle } from "~/server/domains/purchase-import/repo/mail-decision-review";
 
 import type { Review } from "./review";
 import type { Prediction } from "./review-plan";
@@ -30,17 +28,6 @@ export async function loadReviewPrediction(db: Database, input: Review) {
         ),
       )
       .limit(1);
-    // A mail decision's owner answers for its handle; carried rows kept their id.
-    if (
-      !prediction ||
-      mailDecisionFamily.safeParse(prediction.family).success
-    ) {
-      const mail = await resolveMailDecisionHandle(db, input.suggestionId);
-      if (mail) {
-        return { kind: "mail" as const, mail };
-      }
-      prediction = undefined;
-    }
   }
-  return { kind: "prediction" as const, prediction };
+  return prediction;
 }

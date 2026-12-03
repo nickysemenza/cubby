@@ -46,7 +46,7 @@ export function assertReviewAction(
     throw new Error(`Unsupported ${name} review action ${verdict}`);
 }
 
-export function assertApplicationFamily(
+function assertApplicationFamily(
   family: SuggestionFamily,
   application: Review["application"],
 ) {

@@ -26,7 +26,7 @@ export const runReportSlots = {
   "import-progress-live": runReport("run.import-progress-live"),
   "import-progress-stopped": runReport("run.import-progress-stopped"),
   "import-purchases": runReport("run.import-purchases"),
-  "import-findings": runReport("run.import-findings"),
+  "open-work": runReport("run.open-work"),
   "import-prepared-orders": runReport("run.import-prepared-orders"),
   "import-timeline": runReport("run.import-timeline"),
   "ai-usage": runReport("run.ai-usage"),
@@ -42,8 +42,8 @@ export function RunSuggestions({ record }: { record: RunOut }) {
         status={record.status}
       />
       <Link
-        to="/"
-        search={{ run: record.id }}
+        to="/work/suggestions"
+        search={{ runId: record.id }}
         className="text-sm font-medium text-primary underline-offset-2 hover:underline"
       >
         Review this sweep's Suggestions

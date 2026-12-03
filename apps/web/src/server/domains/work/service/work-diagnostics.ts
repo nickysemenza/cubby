@@ -25,7 +25,6 @@ import { runDiagnostic } from "~/server/generic/problems/service/problem-diagnos
 import { workProblemActions } from "~/server/generic/work-queue/repo/work-declarations";
 import type { WorkSource } from "~/server/generic/work-queue/repo/work-source";
 const excludedDiagnostics = new Set([
-  "import-findings",
   "products-with-better-upc-data",
   "image-metadata-outcomes",
   "referential-liveness-violations",

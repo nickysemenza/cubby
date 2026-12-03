@@ -239,7 +239,6 @@ export async function readOrderSettlement(
       : [],
   );
   const sourceReviews = new Set<string>();
-  const gapReviews = new Map<string, string[]>();
   const items = orders.map((prepared) => {
     const observation = observations.find(
       (row) => row.id === prepared.observationId,
@@ -325,22 +324,23 @@ export async function readOrderSettlement(
         (disagrees && !decisionGaps.length))
     )
       sourceReviews.add(observation.id);
-    if (includeAgentGaps && !acceptedReplay && needsDecision)
-      gapReviews.set(observation.id, [
-        ...new Set([
-          ...decisionGaps.map((gap) => gap.input),
-          ...relatedOutcomes.flatMap((row) => row.disagreements ?? []),
-          ...relatedOutcomes.flatMap((row) =>
-            row.status === "failed" || row.status === "conflict"
-              ? [
-                  scrubErrorMessage(
-                    row.error ?? "The order could not be reconciled.",
-                  ),
-                ]
-              : [],
-          ),
-        ]),
-      ]);
+    // Count these PurchaseEvent gaps on the receipt without filing more work.
+    const gapCount =
+      includeAgentGaps && !acceptedReplay && needsDecision
+        ? new Set([
+            ...decisionGaps.map((gap) => gap.input),
+            ...relatedOutcomes.flatMap((row) => row.disagreements ?? []),
+            ...relatedOutcomes.flatMap((row) =>
+              row.status === "failed" || row.status === "conflict"
+                ? [
+                    scrubErrorMessage(
+                      row.error ?? "The order could not be reconciled.",
+                    ),
+                  ]
+                : [],
+            ),
+          ]).size
+        : 0;
     return {
       stableOrderId: prepared.stableOrderId,
       outcome: acceptedReplay
@@ -357,10 +357,10 @@ export async function readOrderSettlement(
               : "updated"
           : "conflict",
       purchaseId: saved?.shortcode ?? null,
-      findingCount: 0,
+      findingCount: gapCount,
     };
   });
-  return { purchases, items, sourceReviews, gapReviews };
+  return { purchases, items, sourceReviews };
 }
 
 /** Publish the order phase's review when this source cannot replace accepted spending. */

@@ -1,67 +1,23 @@
 import {
-  suggestionJudgments,
-  feedbackAuthority,
-  mailDecisionFamily,
-  type MailDecisionFamily,
-} from "@cubby/schemas/suggestion";
+  emailDecisionsInput,
+  emailDecisionsOut,
+  emailEvidenceKind,
+  emailEvidenceJudgments,
+} from "@cubby/schemas/email-decision-review";
+import { feedbackAuthority, feedbackVerdict } from "@cubby/schemas/suggestion";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
+import type { Database } from "~/server/db/database";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { uuidArrayParam } from "~/server/db/helpers/query";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   emailLinkDecisionHistorySql,
   emailLinkDecisionsSql,
   emailReviewsSql,
 } from "~/server/domains/email/repo/email-decision-sql";
-
-type DecisionValue = z.infer<ReturnType<typeof z.json>>;
-
-/** How each mail family reads in the automation history. */
-export const mailDecisionPresentation = {
-  email_relevance: {
-    summarize: (value: DecisionValue) =>
-      `Classified ${suggestionJudgments.email_relevance.parse(value).classification}`,
-    correction: {
-      label: "Correct relevance",
-      options: [
-        { label: "Related", value: "related" },
-        { label: "Unrelated", value: "unrelated" },
-        { label: "Uncertain", value: "uncertain" },
-      ],
-    },
-  },
-  email_link: {
-    summarize: (value: DecisionValue) =>
-      `Email link ${suggestionJudgments.email_link.parse(value).decision}`,
-    correction: {
-      label: "Correct link decision",
-      options: [
-        { label: "Link", value: { decision: "linked" } },
-        { label: "Dismiss link", value: { decision: "dismissed" } },
-      ],
-    },
-  },
-  mail_import_outcome: {
-    summarize: (value: DecisionValue) => {
-      const outcome = suggestionJudgments.mail_import_outcome.parse(value);
-      return outcome.kind === "imported"
-        ? `Imported ${outcome.lines.map((line) => line.name).join(", ")}`
-        : outcome.kind === "linked"
-          ? `Linked ${outcome.event}`
-          : `${outcome.kind}: ${outcome.reason}`;
-    },
-  },
-} satisfies Record<
-  MailDecisionFamily,
-  {
-    summarize: (value: DecisionValue) => string;
-    correction?: {
-      label: string;
-      options: { label: string; value: DecisionValue }[];
-    };
-  }
->;
+import { resolveShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 const ref = (entity: string, id: SQL) =>
   sql`jsonb_build_object('entity', ${entity}::text, 'id', (${id})::text)`;
@@ -84,21 +40,19 @@ type MailDecisionScope = {
 } | null;
 
 const anyOf = (column: SQL, ids: readonly string[]) =>
-  ids.length ? sql`${column} = ANY(${uuidArrayParam(ids)})` : sql`false`;
+  ids.length
+    ? sql`${column} = ANY(${textArrayParam(ids)}::uuid[])`
+    : sql`false`;
 
 /** A prediction routing used, or one from before that was recorded. */
 function relevanceBranch(scope: MailDecisionScope, reviewFilter: SQL) {
   const handle = sql`o.id`;
   return sql`
-    SELECT o.id, ${"email_relevance"}::text AS family,
+    SELECT o.id, ${"email_relevance"}::text AS kind,
       jsonb_build_object('classification', o.classification, 'stage', o.stage) AS judgment,
-      o."createdAt", o.checksum AS fingerprint, NULL::text AS "automaticRule",
+      o."createdAt", o.checksum AS fingerprint, o.checksum,
       (o.application = ${"applied"}) AS "applicationVerified",
-      latest.verdict, latest."createdAt" AS "reviewedAt", true AS active,
-      CASE WHEN EXISTS (SELECT 1 FROM ${emailReviewsSql} applied
-        WHERE applied."subjectId" = o.id AND applied.metadata->>${"kind"} = ${"assessment_application"})
-        THEN ${"applied"} ELSE ${"pending"} END AS status,
-      o."createdAt" AS "sortAt",
+      latest.verdict, latest."createdAt" AS "reviewedAt",
       jsonb_build_array(${ref("email", sql`o."emailId"`)}) AS refs
     FROM "EmailClassificationObservation" o
     ${latestReview(handle)}
@@ -113,12 +67,11 @@ function relevanceBranch(scope: MailDecisionScope, reviewFilter: SQL) {
 function linkBranch(scope: MailDecisionScope, reviewFilter: SQL) {
   const mail = sql`COALESCE(d."emailId", ${liveMailOf(sql`d."originalId"`)})`;
   return sql`
-    SELECT d.id, ${"email_link"}::text AS family,
-      jsonb_build_object(${suggestionJudgments.email_link.keyof().enum.decision}::text, d.decision) AS judgment,
-      d."createdAt", d."evidenceChecksum" AS fingerprint, NULL::text AS "automaticRule",
+    SELECT d.id, ${"email_link"}::text AS kind,
+      jsonb_build_object(${emailEvidenceJudgments.email_link.keyof().enum.decision}::text, d.decision) AS judgment,
+      d."createdAt", d."evidenceChecksum" AS fingerprint, d."evidenceChecksum" AS checksum,
       true AS "applicationVerified",
-      latest.verdict, latest."createdAt" AS "reviewedAt", d.active, d.status,
-      d."createdAt" AS "sortAt",
+      latest.verdict, latest."createdAt" AS "reviewedAt",
       jsonb_build_array(${ref("email", mail)}, ${ref("purchase", sql`d."purchaseId"`)}) AS refs
     FROM ${emailLinkDecisionHistorySql} d
     ${latestReview(sql`d.id`)}
@@ -143,12 +96,11 @@ function outcomeBranch(scope: MailDecisionScope, reviewFilter: SQL) {
       SELECT 1 FROM "Email" mail WHERE mail.id = ${target} AND ${notDeleted("mail")}
         AND (link."emailId" = mail.id OR link."originalId" = mail."orderMailId"))`;
   return sql`
-    SELECT ${handle} AS id, ${"mail_import_outcome"}::text AS family,
+    SELECT ${handle} AS id, ${"mail_import_outcome"}::text AS kind,
       op.result #> '{mailOutcome,judgment}' AS judgment,
       ${createdAt} AS "createdAt", op.result #>> '{mailOutcome,fingerprint}' AS fingerprint,
-      NULL::text AS "automaticRule", true AS "applicationVerified",
-      latest.verdict, latest."createdAt" AS "reviewedAt", true AS active, ${"pending"} AS status,
-      ${createdAt} AS "sortAt",
+      op.result #>> '{mailOutcome,checksum}' AS checksum, true AS "applicationVerified",
+      latest.verdict, latest."createdAt" AS "reviewedAt",
       jsonb_build_array(${ref("email", target)})
         || COALESCE((SELECT jsonb_agg(${ref("purchase", sql`link."purchaseId"`)}) FROM ${linked}), '[]'::jsonb) AS refs
     FROM "RunOperation" op
@@ -164,28 +116,78 @@ function outcomeBranch(scope: MailDecisionScope, reviewFilter: SQL) {
       ${reviewFilter}`;
 }
 
-/**
- * One SELECT per included mail family, columns matching the Suggestion branch.
- * Records of other entities scope nothing; absent records name no record scope.
- */
-export function mailAutomaticDecisionBranches(input: {
-  family?: MailDecisionFamily;
-  records?: readonly { entity: string; id: string }[];
-  reviewFilter: SQL;
-}): SQL[] {
+/** Page immutable Email evidence for grading without projecting a Suggestion. */
+export async function listEmailDecisions(
+  db: Database,
+  raw: z.input<typeof emailDecisionsInput>,
+) {
+  const input = emailDecisionsInput.parse(raw);
+  const records = input.recordIds
+    ? [...(await resolveShortcodes(db, input.recordIds)).values()]
+    : null;
   const idsOf = (entity: string) =>
-    (input.records ?? [])
+    (records ?? [])
       .filter((record) => record.entity === entity)
       .map((record) => record.id);
-  const scope: MailDecisionScope = input.records
+  const scope: MailDecisionScope = records
     ? { emailIds: idsOf("email"), purchaseIds: idsOf("purchase") }
     : null;
+  const reviewFilter =
+    input.reviewStatus === "wrong"
+      ? sql`AND latest.verdict = ${feedbackVerdict.enum.wrong}`
+      : input.reviewStatus === "unreviewed"
+        ? sql`AND latest.id IS NULL`
+        : input.reviewStatus === "reviewed"
+          ? sql`AND latest.id IS NOT NULL`
+          : sql``;
   const builders = {
     email_relevance: relevanceBranch,
     email_link: linkBranch,
     mail_import_outcome: outcomeBranch,
   };
-  return (input.family ? [input.family] : mailDecisionFamily.options).map(
-    (family) => builders[family](scope, input.reviewFilter),
+  const branches = (input.kind ? [input.kind] : emailEvidenceKind.options).map(
+    (kind) => builders[kind](scope, reviewFilter),
   );
+  const decisions = sql`FROM (${sql.join(branches, sql` UNION ALL `)}) evidence`;
+  const client = repositoryQueries(db);
+  const total = await client.execute<{ count: number }>(
+    sql`SELECT count(*)::int AS count ${decisions}`,
+  );
+  const rows = await client.execute<{
+    id: string;
+    records: unknown;
+    kind: string;
+    judgment: unknown;
+    checksum: string | null;
+    fingerprint: string | null;
+    createdAt: string | Date;
+    reviewedAt: string | Date | null;
+    verdict: unknown;
+    applicationVerified: boolean;
+  }>(
+    sql`
+      SELECT evidence.*, ARRAY(
+        SELECT jsonb_build_object('entity', e.kind, 'id', e.shortcode)
+        FROM jsonb_array_elements(evidence.refs) WITH ORDINALITY ref(value, position)
+        JOIN "Entity" e ON e.kind = ref.value->>'entity' AND e.id = (ref.value->>'id')::uuid
+        WHERE e.shortcode IS NOT NULL ORDER BY ref.position
+      ) AS records
+      ${decisions} ORDER BY "createdAt" DESC, id DESC
+      LIMIT ${input.limit} OFFSET ${input.offset}`,
+    "objects",
+  );
+  const items = rows.map((row) => ({
+    ...row,
+    createdAt: new Date(row.createdAt).toISOString(),
+    reviewedAt: row.reviewedAt ? new Date(row.reviewedAt).toISOString() : null,
+  }));
+  const totalCount = total.rows[0]?.count ?? 0;
+  return emailDecisionsOut.parse({
+    items,
+    totalCount,
+    nextOffset:
+      input.offset + items.length < totalCount
+        ? input.offset + items.length
+        : null,
+  });
 }

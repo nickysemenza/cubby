@@ -328,7 +328,7 @@ const detailSlots = {
       isImportRun,
     ),
     "import-purchases": runReportSlot("import-purchases", isImportRun),
-    "import-findings": runReportSlot("import-findings"),
+    "open-work": runReportSlot("open-work"),
     "import-targets": slot(
       () => named(import("~/features/run/run-targets"), "RunTargets"),
       isImportRun,

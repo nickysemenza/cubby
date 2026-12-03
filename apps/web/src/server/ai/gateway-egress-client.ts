@@ -30,7 +30,10 @@ import {
 import type { AiGatewayEgressRpc } from "./gateway-egress-contract";
 
 export class GatewayAdmissionWaitError extends Error {
-  constructor(readonly retryAt: number) {
+  constructor(
+    readonly retryAt: number,
+    readonly reason: "rate_limit" | "provider_capacity" = "provider_capacity",
+  ) {
     super("AI Gateway admission is waiting for shared capacity");
   }
 }
@@ -105,16 +108,18 @@ export async function coordinatedGatewayRequest(
         signal: request.signal,
       }),
     );
-    if (response.headers.get("x-cubby-admission-wait") !== "true")
-      return response;
+    const wait = response.headers.get("x-cubby-admission-wait");
+    if (wait !== "true" && wait !== "rate_limit") return response;
     await response.body?.cancel();
     const delay = Math.max(
       1_000,
       retryAfterMs(response.headers.get("retry-after")) ?? 1_000,
     );
     const retryAt = Date.now() + delay;
-    deferCooperativeAiWork(retryAt);
-    if (retryAt >= deadline) throw new GatewayAdmissionWaitError(retryAt);
+    const reason = wait === "rate_limit" ? "rate_limit" : "provider_capacity";
+    deferCooperativeAiWork(retryAt, reason);
+    if (retryAt >= deadline)
+      throw new GatewayAdmissionWaitError(retryAt, reason);
     await sleep(delay, request.signal);
   }
 }
@@ -147,22 +152,25 @@ export async function receivedGatewayResponse(
  * any other failure may have left.
  */
 export function failedGatewaySend(error: UnparsedError): never {
-  const until =
-    error instanceof GatewayAdmissionWaitError
-      ? error.retryAt
-      : error instanceof AiWorkDeferredError
-        ? error.until
-        : null;
-  if (until === null) {
+  if (
+    !(
+      error instanceof GatewayAdmissionWaitError ||
+      error instanceof AiWorkDeferredError
+    )
+  ) {
     markTransmitted();
     throw error;
   }
+  const until =
+    error instanceof GatewayAdmissionWaitError ? error.retryAt : error.until;
   throw refusedBeforeSending(
     error,
     new WorkDeferredError(
-      "AI Gateway admission is waiting for shared capacity",
+      error.reason === "rate_limit"
+        ? "AI Gateway is honoring the upstream retry time"
+        : "AI Gateway admission is waiting for shared capacity",
       new Date(until),
-      "provider_capacity",
+      error.reason,
     ),
   );
 }

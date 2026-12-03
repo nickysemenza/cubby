@@ -145,7 +145,6 @@ import { SHORTCODE_TABLE } from "~/server/generic/shortcode/repo/shortcode-utils
 import { columnOwner } from "~/server/kernel/api";
 import { enterWriteTransaction } from "~/server/kernel/gate";
 import { createImageFixture } from "~/server/testing/repo.fixtures";
-import { seedRunFinding } from "~/server/testing/run-finding.fixtures";
 
 /**
  * Edges the seeded universe leaves without a live referencing row. Each is a
@@ -1194,17 +1193,6 @@ async function seedRunOwnedRows(db: Database, ids: StagingIds, runId: RunId) {
       status: "pending",
     });
   }
-
-  if (ledgerPartyId && purchaseId)
-    await seedRunFinding(db, {
-      runId,
-      ledgerPartyId,
-      entityKind: "purchase",
-      entityId: purchaseId,
-      kind: "delete-policy-finding",
-      summary: "Delete policy fixture finding",
-      evidenceFingerprint: "delete-policy-finding-fp",
-    }).catch(() => undefined);
 }
 
 /** ImportPreparedOrder and PhotoGroupProposal: also run-owned. */
@@ -1385,7 +1373,7 @@ async function seedImageProcessingRows(db: Database, ids: StagingIds) {
  * (import/photo/statement/ledger-evidence rows), covering the remaining
  * incoming edges `UNCOVERED_EDGES` used to list: meal food entries and recipe
  * portions, the import-run staging tables (`ImportPreparedOrder`,
- * `RunOperation`, `PhotoRunImage`, `RunFinding`, `PhotoGroupProposal`, `OrderMailAttachment`),
+ * `RunOperation`, `PhotoRunImage`, `PhotoGroupProposal`, `OrderMailAttachment`),
  * review/settlement metadata (`ProductMatchCandidate`, `LedgerSourceClaim`,
  * `SourceTransactionRecord`), `Cookbook`, `ExpenseAttribution`, a second `InventoryEntry`,
  * and image processing rows (`ImageProcessingJob`, `ImageDerivative`). Each

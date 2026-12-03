@@ -82,8 +82,8 @@ enum DetailSlotRegistry {
             return runReportSlot(.runImportProgressStopped, row, liveness: false)
         case .runImportPurchases:
             return runReportSlot(.runImportPurchases, row)
-        case .runImportFindings:
-            return runReportSlot(.runImportFindings, row)
+        case .runOpenWork:
+            return runReportSlot(.runOpenWork, row)
         case .runImportTargets:
             return runReportSlot(.runImportTargets, row)
         case .runImportPreparedOrders:

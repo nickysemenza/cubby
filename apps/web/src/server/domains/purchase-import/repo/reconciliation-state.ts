@@ -26,7 +26,6 @@ import {
   product,
   purchase,
   purchasePaymentEvidence,
-  runFinding,
   sourceOrderObservation,
   vendorAccount,
 } from "~/server/db/schema";
@@ -40,6 +39,8 @@ import {
   readSourceFamilyOrder,
 } from "~/server/domains/purchase-import/repo/source-claim-family";
 import { unpricedForeignExpenseSql } from "~/server/domains/purchase-import/repo/writer-policy";
+import { lockImportReview } from "~/server/domains/run/repo/import-review-gaps";
+import { importReviewHistory as runFinding } from "~/server/domains/run/repo/import-review-read";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveAllOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
@@ -83,6 +84,7 @@ export async function lockFindingSettlement(
     tx,
     parseEntityId("ledgerParty", owner.ledgerPartyId),
   );
+  await lockImportReview(tx, id);
 }
 
 async function reviewedProductIds(

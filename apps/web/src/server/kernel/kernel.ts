@@ -45,7 +45,9 @@ import {
 import { markDirty, replaceFactKeys, type DirtiedScopes } from "./dirty";
 import {
   approveDrift,
-  approveDriftClass,
+  approveReviewedDrift,
+  previewDrift,
+  type ReviewedDrift,
   needsYouDecidePass,
   type ApprovalOutcome,
 } from "./drift";
@@ -170,12 +172,15 @@ export type Kernel = {
     scope: ScopeRef,
     proposalHash: string,
   ): Promise<ApprovalOutcome>;
-  approveDriftClass(
+  approveReviewedDrift(
     db: Database,
     actor: ActorContext,
-    kind: string,
-    proposalHash: string,
+    reviewed: readonly ReviewedDrift[],
+    group: boolean,
   ): Promise<Record<ApprovalOutcome, number>>;
+  previewDrift: (
+    ...args: [Database, ScopeRef, string, string | null, boolean]
+  ) => ReturnType<typeof previewDrift>;
   startPass(
     db: Database,
     pass: Pass,
@@ -457,8 +462,10 @@ export function createKernel(modules: readonly DomainModule[]): Kernel {
       ),
     approveDrift: (db, actor, scope, proposalHash) =>
       approveDrift(db, bound, actor, scope, proposalHash),
-    approveDriftClass: (db, actor, kind, proposalHash) =>
-      approveDriftClass(db, bound, actor, kind, proposalHash),
+    approveReviewedDrift: (db, actor, reviewed, group) =>
+      approveReviewedDrift(db, bound, actor, reviewed, group),
+    previewDrift: (db, scope, proposalHash, memberPartyId, group) =>
+      previewDrift(db, bound, scope, proposalHash, memberPartyId, group),
     startPass,
     repointOwnedReference: (tx, request) =>
       [...bound.reconcilers.values()].some(

@@ -673,7 +673,8 @@ const summaryOrder = (source: WorkSource) => {
   if (source.id === "research:expense" || source.id === "research:purchase")
     return 5;
   if (
-    source.family === "finding" ||
+    source.id === "reported-evidence" ||
+    source.id === "order-source-review" ||
     source.entity === "run" ||
     source.entity === "project"
   )
@@ -1169,35 +1170,4 @@ export async function readWorkCausesWith(
       read,
     )),
   };
-}
-
-/** Fixed Today reasons stay source-local; Today owns the section counts and order. */
-export async function readReviewWorkRowsWith(
-  db: Database,
-  composition: WorkQueueComposition,
-  read: {
-    memberPartyId: LedgerPartyId | null;
-    reasons: string[];
-    limit: number;
-  },
-): Promise<WorkQueueRow[]> {
-  const options: CauseRead = {
-    input: { view: "human", reason: read.reasons, limit: read.limit },
-    memberPartyId: read.memberPartyId,
-    memberOnly: true,
-  };
-  const input = workCauseQueueInput.parse(options.input);
-  const scope = causeScope(input, options);
-  const filters = causeFilters(composition, options, input);
-  const sources = composition.sources.filter((source) =>
-    admitCause(source, input, scope),
-  );
-  return (
-    await boundedAll(sources, async (source) => {
-      const prepared = await prepareCause(db, source, scope);
-      if (!prepared) return [];
-      const page = await selectCausePage(db, prepared, filters, input, options);
-      return hydrateCausePage(db, source, page.items, true);
-    })
-  ).flat();
 }

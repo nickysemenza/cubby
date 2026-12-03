@@ -29,8 +29,6 @@ const loadCookbookDetectors = () =>
   import("~/server/generic/problems/repo/detectors-cookbook");
 const loadFinancialDetectors = () =>
   import("~/server/generic/problems/repo/detectors-financial");
-const loadImportDetectors = () =>
-  import("~/server/generic/problems/repo/detectors-import");
 const loadIntegrityDetectors = () =>
   import("~/server/generic/problems/repo/detectors-integrity");
 const loadLabelDetectors = () =>
@@ -211,18 +209,6 @@ async function runUpcProposals(
 
 /** Exhaustive adapter registry: a new DiagnosticKey cannot be silently raw. */
 export const diagnosticAdapters = {
-  "import-findings": {
-    sample: async (db, _options, limit) => {
-      const page = await (
-        await loadImportDetectors()
-      ).findOpenRunFindingsPage(db, limit);
-      return { items: page.items, ...healthyCount(page.count) };
-    },
-    count: async (db) => {
-      const { countOpenRunFindings } = await loadImportDetectors();
-      return healthyCount(await countOpenRunFindings(db));
-    },
-  },
   "product-identifiers-outside-issuer": {
     sample: async (db, _options, limit) => {
       const { findProductIdentifiersOutsideIssuer } =

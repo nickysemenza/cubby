@@ -10,9 +10,6 @@ import { z } from "zod";
 
 import type { Database } from "~/server/db";
 import { suggestionTable } from "~/server/db/schema";
-import type { EmailEvidenceWriteScope } from "~/server/domains/purchase-import/repo/email-evidence-write-scope";
-import { withEmailReviewBoundary } from "~/server/domains/purchase-import/repo/email-review-intent";
-import { settleMailDecisionReview } from "~/server/domains/purchase-import/repo/mail-decision-review";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { recordFeedbackWithInsertion } from "~/server/generic/suggestions/repo/suggestion";
 import { suggestionFamilies } from "~/server/generic/suggestions/repo/suggestion-family-declarations";
@@ -24,11 +21,7 @@ import { reviewGap } from "./gap-review";
 import { executeReviewApplication } from "./review-application";
 import { settleReviewHistory } from "./review-history";
 import { loadReviewPrediction } from "./review-load";
-import {
-  assertReviewAction,
-  assertApplicationFamily,
-  planReviewInput,
-} from "./review-plan";
+import { assertReviewAction, planReviewInput } from "./review-plan";
 
 export type Review = z.infer<typeof suggestionReviewInput>;
 
@@ -85,37 +78,12 @@ export async function reviewSuggestion(
   db: Database,
   context: EntityKernelContext,
   raw: z.input<typeof suggestionReviewInput>,
-  emailScope?: EmailEvidenceWriteScope,
 ) {
-  return settleReview(
-    db,
-    context,
-    suggestionReviewInput.parse(raw),
-    emailScope,
-  );
-}
-
-async function settleReview(
-  db: Database,
-  context: EntityKernelContext,
-  input: Review,
-  emailScope?: EmailEvidenceWriteScope,
-) {
+  let input = suggestionReviewInput.parse(raw);
   const gap = await reviewGap(db, context, input);
   if (gap) return gap;
   const authority = "member" as const;
-  const loaded = await loadReviewPrediction(db, input);
-  if (loaded.kind === "mail") {
-    assertApplicationFamily(loaded.mail.family, input.application);
-    return settleMailDecisionReview(
-      db,
-      context,
-      input,
-      loaded.mail,
-      emailScope,
-    );
-  }
-  const prediction = loaded.prediction;
+  const prediction = await loadReviewPrediction(db, input);
   if (!prediction) throw new Error("Suggestion not found");
   // Problems findings and grading rosters are resolved by their own paths.
   const name = prediction.family;
@@ -143,19 +111,13 @@ async function settleReview(
       db,
       context,
       input,
-      emailScope,
       prediction,
       name,
       family,
       writeReview,
     );
   }
-  const { event } = await withEmailReviewBoundary(
-    db,
-    prediction,
-    writeReview,
-    emailScope,
-  );
+  const { event } = await writeReview(db);
   if (input.intent === "draft") {
     return {
       suggestionId: prediction.id,
@@ -164,7 +126,7 @@ async function settleReview(
       applied: false,
     };
   }
-  return settleReviewHistory(db, input, emailScope, prediction, event);
+  return settleReviewHistory(db, input, prediction, event);
 }
 export async function reviewSuggestionBatch(
   db: Database,

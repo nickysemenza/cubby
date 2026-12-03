@@ -349,6 +349,7 @@ describe("shared Gateway admission", () => {
     expect(await stub.admit("subscriber-credit:anthropic", now + 1)).toEqual({
       kind: "wait",
       until: now + 60_000,
+      providerRateLimit: true,
     });
     const unified = await stub.admit("unified", now + 1);
     expect(unified.kind).toBe("admitted");
@@ -373,6 +374,7 @@ describe("shared Gateway admission", () => {
     expect(await first.admit("unified", now + 1)).toMatchObject({
       kind: "wait",
       until: now + 60_000,
+      providerRateLimit: true,
     });
     for (const token of tokens.slice(1))
       await first.finish(token, 200, null, now);
@@ -586,6 +588,7 @@ describe("Jev BYOK egress", () => {
     expect(await second.admit("byok:typesafe", now + 1)).toEqual({
       kind: "wait",
       until: now + 2_000,
+      providerRateLimit: true,
     });
     expect((await second.admit("unified", now + 1)).kind).toBe("admitted");
     // Finishing an older success must not erase a later provider cooldown.

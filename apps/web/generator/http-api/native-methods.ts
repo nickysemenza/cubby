@@ -2,6 +2,7 @@
 export const CLIENT_PASSTHROUGH_METHODS = {
   "machinery.read": { method: "readMachinery", doc: null },
   "machinery.decide": { method: "decideMachinery", doc: null },
+  "machinery.previewDrift": { method: "previewMachineryDrift", doc: null },
   "machinery.approveDrift": { method: "approveMachineryDrift", doc: null },
   "fieldExplanation.imageChain": {
     method: "displayImageChain",
@@ -61,9 +62,12 @@ export const CLIENT_PASSTHROUGH_METHODS = {
     method: "applyFinanceCategorySuggestion",
     doc: null,
   },
-  "problems.resolveRunFinding": { method: "resolveRunFinding", doc: null },
   "entity.detailActivity": { method: "detailActivity", doc: null },
   "entity.monthlyExpenseSpend": { method: "monthlyExpenseSpend", doc: null },
+  "purchaseImport.reviewImportEvidence": {
+    method: "reviewImportEvidence",
+    doc: null,
+  },
   "dashboard.counts": { method: "dashboardCounts", doc: null },
   "inventory.confirmOwnership": {
     method: "confirmInventoryOwnership",

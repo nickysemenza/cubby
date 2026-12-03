@@ -7,7 +7,7 @@ import { z } from "zod";
 
 import { readResearchBasis } from "~/server/ai/fields/research-record";
 import { getDb } from "~/server/db/helpers/core";
-import { runOperation, run, runFinding } from "~/server/db/schema";
+import { runOperation, run } from "~/server/db/schema";
 import { expireStaleRuns } from "~/server/domains/purchase-import/operations/run-review";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
@@ -526,15 +526,11 @@ describe("Member session assignments", () => {
           (entry) => entry.event === "tool.member_session_assignment",
         )?.state,
       ).toBe("failed");
-      expect(
-        await getDb(ctx.db)
-          .select({
-            entity: runFinding.entityKind,
-            target: runFinding.entityId,
-          })
-          .from(runFinding)
-          .where(eq(runFinding.runId, orphan!.id)),
-      ).toEqual([]);
+      const [stop] = await getDb(ctx.db)
+        .select({ detail: run.dispatchError })
+        .from(run)
+        .where(eq(run.id, orphan!.id));
+      expect(stop?.detail).toContain("waiting on evidence");
     } finally {
       daylight.mockRestore();
     }

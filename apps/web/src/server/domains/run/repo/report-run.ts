@@ -26,7 +26,7 @@ import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
 import { z } from "zod";
 
 import { operationCommandRequest } from "~/contracts/define";
-import { problemsContract } from "~/contracts/problems.contract";
+import { purchaseImportContract } from "~/contracts/purchase-import.contract";
 import { runContract } from "~/contracts/run.contract";
 import type { RunDetail, RunLogEntry } from "~/contracts/run.contract";
 import { formatInstant } from "~/lib/date-format";
@@ -314,7 +314,7 @@ const importPurchases = (run: RunDetail): ReportBlock[] => [
   ),
 ];
 
-function findingFix(finding: RunDetail["findings"][number]) {
+function findingFix(finding: RunDetail["reportedWork"][number]) {
   const fix = finding.proposedFix;
   const lines: Line[] = [];
   if (fix === null || fix.kind === "receive_purchase")
@@ -414,10 +414,10 @@ function findingFix(finding: RunDetail["findings"][number]) {
 
 /** Apply (when the fix is reviewable) and dismiss, for a finding still open. */
 function findingActions(
-  finding: RunDetail["findings"][number],
+  finding: RunDetail["reportedWork"][number],
   applyConfirm: string | null,
 ): ReportCommand[] {
-  if (finding.status !== "open") return [];
+  if (finding.status !== "open" || !finding.proposedFix) return [];
   const reviewedFingerprint =
     finding.proposedFix?.kind === "replace_aggregate_line"
       ? (finding.proposedFix.reviewSnapshot?.fingerprint ?? null)
@@ -434,8 +434,8 @@ function findingActions(
             prominent: true,
             confirm: applyConfirm,
             request: operationCommandRequest(
-              problemsContract,
-              "resolveRunFinding",
+              purchaseImportContract,
+              "reviewImportEvidence",
               {
                 id: finding.id,
                 action: "apply",
@@ -454,23 +454,27 @@ function findingActions(
           : "Dismiss",
       prominent: false,
       confirm: null,
-      request: operationCommandRequest(problemsContract, "resolveRunFinding", {
-        id: finding.id,
-        action: "dismiss",
-        ...(finding.proposedFix?.kind === "reconcile_source_order" &&
-        finding.proposedFix.retainedPreparation
-          ? {
-              reviewedFingerprint:
-                finding.proposedFix.retainedPreparation.evidenceFingerprint,
-            }
-          : {}),
-      }),
+      request: operationCommandRequest(
+        purchaseImportContract,
+        "reviewImportEvidence",
+        {
+          id: finding.id,
+          action: "dismiss",
+          ...(finding.proposedFix?.kind === "reconcile_source_order" &&
+          finding.proposedFix.retainedPreparation
+            ? {
+                reviewedFingerprint:
+                  finding.proposedFix.retainedPreparation.evidenceFingerprint,
+              }
+            : {}),
+        },
+      ),
     },
   ];
 }
 
 export const runFindingBlocks = (
-  findings: RunDetail["findings"],
+  findings: RunDetail["reportedWork"],
 ): ReportBlock[] => [
   records(
     findings.map((finding) => {
@@ -500,15 +504,12 @@ export const runFindingBlocks = (
             ? undefined
             : (finding.target ?? undefined),
         at: finding.createdAt,
-        badges: [
-          badge(finding.status, toneForState(finding.status)),
-          ...(finding.autoApplied ? [badge("auto-applied", "muted")] : []),
-        ],
+        badges: [badge(finding.status, toneForState(finding.status))],
         lines,
         actions: findingActions(finding, applyConfirm),
       });
     }),
-    { empty: "No findings were recorded for this run." },
+    { empty: "No retained import reviews." },
   ),
 ];
 
@@ -800,7 +801,7 @@ const IMPORT_BUILDERS = {
   "run.import-progress-stopped": (run: RunDetail) =>
     isLiveRunStatus(run.status) ? [] : importProgress(run),
   "run.import-purchases": importPurchases,
-  "run.import-findings": (run) => runFindingBlocks(run.findings),
+  "run.open-work": (run) => runFindingBlocks(run.reportedWork),
   "run.import-targets": importTargets,
   "run.import-prepared-orders": importPreparedOrders,
   "run.import-timeline": runTimelineBlocks,

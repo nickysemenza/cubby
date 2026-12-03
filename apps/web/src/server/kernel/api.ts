@@ -44,10 +44,9 @@ import type {
   Pass,
   ScopeRef,
 } from "./define";
-import type { ApprovalOutcome } from "./drift";
 import { askEnvelope, inputHashOf } from "./envelope";
 import type { MergeVerdict } from "./identity";
-import { productionKernel } from "./kernel";
+import { productionKernel, type Kernel } from "./kernel";
 import type { MachineryListRow } from "./projection";
 import type { OwnedReferenceRepoint } from "./repoint";
 import type { KernelRun } from "./runner";
@@ -180,14 +179,13 @@ export async function listWorkCauseKeys(
   }>(sql`
     SELECT DISTINCT s."scopeKind" AS reconciler, idea->>'kind' AS "gapKind"
     FROM "ScopeState" s CROSS JOIN LATERAL jsonb_array_elements(s.gaps) idea
-    WHERE s."scopeKind" NOT IN (${askRetryScope}, ${unknownAskScope}) AND ${openScopeWorkWhere(sql`s.gaps`, sql`s."mergedIntoKey"`)}
+    WHERE s."scopeKind" NOT IN (${askRetryScope}, ${unknownAskScope}, 'importReview') AND ${openScopeWorkWhere(sql`s.gaps`, sql`s."mergedIntoKey"`)}
       AND NOT (s."scopeKind" = 'quality' AND s.rules IS NOT DISTINCT FROM 'derived-work')
       AND (NOT (s."scopeKind" IN ('bankEvent', 'purchaseEvent') AND starts_with(s."scopeKey", 'work:'))
         OR (s."scopeKind" = 'bankEvent' AND starts_with(s."scopeKey", 'work:payment-notice:') AND EXISTS (
           SELECT 1 FROM "Email" e WHERE s."scopeKey" = 'work:payment-notice:' || e.id::text
             AND ${notDeleted("e")} AND e."ledgerPartyId" = ${memberPartyId}::uuid
         )))
-      AND NOT (s."scopeKind" = 'emailState' AND idea->>'cohort' IS NOT DISTINCT FROM 'email:import-gap')
     UNION
     SELECT DISTINCT gap->>'feature', gap->>'kind' FROM (${memberAskRetryGaps(memberPartyId)}) retry
     UNION
@@ -397,34 +395,17 @@ export async function merge(
   return (await productionKernel()).merge(db, request);
 }
 
-/** Approve one Drift proposal by its hash. */
-export async function approveDrift(
-  db: Database,
-  actor: ActorContext,
-  scope: ScopeRef,
-  proposalHash: string,
-): Promise<ApprovalOutcome> {
-  return (await productionKernel()).approveDrift(
-    db,
-    actor,
-    scope,
-    proposalHash,
-  );
+export { reviewedDrift } from "./drift";
+export async function previewDrift(
+  ...args: Parameters<Kernel["previewDrift"]>
+) {
+  return (await productionKernel()).previewDrift(...args);
 }
 
-/** Approve current proposals with the same reviewed effect. */
-export async function approveDriftClass(
-  db: Database,
-  actor: ActorContext,
-  kind: string,
-  proposalHash: string,
-): Promise<Record<ApprovalOutcome, number>> {
-  return (await productionKernel()).approveDriftClass(
-    db,
-    actor,
-    kind,
-    proposalHash,
-  );
+export async function approveReviewedDrift(
+  ...args: Parameters<Kernel["approveReviewedDrift"]>
+) {
+  return (await productionKernel()).approveReviewedDrift(...args);
 }
 
 /** Start a pass instance and return whether it has attempts left. */

@@ -16,7 +16,6 @@ import { account } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
 import {
   aiUsage,
-  runFinding,
   oauthRefreshToken,
   photoGroupProposal,
   run as runTable,
@@ -28,7 +27,7 @@ import {
   ensurePurchaseAgentOAuthClient,
   PURCHASE_AGENT_OAUTH_CLIENT_ID,
 } from "~/server/domains/run/repo/agent-auth";
-import { runFindingColumns } from "~/server/domains/run/repo/run-finding";
+import { importReviewGap as runFinding } from "~/server/domains/run/repo/import-review-read";
 
 type Db = TestDbContext["db"];
 
@@ -133,8 +132,8 @@ export async function workerdDiagnostic(
       // Findings retain the review reason beside the Run-owned display history.
       getDb(db)
         .select({
-          kind: runFindingColumns.kind,
-          summary: runFindingColumns.summary,
+          kind: runFinding.kind,
+          summary: runFinding.summary,
         })
         .from(runFinding)
         .where(eq(runFinding.runId, id)),

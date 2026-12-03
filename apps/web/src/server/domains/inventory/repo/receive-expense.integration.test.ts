@@ -1,6 +1,5 @@
-import { suggestionStatus } from "@cubby/schemas/ai";
 import { inventoryReceiveExpenseInput } from "@cubby/schemas/inventory";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
@@ -220,56 +219,6 @@ describe("atomic reviewed Expense receiving", () => {
       amountUnit: "kg",
     });
   });
-
-  it.each(["create", "add", "move"] as const)(
-    "rolls back %s when resolving the arrived finding fails",
-    async (kind) => {
-      const f = await fixture();
-      const entry =
-        kind === "create"
-          ? null
-          : await createInventoryEntry(
-              ctx.db,
-              {
-                productId: f.good.entityId,
-                locationId: f.place.entityId,
-                amount: { value: 3, unit: "each" },
-              },
-              ctx.actor,
-            );
-      const before = await rows();
-      await getDb(ctx.db).execute(
-        sql`ALTER TABLE "RunFinding" ADD CONSTRAINT receiving_fixture_refuse_apply CHECK (status <> ${sql.raw(`'${suggestionStatus.enum.applied}'`)})`,
-      );
-      const action =
-        kind === "create"
-          ? { kind, amount: { value: 1, unit: "each" } }
-          : kind === "add"
-            ? { kind, entryId: entry!.id, amount: { value: 2, unit: "each" } }
-            : { kind, entryId: entry!.id };
-      try {
-        await expect(
-          receive({
-            expenseId: f.line.shortcode,
-            expectedProductId: f.good.id,
-            locationId: kind === "move" ? f.otherPlace.id : f.place.id,
-            action,
-          }),
-        ).rejects.toMatchObject({
-          cause: {
-            code: "23514",
-            constraint: "receiving_fixture_refuse_apply",
-          },
-        });
-        expect(await rows()).toEqual(before);
-        expect(await findingState(f.finding.id)).toBe("open");
-      } finally {
-        await getDb(ctx.db).execute(
-          sql`ALTER TABLE "RunFinding" DROP CONSTRAINT receiving_fixture_refuse_apply`,
-        );
-      }
-    },
-  );
 
   it("moves a one-of-a-kind item while rejecting add/create choices that would duplicate it", async () => {
     const f = await fixture(true);

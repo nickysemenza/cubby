@@ -14,8 +14,6 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   importPreparedOrder,
   importSourceClaim,
-  importSourceOrder,
-  ledgerParty,
   purchase,
 } from "~/server/db/schema";
 import { readRetainedMail } from "~/server/domains/mail/repo/retained-mail";
@@ -24,6 +22,7 @@ import {
   type LiveSourceOrder,
   lockImportSourceClaimFamily,
   readImportSourceClaimFamily,
+  readOwnedSourceOrder,
   readSourceFamilyOrder,
 } from "~/server/domains/purchase-import/repo/source-claim-family";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -370,22 +369,7 @@ export async function readHistoricalPreparation(
   actor: ActorContext,
   lock = true,
 ) {
-  const [row] = await tx
-    .select({ association: importSourceOrder, claim: importSourceClaim })
-    .from(importSourceOrder)
-    .innerJoin(
-      importSourceClaim,
-      eq(importSourceClaim.id, importSourceOrder.sourceClaimId),
-    )
-    .innerJoin(
-      ledgerParty,
-      and(
-        eq(ledgerParty.id, importSourceClaim.ledgerPartyId),
-        eq(ledgerParty.userId, actor.userId),
-        notDeleted(ledgerParty),
-      ),
-    )
-    .where(eq(importSourceOrder.id, sourceOrderId));
+  const row = await readOwnedSourceOrder(tx, sourceOrderId, actor.userId);
   if (!row)
     throw new HistoricalOriginalUnavailable(
       "Historical source association unavailable.",

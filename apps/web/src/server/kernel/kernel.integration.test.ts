@@ -1227,7 +1227,7 @@ describe("evidence-facts kernel", () => {
     });
     expect(summary).toMatchObject({
       count: 2,
-      clusterCount: 0,
+      clusterCount: 2,
       items: [],
       groups: expect.arrayContaining([
         expect.objectContaining({
@@ -4466,7 +4466,19 @@ describe("evidence-facts kernel", () => {
     `);
     await publishOwedAskRetries(ctx.db, meteredKernel.registry);
     await withExplicitDrain(() => meteredKernel.run(ctx.db, RUN));
-    const paid = await meteredKernel.needsYou(ctx.db, { memberPartyId: null });
+    const paidSummary = await meteredKernel.needsYou(ctx.db, {
+      memberPartyId: null,
+      summary: true,
+    });
+    expect(paidSummary).toMatchObject({
+      count: 0,
+      groups: [],
+      paidRetryGroups: [{ holdKind: "paid_spend" }],
+    });
+    const paid = await meteredKernel.needsYou(ctx.db, {
+      memberPartyId: null,
+      cluster: paidSummary.paidRetryGroups![0]!.key,
+    });
     expect(paid.items).toMatchObject([
       {
         shortcode: vendor.shortcode,
@@ -5130,17 +5142,80 @@ describe("evidence-facts kernel", () => {
         ?.merchant,
     ).toBe("synthetic grocer");
 
+    const [shown] = await next.previewDrift(
+      ctx.db,
+      { kind: PURCHASE_SCOPE, key: proposals[2]!.scopeKey },
+      proposals[2]!.proposalHash,
+      null,
+      false,
+    );
+    expect(shown?.difference).toMatchObject({
+      updates: [{ to: { merchant: "SYNTHETIC GROCER" } }],
+    });
+    const [unshown] = await purchases(ctx.db);
     const beforeClass = await dirtyCount(ctx.db);
     const { kernel: latest } = kernelWith({ purchaseVersion: 4 });
     expect(
-      await latest.approveDriftClass(
+      await latest.approveReviewedDrift(
         ctx.db,
         ctx.actor,
-        PURCHASE_SCOPE,
-        proposals[2]!.proposalHash,
+        [shown!.review],
+        true,
       ),
     ).toEqual({ applied: 0, stale: 1, busy: 0, missing: 0 });
     expect(await dirtyCount(ctx.db)).toBe(beforeClass);
+    expect((await purchases(ctx.db))[0]).toEqual(unshown);
+  });
+
+  it("applies only previewed Drift writes and skips a proposal with changed evidence", async () => {
+    const orders = [
+      "ORD-PREVIEW-APPLY",
+      "ORD-PREVIEW-STALE",
+      "ORD-PREVIEW-UNSHOWN",
+    ];
+    const { kernel: first } = kernelWith();
+    await first.append(
+      ctx.db,
+      orders.flatMap((order, index) => [
+        charge(order, 1250 + index),
+        receipt(order, `Synthetic shop ${index}`),
+      ]),
+    );
+    await settle(first);
+    const { kernel } = kernelWith({ purchaseVersion: 2 });
+    const q = repositoryQueries(ctx.db);
+    const shown = [];
+    for (const key of orders.slice(0, 2)) {
+      await sweep(kernel, key);
+      const [stored] = await q
+        .select()
+        .from(drift)
+        .where(eq(drift.scopeKey, key));
+      const [preview] = await kernel.previewDrift(
+        ctx.db,
+        { kind: PURCHASE_SCOPE, key },
+        stored!.proposalHash,
+        null,
+        false,
+      );
+      shown.push(preview!.review);
+    }
+    expect(new Set(shown.map((item) => item.proposalHash)).size).toBe(2);
+    await sweep(kernel, orders[2]!);
+    await kernel.append(ctx.db, [charge(orders[1]!, 2500)]);
+    expect(
+      await kernel.approveReviewedDrift(ctx.db, ctx.actor, shown, true),
+    ).toEqual({ applied: 1, stale: 1, busy: 0, missing: 0 });
+    expect(
+      (await purchases(ctx.db)).map(({ merchant, amountMinor }) => ({
+        merchant,
+        amountMinor,
+      })),
+    ).toEqual([
+      { merchant: "SYNTHETIC SHOP 0", amountMinor: 1250 },
+      { merchant: "Synthetic shop 1", amountMinor: 1251 },
+      { merchant: "Synthetic shop 2", amountMinor: 1252 },
+    ]);
   });
 
   it("lets Cubby approve a money-conserving rewrite and holds one whose money reads back changed", async () => {

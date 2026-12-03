@@ -111,20 +111,29 @@ it("forwards a member's abort to the active egress fetch", async () => {
 
 it("reports a typed deferral when the cooldown exceeds the admission deadline", async () => {
   const request = syntheticRequest();
+  const now = Date.now();
   await expect(
     coordinatedGatewayRequest(
       {
         fetch: async () =>
           new Response("wait", {
             status: 429,
-            headers: { "x-cubby-admission-wait": "true", "retry-after": "60" },
+            headers: {
+              "x-cubby-admission-wait": "rate_limit",
+              "retry-after": "60",
+            },
           }),
       },
       "openai",
       request,
       controls,
     ),
-  ).rejects.toBeInstanceOf(GatewayAdmissionWaitError);
+  ).rejects.toSatisfy(
+    (error) =>
+      error instanceof GatewayAdmissionWaitError &&
+      error.reason === "rate_limit" &&
+      error.retryAt >= now + 60_000,
+  );
 });
 
 // A plan's 400 for an unreadable attachment is proven unbilled and final,

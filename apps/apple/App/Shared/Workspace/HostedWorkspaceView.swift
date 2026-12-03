@@ -56,6 +56,7 @@ struct HostedWorkspaceView: View {
         switch surface {
         case .runEvidence(let runID): return runID
         case .connections(_, let id): return id
+        case .work: return nil
         }
     }
 

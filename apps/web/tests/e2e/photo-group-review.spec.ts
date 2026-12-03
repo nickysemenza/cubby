@@ -305,14 +305,14 @@ test("suggests an existing variant and previews every merge decision for a creat
     .click();
   await expect(page).toHaveURL(
     (url) =>
-      url.pathname === "/" &&
-      url.searchParams.get("kind") === "product_merge" &&
+      url.pathname === "/work/suggestions" &&
+      url.searchParams.get("family") === "product_pair" &&
       url.searchParams.get("record") === `product:${createdId}`,
   );
   // Title similarity alone stays informational. Seed the separately published
   // actionable proposal whose merge preview this journey exercises.
   await expect(
-    page.getByText("Nothing needs you", { exact: true }),
+    page.getByText("No pending suggestions.", { exact: true }),
   ).toBeVisible();
   const { db } = await createEvidenceHarnessContext(page);
   await publishProductPair(db, {
@@ -326,14 +326,17 @@ test("suggests an existing variant and previews every merge decision for a creat
     actionable: true,
   });
   await page.reload();
-  await expect(page.getByText(candidateName).first()).toBeVisible();
-  await page
+  const proposal = page
+    .getByRole("list", { name: "Pending suggestions" })
+    .getByRole("listitem")
+    .filter({ hasText: evidence });
+  await proposal
     .getByRole("button", { name: "Show evidence", exact: true })
     .click();
   await expect(
-    page.getByRole("paragraph").filter({ hasText: evidence }),
+    proposal.getByRole("paragraph").filter({ hasText: evidence }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Review merge" }).click();
+  await proposal.getByRole("button", { name: "Review merge" }).click();
   const dialog = page.getByRole("dialog");
   await expect(
     dialog.getByRole("heading", { name: "What the merged product will keep" }),

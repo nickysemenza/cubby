@@ -19,11 +19,11 @@ import {
   executeLeasedOperation,
 } from "~/server/domains/run/repo/operation";
 import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
-import { findOpenRunFindings } from "~/server/generic/problems/repo/detectors-import";
 import {
   runFinding,
   seedRunFindings,
 } from "~/server/testing/run-finding.fixtures";
+import { readWorkQueueFixture } from "~/server/testing/work-queue.fixtures";
 
 import { startAgentRunFixture } from "../service/import-run.fixtures";
 import {
@@ -143,19 +143,24 @@ describe("settled coordinator retirement", () => {
       },
     ]);
     const before = await getDb(ctx.db).select().from(runFinding);
-    const visible = await findOpenRunFindings(ctx.db);
-    expect(visible.map((row) => row.id).sort()).toEqual(
+    const visible = async () =>
+      (
+        await readWorkQueueFixture(ctx.db, {
+          input: { view: "agent", reason: ["reported-evidence"] },
+          memberPartyId: owner,
+          memberOnly: true,
+        })
+      ).items
+        .map((row) => row.key.slice("import-evidence:".length))
+        .sort();
+    const executionAlert = (row: (typeof before)[number]) =>
+      row.entityKind === "run" &&
+      row.entityId === row.runId &&
+      row.summary !== "Synthetic source still needs review";
+    expect(await visible()).toEqual(
       before
-        .filter(
-          (row) =>
-            !(
-              row.runId === historical &&
-              row.entityKind === "run" &&
-              row.entityId === row.runId &&
-              row.summary !== "Synthetic source still needs review"
-            ),
-        )
-        .map((row) => row.id)
+        .filter((row) => !(row.runId === historical && executionAlert(row)))
+        .map(({ id }) => id)
         .sort(),
     );
     await retireSettledCoordinators(
@@ -163,21 +168,13 @@ describe("settled coordinator retirement", () => {
       () => ({ retire: async () => ({ disposed: true }) }),
       new Date(),
     );
-    const after = await getDb(ctx.db).select().from(runFinding);
-    expect(after).toHaveLength(before.length);
-    const obsolete = (original: (typeof before)[number]) =>
-      original.runId !== live &&
-      original.entityKind === "run" &&
-      original.entityId === original.runId &&
-      original.summary !== "Synthetic source still needs review";
-    for (const original of before.filter(obsolete))
-      // A system retirement, not a member resolution: no resolver is recorded.
-      expect(after.find((row) => row.id === original.id)).toEqual({
-        ...original,
-        status: "dismissed",
-      });
-    for (const original of before.filter((row) => !obsolete(row)))
-      expect(after.find((row) => row.id === original.id)).toEqual(original);
+    expect(await visible()).toEqual(
+      before
+        .filter((row) => !(row.runId !== live && executionAlert(row)))
+        .map(({ id }) => id)
+        .sort(),
+    );
+    expect(await getDb(ctx.db).select().from(runFinding)).toEqual(before);
     expect((await readRun(live))!.retiredAt).toBeNull();
   });
 

@@ -7,7 +7,7 @@ public enum RunReportBatch {
     public static let slots: [ReportSlot] = [
         .runResults, .runSteps, .runLiveProgress, .runImportStats, .runImportProgressLive,
         .runImportProgressStopped,
-        .runImportPurchases, .runImportFindings, .runImportTargets,
+        .runImportPurchases, .runOpenWork, .runImportTargets,
         .runImportPreparedOrders, .runImportTimeline,
     ]
 

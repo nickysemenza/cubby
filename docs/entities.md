@@ -2964,35 +2964,13 @@ source's candidate select projects the shared row shape through `selectWorkCandi
 assignment ledger. The browser Owner filter grants no private-source access; source
 operations still enforce current ownership.
 
-The Work page, Home, navigation and MCP share `machinery.needsYou`: the union of
-public records with a kernel member gap and the member's human-executor Work
-sources. The human Work projection reads record identities in one pass and keeps
-the first reason in queue order, including published gap messages.
-Shared scope gaps and records count once. The kernel ranks scopes before paging
-and loads gap text and offered actions for the winning scopes on the page.
-Other member work links to its owning record. `machinery.needsYou` pages this
-population with `limit` and `offset`; the MCP adapter exposes `pageSize` and an
-opaque continuation `cursor`.
-`today.needsYou` (browser and native, signed-in member only) is Today's one flat
-Needs you list, composed from existing reads and storing nothing. It reads the
-Review view of the work queue behind the member fence. Booking, statement-match
-and posting-window reasons become their own kinds. Duplicate alias groups arrive
-through kernel member holds after verifying ownership of every Account.
-The other Review records join the kernel's member
-gaps as `machinery.needsYou` supplements, one Member hold row per cluster. Pending
-Suggestions are listed one row per Suggestion, Product pairs as merges and
-transfer pairs from the reconciler. Overdue Tasks and one shelf triage link card
-over the Product `unlocated` view complete it. Rows sort by tier (overdue and
-posting-window evidence, then money, then other), then oldest `since`, ties on the
-stable row id. `counts` cover every kind before the kind filter and paging, and
-the cursor is the last row's sort key. Each source is capped: the work queue at
-its 100-row page (its kind counts cover those rows), 100 clusters, and 200
-Suggestions and Tasks, with Suggestion and Task counts taken from their full
-counts. Rows only describe work: `source` names the record that the existing
-command uses (`suggestion.review` with the row's fingerprint, the Task's
-`entity.mutate` status update, `machinery.decideCluster`), and `accept` is offered
-only for a plain field Suggestion and an overdue Task. Money and identity kinds
-open their existing editor.
+Work Overview, Today in web and Apple, navigation and MCP share
+`machinery.needsYou`. The kernel filters visible member gaps and groups by
+cause before paging. The summary defaults to the first five groups in server
+order and returns the full accessible count. Each digest row opens its
+cluster in Work Overview. Work pages the same summary and loads a cluster’s
+records and offered actions when it opens. Task and shelf triage use their
+own destinations. Optional Suggestions use their record or Run scope.
 Record machinery holds the complete inputs and actions. A record with no scope
 memberships reads null and retains its declared state badge. Declared needs, header
 facts and open quality checks remain visible alongside machinery.
@@ -3744,10 +3722,9 @@ retries and existing decisions keep their identity.
 fields, through the field family's `disposition` column; guesses are listed only when asked for with
 `disposition: ["guess"]`), statement transactions, connections
 and recommendations, Product pairs and transfer pairs over the family registry. Members answer them
-one at a time in Today's Needs you (`today.needsYou`) and in a record's Needs you bar, whose
-`RecordProposals` keeps a confirmed "Accept N clean" that re-lists before each chunk.
-`/work/suggestions` is the "Changes by Cubby" history and Find suggestions, which estimates and starts
-a Sweep. Each family
+in scoped Pending suggestions and in the record's proposal section.
+`/work/suggestions` opens Changes by Cubby by default. A record, family or Run
+scope opens its pending Suggestions. Find suggestions estimates and starts a Sweep. Each family
 owns presentation, affected-record discovery and review commands in one typed declaration; generic
 readers compose the same static declarations. The registry exposes live accessors because family
 implementations depend on generic review, and eager values could capture an unfinished circular
@@ -3790,15 +3767,16 @@ browsing stays informational; photo-import choices stay in their Run.
 The **Changes by Cubby** tab is the generic audit of automatic decisions, newest first, with family and
 review-status filters, and Workbench bookmarks redirect to the queue or the Product
 detail. Field rows offer Keep and "Wrong, clear it" (`suggestion.fieldAuthority`), and editing a
-value there is the correction. Email relevance, automatic Email links,
-mail-import outcomes and automatic-rule receipts enter through declarations; member-made Email link
-decisions stay ordinary history. Mail decisions read from `EmailClassificationObservation`,
-event-scoped `Decision` receipts and the `target_outcome` RunOperation. Report incorrect records Wrong feedback
-through the family path (an `EmailReview` for mail) without applying a correction or pausing
-automation; applied effects remain, and affected records link to their domain actions. Wrong and
-corrected decisions stay in the audit. Email predictions with `application` `unverified` appear as
-**Unverified application** even when they disagree with current relevance; ingestion sets
-`application` atomically with routing, and known unapplied predictions stay ordinary history. The
+value there is the correction. Automatic-rule receipts enter through the Suggestion declarations.
+Report incorrect results as Wrong feedback. Applied effects remain, and affected records link
+to their domain actions.
+
+The Email Accuracy view and `purchase_import_read.email_decisions` read judgments from
+`EmailClassificationObservation`, event-scoped Decisions and `target_outcome` Run receipts.
+`purchase_import.review_email_evidence` takes the evidence kind, judgment ID and checksum.
+History reviews preserve the original, verdict and correction separately from any application.
+Email predictions with `application` `unverified` remain available to the audit. Ingestion sets
+`application` atomically with routing, and unapplied predictions stay in ordinary history. The
 `/ai` page's Decisions tab catalogs every decision's basis, options, rules and rendered request
 (`ai.decisionCatalog`) with a Jev/Clef Try panel. Work has one row per Suggestion family linking into
 the page, and a Sweep Run's detail links to its own.

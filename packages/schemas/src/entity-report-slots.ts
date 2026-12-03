@@ -55,7 +55,7 @@ const reportSlots = [
   "run.import-progress-live",
   "run.import-progress-stopped",
   "run.import-purchases",
-  "run.import-findings",
+  "run.open-work",
   "run.import-targets",
   "run.import-prepared-orders",
   "run.import-timeline",

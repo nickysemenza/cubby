@@ -1,5 +1,3 @@
-import { plainDate } from "@cubby/schemas/base-entity";
-import { classificationFieldRefusal } from "@cubby/schemas/classification-field-policy";
 import type { ExpenseLineKind } from "@cubby/schemas/expense-line-kind";
 import { GTIN_KIND, GTIN_SOURCE } from "@cubby/schemas/external-id";
 import type {
@@ -7,29 +5,12 @@ import type {
   ImportWriterInput,
 } from "@cubby/schemas/purchase-import";
 
-import { householdLocalDate } from "~/lib/household-date";
 import { wasm } from "~/lib/wasm";
 import { amazonAsin } from "~/server/domains/product/repo/amazon-asin";
 import type { ExternalIdPair } from "~/server/domains/product/repo/find-by-external-ids";
 import { manufacturerPartRequests } from "~/server/domains/purchase-import/repo/manufacturer-identity";
 
 const PURCHASE_EXTERNAL_ID_KIND = "retailer_sku" as const;
-
-/**
- * Preserve a printed calendar day; an instant uses the household-local day.
- * Evidence without a date preserves an existing date or leaves it unknown.
- */
-export const purchaseDateFor = (
-  orderedAt: string | null,
-  existingDate: string | null,
-): string | null => {
-  if (orderedAt)
-    return plainDate.safeParse(orderedAt).success
-      ? orderedAt
-      : householdLocalDate(new Date(orderedAt));
-  if (existingDate) return existingDate;
-  return null;
-};
 
 export const lineIdentifiers = (
   line: Pick<ExtractedPurchaseLine, "productUrl" | "sku">,
@@ -106,69 +87,3 @@ type ExplicitProductResolution = NonNullable<
 export type ExplicitDistinctFrom = NonNullable<
   Extract<ExplicitProductResolution, { kind: "new" }>["distinctFrom"]
 >[number];
-
-/**
- * Resolve the explicit `purchase_import.commit` path's caller-supplied
- * resolutions into the same shape `decideLineIdentities` produces. Adjustment
- * lines (tax/shipping/discount/etc.) never carry a Product, so the resolution
- * roster the MCP layer builds is keyed to principal lines only — a missing
- * resolution is only an error when the line is principal.
- */
-export async function explicitLineDecisions(
-  lines: readonly ExtractedPurchaseLine[],
-  resolutions: readonly ExplicitProductResolution[],
-  resolveReversal: (
-    index: number,
-    line: ExtractedPurchaseLine,
-  ) => Promise<{ selectedIndex: number | null }>,
-): Promise<LineIdentityDecision[]> {
-  const decisions: LineIdentityDecision[] = [];
-  for (const [index, line] of lines.entries()) {
-    if (
-      classificationFieldRefusal(
-        "expense",
-        { lineKind: line.lineKind, lineBasis: "item_line" },
-        "productId",
-      ) !== null
-    ) {
-      decisions.push({
-        productId: null,
-        promote: false,
-        variantDoubt: false,
-        probability: 1,
-        unresolvedReason: null,
-        lineKind: line.lineKind,
-        kitKind: "single",
-        reversalKind: null,
-      });
-      continue;
-    }
-    const resolution = resolutions.find((item) => item.lineIndex === index);
-    if (!resolution)
-      throw new Error(`Missing product resolution for line ${index}`);
-    const reversal =
-      line.amount !== null && line.amount < 0
-        ? await resolveReversal(index, line)
-        : null;
-    const reversalKind = reversal
-      ? ((["return", "concession", "cancellation", "replacement"] as const)[
-          reversal.selectedIndex ?? 1
-        ] ?? "concession")
-      : null;
-    decisions.push({
-      productId: resolution.kind === "existing" ? resolution.productId : null,
-      promote: resolution.kind === "new",
-      expenseOnly: resolution.kind === "expense_only",
-      variantDoubt: false,
-      unresolvedReason:
-        resolution.kind === "unresolved" ? resolution.reason : null,
-      probability: 1,
-      lineKind: line.lineKind,
-      kitKind: "single",
-      reversalKind,
-      distinctFrom:
-        resolution.kind === "new" ? resolution.distinctFrom : undefined,
-    });
-  }
-  return decisions;
-}

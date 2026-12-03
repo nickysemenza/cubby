@@ -1,6 +1,7 @@
 import { sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
+import type { DrizzleTransaction } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { related } from "~/server/db/helpers/related";
 import {
@@ -85,3 +86,19 @@ export const workPurchaseOwners = (id: SQL, source?: string): SQL => sql`ARRAY(
     FROM (SELECT ${workPurchaseSourceOwners(id, source)} AS owners OFFSET 0) original
   ) authority CROSS JOIN LATERAL unnest(authority.owners) owner
 )`;
+
+/** Recheck the same authority Work used to admit this exact Purchase review. */
+export async function hasExclusivePurchaseReviewAuthority(
+  db: Pick<DrizzleTransaction, "execute">,
+  purchaseId: string,
+  partyId: string | null,
+) {
+  if (!partyId) return false;
+  const purchase = sql`${purchaseId}::uuid`;
+  const source = workAcceptedOrderOwnersFor(purchase);
+  const result = await db.execute<{ allowed: boolean }>(sql`
+    WITH ${sql.identifier(source.name)} AS (${source.sql})
+    SELECT ${workPurchaseOwners(purchase, source.name)} = ARRAY[${partyId}::uuid] AS allowed
+  `);
+  return result.rows[0]?.allowed === true;
+}

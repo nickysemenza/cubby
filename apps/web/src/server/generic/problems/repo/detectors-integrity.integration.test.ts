@@ -79,7 +79,6 @@ import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity
 import { linkValues } from "~/server/generic/entity-links/repo/entity-links";
 import { publishExactSuggestion } from "~/server/generic/suggestions/repo/suggestion-publication";
 import { makeCookbookExtraction } from "~/server/testing/repo.fixtures";
-import { seedRunFinding } from "~/server/testing/run-finding.fixtures";
 
 import {
   countDependencyCycles,
@@ -807,19 +806,6 @@ const SOURCE_FACTORIES = {
       },
       { ledgerPartyId: parseEntityId("ledgerParty", targetId) },
     );
-  },
-
-  "RunFinding.ledgerPartyId": async (db, targetId) => {
-    // A finding's target is anchored on Entity, so it must name a real run.
-    const run = await mkRun(db);
-    return seedRunFinding(db, {
-      ledgerPartyId: parseEntityId("ledgerParty", targetId),
-      entityKind: "run",
-      entityId: run.id,
-      kind: "liveness-fixture",
-      summary: "Liveness fixture",
-      evidenceFingerprint: uniq("finding"),
-    });
   },
 
   "MailboxCursor.ledgerPartyId": (db, targetId) =>

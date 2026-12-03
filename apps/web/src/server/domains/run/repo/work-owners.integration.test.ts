@@ -9,8 +9,9 @@ import { z } from "zod";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
-import { run, runFinding } from "~/server/db/schema";
-import { publishRunFinding } from "~/server/domains/run/repo/run-finding";
+import { run } from "~/server/db/schema";
+import { publishImportReview } from "~/server/domains/run/repo/import-review-gaps";
+import { importReviewGap as runFinding } from "~/server/domains/run/repo/import-review-read";
 import { readRecordWorkQueue } from "~/server/domains/work/service/work-queue-read";
 import { insertEntityFixtures } from "~/server/testing/repo.fixtures";
 
@@ -159,7 +160,7 @@ describe("Run review authority query work", () => {
     expect(fenced.items.filter((row) => row.family === "account")).toEqual([]);
 
     const sourceRun = retained[0]!;
-    const finding = await publishRunFinding(ctx.db, {
+    const finding = await publishImportReview(ctx.db, {
       runId: sourceRun.id,
       ledgerPartyId: member.id,
       entityKind: "run",
@@ -202,9 +203,11 @@ describe("Run review authority query work", () => {
       memberOnly: true,
     });
     expect(
-      sourceReview.items.filter((row) => row.family === "finding"),
+      sourceReview.items.filter((row) =>
+        row.key.startsWith("import-evidence:"),
+      ),
     ).toMatchObject([
-      { key: `finding:${finding.id}`, id: sourceRun.shortcode },
+      { key: `import-evidence:${finding.id}`, id: sourceRun.shortcode },
     ]);
     expect(
       await getDb(ctx.db)

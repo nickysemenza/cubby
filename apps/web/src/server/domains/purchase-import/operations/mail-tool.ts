@@ -283,7 +283,6 @@ async function ownedMailIdentity(
   db: Database,
   ref: MailMessageRef,
   actor: ActorContext,
-  lock: "update" | "share",
 ) {
   const importRunId = await mailImportRun(db, actor.runId);
   const parties = await memberPartyIds(db, actor.userId);
@@ -296,7 +295,7 @@ async function ownedMailIdentity(
       mailboxId: ref.mailboxId,
       messageId: ref.messageId,
     },
-    lock,
+    "share",
   );
   if (!mail)
     throw createAppError(
@@ -305,7 +304,7 @@ async function ownedMailIdentity(
     );
   if (importRunId)
     await assertMailRunMembership(getDb(db), importRunId, mail.id);
-  return { mail, importRunId };
+  return mail;
 }
 
 async function mailboxRow(db: Database, mail: RetainedMail) {
@@ -327,7 +326,7 @@ async function mailboxRow(db: Database, mail: RetainedMail) {
   return row;
 }
 
-async function associationsForMail(
+async function liveEmailForRetainedMail(
   db: Database,
   mail: Pick<RetainedMail, "ledgerPartyId" | "mailboxId" | "messageId">,
 ) {
@@ -346,6 +345,14 @@ async function associationsForMail(
     .limit(1);
   if (!message)
     throw createAppError("EMAIL_NOT_FOUND", "The Email no longer exists.");
+  return message;
+}
+
+async function associationsForMail(
+  db: Database,
+  mail: Pick<RetainedMail, "ledgerPartyId" | "mailboxId" | "messageId">,
+) {
+  const message = await liveEmailForRetainedMail(db, mail);
   const id = parseEntityId("email", message.id);
   const purchases = await readEmailPurchaseAssociations(db, id);
   return {
@@ -368,21 +375,7 @@ async function financialAssociationsForMail(
   db: Database,
   mail: Pick<RetainedMail, "ledgerPartyId" | "mailboxId" | "messageId">,
 ) {
-  const [message] = await getDb(db)
-    .select({ id: emailTable.id })
-    .from(emailTable)
-    .where(
-      and(
-        eq(emailTable.ledgerPartyId, mail.ledgerPartyId),
-        eq(emailTable.provider, "gmail"),
-        eq(emailTable.mailboxId, mail.mailboxId),
-        eq(emailTable.messageId, mail.messageId),
-        notDeleted(emailTable),
-      ),
-    )
-    .limit(1);
-  if (!message)
-    throw createAppError("EMAIL_NOT_FOUND", "The Email no longer exists.");
+  const message = await liveEmailForRetainedMail(db, mail);
   return readEmailFinancialAssociations(db, parseEntityId("email", message.id));
 }
 
@@ -1739,7 +1732,7 @@ async function prepareFinancialMailResolution(
     throw new Error(
       "Prepare the Email financial event before opening the write transaction",
     );
-  const { mail } = await ownedMailIdentity(db, input, actor, "share");
+  const mail = await ownedMailIdentity(db, input, actor);
   if (mail.rawChecksum !== input.checksum)
     throw createAppError(
       "MAIL_EVIDENCE_STALE",

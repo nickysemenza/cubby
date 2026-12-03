@@ -140,7 +140,7 @@ export const kernelGapWorkSource = (
           reasonKeys: sql`ARRAY[CASE WHEN ${gapIsWaiting} THEN ${waiting} ELSE ${agent} END]`,
           executor: sql`CASE WHEN ${gapIsWaiting} THEN ${workExecutor.enum.external} ELSE ${workExecutor.enum.agent} END`,
           owners: sql`authority.owners`,
-          shared,
+          shared: sql`CASE WHEN kernel_gap."scopeKind" = ${"shipmentPacket"} THEN false ELSE ${shared} END`,
           ...facts,
           date: sql`coalesce(${facts.date}, ${householdDaySql(sql`kernel_gap.since::timestamp`)})`,
           cause: sql`jsonb_build_object(
@@ -149,10 +149,11 @@ export const kernelGapWorkSource = (
         )`,
         },
       ).from(sql`kernel_work_records kernel_gap`).crossJoinLateral(sql`(
-          SELECT CASE WHEN ${shared} THEN ARRAY[]::uuid[] ELSE ${owners} END AS owners
+          SELECT CASE WHEN kernel_gap."scopeKind" = 'shipmentPacket'
+            THEN ARRAY[split_part(kernel_gap."scopeKey", ':', 4)::uuid]
+            WHEN ${shared} THEN ARRAY[]::uuid[] ELSE ${owners} END AS owners
           OFFSET 0
-        ) authority`).where(sql`NOT (kernel_gap."scopeKind" = 'emailState'
-          AND kernel_gap.gap->>'cohort' IS NOT DISTINCT FROM 'email:import-gap')`),
+        ) authority`),
     };
   },
 });

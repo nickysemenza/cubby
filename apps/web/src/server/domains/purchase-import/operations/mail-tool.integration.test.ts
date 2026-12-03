@@ -64,7 +64,7 @@ import {
   assertMemberDistinctForImport,
   mailOutcomeHistory,
 } from "~/server/domains/email/repo/purchase-link-choice";
-import { emailWorkSources } from "~/server/domains/email/repo/work-sources";
+import { readEmailImportHold } from "~/server/domains/email/service/import-hold";
 import { seedBankTransaction } from "~/server/domains/financial-transaction/repo/bank.fixtures";
 import {
   createPurchaseEventRecord,
@@ -87,12 +87,10 @@ import {
   completeMemberSessionAssignment,
   startMemberSession,
 } from "~/server/domains/run/repo/member-session";
-import { readRecordWorkQueue } from "~/server/domains/work/service/work-queue-read";
 import { decide } from "~/server/kernel/api";
 import { HouseholdWriteBusyError } from "~/server/kernel/gate";
 import { activeEmailPurchaseDecision as orderMailCandidateDecision } from "~/server/testing/email-link.fixtures";
-import { readMemberWorkRecordsFixture as readMemberWorkRecordsWith } from "~/server/testing/work-queue.fixtures";
-import { readWorkQueueFixtureWith as readWorkQueueWith } from "~/server/testing/work-queue.fixtures";
+import { readWorkQueueFixture as readWorkQueue } from "~/server/testing/work-queue.fixtures";
 
 import { loadMailAttachmentOriginal } from "../repo/gmail/attachment-original";
 import type { OrderMailAttachmentStorage } from "../repo/gmail/attachment-storage";
@@ -1453,60 +1451,25 @@ describe("public mail tool", () => {
           }),
         ]),
       );
-      const recordWork = await readRecordWorkQueue(ctx.db, {
-        id: identity.shortcode,
-        memberPartyId: party.id,
-        memberOnly: false,
-        memberDecision: true,
-      });
-      expect(recordWork.items).toContainEqual(
-        expect.objectContaining({
-          id: identity.shortcode,
-          executor: "human",
-          reason: "Which Purchase did this order confirm, or is it distinct?",
-          memberDecision: expect.objectContaining({
-            input: "Which Purchase did this order confirm, or is it distinct?",
-            since: expect.any(String),
-            actions: expect.arrayContaining([
-              expect.objectContaining({
-                field: "emailPurchaseLink",
-                value: expect.objectContaining({ decision: "linked" }),
-              }),
-              expect.objectContaining({
-                field: "emailPurchaseLink",
-                value: expect.objectContaining({ decision: "distinct" }),
-              }),
-            ]),
-          }),
-        }),
-      );
       expect(
-        recordWork.items.find(
-          (row) => row.key === `email:import-gap:${identity.shortcode}`,
-        )?.memberDecision?.actions,
-      ).toEqual(actions.get(identity.shortcode));
-      const composition = { sources: emailWorkSources, deferrals: [] };
+        await readEmailImportHold(ctx.db, party.id, identity.shortcode),
+      ).toMatchObject({
+        input: "Which Purchase did this order confirm, or is it distinct?",
+        actions: actions.get(identity.shortcode),
+      });
       expect(
         (
-          await readWorkQueueWith(ctx.db, composition, {
+          await readWorkQueue(ctx.db, {
             input: {
               view: "agent",
               entity: ["email"],
-              reason: ["email:import-gap"],
+              reason: ["kernel:agent-work"],
             },
             memberPartyId: party.id,
             memberOnly: true,
           })
         ).items,
       ).not.toContainEqual(expect.objectContaining({ id: identity.shortcode }));
-      expect(
-        await readMemberWorkRecordsWith(ctx.db, composition, party.id),
-      ).toContainEqual(
-        expect.objectContaining({
-          id: parseShortcodeFor("email", identity.shortcode),
-          reason: "Which Purchase did this order confirm, or is it distinct?",
-        }),
-      );
       await expect(
         assertMemberDistinctForImport(ctx.db, {
           emailId: source.emailId,
@@ -1665,15 +1628,15 @@ describe("public mail tool", () => {
         }),
       ).resolves.toBeUndefined();
       expect(
-        await readMemberWorkRecordsWith(ctx.db, composition, party.id),
-      ).not.toContainEqual(expect.objectContaining({ id: identity.shortcode }));
+        await readEmailImportHold(ctx.db, party.id, identity.shortcode),
+      ).toBeNull();
       expect(
         (
-          await readWorkQueueWith(ctx.db, composition, {
+          await readWorkQueue(ctx.db, {
             input: {
               view: "agent",
               entity: ["email"],
-              reason: ["email:import-gap"],
+              reason: ["kernel:agent-work"],
             },
             memberPartyId: party.id,
             memberOnly: true,

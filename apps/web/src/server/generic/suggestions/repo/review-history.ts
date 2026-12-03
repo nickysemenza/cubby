@@ -3,8 +3,6 @@ import { eq } from "drizzle-orm";
 import type { Database } from "~/server/db";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { suggestionTable } from "~/server/db/schema";
-import type { EmailEvidenceWriteScope } from "~/server/domains/purchase-import/repo/email-evidence-write-scope";
-import { withEmailReviewBoundary } from "~/server/domains/purchase-import/repo/email-review-intent";
 import type { FeedbackEvent } from "~/server/generic/suggestions/repo/suggestion";
 import {
   transitionSuggestionState,
@@ -17,11 +15,10 @@ import { planReviewHistory, type Prediction } from "./review-plan";
 export async function settleReviewHistory(
   db: Database,
   input: Review,
-  emailScope: EmailEvidenceWriteScope | undefined,
   prediction: Prediction,
   event: FeedbackEvent,
 ) {
-  const writeHistory = async (transactionDb: Database) => {
+  const status = await withTransactionDatabase(db, async (transactionDb) => {
     const [state] = await getDb(transactionDb)
       .select({
         id: suggestionTable.id,
@@ -55,13 +52,7 @@ export async function settleReviewHistory(
       return nextStatus;
     }
     return plan.status;
-  };
-  const status = await withEmailReviewBoundary(
-    db,
-    prediction,
-    (scopedDb) => withTransactionDatabase(scopedDb, writeHistory),
-    emailScope,
-  );
+  });
   return {
     suggestionId: prediction.id,
     feedbackId: event.id,

@@ -5,7 +5,7 @@ import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { ledgerParty, vendor } from "~/server/db/schema";
-import { publishRunFinding } from "~/server/domains/run/repo/run-finding";
+import { closePacketReview } from "~/server/domains/run/repo/import-review-gaps";
 import {
   loadCarrierHistory,
   carrierClaimsConflict,
@@ -14,6 +14,7 @@ import {
 } from "~/server/domains/shipment/repo/carrier-evidence";
 import { normalizeTrackingNumber } from "~/server/domains/shipment/repo/carrier-recognition";
 import { constraintViolation } from "~/server/errors/app-error";
+import { publishWorkGap } from "~/server/kernel/work-publication";
 
 import { deduplicateShipmentTrackingReferences } from "./carrier-references";
 import {
@@ -191,6 +192,13 @@ export async function resolveShipmentAdmission(
     correctingCarrier,
     projectedCollision,
   });
+  const scopePrefix = `work:shipment-packet:${await canonicalDigest({ sourceKey, packageKey })}:`;
+  const scopeKind = "shipmentPacket";
+  const clearOtherScopes = (current: string | null) =>
+    database.execute(sql`DELETE FROM "ScopeState"
+      WHERE "scopeKind" = ${scopeKind} AND rules = 'work-publication'
+        AND starts_with("scopeKey", ${scopePrefix})
+        AND "scopeKey" IS DISTINCT FROM ${current}`);
   if (ambiguity) {
     unresolvedPackages.push({
       sourceShipmentKey: packet.sourceShipmentKey,
@@ -225,25 +233,31 @@ export async function resolveShipmentAdmission(
               notDeleted(ledgerParty),
             ),
           );
-    if (member)
-      await publishRunFinding(tdb, {
-        runId: actor.runId ?? null,
-        ledgerPartyId: member.id,
-        entityKind: row
-          ? "shipment"
-          : capture.emailId
-            ? "email"
-            : "ledgerParty",
-        entityId: row?.id ?? capture.emailId ?? member.id,
-        kind: "shipment_identity_ambiguous",
-        summary: `${ambiguity}${advisory}`,
-        proposedFix: null,
-        evidenceFingerprint: await canonicalDigest({
-          sourceKey,
-          packageKey,
-          packet: submitted,
-        }),
-      });
+    if (member) {
+      const ref = row
+        ? `shipment:${row.id}`
+        : capture.emailId
+          ? `email:${capture.emailId}`
+          : actor.runId
+            ? `run:${actor.runId}`
+            : `ledgerParty:${member.id}`;
+      const key = `${scopePrefix}${member.id}:${ref}`;
+      await clearOtherScopes(key);
+      await publishWorkGap(
+        tdb,
+        { kind: scopeKind, key },
+        {
+          kind: "decision",
+          input: `${ambiguity}${advisory}`,
+          actor: "agent",
+          workClass: "agent_work",
+          since: capture.createdAt.toISOString(),
+          until: null,
+          inputHash: null,
+          actions: [],
+        },
+      );
+    }
     return;
   }
   if (candidate)
@@ -290,6 +304,13 @@ export async function resolveShipmentAdmission(
               : packet.purpose,
         },
       };
+  await clearOtherScopes(null);
+  if (ownerId)
+    await closePacketReview(
+      tdb,
+      ownerId,
+      await canonicalDigest({ sourceKey, packageKey, packet: submitted }),
+    );
   return {
     assignment,
     binding,

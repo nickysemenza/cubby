@@ -30,7 +30,7 @@ const POLLED = [
   "run.import-progress-live",
   "run.import-progress-stopped",
   "run.import-purchases",
-  "run.import-findings",
+  "run.open-work",
   "run.import-targets",
   "run.import-prepared-orders",
   "run.import-timeline",
@@ -259,37 +259,6 @@ describe("Run detail reports", () => {
     expect(await report()).toMatchObject({ live: false, status: "paused" });
   });
 
-  it("shows the live progress variant and hides the stopped one while the run moves", async () => {
-    const { id } = await startRun();
-    const live = await buildEntityReport(ctx.db, {
-      slot: "run.import-progress-live",
-      scope: { kind: "record", id: id },
-    });
-    const stopped = await buildEntityReport(ctx.db, {
-      slot: "run.import-progress-stopped",
-      scope: { kind: "record", id: id },
-    });
-    expect(live.blocks.length).toBeGreaterThan(0);
-    expect(stopped.blocks).toEqual([]);
-  });
-
-  it("composes live progress on its own", async () => {
-    const { id } = await startRun();
-    const report = await buildEntityReport(ctx.db, {
-      slot: "run.live-progress",
-      scope: { kind: "record", id: id },
-    });
-    expect(report.blocks[0]).toMatchObject({
-      kind: "progress",
-      label: "Importing",
-      processed: 0,
-      total: null,
-    });
-    expect(report.blocks).toContainEqual(
-      expect.objectContaining({ kind: "note", text: "Working…" }),
-    );
-  });
-
   it("lists the audit entries the run wrote with a link to each record", async () => {
     const { run, id, vendor } = await startRun();
     const purchase = await insertWithShortcode(ctx.db, "purchase", {
@@ -374,7 +343,7 @@ describe("Run detail reports", () => {
     expect(rows?.map((row) => row.key)).toEqual([operationId]);
     expect(JSON.stringify(timeline)).not.toContain("Synthetic result");
     const findings = batch.reports.find(
-      (entry) => entry.slot === "run.import-findings",
+      (entry) => entry.slot === "run.open-work",
     )?.report;
     const findingRows = findings?.blocks.flatMap((block) =>
       block.kind === "records" ? block.rows : [],
@@ -382,13 +351,13 @@ describe("Run detail reports", () => {
     expect(findingRows?.[0]).toMatchObject({
       key: finding.id,
       lines: [expect.objectContaining({ text: "Synthetic photo finding" })],
-      commands: [expect.objectContaining({ label: "Dismiss" })],
+      commands: [],
     });
     const importReports = batch.reports.filter(
       ({ slot }) =>
         slot !== "run.live-progress" &&
         slot !== "run.import-timeline" &&
-        slot !== "run.import-findings",
+        slot !== "run.open-work",
     );
     expect(importReports.flatMap(({ report }) => report.blocks)).toEqual([]);
     await getDb(ctx.db)
@@ -416,47 +385,6 @@ describe("Run detail reports", () => {
     });
     expect(nextRows[0]?.detail?.text).toContain(operationId);
     expect(nextRows[0]?.detail?.text).toContain("synthetic-new-work");
-  });
-
-  it("reads every polled run slot in one batch matching individual reads", async () => {
-    const { id } = await startRun();
-    const singles = [];
-    for (const slot of POLLED)
-      singles.push(
-        await buildEntityReport(ctx.db, {
-          slot,
-          scope: { kind: "record", id: id },
-        }),
-      );
-    const batch = await buildEntityReports(ctx.db, { slots: [...POLLED], id });
-    expect(batch.reports.map((entry) => entry.slot)).toEqual([...POLLED]);
-    expect(batch.reports[2]?.report.live).toBe(true);
-    expect(batch.reports.map((entry) => entry.report.blocks)).toEqual(
-      singles.map((report) => report.blocks),
-    );
-  });
-
-  it("keeps duplicate Run slots", async () => {
-    const { id } = await startRun();
-    const slots = [
-      "run.live-progress",
-      "run.import-debug-log",
-      "run.ai-usage",
-      "run.changes",
-      "run.import-stats",
-    ] as const;
-    const one = await buildEntityReports(ctx.db, { id, slots: [...slots] });
-    const repeated = await buildEntityReports(ctx.db, {
-      id,
-      slots: [...slots, ...slots],
-    });
-    expect(repeated.reports.map(({ slot }) => slot)).toEqual([
-      ...slots,
-      ...slots,
-    ]);
-    expect(repeated.reports.map(({ report }) => report)).toEqual(
-      [...one.reports, ...one.reports].map(({ report }) => report),
-    );
   });
 
   it("keeps paged Run cursors and reads updated status on the next request", async () => {

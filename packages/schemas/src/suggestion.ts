@@ -27,21 +27,11 @@ export const suggestionCorrection = z.discriminatedUnion("present", [
 ]);
 export const suggestionFamily = z.enum([
   "field",
-  "email_relevance",
-  "email_link",
-  "mail_import_outcome",
   "product_pair",
   "recommendation",
 
   "transfer_pair",
 ]);
-/** Families whose decisions live with their domain owners, never on a Suggestion. */
-export const mailDecisionFamily = z.enum([
-  "email_relevance",
-  "email_link",
-  "mail_import_outcome",
-]);
-export type MailDecisionFamily = z.infer<typeof mailDecisionFamily>;
 export const feedbackVerdict = z.enum([
   "correct",
   "wrong",
@@ -57,29 +47,6 @@ export const suggestionSubjects = {
     recordId: z.uuid().nullable(),
     field: z.string().min(1),
     draft: z.boolean().default(false),
-  }),
-  email_relevance: z.object({
-    kind: z.literal("email_relevance"),
-    entity: z.literal("email"),
-    recordId: z.uuid(),
-    checksum: z.string().nullable(),
-    observationId: z.uuid().nullable(),
-  }),
-  mail_import_outcome: z.object({
-    kind: z.literal("mail_import_outcome"),
-    entity: z.literal("email"),
-    recordId: z.uuid(),
-    checksum: z.string(),
-    runId: entityIdSchema("run"),
-  }),
-  email_link: z.object({
-    kind: z.literal("email_link"),
-    entity: z.literal("email"),
-    recordId: z.uuid().nullable(),
-    originalId: z.uuid(),
-    eventId: z.uuid(),
-    purchaseId: z.uuid(),
-    checksum: z.string(),
   }),
   product_pair: z
     .object({
@@ -109,9 +76,6 @@ export const suggestionSubjects = {
 };
 const suggestionSubject = z.discriminatedUnion("kind", [
   suggestionSubjects.field,
-  suggestionSubjects.email_relevance,
-  suggestionSubjects.email_link,
-  suggestionSubjects.mail_import_outcome,
   suggestionSubjects.product_pair,
   suggestionSubjects.recommendation,
 
@@ -123,29 +87,8 @@ const publicSuggestionTarget = z.object({
   entity: z.enum(shortcodeEntities),
   recordId: z.uuid(),
 });
-const emailSuggestionTarget = publicSuggestionTarget.extend({
-  entity: z.literal("email"),
-});
-
 export const suggestionProjectionTargets = {
   field: publicSuggestionTarget,
-  email_relevance: emailSuggestionTarget,
-  mail_import_outcome: emailSuggestionTarget,
-  email_link: z
-    .discriminatedUnion("entity", [
-      emailSuggestionTarget,
-      z.object({
-        entity: z.literal("orderMailEvent"),
-        recordId: z.uuid(),
-        data: z.object({ eventId: z.uuid() }).passthrough(),
-      }),
-    ])
-    .refine(
-      (target) =>
-        target.entity !== "orderMailEvent" ||
-        target.recordId === target.data.eventId,
-      "Internal Email link target must name its retained event",
-    ),
   product_pair: z.object({ entity: z.literal("product"), recordId: z.uuid() }),
   recommendation: publicSuggestionTarget,
   /** A Suggestion retains the canonical observation UUID behind its public code. */
@@ -199,12 +142,6 @@ export const suggestionJudgments = {
     operation: z.enum(["set", "remove"]).optional(),
     removals: z.json().optional(),
   }),
-  email_relevance: z.object({
-    classification: z.enum(["related", "unrelated", "uncertain"]),
-    stage: z.string().nullable(),
-  }),
-  mail_import_outcome: mailImportOutcome,
-  email_link: z.object({ decision: z.enum(["linked", "dismissed"]) }),
   product_pair: z.object({ actionable: z.boolean(), conflict: z.boolean() }),
   recommendation: z.object({ candidateKey: z.string() }),
 

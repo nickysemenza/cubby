@@ -133,10 +133,10 @@ every Cubby-held value it disagrees with, without review.
    probabilities from a valid sampling design. Current routing fields cannot
    reconstruct historical sampling weights.
 5. After grades are locked, read recorded decisions through
-   `suggestions_read.automatic_decisions` or the Emails list's Accuracy view.
+   `purchase_import_read.email_decisions` or the Emails list's Accuracy view.
    Keep those historical outcomes separate from fresh triage previews. Member-
-   confirmed Feedback uses `suggestions.review` with the recorded
-   decision handle and `intent: "history"`; a session grade or fresh preview
+   confirmed Feedback uses `purchase_import.review_email_evidence` with the recorded
+   evidence `kind`, `id`, `checksum` and `intent: "history"`; a session grade or fresh preview
    alone supplies no durable handle and changes no operational state.
 
 ## Mail import outcomes
@@ -189,8 +189,8 @@ every Cubby-held value it disagrees with, without review.
    judgments in the session; production MCP cannot grade disposable database
    handles.
 5. After member confirmation, record each served outcome's grade through
-   `suggestions.review` with `suggestionId`, unique `operationId`,
-   `intent: "history"`, `verdict`, and optional `reason`/`correction`. A correction
+   `purchase_import.review_email_evidence` with `kind: "mail_import_outcome"`,
+   the judgment `id`, `checksum`, unique `operationId`, `intent: "history"`, `verdict`, and optional `reason`/`correction`. A correction
    carries the complete outcome, including reason or imported lines/total.
    Session model opinions remain independent grades until the member confirms
    them. Outcome Feedback never applies ledger changes; use the owning domain

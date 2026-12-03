@@ -106,7 +106,7 @@ export const machineryContract = defineContract(
     needsYou: query({
       exposure: "capability",
       description:
-        "Records with a gap supplied by a member, one row per cluster (same entity, gap and offered actions), oldest first; each row carries its cluster's key, size and first records. With `cluster`, that cluster's records instead; with `group`, one reason and record type's; with `summary`, counts by reason and record type. With `actor: agent`, includes agent-supplied kernel gaps and member-visible Email import research from the Work queue.",
+        "Member questions, one row per cluster, oldest first. With cluster, read its records and offered actions. With summary, page cause groups with full totals and a default of five; paidRetryGroups lists priced approvals outside the member-hold count. Use their cluster keys to read the priced actions. With actor: agent, read agent-supplied kernel gaps and member-visible Email import research.",
       input: z.strictObject({
         limit: z.number().int().min(1).max(100).optional(),
         offset: z.number().int().nonnegative().optional(),
@@ -205,13 +205,31 @@ export const machineryContract = defineContract(
       }),
       invalidates: DECISION_INVALIDATES,
     }),
-    approveDrift: mutation({
+    previewDrift: query({
       description:
-        "Approve a Drift proposal by its hash, or up to 50 current proposals of the same scope kind and exact reviewed hash. Approval applies the reviewed difference and files the listed asks. A stale approval refreshes the difference for review.",
+        "Show the exact proposed writes, input snapshot and Ask cost for one record or every visible proposal of the same change shape. Show the entire result before asking the member to approve its token.",
       input: machineryRecord.extend({
         proposalHash: z.string().min(1),
         scope: z.enum(["item", "class"]),
       }),
+      output: z.object({
+        token: z.string().nullable(),
+        proposals: z.array(
+          z.object({
+            key: z.string(),
+            record: z.string(),
+            difference: z.json(),
+            askCount: z.number().int().nonnegative(),
+            estimatedCostMicros: z.number().nullable(),
+          }),
+        ),
+      }),
+      cache: { tags: ENTITY_ROOT_TAGS, profile: "live-status" },
+    }),
+    approveDrift: mutation({
+      description:
+        "Apply only the exact writes in a member-approved previewDrift token. Changed inputs or effects skip that record. Newly matching records require a new preview.",
+      input: z.strictObject({ token: z.string().min(1) }),
       output: z.object({
         applied: z.number().int().nonnegative(),
         stale: z.number().int().nonnegative(),

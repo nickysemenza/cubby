@@ -87,17 +87,19 @@ function GapActions({
   if (!onAction || gap.actions.length === 0) return null;
   return (
     <div className="flex flex-wrap gap-2">
-      {gap.actions.map((action) => (
-        <Button
-          key={`${action.channel}:${action.kind}:${action.subject}:${action.field ?? ""}:${JSON.stringify(action.value ?? null)}`}
-          size="xs"
-          variant="outline"
-          disabled={pending}
-          onClick={() => onAction(action)}
-        >
-          {action.label}
-        </Button>
-      ))}
+      {gap.actions
+        .filter(({ field }) => field !== "approval")
+        .map((action) => (
+          <Button
+            key={`${action.channel}:${action.kind}:${action.subject}:${action.field ?? ""}:${JSON.stringify(action.value ?? null)}`}
+            size="xs"
+            variant="outline"
+            disabled={pending}
+            onClick={() => onAction(action)}
+          >
+            {action.label}
+          </Button>
+        ))}
     </div>
   );
 }
@@ -298,7 +300,7 @@ function Drift({
             disabled={pending}
             onClick={() => onApproveDrift("item")}
           >
-            Approve
+            Review approval
           </Button>
           <Button
             size="xs"
@@ -306,7 +308,7 @@ function Drift({
             disabled={pending}
             onClick={() => onApproveDrift("class")}
           >
-            Approve every change like this
+            Review all changes of this kind
           </Button>
         </div>
       ) : null}

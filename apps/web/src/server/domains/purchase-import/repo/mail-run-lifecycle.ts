@@ -6,7 +6,6 @@ import {
 import { agentFailureCode } from "@cubby/schemas/purchase-agent-services";
 import { mailResearchRunInput, runCause } from "@cubby/schemas/run-fields";
 import { parseShortcodeFor } from "@cubby/shared";
-import { sha256Hex } from "@cubby/shared/sha256";
 import { eq, inArray } from "drizzle-orm";
 
 import type { DrizzleClient, DrizzleTransaction } from "~/server/db";
@@ -26,7 +25,6 @@ import type {
   RunPurposeLifecycle,
   RunTargetRow,
 } from "~/server/domains/run/repo/purpose-lifecycle";
-import { publishRunFinding } from "~/server/domains/run/repo/run-finding";
 import { listRunTargetOutcomes } from "~/server/domains/run/repo/run-target";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
@@ -249,39 +247,10 @@ export const mailRunLifecycle: RunPurposeLifecycle = {
         (await holdCancelledMailRunSources(tx, runId)).map(({ id }) => id),
       );
   },
-  /**
-   * The failure class decides what follows (ADR 0011): a transient failure
-   * retries as a successor Run until its third attempt; a deterministic one,
-   * or a transient one out of attempts, leaves exactly one Run finding and
-   * keeps its claimed Emails `unsettled`.
-   */
-  failed: async (tx, { runId, ledgerPartyId, failureCode, detail }) => {
-    const retried =
-      failureCode === agentFailureCode.enum.agent_transient
-        ? await retryTransientMailImport(tx, runId)
-        : null;
-    if (
-      !retried &&
-      failureCode !== agentFailureCode.enum.agent_aborted &&
-      ledgerPartyId
-    ) {
-      const summary = (detail ?? `Coordinator failed (${failureCode})`).slice(
-        0,
-        1_000,
-      );
-      await publishRunFinding(tx, {
-        runId,
-        ledgerPartyId,
-        entityKind: "run",
-        entityId: runId,
-        kind: "other",
-        summary,
-        proposedFix: null,
-        evidenceFingerprint: await sha256Hex(
-          `coordinator-failure:${runId}:${failureCode}`,
-        ),
-      });
-    }
+  /** Transient failures may retry as a successor. The failed Run carries its own detail. */
+  failed: async (tx, { runId, failureCode }) => {
+    if (failureCode === agentFailureCode.enum.agent_transient)
+      await retryTransientMailImport(tx, runId);
     // Changed sources the retry could not carry return through release.
     await emitEmailRunAssignment(
       tx,

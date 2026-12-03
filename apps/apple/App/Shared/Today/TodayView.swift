@@ -237,7 +237,6 @@ struct TodayView: View {
                     nutritionIsLoading: nutrition?.isLoading ?? false,
                     highlights: highlights,
                     needsYou: needsYou,
-                    onNeedsYouWrite: { write, row in Task { await run(write, on: row) } },
                     onCreate: { creation = $0 }
                 )
             } else {
@@ -322,17 +321,6 @@ struct TodayView: View {
         }
     }
 
-    /// Runs a Needs you row's write. A write that changed records announces them, which reloads
-    /// the report with every other screen; a dismissal changes none, so the report reloads here.
-    private func run(_ write: TodayRowWrite, on row: TodayRow) async {
-        guard let needsYou, let changed = await needsYou.perform(write, on: row) else { return }
-        if changed.isEmpty {
-            await needsYou.refresh()
-        } else {
-            model.recordEntityMutation(keys: changed)
-        }
-    }
-
     private var displayDate: String {
         HouseholdDay.date(from: householdDay)?.formatted(
             Date.FormatStyle(date: .omitted, time: .omitted, timeZone: HouseholdDay.timeZone)
@@ -389,7 +377,6 @@ struct TodayContent: View {
     var highlights: WorkHighlightsModel?
     var needsYou: TodayNeedsYouModel?
     /// Runs a Needs you row's write; nil (previews) draws those controls inert.
-    var onNeedsYouWrite: ((TodayRowWrite, TodayRow) -> Void)?
     /// Opens the toolbar's own editors from an empty section; nil (previews) hides those rows.
     var onCreate: ((TodayCreation) -> Void)?
     @Environment(AppModel.self) private var model
@@ -426,7 +413,7 @@ struct TodayContent: View {
             List {
                 if let needsYou {
                     Section(TodaySection.needsYou.rawValue) {
-                        TodayNeedsYouRows(model: needsYou, onWrite: onNeedsYouWrite)
+                        TodayNeedsYouRows(model: needsYou)
                     }
                 }
                 Section(TodaySection.tasks.rawValue) { taskContent }
@@ -610,7 +597,7 @@ struct TodayContent: View {
             VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xl) {
                 if let needsYou {
                     MacTodayGroup(title: TodaySection.needsYou.rawValue) {
-                        TodayNeedsYouRows(model: needsYou, onWrite: onNeedsYouWrite)
+                        TodayNeedsYouRows(model: needsYou)
                     }
                 }
                 MacTodayGroup(title: TodaySection.tasks.rawValue, detail: taskStats) { taskContent }
@@ -809,8 +796,7 @@ extension View {
             nutrition: .loaded(MealNutritionOut(meals: [], people: [])),
             onRefresh: {},
             needsYou: TodayNeedsYouModel(
-                preview: OutputTodayNeedsYouPage(
-                    rows: [], counts: [:], total: 0, nextCursor: nil, generatedAt: .now)),
+                preview: NeedsYouPage(items: [], count: 0, clusterCount: 0, groups: [])),
             onCreate: { _ in }
         )
         .navigationTitle("Today")
