@@ -30,13 +30,14 @@ import {
   memberStoppedRunPredicate,
   retiredRunPredicate,
   queuedMailDiscoveryPredicate,
+  parkedMailDiscoveryPredicate,
   historicalRoutineRunPredicate,
   settledAiRunPredicate,
 } from "./work-attention";
 const STALL_MS = 15 * 60_000;
 export function runStalledSql(now = new Date()): SQL<boolean> {
   const id = outer(run.id);
-  return sql<boolean>`(NOT ${runPassWorking(id)} AND (
+  return sql<boolean>`(NOT ${parkedMailDiscoveryPredicate({ purpose: outer(run.purpose), status: outer(run.status), failureCode: outer(run.failureCode) })} AND NOT ${runPassWorking(id)} AND (
     ${runPassStalled(id, now, STALL_MS)} OR EXISTS (
       SELECT 1 FROM "Ask" a JOIN "AskScope" s ON s."askId" = a.id
       WHERE s."runId" = ${id} AND s."cancelledAt" IS NULL AND ${askStuckSql(sql`a`)}

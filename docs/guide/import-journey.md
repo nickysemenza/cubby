@@ -39,8 +39,10 @@ no further approval. It classifies new mail from every sender so an unfamiliar
 Vendor can be discovered. **Historical mailbox import** is a separate household
 setting, off by default. It enables the broad crawl and automatic historical
 Vendor, sender and unallocated-charge searches. Turn it off to park that work at
-its checkpoint and free its mailbox slots. Turning it on resumes from saved
-coverage. Set it with MCP `run.set_mail_history` or CLI
+its checkpoint and free its mailbox slots. Turning it on instructs Cubby to
+resume or recreate the crawl from saved coverage, including after an earlier
+member cancellation. Cancelling a crawl while the switch is on stops that Run
+until the next off-to-on transition. Set it with MCP `run.set_mail_history` or CLI
 `cubby call run.setMailHistory`. With it on, an owned mailbox crawl can
 also be started with `run.crawl_mail_history` or `cubby call run.crawlMailHistory`
 and a `mailboxId`. Every search excludes Spam and Trash.

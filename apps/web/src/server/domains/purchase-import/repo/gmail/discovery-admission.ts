@@ -105,29 +105,22 @@ export function retainedMailDiscoveryScope(
     : { kind: "mailbox" };
 }
 
-export function isHistoricalMailDiscovery(
-  row: Pick<
-    typeof run.$inferSelect,
-    "input" | "progress" | "status" | "failureCode"
-  >,
-): boolean {
-  const input = mailboxDiscoveryInput.safeParse(row.input).data;
-  const progress = mailboxDiscoveryProgress.safeParse(row.progress).data;
-  if (!input || input.controlled || !progress) return false;
-  const scope = progress.discoveryScope;
-  return (
-    scope?.kind === "query" ||
-    (scope?.kind === "mailbox" && scope.mode === "broad") ||
-    Boolean(progress.page?.scopedKey)
-  );
-}
-
 export const historicalMailDiscoverySql = () => sql<boolean>`
   (${run.input}->>'controlled' IS NULL AND (
     ${run.progress} #>> '{discoveryScope,kind}' = 'query' OR
     ${run.progress} #>> '{discoveryScope,mode}' = ${"broad"} OR
     ${run.progress} #>> '{page,scopedKey}' IS NOT NULL
   ))`;
+
+export async function historyDisabledForRun(db: Database, id: RunId) {
+  const [row] = await getDb(db)
+    .select({
+      disabled: sql<boolean>`${historicalMailDiscoverySql()} AND NOT ${historicalMailImportEnabledSql()}`,
+    })
+    .from(run)
+    .where(eq(run.id, id));
+  return row?.disabled === true;
+}
 
 type MailDiscoveryOwner = Pick<
   typeof run.$inferSelect,

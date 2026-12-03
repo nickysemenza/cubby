@@ -6,7 +6,6 @@ import {
 } from "@cubby/schemas/identifiers";
 import {
   emailStatus,
-  BROAD_MAIL_DEFERRED_REASON,
   mailboxDiscoveryInput,
   type MailboxScopedPosition,
 } from "@cubby/schemas/mailbox-research";
@@ -34,6 +33,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { householdDaySql } from "~/server/db/helpers/query";
 import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";
 import { email, orderMail, run, vendor } from "~/server/db/retained-tables";
+import { historyDeferredEmailSql } from "~/server/domains/email/repo/email-sql";
 import { vendorSearchTerms } from "~/server/domains/purchase-import/repo/gmail/vendor-identity";
 import { readMailImportSettings } from "~/server/domains/purchase-import/repo/mail-import-settings";
 import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/server/domains/purchase-import/repo/mail-source-identity";
@@ -272,13 +272,10 @@ export async function controlledDeferredMailIds(
     .from(email)
     .where(
       and(
-        notDeleted(email),
         eq(email.provider, "gmail"),
         eq(email.mailboxId, mailboxId),
         eq(email.ledgerPartyId, owner.ledgerPartyId),
-        eq(email.status, "pending"),
-        eq(email.classification, "uncertain"),
-        eq(email.classificationReason, BROAD_MAIL_DEFERRED_REASON),
+        historyDeferredEmailSql(),
         selectedDate(from, to),
         after ? gt(email.messageId, after) : undefined,
         or(

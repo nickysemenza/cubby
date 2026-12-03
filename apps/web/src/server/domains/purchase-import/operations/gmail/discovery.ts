@@ -20,13 +20,13 @@ import {
   MAIL_DISCOVERY_ADMISSION_WAIT,
   HISTORICAL_MAIL_IMPORT_OFF,
   HISTORICAL_MAIL_IMPORT_OFF_LABEL,
-  BROAD_MAIL_DEFERRED_REASON,
 } from "@cubby/schemas/mailbox-research";
 import { RUN_ASK_OUTCOME_WAIT } from "@cubby/schemas/run-fields";
 import {
   and,
   desc,
   eq,
+  gt,
   inArray,
   isNotNull,
   isNull,
@@ -46,6 +46,7 @@ import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { email as emailTable, run as runTable } from "~/server/db/schema";
 import { recordDiscoveryEmailReceipt } from "~/server/domains/email/repo/discovery-email-audit";
+import { historyDeferredEmailSql } from "~/server/domains/email/repo/email-sql";
 import { launchQueuedControlledMailImport } from "~/server/domains/purchase-import/operations/gmail/controlled-import";
 import {
   findControlledMailImport,
@@ -69,7 +70,6 @@ import {
 } from "~/server/domains/purchase-import/repo/gmail/targets";
 import type { GmailProvider } from "~/server/domains/purchase-import/repo/gmail/types";
 import {
-  historicalMailImportEnabledSql,
   mailImportEnabled,
   readMailImportSettings,
 } from "~/server/domains/purchase-import/repo/mail-import-settings";
@@ -234,6 +234,21 @@ function broadStoppedByMember(
   );
 }
 
+function isPendingBroadDiscovery(
+  latest: Awaited<ReturnType<typeof latestBroadDiscovery>>,
+) {
+  return (
+    latest &&
+    !latest.deletedAt &&
+    !latest.retiredAt &&
+    !broadStoppedByMember(latest) &&
+    (latest.status === "paused_auth" ||
+      latest.status === "paused_offline" ||
+      (latest.passOwed &&
+        (latest.status === "running" || latest.status === "paused")))
+  );
+}
+
 async function discoveryPassScopes(
   db: Database,
   identity: { ledgerPartyId: string; mailboxId: string },
@@ -260,16 +275,7 @@ async function discoveryPassScopes(
     const latest = hasBroadOwner
       ? undefined
       : await latestBroadDiscovery(db, identity);
-    const pendingBroad =
-      latest &&
-      !latest.deletedAt &&
-      !latest.retiredAt &&
-      !broadStoppedByMember(latest) &&
-      (latest.status === "paused_auth" ||
-        latest.status === "paused_offline" ||
-        (latest.passOwed &&
-          (latest.status === "running" || latest.status === "paused")));
-    if (hasBroadOwner || pendingBroad)
+    if (hasBroadOwner || isPendingBroadDiscovery(latest))
       return input.planning ||
         (coverage && discoveryMode(coverage) === "new_mail")
         ? [newMail]
@@ -313,7 +319,8 @@ async function canCreateBroadDiscovery(
   if (
     input.scheduledBroad &&
     previousBroad &&
-    (previousBroad.failureCode === HISTORICAL_MAIL_IMPORT_OFF ||
+    (isPendingBroadDiscovery(previousBroad) ||
+      previousBroad.failureCode === HISTORICAL_MAIL_IMPORT_OFF ||
       (previousBroad.endedAt ?? previousBroad.createdAt).getTime() >=
         Date.parse(enabledAt))
   )
@@ -783,6 +790,7 @@ export async function startMailDiscovery(
 export async function reconcileHistoricalMailDiscovery(
   db: Database,
   transaction: PassPageTransaction,
+  after?: RunId,
 ) {
   const { historyEnabledAt } = await transaction(readMailImportSettings);
   const rosterSize = 16;
@@ -790,6 +798,8 @@ export async function reconcileHistoricalMailDiscovery(
     getDb(tx)
       .select({
         id: runTable.id,
+        input: runTable.input,
+        progress: runTable.progress,
         broad: sql<boolean>`${runTable.progress} #>> '{discoveryScope,mode}' = ${"broad"}`,
       })
       .from(runTable)
@@ -799,6 +809,7 @@ export async function reconcileHistoricalMailDiscovery(
           notDeleted(runTable),
           isNull(runTable.retiredAt),
           historicalMailDiscoverySql(),
+          after ? gt(runTable.id, after) : undefined,
           sql`NOT ${runPassWorking(sql`${runTable.id}`)}`,
           historyEnabledAt
             ? eq(runTable.failureCode, HISTORICAL_MAIL_IMPORT_OFF)
@@ -806,7 +817,14 @@ export async function reconcileHistoricalMailDiscovery(
                 eq(runTable.status, "running"),
                 and(
                   eq(runTable.status, "paused"),
-                  eq(runTable.failureCode, MAIL_DISCOVERY_ADMISSION_WAIT),
+                  inArray(runTable.failureCode, [
+                    MAIL_DISCOVERY_ADMISSION_WAIT,
+                    RUN_ASK_OUTCOME_WAIT,
+                  ]),
+                ),
+                and(
+                  eq(runTable.status, "paused_auth"),
+                  eq(runTable.failureCode, "execution_limit"),
                 ),
               ),
         ),
@@ -814,7 +832,12 @@ export async function reconcileHistoricalMailDiscovery(
       .orderBy(runTable.id)
       .limit(rosterSize),
   );
-  for (const owner of owners)
+  for (const owner of owners) {
+    if (
+      !mailboxDiscoveryInput.safeParse(owner.input).success ||
+      !mailboxDiscoveryProgress.safeParse(owner.progress).success
+    )
+      continue;
     await transaction(async (tx) => {
       if (historyEnabledAt)
         await launchWorkflowRun(tx, {
@@ -825,14 +848,10 @@ export async function reconcileHistoricalMailDiscovery(
         });
       else await parkHistoricalMailDiscovery(tx, owner.id);
     });
-  if (!historyEnabledAt) return owners.length === rosterSize;
-  await transaction(async (tx) => {
-    await getDb(tx).execute(sql`UPDATE "Pass" SET "availableAt"=now(),
-      "wakeVersion"="wakeVersion"+1, cursor=cursor-'historyHeld'
-      WHERE name='run.execute' AND cursor->>'historyHeld'='true'
-        AND "claimToken" IS NULL AND "doneAt" IS NULL AND "cancelledAt" IS NULL
-        AND ${historicalMailImportEnabledSql()}`);
-  });
+  }
+  const next =
+    owners.length === rosterSize ? (owners.at(-1)?.id ?? null) : null;
+  if (!historyEnabledAt || next) return next;
   const mailboxes = await transaction(listMemberMailboxes);
   for (const mailbox of mailboxes) {
     if (!mailbox.userId) continue;
@@ -843,7 +862,7 @@ export async function reconcileHistoricalMailDiscovery(
       scheduledBroad: true,
     });
   }
-  return owners.length === rosterSize;
+  return null;
 }
 
 /** The page's one read of its Run; the list or save step reuses it. */
@@ -1104,12 +1123,9 @@ export async function saveMailDiscoveryBatch(
             eq(emailTable.ledgerPartyId, claimed.ledgerPartyId),
             eq(emailTable.mailboxId, claimed.input.mailboxId),
             eq(emailTable.provider, "gmail"),
-            eq(emailTable.status, "pending"),
-            eq(emailTable.classification, "uncertain"),
-            eq(emailTable.classificationReason, BROAD_MAIL_DEFERRED_REASON),
+            historyDeferredEmailSql(),
             inArray(emailTable.threadId, threads),
             sql`NOT (${emailTable.messageId} = ANY(${textArrayParam(scheduled)}))`,
-            notDeleted(emailTable),
           ),
         )
         .orderBy(emailTable.messageId)

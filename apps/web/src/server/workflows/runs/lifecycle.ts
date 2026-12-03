@@ -9,6 +9,7 @@ import {
 } from "@cubby/schemas/mailbox-research";
 import {
   RUN_ASK_OUTCOME_WAIT,
+  runStatus,
   type ExecutedRunPurpose,
   type RunPurpose,
 } from "@cubby/schemas/run-fields";
@@ -29,7 +30,7 @@ import { related, outer } from "~/server/db/helpers/related";
 import { repositoryAfterCommit } from "~/server/db/repository-access.boundary";
 import { run as runTable } from "~/server/db/retained-tables";
 import {
-  isHistoricalMailDiscovery,
+  historyDisabledForRun,
   lockMailDiscoveryRunAdmission,
   mailDiscoveryAdmission,
   mailDiscoveryShouldYield,
@@ -40,7 +41,6 @@ import {
   releaseMailDiscoveryAdmission,
   queueMailAdmissionRelease,
 } from "~/server/domains/purchase-import/repo/gmail/mail-admission-release";
-import { readMailImportSettings } from "~/server/domains/purchase-import/repo/mail-import-settings";
 import {
   readRunPass,
   RUN_EXECUTE_PASS,
@@ -240,16 +240,6 @@ function launchWaitsOnMail(
   );
 }
 
-async function historyDisabledForRun(
-  db: Database,
-  owner: typeof runTable.$inferSelect,
-) {
-  return (
-    isHistoricalMailDiscovery(owner) &&
-    !(await readMailImportSettings(db)).historyEnabledAt
-  );
-}
-
 async function canLaunchMailDiscovery(
   tx: Database,
   owner: typeof runTable.$inferSelect,
@@ -258,7 +248,10 @@ async function canLaunchMailDiscovery(
 ) {
   if (launchWaitsOnMail(owner, input)) return false;
 
-  if (await historyDisabledForRun(tx, owner)) {
+  if (
+    owner.purpose === "mail_discovery" &&
+    (await historyDisabledForRun(tx, owner.id))
+  ) {
     if (!input.automatic)
       throw createAppError(
         "RUN_CONTROL_REFUSED",
@@ -280,6 +273,37 @@ async function canLaunchMailDiscovery(
 }
 
 type LaunchedWorkflowRun = { attempt: number; instanceId: string };
+
+function mailDiscoveryLaunchState(
+  admitted: boolean,
+  historyPause: ReturnType<
+    typeof mailboxDiscoveryProgress.parse
+  >["historyPause"],
+) {
+  if (historyPause?.kind === "funding")
+    return {
+      status: runStatus.enum.paused_auth,
+      failureCode: "execution_limit",
+      dispatchError: historyPause.dispatchError,
+    };
+  if (historyPause)
+    return {
+      status: runStatus.enum.paused,
+      failureCode: RUN_ASK_OUTCOME_WAIT,
+      dispatchError: historyPause.dispatchError,
+    };
+  if (admitted)
+    return {
+      status: runStatus.enum.running,
+      failureCode: null,
+      dispatchError: null,
+    };
+  return {
+    status: runStatus.enum.paused,
+    failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
+    dispatchError: "Mail discovery is queued for shared search capacity",
+  };
+}
 
 export async function launchWorkflowRun(
   db: Database,
@@ -320,6 +344,9 @@ export async function launchWorkflowRun(
           mailbox.mailboxId)
     )
       throw new Error("Mail discovery admission identity changed");
+    const historyPause = historyParked
+      ? mailboxDiscoveryProgress.parse(owner.progress).historyPause
+      : undefined;
     const scope = mailbox ? retainedMailDiscoveryScope(owner) : undefined;
     const admissionClass = mailboxDiscoveryProgress.safeParse(owner.progress)
       .data?.admissionClass;
@@ -330,16 +357,17 @@ export async function launchWorkflowRun(
         ? admissionClass === "recovery"
         : !input.automatic;
     const admitted =
-      !mailbox ||
-      !scope ||
-      owner.status === "running" ||
-      (await mailDiscoveryAdmission(tx, {
-        ...mailbox,
-        scope,
-        runId: owner.id,
-        recovery,
-        memberRequested: input.memberRequested,
-      })) === "available";
+      !historyPause &&
+      (!mailbox ||
+        !scope ||
+        owner.status === "running" ||
+        (await mailDiscoveryAdmission(tx, {
+          ...mailbox,
+          scope,
+          runId: owner.id,
+          recovery,
+          memberRequested: input.memberRequested,
+        })) === "available");
     const admissionProgress = scope
       ? {
           discoveryScope: scope,
@@ -382,13 +410,9 @@ export async function launchWorkflowRun(
     await getDb(tx)
       .update(runTable)
       .set({
-        status: admitted ? "running" : "paused",
+        ...mailDiscoveryLaunchState(admitted, historyPause),
         endedAt: null,
-        failureCode: admitted ? null : MAIL_DISCOVERY_ADMISSION_WAIT,
-        dispatchError: admitted
-          ? null
-          : "Mail discovery is queued for shared search capacity",
-        progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'fundingReleasedAt' - 'admissionRequestedAt' ${admitted || input.memberRequested || !input.automatic ? sql`- 'admissionRecovery' - 'slotYield'` : sql``} ${input.memberRequested || !input.automatic ? sql`- 'databaseRetry'` : sql``}) || ${JSON.stringify(admissionProgress)}::jsonb || jsonb_build_object('attempt', ${generation}::int)`,
+        progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'historyPause' - 'fundingReleasedAt' - 'admissionRequestedAt' ${admitted || input.memberRequested || !input.automatic ? sql`- 'admissionRecovery' - 'slotYield'` : sql``} ${input.memberRequested || !input.automatic ? sql`- 'databaseRetry'` : sql``}) || ${JSON.stringify(admissionProgress)}::jsonb || jsonb_build_object('attempt', ${generation}::int)`,
       })
       .where(eq(runTable.id, input.runId));
     if (!input.automatic) await reviveRunAsks(tx, input.runId);
@@ -579,7 +603,7 @@ export async function parkHistoricalMailDiscovery(
   db: Database,
   runId: RunId,
   params?: WorkflowRunParams,
-): Promise<boolean> {
+): Promise<boolean | "enabled"> {
   return withTransactionDatabase(db, async (tx) => {
     const mailbox = await lockMailDiscoveryRunAdmission(tx, runId);
     if (!mailbox) return false;
@@ -588,20 +612,21 @@ export async function parkHistoricalMailDiscovery(
       .from(runTable)
       .where(eq(runTable.id, runId))
       .for("update");
-    if (
-      !row ||
-      row.deletedAt ||
-      row.retiredAt ||
-      !isHistoricalMailDiscovery(row) ||
-      (await readMailImportSettings(tx)).historyEnabledAt
-    )
-      return false;
+    if (!row || row.deletedAt || row.retiredAt) return false;
+    if (!(await historyDisabledForRun(tx, runId))) return "enabled";
     if (
       row.status === "paused" &&
       row.failureCode === HISTORICAL_MAIL_IMPORT_OFF
     )
       return true;
+    const historyPause =
+      row.status === "paused_auth" && row.failureCode === "execution_limit"
+        ? { kind: "funding", dispatchError: row.dispatchError }
+        : row.status === "paused" && row.failureCode === RUN_ASK_OUTCOME_WAIT
+          ? { kind: "ask_outcome", dispatchError: row.dispatchError }
+          : null;
     if (
+      !historyPause &&
       row.status !== "running" &&
       !(
         row.status === "paused" &&
@@ -636,7 +661,8 @@ export async function parkHistoricalMailDiscovery(
         status: "paused",
         failureCode: HISTORICAL_MAIL_IMPORT_OFF,
         dispatchError: HISTORICAL_MAIL_IMPORT_OFF_LABEL,
-        progress: sql`${runTable.progress} - 'slotYield'`,
+        progress: sql`(${runTable.progress} - 'slotYield')
+          || ${JSON.stringify(historyPause ? { historyPause } : {})}::jsonb`,
       })
       .where(eq(runTable.id, runId));
     if (!params) await (await import("./run-pass")).cancelRunPass(tx, runId);
@@ -848,7 +874,7 @@ export async function resumeClaimedWorkflowRun(
         !mailOwner.retiredAt &&
         mailOwner.status === pausedStatus &&
         mailOwner.failureCode === failureCode;
-      if (mailOwner && (await historyDisabledForRun(tx, mailOwner)))
+      if (mailOwner && (await historyDisabledForRun(tx, mailOwner.id)))
         return null;
       const retry = discoveryProgress?.databaseRetry;
       const promotedDuringRetry = promotedDuringDiscoveryRetry(

@@ -189,31 +189,27 @@ async function advance(
     return { cursor, done: true };
   const params = { runId, attempt: cursor.generation, purpose: before.purpose };
   if (cursor.purpose === "mail_discovery") {
-    const { isHistoricalMailDiscovery } =
+    const { historyDisabledForRun } =
       await import("~/server/domains/purchase-import/repo/gmail/discovery-admission");
-    if (isHistoricalMailDiscovery(before)) {
-      const { readMailImportSettings } =
-        await import("~/server/domains/purchase-import/repo/mail-import-settings");
-      if (!(await readMailImportSettings(db)).historyEnabledAt) {
-        const parked = await parkHistoricalMailDiscovery(db, runId, params);
-        return {
-          cursor: parked ? cursor : { ...cursor, historyHeld: true },
-          done: parked,
-          ...(!parked && { availableAt: null }),
-          publish: async (tx) => {
-            // A settings wake may have raced this claim's final publication.
-            if (!(await readMailImportSettings(tx)).historyEnabledAt) return;
-            const { mailboxDiscoveryPass } =
-              await import("../purchase-discovery-pass");
-            await startPass(tx, mailboxDiscoveryPass, {
-              memberRequested: true,
-            });
-          },
-        };
-      }
+    if (
+      (await historyDisabledForRun(db, runId)) &&
+      (await parkHistoricalMailDiscovery(db, runId, params)) !== "enabled"
+    ) {
+      return {
+        cursor,
+        done: true,
+        publish: async (tx) => {
+          // A settings wake may have raced this claim's final publication.
+          const { readMailImportSettings } =
+            await import("~/server/domains/purchase-import/repo/mail-import-settings");
+          if (!(await readMailImportSettings(tx)).historyEnabledAt) return;
+          const { mailboxDiscoveryPass } =
+            await import("../purchase-discovery-pass");
+          await startPass(tx, mailboxDiscoveryPass, { memberRequested: true });
+        },
+      };
     }
   }
-  delete cursor.historyHeld;
   // A mail discovery Run denied admission waits on its mailbox, a plain
   // deadline: the Run's own reason names the queue, never provider capacity.
   const admissionWait = (at: Date | "vacancy" | null): PassResult | null =>

@@ -268,6 +268,13 @@ export const mailboxDiscoveryProgress = z.object({
   /** Stable across page removal; the frozen query roster remains in Run input. */
   discoveryScope: mailboxDiscoveryScope.optional(),
   admissionClass: z.enum(["automatic", "recovery"]).optional(),
+  /** An existing Ask or funding pause survives suspending acquisition. */
+  historyPause: z
+    .object({
+      kind: z.enum(["funding", "ask_outcome"]),
+      dispatchError: z.string().nullable(),
+    })
+    .optional(),
   /** FIFO demand exists only with the admission-wait failure code and live Run Pass. */
   admissionRequestedAt: z.iso.datetime().optional(),
   /** A frozen discovery checkpoint yields its slot while its database connection recovers. */

@@ -25,11 +25,11 @@ const pendingClassificationCandidate = () => sql`
   AND ${email.status} NOT IN (${"deleted"}, ${"excluded"}, ${"researching"})
   AND ${emailPendingRelevanceSql()}
   AND ${email.classificationStage} IS DISTINCT FROM ${"resolution"}
-  AND ${email.classificationVersion} IS DISTINCT FROM ${HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION}
-  AND NOT ${historyHeldEmailSql()}`;
+  AND ${email.classificationVersion} IS DISTINCT FROM ${HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION}`;
 
 export const classificationPending = () => sql`
   ${pendingClassificationCandidate()}
+  AND NOT ${historyHeldEmailSql()}
   AND (${emailMemberClassificationSql()}) IS NULL`;
 
 export const heldByActiveImport = () => sql`EXISTS (

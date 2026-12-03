@@ -540,7 +540,7 @@ export const emailScaffold = listScaffold("email", emailTable, {
     return (
       and(
         "pendingRelevance" in filters && filters.pendingRelevance === true
-          ? emailPendingRelevanceSql()
+          ? sql`(${emailPendingRelevanceSql()} AND NOT ${historyHeldEmailSql()})`
           : undefined,
         after ? sql`${emailTable.shortcode} > ${after}` : undefined,
       ) ?? sql`true`

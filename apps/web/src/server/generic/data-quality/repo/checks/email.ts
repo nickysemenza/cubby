@@ -6,7 +6,10 @@ import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { email, orderMail } from "~/server/db/schema";
-import { emailLinkedSql } from "~/server/domains/email/repo/email-sql";
+import {
+  emailLinkedSql,
+  historyHeldEmailSql,
+} from "~/server/domains/email/repo/email-sql";
 import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";
 import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
@@ -29,11 +32,13 @@ export const emailChecks = defineStoredEntityChecks({
   load: loadEmailQualityRecords,
   checks: {
     email_relevance_undecided: when(
-      (r) => !r.linked && !r.completedImport,
+      (r) => !r.historyHeld && !r.linked && !r.completedImport,
       observed((r) => r.classification !== "uncertain"),
     ),
     email_original_missing: when(
-      (r) => r.classification === "related" || r.classification === "uncertain",
+      (r) =>
+        !r.historyHeld &&
+        (r.classification === "related" || r.classification === "uncertain"),
       observed(
         (r) =>
           r.orderMailId !== null &&
@@ -91,6 +96,7 @@ async function loadEmailQualityRecords(
       id: email.id,
       shortcode: email.shortcode,
       classification: email.classification,
+      historyHeld: historyHeldEmailSql(),
       orderMailId: email.orderMailId,
       contentClearedAt: email.contentClearedAt,
       hasRetainedText: orderMail.hasRetainedText,

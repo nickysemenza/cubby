@@ -27,6 +27,7 @@ import {
   hasAcceptedEmailAssociation,
   isEmailLinked,
 } from "~/server/domains/email/repo/email";
+import { isHistoryDeferredEmail } from "~/server/domains/email/repo/email-sql";
 import { discardMailAttachmentUpload } from "~/server/domains/mail/repo/mail-attachment-uploads";
 import {
   readRetainedMail,
@@ -42,6 +43,7 @@ import {
   type GmailMessage,
   type GmailNormalizedMessage,
 } from "~/server/domains/purchase-import/repo/gmail/types";
+import { readMailImportSettings } from "~/server/domains/purchase-import/repo/mail-import-settings";
 import { readEmailMailKeys } from "~/server/domains/purchase-import/repo/mail-rule-evidence";
 import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/server/domains/purchase-import/repo/mail-source-identity";
 import { hasLiveMemberSessionAssignment } from "~/server/domains/run/repo/member-session";
@@ -289,15 +291,13 @@ function classificationCallFor(
   return stage === "decision" ? triage : stage === "model" ? relevance : null;
 }
 
-import { readMailImportSettings } from "~/server/domains/purchase-import/repo/mail-import-settings";
-
 type PriorMessage = Awaited<ReturnType<typeof readEmail>>;
 export async function isHistoryClassificationAvailable(
   db: Database,
   current: NonNullable<PriorMessage>,
 ) {
   return (
-    (current.classificationReason !== BROAD_MAIL_DEFERRED_REASON ||
+    (!isHistoryDeferredEmail(current) ||
       Boolean((await readMailImportSettings(db)).historyEnabledAt)) &&
     !current.deletedAt &&
     current.status !== "deleted" &&
@@ -984,8 +984,7 @@ async function acquireEligible(
       preparingAiInputs(),
       () =>
         classifyMessage(
-          (unchanged &&
-            prior?.classificationReason !== BROAD_MAIL_DEFERRED_REASON) ||
+          (unchanged && !isHistoryDeferredEmail(prior)) ||
             (input.refreshStage === "mailbox-relevance" &&
               prior?.checksum === checksum)
             ? prior
