@@ -25,7 +25,7 @@ import {
   passCanRunNow,
   scopeCanRunNow,
 } from "~/server/domains/work/repo/background-work-admission";
-import { kernelWorkRows } from "~/server/domains/work/repo/kernel-work-rows";
+import { kernelWorkRows } from "~/server/domains/work/repo/kernel-diagnostics";
 import {
   askAutomaticRetryRecorded,
   classificationRunFinished,
