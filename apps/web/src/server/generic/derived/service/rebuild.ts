@@ -73,7 +73,9 @@ export async function rebuildSnapshotPage(
   await recordSnapshotCursor(db, claim, attempted);
   // Keep the sweep moving while serving edited records with published gaps.
   const research =
-    !missingWorkInputs && cursor.pages % 20 === 0
+    normal.rebuildPhase === "quality" &&
+    cursor.pages > 0 &&
+    cursor.pages % 20 === 0
       ? await enumerateEditedResearch(db, declarations, 25)
       : null;
   const declaration = research?.declaration ?? (missingWorkInputs || normal);
