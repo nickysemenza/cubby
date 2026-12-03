@@ -191,7 +191,6 @@ export const orderEvidence = defineEvidence({
     }),
   keys: (row) => [
     rowKey("SourceOrderObservation", row.id),
-    `order:${row.orderKey}`,
     orderEventKey(row),
     ...(row.sourceClaimId && row.purchaseId
       ? [orderClaimPurchaseKey(row.sourceClaimId, row.purchaseId)]

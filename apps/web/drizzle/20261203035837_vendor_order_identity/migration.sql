@@ -1,7 +1,7 @@
-LOCK TABLE "Entity", "SourceOrderObservation", "Vendor" IN SHARE MODE;
+LOCK TABLE "Entity", "ManualEntry", "SourceOrderObservation", "Vendor" IN SHARE MODE;
 --> statement-breakpoint
 LOCK TABLE "AskScope", "Decision", "Drift", "EvidenceBinding", "FactKey", "KeyRev",
-  "ManualEntry", "RecordKey", "Run", "RunStep", "ScopeDep", "ScopeDirty", "ScopeState"
+  "RecordKey", "Run", "RunStep", "ScopeDep", "ScopeDirty", "ScopeState"
   IN SHARE ROW EXCLUSIVE MODE;
 --> statement-breakpoint
 CREATE TEMP TABLE order_scope_rekey ON COMMIT DROP AS
@@ -108,6 +108,8 @@ classed AS MATERIALIZED (
   SELECT keys.scope_key, orders.vendor_key, orders.printed_key, orders.occurrence_key,
     CASE
       WHEN keys.scope_key ~ '^(work:purchase:)?[0-9a-f-]{36}$' THEN 'manual_or_no_key'
+      -- Expense work scopes address the line itself, even when it has a Purchase.
+      WHEN expense.id IS NOT NULL THEN 'manual_or_no_key'
       WHEN orders.matches IS NULL OR orders.missing_vendor OR orders.canonical_count > 1
         THEN 'unmappable'
       WHEN orders.canonical_count = 1 THEN 'keyed'
@@ -117,6 +119,10 @@ classed AS MATERIALIZED (
     END AS mapping_class
   FROM event_keys keys
   LEFT JOIN source_orders orders USING (scope_key)
+  LEFT JOIN "Entity" expense ON expense.kind = 'expense' AND expense.id = CASE
+    WHEN keys.scope_key ~ '^work:expense:[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+      THEN substr(keys.scope_key, length('work:expense:') + 1)::uuid
+  END
   WHERE keys.scope_key IS NOT NULL AND keys.scope_key NOT LIKE 'payment:%'
 )
 SELECT scope_key, mapping_class, vendor_key, printed_key,
@@ -155,9 +161,11 @@ LANGUAGE plpgsql AS $order_move$
 BEGIN
 CREATE TEMP TABLE order_scope_move ON COMMIT DROP AS
 SELECT * FROM jsonb_to_recordset(moves)
-  AS mapping(old_key text, tuple_key text, mapping_class text, new_key text);
+  AS mapping(old_key text, tuple_key text, mapping_class text, new_key text)
+WHERE old_key <> new_key;
 CREATE UNIQUE INDEX ON order_scope_move (old_key);
 CREATE UNIQUE INDEX ON order_scope_move (new_key);
+ANALYZE order_scope_move;
 CREATE TEMP TABLE order_key_move ON COMMIT DROP AS
 SELECT prefix || old_key AS old_key, prefix || new_key AS new_key
 FROM order_scope_move
@@ -173,23 +181,29 @@ SELECT '["purchaseEvent",' || to_json(old_key)::text || ']',
        '["purchaseEvent",' || to_json(new_key)::text || ']'
 FROM order_scope_move WHERE old_key <> new_key;
 CREATE UNIQUE INDEX ON order_key_move (old_key);
+ANALYZE order_key_move;
 CREATE TEMP TABLE order_state_move ON COMMIT DROP AS
 SELECT s."scopeKind", s."scopeKey" FROM "ScopeState" s
+JOIN order_scope_move m ON m.old_key = s."scopeKey" AND m.old_key <> m.new_key
 WHERE s."scopeKind" = 'purchaseEvent'
-  AND EXISTS (SELECT 1 FROM order_scope_move m WHERE m.old_key <> m.new_key
-    AND m.old_key IN (s."scopeKey", s."mergedIntoKey"))
 UNION
-SELECT d."scopeKind", d."scopeKey" FROM "ScopeDep" d JOIN order_key_move m ON m.old_key = d.key;
+SELECT s."scopeKind", s."scopeKey" FROM "ScopeState" s
+JOIN order_scope_move m ON m.old_key = s."mergedIntoKey" AND m.old_key <> m.new_key
+WHERE s."scopeKind" = 'purchaseEvent'
+UNION
+SELECT d."scopeKind", d."scopeKey" FROM "ScopeDep" d
+WHERE d.key = ANY ((SELECT array_agg(old_key ORDER BY old_key) FROM order_key_move)::text[]);
 CREATE UNIQUE INDEX ON order_state_move ("scopeKind", "scopeKey");
+ANALYZE order_state_move;
 IF deploy THEN
 INSERT INTO archive."VendorOrderRekey" ("tableName", preimage)
 SELECT 'scope-map', to_jsonb(row) FROM order_scope_move row WHERE old_key <> new_key
 UNION ALL SELECT 'ScopeState', to_jsonb(s) FROM "ScopeState" s
   JOIN order_state_move m USING ("scopeKind", "scopeKey")
 UNION ALL SELECT 'ScopeDep', to_jsonb(d) FROM "ScopeDep" d
-  WHERE EXISTS (SELECT 1 FROM order_key_move m WHERE m.old_key = d.key)
-    OR EXISTS (SELECT 1 FROM order_scope_move m WHERE m.old_key <> m.new_key
-      AND d."scopeKind" = 'purchaseEvent' AND m.old_key = d."scopeKey")
+  WHERE d.key = ANY ((SELECT array_agg(old_key ORDER BY old_key) FROM order_key_move)::text[])
+    OR (d."scopeKind" = 'purchaseEvent' AND
+      d."scopeKey" = ANY ((SELECT array_agg(old_key ORDER BY old_key) FROM order_scope_move)::text[]))
 UNION ALL SELECT 'ScopeDirty', to_jsonb(d) FROM "ScopeDirty" d
   JOIN order_scope_move m ON m.old_key = d."scopeKey" AND m.old_key <> m.new_key
   WHERE d."scopeKind" = 'purchaseEvent'
@@ -197,13 +211,16 @@ UNION ALL SELECT 'RecordKey', to_jsonb(k) FROM "RecordKey" k
   JOIN order_scope_move m ON m.old_key = k."scopeKey" AND m.old_key <> m.new_key
   WHERE k."scopeKind" = 'purchaseEvent'
 UNION ALL SELECT 'EvidenceBinding', to_jsonb(b) FROM "EvidenceBinding" b
-  WHERE EXISTS (SELECT 1 FROM order_key_move m WHERE m.old_key = b."eventKey")
-    OR EXISTS (SELECT 1 FROM order_scope_move m WHERE m.old_key <> m.new_key
-      AND b."scopeKind" = 'purchaseEvent' AND m.old_key = b."scopeKey")
+  LEFT JOIN order_key_move event ON event.old_key = b."eventKey"
+  LEFT JOIN order_scope_move owner ON owner.old_key = b."scopeKey" AND owner.old_key <> owner.new_key
+    AND b."scopeKind" = 'purchaseEvent'
+  WHERE event.old_key IS NOT NULL OR owner.old_key IS NOT NULL
 UNION ALL SELECT 'FactKey', to_jsonb(k) FROM "FactKey" k JOIN order_key_move m ON m.old_key = k.key
 UNION ALL SELECT 'KeyRev', to_jsonb(r) FROM "KeyRev" r JOIN order_key_move m ON m.old_key = r.key
 UNION ALL SELECT 'Decision', to_jsonb(d) FROM "Decision" d
-  WHERE EXISTS (SELECT 1 FROM order_key_move m WHERE m.old_key IN (d.subject, d.other))
+  LEFT JOIN order_key_move subject ON subject.old_key = d.subject
+  LEFT JOIN order_key_move other ON other.old_key = d.other
+  WHERE subject.old_key IS NOT NULL OR other.old_key IS NOT NULL
 UNION ALL SELECT 'AskScope', to_jsonb(a) FROM "AskScope" a
   JOIN order_scope_move m ON m.old_key = a."scopeKey" AND m.old_key <> m.new_key
   WHERE a."scopeKind" = 'purchaseEvent'
@@ -240,7 +257,12 @@ UPDATE "Decision" d SET subject = least(pg_temp.order_rekey_text(d.subject),
     ELSE pg_temp.order_rekey_text(d.slot) END,
   field = pg_temp.order_rekey_text(d.field),
   value = pg_temp.order_rekey_json(d.value)
-WHERE EXISTS (SELECT 1 FROM order_key_move m WHERE m.old_key IN (d.subject, d.other));
+FROM (
+  SELECT d.id FROM "Decision" d JOIN order_key_move m ON m.old_key = d.subject
+  UNION
+  SELECT d.id FROM "Decision" d JOIN order_key_move m ON m.old_key = d.other
+) affected
+WHERE d.id = affected.id;
 UPDATE "EvidenceBinding" b SET "eventKey" = m.new_key FROM order_key_move m WHERE b."eventKey" = m.old_key;
 UPDATE "EvidenceBinding" b SET "scopeKey" = m.new_key FROM order_scope_move m
 WHERE b."scopeKind" = 'purchaseEvent' AND b."scopeKey" = m.old_key AND m.old_key <> m.new_key;
@@ -363,6 +385,29 @@ FROM (
     'payment', 'payment:source:' || new_key
   FROM order_scope_plan WHERE mapping_class = 'source_occurrence'
 ) plan;
+--> statement-breakpoint
+-- The old unscoped order locator has no live reader. Keep the immutable
+-- observation and its source locator, and move the unused FactKey to history.
+CREATE TEMP TABLE retired_order_locators ON COMMIT DROP AS
+SELECT f.key, f."factKind", f."factId"
+FROM "SourceOrderObservation" o JOIN "FactKey" f
+  ON f."factKind" = 'orderObservation' AND f."factId" = o.id::text
+  AND f.key = 'order:' || o."orderKey"
+WHERE f.key !~ '^order:([0-9a-f-]{36}:|vendor:|source:|occurrence:)';
+DO $$ BEGIN
+  IF EXISTS (
+    SELECT 1 FROM "ScopeDep" d JOIN retired_order_locators r ON d.key = r.key
+  ) THEN
+    RAISE EXCEPTION 'Order identity: a retired locator still has a dependency';
+  END IF;
+END $$;
+WITH retired AS (
+  DELETE FROM "FactKey" f USING retired_order_locators r
+  WHERE (f.key, f."factKind", f."factId") = (r.key, r."factKind", r."factId")
+  RETURNING f.*
+)
+INSERT INTO archive."VendorOrderRekey" ("tableName", preimage)
+SELECT 'FactKey', to_jsonb(retired) FROM retired;
 --> statement-breakpoint
 DROP INDEX "Purchase_vendorId_orderId_key";--> statement-breakpoint
 DROP INDEX "Purchase_normalized_order_hash_idx";--> statement-breakpoint

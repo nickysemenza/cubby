@@ -1614,7 +1614,9 @@ export async function commitPurchaseImport(
         const acceptedReplayObservations = new Set<string>();
         const createdProductIds = new Set<ProductId>();
         const evidence: Array<
-          Parameters<typeof appendOrderEvidence>[1][number]
+          Parameters<typeof appendOrderEvidence>[1][number] & {
+            orderVendorId: string;
+          }
         > = [];
         /** Each mail order's proven purchaser, by prepared order id. */
         const purchaserParties = new Map<string, LedgerPartyId>();
@@ -1815,6 +1817,7 @@ export async function commitPurchaseImport(
                   }
                 : {}),
               orderKey,
+              orderVendorId: liveVendor.id,
               emailId: mail?.emailId,
               input: importWriterInput.parse({
                 runId: scope.runId,
@@ -2029,7 +2032,12 @@ export async function commitPurchaseImport(
           }
         }
         await resolvePreparedProducts();
-        const observations = await appendOrderEvidence(database, evidence);
+        const observations = (
+          await appendOrderEvidence(database, evidence)
+        ).map((capture, index) => ({
+          ...capture,
+          orderVendorId: evidence[index]?.orderVendorId,
+        }));
         const preparation = {
           acceptedOrders: stored.map(({ order, lines }, index) => {
             const observation = observations[index];

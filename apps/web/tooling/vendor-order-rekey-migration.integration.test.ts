@@ -62,6 +62,7 @@ it("preserves accepted order ownership when changing keys", async () => {
       "order:20000000-0000-4000-8000-000000000003:20000000-0000-4000-8000-000000000001/order/00102-Z";
     const canonical =
       "order:vendor:20000000-0000-4000-8000-000000000001:00102-Z";
+    const locator = "order:20000000-0000-4000-8000-000000000001/receipt/8";
     const token = "scope-decision:purchaseEvent:";
     const purchaseId = "20000000-0000-4000-8000-000000000011";
     const expenseId = "20000000-0000-4000-8000-000000000012";
@@ -87,6 +88,8 @@ it("preserves accepted order ownership when changing keys", async () => {
       VALUES ('${purchaseId}','PUR-SYN1','20000000-0000-4000-8000-000000000001','00102-Z','2026-06-15',4500,'2026-06-15','2026-06-15');
       INSERT INTO "Expense" (id,shortcode,"purchaseId",name,date,"costMinor","costType","createdAt","updatedAt")
       VALUES ('${expenseId}','EXP-SYN1','${purchaseId}','Synthetic line','2026-06-15',4500,'materials','2026-06-15','2026-06-15');
+      INSERT INTO "ScopeState" ("scopeKind","scopeKey",version,rules,stage)
+      VALUES ('purchaseEvent','work:expense:${expenseId}',1,'synthetic','waiting');
       INSERT INTO "FinancialTransactionAllocation" (id,"transactionId","purchaseId","amountMinor","createdAt","updatedAt")
       VALUES ('20000000-0000-4000-8000-000000000016','${chargeId}','${purchaseId}',4500,'2026-06-15','2026-06-15');
       INSERT INTO "ExpenseAttribution" (id,"expenseId",role,"ledgerPartyId",weight,"createdAt","updatedAt")
@@ -110,7 +113,8 @@ it("preserves accepted order ownership when changing keys", async () => {
       INSERT INTO "EvidenceBinding" ("factKind","factId",basis,"eventKey","scopeKind","scopeKey")
       VALUES ('orderObservation','20000000-0000-4000-8000-000000000008','baseline','${legacy}','purchaseEvent','${legacy}');
       INSERT INTO "FactKey" (key,"factKind","factId")
-      VALUES ('${legacy}','orderObservation','20000000-0000-4000-8000-000000000008');
+      VALUES ('${legacy}','orderObservation','20000000-0000-4000-8000-000000000008'),
+        ('${locator}','orderObservation','20000000-0000-4000-8000-000000000008');
       INSERT INTO "Decision" (id,channel,subject,slot,field,kind,value,"actorKind","actorId",at)
       VALUES ('20000000-0000-4000-8000-000000000013','assignment','purchaseEvent:${legacy}',
         'line-record:one','line-record:one','set','"${expenseId}"','member','synthetic','2026-06-15');
@@ -177,6 +181,29 @@ it("preserves accepted order ownership when changing keys", async () => {
     );
     await migrateDatabase(drizzle({ client }), migration);
     expect(await readMoney()).toEqual(before);
+    expect(
+      (
+        await client.query('SELECT key FROM "FactKey" WHERE key = $1', [
+          locator,
+        ])
+      ).rowCount,
+    ).toBe(0);
+    expect(
+      (
+        await client.query(
+          'SELECT 1 FROM archive."VendorOrderRekey" WHERE "tableName" = $1 AND preimage->>\'key\' = $2',
+          ["FactKey", locator],
+        )
+      ).rowCount,
+    ).toBe(1);
+    expect(
+      (
+        await client.query(
+          'SELECT stage FROM "ScopeState" WHERE "scopeKind" = $1 AND "scopeKey" = $2',
+          ["purchaseEvent", `work:expense:${expenseId}`],
+        )
+      ).rows,
+    ).toEqual([{ stage: "waiting" }]);
     expect(await shares()).toEqual(collidingPurchases);
     expect(
       (
