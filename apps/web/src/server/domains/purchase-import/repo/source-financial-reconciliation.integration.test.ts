@@ -53,7 +53,6 @@ import {
 import { acceptedOrders } from "./accepted-order-read";
 import { reviewImportEvidence } from "./findings";
 import {
-  applyProvenSourceOrderReviews,
   prepareSourceOrderReconciliation,
   readHistoricalReconciliation,
 } from "./reconciliation";
@@ -414,6 +413,7 @@ describe("accepted source financial reconciliation", () => {
           source,
           orderKey: association.orderKey,
           observationId: observation.id,
+          purchaseId: w.accepted.id,
         }),
         proposedFix: {
           kind: "reconcile_source_order",
@@ -540,7 +540,6 @@ describe("accepted source financial reconciliation", () => {
       .select()
       .from(runFinding)
       .where(eq(runFinding.entityId, accepted.id));
-    expect(await applyProvenSourceOrderReviews(ctx.db)).toBe(0);
     expect(
       await readRecordGaps(ctx.db, finding!.ledgerPartyId, {
         cause: "order-source-review///agent_work",
@@ -1006,7 +1005,85 @@ describe("accepted source financial reconciliation", () => {
     expect(await state()).toEqual(initial);
   });
 
-  it("reviews changed extraction from the same immutable source bytes", async () => {
+  it("settles retained review pages with a durable history receipt and no accepted writes", async () => {
+    const { propose, state, initial, database } = await retainedReviewWorld();
+    const finding = await propose("retained-for-history", "c".repeat(64), {
+      ...candidate,
+      lines: [
+        { ...candidate.lines[0]!, title: "Different synthetic source title" },
+      ],
+    });
+    const { keepRecordedOrderReviewPage } =
+      await import("./reconciliation-publication");
+    const { scopeDirty } = await import("~/server/db/kernel-schema");
+    const before = await database.select().from(scopeDirty);
+    await keepRecordedOrderReviewPage(ctx.db);
+    await keepRecordedOrderReviewPage(ctx.db);
+    expect(await state()).toEqual(initial);
+    expect(await database.select().from(scopeDirty)).toEqual(before);
+    const [closed] = await database
+      .select()
+      .from(runFinding)
+      .where(eq(runFinding.id, finding.id));
+    expect(closed).toMatchObject({
+      status: "dismissed",
+      resolvedByUserId: null,
+    });
+    const { runOperation } = await import("~/server/db/schema");
+    expect(
+      await database
+        .select()
+        .from(runOperation)
+        .where(eq(runOperation.kind, "recorded_order_history")),
+    ).toHaveLength(1);
+  });
+
+  it("offers one retained-order identity question and remembers the member’s keep answer", async () => {
+    const { propose, accepted, state, database } = await retainedReviewWorld();
+    const other = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: accepted.vendorId,
+      orderId: "SYNTHETIC-OTHER-ORDER",
+    });
+    const proposed = { ...candidate, orderId: other.orderId };
+    const one = await propose("conflicting-target-a", "c".repeat(64), proposed);
+    await propose("conflicting-target-b", "d".repeat(64), proposed);
+    const before = await state();
+    const {
+      keepRecordedOrderReviewPage,
+      answerRetainedOrderIdentity,
+      retainedOrderIdentityOffers,
+      retainedOrderIdentityChoice,
+    } = await import("./reconciliation-publication");
+    await keepRecordedOrderReviewPage(ctx.db);
+    const [offer, ...others] = await retainedOrderIdentityOffers(
+      ctx.db,
+      one.ledgerPartyId,
+    );
+    expect(others).toEqual([]);
+    expect(offer).toMatchObject({
+      shortcode: accepted.shortcode,
+      holdKind: "identity_ambiguity",
+    });
+    if (offer?.workClass !== "member_hold")
+      throw new Error("Missing synthetic identity question");
+    const { scopeDirty } = await import("~/server/db/kernel-schema");
+    const queued = await database.select().from(scopeDirty);
+    await answerRetainedOrderIdentity(
+      ctx.db,
+      ctx.actor,
+      one.ledgerPartyId,
+      accepted.shortcode,
+      offer.actions[1]?.subject,
+      retainedOrderIdentityChoice.parse(offer.actions[1]?.value),
+    );
+    expect(await database.select().from(scopeDirty)).toEqual(queued);
+    expect(await state()).toEqual(before);
+    expect(
+      await retainedOrderIdentityOffers(ctx.db, one.ledgerPartyId),
+    ).toEqual([]);
+  });
+
+  it("keeps recorded spending for changed extraction from the same immutable source bytes", async () => {
     const { submit, state, initial, database } = await retainedReviewWorld();
     const result = await submit("same-bytes-correction", "a".repeat(64), {
       ...candidate,
@@ -1014,9 +1091,14 @@ describe("accepted source financial reconciliation", () => {
     });
     expect(result.committed.items[0]).toMatchObject({
       outcome: "conflict",
-      findingCount: 1,
+      findingCount: 0,
     });
     expect(await state()).toEqual(initial);
+    const [finding] = await database.select().from(runFinding);
+    expect(finding).toMatchObject({
+      status: "dismissed",
+      resolvedByUserId: null,
+    });
     const observations = await database.select().from(sourceOrderObservation);
     expect(observations).toHaveLength(2);
     expect(new Set(observations.map((row) => row.checksum)).size).toBe(1);
@@ -1478,12 +1560,16 @@ describe("accepted source financial reconciliation", () => {
     expect(after.orders).toEqual(initial.orders);
     expect(imported.committed.items[0]).toMatchObject({
       outcome: "conflict",
-      findingCount: 1,
+      findingCount: 0,
     });
     const [finding] = await database
       .select()
       .from(runFinding)
       .where(eq(runFinding.entityId, accepted.id));
+    expect(finding).toMatchObject({
+      status: "dismissed",
+      resolvedByUserId: null,
+    });
     expect(finding!.proposedFix).toMatchObject({
       kind: "reconcile_source_order",
       observationId: expect.any(String),

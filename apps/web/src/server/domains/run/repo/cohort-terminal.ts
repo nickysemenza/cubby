@@ -179,7 +179,10 @@ export async function closeCohortAssignments(
       await completeOperation(tx, key, outcome);
     } else {
       unverified += 1;
-      await failOperation(tx, key, reason, attempted ? outcome : target);
+      await failOperation(tx, key, reason, {
+        ...outcome,
+        wait: { ...outcome.wait, unreported: !attempted },
+      });
     }
   }
 

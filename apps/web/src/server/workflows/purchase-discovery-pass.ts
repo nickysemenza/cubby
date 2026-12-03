@@ -19,19 +19,17 @@ export const agentAdmissionPass = definePass({
   resultCursorField: "waitingFor",
   activeStart: "restart",
   restartFloorMs: PURCHASE_CENSUS_RESTART_FLOOR_MS,
-  async run(db) {
-    const { applyProvenSourceOrderReviews } =
-      await import("~/server/domains/purchase-import/repo/reconciliation");
-    const applied = await applyProvenSourceOrderReviews(db).catch((error) => {
-      // The original gaps stay open if a fresh proof cannot be applied.
-      log.warn("Automatic source approval deferred", {
-        errorType: error instanceof Error ? error.name : "unknown",
-      });
-      return 0;
-    });
-    if (applied)
+  async run(db, raw, claim) {
+    const after = z.object({ after: z.uuid().nullish() }).safeParse(raw)
+      .data?.after;
+    const { keepRecordedOrderReviewPage } =
+      await import("~/server/domains/purchase-import/repo/reconciliation-publication");
+    const next = await claim.fenced((tx) =>
+      keepRecordedOrderReviewPage(tx, after ?? undefined),
+    );
+    if (next)
       return {
-        cursor: { waitingFor: "Applied source-backed order approvals" },
+        cursor: { after: next, waitingFor: "Recording kept order history" },
         done: false,
       };
     const { admitAgentWork } =
@@ -42,7 +40,7 @@ export const agentAdmissionPass = definePass({
       nextEligibleAt: at?.toISOString(),
     });
     return {
-      cursor: { waitingFor: reason },
+      cursor: { after: null, waitingFor: reason },
       done: !at,
       ...(at && { availableAt: at }),
     };

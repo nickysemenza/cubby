@@ -9,6 +9,7 @@ import {
   workExpenseSourceOwners,
   workExpenseOwners,
 } from "~/server/domains/expense/repo/work-owners";
+import { matchingOrderIdSql } from "~/server/domains/purchase-import/repo/order-identity-sql";
 import { obsoleteExecutionFindingSql } from "~/server/domains/purchase-import/repo/run-retirement";
 import {
   workAcceptedOrderOwners,
@@ -46,7 +47,7 @@ const findingSources = sql`CASE WHEN finding."proposedFix"->>'kind' = ${"relink_
     ELSE ARRAY[finding."ledgerPartyId"] END END`;
 
 /** The writer rechecks this source and its current checksum before applying the review. */
-export const retainedOrderReviewAvailable = (fix: SQL) => sql`(
+const retainedOrderReviewAvailable = (fix: SQL) => sql`(
   EXISTS (
     SELECT FROM "SourceOrderObservation" obs
     WHERE obs.id = CASE WHEN pg_input_is_valid((${fix})->>'observationId', ${"uuid"})
@@ -66,6 +67,14 @@ function observationSource(id: keyof typeof workLabel): WorkSource {
   const receiving = id === "import-receiving";
   const authorityWait = id === "import-review-authority";
   const proof = retainedOrderReviewAvailable(sql`finding."proposedFix"`);
+  const compatibleIdentity = sql`NOT EXISTS (
+    SELECT FROM "SourceOrderObservation" original
+    JOIN "Purchase" rival ON rival."vendorId" = original."vendorId"
+      AND rival.id <> finding."entityId" AND ${notDeleted("rival")}
+      AND ${matchingOrderIdSql(sql`rival."orderId"`, sql`original.extraction#>>'{candidate,orderId}'`)}
+    WHERE original.id = CASE WHEN pg_input_is_valid(finding."proposedFix"->>'observationId', ${"uuid"})
+      THEN (finding."proposedFix"->>'observationId')::uuid END
+  )`;
   const typedOrder = sql`finding."entityKind" = ${entitySchema.enum.purchase} AND finding."proposedFix"->>'kind' = 'reconcile_source_order'`;
   const wait = !sourceOrder;
   const executor = wait ? workExecutor.enum.external : workExecutor.enum.agent;
@@ -135,7 +144,12 @@ function observationSource(id: keyof typeof workLabel): WorkSource {
             receiving
               ? sql`finding.kind = ${"arrived"}`
               : sourceOrder
-                ? and(typedOrder, proof, sql`authority.proven`)
+                ? and(
+                    typedOrder,
+                    proof,
+                    compatibleIdentity,
+                    sql`authority.proven`,
+                  )
                 : authorityWait
                   ? and(typedOrder, sql`NOT authority.proven`)
                   : id === "import-review-original"

@@ -1,4 +1,8 @@
-import type { LedgerPartyId, RunId } from "@cubby/schemas/identifiers";
+import {
+  runEntityId,
+  type LedgerPartyId,
+  type RunId,
+} from "@cubby/schemas/identifiers";
 import type { KernelGap } from "@cubby/schemas/kernel/stage";
 import {
   runFindingEntity,
@@ -167,6 +171,7 @@ async function compactFix(
 export async function publishImportReview(
   db: Database | DrizzleTransaction,
   input: ImportReviewInput,
+  keepRecorded = false,
 ): Promise<{ id: string; created: boolean; open: boolean }> {
   const database = "select" in db ? databaseForTransaction(db) : db;
   const hash = await sha256Hex(
@@ -190,6 +195,10 @@ export async function publishImportReview(
     await lockImportReview(tx, id);
     const existing = await readGap(tx, id);
     const expiresAt = input.expiresAt?.toISOString() ?? null;
+    if (existing && keepRecorded) {
+      await keepRecordedImportReview(tx, id, input.evidenceFingerprint);
+      return { id, created: false, open: false };
+    }
     if (existing) {
       const before = existing.review.expiresAt;
       if (before !== null && (expiresAt === null || expiresAt > before)) {
@@ -246,6 +255,10 @@ export async function publishImportReview(
       gaps: [gap],
       reconciledAt: now,
     });
+    if (keepRecorded) {
+      await keepRecordedImportReview(tx, id, input.evidenceFingerprint);
+      return { id, created: false, open: false };
+    }
     await notify(tx, input.entityKind);
     return { id, created: true, open: true };
   });
@@ -291,6 +304,7 @@ export async function answerImportReview(
     intent: "apply" | "history";
     actorUserId: string | null;
     authority?: "automatic";
+    historyFingerprint?: string;
     metadata?: z.infer<ReturnType<typeof z.json>>;
     status: "applied" | "rejected" | "superseded";
   },
@@ -298,14 +312,14 @@ export async function answerImportReview(
   await lockImportReview(tx, id);
   const gap = await readGap(tx, id);
   if (!gap) throw new Error("Import review is no longer available.");
-  if (input.authority !== "automatic") {
+  if (input.authority !== "automatic" || input.historyFingerprint) {
     await tx.insert(decision).values({
       channel: "assignment",
       kind: "set",
       field,
       subject: gap.review.entityKind + ":" + gap.review.entityId,
       slot: scopeKey(id),
-      actorKind: "member",
+      actorKind: input.authority === "automatic" ? "system" : "member",
       actorId: input.actorUserId,
       value: {
         review: gap.review,
@@ -319,12 +333,19 @@ export async function answerImportReview(
             verdict: input.verdict,
             intent: input.intent,
             actorUserId: input.actorUserId,
-            authority: "member",
+            authority: input.authority ?? "member",
             createdAt: new Date().toISOString(),
             correction: { present: false },
-            reason: null,
+            reason: input.historyFingerprint
+              ? "Kept recorded Purchase lines."
+              : null,
             evidence: null,
-            receipt: null,
+            receipt: input.historyFingerprint
+              ? {
+                  outcome: "recorded_lines_kept",
+                  evidenceFingerprint: input.historyFingerprint,
+                }
+              : null,
             metadata: input.metadata ?? null,
           },
         ],
@@ -333,6 +354,45 @@ export async function answerImportReview(
   }
   await tx.delete(scopeState).where(activeKey(id));
   await notify(tx, gap.review.entityKind);
+}
+
+export async function keepRecordedImportReview(
+  tx: DrizzleTransaction,
+  id: string,
+  fingerprint: string,
+  actorUserId?: string,
+) {
+  await lockImportReview(tx, id);
+  const gap = await readGap(tx, id);
+  if (gap?.review.evidenceFingerprint !== fingerprint) return false;
+  if (gap.review.runId) {
+    const { insertOperation } =
+      await import("~/server/domains/run/repo/run-operation");
+    await insertOperation(
+      tx,
+      {
+        runId: runEntityId.parse(gap.review.runId),
+        operationId: `recorded-order-history:${id}`,
+        kind: "recorded_order_history",
+        state: "completed",
+        inputFingerprint: fingerprint,
+        result: {
+          outcome: "recorded_lines_kept",
+          evidenceFingerprint: fingerprint,
+        },
+      },
+      { ifAbsent: true },
+    );
+  }
+  await answerImportReview(tx, id, {
+    verdict: "dismissed",
+    intent: "history",
+    actorUserId: actorUserId ?? null,
+    ...(actorUserId === undefined && { authority: "automatic" }),
+    historyFingerprint: fingerprint,
+    status: "rejected",
+  });
+  return true;
 }
 
 /** Identical packet evidence can close a legacy shipment investigation. */

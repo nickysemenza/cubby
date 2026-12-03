@@ -1654,9 +1654,13 @@ existing Vendor. A matched Expense keeps its title when only case or whitespace
 differs. The receipt retains its original text. An accepted Expense keeps its
 recorded quantity, including an unspecified quantity, when the source supplies
 no quantity and the Product association is unchanged.
-The source-order review offers the recorded and proposed Expenses with the reviewed
-basis. Evidence research, background checks and current PurchaseEvent questions
-appear with their owning scopes on Work and the Run.
+A retained observation that disagrees with an accepted Purchase's lines or
+total keeps the recorded ledger. Its history receipt names the reviewed
+observation fingerprint. The source remains on its Email and carries no new
+accepted order or payment authority. A competing Purchase key presents an
+identity choice in Needs you. Refunds, cancellations and adjustments retain
+their settlement owner. Explicit source-order review offers the recorded and
+proposed Expenses with the reviewed basis.
 Stored `replace_aggregate_line` approvals remain applicable through their
 reviewed-snapshot consumer. Photo groups remain editable and require approval
 before Product and inventory writes. Imported source claims alone do not

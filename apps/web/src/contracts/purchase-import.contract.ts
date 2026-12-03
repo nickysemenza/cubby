@@ -142,7 +142,7 @@ export const purchaseImportContract = defineContract(
     }),
     prepareReconciliation: mutation({
       description:
-        "Persist a reviewed source-order preview with line bindings, Expenses, party cents, payments, allocations and spend delta. Changes no ledger or stock. Historical preparation previews read the original and ledger without publishing an observation. Apply those findings with reviewedReplacement and reviewedFingerprint. Keep recorded lines by dismissing with the evidence fingerprint. Changed state refuses. With sourceOrderId it is an optional read-only preview of commit_accepted_reconciliation.",
+        "Persist a reviewed source-order preview with line bindings, Expenses, party cents, payments, allocations and spend delta. Changes no ledger or stock. Historical preparation previews read the original and ledger without publishing an observation. Apply those findings with reviewedReplacement and reviewedFingerprint. Keep recorded lines by dismissing with the evidence fingerprint. Retained observation history preserves the recorded ledger and accepted financial sources. Changed state refuses. With sourceOrderId it is an optional read-only preview of commit_accepted_reconciliation.",
       input: prepareSourceOrderReconciliationInput,
       output: prepareSourceOrderReconciliationOut,
       invalidates: ["runOnly"],
