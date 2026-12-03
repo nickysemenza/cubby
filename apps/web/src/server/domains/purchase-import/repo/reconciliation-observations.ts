@@ -596,14 +596,13 @@ export async function recordReviewedSourceMetadata(
     fix,
     state.family.root.ledgerPartyId,
   );
-  if (final.shipment)
-    await (
-      await import("~/server/domains/purchase-import/repo/shipment-intake")
-    ).recordImportedShipmentEvidence(
-      databaseForTransaction(tx),
-      final.shipment,
-      actor,
-    );
+  await (
+    await import("~/server/domains/purchase-import/repo/shipment-intake")
+  ).recordImportedShipmentEvidence(
+    databaseForTransaction(tx),
+    final.shipment,
+    actor,
+  );
   await (
     await import("~/server/generic/audit-log/repo/audit-log")
   ).logAuditEntry(tx, actor, final.audit);
