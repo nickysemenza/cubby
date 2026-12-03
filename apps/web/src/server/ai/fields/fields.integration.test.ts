@@ -904,15 +904,12 @@ describe("fields scope", () => {
     };
     const legacy = ["column:Vendor:name", "table:Vendor"];
     const stamped = scopes[0]!;
-    await q
-      .insert(scopeDep)
-      .values(
-        legacy.map((key) => ({
-          scopeKind: stamped.kind,
-          scopeKey: stamped.key,
-          key,
-        })),
-      );
+    const legacyDependencies = legacy.map((key) => ({
+      scopeKind: stamped.kind,
+      scopeKey: stamped.key,
+      key,
+    }));
+    await q.insert(scopeDep).values(legacyDependencies);
     expect(
       await dirtiedBy(() => kernel.raiseKeys(q, legacy, "write:Vendor")),
     ).toEqual([]);
