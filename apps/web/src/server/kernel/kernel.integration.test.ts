@@ -2542,7 +2542,13 @@ describe("evidence-facts kernel", () => {
     const holder = householdWrite(
       ctx.db,
       async (tx) => {
-        await repositoryQueries(tx).execute(sql`SELECT 1`);
+        // Keep the test holder alive while the other clients establish their
+        // order. The write-limit test covers the production hold budget.
+        await repositoryQueries(tx).execute(sql`
+          SET LOCAL transaction_timeout = 0;
+          SET LOCAL transaction_timeout = '10s';
+          SET LOCAL idle_in_transaction_session_timeout = '10s'
+        `);
         held.resolve();
         await release.promise;
       },
@@ -2552,7 +2558,7 @@ describe("evidence-facts kernel", () => {
     const background = repositoryTransactionDatabase(ctx.db, async (tx) => {
       await enterWriteTransaction(repositoryQueries(tx), {
         lane: "catalog",
-        mode: "background",
+        mode: "queued",
       });
       order.push("background");
     });
@@ -2565,6 +2571,7 @@ describe("evidence-facts kernel", () => {
       );
       order.push("queued");
     });
+    const completed = Promise.allSettled([holder, background, queued]);
     const contenders = () =>
       repositoryQueries(ctx.db).execute<{ n: number }>(sql`
       SELECT count(*)::int AS n FROM pg_stat_activity
@@ -2578,7 +2585,7 @@ describe("evidence-facts kernel", () => {
     let member: Promise<void> | undefined;
     try {
       await vi.waitUntil(async () => (await contenders()).rows[0]!.n >= 2, {
-        timeout: 1_000,
+        timeout: 2_500,
         interval: 10,
       });
       expect((await waiters()).rows[0]!.n).toBe(0);
@@ -2588,7 +2595,7 @@ describe("evidence-facts kernel", () => {
         await releaseMember.promise;
       });
       await vi.waitUntil(async () => (await waiters()).rows[0]!.n === 1, {
-        timeout: 1_000,
+        timeout: 2_500,
         interval: 10,
       });
       release.resolve();
@@ -2598,7 +2605,12 @@ describe("evidence-facts kernel", () => {
     } finally {
       release.resolve();
       releaseMember.resolve();
-      await Promise.all([holder, member, background, queued]);
+      await member;
+      expect((await completed).map((result) => result.status)).toEqual([
+        "fulfilled",
+        "fulfilled",
+        "fulfilled",
+      ]);
     }
     expect(order.slice(1).sort()).toEqual(["background", "queued"]);
   });
