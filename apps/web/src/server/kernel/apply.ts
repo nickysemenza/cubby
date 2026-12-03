@@ -1300,6 +1300,15 @@ async function stampScopes(q: Q, visits: readonly PendingPublication[]) {
   );
 }
 
+/** The ordinary clearDrift operation, with an optional exact proposal fence. */
+function clearDriftRows(expected = sql`true`) {
+  return sql`
+    DELETE FROM "Drift" d USING wanted
+    WHERE wanted."clearDrift" AND (d."scopeKind", d."scopeKey") = (wanted.kind, wanted.key)
+      AND ${expected}
+    RETURNING 1`;
+}
+
 /** One coherent batch publishes against the same locked input snapshot. */
 async function applyBatch(
   tx: Database,
@@ -1971,9 +1980,7 @@ async function applyBatch(
         ), ${scopeDependencyChanges("wanted")}, written_state AS (
           ${stateWrite} RETURNING 1
         ), cleared_drift AS (
-          DELETE FROM "Drift" d USING wanted
-          WHERE wanted."clearDrift" AND d."scopeKind" = wanted.kind AND d."scopeKey" = wanted.key
-          RETURNING 1
+          ${clearDriftRows()}
         ), done AS (
           DELETE FROM "ScopeDirty" d USING wanted
           WHERE d."scopeKind" = wanted.kind AND d."scopeKey" = wanted.key AND d.seq = wanted.seq AND d."claimToken" = wanted.token
@@ -2238,6 +2245,62 @@ function ordinaryVisit(options: ApplyOptions, claims: readonly ClaimedScope[]) {
   };
 }
 
+const CERTIFIED_DRIFT_REASON = "accepted-history-refresh:";
+
+async function withdrawCertifiedDrifts(
+  db: Database,
+  claims: readonly ClaimedScope[],
+  mode: WriteMode,
+): Promise<Outcome[]> {
+  if (!claims.length) return [];
+  try {
+    return await repositoryTransactionDatabase(db, async (tx) => {
+      const q = repositoryQueries(tx);
+      await admitApply(q, { lane: "money", mode });
+      const consumed = await q.execute<{ key: string }>(sql`
+        WITH requested AS (
+          SELECT * FROM jsonb_to_recordset(${JSON.stringify(
+            claims.map(({ kind, key, seq, token, reason }) => ({
+              kind,
+              key,
+              seq,
+              token,
+              reason,
+            })),
+          )}::jsonb) AS r(kind text, key text, seq bigint, token uuid, reason text)
+        ), wanted AS MATERIALIZED (
+          SELECT r.*, true AS "clearDrift",
+            substr(r.reason, ${CERTIFIED_DRIFT_REASON.length + 1}) AS "proposalHash"
+          FROM "ScopeDirty" d JOIN requested r
+            ON (d."scopeKind", d."scopeKey", d.seq, d."claimToken", d.reason) =
+               (r.kind, r.key, r.seq, r.token, r.reason)
+          WHERE d."claimDeadline" > now()
+          ORDER BY r.kind, r.key FOR UPDATE OF d
+        ), cleared_drift AS (
+          ${clearDriftRows(sql`d."proposalHash" = wanted."proposalHash"`)}
+        )
+        DELETE FROM "ScopeDirty" d USING wanted
+        WHERE (d."scopeKind", d."scopeKey") = (wanted.kind, wanted.key)
+        RETURNING wanted.key`);
+      const done = new Set(consumed.rows.map(({ key }) => key));
+      const moved = claims.filter(({ key }) => !done.has(key));
+      await releaseClaims(q, moved, "conflict");
+      return claims.map((scope) =>
+        outcome(scope, done.has(scope.key) ? "clean" : "conflict"),
+      );
+    });
+  } catch (error) {
+    if (!gateBusyAtAdmission(error)) throw error;
+    await releaseClaims(
+      repositoryQueries(db),
+      claims,
+      "busy",
+      HOUSEHOLD_GATE_RETRY_MS,
+    );
+    return claims.map((scope) => outcome(scope, "conflict"));
+  }
+}
+
 async function runHeldScopes(
   db: Database,
   registry: KernelRegistry,
@@ -2245,20 +2308,27 @@ async function runHeldScopes(
   claimedScopes: readonly ClaimedScope[],
   options: ApplyOptions & { mode: WriteMode; hideBaseline?: boolean },
 ): Promise<Outcome[]> {
-  const ended = await redirectMergedScopes(
-    db,
-    registry,
-    reconciler,
-    claimedScopes,
-  );
-  const claimed = claimedScopes.filter((scope) => !ended.has(scope.key));
+  const certified =
+    reconciler.scope === "purchaseEvent" &&
+    !options.sweep &&
+    !options.approval &&
+    !options.releaseBaseline &&
+    !options.followUp
+      ? claimedScopes.filter(({ reason }) =>
+          reason?.startsWith(CERTIFIED_DRIFT_REASON),
+        )
+      : [];
+  const ordinary = claimedScopes.filter((scope) => !certified.includes(scope));
+  const withdrawn = await withdrawCertifiedDrifts(db, certified, options.mode);
+  const ended = await redirectMergedScopes(db, registry, reconciler, ordinary);
+  const claimed = ordinary.filter((scope) => !ended.has(scope.key));
   const locked = claimed.filter(
     (scope) => scope.conflicts >= LOCKED_RUN_AFTER_CONFLICTS,
   );
   const loose = claimed.filter(
     (scope) => scope.conflicts < LOCKED_RUN_AFTER_CONFLICTS,
   );
-  const outcomes: Outcome[] = [...ended.values()];
+  const outcomes: Outcome[] = [...withdrawn, ...ended.values()];
   // A busy gate ends the batch's locked runs: the rest would find it busy
   // too. Each released scope drops to one conflict short of the locked path,
   // so its next claim publishes in a batch whose bounded gate wait queues

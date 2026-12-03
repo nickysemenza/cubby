@@ -699,6 +699,115 @@ describe("evidence-facts kernel", () => {
     expect(await owners()).toEqual([{ scopeKey: "ORD-ATTACH" }]);
   });
 
+  it("clears only the certified Drift and lets a later write run normally", async () => {
+    const seller = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic original",
+    });
+    const scope = { kind: "purchaseEvent", key: "synthetic-certified" };
+    const output = writes(fixturePurchase, ["orderRef", "amountMinor"]);
+    const reconcile = vi.fn((name: string, c: import("./api").Pure) => {
+      c.record(output, scope.key, {
+        orderRef: scope.key,
+        amountMinor: name === "Synthetic original" ? 100 : 200,
+      });
+      c.gap.evidence("a synthetic source posting", "cubby");
+      return c.done();
+    });
+    const owner = defineReconciler<string>({
+      scope: scope.kind,
+      version: 1,
+      lane: "money",
+      reads: [source.table(vendor, ["name"])],
+      writes: [output],
+      async load(reads, keys) {
+        const [key] = keys;
+        const rows = await reads.for(key!).rows(vendor, [seller.id]);
+        return new Map([[key!, rows.get(seller.id)!.name]]);
+      },
+      reconcile,
+    });
+    const kernel = createKernel([
+      defineModule({ name: "certifiedDrift", reconcilers: [owner] }),
+    ]);
+    const q = repositoryQueries(ctx.db);
+    await kernel.reconcileNow(ctx.db, [scope]);
+    await q.insert(evidenceBinding).values({
+      factKind: "manualEntry",
+      factId: crypto.randomUUID(),
+      eventKey: scope.key,
+      basis: "baseline",
+      scopeKind: scope.kind,
+      scopeKey: scope.key,
+    });
+    const rename = async (name: string) => {
+      await q.update(vendor).set({ name }).where(eq(vendor.id, seller.id));
+      await kernel.emitWrites(ctx.db, {
+        table: vendor,
+        ids: [seller.id],
+        columns: ["name"],
+      });
+    };
+    const enroll = async () => {
+      await kernel.reconcileNow(ctx.db, [scope], { followUp: true });
+      const [proposal] = await q.select().from(drift);
+      await q.insert(scopeDirty).values({
+        scopeKind: scope.kind,
+        scopeKey: scope.key,
+        lane: "money",
+        reason: `accepted-history-refresh:${proposal!.proposalHash}`,
+      });
+      return claimScopes(q, kernel.registry, "money", 1, [scope]);
+    };
+    const run = (claims: Awaited<ReturnType<typeof enroll>>) =>
+      runClaimedScopes(ctx.db, kernel.registry, owner, claims, {
+        mode: "background",
+        releaseBaseline: false,
+      });
+    await rename("Synthetic alias wake");
+    const claims = await enroll();
+    const [ask] = await q
+      .insert(askTable)
+      .values({
+        inputHash: "synthetic-pending",
+        feature: "synthetic.pending",
+        producer: "model",
+        promptVersion: "1",
+        input: {},
+      })
+      .returning();
+    await q.execute(sql`INSERT INTO "AskScope" ("askId", "scopeKind", "scopeKey")
+      VALUES (${ask!.id}, ${scope.kind}, ${scope.key})`);
+    const snapshot = () =>
+      q
+        .execute<{ snapshot: string }>(sql`SELECT jsonb_build_object(
+      'state', (SELECT jsonb_agg(s) FROM "ScopeState" s WHERE s."scopeKind" = ${scope.kind}),
+      'dependencies', (SELECT jsonb_agg(d ORDER BY d.key) FROM "ScopeDep" d WHERE d."scopeKind" = ${scope.kind}),
+      'asks', (SELECT jsonb_agg(a) FROM "Ask" a WHERE a.id = ${ask!.id}),
+      'links', (SELECT jsonb_agg(a) FROM "AskScope" a WHERE a."askId" = ${ask!.id}),
+      'records', (SELECT jsonb_agg(p) FROM ${fixturePurchase} p)
+    )::text AS snapshot`)
+        .then(({ rows }) => rows[0]?.snapshot);
+    const before = await snapshot();
+    expect(before).toBeDefined();
+    reconcile.mockClear();
+    expect((await run(claims))[0]?.status).toBe("clean");
+    expect(reconcile).not.toHaveBeenCalled();
+    expect(await q.select().from(drift)).toEqual([]);
+    expect(await snapshot()).toEqual(before);
+
+    const stale = await enroll();
+    await rename("Synthetic newer evidence");
+    reconcile.mockClear();
+    expect((await run(stale))[0]?.status).toBe("conflict");
+    expect(reconcile).not.toHaveBeenCalled();
+    expect(await q.select().from(drift)).toHaveLength(1);
+    const fresh = await claimScopes(q, kernel.registry, "money", 1, [scope]);
+    expect(fresh[0]?.reason).toBe("write:Vendor");
+    await run(fresh);
+    expect(reconcile).toHaveBeenCalled();
+    expect(await q.select().from(drift)).toHaveLength(1);
+  });
+
   it("keeps accepted baseline records and reports drift while applying a member's decisions", async () => {
     let disagreement: string | null = null;
     const { kernel } = kernelWith({
