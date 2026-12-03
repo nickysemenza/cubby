@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+
 import {
   ledgerPartyId,
   runEntityId,
@@ -24,15 +26,19 @@ import { linkPricedResponse } from "~/server/ai/priced-cohort";
 import { quoteAiChatRequestUsd } from "~/server/ai/pricing";
 import { runStructuredFeature } from "~/server/ai/run-feature";
 import type { Database } from "~/server/db";
-import { originalChecksum } from "~/server/domains/purchase-import/repo/gmail/checksum";
-import { gmailExecutionPolicy } from "~/server/domains/purchase-import/repo/gmail/execution-policy";
-import { normalizeMessage } from "~/server/domains/purchase-import/repo/gmail/normalize";
+import {
+  readRetainedMail,
+  readRetainedMailAttachmentNames,
+} from "~/server/domains/mail/repo/retained-mail";
+import {
+  gmailExecutionPolicy,
+  retainedClassificationOwner,
+} from "~/server/domains/purchase-import/repo/gmail/execution-policy";
 import { readEmail } from "~/server/domains/purchase-import/repo/gmail/persistence";
-import { gmailProviderForUser } from "~/server/domains/purchase-import/repo/gmail/provider";
 import { listMemberMailboxes } from "~/server/domains/purchase-import/repo/gmail/targets";
 import {
-  GmailApiError,
   type GmailMessage,
+  type GmailOrderMail,
   type GmailNormalizedMessage,
 } from "~/server/domains/purchase-import/repo/gmail/types";
 import {
@@ -101,8 +107,24 @@ export function uncertainMailEvidence(
   original: GmailNormalizedMessage,
 ): { text: string; unavailableEvidence: boolean } | null {
   if (!gmailOriginalComplete(raw, original)) return null;
-  const plain = original.mail.bodyText?.trim();
-  const markup = original.mail.bodyHtml;
+  return classificationEvidence(
+    original.mail,
+    original.attachments.map(({ filename }) => filename),
+  );
+}
+
+type ClassificationEvidence = { text: string; unavailableEvidence: boolean };
+const preparedEvidence = new AsyncLocalStorage<{
+  owner: z.output<typeof ownerSchema>;
+  byOriginal: ReadonlyMap<string, ClassificationEvidence>;
+}>();
+
+function classificationEvidence(
+  mail: Pick<GmailOrderMail, "bodyText" | "bodyHtml" | "headers">,
+  filenames: readonly string[],
+): ClassificationEvidence | null {
+  const plain = mail.bodyText?.trim();
+  const markup = mail.bodyHtml;
   const oversizedHtml = Boolean(markup && Buffer.byteLength(markup) > 200_000);
   const html =
     markup && !oversizedHtml ? wasm.compact_email_html(markup) : null;
@@ -115,11 +137,9 @@ export function uncertainMailEvidence(
     ...(html?.tracking_image_labels ?? []),
     ...(html?.structured_data ?? []),
   ].flatMap((label) => (label?.trim() ? [label.trim()] : []));
-  const attachments = original.attachments
-    .map(({ filename }) => filename)
-    .filter(Boolean);
+  const attachments = filenames.filter(Boolean);
   const body = [
-    text || original.mail.headers.subject,
+    text || mail.headers.subject,
     ...new Set(labels.filter((label) => !text?.includes(label))),
     attachments.length
       ? `Attachments (contents not included): ${attachments.join(", ")}`
@@ -130,7 +150,7 @@ export function uncertainMailEvidence(
   if (!body.trim() || Buffer.byteLength(body) > 24_000) return null;
   const unavailableEvidence =
     oversizedHtml ||
-    original.attachments.length > 0 ||
+    filenames.length > 0 ||
     Boolean(
       html &&
       (html.truncated ||
@@ -177,48 +197,64 @@ export const uncertainMailAsk = defineAsk({
   input: askInput,
   output: retainedMailDecision,
   claimLimit: { partition: "uncertain-mail", slots: 4 },
-  requiresActiveRun: true,
+  retireWithRun: true,
   stopAfterAutomaticRetry: true,
   async closeTerminalOffers(db, askIds) {
     const { completeFinishedMailOffers } =
       await import("~/server/domains/run/repo/paid-send");
     await completeFinishedMailOffers(db, askIds);
   },
-  async admitRoute(db, _input, { runId, inputHash }) {
-    if (!(await readOpenAiCreditRefusal())) return "openai_credit";
-    if (runId) {
-      const ownerRun = runEntityId.parse(runId);
-      const policy = classificationFundingPolicy(true);
-      const hasTicket = () =>
-        hasMailClassificationTicket(db, ownerRun, inputHash, policy.window());
-      if (await hasTicket()) return null;
-      const quote = await classificationQuote();
-      if (!quote) throw classificationWait(missingPrice);
-      const refusal = await authorizeMailClassificationBatch(
-        db,
-        ownerRun,
-        [inputHash],
-        quote,
-        policy,
+  async admitRoute(db, { owner }, { runId, inputHash }) {
+    const ownerRun = await retainedClassificationOwner(
+      db,
+      owner,
+      inputHash,
+      runId,
+    );
+    if (!ownerRun)
+      throw classificationWait(
+        "Waiting for the classification Run’s funding or authorization.",
       );
-      if (refusal) throw classificationWait(refusal);
-      if (await hasTicket()) return null;
-    }
+    if (!(await readOpenAiCreditRefusal())) return "openai_credit";
+    const policy = classificationFundingPolicy(true);
+    const hasTicket = () =>
+      hasMailClassificationTicket(db, ownerRun, inputHash, policy.window());
+    if (await hasTicket()) return null;
+    const quote = await classificationQuote();
+    if (!quote) throw classificationWait(missingPrice);
+    const refusal = await authorizeMailClassificationBatch(
+      db,
+      ownerRun,
+      [inputHash],
+      quote,
+      policy,
+    );
+    if (refusal) throw classificationWait(refusal);
+    if (await hasTicket()) return null;
     throw classificationWait(
       "Waiting for funding for the mail classification batch.",
     );
   },
-  async produce({ owner, message }, { db, runId, ask, includedRoute, signal }) {
+  async produce(
+    { owner, message },
+    { db, runId: requester, ask, includedRoute, signal },
+  ) {
+    const runId = await retainedClassificationOwner(
+      db,
+      owner,
+      ask.inputHash,
+      requester,
+    );
     if (!runId)
       throw refusedBeforeSending(
         new WorkEvidenceObsoleteError("Classification lost its owning Run."),
       );
     const { current, evidence } = await (async () => {
-      await gmailExecutionPolicy(db, runId, owner);
       const identity = { ...owner, messageId: message.messageId };
       const current = await readEmail(db, identity);
       if (
         current?.deletedAt ||
+        current?.contentClearedAt ||
         (current?.classification && current.classification !== "uncertain") ||
         (current?.checksum && current.checksum !== message.checksum) ||
         (current &&
@@ -237,35 +273,33 @@ export const uncertainMailAsk = defineAsk({
         throw new WorkEvidenceObsoleteError(
           "The classification original is unavailable or changed.",
         );
-
-      const provider = await gmailProviderForUser(
-        db,
-        mailbox.userId,
-        owner.mailboxId,
-      );
-      const raw = await provider
-        .getMessage(message.messageId)
-        .catch((error: unknown) => {
-          if (
-            error instanceof GmailApiError &&
-            (error.status === 404 || error.status === 410)
-          )
-            return null;
-          throw error;
-        });
-      if (!raw || raw.id !== message.messageId)
-        throw new WorkEvidenceObsoleteError(
-          "The classification original is unavailable or changed.",
+      const prepared = preparedEvidence.getStore();
+      const inline =
+        prepared?.owner.ledgerPartyId === owner.ledgerPartyId &&
+        prepared.owner.mailboxId === owner.mailboxId
+          ? prepared.byOriginal.get(
+              JSON.stringify([message.messageId, message.checksum]),
+            )
+          : undefined;
+      if (inline) return { current, evidence: inline };
+      const [retained] = await readRetainedMail(db, {
+        ledgerPartyIds: [owner.ledgerPartyId],
+        mailboxId: owner.mailboxId,
+        messageId: message.messageId,
+      });
+      if (!retained || retained.rawChecksum !== message.checksum)
+        throw classificationWait(
+          "Waiting for the matching classification original to be retained.",
         );
-      const original = normalizeMessage(owner.mailboxId, raw);
-      if ((await originalChecksum(original)) !== message.checksum)
-        throw new WorkEvidenceObsoleteError(
-          "The classification original is unavailable or changed.",
-        );
-
-      await gmailExecutionPolicy(db, runId, owner);
+      const filenames = await readRetainedMailAttachmentNames(db, retained.id);
       signal.throwIfAborted();
-      return { current, evidence: uncertainMailEvidence(raw, original) };
+      return {
+        current,
+        evidence: classificationEvidence(
+          { ...retained.content, headers: { subject: retained.subject ?? "" } },
+          filenames,
+        ),
+      };
     })().catch((error: unknown) => {
       if (
         error instanceof WorkDeferredError ||
@@ -280,6 +314,11 @@ export const uncertainMailAsk = defineAsk({
       );
     });
     if (!evidence) return { output: ambiguous };
+    if (!(await retainedClassificationOwner(db, owner, ask.inputHash, runId)))
+      throw refusedBeforeSending(
+        new WorkEvidenceObsoleteError("Classification lost its owning Run."),
+      );
+    signal.throwIfAborted();
     return {
       output: await decideUncertainMail(
         evidence.text,
@@ -359,6 +398,7 @@ export const uncertainMailAsk = defineAsk({
 
 /** The post-routing consumer supplies one mailbox's undecided references. */
 type MessageRef = z.input<typeof messageRefSchema>;
+type PreparedMessageRef = MessageRef & { evidence?: ClassificationEvidence };
 
 /** Offers cover the frozen batch before any per-Email producer claims it. */
 export async function authorizeUncertainMailFallback(
@@ -405,7 +445,7 @@ export function classifyUncertainMailFor(
 ) {
   return async function classifyUncertainMail(
     owner: z.input<typeof ownerSchema>,
-    messageRefs: readonly MessageRef[],
+    messageRefs: readonly PreparedMessageRef[],
   ) {
     const mailbox = ownerSchema.parse(owner);
     const refs = batchRefs.parse(messageRefs);
@@ -434,28 +474,37 @@ export function classifyUncertainMailFor(
       );
       if (refusal) throw classificationWait(refusal);
     }
-    return mapConcurrently(questions, 4, async (question) => ({
-      ...question.message,
-      decision: await withAsk(db, uncertainMailAsk, question, {
-        ...waiters,
-        waitForUnknown: true,
-      }).catch((error: unknown): UncertainMailDecision => {
-        if (error instanceof WorkEvidenceObsoleteError)
-          return { disposition: "exception", reason: "original_changed" };
-        if (
-          error instanceof AskUnknownError ||
-          error instanceof AskExhaustedError ||
-          error instanceof AskAbandonedError ||
-          error instanceof WorkDeferredError ||
-          error instanceof WorkRetryableError
-        )
-          return {
-            disposition: "exception",
-            reason: "classifier_unavailable",
-          };
-        throw error;
-      }),
-    }));
+    const byOriginal = new Map(
+      messageRefs.flatMap(({ messageId, checksum, evidence }) =>
+        evidence
+          ? [[JSON.stringify([messageId, checksum]), evidence] as const]
+          : [],
+      ),
+    );
+    return preparedEvidence.run({ owner: mailbox, byOriginal }, () =>
+      mapConcurrently(questions, 4, async (question) => ({
+        ...question.message,
+        decision: await withAsk(db, uncertainMailAsk, question, {
+          ...waiters,
+          waitForUnknown: true,
+        }).catch((error: unknown): UncertainMailDecision => {
+          if (error instanceof WorkEvidenceObsoleteError)
+            return { disposition: "exception", reason: "original_changed" };
+          if (
+            error instanceof AskUnknownError ||
+            error instanceof AskExhaustedError ||
+            error instanceof AskAbandonedError ||
+            error instanceof WorkDeferredError ||
+            error instanceof WorkRetryableError
+          )
+            return {
+              disposition: "exception",
+              reason: "classifier_unavailable",
+            };
+          throw error;
+        }),
+      })),
+    );
   };
 }
 
@@ -463,7 +512,7 @@ export async function classifyIsolatedGmail(
   raw: GmailMessage,
   original: GmailNormalizedMessage,
   ref: MessageRef,
-  classify: (message: MessageRef) => Promise<UncertainMailDecision>,
+  classify: (message: PreparedMessageRef) => Promise<UncertainMailDecision>,
 ): Promise<{
   decision: MailboxClassificationDecision;
   literalOrderIds: string[];
@@ -478,8 +527,9 @@ export async function classifyIsolatedGmail(
       decision: { classification: "unrelated", stage: "rule", reason: rule },
       literalOrderIds: [],
     };
-  const body = uncertainMailEvidence(raw, original)?.text;
-  const result = body ? await classify(ref) : null;
+  const evidence = uncertainMailEvidence(raw, original);
+  const body = evidence?.text;
+  const result = evidence ? await classify({ ...ref, evidence }) : null;
   if (body && result?.disposition === "classified")
     return {
       decision: {
@@ -527,11 +577,11 @@ export async function classifyIsolatedGmail(
 export function collectUncertainMail(
   messageIds: readonly string[],
   classify: (
-    refs: readonly MessageRef[],
+    refs: readonly PreparedMessageRef[],
   ) => Promise<{ messageId: string; decision: UncertainMailDecision }[]>,
 ) {
   const pending = new Set(messageIds);
-  const submitted = new Map<string, MessageRef>();
+  const submitted = new Map<string, PreparedMessageRef>();
   const completed = Promise.withResolvers<Map<string, UncertainMailDecision>>();
   const arrive = (messageId: string) => {
     if (pending.delete(messageId) && pending.size === 0) {
@@ -555,7 +605,7 @@ export function collectUncertainMail(
     }
   };
   return {
-    async classify(ref: MessageRef) {
+    async classify(ref: PreparedMessageRef) {
       submitted.set(ref.messageId, ref);
       arrive(ref.messageId);
       const decision = (await completed.promise).get(ref.messageId);

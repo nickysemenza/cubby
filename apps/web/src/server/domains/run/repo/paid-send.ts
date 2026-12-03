@@ -5,7 +5,10 @@ import {
   expectedPaidOffer,
   paidSendOfferPrefix,
 } from "@cubby/schemas/mail-import-settings";
-import { MAIL_HISTORY_FALLBACK_LIMIT } from "@cubby/schemas/mailbox-research";
+import {
+  MAIL_HISTORY_FALLBACK_LIMIT,
+  MAIL_DISCOVERY_ADMISSION_WAIT,
+} from "@cubby/schemas/mailbox-research";
 import { STATEMENT_HISTORY_PASS } from "@cubby/schemas/statement-decision";
 import { and, desc, eq, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
@@ -424,6 +427,13 @@ async function lockMailClassifierRun(db: Database, runId: RunId) {
     owner.deletedAt
   )
     throw new Error("The mail classification Run is unavailable.");
+  if (
+    !owner.retiredAt &&
+    owner.purpose === "mail_discovery" &&
+    owner.status === "paused" &&
+    owner.failureCode === MAIL_DISCOVERY_ADMISSION_WAIT
+  )
+    return owner;
   return assertExecutableRun(owner);
 }
 

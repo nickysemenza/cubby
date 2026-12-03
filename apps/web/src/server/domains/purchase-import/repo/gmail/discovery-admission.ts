@@ -285,6 +285,7 @@ type AdmissionDecision =
   | "available"
   | "scope_busy"
   | "capacity"
+  | "broad_busy"
   | typeof RUN_ASK_OUTCOME_WAIT;
 
 /** Call only while holding this mailbox's admission lock in the same transaction. */
@@ -553,6 +554,7 @@ function admissionDecision(
   // outside admission priority so unrelated work can use the free slots.
   const queueOwners = readyQueueOwners(owners);
   const queued = queueOwners.filter((owner) => owner.id !== input.runId);
+  if (active.some((owner) => broadScope(scopeOf(owner)))) return "broad_busy";
   if (
     active.length >= MAIL_DISCOVERY_CAPACITY ||
     active.some((owner) => scopeOf(owner).kind === "mailbox")

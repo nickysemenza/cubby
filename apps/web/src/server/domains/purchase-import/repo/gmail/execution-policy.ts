@@ -3,14 +3,17 @@ import {
   emailExecutionPolicy,
   type EmailExecutionPolicy,
 } from "@cubby/schemas/email-fields";
-import { runEntityId } from "@cubby/schemas/identifiers";
-import { mailboxDiscoveryInput } from "@cubby/schemas/mailbox-research";
+import { runEntityId, type RunId } from "@cubby/schemas/identifiers";
+import {
+  mailboxDiscoveryInput,
+  MAIL_DISCOVERY_ADMISSION_WAIT,
+} from "@cubby/schemas/mailbox-research";
 import { isAiRefreshMailRun } from "@cubby/schemas/run-fields";
 import {
   isMailReclassifyRun,
   mailReclassifyRunInput,
 } from "@cubby/schemas/run-fields";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
@@ -79,4 +82,28 @@ export async function gmailRelevanceAllowed(db: Database, runId: string) {
       isMailReclassifyRun(current) ||
       isAiRefreshMailRun(current))
   );
+}
+
+/** Resolve the retained Ask's own funding Run; mailbox admission is not a grant. */
+export async function retainedClassificationOwner(
+  db: Database,
+  owner: { ledgerPartyId: string; mailboxId: string },
+  inputHash: string,
+  requester: string | null,
+): Promise<RunId | null> {
+  const [row] = (
+    await getDb(db).execute<{ id: RunId; paused: boolean }>(sql`
+    SELECT r.id, r.status=${"paused"} AS paused FROM "Ask" a
+    JOIN "AskScope" s ON s."askId"=a.id AND s."cancelledAt" IS NULL
+    JOIN "Run" r ON r.id=s."runId"
+    WHERE a."inputHash"=${inputHash} AND a."cancelledAt" IS NULL
+      AND (${requester}::uuid IS NULL OR r.id=${requester}::uuid)
+      AND r."ledgerPartyId"=${owner.ledgerPartyId}::uuid AND r."retiredAt" IS NULL AND ${notDeleted("r")}
+      AND (r.status=${"running"} OR (r.status=${"paused"} AND r.purpose=${"mail_discovery"}
+        AND r."failureCode"=${MAIL_DISCOVERY_ADMISSION_WAIT} AND r.input->>'mailboxId'=${owner.mailboxId}))
+    ORDER BY (r.status=${"running"}) DESC, s."createdAt", r.id LIMIT 1`)
+  ).rows;
+  if (!row) return null;
+  if (!row.paused) await gmailExecutionPolicy(db, row.id, owner);
+  return row.id;
 }

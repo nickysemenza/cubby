@@ -1875,7 +1875,7 @@ describe("machinery.backgroundWork MCP read", () => {
         state: "queued" as const,
         search: true,
         expectedState: "waiting",
-        expectedClass: "immediate",
+        expectedClass: "routine",
       },
       {
         key: "routine",
@@ -2054,9 +2054,8 @@ describe("machinery.backgroundWork MCP read", () => {
       const item = snapshot.items.find(
         (item) => item.kind === "ask" && item.run?.id === entry.owner.shortcode,
       );
-      const expectedEligibleAt = entry.search
-        ? searchWake.toISOString()
-        : entry.expectedClass === "routine"
+      const expectedEligibleAt =
+        entry.expectedClass === "routine"
           ? "2026-11-29T15:00:00.000Z"
           : entry.expectedState === "eligible"
             ? due.toISOString()
@@ -2070,13 +2069,6 @@ describe("machinery.backgroundWork MCP read", () => {
         },
       });
     }
-    expect(snapshot.groups).toContainEqual(
-      expect.objectContaining({
-        kind: "ask",
-        reason: "Waiting for its Run’s mailbox search slot",
-        nextEligibleAt: searchWake.toISOString(),
-      }),
-    );
     expect(
       snapshot.items.find(
         (item) => item.kind === "scope" && item.record?.id === routineTarget.id,

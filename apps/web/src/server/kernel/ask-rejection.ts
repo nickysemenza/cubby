@@ -111,6 +111,8 @@ export const askRunFinished = (a: SQL) =>
 export type AskRecoveryPolicy = {
   /** The producer borrows a live Run’s authority and reopens for a new member Run. */
   readonly requiresActiveRun?: boolean;
+  /** A Run's terminal transition retires its unsettled Ask. Paused owners remain live. */
+  readonly retireWithRun?: boolean;
   /** A producer-authorized automatic retry is the final attempt. */
   readonly stopAfterAutomaticRetry?: boolean;
 };
@@ -123,6 +125,9 @@ export const askRecoveryPolicies = (
     known: declarations.map((kind) => kind.feature),
     runOwned: declarations
       .filter((kind) => kind.requiresActiveRun)
+      .map((kind) => kind.feature),
+    retireWithRun: declarations
+      .filter((kind) => kind.requiresActiveRun || kind.retireWithRun)
       .map((kind) => kind.feature),
     finalRetry: declarations
       .filter((kind) => kind.stopAfterAutomaticRetry)
@@ -153,7 +158,7 @@ export const cohortAskFunding = (
 )`;
 
 const ownerEnded = (a: SQL, policies: AskRecoveryPolicies) => sql`
-  (${askFeatureIn(a, policies.runOwned)} AND ${askRunFinished(a)}
+  (${askFeatureIn(a, policies.retireWithRun)} AND ${askRunFinished(a)}
     AND (${a}.state <> ${askState.enum.queued} OR EXISTS (
       SELECT 1 FROM "AskScope" waiter WHERE waiter."askId" = ${a}.id AND waiter."runId" IS NOT NULL
     )))`;

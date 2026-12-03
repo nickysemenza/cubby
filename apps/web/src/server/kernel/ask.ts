@@ -277,7 +277,7 @@ async function ensureAsk(
       "cancelledAt" IS NOT NULL AS cancelled`);
   let row = result.rows[0]!;
   if (
-    kind.requiresActiveRun &&
+    (kind.requiresActiveRun || kind.retireWithRun) &&
     waiters.runId &&
     settledWithoutAnswer(row.lastError)
   ) {
@@ -317,7 +317,7 @@ function fileAsk(
       preferredId,
     );
   // Recovery must see the Run link in the same commit as its classification Ask.
-  return kind.requiresActiveRun
+  return kind.requiresActiveRun || kind.retireWithRun
     ? repositoryTransactionDatabase(db, file)
     : file(db);
 }

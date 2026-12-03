@@ -270,7 +270,7 @@ export const mailboxDiscoveryProgress = z.object({
   /** Lost-vacancy recovery; does not alter admission priority or frozen work. */
   admissionRecovery: z
     .object({
-      reason: z.enum(["capacity", "scope_busy", "ask_outcome"]),
+      reason: z.enum(["capacity", "scope_busy", "ask_outcome", "broad_busy"]),
       checks: z.number().int().min(1).max(4),
       memberRequestedAt: z.string().optional(),
     })

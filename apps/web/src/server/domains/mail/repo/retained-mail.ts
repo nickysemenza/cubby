@@ -5,7 +5,11 @@ import { type Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { type RepositoryQueryTransaction as DrizzleTransaction } from "~/server/db/repository-access.boundary";
 import { repositoryQueries as unwrapDb } from "~/server/db/repository-access.boundary";
-import { email as emailTable, orderMail } from "~/server/db/retained-tables";
+import {
+  email as emailTable,
+  orderMail,
+  orderMailAttachment,
+} from "~/server/db/retained-tables";
 
 /** The original owns content; Email alone owns provider identity and headers. */
 export const retainedMailProjection = {
@@ -93,3 +97,20 @@ export async function readRetainedMailIdentity(
 }
 
 export type RetainedMail = Awaited<ReturnType<typeof readRetainedMail>>[number];
+
+/** MIME part order matches the attachment-name suffix of an acquired original. */
+export async function readRetainedMailAttachmentNames(
+  db: Database,
+  orderMailId: string,
+): Promise<string[]> {
+  const rows = await unwrapDb(db)
+    .select({
+      name: orderMailAttachment.filename,
+      part: orderMailAttachment.providerAttachmentId,
+    })
+    .from(orderMailAttachment)
+    .where(eq(orderMailAttachment.orderMailId, orderMailId));
+  return rows
+    .sort((a, b) => a.part.localeCompare(b.part, "en", { numeric: true }))
+    .map(({ name }) => name);
+}

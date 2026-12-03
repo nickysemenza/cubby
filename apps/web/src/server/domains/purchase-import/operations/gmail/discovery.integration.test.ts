@@ -64,7 +64,7 @@ import { machineryHandlers } from "~/server/domains/work/operations/machinery.se
 import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { createKernel, defineModule } from "~/server/kernel/api";
-import { queueAsk } from "~/server/kernel/ask";
+import { queueAsk, runQueuedAsks } from "~/server/kernel/ask";
 import { claimPass, releaseClaim } from "~/server/kernel/claim";
 import { withExplicitDrain } from "~/server/kernel/context";
 import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
@@ -1839,6 +1839,113 @@ describe("scheduled Gmail discovery", () => {
       }
     } finally {
       page.mockRestore();
+    }
+  });
+
+  it("answers a retained original while its discovery waits for the broad slot", async () => {
+    const state = await seed();
+    const seam = {
+      ...ports(gmail()),
+      triage: async () => "uncertain" as const,
+      relevance: async () => ({ classification: "uncertain" as const }),
+    };
+    await listMailDiscovery(ctx.db, state.params, seam);
+    await saveMailDiscoveryBatch(ctx.db, state.params, 0, seam);
+    const [source] = await getDb(ctx.db).select().from(emailTable);
+    if (!source?.checksum || !source.orderMailId)
+      throw new Error("Synthetic retained original missing");
+    const { uncertainMailAsk } =
+      await import("../../service/gmail/uncertain-mail");
+    const question = await queueAsk(
+      ctx.db,
+      uncertainMailAsk,
+      {
+        owner: {
+          ledgerPartyId: source.ledgerPartyId,
+          mailboxId: source.mailboxId,
+        },
+        message: { messageId: source.messageId, checksum: source.checksum },
+      },
+      { runId: state.params.runId },
+    );
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "paused", failureCode: MAIL_DISCOVERY_ADMISSION_WAIT })
+      .where(eq(run.id, state.params.runId));
+    const targeted = await readRun(state.params.runId);
+    await getDb(ctx.db)
+      .update(run)
+      .set({
+        progress: {
+          ...mailboxDiscoveryProgress.parse(targeted.progress),
+          discoveryScope: { kind: "query", key: "synthetic-retained-search" },
+        },
+      })
+      .where(eq(run.id, state.params.runId));
+    await startMailDiscovery(ctx.db, {
+      target: {
+        ledgerPartyId: state.party.id,
+        userId: ctx.actor.userId,
+        mailboxId: source.mailboxId,
+      },
+      requestedBy: ctx.actor,
+      broad: true,
+    });
+    const broad = (await created()).find(
+      ({ runId }) => runId !== state.params.runId,
+    );
+    if (!broad) throw new Error("Synthetic broad Run missing");
+    expect((await readRun(broad.runId)).status).toBe("running");
+    await expect(
+      withRunPassFixture(ctx.db, state.params.runId, () =>
+        resumeClaimedWorkflowRun(
+          ctx.db,
+          { ...state.params, purpose: "mail_discovery" },
+          "mail_admission",
+        ),
+      ),
+    ).resolves.toBe("vacancy");
+    const worker = createKernel([
+      defineModule({
+        name: "synthetic.retained-mail",
+        asks: [uncertainMailAsk],
+      }),
+    ]);
+    const model = vi
+      .spyOn(await import("~/server/ai/run-feature"), "runStructuredFeature")
+      .mockResolvedValue({
+        relevance: "uncertain",
+        kind: "other",
+        evidence: [],
+      });
+    const credit = vi
+      .spyOn(await import("~/server/ai/funding"), "readOpenAiCreditRefusal")
+      .mockResolvedValue(null);
+    const gmailClient = vi.spyOn(
+      await import("../../repo/gmail/provider"),
+      "gmailProviderForUser",
+    );
+    try {
+      await withExplicitDrain(() => runQueuedAsks(ctx.db, worker.registry, 1));
+      expect(model).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        expect.objectContaining({ funding: "openai_credit" }),
+      );
+      expect(gmailClient).not.toHaveBeenCalled();
+      expect(
+        (
+          await getDb(ctx.db)
+            .select()
+            .from(askTable)
+            .where(eq(askTable.id, question))
+        )[0]?.state,
+      ).toBe("answered");
+      expect((await readRun(state.params.runId)).status).toBe("paused");
+    } finally {
+      gmailClient.mockRestore();
+      model.mockRestore();
+      credit.mockRestore();
     }
   });
 
