@@ -116,11 +116,47 @@ describe("fresh paid grant lineage reads", () => {
         reservePricedCohort,
       );
     const small = await createCohort("synthetic-small");
-    await expect(send(small, "first request", 0.99)).resolves.toBe(
+    const window = (await readAiBudget(ctx.db)).windowStart;
+    const mail = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "mail_import",
+      trigger: "manual",
+    });
+    const history = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "background",
+      trigger: "manual",
+    });
+    await insertOperation(getDb(ctx.db), [
+      {
+        runId: mail,
+        operationId: "synthetic-mail-price",
+        kind: "paid_send_offer",
+        inputFingerprint: "synthetic-mail",
+        result: {
+          approvedBy: "system",
+          batch: {
+            automaticWindow: window,
+            maxCostPerRequestUsd: 0.01,
+            requests: ["synthetic-mail"],
+            remaining: ["synthetic-mail"],
+          },
+        },
+      },
+      {
+        runId: history,
+        operationId: "synthetic-history-price",
+        kind: "paid_send_offer",
+        inputFingerprint: "synthetic-history",
+        result: {
+          approvedBy: "system",
+          selection: { automaticWindow: window, automaticMicros: 10_000 },
+        },
+      },
+    ]);
+    await expect(send(small, "first request", 0.97)).resolves.toBe(
       "synthetic-small",
     );
-    await expect(send(small, "different request", 0.99)).rejects.toThrow(
-      "$0.99",
+    await expect(send(small, "different request", 0.97)).rejects.toThrow(
+      "$0.97",
     );
     const other = await createCohort("synthetic-other");
     await expect(send(other, "below one dollar alone", 0.01)).rejects.toThrow(
@@ -130,7 +166,7 @@ describe("fresh paid grant lineage reads", () => {
     await expect(send(large, "priced request", 1)).rejects.toThrow("$1.00");
     expect(
       (await readAiBudget(ctx.db, new Date(), true)).paid.spentUsd,
-    ).toBeCloseTo(0.99);
+    ).toBeCloseTo(0.97);
   });
   it("fences Workers AI retry sends and releases only the unsent shares", async () => {
     const { gatewayFetch } = await import("~/server/ai/gateway");

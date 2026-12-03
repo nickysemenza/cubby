@@ -20,6 +20,10 @@ import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { ask, decision } from "~/server/db/kernel-schema";
+import {
+  repositoryQueries,
+  type RepositoryQueryInput,
+} from "~/server/db/repository-access.boundary";
 import { run, runOperation } from "~/server/db/schema";
 import { findActivePurchaseAgentGrant } from "~/server/domains/run/repo/agent-auth";
 import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
@@ -110,12 +114,12 @@ export const lockClassificationFunding = (db: Database) =>
 
 /** Mail, statement history and priced cohorts read this under the same funding lock. */
 export async function readClassificationFunding(
-  db: Database,
+  db: RepositoryQueryInput,
   window: string,
 ): Promise<{ automaticMicros: number; unusedMailUsd: number }> {
   const {
     rows: [funding],
-  } = await getDb(db).execute<{
+  } = await repositoryQueries(db).execute<{
     automaticMicros: number;
     unusedMailUsd: number;
   }>(sql`

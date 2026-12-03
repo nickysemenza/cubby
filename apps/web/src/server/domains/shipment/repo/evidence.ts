@@ -492,7 +492,7 @@ export async function associateShipment(
   actor: ActorContext,
 ) {
   const check = piPublicationCheck();
-  if (actor.runId && !check)
+  if (actor.agentId?.startsWith("pi:") && !check)
     return constraintViolation("The Run has no approved Shipment assignment.");
   const input = associateShipmentInput.parse(raw);
   return withTransactionDatabase(db, async (tdb) => {

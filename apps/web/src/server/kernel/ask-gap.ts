@@ -12,6 +12,7 @@ import { sql, type SQL } from "drizzle-orm";
 
 import { formatCurrency } from "~/lib/number-format";
 import { roundTo } from "~/lib/round-to";
+import { aiBudgetWindow } from "~/server/ai/budget-window";
 import { AUTOMATIC_PAID_RETRY_LIMIT_CENTS } from "~/server/ai/funding";
 import { pricedCohort } from "~/server/ai/policy/priced-cohort";
 import type { CohortRetryQuote } from "~/server/ai/priced-cohort";
@@ -335,12 +336,16 @@ export async function cohortRetryCeiling(
   return maximum;
 }
 
-/** The active Asks behind each quoted batch. No request or payment is sent on read. */
+/**
+ * The active Asks behind each quoted batch. An authoritative recheck already
+ * holds the write gate and retains the funding lock until admission commits.
+ */
 export async function readAskRetryWork(
   db: RepositoryQueryInput,
   registry: KernelRegistry,
   memberPartyId: string | null | undefined,
   recheckOnly = false,
+  gatedFundingTx?: Database,
 ) {
   const rows = await repositoryQueries(db).execute<{
     feature: string;
@@ -549,16 +554,15 @@ export async function readAskRetryWork(
       };
     }),
   );
-  const automaticReserved = batches.some(({ cohort }) => cohort)
-    ? await (
-        await import("~/server/ai/priced-cohort")
-      ).automaticCohortReservedMicros(
-        db,
-        (await import("~/server/ai/budget-window"))
-          .aiBudgetWindow()
-          .start.toISOString(),
-      )
-    : 0;
+  let automaticReserved = 0;
+  if (batches.some(({ cohort }) => cohort)) {
+    const { lockClassificationFunding, readClassificationFunding } =
+      await import("~/server/domains/run/repo/paid-send");
+    if (gatedFundingTx) await lockClassificationFunding(gatedFundingTx);
+    automaticReserved = (
+      await readClassificationFunding(db, aiBudgetWindow().start.toISOString())
+    ).automaticMicros;
+  }
   const cohortNeedsMember = (cohort: CohortRetryQuote) =>
     automaticReserved +
       cohort.shares.reduce((sum, share) => sum + share.micros, 0) >=

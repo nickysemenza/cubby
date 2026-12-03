@@ -217,6 +217,7 @@ export async function askRetryBatches(
       (await productionKernel()).registry,
       memberPartyId,
       recheckOnly,
+      recheckOnly ? db : undefined,
     )
   ).paid;
 }

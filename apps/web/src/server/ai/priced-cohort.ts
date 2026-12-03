@@ -6,6 +6,10 @@ import type { Database } from "~/server/db/database";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { decision } from "~/server/db/kernel-schema";
+import {
+  lockClassificationFunding,
+  readClassificationFunding,
+} from "~/server/domains/run/repo/paid-send";
 
 import { aiBudgetWindow } from "./budget-window";
 import { pricedCohort } from "./policy/priced-cohort";
@@ -39,10 +43,11 @@ export async function reservePricedCohort(
     )
     .limit(1);
   if (seen) return "consumed" as const;
+  await lockClassificationFunding(db);
   const budget = await readAiBudget(db, new Date(), true);
   if (
     !approved &&
-    (await automaticCohortReservedMicros(db, budget.windowStart)) +
+    (await readClassificationFunding(db, budget.windowStart)).automaticMicros +
       price.micros >=
       1_000_000
   )
@@ -76,22 +81,6 @@ export async function reservePricedCohort(
     },
   });
   return "reserved" as const;
-}
-
-/** The cap covers every automatic reservation in one household funding window. */
-export async function automaticCohortReservedMicros(
-  db: import("~/server/db/repository-access.boundary").RepositoryQueryInput,
-  windowStart: string,
-) {
-  const { repositoryQueries } =
-    await import("~/server/db/repository-access.boundary");
-  const {
-    rows: [row],
-  } = await repositoryQueries(db).execute<{ reserved: number }>(sql`
-    SELECT coalesce(sum((value->>'micros')::bigint),0)::float8 AS reserved
-    FROM "Decision" WHERE other=${"funding-window:" + windowStart}
-      AND slot=${field} AND "actorKind"=${"system"} AND value->>'authorization'=${"automatic"}`);
-  return row?.reserved ?? 0;
 }
 
 /** A matching usage row can account for a receipt only once. Absence of a gateway id retains the reservation. */

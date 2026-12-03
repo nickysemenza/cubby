@@ -124,7 +124,7 @@ async function admitAutomaticPaidRetries(
     db,
     async (tx) => {
       const [current, stopped, budget] = await Promise.all([
-        readAskRetryWork(tx, registry, undefined, true),
+        readAskRetryWork(tx, registry, undefined, true, tx),
         readAutomaticAiStop(tx),
         readAiBudget(tx),
       ]);
