@@ -10,6 +10,10 @@ import {
   createPurchaseEventRecord,
   createPurchaseEventRecords,
 } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
+import {
+  getConnectedRecords,
+  getConnectedRecordsPreview,
+} from "~/server/generic/entity-links/repo/connected-records";
 
 import {
   expenseDerivedReadSql,
@@ -18,6 +22,7 @@ import {
   executeExpenseDerivedBatches,
   executeExpenseDerivedBatch,
   expenseDerivedBatchesSql,
+  expenseProjectMembershipSql,
   type ExpenseDerivedBatchRead,
 } from "./expense-derived-read";
 
@@ -39,22 +44,26 @@ it("keeps zero-cent Project shares in Expense membership", async () => {
     vendorId: vendor.id,
     date: "2026-09-20",
   });
-  for (const [projectId, cost] of [
-    [small.id, 1],
-    [large.id, 2],
-  ] as const) {
-    await createPurchaseEventRecord(ctx.db, "expense", {
+  const principals = await createPurchaseEventRecords(
+    ctx.db,
+    "expense",
+    (
+      [
+        [small.id, 1],
+        [large.id, 2],
+      ] as const
+    ).map(([projectId, cost]) => ({
       name: "Synthetic cent-share principal",
       purchaseId: order.id,
       projectId,
       date: "2026-09-20",
       cost: nullableWholeCentToMinor(cost),
-      lineKind: "principal",
-      costType: "materials",
-      trade: "other",
+      lineKind: "principal" as const,
+      costType: "materials" as const,
+      trade: "other" as const,
       future: false,
-    });
-  }
+    })),
+  );
   const tax = await createPurchaseEventRecord(ctx.db, "expense", {
     name: "Synthetic cent-share tax",
     purchaseId: order.id,
@@ -70,6 +79,13 @@ it("keeps zero-cent Project shares in Expense membership", async () => {
     expenseDerivedReadSql("costs", { scope, expenseIds: [tax.id] }),
   );
   expect(cents.rows).toMatchObject([{ cost: 0 }]);
+  const preparedCents = await unwrapDb(ctx.db).execute<{ cost: number }>(
+    expenseDerivedReadSql("costs", {
+      scope,
+      source: expenseDerivedReadSql("shares", { expenseIds: [tax.id] }),
+    }),
+  );
+  expect(preparedCents.rows).toMatchObject([{ cost: 0 }]);
   for (const membershipScope of [scope, { trades: ["other"] as const }]) {
     expect(
       await unwrapDb(ctx.db)
@@ -80,6 +96,64 @@ it("keeps zero-cent Project shares in Expense membership", async () => {
         ),
     ).toEqual([{ id: tax.id }]);
   }
+  const taxProjects = await unwrapDb(ctx.db).execute<{
+    expenseId: string;
+    projectId: string;
+  }>(
+    expenseProjectMembershipSql({
+      expenseIds: { select: sql`SELECT ${tax.id}::uuid AS id` },
+    }),
+  );
+  expect(taxProjects.rows).toEqual(
+    expect.arrayContaining([
+      { expenseId: tax.id, projectId: small.id },
+      { expenseId: tax.id, projectId: large.id },
+    ]),
+  );
+  expect(taxProjects.rows).toHaveLength(2);
+  const smallTax = await unwrapDb(ctx.db).execute<{
+    expenseId: string;
+    projectId: string;
+  }>(
+    expenseProjectMembershipSql({
+      expenseIds: [tax.id],
+      projectIds: sql`SELECT ${small.id}::uuid AS id`,
+    }),
+  );
+  expect(smallTax.rows).toEqual([{ expenseId: tax.id, projectId: small.id }]);
+  const source = { entityKind: "project" as const, entityId: small.shortcode };
+  const vendors = await getConnectedRecords(ctx.db, {
+    source,
+    viewKey: "relation:vendors",
+    targetIds: [vendor.shortcode],
+  });
+  expect(vendors.totalCount).toBe(1);
+  expect(vendors.items[0]?.target.entityId).toBe(vendor.shortcode);
+  expect(
+    vendors.items[0]?.paths.map((path) => path.map((node) => node.entityId)),
+  ).toEqual(
+    expect.arrayContaining(
+      [principals[0]!.shortcode, tax.shortcode].map((expenseShortcode) => [
+        small.shortcode,
+        expenseShortcode,
+        order.shortcode,
+        vendor.shortcode,
+      ]),
+    ),
+  );
+  expect(vendors.items[0]?.paths).toHaveLength(2);
+  const reverse = await getConnectedRecords(ctx.db, {
+    source: { entityKind: "expense", entityId: tax.shortcode },
+    viewKey: "entity:project",
+  });
+  expect(reverse.totalCount).toBe(2);
+  expect(reverse.items.map((item) => item.target.entityId).sort()).toEqual(
+    [small.shortcode, large.shortcode].sort(),
+  );
+  const preview = await getConnectedRecordsPreview(ctx.db, { source });
+  expect(
+    preview.views.find((view) => view.viewKey === "entity:vendor"),
+  ).toMatchObject(vendors);
 });
 
 // Broad relational scopes must not turn into poorly estimated opaque arrays.
@@ -171,6 +245,8 @@ it("keeps broad prepared scopes set-based and sparse scopes on full sibling weig
     { trades: ["other"] as const, categoryPresence: "none" as const },
     { costTypes: ["materials"] as const, projectIds: [project.id] },
     { presence: "has" as const },
+    { projectIds: [], presence: "has" as const },
+    { projectIds: [project.id], presence: "none" as const },
   ]) {
     const costs = await unwrapDb(ctx.db).execute<{
       expenseId: string;

@@ -28,7 +28,10 @@ import { textArrayParam } from "~/server/db/helpers/query";
 import { resolvePublicEntityDisplayImages } from "~/server/entity-kernel/repo/entity-display-image";
 import { isStatementTimeout } from "~/server/errors/db-errors";
 import { labelSql } from "~/server/generic/entity-graph/repo/record-label";
-import { compileTraversal } from "~/server/generic/relatedness/repo/traversal";
+import {
+  compileTraversal,
+  createTraversalScope,
+} from "~/server/generic/relatedness/repo/traversal";
 
 type PathNode = z.infer<typeof connectedPathNodeSchema>;
 
@@ -82,7 +85,7 @@ export async function compiledConnectedRoutes(source: Entity, viewKey: string) {
         root: "s",
         leaf: "t",
         to: view.target,
-        singleRoot: true,
+        scopedRoots: true,
       });
       const nodes: {
         entity: Entity;
@@ -139,19 +142,26 @@ const pageRowSchema = z.object({
   ),
 });
 
-const connectedSource = (source: ConnectedRecordsInput["source"]): SQL => {
+const connectedSource = (
+  source: ConnectedRecordsInput["source"],
+  scope: ReturnType<typeof createTraversalScope>,
+): SQL => {
   const definition = entityManifest[source.entityKind];
   if (!definition.dbTable)
     throw new Error(`No local table for ${source.entityKind}`);
-  return sql`WITH connected_source AS MATERIALIZED (
+  const roots = sql`connected_source AS MATERIALIZED (
     SELECT * FROM ${sql.identifier(definition.dbTable)} s
     WHERE s."shortcode" = ${source.entityId}
       ${definition.softDelete ? sql`AND ${notDeleted("s")}` : sql``}
   )`;
+  return sql`WITH ${sql.join([roots, ...scope.ctes()], sql`, `)}`;
 };
 
 /** Shared page query for individual tables and the batched detail preview. */
-async function prepareConnectedPage(input: ConnectedRecordsInput) {
+async function prepareConnectedPage(
+  input: ConnectedRecordsInput,
+  scope: ReturnType<typeof createTraversalScope>,
+) {
   const { source, viewKey } = input;
   const view = resolveConnectedView(source.entityKind, viewKey);
   // A derived relation has no edge path to witness; its list filter is the
@@ -164,10 +174,6 @@ async function prepareConnectedPage(input: ConnectedRecordsInput) {
   const targetFilter = input.targetIds
     ? sql`AND t."shortcode" = ANY(${textArrayParam(input.targetIds)})`
     : sql``;
-  const fromRoute = (route: (typeof routes)[number]) => sql`
-    FROM connected_source s
-    ${route.traversal.joins}
-    WHERE true ${targetFilter}`;
   // Expensive relationship queries produce witnesses once. The IDs feed exact
   // membership, and only witnesses on the requested page are labeled.
   const witnessedRoutes: SQL[] = [];
@@ -175,10 +181,14 @@ async function prepareConnectedPage(input: ConnectedRecordsInput) {
   const evidence: SQL[] = [];
   for (const [index, route] of routes.entries()) {
     const path = sql`${route.hops}::int AS hops, ${route.path} AS path`;
-    if (!route.traversal.hops.some((hop) => hop.candidateRows)) {
-      targetIds.push(sql`SELECT t.id ${fromRoute(route)}`);
+    const fromRoute = sql`
+      FROM connected_source s
+      ${scope.joins(route.traversal)}
+      WHERE true ${targetFilter}`;
+    if (!route.traversal.hops.some((hop) => hop.candidate)) {
+      targetIds.push(sql`SELECT t.id ${fromRoute}`);
       evidence.push(sql`SELECT t.shortcode AS "targetId", ${path}
-        ${fromRoute(route)} AND t.id IN (SELECT id FROM page)`);
+        ${fromRoute} AND t.id IN (SELECT id FROM page)`);
       continue;
     }
     const witnesses = sql.identifier(`route_${index}`);
@@ -188,7 +198,7 @@ async function prepareConnectedPage(input: ConnectedRecordsInput) {
         nodeIds.map((node) => sql`${node}.id AS ${node}`),
         sql`, `,
       )}
-      ${fromRoute(route)}
+      ${fromRoute}
     ),`);
     targetIds.push(sql`SELECT t AS id FROM ${witnesses}`);
     evidence.push(sql`SELECT page."targetId", ${path}
@@ -328,14 +338,15 @@ export async function getConnectedRecords(
   db: Database,
   input: ConnectedRecordsInput,
 ): Promise<ConnectedRecordsOutput> {
-  const plan = await prepareConnectedPage(input);
+  const scope = createTraversalScope("connected_source");
+  const plan = await prepareConnectedPage(input, scope);
   const page = plan.query
     ? connectedPage(
         plan.target,
         (
           await executeConnectedRead(
             db,
-            sql`${connectedSource(input.source)} SELECT * FROM (${plan.query}) page`,
+            sql`${connectedSource(input.source, scope)} SELECT * FROM (${plan.query}) page`,
           )
         )[0],
       )
@@ -350,19 +361,23 @@ export async function getConnectedRecordsPreview(
 ): Promise<ConnectedRecordsPreviewOutput> {
   const views = connectionCatalog.views(input.source.entityKind, input.scope);
   if (views.length === 0) return { views: [] };
+  const scope = createTraversalScope("connected_source");
   const queries = await Promise.all(
     views.map(async (view, index) => {
-      const { query } = await prepareConnectedPage({
-        source: input.source,
-        viewKey: view.key,
-        limit: input.limit ?? 3,
-      });
+      const { query } = await prepareConnectedPage(
+        {
+          source: input.source,
+          viewKey: view.key,
+          limit: input.limit ?? 3,
+        },
+        scope,
+      );
       return sql`SELECT ${index}::int AS "viewIndex", page."totalCount", page."items" FROM (${query ?? emptyPageQuery}) page`;
     }),
   );
   const result = await executeConnectedRead(
     db,
-    sql`${connectedSource(input.source)}
+    sql`${connectedSource(input.source, scope)}
       ${sql.join(queries, sql` UNION ALL `)} ORDER BY "viewIndex"`,
   );
   const rows = z

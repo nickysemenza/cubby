@@ -68,7 +68,7 @@ export const imageExecutionReceipts = new QueryBuilder()
 /** Read one attempt through the owning job's event index. */
 export function latestImageExecutionReceipt(
   jobId: SQLWrapper | string,
-  attemptId: string,
+  attemptId: SQLWrapper | string,
 ) {
   return new QueryBuilder()
     .select(receiptColumns)

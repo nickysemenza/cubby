@@ -3,102 +3,45 @@ import { relationshipQueryDefinition } from "@cubby/schemas/relationship-query-d
 import { sql, type SQL } from "drizzle-orm";
 import { QueryBuilder } from "drizzle-orm/pg-core";
 
-import { sourceTransactionSettlements } from "~/server/db/computed/source-transaction-settlement-sql";
+import {
+  sourceTransactionSettlementsForRecords,
+  sourceTransactionSettlementsForTransactions,
+} from "~/server/db/computed/source-transaction-settlement-sql";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { purchase as purchaseTable } from "~/server/db/retained-tables";
 import {
   emailFinancialAssociationsForEmailSql,
-  emailFinancialAssociationsSql,
+  emailFinancialAssociationsForTargetSql,
 } from "~/server/domains/email/repo/email-decision-sql";
 import {
   purchaseAssociatedEmailsSql,
   emailPurchaseAssociationsSql,
 } from "~/server/domains/email/repo/email-sql";
 import { purchaseRowSql } from "~/server/domains/financial-transaction/repo/settlement-conflicts";
-import { imageExecutionReceipts } from "~/server/domains/image-processing/repo/execution-receipts";
+import { latestImageExecutionReceipt } from "~/server/domains/image-processing/repo/execution-receipts";
 import {
   purchasePurchaserSetSql,
   purchasePurchasersSql,
 } from "~/server/domains/purchase/repo/purchase-purchaser";
-import { sourceObservationFacts } from "~/server/domains/transaction-import/repo/source-observation-state";
+import {
+  sourceObservationFactsForRecords,
+  sourceObservationPopulationFacts,
+} from "~/server/domains/transaction-import/repo/source-observation-state";
 
 const livePurchases = new QueryBuilder()
   .select({ id: purchaseTable.id, vendorId: purchaseTable.vendorId })
   .from(purchaseTable)
   .where(notDeleted(purchaseTable));
 
-/** One condition owner for graph, connected tables and relationship filters. */
-export function relationshipQueryCondition(
-  key: string,
-  source: string,
-  target: string,
-): SQL {
-  const query = relationshipQueryDefinition(key);
-  const s = (column: string) =>
-    sql`${sql.identifier(source)}.${sql.identifier(column)}`;
-  const t = (column: string) =>
-    sql`${sql.identifier(target)}.${sql.identifier(column)}`;
-  switch (query.kind) {
-    case "imageLeaseDevice":
-      // Expired leases still identify their holder until reclaimed or released.
-      return sql`${s("state")} = ${imageProcessingJobState.enum.pending} AND ${s("leaseUntil")} IS NOT NULL AND EXISTS (
-        SELECT 1 FROM (SELECT * FROM ${imageExecutionReceipts}) attempt
-        WHERE attempt.id = ${s("attemptId")}
-          AND attempt.executor->>'deviceId' = ${t("installationId")}
-      )`;
-    case "purchaseEmails":
-      return sql`EXISTS (SELECT 1 FROM (${purchaseAssociatedEmailsSql(s("id"))}) related WHERE related.id = ${t("id")})`;
-    case "vendorEmails":
-    case "vendorAccountEmails": {
-      const vendor = query.kind === "vendorEmails" ? s("id") : s("vendorId");
-      const owner =
-        query.kind === "vendorAccountEmails"
-          ? sql`AND ${t("ledgerPartyId")} = ${s("ledgerPartyId")}`
-          : sql``;
-      return sql`(EXISTS (SELECT 1 FROM "OrderMail" original WHERE original.id = ${t("orderMailId")}
-        AND original."ledgerPartyId" = ${t("ledgerPartyId")} AND original."vendorId" = ${vendor})
-        OR EXISTS (SELECT 1 FROM (${livePurchases}) purchase
-          CROSS JOIN LATERAL (${purchaseAssociatedEmailsSql(sql`purchase.id`)}) related
-          WHERE purchase."vendorId" = ${vendor} AND related.id = ${t("id")})) ${owner}`;
-    }
-    case "memberPurchases":
-      return sql`EXISTS (SELECT 1 FROM (${purchasePurchaserSetSql}) purchaser WHERE purchaser.id = ${t("id")} AND purchaser.value = ${s("shortcode")})`;
-    case "transactionSourceRecords":
-      return sql`EXISTS (SELECT 1 FROM (${sourceTransactionSettlements}) accepted WHERE accepted."transaction" = ${s("id")} AND accepted."record" = ${t("id")})`;
-    case "sourceObservationAccount":
-    case "sourceObservationWithdrawal":
-    case "sourceObservationSuccessor": {
-      const field =
-        query.kind === "sourceObservationAccount"
-          ? "accountId"
-          : query.kind === "sourceObservationWithdrawal"
-            ? "withdrawalImportId"
-            : "supersededByRowId";
-      // These fields are observation facts; the full relation also folds alias history.
-      return sql`EXISTS (SELECT 1 FROM ${sourceObservationFacts} observation
-        WHERE observation.id = ${s("id")} AND observation.${sql.identifier(field)} = ${t("id")})`;
-    }
-    case "reviewedEmailTransactions":
-      return sql`EXISTS (SELECT 1 FROM ${emailFinancialAssociationsSql} evidence WHERE evidence."emailId" = ${s("id")} AND evidence."transactionId" = ${t("id")})`;
-    case "reviewedEmailAccounts":
-      return sql`EXISTS (SELECT 1 FROM ${emailFinancialAssociationsSql} evidence WHERE evidence."emailId" = ${s("id")} AND evidence."accountId" = ${t("id")})`;
-    default:
-      const unhandled: never = query;
-      throw new Error(
-        `No relationship query implementation for ${key}: ${unhandled}`,
-      );
-  }
-}
-
 /** Email-rooted acceptance reads scope the canonical policy before joining candidates. */
-const emailAssociatedPurchases = (source: string): SQL => sql`
-  SELECT association."purchaseId" FROM LATERAL (SELECT ${sql.identifier(source)}.*) "Email"
+const emailAssociatedPurchases = (source: SQL): SQL => sql`
+  SELECT association."purchaseId" FROM LATERAL (SELECT ${source}.*) "Email"
   CROSS JOIN LATERAL (${emailPurchaseAssociationsSql()}) association`;
 
-const emailAssociatedVendors = (source: string): SQL => sql`
+const emailAssociatedVendors = (source: SQL): SQL => sql`
   SELECT original."vendorId" AS id FROM "OrderMail" original
-    WHERE original.id = ${sql.identifier(source)}."orderMailId"
-      AND original."ledgerPartyId" = ${sql.identifier(source)}."ledgerPartyId"
+    WHERE original.id = ${source}."orderMailId"
+      AND original."ledgerPartyId" = ${source}."ledgerPartyId"
   UNION
   SELECT purchase."vendorId" AS id FROM (${emailAssociatedPurchases(source)}) association
     JOIN (${livePurchases}) purchase ON purchase.id = association."purchaseId"`;
@@ -106,21 +49,78 @@ const emailAssociatedVendors = (source: string): SQL => sql`
 /** Scope expensive association policies to candidates in either traversal direction. */
 export function relationshipQueryTargets(
   key: string,
-  source: string,
+  sourceRow: SQL,
   outgoing: boolean,
-): SQL | undefined {
+): SQL {
   const query = relationshipQueryDefinition(key);
-  if (query.kind === "memberPurchases" && !outgoing) {
-    const purchase = sql`${sql.identifier(source)}`;
+  const sourceId = sql`${sourceRow}.id`;
+  if (query.kind === "imageLeaseDevice") {
+    const job = outgoing ? sourceRow : sql`candidate`;
+    const receipt = latestImageExecutionReceipt(
+      sql`${job}.id`,
+      sql`${job}."attemptId"::text`,
+    );
+    const installation = outgoing
+      ? sql`candidate."installationId"`
+      : sql`${sourceRow}."installationId"`;
     return sql`SELECT candidate.*
-      FROM (${purchasePurchasersSql(purchaseRowSql(purchase))}) purchaser
-      JOIN "LedgerParty" candidate ON candidate.shortcode = purchaser.value`;
+      FROM ${outgoing ? sql`"Device"` : sql`"ImageProcessingJob"`} candidate
+      CROSS JOIN LATERAL (SELECT * FROM ${receipt}) attempt
+      WHERE ${job}.state = ${imageProcessingJobState.enum.pending}
+        AND ${job}."leaseUntil" IS NOT NULL
+        AND attempt.executor->>'deviceId' = ${installation}`;
+  }
+  if (query.kind === "memberPurchases") {
+    return outgoing
+      ? sql`SELECT candidate.* FROM (${purchasePurchaserSetSql}) purchaser
+          JOIN "Purchase" candidate ON candidate.id = purchaser.id
+          WHERE purchaser.value = ${sourceRow}.shortcode`
+      : sql`SELECT candidate.*
+          FROM (${purchasePurchasersSql(purchaseRowSql(sourceRow))}) purchaser
+          JOIN "LedgerParty" candidate ON candidate.shortcode = purchaser.value`;
+  }
+  if (query.kind === "transactionSourceRecords") {
+    const accepted = outgoing
+      ? sourceTransactionSettlementsForTransactions(sql`SELECT ${sourceId}`)
+      : sourceTransactionSettlementsForRecords(sql`SELECT ${sourceId}`);
+    return sql`SELECT candidate.* FROM (${accepted}) accepted
+      JOIN ${outgoing ? sql`"SourceTransactionRecord"` : sql`"FinancialTransaction"`} candidate
+        ON candidate.id = accepted.${sql.identifier(outgoing ? "record" : "transaction")}`;
+  }
+  if (
+    query.kind === "sourceObservationAccount" ||
+    query.kind === "sourceObservationWithdrawal" ||
+    query.kind === "sourceObservationSuccessor"
+  ) {
+    const field = sql.identifier(
+      query.kind === "sourceObservationAccount"
+        ? "accountId"
+        : query.kind === "sourceObservationWithdrawal"
+          ? "withdrawalImportId"
+          : "supersededByRowId",
+    );
+    const target = sql.identifier(
+      outgoing
+        ? query.kind === "sourceObservationAccount"
+          ? "FinancialAccount"
+          : query.kind === "sourceObservationWithdrawal"
+            ? "TransactionImport"
+            : "SourceTransactionRecord"
+        : "SourceTransactionRecord",
+    );
+    const observations = outgoing
+      ? sourceObservationFactsForRecords(sql`SELECT ${sourceId}`)
+      : sourceObservationPopulationFacts;
+    return sql`SELECT candidate.* FROM ${observations} observation
+      JOIN ${target} candidate
+        ON candidate.id = ${outgoing ? sql`observation.${field}` : sql`observation.id`}
+      ${outgoing ? sql`` : sql`WHERE observation.${field} = ${sourceId}`}`;
   }
   if (query.kind === "purchaseEmails") {
     return outgoing
-      ? sql`SELECT candidate.* FROM (${purchaseAssociatedEmailsSql(sql`${sql.identifier(source)}."id"`)}) associated
+      ? sql`SELECT candidate.* FROM (${purchaseAssociatedEmailsSql(sourceId)}) associated
           JOIN "Email" candidate ON candidate."id" = associated."id"`
-      : sql`SELECT candidate.* FROM (${emailAssociatedPurchases(source)}) associated
+      : sql`SELECT candidate.* FROM (${emailAssociatedPurchases(sourceRow)}) associated
           JOIN "Purchase" candidate ON candidate."id" = associated."purchaseId"`;
   }
   if (
@@ -129,7 +129,6 @@ export function relationshipQueryTargets(
   ) {
     const transaction = query.kind === "reviewedEmailTransactions";
     const field = sql.identifier(transaction ? "transactionId" : "accountId");
-    const sourceId = sql`${sql.identifier(source)}.id`;
     const target = sql.identifier(
       outgoing
         ? transaction
@@ -141,23 +140,26 @@ export function relationshipQueryTargets(
       ? sql`SELECT DISTINCT evidence.${field} AS id
           FROM ${emailFinancialAssociationsForEmailSql(sourceId)} evidence`
       : sql`SELECT DISTINCT evidence."emailId" AS id
-          FROM ${emailFinancialAssociationsSql} evidence
-          WHERE evidence.${field} = ${sourceId}`;
+          FROM ${emailFinancialAssociationsForTargetSql(transaction ? "transactionId" : "accountId", sourceId)} evidence`;
     return sql`SELECT candidate.* FROM (${ids}) associated
       JOIN ${target} candidate USING (id)`;
   }
-  if (query.kind !== "vendorEmails" && query.kind !== "vendorAccountEmails")
-    return undefined;
+  if (query.kind !== "vendorEmails" && query.kind !== "vendorAccountEmails") {
+    const unhandled: never = query;
+    throw new Error(
+      `No relationship query implementation for ${key}: ${unhandled}`,
+    );
+  }
   const account = query.kind === "vendorAccountEmails";
   if (!outgoing) {
     return account
-      ? sql`SELECT candidate.* FROM (${emailAssociatedVendors(source)}) associated
+      ? sql`SELECT candidate.* FROM (${emailAssociatedVendors(sourceRow)}) associated
           JOIN "VendorAccount" candidate ON candidate."vendorId" = associated.id
-            AND candidate."ledgerPartyId" = ${sql.identifier(source)}."ledgerPartyId"`
-      : sql`SELECT candidate.* FROM (${emailAssociatedVendors(source)}) associated
+            AND candidate."ledgerPartyId" = ${sourceRow}."ledgerPartyId"`
+      : sql`SELECT candidate.* FROM (${emailAssociatedVendors(sourceRow)}) associated
           JOIN "Vendor" candidate ON candidate.id = associated.id`;
   }
-  const vendor = sql`${sql.identifier(source)}.${sql.identifier(account ? "vendorId" : "id")}`;
+  const vendor = sql`${sourceRow}.${sql.identifier(account ? "vendorId" : "id")}`;
   return sql`SELECT candidate.* FROM (
       SELECT related.id FROM (${livePurchases}) purchase
         CROSS JOIN LATERAL (${purchaseAssociatedEmailsSql(sql`purchase.id`)}) related
@@ -168,5 +170,5 @@ export function relationshipQueryTargets(
           AND original."ledgerPartyId" = sender."ledgerPartyId"
         WHERE original."vendorId" = ${vendor}
     ) associated JOIN "Email" candidate ON candidate.id = associated.id
-    ${account ? sql`WHERE candidate."ledgerPartyId" = ${sql.identifier(source)}."ledgerPartyId"` : sql``}`;
+    ${account ? sql`WHERE candidate."ledgerPartyId" = ${sourceRow}."ledgerPartyId"` : sql``}`;
 }

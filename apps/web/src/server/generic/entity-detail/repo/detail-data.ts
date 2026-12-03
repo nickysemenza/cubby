@@ -35,6 +35,7 @@ import { expenseMonthlySummary } from "~/server/domains/expense/repo/analytics";
 import { resolvePublicEntityDisplayImages } from "~/server/entity-kernel/repo/entity-display-image";
 import { labelSql } from "~/server/generic/entity-graph/repo/record-label";
 import { compiledConnectedRoutes } from "~/server/generic/entity-links/repo/connected-records";
+import { createTraversalScope } from "~/server/generic/relatedness/repo/traversal";
 import { jsonCursor } from "~/server/lib/json-cursor";
 
 const activityCursor = jsonCursor(
@@ -63,9 +64,17 @@ const activityRowSchema = z.object({
 function root(entity: Entity, shortcode: string) {
   const table = entityManifest[entity].dbTable;
   if (!table) throw new Error(`No local table for ${entity}`);
+  const scope = createTraversalScope("detail_source");
   return {
-    from: sql`${sql.identifier(table)} s`,
-    where: sql`s."shortcode" = ${shortcode} ${entityManifest[entity].softDelete ? sql`AND ${notDeleted("s")}` : sql``}`,
+    joins: scope.joins,
+    ctes: () => [
+      sql`detail_source AS MATERIALIZED (
+        SELECT * FROM ${sql.identifier(table)} s
+        WHERE s."shortcode" = ${shortcode}
+          ${entityManifest[entity].softDelete ? sql`AND ${notDeleted("s")}` : sql``}
+      )`,
+      ...scope.ctes(),
+    ],
   };
 }
 
@@ -133,13 +142,13 @@ export async function getMonthlyExpenseSpend(
   const lines = routes.map(
     (route) => sql`
     SELECT DISTINCT t."id", t."date", t."costMinor"
-    FROM ${source.from} ${route.traversal.joins}
-    WHERE ${source.where} AND ${sql.raw(actualExpenseSql("t"))}
+    FROM detail_source s ${source.joins(route.traversal)}
+    WHERE ${sql.raw(actualExpenseSql("t"))}
   `,
   );
   const result = await unwrapDb(db).execute(
     sql`
-    WITH months AS (
+    WITH ${sql.join(source.ctes(), sql`, `)}, months AS (
       SELECT generate_series(date_trunc(${"month"}, ${today}::date) - interval '11 months', date_trunc(${"month"}, ${today}::date), interval '1 month')::date AS month
     ), lines AS (${sql.join(lines, sql` UNION `)})
     SELECT to_char(months.month, 'YYYY-MM') AS month,
@@ -186,8 +195,8 @@ export async function getDetailActivity(
           NULL::text AS subtitle, ${date}::timestamp AS date,
           ${allDay}::boolean AS "allDay",
           ${amount} AS "amountCents", NULL::text AS actor
-        FROM ${source.from} ${route.traversal.joins}
-        WHERE ${source.where} AND ${date} IS NOT NULL
+        FROM detail_source s ${source.joins(route.traversal)}
+        WHERE ${date} IS NOT NULL
       `);
     }
   }
@@ -198,15 +207,14 @@ export async function getDetailActivity(
         (SELECT string_agg(key, ', ' ORDER BY key) FROM jsonb_object_keys(a."changes") key) AS subtitle,
         a."createdAt" AS date, false AS "allDay", NULL::float AS "amountCents",
         CASE WHEN a."channel" IN (${CUBBY_CHANNELS[0]}, ${CUBBY_CHANNELS[1]}) THEN ${detailActivityActorSchema.enum.cubby} ELSE ${detailActivityActorSchema.enum.member} END::text AS actor
-      FROM ${source.from} JOIN "AuditLog" a ON a."entityId" = s."id" AND a."entityKind" = ${entityKind}
-      WHERE ${source.where}
+      FROM detail_source s JOIN "AuditLog" a ON a."entityId" = s."id" AND a."entityKind" = ${entityKind}
     `);
   }
   if (!queries.length) return { items: [], nextCursor: null };
   const cursor = input.cursor ? activityCursor.decode(input.cursor) : null;
   const result = await unwrapDb(db).execute(
     sql`
-    WITH events AS (${sql.join(queries, sql` UNION `)})
+    WITH ${sql.join(source.ctes(), sql`, `)}, events AS (${sql.join(queries, sql` UNION `)})
     SELECT id, kind, entity, shortcode, title, subtitle, "allDay", "amountCents", actor,
       to_char(date, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS date FROM events
     ${cursor ? sql`WHERE (date, id) < (${cursor.date}::timestamptz AT TIME ZONE 'UTC', ${cursor.id})` : sql``}
