@@ -91,10 +91,19 @@ test("receiving after a photo import writes nothing until additional units are c
   await expect(
     dialog.getByText(`This may already be counted as ${photoName}`),
   ).toBeVisible();
-  // The review link opens Today's Same product? rows for this Product.
-  await expect(
-    dialog.getByRole("link", { name: "Review this match" }).first(),
-  ).toHaveAttribute("href", /[?&]kind=product_merge(&|$)/);
+  const reviewLink = dialog
+    .getByRole("link", { name: "Review this match" })
+    .first();
+  await expect(reviewLink).toHaveAttribute("href", /^\/work\/suggestions\?/);
+  const reviewUrl = new URL(
+    (await reviewLink.getAttribute("href"))!,
+    page.url(),
+  );
+  expect(Object.fromEntries(reviewUrl.searchParams)).toMatchObject({
+    family: "product_pair",
+    record: `product:${bought.id}`,
+    candidate: photo.id,
+  });
   // No location or quantity controls exist until units are confirmed.
   await expect(dialog.getByRole("combobox", { name: "Location" })).toHaveCount(
     0,

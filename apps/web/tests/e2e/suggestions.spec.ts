@@ -136,8 +136,8 @@ test("reviews a field suggestion for a named record", async ({
       suggestionReviewBatchOut,
     ),
   ).toMatchObject([{ ok: true, status: "waiting" }]);
-  // The answered row leaves the list.
-  await expect(field).toHaveCount(0);
+  await expect(field.getByText("Cubby is reworking this")).toBeVisible();
+  await expect(field.getByRole("button", { name: /^Use / })).toBeDisabled();
   // The offline profile drops queue wakes; drive the committed decision's scope.
   await reconcileNow(db, [{ kind: "fields", key: `product:${itemId}` }]);
   await expect

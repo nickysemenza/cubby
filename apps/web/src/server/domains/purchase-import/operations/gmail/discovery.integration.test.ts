@@ -922,8 +922,15 @@ describe("scheduled Gmail discovery", () => {
           const { publishOwedAskRetries } =
             await import("~/server/kernel/ask-retry-publication");
           await publishOwedAskRetries(ctx.db, kernel.registry);
+          const summary = await machineryHandlers.operations.needsYou({
+            data: { summary: true },
+            request,
+          });
+          if (!summary.ok) throw new Error(summary.error.message);
+          const [group] = summary.data.paidRetryGroups ?? [];
+          if (!group) throw new Error("No priced retry group was offered");
           const work = await machineryHandlers.operations.needsYou({
-            data: {},
+            data: { cluster: group.key },
             request,
           });
           if (!work.ok) throw new Error(work.error.message);

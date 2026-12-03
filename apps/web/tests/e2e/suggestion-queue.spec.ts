@@ -120,7 +120,6 @@ test("new proposal families require explicit review and preserve merge confirmat
 }, testInfo) => {
   test.slow();
   const { db } = await createEvidenceHarnessContext(page);
-  // Today's Needs you is read by a linked household member.
   await ensureMemberParty(page, uniqueName(testInfo, "Synthetic member"));
   const { first, second, conflicted } = await createFixtureGraph(
     page,
@@ -163,15 +162,20 @@ test("new proposal families require explicit review and preserve merge confirmat
     actionable: true,
     conflict: true,
   });
-  // Pending review redirects to Today's Needs you with its scope.
   await gotoAuthenticatedPage(
     page,
     `/work/suggestions?family=product_pair&record=product:${conflicted.id}`,
   );
-  const needsYou = page.getByRole("region", { name: "Needs you" });
-  await expect(needsYou.getByRole("heading", { level: 2 })).toBeVisible();
   await expect(
-    needsYou.getByRole("button", { name: "Review merge", exact: true }),
+    page.getByRole("heading", { name: "Pending suggestions", exact: true }),
+  ).toBeVisible();
+  const conflict = page
+    .getByRole("list", { name: "Pending suggestions" })
+    .getByRole("listitem")
+    .filter({ hasText: "Synthetic conflicting-model evidence" });
+  await expect(conflict).toBeVisible();
+  await expect(
+    conflict.getByRole("button", { name: "Review merge", exact: true }),
   ).toHaveCount(0);
   await gotoAuthenticatedPage(
     page,
