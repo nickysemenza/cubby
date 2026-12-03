@@ -79,17 +79,18 @@ The runner applies every pending migration in one transaction with a 30-second
 lock timeout, inserting each journal receipt inside it. Requests that touch a
 table the chain locks wait behind the runner until it commits. Before the first
 statement it locks existing tables in sorted order. It takes `ACCESS EXCLUSIVE` on every table
-the pending chain names in `LOCK TABLE`, `ALTER TABLE`, `DROP TABLE`,
-`TRUNCATE`, `CREATE INDEX`, `CREATE TRIGGER` or `REFERENCES`, on the table of
-each index it drops, on the referenced table of each constraint it drops, and on
+the pending chain names in an unqualified `LOCK TABLE`, `ALTER TABLE`, `DROP TABLE`,
+`TRUNCATE` or `REFERENCES`, on the table of
+each early index drop, on the referenced table of each constraint it drops, and on
 the foreign-key partners of each table it drops (`lockPendingTables` in
 `tooling/db-migrate.ts`). An explicit `LOCK TABLE ... IN SHARE MODE` takes
-`SHARE` on source tables that the chain only reads. Use
+`SHARE` on source tables that the chain only reads. Index creation takes
+`SHARE`. Trigger creation takes `SHARE ROW EXCLUSIVE`. Use
 `LOCK TABLE ... IN SHARE ROW EXCLUSIVE MODE` for data changes that need
 to keep concurrent writers out while allowing readers. If another statement
 requires `ACCESS EXCLUSIVE` on the same table, the runner takes that mode up
-front. No lock is upgraded later in the transaction, and
-contention fails before any copy starts. A migration that only
+front. An explicitly deferred index drop takes its exclusive lock just before
+commit. A migration that only
 reads a table it needs stable names it in `LOCK TABLE`; the runner cannot see
 tables touched only through dynamic SQL. A wide copy holds these locks for many
 minutes; the Deploy job's 25-minute timeout bounds the whole run.
@@ -120,6 +121,10 @@ the run.
 - `-- cubby:outside-transaction` marks an index build or drop. Before running
   the statement in the transaction, the runner drops any invalid index the
   statement names, left by an interrupted concurrent build.
+- `-- cubby:late-index-drop` marks a single `DROP INDEX` statement. The runner
+  applies these drops together in sorted order at the end of the same
+  transaction. Hold the table's `SHARE ROW EXCLUSIVE` lock during the copy
+  and install the replacement integrity rule before the late drop.
 
 The same migration name and hash checks and deployment serialization apply.
 

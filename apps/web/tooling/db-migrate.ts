@@ -172,8 +172,20 @@ export function pendingLockTargets(statements: readonly string[]) {
     .replace(new RegExp(shareLock, "gi"), "")
     .replace(new RegExp(writeLock, "gi"), "");
   return {
-    shared: matches(text, shareLock).flatMap(names),
-    writes: matches(text, writeLock).flatMap(names),
+    shared: [
+      ...matches(text, shareLock),
+      ...matches(
+        text,
+        String.raw`\bCREATE\s+(?:UNIQUE\s+)?INDEX\b[^;]*?\bON\s+(?:ONLY\s+)?(${NAME})`,
+      ),
+    ].flatMap(names),
+    writes: [
+      ...matches(text, writeLock),
+      ...matches(
+        text,
+        String.raw`\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:CONSTRAINT\s+)?TRIGGER\b[^;]*?\bON\s+(${NAME})`,
+      ),
+    ].flatMap(names),
     tables: [
       ...matches(
         exclusive,
@@ -186,14 +198,6 @@ export function pendingLockTargets(statements: readonly string[]) {
       ...matches(
         text,
         String.raw`\bTRUNCATE\s+(?:TABLE\s+)?(?:ONLY\s+)?(${NAMES})`,
-      ),
-      ...matches(
-        text,
-        String.raw`\bCREATE\s+(?:UNIQUE\s+)?INDEX\b[^;]*?\bON\s+(?:ONLY\s+)?(${NAME})`,
-      ),
-      ...matches(
-        text,
-        String.raw`\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:CONSTRAINT\s+)?TRIGGER\b[^;]*?\bON\s+(${NAME})`,
       ),
       ...matches(text, String.raw`\bREFERENCES\s+(${NAME})`),
     ].flatMap(names),
@@ -365,6 +369,22 @@ export async function migrateDatabase(
     .slice(0, boundary + 1)
     .filter((entry) => !applied.has(entry.name));
   if (!pending.length) return;
+  const lateIndexDrops = pending
+    .flatMap((entry) => entry.sql)
+    .filter((statement) =>
+      statement.trimStart().startsWith("-- cubby:late-index-drop\n"),
+    );
+  for (const statement of lateIndexDrops) {
+    if (
+      !new RegExp(
+        String.raw`^\s*-- cubby:late-index-drop\s+DROP INDEX ${NAME};\s*$`,
+        "i",
+      ).test(statement)
+    )
+      throw new Error(
+        "A late index drop must contain one DROP INDEX statement.",
+      );
+  }
   // All pending DDL, retained data and receipts share one rollback boundary.
   // Historical files used concurrent indexes and repeatable batches. Keep their
   // immutable hashes while building indexes transactionally and draining batches.
@@ -377,10 +397,13 @@ export async function migrateDatabase(
         await tx.execute(sql`SET LOCAL lock_timeout = '30s'`);
         await lockPendingTables(
           tx,
-          pending.flatMap((migration) => migration.sql),
+          pending
+            .flatMap((migration) => migration.sql)
+            .filter((statement) => !lateIndexDrops.includes(statement)),
         );
         for (const migration of pending) {
           for (const source of migration.sql) {
+            if (lateIndexDrops.includes(source)) continue;
             const statement = source.replace(/\bCONCURRENTLY\b/gi, "");
             if (source.includes("-- cubby:outside-transaction")) {
               const { rows } = await tx.execute<{ name: string }>(sql`
@@ -408,6 +431,8 @@ export async function migrateDatabase(
           await tx.execute(sql`INSERT INTO drizzle.__drizzle_migrations (hash, created_at, name)
           VALUES (${migration.hash}, ${migration.folderMillis}, ${migration.name})`);
         }
+        for (const statement of lateIndexDrops.sort())
+          await tx.execute(sql.raw(statement));
       }),
     {
       retries: TRANSACTION_LOCK_RETRIES,

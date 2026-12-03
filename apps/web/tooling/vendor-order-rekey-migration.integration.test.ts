@@ -5,6 +5,7 @@ import { createDatabase } from "~/server/db/database-runtime";
 import { relationalSchema } from "~/server/db/schema";
 import { inspectScopes, reconcileNow } from "~/server/kernel/api";
 import { KeyLedger } from "~/server/kernel/reads";
+import { jsonSnapshot, sha256CanonicalJson } from "~/server/lib/canonical-json";
 import {
   changesAcceptedInput,
   readScopeHistory,
@@ -45,7 +46,7 @@ it("preserves accepted order ownership when changing keys", async () => {
       FROM (VALUES
         ('6','20000000-0000-4000-8000-000000000003','20000000-0000-4000-8000-000000000001','20000000-0000-4000-8000-000000000005','Order #00042-A'),
         ('7','20000000-0000-4000-8000-000000000004','20000000-0000-4000-8000-000000000002',NULL,'00042-a'),
-        ('8','20000000-0000-4000-8000-000000000003','20000000-0000-4000-8000-000000000001','20000000-0000-4000-8000-000000000005','00102-Z'),
+        ('8','20000000-0000-4000-8000-000000000003','20000000-0000-4000-8000-000000000002','20000000-0000-4000-8000-000000000005','00102-Z'),
         ('9','20000000-0000-4000-8000-000000000003','20000000-0000-4000-8000-000000000001',NULL,NULL)
       ) capture(n,party,vendor,email,printed);
       INSERT INTO "ScopeState" ("scopeKind","scopeKey",version,rules,stage)
@@ -59,10 +60,14 @@ it("preserves accepted order ownership when changing keys", async () => {
       cause: { message: "Order identity: an existing scope cannot be mapped" },
     });
     const legacy =
-      "order:20000000-0000-4000-8000-000000000003:20000000-0000-4000-8000-000000000001/order/00102-Z";
+      "order:20000000-0000-4000-8000-000000000003:20000000-0000-4000-8000-000000000002/order/00102-Z";
     const canonical =
       "order:vendor:20000000-0000-4000-8000-000000000001:00102-Z";
-    const locator = "order:20000000-0000-4000-8000-000000000001/receipt/8";
+    const locator = "order:20000000-0000-4000-8000-000000000002/receipt/8";
+    const retiredPayment =
+      "payment:order:20000000-0000-4000-8000-000000000002:00102-Z";
+    const survivingPayment =
+      "payment:order:20000000-0000-4000-8000-000000000001:00102-Z";
     const token = "scope-decision:purchaseEvent:";
     const purchaseId = "20000000-0000-4000-8000-000000000011";
     const expenseId = "20000000-0000-4000-8000-000000000012";
@@ -114,7 +119,8 @@ it("preserves accepted order ownership when changing keys", async () => {
       VALUES ('orderObservation','20000000-0000-4000-8000-000000000008','baseline','${legacy}','purchaseEvent','${legacy}');
       INSERT INTO "FactKey" (key,"factKind","factId")
       VALUES ('${legacy}','orderObservation','20000000-0000-4000-8000-000000000008'),
-        ('${locator}','orderObservation','20000000-0000-4000-8000-000000000008');
+        ('${locator}','orderObservation','20000000-0000-4000-8000-000000000008'),
+        ('${retiredPayment}','orderObservation','20000000-0000-4000-8000-000000000008');
       INSERT INTO "Decision" (id,channel,subject,slot,field,kind,value,"actorKind","actorId",at)
       VALUES ('20000000-0000-4000-8000-000000000013','assignment','purchaseEvent:${legacy}',
         'line-record:one','line-record:one','set','"${expenseId}"','member','synthetic','2026-06-15');
@@ -165,6 +171,20 @@ it("preserves accepted order ownership when changing keys", async () => {
         WHERE p.id='${purchaseId}'
       `)
       ).rows;
+    const difference = { emits: [{ kind: "purchaseEvent", key: legacy }] };
+    await client.query(
+      `
+      INSERT INTO "Drift" ("scopeKind","scopeKey",version,rules,"proposalHash","inputsHash",difference,"askCount")
+      VALUES ('purchaseEvent',$1,1,'synthetic',$2,'synthetic',$3,0)
+    `,
+      [
+        legacy,
+        await sha256CanonicalJson(
+          jsonSnapshot.parse({ difference, askCount: 0 }),
+        ),
+        difference,
+      ],
+    );
     const before = await readMoney();
     const shares = () =>
       client
@@ -181,6 +201,19 @@ it("preserves accepted order ownership when changing keys", async () => {
     );
     await migrateDatabase(drizzle({ client }), migration);
     expect(await readMoney()).toEqual(before);
+    await expect(
+      client.query(`
+      WITH entity AS (
+        INSERT INTO "Entity" (id,kind,shortcode)
+        VALUES ('20000000-0000-4000-8000-000000000024','purchase','PUR-DUP1') RETURNING id
+      )
+      INSERT INTO "Purchase" (id,shortcode,"vendorId","orderId")
+      SELECT id,'PUR-DUP1','20000000-0000-4000-8000-000000000001','Order #00102-z' FROM entity
+    `),
+    ).rejects.toMatchObject({
+      code: "23505",
+      constraint: "Purchase_vendor_order_identity",
+    });
     expect(
       (
         await client.query('SELECT key FROM "FactKey" WHERE key = $1', [
@@ -212,7 +245,7 @@ it("preserves accepted order ownership when changing keys", async () => {
         AND other='purchase:20000000-0000-4000-8000-000000000020'
     `)
       ).rows,
-    ).toEqual([{ kind: "distinct" }]);
+    ).toEqual([]);
     const successor = { kind: "purchaseEvent", key: canonical };
     const history = (await readScopeHistory(db, [successor])).get(canonical)!;
     expect(changesAcceptedInput(history, new KeyLedger(), successor)).toBe(
@@ -249,6 +282,21 @@ it("preserves accepted order ownership when changing keys", async () => {
         )
       ).rows,
     ).toEqual([{ scopeKey: canonical }]);
+    const drift = (
+      await client.query(
+        'SELECT "proposalHash", difference, "askCount" FROM "Drift" WHERE "scopeKey"=$1',
+        [canonical],
+      )
+    ).rows[0];
+    expect(drift.difference.emits).toEqual([successor]);
+    expect(drift.proposalHash).toBe(
+      await sha256CanonicalJson(
+        jsonSnapshot.parse({
+          difference: drift.difference,
+          askCount: drift.askCount,
+        }),
+      ),
+    );
     const pool = createPostgresPool({ connectionString: databaseUrl });
     const query = drizzle({ client: pool, relations: relationalSchema });
     const runtime = createDatabase(() => ({
@@ -286,6 +334,76 @@ it("preserves accepted order ownership when changing keys", async () => {
         expect(current.basis).toEqual(history.basis);
         expect(await readMoney()).toEqual(before);
       }
+      const laterCharge = "20000000-0000-4000-8000-000000000025";
+      const provisional = "20000000-0000-4000-8000-000000000026";
+      const payment = "20000000-0000-4000-8000-000000000027";
+      await client.query(`
+        INSERT INTO "Entity" (id,kind,shortcode)
+        VALUES ('${laterCharge}','financialTransaction','FTX-SYN2'), ('${provisional}','purchase','PUR-SYN2');
+        INSERT INTO "FinancialTransaction" (id,shortcode,"accountId",kind,status,"amountMinor","transactionDate","postedDate")
+        VALUES ('${laterCharge}','FTX-SYN2','${accountId}','purchase','posted',4500,'2026-06-17','2026-06-17');
+        INSERT INTO "Purchase" (id,shortcode,"vendorId",date,"createdAt","updatedAt")
+        VALUES ('${provisional}','PUR-SYN2','20000000-0000-4000-8000-000000000001','2026-06-17','2026-06-17','2026-06-17');
+        INSERT INTO "RecordKey" ("scopeKind","scopeKey",entity,"naturalKey","entityId",minted)
+        VALUES ('purchaseEvent','${laterCharge}','purchase','purchase','${provisional}',true);
+        INSERT INTO "PurchasePaymentEvidence" (id,"orderObservationId","amountMinor","evidenceIndex",tender)
+        VALUES ('${payment}','20000000-0000-4000-8000-000000000008',4500,0,'unknown');
+        INSERT INTO "EvidenceBinding" ("factKind","factId",basis,"eventKey","scopeKind","scopeKey")
+        VALUES ('retainedPayment','${payment}','proven','bank:${laterCharge}','purchaseEvent','payment:amount:USD:4500');
+      `);
+      const charge = { kind: "purchaseEvent", key: laterCharge };
+      await reconcileNow(runtime, [charge]);
+      await reconcileNow(runtime, [charge]);
+      expect(
+        (
+          await client.query(
+            'SELECT "mergedIntoId" FROM "Entity" WHERE id=$1',
+            [provisional],
+          )
+        ).rows,
+      ).toEqual([{ mergedIntoId: purchaseId }]);
+      const paidBindings = () =>
+        client
+          .query(
+            'SELECT basis, "eventKey", "scopeKey" FROM "EvidenceBinding" WHERE "factId"=$1 ORDER BY basis',
+            [payment],
+          )
+          .then(({ rows }) => rows);
+      const settledPayment = await paidBindings();
+      expect(settledPayment).toHaveLength(1);
+      for (const key of [retiredPayment, survivingPayment])
+        await reconcileNow(runtime, [{ kind: "purchaseEvent", key }]);
+      expect(await paidBindings()).toEqual(settledPayment);
+      const concurrent = await Promise.allSettled(
+        ["Order #SYN-CONCURRENT", "syn-concurrent"].map((orderId, index) =>
+          pool.query(
+            `
+            WITH entity AS (
+              INSERT INTO "Entity" (id,kind,shortcode) VALUES ($1,'purchase',$2) RETURNING id
+            )
+            INSERT INTO "Purchase" (id,shortcode,"vendorId","orderId")
+            SELECT id,$2,'20000000-0000-4000-8000-000000000001',$3 FROM entity
+          `,
+            [
+              `20000000-0000-4000-8000-00000000003${index}`,
+              `PUR-SYNC${index}`,
+              orderId,
+            ],
+          ),
+        ),
+      );
+      expect(
+        concurrent.filter((result) => result.status === "fulfilled"),
+      ).toHaveLength(1);
+      expect(concurrent).toContainEqual(
+        expect.objectContaining({
+          status: "rejected",
+          reason: expect.objectContaining({
+            code: "23505",
+            constraint: "Purchase_vendor_order_identity",
+          }),
+        }),
+      );
     } finally {
       await pool.end();
     }

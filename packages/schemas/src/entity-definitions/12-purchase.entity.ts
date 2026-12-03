@@ -1979,7 +1979,7 @@ export const { definition, readSchemas } = defineEntityModel({
       { on: ["date"] },
       { trigram: "orderId" },
       {
-        name: "Purchase_normalized_order_hash_idx",
+        name: "Purchase_vendor_order_hash_idx",
         on: [{ sql: `md5(${NORMALIZED_ORDER_ID_SQL.join("{orderId}")})` }],
         where: "{orderId} IS NOT NULL AND {deletedAt} IS NULL",
       },

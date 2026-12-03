@@ -41,11 +41,7 @@ import { replacementLineFields } from "~/server/domains/purchase-import/policy/r
 import { acceptedOrderHeads } from "~/server/domains/purchase-import/repo/payment-match";
 import { lineIdentifiers } from "~/server/domains/purchase-import/repo/writer-decisions";
 import type { ColumnRef, Pure } from "~/server/kernel/api";
-import {
-  recordIdentity,
-  recordSubject,
-  effectiveBindings,
-} from "~/server/kernel/api";
+import { recordSubject, effectiveBindings } from "~/server/kernel/api";
 import { canonicalJson } from "~/server/kernel/keys";
 
 const targets = [
@@ -839,14 +835,10 @@ export function reconcileOrderPurchase(
       .find((id) => id !== null);
     const booked = destinations
       .flatMap((key) => {
-        const id = c.reference(
-          "purchase",
-          recordIdentity(
-            { kind: "purchaseEvent", key },
-            "Purchase",
-            orderPurchaseNaturalKey(key),
-          ),
-        );
+        const owner = linkedOrders.find(
+          (order) => order.purchaseOwner?.scope === key,
+        )?.purchaseOwner;
+        const id = owner && c.reference("purchase", owner.id);
         return id ? [{ key, id }] : [];
       })
       .sort((a, b) => a.key.localeCompare(b.key));
@@ -1072,12 +1064,14 @@ export function reconcileOrderPurchase(
     const chosen = header.get(field);
     return chosen ? (chosen.kind === "none" ? null : chosen.value) : fallback;
   };
+  const orderVendor =
+    accepted.observation.orderVendorId ?? accepted.observation.vendorId;
   const publishHeader = (itemizationAccepted: boolean) =>
     write(
       purchaseRecords,
       purchaseKey,
       {
-        vendorId: accepted.observation.vendorId,
+        vendorId: orderVendor,
         vendorAccountId:
           existingPurchase?.vendorAccountId ??
           (!existingPurchase || itemizationAccepted
@@ -1086,7 +1080,7 @@ export function reconcileOrderPurchase(
         orderId,
         displayLabel:
           existingPurchase &&
-          existingPurchase.vendorId === accepted.observation.vendorId &&
+          existingPurchase.vendorId === orderVendor &&
           input.expenses.some(
             (row) =>
               row.purchaseId === existingPurchase.id &&
@@ -1182,7 +1176,7 @@ export function reconcileOrderPurchase(
     (row) =>
       !row.deletedAt &&
       row.id !== purchaseIdentity.id &&
-      row.vendorId === accepted.observation.vendorId &&
+      row.vendorId === orderVendor &&
       row.orderId !== null &&
       orderId !== null &&
       normalizeOrderKey(row.orderId) === normalizeOrderKey(orderId),

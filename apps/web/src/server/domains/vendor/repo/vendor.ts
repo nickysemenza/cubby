@@ -1226,7 +1226,7 @@ export async function previewVendorMerge(
       for (const row of orderChoices)
         if (!row.choice)
           blockers.push(
-            `Choose whether ${row.survivor} and ${row.absorbed} are the same order.`,
+            `Choose whether ${row.survivor} and ${row.absorbed} are the same order. Use Cubby on the web or supply orderChoices over MCP.`,
           );
       const spend = new Map<VendorId, bigint>();
       for (const { id, vendorId } of allPurchases) {
@@ -1406,7 +1406,7 @@ export const mergeVendors = async (
     if (plan.orderChoices.some(({ choice }) => choice === null))
       throw createAppError(
         "PURCHASE_MERGE_ORDER_COLLISION",
-        "Review the shared orders before merging these Vendors.",
+        "Review the shared orders in Cubby on the web, or supply orderChoices over MCP.",
       );
     assertBookingFolds(plan.folded.map((fold) => fold.booking));
     if (plan.orderChoices.length) {

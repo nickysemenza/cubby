@@ -39,6 +39,7 @@ import {
 import { unpricedForeignExpenseSql } from "~/server/domains/purchase-import/repo/writer-policy";
 import type { Binding, ScopeReads } from "~/server/kernel/api";
 import { decisionKey, rowKey } from "~/server/kernel/keys";
+import { effectiveBindings } from "~/server/kernel/reads";
 
 import {
   accountCore,
@@ -344,6 +345,11 @@ export async function loadOrderPurchaseInput(
       ...payments.map((row) => ({ kind: "retainedPayment", id: row.id })),
     ],
   });
+  const effectiveOrderBindings = new Map(
+    effectiveBindings(orderBindings)
+      .filter((binding) => binding.fact.kind === "orderObservation")
+      .map((binding) => [binding.fact.id, binding]),
+  );
   const bankIds = [
     ...new Set(
       orderBindings.flatMap((row) =>
@@ -360,6 +366,7 @@ export async function loadOrderPurchaseInput(
     ${recordKey.scopeKind} = 'purchaseEvent'
     AND ${recordKey.scopeKey} = ANY(${textArrayParam([
       input.key,
+      ...orderEvents,
       ...bankIds,
       ...orderBindings.flatMap((binding) =>
         binding.fact.kind === "orderObservation"
@@ -498,18 +505,14 @@ export async function loadOrderPurchaseInput(
   return {
     ...input,
     orders: observations.map((observation) => {
-      const binding = orderBindings.find(
-        (row) =>
-          row.fact.kind === "orderObservation" &&
-          row.fact.id === observation.id,
-      );
+      const binding = effectiveOrderBindings.get(observation.id);
       const event =
         binding?.basis === "baseline" && binding.scope.kind === "purchaseEvent"
           ? binding.scope.key
           : binding?.eventKey;
       const scope = event?.startsWith("bank:")
         ? event.slice(5)
-        : (event ?? input.key);
+        : (event ?? orderEventKey(observation));
       const owner = owners.find(
         (row) =>
           row.entity === "purchase" &&

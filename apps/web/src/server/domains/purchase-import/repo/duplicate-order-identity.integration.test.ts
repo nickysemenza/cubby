@@ -4,7 +4,11 @@ import { eq, isNull, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
-import { getDb, withTransaction } from "~/server/db/helpers/core";
+import {
+  getDb,
+  withTransaction,
+  withTransactionDatabase,
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { expense, purchase, run } from "~/server/db/schema";
 import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
@@ -17,6 +21,7 @@ import {
   mergePurchases,
   renameChargeOrderId,
 } from "~/server/domains/purchase/repo/purchase";
+import { decide, recordSubject } from "~/server/kernel/api";
 
 import {
   mailSource,
@@ -390,16 +395,32 @@ describe("one order from two source documents", () => {
       whitespace: ["WS-2", "WS-2 "],
     } as const;
     const owners: Record<string, string[]> = {};
-    for (const [variant, orderIds] of Object.entries(stored))
-      for (const orderId of orderIds)
-        (owners[variant] ??= []).push(
-          (
-            await createPurchaseEventRecord(ctx.db, "purchase", {
-              vendorId: vendor.id,
-              orderId,
-            })
-          ).shortcode,
+    for (const [variant, [firstId, secondId]] of Object.entries(stored)) {
+      const first = await createPurchaseEventRecord(ctx.db, "purchase", {
+        vendorId: vendor.id,
+        orderId: firstId,
+      });
+      const second = await createPurchaseEventRecord(ctx.db, "purchase", {
+        vendorId: vendor.id,
+      });
+      await withTransactionDatabase(ctx.db, async (tx) => {
+        await decide(tx, ctx.actor, [
+          {
+            channel: "identity",
+            kind: "distinct",
+            subject: recordSubject("purchase", first.id),
+            field: recordSubject("purchase", second.id),
+          },
+        ]);
+        await updatePurchaseEventWhere(
+          tx,
+          "purchase",
+          { orderId: secondId },
+          eq(purchase.id, second.id),
         );
+      });
+      owners[variant] = [first.shortcode, second.shortcode];
+    }
     const order = (key: string, orderId: string, target?: string) => ({
       stableOrderId: key,
       vendorId: vendor.shortcode,

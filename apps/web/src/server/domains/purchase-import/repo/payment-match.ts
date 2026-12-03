@@ -5,7 +5,6 @@ import {
   financialTransactionKind,
   financialTransactionStatus,
 } from "@cubby/schemas/financial-transaction";
-import { parseEntityId } from "@cubby/schemas/identifiers";
 import {
   decisionActorKind,
   decisionChannel,
@@ -64,7 +63,6 @@ import {
   reviewedOrderHead,
   orderSourceHeadField,
 } from "~/server/domains/purchase-import/policy/payment-keys";
-import { orderPurchaseNaturalKey } from "~/server/domains/purchase-import/policy/payment-keys";
 import {
   completePaymentMatches,
   orderProofGaps,
@@ -88,7 +86,6 @@ import {
   decisionKey,
   defineReadIndex,
   ownerKey,
-  recordIdentity,
   effectiveBindings,
   recordSubject,
   rowKey,
@@ -532,7 +529,7 @@ function paymentChoices(
       if (
         decision !== "same" &&
         movement.vendors.size &&
-        !movement.vendors.has(order.vendorId)
+        !movement.vendors.has(order.orderVendorId ?? order.vendorId)
       )
         continue;
       // Member allocations and settlements on other Purchases reserve the movement.
@@ -732,18 +729,21 @@ function contenderReview(input: PaymentMatchInput, c: Pure) {
       const transaction = input.transactions.find(
         (row) => row.id === transactionId,
       )!;
-      const members = contenders.map((other) => ({
-        id: parseEntityId(
-          "purchase",
-          recordIdentity(
-            { kind: "purchaseEvent", key: orderEventKey(other) },
-            "Purchase",
-            orderPurchaseNaturalKey(orderEventKey(other)),
-          ),
-        ),
-        statedTotalMinor: input.totals.get(other.id) ?? null,
-        namesThisCharge: other.extraction.candidate?.payments.length === 1,
-      }));
+      const members = contenders.map((other) => {
+        const binding = bindingFor(input, orderEvidence.kind, other.id);
+        const scope =
+          binding?.basis === "baseline" &&
+          binding.scope.kind === "purchaseEvent"
+            ? binding.scope.key
+            : (binding?.eventKey ?? orderEventKey(other));
+        const existing = liveOrderPurchase(input, scope);
+        return {
+          // Unbooked captures have a local comparison key until publication.
+          id: existing?.entityId ?? `capture:${other.id}`,
+          statedTotalMinor: input.totals.get(other.id) ?? null,
+          namesThisCharge: other.extraction.candidate?.payments.length === 1,
+        };
+      });
       combined = Boolean(
         combinedChargeAllocations({
           amountMinor: transaction.amount,
@@ -756,6 +756,17 @@ function contenderReview(input: PaymentMatchInput, c: Pure) {
     }
     return !combined;
   };
+}
+
+function liveOrderPurchase(input: PaymentMatchInput, scope: string) {
+  const key = scope.startsWith("bank:") ? scope.slice(5) : scope;
+  return input.records.find(
+    (row) =>
+      row.entity === "purchase" &&
+      row.scopeKey === key &&
+      !row.mergedAt &&
+      !row.rejectedAt,
+  );
 }
 
 export const paymentMatching: Pick<
@@ -1271,83 +1282,92 @@ export const paymentMatching: Pick<
         fenced: [...byId.keys()],
       };
     });
-    const [scopedReads, owners] = await Promise.all([
-      Promise.all(
+    const scopedReads = await Promise.all(
+      closures.map((closure, index) => {
+        const transactions = transactionsOf[index]!;
+        const ids = transactions.map((row) => row.id);
+        return Promise.all([
+          closure.scoped.rows(
+            financialAccount,
+            transactions.map((row) => row.accountId),
+          ),
+          closure.scoped.rows(
+            vendor,
+            closure.orders.map((row) => row.orderVendorId ?? row.vendorId),
+          ),
+          // Merchant aliases participate in refusing a match at another Vendor.
+          closure.scoped.lookup(vendor, vendorMerchants, [
+            ...new Set(
+              transactions
+                .map((row) => statementMerchantKey(row.merchant ?? ""))
+                .filter(Boolean),
+            ),
+          ]),
+          closure.scoped.lookup(manualEntry, manualAllocations, ids),
+          closure.scoped.lookup(decision, decidedAllocations, ids),
+          closure.scoped.lookup(
+            financialTransactionAllocation,
+            transactionAllocations,
+            ids,
+          ),
+          closure.scoped.rows(vendorAccount, [
+            ...new Set(accountChoicesOf[index]!.values()),
+          ]),
+          closure.scoped.bindings({
+            facts: [
+              ...closure.orders.map((row) => ({
+                kind: orderEvidence.kind,
+                id: row.id,
+              })),
+              ...closure.payments.map((row) => ({
+                kind: retainedPaymentEvidence.kind,
+                id: row.id,
+              })),
+            ],
+            events: ids.map(paymentBankEventKey),
+          }),
+        ]);
+      }),
+    );
+    const ownerScopesOf = closures.map(
+      (closure, index) =>
+        new Set([
+          ...closure.visited,
+          ...transactionsOf[index]!.map(({ id }) => id),
+          ...scopedReads[index]![7].flatMap((binding) =>
+            binding.fact.kind === orderEvidence.kind
+              ? [
+                  binding.basis === "baseline"
+                    ? binding.scope.key
+                    : binding.eventKey.replace(/^bank:/u, ""),
+                ]
+              : [],
+          ),
+        ]),
+    );
+    // The owner read covers both old accepted order and provisional bank slots.
+    const owners = await reads.selectEach(
+      recordKey,
+      new Map(
         closures.map((closure, index) => {
-          const transactions = transactionsOf[index]!;
-          const ids = transactions.map((row) => row.id);
-          return Promise.all([
-            closure.scoped.rows(
-              financialAccount,
-              transactions.map((row) => row.accountId),
-            ),
-            closure.scoped.rows(
-              vendor,
-              closure.orders.flatMap((row) =>
-                row.vendorId ? [row.vendorId] : [],
+          const { owned, fenced } = purchasesOf[index]!;
+          return [
+            closure.key,
+            [
+              ...[...new Set([...owned, ...fenced])].map((id) =>
+                ownerKey("purchase", id),
               ),
-            ),
-            // Merchant aliases participate in refusing a match at another Vendor.
-            closure.scoped.lookup(vendor, vendorMerchants, [
-              ...new Set(
-                transactions
-                  .map((row) => statementMerchantKey(row.merchant ?? ""))
-                  .filter(Boolean),
+              ...Array.from(ownerScopesOf[index]!, (key) =>
+                scopeOwnerKey({ kind: "purchaseEvent", key }),
               ),
-            ]),
-            closure.scoped.lookup(manualEntry, manualAllocations, ids),
-            closure.scoped.lookup(decision, decidedAllocations, ids),
-            closure.scoped.lookup(
-              financialTransactionAllocation,
-              transactionAllocations,
-              ids,
-            ),
-            closure.scoped.rows(vendorAccount, [
-              ...new Set(accountChoicesOf[index]!.values()),
-            ]),
-            closure.scoped.bindings({
-              facts: [
-                ...closure.orders.map((row) => ({
-                  kind: orderEvidence.kind,
-                  id: row.id,
-                })),
-                ...closure.payments.map((row) => ({
-                  kind: retainedPaymentEvidence.kind,
-                  id: row.id,
-                })),
-              ],
-              events: ids.map(paymentBankEventKey),
-            }),
-          ]);
+            ],
+          ];
         }),
       ),
-      // Fence both selected Purchases and the candidate movements' provisional
-      // Purchases, including earlier bookings whose ids came from a legacy key.
-      reads.selectEach(
-        recordKey,
-        new Map(
-          closures.map((closure, index) => {
-            const { owned, fenced } = purchasesOf[index]!;
-            return [
-              closure.key,
-              [
-                ...[...new Set([...owned, ...fenced])].map((id) =>
-                  ownerKey("purchase", id),
-                ),
-                ...transactionsOf[index]!.map(({ id }) =>
-                  scopeOwnerKey({ kind: "purchaseEvent", key: id }),
-                ),
-              ],
-            ];
-          }),
-        ),
-        sql`${recordKey.scopeKind} = 'purchaseEvent' AND ${recordKey.entity} = ${"purchase"}
-          AND (
-            ${recordKey.entityId} = ANY(${uuidArrayParam(purchasesOf.flatMap((row) => row.owned))})
-            OR ${recordKey.scopeKey} = ANY(${textArrayParam(transactionsOf.flatMap((rows) => rows.map((row) => row.id)))})
-          )`,
-      ),
-    ]);
+      sql`${recordKey.scopeKind} = 'purchaseEvent' AND ${recordKey.entity} = ${"purchase"}
+        AND (${recordKey.entityId} = ANY(${uuidArrayParam(purchasesOf.flatMap((row) => row.owned))})
+          OR ${recordKey.scopeKey} = ANY(${textArrayParam(ownerScopesOf.flatMap((scopes) => [...scopes]))}))`,
+    );
     const provisionalPurchases = new Set(
       owners
         .filter((row) => !row.rejectedAt && !row.mergedAt)
@@ -1375,7 +1395,10 @@ export const paymentMatching: Pick<
           }),
         );
         const owned = new Set(purchasesOf[index]!.owned);
-        const records = owners.filter((row) => owned.has(row.entityId));
+        const records = owners.filter(
+          (row) =>
+            owned.has(row.entityId) || ownerScopesOf[index]!.has(row.scopeKey),
+        );
         const vendors = unique([...orderVendors.values(), ...merchants]);
         const totals = new Map(
           orders.map((row) => [
@@ -1662,16 +1685,10 @@ export const paymentMatching: Pick<
           .filter((row) => orderEventKey(row) === event)
           .map((row) => bindingFor(input, orderEvidence.kind, row.id))
           .find((row) => row !== undefined);
-      const existingBankEvent = (plan.matches ?? []).find((match) =>
-        c.reference(
-          "purchase",
-          recordIdentity(
-            { kind: "purchaseEvent", key: match.transactionId },
-            "Purchase",
-            "purchase",
-          ),
-        ),
-      );
+      const existingBankEvent = (plan.matches ?? []).find((match) => {
+        const owner = liveOrderPurchase(input, match.transactionId);
+        return owner && c.reference("purchase", owner.entityId);
+      });
       const firstOrderForBank =
         existingBankEvent &&
         contendersFor(existingBankEvent.transactionId)
@@ -1971,7 +1988,7 @@ export async function orderProofDependencies(
           usd: candidate?.currency === "USD",
           refund: candidate?.sourceEvent === "refunded",
           orderedOn: candidate?.orderedAt?.slice(0, 10) ?? null,
-          vendorId: order.vendorId,
+          vendorId: order.orderVendorId ?? order.vendorId,
           refEvents: read.purchases.flatMap((purchase) =>
             orderRef && normalizeOrderKey(purchase.orderId) === orderRef
               ? [purchase.event]
