@@ -3399,13 +3399,15 @@ describe("statement spending review and re-import", () => {
             [splitOrder.id, "2026-10-02", 1],
             [singleSplit.id, "2026-11-02", 0],
           ] as const
-        ).map(([purchaseId, day, evidenceIndex]) => ({
-          purchaseId,
-          chargedAt: new Date(`${day}T19:00:00Z`),
-          evidenceIndex,
-          amountMinor: 4_500n,
-          tender: "card",
-        })),
+        ).map<typeof purchasePaymentEvidence.$inferInsert>(
+          ([purchaseId, day, evidenceIndex]) => ({
+            purchaseId,
+            chargedAt: new Date(`${day}T19:00:00Z`),
+            evidenceIndex,
+            amountMinor: 4_500n,
+            tender: "card",
+          }),
+        ),
       );
     const dates = [
       "2026-04-04",
@@ -3455,7 +3457,7 @@ describe("statement spending review and re-import", () => {
       .from(sourceOccurrence)
       .where(inArray(sourceOccurrence.providerIdentity, sourceIds));
     // Install the accepted statement heads and predecessor charge scopes.
-    const movements = [];
+    const movements: Awaited<ReturnType<typeof seedBankTransaction>>[] = [];
     for (const [index, date] of dates.entries()) {
       const charge = await seedBankTransaction(ctx.db, {
         accountId: card.id,
