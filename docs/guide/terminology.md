@@ -179,7 +179,7 @@ House  →  Room  →  Shelf  →  Bin
   any live location except Home can hold inventory.
 - Each location has a printable QR **shortcode** (`LOC-XXXXX` for new codes).
   Existing four-character codes and legacy `L-XXXX` labels remain accepted on
-  input, so previously printed labels still resolve.
+  input, so existing labels still resolve.
 - A **Location name** identifies a known physical place or the recorded contents
   of an existing container.
 - A **Bulk storage location** holds additional supplies separately from
@@ -198,9 +198,7 @@ House  →  Room  →  Shelf  →  Bin
   (`locationId`, nullable). Its display name is its Plant's.
   There are no lifecycle verbs — Edit is the only hero action, and
   `status`/`locationId`/`finishedOn` are ordinary editable fields. Its state
-  reads "Planned", "Growing", or "Finished" (`status`). Sowing in trays and
-  transplanting to a bed is `sowedOn` + `transplantedOn` on the same
-  planting; its current location may change along the way. A move is editing
+  reads "Planned", "Growing", or "Finished" (`status`). See [planting dates and locations](../garden.md). A move is editing
   `locationId` — the audit log/timeline is the location history, not a separate
   model. A planting has no photos of its own — see the entry below.
 - Nursery stock (bought as a seedling, never sown by the household) carries

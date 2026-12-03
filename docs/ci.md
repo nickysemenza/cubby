@@ -227,7 +227,7 @@ and the Apple marker fast path includes the same profile settings.
 checks sequentially. `apple:host-tests` runs CubbyKit's package tests, including
 the shared operation transport contract; `apple:simulator-build` compiles
 `Cubby-iOS` and its test targets (`build-for-testing`) for a generic simulator,
-so a test that no longer compiles fails the lane. Neither boots a simulator: hosted CI never
+so a test that fails to compile fails the lane. Neither boots a simulator: hosted CI never
 runs tests on a concrete simulator, whose boot and CPU starvation cost many
 minutes per run. `apple:lint` runs Swift formatting without Xcode. Missing Xcode
 fails native builds.
@@ -506,7 +506,7 @@ must therefore be compatible with the code running before deployment. Staged
 boundaries and breaking cutovers follow the
 [production migration runbook](runbooks/production-migrations.md). Migrations
 expected to exceed the deployment job's install/build/release time budget
-belong on the operator-managed cutover path.
+belong on the operator-managed deployment path.
 
 `.github/workflows/deploy-nx-cache.yaml` deploys the Nx cache only when its
 source/configuration, dependency inputs, Node version, setup action, or its own

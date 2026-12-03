@@ -26,7 +26,7 @@ or this other member".
 - An actor with no linked member resolves to `UNRESOLVABLE_ENTITY_FILTER` and
   matches nothing. Dropping the value would widen "mine" into everyone's.
 - `assignedToMe` is deleted; My tasks is `assigneeId: [@me]`.
-- Amended (#2409): a filter opts in with `currentMember: true` on its
+- A filter opts in with `currentMember: true` on its
   descriptor rather than by being a Ledger Party filter, so the token set a
   filter accepts is declared beside its other tokens (Any value, No value,
   Match all). The Work queue's `waitingFor` is an any-of that accepts `@me`

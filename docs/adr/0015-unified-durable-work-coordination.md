@@ -1,7 +1,6 @@
 # ADR 0015: Unified durable execution and broad refresh
 
 Status: Superseded by [ADR 0025](0025-radical-simplification-of-background-work.md).
-Accepted 2026-10-13.
 
 ## Decision
 
