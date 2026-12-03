@@ -16,7 +16,7 @@ import {
   MAIL_ATTRIBUTION_FEATURE,
   MAIL_SOURCE_RELATION_FEATURE,
 } from "~/server/ai/policy/features";
-import type { AiRunContext } from "~/server/ai/run-feature";
+import type { AiRunContext } from "~/server/ai/usage";
 import type { RetainedMail } from "~/server/domains/mail/repo/retained-mail";
 import { isOwnMail } from "~/server/domains/purchase-import/policy/mail-owner";
 import type { MailOwnerContext } from "~/server/domains/purchase-import/repo/mail-owner-types";

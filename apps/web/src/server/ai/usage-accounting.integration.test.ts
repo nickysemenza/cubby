@@ -29,11 +29,13 @@ import {
 } from "~/server/ai/policy/features";
 import {
   RESPOND_TOOL_NAME,
-  recordApplicationCacheHit,
-  recordFeatureUsage,
   runStructuredFeature,
   type StructuredRunPorts,
 } from "~/server/ai/run-feature";
+import {
+  recordApplicationCacheHit,
+  recordFeatureUsage,
+} from "~/server/ai/usage";
 import { getDb } from "~/server/db/helpers/core";
 import { answer } from "~/server/db/kernel-schema";
 import { aiUsage, run } from "~/server/db/schema";

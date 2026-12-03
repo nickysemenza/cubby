@@ -31,10 +31,8 @@ import {
   selectionPrompt,
 } from "~/server/ai/policy/decision-choice";
 import { SELECTION_OVERFLOW_FEATURE } from "~/server/ai/policy/features";
-import {
-  type AiRunContext,
-  runStructuredFeature,
-} from "~/server/ai/run-feature";
+import { runStructuredFeature } from "~/server/ai/run-feature";
+import type { AiRunContext } from "~/server/ai/usage";
 
 /**
  * The run context a `runAiSelection` caller supplies. The feature record —

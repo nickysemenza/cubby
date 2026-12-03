@@ -11,7 +11,7 @@ import {
 import { aiCallOwner } from "~/server/ai/policy/call-owner";
 import { PURCHASE_IMPORT_EXPENSE_LINE_ROLE_FEATURE } from "~/server/ai/policy/features";
 import { expenseLineRoleRules } from "~/server/ai/policy/prompts/purchase-lines";
-import type { AiRunContext } from "~/server/ai/run-feature";
+import type { AiRunContext } from "~/server/ai/usage";
 import type { Database } from "~/server/db";
 import type {
   ExpenseLineRoleClassifier,

@@ -11,10 +11,8 @@ import {
   PRODUCT_IDENTIFICATION_FEATURE,
   RECIPE_FLOW_PRIMARY_FEATURE,
 } from "~/server/ai/policy/features";
-import {
-  type AiRunContext,
-  runStructuredFeature,
-} from "~/server/ai/run-feature";
+import { runStructuredFeature } from "~/server/ai/run-feature";
+import type { AiRunContext } from "~/server/ai/usage";
 
 /**
  * Every chat-tier method here is the same two lines: build the request, hand

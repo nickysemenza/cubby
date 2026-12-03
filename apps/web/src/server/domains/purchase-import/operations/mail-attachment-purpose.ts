@@ -10,7 +10,7 @@ import {
 } from "~/server/ai/decision-model";
 import { aiCallOwner } from "~/server/ai/policy/call-owner";
 import { MAIL_ATTACHMENT_PURPOSE_FEATURE } from "~/server/ai/policy/features";
-import type { AiRunContext } from "~/server/ai/run-feature";
+import type { AiRunContext } from "~/server/ai/usage";
 import type { Database } from "~/server/db";
 import { boundTransaction, getDb } from "~/server/db/helpers/core";
 import { orderMailAttachment } from "~/server/db/schema";

@@ -9,13 +9,13 @@ import { scrubErrorMessage } from "@cubby/worker-tracing/scrub-error-message";
 import { LRUCache } from "lru-cache";
 import { z } from "zod";
 
-import { cachedCall } from "~/server/ai/adapters";
 import { fundingResumeAt } from "~/server/ai/budget-window";
 import {
   markPreparationIncomplete,
   preparingWithoutProviders,
   readPreparationQueryEmbedding,
 } from "~/server/ai/evaluation-inputs";
+import { cachedCall } from "~/server/ai/gateway";
 import {
   gatewayConfigured,
   gatewayFetch,

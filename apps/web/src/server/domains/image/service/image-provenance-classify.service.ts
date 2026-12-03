@@ -10,8 +10,8 @@ import type {
 } from "@cubby/schemas/maintenance";
 
 import { settleDecisionWorkItems } from "~/server/ai/decision-model";
-import type { AiRunContext } from "~/server/ai/run-feature";
 import { decideImageProvenanceWithEvidence } from "~/server/ai/semantic-decisions";
+import type { AiRunContext } from "~/server/ai/usage";
 import type { Database } from "~/server/db";
 import {
   countImagesForProvenanceClassification,

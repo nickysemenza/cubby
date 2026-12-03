@@ -18,10 +18,8 @@ import type { DecisionPort } from "~/server/ai/decision-model";
 import { aiCallOwner } from "~/server/ai/policy/call-owner";
 import type { AiChatRequest } from "~/server/ai/policy/feature-identity";
 import { MAIL_FINANCIAL_EVENT_FEATURE } from "~/server/ai/policy/features";
-import {
-  runStructuredFeature,
-  type AiRunContext,
-} from "~/server/ai/run-feature";
+import { runStructuredFeature } from "~/server/ai/run-feature";
+import type { AiRunContext } from "~/server/ai/usage";
 import type { Database } from "~/server/db";
 import {
   missingMailFinancialLiteral,

@@ -35,7 +35,6 @@ import {
 import { aiResponseCacheKey } from "./response-cache";
 import {
   RESPOND_TOOL_NAME,
-  type AiRunContext,
   identifyMedia,
   planStructuredRun,
   runEmbeddingFeature,
@@ -43,6 +42,7 @@ import {
   structuredCacheKeyInput,
   type StructuredRunPorts,
 } from "./run-feature";
+import type { AiRunContext } from "./usage";
 
 const db = createDatabase(() => {
   throw new Error("run-feature unit tests never resolve a database runtime");

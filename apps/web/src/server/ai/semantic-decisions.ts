@@ -26,7 +26,7 @@ import {
   type ImageProvenanceDecisionInput,
   type ProductVariantRelationChoice,
 } from "~/server/ai/policy/prompts/semantic-decisions";
-import type { AiRunContext } from "~/server/ai/run-feature";
+import type { AiRunContext } from "~/server/ai/usage";
 
 const choice = async <Value extends string>(args: {
   feature: Parameters<typeof runDecisionChoice>[0]["feature"];

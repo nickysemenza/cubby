@@ -22,8 +22,11 @@ import { Effect } from "effect";
 import { z } from "zod";
 
 import type { UnparsedError } from "~/lib/error-utils";
-import { cachedCall } from "~/server/ai/adapters";
-import { type GatewayMetadata, gatewayFetch } from "~/server/ai/gateway";
+import {
+  cachedCall,
+  type GatewayMetadata,
+  gatewayFetch,
+} from "~/server/ai/gateway";
 import { wrapAiGatewayError } from "~/server/ai/gateway-error";
 import {
   buildChoiceInput,
@@ -44,7 +47,7 @@ import {
   recordApplicationCacheHit,
   askUsage,
   recordFeatureUsage,
-} from "~/server/ai/run-feature";
+} from "~/server/ai/usage";
 import { insideProduce } from "~/server/kernel/produce-ledger";
 import {
   call,

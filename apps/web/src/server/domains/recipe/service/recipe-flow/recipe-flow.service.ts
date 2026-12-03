@@ -12,7 +12,7 @@ import type { RawRecipeOutput as RecipeOut } from "@cubby/schemas/recipe-raw-rea
 
 import { type AiCallOwner } from "~/server/ai/policy/call-owner";
 import { RECIPE_FLOW_PRIMARY_FEATURE } from "~/server/ai/policy/features";
-import { recordFeatureUsage } from "~/server/ai/run-feature";
+import { recordFeatureUsage } from "~/server/ai/usage";
 import { getAiClient } from "~/server/clients/ai";
 import type { Database } from "~/server/db";
 import {

@@ -25,7 +25,7 @@ import {
   STATEMENT_COUNTERPARTY_FEATURE,
 } from "~/server/ai/policy/features";
 import * as pricing from "~/server/ai/pricing";
-import { recordFeatureUsage } from "~/server/ai/run-feature";
+import { recordFeatureUsage } from "~/server/ai/usage";
 import {
   withDatabaseOperationMetrics,
   withDatabaseOperationPhase,

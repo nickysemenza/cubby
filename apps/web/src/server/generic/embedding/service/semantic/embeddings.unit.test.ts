@@ -2,7 +2,7 @@ import { fromPartial } from "@total-typescript/shoehorn";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
-import { AI_CACHE_TTL_SECONDS } from "~/server/ai/adapters";
+import { AI_CACHE_TTL_SECONDS } from "~/server/ai/gateway";
 import { gatewayEgressEnv } from "~/server/testing/ai-gateway-egress";
 
 let embedTexts: typeof import("./embeddings").embedTexts;
