@@ -2,11 +2,12 @@ import {
   executionWaitReason,
   type WorkWaitingOn,
 } from "@cubby/schemas/execution";
+import type { ImageJobId } from "@cubby/schemas/identifiers";
 import {
   imageProcessingJobState,
   type ImageProcessingJobState,
 } from "@cubby/schemas/image-processing";
-import { and, eq, isNull, lte, or, sql } from "drizzle-orm";
+import { and, eq, lte, or, sql } from "drizzle-orm";
 
 import { imageProcessingJob } from "~/server/db/image-processing-schema";
 import { classifyWaiting } from "~/server/domains/image-processing/repo/waiting-classifier";
@@ -27,17 +28,19 @@ export const imageJobDisplayStateSql = (alias = "ImageProcessingJob") => {
   ELSE ${STATE.pending} END)`;
 };
 
+/** Commands may refer to the job by its own id or the current Ask id. */
+export const imageJobReference = (id: ImageJobId) =>
+  or(eq(imageProcessingJob.id, id), eq(imageProcessingJob.askId, id));
+
+/** A lapsed lease takes precedence over the original due time. */
+export const imageJobDueAt = () =>
+  sql`coalesce(${imageProcessingJob.leaseUntil}, ${imageProcessingJob.runAt})`;
+
 /** Open work an executor may take now: due, or holding a lapsed lease. */
 export const imageJobClaimable = () =>
   and(
     eq(imageProcessingJob.state, STATE.pending),
-    or(
-      and(
-        isNull(imageProcessingJob.leaseUntil),
-        lte(imageProcessingJob.runAt, sql`clock_timestamp()`),
-      ),
-      lte(imageProcessingJob.leaseUntil, sql`clock_timestamp()`),
-    ),
+    lte(imageJobDueAt(), sql`clock_timestamp()`),
   );
 
 /** What one open row waits on, in the shape every waiting-on surface reads. */

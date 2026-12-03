@@ -49,7 +49,7 @@ import { inventoryAmountSql } from "~/server/domains/inventory/repo/helpers";
 import {
   assertPhotoProductReviewCurrent,
   photoProductSuggestions,
-} from "~/server/domains/photo-import/repo/run/product-suggestions";
+} from "~/server/domains/photo-import/repo/run/photo-review-evidence";
 import { createProductWithSideEffects } from "~/server/domains/product/repo/write/product-orchestration";
 import { createProductWriteActions } from "~/server/domains/product/repo/write/product-writes";
 import { executeLeasedOperation } from "~/server/domains/run/repo/operation";
@@ -78,7 +78,7 @@ type LockedTarget = Pick<
   "id" | "imageId" | "state" | "outcome" | "commitReceipt"
 >;
 
-import { effectivePhotoGroupConcern } from "~/server/domains/photo-import/repo/run/photo-group-steps";
+import { effectivePhotoGroupConcern } from "~/server/domains/photo-import/repo/photo-correctness";
 
 type ResolvedAttach = {
   code: ImageShortcode;

@@ -20,15 +20,12 @@ import {
 } from "~/server/domains/device/repo/device";
 import { upsertDeviceFromHello } from "~/server/domains/device/repo/device-participation";
 import { imageExecutionReceipts } from "~/server/domains/image-processing/repo/execution-receipts";
+import { completeCompanionImageProcessingResult } from "~/server/domains/image-processing/service/image-processing.service";
 import {
   readImageExecutions,
   releaseImageFixture,
   updateImageExecution,
-} from "~/server/domains/image-processing/repo/image-execution.fixtures";
-import {
-  scheduleImageProcessingJobs,
-  completeCompanionImageProcessingResult,
-} from "~/server/domains/image-processing/service/image-processing.service";
+} from "~/server/domains/image-processing/testing/image-execution.fixtures";
 import {
   createUploadedImageRecord,
   deleteImages,
@@ -50,6 +47,7 @@ import {
   createImageProcessingSubmission,
   findImageProcessingDeviceAssignment,
 } from "./image-processing-history";
+import { persistImageProcessingSubmission } from "./image-processing-submission";
 
 describe("image execution history conservation", () => {
   const ctx = withTestDb();
@@ -64,7 +62,7 @@ describe("image execution history conservation", () => {
       .update(image)
       .set({ sha256: "a".repeat(64) })
       .where(eq(image.id, source.id));
-    const scheduled = await scheduleImageProcessingJobs(ctx.db, {
+    const scheduled = await persistImageProcessingSubmission(ctx.db, {
       id: source.shortcode,
       kinds: ["describe_image"],
     });
@@ -172,7 +170,7 @@ describe("image execution history conservation", () => {
   });
   it("fixes submission membership, reuses running work, and assigns each retry to only its new submission", async () => {
     const { source, jobId } = await setup();
-    const repeated = await scheduleImageProcessingJobs(ctx.db, {
+    const repeated = await persistImageProcessingSubmission(ctx.db, {
       id: source.shortcode,
       kinds: ["describe_image"],
     });

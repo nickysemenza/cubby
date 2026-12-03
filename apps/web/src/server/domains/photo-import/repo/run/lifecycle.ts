@@ -1,25 +1,26 @@
+import type { ActorContext } from "@cubby/schemas/context";
 import type { ImageId, ImageShortcode } from "@cubby/schemas/identifiers";
-import { imageId, runEntityId, runShortcode } from "@cubby/schemas/identifiers";
 import {
-  storedPhotoRunInput,
+  parseShortcodeFor,
+  runEntityId,
+  runShortcode,
+} from "@cubby/schemas/identifiers";
+import {
   photoRunProcessor,
   runPushKind,
-  type PhotoGroupProposalList,
   type PhotoInventoryRunInput,
-  type PhotoRunImage,
   type PhotoRunLifecycle,
   type PhotoRunLifecyclePhase,
   type PhotoRunProcessor,
 } from "@cubby/schemas/photo-import-run";
-import { runStatus } from "@cubby/schemas/purchase-import";
+import type { runStatus } from "@cubby/schemas/purchase-import";
 import { createLogger } from "@cubby/worker-tracing";
-import { and, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import type { z } from "zod";
 
 import type { Database } from "~/server/db";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import {
-  image,
   photoGroupProposal,
   photoRunImage,
   run as runTable,
@@ -28,12 +29,18 @@ import {
 import {
   schedulePhotoRunImageProcessing,
   startGuardedPhotoCoordinator,
+  startPhotoInventoryCoordinator,
 } from "~/server/domains/photo-import/repo/run/photo-run";
 import {
-  listPhotoGroupProposals,
-  listPhotoRunImages,
+  assertPhotoRunReviewer,
   readPhotoRunReview,
 } from "~/server/domains/photo-import/repo/run/proposals";
+import {
+  loadPhotoRun,
+  loadRunImages,
+  type LoadedRun,
+  type RunImage,
+} from "~/server/domains/photo-import/repo/run/run-state";
 import { findActivePurchaseAgentGrant } from "~/server/domains/run/repo/agent-auth";
 import { recordChange } from "~/server/generic/changes/repo/change";
 
@@ -58,6 +65,14 @@ const DESCRIPTION_MISSING = new Set(["failed", "skipped"]);
 type RunStatus = z.infer<typeof runStatus>;
 
 const log = createLogger("photo-run-lifecycle");
+const AGENT_CONNECTION_REQUIRED =
+  "Connect the Cubby agent so this Run can group its photos";
+
+const awaitingDescription = (image: RunImage, requireJob: boolean) =>
+  !image.descriptionReady &&
+  (image.cloudDescribe === null
+    ? requireJob
+    : DESCRIPTION_IN_FLIGHT.has(image.cloudDescribe));
 
 /** Targets a stop for review left unfinished (`stopRunForReview`). */
 const STOPPED_TARGET_STATES = new Set(["unresolved", "needs_evidence"]);
@@ -66,45 +81,48 @@ const STOPPED_TARGET_STATES = new Set(["unresolved", "needs_evidence"]);
 export const EXCLUDED_FAILED_DESCRIPTION_REASON =
   "Description failed; continued without this photo (the photo is kept)";
 
-type LifecycleRun = {
-  status: RunStatus;
-  input: PhotoInventoryRunInput | null;
-  dispatchEventId: string | null;
-  dispatchError: string | null;
-  /** The coordinator's live progress; settlement marks review handoff here. */
-  liveProgress: { generation: string; awaitingApproval?: boolean } | null;
-};
-
 /**
  * Derive where a photo Run stands from durable rows. Pure, so every reader
  * (review, Live Activity push, the automatic advance) agrees.
  */
-function derivePhotoRunLifecycle(
-  run: LifecycleRun,
-  images: readonly Pick<PhotoRunImage, "id" | "targetState" | "describe">[],
-  proposals: Pick<PhotoGroupProposalList, "proposals">["proposals"],
-): PhotoRunLifecycle {
-  const pending = images.filter((image) => image.targetState === "pending");
+function derivePhotoRunProgress(
+  run: LoadedRun,
+  images: readonly RunImage[],
+  proposals: readonly Pick<
+    typeof photoGroupProposal.$inferSelect,
+    "state" | "images" | "skip"
+  >[],
+): { lifecycle: PhotoRunLifecycle; canGroup: boolean } {
+  const pending = images.filter((image) => image.state === "pending");
   // A chosen-processor Run requires a description for every pending photo:
   // a missing job (finalize committed but scheduling did not) blocks like
   // one in flight until the advance repairs it. Legacy Runs keep manual
   // semantics, where a missing job never blocked.
   const inFlight = pending.filter((image) =>
-    image.describe === null
-      ? run.input?.processor != null
-      : DESCRIPTION_IN_FLIGHT.has(image.describe),
+    awaitingDescription(image, run.input?.processor != null),
   );
   const failedImageIds = pending
     .filter(
       (image) =>
-        image.describe !== null && DESCRIPTION_MISSING.has(image.describe),
+        !image.descriptionReady &&
+        image.cloudDescribe !== null &&
+        DESCRIPTION_MISSING.has(image.cloudDescribe),
     )
-    .map((image) => image.id);
+    .map((image) => parseShortcodeFor("image", image.shortcode));
   const openBatchCount =
     run.input?.batches.filter((batch) => batch.state === "open").length ?? 0;
   const proposedGroupCount = proposals.filter(
     (group) => group.state === "proposed",
   ).length;
+  const assigned = new Set(
+    proposals.flatMap((group) =>
+      [...group.images, ...group.skip].map((entry) => entry.imageId),
+    ),
+  );
+  const canGroup =
+    openBatchCount === 0 &&
+    pending.some((image) => !assigned.has(image.imageId)) &&
+    pending.every((image) => image.descriptionReady);
   const processor = run.input?.processor ?? null;
   // A settled coordinator with proposals keeps its Run `running` and marks
   // the handoff on its own generation's live progress; that is review, not
@@ -120,13 +138,20 @@ function derivePhotoRunLifecycle(
   else if (inFlight.length > 0) phase = "describing";
   else if (failedImageIds.length > 0) phase = "needs_attention";
   else if (processor !== "external" && dispatched) phase = "grouping";
+  else if (
+    processor === "cubby" &&
+    !handedOff &&
+    run.status === "running" &&
+    canGroup
+  )
+    phase = run.dispatchError ? "needs_attention" : "grouping";
   else if (proposedGroupCount > 0) phase = "ready_for_review";
   // Nothing pending and nothing proposed: finished only when every photo
   // was resolved. A Run stopped for review leaves `unresolved` targets, and a
   // failed Run never succeeded — both need the member, not a success state.
   else if (pending.length === 0)
     phase =
-      images.some((image) => STOPPED_TARGET_STATES.has(image.targetState)) ||
+      images.some((image) => STOPPED_TARGET_STATES.has(image.state)) ||
       run.status === "failed" ||
       run.status === "dispatch_failed"
         ? "needs_attention"
@@ -136,7 +161,7 @@ function derivePhotoRunLifecycle(
     // automatic advance is about to start the coordinator.
     phase = run.dispatchError ? "needs_attention" : "grouping";
   else phase = "ready_for_handoff";
-  return {
+  const lifecycle: PhotoRunLifecycle = {
     processor,
     phase,
     plannedImageCount: run.input?.processor
@@ -147,7 +172,7 @@ function derivePhotoRunLifecycle(
     describedImageCount:
       pending.length - inFlight.length - failedImageIds.length,
     failedImageIds,
-    skippedImageCount: images.filter((image) => image.targetState === "skipped")
+    skippedImageCount: images.filter((image) => image.state === "skipped")
       .length,
     proposedGroupCount,
     committedGroupCount: proposals.filter(
@@ -155,53 +180,36 @@ function derivePhotoRunLifecycle(
     ).length,
     dispatchError: run.dispatchError,
   };
+  return { lifecycle, canGroup };
 }
 
-const runSelection = {
-  id: runTable.id,
-  shortcode: runTable.shortcode,
-  purpose: runTable.purpose,
-  status: runTable.status,
-  input: runTable.input,
-  actorUserId: runTable.actorUserId,
-  dispatchEventId: runTable.dispatchEventId,
-  dispatchError: runTable.dispatchError,
-  liveProgress: runTable.liveProgress,
-  retiredAt: runTable.retiredAt,
-};
-
-async function loadPhotoRun(db: Database, publicId: string) {
-  const [row] = await getDb(db)
-    .select(runSelection)
-    .from(runTable)
-    .where(eq(runTable.shortcode, runShortcode.parse(publicId)))
-    .limit(1);
-  if (!row || row.purpose !== "photo_inventory")
-    throw new Error(`Photo-inventory run ${publicId} was not found`);
-  return {
-    ...row,
-    status: runStatus.parse(row.status),
-    input: storedPhotoRunInput.parse(row.input ?? null),
-  };
-}
-
-/** One read of everything the lifecycle derives from. */
+/** Review and diagnostics share the Run and image roster used for its phase. */
 export async function readPhotoRunSnapshot(db: Database, publicId: string) {
-  const [run, { images, review, defaults }] = await Promise.all([
-    loadPhotoRun(db, publicId),
-    readPhotoRunReview(db, publicId),
-  ]);
+  const { run, images, review, roster, proposals, defaults } =
+    await readPhotoRunReview(db, publicId);
   return {
     run,
     images,
     review,
     defaults,
-    lifecycle: derivePhotoRunLifecycle(run, images, review.proposals),
+    lifecycle: derivePhotoRunProgress(run, roster.ordered, proposals).lifecycle,
   };
 }
 
-export async function readPhotoRunLifecycle(db: Database, publicId: string) {
-  return (await readPhotoRunSnapshot(db, publicId)).lifecycle;
+async function readPhotoRunProgress(db: Database, publicId: string) {
+  const run = await loadPhotoRun(db, publicId);
+  const [{ ordered: images }, proposals] = await Promise.all([
+    loadRunImages(db, run.id),
+    getDb(db)
+      .select({
+        state: photoGroupProposal.state,
+        images: photoGroupProposal.images,
+        skip: photoGroupProposal.skip,
+      })
+      .from(photoGroupProposal)
+      .where(eq(photoGroupProposal.runId, run.id)),
+  ]);
+  return { run, images, ...derivePhotoRunProgress(run, images, proposals) };
 }
 
 /**
@@ -214,12 +222,14 @@ export async function readPhotoRunLifecycle(db: Database, publicId: string) {
  * `external` or legacy Run never dispatches here. Missing description jobs
  * are scheduled. Always pushes the Run's Live Activities. Idempotent.
  */
-export async function advancePhotoRun(db: Database, publicId: string) {
-  let snapshot = await readPhotoRunSnapshot(db, publicId);
-  const { run } = snapshot;
-  const unscheduled = run.input
+async function advancePhotoRunProgress(db: Database, publicId: string) {
+  let snapshot = await readPhotoRunProgress(db, publicId);
+  const unscheduled = snapshot.run.input?.processor
     ? snapshot.images.filter(
-        (image) => image.targetState === "pending" && image.describe === null,
+        (image) =>
+          image.state === "pending" &&
+          image.cloudDescribe === null &&
+          !image.descriptionReady,
       )
     : [];
   if (unscheduled.length) {
@@ -227,36 +237,49 @@ export async function advancePhotoRun(db: Database, publicId: string) {
     // next advance or sweep rather than letting grouping start.
     await schedulePhotoRunImageProcessing(
       db,
-      run.id,
-      unscheduled.map((image) => image.id),
+      snapshot.run.id,
+      unscheduled.map((image) => image.shortcode),
     ).catch((error: unknown) =>
       log.error("photo run description repair failed", {
         runId: publicId,
         error,
       }),
     );
-    snapshot = await readPhotoRunSnapshot(db, publicId);
-  } else if (
+    snapshot = await readPhotoRunProgress(db, publicId);
+  }
+  const { run } = snapshot;
+  if (
     run.input?.processor === "cubby" &&
     run.status === "running" &&
     run.dispatchEventId === null &&
-    !run.dispatchError &&
-    snapshot.lifecycle.phase === "grouping"
+    (!run.dispatchError || run.dispatchError === AGENT_CONNECTION_REQUIRED) &&
+    snapshot.canGroup
   ) {
     const error = await dispatchPhotoCoordinator(db, run, run.input);
-    if (error) {
+    if (error && error !== run.dispatchError) {
       // Recorded without a generation: the member sees it verbatim; switching
       // the processor (or an admission) clears it for the next advance.
       await getDb(db)
         .update(runTable)
         .set({ dispatchError: error.slice(0, 2_000), updatedAt: new Date() })
-        .where(and(eq(runTable.id, run.id), isNull(runTable.dispatchEventId)));
+        .where(
+          and(
+            eq(runTable.id, run.id),
+            eq(runTable.status, "running"),
+            isNull(runTable.dispatchEventId),
+            sql`${runTable.input} = ${JSON.stringify(run.input)}::jsonb`,
+          ),
+        );
     }
-    snapshot = await readPhotoRunSnapshot(db, publicId);
+    snapshot = await readPhotoRunProgress(db, publicId);
   }
   const { pushPhotoRunRegistrations } = await import("./run-push");
   await pushPhotoRunRegistrations(db, run.id, publicId, snapshot.lifecycle);
-  return snapshot.lifecycle;
+  return snapshot;
+}
+
+export async function advancePhotoRun(db: Database, publicId: string) {
+  return (await advancePhotoRunProgress(db, publicId)).lifecycle;
 }
 
 /** Description settlement advances each active photo Run that references this source. */
@@ -299,16 +322,15 @@ async function dispatchPhotoCoordinator(
   judgedInput: PhotoInventoryRunInput,
 ): Promise<string | null> {
   if (!(await findActivePurchaseAgentGrant(db, run.actorUserId)))
-    return "Connect the Cubby agent so this Run can group its photos";
+    return AGENT_CONNECTION_REQUIRED;
   try {
-    const started = await startGuardedPhotoCoordinator(db, {
+    await startGuardedPhotoCoordinator(db, {
       publicId: run.shortcode,
       actorUserId: run.actorUserId,
       expectedInput: judgedInput,
     });
     // The input changed after it was judged ready; that change ran (or
     // will run) its own advance.
-    if (!started) return null;
     return null;
   } catch (error) {
     // Admission rolls back if its durable dispatch intent cannot be saved.
@@ -564,21 +586,21 @@ export async function excludeFailedPhotoRunImages(
   db: Database,
   input: { runId: string; imageIds: readonly ImageShortcode[] },
 ) {
-  const images = await listPhotoRunImages(db, input.runId);
-  const byId = new Map(images.map((image) => [image.id, image]));
-  for (const id of input.imageIds) {
-    const image = byId.get(id);
+  const { run, review, roster } = await readPhotoRunReview(db, input.runId);
+  const targets = input.imageIds.map((id) => {
+    const image = roster.byCode.get(id);
     if (!image) throw new Error(`Photo ${id} is not in run ${input.runId}`);
     if (
-      image.targetState !== "pending" ||
-      image.describe === null ||
-      !DESCRIPTION_MISSING.has(image.describe)
+      image.state !== "pending" ||
+      image.descriptionReady ||
+      image.cloudDescribe === null ||
+      !DESCRIPTION_MISSING.has(image.cloudDescribe)
     )
       throw new Error(
         `Photo ${id} has no failed description to continue without`,
       );
-  }
-  const review = await listPhotoGroupProposals(db, input.runId);
+    return image.imageId;
+  });
   const held = new Set<string>(input.imageIds);
   for (const group of review.proposals) {
     if (group.state !== "proposed") continue;
@@ -590,11 +612,6 @@ export async function excludeFailedPhotoRunImages(
         `Photo ${member.id} is in proposed group ${group.groupKey}; remove it from the group first`,
       );
   }
-  const run = await loadPhotoRun(db, input.runId);
-  const targets = await getDb(db)
-    .select({ id: image.id })
-    .from(image)
-    .where(inArray(image.shortcode, [...input.imageIds]));
   await getDb(db)
     .update(photoRunImage)
     .set({
@@ -606,10 +623,7 @@ export async function excludeFailedPhotoRunImages(
       and(
         eq(photoRunImage.runId, run.id),
         eq(photoRunImage.state, "pending"),
-        inArray(
-          photoRunImage.imageId,
-          targets.map((target) => imageId.parse(target.id)),
-        ),
+        inArray(photoRunImage.imageId, targets),
       ),
     );
   return advancePhotoRun(db, input.runId);
@@ -632,7 +646,10 @@ export async function advanceWaitingPhotoRuns(db: Database, limit = 50) {
           and(
             eq(runTable.status, "running"),
             isNull(runTable.dispatchEventId),
-            isNull(runTable.dispatchError),
+            or(
+              isNull(runTable.dispatchError),
+              eq(runTable.dispatchError, AGENT_CONNECTION_REQUIRED),
+            ),
             sql`${runTable.input}->>'processor' = ${photoRunProcessor.enum.cubby}`,
           ),
           // A Live Activity's final update (including its end on a
@@ -652,4 +669,63 @@ export async function advanceWaitingPhotoRuns(db: Database, limit = 50) {
       log.error("photo run advance failed", { runId: row.shortcode, error }),
     );
   return rows.length;
+}
+
+/** The browser and native clients start the same idempotent coordinator. */
+export async function startPhotoGroupingForActor(
+  db: Database,
+  actorContext: ActorContext,
+  actorUserId: string,
+  runId: string,
+) {
+  await assertPhotoRunReviewer(db, actorContext, runId);
+  const { run, images } = await readPhotoRunProgress(db, runId);
+  const choice = run.input;
+  if (choice?.processor === "external")
+    throw new Error(
+      "This Run uses a Claude/Codex handoff; Cubby does not group its photos",
+    );
+  if (choice?.processor) {
+    // A chosen-processor Run starts only through the guarded lifecycle
+    // (sealed batches, every description ready, compare-and-set dispatch).
+    // A manual start is the member's retry: it clears a recorded dispatch
+    // error so the advance tries again.
+    await getDb(db)
+      .update(runTable)
+      .set({ dispatchError: null, updatedAt: new Date() })
+      .where(
+        and(
+          eq(runTable.shortcode, runShortcode.parse(runId)),
+          isNull(runTable.dispatchEventId),
+          isNotNull(runTable.dispatchError),
+        ),
+      );
+    const { run, images, lifecycle } = await advancePhotoRunProgress(db, runId);
+    if (lifecycle.dispatchError) throw new Error(lifecycle.dispatchError);
+    return {
+      runId: run.shortcode,
+      started: Boolean(run.dispatchEventId),
+      waitingForAnalysis: images.filter(
+        (image) =>
+          image.state === "pending" && awaitingDescription(image, true),
+      ).length,
+    };
+  }
+  // Legacy Run (no processor choice): the original manual start.
+  const grant = await findActivePurchaseAgentGrant(db, actorUserId);
+  if (!grant) throw new Error("Connect the Cubby agent before grouping photos");
+  const waitingForAnalysis = images.filter(
+    (image) => image.state === "pending" && awaitingDescription(image, false),
+  ).length;
+  if (waitingForAnalysis > 0)
+    return { runId, started: false, waitingForAnalysis };
+  const started = await startPhotoInventoryCoordinator(db, {
+    publicId: runId,
+    actorUserId,
+  });
+  return {
+    runId: started.publicId,
+    started: started.created,
+    waitingForAnalysis: 0,
+  };
 }

@@ -244,7 +244,7 @@ describe("commitPhotoGroup", () => {
       }),
       ctx.actor,
     );
-    await commitPhotoGroup(
+    const result = await commitPhotoGroup(
       ctx.db,
       buildCrudServices,
       {
@@ -260,6 +260,9 @@ describe("commitPhotoGroup", () => {
       },
       ctx.actor,
     );
+    expect(result.outcome).toBe("committed");
+    expect(result.productId).toBe(existing.id);
+    expect(result.inventoryId).toBeUndefined();
     const attached = await readProduct(ctx.db, existing.id);
     expect(attached?.notes).toBe("Earlier catalog notes.");
     expect(attached?.labelImages.map((image) => image.id)).toEqual([
@@ -353,39 +356,6 @@ describe("commitPhotoGroup", () => {
         state: "active",
       }),
     );
-  });
-
-  it("attaches to an existing Product by id", async () => {
-    const party = await seedMember();
-    const run = await seedRun(party);
-    const images = await seedImages(1);
-    await seedTargets(run.id, images);
-    const existing = await createProductIdentityFixture(
-      ctx.db,
-      makeProductInput({ name: "Existing Hiking Boots" }),
-      ctx.actor,
-    );
-
-    const result = await commitPhotoGroup(
-      ctx.db,
-      buildCrudServices,
-      {
-        runId: run.shortcode,
-        groupKey: "group-existing",
-        review: {
-          observedName: "Synthetic reviewed item",
-          unresolvedReason: null,
-          stockIntent: "evidence" as const,
-        },
-        images: [{ id: images[0]!.shortcode, purpose: "item" }],
-        product: { kind: "existing", existingId: existing.id },
-      },
-      ctx.actor,
-    );
-
-    expect(result.outcome).toBe("committed");
-    expect(result.productId).toBe(existing.id);
-    expect(result.inventoryId).toBeUndefined();
   });
 
   it("replays an identical group after the operation ledger row is lost, with no duplicate writes", async () => {

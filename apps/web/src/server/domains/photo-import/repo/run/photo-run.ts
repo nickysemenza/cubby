@@ -10,10 +10,6 @@ import {
   type UserId,
 } from "@cubby/schemas/identifiers";
 import {
-  imageProcessingJobKind,
-  imageProcessingJobState,
-} from "@cubby/schemas/image-processing";
-import {
   coordinatorModelFor,
   importRunAgentIdentity,
 } from "@cubby/schemas/import-run-agent";
@@ -49,7 +45,6 @@ import {
 } from "~/server/db/schema";
 import { createImageProcessingSubmission } from "~/server/domains/image-processing/repo/image-processing-history";
 import { persistImageProcessingSubmission } from "~/server/domains/image-processing/repo/image-processing-submission";
-import { IMAGE_DESCRIPTION_PROCESSOR_REVISION } from "~/server/domains/image-processing/repo/processor-policy";
 import {
   recordImportSightings,
   resolveDeviceSightingContext,
@@ -64,6 +59,7 @@ import {
   type PhotoImportCommitPorts,
 } from "~/server/domains/photo-import/repo/photo-import-commit";
 import { finalizeImportedImages } from "~/server/domains/photo-import/repo/photo-import-finalize";
+import { photoDescriptionReady } from "~/server/domains/photo-import/repo/run/run-state";
 import { dispatchStartedRun } from "~/server/domains/run/repo/coordinator-dispatch";
 import type {
   RunPurposeLifecycle,
@@ -254,7 +250,7 @@ export async function startPhotoInventoryCoordinator(
  * Arm a chosen-processor photo Run's coordinator only if what was judged
  * ready still holds at the write: `Run.input` is unchanged (no new batch,
  * seal or switch to `external`), no batch is open, and every pending photo
- * has a ready or skipped current description. Null when any of that moved;
+ * has a ready current description. Null when any of that moved;
  * the change that moved it runs its own advance.
  */
 export async function startGuardedPhotoCoordinator(
@@ -278,14 +274,7 @@ export async function startGuardedPhotoCoordinator(
         JOIN "Image" source ON source."id" = target."imageId" AND ${notDeleted("source")}
         WHERE target."runId" = "Run"."id"
           AND target."state" = ${runTargetState.enum.pending}
-          AND NOT EXISTS (
-            SELECT 1 FROM "ImageProcessingJob" job
-            WHERE job."imageId" = target."imageId" AND ${notDeleted("job")}
-              AND job."kind" = ${imageProcessingJobKind.enum.describe_image}
-              AND job."processorRevision" = ${IMAGE_DESCRIPTION_PROCESSOR_REVISION}
-              AND job."sourceContentHash" = source."sha256"
-              AND job."state" IN (${imageProcessingJobState.enum.ready}, ${imageProcessingJobState.enum.skipped})
-          )
+          AND NOT ${photoDescriptionReady(sql`source."id"`, sql`source."sha256"`)}
       )`,
     ],
   );
@@ -319,11 +308,15 @@ async function armPhotoCoordinator(
       )
       .returning({ id: runTable.id, publicId: runTable.shortcode });
     if (started)
-      await dispatchStartedRun(tx, {
-        id: started.id,
-        eventId,
-        purpose: "photo_inventory",
-      });
+      await dispatchStartedRun(
+        tx,
+        {
+          id: started.id,
+          eventId,
+          purpose: "photo_inventory",
+        },
+        true,
+      );
     return started
       ? {
           id: started.id,

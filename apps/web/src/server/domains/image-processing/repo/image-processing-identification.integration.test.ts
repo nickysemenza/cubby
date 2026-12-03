@@ -19,13 +19,13 @@ import { getDb } from "~/server/db/helpers/core";
 import { aiAnalysis, image, imageProcessingJob } from "~/server/db/schema";
 import { appendExecutionReceipt } from "~/server/domains/image-processing/repo/execution-receipt-write";
 import {
-  readImageExecutions,
-  releaseImageFixture,
-} from "~/server/domains/image-processing/repo/image-execution.fixtures";
-import {
   IMAGE_DESCRIPTION_PROCESSOR_REVISION,
   IMAGE_IDENTIFICATION_PROCESSOR_REVISION,
 } from "~/server/domains/image-processing/repo/processor-policy";
+import {
+  readImageExecutions,
+  releaseImageFixture,
+} from "~/server/domains/image-processing/testing/image-execution.fixtures";
 import { createUploadedImageRecord } from "~/server/domains/image/repo/image";
 import { getVerifiedImageRendition } from "~/server/domains/image/repo/image-identification";
 

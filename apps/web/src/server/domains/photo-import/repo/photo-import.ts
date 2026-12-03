@@ -170,8 +170,16 @@ export async function getImportImageRows(
   db: Database,
   shortcodes: readonly string[],
 ): Promise<ImportImageRow[]> {
+  return loadImportImageRows(db, shortcodes, false);
+}
+
+async function loadImportImageRows(
+  db: Database,
+  shortcodes: readonly string[],
+  lock: boolean,
+): Promise<ImportImageRow[]> {
   if (shortcodes.length === 0) return [];
-  return await getDb(db)
+  const query = getDb(db)
     .select({
       id: image.id,
       shortcode: image.shortcode,
@@ -188,6 +196,7 @@ export async function getImportImageRows(
     })
     .from(image)
     .where(and(inArray(image.shortcode, [...shortcodes]), notDeleted(image)));
+  return lock ? query.orderBy(image.id).for("update") : query;
 }
 
 /** Lock existing location destinations before Images, matching attachment writers. */
@@ -223,26 +232,7 @@ export async function lockImportImageRows(
   db: Database,
   shortcodes: readonly string[],
 ): Promise<ImportImageRow[]> {
-  if (shortcodes.length === 0) return [];
-  return await getDb(db)
-    .select({
-      id: image.id,
-      shortcode: image.shortcode,
-      key: image.key,
-      filename: image.filename,
-      contentType: image.contentType,
-      size: image.size,
-      status: image.status,
-      sha256: image.sha256,
-      width: image.width,
-      height: image.height,
-      renderStatus: image.renderStatus,
-      storageStatus: image.storageStatus,
-    })
-    .from(image)
-    .where(and(inArray(image.shortcode, [...shortcodes]), notDeleted(image)))
-    .orderBy(image.id)
-    .for("update");
+  return loadImportImageRows(db, shortcodes, true);
 }
 
 /**

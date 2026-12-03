@@ -24,13 +24,13 @@ import { getR2PublicUrl } from "~/server/clients/r2-public-url";
 import { getS3Object, imageAnalysisKey, uploadToS3 } from "~/server/clients/s3";
 import type { Database } from "~/server/db";
 import {
-  IMAGE_ANALYSIS_NORMALIZATION_REVISION,
-  imageDescriptionInputFingerprint,
-} from "~/server/domains/image-processing/repo/description-policy";
-import {
   findCachedImageDescriptionAnalysis,
   getUploadedImageProcessingSource,
 } from "~/server/domains/image-processing/repo/image-processing";
+import {
+  IMAGE_ANALYSIS_NORMALIZATION_REVISION,
+  imageDescriptionInputFingerprint,
+} from "~/server/domains/image-processing/repo/processor-policy";
 import {
   DESCRIPTION_RENDITION_EDGE,
   MAX_ANALYSIS_FALLBACK_SOURCE_BYTES,

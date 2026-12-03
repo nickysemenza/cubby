@@ -15,6 +15,7 @@ import { analysisImageUrl } from "~/lib/image-url";
 import { decideProductVariantComparisons } from "~/server/ai/semantic-decisions";
 import type { Database } from "~/server/db";
 import {
+  linkablePhotoGroupExpenses,
   photoRunCandidates,
   rejectPhotoProductCandidate,
 } from "~/server/domains/photo-import/repo/photo-group-candidates";
@@ -23,10 +24,9 @@ import {
   findPhotoProductCandidates,
   loadPhotoProductEvidence,
 } from "~/server/domains/photo-import/repo/photo-product-candidates";
-import { linkablePhotoGroupExpenses } from "~/server/domains/photo-import/repo/run/expense-link";
-import { startPhotoGroupingForActor } from "~/server/domains/photo-import/repo/run/grouping";
 import {
   admitPhotoRunBatch,
+  startPhotoGroupingForActor,
   excludeFailedPhotoRunImages,
   readPhotoRunSnapshot,
   sealPhotoRunBatch,
@@ -117,10 +117,10 @@ export const photoImportHandlers = implementOperationDomain(
         context.actorContext,
         input.runId,
       );
-      const [review, images] = await Promise.all([
-        listPhotoGroupProposals(context.db, input.runId),
-        listPhotoRunImages(context.db, input.runId),
-      ]);
+      const { review, images } = await readPhotoRunReview(
+        context.db,
+        input.runId,
+      );
       const proposal = review.proposals.find(
         (item) => item.groupKey === input.groupKey,
       );
@@ -466,7 +466,7 @@ export const photoImportHandlers = implementOperationDomain(
         cursor === 0
       ) {
         await (
-          await import("~/server/domains/photo-import/repo/run/photo-page-claim")
+          await import("~/server/domains/photo-import/repo/run/run-state")
         ).recordOfferedPhotoPage(
           context.db,
           context.actorContext.runId,

@@ -1,9 +1,4 @@
-import {
-  parseShortcodeFor,
-  type RunId,
-  type ImageJobId,
-  type DeviceId,
-} from "@cubby/schemas/identifiers";
+import { parseShortcodeFor, type DeviceId } from "@cubby/schemas/identifiers";
 import {
   imageProcessingHello,
   imageProcessingSource,
@@ -12,7 +7,6 @@ import {
   IMAGE_DESCRIPTION_PROMPT_REVISION,
   IMAGE_DESCRIPTION_RESULT_SCHEMA_REVISION,
   type ImageProcessingCommand,
-  type ImageProcessingJobKind,
   type ImageProcessingTerminalResult as ImageProcessingResult,
   type ImageProcessingResult as CompanionImageProcessingResult,
 } from "@cubby/schemas/image-processing";
@@ -23,7 +17,6 @@ import type { Database } from "~/server/db";
 import { upsertDeviceFromHello } from "~/server/domains/device/repo/device-participation";
 import type { CompanionWorkKind } from "~/server/domains/image-processing/operations/rpc";
 import { callCompanionDoorbell } from "~/server/domains/image-processing/repo/companion-doorbell";
-import { imageDescriptionInputFingerprint } from "~/server/domains/image-processing/repo/description-policy";
 import {
   claimImageProcessingJob,
   failCurrentImageAsk,
@@ -49,10 +42,7 @@ import {
 } from "~/server/domains/image-processing/repo/image-processing-history";
 import { ringDeviceWorkAt } from "~/server/domains/image-processing/repo/image-processing-ring";
 import {
-  persistImageProcessingSubmission,
-  persistAppleImageDescriptionSubmission,
-} from "~/server/domains/image-processing/repo/image-processing-submission";
-import {
+  imageDescriptionInputFingerprint,
   IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION,
   IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION,
 } from "~/server/domains/image-processing/repo/processor-policy";
@@ -61,23 +51,6 @@ import { inspectImageFile } from "~/server/domains/image/repo/image-integrity";
 import { hasMeaningfulPngTransparency } from "~/server/domains/image/service/image-transparency";
 import { readImageWorkRequester } from "~/server/domains/run/repo/execution-context";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-
-/**
- * Persist independent jobs and wake the Ask runner and eligible companions.
- */
-export function scheduleImageProcessingJobs(
-  db: Database,
-  input: {
-    id: string;
-    kinds: readonly ImageProcessingJobKind[];
-    automatic?: boolean;
-    submission?: { id: string; publicId: string };
-    /** The Run that requested this scheduling, when the caller has one. */
-    runId?: RunId | null;
-  },
-): Promise<{ jobIds: ImageJobId[]; submissionId?: string }> {
-  return persistImageProcessingSubmission(db, input);
-}
 
 /** Remove only orphan outputs whose signed upload window has elapsed. */
 export async function cleanupExpiredImageProcessingOrphans(
@@ -88,14 +61,6 @@ export async function cleanupExpiredImageProcessingOrphans(
   await Promise.all(keys.map((key) => deleteS3Object(key)));
   await finalizeImageProcessingOrphans(db, keys);
   return keys.length;
-}
-
-/** Explicit, authorized sample evaluation; it never changes the cloud preference. */
-export async function scheduleAppleImageDescriptionEvaluation(
-  db: Database,
-  input: { id: string },
-): Promise<{ jobId: ImageJobId | null }> {
-  return persistAppleImageDescriptionSubmission(db, input);
 }
 
 type TransparentOutputCheck = {

@@ -374,15 +374,10 @@ export async function attachSubmissionJobs(
   });
 }
 
-export async function lockImageProcessingSubmissionSource(
+export async function readImageSubmissionJobIds(
   db: Database,
   imageId: ImageId,
 ): Promise<ImageJobId[]> {
-  await getDb(db)
-    .select({ id: image.id })
-    .from(image)
-    .where(eq(image.id, imageId))
-    .for("update");
   return (
     await getDb(db)
       .select({ id: imageProcessingJob.id })
