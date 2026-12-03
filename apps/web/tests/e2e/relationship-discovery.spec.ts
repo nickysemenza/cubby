@@ -1,45 +1,57 @@
-import { relationshipDiscoveryContract } from "./support/relationship-discovery-contract";
+import { seedRelationshipReviewPrerequisite } from "./fixtures/finance";
 import {
-  seedPlantPrerequisite,
-  seedTaskPrerequisite,
-} from "./fixtures/catalog";
-import { createEntityFixtures } from "./fixtures/core";
-import { escapeRegExp, gotoAuthenticatedPage } from "./support/e2e-helpers";
+  escapeRegExp,
+  expectViewportBounded,
+  gotoAuthenticatedPage,
+} from "./support/e2e-helpers";
 import { expect, test } from "./support/e2e-test";
 
-relationshipDiscoveryContract();
+test("assigned expense explores multiple levels", async ({ page }) => {
+  const name = `e2e relationship review ${Date.now()}`;
+  const fixture = await seedRelationshipReviewPrerequisite(page, name);
+  await gotoAuthenticatedPage(page, `/finance/expenses/${fixture.expense.id}`);
 
-test("a large planting branch stays collapsed until requested", async ({
-  page,
-}) => {
-  const suffix = Date.now();
-  const task = await seedTaskPrerequisite(page, {
-    name: `e2e planting graph ${suffix}`,
-  });
-  const cropName = `e2e graph crop ${suffix}`;
-  const crop = await seedPlantPrerequisite(page, cropName);
-  await createEntityFixtures(
+  await gotoAuthenticatedPage(
     page,
-    "planting",
-    Array.from({ length: 13 }, () => ({
-      plantId: crop.id,
-      taskId: task.id,
-      locationId: null,
-    })),
+    `/entities?tab=explore&entity=expense&root=${fixture.expense.id}`,
   );
-
-  await gotoAuthenticatedPage(page, `/connections?source=task&id=${task.id}`);
-
+  await expect(page).toHaveURL((url) => url.pathname === "/graph");
+  const showRecords = page.getByRole("button", {
+    name: "Paths list",
+    exact: true,
+  });
+  await showRecords.click();
+  const records = page.getByLabel("Map records", { exact: true });
+  await records
+    .getByRole("button", {
+      name: new RegExp(`^Inspect ${escapeRegExp(name)} switch`),
+    })
+    .click();
   await page
-    .getByRole("button", { name: "Expand Plantings (13)", exact: true })
+    .getByRole("button", { name: "Expand connections", exact: true })
     .click();
   await expect(
-    page.getByRole("button", { name: "Collapse Plantings (13)", exact: true }),
-  ).toBeVisible();
-  await page.getByRole("button", { name: "Paths list", exact: true }).click();
-  await expect(
-    page.getByLabel("Map records").getByRole("button", {
-      name: new RegExp(`^Inspect ${escapeRegExp(cropName)}.* Planting$`),
+    page.getByRole("complementary", {
+      name: "Graph inspector",
+      exact: true,
     }),
-  ).toHaveCount(12);
+  ).toBeVisible();
+  await expect(
+    page.getByLabel("Relationship graph", { exact: true }),
+  ).toBeVisible();
+  await expectViewportBounded(page);
+  await showRecords.click();
+  await expect(
+    records.getByRole("button", {
+      name: new RegExp(`^Inspect ${escapeRegExp(name)} supporting expense`),
+    }),
+  ).toBeVisible();
+  await records
+    .getByRole("button", {
+      name: new RegExp(`^Inspect ${escapeRegExp(name)} suggested`),
+    })
+    .click();
+  await expect(
+    page.getByRole("link", { name: "Open record", exact: true }),
+  ).toHaveAttribute("href", `/projects/${fixture.target.id}`);
 });

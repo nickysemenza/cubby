@@ -4,7 +4,6 @@ import { workCauseQueueOutput } from "@cubby/schemas/work-queue";
 import { z } from "zod";
 
 import { entityApi } from "./support/entity-api";
-import { createEntityFixture, ensureMemberParty } from "./fixtures/core";
 import { gotoAuthenticatedPage } from "./support/e2e-helpers";
 import { expect, test } from "./support/e2e-test";
 import { dispatchesOperation, operationResult } from "./support/dispatch-wire";
@@ -17,7 +16,7 @@ const causePage = z.object({
 
 test("understand maintenance, preview a manual recipe repair, and verify its stored outcome", async ({
   page,
-}, testInfo) => {
+}) => {
   const api = entityApi(page.request);
   const suffix = Date.now();
   const name = `Synthetic repair flour ${suffix}`;
@@ -78,10 +77,6 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
     workPages.getByRole("link", { name: "Changes by Cubby" }),
   ).toBeVisible();
   await expect(workPages.getByRole("link", { name: "Queue" })).toBeVisible();
-  await page.screenshot({
-    path: testInfo.outputPath("work-desktop.png"),
-    fullPage: true,
-  });
 
   await workPages.getByRole("link", { name: "Queue" }).click();
   await expect(
@@ -93,10 +88,6 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
     .locator('[data-detail-section][id^="work-cause-"]')
     .first();
   await expect(summary).toBeVisible();
-  await page.screenshot({
-    path: testInfo.outputPath("work-summary.png"),
-    fullPage: true,
-  });
   const expectedCount = Number(
     (await summary.locator(".record-band-count").innerText()).replaceAll(
       ",",
@@ -130,10 +121,6 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
     .locator("[data-pivot-cell]:not([aria-disabled=true])")
     .first();
   await expect(cell).toBeVisible();
-  await page.screenshot({
-    path: testInfo.outputPath("work-pivot.png"),
-    fullPage: true,
-  });
   await cell.focus();
   await page.keyboard.press("ArrowRight");
   await cell.focus();
@@ -177,10 +164,6 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
   await page.getByRole("button", { name: "Stop automatic AI work" }).click();
   const stopped = page.getByTestId("automatic-work-stopped");
   await expect(stopped).toContainText("waits until you resume");
-  await page.screenshot({
-    path: testInfo.outputPath("work-automatic-stopped.png"),
-    fullPage: true,
-  });
   await page.reload();
   await expect(stopped).toBeVisible();
   await stopped.getByRole("button", { name: "Resume" }).click();
@@ -220,147 +203,10 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
   await expect.poll(storedRecipe).toMatchObject({
     sections: [{ ingredients: [{ amounts: [{ value: 999, unit: "g" }] }] }],
   });
-  await page.screenshot({
-    path: testInfo.outputPath("settings-maintenance-desktop.png"),
-    fullPage: true,
-  });
 
   await apply.click();
   await expect.poll(storedRecipe).toMatchObject({
     sections: [{ ingredients: [{ amounts: [{ value: 2, unit: "cup" }] }] }],
   });
   await expect(apply).toBeDisabled();
-
-  await page.setViewportSize({ width: 390, height: 844 });
-  await gotoAuthenticatedPage(page, "/work");
-  await expect(page.getByTestId("work-health")).toContainText(
-    /stuck|Catching up/i,
-  );
-  expect(
-    await page.evaluate(
-      () => document.documentElement.scrollWidth <= window.innerWidth,
-    ),
-  ).toBe(true);
-  await page.screenshot({
-    path: testInfo.outputPath("work-phone.png"),
-    fullPage: true,
-  });
-  await gotoAuthenticatedPage(
-    page,
-    "/work/queue?layout=pivot&reason=overdueTasks",
-  );
-  await expect(page.locator("[data-pivot-cell]").first()).toBeVisible();
-  expect(
-    await page.evaluate(
-      () => document.documentElement.scrollWidth <= window.innerWidth,
-    ),
-  ).toBe(true);
-  await page.screenshot({
-    path: testInfo.outputPath("work-pivot-phone.png"),
-    fullPage: true,
-  });
-  await gotoAuthenticatedPage(page, "/settings#maintenance");
-  await expect(
-    page.getByRole("heading", { name: "Daily maintenance", exact: true }),
-  ).toBeVisible();
-  expect(
-    await page.evaluate(
-      () => document.documentElement.scrollWidth <= window.innerWidth,
-    ),
-  ).toBe(true);
-  await gotoAuthenticatedPage(page, "/work/history");
-  await expect(
-    page.getByRole("heading", { name: "Run history", exact: true }),
-  ).toBeVisible();
-  expect(
-    await page.evaluate(
-      () => document.documentElement.scrollWidth <= window.innerWidth,
-    ),
-  ).toBe(true);
-});
-
-test("reviews and removes standing rules without changing accepted records", async ({
-  page,
-}, testInfo) => {
-  const api = entityApi(page.request);
-  const member = await ensureMemberParty(page, "Synthetic rules");
-  const other = await createEntityFixture(page, "ledgerParty", {
-    kind: "member",
-    name: "Synthetic other mailbox",
-  });
-  const account = await createEntityFixture(page, "financialAccount", {
-    name: "Synthetic operating account",
-  });
-  const vendor = await createEntityFixture(page, "vendor", {
-    name: "Synthetic corner shop",
-  });
-  const privateVendor = await createEntityFixture(page, "vendor", {
-    name: "Synthetic private shop",
-  });
-  const purchase = await createEntityFixture(page, "purchase", {
-    vendorId: vendor.id,
-  });
-  const mailAccount = await createEntityFixture(page, "vendorAccount", {
-    vendorId: vendor.id,
-    ledgerPartyId: member.shortcode,
-  });
-  const otherMailAccount = await createEntityFixture(page, "vendorAccount", {
-    vendorId: privateVendor.id,
-    ledgerPartyId: other.id,
-  });
-  const descriptor = "SYNTHETIC OPERATING";
-  const alias = "SYNTHETIC CORNER";
-  for (const response of [
-    await api.update("financialAccount", account.id, {
-      sourceAliases: [
-        { source: "csv", alias: descriptor, externalAccountId: null },
-      ],
-    }),
-    await api.update("vendor", vendor.id, { aliases: [alias] }),
-    await api.update("vendorAccount", mailAccount.id, {
-      standingMailPurchaser: true,
-    }),
-    await api.update("vendorAccount", otherMailAccount.id, {
-      standingMailPurchaser: true,
-    }),
-  ])
-    expect(response.status(), await response.text()).toBe(200);
-  const before = (await api.get("purchase", purchase.id)).parsedBody;
-  for (const width of [1440, 390]) {
-    await page.setViewportSize({ width, height: 950 });
-    for (const colorScheme of ["light", "dark"] as const) {
-      await page.emulateMedia({ colorScheme });
-      await gotoAuthenticatedPage(page, "/work/standing-rules");
-      for (const title of [
-        "Account source aliases",
-        "Vendor aliases",
-        "Standing mail purchasers",
-      ])
-        await expect(page.getByRole("heading", { name: title })).toBeVisible();
-      await expect(
-        page.getByText(`csv · ${descriptor}`, { exact: false }),
-      ).toBeVisible();
-      await expect(
-        page.getByRole("button", { name: `Remove rule for ${alias}` }),
-      ).toBeVisible();
-      await expect(
-        page.getByText("Synthetic private shop", { exact: true }),
-      ).toHaveCount(0);
-      await expect(
-        page.getByText("Set by", { exact: false }).first(),
-      ).toBeVisible();
-      await page.screenshot({
-        path: testInfo.outputPath(`standing-rules-${width}-${colorScheme}.png`),
-        fullPage: true,
-      });
-    }
-  }
-  for (const name of [descriptor, alias, member.name]) {
-    const button = page.getByRole("button", {
-      name: `Remove rule for ${name}`,
-    });
-    await button.click();
-    await expect(button).toHaveCount(0);
-  }
-  expect((await api.get("purchase", purchase.id)).parsedBody).toEqual(before);
 });

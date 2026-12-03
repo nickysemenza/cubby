@@ -34,9 +34,8 @@ import type { SearchableEntity } from "@cubby/schemas/search";
 import { and, eq, inArray, sql, getTableColumns } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { buildEntity } from "tooling/factories/build";
-import { z } from "zod";
+import type { z } from "zod";
 
-import { wasm } from "~/lib/wasm";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
@@ -540,96 +539,6 @@ export const makeRecipeInput = (
 };
 
 export const createRecipeFixture = retainEntityId("recipe", createRecipe);
-
-// A fixture ingredient line: bare text, or text with a reference to another
-// item by id. Parsed rather than type-tested, per the repo's lint rules.
-const cookbookFixtureLine = z.union([
-  z.string().transform((line) => ({ line, ref: undefined })),
-  z.object({ line: z.string(), ref: z.string() }),
-]);
-
-/**
- * A recipe item as the `cookbook` crate emits it: every ingredient line
- * already parsed (through the same wasm parser), an optional `ref` to another
- * item by id, photos as archive paths. Ids follow the crate's
- * `{doc:03}.{line:04}` form; callers pick them so edges can point at them.
- */
-export const makeCookbookRecipe = (
-  name: string,
-  ingredients: readonly (string | { line: string; ref: string })[],
-  overrides: {
-    id?: string;
-    steps?: readonly string[];
-    photos?: readonly { path: string; mime: string; alt?: string }[];
-    description?: readonly string[];
-    recipeYield?: string;
-    variantOf?: string;
-    section?: string;
-  } = {},
-): CookbookRecipe => {
-  const id =
-    overrides.id ?? `001.${String(nextCookbookLine++).padStart(4, "0")}`;
-  const lines = ingredients.map((entry) => cookbookFixtureLine.parse(entry));
-  const parsed = wasm.parse_ingredient_lines(lines.map((l) => l.line));
-  return {
-    kind: "recipe",
-    id,
-    title: name,
-    name,
-    meta: {
-      description: [...(overrides.description ?? [])],
-      recipe_yield: overrides.recipeYield ?? null,
-      times: null,
-      equipment: [],
-      category: null,
-      page: null,
-    },
-    sections: [
-      {
-        name: overrides.section ?? null,
-        ingredients: lines.map((entry, i) => ({
-          raw: entry.line,
-          line: i,
-          parsed: {
-            name: parsed[i]!.name,
-            amounts: parsed[i]!.amounts.map((a) => ({
-              unit: a.unit,
-              value: a.value,
-              upper_value: a.upper_value ?? null,
-            })),
-            modifier: parsed[i]!.modifier ?? null,
-            optional: parsed[i]!.optional ?? false,
-          },
-          confidence: "high",
-          ref: entry.ref
-            ? {
-                target_id: entry.ref,
-                text: entry.line,
-                kind: "ingredient",
-                method: "title",
-              }
-            : null,
-        })),
-        steps: (overrides.steps ?? []).map((text, i) => ({
-          text,
-          line: 100 + i,
-          refs: [],
-        })),
-      },
-    ],
-    photos: (overrides.photos ?? []).map((photo) => ({
-      path: photo.path,
-      mime: photo.mime,
-      alt: photo.alt ?? null,
-      caption: null,
-      line: null,
-    })),
-    notes: [],
-    variant_of: overrides.variantOf ?? null,
-    span: { start: 0, end: 1, doc_path: "OEBPS/c01.xhtml", page: null },
-  };
-};
-let nextCookbookLine = 1;
 
 /** A stored book tree with one chapter holding `recipes`, plus ingredient edges. */
 export const makeCookbookExtraction = (
