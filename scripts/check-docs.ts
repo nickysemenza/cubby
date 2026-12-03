@@ -125,8 +125,19 @@ async function checkDocs() {
 
 async function checkPrompt(errors: string[]) {
   // Load the same raw Markdown modules that Vite supplies to the Run.
+  const workflowUrl = new URL(
+    "apps/web/src/server/domains/purchase-agent/service/import-run-workflows.ts",
+    root,
+  );
+  const referenceUrl = new URL("./import-run-skill-references.ts", workflowUrl);
   const hooks = registerHooks({
     resolve(specifier, context, next) {
+      if (
+        context.parentURL === workflowUrl.href &&
+        specifier === "./import-run-skill-references"
+      )
+        return { url: referenceUrl.href, shortCircuit: true };
+
       const match = /^cubby\/agent-skills\/(.+\.md)\?raw$/u.exec(specifier);
       return match
         ? {
@@ -136,6 +147,24 @@ async function checkPrompt(errors: string[]) {
         : next(specifier, context);
     },
     load(url, context, next) {
+      if (url === referenceUrl.href) {
+        const references = Object.fromEntries(
+          PLAYBOOK_SKILLS.map((name) => [
+            name,
+            Object.fromEntries(
+              files([`${SKILLS_ROOT}/${name}/references/*.md`]).map((path) => [
+                path,
+                read(path),
+              ]),
+            ),
+          ]),
+        );
+        return {
+          format: "module",
+          source: `export const skillReferences = ${JSON.stringify(references)};`,
+          shortCircuit: true,
+        };
+      }
       return url.startsWith(new URL(`${SKILLS_ROOT}/`, root).href) &&
         url.endsWith(".md")
         ? {
@@ -147,11 +176,7 @@ async function checkPrompt(errors: string[]) {
     },
   });
   try {
-    const moduleUrl = new URL(
-      "apps/web/src/server/domains/purchase-agent/service/run-instructions.ts",
-      root,
-    );
-    const { runInstructions } = await import(moduleUrl.href);
+    const { workflowForRun } = await import(workflowUrl.href);
     const budgets = {
       agent_work: 3000,
       mail_import: 61_000,
@@ -164,7 +189,9 @@ async function checkPrompt(errors: string[]) {
     ] as const) {
       const budget = budgets[purpose];
 
-      const prompt: string = runInstructions(purpose, "RUN-XXXXXXXX", true);
+      const prompt: string = workflowForRun(purpose, "RUN-XXXXXXXX", {
+        escalation: true,
+      }).instructions;
       const size = prompt.length;
       if (size > budget)
         errors.push(`Pi ${purpose}: ${size} characters, budget ${budget}`);
