@@ -17,7 +17,7 @@ import {
 import { researchChecks } from "@cubby/schemas/work-queue-policy";
 import { parseShortcode } from "@cubby/shared";
 import { sha256Hex } from "@cubby/shared/sha256";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import type { z } from "zod";
 
 import type { dataQualityContract } from "~/contracts/data-quality.contract";
@@ -30,7 +30,7 @@ import {
 } from "~/server/db/helpers/core";
 import { piPublicationCheck } from "~/server/db/pi-write-context";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { dataExceptionRecord, email } from "~/server/db/schema";
+import { dataExceptionRecord, email, entityIdentity } from "~/server/db/schema";
 import { currentMemberLedgerParty } from "~/server/domains/ledger-party/repo/current-member-party";
 import { assertMemberSessionAssignment } from "~/server/domains/run/repo/member-session";
 import {
@@ -75,6 +75,13 @@ import {
   prepareQualityPublications,
   publishQualitySnapshots,
 } from "./stored";
+
+const researchRunId = async (db: Database, actor: ActorContext, run?: string) =>
+  run
+    ? resolveOrThrow(db, "run", run)
+    : actor.agentId?.startsWith("pi:")
+      ? (actor.runId ?? null)
+      : null;
 
 const storedException = (row: {
   check: string;
@@ -135,17 +142,14 @@ const mutateException = async (
   const id = await resolveOrThrow(db, entityKind, input.entityId);
   const table = storedEntryFor(entityKind).table;
   const researchWait = "reason" in input && isResearchWaitReason(input.reason);
-  const runId =
-    researchWait && input.run
-      ? await resolveOrThrow(db, "run", input.run)
-      : null;
+  const runId = researchWait ? await researchRunId(db, actor, input.run) : null;
   if (
     researchWait &&
     ((actor.agentId && !runId) || (!runId && !input.checkedAt))
   )
     throw createAppError(
       "RECORD_WORK_STALE",
-      "Research outcomes require the evidence read time or an active assignment. Agents must include the assignment Run.",
+      "Research outcomes require the evidence read time or an active assignment. A member agent must include its assignment Run.",
     );
   const moneyCheck =
     entityKind === "purchase" &&
@@ -418,11 +422,11 @@ export async function reportResearchDuplicate(
     !(await currentMemberLedgerParty(db, actor))
   )
     throw refuse();
-  const runId = input.run ? await resolveOrThrow(db, "run", input.run) : null;
+  const runId = await researchRunId(db, actor, input.run);
   if ((actor.agentId && !runId) || (!runId && !input.checkedAt))
     throw createAppError(
       "RECORD_WORK_STALE",
-      "A duplicate report needs the evidence read time or a live assignment. Agents must include the assignment Run.",
+      "A duplicate report needs the evidence read time or a live assignment. A member agent must include its assignment Run.",
     );
   return householdWrite(db, async (tx) => {
     const id = await resolveLiveShortcode(tx, input.record, kind);
@@ -462,7 +466,31 @@ export async function reportResearchDuplicate(
       return { offered: false };
 
     const scope = researchDuplicateScope(subject, other);
-    const [quality] = await prepareQualityPublications(tx, kind, [id]);
+    const pairQuality = await prepareQualityPublications(tx, kind, [
+      id,
+      candidate,
+    ]);
+    const quality = pairQuality.find((row) => row.entityId === id);
+    const queries = repositoryQueries(tx);
+    const pair = await queries
+      .select({ id: entityIdentity.id, shortcode: entityIdentity.shortcode })
+      .from(entityIdentity)
+      .where(inArray(entityIdentity.id, [id, candidate]))
+      .orderBy(asc(entityIdentity.createdAt), asc(entityIdentity.id));
+    const openGaps = new Map(
+      pairQuality.map((row) => [
+        row.entityId,
+        Object.values(row.checks).filter((state) => state === "gap").length,
+      ]),
+    );
+    pair.sort(
+      (a, b) =>
+        (openGaps.get(a.id) ?? Infinity) - (openGaps.get(b.id) ?? Infinity),
+    );
+    const records = pair.flatMap((row) =>
+      row.shortcode ? [row.shortcode] : [],
+    );
+    if (records.length !== 2) throw refuse();
     await publishWorkGap(tx, scope, {
       kind: "decision",
       actor: "you",
@@ -481,7 +509,7 @@ export async function reportResearchDuplicate(
           value: {
             researchMerge: {
               entity: kind,
-              records: [input.record, input.candidate],
+              records,
             },
           },
           label: "Review merge",
@@ -498,7 +526,6 @@ export async function reportResearchDuplicate(
     const pending = [...researchChecks].filter(
       (check) => quality?.checks[check] === "gap" && dataCheckExemptible[check],
     );
-    const queries = repositoryQueries(tx);
     if (quality && pending.length) {
       const note = input.note;
       const storedBefore = await queries

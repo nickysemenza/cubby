@@ -7,7 +7,10 @@ import {
   mailboxDiscoveryProgress,
   MAIL_DISCOVERY_ADMISSION_WAIT,
 } from "@cubby/schemas/mailbox-research";
-import { importExtractionOutcome } from "@cubby/schemas/purchase-import";
+import {
+  importExtractionOutcome,
+  importOperationStatusOut,
+} from "@cubby/schemas/purchase-import";
 import { testUserId } from "@cubby/schemas/testing";
 import { workCauseQueueOutput } from "@cubby/schemas/work-queue";
 import { eq, sql } from "drizzle-orm";
@@ -29,6 +32,7 @@ import {
 } from "~/server/db/kernel-schema";
 import { kernelPass } from "~/server/db/kernel-schema";
 import { scopeState } from "~/server/db/kernel-schema";
+import { withPiPublicationCheck } from "~/server/db/pi-write-context";
 import {
   repositoryQueries,
   repositoryTransactionDatabase,
@@ -42,9 +46,13 @@ import { withWorkCauseBudget } from "~/server/db/work-read-budget";
 import { deleteProducts } from "~/server/domains/product/repo/crud";
 import { mergeProducts } from "~/server/domains/product/repo/merge";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
+import { insertOperation } from "~/server/domains/run/repo/run-operation";
 import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";
 import { researchDuplicateReason } from "~/server/generic/data-quality/repo/exception-reasons";
-import { reportResearchDuplicate } from "~/server/generic/data-quality/repo/exceptions";
+import {
+  reportResearchDuplicate,
+  setDataException,
+} from "~/server/generic/data-quality/repo/exceptions";
 import {
   prepareQualityPublications,
   publishQualitySnapshots,
@@ -94,6 +102,16 @@ describe("machinery.needsYou MCP read", () => {
       }),
       ctx.actor,
     );
+    await setDataException(
+      ctx.db,
+      {
+        entityId: other.id,
+        check: "product_brand",
+        reason: "not_applicable",
+        note: "The synthetic maker confirms this assembly is unbranded.",
+      },
+      ctx.actor,
+    );
     expect(
       await reportResearchDuplicate(ctx.db, ctx.actor, {
         record: first.id,
@@ -108,7 +126,11 @@ describe("machinery.needsYou MCP read", () => {
       (item) => item.holdKind === "duplicate",
     );
     expect(row?.actions).toMatchObject([
-      { channel: "identity", kind: "same" },
+      {
+        channel: "identity",
+        kind: "same",
+        value: { researchMerge: { records: [other.id, first.id] } },
+      },
       { channel: "identity", kind: "distinct" },
     ]);
     const action = row?.actions.find(({ kind }) => kind === "distinct");
@@ -192,6 +214,77 @@ describe("machinery.needsYou MCP read", () => {
         expect(rows).toHaveLength(0);
       }
     }
+  });
+
+  it("uses the authenticated Pi Run for research receipts when the tool omits it", async () => {
+    await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic research member",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const record = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic uncatalogued assembly" }),
+      ctx.actor,
+    );
+    const candidate = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic labelled assembly" }),
+      ctx.actor,
+    );
+    const runId = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "agent_work",
+      trigger: "scheduled",
+      status: "running",
+      execution: false,
+    });
+    await insertOperation(getDb(ctx.db), {
+      runId,
+      operationId: `member-session:${record.id}`,
+      kind: "member_session_assignment",
+      inputFingerprint: "synthetic",
+      result: {
+        record: record.id,
+        entityId: record.entityId,
+        entityKind: "product",
+      },
+    });
+    const actor = { ...ctx.actor, runId, agentId: "pi:synthetic" };
+    await withPiPublicationCheck(
+      async (ids) => {
+        expect(ids).toEqual([record.entityId]);
+      },
+      async () => {
+        await setDataException(
+          ctx.db,
+          {
+            entityId: record.id,
+            check: "product_brand",
+            reason: "research_no_public_source",
+            note: "The retained label gives no brand.",
+          },
+          actor,
+        );
+        const [clock] = await getDb(ctx.db).execute<{ time: string }>(
+          sql`SELECT clock_timestamp()::text AS time`,
+          "objects",
+        );
+        expect(
+          await reportResearchDuplicate(ctx.db, actor, {
+            record: record.id,
+            candidate: candidate.id,
+            note: "The retained label matches the candidate packaging.",
+            checkedAt: new Date(clock!.time).toISOString(),
+          }),
+        ).toEqual({ offered: true });
+      },
+    );
+    const { rows } = await repositoryQueries(ctx.db).execute<{
+      count: number;
+    }>(sql`
+      SELECT count(*)::int AS count FROM "RunOperation"
+      WHERE "runId" = ${runId} AND kind = 'member_session_evidence' AND state = ${importOperationStatusOut.shape.state.enum.completed}`);
+    expect(rows[0]?.count).toBe(2);
   });
 
   it("pages public records with member gaps and their offered actions", async () => {

@@ -97,8 +97,12 @@ async function loadExceptions(
               AND ${notDeleted("line")})
           OR EXISTS (SELECT FROM "Purchase" source
             WHERE source."vendorId" = ${outer(dataExceptionRecord.entityId)}
-              AND source."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
-              AND ${notDeleted("source")})
+              AND ${notDeleted("source")}
+              AND (source."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
+                OR EXISTS (SELECT FROM "AuditLog" change
+                  WHERE change."entityKind" = ${"purchase"} AND change."entityId" = source.id
+                    AND change."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
+                    AND change.provenance IS NULL AND change.changes ? 'vendorId')))
           OR EXISTS (SELECT FROM "EntityLink" source
             WHERE ${outer(dataExceptionRecord.entityId)} IN (source."fromEntityId", source."toEntityId")
               AND source.kind = ${"purchaseProduct"}
@@ -294,7 +298,7 @@ export async function publishQualitySnapshots(
     sql`
     WITH input AS MATERIALIZED (
       SELECT * FROM jsonb_to_recordset(${JSON.stringify(settled)}::jsonb)
-        AS r("entityId" uuid, kind text, "rulesVersion" integer, checks jsonb)
+        AS r("entityId" uuid, kind text, "rulesVersion" integer, checks jsonb, "observedAt" timestamp)
     ), removed AS (
       DELETE FROM "QualitySnapshot" q WHERE q.kind = ${kind} AND q."entityId" = ANY(${uuidArrayParam(covered)})
         AND (NOT EXISTS (SELECT 1 FROM input i WHERE i."entityId" = q."entityId")
@@ -302,7 +306,7 @@ export async function publishQualitySnapshots(
       RETURNING q."entityId"
     ), written AS (
       INSERT INTO "QualitySnapshot" ("entityId", kind, "rulesVersion", checks, "computedAt")
-      SELECT r."entityId", r.kind, r."rulesVersion", r.checks, clock_timestamp() AT TIME ZONE 'UTC'
+      SELECT r."entityId", r.kind, r."rulesVersion", r.checks, coalesce(r."observedAt", clock_timestamp() AT TIME ZONE 'UTC')
       FROM input r JOIN "Entity" live ON live.id = r."entityId" AND live.kind = r.kind
         AND ${notDeleted("live")}
       ON CONFLICT ("entityId") DO UPDATE SET
