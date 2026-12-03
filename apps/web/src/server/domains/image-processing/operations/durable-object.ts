@@ -93,14 +93,6 @@ export class ImageProcessingDurableObject
   }
 
   async ring(kind?: CompanionWorkKind): Promise<number> {
-    await this.markWorkAvailable(kind);
-    return ringDoorbell(this.ctx, {
-      type: "ring",
-      topic: "imageProcessing.work",
-    });
-  }
-
-  async markWorkAvailable(kind?: CompanionWorkKind): Promise<void> {
     await this.ctx.storage.transaction(async (storage) => {
       const work = await readWork(storage);
       const drainedUntilByKind = kind ? { ...work.drainedUntilByKind } : {};
@@ -109,6 +101,10 @@ export class ImageProcessingDurableObject
         workEpoch: work.workEpoch + 1,
         drainedUntilByKind,
       });
+    });
+    return ringDoorbell(this.ctx, {
+      type: "ring",
+      topic: "imageProcessing.work",
     });
   }
 

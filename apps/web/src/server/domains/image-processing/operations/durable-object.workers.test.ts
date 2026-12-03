@@ -46,9 +46,9 @@ describe("image-processing doorbell idle state", () => {
     await stub.markKindsDrained({ kinds: bothKinds, expectedEpoch: 0 });
     expect(await greeting(stub)).toEqual(ring);
 
-    // An unavailable cutout reopens subject_lift without ringing.
+    // A cutout ring reopens only subject_lift.
     await stub.markKindsDrained({ kinds: bothKinds, expectedEpoch: 1 });
-    await stub.markWorkAvailable("subject_lift");
+    await stub.ring("subject_lift");
     expect(await greeting(stub)).toEqual(ring);
     const pull = {
       installationId: crypto.randomUUID(),
@@ -122,7 +122,7 @@ describe("image-processing doorbell idle state", () => {
 
     // A paused device answers idle even while work may exist.
     await stub.recordDeviceSynced({ ...synced, remotePaused: true });
-    await stub.markWorkAvailable();
+    await stub.ring();
     expect(await stub.checkIdlePull(pull)).toEqual({
       skip: true,
       remotePaused: true,

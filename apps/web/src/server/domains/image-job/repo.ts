@@ -170,8 +170,6 @@ const issueText = (row: ImageJobRow, deviceRan: boolean) => {
   switch (row.lastError) {
     case "no_subject":
       return "Apple found no foreground subject.";
-    case "device_unavailable":
-      return "An Apple device did not become available for this cutout within 24 hours.";
     case "attempts_exhausted":
       return "Image processing reached its retry limit.";
     case "requester_cancelled":
