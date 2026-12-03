@@ -141,10 +141,10 @@ async function readMailDiscoveryOwners(
       memberRequested: runPassMemberRequestedSql(sql`${run.id}::text`),
       live: sql<boolean>`(${notDeleted(run)} AND ${run.retiredAt} IS NULL AND ${runHasLivePass(execution)})`,
       // A vacancy can bring an admission recheck forward, but cannot open a
-      // closed routine window or shorten a real execution wait.
+      // closed routine window or shorten a sleeping slot's deadline.
+      // Connection retry deadlines are checked separately in the Run queue.
       admissionReady: sql<boolean>`coalesce((SELECT ${firstStartAtSql(
-        sql`CASE WHEN p."waitCause" IS NOT NULL OR p."transientFailures" > 0
-          OR ${run.progress} ? 'slotYield'
+        sql`CASE WHEN ${run.progress} ? 'slotYield'
           THEN p."availableAt" ELSE ${clock} END`,
         passRoutineSql(pass),
       )} <= ${clock} FROM "Pass" p
