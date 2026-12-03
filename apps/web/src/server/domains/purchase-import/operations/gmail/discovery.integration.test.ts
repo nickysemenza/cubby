@@ -55,15 +55,25 @@ import {
 } from "~/server/domains/run/repo/paid-send";
 import { readRunPass } from "~/server/domains/run/repo/run-execution";
 import { machineryHandlers } from "~/server/domains/work/operations/machinery.server";
+import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { createKernel, defineModule } from "~/server/kernel/api";
 import { queueAsk } from "~/server/kernel/ask";
 import { claimPass, releaseClaim } from "~/server/kernel/claim";
 import { withExplicitDrain } from "~/server/kernel/context";
 import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
-import { controlWorkflowRun } from "~/server/workflows/runs/control";
-import { launchWorkflowRun } from "~/server/workflows/runs/lifecycle";
-import { withRunPassFixture } from "~/server/workflows/runs/pass.fixtures";
+import {
+  controlWorkflowRun,
+  promoteMailDiscovery,
+} from "~/server/workflows/runs/control";
+import {
+  launchWorkflowRun,
+  MailDiscoveryBackpressureError,
+} from "~/server/workflows/runs/lifecycle";
+import {
+  advanceRunPass,
+  withRunPassFixture,
+} from "~/server/workflows/runs/pass.fixtures";
 import {
   cancelRunPass,
   runExecutePass,
@@ -1642,6 +1652,188 @@ describe("scheduled Gmail discovery", () => {
         ?.pageToken,
     ).toBe("page-two");
   });
+  it.each(["terminal", "cancelled", "exhausted"] as const)(
+    "resumes automatic targeted planning when the broad crawl is %s",
+    async (settlement) => {
+      const state = await seed();
+      const seam = ports(
+        gmail({
+          listMessages: async () => ({
+            nextPageToken: "synthetic-search-next",
+          }),
+        }),
+      );
+      await listMailDiscovery(ctx.db, state.params, seam);
+      await saveMailDiscoveryBatch(ctx.db, state.params, 0, seam);
+      await finishMailDiscovery(ctx.db, state.params);
+      const target = {
+        ledgerPartyId: state.party.id,
+        userId: ctx.actor.userId,
+        mailboxId: "synthetic-google-subject",
+      };
+      await startMailDiscovery(ctx.db, {
+        target,
+        requestedBy: ctx.actor,
+        broad: true,
+      });
+      const broad = (await created()).find(
+        ({ runId }) => runId !== state.params.runId,
+      );
+      if (!broad) throw new Error("Synthetic broad Run missing");
+      const original = await readRun(broad.runId);
+      if (settlement === "cancelled")
+        await controlWorkflowRun(
+          ctx.db,
+          ctx.actor,
+          { runPublicId: original.shortcode, action: "cancel" },
+          "mail_discovery",
+        );
+      else {
+        await getDb(ctx.db)
+          .update(run)
+          .set(
+            settlement === "terminal"
+              ? {
+                  status: "failed",
+                  failureCode: "mail_discovery_connection_failed",
+                }
+              : {
+                  status: "paused",
+                  failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
+                },
+          )
+          .where(eq(run.id, broad.runId));
+        if (settlement === "exhausted")
+          await getDb(ctx.db)
+            .update(kernelPass)
+            .set({ attempts: sql`${kernelPass.maxAttempts}` })
+            .where(eq(kernelPass.key, broad.runId));
+      }
+      // A routine continuation has a covered new-mail checkpoint and a pending search.
+      await continueMailDiscovery(ctx.db, state.params);
+      const successor = (await created()).find(
+        ({ runId }) => runId !== state.params.runId && runId !== broad.runId,
+      );
+      if (!successor) throw new Error("Synthetic search was not planned");
+      expect((await readRun(successor.runId)).progress).toMatchObject({
+        discoveryScope: { kind: "query" },
+      });
+    },
+  );
+
+  it("schedules broad connection retries and lets member cancellation win at the limit", async () => {
+    const state = await seed({ targeted: false });
+    await controlWorkflowRun(
+      ctx.db,
+      ctx.actor,
+      {
+        runPublicId: (await readRun(state.params.runId)).shortcode,
+        action: "cancel",
+      },
+      "mail_discovery",
+    );
+    const target = {
+      ledgerPartyId: state.party.id,
+      userId: ctx.actor.userId,
+      mailboxId: "synthetic-google-subject",
+    };
+    const discovery = await import("./discovery");
+    const connectionLost = new MailDiscoveryBackpressureError(
+      true,
+      new Error("Synthetic database connection lost"),
+    );
+    const page = vi.spyOn(discovery, "advanceMailDiscoveryPage");
+    try {
+      for (const cancel of [false, true]) {
+        const knownRuns = new Set((await created()).map(({ runId }) => runId));
+        await startMailDiscovery(ctx.db, {
+          target,
+          requestedBy: ctx.actor,
+          broad: true,
+        });
+        const broad = (await created()).find(
+          ({ runId }) => !knownRuns.has(runId),
+        );
+        if (!broad) throw new Error("Synthetic broad Run missing");
+        const shortCode = (await readRun(broad.runId)).shortcode;
+        page.mockRejectedValueOnce(connectionLost);
+        await advanceRunPass(ctx.db);
+        const pass = await readRunPass(ctx.db, broad.runId);
+        expect(pass).toMatchObject({
+          state: "waiting",
+          waitCause: null,
+          attempts: 0,
+        });
+        const waiting = await readRun(broad.runId);
+        expect(waiting).toMatchObject({
+          status: "paused",
+          failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
+          dispatchError: expect.stringContaining("retry a database connection"),
+          progress: {
+            databaseRetry: {
+              failures: 1,
+              until: pass?.availableAt?.toISOString(),
+            },
+          },
+        });
+        const work = await readBackgroundWork(ctx.db, ctx.actor, {});
+        expect(work.groups).toContainEqual(
+          expect.objectContaining({
+            kind: "pass",
+            samples: expect.arrayContaining([
+              expect.objectContaining({
+                run: { entity: "run", id: shortCode },
+              }),
+            ]),
+            reason: "Waiting to retry a database connection",
+            nextEligibleAt: pass?.availableAt?.toISOString(),
+          }),
+        );
+        await expect(
+          promoteMailDiscovery(ctx.db, ctx.actor, {
+            runPublicId: shortCode,
+            ledgerPartyId: target.ledgerPartyId,
+          }),
+        ).resolves.toMatchObject({ status: "running", failureCode: null });
+        expect((await readRunPass(ctx.db, broad.runId))?.state).toBe("due");
+        const progress = mailboxDiscoveryProgress.parse(waiting.progress);
+        await getDb(ctx.db)
+          .update(run)
+          .set({
+            progress: {
+              ...progress,
+              databaseRetry: { failures: 5, until: new Date(0).toISOString() },
+            },
+          })
+          .where(eq(run.id, broad.runId));
+        await getDb(ctx.db)
+          .update(kernelPass)
+          .set({ availableAt: new Date(0) })
+          .where(eq(kernelPass.key, broad.runId));
+        page.mockImplementationOnce(async () => {
+          if (cancel)
+            await controlWorkflowRun(
+              ctx.db,
+              ctx.actor,
+              { runPublicId: shortCode, action: "cancel" },
+              "mail_discovery",
+            );
+          throw connectionLost;
+        });
+        await advanceRunPass(ctx.db);
+        expect(await readRun(broad.runId)).toMatchObject({
+          status: "failed",
+          failureCode: cancel
+            ? "user_cancelled"
+            : "mail_discovery_connection_failed",
+          progress: { pagesDone: 0, phase: "failed" },
+        });
+      }
+    } finally {
+      page.mockRestore();
+    }
+  });
+
   it("leaves a stopped Run alone and relists a stale broad crawl page", async () => {
     const state = await seed();
     await listMailDiscovery(ctx.db, state.params, ports(gmail()));
@@ -1718,7 +1910,10 @@ describe("scheduled Gmail discovery", () => {
       { table: "Pass", name: runExecutePass.name, key: broad.runId },
       claimed!.token,
     );
-    const search = vi.fn(async () => ({ messages: [{ id: "source-one" }] }));
+    const search = vi.fn(async () => ({
+      messages: [{ id: "source-one" }],
+      resultSizeEstimate: 100,
+    }));
     const seam = {
       ...ports(gmail({ listMessages: search })),
       triage: undefined,
@@ -1728,6 +1923,13 @@ describe("scheduled Gmail discovery", () => {
     const [cursor] = await getDb(ctx.db).select().from(mailboxCursor);
     if (!cursor?.coverage) throw new Error("Synthetic mailbox cursor missing");
     await getDb(ctx.db)
+      .update(run)
+      .set({
+        status: "paused",
+        failureCode: "mail_discovery_queued",
+      })
+      .where(eq(run.id, broad.runId));
+    await getDb(ctx.db)
       .update(mailboxCursor)
       .set({
         coverage: {
@@ -1736,6 +1938,15 @@ describe("scheduled Gmail discovery", () => {
         },
       })
       .where(eq(mailboxCursor.id, cursor.id));
+    const { resumeClaimedWorkflowRun } =
+      await import("~/server/workflows/runs/lifecycle");
+    await withRunPassFixture(ctx.db, broad.runId, () =>
+      resumeClaimedWorkflowRun(
+        ctx.db,
+        { ...broad, purpose: "mail_discovery" },
+        "mail_admission",
+      ),
+    );
     expect(await saveMailDiscoveryBatch(ctx.db, broad, 0, seam)).toEqual({
       kind: "relist",
     });
@@ -1783,6 +1994,16 @@ describe("scheduled Gmail discovery", () => {
     expect(
       (await getDb(ctx.db).select().from(mailboxCursor))[0]?.coverage?.broad,
     ).toEqual({ pageToken: null, completed: true });
+    expect((await readRun(broad.runId)).progressHistory).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          phase: "page_saved",
+          detail: expect.stringContaining(
+            "1 already known, 0 selected for fetch; Gmail estimated results: 100",
+          ),
+        }),
+      ]),
+    );
     expect(await getDb(ctx.db).select().from(emailTable)).toMatchObject([
       { classification: "uncertain", orderMailId: null },
     ]);

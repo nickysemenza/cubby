@@ -17,6 +17,11 @@ import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { account, user } from "~/server/db/auth.schema";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { kernelPass, run, runControlEvent, runStep } from "~/server/db/schema";
+import {
+  lockMailDiscoveryAdmission,
+  mailDiscoveryAdmission,
+  mailDiscoveryWaitersToRelease,
+} from "~/server/domains/purchase-import/repo/gmail/discovery-admission";
 import { mailAdmissionReleasePass } from "~/server/domains/purchase-import/repo/gmail/mail-admission-release";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { pauseForFunding } from "~/server/domains/run/repo/execution-context";
@@ -126,6 +131,83 @@ describe("Run Pass admission", () => {
     expect(
       (await getDb(ctx.db).select().from(run).where(eq(run.id, id)))[0]?.status,
     ).toBe("failed");
+  });
+
+  it("admits new mail, then broad coverage, then an older automatic search", async () => {
+    const party = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic mailbox member",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const identity = {
+      ledgerPartyId: party.id,
+      mailboxId: "synthetic-order",
+    };
+    const scopes = [
+      { kind: "query", key: "synthetic-search" },
+      { kind: "mailbox", mode: "broad" },
+      { kind: "mailbox", mode: "new_mail" },
+    ] as const;
+    const owners = [];
+    for (const [index, scope] of scopes.entries()) {
+      const id = await ensureRun(ctx.db, ctx.actor, {
+        purpose: "mail_discovery",
+        trigger: index === 1 ? "manual" : "scheduled",
+        status: "completed",
+        execution: false,
+        input: mailboxDiscoveryInput.parse({
+          mailboxId: identity.mailboxId,
+          scopedQueries: [],
+        }),
+      });
+      await getDb(ctx.db)
+        .update(run)
+        .set({
+          status: "paused",
+          failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
+          progress: mailboxDiscoveryProgress.parse({
+            attempt: 1,
+            phase: "paused",
+            admissionClass: "automatic",
+            discoveryScope: scope,
+            admissionRequestedAt: new Date(index * 1000).toISOString(),
+          }),
+        })
+        .where(eq(run.id, id));
+      await (await runPassFixture(ctx.db, id)).release();
+      owners.push({ id, scope });
+    }
+    const release = () =>
+      withTransactionDatabase(ctx.db, async (tx) => {
+        await lockMailDiscoveryAdmission(tx, identity);
+        return mailDiscoveryWaitersToRelease(tx, identity);
+      });
+    const [targeted, broad, newMail] = owners;
+    if (!targeted || !broad || !newMail)
+      throw new Error("Synthetic owners missing");
+    await expect(release()).resolves.toEqual([newMail.id]);
+    for (const [owner, expected] of [
+      [targeted, "capacity"],
+      [broad, "capacity"],
+      [newMail, "available"],
+    ] as const) {
+      await expect(
+        withTransactionDatabase(ctx.db, async (tx) => {
+          await lockMailDiscoveryAdmission(tx, identity);
+          return mailDiscoveryAdmission(tx, {
+            ...identity,
+            runId: owner.id,
+            scope: owner.scope,
+            recovery: false,
+          });
+        }),
+      ).resolves.toBe(expected);
+    }
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "completed" })
+      .where(eq(run.id, newMail.id));
+    await expect(release()).resolves.toEqual([broad.id]);
   });
 
   it("backs off denied Mail admission without losing its cursor, priority or vacancy wake", async () => {

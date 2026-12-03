@@ -210,6 +210,12 @@ const mailboxPage = z.object({
   /** The targeted search this page advanced. */
   scopedKey: z.string().min(1).optional(),
   broad: z.literal(true).optional(),
+  broadListing: z
+    .object({
+      listed: z.number().int().nonnegative(),
+      estimate: z.number().int().nonnegative().optional(),
+    })
+    .optional(),
   /**
    * Whether discovery continues after this page, decided against the full
    * coverage when the page was listed. A frozen page's coverage holds only the

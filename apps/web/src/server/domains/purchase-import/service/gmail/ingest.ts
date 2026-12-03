@@ -93,6 +93,7 @@ import {
   extractEmailCandidatePreview,
   type EmailCandidateChoice,
 } from "./candidate-extraction";
+import { mailRelevanceRule } from "./mail-relevance-rules";
 import { interpretMailRelevance, type MailRelevance } from "./relevance";
 import {
   gmailOriginalComplete,
@@ -1035,11 +1036,19 @@ async function acquireEligible(
         ),
       { providerFree: preparingWithoutProviders() },
     );
+  const acquisitionRule =
+    deferred && !prior
+      ? mailRelevanceRule(
+          normalized.mail,
+          gmailOriginalComplete(message, normalized) &&
+            normalized.attachments.length === 0,
+        )
+      : null;
   const pending = deferred
     ? ({
-        classification: "uncertain",
+        classification: acquisitionRule ? "unrelated" : "uncertain",
         stage: "rule",
-        reason: "Awaiting mailbox history classification",
+        reason: acquisitionRule ?? "Awaiting mailbox history classification",
       } as const)
     : null;
   const selected = session?.decision ?? pending;

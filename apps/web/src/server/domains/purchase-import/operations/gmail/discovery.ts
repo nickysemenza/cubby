@@ -67,7 +67,10 @@ import { emitEmailRunAssignment } from "~/server/domains/purchase-import/repo/ma
 import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/server/domains/purchase-import/repo/mail-source-identity";
 import { readRun } from "~/server/domains/run/repo/ai-work-state";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
-import { runPassMemberRequested } from "~/server/domains/run/repo/run-execution";
+import {
+  runPassMemberRequested,
+  runPassOwed,
+} from "~/server/domains/run/repo/run-execution";
 import { recordRunProgress } from "~/server/domains/run/repo/run-progress";
 import type { PassPageTransaction } from "~/server/kernel/api";
 import type { Json } from "~/server/kernel/define";
@@ -177,6 +180,96 @@ const scopedQueriesPending = (
       )
     : queries.length > 0;
 
+async function latestBroadDiscovery(
+  db: Database,
+  identity: { ledgerPartyId: string; mailboxId: string },
+  lock = false,
+) {
+  // includes-deleted: a removed Run can still record the member's stop.
+  const query = getDb(db)
+    .select({
+      failureCode: runTable.failureCode,
+      status: runTable.status,
+      deletedAt: runTable.deletedAt,
+      retiredAt: runTable.retiredAt,
+      passOwed: runPassOwed(sql`${runTable.id}`),
+    })
+    .from(runTable)
+    .where(
+      and(
+        eq(runTable.purpose, "mail_discovery"),
+        eq(runTable.ledgerPartyId, ledgerPartyId.parse(identity.ledgerPartyId)),
+        sql`${runTable.input}->>'mailboxId' = ${identity.mailboxId}`,
+        sql`${runTable.progress}->'discoveryScope'->>'mode' = ${"broad"}`,
+      ),
+    )
+    .orderBy(desc(runTable.createdAt), desc(runTable.id))
+    .limit(1);
+  const [latest] = lock ? await query.for("share") : await query;
+  return latest;
+}
+
+function broadStoppedByMember(
+  latest: Awaited<ReturnType<typeof latestBroadDiscovery>>,
+) {
+  return (
+    latest?.failureCode === "user_cancelled" ||
+    latest?.failureCode === "run_cancelled" ||
+    (latest?.status === "paused_auth" && latest.failureCode === null)
+  );
+}
+
+async function discoveryPassScopes(
+  db: Database,
+  identity: { ledgerPartyId: string; mailboxId: string },
+  input: Pick<
+    Parameters<typeof createDiscoveryPasses>[1],
+    "broad" | "trigger" | "memberRequested" | "frozen" | "planning"
+  >,
+  coverage: MailboxCoverage | null,
+  hasBroadOwner: boolean,
+): Promise<MailboxDiscoveryScope[]> {
+  if (input.broad) return [broadDiscoveryScope];
+  const newMail = { kind: "mailbox", mode: "new_mail" } as const;
+  if (
+    !coverage?.broad.completed &&
+    input.trigger === "scheduled" &&
+    !input.memberRequested
+  ) {
+    const latest = hasBroadOwner
+      ? undefined
+      : await latestBroadDiscovery(db, identity);
+    const pendingBroad =
+      latest &&
+      !latest.deletedAt &&
+      !latest.retiredAt &&
+      !broadStoppedByMember(latest) &&
+      (latest.status === "paused_auth" ||
+        latest.status === "paused_offline" ||
+        (latest.passOwed &&
+          (latest.status === "running" || latest.status === "paused")));
+    if (hasBroadOwner || pendingBroad)
+      return input.planning ||
+        (coverage && discoveryMode(coverage) === "new_mail")
+        ? [newMail]
+        : [];
+  }
+  if (!coverage) return [{ kind: "mailbox" }];
+  const queries: MailboxDiscoveryScope[] = coverage.scoped
+    .filter(
+      (query) =>
+        !query.completed &&
+        input.frozen.scopedQueries.some(
+          (selected) =>
+            selected.key === query.key && selected.query === query.query,
+        ),
+    )
+    .map((query) => ({ kind: "query", key: query.key }));
+  return input.planning || discoveryMode(coverage) === "new_mail"
+    ? [newMail, ...queries]
+    : queries;
+}
+
 /**
  * Planning reconciles the mailbox's roster once and checks for new mail
  * before any search. A continuation starts only the searches still pending.
@@ -207,34 +300,15 @@ async function createDiscoveryPasses(
       mailboxId: input.frozen.mailboxId,
     };
     await lockMailDiscoveryAdmission(tx, identity);
-    if (input.broad && !input.mayRestartBroad) {
-      // includes-deleted: a removed Run can still record the member's stop.
-      const [latest] = await getDb(tx)
-        .select({ failureCode: runTable.failureCode, status: runTable.status })
-        .from(runTable)
-        .where(
-          and(
-            eq(runTable.purpose, "mail_discovery"),
-            eq(
-              runTable.ledgerPartyId,
-              ledgerPartyId.parse(identity.ledgerPartyId),
-            ),
-            sql`${runTable.input}->>'mailboxId' = ${identity.mailboxId}`,
-            sql`${runTable.progress}->'discoveryScope'->>'mode' = ${"broad"}`,
-          ),
-        )
-        .orderBy(desc(runTable.createdAt), desc(runTable.id))
-        .limit(1)
-        .for("share");
-      if (
-        latest?.failureCode === "user_cancelled" ||
-        latest?.failureCode === "run_cancelled" ||
-        (latest?.status === "paused_auth" && latest.failureCode === null)
-      )
-        throw new Error(
-          "The member stopped this mailbox crawl. Only their own session can start it again.",
-        );
-    }
+    if (
+      input.broad &&
+      !input.mayRestartBroad &&
+      broadStoppedByMember(await latestBroadDiscovery(tx, identity, true))
+    )
+      throw new Error(
+        "The member stopped this mailbox crawl. Only their own session can start it again.",
+      );
+
     const launch = async (runId: RunId) => {
       if (input.paidGrant) {
         await grantPaid(
@@ -290,38 +364,27 @@ async function createDiscoveryPasses(
         coverage = merged;
       }
     }
-    const queries: MailboxDiscoveryScope[] = (coverage?.scoped ?? [])
-      .filter(
-        (query) =>
-          !query.completed &&
-          input.frozen.scopedQueries.some(
-            (selected) =>
-              selected.key === query.key && selected.query === query.query,
-          ),
-      )
-      .map((query) => ({ kind: "query", key: query.key }));
-    if (
-      input.broad &&
-      (coverage?.broad.completed ||
-        (await findQueuedDiscoveryScope(tx, {
-          ...identity,
-          scope: broadDiscoveryScope,
-        })))
-    )
-      return [];
-    const scopes: MailboxDiscoveryScope[] = input.broad
-      ? [broadDiscoveryScope]
-      : !coverage
-        ? [{ kind: "mailbox" }]
-        : input.planning || discoveryMode(coverage) === "new_mail"
-          ? [{ kind: "mailbox", mode: "new_mail" }, ...queries]
-          : queries;
+    const broadOwner =
+      !coverage?.broad.completed &&
+      (await findQueuedDiscoveryScope(tx, {
+        ...identity,
+        scope: broadDiscoveryScope,
+      }));
+    if (input.broad && (coverage?.broad.completed || broadOwner)) return [];
+    const scopes = await discoveryPassScopes(
+      tx,
+      identity,
+      input,
+      coverage,
+      Boolean(broadOwner),
+    );
     const scheduled: RunId[] = [];
     for (const scope of scopes) {
       const decision = await mailDiscoveryAdmission(tx, {
         ...identity,
         scope,
         recovery: false,
+        memberRequested: input.memberRequested || Boolean(input.paidGrant),
       });
       if (decision === RUN_ASK_OUTCOME_WAIT) continue;
       if (decision !== "available") {
@@ -1062,7 +1125,9 @@ export async function saveMailDiscoveryBatch(
         generation: `job:${params.attempt}`,
         sequence: index + 1,
         phase: "page_saved",
-        detail: `Processed Gmail page ${index + 1}; ${ingested.saved.length} sources retained, ${ingested.unrelated.length} unrelated messages`,
+        detail: page.broadListing
+          ? `Processed Gmail page ${index + 1}; ${page.broadListing.listed - page.messageIds.length} already known, ${page.messageIds.length} selected for fetch${page.broadListing.estimate === undefined ? "" : `; Gmail estimated results: ${page.broadListing.estimate}`}`
+          : `Processed Gmail page ${index + 1}; ${ingested.saved.length} sources retained, ${ingested.unrelated.length} unrelated messages`,
       });
       return { kind: "done" as const };
     });

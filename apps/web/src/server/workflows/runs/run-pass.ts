@@ -447,11 +447,18 @@ export const runExecutePass = definePass({
               db,
               { runId, attempt: cursor.generation },
               deferred,
+              cursor.broadMail,
             ).catch(() => {
               // SILENT: if the release transaction cannot commit, retry in place.
               return null;
             });
             if (yielded === "failed") return { cursor, done: true };
+            if (cursor.broadMail && deferred.connectionLost)
+              return {
+                cursor,
+                done: false,
+                availableAt: yielded ?? deferred.until,
+              };
             return yielded && deferred.connectionLost
               ? { cursor, done: false, availableAt: yielded }
               : waitResult(

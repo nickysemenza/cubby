@@ -288,6 +288,7 @@ export async function launchWorkflowRun(
         scope,
         runId: owner.id,
         recovery,
+        memberRequested: input.memberRequested,
       })) === "available";
     const admissionProgress = scope
       ? {
@@ -544,9 +545,11 @@ export async function releaseRoutineMailDiscovery(
   db: Database,
   params: WorkflowRunParams,
   wait: MailDiscoveryBackpressureError,
+  broadMail = false,
 ): Promise<Date | "failed" | null> {
   if (!currentRunClaim(params)) return null;
   const runId = runEntityId.parse(params.runId);
+  const broadConnectionRetry = broadMail && wait.connectionLost;
   const successor = related(runTable, (next) =>
     eq(next.predecessorRunId, outer(runTable.id)),
   ).exists();
@@ -568,12 +571,16 @@ export async function releaseRoutineMailDiscovery(
   const fence = async (tx: Database) => {
     await assertWorkflowEffect(tx);
     // A direct Pass promotion can race the status write.
-    if (await runPassMemberRequested(tx, runId))
+    if (!broadConnectionRetry && (await runPassMemberRequested(tx, runId)))
       throw new WorkSupersededError();
   };
   const outcome = await withTransactionDatabase(db, async (tx) => {
     const mailbox = await lockMailDiscoveryRunAdmission(tx, runId);
-    if (!mailbox || (await runPassMemberRequested(tx, runId))) return null;
+    if (
+      !mailbox ||
+      (!broadConnectionRetry && (await runPassMemberRequested(tx, runId)))
+    )
+      return null;
     const retryField = mailboxDiscoveryProgress.shape.databaseRetry;
     const [owner] = wait.connectionLost
       ? await getDb(tx)
@@ -595,8 +602,9 @@ export async function releaseRoutineMailDiscovery(
       .set({
         status: "paused",
         failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
-        dispatchError:
-          "Mail discovery is queued again after database backpressure",
+        dispatchError: broadConnectionRetry
+          ? "Mailbox history is waiting to retry a database connection"
+          : "Mail discovery is queued again after database backpressure",
         progress: sql`coalesce(${runTable.progress}, '{}'::jsonb) || ${JSON.stringify(
           {
             admissionRequestedAt: new Date().toISOString(),
@@ -644,6 +652,21 @@ export async function releaseRoutineMailDiscovery(
     await announceMailDiscoveryVacancy(tx, runId);
     return "failed";
   });
+}
+
+function promotedDuringDiscoveryRetry(
+  scope: ReturnType<typeof retainedMailDiscoveryScope> | undefined,
+  promotionAt: string | null | undefined,
+  retryRequestedAt: string | undefined,
+): boolean {
+  if (!promotionAt) return false;
+  if (scope?.kind !== "mailbox" || scope.mode !== "broad") return true;
+  // The Pass marker is a UTC Postgres timestamp. The original promotion
+  // cannot waive cooldowns recorded after it.
+  return Boolean(
+    retryRequestedAt &&
+    Date.parse(`${promotionAt}Z`) > Date.parse(retryRequestedAt),
+  );
 }
 
 /**
@@ -712,15 +735,24 @@ export async function resumeClaimedWorkflowRun(
         !mailOwner.retiredAt &&
         mailOwner.status === pausedStatus &&
         mailOwner.failureCode === failureCode;
-      const retryUntil = discoveryProgress?.databaseRetry?.until;
+      const retry = discoveryProgress?.databaseRetry;
+      const promotedDuringRetry = promotedDuringDiscoveryRetry(
+        scope,
+        mailOwner?.admissionPromotionAt,
+        discoveryProgress?.admissionRequestedAt,
+      );
+      const retryOverride =
+        retry && promotedDuringRetry
+          ? sql`|| ${JSON.stringify({ databaseRetry: { ...retry, until: new Date().toISOString() } })}::jsonb`
+          : sql``;
       if (
         eligible &&
         reason === "mail_admission" &&
-        !mailOwner.admissionPromotionAt &&
-        retryUntil &&
-        Date.parse(retryUntil) > Date.now()
+        retry &&
+        !promotedDuringRetry &&
+        Date.parse(retry.until) > Date.now()
       )
-        return new Date(retryUntil);
+        return new Date(retry.until);
       const admission: Awaited<ReturnType<typeof mailDiscoveryAdmission>> =
         eligible && mailbox && scope
           ? await mailDiscoveryAdmission(tx, {
@@ -769,7 +801,7 @@ export async function resumeClaimedWorkflowRun(
                 admissionRequestedAt:
                   progress.admissionRequestedAt ?? new Date().toISOString(),
               },
-            )}::jsonb || jsonb_build_object('attempt', ${current.generation}::int)`,
+            )}::jsonb || jsonb_build_object('attempt', ${current.generation}::int) ${retryOverride}`,
           })
           .where(
             and(
@@ -801,7 +833,7 @@ export async function resumeClaimedWorkflowRun(
           endedAt: null,
           failureCode: null,
           dispatchError: null,
-          progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'fundingReleasedAt' - 'admissionRequestedAt' - 'admissionRecovery') || ${JSON.stringify(scope ? { discoveryScope: scope, admissionClass: recovery ? "recovery" : "automatic" } : {})}::jsonb || jsonb_build_object('attempt', ${current.generation}::int)`,
+          progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'fundingReleasedAt' - 'admissionRequestedAt' - 'admissionRecovery') || ${JSON.stringify(scope ? { discoveryScope: scope, admissionClass: recovery ? "recovery" : "automatic" } : {})}::jsonb || jsonb_build_object('attempt', ${current.generation}::int) ${retryOverride}`,
         })
         .where(
           and(
