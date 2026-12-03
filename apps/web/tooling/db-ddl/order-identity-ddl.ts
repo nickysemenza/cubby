@@ -90,39 +90,6 @@ SELECT *, encode(sha256(convert_to(pg_temp.order_rekey_canonical(
 FROM rewritten;
 INSERT INTO order_key_move (old_key, new_key)
 SELECT DISTINCT old_hash, new_hash FROM order_drift_move WHERE old_hash <> new_hash;
-IF deploy THEN
-INSERT INTO archive."VendorOrderRekey" ("tableName", preimage)
-SELECT 'scope-map', to_jsonb(row) FROM order_scope_move row WHERE old_key <> new_key
-UNION ALL SELECT 'ScopeState', to_jsonb(s) FROM "ScopeState" s
-  JOIN order_state_move m USING ("scopeKind", "scopeKey")
-UNION ALL SELECT 'ScopeDep', to_jsonb(d) FROM "ScopeDep" d
-  WHERE d.key = ANY ((SELECT array_agg(old_key ORDER BY old_key) FROM order_key_move)::text[])
-    OR (d."scopeKind" = 'purchaseEvent' AND
-      d."scopeKey" = ANY ((SELECT array_agg(old_key ORDER BY old_key) FROM order_scope_move)::text[]))
-UNION ALL SELECT 'ScopeDirty', to_jsonb(d) FROM "ScopeDirty" d
-  JOIN order_scope_move m ON m.old_key = d."scopeKey" AND m.old_key <> m.new_key
-  WHERE d."scopeKind" = 'purchaseEvent'
-UNION ALL SELECT 'RecordKey', to_jsonb(k) FROM "RecordKey" k
-  JOIN order_scope_move m ON m.old_key = k."scopeKey" AND m.old_key <> m.new_key
-  WHERE k."scopeKind" = 'purchaseEvent'
-UNION ALL SELECT 'EvidenceBinding', to_jsonb(b) FROM "EvidenceBinding" b
-  LEFT JOIN order_key_move event ON event.old_key = b."eventKey"
-  LEFT JOIN order_scope_move owner ON owner.old_key = b."scopeKey" AND owner.old_key <> owner.new_key
-    AND b."scopeKind" = 'purchaseEvent'
-  WHERE event.old_key IS NOT NULL OR owner.old_key IS NOT NULL
-UNION ALL SELECT 'FactKey', to_jsonb(k) FROM "FactKey" k JOIN order_key_move m ON m.old_key = k.key
-UNION ALL SELECT 'KeyRev', to_jsonb(r) FROM "KeyRev" r JOIN order_key_move m ON m.old_key = r.key
-UNION ALL SELECT 'Decision', to_jsonb(d) FROM "Decision" d
-  LEFT JOIN order_key_move subject ON subject.old_key = d.subject
-  LEFT JOIN order_key_move other ON other.old_key = d.other
-  WHERE subject.old_key IS NOT NULL OR other.old_key IS NOT NULL
-UNION ALL SELECT 'AskScope', to_jsonb(a) FROM "AskScope" a
-  JOIN order_scope_move m ON m.old_key = a."scopeKey" AND m.old_key <> m.new_key
-  WHERE a."scopeKind" = 'purchaseEvent'
-UNION ALL SELECT 'Drift', to_jsonb(d) FROM "Drift" d
-  JOIN order_scope_move m ON m.old_key = d."scopeKey" AND m.old_key <> m.new_key
-  WHERE d."scopeKind" = 'purchaseEvent';
-END IF;
 UPDATE "ScopeDep" d SET key = m.new_key FROM order_key_move m WHERE d.key = m.old_key;
 UPDATE "FactKey" f SET key = m.new_key FROM order_key_move m WHERE f.key = m.old_key;
 UPDATE "KeyRev" r SET key = m.new_key FROM order_key_move m WHERE r.key = m.old_key;
@@ -178,12 +145,6 @@ CREATE TEMP TABLE order_sweep_step ON COMMIT DROP AS
 SELECT s."runId", s.key, s.cursor, pg_temp.order_rekey_json(s.cursor) AS successor
 FROM "RunStep" s JOIN order_sweep_run r ON r.id = s."runId"
 WHERE s.key = 'reconcile_records' AND jsonb_typeof(s.cursor) = 'object';
-IF deploy THEN
-INSERT INTO archive."VendorOrderRekey" ("tableName", preimage)
-SELECT 'Run', to_jsonb(r) - 'successor' FROM order_sweep_run r WHERE input IS DISTINCT FROM successor
-UNION ALL
-SELECT 'RunStep', to_jsonb(s) - 'successor' FROM order_sweep_step s WHERE cursor IS DISTINCT FROM successor;
-END IF;
 UPDATE "Run" r SET input = move.successor FROM order_sweep_run move
 WHERE r.id = move.id AND r.input IS DISTINCT FROM move.successor;
 UPDATE "RunStep" s SET cursor = move.successor FROM order_sweep_step move
