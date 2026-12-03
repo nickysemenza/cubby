@@ -22,6 +22,7 @@ import {
 } from "~/server/db/repository-access.boundary";
 import { readAutomaticAiStop } from "~/server/domains/run/repo/automatic-ai-stop";
 import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
+import { withTrace } from "~/server/observability/tracing";
 
 import { runClaimedScopes } from "./apply";
 import { expireAsks, runQueuedAsks } from "./ask";
@@ -229,11 +230,19 @@ export async function runKernel(
           await stopUnregisteredWork(db, registry);
           const outer = enclosing === undefined;
           const retryCandidates =
-            (outer || inExplicitDrain()) && (await expireAsks(db, registry));
+            (outer || inExplicitDrain()) &&
+            (await withTrace("kernel.ask.expire", () =>
+              expireAsks(db, registry),
+            ));
           let admitted: number | null | undefined;
           let exhausted = true;
           let ran = 0;
           let independentPages = 0;
+          // Recovery before the first round can exhaust the whole slice.
+          // Preserve one ordinary Pass turn even when no round could start.
+          if (outer && kernelSliceExpired()) {
+            if (await runOnePass(db, registry)) ran++;
+          }
           while (Date.now() < deadline) {
             const scopes = await runScopeBatch(db, registry);
             const asks = await runQueuedAsks(db, registry, ASK_BATCH);

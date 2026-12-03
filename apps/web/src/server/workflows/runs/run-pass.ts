@@ -199,10 +199,8 @@ async function advance(
         cursor,
         done: true,
         publish: async (tx) => {
-          // A settings wake may have raced this claim's final publication.
-          const { readMailImportSettings } =
-            await import("~/server/domains/purchase-import/repo/mail-import-settings");
-          if (!(await readMailImportSettings(tx)).historyEnabledAt) return;
+          // An existing Run can observe the default-off setting before the
+          // next mailbox check. Wake the same planner to park idle peers.
           const { mailboxDiscoveryPass } =
             await import("../purchase-discovery-pass");
           await startPass(tx, mailboxDiscoveryPass, { memberRequested: true });

@@ -70,8 +70,6 @@ export const mailboxDiscoveryPass = definePass({
     if (gmailOAuthConfigured()) {
       const pageTransaction: PassPageTransaction = (work) =>
         withPassPageTransaction(db, work, claim);
-      // Project terminal execution before checking the mailbox admission slot.
-      await reconcileRunPasses(db, pageTransaction);
       const { startMailDiscovery, reconcileHistoricalMailDiscovery } =
         await import("~/server/domains/purchase-import/operations/gmail/discovery");
       const after = z.object({ historyAfter: runEntityId }).safeParse(cursor)
@@ -82,6 +80,7 @@ export const mailboxDiscoveryPass = definePass({
         after,
       );
       if (historyAfter) return { cursor: { historyAfter }, done: false };
+      await reconcileRunPasses(db, pageTransaction);
       const mail = await startMailDiscovery(db, { pageTransaction });
       log.info("purchase discovery", {
         mailPassesStarted: mail.started,
