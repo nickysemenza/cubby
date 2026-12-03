@@ -204,10 +204,9 @@ export async function controlWorkflowRun(
 /**
  * A member moves one queued Mail discovery Run of their own mailbox to the
  * front of that mailbox's admission line as recovery work, then launches it
- * as a member request: it runs now when a slot is free, otherwise the
- * current owner yields to it at its next page boundary
- * (`mailDiscoveryShouldYield`). Control of the live Run and mailbox is
- * rechecked under the mailbox admission lock. Run-delegated
+ * as a member request: it runs now when the mailbox is free, otherwise it is
+ * admitted first when the current Run finishes. Control of the live Run and
+ * mailbox is rechecked under the mailbox admission lock. Run-delegated
  * callers are refused, and no Run manifest lists this operation.
  */
 export async function promoteMailDiscovery(

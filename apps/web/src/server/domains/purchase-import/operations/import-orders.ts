@@ -95,7 +95,6 @@ import {
   findProductNameCandidatesByName,
   PRODUCT_IDENTITY_REVIEW_REASON,
 } from "~/server/domains/product/repo/resolve-names";
-import { auditAllImportBatches } from "~/server/domains/purchase-import/operations/run-review";
 import {
   acceptedOrders,
   acceptedOrdersForEmailSql,
@@ -1320,15 +1319,6 @@ async function finalizeReviewRun(
   operationId: string,
 ) {
   const key = { runId, operationId };
-  const [run] = await getDb(db)
-    .select({ status: runTable.status })
-    .from(runTable)
-    .where(eq(runTable.id, runId));
-  if (run?.status === "running")
-    await auditAllImportBatches(db, {
-      runId,
-      operationId: `${operationId}:required-audit`,
-    });
   return withTransaction(db, async (tx) => {
     await enterWriteTransaction(tx, { lane: "money", mode: "member" });
     const [current] = await tx

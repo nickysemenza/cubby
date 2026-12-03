@@ -24,8 +24,6 @@ import { GatewayProviderStopError } from "~/server/ai/gateway-egress-client";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { run } from "~/server/db/retained-tables";
-import { MAIL_DISCOVERY_SLOT_WAIT_MS } from "~/server/domains/purchase-import/repo/gmail/discovery-admission";
-import { queueMailAdmissionRelease } from "~/server/domains/purchase-import/repo/gmail/mail-admission-release";
 import {
   readRun,
   writeRunningAttemptProgress,
@@ -66,7 +64,6 @@ import {
   mailDiscoveryBackpressure,
   MailDiscoveryBackpressureError,
   parkHistoricalMailDiscovery,
-  yieldClaimedMailDiscovery,
   releaseRoutineMailDiscovery,
   resumeClaimedWorkflowRun,
 } from "./lifecycle";
@@ -223,14 +220,12 @@ async function advance(
   }
   if (cursor.purpose === "mail_discovery") {
     const wait = admissionWait(
-      before.status === "running"
-        ? await yieldClaimedMailDiscovery(db, params)
-        : before.status === "paused" &&
-            before.failureCode === MAIL_DISCOVERY_ADMISSION_WAIT
-          ? await resumeClaimedWorkflowRun(db, params, "mail_admission")
-          : before.status === "failed" && before.failureCode === "job_failed"
-            ? await resumeClaimedWorkflowRun(db, params)
-            : null,
+      before.status === "paused" &&
+        before.failureCode === MAIL_DISCOVERY_ADMISSION_WAIT
+        ? await resumeClaimedWorkflowRun(db, params, "mail_admission")
+        : before.status === "failed" && before.failureCode === "job_failed"
+          ? await resumeClaimedWorkflowRun(db, params)
+          : null,
     );
     if (wait) return wait;
   }
@@ -440,20 +435,6 @@ export const runExecutePass = definePass({
     const cursor = runPassCursor.parse(raw);
     const runId = runEntityId.parse(cursor.runId);
     const handoff = (result: PassResult) => {
-      if (
-        cursor.purpose === "mail_discovery" &&
-        !result.done &&
-        result.waitCause &&
-        result.waitCause !== "rate_limit" &&
-        result.availableAt &&
-        result.availableAt.getTime() > Date.now() + MAIL_DISCOVERY_SLOT_WAIT_MS
-      ) {
-        const publish = result.publish;
-        result.publish = async (tx) => {
-          await publish?.(tx);
-          await queueMailAdmissionRelease(tx, runId);
-        };
-      }
       if (
         cursor.purpose === "sweep" &&
         result.waitCause !== "sweep_turn" &&

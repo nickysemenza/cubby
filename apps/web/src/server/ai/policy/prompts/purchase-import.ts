@@ -23,48 +23,6 @@ export const purchaseExtractionPrompt = (capture: BrowserCapture) => ({
   ],
 });
 
-export type PurchaseAuditRenderedBatch = readonly {
-  id: string;
-  orderId: string | null;
-  statedTotal: number | null;
-  displayLabel: string | null;
-  expenses: readonly {
-    id: string;
-    name: string;
-    amount: number | null;
-    lineKind: string;
-    /** `allocation`: an amount standing for item lines; it never carries a Product. */
-    lineBasis: "item_line" | "allocation";
-    costType: string;
-    quantity: number | null;
-    product: {
-      id: string;
-      name: string | null;
-      brandName: string | null;
-      model: string | null;
-    } | null;
-  }[];
-  paymentEvidence: readonly {
-    amount: number;
-    chargedAt: Date | null;
-    cardLastFour: string | null;
-    tender: string;
-    description: string | null;
-  }[];
-}[];
-
-export const purchaseAuditPrompt = (
-  renderedBatch: PurchaseAuditRenderedBatch,
-) => ({
-  systemPrompts: [purchaseImportPromptText.audit],
-  messages: [
-    {
-      role: "user",
-      content: JSON.stringify(renderedBatch),
-    } satisfies AiMessage,
-  ],
-});
-
 function purchaseRepairMessages(
   originalMessages: readonly AiMessage[],
   issues: readonly string[],

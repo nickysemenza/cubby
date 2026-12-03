@@ -33,8 +33,6 @@ import {
   historyDisabledForRun,
   lockMailDiscoveryRunAdmission,
   mailDiscoveryAdmission,
-  mailDiscoveryShouldYield,
-  requeueMailDiscoverySlot,
   retainedMailDiscoveryScope,
 } from "~/server/domains/purchase-import/repo/gmail/discovery-admission";
 import {
@@ -226,27 +224,13 @@ function launchWaitsOnAsk(
     );
   return true;
 }
-function launchWaitsOnMail(
-  owner: typeof runTable.$inferSelect,
-  input: LaunchWorkflowRunInput,
-): boolean {
-  return (
-    launchWaitsOnAsk(owner, input.automatic) ||
-    Boolean(
-      input.automatic &&
-      !input.memberRequested &&
-      mailboxDiscoveryProgress.safeParse(owner.progress).data?.slotYield,
-    )
-  );
-}
-
 async function canLaunchMailDiscovery(
   tx: Database,
   owner: typeof runTable.$inferSelect,
   input: LaunchWorkflowRunInput,
   historyParked: boolean,
 ) {
-  if (launchWaitsOnMail(owner, input)) return false;
+  if (launchWaitsOnAsk(owner, input.automatic)) return false;
 
   if (
     owner.purpose === "mail_discovery" &&
@@ -539,60 +523,6 @@ function currentRunClaim(params: WorkflowRunParams) {
   if (!current || current.runId !== params.runId)
     throw new Error("Background Run execution requires its Run's claim");
   return current.generation === params.attempt ? current : null;
-}
-
-/**
- * Yield only before new domain work, never while a provider request is in
- * flight. Returns when the yielded Run next checks admission, or null when it
- * keeps running.
- */
-export async function yieldClaimedMailDiscovery(
-  db: Database,
-  params: WorkflowRunParams,
-): Promise<Date | null> {
-  if (!currentRunClaim(params)) return null;
-  const runId = runEntityId.parse(params.runId);
-  return withTransactionDatabase(db, async (tx) => {
-    const mailbox = await lockMailDiscoveryRunAdmission(tx, runId);
-    if (!mailbox) return null;
-    const [owner] = await getDb(tx)
-      .select()
-      .from(runTable)
-      .where(eq(runTable.id, runId))
-      .for("update");
-    if (
-      !owner ||
-      owner.status !== "running" ||
-      owner.deletedAt ||
-      owner.retiredAt
-    )
-      return null;
-    const input = mailboxDiscoveryInput.parse(owner.input);
-    const progress = mailboxDiscoveryProgress.parse(owner.progress);
-    if (
-      owner.ledgerPartyId !== mailbox.ledgerPartyId ||
-      input.mailboxId !== mailbox.mailboxId
-    )
-      throw new Error("Mail discovery admission identity changed");
-    if (
-      progress.attempt !== params.attempt ||
-      !(await mailDiscoveryShouldYield(tx, {
-        ...mailbox,
-        runId,
-        controlled: Boolean(input.controlled),
-        progress,
-      }))
-    )
-      return null;
-    if (!(await requeueMailDiscoverySlot(tx, runId))) return null;
-    // A concurrent stop, lease loss or new generation rolls back the yield.
-    await assertWorkflowEffect(tx);
-    // Older waiters own the vacancy; this Run queues behind them.
-    await releaseMailDiscoveryAdmission(tx, { ...mailbox, except: runId });
-    return mailAdmissionRecoveryAt();
-  }).catch((error: unknown) => {
-    throw mailDiscoveryBackpressure(error) ?? error;
-  });
 }
 
 /**
@@ -901,7 +831,6 @@ export async function resumeClaimedWorkflowRun(
               scope,
               runId,
               recovery,
-              claimed: true,
             })
           : "available";
       const decision = admission;
@@ -929,11 +858,9 @@ export async function resumeClaimedWorkflowRun(
             dispatchError:
               decision === "ask_outcome"
                 ? "Mail discovery is waiting for a member to settle its shared cursor"
-                : decision === "scope_busy"
-                  ? "Mail discovery is waiting for its shared search cursor"
-                  : decision === "broad_busy"
-                    ? "Waiting for the broad mailbox crawl to release its slot"
-                    : "Mail discovery is queued for shared search capacity",
+                : decision === "broad_busy"
+                  ? "Waiting for the broad mailbox crawl to release its slot"
+                  : "Mail discovery is queued for shared search capacity",
             // The attempt names the generation that waits: admission counts
             // a waiter only while its Pass is live at that generation, and one
             // it cannot see has no place in line.

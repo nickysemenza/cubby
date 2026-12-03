@@ -2,13 +2,15 @@ import { emailReclassifyResult } from "@cubby/schemas/email-actions";
 import { mailReclassifyRunInput } from "@cubby/schemas/run-fields";
 
 import type { Database } from "~/server/db";
-import { readReclassificationReceipts } from "~/server/domains/purchase-import/repo/gmail/reclassification-receipt";
 import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/server/domains/purchase-import/repo/mail-source-identity";
 import type { RunRow } from "~/server/domains/run/repo/ai-work-state";
 
 import { deferClassificationRefresh } from "../../repo/gmail/admitted-source";
 import { gmailProviderForUser } from "../../repo/gmail/provider";
-import { readReclassifiedEmail } from "../../repo/gmail/reclassification-work";
+import {
+  readLatestReclassificationObservation,
+  readReclassifiedEmail,
+} from "../../repo/gmail/reclassification-work";
 import {
   ingestGmailMessages,
   isHistoryClassificationAvailable,
@@ -28,13 +30,19 @@ export async function executeReclassificationTarget(
 ) {
   const input = mailReclassifyRunInput.parse(owner.input);
   const current = await readReclassifiedEmail(db, target.emailId);
-  const result = (outcome: string, after = current) =>
+  const result = (
+    outcome: string,
+    after = current,
+    observed?: Awaited<
+      ReturnType<typeof readLatestReclassificationObservation>
+    >,
+  ) =>
     emailReclassifyResult.parse({
       id: current?.shortcode ?? target.emailId,
       outcome,
-      classification: after?.classification ?? null,
-      stage: after?.classificationStage ?? null,
-      conflict: false,
+      classification: observed?.classification ?? after?.classification ?? null,
+      stage: observed?.stage ?? after?.classificationStage ?? null,
+      conflict: observed?.conflict?.kind === "member_review",
       error: null,
     });
   if (!current || current.deletedAt) return result("removed");
@@ -65,7 +73,7 @@ export async function executeReclassificationTarget(
     owner.actorUserId,
     input.mailboxId,
   );
-  await ingestGmailMessages(db, provider, {
+  const ingested = await ingestGmailMessages(db, provider, {
     ...ports,
     ledgerPartyId: current.ledgerPartyId,
     mailboxId: input.mailboxId,
@@ -74,18 +82,27 @@ export async function executeReclassificationTarget(
     reclassify: true,
     historyFallback: input.fallback,
   });
-  const published = (await readReclassificationReceipts(db, owner.id)).find(
-    (row) =>
-      row.key ===
-      `${owner.id}:reclassification:${current.id}:${target.checksum}`,
+  const [after, observed] = await Promise.all([
+    readReclassifiedEmail(db, current.id),
+    readLatestReclassificationObservation(db, owner.id, current.id),
+  ]);
+  const kept = ingested.kept.find(
+    (entry) => entry.messageId === current.messageId,
   );
-  if (published) return published.result;
-  const after = await readReclassifiedEmail(db, current.id);
-  if (!after || after.deletedAt || after.status === "deleted")
-    return result("removed", after);
-  if (after.checksum !== target.checksum) return result("changed", after);
+  if (kept) return result(kept.reason, after, observed);
+  if (
+    ingested.deleted.includes(current.messageId) ||
+    ingested.excluded.includes(current.messageId) ||
+    !after ||
+    after.deletedAt ||
+    after.status === "deleted"
+  )
+    return result("removed", after, observed);
+  if (after.checksum !== target.checksum)
+    return result("changed", after, observed);
   return result(
     after.classification === current.classification ? "confirmed" : "replaced",
     after,
+    observed,
   );
 }

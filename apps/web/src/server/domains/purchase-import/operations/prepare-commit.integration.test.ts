@@ -93,7 +93,6 @@ import {
 import { reviewImportEvidence } from "../repo/findings";
 import { prepareSourceOrderReconciliation } from "../repo/reconciliation";
 import { startImportRunFixture } from "../service/import-run.fixtures";
-import * as extraction from "./agents/extract";
 import {
   commitPurchaseImport,
   preparePurchaseImport,
@@ -493,18 +492,6 @@ describe("caller-driven purchase import", () => {
         tender: "card" as const,
       };
       const booked = outcome === "created";
-      const summary = "Review which variant this synthetic receipt describes.";
-      vi.spyOn(extraction, "auditPurchaseImportBatch").mockImplementation(
-        async ({ renderedBatch }) => ({
-          findings: renderedBatch.map(({ id }) => ({
-            targetPurchaseId: parseEntityId("purchase", id),
-            kind: "variant_doubt",
-            summary,
-            probability: 0.8,
-            proposedFix: null,
-          })),
-        }),
-      );
       const { mail, prepareInput, prepared, commitInput, committed } =
         await importConfirmation(false, {
           payments: [charge],
@@ -604,7 +591,7 @@ describe("caller-driven purchase import", () => {
       expect(purchaseId).toBeTruthy();
       expect(committed).toMatchObject({
         status: "needs_review",
-        items: [{ outcome, purchaseId, findingCount: 2 }],
+        items: [{ outcome, purchaseId, findingCount: 1 }],
       });
       const status = await purchaseImportOperationStatus(
         ctx.db,
@@ -632,13 +619,7 @@ describe("caller-driven purchase import", () => {
       expect(paymentGaps.flatMap(({ gaps }) => gaps)).toContainEqual(
         expect.objectContaining({ input: expect.stringContaining(question) }),
       );
-      expect(detail.reportedWork).toContainEqual(
-        expect.objectContaining({
-          summary,
-          target: { entity: "purchase", id: purchaseId },
-        }),
-      );
-      expect(detail.reportedWork).toHaveLength(1);
+      expect(detail.reportedWork).toHaveLength(0);
 
       const read = await readMail(ctx.db, mail, ctx.actor);
       expect(read).toMatchObject({

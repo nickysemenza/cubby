@@ -25,7 +25,7 @@ import {
   acceptedOrderLinesForObservationsSql,
   orderScopeFactSql,
 } from "~/server/domains/purchase-import/repo/accepted-order-read";
-import { commitAcceptedSourceOrderReconciliation } from "~/server/domains/purchase-import/repo/reconciliation-accepted";
+import { commitAcceptedSourceOrderReconciliation } from "~/server/domains/purchase-import/repo/reconciliation";
 import { expenseProductExpectedSql } from "~/server/domains/purchase/repo/purchase-evidence-policy";
 import { householdWrite } from "~/server/kernel/api";
 

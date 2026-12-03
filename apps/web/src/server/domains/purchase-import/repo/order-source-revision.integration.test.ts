@@ -23,7 +23,6 @@ import {
 import { deletePurchases } from "~/server/domains/purchase/repo/purchase";
 import { decide, reconcileNow } from "~/server/kernel/api";
 
-import * as extraction from "../operations/agents/extract";
 import {
   memberImport,
   retainedMailFixture,
@@ -229,10 +228,6 @@ describe("order source retraction and revision", () => {
   });
 
   it("keeps a cancelled order whose booking carries a member decision", async () => {
-    // The member import audits the booked Purchase; no model runs here.
-    vi.spyOn(extraction, "auditPurchaseImportBatch").mockResolvedValue({
-      findings: [],
-    });
     const w = await world(null);
     await w.mail("confirm", confirmation);
     const [line] = (await w.state()).expenses;
@@ -338,14 +333,8 @@ describe("order source retraction and revision", () => {
     ],
     allocations: [4000n],
   };
-  // Booking audits the Purchase; no model runs here.
-  const quietAudit = () =>
-    vi.spyOn(extraction, "auditPurchaseImportBatch").mockResolvedValue({
-      findings: [],
-    });
 
   it("settles a retracted order when the bank charges it", async () => {
-    quietAudit();
     const w = await world(null);
     await w.mail("confirm", confirmation);
     await w.mail("cancel", printedCancellation);

@@ -307,10 +307,6 @@ export default {
       calls.push({ feature, matched: "image-description" });
       return respond(imageDescriptionResult.parse(fixture.imageDescription));
     }
-    if (feature === "purchase-import-audit") {
-      calls.push({ feature, matched: "audit" });
-      return respond(fixture.audit);
-    }
     if (
       feature === "purchase-import-extraction" ||
       feature === "purchase-import-repair"

@@ -1,57 +1,160 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { cardLastFoursOn } from "@cubby/schemas/financial-account";
-import { parseEntityId } from "@cubby/schemas/identifiers";
-import { decisionChannel } from "@cubby/schemas/kernel/stage";
-import type { ReviewImportEvidenceInput } from "@cubby/schemas/purchase-import";
 import {
+  parseEntityId,
+  parseShortcodeFor,
+  type LedgerPartyId,
+  type ProductId,
+  type PurchaseId,
+  type VendorId,
+} from "@cubby/schemas/identifiers";
+import { decisionChannel } from "@cubby/schemas/kernel/stage";
+import {
+  commitAcceptedSourceOrderReconciliationInput,
+  commitAcceptedSourceOrderReconciliationOut,
   historicalReconciliationDetails,
+  importWriterInput,
   prepareSourceOrderReconciliationInput,
   prepareSourceOrderReconciliationOut,
   proposedImportFix,
   sourceOrderReconciliationReview,
   storedImportFix,
+  type CommitAcceptedSourceOrderReconciliationInput,
+  type ExtractedPurchaseLine,
   type PrepareSourceOrderReconciliationInput,
   type PrepareSourceOrderReconciliationOut,
+  type ProposedImportFix,
+  type ReviewImportEvidenceInput,
   type SourceOrderReconciliationResolution,
 } from "@cubby/schemas/purchase-import";
-import { cents } from "@cubby/shared";
-import { and, eq } from "drizzle-orm";
+import {
+  cents,
+  minorToMoney,
+  moneyToMinor,
+  nullableWholeCentToMinor,
+} from "@cubby/shared";
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { z } from "zod";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { withTransaction } from "~/server/db/helpers/core";
-import { databaseForTransaction } from "~/server/db/helpers/core";
+import {
+  databaseForTransaction,
+  withTransaction,
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { importSourceOrder, ledgerParty } from "~/server/db/schema";
+import { outer } from "~/server/db/helpers/related";
+import { requested } from "~/server/db/helpers/requested";
+import {
+  decision,
+  evidenceBinding,
+  recordKey,
+} from "~/server/db/kernel-schema";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import {
+  auditLog,
+  expense,
+  expenseAttribution,
+  financialTransaction,
+  financialTransactionAllocation,
+  importSourceClaim,
+  importSourceOrder,
+  importSourceProduct,
+  ledgerParty,
+  ledgerSourceClaim,
+  ledgerTransfer,
+  product,
+  purchase,
+  sourceOrderObservation,
+} from "~/server/db/schema";
+import { allocationDollars } from "~/server/domains/financial-transaction/repo/allocation-money";
+import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import {
   loadExpenseAllocations,
   type ExpenseAllocationRow,
 } from "~/server/domains/household-contribution/repo/allocation";
 import {
+  importedLineMatchesExpense,
   matchCompletePaymentSet,
   sameLineTitle,
   sourceFinancialFacts,
 } from "~/server/domains/purchase-import/policy/import-lines";
+import { importLineWritePolicy } from "~/server/domains/purchase-import/policy/import-plan";
 import {
-  reviewedOrderHead,
+  orderEventKey as policyOrderEventKey,
   orderSourceHeadField,
+  reviewedOrderHead,
 } from "~/server/domains/purchase-import/policy/payment-keys";
+import {
+  acceptedOrderLinesSql,
+  acceptedOrders,
+  acceptedOrdersBoundTo,
+} from "~/server/domains/purchase-import/repo/accepted-order-read";
+import {
+  appendOrderEvidence,
+  appendOrderPayments,
+  orderEventKey,
+  orderPaymentKeys,
+} from "~/server/domains/purchase-import/repo/order-evidence";
+import { settleOrderEvidence } from "~/server/domains/purchase-import/repo/settle-order-evidence";
+import {
+  isLiveSourceOrder,
+  readImportSourceClaimFamily,
+  readOwnedSourceOrder,
+  readSourceFamilyOrder,
+  recordRetainedImportAcceptance,
+} from "~/server/domains/purchase-import/repo/source-claim-family";
+import { lineProductResolver } from "~/server/domains/purchase-import/repo/writer";
+import type { LineIdentityDecision } from "~/server/domains/purchase-import/repo/writer-decisions";
+import { unpricedForeignExpenseSql } from "~/server/domains/purchase-import/repo/writer-policy";
 import { reviseImportReview } from "~/server/domains/run/repo/import-review-gaps";
-import { importReviewHistory as runFinding } from "~/server/domains/run/repo/import-review-read";
 import {
   importReviewColumns,
+  importReviewHistory as runFinding,
   importReviewStatus,
 } from "~/server/domains/run/repo/import-review-read";
 import { createAppError } from "~/server/errors/app-error";
+import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import {
+  decide,
+  effectiveBindings,
+  emitWrites,
+  householdWrite,
+  reconcileNow,
+  recordIdentity,
+  recordSubject,
+  type DecisionInput,
+} from "~/server/kernel/api";
 import { enterWriteTransaction } from "~/server/kernel/gate";
-import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
+import {
+  canonicalJson,
+  jsonSnapshot,
+  sha256CanonicalJson,
+} from "~/server/lib/canonical-json";
 
 import { redistributeBoundReplacementAttributions } from "./aggregate-replacement";
 import { findVendorOrderOwner, vendorOrderOwners } from "./order-identity";
-import { prepareAcceptedSourceOrderReconciliation } from "./reconciliation-accepted";
-import { reviewPreparedNewProducts } from "./reconciliation-new-product";
-import { reconciliationFingerprint } from "./reconciliation-observations";
-import { originalExpenseQuantity } from "./reconciliation-plan";
+import {
+  acceptedSiblingConflicts,
+  freezePreparedNewProductLine,
+  readAcceptedPreparation,
+  reviewPreparedNewProducts,
+  sourceItemConflicts,
+} from "./reconciliation-new-product";
+import {
+  promoteHistoricalAcceptedObservation,
+  reconciliationFingerprint,
+  recordReviewedSourceMetadata,
+  sourceObservationIdentityMatches,
+  sourceObservationIdentitySql,
+} from "./reconciliation-observations";
+import { recordReviewedOriginal } from "./reconciliation-original-review";
+import {
+  originalExpenseQuantity,
+  planReconciliationLine,
+  planReconciliationRemovals,
+  planSourceOrderReconciliation,
+} from "./reconciliation-plan";
 import {
   historicalDiscrepancyFingerprint,
   loadSourceReconciliationState,
@@ -60,6 +163,202 @@ import {
   type ReconciliationFix,
   type ReconciliationState,
 } from "./reconciliation-state";
+
+type AcceptedResolution =
+  CommitAcceptedSourceOrderReconciliationInput["resolution"];
+
+const acceptedProductReceipt = z.object({
+  acceptedSourceProduct: z.object({
+    to: z.object({
+      sourceOrderId: z.uuid(),
+      lineIndex: z.number().int().nonnegative(),
+      productId: z.uuid(),
+    }),
+  }),
+});
+
+type OriginalReview = {
+  associationId: string;
+  preparation: NonNullable<
+    CommitAcceptedSourceOrderReconciliationInput["reviewedPreparation"]
+  >;
+  observationId: string;
+  previousObservationId: string | null;
+  previousChecksum: string;
+};
+
+const originalReviewReceipt = z.object({
+  reviewedOriginalPreparation: z.object({
+    to: commitAcceptedSourceOrderReconciliationInput.shape.reviewedPreparation
+      .unwrap()
+      .extend({
+        sourceOrderId: z.uuid(),
+        acceptedObservationId: z.uuid(),
+      }),
+  }),
+});
+
+class ItemCorrespondenceMismatch extends Error {}
+
+// ---------------------------------------------------------------------------
+// Shared reconciliation helpers
+// ---------------------------------------------------------------------------
+
+/** Resolve the live `purchaseEvent` reconciliation owner for a Purchase. */
+async function resolvePurchaseEventOwner(
+  q: ReturnType<typeof repositoryQueries>,
+  purchaseId: PurchaseId,
+  options: { lock?: boolean; requireUnique?: boolean } = {},
+) {
+  const query = q
+    .select({ scopeKey: recordKey.scopeKey })
+    .from(recordKey)
+    .where(
+      and(
+        eq(recordKey.entity, "purchase"),
+        eq(recordKey.entityId, purchaseId),
+        eq(recordKey.scopeKind, "purchaseEvent"),
+        isNull(recordKey.mergedAt),
+        isNull(recordKey.rejectedAt),
+      ),
+    );
+  const owners = await (options.lock ? query.for("update") : query);
+  const [owner] = owners;
+  if (!owner || (options.requireUnique && owners.length !== 1))
+    throw new Error(
+      options.requireUnique
+        ? "The accepted Purchase has no unique live reconciliation owner"
+        : "The accepted Purchase has no live reconciliation owner",
+    );
+  return owner.scopeKey;
+}
+
+/** Shared identity decision factory for reviewed new-product promotions. */
+const newProductIdentity = (
+  distinctFrom: LineIdentityDecision["distinctFrom"],
+): LineIdentityDecision => ({
+  productId: null,
+  promote: true,
+  variantDoubt: false,
+  unresolvedReason: null,
+  probability: 1,
+  lineKind: "principal",
+  kitKind: "single",
+  reversalKind: null,
+  distinctFrom,
+});
+
+/** Resolve reviewed existing and new Products under the vendor identity guard. */
+async function resolveReviewedLineProducts(
+  tx: DrizzleTransaction,
+  vendorId: VendorId,
+  entries: readonly {
+    lineIndex: number;
+    line: ExtractedPurchaseLine;
+    productId: string | null;
+    newProduct?: {
+      distinctFrom?: LineIdentityDecision["distinctFrom"];
+    };
+  }[],
+  actor: ActorContext,
+  options: { requireCreated?: boolean } = {},
+) {
+  const resolver = lineProductResolver(
+    tx,
+    vendorId,
+    entries.flatMap(({ line, newProduct }) =>
+      newProduct ? [{ line, decision: newProductIdentity([]) }] : [],
+    ),
+    { actor },
+  );
+  const resolved = new Map<number, ProductId | null>();
+  for (const entry of entries) {
+    if (entry.newProduct) {
+      const distinctFrom = [];
+      for (const distinct of entry.newProduct.distinctFrom ?? [])
+        distinctFrom.push({
+          ...distinct,
+          productId: await resolveOrThrow(tx, "product", distinct.productId),
+        });
+      const id = await resolver.resolve(
+        entry.line,
+        newProductIdentity(distinctFrom),
+      );
+      if (options.requireCreated && !id)
+        throw new Error("The reviewed new Product was not created");
+      resolved.set(entry.lineIndex, id);
+    } else {
+      resolved.set(
+        entry.lineIndex,
+        entry.productId
+          ? await resolveOrThrow(tx, "product", entry.productId)
+          : null,
+      );
+    }
+  }
+  await resolver.flush();
+  return resolved;
+}
+
+/** Confirm an accepted order observation still binds to the expected Purchase. */
+async function assertBoundPurchaseIdentity(
+  q: ReturnType<typeof repositoryQueries>,
+  observationId: string,
+  expectedPurchaseId: PurchaseId,
+  message: string,
+) {
+  const [bound] = await q
+    .select({ purchaseId: acceptedOrders.purchaseId })
+    .from(acceptedOrders)
+    .where(eq(acceptedOrders.id, observationId));
+  if (bound?.purchaseId !== expectedPurchaseId) throw new Error(message);
+}
+
+/** Shared item-line correspondence check between an Expense and an extracted line. */
+function expenseMatchesImportedLine(
+  row: Pick<
+    typeof expense.$inferSelect,
+    | "name"
+    | "cost"
+    | "lineKind"
+    | "productQuantity"
+    | "lineBasis"
+    | "economicRole"
+  >,
+  line: ExtractedPurchaseLine,
+  currency: "USD" | "unknown",
+  requireItemBasis = true,
+) {
+  return (
+    row.economicRole === "vendor" &&
+    (!requireItemBasis || row.lineBasis === "item_line") &&
+    importedLineMatchesExpense(
+      {
+        title: row.name,
+        amount: row.cost === null ? null : minorToMoney(row.cost),
+        lineKind: row.lineKind,
+        productQuantity: row.productQuantity,
+      },
+      line,
+      currency,
+    )
+  );
+}
+
+function purchaseIdentityDecision(
+  eventKey: string,
+  purchaseId: PurchaseId,
+  scope: { kind: string; key: string },
+): DecisionInput {
+  return {
+    channel: "assignment",
+    kind: "set",
+    subject: eventKey,
+    field: "purchaseId",
+    value: purchaseId,
+    scopes: [scope],
+  };
+}
 
 function partyCentTargets(
   rows: readonly Pick<
@@ -83,6 +382,21 @@ function partyCentTargets(
   }
   return [...targets.values()];
 }
+
+// A reviewed money split must name the exact party; never fall back to
+// unattributed when a party is missing from the locked state.
+function partyShortcode(
+  state: Pick<ReconciliationState, "parties">,
+  id: string,
+) {
+  const party = state.parties.find((row) => row.id === id);
+  if (!party) throw new Error("A reviewed attribution party is not live.");
+  return party.shortcode;
+}
+
+// ---------------------------------------------------------------------------
+// Finding-backed source order reconciliation
+// ---------------------------------------------------------------------------
 
 // The review policy keeps money, settlement and Product admission gates together.
 // eslint-disable-next-line complexity
@@ -257,7 +571,6 @@ async function reviewResolution(
       throw new Error(
         "Expense corrections require reviewed complete USD order facts.",
       );
-    // A ready extraction prices every line (importExtractionOutcome).
     const pricedCents = (row: (typeof candidate.lines)[number]) => {
       if (row.amount === null)
         throw new Error("Expense corrections require every line's price.");
@@ -343,7 +656,6 @@ async function reviewResolution(
           );
       }
     }
-    // USD pricing must reuse each original acquisition, never split or silently remove it.
     if (
       selected.some((row) => unpricedIds.has(row.id)) &&
       selected
@@ -568,17 +880,6 @@ async function reviewResolution(
   });
 }
 
-// A reviewed money split must name the exact party; never fall back to
-// unattributed when a party is missing from the locked state.
-function partyShortcode(
-  state: Pick<ReconciliationState, "parties">,
-  id: string,
-) {
-  const party = state.parties.find((row) => row.id === id);
-  if (!party) throw new Error("A reviewed attribution party is not live.");
-  return party.shortcode;
-}
-
 export function prepareSourceOrderReconciliation(
   db: Database,
   input: Extract<PrepareSourceOrderReconciliationInput, { id: string }>,
@@ -734,23 +1035,15 @@ export async function prepareSourceOrderReconciliation(
 /** Approving a source repair accepts a new immutable extraction, then dirties its existing event. */
 // oxlint-disable-next-line complexity -- review fences, exact Decisions and money read-back share one atomic approval.
 export async function commitSourceOrderReconciliation(
-  tx: import("~/server/db").DrizzleTransaction,
-  fix: Extract<
-    import("@cubby/schemas/purchase-import").ProposedImportFix,
-    { kind: "reconcile_source_order" }
-  >,
+  tx: DrizzleTransaction,
+  fix: Extract<ProposedImportFix, { kind: "reconcile_source_order" }>,
   actor: ActorContext,
-  ownerId: import("@cubby/schemas/identifiers").LedgerPartyId,
+  ownerId: LedgerPartyId,
   approval: Pick<
     ReviewImportEvidenceInput,
     "id" | "reviewedFingerprint" | "reviewedReplacement"
   >,
 ) {
-  const { appendOrderPayments, orderEventKey, orderPaymentKeys } =
-    await import("~/server/domains/purchase-import/repo/order-evidence");
-  const { settleOrderEvidence } =
-    await import("~/server/domains/purchase-import/repo/settle-order-evidence");
-  const { decide } = await import("~/server/kernel/api");
   const retained = fix.retainedPreparation;
   if (retained && !approval.reviewedReplacement)
     throw createAppError(
@@ -806,104 +1099,40 @@ export async function commitSourceOrderReconciliation(
   // Retained previews are read-only. Save the exact approval for command replay.
   if (retained)
     await reviseImportReview(tx, approval.id, { proposedFix: approved });
-  const {
-    planSourceOrderReconciliation,
-    planReconciliationLine,
-    planReconciliationRemovals,
-  } = await import("~/server/domains/purchase-import/repo/reconciliation-plan");
-  const { lineProductResolver } =
-    await import("~/server/domains/purchase-import/repo/writer");
-  const { nullableWholeCentToMinor, moneyToMinor } =
-    await import("@cubby/shared");
-  const { recordKey, decision } = await import("~/server/db/kernel-schema");
-  const { expense } = await import("~/server/db/schema");
-  const { isNull, inArray, desc } = await import("drizzle-orm");
-  const { recordIdentity, recordSubject } = await import("~/server/kernel/api");
-  const { jsonSnapshot } = await import("~/server/lib/canonical-json");
   if (fix.retainedPreparation) {
     if (!state.association || current.resolution.kind !== "replace_lines")
       throw new Error(
         "Review the retained original and its replacement lines before approval.",
       );
-    const { canonicalizeReviewedLegacyOriginal, recordReviewedOriginal } =
-      await import("./reconciliation-original-review");
-    const canonical = await canonicalizeReviewedLegacyOriginal(
+    state.observation = await recordReviewedOriginal(
       tx,
       state.association,
       state.family,
       fix.retainedPreparation,
       actor,
     );
-    state.family = canonical.family;
-    state.observation = await recordReviewedOriginal(
-      tx,
-      state.association,
-      canonical.family,
-      fix.retainedPreparation,
-      actor,
-      canonical.reviewedLegacyChecksum,
-    );
   }
   const prior = state.observation;
   const target = state.target;
   const database = databaseForTransaction(tx);
-  const [owner] = await tx
-    .select()
-    .from(recordKey)
-    .where(
-      and(
-        eq(recordKey.entity, "purchase"),
-        eq(recordKey.entityId, target.id),
-        eq(recordKey.scopeKind, "purchaseEvent"),
-        isNull(recordKey.mergedAt),
-        isNull(recordKey.rejectedAt),
-      ),
-    )
-    .for("update");
-  if (!owner)
-    throw new Error("The accepted Purchase has no live reconciliation owner");
-  const scope = { kind: "purchaseEvent", key: owner.scopeKey };
+  const scopeKey = await resolvePurchaseEventOwner(
+    repositoryQueries(database),
+    target.id,
+    { lock: true },
+  );
+  const scope = { kind: "purchaseEvent", key: scopeKey };
   const plan = planSourceOrderReconciliation(state, fix, current.resolution);
-  const newIdentity = (
-    distinctFrom: import("./writer-decisions").LineIdentityDecision["distinctFrom"],
-  ): import("./writer-decisions").LineIdentityDecision => ({
-    productId: null,
-    promote: true,
-    variantDoubt: false,
-    unresolvedReason: null,
-    probability: 1,
-    lineKind: "principal",
-    kitKind: "single",
-    reversalKind: null,
-    distinctFrom,
-  });
-  const products = lineProductResolver(
+  const resolvedProducts = await resolveReviewedLineProducts(
     tx,
     target.vendorId,
-    plan.lines.flatMap(({ binding, line }) =>
-      binding.newProduct ? [{ line, decision: newIdentity([]) }] : [],
-    ),
-    { actor },
+    plan.lines.map(({ binding, line }) => ({
+      lineIndex: binding.lineIndex,
+      line,
+      productId: binding.productId,
+      newProduct: binding.newProduct,
+    })),
+    actor,
   );
-  const resolvedProducts = new Map<
-    number,
-    import("@cubby/schemas/identifiers").ProductId | null
-  >();
-  for (const { binding, line } of plan.lines) {
-    const distinctFrom = [];
-    for (const distinct of binding.newProduct?.distinctFrom ?? [])
-      distinctFrom.push({
-        ...distinct,
-        productId: await resolveOrThrow(tx, "product", distinct.productId),
-      });
-    const id = binding.newProduct
-      ? await products.resolve(line, newIdentity(distinctFrom))
-      : binding.productId
-        ? await resolveOrThrow(tx, "product", binding.productId)
-        : null;
-    resolvedProducts.set(binding.lineIndex, id);
-  }
-  await products.flush();
   // The locked review already proves these immutable source bytes. Product
   // and line choices are Decisions, not another source capture.
   const head = prior;
@@ -923,15 +1152,8 @@ export async function commitSourceOrderReconciliation(
       ),
     )
     .orderBy(decision.field, desc(decision.at), desc(decision.id));
-  const decisions: import("~/server/kernel/api").DecisionInput[] = [
-    {
-      channel: "assignment",
-      kind: "set",
-      subject: key,
-      field: "purchaseId",
-      value: target.id,
-      scopes: [scope],
-    },
+  const decisions: DecisionInput[] = [
+    purchaseIdentityDecision(key, target.id, scope),
   ];
   if (
     state.association?.acceptedObservationId &&
@@ -939,7 +1161,7 @@ export async function commitSourceOrderReconciliation(
   ) {
     const field = orderSourceHeadField(head);
     const previous = priorChoices.find((row) => row.field === field);
-    const retained = reviewedOrderHead.safeParse(
+    const retainedHead = reviewedOrderHead.safeParse(
       previous?.kind === "set" ? previous.value : null,
     );
     decisions.push({
@@ -951,22 +1173,21 @@ export async function commitSourceOrderReconciliation(
         observationId: head.id,
         supersedes: [
           ...new Set([
-            ...(retained.success ? retained.data.supersedes : []),
+            ...(retainedHead.success ? retainedHead.data.supersedes : []),
             state.association.acceptedObservationId,
           ]),
         ],
       },
       scopes: [
         scope,
-        ...orderPaymentKeys(head).map((key) => ({
+        ...orderPaymentKeys(head).map((paymentKey) => ({
           kind: "purchaseEvent",
-          key,
+          key: paymentKey,
         })),
       ],
     });
   }
-  // The review independently checked these unchanged bank allocations and
-  // their payment facts. Preserve that settlement even when the cost changes.
+  // Preserve unchanged bank allocations and their payment facts even when cost changes.
   for (const allocation of state.allocations)
     decisions.push({
       channel: "identity",
@@ -1103,7 +1324,6 @@ export async function commitSourceOrderReconciliation(
     ).values(),
   ];
   if (originalScopes.length) {
-    const { reconcileNow } = await import("~/server/kernel/api");
     const originalOutcomes = await reconcileNow(database, originalScopes);
     const originalFailure = originalOutcomes.find(
       (outcome) => outcome.status === "failed" || outcome.status === "conflict",
@@ -1147,16 +1367,12 @@ export async function commitSourceOrderReconciliation(
     throw new Error(
       "The reviewed source correction did not preserve its exact spending result",
     );
-  const { acceptedOrders } =
-    await import("~/server/domains/purchase-import/repo/accepted-order-read");
-  const [bound] = await tx
-    .select({ purchaseId: acceptedOrders.purchaseId })
-    .from(acceptedOrders)
-    .where(eq(acceptedOrders.id, head.id));
-  if (bound?.purchaseId !== target.id)
-    throw new Error(
-      "The reviewed source correction did not retain its Purchase identity",
-    );
+  await assertBoundPurchaseIdentity(
+    repositoryQueries(database),
+    head.id,
+    target.id,
+    "The reviewed source correction did not retain its Purchase identity",
+  );
   if (plan.resolution.kind === "replace_lines") {
     const actual = await loadExpenseAllocations(tx, {
       expenseIds: [...lineExpenses.values()].map((id) =>
@@ -1174,10 +1390,10 @@ export async function commitSourceOrderReconciliation(
         : null;
       if (share.partyId && !partyId)
         throw new Error("The reviewed attribution party is missing");
-      const key = `${expenseId}:${share.role}:${partyId ?? "unattributed"}`;
+      const shareKey = `${expenseId}:${share.role}:${partyId ?? "unattributed"}`;
       expectedCents.set(
-        key,
-        (expectedCents.get(key) ?? 0n) + moneyToMinor(share.amount),
+        shareKey,
+        (expectedCents.get(shareKey) ?? 0n) + moneyToMinor(share.amount),
       );
     }
     const actualCents = new Map(
@@ -1188,17 +1404,15 @@ export async function commitSourceOrderReconciliation(
     );
     if (
       [...new Set([...expectedCents.keys(), ...actualCents.keys()])].some(
-        (key) =>
-          (expectedCents.get(key) ?? 0n) !== (actualCents.get(key) ?? 0n),
+        (shareKey) =>
+          (expectedCents.get(shareKey) ?? 0n) !==
+          (actualCents.get(shareKey) ?? 0n),
       )
     )
       throw new Error(
         "The source correction did not preserve its reviewed beneficiary and funder cents",
       );
   }
-  const { financialTransactionAllocation } = await import("~/server/db/schema");
-  const { allocationDollars } =
-    await import("~/server/domains/financial-transaction/repo/allocation-money");
   const afterAllocations = await tx
     .select()
     .from(financialTransactionAllocation)
@@ -1217,9 +1431,7 @@ export async function commitSourceOrderReconciliation(
     throw new Error(
       "The reviewed source correction changed an accepted bank allocation",
     );
-  await (
-    await import("~/server/domains/purchase-import/repo/reconciliation-observations")
-  ).recordReviewedSourceMetadata(
+  await recordReviewedSourceMetadata(
     tx,
     state,
     approved,
@@ -1231,8 +1443,6 @@ export async function commitSourceOrderReconciliation(
   );
   if (!target.vendorId)
     throw new Error("The accepted source Vendor is missing");
-  const { recordRetainedImportAcceptance } =
-    await import("~/server/domains/purchase-import/repo/source-claim-family");
   await recordRetainedImportAcceptance(tx, {
     ledgerPartyId: ownerId,
     kind: fix.source.kind,
@@ -1244,9 +1454,6 @@ export async function commitSourceOrderReconciliation(
     observationId: head.id,
     runId: prior.runId,
   });
-  // The reviewed writes can satisfy a hold whose first computation read
-  // the preceding Expense rows. Refresh the canonical owner after the
-  // replacement and its source association have both been recorded.
   if (
     plan.resolution.kind === "replace_lines" &&
     fix.proposedExtraction.candidate?.currency === "USD" &&
@@ -1263,7 +1470,6 @@ export async function commitSourceOrderReconciliation(
         ),
     )
   ) {
-    const { emitWrites } = await import("~/server/kernel/api");
     await emitWrites(database, {
       table: importSourceOrder,
       ids: [],
@@ -1331,6 +1537,7 @@ async function readHistoricalFinding(
     );
   return { fix, state, basis };
 }
+
 export async function readHistoricalReconciliation(
   db: Database,
   id: string,
@@ -1367,4 +1574,1331 @@ export async function readHistoricalReconciliation(
     },
     { accessMode: "read only", isolationLevel: "repeatable read" },
   );
+}
+
+// ---------------------------------------------------------------------------
+// Accepted source order Product reconciliation (money-preserving)
+// ---------------------------------------------------------------------------
+
+/** Resolve current facts and retained aliases under their actual member and canonical family. */
+async function acceptedObservation(
+  db: Database,
+  id: string,
+  actor: ActorContext,
+  resolution: AcceptedResolution,
+  preparation?: CommitAcceptedSourceOrderReconciliationInput["reviewedPreparation"],
+) {
+  const q = repositoryQueries(db);
+  let promotedObservationId: string | null = null;
+  let originalReview: OriginalReview | null = null;
+  let canonicalSource: Pick<
+    typeof importSourceClaim.$inferSelect,
+    "kind" | "externalKey"
+  > | null = null;
+  const alias = await readOwnedSourceOrder(q, id, actor.userId);
+  if (alias) {
+    if (!isLiveSourceOrder(alias.association))
+      throw new Error(
+        "The accepted source's Purchase was deleted; review its evidence",
+      );
+    const family = await readImportSourceClaimFamily(q, alias.claim);
+    if (!family)
+      throw new Error("The accepted source canonical family is unavailable");
+    canonicalSource = {
+      kind: family.root.kind,
+      externalKey: family.root.externalKey,
+    };
+    await readSourceFamilyOrder(q, family, alias.association.orderKey);
+    if (preparation) {
+      const association = alias.association;
+      const review = await withTransaction(db, async (tx) => {
+        const owned = await readSourceFamilyOrder(
+          tx,
+          family,
+          association.orderKey,
+          "update",
+        );
+        if (
+          !owned ||
+          owned.association.id !== association.id ||
+          owned.association.purchaseId !== association.purchaseId
+        )
+          throw new Error(
+            "Reviewed source family must still name the same Purchase",
+          );
+        const observation = await recordReviewedOriginal(
+          tx,
+          owned.association,
+          family,
+          preparation,
+          actor,
+        );
+        if (association.acceptedObservationId) {
+          const [accepted] = await tx
+            .select()
+            .from(sourceOrderObservation)
+            .where(
+              eq(sourceOrderObservation.id, association.acceptedObservationId),
+            );
+          const receipts = await tx
+            .select({ changes: auditLog.changes })
+            .from(auditLog)
+            .where(
+              and(
+                eq(auditLog.entityKind, "purchase"),
+                eq(auditLog.entityId, association.purchaseId),
+              ),
+            );
+          const sameReview = receipts.some(({ changes }) => {
+            const receipt = originalReviewReceipt.safeParse(changes);
+            return (
+              receipt.success &&
+              receipt.data.reviewedOriginalPreparation.to.sourceOrderId ===
+                id &&
+              receipt.data.reviewedOriginalPreparation.to.run ===
+                preparation.run &&
+              receipt.data.reviewedOriginalPreparation.to.stableOrderId ===
+                preparation.stableOrderId
+            );
+          });
+          if (
+            !accepted ||
+            !sameReview ||
+            (await sha256CanonicalJson(
+              jsonSnapshot.parse(accepted.extraction),
+            )) !==
+              (await sha256CanonicalJson(
+                jsonSnapshot.parse(observation.extraction),
+              ))
+          )
+            throw new Error(
+              "A known accepted original uses its existing immutable observation",
+            );
+        }
+        return observation;
+      });
+      promotedObservationId = review.id;
+      originalReview = {
+        associationId: association.id,
+        preparation,
+        observationId: review.id,
+        previousObservationId: association.acceptedObservationId,
+        previousChecksum: association.checksum,
+      };
+    }
+    if (!alias.association.acceptedObservationId && !promotedObservationId) {
+      if (!resolution.lines.some((binding) => binding.newProduct)) {
+        promotedObservationId = await withTransaction(db, (tx) =>
+          promoteHistoricalAcceptedObservation(tx, alias.association.id),
+        );
+      }
+      if (!promotedObservationId)
+        throw new Error(
+          "The accepted original immutable evidence is unknown; review its original",
+        );
+    }
+  }
+  if (preparation && !alias)
+    throw new Error(
+      "A known accepted original uses its existing immutable observation",
+    );
+  const observationId =
+    promotedObservationId ?? alias?.association.acceptedObservationId ?? id;
+  const [owned] = await q
+    .select({ observation: sourceOrderObservation })
+    .from(sourceOrderObservation)
+    .innerJoin(
+      ledgerParty,
+      and(
+        eq(ledgerParty.id, sourceOrderObservation.ledgerPartyId),
+        eq(ledgerParty.userId, actor.userId),
+        notDeleted(ledgerParty),
+      ),
+    )
+    .where(eq(sourceOrderObservation.id, observationId));
+  if (!owned) throw new Error("Accepted order not found for this member");
+  const fact = owned.observation;
+  return {
+    fact,
+    originalReview,
+    canonicalSource: canonicalSource ?? {
+      kind: fact.sourceKind,
+      externalKey: fact.sourceExternalKey,
+    },
+  };
+}
+
+/** A partial Product choice still validates the complete accepted item roster. */
+async function acceptedItemCorrespondence(
+  db: Database,
+  fact: typeof sourceOrderObservation.$inferSelect,
+  target: typeof purchase.$inferSelect,
+  expenses: readonly (typeof expense.$inferSelect)[],
+  resolution: AcceptedResolution,
+) {
+  const q = repositoryQueries(db);
+  const candidate = fact.extraction.candidate;
+  if (!candidate)
+    throw new Error("The accepted source has no readable item evidence");
+  const foreign =
+    candidate.currency !== null &&
+    /^[A-Z]{3}$/.test(candidate.currency) &&
+    candidate.currency !== "USD";
+  if (candidate.currency !== "USD" && !foreign)
+    throw new Error("Product association requires explicit source currency");
+  const correspondence = await q.execute<{
+    lineIndex: number;
+    expenseId: string | null;
+  }>(sql`
+    SELECT "lineIndex","expenseId" FROM ${acceptedOrderLinesSql}
+    WHERE "sourceOrderId"=${fact.id}::uuid`);
+  const explicitRoster =
+    resolution.lines.length === candidate.lines.length &&
+    new Set(resolution.lines.map((row) => row.lineIndex)).size ===
+      candidate.lines.length &&
+    resolution.lines.every((row) => row.expenseId !== null) &&
+    new Set(resolution.lines.map((row) => row.expenseId)).size ===
+      candidate.lines.length;
+  const usedExpenses = new Set<string>();
+  for (const row of correspondence.rows) {
+    const line = candidate.lines[row.lineIndex];
+    const currencyMode = foreign || line?.amount === null ? "unknown" : "USD";
+    const matching = line
+      ? expenses.filter((item) =>
+          expenseMatchesImportedLine(item, line, currencyMode, false),
+        )
+      : [];
+    const requestedBinding = resolution.lines.find(
+      (binding) => binding.lineIndex === row.lineIndex,
+    );
+    const selected = row.expenseId
+      ? expenses.find((item) => item.id === row.expenseId)
+      : requestedBinding?.expenseId
+        ? expenses.find((item) => item.shortcode === requestedBinding.expenseId)
+        : matching.length === 1
+          ? matching[0]
+          : undefined;
+    if (
+      !line ||
+      !selected ||
+      usedExpenses.has(selected.id) ||
+      !expenseMatchesImportedLine(selected, line, currencyMode)
+    )
+      throw new ItemCorrespondenceMismatch(
+        `Accepted Product review requires an exact current item Expense binding and must preserve its money; title matches: ${line && selected ? sameLineTitle(line.title, selected.name) : false}`,
+      );
+    // Identical printed lines keep multiplicity. A complete explicit roster
+    // identifies each acquisition; partial title matching cannot choose one.
+    if (
+      matching.length !== 1 &&
+      !(explicitRoster && requestedBinding?.expenseId === selected.shortcode)
+    )
+      throw new Error(
+        "The accepted item binding is ambiguous; review the complete item roster",
+      );
+    row.expenseId = selected.id;
+    usedExpenses.add(selected.id);
+  }
+  if (correspondence.rows.length !== candidate.lines.length)
+    throw new Error("The accepted item mapping is missing or ambiguous");
+  const [ledgerClaim] = await q
+    .select({ id: ledgerSourceClaim.id })
+    .from(ledgerSourceClaim)
+    .innerJoin(expense, eq(expense.id, ledgerSourceClaim.expenseId))
+    .where(eq(expense.purchaseId, target.id))
+    .limit(1);
+  if (ledgerClaim)
+    throw new Error(
+      "Accepted Product review cannot replace ledger source claims or ownership",
+    );
+  if (
+    foreign &&
+    (candidate.sourceEvent === "refunded" ||
+      candidate.sourceEvent === "cancelled" ||
+      candidate.lines.some(
+        (line) =>
+          line.lineKind === "principal" &&
+          line.amount !== null &&
+          line.amount < 0,
+      ))
+  )
+    throw new Error(
+      "Foreign reversals require reviewed accounting reconciliation",
+    );
+  if (
+    new Set(resolution.lines.map((row) => row.lineIndex)).size !==
+      resolution.lines.length ||
+    new Set(resolution.lines.map((row) => row.expenseId)).size !==
+      resolution.lines.length
+  )
+    throw new Error(
+      "Each accepted item must name a distinct source line and Expense",
+    );
+  return { foreign, correspondence };
+}
+
+async function acceptedState(
+  db: Database,
+  id: string,
+  actor: ActorContext,
+  resolution: AcceptedResolution,
+  preparation?: CommitAcceptedSourceOrderReconciliationInput["reviewedPreparation"],
+) {
+  const q = repositoryQueries(db);
+  const { fact, originalReview, canonicalSource } = await acceptedObservation(
+    db,
+    id,
+    actor,
+    resolution,
+    preparation,
+  );
+  const observationId = fact.id;
+  const bindings = await q
+    .select()
+    .from(evidenceBinding)
+    .where(
+      and(
+        eq(evidenceBinding.factKind, "orderObservation"),
+        eq(evidenceBinding.factId, observationId),
+      ),
+    );
+  const binding = effectiveBindings(
+    bindings.map((row) => ({
+      fact: { kind: row.factKind, id: row.factId },
+      basis: row.basis,
+      eventKey: row.eventKey,
+      scope: { kind: row.scopeKind, key: row.scopeKey },
+    })),
+  )[0];
+  let scope =
+    binding?.basis === "baseline" && binding.scope.kind === "purchaseEvent"
+      ? binding.scope.key
+      : (binding?.eventKey ?? policyOrderEventKey(fact));
+  const records = await q
+    .select()
+    .from(recordKey)
+    .where(
+      and(
+        eq(recordKey.scopeKind, "purchaseEvent"),
+        eq(recordKey.scopeKey, scope),
+        eq(recordKey.entity, "purchase"),
+        isNull(recordKey.mergedAt),
+        isNull(recordKey.rejectedAt),
+      ),
+    );
+  const purchaseId = records[0]?.entityId ?? fact.purchaseId;
+  if (!purchaseId)
+    throw new Error("The order is waiting for its purchase identity");
+  const [target] = await q
+    .select()
+    .from(purchase)
+    .where(
+      and(
+        sourceObservationIdentitySql(
+          "purchase",
+          sql`${parseEntityId("purchase", purchaseId)}::uuid`,
+          purchase.id,
+        ),
+        notDeleted(purchase),
+      ),
+    );
+  if (!target) throw new Error("The accepted Purchase is not live");
+  scope = await resolvePurchaseEventOwner(q, target.id, {
+    requireUnique: true,
+  });
+  const baseline =
+    binding?.basis === "baseline" &&
+    binding.scope.kind === "purchaseEvent" &&
+    binding.scope.key === scope;
+  const [latestSource] =
+    baseline && fact.ledgerPartyId
+      ? await q
+          .select({ id: sourceOrderObservation.id })
+          .from(sourceOrderObservation)
+          .where(
+            and(
+              eq(sourceOrderObservation.sourceKind, fact.sourceKind),
+              eq(
+                sourceOrderObservation.sourceExternalKey,
+                fact.sourceExternalKey,
+              ),
+              eq(sourceOrderObservation.orderKey, fact.orderKey),
+              eq(sourceOrderObservation.ledgerPartyId, fact.ledgerPartyId),
+            ),
+          )
+          .orderBy(
+            desc(sourceOrderObservation.createdAt),
+            desc(sourceOrderObservation.id),
+          )
+          .limit(1)
+      : [];
+  const expenses = await q
+    .select()
+    .from(expense)
+    .where(and(eq(expense.purchaseId, target.id), notDeleted(expense)));
+  const { foreign, correspondence } = await acceptedItemCorrespondence(
+    db,
+    fact,
+    target,
+    expenses,
+    resolution,
+  );
+  const appliedNewProducts = new Set<number>();
+  if (
+    !target.vendorId ||
+    !(await sourceObservationIdentityMatches(
+      q,
+      "vendor",
+      fact.vendorId,
+      target.vendorId,
+    ))
+  )
+    throw new Error(
+      "The accepted source and Purchase have different Vendor identities",
+    );
+  for (const lineBinding of resolution.lines) {
+    const line = fact.extraction.candidate?.lines[lineBinding.lineIndex];
+    const selected = expenses.find(
+      (row) => row.shortcode === lineBinding.expenseId,
+    );
+    if (
+      !line ||
+      !selected ||
+      !expenseMatchesImportedLine(
+        selected,
+        line,
+        foreign || line.amount === null ? "unknown" : "USD",
+      )
+    )
+      throw new Error(
+        "Review the exact accepted item amount, quantity and Expense before linking a Product",
+      );
+    if (
+      (lineBinding.productId || lineBinding.newProduct) &&
+      line.lineKind !== "principal"
+    )
+      throw new Error("Only principal item lines can carry a Product");
+    if (lineBinding.productId && lineBinding.newProduct)
+      throw new Error("Choose one Product identity");
+    if (selected.productId) {
+      let requestedId = lineBinding.productId
+        ? await resolveOrThrow(db, "product", lineBinding.productId)
+        : null;
+      if (lineBinding.newProduct) {
+        const receipts = await q
+          .select({ changes: auditLog.changes })
+          .from(auditLog)
+          .where(
+            and(
+              eq(auditLog.entityKind, "expense"),
+              eq(auditLog.entityId, selected.id),
+            ),
+          );
+        for (const receipt of receipts) {
+          const parsed = acceptedProductReceipt.safeParse(receipt.changes);
+          if (!parsed.success) continue;
+          const recorded = parsed.data.acceptedSourceProduct.to;
+          if (
+            recorded.sourceOrderId === id &&
+            recorded.lineIndex === lineBinding.lineIndex &&
+            (await sourceObservationIdentityMatches(
+              q,
+              "product",
+              recorded.productId,
+              selected.productId,
+            ))
+          ) {
+            requestedId = selected.productId;
+            appliedNewProducts.add(lineBinding.lineIndex);
+            break;
+          }
+        }
+      }
+      if (
+        !requestedId ||
+        !(await sourceObservationIdentityMatches(
+          q,
+          "product",
+          selected.productId,
+          requestedId,
+        ))
+      )
+        throw new Error(
+          "Accepted Product association must preserve the selected Product bound to this item",
+        );
+    }
+  }
+  return {
+    fact,
+    scope,
+    retainedBaseline: baseline && latestSource?.id === fact.id,
+    target,
+    expenses,
+    appliedNewProducts: [...appliedNewProducts],
+    correspondence: correspondence.rows,
+    originalReview,
+    canonicalSource,
+    vendorId: target.vendorId,
+  };
+}
+
+/** Preview and commit carry the same complete, exact item roster without replacing omitted member choices. */
+async function completeAcceptedResolution(
+  db: Database,
+  state: Awaited<ReturnType<typeof acceptedState>>,
+  input: AcceptedResolution,
+) {
+  const q = repositoryQueries(db);
+  const ids = [
+    ...new Set(
+      state.expenses.flatMap((row) => (row.productId ? [row.productId] : [])),
+    ),
+  ];
+  const products = ids.length
+    ? await q
+        .select({ id: product.id, shortcode: product.shortcode })
+        .from(product)
+        .where(
+          and(
+            notDeleted(product),
+            requested(
+              ids.map((id) => ({ entity: "product" as const, id })),
+            ).match({ entity: "product", id: sql`${product.id}` }),
+          ),
+        )
+    : [];
+  const codes = new Map(
+    products.map((row) => [
+      row.id,
+      parseShortcodeFor("product", row.shortcode),
+    ]),
+  );
+  const lines = [...input.lines];
+  for (const binding of state.correspondence) {
+    if (lines.some((line) => line.lineIndex === binding.lineIndex)) continue;
+    const selected = state.expenses.find((row) => row.id === binding.expenseId);
+    if (!selected)
+      throw new Error("Untouched accepted item binding is missing");
+    const originalProduct = state.fact.productBindings.find(
+      (line) => line.lineIndex === binding.lineIndex,
+    )?.productId;
+    if (
+      (selected.productId && !codes.has(selected.productId)) ||
+      (originalProduct &&
+        (!selected.productId ||
+          !(await sourceObservationIdentityMatches(
+            q,
+            "product",
+            originalProduct,
+            selected.productId,
+          ))))
+    )
+      throw new Error(
+        "Untouched accepted Product binding changed; review an explicit complete roster",
+      );
+    lines.push({
+      lineIndex: binding.lineIndex,
+      expenseId: parseShortcodeFor("expense", selected.shortcode),
+      productId: selected.productId
+        ? (codes.get(selected.productId) ?? null)
+        : null,
+    });
+  }
+  return { resolution: { ...input, lines }, codes };
+}
+
+/** Product creation must retain the original preparation and cannot claim an item owned by ledger evidence. */
+async function validateAcceptedPreparation(
+  db: Database,
+  state: Awaited<ReturnType<typeof acceptedState>>,
+  resolution: AcceptedResolution,
+  selection?: CommitAcceptedSourceOrderReconciliationInput["reviewedPreparation"],
+) {
+  const prepared = new Map<number, string>();
+  const requests = resolution.lines.filter(
+    (binding) =>
+      binding.newProduct &&
+      !state.appliedNewProducts.includes(binding.lineIndex),
+  );
+  if (!requests.length) return prepared;
+  if (!state.fact.ledgerPartyId)
+    throw new Error("Accepted preparation ownership is unknown");
+  const ownerId = state.fact.ledgerPartyId;
+  return withTransaction(db, async (tx) => {
+    const retainedSources = await tx
+      .select()
+      .from(importSourceOrder)
+      .where(eq(importSourceOrder.purchaseId, state.target.id));
+    const retainedBindings = await tx
+      .select({ binding: importSourceProduct })
+      .from(importSourceProduct)
+      .innerJoin(
+        importSourceOrder,
+        eq(importSourceOrder.id, importSourceProduct.sourceOrderId),
+      )
+      .where(eq(importSourceOrder.purchaseId, state.target.id));
+    const targetOrders = acceptedOrdersBoundTo((id) => eq(id, state.target.id));
+    const sources = await tx
+      .select()
+      .from(targetOrders)
+      .orderBy(desc(targetOrders.createdAt), desc(targetOrders.id));
+    const heads = new Map<string, (typeof sources)[number]>();
+    const retainedObservationIds = new Set(
+      retainedSources.map((source) => source.acceptedObservationId),
+    );
+    for (const source of sources) {
+      if (retainedObservationIds.has(source.id)) continue;
+      const key = JSON.stringify([
+        source.sourceKind,
+        source.sourceExternalKey,
+        source.orderKey,
+      ]);
+      if (!heads.has(key)) heads.set(key, source);
+    }
+    const siblings = [...heads.values()].filter(
+      (source) =>
+        source.sourceKind !== state.fact.sourceKind ||
+        source.sourceExternalKey !== state.fact.sourceExternalKey ||
+        source.orderKey !== state.fact.orderKey,
+    );
+    const { order, lines } = await readAcceptedPreparation(
+      tx,
+      state.fact,
+      {
+        kind: state.fact.sourceKind,
+        externalKey: state.fact.sourceExternalKey,
+      },
+      ownerId,
+      state.vendorId,
+      selection,
+    );
+    for (const binding of requests) {
+      const line = state.fact.extraction.candidate?.lines[binding.lineIndex];
+      const selected = state.expenses.find(
+        (row) => row.shortcode === binding.expenseId,
+      );
+      if (!line || !selected) throw new Error("The accepted item is missing");
+      const retainedConflicts = await acceptedSiblingConflicts(
+        tx,
+        {
+          observation: state.fact,
+          sourceOrders: retainedSources.filter(isLiveSourceOrder),
+          productBindings: retainedBindings.map(({ binding: row }) => row),
+        },
+        line,
+      );
+      const conflicts = sourceItemConflicts(
+        state.fact.extraction.candidate,
+        line,
+        siblings.map((source) => ({
+          candidate: source.extraction.candidate,
+          bindings: source.productBindings.filter(
+            (row) => row.productId !== null,
+          ),
+        })),
+      );
+      if (
+        conflicts.competingBindings ||
+        conflicts.contradicting ||
+        retainedConflicts.competingBindings ||
+        retainedConflicts.contradicting
+      )
+        throw new Error(
+          `New Product review has competing accepted source bindings: ${conflicts.competingBindings + retainedConflicts.competingBindings}; contradicting accepted sources: ${conflicts.contradicting + retainedConflicts.contradicting}`,
+        );
+      const exact = state.expenses.filter((row) =>
+        expenseMatchesImportedLine(
+          row,
+          line,
+          state.fact.extraction.candidate?.currency === "USD" &&
+            line.amount !== null
+            ? "USD"
+            : "unknown",
+        ),
+      );
+      const [claim] = await tx
+        .select({ id: ledgerSourceClaim.id })
+        .from(ledgerSourceClaim)
+        .where(eq(ledgerSourceClaim.expenseId, selected.id))
+        .limit(1);
+      if (exact.length !== 1 || exact[0]?.id !== selected.id || claim)
+        throw new Error(
+          "New Product review requires one exact item without competing ledger ownership",
+        );
+      prepared.set(
+        binding.lineIndex,
+        await freezePreparedNewProductLine(
+          tx,
+          line,
+          state.vendorId,
+          binding,
+          order,
+          lines,
+        ),
+      );
+    }
+    return prepared;
+  });
+}
+
+/** Preserve the reviewed item identity before a field write can reconcile a merged money scope. */
+async function retainAcceptedCorrespondence(
+  db: Database,
+  state: Awaited<ReturnType<typeof acceptedState>>,
+  actor: ActorContext,
+) {
+  const event = policyOrderEventKey(state.fact);
+  const scope = { kind: "purchaseEvent", key: state.scope };
+  const decisions: DecisionInput[] = [
+    purchaseIdentityDecision(event, state.target.id, scope),
+  ];
+  for (const binding of state.correspondence) {
+    if (!binding.expenseId)
+      throw new Error("The reviewed accepted item identity is missing");
+    const line = state.fact.productBindings.find(
+      (row) => row.lineIndex === binding.lineIndex,
+    );
+    decisions.push({
+      channel: "assignment",
+      kind: "set",
+      subject: `purchaseEvent:${event}`,
+      field: `line-record:${line?.stableLineId ?? binding.lineIndex}`,
+      value: binding.expenseId,
+      scopes: [scope],
+    });
+  }
+  await decide(db, actor, decisions);
+}
+
+/** A member review appends binding evidence; it never edits the original source observation. */
+async function recordAcceptedProductReview(
+  db: Database,
+  state: Awaited<ReturnType<typeof acceptedState>>,
+  actor: ActorContext,
+  resolution: AcceptedResolution,
+) {
+  if (!state.fact.ledgerPartyId)
+    throw new Error("The accepted source owner is unknown");
+  const q = repositoryQueries(db);
+  const [claim] = state.fact.sourceClaimId
+    ? await q
+        .select({ runId: importSourceClaim.firstRunId })
+        .from(importSourceClaim)
+        .where(
+          and(
+            eq(importSourceClaim.id, state.fact.sourceClaimId),
+            eq(importSourceClaim.ledgerPartyId, state.fact.ledgerPartyId),
+            eq(importSourceClaim.kind, state.fact.sourceKind),
+            eq(importSourceClaim.externalKey, state.fact.sourceExternalKey),
+          ),
+        )
+    : [];
+  const runId = state.fact.runId ?? claim?.runId;
+  if (!runId)
+    throw new Error("The accepted source has no retained Run provenance");
+  const current = await q
+    .select()
+    .from(expense)
+    .where(and(eq(expense.purchaseId, state.target.id), notDeleted(expense)));
+  // A new head cannot acquire payment proof while an independent baseline is held.
+  const [head] = state.retainedBaseline
+    ? [state.fact]
+    : await appendOrderEvidence(db, [
+        {
+          orderKey: state.fact.orderKey,
+          emailId: state.fact.emailId,
+          input: importWriterInput.parse({
+            ledgerPartyId: state.fact.ledgerPartyId,
+            vendorId: state.fact.vendorId,
+            vendorAccountId: state.target.vendorAccountId,
+            runId,
+            source: {
+              kind: state.fact.sourceKind,
+              externalKey: state.fact.sourceExternalKey,
+              checksum: state.fact.checksum,
+            },
+            extraction: state.fact.extraction,
+            primaryDocumentImageId: state.fact.primaryDocumentImageId,
+            screenshotImageId: state.fact.screenshotImageId,
+            productResolutions: state.correspondence.flatMap((binding) => {
+              const selected = current.find(
+                (row) => row.id === binding.expenseId,
+              );
+              if (!selected)
+                throw new Error("The accepted item correspondence changed");
+              return selected.productId
+                ? [
+                    {
+                      kind: "existing",
+                      lineIndex: binding.lineIndex,
+                      productId: selected.productId,
+                    },
+                  ]
+                : [];
+            }),
+          }),
+        },
+      ]);
+  if (!head) throw new Error("The reviewed accepted source is missing");
+  const key = orderEventKey(head);
+  const scope = { kind: "purchaseEvent", key: state.scope };
+  const decisions: DecisionInput[] = [
+    purchaseIdentityDecision(key, state.target.id, scope),
+  ];
+  for (const binding of state.correspondence) {
+    const line = head.productBindings.find(
+      (row) => row.lineIndex === binding.lineIndex,
+    );
+    const selected = current.find((row) => row.id === binding.expenseId);
+    if (!line || !selected)
+      throw new Error("The reviewed item correspondence is missing");
+    const stableLine = line.stableLineId ?? String(binding.lineIndex);
+    const requestedBinding = resolution.lines.find(
+      (row) => row.lineIndex === binding.lineIndex,
+    );
+    if (requestedBinding?.newProduct && !selected.productId)
+      throw new Error("The reviewed new Product was not bound");
+    decisions.push(
+      {
+        channel: "assignment",
+        kind: "set",
+        subject: `purchaseEvent:${key}`,
+        field: `line-record:${stableLine}`,
+        value: selected.id,
+        scopes: [scope],
+      },
+      {
+        channel: "assignment",
+        kind: "set",
+        subject: `purchaseEvent:${key}`,
+        field: `line:${stableLine}`,
+        value: selected.productId
+          ? { kind: "existing", productId: selected.productId }
+          : { kind: "expense_only" },
+        scopes: [scope],
+      },
+    );
+  }
+  await decide(db, actor, decisions);
+  await settleOrderEvidence(db, [head]);
+  await assertBoundPurchaseIdentity(
+    q,
+    head.id,
+    state.target.id,
+    "The accepted Product binding did not retain its Purchase identity",
+  );
+}
+
+/** Product-only review may change Product fields, but no accepted money or settlement. */
+async function acceptedMoneyFingerprint(db: Database, purchaseId: PurchaseId) {
+  const q = repositoryQueries(db);
+  const [
+    purchases,
+    expenses,
+    attributions,
+    allocations,
+    transactions,
+    transfers,
+  ] = await Promise.all([
+    q
+      .select()
+      .from(purchase)
+      .where(eq(purchase.id, purchaseId))
+      .orderBy(purchase.id),
+    q
+      .select()
+      .from(expense)
+      .where(eq(expense.purchaseId, purchaseId))
+      .orderBy(expense.id),
+    q
+      .select({ row: expenseAttribution })
+      .from(expenseAttribution)
+      .innerJoin(expense, eq(expense.id, expenseAttribution.expenseId))
+      .where(eq(expense.purchaseId, purchaseId))
+      .orderBy(expenseAttribution.id),
+    q
+      .select()
+      .from(financialTransactionAllocation)
+      .where(eq(financialTransactionAllocation.purchaseId, purchaseId))
+      .orderBy(financialTransactionAllocation.id),
+    q
+      .select({ row: financialTransaction })
+      .from(financialTransaction)
+      .innerJoin(
+        financialTransactionAllocation,
+        eq(
+          financialTransactionAllocation.transactionId,
+          financialTransaction.id,
+        ),
+      )
+      .where(eq(financialTransactionAllocation.purchaseId, purchaseId))
+      .orderBy(financialTransaction.id),
+    q
+      .select({ row: ledgerTransfer })
+      .from(ledgerTransfer)
+      .innerJoin(
+        financialTransaction,
+        eq(financialTransaction.ledgerTransferId, ledgerTransfer.id),
+      )
+      .innerJoin(
+        financialTransactionAllocation,
+        eq(
+          financialTransactionAllocation.transactionId,
+          financialTransaction.id,
+        ),
+      )
+      .where(eq(financialTransactionAllocation.purchaseId, purchaseId))
+      .orderBy(ledgerTransfer.id),
+  ]);
+  return sha256CanonicalJson(
+    jsonSnapshot.parse({
+      purchases: purchases.map((row) => ({
+        ...row,
+        updatedAt: null,
+        statedTotal: row.statedTotal?.toString() ?? null,
+      })),
+      expenses: expenses.map((row) => ({
+        ...row,
+        updatedAt: null,
+        productId: null,
+        productQuantity: null,
+        cost: row.cost?.toString() ?? null,
+      })),
+      attributions,
+      allocations: allocations.map((row) => ({
+        ...row,
+        amountMinor: row.amountMinor.toString(),
+      })),
+      transactions: transactions.map(({ row }) => ({
+        ...row,
+        amount: row.amount.toString(),
+      })),
+      transfers: transfers.map(({ row }) => ({
+        ...row,
+        amount: row.amount.toString(),
+      })),
+    }),
+  );
+}
+
+/** Persisted minor units are hashed as exact decimal strings, never JSON BigInts. */
+function acceptedFingerprint(state: Awaited<ReturnType<typeof acceptedState>>) {
+  return sha256CanonicalJson(
+    jsonSnapshot.parse({
+      ...state,
+      target: {
+        ...state.target,
+        statedTotal: state.target.statedTotal?.toString() ?? null,
+      },
+      expenses: state.expenses.map((row) => ({
+        ...row,
+        cost: row.cost?.toString() ?? null,
+      })),
+    }),
+  );
+}
+
+/** A Product review exposes the existing settlement and rounded attribution it preserves. */
+async function acceptedSettlementPreview(
+  db: Database,
+  state: Awaited<ReturnType<typeof acceptedState>>,
+) {
+  const q = repositoryQueries(db);
+  const original = await loadExpenseAllocations(db, {
+    expenseIds: state.expenses.map((row) => row.id),
+    includeFuture: true,
+  });
+  const partyIds = [
+    ...new Set(
+      original.flatMap((row) => (row.ledgerPartyId ? [row.ledgerPartyId] : [])),
+    ),
+  ];
+  const parties = partyIds.length
+    ? await q
+        .select({ id: ledgerParty.id, shortcode: ledgerParty.shortcode })
+        .from(ledgerParty)
+        .where(
+          and(
+            notDeleted(ledgerParty),
+            requested(
+              partyIds.map((id) => ({ entity: "ledgerParty" as const, id })),
+            ).match({ entity: "ledgerParty", id: sql`${ledgerParty.id}` }),
+          ),
+        )
+    : [];
+  const allocations = await q
+    .select({
+      amount: financialTransactionAllocation.amountMinor,
+      transactionId: financialTransaction.shortcode,
+      postedDate: financialTransaction.postedDate,
+    })
+    .from(financialTransactionAllocation)
+    .innerJoin(
+      financialTransaction,
+      eq(financialTransaction.id, financialTransactionAllocation.transactionId),
+    )
+    .where(
+      and(
+        eq(financialTransactionAllocation.purchaseId, state.target.id),
+        notDeleted(financialTransactionAllocation),
+        notDeleted(financialTransaction),
+      ),
+    );
+  return {
+    allocationTotal: minorToMoney(
+      allocations.reduce((sum, row) => sum + row.amount, 0n),
+    ),
+    allocations: allocations.map((row) => ({
+      transactionId: parseShortcodeFor(
+        "financialTransaction",
+        row.transactionId,
+      ),
+      amount: minorToMoney(row.amount),
+      postedDate: row.postedDate,
+    })),
+    originalAttributions: original.map((row) => {
+      const party = row.ledgerPartyId
+        ? parties.find((item) => item.id === row.ledgerPartyId)
+        : null;
+      if (row.ledgerPartyId && !party)
+        throw new Error("Accepted attribution party is missing");
+      return {
+        expenseId: row.expenseShortcode,
+        role: row.role,
+        partyId: party
+          ? parseShortcodeFor("ledgerParty", party.shortcode)
+          : null,
+        amount: minorToMoney(row.cents),
+      };
+    }),
+  };
+}
+
+/** Product review reads the accepted extraction and current records, never a second prepared ledger. */
+async function prepareAcceptedSourceOrderReconciliation(
+  db: Database,
+  input: Extract<
+    PrepareSourceOrderReconciliationInput,
+    { sourceOrderId: string }
+  >,
+  actor: ActorContext,
+) {
+  return householdWrite(db, async (database) => {
+    const state = await acceptedState(
+      database,
+      input.sourceOrderId,
+      actor,
+      input.resolution,
+    );
+    const completed = await completeAcceptedResolution(
+      database,
+      state,
+      input.resolution,
+    );
+    const preparations = await validateAcceptedPreparation(
+      database,
+      state,
+      completed.resolution,
+    );
+    const carried = state.expenses.some((row) => row.cost === null)
+      ? await repositoryQueries(database)
+          .select({ id: expense.id })
+          .from(expense)
+          .where(
+            and(
+              eq(expense.purchaseId, state.target.id),
+              notDeleted(expense),
+              unpricedForeignExpenseSql({
+                id: outer(expense.id),
+                purchaseId: outer(expense.purchaseId),
+                lineKind: outer(expense.lineKind),
+                cost: outer(expense.cost),
+              }),
+            ),
+          )
+      : [];
+    const carriedIds = new Set(carried.map((row) => row.id));
+    const total = state.expenses.some(
+      (row) => row.cost === null && !carriedIds.has(row.id),
+    )
+      ? null
+      : state.expenses.reduce((sum, row) => sum + (row.cost ?? 0n), 0n);
+    return prepareSourceOrderReconciliationOut.options[1].parse({
+      sourceOrderId: input.sourceOrderId,
+      reviewedFingerprint: await acceptedFingerprint(state),
+      resolution: {
+        ...completed.resolution,
+        lines: completed.resolution.lines.map((binding) => ({
+          ...binding,
+          ...(binding.newProduct && preparations.has(binding.lineIndex)
+            ? {
+                newProduct: {
+                  ...binding.newProduct,
+                  preparedFingerprint: preparations.get(binding.lineIndex),
+                },
+              }
+            : {}),
+        })),
+      },
+      source: {
+        kind: state.canonicalSource.kind,
+        externalKey: state.canonicalSource.externalKey,
+        checksum: state.fact.checksum,
+      },
+      orderKey: state.fact.orderKey,
+      accepted: {
+        checksum: state.fact.checksum,
+        extraction: state.fact.extraction,
+      },
+      proposed: {
+        checksum: state.fact.checksum,
+        extraction: state.fact.extraction,
+      },
+      spend: {
+        before: total === null ? null : minorToMoney(total),
+        after: total === null ? null : minorToMoney(total),
+        delta: 0,
+      },
+      expenses: state.expenses.map((row) => ({
+        id: row.shortcode,
+        title: row.name,
+        amount: row.cost === null ? null : minorToMoney(row.cost),
+        productId: row.productId
+          ? (completed.codes.get(row.productId) ?? null)
+          : null,
+      })),
+      payments: state.fact.extraction.candidate?.payments ?? [],
+      proposedPayments: [],
+      ...(await acceptedSettlementPreview(database, state)),
+      attributions: [],
+    });
+  });
+}
+
+function resolvedProductQuantity(
+  selected: typeof expense.$inferSelect,
+  fact: typeof sourceOrderObservation.$inferSelect,
+  lineIndex: number,
+) {
+  return (
+    selected.productQuantity ??
+    fact.extraction.candidate?.lines[lineIndex]?.quantity ??
+    (importLineWritePolicy(fact.extraction).unpriced ? null : 1)
+  );
+}
+
+export async function commitAcceptedSourceOrderReconciliation(
+  db: Database,
+  raw: CommitAcceptedSourceOrderReconciliationInput,
+  actor: ActorContext,
+) {
+  const input = commitAcceptedSourceOrderReconciliationInput.parse(raw);
+  return householdWrite(db, async (database) => {
+    const authority = input.reviewedPreparation
+      ? await withTransaction(database, async (tx) => {
+          const { lockHistoricalSettlement } =
+            await import("./reconciliation-publication");
+          return lockHistoricalSettlement(tx, input.sourceOrderId, actor);
+        })
+      : null;
+    const state = await acceptedState(
+      database,
+      input.sourceOrderId,
+      actor,
+      input.resolution,
+      input.reviewedPreparation,
+    );
+    const { resolution } = await completeAcceptedResolution(
+      database,
+      state,
+      input.resolution,
+    );
+    await validateAcceptedPreparation(
+      database,
+      state,
+      resolution,
+      input.reviewedPreparation,
+    );
+    const moneyBefore = await acceptedMoneyFingerprint(
+      database,
+      state.target.id,
+    );
+    const newProductEntries = resolution.lines.flatMap((binding) => {
+      if (
+        !binding.newProduct ||
+        state.appliedNewProducts.includes(binding.lineIndex)
+      )
+        return [];
+      const line = state.fact.extraction.candidate?.lines[binding.lineIndex];
+      if (!line) throw new Error("The reviewed Product item is missing");
+      return [
+        {
+          lineIndex: binding.lineIndex,
+          line,
+          productId: null,
+          newProduct: binding.newProduct,
+        },
+      ];
+    });
+    const newProducts = newProductEntries.length
+      ? await withTransaction(database, (tx) =>
+          resolveReviewedLineProducts(
+            tx,
+            state.vendorId,
+            newProductEntries,
+            actor,
+            { requireCreated: true },
+          ),
+        )
+      : new Map<number, ProductId | null>();
+    let changed =
+      !!state.originalReview && !state.originalReview.previousObservationId;
+    let retained = false;
+    const retain = async () => {
+      if (retained) return;
+      await retainAcceptedCorrespondence(database, state, actor);
+      retained = true;
+    };
+    for (const binding of input.resolution.lines) {
+      const selected = state.expenses.find(
+        (row) => row.shortcode === binding.expenseId,
+      )!;
+      if (binding.newProduct) {
+        if (state.appliedNewProducts.includes(binding.lineIndex)) continue;
+        const productId = newProducts.get(binding.lineIndex);
+        if (!productId) throw new Error("The reviewed new Product is missing");
+        await retain();
+        await updatePurchaseEventWhere(
+          database,
+          "expense",
+          {
+            productId,
+            productQuantity: resolvedProductQuantity(
+              selected,
+              state.fact,
+              binding.lineIndex,
+            ),
+          },
+          eq(expense.id, selected.id),
+          actor,
+        );
+        await withTransaction(database, (tx) =>
+          logAuditEntry(tx, actor, {
+            entityKind: "expense",
+            entityId: selected.id,
+            action: "update",
+            changes: {
+              acceptedSourceProduct: {
+                from: null,
+                to: {
+                  sourceOrderId: input.sourceOrderId,
+                  lineIndex: binding.lineIndex,
+                  productId,
+                },
+              },
+            },
+          }),
+        );
+        changed = true;
+      } else {
+        const productId = binding.productId
+          ? await resolveOrThrow(database, "product", binding.productId)
+          : null;
+        if (productId === selected.productId) continue;
+        await retain();
+        await updatePurchaseEventWhere(
+          database,
+          "expense",
+          {
+            productId,
+            productQuantity: productId
+              ? resolvedProductQuantity(selected, state.fact, binding.lineIndex)
+              : null,
+          },
+          eq(expense.id, selected.id),
+          actor,
+        );
+        changed = true;
+      }
+    }
+    if (changed) {
+      await retain();
+      await reconcileNow(
+        database,
+        [{ kind: "purchaseEvent", key: state.scope }],
+        { revive: actor },
+      );
+      await recordAcceptedProductReview(database, state, actor, resolution);
+    }
+    if (state.originalReview && !state.originalReview.previousObservationId) {
+      const review = state.originalReview;
+      await repositoryQueries(database)
+        .update(importSourceOrder)
+        .set({
+          acceptedObservationId: review.observationId,
+          checksum: state.fact.checksum,
+        })
+        .where(eq(importSourceOrder.id, review.associationId));
+      await withTransaction(database, (tx) =>
+        logAuditEntry(tx, actor, {
+          entityKind: "purchase",
+          entityId: state.target.id,
+          action: "update",
+          changes: {
+            reviewedOriginalPreparation: {
+              from: {
+                acceptedObservationId: review.previousObservationId,
+                checksum: review.previousChecksum,
+              },
+              to: {
+                sourceOrderId: input.sourceOrderId,
+                ...review.preparation,
+                acceptedObservationId: review.observationId,
+              },
+            },
+          },
+        }),
+      );
+    }
+    if (
+      (await acceptedMoneyFingerprint(database, state.target.id)) !==
+      moneyBefore
+    )
+      throw new Error(
+        "Accepted Product association must preserve money, item ownership and settlement",
+      );
+    if (authority)
+      await withTransaction(database, async (tx) => {
+        const { refreshPurchaseReviews } =
+          await import("./reconciliation-publication");
+        await refreshPurchaseReviews(
+          tx,
+          authority.id,
+          authority.purchaseId,
+          actor,
+        );
+      });
+    return commitAcceptedSourceOrderReconciliationOut.parse({
+      purchaseId: parseShortcodeFor("purchase", state.target.shortcode),
+      alreadyApplied: !changed,
+    });
+  }).catch(async (error: unknown) => {
+    if (
+      error instanceof ItemCorrespondenceMismatch &&
+      input.reviewedPreparation
+    ) {
+      const { publishHistoricalDiscrepancy } =
+        await import("./reconciliation-publication");
+      const finding = await publishHistoricalDiscrepancy(
+        db,
+        input.sourceOrderId,
+        input.reviewedPreparation,
+        actor,
+      ).catch((cause: unknown) => {
+        throw new ItemCorrespondenceMismatch(error.message, { cause });
+      });
+      if (finding) return finding;
+    }
+    throw error;
+  });
 }

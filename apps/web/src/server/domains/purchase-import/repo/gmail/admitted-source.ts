@@ -316,30 +316,6 @@ export async function publishGmailEvidence<T>(
           outcome: reason,
           run: requester,
         });
-      if (input.runId && input.expected) {
-        if (requester?.purpose === "mail_reclassify")
-          await (
-            await import("~/server/domains/purchase-import/repo/gmail/reclassification-receipt")
-          ).saveReclassificationReceipt(
-            databaseForTransaction(tx),
-            input.runId,
-            input.expected,
-            {
-              result: {
-                id: (
-                  await import("@cubby/schemas/identifiers")
-                ).parseShortcodeFor("email", input.expected.shortcode),
-                outcome: reason,
-                classification: null,
-                stage: null,
-                conflict: false,
-                error: null,
-              },
-              observationId,
-              sourceChecksum: input.expected.checksum,
-            },
-          );
-      }
       return null;
     };
     if (!party) return decline("removed", null);
@@ -401,24 +377,6 @@ export async function publishGmailEvidence<T>(
         run: requester,
         observation,
       });
-    if (input.runId && input.expected) {
-      if (requester?.purpose === "mail_reclassify") {
-        const { reclassificationReceipt, saveReclassificationReceipt } =
-          await import("~/server/domains/purchase-import/repo/gmail/reclassification-receipt");
-        await saveReclassificationReceipt(
-          txDb,
-          input.runId,
-          input.expected,
-          await reclassificationReceipt(
-            txDb,
-            input.expected,
-            observationId,
-            result,
-            input.removed,
-          ),
-        );
-      }
-    }
     return result;
   };
   if (scope !== undefined) {

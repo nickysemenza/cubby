@@ -39,9 +39,7 @@ import {
 } from "@cubby/schemas/mailbox-research";
 import { merchantIdentityProposal } from "@cubby/schemas/merchant-identity";
 import {
-  type ImportAuditModelOutput,
   type ImportExtractionModelOutput,
-  importAuditModelOutput,
   importExtractionModelOutput,
 } from "@cubby/schemas/purchase-import";
 import {
@@ -93,7 +91,6 @@ import {
 import { merchantIdentityRequest } from "./prompts/merchant-identity";
 import {
   purchaseExtractionPrompt,
-  purchaseAuditPrompt,
   purchaseReceiptRequest,
   purchaseRepairPrompt,
 } from "./prompts/purchase-import";
@@ -546,23 +543,6 @@ const PURCHASE_IMPORT_RECEIPT_FEATURE = defineFeature({
 }) satisfies AiStructuredFeature<ImportExtractionModelOutput>;
 
 /**
- * Quality ceiling at high effort: `eval:features` found Luna at high effort
- * matched Sol high 12/16 with zero unsafe answers on both, at about 1/19 of
- * the cost, so answers start on the fast tier. A proposed fix that fails the
- * domain schema escalates instead of failing the Run's required audit.
- */
-export const PURCHASE_IMPORT_AUDIT_FEATURE = defineFeature({
-  request: purchaseAuditPrompt,
-  feature: "purchase-import-audit",
-  tier: "quality",
-  maxTokens: 8_000,
-  effort: "high",
-  cache: true,
-  promptVersion: "2026-09-19.1",
-  schema: importAuditModelOutput,
-}) satisfies AiStructuredFeature<ImportAuditModelOutput>;
-
-/**
  * Quality tier since 2026-10-06, when Sol was judged the better model.
  * History: moved from Sol after `eval:features` (2026-10-04): Luna at high effort
  * matched Sol high 14/14 with zero unsafe repairs (no line invented, moved,
@@ -735,7 +715,6 @@ export const AI_FEATURES = [
   LOCATION_DESCRIPTION_FEATURE,
   IMAGE_DESCRIPTION_FEATURE,
   RECIPE_FLOW_PRIMARY_FEATURE,
-  PURCHASE_IMPORT_AUDIT_FEATURE,
   PURCHASE_IMPORT_REPAIR_FEATURE,
   SEMANTIC_QUERY_FEATURE,
   ENTITY_EMBEDDING_FEATURE,

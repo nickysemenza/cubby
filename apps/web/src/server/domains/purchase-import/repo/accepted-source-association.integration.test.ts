@@ -64,7 +64,7 @@ import {
   retainedMailFixture,
 } from "../operations/order-import.fixtures";
 import { prepareSourceOrderReconciliation } from "./reconciliation";
-import { commitAcceptedSourceOrderReconciliation } from "./reconciliation-accepted";
+import { commitAcceptedSourceOrderReconciliation } from "./reconciliation";
 import {
   promoteHistoricalAcceptedObservation,
   recordSourceOrderObservation,

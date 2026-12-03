@@ -448,27 +448,6 @@ export const runFindingEntity = z.enum([
   "run",
   "email",
 ]);
-const runFindingKind = z.enum([
-  "wrong_product",
-  "duplicate_product",
-  "sum_mismatch",
-  "duplicate_lines",
-  "foreign_currency",
-  "reversal_kind",
-  "missing_line",
-  "kit_double_booked",
-  "variant_doubt",
-  "arrived",
-  "refund_unbooked",
-  "return_window",
-  "auth_required",
-  "expected_order_not_found",
-  "receipt_required",
-  "unclassified_vendor",
-  /** A settled Mail import's admitted Email that Pi resolved unresolved. */
-  "unresolved_targets",
-  "other",
-]);
 
 export const replacementLineIdentity = z.object({
   productId: entityIdSchema("product").nullable(),
@@ -1113,57 +1092,6 @@ export const importOperationStatusOut = z.object({
   startedAt: z.iso.datetime(),
   completedAt: z.iso.datetime().nullable(),
 });
-
-const importAuditFinding = z.object({
-  kind: runFindingKind,
-  targetPurchaseId: entityIdSchema("purchase"),
-  summary: z.string().trim().min(1).max(1_000),
-  probability: z.number().finite().min(0).max(1),
-  proposedFix: proposedImportFix.nullable(),
-});
-
-// Model-output schemas carry no array bounds: Anthropic structured outputs
-// reject `maxItems`/`minItems` outright. The writer re-parses lines against
-// the bounded `extractedOrderCandidate` before anything is stored.
-const importAuditOutput = z.object({
-  findings: z.array(importAuditFinding),
-});
-export type ImportAuditOutput = z.infer<typeof importAuditOutput>;
-
-// Both OpenAI and Anthropic accept this required-field wire shape. The
-// application validates the decoded fix against the domain union afterward;
-// that union emits `oneOf`, which OpenAI's structured output rejects.
-export const importAuditModelOutput = z.object({
-  findings: z.array(
-    z.object({
-      kind: runFindingKind,
-      targetPurchaseId: z.string(),
-      summary: z.string(),
-      probability: z.number(),
-      proposedFixJson: z.string().nullable(),
-    }),
-  ),
-});
-export type ImportAuditModelOutput = z.infer<typeof importAuditModelOutput>;
-
-export function normalizeImportAuditModelOutput(
-  output: ImportAuditModelOutput,
-): ImportAuditOutput {
-  return importAuditOutput.parse({
-    findings: output.findings.map(({ proposedFixJson, ...finding }) => {
-      const proposedFix =
-        proposedFixJson === null
-          ? null
-          : proposedImportFix.parse(JSON.parse(proposedFixJson));
-      if (
-        proposedFix &&
-        !["relink_product", "replace_aggregate_line"].includes(proposedFix.kind)
-      )
-        throw new Error(`Audit cannot propose ${proposedFix.kind}`);
-      return { ...finding, proposedFix };
-    }),
-  });
-}
 
 export const reviewImportEvidenceInput = z.object({
   reviewedReplacement:
