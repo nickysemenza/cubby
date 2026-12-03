@@ -42,8 +42,6 @@ export const historyCursor = z.object({
   selection: z.uuid(),
   drained: z.string().nullable(),
   active: z.uuid().nullable(),
-  day: z.string().nullable().default(null),
-  used: z.int(),
   consecutiveFailures: z.int().nonnegative().optional(),
   stoppedError: z.string().optional(),
   failureWorkPublished: z.boolean().optional(),
@@ -411,8 +409,6 @@ export async function acceptStatementHistory(
       selection: crypto.randomUUID(),
       drained: null,
       active: null,
-      day: null,
-      used: 0,
       totals: { accepted: 0, alreadyBooked: 0, skipped: {} },
       through: clock!.through,
       member: actor.userId,
@@ -480,11 +476,20 @@ export async function remainingHistoryWork(db: Database, cursor: Scan) {
   return result.rows[0];
 }
 
-export async function historyDayUsage(db: Database, day: string) {
-  const result = await repositoryQueries(db).execute<{ n: number }>(sql`
-    SELECT coalesce(sum((cursor->>'used')::int),0)::int AS n FROM "Pass"
-    WHERE name=${CLASSIFY_HISTORY} AND cursor->>'day'=${day}`);
-  return result.rows[0]!.n;
+/** Quote the remaining forward rows and the current occurrence, even when
+ * late evidence reopened it behind the forward cursor. */
+export async function remainingHistoryOccurrences(
+  db: Database,
+  cursor: Scan,
+  active: string,
+) {
+  const {
+    rows: [row],
+  } = await repositoryQueries(db).execute<{ n: number }>(sql`
+    SELECT count(DISTINCT d.subject)::int AS n FROM "Decision" d
+    WHERE d.channel=${"assignment"} AND d.slot=${"accept"} AND d.value->>'selection'=${cursor.selection}
+      ${cursor.drained ? sql`AND (d.subject > ${"bank:" + cursor.drained} OR d.subject = ${"bank:" + active})` : sql``}`);
+  return row!.n;
 }
 
 /** A retained source reservation survives deletion, merge and replay. Only

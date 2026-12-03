@@ -26,7 +26,6 @@ export const TASK_BOARD_UNTITLED_PROJECT_LABEL = "Untitled project";
 export const HOUSEHOLD_TIMEZONE = "America/Los_Angeles";
 export const QUIET_HOURS_START = 23;
 export const QUIET_HOURS_END = 7;
-export const HISTORY_ROWS_PER_DAY = 400;
 
 /** Statuses in which a Run is still moving: clients poll and show the live variants only then. */
 /**

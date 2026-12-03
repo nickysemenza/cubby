@@ -1,19 +1,28 @@
 import { buildActorContext } from "@cubby/schemas/context";
 import { STATEMENT_HISTORY_FAILURE_SCOPE } from "@cubby/schemas/kernel/background-work";
 import { getErrorMessage } from "@cubby/shared";
-import {
-  HISTORY_ROWS_PER_DAY,
-  QUIET_HOURS_END,
-} from "@cubby/shared/client-constants";
+import type { GatewayFetchRequest } from "@cubby/shared/ai/gateway-request";
+import { providerFor, supportedChatModelSchema } from "@cubby/shared/ai/models";
+import { QUIET_HOURS_END } from "@cubby/shared/client-constants";
 
 import {
   householdLocalDate,
   householdDateTime,
   shiftPlainDate,
 } from "~/lib/household-date";
-import { admitModel } from "~/server/ai/model-asks";
+import { readAiBudget } from "~/server/ai/budget";
+import { aiBudgetWindow } from "~/server/ai/budget-window";
+import { admitModel, withPaidModelAuthorization } from "~/server/ai/model-asks";
 import { historyFeatures } from "~/server/ai/policy/features";
+import { pricedCohort } from "~/server/ai/policy/priced-cohort";
+import { quoteAiChatRequestUsd } from "~/server/ai/pricing";
 import type { Database } from "~/server/db";
+import {
+  finishStatementHistoryOffer,
+  readStatementHistoryPaidAllowance,
+  reserveStatementHistoryPaidSend,
+  type StatementHistoryOfferHost,
+} from "~/server/domains/run/repo/paid-send";
 import {
   CLASSIFY_HISTORY,
   historyCursor,
@@ -21,7 +30,7 @@ import {
   nextHistoryOccurrence,
   publishHistoryFailures,
   historyBooking,
-  historyDayUsage,
+  remainingHistoryOccurrences,
   remainingHistoryWork,
 } from "~/server/domains/transaction-import/repo/statement-history";
 import {
@@ -37,8 +46,64 @@ import {
   type Claim,
   type ScopeRef,
 } from "~/server/kernel/api";
+import { checkPassPageTime } from "~/server/kernel/pass";
 import { workAdmissionQuietHoursEnd } from "~/server/kernel/quiet-hours";
+import { WorkDeferredError } from "~/server/kernel/work-errors";
 import { publishWorkGap } from "~/server/kernel/work-publication";
+
+function validHistoryAllowance(
+  allowance: Awaited<ReturnType<typeof readStatementHistoryPaidAllowance>>,
+) {
+  return allowance &&
+    aiBudgetWindow(new Date(allowance.approvedAt)).start.getTime() ===
+      aiBudgetWindow().start.getTime()
+    ? allowance.usd
+    : 0;
+}
+
+function historyFundingWait(message: string) {
+  return new WorkDeferredError(
+    message,
+    aiBudgetWindow().end,
+    "ai_funding_window",
+  );
+}
+
+async function reserveHistoryRequest(
+  host: StatementHistoryOfferHost,
+  request: GatewayFetchRequest,
+  signal: AbortSignal,
+  askId: string,
+) {
+  const model = supportedChatModelSchema.safeParse(
+    (await request.query()).model,
+  );
+  const quote = model.success
+    ? await quoteAiChatRequestUsd({
+        model: model.data,
+        provider: providerFor(model.data),
+      })
+    : null;
+  const price = pricedCohort(quote?.maxCostUsd ?? null);
+  if (price.kind === "unknown")
+    throw historyFundingWait(
+      "Waiting for a verified statement classification price.",
+    );
+  signal.throwIfAborted();
+  const refusal = await reserveStatementHistoryPaidSend(
+    host,
+    askId,
+    price.micros,
+    async (tx, maxCostUsd, allowance) => {
+      const { paid } = await readAiBudget(tx, new Date(), true);
+      return (
+        paid.spentUsd + maxCostUsd <=
+        paid.limitUsd + validHistoryAllowance(allowance)
+      );
+    },
+  );
+  if (refusal) throw historyFundingWait(refusal);
+}
 
 /** A committed answer can expose a new input, such as support for the
  * merchant identity just returned. Every call shares the row's slot. */
@@ -46,10 +111,11 @@ async function settleScope(
   db: Database,
   scope: ScopeRef,
   claim: Claim,
-  selection: string,
+  cursor: ReturnType<typeof historyCursor.parse>,
   occurrenceId: string,
 ) {
   for (;;) {
+    checkPassPageTime(claim);
     const [result] = await inspectScopes(db, scope.kind, [scope.key]);
     const call = result!.hosted.find(({ kind }) =>
       historyFeatures.some((feature) => feature.feature === kind.feature),
@@ -74,12 +140,31 @@ async function settleScope(
       });
     }
     if (!(await claim.renew())) return false;
-    await admitModel(db, "fast", undefined, true);
-    await withAsk(db, call.kind, call.input, {
-      waitForUnknown: true,
-      pass: { name: CLASSIFY_HISTORY, key: selection },
-      record: { entity: "sourceOccurrence", id: occurrenceId },
-    });
+    const host = {
+      claim,
+      selection: cursor.selection,
+      remainingSends: async (tx: Database) =>
+        (await remainingHistoryOccurrences(tx, cursor, occurrenceId)) *
+        historyFeatures.length,
+    };
+    await withPaidModelAuthorization(
+      {
+        hasAllowance: async (db) =>
+          validHistoryAllowance(
+            await readStatementHistoryPaidAllowance(db, host.selection),
+          ) > 0,
+        reserve: (request, signal, askId) =>
+          reserveHistoryRequest(host, request, signal, askId),
+      },
+      async () => {
+        await admitModel(db, "fast", undefined, true);
+        await withAsk(db, call.kind, call.input, {
+          waitForUnknown: true,
+          pass: { name: CLASSIFY_HISTORY, key: cursor.selection },
+          record: { entity: "sourceOccurrence", id: occurrenceId },
+        });
+      },
+    );
   }
 }
 
@@ -124,7 +209,13 @@ export const historyPasses = [
         let id = cursor.active ?? (await nextHistoryOccurrence(db, cursor));
         if (!id) {
           const remaining = await remainingHistoryWork(db, cursor);
-          if (!remaining) return { done: true, cursor };
+          if (!remaining)
+            return {
+              done: true,
+              cursor,
+              publish: (tx) =>
+                finishStatementHistoryOffer(tx, cursor.selection),
+            };
           if (!remaining.booked)
             return {
               done: false,
@@ -135,10 +226,6 @@ export const historyPasses = [
         }
         cursor.evidenceWait = false;
         if (!cursor.active) {
-          if ((await historyDayUsage(db, day)) >= HISTORY_ROWS_PER_DAY)
-            return { done: false, cursor, availableAt: tomorrow };
-          cursor.used = cursor.day === day ? cursor.used + 1 : 1;
-          cursor.day = day;
           cursor.active = id;
           await claim.fenced((tx) => claim.checkpoint!(tx, cursor));
         }
@@ -151,7 +238,7 @@ export const historyPasses = [
               db,
               { kind: "bankEvent", key: id },
               claim,
-              cursor.selection,
+              cursor,
               id,
             ));
           if (settled && !booking) booking = await historyBooking(db, id);
@@ -161,7 +248,7 @@ export const historyPasses = [
               db,
               { kind: "purchaseEvent", key: charge },
               claim,
-              cursor.selection,
+              cursor,
               id,
             );
           if (settled) cursor.consecutiveFailures = 0;
@@ -228,7 +315,10 @@ export const historyPasses = [
                 }
               : null,
           );
-          if (next.stoppedError) await publishHistoryFailures(tx, next);
+          if (next.stoppedError) {
+            await publishHistoryFailures(tx, next);
+            await finishStatementHistoryOffer(tx, next.selection);
+          }
           await claim.checkpoint!(tx, next);
         });
         return { done: !!cursor.stoppedError, cursor: next };

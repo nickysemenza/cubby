@@ -5,7 +5,6 @@ import {
   statementMerchantSupportInput,
 } from "@cubby/schemas/statement-answers";
 import { statementDecisionInput } from "@cubby/schemas/statement-decision";
-import { HISTORY_ROWS_PER_DAY } from "@cubby/shared/client-constants";
 import { eq, inArray, sql } from "drizzle-orm";
 import { createEntity } from "tooling/factories/create";
 import { createRepoIdentity } from "tooling/factories/repo";
@@ -14,15 +13,16 @@ import { expectStatementBudget } from "tooling/statement-budget";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it, vi } from "vitest";
 
-import { householdLocalDate } from "~/lib/household-date";
 import { shiftPlainDate } from "~/lib/household-date";
 import { setAiBudget } from "~/server/ai/budget";
 import { modelInput } from "~/server/ai/model-asks";
+import { authorizePaidModelAsk } from "~/server/ai/model-asks";
 import {
   MERCHANT_IDENTITY_SUPPORT_FEATURE,
   STATEMENT_TRANSACTION_KIND_FEATURE,
   STATEMENT_COUNTERPARTY_FEATURE,
 } from "~/server/ai/policy/features";
+import * as pricing from "~/server/ai/pricing";
 import { recordFeatureUsage } from "~/server/ai/run-feature";
 import {
   withDatabaseOperationMetrics,
@@ -57,6 +57,8 @@ import {
   sourceTransactionRecord,
   sourceOccurrence,
   vendor as vendorTable,
+  run,
+  runOperation,
 } from "~/server/db/schema";
 import { updateExpense } from "~/server/domains/expense/repo/crud";
 import {
@@ -80,6 +82,7 @@ import {
 } from "~/server/domains/financial-transaction/service/purchase-asks";
 import { deletePurchases } from "~/server/domains/purchase/repo/purchase";
 import { purchaseWorkFacts } from "~/server/domains/purchase/repo/work-facts";
+import { controlRun } from "~/server/domains/run/repo/run-control";
 import { decideStatement } from "~/server/domains/transaction-import/repo/statement-decisions";
 import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";
 import {
@@ -100,6 +103,7 @@ import { readAskRetryWork } from "~/server/kernel/ask-gap";
 import { askEnvelope, inputHashOf } from "~/server/kernel/envelope";
 import { productionKernel } from "~/server/kernel/kernel";
 import { runOnePass } from "~/server/kernel/pass";
+import { refusedBeforeSending } from "~/server/kernel/produce-ledger";
 import { createReads, KeyLedger } from "~/server/kernel/reads";
 import { updateThroughKernel } from "~/server/testing/entity-kernel";
 
@@ -831,6 +835,116 @@ describe("statement spending review and re-import", () => {
         model: "synthetic",
       },
     });
+  it("prices one remaining history selection and reserves every paid send against it", async ({
+    onTestFinished,
+  }) => {
+    const history = await retainedHistory("priced");
+    await insertWithShortcode(ctx.db, "ledgerParty", {
+      kind: "member",
+      name: "Synthetic history approver",
+      userId: ctx.actor.userId,
+    });
+    const price = vi.spyOn(pricing, "quoteAiChatRequestUsd").mockResolvedValue({
+      provider: "openai",
+      model: "gpt-6-luna",
+      inputTokens: 1,
+      outputTokens: 1,
+      maxCostUsd: 0.4,
+    });
+    const paidRequest = {
+      endpoint: "/responses",
+      headers: new Headers(),
+      input: "https://example.test/responses",
+      init: undefined,
+      signal: undefined,
+      query: async () => ({ model: "gpt-6-luna" }),
+    };
+    let sends = 0;
+    const classify = answerHistory("person").mockImplementation(
+      async (_input, { signal, ask }) => {
+        while (sends < 7) {
+          await authorizePaidModelAsk(paidRequest, signal, ask.id).catch(
+            (error: unknown) => {
+              throw refusedBeforeSending(error);
+            },
+          );
+          sends++;
+        }
+        return {
+          output: {
+            value: { kind: "purchase", counterparty: "person" },
+            model: "synthetic",
+          },
+        };
+      },
+    );
+    onTestFinished(() => {
+      classify.mockRestore();
+      price.mockRestore();
+    });
+    await setAiBudget(ctx.db, { planLimitUsd: 0, paidLimitUsd: 15 });
+    await history.accept();
+    expect(await history.page()).toBe(true);
+    expect(sends).toBe(2);
+    const [owner] = await getDb(ctx.db)
+      .select()
+      .from(run)
+      .where(eq(run.status, "paused_auth"));
+    expect(owner?.dispatchError).toMatch(
+      /remaining statement-history selection for up to \$1\.60/,
+    );
+    const confirm = {
+      runPublicId: owner!.shortcode,
+      action: "run_now_paid" as const,
+      expectedPaidOffer: owner!.dispatchError!,
+    };
+    await expect(
+      controlRun(
+        ctx.db,
+        { ...ctx.actor, agentId: "member-session:synthetic-pi" },
+        confirm,
+      ),
+    ).rejects.toThrow(/member must approve/);
+    expect(sends).toBe(2);
+    await controlRun(ctx.db, ctx.actor, confirm);
+    expect(await history.page()).toBe(true);
+    expect(sends).toBe(6);
+    const [next] = await getDb(ctx.db)
+      .select()
+      .from(run)
+      .where(eq(run.id, owner!.id));
+    expect(next?.dispatchError).toMatch(
+      /remaining statement-history selection for up to \$1\.60/,
+    );
+    expect(next?.dispatchError).not.toBe(confirm.expectedPaidOffer);
+    await expect(controlRun(ctx.db, ctx.actor, confirm)).rejects.toThrow(
+      /current paid offer/,
+    );
+    await controlRun(ctx.db, ctx.actor, {
+      ...confirm,
+      expectedPaidOffer: next!.dispatchError!,
+    });
+    while (await history.page()) {
+      /* Drain the same accepted selection after the member's answer. */
+    }
+    expect(sends).toBe(7);
+    const offers = await getDb(ctx.db)
+      .select()
+      .from(runOperation)
+      .where(eq(runOperation.runId, owner!.id));
+    expect(offers).toHaveLength(3);
+    expect(offers).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          state: "completed",
+          result: expect.objectContaining({
+            approvedBy: ctx.actor.userId,
+            selection: expect.objectContaining({ spentMicros: 2_800_000 }),
+          }),
+        }),
+      ]),
+    );
+  });
   it("continues the interrupted selection on its late Answer, retaining an unrelated failure and a duplicate decision", async ({
     onTestFinished,
   }) => {
@@ -873,7 +987,7 @@ describe("statement spending review and re-import", () => {
     const first = [...history.rows].sort((a, b) =>
       a.id.localeCompare(b.id),
     )[0]!;
-    expect(active).toMatchObject({ active: first.id, used: 1 });
+    expect(active).toMatchObject({ active: first.id });
     await q.execute(
       sql`UPDATE "Ask" SET "claimDeadline"=now() - interval '1 hour' WHERE id=${sent!.id}::uuid`,
     );
@@ -883,7 +997,7 @@ describe("statement spending review and re-import", () => {
     );
     expect(await history.page()).toBe(true);
     expect(await history.page()).toBe(false);
-    expect((await pass()).cursor).toMatchObject({ active: first.id, used: 1 });
+    expect((await pass()).cursor).toMatchObject({ active: first.id });
     expect(
       (
         await q.execute<{
@@ -946,7 +1060,6 @@ describe("statement spending review and re-import", () => {
     }
     expect((await pass()).cursor).toMatchObject({
       active: null,
-      used: 2,
       evidenceWait: true,
       failed: { [unrelated]: failed[unrelated] },
     });
@@ -980,7 +1093,6 @@ describe("statement spending review and re-import", () => {
       .where(eq(kernelPass.name, CLASSIFY_HISTORY));
     expect(pass?.cursor).toMatchObject({
       active: history.rows[0]!.id,
-      used: 1,
     });
     expect(pass?.doneAt).toBeNull();
     expect(call).toHaveBeenCalledTimes(1);
@@ -1117,7 +1229,7 @@ describe("statement spending review and re-import", () => {
       call.mockRestore();
     }
   });
-  it("drains a paged selection at the household daily pace", async () => {
+  it("drains a paged selection past a retained daily counter", async () => {
     const history = await retainedHistory("selection", 33);
     const failed = [...history.rows].sort((a, b) =>
       a.id.localeCompare(b.id),
@@ -1217,7 +1329,7 @@ describe("statement spending review and re-import", () => {
       const first = await history.accept();
       expect(first.accepted).toBe(32);
       await getDb(ctx.db).execute(sql`UPDATE "Pass" SET cursor = cursor ||
-            jsonb_build_object('day', ${householdLocalDate()}::text, 'used', ${HISTORY_ROWS_PER_DAY - 32}::int)
+            jsonb_build_object('day', to_char(now() AT TIME ZONE 'America/Los_Angeles','YYYY-MM-DD'), 'used', 400)
             WHERE name=${CLASSIFY_HISTORY}`);
       await reconcileNow(
         ctx.db,
@@ -1227,9 +1339,9 @@ describe("statement spending review and re-import", () => {
       );
       expect((await ledgerRows()).transactions).toHaveLength(0);
       while (await history.page()) {
-        /* Run until the pace parks the selection. */
+        /* Finish the retained selection. */
       }
-      expect((await ledgerRows()).transactions).toHaveLength(31);
+      expect((await ledgerRows()).transactions).toHaveLength(32);
       const work = await readBackgroundWork(ctx.db, ctx.actor, {});
       expect(work.groups).toContainEqual(
         expect.objectContaining({
@@ -1250,14 +1362,6 @@ describe("statement spending review and re-import", () => {
         .select()
         .from(kernelPass)
         .where(eq(kernelPass.name, CLASSIFY_HISTORY));
-      expect(pass?.doneAt).toBeNull();
-      await getDb(ctx.db).execute(
-        sql`UPDATE "Pass" SET "availableAt"=now(), cursor=cursor || '{"day":null,"used":0}'::jsonb WHERE name=${CLASSIFY_HISTORY}`,
-      );
-      while (await history.page()) {
-        /* Resume the same cursor. */
-      }
-      expect((await ledgerRows()).transactions).toHaveLength(32);
       expect(call).not.toHaveBeenCalled();
       expect(
         await getDb(ctx.db)
@@ -1328,7 +1432,7 @@ describe("statement spending review and re-import", () => {
     const last = ordered[5]!;
     expect(pass).toMatchObject({
       doneAt: expect.any(Date),
-      cursor: { consecutiveFailures: 5, drained: ordered[4]!.id, used: 5 },
+      cursor: { consecutiveFailures: 5, drained: ordered[4]!.id },
     });
     const work = await readBackgroundWork(ctx.db, ctx.actor, {});
     expect(work.groups).toContainEqual(

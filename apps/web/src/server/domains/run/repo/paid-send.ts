@@ -1,10 +1,12 @@
+import { buildActorContext, auditChannelSchema } from "@cubby/schemas/context";
 import type { ActorContext } from "@cubby/schemas/context";
-import type { RunId } from "@cubby/schemas/identifiers";
+import { userId, runEntityId, type RunId } from "@cubby/schemas/identifiers";
 import {
   expectedPaidOffer,
   paidSendOfferPrefix,
 } from "@cubby/schemas/mail-import-settings";
 import { MAIL_HISTORY_FALLBACK_LIMIT } from "@cubby/schemas/mailbox-research";
+import { STATEMENT_HISTORY_PASS } from "@cubby/schemas/statement-decision";
 import { and, desc, eq, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
@@ -21,10 +23,15 @@ import { run, runOperation } from "~/server/db/schema";
 import { findActivePurchaseAgentGrant } from "~/server/domains/run/repo/agent-auth";
 import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
 import { createAppError } from "~/server/errors/app-error";
+import { recordChange } from "~/server/generic/changes/repo/change";
 import { settledWithoutAnswerSql } from "~/server/kernel/ask-rejection";
+import type { Claim } from "~/server/kernel/define";
 import { householdWrite } from "~/server/kernel/gate";
+import { wakeAfterCommit } from "~/server/kernel/wake";
+import { WorkSupersededError } from "~/server/kernel/work-errors";
 
 import { readAutomaticAiStop } from "./automatic-ai-stop";
+import { ensureRun } from "./ensure-run";
 import { assertExecutableRun } from "./execution-context";
 import {
   completeOperation,
@@ -33,6 +40,10 @@ import {
   setOperationResult,
 } from "./run-operation";
 
+const paidWindowAllowance = z.object({
+  usd: z.number().positive(),
+  approvedAt: z.iso.datetime(),
+});
 const offerState = z.object({
   message: z.string(),
   maxCostUsd: z.number().nonnegative(),
@@ -45,9 +56,17 @@ const offerState = z.object({
       model: z.string(),
       automaticWindow: z.iso.datetime().optional(),
       fallbackScope: z.string().optional(),
-      allowance: z
-        .object({ usd: z.number().positive(), approvedAt: z.iso.datetime() })
-        .optional(),
+      allowance: paidWindowAllowance.optional(),
+    })
+    .optional(),
+  selection: z
+    .object({
+      key: z.uuid(),
+      askId: z.uuid().optional(),
+      spentMicros: z.int().nonnegative(),
+      // The ceiling includes earlier offers' consumed sends.
+      ceilingMicros: z.int().nonnegative(),
+      allowance: paidWindowAllowance.optional(),
     })
     .optional(),
 });
@@ -78,7 +97,7 @@ export async function completeFinishedMailOffers(
       AND o.state = ${"started"} AND o.result ? 'batch'`);
 }
 
-const lockMailFunding = (db: Database) =>
+const lockClassificationFunding = (db: Database) =>
   advisoryXactLock(getDb(db), "mail-classification-funding", "household");
 
 async function latestOffer(db: Database, runId: RunId, matches: SQL) {
@@ -120,22 +139,37 @@ export async function approvePaidSend(
     state.approvedBy
   )
     throw new Error("This paid offer has expired or was already answered.");
-  if (state.batch) await lockMailFunding(db);
+  if (state.selection && actor.agentId?.startsWith("member-session:"))
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      "The member must approve statement history spending.",
+    );
+  if (state.batch || state.selection) await lockClassificationFunding(db);
+  const allowance =
+    paidOverBudgetUsd === undefined
+      ? undefined
+      : { usd: paidOverBudgetUsd, approvedAt: new Date().toISOString() };
   await setOperationResult(getDb(db), offer, {
     ...state,
     approvedBy: actor.agentId ?? actor.userId,
-    ...(state.batch && paidOverBudgetUsd !== undefined
+    ...(state.batch && allowance
       ? {
           batch: {
             ...state.batch,
-            allowance: {
-              usd: paidOverBudgetUsd,
-              approvedAt: new Date().toISOString(),
-            },
+            allowance,
           },
         }
       : {}),
+    ...(state.selection && allowance
+      ? { selection: { ...state.selection, allowance } }
+      : {}),
   });
+  return (
+    state.selection && {
+      selection: state.selection.key,
+      askId: state.selection.askId,
+    }
+  );
 }
 
 /** A member confirms the exact offer the Run showed them, under the Run lock. */
@@ -160,14 +194,14 @@ export async function confirmOfferedPrice(
         "RUN_CONTROL_REFUSED",
         "Read the current paid offer and confirm its quoted price.",
       );
-    await approvePaidSend(
+    const selection = await approvePaidSend(
       db,
       actor,
       runId,
       input.expectedPaidOffer!,
       input.paidOverBudgetUsd,
     );
-    return true;
+    return selection ?? true;
   }
   return false;
 }
@@ -362,7 +396,7 @@ export async function authorizeMailClassificationBatch(
     if (fallbackScope && policy.retryOnly)
       return "Waiting for the fallback selection's paid offer.";
     await policy.fence(tx);
-    await lockMailFunding(tx);
+    await lockClassificationFunding(tx);
     const q = getDb(tx);
     const offers = await q
       .select({
@@ -388,7 +422,7 @@ export async function authorizeMailClassificationBatch(
         status === "started" && !state.approvedBy && offerRunId === runId,
     )?.state.message;
     if (pending) {
-      await parkMailClassificationOffer(tx, runId, pending);
+      await parkPaidClassificationOffer(tx, runId, pending);
       return pending;
     }
     const [eligibility] = await q
@@ -485,12 +519,12 @@ export async function authorizeMailClassificationBatch(
       },
     });
     if (automatic) return null;
-    await parkMailClassificationOffer(tx, runId, message);
+    await parkPaidClassificationOffer(tx, runId, message);
     return message;
   });
 }
 
-async function parkMailClassificationOffer(
+async function parkPaidClassificationOffer(
   db: Database,
   runId: RunId,
   message: string,
@@ -553,7 +587,7 @@ export async function consumeMailClassificationTicket(
   return withTransactionDatabase(db, async (tx) => {
     await lockMailClassifierRun(tx, runId);
     await policy.fence(tx);
-    await lockMailFunding(tx);
+    await lockClassificationFunding(tx);
     const ticket = await findMailClassificationTicket(
       tx,
       runId,
@@ -577,4 +611,234 @@ export async function consumeMailClassificationTicket(
     else await completeOperation(q, ticket.offer, state);
     return true;
   });
+}
+
+export type StatementHistoryOfferHost = {
+  claim: Claim;
+  selection: string;
+  remainingSends(db: Database): Promise<number>;
+};
+const historyOfferOwner = z.object({
+  member: userId,
+  channel: auditChannelSchema,
+  client: z.string().nullable(),
+});
+const automaticHistoryCeilingMicros = 999_999;
+
+export async function readStatementHistoryPaidAllowance(
+  db: Database,
+  selection: string,
+) {
+  const {
+    rows: [row],
+  } = await getDb(db).execute<{ result: unknown }>(sql`
+    SELECT o.result FROM "Pass" p JOIN ${runOperation} o ON o."runId"=p."runId"
+    WHERE p.name=${STATEMENT_HISTORY_PASS} AND p.key=${selection}
+      AND o.kind=${offerKind} AND o.state=${"started"} AND o.result->>'approvedBy' IS NOT NULL
+      AND o.result->'selection'->>'key'=p.key`);
+  return offerState.safeParse(row?.result).data?.selection?.allowance;
+}
+
+/** The verified physical send spends its ceiling before transmission. */
+export async function reserveStatementHistoryPaidSend(
+  host: StatementHistoryOfferHost,
+  askId: string,
+  priceMicros: number,
+  hasFunding: (
+    db: Database,
+    maxCostUsd: number,
+    allowance?: z.infer<typeof paidWindowAllowance>,
+  ) => Promise<boolean>,
+) {
+  return host.claim.fenced(async (tx) => {
+    const q = getDb(tx);
+    const {
+      rows: [pass],
+    } = await q.execute<{ runId: string | null; cursor: unknown }>(sql`
+      SELECT "runId", cursor FROM "Pass" WHERE name=${STATEMENT_HISTORY_PASS} AND key=${host.selection}`);
+    const owner = historyOfferOwner.parse(pass?.cursor);
+    const runId = pass?.runId
+      ? runEntityId.parse(pass.runId)
+      : await ensureRun(
+          tx,
+          buildActorContext(owner.member, owner.channel, {
+            oauthClientId: owner.client,
+          }),
+          {
+            purpose: "background",
+            trigger: "manual",
+            clientKey: `statement-history-price:${host.selection}`,
+            notes: "Statement-history classification",
+          },
+        );
+    if (!pass?.runId)
+      await q.execute(sql`UPDATE "Pass" SET "runId"=${runId}::uuid
+        WHERE name=${STATEMENT_HISTORY_PASS} AND key=${host.selection}`);
+    const [runRow] = await q
+      .select()
+      .from(run)
+      .where(eq(run.id, runId))
+      .for("no key update");
+    if (!runRow || runRow.deletedAt || runRow.retiredAt)
+      throw new WorkSupersededError();
+    await lockClassificationFunding(tx);
+    const offer = await latestOffer(
+      tx,
+      runId,
+      sql`${runOperation.result}->'selection'->>'key' = ${host.selection}`,
+    );
+    const state = offerState.safeParse(offer?.result).data;
+    if (offer && !state?.selection)
+      throw new Error("Invalid statement history offer.");
+    if (offer?.state === "started" && state && !state.approvedBy)
+      return state.message;
+    // A retained unknown outcome can reopen the same Pass after its Run
+    // closed. The last offer still owns its previously consumed allowance.
+    if (runRow.status === "completed")
+      await q
+        .update(run)
+        .set({ status: "running", endedAt: null, updatedAt: new Date() })
+        .where(eq(run.id, runId));
+    else assertExecutableRun(runRow);
+    const prior = state?.selection;
+    const spentMicros = prior?.spentMicros ?? 0;
+    const next = spentMicros + priceMicros;
+    const automatic = !state?.approvedBy || state.approvedBy === "system";
+    const ceiling = automatic
+      ? automaticHistoryCeilingMicros
+      : prior!.ceilingMicros;
+    if (await readAutomaticAiStop(tx))
+      return "Automatic statement classification is stopped.";
+    if (next <= ceiling) {
+      const allowance = prior?.allowance;
+      if (!(await hasFunding(tx, priceMicros / 1_000_000, allowance)))
+        return "Waiting for funding for statement classification.";
+      const updated = {
+        message: state?.message ?? "Automatic statement classification",
+        maxCostUsd: state?.maxCostUsd ?? 0.999999,
+        approvedBy: state?.approvedBy ?? "system",
+        selection: {
+          key: host.selection,
+          ...(prior?.askId && { askId: prior.askId }),
+          ceilingMicros: ceiling,
+          spentMicros: next,
+          ...(allowance && { allowance }),
+        },
+      };
+      if (offer?.state === "started")
+        await setOperationResult(q, offer, updated);
+      else
+        await insertOperation(q, {
+          runId,
+          operationId: crypto.randomUUID(),
+          kind: offerKind,
+          inputFingerprint: host.selection,
+          result: updated,
+        });
+      return null;
+    }
+    const remaining = Math.max(1, await host.remainingSends(tx));
+    const cents = Math.ceil((priceMicros * remaining) / 10_000);
+    const ceilingMicros = spentMicros + cents * 10_000;
+    if (!Number.isSafeInteger(ceilingMicros))
+      return "Waiting for a verified statement classification selection price.";
+    const operationId = crypto.randomUUID();
+    const maxCostUsd = cents / 100;
+    const message = `${paidSendOfferPrefix}batch for the remaining statement-history selection for up to ${formatCurrency(maxCostUsd)} on ${runRow.shortcode}. Offer ${operationId}.`;
+    if (offer?.state === "started" && state)
+      await completeOperation(q, offer, state);
+    await insertOperation(q, {
+      runId,
+      operationId,
+      kind: offerKind,
+      inputFingerprint: host.selection,
+      result: {
+        message,
+        maxCostUsd,
+        approvedBy: null,
+        selection: {
+          key: host.selection,
+          askId,
+          spentMicros,
+          ceilingMicros,
+        },
+      },
+    });
+    await parkPaidClassificationOffer(tx, runId, message);
+    await recordChange(tx, {
+      kind: "source",
+      categories: ["run"],
+      ringFromBackground: true,
+    });
+    return message;
+  });
+}
+
+/** Member control has already confirmed the exact offer and locked its Run. */
+export async function resumeStatementHistoryOffer(
+  db: Database,
+  runId: RunId,
+  selection: string,
+  askId?: string,
+) {
+  const q = getDb(db);
+  const resumed = await q.execute<{ key: string }>(sql`
+    UPDATE "Pass" SET "availableAt"=now(), "waitCause"=NULL, "wakeVersion"="wakeVersion"+1
+    WHERE name=${STATEMENT_HISTORY_PASS} AND key=${selection} AND "runId"=${runId}::uuid
+      AND "doneAt" IS NULL AND "cancelledAt" IS NULL RETURNING key`);
+  if (!resumed.rows.length)
+    throw new Error("The statement history selection is no longer active.");
+  if (askId)
+    await q.execute(sql`
+    UPDATE "Ask" a SET "availableAt"=now(), "waitCause"=NULL, "wakeVersion"=a."wakeVersion"+1
+    WHERE a.id=${askId}::uuid AND a.state IN (${"queued"}, ${"sent"}) AND EXISTS (
+      SELECT 1 FROM "AskScope" link WHERE link."askId"=a.id
+        AND link."scopeKind"=${"pass"} AND link."scopeKey"=${STATEMENT_HISTORY_PASS + ":" + selection}
+    ) AND (a."waitCause"=${"funding"} OR a."claimToken" IS NOT NULL)`);
+  await q
+    .update(run)
+    .set({
+      status: "running",
+      failureCode: null,
+      dispatchError: null,
+      updatedAt: new Date(),
+    })
+    .where(eq(run.id, runId));
+  await wakeAfterCommit(db);
+}
+
+/** Close a selection's offer only when the owning Pass finishes. */
+export async function finishStatementHistoryOffer(
+  db: Database,
+  selection: string,
+) {
+  const q = getDb(db);
+  const {
+    rows: [owner],
+  } = await q.execute<{ runId: string }>(sql`
+    SELECT "runId" FROM "Pass" WHERE name=${STATEMENT_HISTORY_PASS} AND key=${selection} AND "runId" IS NOT NULL`);
+  if (!owner) return;
+  const runId = runEntityId.parse(owner.runId);
+  const offer = await latestOffer(
+    db,
+    runId,
+    sql`${runOperation.state} = ${"started"}`,
+  );
+  if (offer) await completeOperation(q, offer, offer.result);
+  const now = new Date();
+  await q
+    .update(run)
+    .set({
+      status: "completed",
+      failureCode: null,
+      dispatchError: null,
+      endedAt: now,
+      updatedAt: now,
+    })
+    .where(
+      and(
+        eq(run.id, runId),
+        sql`${run.status} IN (${"running"}, ${"paused_auth"})`,
+      ),
+    );
 }
