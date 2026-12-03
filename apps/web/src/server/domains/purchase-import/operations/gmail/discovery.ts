@@ -215,7 +215,10 @@ async function createDiscoveryPasses(
         .where(
           and(
             eq(runTable.purpose, "mail_discovery"),
-            eq(runTable.ledgerPartyId, identity.ledgerPartyId),
+            eq(
+              runTable.ledgerPartyId,
+              ledgerPartyId.parse(identity.ledgerPartyId),
+            ),
             sql`${runTable.input}->>'mailboxId' = ${identity.mailboxId}`,
             sql`${runTable.progress}->'discoveryScope'->>'mode' = ${"broad"}`,
           ),
