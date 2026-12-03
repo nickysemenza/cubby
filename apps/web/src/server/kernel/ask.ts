@@ -1590,45 +1590,49 @@ async function recoverTerminalAsks(
     for (let offset = 0; offset < cache.length; offset += 8) {
       const batch = cache.slice(offset, offset + 8);
       const published = await repositoryTransactionDatabase(db, async (tx) => {
-      const out = repositoryQueries(tx);
-      await enterWriteTransaction(out, { lane: "money", mode: "background", nonblockingGate: true });
-      const ready = batch.filter(({ claim }) => claim.kind !== "busy");
-      const waiting = batch.filter(({ claim }) => claim.kind === "busy");
-      const { rows: locked } = await out.execute<{
-        id: string;
-        answered: boolean;
-      }>(sql`
+        const out = repositoryQueries(tx);
+        await enterWriteTransaction(out, {
+          lane: "money",
+          mode: "background",
+          nonblockingGate: true,
+        });
+        const ready = batch.filter(({ claim }) => claim.kind !== "busy");
+        const waiting = batch.filter(({ claim }) => claim.kind === "busy");
+        const { rows: locked } = await out.execute<{
+          id: string;
+          answered: boolean;
+        }>(sql`
         SELECT a.id, EXISTS (SELECT FROM "Answer" ans WHERE ans."inputHash" = a."inputHash") AS answered
         FROM "Ask" a
         JOIN jsonb_to_recordset(${JSON.stringify(batch.map(({ row }) => ({ id: row.id, token: row.token })))}::jsonb)
           AS chosen(id uuid, token uuid) ON a.id = chosen.id
         WHERE ${terminalAskRecovery(sql`a`, recovery)} AND ${terminalAskRecoveryAt(sql`a`)} <= now() AND a."claimToken" IS NOT DISTINCT FROM chosen.token
         ORDER BY a.id FOR UPDATE OF a`);
-      const eligible = new Set(locked.map(({ id }) => id));
-      const retained = locked
-        .filter(({ answered }) => answered)
-        .map(({ id }) => id);
-      if (retained.length) {
-        await out.execute(sql`
+        const eligible = new Set(locked.map(({ id }) => id));
+        const retained = locked
+          .filter(({ answered }) => answered)
+          .map(({ id }) => id);
+        if (retained.length) {
+          await out.execute(sql`
           UPDATE "Ask" SET state = ${ASK.answered}, "answeredAt" = now(),
             "claimToken" = NULL, "claimDeadline" = NULL, "waitCause" = NULL, "lastError" = NULL
           WHERE id = ANY(${uuidArrayParam(retained)})
         `);
-        await withdrawUnknownAsks(tx, retained);
-        if (await wakeWaitingPasses(out, retained)) await wakeAfterCommit(tx);
-        for (const id of retained) eligible.delete(id);
-      }
-      for (const kind of registry.asks.values()) {
-        if (!kind.closeTerminalOffers) continue;
-        const ids = ready
-          .filter(
-            ({ row }) => eligible.has(row.id) && row.feature === kind.feature,
-          )
-          .map(({ row }) => row.id);
-        if (ids.length) await kind.closeTerminalOffers(tx, ids);
-      }
-      if (waiting.length) {
-        const { rows } = await out.execute<{ wakeMs: string }>(sql`
+          await withdrawUnknownAsks(tx, retained);
+          if (await wakeWaitingPasses(out, retained)) await wakeAfterCommit(tx);
+          for (const id of retained) eligible.delete(id);
+        }
+        for (const kind of registry.asks.values()) {
+          if (!kind.closeTerminalOffers) continue;
+          const ids = ready
+            .filter(
+              ({ row }) => eligible.has(row.id) && row.feature === kind.feature,
+            )
+            .map(({ row }) => row.id);
+          if (ids.length) await kind.closeTerminalOffers(tx, ids);
+        }
+        if (waiting.length) {
+          const { rows } = await out.execute<{ wakeMs: string }>(sql`
           UPDATE "Ask" SET "waitCause" = ${"in_flight"},
             "updatedAt" = now(), "availableAt" = now() + make_interval(secs => CASE
               WHEN "waitCause" = ${"in_flight"} AND isfinite("availableAt")
@@ -1637,85 +1641,88 @@ async function recoverTerminalAsks(
           WHERE id IN (SELECT value::uuid FROM jsonb_array_elements_text(${JSON.stringify(waiting.filter(({ row }) => eligible.has(row.id)).map(({ row }) => row.id))}::jsonb))
             AND "waitCause" IS DISTINCT FROM ${kernelWaitCause.enum.stopped}
           RETURNING extract(epoch FROM "availableAt" AT TIME ZONE 'UTC') * 1000 AS "wakeMs"`);
-        cacheWake = Math.min(cacheWake, ...rows.map(({ wakeMs }) => Number(wakeMs)));
-      }
-      const failures: { id: string; error: string }[] = [];
-      for (const { row, claim } of ready) {
-        if (!eligible.has(row.id)) continue;
-        const kind = registry.asks.get(row.feature);
-        let cached: z.infer<typeof storedProduced> | undefined;
-        if (kind && claim.kind === "hit") {
-          try {
-            const value = storedProduced.parse(JSON.parse(claim.value));
-            if (kind.output.safeParse(value.output).success) cached = value;
-          } catch {
-            // SILENT: A corrupt cache entry falls through to terminal settlement with the Ask's recorded error.
-          }
+          cacheWake = Math.min(
+            cacheWake,
+            ...rows.map(({ wakeMs }) => Number(wakeMs)),
+          );
         }
-        if (kind && cached) {
-          const token = crypto.randomUUID();
-          await out.execute(sql`
+        const failures: { id: string; error: string }[] = [];
+        for (const { row, claim } of ready) {
+          if (!eligible.has(row.id)) continue;
+          const kind = registry.asks.get(row.feature);
+          let cached: z.infer<typeof storedProduced> | undefined;
+          if (kind && claim.kind === "hit") {
+            try {
+              const value = storedProduced.parse(JSON.parse(claim.value));
+              if (kind.output.safeParse(value.output).success) cached = value;
+            } catch {
+              // SILENT: A corrupt cache entry falls through to terminal settlement with the Ask's recorded error.
+            }
+          }
+          if (kind && cached) {
+            const token = crypto.randomUUID();
+            await out.execute(sql`
             UPDATE "Ask" SET "claimToken" = ${token}::uuid,
               "claimDeadline" = now() + make_interval(secs => ${CLAIM_LEASE_MS / 1000})
             WHERE id = ${row.id}::uuid`);
-          await commitAnswer(
-            tx,
-            registry,
-            { ...kind, promptVersion: row.promptVersion },
-            row,
-            cached,
-            null,
-            "background",
-            token,
-          );
-          continue;
+            await commitAnswer(
+              tx,
+              registry,
+              { ...kind, promptVersion: row.promptVersion },
+              row,
+              cached,
+              null,
+              "background",
+              token,
+            );
+            continue;
+          }
+          failures.push({
+            id: row.id,
+            error: terminalAskError(
+              row.state === askState.enum.sent
+                ? LAPSED_SEND_ERROR
+                : (row.lastError ??
+                    rawError(
+                      new Error(
+                        "The Ask ended before its answer could be obtained.",
+                      ),
+                    )),
+            ),
+          });
         }
-        failures.push({
-          id: row.id,
-          error: terminalAskError(
-            row.state === askState.enum.sent
-              ? LAPSED_SEND_ERROR
-              : (row.lastError ??
-                  rawError(
-                    new Error(
-                      "The Ask ended before its answer could be obtained.",
-                    ),
-                  )),
-          ),
-        });
-      }
-      if (failures.length) {
-        const { rows: ended } = await out.execute<{
-          id: string;
-          inputHash: string;
-        }>(sql`
+        if (failures.length) {
+          const { rows: ended } = await out.execute<{
+            id: string;
+            inputHash: string;
+          }>(sql`
           UPDATE "Ask" a SET state = ${ASK.queued}, "lastError" = failed.error,
             "claimToken" = NULL, "claimDeadline" = NULL, "waitCause" = NULL,
             "availableAt" = 'infinity', "includedRoute" = NULL, executor = NULL
           FROM jsonb_to_recordset(${JSON.stringify(failures)}::jsonb) AS failed(id uuid, error text)
           WHERE a.id = failed.id RETURNING a.id, a."inputHash"`);
-        const ids = ended.map(({ id }) => id);
-        await withdrawUnknownAsks(tx, ids);
-        const keys = ended.map(({ inputHash }) => answerKey(inputHash));
-        const { rows: settledScopes } = await out.execute<ScopeRef>(sql`
+          const ids = ended.map(({ id }) => id);
+          await withdrawUnknownAsks(tx, ids);
+          const keys = ended.map(({ inputHash }) => answerKey(inputHash));
+          const { rows: settledScopes } = await out.execute<ScopeRef>(sql`
           SELECT DISTINCT d."scopeKind" AS kind, d."scopeKey" AS key
           FROM "ScopeDep" d JOIN "ScopeState" s USING ("scopeKind", "scopeKey")
           WHERE d.key = ANY(${textArrayParam(keys)})
             AND (s."mergedIntoKey" IS NOT NULL OR NOT s.gaps @> jsonb_build_array(
               jsonb_build_object('inputHash', substr(d.key, length('answer:') + 1))))
         `);
-        // Raise the answer revision to fence in-flight loads. Wake only scopes
-        // whose published question still depends on the terminal outcome.
-        const dirtied = await markDirty(out, registry, {
-          keys,
-          excludes: settledScopes,
-          reason: "ask-producer-settled",
-          routine: true,
-        });
-        if (dirtied.count) await wakeAfterCommit(tx, dirtied);
-        if (await wakeWaitingPasses(out, ids)) await wakeAfterCommit(tx);
-      }
-      return locked.length > 0;
+          // Raise the answer revision to fence in-flight loads. Wake only scopes
+          // whose published question still depends on the terminal outcome.
+          const dirtied = await markDirty(out, registry, {
+            keys,
+            excludes: settledScopes,
+            reason: "ask-producer-settled",
+            routine: true,
+          });
+          if (dirtied.count) await wakeAfterCommit(tx, dirtied);
+          if (await wakeWaitingPasses(out, ids)) await wakeAfterCommit(tx);
+        }
+        return locked.length > 0;
       });
       settled ||= published;
     }
