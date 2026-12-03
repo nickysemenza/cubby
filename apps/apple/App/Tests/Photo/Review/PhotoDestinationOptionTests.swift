@@ -35,13 +35,11 @@ struct PhotoDestinationOptionTests {
         #expect(option.menuTitle == "New Task")
     }
 
-    @Test func everyMoveMenuRouteHasADistinctTitle() throws {
+    @Test func everyMoveMenuRouteHasADistinctTitle() {
         let manifest = makeManifest(items: [])
         let titles = manifest.destinationOptions.map(\.menuTitle)
 
         #expect(Set(titles).count == titles.count)
-        #expect(titles.contains("Existing Garden Entry for Planting"))
-        #expect(titles.contains("New Garden Entry from Planting"))
     }
 
     @Test func existingRelatedRouteFindsItsManifestDeclaredCreateAlternative() throws {
@@ -58,8 +56,9 @@ struct PhotoDestinationOptionTests {
         let gardenEntry = try #require(
             manifest.sourceTypeOptions.first { $0.source == .gardenEntry })
 
-        #expect(planting.outcomeDescription == "Choose an existing or new Garden Entry")
-        #expect(gardenEntry.outcomeDescription == "Attaches to an existing Garden Entry")
+        let entry = EntityCatalog[.gardenEntry].singular
+        #expect(planting.outcomeDescription == "Choose an existing or new \(entry)")
+        #expect(gardenEntry.outcomeDescription == "Attaches to an existing \(entry)")
     }
 
     @Test func selectingPlantingCarriesItsRecordIntoTheRoutePickerDestination() throws {

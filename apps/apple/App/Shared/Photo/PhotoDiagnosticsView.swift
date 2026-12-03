@@ -1,12 +1,6 @@
 import CubbyKit
 import SwiftUI
 
-#if os(macOS)
-    import AppKit
-#else
-    import UIKit
-#endif
-
 /// Runs the same six-section debug report `cubby photo analyze` prints, on-device, for a single
 /// photo already shown elsewhere in the app. Cancellation-safe: a stale run's result is dropped
 /// by generation token rather than raced against a newer one.
@@ -49,15 +43,8 @@ final class PhotoDiagnosticsModel {
                 try Task.checkCancellation()
                 guard generation == self.generation else { return }
                 self.state = .ready(report)
-                if let localIdentifier, let analysisStore,
-                    let data = try? JSONEncoder.cubby().encode(analysis)
-                {
-                    try? await analysisStore.upsertFullAnalysis(
-                        localIdentifier: localIdentifier, analysis: data,
-                        version: PhotoLocalAnalysis.currentVersion,
-                        categories: PhotoCategoryHit.matchedCategories(for: analysis.classifications),
-                        topLabels: PhotoCategoryHit.topLabels(for: analysis.classifications),
-                        classifyVersion: PhotoClassificationSweep.classifyVersion)
+                if let localIdentifier, let analysisStore {
+                    try? await analysisStore.cacheFullAnalysis(analysis, for: localIdentifier)
                 }
             } catch is CancellationError {
                 // A newer run (or the view disappearing) owns the visible state.
@@ -286,41 +273,17 @@ private struct TimingsSection: View {
 private struct ExportSection: View {
     let report: PhotoDiagnosticsReport
 
-    private static let encoder: JSONEncoder = {
-        let encoder = JSONEncoder.cubby()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        return encoder
-    }()
-
-    private var json: String? {
-        (try? Self.encoder.encode(report)).flatMap { String(data: $0, encoding: .utf8) }
-    }
-
     var body: some View {
+        let json = DiagnosticJSON.encode(report)
         Section {
-            Button("Copy JSON") { copyToPasteboard() }
-                .disabled(json == nil)
+            Button("Copy JSON") {
+                if let json { Clipboard.copy(json) }
+            }
+            .disabled(json == nil)
             if let json {
                 ShareLink(item: json, preview: SharePreview("Photo diagnostics"))
             }
         }
-    }
-
-    private func copyToPasteboard() {
-        guard let json else { return }
-        #if os(macOS)
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(json, forType: .string)
-        #else
-            UIPasteboard.general.string = json
-        #endif
-    }
-}
-
-extension PhotoDiagnosticsModel {
-    /// Test/preview seam: sets `state` directly without running the analyzer.
-    func set(_ report: PhotoDiagnosticsReport) {
-        state = .ready(report)
     }
 }
 
@@ -490,10 +453,8 @@ final class ImageDiagnosticsCompareModel {
 struct ImageDiagnosticsCompareView: View {
     let model: ImageDiagnosticsCompareModel
 
-    /// Every compared field, differing and one-sided fields first. Matching fields stay listed,
-    /// collapsed behind their exact value.
     private var rows: [CompareRow] {
-        let all = [
+        [
             CompareRow(
                 label: "SHA-256", server: model.server?.identity.sha256,
                 device: model.device?.identity.sha256, isCode: true),
@@ -509,7 +470,6 @@ struct ImageDiagnosticsCompareView: View {
                 label: "Suggested source", server: Self.sourceLabel(model.server),
                 device: Self.sourceLabel(model.device)),
         ]
-        return all.filter { $0.outcome != .same } + all.filter { $0.outcome == .same }
     }
 
     var body: some View {
@@ -520,17 +480,20 @@ struct ImageDiagnosticsCompareView: View {
             Section { DiagnosticMessage(message: error).foregroundStyle(FieldGuideTokens.destructive) }
         }
         if model.server != nil || model.device != nil {
+            let rows = rows
+            // Differences and missing values first. Matching values remain available in disclosures.
+            let ordered = rows.filter { $0.outcome != .same } + rows.filter { $0.outcome == .same }
             Section {
-                ForEach(rows, id: \.label) { $0 }
+                ForEach(ordered, id: \.label) { $0 }
             } header: {
                 Text("Local Vision comparison")
             } footer: {
-                Text(summary + (model.serverNote.map { " " + $0.label } ?? ""))
+                Text(summary(for: rows) + (model.serverNote.map { " " + $0.label } ?? ""))
             }
         }
     }
 
-    private var summary: String {
+    private func summary(for rows: [CompareRow]) -> String {
         let differing = rows.filter { $0.outcome == .differs }.count
         let unknown = rows.filter { $0.outcome == .unknown }.count
         var parts: [String] = []
@@ -614,7 +577,7 @@ private struct CompareRow: View {
 
     @ViewBuilder private func copyButton(_ value: String?) -> some View {
         if let value {
-            Button("Copy", systemImage: "document.on.document") { copyToPasteboard(value) }
+            Button("Copy", systemImage: "document.on.document") { Clipboard.copy(value) }
                 .buttonStyle(.borderless)
                 .font(.caption)
         }
@@ -637,7 +600,7 @@ private struct CompareColumn: View {
                 .foregroundStyle(shown == nil ? .secondary : .primary)
                 .textSelection(.enabled)
             if let value = shown {
-                Button("Copy", systemImage: "document.on.document") { copyToPasteboard(value) }
+                Button("Copy", systemImage: "document.on.document") { Clipboard.copy(value) }
                     .buttonStyle(.borderless)
                     .font(.caption)
                     .labelStyle(.iconOnly)
@@ -645,23 +608,5 @@ private struct CompareColumn: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-private func copyToPasteboard(_ string: String) {
-    #if os(macOS)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(string, forType: .string)
-    #else
-        UIPasteboard.general.string = string
-    #endif
-}
-
-extension ImageDiagnosticsCompareModel {
-    /// Test/preview seam: sets the compared reports directly without a network call or a Vision run.
-    func set(server: PhotoDiagnosticsReport?, device: PhotoDiagnosticsReport?, note: ServerNote?) {
-        self.server = server
-        self.device = device
-        self.serverNote = note
     }
 }

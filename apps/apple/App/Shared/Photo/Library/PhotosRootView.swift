@@ -99,11 +99,9 @@ private struct PhotoLibraryDiagnostics: Encodable {
 
 struct PhotoSelectionBatch: Identifiable {
     let id = UUID()
-    let items: [PhotoSelectionItem]
     let manifest: PhotoImportManifest
 
     init(items: [PhotoSelectionItem], appModel: AppModel) {
-        self.items = items
         if let store = appModel.photoAnalysisStore {
             manifest = PhotoImportManifest(
                 items: items, analysisStore: store, activityCenter: appModel.backgroundActivity)
@@ -114,10 +112,6 @@ struct PhotoSelectionBatch: Identifiable {
 }
 
 private struct PhotoLibraryBrowser: View {
-    /// `PhotoLibraryFilter` lives in `PhotoLibraryHeader.swift` now (the header binds to it too);
-    /// this alias keeps every other reference in this file — `FilteredMonthAssetsCache` included —
-    /// unchanged.
-    typealias Filter = PhotoLibraryFilter
     @Environment(AppModel.self) private var appModel
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.developerOverlays) private var developerOverlays
@@ -138,7 +132,7 @@ private struct PhotoLibraryBrowser: View {
         self.sweep = sweep
         self.onSelection = onSelection
     }
-    @State private var filter: Filter = .all
+    @State private var filter: PhotoLibraryFilter = .all
     @AppStorage("dimPhotosInCubby") private var dimPhotosInCubby = false
     @State private var pickerIDs: [String] = []
     @State private var preview: AssetPreview?
@@ -181,15 +175,10 @@ private struct PhotoLibraryBrowser: View {
                     ProgressView(value: library.selectionProgress)
                         .frame(minWidth: 70, maxWidth: .infinity)
                         .accessibilityLabel("Downloading selected photos")
-                    Button("Cancel") {
-                        loading?.cancel(); loadingSelection = false
-                    }
+                    cancelSelectionButton
                 } else {
                     if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: FieldGuideTokens.Space.sm) }
-                    Button(picker ? "Choose photos" : "Add to…") { prepareSelection() }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(ids.isEmpty || (!picker && analysisStore == nil))
-                        .accessibilityIdentifier(picker ? "photos.choose" : "photos.addTo")
+                    confirmSelectionButton
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -197,8 +186,28 @@ private struct PhotoLibraryBrowser: View {
             .padding(.vertical, FieldGuideTokens.Space.sm)
         }
     #endif
+
+    private var cancelSelectionButton: some View {
+        Button("Cancel") {
+            loading?.cancel()
+            loadingSelection = false
+        }
+    }
+
+    private var confirmSelectionButton: some View {
+        Button(picker ? "Choose photos" : "Add to…") { prepareSelection() }
+            .buttonStyle(.borderedProminent)
+            .disabled(ids.isEmpty || (!picker && analysisStore == nil))
+            .accessibilityIdentifier(picker ? "photos.choose" : "photos.addTo")
+    }
+
     private var matches: PhotoMatchStore { appModel.photoMatches }
-    private var ids: [String] { picker ? pickerIDs : library.selectedIDs }
+    private var ids: [String] {
+        get { picker ? pickerIDs : library.selectedIDs }
+        nonmutating set {
+            if picker { pickerIDs = newValue } else { library.selectedIDs = newValue }
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -308,7 +317,7 @@ private struct PhotoLibraryBrowser: View {
             }
             if library.hasFullAccess && !ids.isEmpty {
                 ToolbarItem(placement: .primaryAction) {
-                    Button("Clear") { clearSelection() }
+                    Button("Clear") { ids = [] }
                 }
                 #if os(macOS)
                     ToolbarItemGroup(placement: .automatic) {
@@ -317,14 +326,9 @@ private struct PhotoLibraryBrowser: View {
                         if loadingSelection {
                             ProgressView(value: library.selectionProgress).frame(width: 70)
                                 .accessibilityLabel("Downloading selected photos")
-                            Button("Cancel") {
-                                loading?.cancel(); loadingSelection = false
-                            }
+                            cancelSelectionButton
                         } else {
-                            Button(picker ? "Choose photos" : "Add to…") { prepareSelection() }
-                                .buttonStyle(.borderedProminent)
-                                .disabled(ids.isEmpty || (!picker && analysisStore == nil))
-                                .accessibilityIdentifier(picker ? "photos.choose" : "photos.addTo")
+                            confirmSelectionButton
                         }
                     }
                 #endif
@@ -520,11 +524,7 @@ private struct PhotoLibraryBrowser: View {
         } else {
             selectionError = "Choose up to \(maxSelectionCount) photos."
         }
-        if picker { pickerIDs = selection } else { library.selectedIDs = selection }
-    }
-
-    private func clearSelection() {
-        if picker { pickerIDs = [] } else { library.selectedIDs = [] }
+        ids = selection
     }
 
     private func prepareSelection() {
@@ -552,12 +552,12 @@ private struct PhotoLibraryBrowser: View {
 private final class FilteredMonthAssetsCache {
     private var entries:
         [Date: (
-            filter: PhotoLibraryBrowser.Filter, category: String?, revision: Int,
+            filter: PhotoLibraryFilter, category: String?, revision: Int,
             categoryRevision: Int, assets: [PHAsset]
         )] = [:]
 
     func assets(
-        for month: PhotoLibraryStore.Month, filter: PhotoLibraryBrowser.Filter, category: String?,
+        for month: PhotoLibraryStore.Month, filter: PhotoLibraryFilter, category: String?,
         revision: Int, categoryRevision: Int, compute: () -> [PHAsset]
     ) -> [PHAsset] {
         if let cached = entries[month.id], cached.filter == filter, cached.category == category,
@@ -711,21 +711,20 @@ private struct MonthSection: View {
     }
 
     private func cell(for asset: PHAsset) -> some View {
-        PhotoLibraryCell(
-            asset: asset, selection: selectionNumbers[asset.localIdentifier],
-            dimPhotosInCubby: dimPhotosInCubby
-        ) {
-            library.scrollID = asset.localIdentifier
-            onToggle(asset.localIdentifier)
-        } onShowDetails: {
+        let showDetails: @MainActor () -> Void = {
             library.scrollID = asset.localIdentifier
             preview = AssetPreview(asset: asset)
         }
-        .contextMenu {
-            Button("View photo and Cubby matches", systemImage: "info.circle") {
+        return PhotoLibraryCell(
+            asset: asset, selection: selectionNumbers[asset.localIdentifier],
+            dimPhotosInCubby: dimPhotosInCubby,
+            onTap: {
                 library.scrollID = asset.localIdentifier
-                preview = AssetPreview(asset: asset)
-            }
+                onToggle(asset.localIdentifier)
+            }, onShowDetails: showDetails
+        )
+        .contextMenu {
+            Button("View photo and Cubby matches", systemImage: "info.circle", action: showDetails)
         }
     }
 

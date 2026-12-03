@@ -46,11 +46,6 @@ struct JSONRead: Sendable {
         return number
     }
 
-    func nullableNumber(_ path: String) throws -> Double? {
-        if field(path) == .null { return nil }
-        return try number(path)
-    }
-
     func array(_ path: String) throws -> [JSONRead] {
         guard let items = field(path)?.arrayValue else {
             throw malformed(path, expected: "an array")

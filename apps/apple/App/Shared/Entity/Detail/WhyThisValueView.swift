@@ -233,14 +233,10 @@ struct WhyThisValueView: View {
     }
 
     @ViewBuilder private func machineryContent(_ read: Machinery) -> some View {
-        if let resolved {
+        if let resolved,
             let envelope = (try? JSONValue(encoding: resolved.envelope)).flatMap(FieldEnvelope.init)
-            if let envelope {
-                effectiveResult(envelope)
-                if let origin = resolved.origin, let line = Self.originLine(origin) {
-                    Text(line).font(.caption).foregroundStyle(.secondary)
-                }
-            }
+        {
+            explainedResult(envelope, origin: resolved.origin)
         }
         if let preview = read.resetPreview {
             Text("If you let Cubby decide").font(.caption).foregroundStyle(.secondary)
@@ -261,25 +257,13 @@ struct WhyThisValueView: View {
             }
             if allowsActions {
                 Button(FieldEnvelopePresentation.resetLabel) {
-                    Task {
-                        await machinery.decide(
-                            appModel, subject: subject, field: field.key,
-                            decision: .init(channel: .assignment, kind: .release, field: .value(field.key)))
-                        resolved = nil
-                        await load()
-                    }
+                    Task { await decideMachinery(channel: .assignment, kind: .release) }
                 }.disabled(machinery.pending || !machinery.supported)
             }
         }
         if allowsActions, resolved?.origin?.holder == .cubby {
             Button(FieldEnvelopePresentation.vetoLabel) {
-                Task {
-                    await machinery.decide(
-                        appModel, subject: subject, field: field.key,
-                        decision: .init(channel: .veto, kind: .veto, field: .value(field.key)))
-                    resolved = nil
-                    await load()
-                }
+                Task { await decideMachinery(channel: .veto, kind: .veto) }
             }.disabled(machinery.pending || !machinery.supported)
         }
         MachineryPanel(model: machinery, subject: subject, field: field.key, allowsActions: allowsActions)
@@ -290,6 +274,14 @@ struct WhyThisValueView: View {
             MachineryRaw(label: "Raw error", value: loadError)
             Button("Retry explanation") { Task { await load() } }
         }
+    }
+
+    private func decideMachinery(channel: DecisionChannel, kind: DecisionKind) async {
+        await machinery.decide(
+            appModel, subject: subject, field: field.key,
+            decision: .init(channel: channel, kind: kind, field: .value(field.key)))
+        resolved = nil
+        await load()
     }
 
     // MARK: Content
@@ -325,11 +317,7 @@ struct WhyThisValueView: View {
     private func content(_ explanation: FieldExplanationOutput, showsChoice: Bool = true) -> some View {
         let envelope = (try? JSONValue(encoding: explanation.envelope)).flatMap(FieldEnvelope.init)
         if showsChoice, let envelope {
-            effectiveResult(envelope)
-            if let origin = explanation.origin, let line = Self.originLine(origin) {
-                Text(line).font(.caption).foregroundStyle(.secondary)
-                    .accessibilityIdentifier("field.explanation.origin")
-            }
+            explainedResult(envelope, origin: explanation.origin)
             choice(envelope)
             if case .cached = envelope.result {
                 Text(
@@ -423,6 +411,15 @@ struct WhyThisValueView: View {
         }
         technicalDetails(explanation, envelope: envelope)
         if let envelope { freshness(envelope) }
+    }
+
+    @ViewBuilder
+    private func explainedResult(_ envelope: FieldEnvelope, origin: FieldOrigin?) -> some View {
+        effectiveResult(envelope)
+        if let origin, let line = Self.originLine(origin) {
+            Text(line).font(.caption).foregroundStyle(.secondary)
+                .accessibilityIdentifier("field.explanation.origin")
+        }
     }
 
     private func effectiveResult(_ envelope: FieldEnvelope) -> some View {

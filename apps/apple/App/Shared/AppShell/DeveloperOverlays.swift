@@ -1,12 +1,6 @@
 import CubbyKit
 import SwiftUI
 
-#if os(macOS)
-    import AppKit
-#else
-    import UIKit
-#endif
-
 /// The one switch behind all seven developer-overlay layers (analysis timings, score breakdowns,
 /// route decisions, ids and the record detail's raw JSON, and request timing). `RootView` sets this from
 /// `@AppStorage("developerOverlays")`; every layer reads it as `@Environment(\.developerOverlays)`
@@ -64,30 +58,24 @@ struct DevOverlayText: View {
 struct CopyDiagnosticsButton<Payload: Encodable>: View {
     let payload: () -> Payload?
 
-    private var json: String? {
-        guard let value = payload() else { return nil }
-        let encoder = JSONEncoder.cubby()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        return (try? encoder.encode(value)).flatMap { String(data: $0, encoding: .utf8) }
-    }
-
     var body: some View {
         Button {
-            guard let json else { return }
-            Self.copy(json)
+            if let value = payload(), let json = DiagnosticJSON.encode(value) {
+                Clipboard.copy(json)
+            }
         } label: {
             Label("Copy diagnostics", systemImage: "doc.on.clipboard")
         }
         .accessibilityIdentifier("dev.copyDiagnostics")
     }
 
-    private static func copy(_ string: String) {
-        #if os(macOS)
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(string, forType: .string)
-        #else
-            UIPasteboard.general.string = string
-        #endif
+}
+
+enum DiagnosticJSON {
+    static func encode(_ payload: some Encodable) -> String? {
+        let encoder = JSONEncoder.cubby()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        return (try? encoder.encode(payload)).map { String(decoding: $0, as: UTF8.self) }
     }
 }
 

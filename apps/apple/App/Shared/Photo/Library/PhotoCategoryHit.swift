@@ -29,3 +29,15 @@ enum PhotoCategoryHit {
             .map { PhotoLabelScore(identifier: $0.identifier, confidence: $0.confidence) }
     }
 }
+
+extension PhotoAnalysisStore {
+    @MainActor
+    func cacheFullAnalysis(_ analysis: PhotoLocalAnalysis, for localIdentifier: String) async throws {
+        try await upsertFullAnalysis(
+            localIdentifier: localIdentifier, analysis: JSONEncoder.cubby().encode(analysis),
+            version: PhotoLocalAnalysis.currentVersion,
+            categories: PhotoCategoryHit.matchedCategories(for: analysis.classifications),
+            topLabels: PhotoCategoryHit.topLabels(for: analysis.classifications),
+            classifyVersion: PhotoClassificationSweep.classifyVersion)
+    }
+}

@@ -278,10 +278,6 @@ public struct CompanionImageProcessor: Sendable {
             width: decoded.image.width, height: decoded.image.height, diagnostics: diagnostics)
     }
 
-    public func sourceImage(_ source: CompanionImageSource) async throws -> CGImage {
-        try await decodedSourceImage(source).image
-    }
-
     public func decodedSourceImage(_ source: CompanionImageSource, maxPixelSize: Int? = nil) async throws
         -> CompanionDecodedImage
     {

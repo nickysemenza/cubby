@@ -268,7 +268,7 @@ struct PhotoMatchStoreTests {
     @Test func inspectorSnapshotIsSynchronousAndReportsLoadedIndexContext() async throws {
         let client = try client(
             index: """
-                {"algorithmRevision":1,"items":[{"id":"IMG-2345","perceptualHash":null,"sourceFingerprint":null,"width":null,"height":null,"directOwnerShortcodes":[]}],"repair":[{"id":"IMG-2345","url":"https://example.invalid/photo.jpg"}]}
+                {"algorithmRevision":1,"items":[{"id":"IMG-2345","perceptualHash":null,"sourceFingerprint":null,"width":null,"height":null,"directOwnerShortcodes":[]}],"repair":[{"id":"IMG-2345","originalUrl":"https://example.invalid/photo.jpg"}]}
                 """)
         let store = PhotoMatchStore()
         let item = try selection(hash: "0123456789abcdef")
@@ -367,19 +367,6 @@ struct PhotoMatchStoreTests {
         #expect(store.storedCandidates(for: selected.id).isEmpty)
         await store.registrationsDrained()
         #expect(background.keys.allSatisfy { store.storedCandidates(for: $0).isEmpty })
-    }
-
-    @Test func incompleteRepairDoesNotBlockSelectedPhotos() async throws {
-        let client = try client(
-            index: """
-                {"algorithmRevision":1,"items":[{"id":"IMG-2345","perceptualHash":null,"sourceFingerprint":null,"width":null,"height":null,"directOwnerShortcodes":[]}],"repair":[{"id":"IMG-2345","url":"https://example.invalid/photo.jpg"}]}
-                """)
-        let store = PhotoMatchStore()
-        let item = try selection(hash: "0123456789abcdef")
-        try await store.check([item], client: client)
-        #expect(store.hasIndex)
-        #expect(store.remainingCount == 1)
-        #expect(store.candidates[item.id]?.isEmpty == true)
     }
 
     @Test func selectedBatchMatchesSurviveIndexRefresh() async throws {

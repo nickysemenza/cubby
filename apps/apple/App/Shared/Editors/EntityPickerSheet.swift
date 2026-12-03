@@ -7,7 +7,6 @@ struct EntityPick: Hashable, Identifiable {
     let title: String
 
     var selectedRowIdentity: EntityPickerRowIdentity { .selected(id) }
-    var resultRowIdentity: EntityPickerRowIdentity { .result(id) }
 }
 
 /// A record can appear in both the selected and result sections; the section is therefore part

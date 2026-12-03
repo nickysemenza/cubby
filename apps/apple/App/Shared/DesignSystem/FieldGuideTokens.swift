@@ -139,15 +139,6 @@ extension Font {
     static let fieldGuideDisplay = Font.largeTitle.weight(.semibold)
     /// Page identity and major regions.
     static let fieldGuideHeadline = Font.title2.weight(.semibold)
-    /// A record detail's hero title. Phone steps down to the headline size so the title does not
-    /// push the record's data below the first screen; Mac keeps the display size.
-    static var fieldGuideRecordTitle: Font {
-        #if os(iOS)
-            fieldGuideHeadline
-        #else
-            fieldGuideDisplay
-        #endif
-    }
     /// Panels, rows, and section titles.
     static let fieldGuideTitle = Font.subheadline.weight(.semibold)
     /// Explanations and continuous reading.

@@ -1,12 +1,6 @@
 import CubbyKit
 import SwiftUI
 
-#if os(macOS)
-    import AppKit
-#else
-    import UIKit
-#endif
-
 struct PhotoMatchInspectionView: View {
     @Bindable var model: PhotoMatchInspectionModel
     let inspect: () -> Void
@@ -125,13 +119,7 @@ struct PhotoMatchInspectionView: View {
         Section {
             Button("Copy JSON", systemImage: "doc.on.doc") {
                 do {
-                    let json = String(decoding: try model.json(), as: UTF8.self)
-                    #if os(macOS)
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(json, forType: .string)
-                    #else
-                        UIPasteboard.general.string = json
-                    #endif
+                    Clipboard.copy(String(decoding: try model.json(), as: UTF8.self))
                 } catch { model.shareFailed(error) }
             }
             .accessibilityIdentifier("photos.match.copyJSON")

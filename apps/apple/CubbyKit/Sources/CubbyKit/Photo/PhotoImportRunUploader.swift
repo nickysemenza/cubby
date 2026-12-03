@@ -669,11 +669,13 @@ public actor PhotoImportRunUploader {
         }
     }
 
-    private func recordAnalysisFailure(_ photo: PhotoImportRunPhoto, error: any Error) {
+    private func recordAnalysisFailure(
+        _ photo: PhotoImportRunPhoto, imageID: ImageCode? = nil, error: any Error
+    ) {
         analysisFailures.insert(photo.id)
-        if let runID, let entry = staged[photo.id] {
+        if let runID, let imageID = imageID ?? staged[photo.id]?.imageID {
             reportDeviceWork(
-                runID: runID, image: entry.imageID, state: .failed,
+                runID: runID, image: imageID, state: .failed,
                 error: Self.deviceWorkErrorDescription(error))
         }
     }
@@ -707,12 +709,7 @@ public actor PhotoImportRunUploader {
             // Best-effort: analysis runs in the background after the photo is already imported, so
             // a Vision or network failure on one photo is recorded and skipped rather than aborting
             // the rest of the batch.
-            analysisFailures.insert(photo.id)
-            if let runID {
-                reportDeviceWork(
-                    runID: runID, image: entry.imageID, state: .failed,
-                    error: Self.deviceWorkErrorDescription(error))
-            }
+            recordAnalysisFailure(photo, imageID: entry.imageID, error: error)
         }
     }
 
@@ -936,9 +933,7 @@ public final class PhotoImportRunSession {
     }
 
     /// Returns once the running upload or analysis retry has finished.
-    public func waitUntilIdle() async { await idle() }
-
-    func idle() async {
+    public func waitUntilIdle() async {
         while !Task.isCancelled {
             if let task {
                 await task.waitUnlessCancelled()

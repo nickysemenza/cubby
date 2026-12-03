@@ -489,15 +489,6 @@ private struct PhotoLibraryStagePanel: View {
     @State private var eta = PhotoStageETA()
     @Environment(\.dynamicTypeSize) private var textSize
 
-    private var allSettled: Bool {
-        stages.allSatisfy {
-            switch $0.state {
-            case .done, .off: return true
-            case .running, .waiting, .failed: return false
-            }
-        }
-    }
-
     /// The one line shown while collapsed: the derived status, else the first running stage so
     /// active work never reads as idle.
     private var summaryText: String? {

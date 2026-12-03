@@ -112,13 +112,6 @@ public struct CompanionImageJobReport: Sendable, Equatable {
     }
 }
 
-/// Whether a pulled command should be executed — `false` when the web has paused this device
-/// (`PullCompanionImageProcessingOutput.remotePaused`), same as participation-off. A tiny pure
-/// decision, kept apart from the actor so it is directly unit-testable.
-enum CompanionWorkAcceptance {
-    static func acceptsCommand(remotePaused: Bool) -> Bool { !remotePaused }
-}
-
 /// The server refused to renew a running command's lease; the command was stopped unrecorded.
 struct CompanionLeaseRefused: Error, LocalizedError, Sendable {
     let jobID: String
@@ -750,7 +743,7 @@ public actor CompanionImageWorker {
                 reportActivity()
                 return
             }
-            guard CompanionWorkAcceptance.acceptsCommand(remotePaused: pulled.remotePaused) else {
+            guard !pulled.remotePaused else {
                 for command in pulled.commands { releaseBestEffort(command) }
                 return
             }
