@@ -1,9 +1,11 @@
 import { entitySummary } from "@cubby/schemas/entity-summary";
 import { productFiltersSchema } from "@cubby/schemas/product";
 import { workQueueInput } from "@cubby/schemas/work-queue";
+import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   createExpense,
   updateExpense,
@@ -12,6 +14,7 @@ import {
   attachExistingImageToEntity,
   updateImageIntegrity,
 } from "~/server/domains/image/repo/image";
+import { updateProduct } from "~/server/domains/product/repo/crud";
 import {
   attachProductComponents,
   detachProductComponents,
@@ -150,6 +153,79 @@ describe("stored Product quality", () => {
     );
     expect(await gaps()).toContain("product_image");
     expect(await gaps()).toContain("product_display_image");
+  });
+
+  it("parks a researched missing fact and reopens it only on that record's evidence", async () => {
+    const { item, kit } = await seed();
+    const checkedAt = async () => {
+      const {
+        rows: [clock],
+      } = await repositoryQueries(ctx.db).execute<{ time: string }>(
+        sql`SELECT clock_timestamp()::text AS time`,
+      );
+      return new Date(clock!.time).toISOString();
+    };
+    const outcome = {
+      entityId: item.id,
+      check: "product_category",
+      reason: "research_not_identifiable",
+      note: "The synthetic packaging gives no item identity.",
+    } as const;
+    await expect(setDataException(ctx.db, outcome, ctx.actor)).rejects.toThrow(
+      /evidence read time/,
+    );
+    await setDataException(
+      ctx.db,
+      { ...outcome, checkedAt: await checkedAt() },
+      ctx.actor,
+    );
+    const offersCategory = async () =>
+      (
+        await listProductsFixture(
+          ctx.db,
+          productFiltersSchema.parse({
+            dataGap: ["product_category"],
+          }),
+          [],
+          { pageIndex: 0, pageSize: 50 },
+        )
+      ).data.some((row) => row.id === item.id);
+    expect(await offersCategory()).toBe(false);
+
+    await updateProduct(
+      ctx.db,
+      kit.entityId,
+      { model: "Other-model-1" },
+      ctx.actor,
+    );
+    await refresh();
+    expect(await offersCategory()).toBe(false);
+
+    await updateProduct(
+      ctx.db,
+      item.entityId,
+      { model: "New-model-1" },
+      ctx.actor,
+    );
+    await refresh();
+    expect(await offersCategory()).toBe(true);
+    await setDataException(
+      ctx.db,
+      { ...outcome, checkedAt: await checkedAt() },
+      ctx.actor,
+    );
+    await createExpense(
+      ctx.db,
+      makeExpenseInput({
+        name: "Synthetic new order evidence",
+        productId: item.id,
+        cost: 4,
+        productQuantity: 1,
+      }),
+      ctx.actor,
+    );
+    await refresh();
+    expect(await offersCategory()).toBe(true);
   });
 
   it("keeps durable waivers across input changes, Research saved views, and record queues", async () => {

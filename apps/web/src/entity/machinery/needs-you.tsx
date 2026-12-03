@@ -12,6 +12,10 @@ import {
   RecordMachinery,
   useMachineryActions,
 } from "~/entity/machinery/record-machinery";
+import {
+  mergeReviewFor,
+  ResearchDuplicateMerge,
+} from "~/entity/machinery/research-duplicate-merge";
 import { Picker } from "~/entity/picker/picker";
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { formatCount } from "~/lib/number-format";
@@ -75,8 +79,13 @@ function NeedsYouCluster({
   const groupActions = item.actions.filter(
     (action) => action.field === GROUP_ANSWER_FIELD,
   );
-  const offered =
-    individual || item.actions.length <= 2 ? item.actions : groupActions;
+  const mergeReview = item.actions.flatMap((action) => {
+    const review = mergeReviewFor(action);
+    return review ? [review] : [];
+  })[0];
+  const offered = (
+    individual || item.actions.length <= 2 ? item.actions : groupActions
+  ).filter((action) => !mergeReviewFor(action));
   // A Drift approval approves one exact proposal: never a whole cluster.
   const many =
     !individual &&
@@ -110,6 +119,12 @@ function NeedsYouCluster({
           <span className="text-xs text-muted-foreground">
             {kernelStageLabel(item.stage)}
           </span>
+        ) : null}
+        {mergeReview && !decided ? (
+          <ResearchDuplicateMerge
+            key={mergeReview.entity}
+            review={mergeReview}
+          />
         ) : null}
         {!decided && inline ? (
           <form
@@ -272,7 +287,9 @@ export function ClusterRecords({ cluster }: { cluster: string }) {
     (chosen[0]?.actions.length ?? 0) <= 2
       ? (chosen[0]?.actions ?? []).filter(
           (action) =>
-            action.field !== "approval" && action.field !== GROUP_ANSWER_FIELD,
+            action.field !== "approval" &&
+            action.field !== GROUP_ANSWER_FIELD &&
+            !mergeReviewFor(action),
         )
       : [];
   const action = choice === "" ? undefined : options[Number(choice)];

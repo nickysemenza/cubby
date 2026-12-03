@@ -106,6 +106,13 @@ const kernelGapAction = z.object({
 });
 export type KernelGapAction = z.infer<typeof kernelGapAction>;
 
+export const researchDuplicateMerge = z.object({
+  researchMerge: z.object({
+    entity: z.enum(["product", "vendor"]),
+    records: z.tuple([z.string(), z.string()]),
+  }),
+});
+
 /** One missing input a reconciler declared, in its order. */
 export const kernelGap = z.object({
   kind: kernelGapKind,

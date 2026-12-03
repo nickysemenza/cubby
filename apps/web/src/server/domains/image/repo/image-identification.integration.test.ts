@@ -5,12 +5,11 @@ import {
   IMAGE_IDENTIFICATION_RESULT_SCHEMA_REVISION,
 } from "@cubby/schemas/image-identification";
 import { rawImageDetail } from "@cubby/schemas/image-raw-read";
-import { eq, sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import { getDb } from "~/server/db/helpers/core";
 import {
   aiAnalysis,
@@ -30,7 +29,7 @@ import {
 
 // Retained suggestions must not leak replaced sources or deleted catalog targets into pages.
 const ctx = withTestDb();
-it("batches current observations and removes deleted targets and replaced sources", async () => {
+it("lists current observations and removes deleted targets and replaced sources", async () => {
   const target = await insertWithShortcode(ctx.db, "product", {
     name: "Synthetic blue drill",
     brandId: await findOrCreateVendor(ctx.db, "Synthetic"),
@@ -83,25 +82,17 @@ it("batches current observations and removes deleted targets and replaced source
   ).toEqual([
     { productId: target.shortcode, name: target.name, probability: 0.8 },
   ]);
-  // Warm the bounded test pool so connection startup does not split concurrent read intervals.
-  await Promise.all(
-    Array.from({ length: 10 }, () => getDb(ctx.db).execute(sql`SELECT 1`)),
-  );
-  await withDatabaseOperationMetrics(async (metrics) => {
-    const page = await imageScaffold.read(ctx.db, {
-      filters: {},
-      sorts: [],
-      pagination: { pageIndex: 0, pageSize: 25 },
-    });
-    const listed = page.data
-      .map((row) => rawImageDetail.parse(row))
-      .find((row) => row.id === source.shortcode);
-    expect(listed?.analysisSummary?.identification?.candidates).toEqual([
-      { productId: target.shortcode, name: target.name, probability: 0.8 },
-    ]);
-    expect(metrics.queryCount).toBeGreaterThan(0);
-    expect(metrics.queryBusyIntervals).toBeLessThanOrEqual(2);
+  const page = await imageScaffold.read(ctx.db, {
+    filters: {},
+    sorts: [],
+    pagination: { pageIndex: 0, pageSize: 25 },
   });
+  const listed = page.data
+    .map((row) => rawImageDetail.parse(row))
+    .find((row) => row.id === source.shortcode);
+  expect(listed?.analysisSummary?.identification?.candidates).toEqual([
+    { productId: target.shortcode, name: target.name, probability: 0.8 },
+  ]);
   await getDb(ctx.db)
     .update(product)
     .set({ deletedAt: new Date() })

@@ -20,3 +20,9 @@ export const workQueueGapChecks = (
     .flatMap((filter) => (filter.id === "dataGaps" ? [filter.value] : []))
     .flat()
     .flatMap((value) => dataCheck.safeParse(value).data ?? []);
+
+export const researchChecks = new Set(
+  workQueueGapViews
+    .filter((view) => view.family === "research")
+    .flatMap(workQueueGapChecks),
+);

@@ -41,6 +41,7 @@ import { machineryErrorText } from "./error-presentation";
 import { classifiedGapSql, gapSinceSql } from "./held-gap";
 import type { KernelRegistry } from "./registry";
 import { ASK, STAGE } from "./vocab";
+import { livePublishedPair } from "./work-publication";
 
 /** The cluster key of a member gap; Needs you groups and filters on it. */
 const clusterKeySql = (entity: SQL, scopeKind: SQL, gap: SQL) => sql`coalesce(
@@ -233,11 +234,17 @@ export function scopeGapRecordsSql(
       CROSS JOIN LATERAL jsonb_array_elements(s.gaps) stored(gap)
       CROSS JOIN LATERAL (${classifiedGapSql(sql`stored.gap`, sql`s."scopeKind"`, sql`s."scopeKey"`, sql`p.difference`)}) detail
       WHERE s."scopeKind" NOT IN (${askRetryScope}, 'importReview') AND ${openScopeWorkWhere(sql`s.gaps`, sql`s."mergedIntoKey"`)}
+        AND ${livePublishedPair(sql`s."scopeKind"`, sql`s."scopeKey"`)}
         ${options.memberPartyId === undefined ? sql`` : sql`AND ${financialClaimGroupVisible(sql`detail.gap`, sql`${options.memberPartyId}::uuid`)}`}
         ${options.selectedCause?.reconciler ? sql`AND s."scopeKind" = ${options.selectedCause.reconciler}` : sql``}
         ${options.selectedCause?.gapKind ? sql`AND detail.gap->>'kind' = ${options.selectedCause.gapKind}` : sql``}
         ${options.selectedCause?.workClass ? sql`AND detail.gap->>'workClass' = ${options.selectedCause.workClass}` : sql``}
-        ${options.excludePublishedQuality ? sql`AND NOT (s."scopeKind" = 'quality' AND s.rules IS NOT DISTINCT FROM 'derived-work')` : sql``}
+        ${
+          options.excludePublishedQuality
+            ? sql`AND NOT (s."scopeKind" = 'quality' AND s.rules IS NOT DISTINCT FROM 'derived-work'
+          AND detail.gap->>'cohort' IS NOT NULL)`
+            : sql``
+        }
         ${
           options.workClass === "member_hold"
             ? sql``

@@ -2905,7 +2905,10 @@ check, reason and note, keyed by an `Entity(id, kind)` FK, for entities whose de
 checks do not generally reopen it. Source owners may clear a waiver when new evidence invalidates
 its finding. Email's `email_original_missing` exception is limited to a confirmed deletion after
 retained and sibling sources are exhausted; restoring the original or recording a new event or
-linked order for the same member, vendor and exact order reference clears it. Enabling exceptions requires an
+linked order for the same member, vendor and exact order reference clears it. A Research gap
+can record that the search found no public source or could not identify the record. Cubby
+publishes an Evidence wait for that check until the record gains its own new identity evidence,
+source attachment, or external identifier. Enabling exceptions requires an
 allowed-reason list per check (`EXCEPTION_REASONS` in `generic/data-quality/repo/exception-reasons.ts`,
 exposed as `exceptionReasons`). An exception goes with its entity when the entity is removed or
 merged away.
@@ -2951,8 +2954,10 @@ purchase-based applicability.
 
 The Research queue ([terminology](guide/terminology.md#purchase-research)) is no table: it is the
 `research-queue` saved views on Product, Purchase, Expense and Vendor, filtering `dataGaps` to the
-checks research can close, sorted by `dataQuality` ascending. A `DataException` closes a gap until
-cleared.
+checks research can close, sorted by `dataQuality` ascending. A negative research finding
+moves the checked fact to Evidence waits. Report a possible duplicate Product or Vendor to
+Needs you with both records and the comparison evidence. Keeping them separate answers
+the question. Confirmed merges use the entity's reviewed merge action.
 
 See [open work](jobs.md#open-work) for routing and [Work](guide/work-queue.md)
 for its surfaces. Each domain exports

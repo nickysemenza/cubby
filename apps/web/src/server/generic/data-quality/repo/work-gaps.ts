@@ -1,4 +1,9 @@
-import { dataCheckMessage } from "@cubby/schemas/data-quality";
+import {
+  dataCheckMessage,
+  dataExceptionReasonLabel,
+  type DataCheck,
+  type DataExceptionReason,
+} from "@cubby/schemas/data-quality";
 import type { KernelGap } from "@cubby/schemas/kernel/stage";
 import { workQueueGapViews } from "@cubby/schemas/work-queue";
 import {
@@ -9,42 +14,59 @@ import { sql } from "drizzle-orm";
 
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import type { RepositoryQueryClient } from "~/server/db/repository-access.boundary";
+import { isResearchWaitReason } from "~/server/generic/data-quality/repo/exception-reasons";
 
-type WorkQualityKind = "email" | "product" | "expense";
+type WorkQualityKind = (typeof workQueueGapViews)[number]["entity"];
 
 export const qualityWorkGaps = (
   kind: WorkQualityKind,
   checks: Readonly<Record<string, string>>,
+  waits: readonly { check: DataCheck; reason: DataExceptionReason }[] = [],
 ): KernelGap[] => {
   const view = workQueueGapViews.find((view) => view.entity === kind)!;
-  if (kind === "expense") return [];
-  return workQueueGapChecks(view).flatMap((check) =>
-    checks[check] === "gap"
-      ? [
-          {
-            kind: "evidence",
-            input:
-              kind === "product"
-                ? MEMBER_RESEARCH_WAIT
-                : check === "email_original_missing"
-                  ? "Waiting for the mailbox to supply the retained Email original."
-                  : check === "email_relevance_undecided"
-                    ? "Waiting for an original Email classification with retained proof."
-                    : dataCheckMessage[check],
-            cohort: check,
-            actor:
-              kind === "product"
-                ? "source:member research session"
-                : "source:mail import",
-            workClass: "evidence_wait",
-            since: null,
-            until: null,
-            inputHash: null,
-            actions: [],
-          },
-        ]
-      : [],
-  );
+  const research: KernelGap[] = waits
+    .filter(({ reason }) => isResearchWaitReason(reason))
+    .map(({ check, reason }) => ({
+      kind: "evidence",
+      input: `${dataExceptionReasonLabel[reason]}. Waiting for new evidence on this record. ${dataCheckMessage[check]}`,
+      actor: "source:record evidence",
+      workClass: "evidence_wait",
+      since: null,
+      until: null,
+      inputHash: null,
+      actions: [],
+    }));
+  if (kind !== "email" && kind !== "product") return research;
+  return [
+    ...research,
+    ...workQueueGapChecks(view).flatMap((check): KernelGap[] =>
+      checks[check] === "gap"
+        ? [
+            {
+              kind: "evidence",
+              input:
+                kind === "product"
+                  ? MEMBER_RESEARCH_WAIT
+                  : check === "email_original_missing"
+                    ? "Waiting for the mailbox to supply the retained Email original."
+                    : check === "email_relevance_undecided"
+                      ? "Waiting for an original Email classification with retained proof."
+                      : dataCheckMessage[check],
+              cohort: check,
+              actor:
+                kind === "product"
+                  ? "source:member research session"
+                  : "source:mail import",
+              workClass: "evidence_wait",
+              since: null,
+              until: null,
+              inputHash: null,
+              actions: [],
+            },
+          ]
+        : [],
+    ),
+  ];
 };
 
 /** Publish a page's Work gaps in the same transaction as its derived inputs. */
@@ -65,7 +87,9 @@ export async function publishDerivedWorkGaps(
         AND NOT EXISTS (SELECT 1 FROM desired WHERE key = s."scopeKey")
     ), stamped AS (
       SELECT d.key, jsonb_agg(g.gap || jsonb_build_object('since', coalesce(
-        (SELECT old->>'since' FROM jsonb_array_elements(s.gaps) old WHERE old->>'cohort' = g.gap->>'cohort' LIMIT 1),
+        (SELECT old->>'since' FROM jsonb_array_elements(s.gaps) old
+          WHERE old->>'cohort' IS NOT DISTINCT FROM g.gap->>'cohort'
+            AND old->>'input' = g.gap->>'input' LIMIT 1),
         g.gap->>'since', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
       )) ORDER BY g.pos) AS gaps
       FROM desired d

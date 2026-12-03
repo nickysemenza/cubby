@@ -1454,9 +1454,6 @@ export const { definition, readSchemas } = defineEntityModel(
             label: "Research queue",
             description:
               "Products whose identity, image or category research could improve, most missing first",
-            // The Research queue (terminology): a Burn-down session works these with
-            // its own browser and writes Sources. "Searched, not available" is a
-            // DataException on the gap, so it leaves until the waiver is cleared.
             filters: [
               {
                 id: "dataGaps",

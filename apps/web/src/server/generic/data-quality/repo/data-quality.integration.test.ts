@@ -523,12 +523,17 @@ describe("data quality: list filters, sort and hydration agree", () => {
     });
     const quality = await publishedQualities(ctx.db, "product", [row.entityId]);
     expect(quality.get(row.entityId)?.exceptions).toEqual([]);
+    const [clock] = await unwrapDb(ctx.db).execute<{ time: string }>(
+      sql`SELECT clock_timestamp()::text AS time`,
+      "objects",
+    );
     const excepted = await setDataException(
       ctx.db,
       {
         entityId: row.id,
         check: "product_external_id",
-        reason: "unavailable",
+        reason: "research_no_public_source",
+        checkedAt: new Date(clock!.time).toISOString(),
         note: "No identifier on the synthetic item.",
       },
       TEST_ACTOR,

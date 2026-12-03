@@ -24,6 +24,7 @@ import { fromIso, isoText } from "~/server/kernel/sql-time";
 import { MAX_SCOPE_ATTEMPTS } from "./claim";
 import type { KernelRegistry } from "./registry";
 import { STAGE } from "./vocab";
+import { livePublishedPair } from "./work-publication";
 
 const ETA_MIN_OBSERVATIONS = 5;
 
@@ -50,7 +51,8 @@ export function memberActionScopes(
     WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(s.gaps) gap
       CROSS JOIN LATERAL jsonb_array_elements(coalesce(gap->'actions','[]'::jsonb)) action
       WHERE gap->>'actor'='you' AND (action->>'subject'=member_ref.value OR action->>member_ref.field=member_ref.value)
-      ${entity === "financialTransaction" || entity === "financialAccount" ? sql`AND ${financialClaimGroupVisible(sql`gap`, memberParty ?? sql`NULL::uuid`)}` : sql``})`;
+      ${entity === "financialTransaction" || entity === "financialAccount" ? sql`AND ${financialClaimGroupVisible(sql`gap`, memberParty ?? sql`NULL::uuid`)}` : sql``})
+    AND ${livePublishedPair(sql`s."scopeKind"`, sql`s."scopeKey"`)}`;
 }
 
 /**

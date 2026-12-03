@@ -26,7 +26,10 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { hasWorkStatementBudget } from "~/server/db/work-read-budget";
-import { exceptionReasonsFor } from "~/server/generic/data-quality/repo/exception-reasons";
+import {
+  exceptionReasonsFor,
+  isResearchWaitReason,
+} from "~/server/generic/data-quality/repo/exception-reasons";
 import {
   qualityTerms,
   isExpected,
@@ -115,10 +118,12 @@ export const buildQualityBreakdown = (
             : "Satisfied",
       weightLabel: dataCheckAssessed[check] ? "Check" : "Diagnostic",
       description: dataCheckMessage[check],
-      exceptionReasons: exceptionReasonsFor(check).map((reason) => ({
-        reason,
-        label: dataExceptionReasonLabel[reason],
-      })),
+      exceptionReasons: exceptionReasonsFor(check)
+        .filter((reason) => !isResearchWaitReason(reason))
+        .map((reason) => ({
+          reason,
+          label: dataExceptionReasonLabel[reason],
+        })),
       ...exceptionOf(recorded, check),
     })),
   });

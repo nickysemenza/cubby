@@ -7,6 +7,7 @@ import {
   type ScoredEntity,
 } from "@cubby/schemas/data-quality";
 import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
+import { workQueueGapViews } from "@cubby/schemas/work-queue";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -15,13 +16,23 @@ import { textArrayParam } from "~/server/db/helpers/array-param";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
+import { outer } from "~/server/db/helpers/related";
 import { dataExceptionRecord } from "~/server/db/retained-tables";
+import {
+  isResearchOutcome,
+  researchDuplicateReason,
+  researchWaitReasons,
+} from "~/server/generic/data-quality/repo/exception-reasons";
 import { liveQualityRow } from "~/server/generic/data-quality/repo/registry";
 import type { ScoredTable } from "~/server/generic/data-quality/repo/registry";
 import {
   publishDerivedWorkGaps,
   qualityWorkGaps,
 } from "~/server/generic/data-quality/repo/work-gaps";
+import {
+  livePublishedPair,
+  RESEARCH_DUPLICATE_SCOPE,
+} from "~/server/kernel/work-publication";
 
 import { storedEntryFor } from "./entry";
 import type { QualityEvaluation, StoredEntityChecks } from "./stored-registry";
@@ -38,16 +49,67 @@ const writtenEntityRows = z.array(z.object({ entityId: z.string() }));
 type ReaderDb = Database | DrizzleTransaction;
 export type StoredEvaluation = QualityEvaluation & {
   exceptions: z.infer<typeof dataException>[];
+  researchWaits?: ResearchWait[];
 };
+
+type ResearchWait = Pick<z.infer<typeof dataException>, "check" | "reason">;
 
 async function loadExceptions(
   db: ReaderDb,
   kind: ScoredEntity,
   ids: readonly string[],
+  researchOnly = false,
 ) {
   if (!ids.length) return [];
   return unwrapDb(db)
-    .select()
+    .select({
+      entityId: dataExceptionRecord.entityId,
+      check: dataExceptionRecord.check,
+      reason: dataExceptionRecord.reason,
+      note: dataExceptionRecord.note,
+      waitCurrent: sql<boolean>`CASE WHEN ${dataExceptionRecord.reason} = ${researchDuplicateReason}
+        THEN EXISTS (SELECT FROM "ScopeState" held
+          WHERE held."scopeKind" = ${RESEARCH_DUPLICATE_SCOPE} AND held."mergedIntoKey" IS NULL
+            AND (held.gaps @> jsonb_build_array(jsonb_build_object('actions', jsonb_build_array(
+              jsonb_build_object('subject', ${outer(dataExceptionRecord.entityKind)} || ':' || ${outer(dataExceptionRecord.entityId)}::text))))
+              OR held.gaps @> jsonb_build_array(jsonb_build_object('actions', jsonb_build_array(
+                jsonb_build_object('field', ${outer(dataExceptionRecord.entityKind)} || ':' || ${outer(dataExceptionRecord.entityId)}::text)))))
+            AND ${livePublishedPair(sql`held."scopeKind"`, sql`held."scopeKey"`)})
+        WHEN ${dataExceptionRecord.reason} IN
+        (${researchWaitReasons[0]}, ${researchWaitReasons[1]}) THEN NOT (
+          EXISTS (SELECT FROM "AuditLog" change
+            WHERE change."entityKind" = ${outer(dataExceptionRecord.entityKind)}
+              AND change."entityId" = ${outer(dataExceptionRecord.entityId)}
+              AND change."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
+              AND change.provenance IS NULL
+              AND change.changes ?| ${textArrayParam(["name", "description", "model", "brandId", "vendorId", "orderId", "notes", "website", "externalIds", "aliases"])})
+          OR EXISTS (SELECT FROM "EntityAttachment" evidence
+            WHERE evidence."entityId" = ${outer(dataExceptionRecord.entityId)}
+              AND evidence."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
+              AND ${notDeleted("evidence")})
+          OR EXISTS (SELECT FROM "EntityExternalId" evidence
+            WHERE evidence."entityId" = ${outer(dataExceptionRecord.entityId)}
+              AND evidence."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
+              AND ${notDeleted("evidence")})
+          OR EXISTS (SELECT FROM "Expense" line
+            WHERE line."productId" = ${outer(dataExceptionRecord.entityId)}
+              AND line."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
+              AND ${notDeleted("line")})
+          OR EXISTS (SELECT FROM "Purchase" source
+            WHERE source."vendorId" = ${outer(dataExceptionRecord.entityId)}
+              AND ${notDeleted("source")}
+              AND (source."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
+                OR EXISTS (SELECT FROM "AuditLog" change
+                  WHERE change."entityKind" = ${"purchase"} AND change."entityId" = source.id
+                    AND change."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
+                    AND change.provenance IS NULL AND change.changes ? 'vendorId')))
+          OR EXISTS (SELECT FROM "EntityLink" source
+            WHERE ${outer(dataExceptionRecord.entityId)} IN (source."fromEntityId", source."toEntityId")
+              AND source.kind = ${"purchaseProduct"}
+              AND source."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
+              AND ${notDeleted("source")})
+        ) ELSE true END`,
+    })
     .from(dataExceptionRecord)
     .where(
       and(
@@ -56,11 +118,17 @@ async function loadExceptions(
         inArray(dataExceptionRecord.check, [
           ...dataChecksByEntity[kind].options,
         ]),
+        researchOnly
+          ? inArray(dataExceptionRecord.reason, [
+              ...researchWaitReasons,
+              researchDuplicateReason,
+            ])
+          : undefined,
       ),
     );
 }
 
-/** Stored-mode waivers are durable member decisions; legacy fingerprints are ignored. */
+/** Member waivers stay in force. Research outcomes apply until new evidence on the record. */
 export async function evaluateLiveQuality(
   db: ReaderDb,
   entry: StoredEntityChecks<ScoredEntity, ScoredTable>,
@@ -72,15 +140,24 @@ export async function evaluateLiveQuality(
     loadExceptions(db, entry.entity, ids),
   ]);
   return rows.map((row) => {
-    const recorded = exceptions
-      .filter((exception) => exception.entityId === row.id)
-      .map((exception) => dataException.parse(exception));
+    const own = exceptions.filter((exception) => exception.entityId === row.id);
+    const recorded = own.map((exception) => dataException.parse(exception));
     const waived = new Set(
-      recorded.filter((e) => dataCheckExemptible[e.check]).map((e) => e.check),
+      recorded
+        .filter(
+          (e, index) => dataCheckExemptible[e.check] && own[index]?.waitCurrent,
+        )
+        .map((e) => e.check),
     );
     return {
       ...row,
       exceptions: recorded,
+      researchWaits: recorded.filter(
+        (e) =>
+          isResearchOutcome(e.reason) &&
+          waived.has(e.check) &&
+          row.checks[e.check] === "gap",
+      ),
       checks: Object.fromEntries(
         Object.entries(row.checks).map(([key, state]) => [
           key,
@@ -130,6 +207,8 @@ export type QualityPublication = {
   kind: ScoredEntity;
   rulesVersion: number;
   checks: QualityEvaluation["checks"];
+  researchWaits?: ResearchWait[];
+  observedAt?: string;
 };
 
 export async function prepareQualityPublications(
@@ -138,6 +217,13 @@ export async function prepareQualityPublications(
   ids: readonly string[],
 ): Promise<QualityPublication[]> {
   const entry = storedEntryFor(kind);
+  const [clock] = await unwrapDb(db).execute<{ at: string }>(
+    sql`SELECT (clock_timestamp() AT TIME ZONE 'UTC')::text AS at`,
+    "objects",
+  );
+  if (!clock)
+    throw new Error("Quality publication could not read the database clock.");
+  const observedAt = clock.at;
   // Loaders need not promise source-row order; publication comparisons do.
   return (await evaluateLiveQuality(db, entry, ids))
     .map((row) => ({
@@ -145,6 +231,8 @@ export async function prepareQualityPublications(
       kind,
       rulesVersion: entry.rulesVersion,
       checks: row.checks,
+      researchWaits: row.researchWaits,
+      observedAt,
     }))
     .sort((a, b) => a.entityId.localeCompare(b.entityId));
 }
@@ -163,19 +251,62 @@ export async function publishQualitySnapshots(
   },
 ): Promise<readonly string[]> {
   if (!ids.length) return [];
+  const observed = rows.flatMap((row) =>
+    row.observedAt ? [{ id: row.entityId, at: row.observedAt }] : [],
+  );
+  const superseded = new Set(
+    observed.length
+      ? (
+          await unwrapDb(db).execute<{ id: string }>(sql`
+    SELECT q."entityId" AS id FROM "QualitySnapshot" q
+    JOIN jsonb_to_recordset(${JSON.stringify(observed)}::jsonb) AS read(id uuid, at timestamp)
+      ON q."entityId" = read.id
+    WHERE q.kind = ${kind} AND q."computedAt" > read.at`)
+        ).rows.map(({ id }) => id)
+      : [],
+  );
+  const covered = ids.filter((id) => !superseded.has(id));
+  if (!covered.length) return [];
+  // A batch can prepare before a session writes its research outcome.
+  // Use the current receipt when publishing the prepared check states.
+  const researches = workQueueGapViews.some(
+    (view) => view.entity === kind && view.family === "research",
+  );
+  const current = researches
+    ? await loadExceptions(db, kind, covered, true)
+    : [];
+  const settled = rows
+    .filter((row) => !superseded.has(row.entityId))
+    .map((row) => {
+      const checks = { ...row.checks };
+      for (const wait of row.researchWaits ?? []) checks[wait.check] = "gap";
+      const researchWaits = current.flatMap((exception) => {
+        if (
+          exception.entityId !== row.entityId ||
+          !exception.waitCurrent ||
+          !isResearchOutcome(exception.reason)
+        )
+          return [];
+        const wait = dataException.parse(exception);
+        if (checks[wait.check] !== "gap") return [];
+        checks[wait.check] = "waived";
+        return [wait];
+      });
+      return { ...row, checks, researchWaits };
+    });
   const result = await unwrapDb(db).execute(
     sql`
     WITH input AS MATERIALIZED (
-      SELECT * FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb)
-        AS r("entityId" uuid, kind text, "rulesVersion" integer, checks jsonb)
+      SELECT * FROM jsonb_to_recordset(${JSON.stringify(settled)}::jsonb)
+        AS r("entityId" uuid, kind text, "rulesVersion" integer, checks jsonb, "observedAt" timestamp)
     ), removed AS (
-      DELETE FROM "QualitySnapshot" q WHERE q.kind = ${kind} AND q."entityId" = ANY(${uuidArrayParam(ids)})
+      DELETE FROM "QualitySnapshot" q WHERE q.kind = ${kind} AND q."entityId" = ANY(${uuidArrayParam(covered)})
         AND (NOT EXISTS (SELECT 1 FROM input i WHERE i."entityId" = q."entityId")
           OR NOT EXISTS (SELECT 1 FROM "Entity" live WHERE live.id = q."entityId" AND ${notDeleted("live")}))
       RETURNING q."entityId"
     ), written AS (
       INSERT INTO "QualitySnapshot" ("entityId", kind, "rulesVersion", checks, "computedAt")
-      SELECT r."entityId", r.kind, r."rulesVersion", r.checks, now() AT TIME ZONE 'UTC'
+      SELECT r."entityId", r.kind, r."rulesVersion", r.checks, coalesce(r."observedAt", clock_timestamp() AT TIME ZONE 'UTC')
       FROM input r JOIN "Entity" live ON live.id = r."entityId" AND live.kind = r.kind
         AND ${notDeleted("live")}
       ON CONFLICT ("entityId") DO UPDATE SET
@@ -187,15 +318,21 @@ export async function publishQualitySnapshots(
     ) SELECT "entityId" FROM written UNION ALL SELECT "entityId" FROM removed`,
     "objects",
   );
-  if (kind === "email" || kind === "product" || kind === "expense") {
-    const qualityKeys = ids.map((id) => `${kind}:${id}`);
+  if (
+    kind === "email" ||
+    kind === "product" ||
+    kind === "expense" ||
+    kind === "purchase" ||
+    kind === "vendor"
+  ) {
+    const qualityKeys = covered.map((id) => `${kind}:${id}`);
     await publishDerivedWorkGaps(
       unwrapDb(db),
       "quality",
       qualityKeys,
-      rows.map((row) => ({
+      settled.map((row) => ({
         key: `${kind}:${row.entityId}`,
-        gaps: qualityWorkGaps(kind, row.checks),
+        gaps: qualityWorkGaps(kind, row.checks, row.researchWaits),
       })),
     );
   }

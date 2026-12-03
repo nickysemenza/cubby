@@ -61,6 +61,7 @@ import { searchableEntities } from "@cubby/schemas/search";
 import { inArray } from "drizzle-orm";
 
 import type { DrizzleTransaction } from "~/server/db";
+import { databaseForTransaction } from "~/server/db/helpers/core";
 import { dataExceptionRecord } from "~/server/db/schema";
 import { tombstoneEntityIdentities } from "~/server/entity-kernel/repo/entity-identity-writer";
 import type { AuditEntryInput } from "~/server/generic/audit-log/repo/audit-log";
@@ -182,6 +183,10 @@ export const cascadeRemoval = async <E extends RemovableEntity>(
   await assertNoOrdinaryReferences(tx, entity, ids);
   await reportChangedRows(tx, SHORTCODE_TABLE[entity], args.removed);
   await reportIdentityWrites(tx, await tombstoneEntityIdentities(tx, ids));
+  if (entity === "product" || entity === "vendor")
+    await (
+      await import("~/server/generic/data-quality/repo/exceptions")
+    ).retireResearchDuplicates(databaseForTransaction(tx), entity, ids);
   if (isSearchable(entity)) {
     await softDeleteEntitySearchArtifactsTx(tx, entity, [...ids]);
   }

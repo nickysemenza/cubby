@@ -17,6 +17,10 @@ import { useState, type ReactNode } from "react";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { isBrowserRoutedEntity } from "~/entity/entities";
 import { MemberSessionAction } from "~/entity/machinery/member-session-action";
+import {
+  mergeReviewFor,
+  ResearchDuplicateMerge,
+} from "~/entity/machinery/research-duplicate-merge";
 import { machinery as machineryApi } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { run as runApi } from "~/integrations/tanstack-query/generated/domains/run.gen";
 import { formatCount } from "~/lib/number-format";
@@ -138,17 +142,41 @@ export function MachineryPanelFor({
 }) {
   const actions = useMachineryActions(target);
   const drift = read.drift;
+  const mergeReviews = read.gaps.items.flatMap((gap) =>
+    gap.actions.flatMap((action) => {
+      const review = mergeReviewFor(action);
+      return review ? [review] : [];
+    }),
+  );
+  const facts = mergeReviews.length
+    ? {
+        ...read,
+        gaps: {
+          ...read.gaps,
+          items: read.gaps.items.map((gap) => ({
+            ...gap,
+            actions: gap.actions.filter((action) => !mergeReviewFor(action)),
+          })),
+        },
+      }
+    : read;
   const [preview, setPreview] = useState<"item" | "class" | null>(null);
   return (
     <div className="grid min-w-0 gap-3">
       <MachineryPanel
-        read={read}
+        read={facts}
         scope={scope}
         renderSource={(code) => <MachinerySource code={code} />}
         onAction={actions.act}
         onApproveDrift={drift ? setPreview : undefined}
         pending={actions.pending}
       />
+      {mergeReviews.map((review) => (
+        <ResearchDuplicateMerge
+          key={review.records.join(":")}
+          review={review}
+        />
+      ))}
       {drift && preview ? (
         <DriftApproval
           target={target}

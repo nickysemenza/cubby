@@ -14,6 +14,7 @@ import {
   ASK_BATCH_FIELD,
   GROUP_ANSWER_FIELD,
   groupAnswer,
+  researchDuplicateMerge,
 } from "@cubby/schemas/kernel/stage";
 import {
   STATEMENT_SELLER_RESEARCH,
@@ -42,6 +43,7 @@ import { readBackgroundWork } from "~/server/domains/work/repo/background-work-r
 import { readRecordGaps } from "~/server/domains/work/service/record-gaps";
 import { createAppError } from "~/server/errors/app-error";
 import { assertRecordWorkUnchanged } from "~/server/generic/audit-log/repo/audit-log";
+import { resolveResearchDuplicate } from "~/server/generic/data-quality/repo/exceptions";
 import { authoredFieldWriter } from "~/server/generic/machinery/repo/field-decisions";
 import {
   workRead,
@@ -370,6 +372,17 @@ async function prepareRecordDecision(
     await import("~/server/kernel/api");
   const record = await recordOf(db, input.entity, input.id);
   const subject = recordSubject(input.entity, record.id);
+  if (
+    input.decisions.some(
+      (decision) =>
+        decision.kind === "same" &&
+        researchDuplicateMerge.safeParse(decision.value).success,
+    )
+  )
+    throw createAppError(
+      "MACHINERY_DECISION_NOT_OFFERED",
+      "Open the reviewed merge for this pair and confirm its survivor.",
+    );
   const read = await machinery(db, viewer, {
     entity: input.entity,
     id: record.id,
@@ -475,6 +488,20 @@ async function prepareRecordDecision(
           }),
         },
       );
+      for (const decision of input.decisions) {
+        if (
+          decision.channel === "identity" &&
+          decision.kind === "distinct" &&
+          decision.field &&
+          (input.entity === "product" || input.entity === "vendor")
+        )
+          await resolveResearchDuplicate(
+            tx,
+            input.entity,
+            decision.subject ?? subject,
+            decision.field,
+          );
+      }
       return { decisions };
     },
   };

@@ -3,6 +3,7 @@ import { runShortcode, type RunId } from "@cubby/schemas/identifiers";
 import { COHORT_LIFETIME_MS } from "@cubby/schemas/import-run-agent";
 import { importOperationStatusOut } from "@cubby/schemas/purchase-import";
 import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
+import { workQueueGapViews } from "@cubby/schemas/work-queue";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { and, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -70,7 +71,7 @@ export async function assertMemberSessionAssignment(
   entityId: string,
 ) {
   const [row] = await getDb(db)
-    .select({ id: runOperation.id })
+    .select({ startedAt: runOperation.startedAt })
     .from(runOperation)
     .innerJoin(run, eq(run.id, runOperation.runId))
     .where(
@@ -95,6 +96,7 @@ export async function assertMemberSessionAssignment(
       "MACHINERY_DECISION_NOT_OFFERED",
       "This record is not assigned to an active Member session.",
     );
+  return row.startedAt;
 }
 
 /** Claims only Member-session coordination, never the Worker's provider Asks. */
@@ -497,6 +499,19 @@ export async function completeMemberSessionAssignment(
       [{ id: target.entityId, entity: target.entityKind }],
       checkedAt,
     );
+    const research = workQueueGapViews.find(
+      (view) => view.family === "research" && view.entity === target.entityKind,
+    );
+    if (research) {
+      const { prepareQualityPublications, publishQualitySnapshots } =
+        await import("~/server/generic/data-quality/repo/stored");
+      const ids = [target.entityId];
+      await publishQualitySnapshots(tx, {
+        kind: research.entity,
+        ids,
+        rows: await prepareQualityPublications(tx, research.entity, ids),
+      });
+    }
     await completeOperation(
       q,
       { runId: assignment.runId, operationId: operationId(record) },
