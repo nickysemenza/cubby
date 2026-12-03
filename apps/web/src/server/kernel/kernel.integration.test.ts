@@ -795,58 +795,103 @@ describe("evidence-facts kernel", () => {
     expect((await purchases(ctx.db))[0]?.amountMinor).toBe(100);
   });
 
-  it("re-derives a dependent field after its own scope publishes the basis field", async () => {
-    const scope = { kind: "fields", key: "synthetic-record" };
-    const output = writes(fixturePurchase, [
-      "orderRef",
-      "amountMinor",
-      "merchant",
-      "category",
-    ]);
-    const id = recordIdentity(scope, PURCHASE_TABLE, scope.key);
-    const owner = defineReconciler({
-      scope: scope.kind,
-      lane: "catalog",
-      version: 1,
-      reads: [source.table(fixturePurchase, ["merchant"])],
-      writes: [output],
-      async load(reads, keys) {
-        return new Map(
-          await Promise.all(
-            keys.map(
-              async (key) =>
-                [
-                  key,
-                  (await reads.for(key).rows(fixturePurchase, [id])).get(id)
-                    ?.merchant ?? null,
-                ] as const,
+  it.each([false, true])(
+    "re-derives a dependent field on a self-follow-up (stored-only: %s)",
+    async (storedOnly) => {
+      const scope = { kind: "fields", key: "synthetic-record" };
+      const output = writes(fixturePurchase, [
+        "orderRef",
+        "amountMinor",
+        "merchant",
+        "category",
+      ]);
+      const id = recordIdentity(scope, PURCHASE_TABLE, scope.key);
+      const suggestion = defineAsk({
+        feature: "fixture.dependentField",
+        producer: "model",
+        promptVersion: "synthetic-1",
+        input: z.string(),
+        output: z.string(),
+        async produce() {
+          throw new Error("Only cached answers may be used");
+        },
+      });
+      const owner = defineReconciler({
+        scope: scope.kind,
+        lane: "catalog",
+        version: 1,
+        reads: [source.table(fixturePurchase, ["merchant"])],
+        writes: [output],
+        asks: [suggestion],
+        async load(reads, keys) {
+          return new Map(
+            await Promise.all(
+              keys.map(
+                async (key) =>
+                  [
+                    key,
+                    (await reads.for(key).rows(fixturePurchase, [id])).get(id)
+                      ?.merchant ?? null,
+                  ] as const,
+              ),
             ),
-          ),
-        );
-      },
-      reconcile(merchant, c) {
-        c.record(output, scope.key, {
-          orderRef: scope.key,
-          amountMinor: 100,
-          merchant: "Synthetic basis",
-          category: merchant ? "Synthetic dependent" : null,
+          );
+        },
+        reconcile(merchant, c) {
+          const category = merchant ? c.answer(suggestion, "dependent") : null;
+          if (merchant && storedOnly) c.answer(suggestion, "uncached");
+          c.record(output, scope.key, {
+            orderRef: scope.key,
+            amountMinor: 100,
+            merchant: "Synthetic basis",
+            category: category?.status === "answered" ? category.output : null,
+          });
+          c.emit(scope);
+          return c.done();
+        },
+      });
+      const kernel = createKernel([
+        defineModule({
+          name: "dependentFields",
+          asks: [suggestion],
+          reconcilers: [owner],
+        }),
+      ]);
+      const q = repositoryQueries(ctx.db);
+      await q.insert(answer).values({
+        inputHash: await inputHashOf(askEnvelope(suggestion, "dependent")),
+        output: "Synthetic dependent",
+        feature: suggestion.feature,
+        producer: suggestion.producer,
+        promptVersion: suggestion.promptVersion,
+      });
+      if (storedOnly) {
+        await markDirty(q, kernel.registry, {
+          keys: [],
+          discovers: [scope],
+          reason: "stored-answer-follow-up",
         });
-        c.emit(scope);
-        return c.done();
-      },
-    });
-    const kernel = createKernel([
-      defineModule({ name: "dependentFields", reconcilers: [owner] }),
-    ]);
-    const q = repositoryQueries(ctx.db);
-    await kernel.reconcileNow(ctx.db, [scope]);
-    expect((await q.select().from(scopeDirty))[0]?.reason).toBe(
-      "self-follow-up",
-    );
-    expect((await purchases(ctx.db))[0]?.category).toBeNull();
-    await settle(kernel);
-    expect((await purchases(ctx.db))[0]?.category).toBe("Synthetic dependent");
-  });
+        const claims = await claimScopes(q, kernel.registry, "catalog", 1, [
+          scope,
+        ]);
+        await runClaimedScopes(ctx.db, kernel.registry, owner, claims, {
+          mode: "background",
+          releaseBaseline: false,
+        });
+      } else {
+        await kernel.reconcileNow(ctx.db, [scope]);
+      }
+      expect((await q.select().from(scopeDirty))[0]?.reason).toBe(
+        storedOnly ? "self-stored-answer-follow-up" : "self-follow-up",
+      );
+      expect((await purchases(ctx.db))[0]?.category).toBeNull();
+      await settle(kernel);
+      expect((await purchases(ctx.db))[0]?.category).toBe(
+        "Synthetic dependent",
+      );
+      expect(await q.select().from(askTable)).toEqual([]);
+    },
+  );
 
   it("keeps a newly introduced cached model answer from reopening accepted history", async () => {
     const scope = { kind: "fixture.newModelAnswer", key: "synthetic-record" };

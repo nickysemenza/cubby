@@ -2225,6 +2225,7 @@ function ordinaryVisit(options: ApplyOptions, claims: readonly ClaimedScope[]) {
           (claim) =>
             options.followUp ||
             claim.reason === "self-follow-up" ||
+            claim.reason === "self-stored-answer-follow-up" ||
             (claim.reason === "stored-answer-follow-up" &&
               claim.kind !== "fields"),
         )
@@ -2246,7 +2247,11 @@ function ordinaryVisit(options: ApplyOptions, claims: readonly ClaimedScope[]) {
     ),
     storedAnswersOnly: new Set(
       claims
-        .filter((claim) => claim.reason === "stored-answer-follow-up")
+        .filter(
+          ({ reason }) =>
+            reason === "stored-answer-follow-up" ||
+            reason === "self-stored-answer-follow-up",
+        )
         .map((claim) => claim.key),
     ),
   };

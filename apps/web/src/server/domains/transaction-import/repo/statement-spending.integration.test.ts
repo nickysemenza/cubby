@@ -354,6 +354,102 @@ describe("statement spending review and re-import", () => {
     },
   );
 
+  it("reopens accepted bank evidence for a posted batch and a revised statement amount", async () => {
+    const setup = await fixture(
+      "synthetic-rebatched-posting",
+      "member",
+      42.5,
+      true,
+      undefined,
+      "unknown",
+      "pending",
+    );
+    const db = getDb(ctx.db);
+    const [original] = await db.select().from(sourceTransactionRecord);
+    const scope = { kind: "bankEvent", key: original!.occurrenceId };
+    await decideStatement(
+      ctx.db,
+      ctx.actor,
+      statementDecisionInput.parse({
+        observationId: original!.shortcode,
+        accountId: setup.account.output.id,
+        application: { action: "create", kindOverride: "purchase" },
+      }),
+    );
+    await reconcileNow(ctx.db, [scope]);
+    expect((await ledgerRows()).transactions[0]?.postedDate).toBeNull();
+    const postedImport = {
+      ...setup.input.import,
+      dateKind: "posted" as const,
+      fingerprint: "synthetic-posted-batch",
+    };
+    await recordSourceTransactionRecords(
+      ctx.db,
+      {
+        ...setup.input,
+        import: postedImport,
+        rows: setup.input.rows.map((row) => ({
+          ...row,
+          providerStatus: "posted" as const,
+        })),
+      },
+      ctx.actor,
+    );
+    const [posted] = await db
+      .select()
+      .from(sourceTransactionRecord)
+      .where(eq(sourceTransactionRecord.providerStatus, "posted"));
+    await updateThroughKernel(
+      ctx.db,
+      ctx.actor,
+      "sourceTransactionRecord",
+      parseShortcodeFor("sourceTransactionRecord", original!.shortcode),
+      {
+        supersededByRowId: parseShortcodeFor(
+          "sourceTransactionRecord",
+          posted!.shortcode,
+        ),
+      },
+    );
+    await reconcileNow(ctx.db, [scope]);
+    expect((await ledgerRows()).transactions[0]?.postedDate).toBe("2026-05-04");
+
+    await recordSourceTransactionRecords(
+      ctx.db,
+      {
+        ...setup.input,
+        import: {
+          ...postedImport,
+          fingerprint: "synthetic-posted-amount-revision",
+        },
+        rows: setup.input.rows.map((row) => ({
+          ...row,
+          providerAmount: -43,
+          providerStatus: "posted" as const,
+        })),
+      },
+      ctx.actor,
+    );
+    const [revised] = await db
+      .select()
+      .from(sourceTransactionRecord)
+      .where(eq(sourceTransactionRecord.amount, 4300n));
+    await updateThroughKernel(
+      ctx.db,
+      ctx.actor,
+      "sourceTransactionRecord",
+      parseShortcodeFor("sourceTransactionRecord", posted!.shortcode),
+      {
+        supersededByRowId: parseShortcodeFor(
+          "sourceTransactionRecord",
+          revised!.shortcode,
+        ),
+      },
+    );
+    await reconcileNow(ctx.db, [scope]);
+    expect((await ledgerRows()).transactions[0]?.amount).toBe(4300n);
+  });
+
   it("updates independently proven bank facts when an untyped revision conflicts with recorded dates", async () => {
     const setup = await fixture(
       "synthetic-untyped-revision",
