@@ -881,24 +881,6 @@ export class MacImportDriver {
     );
     this.record(["owned-shortcut", label], 0, this.observe());
   }
-  async openTransactionImport(): Promise<void> {
-    await this.click("id=browse.importStatement");
-    await this.wait("id=statement.csv.chooseFile");
-  }
-  async chooseFile(file: string): Promise<void> {
-    await this.wait('label="Open" role=Button');
-    await this.action(["type", "/"]);
-    await this.wait("id=PathTextField");
-    await this.action(["fill", "id=PathTextField", file]);
-    await this.wait(`id="${file}"`);
-    await this.action(["type", "\n"]);
-    await this.click('label="Open" role=Button');
-  }
-  async importStatement(file: string): Promise<void> {
-    await this.click("id=statement.csv.chooseFile");
-    await this.chooseFile(file);
-    await this.wait("id=statement.csv.confirm");
-  }
   async openEntity(code: string, appPath: string): Promise<void> {
     if (!/^[A-Z]+-[A-Z0-9]+$/.test(code))
       throw new Error("Invalid fixture entity deep link");

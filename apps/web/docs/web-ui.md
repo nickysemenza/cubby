@@ -655,7 +655,6 @@ destinations.
   name. On a hub tab the hub name is plain text, not a heading: `ListPageHeader`
   keeps the page's title as a visually hidden H1, drops its eyebrow, and a
   workbench's saved-view tabs lead its tools row.
-- A moved path keeps a redirect route that preserves search and hash.
 
 ### Ordinary overlays
 

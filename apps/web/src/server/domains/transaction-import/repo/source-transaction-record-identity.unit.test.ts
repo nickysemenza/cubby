@@ -15,10 +15,8 @@ import {
  * changes silently: alter `canonical`, `cents`, the NUL separator or the
  * payload's field order and these break, which is the regression that would
  * orphan every stored `v1:` ref. Whether the function agrees with the refs
- * already in the database is a separate question, answered once by re-deriving
- * live refs through `finance_read.preview_transaction_import` and confirming they
- * came back `already_recorded` — a check against production data, which is
- * exactly why it does not belong in a committed fixture.
+ * already in the database is checked separately against live data, which is
+ * exactly why real rows do not belong in a committed fixture.
  */
 const STORED = [
   {

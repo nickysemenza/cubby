@@ -63,24 +63,6 @@ coverage is complete. Match the source/checksum across both representations.
 Recover HTML when compact responses omit links, images or structured data even
 if their body text reports complete; tracking evidence can live in those parts.
 
-For reproducible offline checks, run the maintained audit with a private JSON
-manifest and report path:
-
-```sh
-pnpm --dir apps/web exec tsx tooling/shipment-evidence-audit.ts /absolute/private-manifest.json /absolute/private-report.json
-```
-
-`shipmentEvidenceAuditInput` beside that entrypoint owns the manifest: expected
-batch/Email IDs, original pages with requested byte offsets, per-batch write receipts,
-source dispositions (with resolution receipts for linked outcomes), verified carrier-name resolutions and before/after timelines. Missing originals, batches,
-readbacks or dispositions fail the audit. An unresolved disposition retains its
-concrete evidence gap. The audit verifies byte coverage and observation-level
-readback/preservation, including distinct occurrences, refreshed capture membership and automatic or reviewed revision lineage;
-A linked Email without a package event need not invent one; its resolution receipt
-still has to verify the Purchase link. The audit does not certify semantic extraction or package
-identity. Review literal status/date excerpts and carrier/Purchase/package
-identity independently before writing.
-
 An Email already appearing on a package is not proof that every observation
 was recorded. Compare individual observations and stable source event keys;
 replay through the shared writer and preserve reviewed revisions. Resolve

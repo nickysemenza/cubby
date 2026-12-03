@@ -22,7 +22,7 @@ export const descriptionAlias = (source: string, label: string) =>
 export const descriptorLast4 = (descriptor: string) =>
   descriptor.match(/(?<!\d)(\d{4})(?!.*\d)/)?.[1] ?? null;
 
-export const networkFromDescriptor = (descriptor: string) => {
+const networkFromDescriptor = (descriptor: string) => {
   const normalized = canonicalDescriptor(descriptor);
   if (normalized.includes("visa")) return "visa" as const;
   if (normalized.includes("mastercard")) return "mastercard" as const;

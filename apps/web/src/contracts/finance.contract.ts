@@ -14,8 +14,6 @@ import {
   financialSettlementAllocationInput,
 } from "@cubby/schemas/financial-booking";
 import {
-  financialTransactionImportPreviewInput,
-  financialTransactionImportPreviewOut,
   financialTransactionSourceOptionsOut,
   merchantVendorInference,
   merchantVendorInferenceInput,
@@ -164,13 +162,6 @@ export const financialTransactionContract = defineContract(
       output: financialBookingResult,
       invalidates: ["financialTransaction", "purchase", "expense"],
     }),
-    previewTransactionImport: query({
-      description:
-        "Preview client-parsed Monarch statement rows before recording settlement evidence. Normalized rows only — never a CSV path, upload, or file contents; at most 200 rows. Monarch charges are negative in the export and are normalized to positive Cubby outflows; credits become negative. The preview derives a stable source reference from account/date/amount/original statement, resolves an existing Financial Account only when unambiguous, and returns already_recorded, ready_to_create, possible_existing, unresolved_account, or indistinguishable_duplicate per row. Eligible rows may include vendorInference from independently confirmed history for the exact normalized statement label: one candidate identifies the Vendor and competing candidates remain ambiguous. This read creates no allocation. Unresolved rows include a non-persisted new Account suggestion. It never creates Accounts, Financial Transactions, Purchases, or links. This is optional advisory inspection, not an intake or acceptance prerequisite. Record source evidence through finance.record; shared reconciliation owns transaction creation, attachment and booking.",
-      input: financialTransactionImportPreviewInput,
-      output: financialTransactionImportPreviewOut,
-      cache: { tags: [["financialTransaction"], ["financialAccount"]] },
-    }),
     sourceOptions: query({
       exposure: "view",
       input: z.null(),
@@ -178,7 +169,7 @@ export const financialTransactionContract = defineContract(
     }),
     vendorInference: query({
       exposure: "view",
-      note: "The booking form's vendor prefill for one merchant string; statement import previews carry the inference for real rows",
+      note: "The booking form's vendor prefill for one merchant string",
       input: merchantVendorInferenceInput,
       output: merchantVendorInference,
       cache: { tags: [["financialTransaction"], ["purchase"], ["vendor"]] },

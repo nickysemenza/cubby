@@ -11,34 +11,18 @@ import {
 import { cents, moneyToMinor } from "@cubby/shared";
 import { z } from "zod";
 import { financialTransactionFilterFields as financialTransactionBaseFilterFields } from "@cubby/schemas/entities/financialTransaction";
-import {
-  financialAccountShortcode,
-  financialTransactionShortcode,
-  purchaseShortcode,
-} from "./identifiers";
-import {
-  financialAccountCardNumbers,
-  financialAccountIdentity,
-  financialAccountSourceAliases,
-} from "./financial-account";
+import { purchaseShortcode } from "./identifiers";
 import { entityFilterList, oneOrMany, presenceFilter } from "./pagination";
-import { plainDate } from "./project";
-import { externalIdSource } from "./external-id";
 import { generatedFinancialTransactionFieldSchemas } from "./generated/entity-field-schemas.financialTransaction.gen";
 import {
   type FinancialTransactionKind,
   financialTransactionKind,
-  financialTransactionStatus,
   descriptorProcessor,
-  financialTransactionProviderStatus,
   financialTransactionAllocation,
   financialTransactionItemization,
-  financialTransactionNonZeroAmount as nonZeroAmount,
-  financialTransactionSourceRef,
   merchantVendorCandidate,
   merchantVendorInference,
 } from "./financial-transaction-fields";
-import { uniqueBy } from "./base-entity";
 
 export {
   merchantVendorInference,
@@ -318,158 +302,3 @@ export const financialTransactionOut = withFieldEnvelopes(
   financialTransactionFieldEnvelopeFields,
   financialTransactionPublicReadFields,
 );
-
-const FINANCIAL_STATEMENT_IMPORT_MAX_ROWS = 200;
-
-/**
- * Provider slugs seen in the wild. Advisory only — `source` is an open slug, not
- * an enum, because the stored `sourceRefs` already carry sixteen free-form slugs
- * and `financialAccountSourceAlias.source` is likewise unconstrained. A closed
- * enum here would be the only closed member of the family and would reject the
- * next export format on the day it is needed.
- */
-const KNOWN_STATEMENT_SOURCES = [
-  "monarch",
-  "copilot",
-  "mint",
-  "apple-card",
-] as const;
-
-/**
- * One already-parsed statement row. Cubby accepts data, never a CSV path or
- * upload: parsing and export handling belong to the MCP client.
- */
-const financialTransactionImportRow = z.strictObject({
-  importFingerprint: z.string().min(1).optional(),
-  rowPosition: z.number().int().positive().optional(),
-  providerTransactionId: z.string().min(1).nullable().optional(),
-  providerAccountId: z
-    .string()
-    .min(1)
-    .nullable()
-    .optional()
-    .describe(
-      "Opaque upstream account ID scoped to the provider; not a Cubby FinancialAccount shortcode.",
-    ),
-  providerStatus: financialTransactionProviderStatus.optional(),
-  key: z.string().min(1),
-  source: externalIdSource
-    .default("monarch")
-    .describe(
-      `Provider slug, conventionally one of ${KNOWN_STATEMENT_SOURCES.join(", ")}. Any slug is accepted; a new one simply namespaces its own refs.`,
-    ),
-  account: z.string().min(1),
-  date: plainDate,
-  amount: nonZeroAmount,
-  merchant: z.string().nullable().default(null),
-  originalStatement: z.string().min(1),
-  category: z.string().nullable().default(null),
-  notes: z.string().nullable().default(null),
-  kind: financialTransactionKind.optional(),
-});
-export type FinancialTransactionImportRow = z.infer<
-  typeof financialTransactionImportRow
->;
-
-export const financialTransactionImportPreviewInput = z.strictObject({
-  rows: z
-    .array(financialTransactionImportRow)
-    .min(1)
-    .max(FINANCIAL_STATEMENT_IMPORT_MAX_ROWS)
-    .refine(
-      ...uniqueBy(
-        (row: FinancialTransactionImportRow) => row.key,
-        "rows must have unique keys",
-      ),
-    ),
-});
-export type FinancialTransactionImportPreviewInput = z.infer<
-  typeof financialTransactionImportPreviewInput
->;
-
-const financialTransactionImportPreviewStatus = z.enum([
-  "already_recorded",
-  "ready_to_create",
-  "possible_existing",
-  "unresolved_account",
-  "indistinguishable_duplicate",
-]);
-
-const financialTransactionImportProposedTransaction = z.object({
-  sourceRef: financialTransactionSourceRef,
-  amount: nonZeroAmount,
-  kind: financialTransactionKind,
-  status: financialTransactionStatus.extract(["observed", "pending", "posted"]),
-  transactionDate: plainDate.nullable(),
-  postedDate: plainDate.nullable(),
-  merchant: z.string().nullable(),
-  rawDescription: z.string().nullable(),
-  sourceCategory: z.string().nullable(),
-  notes: z.string().nullable(),
-});
-
-const financialStatementNewAccount = z.object({
-  name: z.string().min(1),
-  identity: financialAccountIdentity,
-  cardNumbers: financialAccountCardNumbers,
-  sourceAliases: financialAccountSourceAliases,
-});
-
-const rawImportPreviewExistingTransaction = z.object({
-  id: financialTransactionShortcode,
-  /** The provider's own transaction id names this transaction. */
-  provider: z.boolean().default(false),
-  amount: z.number(),
-  status: financialTransactionStatus,
-  postedDate: plainDate.nullable(),
-  transactionDate: plainDate.nullable(),
-  merchant: z.string().nullable(),
-  rawDescription: z.string().nullable(),
-});
-export const importPreviewExistingTransaction = withFieldEnvelopes(
-  rawImportPreviewExistingTransaction,
-  { merchant: financialTransactionFieldEnvelopeFields.merchant },
-  financialTransactionPublicReadFields,
-);
-
-const financialTransactionImportPreviewRow = z.object({
-  key: z.string(),
-  status: financialTransactionImportPreviewStatus,
-  accountId: financialAccountShortcode.nullable(),
-  accountName: z.string().nullable(),
-  newAccount: financialStatementNewAccount.nullable(),
-  proposed: financialTransactionImportProposedTransaction,
-  existingTransactionIds: z.array(financialTransactionShortcode),
-  existingTransactions: z.array(importPreviewExistingTransaction).default([]),
-  vendorInference: merchantVendorInference
-    .nullable()
-    .default(null)
-    .describe(
-      "Vendor identification from independently confirmed history for the exact normalized statement label. One candidate identifies the Vendor; competing candidates remain ambiguous. Null for completed or duplicate rows; this read does not create an allocation.",
-    ),
-});
-
-export const financialTransactionImportPreviewOut = z.object({
-  rows: z.array(financialTransactionImportPreviewRow),
-  summary: z.object({
-    rowsIn: z.number().int(),
-    alreadyRecorded: z.number().int(),
-    readyToCreate: z.number().int(),
-    possibleExisting: z.number().int(),
-    unresolvedAccount: z.number().int(),
-    indistinguishableDuplicate: z.number().int(),
-  }),
-});
-const rawFinancialTransactionImportPreviewRow =
-  financialTransactionImportPreviewRow.extend({
-    existingTransactions: z
-      .array(rawImportPreviewExistingTransaction)
-      .default([]),
-  });
-const rawFinancialTransactionImportPreviewOut =
-  financialTransactionImportPreviewOut.extend({
-    rows: z.array(rawFinancialTransactionImportPreviewRow),
-  });
-export type RawFinancialTransactionImportPreviewOut = z.infer<
-  typeof rawFinancialTransactionImportPreviewOut
->;
