@@ -94,5 +94,18 @@ it("preserves the parent and hidden order account memberships of idle scopes", a
       (await client.query('SELECT key FROM "ScopeDep" ORDER BY key')).rows,
     ).toEqual(expected.rows);
     expect((await client.query('SELECT 1 FROM "ScopeDirty"')).rows).toEqual([]);
+    await client.query(`
+      INSERT INTO "ScopeDep" ("scopeKind", "scopeKey", key) VALUES
+        ('fields', 'synthetic-idle', 'column:Vendor:name'),
+        ('fields', 'synthetic-idle', 'table:Vendor'),
+        ('emailState', 'synthetic-idle', 'column:Vendor:name');
+    `);
+    await migrateDatabase(db, {
+      through: "20261203082000_delete_legacy_field_dependencies",
+    });
+    expect(
+      (await client.query('SELECT key FROM "ScopeDep" ORDER BY key')).rows,
+    ).toEqual([{ key: "column:Vendor:name" }, ...expected.rows]);
+    expect((await client.query('SELECT 1 FROM "ScopeDirty"')).rows).toEqual([]);
   });
 });

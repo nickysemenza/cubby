@@ -13,6 +13,7 @@
  * the gate, so transactions that mutate kernel inputs never interleave their
  * kernel locks.
  */
+import { FIELDS_SCOPE } from "@cubby/schemas/kernel/capability";
 import { sql } from "drizzle-orm";
 
 import { textArrayParam } from "~/server/db/helpers/array-param";
@@ -150,6 +151,9 @@ export async function markDirty(
     targets AS (
       SELECT dep."scopeKind" AS kind, dep."scopeKey" AS key FROM "ScopeDep" dep
       WHERE ${input.keys.length ? sql`dep.key = ANY(${textArrayParam(input.keys)})` : sql`false`}
+        -- An old Worker can publish these during a rollout. Keep raising the
+        -- keys for other readers while ignoring stale fields subscriptions.
+        AND NOT (dep."scopeKind" = ${FIELDS_SCOPE} AND dep.key ~ '^(column|table):')
       UNION
       SELECT found.kind, found.key FROM jsonb_to_recordset(${discovered}::jsonb) AS found(kind text, key text)
       ${sql.join(fromOutputs, sql` `)}

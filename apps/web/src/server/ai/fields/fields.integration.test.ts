@@ -23,7 +23,12 @@ import { z } from "zod";
 import { FIELD_SUGGESTION_FEATURE } from "~/server/ai/policy/features";
 import { setCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
-import { decision, factKey, scopeDirty } from "~/server/db/kernel-schema";
+import {
+  decision,
+  factKey,
+  scopeDep,
+  scopeDirty,
+} from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   auditLog,
@@ -897,6 +902,34 @@ describe("fields scope", () => {
         .map(({ key }) => key)
         .sort();
     };
+    const legacy = ["column:Vendor:name", "table:Vendor"];
+    const stamped = scopes[0]!;
+    await q
+      .insert(scopeDep)
+      .values(
+        legacy.map((key) => ({
+          scopeKind: stamped.kind,
+          scopeKey: stamped.key,
+          key,
+        })),
+      );
+    expect(
+      await dirtiedBy(() => kernel.raiseKeys(q, legacy, "write:Vendor")),
+    ).toEqual([]);
+    await kernel.reconcileNow(ctx.db, [stamped]);
+    expect(
+      await q
+        .select()
+        .from(scopeDep)
+        .where(
+          and(
+            eq(scopeDep.scopeKind, stamped.kind),
+            eq(scopeDep.scopeKey, stamped.key),
+            inArray(scopeDep.key, legacy),
+          ),
+        ),
+    ).toEqual([]);
+
     // The keys a research answer's kernel-applied column write raises.
     const researched = await dirtiedBy(() =>
       emitWrites(ctx.db, {

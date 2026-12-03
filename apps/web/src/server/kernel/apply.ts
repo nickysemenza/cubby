@@ -1,3 +1,4 @@
+import { FIELDS_SCOPE } from "@cubby/schemas/kernel/capability";
 import type { KernelAuditProvenance } from "@cubby/schemas/kernel/machinery";
 /**
  * Apply (ADR 0029 section 6). Loading and computing happen before the
@@ -1266,20 +1267,18 @@ async function stampScopes(q: Q, visits: readonly PendingPublication[]) {
           version: computed.reconciler.version,
           rules: computed.reconciler.rules,
           basis: computed.stampOnly?.legacy ? acceptanceBasis(computed) : null,
-          refreshKeys:
-            claim.kind === "fields" &&
-            claim.reason === "stored-answer-follow-up"
-              ? [...computed.keys.keys()]
-              : [],
+          keys:
+            claim.kind === FIELDS_SCOPE
+              ? [...computed.keys.keys()].filter(
+                  (key) => !/^(column|table):/u.test(key),
+                )
+              : null,
         })),
       )}::jsonb)
-        AS w(kind text, key text, seq bigint, token uuid, version int, rules text, basis jsonb, "refreshKeys" jsonb)
-    ), refreshed_dependencies AS (
-      INSERT INTO "ScopeDep" ("scopeKind", "scopeKey", key)
-      SELECT w.kind, w.key, dependency.value FROM wanted w
-      CROSS JOIN LATERAL jsonb_array_elements_text(w."refreshKeys") dependency(value)
-      ON CONFLICT DO NOTHING
-    ), stamped AS (
+        AS w(kind text, key text, seq bigint, token uuid, version int, rules text, basis jsonb, keys jsonb)
+    ), field_stamps AS (
+      SELECT kind, key, keys FROM wanted WHERE keys IS NOT NULL
+    ), ${scopeDependencyChanges("field_stamps")}, stamped AS (
       UPDATE "ScopeState" s SET version = w.version, rules = w.rules,
         stage = CASE WHEN s.stage <> ${kernelStage.enum.working} THEN s.stage
           WHEN s.gaps->0->>'actor' = 'you' OR s.gaps->0->>'kind' = ${"decision" satisfies KernelGap["kind"]} THEN ${kernelStage.enum.needs_you}
