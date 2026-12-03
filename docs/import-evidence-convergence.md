@@ -1672,7 +1672,7 @@ present an identity choice in Needs you, remembered for each Email and
 Purchase pair. First-order Emails with resolved identity wait together in
 Background Work for the member’s itemisation policy. Keeping a first-order
 Purchase as recorded resolves its identity and places the finding in that wait.
-Emails received after acceptance stay in order review. Refunds, cancellations and adjustments retain their settlement
+Emails received after acceptance and imports without a proved Email receipt time stay in order review. Refunds, cancellations and adjustments retain their settlement
 owner. Explicit source-order review offers the recorded and
 proposed Expenses with the reviewed basis.
 Stored `replace_aggregate_line` approvals remain applicable through their

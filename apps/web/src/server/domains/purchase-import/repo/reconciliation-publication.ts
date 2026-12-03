@@ -484,22 +484,22 @@ async function recordedOrderDisposition(
     )
     .limit(1);
   if (!history?.at && !item) return "review";
-  if (observation.emailId) {
-    const [original] = await tx
-      .select({ receivedAt: email.receivedAt })
-      .from(email)
-      .where(
-        and(
-          eq(email.id, observation.emailId),
-          eq(email.ledgerPartyId, observation.ledgerPartyId!),
-          notDeleted(email),
-        ),
-      );
-    const acceptedAt = history?.at ? new Date(history.at) : target.createdAt;
-    if (!original?.receivedAt || original.receivedAt > acceptedAt)
-      return "review";
-  } else if (target.createdAt >= observation.createdAt) return "review";
-  return "keep";
+  // Observation creation dates the import, not receipt of the original evidence.
+  if (!observation.emailId) return "review";
+  const [original] = await tx
+    .select({ receivedAt: email.receivedAt })
+    .from(email)
+    .where(
+      and(
+        eq(email.id, observation.emailId),
+        eq(email.ledgerPartyId, observation.ledgerPartyId!),
+        notDeleted(email),
+      ),
+    );
+  const acceptedAt = history?.at ? new Date(history.at) : target.createdAt;
+  return original?.receivedAt && original.receivedAt <= acceptedAt
+    ? "keep"
+    : "review";
 }
 
 /** A held capture enters the existing member financial review without accepting its money. */

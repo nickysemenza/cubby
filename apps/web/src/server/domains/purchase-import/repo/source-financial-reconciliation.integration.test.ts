@@ -1013,6 +1013,34 @@ describe("accepted source financial reconciliation", () => {
         { ...candidate.lines[0]!, title: "Different synthetic source title" },
       ],
     });
+    const fix = storedImportFix.parse(finding.proposedFix);
+    if (fix?.kind !== "reconcile_source_order" || !fix.observationId)
+      throw new Error("Missing synthetic observation");
+    const mail = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: finding.ledgerPartyId,
+      mailboxId: "synthetic-history-mailbox",
+      messageId: "synthetic-earlier-order-message",
+      checksum: "c".repeat(64),
+      sender: "orders@workshop.example",
+      subject: "Synthetic earlier order",
+      receivedAt: new Date("2020-01-01T00:00:00Z"),
+      content: {
+        snippet: null,
+        bodyText: "Synthetic earlier order",
+        bodyHtml: null,
+      },
+    });
+    if (!mail) throw new Error("Missing synthetic Email");
+    const { email } = await import("~/server/db/schema");
+    const [retained] = await database
+      .select({ id: email.id })
+      .from(email)
+      .where(eq(email.orderMailId, mail.id));
+    if (!retained) throw new Error("Missing synthetic Email identity");
+    await database
+      .update(sourceOrderObservation)
+      .set({ emailId: retained.id })
+      .where(eq(sourceOrderObservation.id, fix.observationId));
     const { keepRecordedOrderReviewPage } =
       await import("./reconciliation-publication");
     const { scopeDirty, scopeState } =
