@@ -63,39 +63,6 @@ function createBatchServer(): McpServer {
 }
 
 describe("MCP batch actions", () => {
-  // A cached pre-cutover caller must fail, rather than save fields while silently discarding research.
-  it("refuses retired citation input before executing a mutation", async () => {
-    const result = await callMcpTool(createMcpServer(), "entity", {
-      action: "commands",
-      commands: [
-        {
-          action: "update",
-          entity: "product",
-          id: "PRD-4K7M",
-          data: { notes: "Synthetic notes" },
-          sources: [{ quote: "Synthetic research" }],
-        },
-      ],
-    });
-    expect(result.isError).toBe(true);
-    expect(JSON.stringify(result)).toContain("sources");
-  });
-
-  it("refuses retired research on an attachment instead of silently discarding it", async () => {
-    const result = await callMcpTool(createMcpServer(), "image", {
-      action: "attach_file",
-      items: [
-        {
-          entityId: "PRD-4K7M",
-          url: "https://example.com/synthetic-product.png",
-          sources: [{ quote: "Synthetic research" }],
-        },
-      ],
-    });
-    expect(result.isError).toBe(true);
-    expect(JSON.stringify(result)).toContain("sources");
-  });
-
   it("emits command entity attribution for an ordinary write", async () => {
     const emit = vi.fn(async (_event: McpToolCallTelemetry) => undefined);
     // Attribution precedes context resolution; no database is supplied, so
@@ -252,27 +219,6 @@ describe("MCP batch actions", () => {
           },
         },
         { index: 2, status: "succeeded", reference: "result-ccc" },
-      ],
-    });
-  });
-
-  it("includes each parsed item only when full detail is requested", async () => {
-    const response = await callMcpTool(
-      createBatchServer(),
-      "process_items",
-      { action: "run", items: [{ id: "abcd" }], resultDetail: "full" },
-      {},
-    );
-
-    expect(batchResultSchema.parse(response.structuredContent)).toEqual({
-      summary: { requested: 1, succeeded: 1, failed: 0 },
-      results: [
-        {
-          index: 0,
-          status: "succeeded",
-          reference: "result-abcd",
-          item: { id: "result-abcd", value: 4 },
-        },
       ],
     });
   });

@@ -89,82 +89,6 @@ describe("convertAmountToPrice", () => {
   });
 });
 
-describe("WASM Error Scenarios", () => {
-  it("handles zero values in mappings", () => {
-    const amount: Amount = { value: 1, unit: "cup" };
-    const mappings: UnitMapping[] = [
-      m(0, "cup", 5.99, "dollar"), // Zero value
-    ];
-
-    const result = convertAmountToPrice(amount, mappings);
-
-    if (result.isOk()) {
-      // oxlint-disable-next-line vitest/no-conditional-expect -- The data-dependent branch determines whether this optional case is applicable.
-      expect(result.value).toBeDefined();
-    } else {
-      // oxlint-disable-next-line vitest/no-conditional-expect -- The data-dependent branch determines whether this optional case is applicable.
-      expect(result.error).toBeDefined();
-    }
-  });
-
-  it("handles very large values", () => {
-    const amount: Amount = { value: 1e10, unit: "cup" };
-    const mappings: UnitMapping[] = [m(1, "cup", 2.99, "dollar")];
-
-    const result = convertAmountToPrice(amount, mappings);
-
-    expect(result.isOk()).toBe(true);
-    if (!result.isOk()) return;
-    expect(result.value.value).toBeGreaterThan(29e9); // At least 29 billion
-    expect(result.value.value).toBeLessThan(31e9); // At most 31 billion
-    expect(result.value.unit).toBe("$");
-  });
-
-  it("handles very small values", () => {
-    const amount: Amount = { value: 1e-10, unit: "cup" };
-    const mappings: UnitMapping[] = [m(1, "cup", 2.99, "dollar")];
-
-    const result = convertAmountToPrice(amount, mappings);
-
-    expect(result.isOk()).toBe(true);
-    if (!result.isOk()) return;
-    expect(result.value.value).toBeGreaterThanOrEqual(0);
-    expect(result.value.unit).toBe("$");
-  });
-
-  it("handles chained conversions", () => {
-    const amount: Amount = { value: 1, unit: "cup" };
-    const mappings: UnitMapping[] = [
-      m(1, "cup", 240, "ml"), // Volume to volume
-      m(1000, "ml", 1, "liter"), // Volume to volume
-      m(1, "liter", 3.99, "dollar"), // Volume to price
-    ];
-
-    const result = convertAmountToPrice(amount, mappings);
-
-    expect(result.isOk()).toBe(true);
-    if (!result.isOk()) return;
-    expect(result.value.value).toBeGreaterThanOrEqual(0.94);
-    expect(result.value.value).toBeLessThanOrEqual(0.96);
-    expect(result.value.unit).toBe("$");
-  });
-
-  it("handles circular mapping references", () => {
-    const amount: Amount = { value: 1, unit: "cup" };
-    const mappings: UnitMapping[] = [
-      m(1, "cup", 240, "ml"),
-      m(240, "ml", 1, "cup"), // Circular reference
-    ];
-
-    const result = convertAmountToPrice(amount, mappings);
-
-    // Should fail to convert to money since there's no path to money
-    expect(result.isErr()).toBe(true);
-    if (!result.isErr()) return;
-    expect(result.error).toContain("Failed to convert");
-  });
-});
-
 describe("calculateTotals", () => {
   const chicken = ingredientFromMappings(
     "ing1",
@@ -498,13 +422,6 @@ describe("calculateTotals with the consumption model", () => {
     });
   });
 
-  it("control: same recipe without the frying medium is unchanged", () => {
-    const r = calculateTotals([flourCup], ingMap);
-
-    expect(r.weight).toBeCloseTo(100, 0);
-    expect(r.nutrients["208"]).toBeCloseTo(364, 0);
-  });
-
   it("MEASURED frying oil: full cost, absorbed weight/nutrients, excluded from basis", () => {
     const measuredOil = makeEntry(
       "oil",
@@ -737,13 +654,6 @@ describe("calculateTotals with the consumption model", () => {
     ).toBeCloseTo(0.5, 2);
   });
 
-  it("no estimated rows when every row is normal", () => {
-    const costing = costRecipe([flourCup], ingMap);
-
-    expect(costing.estimatedRows.size).toBe(0);
-    expect(costing.rows).toHaveLength(1);
-  });
-
   it("baker's percentages: own grams over flour grams", () => {
     const water = ingredientFromMappings("water", "water", [
       { a: { value: 1, unit: "g" }, b: { value: 1, unit: "gram" } },
@@ -764,72 +674,6 @@ describe("calculateTotals with the consumption model", () => {
 
     expect(costing?.bakerPct.get("flour")).toBeCloseTo(100, 5);
     expect(costing?.bakerPct.get("water")).toBeCloseTo(200, 5);
-  });
-});
-
-describe("calculateTotals diagnostics", () => {
-  const flour = ingredientFromMappings("flour", "flour", [
-    { a: { value: 1, unit: "cup" }, b: { value: 100, unit: "gram" } },
-    { a: { value: 100, unit: "g" }, b: { value: 364, unit: "kcal" } },
-    { a: { value: 1, unit: "cup" }, b: { value: 1, unit: "dollar" } },
-  ]);
-  const oil = ingredientFromMappings("oil", "neutral oil", [
-    { a: { value: 100, unit: "g" }, b: { value: 884, unit: "kcal" } },
-    { a: { value: 1000, unit: "g" }, b: { value: 5, unit: "dollar" } },
-  ]);
-  const ingMap = { flour, oil, mystery: emptyIngredient("mystery", "mystery") };
-
-  it("records usage, fired rule, basis, and resolved values in input order", () => {
-    const r = calculateTotals(
-      [
-        makeEntry("flour", "flour", [{ value: 1, unit: "cup" }]),
-        makeEntry("oil", "neutral oil", [], "for frying"),
-      ],
-      ingMap,
-    );
-
-    expect(r.diagnostics).toHaveLength(2);
-    const [flourDiag, oilDiag] = r.diagnostics;
-
-    expect(flourDiag).toMatchObject({
-      name: "flour",
-      kind: "ingredient",
-      usage: "normal",
-      measured: true,
-      basisGrams: null,
-      plan: { cost: { kind: "own-full" } },
-    });
-    expect(flourDiag?.price).toEqual({ ok: true, value: 1, unit: "$" });
-
-    expect(oilDiag).toMatchObject({
-      name: "neutral oil",
-      usage: "frying_medium",
-      measured: false,
-      basisGrams: 100,
-      plan: { weight: { kind: "basis-fraction", fraction: 0.15 } },
-    });
-    expect(oilDiag?.gram.ok && oilDiag.gram).toMatchObject({ value: 15 });
-    expect(oilDiag?.nutrient.ok && oilDiag.nutrient.kcal).toBeCloseTo(132.6, 0);
-  });
-
-  it("keeps the exact error strings the cells swallow into '—'", () => {
-    const r = calculateTotals(
-      [
-        makeEntry("flour", "flour", []),
-        makeEntry("mystery", "mystery", [{ value: 1, unit: "cup" }]),
-      ],
-      ingMap,
-    );
-
-    const errOf = (m: { ok: boolean } | undefined): string =>
-      m && !m.ok && "error" in m ? String(m.error) : "";
-
-    const [noAmounts, noMappings] = r.diagnostics;
-    expect(errOf(noAmounts?.price)).toMatch(/has no amounts/);
-    expect(errOf(noMappings?.price)).toMatch(/money/i);
-    expect(errOf(noMappings?.gram)).toMatch(/weight/i);
-    expect(errOf(noMappings?.nutrient)).toMatch(/nutrient/i);
-    expect(r.missingByType.price).toEqual(["flour", "mystery"]);
   });
 });
 

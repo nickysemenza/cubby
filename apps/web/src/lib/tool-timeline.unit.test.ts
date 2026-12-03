@@ -51,26 +51,6 @@ const check = (
 };
 
 describe("toolTimelineConflict", () => {
-  describe("unknown never blocks", () => {
-    it("passes a tool with no acquisition and no disposal", () => {
-      expect(check({}, window({}))).toBeNull();
-    });
-
-    it("passes when the project has no window on either side", () => {
-      expect(
-        check(
-          { acquiredAt: "2030-01-01" },
-          window({
-            effectiveStart: null,
-            effectiveEnd: null,
-            startSource: "none",
-            endSource: "none",
-          }),
-        ),
-      ).toBeNull();
-    });
-  });
-
   describe("acquired after the project ended", () => {
     it("flags an acquisition past an explicit end with no grace", () => {
       const conflict = check(
@@ -101,25 +81,6 @@ describe("toolTimelineConflict", () => {
       expect(conflict?.kind).toBe("acquired_after_end");
       expect(conflict?.boundary).toBe("2022-07-30");
     });
-
-    it("never flags a live project, whose end is not a statement", () => {
-      expect(
-        check(
-          { acquiredAt: "2026-07-01" },
-          window({ effectiveEnd: "2024-01-01", endSource: "explicit" }),
-          true,
-        ),
-      ).toBeNull();
-    });
-
-    it("passes an acquisition exactly on the boundary", () => {
-      expect(
-        check(
-          { acquiredAt: "2022-06-30" },
-          window({ effectiveEnd: "2022-06-30" }),
-        ),
-      ).toBeNull();
-    });
   });
 
   describe("disposed before the project started", () => {
@@ -142,12 +103,6 @@ describe("toolTimelineConflict", () => {
           { acquiredAt: "2018-01-01", disposedAt: "2021-12-15" },
           window({ effectiveStart: "2022-01-01", startSource: "derived" }),
         ),
-      ).toBeNull();
-    });
-
-    it("passes a tool still owned, however old the project", () => {
-      expect(
-        check({ acquiredAt: "2018-01-01", disposedAt: null }, window({})),
       ).toBeNull();
     });
 

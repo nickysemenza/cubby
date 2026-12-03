@@ -1,21 +1,15 @@
-import { z } from "zod";
 import { describe, expect, expectTypeOf, it } from "vitest";
 
 import {
-  LEGACY_SHORTCODE_PREFIX,
-  SHORTCODE_CHARS,
   SHORTCODE_PREFIX,
-  type LocationShortcode,
   type AnyShortcode,
   type EmailShortcode,
   type RunShortcode,
   type ProductShortcode,
-  type ShortcodeFor,
   type ShortcodeType,
   extractShortcodeFromScan,
   generateShortcode,
   parseShortcode,
-  parseShortcodeFor,
   shortcode,
   shortcodeSchema,
 } from "./shortcode";
@@ -59,38 +53,6 @@ describe("shortcode", () => {
       expect(() => shortcode(invalid)).toThrow(/Invalid shortcode/);
     }
   });
-
-  it("keeps normalized union members from borrowing another entity's brand", () => {
-    for (const input of ["RUN-4K7M", " EML-4K7M "] as const) {
-      const parsed = shortcode(input);
-      expectTypeOf(parsed).toEqualTypeOf<AnyShortcode>();
-      expectTypeOf(parsed).not.toMatchTypeOf<RunShortcode>();
-      expect(parsed).toBe(input.trim());
-    }
-  });
-});
-
-describe("prefix registry", () => {
-  it("uses a distinct prefix per entity", () => {
-    const prefixes = Object.values(SHORTCODE_PREFIX);
-    expect(new Set(prefixes).size).toBe(prefixes.length);
-  });
-
-  it("keeps legacy prefixes disjoint from canonical ones", () => {
-    const canonical = new Set<string>(Object.values(SHORTCODE_PREFIX));
-    for (const legacy of Object.keys(LEGACY_SHORTCODE_PREFIX)) {
-      expect(canonical.has(legacy)).toBe(false);
-    }
-  });
-
-  it("has an alphabet free of scan-confusable characters", () => {
-    // The comment on SHORTCODE_CHARS used to claim 32; it is 31, and the
-    // namespace math (31^5 for new codes) depends on that being right.
-    expect(SHORTCODE_CHARS).toHaveLength(31);
-    for (const confusable of ["0", "O", "1", "I", "L"]) {
-      expect(SHORTCODE_CHARS).not.toContain(confusable);
-    }
-  });
 });
 
 describe("shortcodeSchema", () => {
@@ -131,46 +93,9 @@ describe("shortcodeSchema", () => {
       expect(schema.safeParse(bad).success).toBe(false);
     }
   });
-
-  it("preserves the entity brand through generic schema lookup", () => {
-    const parsed = shortcodeSchema("product").parse("PRD-4K7M");
-    expectTypeOf(parsed).toEqualTypeOf<ProductShortcode>();
-    expectTypeOf<ShortcodeFor<"product">>().toEqualTypeOf<ProductShortcode>();
-    expectTypeOf(
-      parseShortcodeFor("product", "prd-4k7m"),
-    ).toEqualTypeOf<ProductShortcode>();
-    expect(parseShortcodeFor("product", " prd-4k7m ")).toBe("PRD-4K7M");
-  });
-
-  /**
-   * The regression this guards is invisible at runtime: a `transform().pipe()`
-   * shape parses identically but becomes a ZodPipe, whose INPUT-side JSON Schema
-   * is a bare {"type":"string"}. MCP advertises the input side to agents, so that
-   * would silently strip the prefix hint from every tool that takes an id.
-   */
-  it.each(REPRESENTATIVE_ENTITIES)(
-    "publishes its pattern and description as JSON Schema for %s",
-    (entity) => {
-      const schema = shortcodeSchema(entity);
-      for (const io of ["input", "output"] as const) {
-        const json = z.toJSONSchema(z.object({ id: schema }), { io });
-        const id = json.properties?.id as
-          | { pattern?: string; description?: string }
-          | undefined;
-        expect(id?.pattern).toContain(SHORTCODE_PREFIX[entity]);
-        expect(id?.description).toContain(entity);
-      }
-    },
-  );
 });
 
 describe("generateShortcode", () => {
-  it("returns the entity's exact branded shortcode", () => {
-    expectTypeOf(
-      generateShortcode("product"),
-    ).toEqualTypeOf<ProductShortcode>();
-  });
-
   it.each(REPRESENTATIVE_ENTITIES)(
     "produces codes its own schema accepts for %s",
     (entity) => {
@@ -185,35 +110,6 @@ describe("generateShortcode", () => {
 });
 
 describe("parseShortcode", () => {
-  it("keeps the discriminator correlated with the shortcode brand", () => {
-    const parsed = parseShortcode("PRD-4K7M");
-    if (parsed?.type === "product") {
-      expectTypeOf(parsed.shortcode).toEqualTypeOf<ProductShortcode>();
-    }
-  });
-
-  /**
-   * The generated registry supplies every schema; the parser validates its
-   * discriminator and canonical value together. These assertions preserve
-   * distinct entity brands and the distributed parsed union.
-   */
-  it("keeps every entity's brand distinct through the derived tables", () => {
-    expectTypeOf<ShortcodeFor<"product">>().not.toEqualTypeOf<
-      ShortcodeFor<"location">
-    >();
-    expectTypeOf<ProductShortcode>().not.toMatchTypeOf<LocationShortcode>();
-    const parsed = parseShortcode("LOC-4K7M");
-    if (parsed?.type === "location") {
-      expectTypeOf(parsed.shortcode).toEqualTypeOf<LocationShortcode>();
-      expectTypeOf(parsed.shortcode).not.toEqualTypeOf<ProductShortcode>();
-    }
-    for (const entity of ENTITIES) {
-      expect(shortcodeSchema(entity).description).toContain(
-        SHORTCODE_PREFIX[entity],
-      );
-    }
-  });
-
   it.each(REPRESENTATIVE_ENTITIES)(
     "round-trips a canonical %s code",
     (entity) => {

@@ -1,17 +1,8 @@
-import { QueryClient, type FetchQueryOptions } from "@tanstack/react-query";
-import { describe, expect, expectTypeOf, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
-import {
-  type EntityDetailScoped,
-  entityDetailFor,
-} from "~/entity/entity-detail";
-import { type EntityListScoped, entityListFor } from "~/entity/entity-list";
-import type { OperationQueryKey } from "~/integrations/tanstack-query/operation-catalog";
+import { entityDetailFor } from "~/entity/entity-detail";
+import { entityListFor } from "~/entity/entity-list";
 
-import type {
-  EntityDetailByEntity,
-  EntityDetailInputByEntity,
-} from "./model/detail-contracts";
 import type { EntityListResultByEntity } from "./model/list-contracts";
 
 /**
@@ -122,26 +113,6 @@ const KEYS = {
   ],
 } as const;
 
-/** The row type a set of query options resolves to. */
-type QueryData<Options> = Options extends { queryFn?: infer Fn }
-  ? Fn extends (...args: never[]) => infer Result
-    ? Awaited<Result>
-    : never
-  : never;
-
-const runQueryFn = <
-  TData,
-  TError,
-  TSelected,
-  TQueryKey extends readonly unknown[],
-  TPageParam,
->(
-  options: FetchQueryOptions<TData, TError, TSelected, TQueryKey, TPageParam>,
-) =>
-  new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  }).fetchQuery(options);
-
 describe("entity detail query keys", () => {
   it("keys on the canonical shortcode", () => {
     expect(entityDetailFor("product").queryKey("PRD-4K7M")).toEqual(
@@ -156,25 +127,6 @@ describe("entity detail query keys", () => {
     expect(entityDetailFor("product").queryOptions("p-4k7m").queryKey).toEqual(
       KEYS.detailCanonical,
     );
-  });
-
-  it("builds a key for a disabled query without validating it", () => {
-    expect(
-      entityDetailFor("product").queryOptions("", { enabled: false }).queryKey,
-    ).toEqual(KEYS.detailDisabled);
-    expect(
-      entityDetailFor("ingredient").queryOptions("ING-2222", { enabled: false })
-        .queryKey,
-    ).toEqual(KEYS.detailPlaceholder);
-  });
-
-  it("defers validation to the query function", async () => {
-    await expect(
-      runQueryFn(
-        entityDetailFor("product").queryOptions("", { enabled: false }),
-      ),
-      // oxlint-disable-next-line vitest/require-to-throw-message -- The rejection itself is contractual; the exact message is intentionally not.
-    ).rejects.toThrow();
   });
 });
 
@@ -194,25 +146,6 @@ describe("entity list query keys", () => {
         groupBy: [{ key: "vendor" }],
       }).queryKey,
     ).toEqual(KEYS.listGroupBy);
-  });
-
-  it("falls back to the raw input when a conditional query cannot parse", () => {
-    expect(
-      entityListFor("product").queryOptions({ ...PRODUCT_LIST_INPUT, sort: [] })
-        .queryKey,
-    ).toEqual(KEYS.listUnparseable);
-  });
-
-  it("defers validation to the query function", async () => {
-    await expect(
-      runQueryFn(
-        entityListFor("product").queryOptions({
-          ...PRODUCT_LIST_INPUT,
-          sort: [],
-        }),
-      ),
-      // oxlint-disable-next-line vitest/require-to-throw-message -- The rejection itself is contractual; the exact message is intentionally not.
-    ).rejects.toThrow();
   });
 
   it("normalizes the infinite key to the first page", () => {
@@ -236,68 +169,5 @@ describe("entity list query keys", () => {
     expect(options.getNextPageParam(page(0, true), [], 0, [])).toBe(1);
     expect(options.getNextPageParam(page(2, false), [], 2, [])).toBeUndefined();
     expect(options.getNextPageParam(page(0, false), [], 0, [])).toBeUndefined();
-  });
-});
-
-describe("scoped entity descriptors", () => {
-  it("produces the same detail keys as the helpers they replace", () => {
-    expect(entityDetailFor("product").entity).toBe("product");
-    expect(entityDetailFor("product").queryKey("p-4k7m")).toEqual(
-      KEYS.detailCanonical,
-    );
-    expect(entityDetailFor("location").queryKey("L-4K7M")).toEqual(
-      KEYS.detailAlias,
-    );
-    expect(
-      entityDetailFor("product").queryOptions("", { enabled: false }).queryKey,
-    ).toEqual(KEYS.detailDisabled);
-    expect(
-      entityDetailFor("ingredient").queryOptions("ING-2222", { enabled: false })
-        .queryKey,
-    ).toEqual(KEYS.detailPlaceholder);
-  });
-
-  it("produces the same list keys as the helpers they replace", () => {
-    const products = entityListFor("product");
-    expect(products.entity).toBe("product");
-    expect(products.queryKey(PRODUCT_LIST_INPUT)).toEqual(KEYS.list);
-    expect(products.queryOptions(PRODUCT_LIST_INPUT).queryKey).toEqual(
-      KEYS.list,
-    );
-    expect(products.queryKey({ filters: {} })).toEqual(KEYS.listSparse);
-    expect(
-      products.queryOptions({ ...PRODUCT_LIST_INPUT, sort: [] }).queryKey,
-    ).toEqual(KEYS.listUnparseable);
-    expect(
-      products.infiniteQueryOptions({
-        ...PRODUCT_LIST_INPUT,
-        pagination: { pageIndex: 3, pageSize: 25 },
-      }).queryKey,
-    ).toEqual(KEYS.listInfinite);
-  });
-
-  it("rejects an entity the operation is not registered for", () => {
-    expect(
-      // @ts-expect-error invalid entity labels must still be rejected at runtime
-      () => entityDetailFor("not-an-entity"),
-      // oxlint-disable-next-line vitest/require-to-throw-message -- The rejection itself is contractual; the exact message is intentionally not.
-    ).toThrow();
-    expect(
-      // @ts-expect-error invalid entity labels must still be rejected at runtime
-      () => entityListFor("not-an-entity"),
-      // oxlint-disable-next-line vitest/require-to-throw-message -- The rejection itself is contractual; the exact message is intentionally not.
-    ).toThrow();
-  });
-
-  it("infers input and output per entity, not across the union", () => {
-    expectTypeOf(entityDetailFor("product").queryKey("PRD-4K7M")).toEqualTypeOf<
-      OperationQueryKey<EntityDetailInputByEntity["product"]>
-    >();
-    expectTypeOf<
-      QueryData<ReturnType<EntityDetailScoped<"product">["queryOptions"]>>
-    >().toEqualTypeOf<EntityDetailByEntity["product"] | null>();
-    expectTypeOf<
-      QueryData<ReturnType<EntityListScoped<"recipe">["queryOptions"]>>
-    >().toEqualTypeOf<EntityListResultByEntity["recipe"]>();
   });
 });

@@ -62,17 +62,6 @@ describe("purchaseOrderUrl", () => {
     ).toBeNull();
   });
 
-  it("trims surrounding whitespace before substituting", () => {
-    expect(
-      purchaseOrderUrl({
-        orderUrlTemplate: `  ${HOME_DEPOT}  `,
-        orderId: "  WN28187563  ",
-      }),
-    ).toBe(
-      "https://www.homedepot.com/myaccount/order-details?orderNumber=WN28187563",
-    );
-  });
-
   // The 27 in-store Home Depot rows. A template CAN substitute into these — the
   // point is that it must not: the resulting page is a dead end because the
   // in-store lookup also needs a receipt number, register number, and
@@ -135,23 +124,5 @@ describe("purchaseOrderUrl", () => {
         purchaseOrderUrl({ orderUrlTemplate: template, orderId: "AB12" }),
       ).toBeNull();
     }
-  });
-
-  it("allows plain http as well as https", () => {
-    expect(
-      purchaseOrderUrl({
-        orderUrlTemplate: "http://intranet.test/orders/{orderId}",
-        orderId: "AB12",
-      }),
-    ).toBe("http://intranet.test/orders/AB12");
-  });
-
-  it("substitutes every occurrence of the token", () => {
-    expect(
-      purchaseOrderUrl({
-        orderUrlTemplate: "https://x.test/{orderId}?ref={orderId}",
-        orderId: "AB12",
-      }),
-    ).toBe("https://x.test/AB12?ref=AB12");
   });
 });

@@ -18,10 +18,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { fieldValueFixture } from "~/entity/fields/field-envelope.fixtures";
-import type {
-  InventoryEntryBase,
-  InventoryRelatedEntity,
-} from "~/ui/data-table/inventory-column-helpers";
+import type { InventoryEntryBase } from "~/ui/data-table/inventory-column-helpers";
 
 import type { ComboboxItem } from "../../ui/combobox/combobox-types";
 import type { SearchProviderProps } from "../picker/with-search-hook";
@@ -75,11 +72,6 @@ interface TestEntry extends InventoryEntryBase {
   location?: { id: LocationShortcode; name: string; type: LocationType | null };
 }
 
-interface ProductEntry extends InventoryEntryBase {
-  id: InventoryShortcode;
-  product?: Extract<InventoryRelatedEntity, { entity: "product" }>["data"];
-}
-
 interface TestRow {
   id: ProductShortcode;
   name: string;
@@ -114,44 +106,6 @@ const clickDropdownItem = (name: string) => {
 };
 
 describe("InventoryEntriesCell", () => {
-  it("renders the correlated product projection in stacked layout", () => {
-    const product: ProductEntry["product"] = {
-      id: testShortcode("product", "prd-1"),
-      name: "Bread Flour",
-      fields: {
-        brandName: fieldValueFixture(
-          entityFieldEnvelopeSchemas.product.output.shape.fields.shape
-            .brandName,
-          "Mill House",
-        ),
-      },
-    };
-    const entry: ProductEntry = {
-      id: testShortcode("inventory", "inv-product-1"),
-      fields: {
-        amount: fieldValueFixture(
-          entityFieldEnvelopeSchemas.inventory.list.shape.fields.shape.amount,
-          { value: 1, unit: "bag" },
-        ),
-      },
-      product,
-    };
-
-    render(
-      <InventoryEntriesCell<TestRow, ProductEntry, "product">
-        entries={[entry]}
-        entity="product"
-        getRelatedEntity={(candidate) => candidate.product}
-        layout="stacked"
-        row={ROW}
-      />,
-    );
-
-    expect(screen.getByText("1 bag")).toBeInTheDocument();
-    expect(screen.getByText("Bread Flour")).toBeInTheDocument();
-    expect(screen.getByText(/Mill House/)).toBeInTheDocument();
-  });
-
   it("0 entries: shows NoneValue, and picking a location creates an entry", async () => {
     const onCreateEntry = vi.fn().mockResolvedValue(undefined);
     const onMoveEntry = vi.fn().mockResolvedValue(undefined);

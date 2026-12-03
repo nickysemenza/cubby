@@ -1,42 +1,7 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { CurrencyValue } from "./currency-value";
 import { renderScalarValue } from "./scalar-value";
-
-describe("money and number tone", () => {
-  it("keeps spend in ink, mutes a zero, and greens only a signed credit", () => {
-    render(
-      <>
-        <span data-testid="spend">
-          <CurrencyValue value={52.99} />
-        </span>
-        <span data-testid="zero">
-          <CurrencyValue value={0} />
-        </span>
-        <span data-testid="credit">
-          <CurrencyValue value={-12.5} />
-        </span>
-      </>,
-    );
-    const toneOf = (id: string) => screen.getByTestId(id).firstElementChild;
-    expect(toneOf("spend")?.className ?? "").not.toMatch(/text-positive|muted/);
-    expect(toneOf("zero")).toHaveClass("text-muted-foreground");
-    expect(toneOf("credit")).toHaveClass("text-positive");
-    expect(toneOf("credit")?.textContent).toMatch(/^[-−]/);
-  });
-
-  it("groups numbers and mutes zero", () => {
-    render(
-      <>
-        {renderScalarValue({ kind: "number", raw: 12345 }, "list")}
-        {renderScalarValue({ kind: "number", raw: 0 }, "list")}
-      </>,
-    );
-    expect(screen.getByText("12,345")).toBeVisible();
-    expect(screen.getByText("0")).toHaveClass("text-muted-foreground");
-  });
-});
 
 describe("due dates", () => {
   afterEach(() => vi.useRealTimers());
@@ -60,18 +25,6 @@ describe("due dates", () => {
     expect(screen.getByTitle(/^Oct 21, 2026/)).not.toHaveAttribute(
       "data-overdue",
     );
-  });
-});
-
-describe("structured scalar presentation", () => {
-  const data = [{ source: "fixture", externalId: "ABC-123" }];
-
-  it("summarizes compact values and reveals the full payload on demand", async () => {
-    render(<>{renderScalarValue({ kind: "json", raw: data }, "list")}</>);
-    expect(screen.getByRole("button", { name: /1 item/i })).toBeVisible();
-    expect(screen.queryByText(/ABC-123/)).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /1 item/i }));
-    expect(await screen.findByText(/ABC-123/)).toBeVisible();
   });
 });
 

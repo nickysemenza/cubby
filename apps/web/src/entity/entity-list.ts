@@ -295,7 +295,3 @@ export function entityListFor<E extends ListEntity>(
     },
   };
 }
-
-export type EntityListScoped<E extends ListEntity> = ReturnType<
-  typeof entityListFor<E>
->;

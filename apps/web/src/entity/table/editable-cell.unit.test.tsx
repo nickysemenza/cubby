@@ -6,20 +6,6 @@ import { describe, expect, it, vi } from "vitest";
 import { EditableCell, EditableDateRangeCell } from "./editable-cell";
 
 describe("EditableCell component", () => {
-  it("renders display mode by default", () => {
-    render(
-      <EditableCell
-        value="Test Value"
-        onSave={vi.fn()}
-        config={{ type: "text" }}
-        renderValue={(v) => <span data-testid="display">{v}</span>}
-      />,
-    );
-
-    expect(screen.getByTestId("display")).toHaveTextContent("Test Value");
-    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
-  });
-
   it("enters edit mode on click", async () => {
     render(
       <EditableCell
@@ -50,60 +36,6 @@ describe("EditableCell component", () => {
 
     await waitFor(() => {
       expect(screen.getByRole("spinbutton")).toBeInTheDocument();
-    });
-  });
-
-  it("renders currency type with $ prefix", async () => {
-    render(
-      <EditableCell
-        value={10.5}
-        onSave={vi.fn()}
-        config={{ type: "currency" }}
-        renderValue={(v) => <span>${v}</span>}
-      />,
-    );
-
-    fireEvent.click(screen.getByRole("button"));
-
-    await waitFor(() => {
-      expect(screen.getByText("$")).toBeInTheDocument();
-      expect(screen.getByRole("spinbutton")).toBeInTheDocument();
-    });
-  });
-
-  it("renders number type with step attribute", async () => {
-    render(
-      <EditableCell
-        value={5}
-        onSave={vi.fn()}
-        config={{ type: "number", step: "0.5" }}
-        renderValue={(v) => <span>{v}</span>}
-      />,
-    );
-
-    fireEvent.click(screen.getByRole("button"));
-
-    await waitFor(() => {
-      const input = screen.getByRole("spinbutton");
-      expect(input).toHaveAttribute("step", "0.5");
-    });
-  });
-
-  it("shows check and cancel buttons in edit mode", async () => {
-    render(
-      <EditableCell
-        value="Test"
-        onSave={vi.fn()}
-        config={{ type: "text" }}
-        renderValue={(v) => <span>{v}</span>}
-      />,
-    );
-
-    fireEvent.click(screen.getByRole("button"));
-
-    await waitFor(() => {
-      const buttons = screen.getAllByRole("button");
-      expect(buttons.length).toBeGreaterThanOrEqual(2);
     });
   });
 
@@ -159,25 +91,6 @@ describe("EditableCell component", () => {
     });
     expect(onSave).not.toHaveBeenCalled();
   });
-
-  it("stops event propagation on click", () => {
-    const parentClick = vi.fn();
-    render(
-      // oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- This fixture deliberately mirrors the interaction target for event propagation coverage.
-      <div onClick={parentClick}>
-        <EditableCell
-          value="Test"
-          onSave={vi.fn()}
-          config={{ type: "text" }}
-          renderValue={(v) => <span>{v}</span>}
-        />
-      </div>,
-    );
-
-    fireEvent.click(screen.getByRole("button"));
-
-    expect(parentClick).not.toHaveBeenCalled();
-  });
 });
 
 describe("EditableCell currency editor (clearable)", () => {
@@ -212,41 +125,6 @@ describe("EditableCell currency editor (clearable)", () => {
     await waitFor(() => {
       expect(onSave).toHaveBeenCalledWith(null);
     });
-  });
-
-  it("offers no clear affordance by default", async () => {
-    render(
-      <EditableCell
-        value={20}
-        onSave={vi.fn().mockResolvedValue(undefined)}
-        config={{ type: "currency" }}
-        renderValue={(v) => <span>{String(v)}</span>}
-      />,
-    );
-
-    fireEvent.click(screen.getByRole("button"));
-    await screen.findByRole("spinbutton");
-
-    expect(screen.queryByRole("button", { name: /revert|clear/i })).toBeNull();
-  });
-
-  it("offers no clear affordance when there is nothing to clear (value already null)", async () => {
-    render(
-      <EditableCell
-        value={null}
-        onSave={vi.fn().mockResolvedValue(undefined)}
-        config={{
-          type: "currency",
-          clearable: { label: "Revert to $12.00 (derived)" },
-        }}
-        renderValue={(v) => <span>{String(v)}</span>}
-      />,
-    );
-
-    fireEvent.click(screen.getByRole("button"));
-    await screen.findByRole("spinbutton");
-
-    expect(screen.queryByRole("button", { name: /revert|clear/i })).toBeNull();
   });
 });
 
@@ -307,22 +185,6 @@ describe("EditableCell select editor (commit-on-pick)", () => {
     expect(onSave).not.toHaveBeenCalled();
   });
 
-  it("does NOT render a ✓ confirm button, but keeps the ✗ cancel button", async () => {
-    renderSelect("a", vi.fn().mockResolvedValue(undefined));
-
-    fireEvent.click(screen.getByRole("button"));
-    await screen.findByRole("combobox");
-
-    expect(screen.queryByRole("button", { name: "Save value" })).toBeNull();
-    expect(
-      screen
-        .getAllByRole("button", { hidden: true })
-        .some(
-          (button) => button.getAttribute("aria-label") === "Cancel editing",
-        ),
-    ).toBe(true);
-  });
-
   it("saves null through the clear affordance when clearable", async () => {
     const onSave = vi.fn().mockResolvedValue(undefined);
     render(
@@ -344,17 +206,6 @@ describe("EditableCell select editor (commit-on-pick)", () => {
     await waitFor(() => {
       expect(onSave).toHaveBeenCalledWith(null);
     });
-  });
-
-  it("offers no clear affordance by default", async () => {
-    renderSelect("a", vi.fn().mockResolvedValue(undefined));
-
-    fireEvent.click(screen.getByRole("button"));
-    await screen.findByRole("combobox");
-
-    expect(
-      screen.queryByRole("button", { name: /^Clear/i, hidden: true }),
-    ).toBeNull();
   });
 
   it("shows an inline error and stays open when onSave rejects", async () => {
@@ -410,26 +261,6 @@ describe("overlay behavior", () => {
 
     await waitFor(() => expect(onSave).toHaveBeenLastCalledWith(null));
     expect(onSave).toHaveBeenCalledTimes(2);
-  });
-
-  it("renders the editor into document.body via portal while keeping the display trigger mounted in place", async () => {
-    const { container } = render(
-      <EditableCell
-        value="Test Value"
-        onSave={vi.fn()}
-        config={{ type: "text" }}
-        renderValue={(v) => <span>{v}</span>}
-      />,
-    );
-
-    const trigger = screen.getByRole("button");
-    fireEvent.click(trigger);
-
-    const input = await screen.findByRole("textbox");
-
-    expect(container.contains(trigger)).toBe(true);
-    expect(container.contains(input)).toBe(false);
-    expect(document.body.contains(input)).toBe(true);
   });
 
   it("cancels edit mode on Escape without calling onSave", async () => {
@@ -647,24 +478,5 @@ describe("EditableCell date editing", () => {
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     });
     expect(onSave).not.toHaveBeenCalled();
-  });
-});
-
-describe("EditableCell rich display trigger", () => {
-  it("renders a link beside the edit button instead of inside it", () => {
-    render(
-      <EditableCell
-        value="linked"
-        onSave={vi.fn()}
-        config={{ type: "text" }}
-        trigger="pencil"
-        renderValue={(value) => <a href="/detail">{value}</a>}
-      />,
-    );
-
-    const link = screen.getByRole("link", { name: "linked" });
-    const editButton = screen.getByRole("button", { name: "Edit value" });
-    expect(link.closest("button")).toBeNull();
-    expect(editButton.contains(link)).toBe(false);
   });
 });

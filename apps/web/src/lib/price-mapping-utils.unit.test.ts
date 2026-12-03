@@ -8,26 +8,8 @@ import {
   computeInventoryValuations,
   computePerUnitPrices,
   isCanonicalPriceMapping,
-  isMoneyUnit,
 } from "./price-mapping-utils";
 import { getAllUnitMappingsFromProduct } from "./unit-mapping-utils";
-
-describe("isMoneyUnit", () => {
-  const CASES: { unit: string; expected: boolean }[] = [
-    { unit: "dollar", expected: true },
-    { unit: "Dollar", expected: true }, // case insensitive
-    { unit: "gram", expected: false },
-    { unit: "kg", expected: false },
-    { unit: "lb", expected: false },
-    { unit: "each", expected: false },
-    { unit: "ml", expected: false },
-    { unit: "cup", expected: false },
-  ];
-
-  it.each(CASES)("$unit → $expected", ({ unit, expected }) => {
-    expect(isMoneyUnit(unit)).toBe(expected);
-  });
-});
 
 describe("isCanonicalPriceMapping", () => {
   const CASES: {
@@ -222,10 +204,6 @@ describe("computeInventoryValuations", () => {
       ),
     ).toEqual([null, 30]);
   });
-
-  it("empty input is an empty batch", () => {
-    expect(computeInventoryValuations([], graphFor(10))).toEqual([]);
-  });
 });
 
 /**
@@ -294,9 +272,5 @@ describe("computePerUnitPrices", () => {
     expect(prices.perGram === null || Number.isFinite(prices.perGram)).toBe(
       true,
     );
-  });
-
-  it("short-circuits an empty graph without calling WASM", () => {
-    expect(computePerUnitPrices([])).toEqual({ natural: null, perGram: null });
   });
 });

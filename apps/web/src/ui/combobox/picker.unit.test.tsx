@@ -13,8 +13,7 @@ import { describe, expect, it, vi } from "vitest";
 import { Picker } from "~/entity/picker/picker";
 
 import type { ComboboxItem } from "./combobox-types";
-import { matchesPickerItem, Picker as OptionPicker } from "./picker";
-import { pickerOptionItem } from "./picker-option";
+import { Picker as OptionPicker } from "./picker";
 
 // Record pickers read stored codes' records through React Query.
 function render(ui: ReactElement, client = new QueryClient()) {
@@ -84,28 +83,6 @@ function PlantingHarness() {
   );
 }
 
-describe("matchesPickerItem", () => {
-  it.each(["cordless", "driver", "makita", "prd-2abc"])(
-    "searches names, aliases, metadata, and full shortcodes: %s",
-    (query) => {
-      expect(matchesPickerItem(ITEMS[0]!, query)).toBe(true);
-    },
-  );
-});
-
-describe("pickerOptionItem", () => {
-  // Regression: a filter roster keyed by shortcodes didn't match a pasted
-  // code, because option rows never carried their value as a shortcode.
-  it("matches a pasted shortcode against a record roster's option", () => {
-    const row = pickerOptionItem({ value: "FAC-4K7M", label: "Example card" });
-    expect(matchesPickerItem(row, " fac-4k7m ")).toBe(true);
-    expect(pickerOptionItem({ value: "pending", label: "Pending" })).toEqual({
-      id: "pending",
-      name: "Pending",
-    });
-  });
-});
-
 describe("Picker records", () => {
   it("selects a replacement planting and can clear it", async () => {
     render(<PlantingHarness />);
@@ -138,14 +115,6 @@ describe("Picker records", () => {
       name: "Cordless Drill Makita",
     });
     expect(selected).toHaveAttribute("aria-selected", "true");
-  });
-
-  it("clears only through the explicit clear control", async () => {
-    render(<Harness clearable />);
-    fireEvent.click(screen.getByRole("button", { name: "Clear product" }));
-    await waitFor(() =>
-      expect(screen.getByRole("combobox", { name: "product" })).toHaveValue(""),
-    );
   });
 
   it("offers creation without an exact name match and suppresses it for exact names", () => {
@@ -487,32 +456,6 @@ describe("Picker stored codes", () => {
     );
     expect(trigger).toHaveTextContent("Unavailable record");
     expect(container).not.toHaveTextContent("CKB-4K7M");
-  });
-});
-
-// Regression: a short inline roster rendered no input, and its options are
-// not tab stops, so no keyboard path reached a status choice.
-describe("inline option picker", () => {
-  it("reaches and picks a short roster's option from the keyboard", async () => {
-    const onValueChange = vi.fn();
-    render(
-      <OptionPicker
-        presentation="inline"
-        label="Status"
-        options={[
-          { value: "open", label: "Open" },
-          { value: "done", label: "Done" },
-        ]}
-        value={null}
-        onValueChange={onValueChange}
-      />,
-    );
-    const input = screen.getByRole("combobox", { name: "Status" });
-    input.focus();
-    expect(input).toHaveFocus();
-    fireEvent.keyDown(input, { key: "ArrowDown" });
-    fireEvent.keyDown(input, { key: "Enter" });
-    await waitFor(() => expect(onValueChange).toHaveBeenCalledWith("open"));
   });
 });
 

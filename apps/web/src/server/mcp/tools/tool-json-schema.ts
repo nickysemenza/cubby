@@ -24,7 +24,7 @@ function stripMockMetadata(value: JSONType): JSONType {
   );
 }
 
-export function stripMockFromJsonSchema(schema: JsonObject): JsonObject {
+function stripMockFromJsonSchema(schema: JsonObject): JsonObject {
   const stripped = stripMockMetadata(schema);
   if (!isJsonObject(stripped)) {
     throw new Error("A JSON Schema root must be an object");

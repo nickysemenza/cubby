@@ -355,17 +355,6 @@ export function RecordMore({
   );
 }
 
-/** One muted line folding absent results, e.g. views with no connections. */
-export function RecordFold({ children }: { children: ReactNode }) {
-  return (
-    <LedgerRow data-record-fold>
-      <LedgerCell slot="group" as="div">
-        {children}
-      </LedgerCell>
-    </LedgerRow>
-  );
-}
-
 const TONE_DOT = {
   positive: "bg-positive",
   warning: "bg-warning",
@@ -439,15 +428,6 @@ export function RecordDot({
 }
 
 /** A 0–1 score as a short meter and a percentage. */
-
-/** How many record hops separate a connected record from its source. */
-export function RecordHops({ count }: { count: number }) {
-  return (
-    <span className="font-mono text-2xs">
-      {count} {count === 1 ? "hop" : "hops"}
-    </span>
-  );
-}
 
 /** A collapsible evidence block beneath a row. */
 export function RecordDetail({

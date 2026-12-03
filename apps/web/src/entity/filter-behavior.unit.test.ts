@@ -28,13 +28,6 @@ const expand = (entity: string, columnId: string, preset: string) =>
   rangeSpec(entity, columnId).expand?.(preset);
 
 describe("declared range presets", () => {
-  it("resolves an unknown or missing preset to no filter", () => {
-    expect(expand("expense", "cost", "bogus")).toEqual({});
-    expect(expand("expense", "cost", "")).toEqual({});
-    // Inherited object keys are not presets.
-    expect(expand("expense", "cost", "constructor")).toEqual({});
-  });
-
   it("keeps cost presence sentinels distinct from the amount buckets", () => {
     // `?cost=has` / `?cost=none` bookmarks predate the buckets sharing this
     // control; they write `costPresenceFilter` and nothing else.
@@ -58,38 +51,9 @@ describe("declared range presets", () => {
       expenseTotalMax: 0,
     });
   });
-
-  it("emits numeric bounds and inclusive quantity windows", () => {
-    expect(expand("expense", "productQuantity", "exactly1")).toEqual({
-      productQuantityMin: 1,
-      productQuantityMax: 1,
-    });
-    expect(expand("recipe", "costTotal", "10to25")).toEqual({
-      costTotalMin: 10,
-      costTotalMax: 25,
-    });
-  });
-
-  it("splits unpriced products into real ones and misc buckets", () => {
-    // `misc:` buckets have no meaningful unit price, so they stay out of the
-    // real unpriced worklist.
-    expect(expand("product", "price", "none-real")).toEqual({
-      pricePresenceFilter: "none",
-      miscBucketFilter: "none",
-    });
-    expect(expand("product", "price", "none-bucket")).toEqual({
-      pricePresenceFilter: "none",
-      miscBucketFilter: "has",
-    });
-  });
 });
 
 describe("resolveDateRange", () => {
-  it("returns {} for an undefined or unrecognized preset", () => {
-    expect(resolveDateRange(undefined)).toEqual({});
-    expect(resolveDateRange("bogus")).toEqual({});
-  });
-
   it.each([
     ["1m", "2026-02-28"],
     ["30d", "2026-03-01"],

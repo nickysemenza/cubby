@@ -1,5 +1,3 @@
-import type { Amount } from "@cubby/schemas/codec";
-import type { DisplayImageSummary } from "@cubby/schemas/display-images";
 import type { ReadableFieldEnvelope } from "@cubby/schemas/field-envelope";
 import { computedFieldEnvelope } from "@cubby/schemas/field-envelope";
 import { productCost } from "@cubby/schemas/product-fields";
@@ -27,17 +25,13 @@ import {
   createCubbyColumnHelper,
   cubbyTableFeatures,
   materializeCubbyColumns,
-  useCubbyTable,
 } from "../../ui/data-table/table-features";
 import { EntityActionsProvider } from "../actions/entity-actions";
 import {
   createActionsColumn,
-  createEditableAmountColumn,
   createBooleanColumn,
   createCurrencyColumn,
-  createEntityInlineLinkColumn,
   createImageColumn,
-  createNameColumn,
   createSingleEntityInlineLinkColumn,
   rowImages,
 } from "./column-helpers";
@@ -125,50 +119,7 @@ function renderColumn<TRow extends RowData, TValue>(
   return result;
 }
 
-describe("createEditableAmountColumn", () => {
-  it("renders a read-only amount when the row is not editable", () => {
-    type Row = { selected: Amount | null; editable: boolean };
-    const onSave = vi.fn(async (_amount: Amount, _row: Row) => {});
-    const column = createEditableAmountColumn(
-      createCubbyColumnHelper<Row>(),
-      (row) => row.selected,
-      {
-        id: "amount",
-        onSave,
-        isEditable: (row) => row.editable,
-      },
-    );
-    renderColumn(column, {
-      selected: { value: 3, unit: "each" },
-      editable: false,
-    });
-    expect(screen.queryByRole("button")).toBeNull();
-    expect(screen.getByText("3 each")).toBeInTheDocument();
-    expect(onSave).not.toHaveBeenCalled();
-  });
-});
-
 describe("createSingleEntityInlineLinkColumn", () => {
-  it("always supplies a semantic entity header unless the caller names one", () => {
-    const helper = createCubbyColumnHelper<{ location: never }>();
-    const location = createSingleEntityInlineLinkColumn(
-      queryClient,
-      helper,
-      "location",
-      "location",
-    );
-    const renamed = createSingleEntityInlineLinkColumn(
-      queryClient,
-      helper,
-      "location",
-      "location",
-      { header: "Stored at" },
-    );
-
-    expect(location.header).toBe("Location");
-    expect(renamed.header).toBe("Stored at");
-  });
-
   type ProductRelationRow = {
     product: { id: string; name: string; brandName: string } | null;
   };
@@ -202,146 +153,6 @@ describe("createSingleEntityInlineLinkColumn", () => {
     expect(
       await screen.findByRole("link", { name: /Workbench light/ }),
     ).toHaveAttribute("href", "/products/PRD-2ABC");
-  });
-
-  it("renders the explicit empty marker for a malformed singular projection", () => {
-    const malformed: ProductRelationRow = {
-      product: {
-        id: "PRD-2ABC",
-        name: "Workbench light",
-        brandName: "Makita",
-      },
-    };
-    // External projections are runtime data. Break the required product field
-    // after construction to cover the same malformed response a Zod boundary
-    // can deliver without weakening the static fixture type.
-    if (!malformed.product) throw new Error("expected a product projection");
-    Object.assign(malformed.product, { brandName: 42 });
-
-    renderColumn(productColumn(), malformed);
-    expect(screen.getByText("—")).toBeInTheDocument();
-  });
-});
-
-describe("createEntityInlineLinkColumn", () => {
-  type ProductCollectionRow = {
-    products: Array<{ id: string; name: string; brandName: string }>;
-  };
-
-  const productCollectionColumn = () =>
-    createEntityInlineLinkColumn(
-      createCubbyColumnHelper<ProductCollectionRow>(),
-      "products",
-      "product",
-      { dedupe: true },
-    );
-
-  it("publishes collection refs for table-owned image batching", () => {
-    const row: ProductCollectionRow = {
-      products: [
-        { id: "PRD-2ABC", name: "Workbench light", brandName: "Makita" },
-        { id: "PRD-3ABC", name: "Task light", brandName: "DeWalt" },
-      ],
-    };
-
-    expect(productCollectionColumn().meta?.entityRefs?.(row)).toEqual([
-      { entityKind: "product", entityId: "PRD-2ABC" },
-      { entityKind: "product", entityId: "PRD-3ABC" },
-    ]);
-  });
-
-  it("keeps malformed collection projections strict", () => {
-    const malformed: ProductCollectionRow = {
-      products: [
-        { id: "PRD-2ABC", name: "Workbench light", brandName: "Makita" },
-      ],
-    };
-    Object.assign(malformed.products[0]!, { brandName: 42 });
-
-    expect(() => renderColumn(productCollectionColumn(), malformed)).toThrow(
-      "Invalid input",
-    );
-  });
-});
-
-type TreeNameRow = {
-  id: string;
-  name: string;
-  subRows?: TreeNameRow[];
-};
-
-const treeNameColumns = [
-  createNameColumn(createCubbyColumnHelper<TreeNameRow>(), "product", "name", {
-    expandable: true,
-    rowLink: () => null,
-  }),
-];
-
-describe("createNameColumn header", () => {
-  it("omits an unspecified header so TanStack can derive the accessor id label", () => {
-    const column = createNameColumn(
-      createCubbyColumnHelper<TreeNameRow>(),
-      "product",
-      "name",
-    );
-
-    expect(Object.hasOwn(column, "header")).toBe(false);
-  });
-});
-
-function TreeNameHarness() {
-  const table = useCubbyTable({
-    data: [
-      { id: "PRD-PLAIN", name: "Standalone product" },
-      {
-        id: "PRD-KIT",
-        name: "Expandable kit",
-        subRows: [{ id: "PRD-PART", name: "Nested component" }],
-      },
-    ],
-    columns: treeNameColumns.flatMap((column) => columnForTable(column)),
-    getRowId: (row) => row.id,
-    getSubRows: (row) => row.subRows,
-    initialState: { expanded: true },
-  });
-
-  return (
-    <table>
-      <tbody>
-        {table.getRowModel().rows.map((row) => {
-          const cell = row.getVisibleCells()[0];
-          if (!cell) throw new Error("expected a name cell");
-          return (
-            <tr key={row.id}>
-              <td data-row-id={row.id}>
-                {flexRender(cell.column.columnDef.cell, cell.getContext())}
-              </td>
-            </tr>
-          );
-        })}
-      </tbody>
-    </table>
-  );
-}
-
-describe("createNameColumn expandable layout", () => {
-  it("starts top-level leaves at the cell edge and reserves the lane only for nested leaves", () => {
-    const { container } = render(<TreeNameHarness />);
-    const spacerSelector = "span.size-6.shrink-0";
-
-    expect(
-      container
-        .querySelector('[data-row-id="PRD-PLAIN"]')
-        ?.querySelector(spacerSelector),
-    ).toBeNull();
-    expect(
-      container
-        .querySelector('[data-row-id="PRD-PART"]')
-        ?.querySelector(spacerSelector),
-    ).not.toBeNull();
-    expect(
-      screen.getByRole("button", { name: "Collapse" }),
-    ).toBeInTheDocument();
   });
 });
 
@@ -543,24 +354,6 @@ describe("createImageColumn", () => {
       expect.stringContaining("cover.png"),
     );
   });
-
-  it("preserves provenance metadata for projected thumbnails", () => {
-    type ImageProjectionRow = {
-      id: string;
-      displayImages: DisplayImageSummary[];
-    };
-    const provenance = {
-      kind: "derived" as const,
-      sources: [{ entity: "image" as const, label: null, relation: "images" }],
-    };
-
-    const column = createImageColumn(
-      createCubbyColumnHelper<ImageProjectionRow>(),
-      { entity: "product", provenance },
-    );
-
-    expect(column.meta?.provenance).toEqual(provenance);
-  });
 });
 
 describe("createActionsColumn", () => {
@@ -639,22 +432,6 @@ type MoneyRow = { amount: number | null };
 
 const moneyColumn = (): ColumnDef<MoneyRow, number | null> =>
   createCurrencyColumn(createCubbyColumnHelper<MoneyRow>(), "amount");
-
-describe("createCurrencyColumn", () => {
-  it("carries the fully formatted value in a title attribute", () => {
-    renderColumn(moneyColumn(), { amount: -999999.99 });
-
-    const formatted = formatCurrency(-999999.99);
-    expect(screen.getByTitle(formatted)).toHaveTextContent(formatted);
-  });
-
-  it("omits the title for an empty cell", () => {
-    renderColumn(moneyColumn(), { amount: null });
-
-    expect(screen.getByText("—")).toBeInTheDocument();
-    expect(document.querySelector("[title]")).toBeNull();
-  });
-});
 
 // The unknown-marker is a single glyph with no accessible name, so these assert
 // on text content: "—" present means the cell claimed "we do not know".

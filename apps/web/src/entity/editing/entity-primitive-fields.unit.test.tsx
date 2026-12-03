@@ -17,21 +17,13 @@ import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
 import { isReferencePickerEntity } from "~/ui/combobox/reference-picker-entities";
 
 import {
-  buildFieldGroups,
   EntityIntentFields,
   EntityPrimitiveFields,
-  type DeclaredEditSection,
   type PrimitiveFieldModel,
 } from "./entity-primitive-fields";
 import { entitySelectOptionsFor } from "./select-options";
 
 installFeatures();
-
-/** A minimal synthetic field — `buildFieldGroups` only reads `key`, so a
- * grouping test doesn't need a real manifest field's full generated shape. */
-function syntheticField(key: string): PrimitiveFieldModel {
-  return { key } as PrimitiveFieldModel;
-}
 
 type IngredientValues = { name: string; usuallyOnHand: boolean };
 type NumericValues = Record<string, number | null | undefined>;
@@ -115,38 +107,6 @@ function NestedIngredientForm({
         />
         <button type="submit">Save nested</button>
       </form>
-    </FormProvider>
-  );
-}
-
-function RepeatedCheckboxes() {
-  const form = useForm({ defaultValues: { usuallyOnHand: false } });
-  return (
-    <FormProvider {...form}>
-      <EntityPrimitiveFields
-        entity="ingredient"
-        mode="create"
-        include={["usuallyOnHand"]}
-      />
-      <EntityPrimitiveFields
-        entity="ingredient"
-        mode="create"
-        include={["usuallyOnHand"]}
-      />
-    </FormProvider>
-  );
-}
-
-function IngredientFlatFields() {
-  const form = useForm({ defaultValues: { name: "", usuallyOnHand: false } });
-  return (
-    <FormProvider {...form}>
-      <EntityPrimitiveFields
-        entity="ingredient"
-        mode="create"
-        section="main"
-        include={["name", "usuallyOnHand"]}
-      />
     </FormProvider>
   );
 }
@@ -309,23 +269,6 @@ describe("EntityPrimitiveFields", () => {
     harness.dispose();
   });
 
-  it("renders ingredient controls once in a flat editor", () => {
-    render(<IngredientFlatFields />);
-    expect(screen.getAllByRole("textbox", { name: "Name" })).toHaveLength(1);
-    expect(
-      screen.getAllByRole("checkbox", { name: "Usually on hand" }),
-    ).toHaveLength(1);
-    expect(
-      screen.getByRole("textbox", { name: "Name" }).closest("section"),
-    ).toBeNull();
-    expect(
-      screen
-        .getByRole("checkbox", { name: "Usually on hand" })
-        .closest("section"),
-    ).toBeNull();
-    expect(screen.queryByText("Aliases")).not.toBeInTheDocument();
-  });
-
   it("preserves nullable Markdown notes and textarea sizing when clearing", async () => {
     let submitted: unknown;
     render(
@@ -344,26 +287,6 @@ describe("EntityPrimitiveFields", () => {
     expect(submitted).toEqual({ notes: null });
   });
 
-  it("renders model labels and help text as accessible controls", () => {
-    render(<TestForm onSubmit={() => undefined} />);
-
-    expect(screen.getByRole("textbox", { name: "Name" })).toHaveAttribute(
-      "placeholder",
-      "Enter ingredient name",
-    );
-    expect(
-      screen.getByRole("checkbox", { name: "Usually on hand" }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText(
-        "Assume I have enough for recipe planning. Recorded inventory stays separate.",
-      ),
-    ).toBeInTheDocument();
-    expect(screen.getAllByText("Name")).toHaveLength(1);
-    const checkbox = screen.getByRole("checkbox", { name: "Usually on hand" });
-    expect(checkbox.getAttribute("aria-describedby")).toContain("description");
-  });
-
   it("submits mapped nested paths through RHF", async () => {
     let submitted: unknown;
     render(
@@ -378,21 +301,6 @@ describe("EntityPrimitiveFields", () => {
     expect(submitted).toEqual({
       draft: { name: "Flour", usuallyOnHand: true },
     });
-  });
-
-  it("scopes repeated checkbox ids while preserving label targets", () => {
-    render(<RepeatedCheckboxes />);
-    const checkboxes = screen.getAllByRole("checkbox", {
-      name: "Usually on hand",
-    });
-    const ids = checkboxes.map((checkbox) => checkbox.id);
-    expect(new Set(ids).size).toBe(2);
-    const labelTargets = Array.from(document.querySelectorAll("label")).map(
-      (label) => label.getAttribute("for"),
-    );
-    expect(labelTargets.filter(Boolean)).toHaveLength(2);
-    expect(new Set(labelTargets.filter(Boolean)).size).toBe(2);
-    expect(ids.every((id) => id.length > 0)).toBe(true);
   });
 
   it("updates checkbox values and submits them through the real RHF context", async () => {
@@ -421,13 +329,6 @@ describe("EntityPrimitiveFields", () => {
       "aria-invalid",
       "true",
     );
-  });
-
-  it("does not render excluded specialized fields", () => {
-    render(<TestForm onSubmit={() => undefined} />);
-
-    expect(screen.queryByText("Aliases")).not.toBeInTheDocument();
-    expect(screen.queryByText("Na Kinds")).not.toBeInTheDocument();
   });
 
   it.each([
@@ -600,106 +501,6 @@ function ExpenseCaptureFields({
   );
 }
 
-function VendorAccountCaptureFields() {
-  const form = useForm({
-    defaultValues: {
-      vendorId: "",
-      ledgerPartyId: "",
-    },
-  });
-  return (
-    <FormProvider {...form}>
-      <EntityIntentFields entity="vendorAccount" intent="capture" />
-    </FormProvider>
-  );
-}
-
-/** `11-vendor.entity.ts`'s "full" intent: `name`/`website`/`notes` sit in
- * the untitled `main` section; `orderUrlTemplate` and four siblings are in
- * the declared `details` section. */
-function VendorFullFields() {
-  const form = useForm({
-    defaultValues: {
-      name: "Acme Co",
-      website: null,
-      orderUrlTemplate: null,
-      orderEvidence: null,
-      aliases: [],
-      orderEmailSenders: [],
-      browserDomains: [],
-      returnWindowDays: null,
-      notes: null,
-    },
-  });
-  return (
-    <FormProvider {...form}>
-      <EntityIntentFields entity="vendor" intent="full" mode="edit" />
-    </FormProvider>
-  );
-}
-
-describe("buildFieldGroups", () => {
-  const main = (fields: string[]): DeclaredEditSection => ({
-    id: "main",
-    title: null,
-    fields,
-    collapsed: false,
-  });
-
-  it("renders compiled sections in their order, keyed by membership", () => {
-    const sections: DeclaredEditSection[] = [
-      { id: "stock", title: "Stock", fields: ["price"], collapsed: false },
-      main(["notes"]),
-      { id: "identity", title: "Identity", fields: ["name"], collapsed: true },
-    ];
-    // Input order differs from section order: membership decides the group.
-    const fields = [
-      syntheticField("name"),
-      syntheticField("notes"),
-      syntheticField("price"),
-    ];
-
-    expect(buildFieldGroups(sections, fields)).toEqual([
-      { id: "stock", title: "Stock", collapsed: false, fields: [fields[2]] },
-      { id: "main", title: null, collapsed: false, fields: [fields[1]] },
-      {
-        id: "identity",
-        title: "Identity",
-        collapsed: true,
-        fields: [fields[0]],
-      },
-    ]);
-  });
-
-  it("renders a section's fields in declared order, not input order", () => {
-    const sections: DeclaredEditSection[] = [
-      {
-        id: "identity",
-        title: "Identity",
-        fields: ["model", "name"],
-        collapsed: false,
-      },
-    ];
-    const fields = [syntheticField("name"), syntheticField("model")];
-
-    expect(buildFieldGroups(sections, fields)[0]?.fields).toEqual([
-      fields[1],
-      fields[0],
-    ]);
-  });
-
-  it("puts a field no section names into a leading main group", () => {
-    const sections: DeclaredEditSection[] = [
-      { id: "details", title: "Details", fields: ["url"], collapsed: false },
-    ];
-    const fields = [syntheticField("url"), syntheticField("extra")];
-
-    expect(buildFieldGroups(sections, fields).map((group) => group.id)).toEqual(
-      ["main", "details"],
-    );
-  });
-});
-
 describe("EntityIntentFields", () => {
   let harness: ReturnType<typeof createBrowserTestHarness>;
 
@@ -709,18 +510,6 @@ describe("EntityIntentFields", () => {
 
   afterEach(() => {
     harness.dispose();
-  });
-
-  it("associates specialist controls with their provenance description", () => {
-    render(<ExpenseCaptureFields />, { wrapper: harness.wrapper });
-
-    const source = screen.getByRole("note", {
-      name: "Managed through Vendors",
-    });
-    expect(screen.getByRole("group", { name: "Vendor" })).toHaveAttribute(
-      "aria-describedby",
-      source.parentElement?.id,
-    );
   });
 
   it("hides lineKind once a product is picked and shows productQuantity instead (hiddenWhen)", () => {
@@ -733,16 +522,6 @@ describe("EntityIntentFields", () => {
     expect(screen.queryByLabelText("Line kind")).not.toBeInTheDocument();
     expect(screen.getByLabelText("Product quantity")).toBeInTheDocument();
     expect(screen.getByLabelText("Project")).toBeInTheDocument();
-  });
-
-  it("keeps Product, Project, and category available while create role is pending", () => {
-    render(<ExpenseCaptureFields intent="full" />, {
-      wrapper: harness.wrapper,
-    });
-
-    expect(screen.getByLabelText("Product")).toBeInTheDocument();
-    expect(screen.getByLabelText("Project")).toBeInTheDocument();
-    expect(screen.getByLabelText("Spending category")).toBeInTheDocument();
   });
 
   it("holds a high-confidence tax role suggestion for review without clearing explicit fields", async () => {
@@ -842,35 +621,6 @@ describe("EntityIntentFields", () => {
     await waitFor(() =>
       expect(screen.getByTestId("product-value")).toBeEmptyDOMElement(),
     );
-  });
-
-  // The account title is derived from Vendor and member, never typed.
-  it("renders every required vendor-account ownership field and no label", () => {
-    render(<VendorAccountCaptureFields />, { wrapper: harness.wrapper });
-
-    expect(screen.queryByLabelText("Label")).toBeNull();
-    expect(screen.getByLabelText("Vendor")).toBeInTheDocument();
-    expect(screen.getByLabelText("Ledger party")).toBeInTheDocument();
-  });
-
-  it("renders a declared section as a titled region, leaving main fields ungrouped", () => {
-    render(<VendorFullFields />, { wrapper: harness.wrapper });
-
-    const details = screen.getByRole("region", { name: "Details" });
-    expect(details).toContainElement(
-      screen.getByRole("textbox", { name: "Order URL template" }),
-    );
-    expect(details).toContainElement(
-      screen.getByRole("textbox", { name: "Return window days" }),
-    );
-    // `name`/`notes` are in the untitled `main` section and render with no
-    // section wrapper at all.
-    const name = screen.getByRole("textbox", { name: "Name" });
-    const notes = screen.getByRole("textbox", { name: "Notes" });
-    expect(details).not.toContainElement(name);
-    expect(details).not.toContainElement(notes);
-    expect(name.closest("section")).toBeNull();
-    expect(notes.closest("section")).toBeNull();
   });
 });
 

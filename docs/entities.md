@@ -736,8 +736,7 @@ id/idMulti descriptor on the target whose `brandRef` names this entity and that 
 the page uses, or among several the one over the relation's own FK column; a self-relation (a
 product's kits vs. components) matches only by FK column. When nothing resolves, generation fails
 until the relation gets a section or `detail.omitRelations: { <relation>: "<reason>" }`; a target
-with no list page is recorded there automatically. `entity-relation-coverage.unit.test.ts` holds the
-coverage invariant.
+with no list page is recorded there automatically.
 
 Inverse relations are opt-out too. A `one` relation over a single outgoing FK (`Planting.taskId`)
 gives its target a derived `many` inverse (`task.plantings`) unless the target declares one over the

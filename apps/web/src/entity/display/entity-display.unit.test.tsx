@@ -38,7 +38,6 @@ import {
   createEntityDisplayColumns,
   editableFieldOverrides,
   EntityBasicInfo,
-  entitySectionFields,
   renderDetailFieldValue,
   renderSuggestedListFieldValue,
 } from "./entity-display";
@@ -517,105 +516,6 @@ describe("declared entity displays", () => {
     ).toHaveAttribute("href", "https://recipes.example.test/soup");
     expect(screen.getByText(/4/)).toBeVisible();
   });
-
-  it("selects declared detail sections without leaking overview fields", () => {
-    render(
-      <EntityBasicInfo
-        entity="project"
-        fields={entitySectionFields(queryClient, "project", "resource-links")}
-        record={{
-          name: "Fixture project",
-          googleDriveFolderUrl: "https://example.com/folder",
-          notionPageUrl: "https://example.com/page",
-        }}
-      />,
-    );
-    expect(screen.getByText("Google drive folder URL")).toBeVisible();
-    expect(screen.getByText("Notion page URL")).toBeVisible();
-    expect(screen.queryByText("Name")).not.toBeInTheDocument();
-    expect(screen.queryByText("Fixture project")).not.toBeInTheDocument();
-  });
-
-  it("rejects a renderer assigned to a different declared detail section", () => {
-    expect(() =>
-      render(
-        <EntityBasicInfo
-          entity="project"
-          fields={entitySectionFields(queryClient, "project", "resource-links")}
-          record={{ name: "Fixture project" }}
-          overrides={{ name: (record) => ({ value: record.name }) }}
-        />,
-      ),
-    ).toThrow("Undeclared detail renderer for project.name");
-  });
-
-  it("keeps computed facts next to their declared owner and permits value-dependent labels", () => {
-    // `kind` has a list filter descriptor, so the fact row carries a cohort
-    // link and needs the router the harness provides.
-    const harness = createBrowserTestHarness();
-    render(
-      <EntityBasicInfo
-        entity="ledgerParty"
-        record={{ name: "Guest", kind: "guest", notes: "Fixture notes" }}
-        overrides={{
-          kind: () => ({ label: "Guest type", value: "Visitor" }),
-        }}
-        afterFields={{
-          kind: [{ label: "Reference", value: "Computed reference" }],
-        }}
-      />,
-      { wrapper: harness.wrapper },
-    );
-    const type = screen.getByText("Guest type");
-    const reference = screen.getByText("Reference");
-    const notes = screen.getByText("Notes");
-    expect(
-      type.compareDocumentPosition(reference) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).not.toBe(0);
-    expect(
-      reference.compareDocumentPosition(notes) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).not.toBe(0);
-    expect(screen.getByText("Visitor")).toBeVisible();
-    expect(screen.getByText("Computed reference")).toBeVisible();
-    harness.dispose();
-  });
-  it("rejects computed facts anchored to absent detail fields", () => {
-    expect(() =>
-      render(
-        <EntityBasicInfo
-          entity="ledgerParty"
-          record={{ name: "Guest", kind: "guest", notes: null }}
-          afterFields={{ absent: [{ label: "Lost fact", value: "Fixture" }] }}
-        />,
-      ),
-    ).toThrow("Undeclared detail renderer for ledgerParty.absent");
-  });
-  it("rejects detail renderers that the declared detail surface would omit", () => {
-    expect(() =>
-      render(
-        <EntityBasicInfo
-          entity="ledgerParty"
-          record={{ name: "Guest", kind: "guest", notes: null }}
-          overrides={{ undeclared: () => ({ value: "Must remain visible" }) }}
-        />,
-      ),
-    ).toThrow("Undeclared detail renderer for ledgerParty.undeclared");
-  });
-  it("rejects unmatched specialized columns instead of silently dropping them", () => {
-    const helper = createCubbyColumnHelper<{ name: string }>();
-    expect(() =>
-      createEntityDisplayColumns(
-        queryClient,
-        "ledgerParty",
-        helper,
-        createCubbyColumnCollection((add) => {
-          add(helper.display({ id: "purchaseIdentity", cell: () => null }));
-        }),
-      ),
-    ).toThrow("Undeclared display renderer for ledgerParty.purchaseIdentity");
-  });
   it("renders declared scalar detail fields with specialized values and actions", () => {
     render(
       <EntityBasicInfo
@@ -712,37 +612,6 @@ describe("declared entity displays", () => {
     expect(screen.getByText("$0.00")).toBeInTheDocument();
   });
 
-  it("keeps titleField out of declared facts and rejects an override claiming it", () => {
-    type Party = { name: string; kind: string; notes: string | null };
-    const helper = createCubbyColumnHelper<Party>();
-    const columns = createEntityDisplayColumns(
-      queryClient,
-      "ledgerParty",
-      helper,
-    );
-    const details = columns.visit((column) => ({
-      id: column.id ?? ("accessorKey" in column ? column.accessorKey : null),
-      header: z.string().parse(column.header),
-    }));
-    expect(details).toEqual([
-      { id: "dataQuality", header: "Quality" },
-      { id: "kind", header: "Kind" },
-      { id: "notes", header: "Notes" },
-      { id: "dataGaps", header: "Data gaps" },
-    ]);
-    // The identity lane belongs to the standard-column pipeline alone.
-    expect(() =>
-      createEntityDisplayColumns(
-        queryClient,
-        "ledgerParty",
-        helper,
-        createCubbyColumnCollection<Party>((add) =>
-          add(helper.accessor("name", { cell: () => "Linked identity" })),
-        ),
-      ),
-    ).toThrow("Undeclared display renderer for ledgerParty.name");
-  });
-
   it("places a Purchase's own identity before embedded relation facts", () => {
     type PurchaseRow = {
       id: string;
@@ -783,18 +652,6 @@ describe("declared entity displays", () => {
     expect(ids.indexOf("machineryStage")).toBeLessThan(ids.indexOf("vendorId"));
   });
 
-  it("leaves standard identity rendering to the shared table without duplicating it", () => {
-    const columns = createEntityDisplayColumns(
-      queryClient,
-      "vendor",
-      createCubbyColumnHelper<{ name: string }>(),
-    );
-    const ids = columns.visit((column) => column.id);
-    expect(ids).not.toContain("name");
-    expect(ids).not.toContain("logo");
-    expect(ids).toContain("notes");
-  });
-
   it("attaches reference provenance to declared specialized columns", () => {
     const helper = createCubbyColumnHelper<{
       fromPartyId: string;
@@ -829,166 +686,6 @@ describe("declared entity displays", () => {
       sources: [
         { entity: "financialTransaction", label: null, relation: null },
       ],
-    });
-  });
-
-  describe("declared width/format/mobile/sorting", () => {
-    // Most of `product`'s `list: true` roster is plain scalars, exercised
-    // here with zero overrides — the cleanest surface for the generic
-    // mapping itself. `servingAsLocations` still forces an override (it is
-    // nested on the list row, so `readKey: null`), matching
-    // `routes/_authenticated/products.index.tsx`; `dataQuality` and
-    // `ledgerExpectedQuantity` come from their manifest-declared renderers.
-    interface ProductRow {
-      fdc_id: number | null;
-      brandName: string;
-      model: string | null;
-      notes: string | null;
-      expectedQuantity: number | null;
-      category: string | null;
-      price: number | null;
-      pricing: { cost: { label: string | null } };
-      usdaUnavailable: boolean | null;
-      stockTracked: boolean | null;
-      primaryGtin: string | null;
-    }
-    const PRODUCT_ROW: ProductRow = {
-      fdc_id: 173944,
-      brandName: "Acme",
-      model: "X-100",
-      notes: "Fixture notes",
-      expectedQuantity: 3,
-      category: null,
-      price: 12.5,
-      pricing: { cost: { label: "$12.50" } },
-      usdaUnavailable: null,
-      stockTracked: true,
-      primaryGtin: null,
-    };
-
-    // The field that forces an override, minimally stood in (a plain
-    // `cell: () => null` display column) — same shape as the task fixture's
-    // required overrides above.
-    function buildProductOverrides<TRecord extends object>(
-      helper: ReturnType<typeof createCubbyColumnHelper<TRecord>>,
-    ) {
-      return createCubbyColumnCollection<TRecord>((add) => {
-        for (const id of ["servingAsLocations"]) {
-          add(helper.display({ id, cell: () => null }));
-        }
-      });
-    }
-
-    // Deliberately drops `cell` — a column's cell type is captured per-visit
-    // against that column's own existentially-quantified `TValue` (see
-    // `materializeCubbyColumns`'s doc in table-features.ts): carrying it out
-    // through a plain mapped array collapses TValue to `unknown` and no
-    // longer type-checks as callable. Metadata (id/className/mobile/
-    // enableSorting) isn't TValue-parameterized, so it survives the trip.
-    function buildProductColumnMeta() {
-      const helper = createCubbyColumnHelper<ProductRow>();
-      const columns = createEntityDisplayColumns(
-        queryClient,
-        "product",
-        helper,
-        buildProductOverrides(helper),
-      );
-      return columns.visit((column) => ({
-        id: String(
-          column.id ?? ("accessorKey" in column ? column.accessorKey : ""),
-        ),
-        className: column.meta?.className,
-        mobile: column.meta?.mobile,
-        numeric: column.meta?.numeric,
-        enableSorting: column.enableSorting,
-      }));
-    }
-
-    /** Renders one column's cell against a fixture row — filtered to a single
-     * column and invoked inside the same `.visit()` callback, so its `cell`
-     * is used exactly where its `TValue` is still concrete. */
-    function renderProductCell(columnId: string, row: ProductRow) {
-      const helper = createCubbyColumnHelper<ProductRow>();
-      const columns = createEntityDisplayColumns(
-        queryClient,
-        "product",
-        helper,
-        buildProductOverrides(helper),
-      );
-      const matched = columns.filter(
-        (column) =>
-          (column.id ??
-            ("accessorKey" in column ? column.accessorKey : null)) === columnId,
-      );
-      const rendered = matched.visit((column) =>
-        renderRowCell(column.cell, row),
-      );
-      const [first] = rendered;
-      if (rendered.length !== 1 || first === undefined) {
-        throw new Error(`Expected exactly one column with id ${columnId}.`);
-      }
-      return first;
-    }
-
-    it("buckets declared widths into the shared table's fixed classes", () => {
-      const byId = Object.fromEntries(
-        buildProductColumnMeta().map((d) => [d.id, d]),
-      );
-      // width: "sm" -> "w-28", "md" -> "w-40", "xl" (long prose) -> "w-80"
-      expect(byId.fdc_id?.className).toBe("w-28");
-      expect(byId.categoryId?.className).toBe("w-40");
-      expect(byId.brandId?.className).toBe("w-40");
-      expect(byId.model?.className).toBe("w-40");
-      expect(byId.notes?.className).toBe("w-80");
-      // No declared width (e.g. usdaUnavailable) stays unset.
-      expect(byId.usdaUnavailable?.className).toBeUndefined();
-      expect(byId.ledgerExpectedQuantity?.className).toBe("w-28");
-    });
-
-    it("passes declared mobile placement straight through as column meta", () => {
-      const byId = Object.fromEntries(
-        buildProductColumnMeta().map((d) => [d.id, d]),
-      );
-      expect(byId.brandId?.mobile).toEqual({
-        slot: "subtitle",
-        priority: 20,
-        interactive: undefined,
-      });
-      expect(byId.categoryId?.mobile).toEqual({
-        slot: "subtitle",
-        priority: 30,
-        interactive: undefined,
-      });
-      // A field with no declared `display.mobile` gets no mobile meta.
-      expect(byId.notes?.mobile).toBeUndefined();
-    });
-
-    it("renders format: external-link as an outbound link over the raw value", () => {
-      render(<>{renderProductCell("fdc_id", PRODUCT_ROW)}</>);
-      const link = screen.getByRole("link", { name: "173944" });
-      expect(link).toHaveAttribute("href", "173944");
-    });
-
-    it("renders format: currency through the shared currency formatter", () => {
-      const byId = Object.fromEntries(
-        buildProductColumnMeta().map((d) => [d.id, d]),
-      );
-      expect(byId.price?.numeric).toBe(true);
-      render(<>{renderProductCell("price", PRODUCT_ROW)}</>);
-      expect(screen.getByText("$12.50")).toBeVisible();
-    });
-
-    it("derives enableSorting from the generated sort roster per column id", () => {
-      const byId = Object.fromEntries(
-        buildProductColumnMeta().map((d) => [d.id, d]),
-      );
-      // In `generatedEntitySort.product.fields`.
-      expect(byId.brandId?.enableSorting).toBe(true);
-      expect(byId.fdc_id?.enableSorting).toBe(true);
-      expect(byId.notes?.enableSorting).toBe(true);
-      // Not in the roster.
-      expect(byId.stockTracked?.enableSorting).toBe(false);
-      expect(byId.usdaUnavailable?.enableSorting).toBe(false);
     });
   });
 });

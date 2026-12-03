@@ -23,10 +23,7 @@ import type { ComboboxItem, PickerChip, PickerTone } from "./combobox-types";
 import { type PickerOption, pickerOptionItem } from "./picker-option";
 import { PickerVisual } from "./picker-visual";
 
-export function matchesPickerItem(
-  item: ComboboxItem,
-  rawQuery: string,
-): boolean {
+function matchesPickerItem(item: ComboboxItem, rawQuery: string): boolean {
   const query = rawQuery.trim().toLocaleLowerCase();
   if (!query) return true;
   return [

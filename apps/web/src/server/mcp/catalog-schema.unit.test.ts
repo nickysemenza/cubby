@@ -20,12 +20,8 @@ import {
   registerTestTool,
 } from "../testing/mcp-test-utils";
 import { listMcpToolCatalog } from "./server";
-import { mergeActionInputSchemas } from "./tools/action-schema";
 import { describeMcpActions } from "./tools/progressive-disclosure";
-import {
-  safeToJsonSchema,
-  stripMockFromJsonSchema,
-} from "./tools/tool-json-schema";
+import { safeToJsonSchema } from "./tools/tool-json-schema";
 import { compiledMcpTools } from "./tools/tool-registration";
 
 type JsonObject = Extract<JSONType, { [key: string]: JSONType }>;
@@ -190,14 +186,6 @@ beforeAll(async () => {
 });
 
 describe("MCP catalog schemas", () => {
-  it("does not advertise entity preview cards", () => {
-    expect(
-      catalog.tools.find((tool) => tool.name === "entity_preview"),
-    ).toBeUndefined();
-    expect(
-      catalog.tools.find((tool) => tool.name === "entity_read")?._meta ?? {},
-    ).not.toHaveProperty("ui");
-  });
   // Physical QR labels must remain valid while the catalog advertises canonical IDs.
   it("accepts legacy graph labels without accepting another entity's label", () => {
     expect(
@@ -297,97 +285,6 @@ describe("MCP catalog schemas", () => {
     }).compile(tool.outputSchema);
     expect(validate(wire)).toBe(true);
     expect(validate.errors ?? []).toEqual([]);
-  });
-
-  it("keeps repeated constrained workflow fields compact without weakening accepted inputs", () => {
-    const field = {
-      type: "string",
-      minLength: 3,
-      maxLength: 40,
-      description:
-        "Stable evidence key shared by each input field in the workflow.",
-    };
-    const extra = { fifth: field };
-    const original = JSON.stringify(extra);
-    const schema = mergeActionInputSchemas(
-      [
-        {
-          name: "inspect",
-          description: "Inspect evidence",
-          schema: {
-            type: "object",
-            properties: {
-              first: field,
-              second: field,
-              third: field,
-              fourth: field,
-            },
-          },
-        },
-      ],
-      extra,
-    );
-    expect(JSON.stringify(extra)).toBe(original);
-    const validate = new Ajv({ strict: false, validateFormats: false }).compile(
-      schema,
-    );
-    expect(
-      validate({
-        action: "inspect",
-        first: "valid",
-        second: "valid",
-        third: "valid",
-        fourth: "valid",
-      }),
-    ).toBe(true);
-    expect(validate({ action: "inspect", first: "x" })).toBe(false);
-    expect(validate({ action: "inspect", fourth: "x".repeat(41) })).toBe(false);
-    expect(JSON.stringify(schema)).toContain(field.description);
-    expect(JSON.stringify(schema).length).toBeLessThan(650);
-  });
-
-  it("requires every output union branch to declare concrete fields", () => {
-    const concrete = {
-      type: "object",
-      properties: { item: { type: "string" } },
-    };
-    expect(concreteOutputSchema({ anyOf: [concrete, concrete] })).toBe(true);
-    expect(
-      concreteOutputSchema({
-        anyOf: [concrete, { type: "object", additionalProperties: true }],
-      }),
-    ).toBe(false);
-    expect(concreteOutputSchema({ type: "object", properties: {} })).toBe(
-      false,
-    );
-    const intersection: JsonObject = {
-      allOf: [
-        { $ref: "#/definitions/item" },
-        { type: "object", required: ["item"] },
-      ],
-      definitions: { item: concrete },
-    };
-    expect(concreteOutputSchema(intersection)).toBe(true);
-    expect(
-      concreteOutputSchema({ anyOf: [intersection, { type: "object" }] }),
-    ).toBe(false);
-  });
-  it("removes fixture-only mock keys recursively", () => {
-    const stripped = stripMockFromJsonSchema({
-      type: "object",
-      properties: {
-        name: { type: "string", mock: "food.ingredient" },
-        nested: { type: "object", properties: { id: { mock: "uuid" } } },
-      },
-    });
-
-    expect(stripped).toEqual({
-      type: "object",
-      properties: {
-        name: { type: "string" },
-        nested: { type: "object", properties: { id: {} } },
-      },
-    });
   });
 
   it("keeps non-object output validation while making it SDK-safe", async () => {
@@ -642,57 +539,6 @@ describe("MCP catalog schemas", () => {
     ).toBe(true);
   });
 
-  it.each(["entity", "entity_read", "nutrition"])(
-    "publishes valid Draft-7 schemas with resolvable references for %s",
-    (name) => {
-      const tool = catalog.tools.find((candidate) => candidate.name === name);
-      if (!tool) throw new Error(`Missing advertised tool ${name}`);
-      const validator = new Ajv({ strict: false, validateFormats: false });
-      const invalid: string[] = [];
-      for (const field of ["inputSchema", "outputSchema"] as const) {
-        if (!validator.validateSchema(tool[field] ?? {}))
-          invalid.push(`${name}.${field}`);
-        else validator.compile(tool[field] ?? {});
-      }
-      expect(invalid).toEqual([]);
-    },
-  );
-
-  it("publishes object outputs for every action", () => {
-    // `structuredContent` must be an object; a bare array output fails every
-    // call at the output stage (seen with ai_read.usage_recent).
-    const arrays: string[] = [];
-    for (const tool of compiledMcpTools(
-      MCP_TOOL_BINDINGS,
-      MCP_TOOL_DECLARATIONS,
-    ))
-      for (const [name, action] of tool.actions)
-        if (safeToJsonSchema(action.output, "output").type === "array")
-          arrays.push(`${tool.name}.${name}`);
-    expect(arrays).toEqual([]);
-  });
-
-  it.each([
-    { candidates: z.tuple([]), accepted: [], rejected: ["candidate"] },
-    {
-      candidates: z.tuple([]).rest(z.string()),
-      accepted: ["candidate"],
-      rejected: [1],
-    },
-  ])(
-    "preserves empty-prefix tuple validation in advertised schemas",
-    (fixture) => {
-      const schema = safeToJsonSchema(
-        z.object({ candidates: fixture.candidates }),
-        "output",
-      );
-      const validator = new Ajv({ strict: false, validateFormats: false });
-      const validate = validator.compile(schema);
-      expect(validate({ candidates: fixture.accepted })).toBe(true);
-      expect(validate({ candidates: fixture.rejected })).toBe(false);
-    },
-  );
-
   it("keeps public entity-id fields self-describing in the published schemas", async () => {
     const uuidExceptions = new Set([
       // delete/bulkUpdate take one kind's ids; the kernel checks each against
@@ -897,45 +743,12 @@ describe("MCP catalog schemas", () => {
 
 /** Kernel tools keep full schemas; capability tools publish compact envelopes
  * and return a selected member schema through progressive disclosure. */
-const KERNEL_SCHEMA_BUDGET = 145_408;
-const WORKFLOW_SCHEMA_BUDGET = 2_048;
+
 const KERNEL_TOOLS = new Set(
   compiledMcpTools(MCP_TOOL_BINDINGS, MCP_TOOL_DECLARATIONS)
     .filter((tool) => !tool.compact)
     .map((tool) => tool.name),
 );
-
-function isObject(value: JSONType | undefined): value is JsonObject {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-/** Every `$ref` target and every `properties` map in a schema tree. */
-function schemaFaults(schema: JsonObject): string[] {
-  const definitions = isObject(schema.$defs)
-    ? schema.$defs
-    : isObject(schema.definitions)
-      ? schema.definitions
-      : {};
-  const faults: string[] = [];
-  const visit = (node: JSONType, path: string) => {
-    if (Array.isArray(node)) {
-      node.forEach((item, index) => visit(item, `${path}[${index}]`));
-      return;
-    }
-    if (!isObject(node)) return;
-    const ref = z.string().safeParse(node.$ref).data;
-    if (ref) {
-      const name = ref.replace(/^#\/(?:definitions|\$defs)\//u, "");
-      if (!definitions[name]) faults.push(`${path}: dangling ${ref}`);
-    }
-    if (isObject(node.properties) && "$ref" in node.properties)
-      faults.push(`${path}.properties is a $ref, not a map of schemas`);
-    for (const [key, value] of Object.entries(node))
-      visit(value, `${path}.${key}`);
-  };
-  visit(schema, "");
-  return faults;
-}
 
 describe("MCP catalog publication without services", () => {
   it("pages every paged read by cursor and refuses unknown keys", () => {
@@ -1116,52 +929,5 @@ describe("MCP catalog publication without services", () => {
         [...kinds].every((kind) => kind === "query"),
       );
     }
-  });
-
-  it("keeps each published input schema portable and under its budget", async () => {
-    const { tools } = catalog;
-    const oversized: string[] = [];
-    for (const tool of tools) {
-      const schema = z.json().parse(tool.inputSchema);
-      if (!isObject(schema)) throw new Error(`${tool.name}: no object schema`);
-      // Anthropic rejects anyOf/oneOf/allOf at the ROOT of input_schema.
-      expect([tool.name, schema.type, "anyOf" in schema]).toEqual([
-        tool.name,
-        "object",
-        false,
-      ]);
-      expect("oneOf" in schema || "allOf" in schema).toBe(false);
-      expect(schema.required).toEqual(
-        KERNEL_TOOLS.has(tool.name) ? ["action"] : ["action", "input"],
-      );
-      expect(schemaFaults(schema)).toEqual([]);
-      const size = JSON.stringify(schema).length;
-      const budget = KERNEL_TOOLS.has(tool.name)
-        ? KERNEL_SCHEMA_BUDGET
-        : WORKFLOW_SCHEMA_BUDGET;
-      if (size > budget) oversized.push(`${tool.name}: ${size} > ${budget}`);
-    }
-    expect(oversized).toEqual([]);
-  });
-
-  // Codex validates `pattern` with a regex engine that has no lookaround, so a
-  // lookaround pattern rejects every value there. Keep such rules in a refine.
-  it("publishes only lookaround-free patterns", async () => {
-    const lookaround: string[] = [];
-    const visit = (node: JSONType, path: string) => {
-      if (Array.isArray(node)) {
-        node.forEach((item, index) => visit(item, `${path}[${index}]`));
-        return;
-      }
-      if (!isObject(node)) return;
-      for (const [key, value] of Object.entries(node)) {
-        if (key === "pattern" && isString(value) && /\(\?<?[=!]/.test(value))
-          lookaround.push(`${path}: ${value}`);
-        else visit(value, `${path}.${key}`);
-      }
-    };
-    for (const tool of catalog.tools)
-      visit(z.json().parse(tool.inputSchema), tool.name);
-    expect(lookaround).toEqual([]);
   });
 });

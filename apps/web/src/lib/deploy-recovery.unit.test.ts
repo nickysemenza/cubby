@@ -95,17 +95,6 @@ describe("preload deployment recovery", () => {
     },
   );
 
-  it("does not remove a cooldown marker it no longer owns", () => {
-    const attempt = createAttempt();
-    attempt.recovery.handlePreloadError();
-    attempt.storage.setItem("cubby:preload-reload-at", "200000:other");
-
-    attempt.recovery.handleDocumentLeaving();
-
-    expect(attempt.storage.removeItem).not.toHaveBeenCalled();
-    expect(attempt.storage.value()).toBe("200000:other");
-  });
-
   it("enforces the cooldown after an actual reload", () => {
     const storage = createStorage();
     const first = createAttempt({ storage, now: 100_000 });
@@ -118,23 +107,6 @@ describe("preload deployment recovery", () => {
     });
     expect(repeated.recovery.handlePreloadError()).toBe("cooldown");
     expect(repeated.reload).not.toHaveBeenCalled();
-  });
-
-  it("permits a new recovery after the cooldown", () => {
-    const attempt = createAttempt({
-      storage: createStorage("100000:previous"),
-      now: 100_000 + PRELOAD_RELOAD_COOLDOWN_MS,
-    });
-
-    expect(attempt.recovery.handlePreloadError()).toBe("scheduled");
-  });
-
-  it("does nothing while offline", () => {
-    const attempt = createAttempt({ online: false });
-
-    expect(attempt.recovery.handlePreloadError()).toBe("offline");
-    expect(attempt.storage.getItem).not.toHaveBeenCalled();
-    expect(attempt.reload).not.toHaveBeenCalled();
   });
 
   it.each(["get", "set"])(

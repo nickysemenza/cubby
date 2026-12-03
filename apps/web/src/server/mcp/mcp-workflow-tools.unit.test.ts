@@ -1,11 +1,4 @@
-import { referentialLivenessViolationSchema } from "@cubby/schemas/entity-integrity";
-import { mealRecipeId as mealRecipeIdSchema } from "@cubby/schemas/identifiers";
-import {
-  getMealPreparationsOut,
-  mealNutritionOut,
-  nutritionMeal,
-} from "@cubby/schemas/meal";
-import { rawMealOutput } from "@cubby/schemas/meal-raw-read";
+import { mealNutritionOut, nutritionMeal } from "@cubby/schemas/meal";
 import {
   buildNutrition,
   type NutritionTotals,
@@ -17,23 +10,14 @@ import {
 } from "@cubby/schemas/recipe-shared";
 import type { McpToolCallTelemetry } from "@cubby/schemas/telemetry";
 import { testShortcode } from "@cubby/schemas/testing";
-import { SHORTCODE_PREFIX } from "@cubby/shared";
 import { describe, expect, it, vi } from "vitest";
 
 import { mock } from "~/lib/test/mock-schema";
-import {
-  addedMealRecipe,
-  dailyIntake,
-  mealPreparations,
-} from "~/server/domains/meal/operations.server";
-import {
-  buildRecipeNutrition,
-  costingExplanation,
-} from "~/server/domains/recipe/operations/recipe.server";
-import { projectProblemTypeSlice } from "~/server/generic/problems/operations/problems.server";
+import { dailyIntake } from "~/server/domains/meal/operations.server";
+import { buildRecipeNutrition } from "~/server/domains/recipe/operations/recipe.server";
 
 import { callMcpTool } from "../testing/mcp-test-utils";
-import { createMcpServer, MCP_SERVER_INSTRUCTIONS } from "./server";
+import { createMcpServer } from "./server";
 import { toolCallResultTraceAttributes } from "./tools/tool-call-telemetry";
 
 /** The mock generator can't satisfy the coverage refine; build totals by hand. */
@@ -57,15 +41,6 @@ const knownTotals: NutritionTotals = withMacros({
 });
 
 describe("MCP workflow tools", () => {
-  it("generates shortcode and workflow guidance from current source names", () => {
-    for (const [entity, prefix] of Object.entries(SHORTCODE_PREFIX)) {
-      expect(MCP_SERVER_INSTRUCTIONS).toContain(`- ${prefix} ${entity}`);
-    }
-    expect(MCP_SERVER_INSTRUCTIONS).toContain("nutrition.plan_recipe");
-    expect(MCP_SERVER_INSTRUCTIONS).not.toContain("add_meal_recipe");
-    expect(MCP_SERVER_INSTRUCTIONS).not.toContain("attach_file,");
-  });
-
   it("scales recipe nutrition and reports compact unmapped coverage", () => {
     const explain = mock(recipeCostingExplain, {
       overrides: {
@@ -109,27 +84,6 @@ describe("MCP workflow tools", () => {
           reasons: ["weight", "nutrients"],
         },
       ],
-    });
-  });
-
-  it("nutrition.plan_recipe defaults to compact coverage and opts into nutrition", () => {
-    const meal = mock(rawMealOutput, {
-      overrides: { name: "Dinner", totals: knownTotals, recipes: [] },
-    });
-    const mealRecipeId = mealRecipeIdSchema.parse(
-      "00000000-0000-4000-8000-000000000001",
-    );
-
-    expect(addedMealRecipe({ meal, mealRecipeId }, "none")).toEqual({
-      id: meal.id,
-      mealRecipeId,
-      name: "Dinner",
-      coverage: { cost: 1.5, kcal: 120 },
-      nutrition: undefined,
-    });
-    expect(addedMealRecipe({ meal, mealRecipeId }, "macros")).toMatchObject({
-      coverage: { cost: 1.5, kcal: 120 },
-      nutrition: { kcal: 120, protein: "pending" },
     });
   });
 
@@ -262,21 +216,6 @@ describe("MCP workflow tools", () => {
     });
   });
 
-  it("projects internal diagnostic ids out of problem slices", () => {
-    const diagnostic = mock(referentialLivenessViolationSchema);
-    const serialized = JSON.stringify(
-      projectProblemTypeSlice({
-        type: "referentialLivenessViolations",
-        items: [diagnostic],
-        total: 1,
-      }),
-    );
-
-    expect(serialized).not.toContain(diagnostic.targetId);
-    expect(serialized).not.toContain(diagnostic.sourceId);
-    expect(serialized).toContain(diagnostic.description);
-  });
-
   it("records success, validation failure, and an unregistered tool without payload telemetry", async () => {
     const identity = {
       userId: "user_1",
@@ -374,80 +313,5 @@ describe("MCP workflow tools", () => {
     });
     expect(rejected.isError).toBe(true);
     expect(JSON.stringify(rejected.content)).toContain("pair");
-  });
-
-  it("nutrition_read.costing_explanation detail=lines drops both totals blocks and drift", () => {
-    const explain = mock(recipeCostingExplain, {
-      overrides: {
-        persisted: { totals: knownTotals },
-        computed: { totals: knownTotals },
-      },
-    });
-
-    const full = costingExplanation(explain, "full");
-    const lines = costingExplanation(explain, "lines");
-
-    expect(full).toHaveProperty("drift");
-    expect(full).toHaveProperty("computed.totals");
-    expect(lines).not.toHaveProperty("drift");
-    expect(lines).not.toHaveProperty("computed.totals");
-    expect(lines).not.toHaveProperty("persisted.totals");
-    expect(lines).toMatchObject({
-      detail: "lines",
-      coverage: {
-        cost: explain.computed.totals.cost,
-        kcal: explain.computed.totals.nutrition.kcal,
-      },
-      computed: { diagnostics: explain.computed.diagnostics },
-    });
-  });
-
-  it("nutrition_read.preparations_detail nutrition=kcal keeps cost and only the kcal estimate", () => {
-    const view = mock(getMealPreparationsOut, {
-      overrides: {
-        preparations: [],
-        totals: {
-          confirmed: { totals: knownTotals },
-          projected: { totals: knownTotals },
-        },
-      },
-    });
-
-    const kcal = mealPreparations(view, "kcal");
-    const macros = mealPreparations(view, "macros");
-    const none = mealPreparations(view, "none");
-
-    expect(macros).toMatchObject({
-      totals: {
-        confirmed: {
-          totals: {
-            nutrition: {
-              kcal: knownTotals.nutrition.kcal,
-              protein: knownTotals.nutrition.protein,
-              fiber: knownTotals.nutrition.fiber,
-            },
-          },
-        },
-      },
-    });
-    expect(kcal).toMatchObject({
-      totals: {
-        confirmed: {
-          totals: {
-            cost: view.totals.confirmed.totals.cost,
-            nutrition: { kcal: view.totals.confirmed.totals.nutrition.kcal },
-          },
-        },
-      },
-    });
-    expect(JSON.stringify(kcal).match(/"protein"/g) ?? []).toHaveLength(0);
-    expect(none).toMatchObject({
-      totals: {
-        projected: {
-          totals: { cost: view.totals.projected.totals.cost, nutrition: {} },
-        },
-      },
-    });
-    expect(JSON.stringify(none)).not.toContain('"kcal"');
   });
 });

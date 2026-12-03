@@ -30,7 +30,7 @@ import { CopyableShortcode } from "~/ui/values/copyable-shortcode";
  */
 export const SIDE_PANEL_WIDTH_VAR = "--side-panel-width";
 /** One width for every docked panel in the tab's session. */
-export const SIDE_PANEL_WIDTH_KEY = "cubby.side-panel-width";
+const SIDE_PANEL_WIDTH_KEY = "cubby.side-panel-width";
 const MIN_WIDTH_PX = 320;
 const MAX_WIDTH_PX = 720;
 /** Room the record list keeps beside the panel. */
