@@ -46,7 +46,12 @@ import {
   expense,
 } from "~/server/db/schema";
 import { manualTransactionEvidence } from "~/server/domains/financial-transaction/repo/manual-evidence";
+import {
+  vendorIdentityRows,
+  vendorMerchants,
+} from "~/server/domains/financial-transaction/repo/money-read-indexes";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
+import { bookingVendors } from "~/server/domains/financial-transaction/repo/purchase-event-records";
 import { mailOwnerUserIdSql } from "~/server/domains/purchase-import/repo/order-evidence";
 import {
   resumeAutomaticAi,
@@ -1263,6 +1268,76 @@ describe("evidence-facts kernel", () => {
         stage: "waiting",
       }),
     ]);
+  });
+
+  it("keeps the accepted Vendor identity index quiet when booking learns an alias", async () => {
+    const seller = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Field Depot",
+    });
+    const newAlias = "synthetic statement descriptor";
+    const indexes = source.table(
+      vendor,
+      [
+        "name",
+        "aliases",
+        "itemizationExpectation",
+        "orderEvidence",
+        "deletedAt",
+      ],
+      [vendorIdentityRows, vendorMerchants],
+    );
+    const writer = defineReconciler<string>({
+      scope: "fixture.bookingAlias",
+      version: 1,
+      lane: "money",
+      reads: [indexes],
+      writes: [bookingVendors],
+      load: async (_reads, keys) => new Map(keys.map((key) => [key, key])),
+      reconcile(_key, c) {
+        c.patch(bookingVendors, seller.id, { aliases: [newAlias] });
+        return c.done();
+      },
+    });
+    const reader = defineReconciler<string>({
+      scope: "fixture.vendorProjection",
+      version: 1,
+      lane: "money",
+      reads: [indexes],
+      writes: [],
+      async load(reads, keys) {
+        return new Map(
+          await Promise.all(
+            keys.map(async (key) => {
+              const scoped = reads.for(key);
+              if (key === "identity")
+                await scoped.lookup(vendor, vendorIdentityRows, [seller.id]);
+              else await scoped.lookup(vendor, vendorMerchants, [newAlias]);
+              return [key, key] as const;
+            }),
+          ),
+        );
+      },
+      reconcile(_key, c) {
+        return c.done();
+      },
+    });
+    const kernel = createKernel([
+      defineModule({ name: "bookingAlias", reconcilers: [writer, reader] }),
+    ]);
+    await kernel.reconcileNow(
+      ctx.db,
+      ["identity", "descriptor"].map((key) => ({ kind: reader.scope, key })),
+    );
+    await kernel.reconcileNow(ctx.db, [
+      { kind: writer.scope, key: "synthetic-booking" },
+    ]);
+    const q = repositoryQueries(ctx.db);
+    expect(
+      await q
+        .select({ key: scopeDirty.scopeKey })
+        .from(scopeDirty)
+        .where(eq(scopeDirty.scopeKind, reader.scope)),
+    ).toEqual([{ key: "descriptor" }]);
   });
 
   it("coalesces declared Catalog creation across scopes and keeps each record's audit provenance", async () => {
