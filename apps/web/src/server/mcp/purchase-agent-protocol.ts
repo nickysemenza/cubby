@@ -133,6 +133,7 @@ async function cohortWaitTargets(
   });
   const claim = z
     .object({
+      records: z.array(z.string()),
       work: z.array(
         z.object({
           record: z.string(),
@@ -152,11 +153,9 @@ async function cohortWaitTargets(
     request.data?.keepId,
     ...(request.data?.mergeIds ?? []),
   ]);
-  return claim.data.work.flatMap((work) =>
-    codes.has(work.record) || work.reviewIds?.some((id) => codes.has(id))
-      ? [work.record]
-      : [],
-  );
+  for (const offer of claim.data.work)
+    if (offer.reviewIds?.some((id) => codes.has(id))) codes.add(offer.record);
+  return claim.data.records.filter((record) => codes.has(record));
 }
 
 function cohortPublicationTarget(action: string, output: unknown) {

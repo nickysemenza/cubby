@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setCfEnv } from "~/server/cf-env";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { findOrCreateIngredient } from "~/server/domains/ingredient/repo/crud";
 import { createRecipe } from "~/server/domains/recipe/repo/crud";
 import { selectStaleRecipeIds } from "~/server/domains/recipe/repo/totals";
@@ -120,10 +121,10 @@ describe("purchase-agent transaction", () => {
         );
       await expect(
         scopedWrite(async (tx) => {
-          const [row] = await getDb(tx).select({
-            budget: sql<string>`current_setting('transaction_timeout')`,
-          });
-          return row;
+          const { rows } = await repositoryQueries(tx).execute<{
+            budget: string;
+          }>(sql`SELECT current_setting('transaction_timeout') AS budget`);
+          return rows[0];
         }),
       ).resolves.toEqual({ budget: "4s" });
       await expect(
