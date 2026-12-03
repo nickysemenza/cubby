@@ -1440,24 +1440,25 @@ const classifyTerminal = (a: SQL) => sql`
       AND ${askAutomaticRetryRecorded(a)})
   )`;
 
+type TerminalAsk = {
+  id: string;
+  inputHash: string;
+  feature: string;
+  promptVersion: string;
+  lastError: string | null;
+  token: string | null;
+};
+
 /**
  * Recover the retained answer before ending an owed call. The response cache
  * lease fences the recovery read, then the household gate and Ask row fence
  * each settlement against newer sends. This path never places a provider call.
  */
-async function recoverTerminalAsks(db: Database, registry: KernelRegistry) {
-  const q = repositoryQueries(db);
-  const { rows } = await q.execute<{
-    id: string;
-    inputHash: string;
-    feature: string;
-    promptVersion: string;
-    lastError: string | null;
-    token: string | null;
-  }>(sql`
-    SELECT a.id, a."inputHash", a.feature, a."promptVersion", a."lastError", a."claimToken" AS token
-    FROM "Ask" a WHERE ${classifyTerminal(sql`a`)}
-    ORDER BY a.id LIMIT 65`);
+async function recoverTerminalAsks(
+  db: Database,
+  registry: KernelRegistry,
+  rows: readonly TerminalAsk[],
+) {
   if (!rows.length) return false;
 
   const cache = await mapConcurrently(rows.slice(0, 64), 4, async (row) => {
@@ -1653,17 +1654,6 @@ export async function expireAsks(
   db: Database,
   registry: KernelRegistry,
 ): Promise<boolean> {
-  const retired = await recoverTerminalAsks(db, registry).catch(
-    async (error: unknown) => {
-      log.error("Ask terminal settlement deferred", { error: rawError(error) });
-      await wakeAtDeadline(
-        db,
-        new Date(Date.now() + IN_FLIGHT_WAIT_MS),
-        "kernel.ask-terminal-recovery",
-      );
-      return false;
-    },
-  );
   const [work] = (
     await repositoryQueries(db).execute<{
       lapsed: {
@@ -1672,6 +1662,7 @@ export async function expireAsks(
         feature: string;
         promptVersion: string;
       }[];
+      terminal: TerminalAsk[];
       retryCandidates: boolean;
     }>(sql`
     SELECT coalesce((SELECT jsonb_agg(to_jsonb(lapsed)) FROM (
@@ -1679,10 +1670,28 @@ export async function expireAsks(
       WHERE state = ${ASK.sent} AND "claimDeadline" <= now() AND "cancelledAt" IS NULL
         AND NOT ${classifyTerminal(sql`"Ask"`)}
     ) lapsed), '[]'::jsonb) AS lapsed,
+    coalesce((SELECT jsonb_agg(to_jsonb(terminal) ORDER BY terminal.id) FROM (
+      SELECT a.id, a."inputHash", a.feature, a."promptVersion", a."lastError", a."claimToken" AS token
+      FROM "Ask" a WHERE ${classifyTerminal(sql`a`)}
+      ORDER BY a.id LIMIT 65
+    ) terminal), '[]'::jsonb) AS terminal,
     EXISTS (SELECT FROM "Ask" a WHERE (${askStuckSql(sql`a`)})
       AND a."includedRoute" IS NULL
       AND NOT coalesce(a."claimDeadline" > now(), false)) AS "retryCandidates"`)
   ).rows;
+  const retired = await recoverTerminalAsks(
+    db,
+    registry,
+    work?.terminal ?? [],
+  ).catch(async (error: unknown) => {
+    log.error("Ask terminal settlement deferred", { error: rawError(error) });
+    await wakeAtDeadline(
+      db,
+      new Date(Date.now() + IN_FLIGHT_WAIT_MS),
+      "kernel.ask-terminal-recovery",
+    );
+    return false;
+  });
   for (const row of work?.lapsed ?? []) {
     const kind = registry.asks.get(row.feature);
     if (!kind || kind.executeClaim) continue;
