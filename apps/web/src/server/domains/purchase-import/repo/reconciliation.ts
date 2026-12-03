@@ -21,10 +21,6 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import { withTransaction } from "~/server/db/helpers/core";
 import { databaseForTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import {
-  checkPiWriteScope,
-  hasPiWriteScope,
-} from "~/server/db/pi-write-context";
 import { importSourceOrder, ledgerParty } from "~/server/db/schema";
 import {
   loadExpenseAllocations,
@@ -609,12 +605,11 @@ export async function prepareSourceOrderReconciliation(
   actor: ActorContext,
 ) {
   const input = prepareSourceOrderReconciliationInput.parse(rawInput);
-  if (actor.agentId?.startsWith("pi:") && !hasPiWriteScope())
+  if (actor.channel === "mcp" || actor.agentId || actor.runId)
     throw createAppError(
       "RUN_CONTROL_REFUSED",
-      "Order preview requires the live cohort scope.",
+      "Order preview requires a household member.",
     );
-  await checkPiWriteScope(db);
   if ("sourceOrderId" in input)
     return prepareAcceptedSourceOrderReconciliation(db, input, actor);
   const prepared = await withTransaction(
@@ -703,14 +698,11 @@ export async function prepareSourceOrderReconciliation(
   );
   const publication = prepared.publication;
   if (!publication) return prepared.out;
-  const delegated = hasPiWriteScope();
   await withTransaction(db, async (tx) => {
     await enterWriteTransaction(tx, {
       lane: "money",
-      mode: delegated ? "queued" : "member",
+      mode: "member",
     });
-    const transactionDb = databaseForTransaction(tx);
-    await checkPiWriteScope(transactionDb);
     await lockFindingSettlement(tx, input.id, actor);
     const [current] = await tx
       .select({

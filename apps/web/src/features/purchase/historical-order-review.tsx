@@ -25,9 +25,6 @@ function OrderReview({ id, close }: { id: string; close: () => void }) {
   const details = useQuery(
     purchaseImport.historicalReconciliation.queryOptions({ id }),
   );
-  const refresh = useMutation(
-    purchaseImport.refreshHistoricalReconciliation.mutationOptions(),
-  );
   const preview = useMutation(
     purchaseImport.prepareReconciliation.mutationOptions(),
   );
@@ -41,8 +38,7 @@ function OrderReview({ id, close }: { id: string; close: () => void }) {
   const data = details.data;
   const pending = preview.isPending || resolve.isPending;
   const review = preview.data;
-  const error =
-    refresh.error ?? details.error ?? preview.error ?? resolve.error;
+  const error = details.error ?? preview.error ?? resolve.error;
   return (
     <Overlay
       open
@@ -51,17 +47,7 @@ function OrderReview({ id, close }: { id: string; close: () => void }) {
       size="lg"
       cancelLabel="Close"
     >
-      {error && (
-        <>
-          <ErrorDisplay error={error} />
-          <Button
-            disabled={refresh.isPending}
-            onClick={() => refresh.mutate({ id }, { onSuccess: close })}
-          >
-            Refresh findings
-          </Button>
-        </>
-      )}
+      {error && <ErrorDisplay error={error} />}
       {data && (
         <>
           <fieldset disabled={pending}>

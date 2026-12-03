@@ -61,6 +61,7 @@ import { presentedReviewStatus } from "~/server/domains/run/repo/import-review-r
 import { reportServerError } from "~/server/errors/report-error";
 import { enterWriteTransaction } from "~/server/kernel/gate";
 
+import { findVendorOrderOwner, vendorOrderOwners } from "./order-identity";
 import {
   HistoricalOriginalUnavailable,
   readHistoricalPreparation,
@@ -68,7 +69,6 @@ import {
 import {
   historicalDiscrepancyFingerprint,
   loadSourceReconciliationState,
-  lockFindingSettlement,
 } from "./reconciliation-state";
 import { lockPartySettlement } from "./settlement-lock";
 
@@ -449,13 +449,15 @@ async function recordedOrderDisposition(
   observation: Observation,
   id: string,
 ) {
-  const { rows } = await tx.execute<{ id: string }>(
-    matchingPurchases(
-      sql`${observation.vendorId}::uuid`,
-      sql`${observation.extraction.candidate?.orderId ?? null}::text`,
-    ),
-  );
-  if (rows.some((row) => row.id !== id)) return "identity";
+  const orderId = observation.extraction.candidate?.orderId;
+  if (orderId) {
+    const owner = await findVendorOrderOwner(tx, {
+      vendorId: observation.vendorId,
+      orderId,
+    });
+    if (vendorOrderOwners(owner).some((row) => row.id !== id))
+      return "identity";
+  }
   if (isAdjustment(observation)) return "review";
   const purchaseId = parseEntityId("purchase", id);
   const [target] = await tx
@@ -871,31 +873,4 @@ export async function refreshPurchaseReviews(
       status: "superseded",
     });
   }
-}
-
-export async function refreshHistoricalFinding(
-  db: Database,
-  id: string,
-  actor: ActorContext,
-) {
-  return withTransaction(db, async (tx) => {
-    await lockFindingSettlement(tx, id, actor);
-    const [row] = await tx
-      .select({
-        owner: runFinding.ledgerPartyId,
-        purchase: runFinding.entityId,
-        fix: runFinding.proposedFix,
-      })
-      .from(runFinding)
-      .where(eq(runFinding.id, id));
-    const fix = storedImportFix.parse(row?.fix);
-    if (
-      !row ||
-      fix?.kind !== "reconcile_source_order" ||
-      !fix.retainedPreparation
-    )
-      throw new Error("Historical order review unavailable.");
-    await refreshPurchaseReviews(tx, row.owner, row.purchase, actor);
-    return { refreshed: true };
-  });
 }

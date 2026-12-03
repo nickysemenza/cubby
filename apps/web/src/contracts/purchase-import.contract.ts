@@ -127,20 +127,15 @@ export const purchaseImportContract = defineContract(
       output: rerunEmailPreviewOut,
       invalidates: ["email", "runOnly"],
     }),
-    refreshHistoricalReconciliation: mutation({
-      description:
-        "Recheck open retained-order findings on the owned Purchase against current source and recorded line facts. Retire resolved discrepancies and refresh changed choices.",
-      input: z.object({ id: z.uuid() }),
-      output: z.object({ refreshed: z.boolean() }),
-      invalidates: ["runOnly", "purchase"],
-    }),
     historicalReconciliation: query({
+      exposure: "view",
       description:
         "Read the retained printed lines and recorded Expenses for a current member reconciliation finding.",
       input: z.object({ id: z.uuid() }),
       output: historicalReconciliationDetails,
     }),
     prepareReconciliation: mutation({
+      exposure: "view",
       description:
         "Persist a reviewed source-order preview with line bindings, Expenses, party cents, payments, allocations and spend delta. Changes no ledger or stock. Historical preparation previews read the original and ledger without publishing an observation. Apply those findings with reviewedReplacement and reviewedFingerprint. Keep recorded lines by dismissing with the evidence fingerprint. Retained observation history preserves the recorded ledger and accepted financial sources. Changed state refuses. With sourceOrderId it is an optional read-only preview of commit_accepted_reconciliation.",
       input: prepareSourceOrderReconciliationInput,
@@ -211,7 +206,7 @@ export const purchaseImportContract = defineContract(
     }),
     mailRead: query({
       description:
-        "Read one retained Email: addressing, subject and date headers, body as compact text (HTML converted when richer than the text part; `compacted`, `truncated`, `htmlBytes` report it), preheader, cue-first links and content images within size bounds (`linksOmitted`/`imagesOmitted` count the rest), structured data, attachments and checksum. A long compact body continues from each page's nextByteOffset as byteOffset (null at the end); `truncated` means evidence is missing from the compact text. Raw HTML is never returned by default; includeHtml returns one raw HTML page instead, for interactive sessions only (a Run's coordinator is refused). acceptedSourceOrders supplies owned accepted-order handles and source identities for prepare_reconciliation, separately from lifecycle Purchase links. Pass attachmentId for original PDF/image bytes (at most 3 MiB). Start research from this original and its links.",
+        "Read one retained Email: addressing, subject and date headers, body as compact text (HTML converted when richer than the text part; `compacted`, `truncated`, `htmlBytes` report it), preheader, cue-first links and content images within size bounds (`linksOmitted`/`imagesOmitted` count the rest), structured data, attachments and checksum. A long compact body continues from each page's nextByteOffset as byteOffset (null at the end); `truncated` means evidence is missing from the compact text. Raw HTML is never returned by default; includeHtml returns one raw HTML page instead, for interactive sessions only (a Run's coordinator is refused). acceptedSourceOrders supplies owned accepted-order handles and source identities for Product attachment, separately from lifecycle Purchase links. Pass attachmentId for original PDF/image bytes (at most 3 MiB). Start research from this original and its links.",
       input: mailReadInput,
       output: mailReadOut,
     }),

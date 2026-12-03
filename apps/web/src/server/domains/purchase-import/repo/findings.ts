@@ -33,11 +33,7 @@ import {
 import { isEqual } from "es-toolkit";
 
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
-import {
-  databaseForTransaction,
-  getDb,
-  withTransaction,
-} from "~/server/db/helpers/core";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { piPublicationCheck } from "~/server/db/pi-write-context";
 import {
@@ -516,38 +512,6 @@ export async function reviewImportEvidence(
     if (!finding) throw new Error("Import finding not found for this member.");
     await assertFindingOwner(tx, actor, finding.ledgerPartyId);
     const historical = storedImportFix.parse(finding.proposedFix);
-    const delegated = actor.agentId?.startsWith("pi:");
-    if (delegated) {
-      if (
-        !actor.runId ||
-        input.action !== "apply" ||
-        historical?.kind !== "reconcile_source_order"
-      )
-        throw new Error("A leased source-order approval is required.");
-      const { assertMemberSessionAssignment } =
-        await import("~/server/domains/run/repo/member-session");
-      await assertMemberSessionAssignment(
-        databaseForTransaction(tx),
-        actor,
-        actor.runId,
-        "purchase",
-        finding.entityId,
-      );
-      const { hasExclusivePurchaseReviewAuthority } =
-        await import("~/server/domains/purchase/repo/work-owners");
-      if (
-        !(await hasExclusivePurchaseReviewAuthority(
-          tx,
-          finding.entityId,
-          finding.ledgerPartyId,
-        ))
-      )
-        throw createAppError(
-          "PURCHASE_IMPORT_REVIEW_STALE",
-          "Waiting for current source and payment ownership.",
-        );
-    }
-
     if (
       input.action === "dismiss" &&
       historical?.kind === "reconcile_source_order" &&
@@ -619,6 +583,10 @@ export async function reviewImportEvidence(
         );
       assertFixTargetsFinding(finding, fix);
       if (fix.kind === "reconcile_source_order") {
+        if (actor.channel === "mcp" || actor.agentId || actor.runId)
+          throw new Error(
+            "Replacing recorded order lines requires a household member.",
+          );
         await commitSourceOrderReconciliation(
           tx,
           fix,
@@ -639,28 +607,6 @@ export async function reviewImportEvidence(
       ...(actor.runId && { authority: "automatic" as const }),
       status: applied ? "applied" : "rejected",
     });
-    if (delegated && actor.runId) {
-      const { insertOperation } =
-        await import("~/server/domains/run/repo/run-operation");
-      await insertOperation(
-        tx,
-        {
-          runId: actor.runId,
-          operationId: `source-order-approval:${input.id}`,
-          kind: "member_session_evidence",
-          state: "completed",
-          inputFingerprint: input.reviewedFingerprint ?? input.id,
-          result: {
-            target: {
-              entityKind: "purchase",
-              entityId: finding.entityId,
-              state: "completed",
-            },
-          },
-        },
-        { ifAbsent: true },
-      );
-    }
     if (
       historical?.kind === "reconcile_source_order" &&
       historical.retainedPreparation

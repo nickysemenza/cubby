@@ -21,7 +21,6 @@ import {
   prepareSourceOrderReconciliation,
 } from "~/server/domains/purchase-import/repo/reconciliation";
 import { commitAcceptedSourceOrderReconciliation } from "~/server/domains/purchase-import/repo/reconciliation-accepted";
-import { refreshHistoricalFinding } from "~/server/domains/purchase-import/repo/reconciliation-publication";
 import {
   previewMailTriage,
   reclassifyEmails,
@@ -43,7 +42,7 @@ export const purchaseImportHandlers = implementOperationDomain(
       ),
     reviewImportEvidence: async (context, input) => {
       const actor = context.actorContext;
-      if (actor.runId && !actor.agentId?.startsWith("pi:"))
+      if (actor.runId)
         throw new Error(
           "Reviewing import evidence requires a household member.",
         );
@@ -71,8 +70,6 @@ export const purchaseImportHandlers = implementOperationDomain(
       reclassifyEmails(context.db, input, context.actorContext),
     emailPreviewRerun: (context, input) =>
       rerunEmailPreview(context.db, input, context.actorContext),
-    refreshHistoricalReconciliation: (context, input) =>
-      refreshHistoricalFinding(context.db, input.id, context.actorContext),
     historicalReconciliation: (context, input) =>
       readHistoricalReconciliation(context.db, input.id, context.actorContext),
     prepareReconciliation: (context, input) =>

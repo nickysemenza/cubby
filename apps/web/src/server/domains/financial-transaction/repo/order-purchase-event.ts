@@ -3,7 +3,6 @@ import { sourceActor } from "@cubby/schemas/kernel/stage";
 import { statementMerchantKey } from "@cubby/schemas/statement-answers";
 import { minorToMoney } from "@cubby/shared";
 
-import { plainDateDaysBetween } from "~/lib/household-date";
 import { allocationSetViolation } from "~/server/domains/financial-transaction/policy/allocation-set";
 import type { Input } from "~/server/domains/financial-transaction/repo/purchase-event-input";
 import {
@@ -27,11 +26,9 @@ import { restatesOrderCapture } from "~/server/domains/purchase-import/policy/or
 import {
   canonicalOrderId,
   normalizeOrderKey,
-  ORDER_ID_REUSE_DAYS,
 } from "~/server/domains/purchase-import/policy/order-identity";
 import {
   orderEventKey,
-  reviewedOrderPurchaseField,
   orderPurchaseNaturalKey,
   paymentBankEventKey,
   createOrderPaymentMatcher,
@@ -39,6 +36,7 @@ import {
 import { corroboratesRecordedInvoiceBreakdown } from "~/server/domains/purchase-import/policy/recorded-invoice-breakdown";
 import { replacementAttributions } from "~/server/domains/purchase-import/policy/replacement-attributions";
 import { replacementLineFields } from "~/server/domains/purchase-import/policy/replacement-lines";
+import { resolveOrderOccurrence } from "~/server/domains/purchase-import/repo/order-identity";
 import { acceptedOrderHeads } from "~/server/domains/purchase-import/repo/payment-match";
 import { lineIdentifiers } from "~/server/domains/purchase-import/repo/writer-decisions";
 import type { ColumnRef, Pure } from "~/server/kernel/api";
@@ -62,110 +60,6 @@ const ownKeyFor = (c: Pure, target: ColumnRef, id: string) =>
 
 const captureSubject = (order: OrderHead) =>
   `orderObservation:${order.observation.id}`;
-
-/** When a printed ID names competing occurrences, an answer addresses one capture. */
-function orderIdentityHold(
-  input: Input,
-  c: Pure,
-  heads: readonly OrderHead[],
-  ownerOf: (id: string) => string | undefined,
-) {
-  if (!input.key.startsWith("order:vendor:")) return false;
-  const peers = heads.filter(
-    (row) => !row.cancelled && orderEventKey(row.observation) === input.key,
-  );
-  const owners = new Set(
-    peers.flatMap(({ purchaseOwner }) => purchaseOwner?.id ?? []),
-  );
-  let visited = false;
-  for (const row of peers) {
-    const subject = captureSubject(row);
-    const reviewed = c.decision(
-      "assignment",
-      subject,
-      reviewedOrderPurchaseField,
-    );
-    const choice = reviewed ?? c.decision("assignment", subject, "purchaseId");
-    const current = ownerOf(row.observation.id);
-    if (current && reviewed?.kind !== "set") continue;
-    const conflicting = peers.some(
-      (peer) =>
-        peer.observation.ledgerPartyId !== row.observation.ledgerPartyId ||
-        (!!peer.date &&
-          !!row.date &&
-          Math.abs(plainDateDaysBetween(peer.date, row.date)) >
-            ORDER_ID_REUSE_DAYS),
-    );
-    if (!conflicting && owners.size < 2 && reviewed?.kind !== "set") continue;
-    const targets = new Map(
-      peers.flatMap((peer) =>
-        peer.purchaseOwner &&
-        peer.observation.ledgerPartyId === row.observation.ledgerPartyId
-          ? [[peer.purchaseOwner.id, peer.purchaseOwner] as const]
-          : [],
-      ),
-    );
-    for (const key of reviewed?.kind === "set"
-      ? c.existing(purchaseRecords)
-      : []) {
-      const id = c.recordId(purchaseRecords, key);
-      if (
-        id &&
-        input.purchases.some(
-          (purchase) =>
-            purchase.id === id &&
-            !purchase.deletedAt &&
-            purchase.vendorId === row.observation.vendorId &&
-            normalizeOrderKey(purchase.orderId ?? "") ===
-              normalizeOrderKey(
-                row.observation.extraction.candidate?.orderId ?? "",
-              ),
-        )
-      )
-        targets.set(id, { id, scope: input.key });
-    }
-    const chosen =
-      typeof choice?.value === "string" ? targets.get(choice.value) : undefined;
-    const scope =
-      choice?.kind === "none"
-        ? `order:occurrence:${row.observation.id}`
-        : chosen?.scope;
-    if (scope) {
-      if (scope === current) continue;
-      visited = true;
-      c.bind(
-        { kind: "orderObservation", id: row.observation.id },
-        scope,
-        "decision",
-      );
-      if (scope !== input.key) c.emit({ kind: "purchaseEvent", key: scope });
-      continue;
-    }
-    if (current) continue;
-    visited = true;
-    c.gap.choose("which occurrence the printed order number identifies", {
-      holdKind: "duplicate",
-      actions: [
-        ...[...targets.keys()].map((id) => ({
-          channel: "assignment" as const,
-          kind: "set" as const,
-          subject,
-          field: "purchaseId",
-          value: id,
-          label: `Use ${input.purchases.find((purchase) => purchase.id === id)?.shortcode ?? "recorded Purchase"}`,
-        })),
-        {
-          channel: "assignment",
-          kind: "none",
-          subject,
-          field: "purchaseId",
-          label: "Record a separate order",
-        },
-      ],
-    });
-  }
-  return visited;
-}
 
 type OrderSeed = {
   target: ColumnRef;
@@ -803,7 +697,14 @@ export function reconcileOrderPurchase(
       ? accepted.scope.key
       : accepted?.eventKey;
   };
-  if (orderIdentityHold(input, c, sourceHeads, sourceScope)) return keep(c);
+  if (
+    resolveOrderOccurrence(input, c, sourceHeads, sourceScope, () =>
+      c
+        .existing(purchaseRecords)
+        .map((key) => c.recordId(purchaseRecords, key)),
+    )
+  )
+    return keep(c);
   const currentBank = input.transactions.find(
     (row) => row.id === input.key && !row.deletedAt,
   );
