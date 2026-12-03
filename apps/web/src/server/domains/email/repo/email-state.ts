@@ -15,19 +15,27 @@ import {
   type KernelGapAction,
 } from "@cubby/schemas/kernel/stage";
 import { sourceActor } from "@cubby/schemas/kernel/stage";
+import { ledgerPartyKind } from "@cubby/schemas/ledger-party-fields";
 import { mailOutcomeSnapshot } from "@cubby/schemas/mail-import-outcome";
 import { runStatusEnded } from "@cubby/schemas/run-work-progress";
 import { mailImportOutcome } from "@cubby/schemas/suggestion";
-import { sql } from "drizzle-orm";
+import { vendorEmailSenderPolicies } from "@cubby/schemas/vendor-import-fields";
+import { arrayOverlaps, sql } from "drizzle-orm";
 import { isEqual } from "es-toolkit";
 import { z } from "zod";
 
+import {
+  distinctSenderDomain,
+  senderAddress,
+  vendorWebsiteDomain,
+} from "~/lib/vendor/domains";
 import { user } from "~/server/db/auth.schema";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
 import {
   columnArrayParam,
   textArrayParam,
 } from "~/server/db/helpers/array-param";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { canonicalUuids, uuidArrayParam } from "~/server/db/helpers/query";
 import { decision } from "~/server/db/kernel-schema";
 import { recordKey } from "~/server/db/kernel-schema";
@@ -92,6 +100,7 @@ import {
   recordSubject,
   type Binding,
   type Pure,
+  type ScopeReads,
 } from "~/server/kernel/api";
 import { decisionKey } from "~/server/kernel/keys";
 
@@ -816,6 +825,70 @@ function publishOrderLinks(
   };
 }
 
+const purchaserMembers = defineReadIndex(ledgerParty, {
+  name: "ledgerParty.purchaserMembers",
+  values: (row) =>
+    row.kind === "member" && row.userId && !row.deletedAt ? ["member"] : [],
+  where: () =>
+    sql`${ledgerParty.kind} = ${ledgerPartyKind.enum.member} AND ${ledgerParty.userId} IS NOT NULL AND ${notDeleted(ledgerParty)}`,
+});
+
+const purchaserSender = defineReadIndex(vendor, {
+  name: "vendor.purchaserSender",
+  values: (row) => {
+    if (row.deletedAt) return [];
+    const domain = vendorWebsiteDomain(row.website);
+    return [
+      ...(row.orderEmailSenders ?? []),
+      ...Object.keys(
+        vendorEmailSenderPolicies.parse(row.orderEmailSenderPolicies ?? {}),
+      ),
+      ...(domain ? [domain] : []),
+    ];
+  },
+  where: (values) => {
+    const names = textArrayParam(values);
+    return sql`${notDeleted(vendor)} AND (
+      ${arrayOverlaps(vendor.orderEmailSenders, [...values])} OR ${vendor.orderEmailSenderPolicies} ?| ${names}
+      OR ${vendor.website} ILIKE ANY(${textArrayParam(values.map((value) => `%${value}%`))})
+    )`;
+  },
+});
+
+async function scopedPurchaserQuestionActions(
+  scoped: ScopeReads,
+  shortcode: string,
+  from: string | null,
+) {
+  const sender = senderAddress(from);
+  const domain = sender ? distinctSenderDomain(sender) : null;
+  const members = await scoped.lookup(ledgerParty, purchaserMembers, [
+    "member",
+  ]);
+  await scoped.rows(
+    user,
+    members.flatMap(({ userId }) => (userId ? [userId] : [])),
+  );
+  const actions = await scoped.prepare(
+    [
+      {
+        index: purchaserSender,
+        values: [sender, domain].filter(
+          (value): value is string => value !== null,
+        ),
+      },
+    ],
+    (db) =>
+      purchaserQuestionActions(db, [shortcode], async (keys) => {
+        await scoped.prepare(
+          [{ index: standingPurchasers, values: keys }],
+          async () => {},
+        );
+      }),
+  );
+  return actions.get(shortcode) ?? [];
+}
+
 export const emailState = defineReconciler<Input>({
   scope: "emailState",
   lane: "money",
@@ -833,20 +906,17 @@ export const emailState = defineReconciler<Input>({
       [eventLinkDecisions, emailLinkGroups],
     ),
     source.table(entityIdentity, ["kind", "deletedAt", "mergedIntoId"]),
-    source.table(ledgerParty, [
-      "kind",
-      "userId",
-      "deletedAt",
-      "name",
-      "shortcode",
-    ]),
+    source.table(
+      ledgerParty,
+      ["kind", "userId", "deletedAt", "name", "shortcode"],
+      [purchaserMembers],
+    ),
     source.table(user, ["email", "emailVerified"]),
-    source.table(vendor, [
-      "orderEmailSenders",
-      "orderEmailSenderPolicies",
-      "website",
-      "deletedAt",
-    ]),
+    source.table(
+      vendor,
+      ["orderEmailSenders", "orderEmailSenderPolicies", "website", "deletedAt"],
+      [purchaserSender],
+    ),
     // `runId` names the Run whose state decides an import outcome.
     source.table(email, [
       "checksum",
@@ -1319,14 +1389,11 @@ export const emailState = defineReconciler<Input>({
                         purchaseLinkQuestionActions(db, [shortcode]),
                       )
                   ).get(shortcode) ?? [])
-                : ((
-                    await reads
-                      .for(id)
-                      .prepare(
-                        [ledgerParty, user, vendor, vendorAccount],
-                        (db) => purchaserQuestionActions(db, [shortcode]),
-                      )
-                  ).get(shortcode) ?? []);
+                : await scopedPurchaserQuestionActions(
+                    reads.for(id),
+                    shortcode,
+                    rows.get(id)?.sender ?? null,
+                  );
           return [id, { reason, actions }] as const;
         }),
       ),

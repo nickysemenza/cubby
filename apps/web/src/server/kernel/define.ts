@@ -255,6 +255,8 @@ export function defineAsk<I, O>(
 
 export type IndexChange = {
   table: string;
+  /** Columns reported by the authored writer when available. */
+  columns?: readonly string[];
   id: string;
   before: ColumnValues | null;
   after: ColumnValues | null;
@@ -562,6 +564,10 @@ export interface Pure {
   ): void;
   /** Whether the accepted evidence changed, or null before the first reconciliation. */
   readonly evidenceChanged: boolean | null;
+  /** This visit can reuse retained Answers but cannot request new ones. */
+  readonly storedAnswersOnly: boolean;
+  /** On an ordinary write wake, whether a named accepted input changed. Null for other visits. */
+  changedSinceAcceptance(keys: readonly Key[]): boolean | null;
   /** Evidence bindings this scope already owns. */
   existingBindings(): readonly Binding[];
   bind(fact: FactRef, eventKey: string, basis?: "proven" | "decision"): void;

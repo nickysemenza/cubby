@@ -32,6 +32,7 @@ import {
   project,
   vendor,
 } from "~/server/db/schema";
+import { bookingVendors } from "~/server/domains/financial-transaction/repo/purchase-event-records";
 import { kernelCtx } from "~/server/domains/run/service/suggestion-sweep.fixtures";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import {
@@ -51,6 +52,7 @@ import {
   decide,
   defineAsk,
   defineModule,
+  defineReconciler,
   emitWrites,
   reconcileNow,
   startPass,
@@ -160,6 +162,46 @@ describe("fields scope", () => {
         .from(project)
         .where(eq(project.id, id))
     )[0]!;
+
+  it("settles a stored-answer refresh when field candidates are incomplete", async () => {
+    const record = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic unresolved tool",
+    });
+    const scope = { kind: FIELDS_SCOPE, key: `product:${record.id}` };
+    const fields = fieldsReconciler();
+    const reconciler = {
+      ...fields,
+      async load(reads: Reads, keys: readonly string[]) {
+        const inputs = await fields.load(reads, keys);
+        for (const input of inputs.values())
+          input.preparations = new Map([
+            [
+              "brandId",
+              { questions: [], queryEmbeddings: [], incomplete: true },
+            ],
+          ]);
+        return inputs;
+      },
+    };
+    const { registry } = createKernel([
+      defineModule({ ...fieldsKernelModule, reconcilers: [reconciler] }),
+      embeddingKernelModule,
+    ]);
+    const read = (storedAnswersOnly: ReadonlySet<string>) =>
+      computeBatch(repositoryQueries(ctx.db), registry, reconciler, [scope], {
+        db: ctx.db,
+        locked: false,
+        hideBaseline: false,
+        visit: { followups: new Set(), storedAnswersOnly },
+      });
+    expect((await read(new Set()))[0]?.error).toMatchObject({
+      message: "The field's semantic search candidates are not ready",
+    });
+    expect((await read(new Set([scope.key])))[0]).toMatchObject({
+      error: null,
+      missing: [],
+    });
+  });
 
   it("keeps a conflicting automatic brand visible and publishes unrelated fields", async () => {
     const brand = await insertFieldsFixture(ctx.db, "vendor", {
@@ -920,6 +962,64 @@ describe("fields scope", () => {
         data: { brandId: brand.output.id },
       });
     await kernel.reconcileNow(ctx.db, scopes);
+    const created = await dirtiedBy(() =>
+      createRepoEntity(ctx, "vendor", { name: "Synthetic Lantern Foundry" }),
+    );
+    expect(created.filter((key) => key.startsWith("product:"))).toEqual([]);
+    const booking = defineReconciler<string>({
+      scope: "fixture.bookingVendor",
+      lane: "money",
+      version: 1,
+      reads: [],
+      writes: [bookingVendors],
+      load: async (_reads, keys) => new Map(keys.map((key) => [key, key])),
+      reconcile(_key, c) {
+        c.record(bookingVendors, "synthetic-alias-stand", {
+          name: "Synthetic Alias Stand",
+          aliases: ["GossamerZebu"],
+        });
+        return c.done();
+      },
+    });
+    const bookingKernel = createKernel([
+      fieldsKernelModule,
+      embeddingKernelModule,
+      defineModule({ name: "bookingVendor", reconcilers: [booking] }),
+    ]);
+    const withAliases = await dirtiedBy(() =>
+      bookingKernel.reconcileNow(ctx.db, [
+        { kind: booking.scope, key: "synthetic-booking" },
+      ]),
+    );
+    expect(withAliases.filter((key) => key.startsWith("product:"))).toEqual([]);
+    expect(
+      await q
+        .select({ aliases: vendor.aliases })
+        .from(vendor)
+        .where(eq(vendor.name, "Synthetic Alias Stand")),
+    ).toEqual([{ aliases: ["GossamerZebu"] }]);
+    const selectedNoted = await dirtiedBy(() =>
+      executeEntity(kernelCtx(ctx), {
+        action: "update",
+        entity: "vendor",
+        id: brand.output.id,
+        data: { notes: "Synthetic selected Vendor research" },
+      }),
+    );
+    expect(selectedNoted.filter((key) => key.startsWith("product:"))).toEqual(
+      [],
+    );
+    const renamed = await dirtiedBy(() =>
+      executeEntity(kernelCtx(ctx), {
+        action: "update",
+        entity: "vendor",
+        id: brand.output.id,
+        data: { name: "Synthetic Orchard Implements" },
+      }),
+    );
+    expect(renamed.filter((key) => key.startsWith("product:"))).toEqual(
+      [`product:${held.entityId}`, `product:${sibling.entityId}`].sort(),
+    );
     const [category] = await q
       .select({ shortcode: productCategory.shortcode })
       .from(productCategory)
@@ -950,6 +1050,47 @@ describe("fields scope", () => {
         corrected: false,
       }),
     ]);
+    const defaults = await createRepoEntity(ctx, "project", {
+      name: "Synthetic trade defaults",
+    });
+    await executeEntity(kernelCtx(ctx), {
+      action: "update",
+      entity: "task",
+      id: task.output.id,
+      data: { projectId: defaults.output.id },
+    });
+    await kernel.reconcileNow(ctx.db, scopes);
+    const inheritedTradeChange = await dirtiedBy(() =>
+      executeEntity(kernelCtx(ctx), {
+        action: "update",
+        entity: "project",
+        id: defaults.output.id,
+        data: { defaultTrade: "electrical" },
+      }),
+    );
+    expect(inheritedTradeChange).toContain(`task:${task.entityId}`);
+
+    const donor = sellers[1]!;
+    const donorProduct = items[4]!;
+    await executeEntity(kernelCtx(ctx), {
+      action: "update",
+      entity: "product",
+      id: donorProduct.id,
+      data: { brandId: donor.output.id },
+    });
+    await kernel.reconcileNow(ctx.db, scopes);
+    const merged = await dirtiedBy(() =>
+      executeEntity(kernelCtx(ctx), {
+        action: "merge",
+        entity: "vendor",
+        data: { keepId: brand.output.id, mergeIds: [donor.output.id] },
+      }),
+    );
+    expect(merged.filter((key) => key.startsWith("product:"))).toEqual(
+      [held, sibling, donorProduct]
+        .map((item) => `product:${item.entityId}`)
+        .sort(),
+    );
   });
   it("prepares a member-held Product tag prune without making a producer call", async () => {
     const record = await insertFieldsFixture(ctx.db, "product", {

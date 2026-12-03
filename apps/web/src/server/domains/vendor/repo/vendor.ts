@@ -56,6 +56,7 @@ import {
   vendorWebsiteDomain,
 } from "~/lib/vendor/domains";
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
+import { fieldLabelIndexName } from "~/server/ai/fields/repo/plan";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { externalSource } from "~/server/db/external-identifier-tables";
 import { DECLARED_EDGE_MERGE_POLICIES } from "~/server/db/generated/declared-edges.gen";
@@ -162,12 +163,13 @@ import {
   applyMergePolicy,
   policyDelete,
 } from "~/server/generic/removal/repo/dispositions";
-import { reportRowWrites } from "~/server/generic/removal/repo/kernel-writes";
+import { reportChangedRows } from "~/server/generic/removal/repo/kernel-writes";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import {
   findOrCreateWithShortcode,
   insertWithShortcode,
 } from "~/server/generic/shortcode/repo/shortcode-utils";
+import { indexKey } from "~/server/kernel/keys";
 
 import { loadVendorCategoryEvidence } from "./vendor-suggestion-context";
 
@@ -1441,6 +1443,11 @@ export const mergeVendors = async (
       carriedFields: Object.keys(plan.carried),
     };
 
+    const named = await tx
+      .select()
+      .from(vendor)
+      .where(inArray(vendor.id, [keepId, ...losers]));
+    const keeperNamed = named.find(({ id }) => id === keepId);
     const { logoImageId: carriedLogo, ...carried } = plan.carried;
     // A carried `fields` column is the merging member's decision.
     const carriedFields = holdFieldsValues("vendor", carried);
@@ -1458,18 +1465,6 @@ export const mergeVendors = async (
     }
     // The losers' names stay Vendor aliases so imports keep finding the keeper.
     let aliasChange: { from: string[]; to: string[] } | undefined;
-    const named = await tx
-      .select({
-        id: vendor.id,
-        name: vendor.name,
-        aliases: vendor.aliases,
-        orderEmailSenders: vendor.orderEmailSenders,
-        senderPolicies: vendor.orderEmailSenderPolicies,
-        browserDomains: vendor.browserDomains,
-      })
-      .from(vendor)
-      .where(inArray(vendor.id, [keepId, ...losers]));
-    const keeperNamed = named.find(({ id }) => id === keepId);
     // Mail discovery and browser imports find the keeper by the losers'
     // senders and domains too.
     const unionChanges: Partial<
@@ -1480,13 +1475,13 @@ export const mergeVendors = async (
     > = {};
     if (keeperNamed) {
       const policies = vendorEmailSenderPolicies.parse(
-        keeperNamed.senderPolicies,
+        keeperNamed.orderEmailSenderPolicies,
       );
       for (const address of keeperNamed.orderEmailSenders)
         policies[address] ??= "confirmed";
       for (const other of named.filter((row) => row.id !== keepId)) {
         const otherPolicies = vendorEmailSenderPolicies.parse(
-          other.senderPolicies,
+          other.orderEmailSenderPolicies,
         );
         for (const [address, policy] of Object.entries(otherPolicies))
           if (
@@ -1546,10 +1541,9 @@ export const mergeVendors = async (
       });
       if (aliases.length !== keeperNamed.aliases.length) {
         await tx.update(vendor).set({ aliases }).where(eq(vendor.id, keepId));
-        // Merchant and name lookups read the keeper's aliases.
-        await reportRowWrites(tx, vendor, [keeperNamed], ["aliases"]);
         aliasChange = { from: keeperNamed.aliases, to: aliases };
       }
+      await reportChangedRows(tx, vendor, [keeperNamed]);
     }
 
     const loserLogos: ImageId[] = [];
@@ -1612,6 +1606,16 @@ export const mergeVendors = async (
       actor,
       survivorChanges,
     });
+    if (removed) {
+      // The survivor's identity now includes the absorbed Vendors, even
+      // when its projected label itself did not change.
+      const { raiseKeys } = await import("~/server/kernel/api");
+      await raiseKeys(
+        tx,
+        [indexKey(fieldLabelIndexName(vendor), keepId)],
+        "write:Vendor",
+      );
+    }
     await rekeyMergedVendorOrders(tx, keepId, losers);
     planSummary.merged = removed;
     for (const { booking, sourceConvergence } of plan.folded)

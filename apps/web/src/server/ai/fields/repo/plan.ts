@@ -68,6 +68,10 @@ export type EntityFieldsPlan = {
   readonly hasDeletedAt: boolean;
 };
 
+/** Revision key namespace for projected labels and inherited values. */
+export const fieldLabelIndexName = (table: PgTable): string =>
+  `fields.label.${getTableName(table)}`;
+
 const shortcodeEntitySet = new Set<string>(shortcodeEntities);
 const isShortcodeEntity = (value: unknown): value is ShortcodeEntity =>
   typeof value === "string" && shortcodeEntitySet.has(value);

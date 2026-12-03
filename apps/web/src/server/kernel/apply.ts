@@ -1266,9 +1266,19 @@ async function stampScopes(q: Q, visits: readonly PendingPublication[]) {
           version: computed.reconciler.version,
           rules: computed.reconciler.rules,
           basis: computed.stampOnly?.legacy ? acceptanceBasis(computed) : null,
+          refreshKeys:
+            claim.kind === "fields" &&
+            claim.reason === "stored-answer-follow-up"
+              ? [...computed.keys.keys()]
+              : [],
         })),
       )}::jsonb)
-        AS w(kind text, key text, seq bigint, token uuid, version int, rules text, basis jsonb)
+        AS w(kind text, key text, seq bigint, token uuid, version int, rules text, basis jsonb, "refreshKeys" jsonb)
+    ), refreshed_dependencies AS (
+      INSERT INTO "ScopeDep" ("scopeKind", "scopeKey", key)
+      SELECT w.kind, w.key, dependency.value FROM wanted w
+      CROSS JOIN LATERAL jsonb_array_elements_text(w."refreshKeys") dependency(value)
+      ON CONFLICT DO NOTHING
     ), stamped AS (
       UPDATE "ScopeState" s SET version = w.version, rules = w.rules,
         stage = CASE WHEN s.stage <> ${kernelStage.enum.working} THEN s.stage
@@ -2188,9 +2198,18 @@ function ordinaryVisit(options: ApplyOptions, claims: readonly ClaimedScope[]) {
           (claim) =>
             options.followUp ||
             claim.reason === "follow-up" ||
-            claim.reason === "stored-answer-follow-up",
+            (claim.reason === "stored-answer-follow-up" &&
+              claim.kind !== "fields"),
         )
         .map((claim) => claim.key),
+    ),
+    writes: new Set(
+      claims
+        .filter(
+          ({ reason }) =>
+            reason?.startsWith("write:") || reason?.startsWith("output:"),
+        )
+        .map(({ key }) => key),
     ),
     storedAnswersOnly: new Set(
       claims

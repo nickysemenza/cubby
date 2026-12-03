@@ -390,6 +390,7 @@ export async function runVendorAccountFor(
 export async function purchaserQuestionActions(
   db: Database,
   shortcodes: readonly string[],
+  trackAccounts?: (keys: readonly string[]) => Promise<void>,
 ): Promise<Map<string, KernelGapAction[]>> {
   if (!shortcodes.length) return new Map();
   const database = getDb(db);
@@ -449,6 +450,11 @@ export async function purchaserQuestionActions(
         ? [[mail.emailId, group] as const]
         : [];
     }),
+  );
+  await trackAccounts?.(
+    [...groups.values()].map(({ partyId, vendorId }) =>
+      purchaserKey(partyId, vendorId),
+    ),
   );
   const accounts = groups.size
     ? await database

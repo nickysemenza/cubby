@@ -16,12 +16,20 @@
  * array and always wait for a decision.
  */
 import { auditLogActionSchema } from "@cubby/schemas/audit";
+import { entitySchema, type Entity } from "@cubby/schemas/entity";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
-import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
+import {
+  generatedEntityListFields,
+  type GeneratedInherit,
+} from "@cubby/schemas/entity-list-fields";
+import {
+  entityManifest,
+  type ShortcodeEntity,
+} from "@cubby/schemas/entity-manifest";
 import { undecidedFieldValue } from "@cubby/schemas/field-suggestion-policy";
 import { FIELDS_SCOPE } from "@cubby/schemas/kernel/capability";
 import type { MachineryCapability } from "@cubby/schemas/kernel/capability";
-import { getTableColumns, sql, type SQL } from "drizzle-orm";
+import { getTableColumns, getTableName, sql, type SQL } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
@@ -38,7 +46,7 @@ import { uuidArrayParam } from "~/server/db/helpers/query";
 import { decision } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { auditLog } from "~/server/db/retained-tables";
-import { product } from "~/server/db/schema";
+import { product, productCategory, spendingCategory } from "~/server/db/schema";
 import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
 import { queryEmbeddingAsk } from "~/server/generic/embedding/module";
 import {
@@ -47,6 +55,8 @@ import {
   recordSubject,
   source,
   writes,
+  indexKey,
+  rowKey,
   type AskKind,
   type ColumnRef,
   type Reads,
@@ -54,6 +64,7 @@ import {
   type Pure,
   type Reconciler,
 } from "~/server/kernel/api";
+import { decisionKey } from "~/server/kernel/keys";
 import { WorkPausedError } from "~/server/kernel/work-errors";
 
 import { analysisSources, analysisAsk, loadAnalysis } from "./analysis";
@@ -61,6 +72,7 @@ import { fieldAsk, fieldBaselineAsk, type FieldAskInput } from "./ask";
 import type { PreparedFieldQuestions } from "./produce";
 import type { FieldAnswer } from "./repo/field-answer";
 import {
+  fieldLabelIndexName,
   fieldsPlanOf,
   fieldsPlans,
   type EntityFieldsPlan,
@@ -141,86 +153,160 @@ const moneyHistoryTables = new Set<PgTable>([
   SHORTCODE_TABLE.email,
   SHORTCODE_TABLE.shipment,
 ]);
-/**
- * Columns of another record a field question renders: identity, names,
- * aliases, descriptions, hierarchy, date windows and liveness. Notes,
- * timestamps, rollups and integration settings never reach a roster or a
- * label, so writing them leaves every other record's question unchanged. A
- * question that reads a column missing here is still caught: the producer
- * re-derives it before sending and refuses a changed one.
- */
-const QUESTION_COLUMNS = new Set([
-  "id",
-  "shortcode",
-  "name",
-  "title",
-  "aliases",
-  "description",
-  "emoji",
-  "kind",
-  "systemKey",
-  "feature",
-  "sortOrder",
-  "parentId",
-  "parentProjectId",
-  "startDate",
-  "endDate",
-  "deletedAt",
-]);
+const parentColumns = ["parentId", "parentProjectId", "parentTaskId"] as const;
+const inheritedLabelColumns = new Map<string, Set<string>>();
+function addInheritedColumns(
+  entity: Entity,
+  ...columns: (string | undefined)[]
+) {
+  const table = entityManifest[entity].dbTable;
+  if (!table) return;
+  const existing = inheritedLabelColumns.get(table) ?? new Set<string>();
+  for (const column of columns) if (column) existing.add(column);
+  inheritedLabelColumns.set(table, existing);
+}
 
-const questionColumns = (
-  table: PgTable,
-  includeAliases = true,
-): SourceColumns => ({
-  table,
-  columns: Object.keys(getTableColumns(table)).filter(
-    (column) =>
-      QUESTION_COLUMNS.has(column) && (includeAliases || column !== "aliases"),
-  ),
-});
-
-type SourceColumns = { table: PgTable; columns: readonly string[] };
-
-/** The source columns one field's question reads, by table. */
-function fieldSources(plan: EntityFieldsPlan, field: FieldPlan, id: string) {
-  const sources: (
-    | { index: typeof productBrandAliases; values: string[] }
-    | SourceColumns
-  )[] = [];
-  const productBrand = plan.entity === "product" && field.key === "brandId";
-  if (field.reference) {
-    // Purchase sellers read aliases from the full Vendor roster. Product
-    // brands track matching aliases per Product, and provider names use labels.
-    const includeAliases =
-      field.reference !== "vendor" || plan.entity === "purchase";
-    sources.push(
-      questionColumns(SHORTCODE_TABLE[field.reference], includeAliases),
-    );
+// Use the same declarations as loadInheritedFields, including modes and
+// effective values that are stored on another table.
+for (const entity of entitySchema.options) {
+  const chains: GeneratedInherit[] = Object.values(
+    generatedEntityListFields[entity].inherit,
+  );
+  for (const chain of chains) {
+    addInheritedColumns(entity, chain.column, chain.mode?.column);
+    for (const source of chain.from) {
+      let sourceEntity = entity;
+      if (source.kind === "hierarchy") {
+        addInheritedColumns(
+          sourceEntity,
+          source.parentColumn,
+          source.whileSame?.column,
+        );
+        continue;
+      }
+      for (const hop of source.hops) {
+        addInheritedColumns(sourceEntity, hop.column);
+        sourceEntity = hop.target;
+      }
+      addInheritedColumns(sourceEntity, source.column, source.when?.column);
+    }
   }
-  if (productBrand) sources.push({ index: productBrandAliases, values: [id] });
-  if (plan.entity === "productCategory" && field.key === "feature")
-    sources.push(questionColumns(plan.table));
-  for (const basis of field.basis) {
-    const model = entityFieldModels[plan.entity].fields.find(
-      (model) => model.key === basis,
-    );
-    const ref = model && "reference" in model ? model.reference : null;
+}
+
+// Category options also show routing values independent of inheritance.
+const categoryQuestionColumns = [
+  "defaultProjectId",
+  "defaultTaskId",
+  "defaultTrade",
+  "commodity",
+];
+const labelIndexes = new Map(
+  fieldSourceTables.map((table) => {
+    const name = getTableName(table);
+    const names = new Set([
+      "name",
+      "title",
+      "shortcode",
+      "deletedAt",
+      ...parentColumns,
+      ...(inheritedLabelColumns.get(name) ?? []),
+      ...(table === productCategory || table === spendingCategory
+        ? categoryQuestionColumns
+        : []),
+    ]);
+    return [
+      table,
+      defineReadIndex(table, {
+        name: fieldLabelIndexName(table),
+        values: (row) => [String(row.id)],
+        where: (ids) => sql`${table.id} = ANY(${uuidArrayParam(ids)})`,
+        related: {
+          tables: [table],
+          async load(_db, changes) {
+            return changes.flatMap(
+              ({ table: changed, id, before, after, columns }) =>
+                changed === name &&
+                (!columns || columns.some((column) => names.has(column))) &&
+                (!before ||
+                  !after ||
+                  [...names].some(
+                    (column) =>
+                      valueKey(before[column]) !== valueKey(after[column]),
+                  ))
+                  ? [{ id, values: [id], matches: !!after }]
+                  : [],
+            );
+          },
+        },
+      }),
+    ];
+  }),
+);
+
+/** Candidate rosters are refreshed when their question is prepared. Only
+ * references actually named by the record or its precedents subscribe to row edits.
+ */
+async function trackFieldReferences(
+  scoped: ScopeReads,
+  plan: EntityFieldsPlan,
+  input: FieldsInput,
+  row: Row,
+) {
+  const byTable = new Map<(typeof fieldSourceTables)[number], Set<string>>();
+  const add = (entity: ShortcodeEntity, value: unknown) => {
+    const ids = byTable.get(SHORTCODE_TABLE[entity]) ?? new Set<string>();
+    for (const id of Array.isArray(value) ? value : [value])
+      if (typeof id === "string" && z.uuid().safeParse(id).success) ids.add(id);
+    if (ids.size) byTable.set(SHORTCODE_TABLE[entity], ids);
+  };
+  for (const field of entityFieldModels[plan.entity].fields) {
+    const ref = "reference" in field ? field.reference : null;
     if (
       ref &&
       "entity" in ref &&
       typeof ref.entity === "string" &&
       Object.hasOwn(SHORTCODE_TABLE, ref.entity)
     ) {
-      // SAFETY: Object.hasOwn above proves this target belongs to the generated table map.
-      sources.push(
-        questionColumns(
-          SHORTCODE_TABLE[ref.entity as keyof typeof SHORTCODE_TABLE],
-          ref.entity !== "vendor",
-        ),
-      );
+      // SAFETY: the generated table map proves this reference points at a shortcode entity.
+      add(ref.entity as ShortcodeEntity, row[field.key]);
     }
   }
-  return sources;
+  for (const field of plan.fields)
+    if (field.reference)
+      for (const precedent of input.precedents.get(field.key) ?? [])
+        add(field.reference, precedent.value);
+
+  await Promise.all(
+    [...byTable].map(async ([table, ids]) => {
+      const index = labelIndexes.get(table)!;
+      const columns = getTableColumns(table);
+      const parent = parentColumns.find((column) =>
+        Object.hasOwn(columns, column),
+      );
+      let keys = [...ids];
+      const seen = new Set<string>();
+      while (keys.length) {
+        for (const id of keys) seen.add(id);
+        if (!parent) {
+          await scoped.prepare([{ index, values: keys }], async () => {});
+          break;
+        }
+        const rows = await scoped.prepare([{ index, values: keys }], (db) =>
+          repositoryQueries(db)
+            .select({ parent: sql<string | null>`${sql.identifier(parent)}` })
+            .from(table)
+            .where(sql`${table.id} = ANY(${uuidArrayParam(keys)})`),
+        );
+        keys = [
+          ...new Set(
+            rows.flatMap(({ parent }) =>
+              typeof parent === "string" && !seen.has(parent) ? [parent] : [],
+            ),
+          ),
+        ];
+      }
+    }),
+  );
 }
 function fieldInput(input: FieldsInput, field: FieldPlan): FieldAskInput {
   return {
@@ -262,14 +348,16 @@ const auditChanges = z.record(
 
 /** One statement per entity: the values each field held before a write replaced them. */
 async function loadReplaced(
-  reads: ScopeReads,
+  reads: Reads,
   plan: EntityFieldsPlan,
-  ids: readonly string[],
+  items: readonly { key: string; id: string }[],
 ): Promise<Map<string, Map<string, string[]>>> {
   const fields = plan.fields.map((field) => field.key);
-  const rows = await reads.select(
+  if (!fields.length) return new Map();
+  const ids = items.map(({ id }) => id);
+  const rows = await reads.selectEach(
     auditLog,
-    [],
+    new Map(items.map(({ key, id }) => [key, [rowKey(plan.tableName, id)]])),
     sql`${auditLog.entityKind} = ${plan.entity} AND ${auditLog.entityId} = ANY(${uuidArrayParam(ids)})
       AND ${auditLog.action} = ${auditLogActionSchema.enum.update} AND ${auditLog.changes} ?| ${sql`ARRAY[${sql.join(
         fields.map((field) => sql`${field}`),
@@ -297,26 +385,66 @@ async function loadReplaced(
  * correction rechecks the records where Cubby holds the corrected value; this
  * is the newer member evidence that releases the cutover's hold on them.
  */
+const fieldVetoKey = (entity: string, field: string, value: unknown) =>
+  JSON.stringify([entity, field, valueKey(value)]);
+
+const fieldVetoes = defineReadIndex(decision, {
+  name: "decision.fieldVeto",
+  values: (row) =>
+    row.channel === "veto" && row.kind === "veto" && row.field
+      ? [fieldVetoKey(row.subject.split(":")[0]!, row.field, row.value)]
+      : [],
+  where: (values) =>
+    sql`${decision.channel} = ${"veto"} AND ${decision.kind} = ${"veto"}
+      AND split_part(${decision.subject}, ':', 1) = ANY(${textArrayParam(
+        values.map(
+          (value) =>
+            z
+              .tuple([z.string(), z.string(), z.string()])
+              .parse(JSON.parse(value))[0],
+        ),
+      )})`,
+});
+
 async function loadRuledOutSince(
-  reads: ScopeReads,
+  reads: Reads,
   plan: EntityFieldsPlan,
-  ids: readonly string[],
+  items: readonly { key: string; id: string; row: Row | null }[],
 ): Promise<Map<string, Map<string, string[]>>> {
   const fields = plan.fields.map((field) => field.key);
   const byRecord = new Map<string, Map<string, string[]>>();
-  if (!fields.length || !ids.length) return byRecord;
+  if (!fields.length || !items.length) return byRecord;
+  const ids = items.map(({ id }) => id);
   const subjects = ids.map((id) => recordSubject(plan.entity, id));
   const [vetoes, assignments] = await Promise.all([
-    reads.select(
+    reads.selectEach(
       decision,
-      [],
+      new Map(
+        items.map(({ key, row }) => [
+          key,
+          row
+            ? fields.flatMap((field) =>
+                blank(row[field])
+                  ? []
+                  : [
+                      indexKey(
+                        fieldVetoes.name,
+                        fieldVetoKey(plan.entity, field, fieldJson(row[field])),
+                      ),
+                    ],
+              )
+            : [],
+        ]),
+      ),
       sql`${decision.channel} = ${"veto"} AND ${decision.kind} = ${"veto"}
         AND ${decision.field} = ANY(${textArrayParam(fields)})
         AND starts_with(${decision.subject}, ${`${plan.entity}:`})`,
     ),
-    reads.select(
+    reads.selectEach(
       decision,
-      [],
+      new Map(
+        items.map(({ key }, index) => [key, [decisionKey(subjects[index]!)]]),
+      ),
       sql`${decision.channel} = ${"assignment"} AND ${decision.subject} = ANY(${textArrayParam(subjects)})`,
     ),
   ]);
@@ -524,9 +652,14 @@ async function load(
       // shows these rows.
       const group = reads.for(items.map((item) => item.key));
       const held = prepare
-        ? await group.select(
+        ? await reads.selectEach(
             decision,
-            [],
+            new Map(
+              items.map(({ key, id }) => [
+                key,
+                [decisionKey(recordSubject(entity, id))],
+              ]),
+            ),
             sql`${decision.channel}=${"assignment"} AND ${decision.subject}=ANY(${textArrayParam(items.map((item) => `${entity}:${item.id}`))})`,
           )
         : [];
@@ -537,7 +670,7 @@ async function load(
       for (const row of held)
         if (!assignments.has(`${row.subject}:${row.field}`))
           assignments.set(`${row.subject}:${row.field}`, row.kind);
-      const [rows, replaced, ruledOutSince] = await Promise.all([
+      const [rows, replaced] = await Promise.all([
         Promise.all(
           items.map(
             async (item): Promise<Row | null> =>
@@ -546,9 +679,13 @@ async function load(
               ) ?? null,
           ),
         ),
-        loadReplaced(group, plan, ids),
-        loadRuledOutSince(group, plan, ids),
+        loadReplaced(reads, plan, items),
       ]);
+      const ruledOutSince = await loadRuledOutSince(
+        reads,
+        plan,
+        items.map((item, index) => ({ ...item, row: rows[index] ?? null })),
+      );
       const live: Row[] = rows.flatMap((row) =>
         row && !(plan.hasDeletedAt && row.deletedAt) ? [row] : [],
       );
@@ -590,22 +727,14 @@ async function load(
               ),
           )
         : [];
-      const [precedentsByField, inheritedByRecord] = await Promise.all([
-        loadFieldPrecedents(
-          reads,
-          plan,
-          items.flatMap((item, index) => {
-            const row = rows[index];
-            return row && live.includes(row) ? [{ key: item.key, row }] : [];
-          }),
-        ),
-        // An entity without inherited fill fields reads no other record here.
-        inheritedFillFields(plan).length
-          ? group.prepare([plan.table], (db) =>
-              loadInheritedFields(db, plan, ids),
-            )
-          : new Map<string, Set<string>>(),
-      ]);
+      const precedentsByField = await loadFieldPrecedents(
+        reads,
+        plan,
+        items.flatMap((item, index) => {
+          const row = rows[index];
+          return row && live.includes(row) ? [{ key: item.key, row }] : [];
+        }),
+      );
       for (const [index, item] of items.entries()) {
         const row = rows[index] ?? null;
         inputs.set(item.key, {
@@ -614,7 +743,7 @@ async function load(
           row: row && live.includes(row) ? row : null,
           replaced: replaced.get(item.id) ?? new Map(),
           ruledOutSince: ruledOutSince.get(item.id) ?? new Map(),
-          inherited: inheritedByRecord.get(item.id) ?? new Set(),
+          inherited: new Set(),
           analysis: row
             ? await loadAnalysis(
                 reads.for(item.key),
@@ -634,6 +763,25 @@ async function load(
           ),
         });
       }
+      await Promise.all(
+        items.map(async (item) => {
+          const loaded = inputs.get(item.key)!;
+          if (loaded.row)
+            await trackFieldReferences(
+              reads.for(item.key),
+              plan,
+              loaded,
+              loaded.row,
+            );
+        }),
+      );
+      if (inheritedFillFields(plan).length) {
+        const inherited = await group.prepare([], (db) =>
+          loadInheritedFields(db, plan, ids),
+        );
+        for (const item of items)
+          inputs.get(item.key)!.inherited = inherited.get(item.id) ?? new Set();
+      }
       if (!prepare || entity === "run") return;
       const requests: {
         field: string;
@@ -641,35 +789,41 @@ async function load(
         input: FieldAskInput;
         preparations: Map<string, PreparedFieldQuestions>;
       }[] = [];
-      for (const item of items) {
-        const loaded = inputs.get(item.key)!;
-        if (!loaded.row) continue;
-        const preparations = new Map<string, PreparedFieldQuestions>();
-        loaded.preparations = preparations;
-        const fields = plan.fields.filter(
-          (field) =>
-            (field.mode !== "prune" || !blank(loaded.row![field.key])) &&
-            (field.mode === "prune" ||
-              !assignments.has(`${entity}:${item.id}:${field.key}`) ||
-              assignments.get(`${entity}:${item.id}:${field.key}`) ===
-                "release") &&
-            (blank(loaded.row![field.key]) || !field.fillOnly) &&
-            field.basis.some((key) => !blank(loaded.row![key])),
-        );
-        // Capture before shared I/O; later scopes reuse already seen revisions.
-        await reads.for(item.key).prepare(
-          fields.flatMap((field) => fieldSources(plan, field, item.id)),
-          async () => {},
-        );
-        for (const field of fields)
-          requests.push({
-            field: field.key,
-            scopeKey: item.key,
-            input: fieldInput(loaded, field),
-            preparations,
-          });
-      }
-      // Capture each scope's roster revisions before the shared data read.
+      await Promise.all(
+        items.map(async (item) => {
+          const loaded = inputs.get(item.key)!;
+          if (!loaded.row) return;
+          const preparations = new Map<string, PreparedFieldQuestions>();
+          loaded.preparations = preparations;
+          const fields = plan.fields.filter(
+            (field) =>
+              (field.mode !== "prune" || !blank(loaded.row![field.key])) &&
+              (field.mode === "prune" ||
+                !assignments.has(`${entity}:${item.id}:${field.key}`) ||
+                assignments.get(`${entity}:${item.id}:${field.key}`) ===
+                  "release") &&
+              (blank(loaded.row![field.key]) || !field.fillOnly) &&
+              field.basis.some((key) => !blank(loaded.row![key])),
+          );
+          const scoped = reads.for(item.key);
+          if (
+            entity === "product" &&
+            fields.some((field) => field.key === "brandId")
+          )
+            await scoped.prepare(
+              [{ index: productBrandAliases, values: [item.id] }],
+              async () => {},
+            );
+          for (const field of fields)
+            requests.push({
+              field: field.key,
+              scopeKey: item.key,
+              input: fieldInput(loaded, field),
+              preparations,
+            });
+        }),
+      );
+      // Capture each scope's reference revisions before the shared data read.
       // A source write during preparation then fails the publication fence.
       if (!requests.length) return;
       const scopedReads = new Map(
@@ -731,10 +885,13 @@ function fieldDependenciesReady(
     );
     if (vector.status !== "answered") ready = false;
   }
-  if (ready && preparation?.incomplete && options.request)
-    throw new WorkPausedError(
-      "The field's semantic search candidates are not ready",
-    );
+  if (ready && preparation?.incomplete) {
+    if (c.storedAnswersOnly) return false;
+    if (options.request)
+      throw new WorkPausedError(
+        "The field's semantic search candidates are not ready",
+      );
+  }
   return ready;
 }
 
@@ -786,14 +943,19 @@ export function fieldsReconciler(
         (moneyHistoryTables.has(table) ? source.history : source.table)(
           table,
           Object.keys(getTableColumns(table)) as never[],
-          table === product ? [productIdentityNames, productBrandAliases] : [],
+          [
+            labelIndexes.get(table)!,
+            ...(table === product
+              ? [productIdentityNames, productBrandAliases]
+              : []),
+          ],
         ),
       ),
       source.table(auditLog, ["changes"]),
       source.table(
         decision,
         ["subject", "slot", "field", "channel", "kind", "at"],
-        [fieldAssignments],
+        [fieldAssignments, fieldVetoes],
       ),
       ...analysisSources,
     ],
@@ -817,9 +979,18 @@ export function fieldsReconciler(
         for (const key of c.existing(target)) c.retire(target, key, "keep");
       const row = input.row;
       if (!row) return c.done();
-      if (input.analysis)
-        c.answer(analysisAsk(input.entity), input.analysis, { optional: true });
       const subject = recordSubject(input.entity, input.id);
+      const cacheOnly =
+        c.storedAnswersOnly ||
+        c.changedSinceAcceptance([
+          rowKey(plan.tableName, input.id),
+          decisionKey(subject),
+        ]) === false;
+      if (input.analysis)
+        c.answer(analysisAsk(input.entity), input.analysis, {
+          optional: true,
+          request: !cacheOnly,
+        });
       const changedFields = new Set<string>();
       for (const field of plan.fields) {
         if (field.mode === "prune" && blank(row[field.key])) continue;
@@ -877,7 +1048,7 @@ export function fieldsReconciler(
             );
           // Asking for a blank field changes no accepted record.
           const options = {
-            request: field.apply !== "offer",
+            request: !cacheOnly && field.apply !== "offer",
             fill: currentUndecided && !prune,
             optional: !prune,
           };
@@ -911,6 +1082,7 @@ export function fieldsReconciler(
           }
           continue;
         }
+        if (cacheOnly && !currentUndecided) continue;
         const verdict = decideField({
           apply: field.apply,
           fillOnly: field.fillOnly,

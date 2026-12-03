@@ -156,6 +156,7 @@ export type ComputeMode = ReadMode & {
   visit?: {
     followups: ReadonlySet<string>;
     storedAnswersOnly?: ReadonlySet<string>;
+    writes?: ReadonlySet<string>;
   };
 };
 
@@ -428,6 +429,15 @@ async function computeBatchInPhase(
           ? changesAcceptedEvidence(prior, ledger, scope)
           : null,
         answers,
+        changedSinceAcceptance: (keys) =>
+          !mode.visit?.writes?.has(scope.key) ||
+          prior?.basis?.facts === undefined
+            ? null
+            : (prior.basis.revisions ?? []).some(
+                ([key, rev]) =>
+                  keys.includes(key) &&
+                  Number(prior.revisions[key] ?? 0) !== rev,
+              ),
         storedAnswersOnly:
           mode.visit?.storedAnswersOnly?.has(scope.key) ?? false,
         answerText: (envelope) =>
@@ -903,6 +913,7 @@ function createPure(
     bindings: readonly Binding[];
     evidenceChanged: boolean | null;
     storedAnswersOnly: boolean;
+    changedSinceAcceptance: Pure["changedSinceAcceptance"];
     answerText(envelope: AskEnvelope): string;
     answers: ReadonlyMap<string, AnswerRead>;
     decisions: ReadonlyMap<string, readonly DecisionRow[]>;
@@ -1335,6 +1346,8 @@ function createPure(
       });
     },
     evidenceChanged: state.evidenceChanged,
+    storedAnswersOnly: state.storedAnswersOnly,
+    changedSinceAcceptance: state.changedSinceAcceptance,
     existingBindings() {
       if (!writesBindings)
         throw new KernelContractError(

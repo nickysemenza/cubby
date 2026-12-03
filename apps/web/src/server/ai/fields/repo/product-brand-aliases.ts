@@ -24,8 +24,7 @@ export const productBrandAliases = defineReadIndex(product, {
     tables: [vendor],
     async load(db, changes) {
       const edits = changes.flatMap(({ id, before, after }) => {
-        // Vendor creation and liveness already raise the roster's shared keys.
-        if (!before || !after) return [];
+        if (!before || !after || before.deletedAt || after.deletedAt) return [];
         const previous = aliasList.safeParse(before.aliases);
         const next = aliasList.safeParse(after.aliases);
         if (!previous.success || !next.success) return [];
@@ -34,13 +33,7 @@ export const productBrandAliases = defineReadIndex(product, {
         );
         const added = next.data.filter((name) => !previous.data.includes(name));
         return removed.length || added.length
-          ? [
-              {
-                id,
-                aliases: [...removed, ...added],
-                system: before.systemKey != null || after.systemKey != null,
-              },
-            ]
+          ? [{ id, aliases: [...removed, ...added] }]
           : [];
       });
       if (!edits.length) return [];
@@ -73,10 +66,10 @@ export const productBrandAliases = defineReadIndex(product, {
       const result = await q.execute<{ id: string; values: string[] }>(sql`
         SELECT edit.id, jsonb_agg(subject.id) AS values
         FROM jsonb_to_recordset(${JSON.stringify(edits)}::jsonb)
-          AS edit(id uuid, aliases jsonb, system boolean)
+          AS edit(id uuid, aliases jsonb)
         CROSS JOIN jsonb_to_recordset(${JSON.stringify(subjects)}::jsonb)
           AS subject(id uuid, text text)
-        WHERE edit.system OR EXISTS (
+        WHERE EXISTS (
           SELECT 1 FROM jsonb_array_elements_text(edit.aliases) AS alias
           WHERE word_similarity(lower(alias), subject.text) >= ${VENDOR_NAMED_SIMILARITY}
         )
