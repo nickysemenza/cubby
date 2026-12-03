@@ -340,7 +340,13 @@ describe("hourly deterministic snapshot Pass", () => {
           return page.length;
         },
         publish: async (tx, _ids, length) => {
-          if (length > 1) await getDb(tx).execute(sql`SELECT pg_sleep(3)`);
+          if (length > 1) {
+            await getDb(tx).execute(sql`
+              SET LOCAL transaction_timeout = 0;
+              SET LOCAL transaction_timeout = '100ms';
+            `);
+            await getDb(tx).execute(sql`SELECT pg_sleep(0.3)`);
+          }
         },
       }),
     };

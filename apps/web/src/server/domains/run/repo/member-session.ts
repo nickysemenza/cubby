@@ -10,19 +10,14 @@ import { z } from "zod";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import {
-  auditLog,
-  entityIdentity,
-  run,
-  runOperation,
-  runStep,
-} from "~/server/db/schema";
+import { entityIdentity, run, runOperation, runStep } from "~/server/db/schema";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import {
   completeOperation,
   insertOperation,
 } from "~/server/domains/run/repo/run-operation";
 import { createAppError } from "~/server/errors/app-error";
+import { assertRecordWorkUnchanged } from "~/server/generic/audit-log/repo/audit-log";
 import { householdWrite, resolveForRead } from "~/server/kernel/api";
 
 const LEASE_MS = 30 * 60_000;
@@ -131,6 +126,7 @@ export async function startMemberSession(
       "MACHINERY_DECISION_NOT_OFFERED",
       "A selected record changed. Refresh the queue.",
     );
+  const checkedAt = new Date();
   const targets: {
     result: { record: string; entityId: string; entityKind: string };
     operationId: string;
@@ -186,6 +182,14 @@ export async function startMemberSession(
         ),
       );
     if (live.length !== targets.length) throw changed();
+    await assertRecordWorkUnchanged(
+      tx,
+      targets.map(({ result }) => ({
+        id: result.entityId,
+        entity: result.entityKind,
+      })),
+      checkedAt,
+    );
     if (
       !routine &&
       actor.channel !== "system" &&
@@ -389,6 +393,7 @@ export async function completeMemberSessionAssignment(
       "A matching session receipt and no remaining Agent work are required.",
     );
   const cohort = typeof work === "function" ? undefined : work;
+  const checkedAt = cohort?.checkedAt ?? new Date();
   const requireAssignment = async (source: Database) => {
     const [assignment] = await getDb(source)
       .select({
@@ -482,20 +487,14 @@ export async function completeMemberSessionAssignment(
       }
     }
     if (!receipt) throw incomplete();
-    if (cohort) {
-      const target = z.object({ entityId: z.uuid() }).parse(assignment.result);
-      const [changed] = await q
-        .select({ id: auditLog.id })
-        .from(auditLog)
-        .where(
-          and(
-            eq(auditLog.entityId, target.entityId),
-            gt(auditLog.createdAt, cohort.checkedAt),
-          ),
-        )
-        .limit(1);
-      if (changed) throw incomplete();
-    }
+    const target = z
+      .object({ entityId: z.uuid(), entityKind: z.string() })
+      .parse(assignment.result);
+    await assertRecordWorkUnchanged(
+      tx,
+      [{ id: target.entityId, entity: target.entityKind }],
+      checkedAt,
+    );
     await completeOperation(
       q,
       { runId: assignment.runId, operationId: operationId(record) },

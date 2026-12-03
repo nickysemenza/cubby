@@ -25,11 +25,17 @@ import {
 } from "~/server/errors/db-errors";
 import { WorkRetryableError } from "~/server/kernel/work-errors";
 
-import { inPassPage, inWorkContext, routineGate } from "./context";
+import {
+  inPassPage,
+  inWorkContext,
+  passWriteBudget,
+  routineGate,
+} from "./context";
 
 type Q = Pick<RepositoryQueryClient, "execute">;
 
 export type WriteMode = "background" | "member" | "queued";
+export type WriteBudget = "atomic" | "page" | "scope";
 
 const ROUTINE_HOLD_MS = 1_500;
 const QUEUED_WAIT_MS = 15_000;
@@ -37,27 +43,24 @@ export const BACKGROUND_GATE_WAIT_MS = 500;
 const MEMBER_GATE_WAIT_MS = 10_000;
 
 const TIMEOUTS = {
-  member: {
-    lock: MEMBER_GATE_WAIT_MS,
+  atomic: {
     statement: 15_000,
     idle: 20_000,
     transaction: 20_000,
   },
-  queued: {
-    lock: 500,
+  page: {
     statement: ROUTINE_HOLD_MS,
     idle: ROUTINE_HOLD_MS,
     transaction: ROUTINE_HOLD_MS,
   },
-  background: {
-    lock: 500,
+  scope: {
     statement: 20_000,
     idle: 30_000,
     transaction: ROUTINE_HOLD_MS,
   },
 } satisfies Record<
-  WriteMode,
-  { lock: number; statement: number; idle: number; transaction: number }
+  WriteBudget,
+  { statement: number; idle: number; transaction: number }
 >;
 
 /** Gate admission was busy; retry without treating the work as a target fault. */
@@ -97,8 +100,9 @@ const LIMITS_MARK = "cubby.write_limits";
  * write entry already set them: a nested writer keeps the outer transaction's
  * limits and never resets its budget.
  */
-const writeLimits = (mode: WriteMode) => {
-  const limits = TIMEOUTS[mode];
+const writeLimits = (mode: WriteMode, budget: WriteBudget) => {
+  const limits = TIMEOUTS[budget];
+  const lock = mode === "member" ? MEMBER_GATE_WAIT_MS : 500;
   // PostgreSQL leaves an already-running transaction timer at its original
   // deadline when one positive setting replaces another. Capture the remaining
   // budget before disarming and rearming it at the shorter deadline.
@@ -114,7 +118,7 @@ const writeLimits = (mode: WriteMode) => {
         SELECT ms, set_config('transaction_timeout', '0', true) AS reset FROM budget
       ) SELECT set_config('transaction_timeout', ms::text, true) FROM disarmed WHERE reset IS NOT NULL)`;
   return sql`CASE WHEN coalesce(current_setting(${LIMITS_MARK}, true), '') = '' THEN
-    set_config('lock_timeout', ${String(limits.lock)}, true)
+    set_config('lock_timeout', ${String(lock)}, true)
     || set_config('statement_timeout', ${String(limits.statement)}, true)
     || set_config('idle_in_transaction_session_timeout', ${String(limits.idle)}, true)
     || ${transactionLimit}
@@ -175,7 +179,19 @@ const QUEUED_POLL_MS = 50;
 async function enterGate(
   q: Q,
   requestedMode: WriteMode,
-  { requireFirstLock = true, probeOnly = false } = {},
+  {
+    requireFirstLock = true,
+    probeOnly = false,
+    budget = requestedMode === "member"
+      ? (passWriteBudget() ?? "atomic")
+      : requestedMode === "queued"
+        ? "page"
+        : "scope",
+  }: {
+    requireFirstLock?: boolean;
+    probeOnly?: boolean;
+    budget?: WriteBudget;
+  } = {},
 ): Promise<void> {
   if (gateHeld(q)) return;
   const mode = effectiveMode(requestedMode);
@@ -184,9 +200,9 @@ async function enterGate(
   const waitMs =
     mode === "background" ? BACKGROUND_GATE_WAIT_MS : QUEUED_WAIT_MS;
   const acquire = member
-    ? sql`CASE WHEN ${writeLimits(mode)} IS NOT NULL THEN ${GATE_LOCK}::text IS NOT NULL END`
+    ? sql`CASE WHEN ${writeLimits(mode, budget)} IS NOT NULL THEN ${GATE_LOCK}::text IS NOT NULL END`
     : sql`CASE WHEN pg_try_advisory_xact_lock(hashtextextended('cubby:household-write', 0))
-        THEN ${writeLimits(mode)} IS NOT NULL
+        THEN ${writeLimits(mode, budget)} IS NOT NULL
         WHEN current_setting('idle_in_transaction_session_timeout')::interval = interval '0'
           THEN set_config('idle_in_transaction_session_timeout', ${String(QUEUED_WAIT_MS)}, true) IS NULL
         ELSE false END`;
@@ -243,8 +259,11 @@ async function enterGate(
 export async function enterHouseholdGate(
   db: Database | Q,
   mode: WriteMode = "member",
+  budget?: WriteBudget,
 ): Promise<void> {
-  await enterGate("execute" in db ? db : repositoryQueries(db), mode);
+  await enterGate("execute" in db ? db : repositoryQueries(db), mode, {
+    budget,
+  });
 }
 
 /**

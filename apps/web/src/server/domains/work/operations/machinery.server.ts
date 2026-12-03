@@ -41,6 +41,7 @@ import { runBackgroundWorkNow } from "~/server/domains/work/repo/background-work
 import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";
 import { readRecordGaps } from "~/server/domains/work/service/record-gaps";
 import { createAppError } from "~/server/errors/app-error";
+import { assertRecordWorkUnchanged } from "~/server/generic/audit-log/repo/audit-log";
 import { authoredFieldWriter } from "~/server/generic/machinery/repo/field-decisions";
 import {
   workRead,
@@ -279,40 +280,43 @@ async function decideForRecord(
         ? statementSellerResearch.parse(selected.value)
         : null;
     const { householdWrite, needsYou } = await import("~/server/kernel/api");
-    await householdWrite(db, async (tx) => {
-      const offered =
-        input.entity === "email"
-          ? ((await readEmailImportHold(tx, memberPartyId ?? null, input.id))
-              ?.actions ?? [])
-          : await Promise.all([
-              readMachinery(tx, viewer, input),
-              needsYou(tx, {
-                ...(delegated && {
-                  actor: "agent" as const,
-                }),
-                cluster: answer.groupKey,
-                selected: [{ entity: input.entity, shortcode: input.id }],
-                limit: 1,
-                memberPartyId,
+    const checkedAt = new Date();
+    const offered =
+      input.entity === "email"
+        ? ((await readEmailImportHold(db, memberPartyId ?? null, input.id))
+            ?.actions ?? [])
+        : await Promise.all([
+            readMachinery(db, viewer, input),
+            needsYou(db, {
+              ...(delegated && {
+                actor: "agent" as const,
               }),
-            ]).then(([record, page]) => [
-              ...page.items.flatMap((item) => item.actions),
-              ...(record?.gaps.items
-                .filter((gap) => !delegated || gap.actor === "agent")
-                .flatMap((gap) => gap.actions) ?? []),
-            ]);
-      if (
-        !offered.some(
-          (action) =>
-            action.field === GROUP_ANSWER_FIELD &&
-            action.subject === selected.subject &&
-            isEqual(action.value, answer),
-        )
+              cluster: answer.groupKey,
+              selected: [{ entity: input.entity, shortcode: input.id }],
+              limit: 1,
+              memberPartyId,
+            }),
+          ]).then(([record, page]) => [
+            ...page.items.flatMap((item) => item.actions),
+            ...(record?.gaps.items
+              .filter((gap) => !delegated || gap.actor === "agent")
+              .flatMap((gap) => gap.actions) ?? []),
+          ]);
+    if (
+      !offered.some(
+        (action) =>
+          action.field === GROUP_ANSWER_FIELD &&
+          action.subject === selected.subject &&
+          isEqual(action.value, answer),
       )
-        throw createAppError(
-          "MACHINERY_DECISION_NOT_OFFERED",
-          "The question changed. Refresh it before answering.",
-        );
+    )
+      throw createAppError(
+        "MACHINERY_DECISION_NOT_OFFERED",
+        "The question changed. Refresh it before answering.",
+      );
+    const record = await recordOf(db, input.entity, input.id);
+    await householdWrite(db, async (tx) => {
+      await assertRecordWorkUnchanged(tx, [record], checkedAt);
       const { writeStandingAnswer } =
         await import("~/server/domains/work/repo/group-answers");
       await writeStandingAnswer(
@@ -325,12 +329,44 @@ async function decideForRecord(
     });
     return { decisions: [], notice: "Group answer saved." };
   }
+  const checkedAt = new Date();
+  return applyPreparedDecision(
+    db,
+    checkedAt,
+    await prepareRecordDecision(db, viewer, input),
+  );
+}
+
+type PreparedDecision = {
+  record: Awaited<ReturnType<typeof recordOf>>;
+  write(
+    tx: Database,
+  ): Promise<{ decisions: { id: string; subject: string }[] }>;
+};
+
+async function applyPreparedDecision(
+  db: Database,
+  checkedAt: Date,
+  prepared: PreparedDecision,
+) {
+  const { householdWrite } = await import("~/server/kernel/api");
+  return householdWrite(db, async (tx) => {
+    await assertRecordWorkUnchanged(tx, [prepared.record], checkedAt);
+    return prepared.write(tx);
+  });
+}
+
+async function prepareRecordDecision(
+  db: Database,
+  viewer: ActorContext,
+  input: DecideInput,
+): Promise<PreparedDecision> {
   if (!(await machineryCapabilityOf(input.entity)))
     throw createAppError(
       "MACHINERY_DECISION_NOT_OFFERED",
       `${input.entity} records have no machinery to decide on`,
     );
-  const { decide, machinery, recordSubject, householdWrite } =
+  const { decide, machinery, recordSubject } =
     await import("~/server/kernel/api");
   const record = await recordOf(db, input.entity, input.id);
   const subject = recordSubject(input.entity, record.id);
@@ -357,21 +393,44 @@ async function decideForRecord(
       "MACHINERY_DECISION_NOT_OFFERED",
       "Preview the exact writes with machinery.previewDrift before approving.",
     );
-  const decisions = await householdWrite(db, async (tx) => {
-    if (input.basis) {
-      const current = await machinery(tx, viewer, {
-        entity: input.entity,
-        id: record.id,
-      });
-      const pi = viewer.agentId?.startsWith("pi:");
-      const matches = current.gaps.items.find(
-        (gap) =>
-          (!pi || (gap.actor === "agent" && gap.workClass !== "member_hold")) &&
-          gap.input === input.basis?.input &&
-          gap.since === input.basis.since &&
-          isEqual(gap.actions, input.basis.actions),
+  const pi = viewer.agentId?.startsWith("pi:");
+  const choice = input.decisions[0];
+  const basis = input.basis;
+  const matches =
+    basis &&
+    read.gaps.items.find(
+      (gap) =>
+        (!pi || (gap.actor === "agent" && gap.workClass !== "member_hold")) &&
+        gap.input === basis.input &&
+        gap.since === basis.since &&
+        isEqual(gap.actions, basis.actions),
+    );
+  if (basis) {
+    if (!matches)
+      throw createAppError(
+        "MACHINERY_DECISION_NOT_OFFERED",
+        "The question changed. Refresh it before answering.",
       );
-      const choice = input.decisions[0];
+    for (const decision of input.decisions) {
+      if (
+        !basis.actions.some(
+          (action) =>
+            action.channel === decision.channel &&
+            action.kind === decision.kind &&
+            action.subject === decision.subject &&
+            action.field === (decision.field ?? null) &&
+            isEqual(action.value ?? null, decision.value ?? null),
+        )
+      )
+        throw createAppError(
+          "MACHINERY_DECISION_NOT_OFFERED",
+          "This answer is not offered by the displayed question.",
+        );
+    }
+  }
+  return {
+    record,
+    async write(tx) {
       if (pi && choice?.channel === "identity" && matches) {
         const ruledOut =
           choice.kind === "distinct" &&
@@ -398,48 +457,27 @@ async function decideForRecord(
             "The bank posting needs a unique retained order match or evidence that rules out this Purchase.",
           );
       }
-      if (!matches)
-        throw createAppError(
-          "MACHINERY_DECISION_NOT_OFFERED",
-          "The question changed. Refresh it before answering.",
-        );
-      for (const decision of input.decisions) {
-        if (
-          !input.basis.actions.some(
-            (action) =>
-              action.channel === decision.channel &&
-              action.kind === decision.kind &&
-              action.subject === decision.subject &&
-              action.field === (decision.field ?? null) &&
-              isEqual(action.value ?? null, decision.value ?? null),
-          )
-        )
-          throw createAppError(
-            "MACHINERY_DECISION_NOT_OFFERED",
-            "This answer is not offered by the displayed question.",
-          );
-      }
-    }
-    return decide(
-      tx,
-      viewer,
-      input.decisions.map((decision) => ({
-        channel: decision.channel,
-        kind: decision.kind,
-        subject: decision.subject ?? subject,
-        field: decision.field ?? null,
-        value: decision.value ?? null,
-      })),
-      {
-        field: authoredFieldWriter({
-          ...buildCrudServices(tx),
-          db: tx,
-          actorContext: viewer,
-        }),
-      },
-    );
-  });
-  return { decisions };
+      const decisions = await decide(
+        tx,
+        viewer,
+        input.decisions.map((decision) => ({
+          channel: decision.channel,
+          kind: decision.kind,
+          subject: decision.subject ?? subject,
+          field: decision.field ?? null,
+          value: decision.value ?? null,
+        })),
+        {
+          field: authoredFieldWriter({
+            ...buildCrudServices(tx),
+            db: tx,
+            actorContext: viewer,
+          }),
+        },
+      );
+      return { decisions };
+    },
+  };
 }
 
 const signDriftPreview = (viewer: ActorContext, payload: string) =>
@@ -541,6 +579,20 @@ async function decidePurchaser(
   memberPartyId: LedgerPartyId | null,
   input: DecideInput,
 ) {
+  const checkedAt = new Date();
+  return applyPreparedDecision(
+    db,
+    checkedAt,
+    await preparePurchaser(db, viewer, memberPartyId, input),
+  );
+}
+
+async function preparePurchaser(
+  db: Database,
+  viewer: ActorContext,
+  memberPartyId: LedgerPartyId | null,
+  input: DecideInput,
+): Promise<PreparedDecision> {
   const selected = input.decisions[0];
   if (!input.basis || !selected?.subject)
     throw createAppError(
@@ -549,36 +601,40 @@ async function decidePurchaser(
     );
   const subject = selected.subject;
   const kernel = await import("~/server/kernel/api");
-  const decisions = await kernel.householdWrite(db, async (tx) => {
-    const current = await readEmailImportHold(tx, memberPartyId, input.id);
-    if (
-      !current ||
-      current.input !== input.basis?.input ||
-      !isEqual(current.actions ?? [], input.basis?.actions) ||
-      current.since !== input.basis?.since ||
-      !current.actions?.some(
-        (action) =>
-          action.channel === selected.channel &&
-          action.kind === selected.kind &&
-          action.subject === subject &&
-          action.field === selected.field &&
-          isEqual(action.value ?? null, selected.value ?? null),
-      )
+  const record = await recordOf(db, "email", input.id);
+  const current = await readEmailImportHold(db, memberPartyId, input.id);
+  if (
+    !current ||
+    current.input !== input.basis?.input ||
+    !isEqual(current.actions ?? [], input.basis?.actions) ||
+    current.since !== input.basis?.since ||
+    !current.actions?.some(
+      (action) =>
+        action.channel === selected.channel &&
+        action.kind === selected.kind &&
+        action.subject === subject &&
+        action.field === selected.field &&
+        isEqual(action.value ?? null, selected.value ?? null),
     )
-      throw createAppError(
-        "MACHINERY_DECISION_NOT_OFFERED",
-        "The question changed. Refresh it before answering.",
-      );
-    return kernel.decide(tx, viewer, [
-      {
-        ...selected,
-        subject,
-        field: selected.field ?? null,
-        value: selected.value ?? null,
-      },
-    ]);
-  });
-  return { decisions };
+  )
+    throw createAppError(
+      "MACHINERY_DECISION_NOT_OFFERED",
+      "The question changed. Refresh it before answering.",
+    );
+  return {
+    record,
+    async write(tx) {
+      const decisions = await kernel.decide(tx, viewer, [
+        {
+          ...selected,
+          subject,
+          field: selected.field ?? null,
+          value: selected.value ?? null,
+        },
+      ]);
+      return { decisions };
+    },
+  };
 }
 
 async function decideEmailPurchaseLink(
@@ -587,12 +643,27 @@ async function decideEmailPurchaseLink(
   memberPartyId: LedgerPartyId | null,
   input: DecideInput,
 ) {
+  const checkedAt = new Date();
+  return applyPreparedDecision(
+    db,
+    checkedAt,
+    await prepareEmailPurchaseLink(db, viewer, memberPartyId, input),
+  );
+}
+
+async function prepareEmailPurchaseLink(
+  db: Database,
+  viewer: ActorContext,
+  memberPartyId: LedgerPartyId | null,
+  input: DecideInput,
+): Promise<PreparedDecision> {
   const selected = input.decisions[0];
   if (!memberPartyId || viewer.runId || !input.basis || !selected?.subject)
     throw createAppError(
       "HOUSEHOLD_MEMBER_REQUIRED",
       "A household member must choose whether this Email links to the Purchase or is distinct.",
     );
+  const record = await recordOf(db, "email", input.id);
   const current = await readEmailImportHold(db, memberPartyId, input.id);
   if (
     !current ||
@@ -625,10 +696,15 @@ async function decideEmailPurchaseLink(
     ...rawValue,
     purchaseId: parseShortcodeFor("purchase", rawValue.purchaseId),
   };
-  const result = await (
-    await import("~/server/domains/email/repo/email-purchase-decision")
-  ).decideEmailPurchase(db, { id: emailId, ...value }, viewer);
-  return { decisions: [{ id: result.id, subject: "emailPurchaseLink" }] };
+  return {
+    record,
+    async write(tx) {
+      const result = await (
+        await import("~/server/domains/email/repo/email-purchase-decision")
+      ).decideEmailPurchase(tx, { id: emailId, ...value }, viewer);
+      return { decisions: [{ id: result.id, subject: "emailPurchaseLink" }] };
+    },
+  };
 }
 
 async function decideCluster(
@@ -656,50 +732,50 @@ async function decideCluster(
       "MACHINERY_DECISION_NOT_OFFERED",
       "Select each record once.",
     );
-  return kernel.householdWrite(db, async (tx) => {
-    const page = await hydrateEmailImportHolds(
-      tx,
+  const checkedAt = new Date();
+  const page = await hydrateEmailImportHolds(
+    db,
+    memberPartyId,
+    await kernel.needsYou(db, {
+      cluster: input.cluster,
+      limit: CLUSTER_PAGE,
+      selected: input.selected.map(({ entity, id }) => ({
+        entity,
+        shortcode: id,
+      })),
       memberPartyId,
-      await kernel.needsYou(tx, {
-        cluster: input.cluster,
-        limit: CLUSTER_PAGE,
-        selected: input.selected.map(({ entity, id }) => ({
-          entity,
-          shortcode: id,
-        })),
-        memberPartyId,
-      }),
+    }),
+  );
+  const selected = input.selected.map((row) => {
+    const current = page.items.find(
+      (item) => item.entity === row.entity && item.shortcode === row.id,
     );
-    const selected = input.selected.map((row) => {
-      const current = page.items.find(
-        (item) => item.entity === row.entity && item.shortcode === row.id,
+    const matches = row.basis.actions.filter(
+      (action) =>
+        action.channel === input.action.channel &&
+        action.kind === input.action.kind &&
+        action.field === input.action.field &&
+        action.label === input.action.label,
+    );
+    const action =
+      row.basis.actions.length <= 2 && matches.length === 1
+        ? matches[0]
+        : undefined;
+    if (
+      !current ||
+      current.firstGap !== row.basis.input ||
+      current.since !== row.basis.since ||
+      !isEqual(current.actions, row.basis.actions) ||
+      !action
+    )
+      throw createAppError(
+        "MACHINERY_DECISION_NOT_OFFERED",
+        "The selection changed. Refresh it before answering.",
       );
-      const matches = row.basis.actions.filter(
-        (action) =>
-          action.channel === input.action.channel &&
-          action.kind === input.action.kind &&
-          action.field === input.action.field &&
-          action.label === input.action.label,
-      );
-      const action =
-        row.basis.actions.length <= 2 && matches.length === 1
-          ? matches[0]
-          : undefined;
-      if (
-        !current ||
-        current.firstGap !== row.basis.input ||
-        current.since !== row.basis.since ||
-        !isEqual(current.actions, row.basis.actions) ||
-        !action
-      )
-        throw createAppError(
-          "MACHINERY_DECISION_NOT_OFFERED",
-          "The selection changed. Refresh it before answering.",
-        );
-      return { row, action };
-    });
-    let applied = 0;
-    for (const { row, action } of selected) {
+    return { row, action };
+  });
+  const prepared = await Promise.all(
+    selected.map(async ({ row, action }) => {
       const decision = {
         channel: action.channel,
         kind: action.kind,
@@ -714,12 +790,20 @@ async function decideCluster(
         basis: row.basis,
       };
       if (row.entity === "email" && action.field === "purchaser")
-        await decidePurchaser(tx, viewer, memberPartyId, args);
+        return preparePurchaser(db, viewer, memberPartyId, args);
       else if (row.entity === "email" && action.field === "emailPurchaseLink")
-        await decideEmailPurchaseLink(tx, viewer, memberPartyId, args);
-      else await decideForRecord(tx, viewer, args, memberPartyId);
-      applied++;
-    }
+        return prepareEmailPurchaseLink(db, viewer, memberPartyId, args);
+      return prepareRecordDecision(db, viewer, args);
+    }),
+  );
+  return kernel.householdWrite(db, async (tx) => {
+    await assertRecordWorkUnchanged(
+      tx,
+      prepared.map(({ record }) => record),
+      checkedAt,
+    );
+    for (const decision of prepared) await decision.write(tx);
+    const applied = prepared.length;
     return {
       applied,
       stale: 0,

@@ -13,12 +13,32 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb, runAfterCommit } from "~/server/db/helpers/core";
 import { kernelApplyProvenance } from "~/server/db/kernel-apply-context";
 import { auditLog } from "~/server/db/schema";
+import { createAppError } from "~/server/errors/app-error";
 import { captureAuditId } from "~/server/generic/audit-log/repo/audit-receipts";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { admitBackgroundAlerts } from "~/server/generic/push/repo/admission";
 import type { RemovalAuditEntry } from "~/server/generic/removal/repo/core";
 import { jsonCursor } from "~/server/lib/json-cursor";
 import { wakeAt } from "~/server/workflows/background-tasks/publish";
+
+/** Fence preflight reads against newer writes under the household gate. */
+export async function assertRecordWorkUnchanged(
+  db: Database,
+  records: readonly { entity: string; id: string }[],
+  checkedAt: Date,
+): Promise<void> {
+  const { rows } = await unwrapDb(db).execute<{ changed: number }>(sql`
+    SELECT 1 AS changed
+    FROM jsonb_to_recordset(${JSON.stringify(records)}::jsonb) AS record(entity text, id uuid)
+    JOIN "AuditLog" a ON a."entityKind" = record.entity AND a."entityId" = record.id
+    WHERE a."createdAt" > ${checkedAt.toISOString()}::timestamp
+    LIMIT 1`);
+  if (rows.length)
+    throw createAppError(
+      "RECORD_WORK_STALE",
+      "A record changed during the work check. Refresh it and try again.",
+    );
+}
 
 type AuditAction = "create" | "update" | "delete";
 export const auditActionSchema = z.enum(["create", "update", "delete"]);

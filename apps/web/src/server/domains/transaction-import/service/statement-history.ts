@@ -231,7 +231,6 @@ async function settleScope(
 export const historyPasses = [
   definePass({
     name: CLASSIFY_HISTORY,
-    gate: "queued",
     claimLimit: { partition: CLASSIFY_HISTORY, slots: 1 },
     run(db, cursor, claim) {
       return runClaimedPages(claim, cursor, async (raw) => {

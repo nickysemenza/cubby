@@ -34,9 +34,9 @@ import {
   type ClaimedPass,
   type ClaimTarget,
 } from "./claim";
-import { touchDrainWork, withPassPage } from "./context";
+import { touchDrainWork, withPassPage, type PassSizing } from "./context";
 import type { Claim, Json, Pass, PassResult } from "./define";
-import { enterHouseholdGate, type WriteMode } from "./gate";
+import { enterHouseholdGate, type WriteMode, type WriteBudget } from "./gate";
 import type { KernelRegistry } from "./registry";
 import { wakeAfterCommit, wakeAtDeadline } from "./wake";
 
@@ -254,15 +254,20 @@ export function fencedPublication<T>(
   token: string,
   work: (tx: Database) => Promise<T>,
   mode: WriteMode = "member",
+  budget?: WriteBudget,
 ): Promise<T> {
   return repositoryTransactionDatabase(db, async (tx) => {
-    await enterHouseholdGate(tx, mode);
+    await enterHouseholdGate(tx, mode, budget);
     await fenceClaim(repositoryQueries(tx), target, token);
     return work(tx);
   });
 }
 
-function passClaim(db: Database, claimed: ClaimedPass, mode: WriteMode): Claim {
+function passClaim(
+  db: Database,
+  claimed: ClaimedPass,
+  budget: WriteBudget,
+): Claim {
   const target = {
     table: "Pass" as const,
     name: claimed.name,
@@ -284,7 +289,8 @@ function passClaim(db: Database, claimed: ClaimedPass, mode: WriteMode): Claim {
       return held;
     },
     fence: (tx) => fenceClaim(repositoryQueries(tx), target, claimed.token),
-    fenced: (work) => fencedPublication(db, target, claimed.token, work, mode),
+    fenced: (work) =>
+      fencedPublication(db, target, claimed.token, work, "queued", budget),
     async checkpoint(tx, cursor) {
       const next = sql`${JSON.stringify(cursor)}::jsonb`;
       await repositoryQueries(tx).execute(sql`
@@ -378,8 +384,9 @@ export async function runOnePass(
         name: claimed.name,
         key: claimed.key,
       };
-      const mode = pass.gate ?? "queued";
-      const claim = passClaim(db, claimed, mode);
+      const budget = !claimed.routine || pass.atomicWrites ? "atomic" : "page";
+      const sizing: PassSizing = { canShrink: false, writeBudget: budget };
+      const claim = passClaim(db, claimed, budget);
       // SAFETY: the cursor column holds the JSON the Pass last returned.
       const cursor = claimed.cursor as Json | null;
       let wait:
@@ -390,6 +397,7 @@ export async function runOnePass(
           claim.workClass === "routine",
           claimed.transientFailures,
           () => pass.run(db, cursor, claim),
+          sizing,
         );
         span.setAttribute("kernel.pass.result_done", result.done);
         const itemError = result.itemError ? rawError(result.itemError) : null;
@@ -476,6 +484,7 @@ export async function runOnePass(
               claim.workClass === "routine",
               claimed.transientFailures,
               () => publishPage(tx),
+              sizing,
             ));
         const published = await publishPassPage(result, () =>
           publish && result.availableAt !== null
@@ -487,7 +496,7 @@ export async function runOnePass(
                 // Register a dependency under the gate before locking the Pass.
                 // Settlement locks the same dependency before waking the Pass.
                 if (publish) {
-                  await enterHouseholdGate(tx, mode);
+                  await enterHouseholdGate(tx, "queued", budget);
                   await publish(tx);
                 }
                 await claim.fence(tx);
@@ -516,6 +525,7 @@ export async function runOnePass(
             claimed.attempts,
             error,
             claimed.wakeVersion,
+            sizing.canShrink,
           );
         if (pass.afterFailure) {
           await repositoryTransactionDatabase(db, async (tx) => {

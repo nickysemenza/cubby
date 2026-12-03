@@ -17,7 +17,6 @@ const log = createLogger("derived-snapshot");
 export const derivedSnapshotPass = definePass({
   name: DERIVED_SNAPSHOT_PASS,
   activeStart: "restart",
-  gate: "queued",
   routinePriority: true,
   run: (db, cursor, claim) => {
     if (!snapshotCursor(cursor).startedAt) {

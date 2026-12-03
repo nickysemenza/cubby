@@ -1999,8 +1999,8 @@ async function repriceUnavailableRoute(
   const changed = sql`id = ${claim.id}::uuid AND state = ${ASK.queued} AND "claimToken" = ${claim.token}::uuid
     AND "claimDeadline" > clock_timestamp() AND "cancelledAt" IS NULL
     AND "includedRoute" IS NOT NULL AND "includedRoute" IS DISTINCT FROM ${route}`;
-  const held = await repositoryQueries(db).execute(
-    sql`SELECT 1 FROM "Ask" WHERE ${changed}`,
+  const held = await repositoryQueries(db).execute<{ exists: number }>(
+    sql`SELECT 1 AS exists FROM "Ask" WHERE ${changed}`,
   );
   if (!held.rows.length) return null;
   const kinds =

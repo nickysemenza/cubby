@@ -73,7 +73,11 @@ import {
   settledWithoutAnswer,
 } from "~/server/kernel/ask-rejection";
 import { publishOwedAskRetries } from "~/server/kernel/ask-retry-publication";
-import { withExplicitDrain, withPassPage } from "~/server/kernel/context";
+import {
+  withExplicitDrain,
+  withPassPage,
+  withWorkContext,
+} from "~/server/kernel/context";
 import {
   recordProviderResponse,
   refusedBeforeSending,
@@ -137,11 +141,7 @@ import type { Reconciler } from "./define";
 import { markDirty } from "./dirty";
 import { approveByCubby } from "./drift";
 import { askEnvelope, inputHashOf } from "./envelope";
-import {
-  enterWriteTransaction,
-  householdWrite,
-  QueuedHouseholdGateBusyError,
-} from "./gate";
+import { enterWriteTransaction, householdWrite } from "./gate";
 import { answerKey, scopeOwnerKey } from "./keys";
 import { runClaimedPages, runOnePass } from "./pass";
 import { claimPassFixture, seedPass } from "./pass.fixtures";
@@ -2032,6 +2032,9 @@ describe("evidence-facts kernel", () => {
         return limits(tx);
       }),
     ).toEqual({ lock: "500ms", tx: "1500ms" });
+    expect(await withWorkContext(() => householdWrite(ctx.db, limits))).toEqual(
+      { lock: "500ms", tx: "20s" },
+    );
     const timeout = await householdWrite(ctx.db, async (tx) => {
       const q = repositoryQueries(tx);
       await q.execute(sql`SET LOCAL transaction_timeout = 0`);
@@ -2657,7 +2660,6 @@ describe("evidence-facts kernel", () => {
     let healthy = false;
     const pass = definePass({
       name,
-      gate: "queued",
       async run(db, cursor) {
         if (!healthy)
           await repositoryTransactionDatabase(db, async (tx) => {
@@ -2740,13 +2742,21 @@ describe("evidence-facts kernel", () => {
     const name = "fixture.queued-gate";
     const q = repositoryQueries(ctx.db);
     const checkpoint = { page: 3 };
-    let busy = true;
+    const syntheticKey = "fixture:busy-page";
     const pass = definePass({
       name,
-      gate: "queued",
-      async run(_db, cursor) {
+      async run(db, cursor) {
         expect(cursor).toEqual(checkpoint);
-        if (busy) throw new QueuedHouseholdGateBusyError();
+        await repositoryTransactionDatabase(db, async (tx) => {
+          const out = repositoryQueries(tx);
+          await out.execute(
+            sql`INSERT INTO "KeyRev" (key, rev) VALUES (${syntheticKey}, 1)`,
+          );
+          await markDirty(out, kernel.registry, {
+            keys: [syntheticKey],
+            reason: "Synthetic probe",
+          });
+        });
         return { cursor: { page: 4 }, done: true };
       },
     });
@@ -2768,13 +2778,20 @@ describe("evidence-facts kernel", () => {
           released: boolean;
           done: boolean;
           shortRetry: boolean;
-        }>(sql`SELECT cursor, attempts, "transientFailures",
+          lastError: string | null;
+        }>(sql`SELECT cursor, attempts, "transientFailures", "lastError",
         "claimToken" IS NULL AS released, "doneAt" IS NOT NULL AS done,
         "availableAt" BETWEEN now() AND now() + interval '18 seconds' AS "shortRetry"
         FROM "Pass" WHERE name = ${name}`)
       ).rows[0];
 
-    expect(await runOnePass(ctx.db, kernel.registry)).toBe(true);
+    await householdWrite(ctx.db, async () => {
+      expect(await runOnePass(ctx.db, kernel.registry)).toBe(true);
+    });
+    const written = await q.execute<{ rev: number }>(
+      sql`SELECT rev FROM "KeyRev" WHERE key = ${syntheticKey}`,
+    );
+    expect(written.rows).toEqual([]);
     expect(await read()).toEqual({
       cursor: checkpoint,
       attempts: 1,
@@ -2782,8 +2799,10 @@ describe("evidence-facts kernel", () => {
       released: true,
       done: false,
       shortRetry: true,
+      lastError: expect.stringContaining(
+        '"failureClass":"HouseholdWriteBusyError"',
+      ),
     });
-    busy = false;
     await q.execute(
       sql`UPDATE "Pass" SET "availableAt" = now() WHERE name = ${name}`,
     );

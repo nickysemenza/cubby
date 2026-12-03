@@ -37,8 +37,11 @@ import {
   terminalAskRecovery,
   terminalAskRecoveryAt,
 } from "~/server/kernel/ask-rejection";
-import { classifyWorkFailure, type WorkFailure } from "~/server/kernel/failure";
-import { QueuedHouseholdGateBusyError } from "~/server/kernel/gate";
+import {
+  classifyWorkFailure,
+  databaseBudgetExpired,
+  type WorkFailure,
+} from "~/server/kernel/failure";
 import { contentionBackoff } from "~/server/kernel/pass-timing";
 import {
   PASS_TRANSIENT_FAILURES_PER_ATTEMPT,
@@ -209,6 +212,7 @@ export async function settleFailure(
   attempts: number,
   error: UnparsedError,
   wakeVersion?: number,
+  canShrink = false,
 ): Promise<WorkFailure> {
   const failure = classifyWorkFailure(error);
   const raw = rawError(error);
@@ -244,7 +248,12 @@ export async function settleFailure(
     }
     case "transient": {
       if (target.table === "Pass") {
-        if (error instanceof QueuedHouseholdGateBusyError) {
+        const cause = databaseWriteFailure(error)?.failureClass;
+        if (
+          cause === "QueuedHouseholdGateBusyError" ||
+          cause === "HouseholdWriteBusyError" ||
+          cause === "55P03"
+        ) {
           await q.execute(sql`
             UPDATE "Pass" SET "claimToken" = NULL, "claimDeadline" = NULL,
               "availableAt" = now() + ${contentionBackoff(sql`"Pass"`)}, "updatedAt" = now(),
@@ -253,13 +262,12 @@ export async function settleFailure(
           return failure;
         }
         const streak = sql`("transientFailures" + 1)`;
-        // Attempts already charged by this streak must not add a second backoff step.
-        const priorCharges = sql`"transientFailures" / ${PASS_TRANSIENT_FAILURES_PER_ATTEMPT}::int`;
+        const chargesAttempt = !canShrink || !databaseBudgetExpired(error);
         await q.execute(sql`
           UPDATE "Pass" SET "claimToken" = NULL, "claimDeadline" = NULL,
             "transientFailures" = ${streak},
-            attempts = attempts + (${streak} % ${PASS_TRANSIENT_FAILURES_PER_ATTEMPT} = 0)::int,
-            "availableAt" = now() + ${backoffInterval(sql`attempts - ${priorCharges} + ${streak}`)},
+            attempts = attempts + (${chargesAttempt} AND ${streak} % ${PASS_TRANSIENT_FAILURES_PER_ATTEMPT} = 0)::int,
+            "availableAt" = now() + ${backoffInterval(sql`greatest(attempts, ${streak})`)},
             "waitCause" = NULL, "lastError" = ${raw}
           WHERE ${owned}`);
         return failure;

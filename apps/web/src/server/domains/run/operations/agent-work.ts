@@ -605,7 +605,8 @@ export async function settleCohortReceipts(
       if (
         !(
           error instanceof AppError &&
-          error.reason === "MACHINERY_DECISION_NOT_OFFERED"
+          (error.reason === "MACHINERY_DECISION_NOT_OFFERED" ||
+            error.reason === "RECORD_WORK_STALE")
         )
       )
         throw error;

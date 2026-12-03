@@ -811,7 +811,8 @@ export type Pass = {
   readonly resultCursorField?: string;
   /** A child of the current admitted operation, including inline member writes. */
   readonly continuation?: true;
-  readonly gate?: "queued";
+  /** A Run page can publish an atomic workflow step even during routine work. */
+  readonly atomicWrites?: true;
   readonly routinePriority?: true;
   /** Run this page in its own queue slice, outside the explicit drain. */
   readonly separateFromDrain?: true | { cursorFlags: readonly string[] };

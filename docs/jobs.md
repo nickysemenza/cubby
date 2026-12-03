@@ -105,9 +105,11 @@ starts before the queued census begins share that census. An active
 Retained admission caps statements at 3 seconds after the household gate.
 Member writes can wait up to 10 seconds for the gate within a 20-second
 transaction budget. Background writers probe without joining PostgreSQL's
-gate queue. Each gated Pass page has a 1.5-second publication budget. Repeated
-publication timeouts reduce an adaptive page size and spend the ordinary Pass
-retry budget.
+gate queue. Workflow steps and immediate Pass pages have a 20-second
+transaction budget. Routine pages, background scope applies and Ask recovery
+use a 1.5-second budget. Contention releases a Pass without spending attempts.
+A publication timeout reduces an adaptive page size, and repeated timeouts
+at its smallest size spend the Pass retry budget.
 Retained admission stops starting transactions with 30 seconds left on the
 90-second claim, giving roughly 60 seconds to start work on a page. A budget
 stop settles the partial page successfully and the next claim resumes at the

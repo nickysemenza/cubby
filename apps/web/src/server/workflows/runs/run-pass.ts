@@ -83,6 +83,7 @@ const nextMailPage = z.object({ phase: z.literal("list") });
 const passTarget = (runId: string) => ({
   table: "Pass" as const,
   name: RUN_EXECUTE_PASS,
+  atomicWrites: true,
   key: runId,
 });
 
