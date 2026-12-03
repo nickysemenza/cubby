@@ -21,6 +21,7 @@ import { nextMailCheck } from "~/lib/household-date";
 import { chatGptInference } from "~/server/ai/chatgpt/client";
 import { getTestAiGateway, getAiGatewayEgress } from "~/server/cf-env";
 import {
+  producerPaidAdmission,
   producerRequiresIncludedFunding,
   refusedBeforeSending,
 } from "~/server/kernel/produce-ledger";
@@ -161,8 +162,13 @@ export function gatewayFetch(
     requestTimeoutMs: opts.requestTimeoutMs,
     collectPayload: opts.collectPayload,
   };
-  const requireIncluded = () => {
-    if (provider !== "workers-ai" && producerRequiresIncludedFunding())
+  const admitProducerSpend = async (
+    request: Parameters<typeof checkAgentPaidSend>[0],
+  ) => {
+    if (provider === "workers-ai" || !producerRequiresIncludedFunding())
+      return false;
+    const admit = producerPaidAdmission();
+    if (!admit)
       throw refusedBeforeSending(
         new WorkDeferredError(
           "The cohort's question waits for an included provider route.",
@@ -170,6 +176,12 @@ export function gatewayFetch(
           "provider_capacity",
         ),
       );
+    try {
+      await admit(request);
+      return true;
+    } catch (error) {
+      throw refusedBeforeSending(error);
+    }
   };
   return gatewayFetchThrough({
     provider,
@@ -199,16 +211,16 @@ export function gatewayFetch(
     beforeHostedSearchRequest:
       producerRequiresIncludedFunding() || hasAgentSpendContext()
         ? async (request) => {
-            requireIncluded();
-            await checkAgentPaidSend(request);
+            if (!(await admitProducerSpend(request)))
+              await checkAgentPaidSend(request);
           }
         : undefined,
     beforePaidRequest: (request) =>
       admission(async () => {
-        requireIncluded();
         await (
           await import("~/server/workflows/runs/execution")
         ).assertWorkflowCurrent();
+        if (await admitProducerSpend(request)) return;
         await opts.beforePaidRequest?.(request);
         await checkAgentPaidSend(request);
       }),

@@ -2,7 +2,7 @@ import { runEntityId, type RunId } from "@cubby/schemas/identifiers";
 import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { admitAgentPaidSend } from "~/server/ai/agent-spend-context";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
@@ -123,9 +123,79 @@ describe("fresh paid grant lineage reads", () => {
     );
     const large = await createCohort("synthetic-large");
     await expect(send(large, "priced request", 1)).rejects.toThrow("$1.00");
-    expect((await readAiBudget(ctx.db, new Date(), true)).paid.spentUsd).toBe(
-      0,
+    expect(
+      (await readAiBudget(ctx.db, new Date(), true)).paid.spentUsd,
+    ).toBeCloseTo(0.99);
+  });
+  it("releases unsent retry shares when the cohort ends and retains the spent share", async () => {
+    const { ask, askScope } = await import("~/server/db/kernel-schema");
+    const { householdWrite } = await import("~/server/kernel/gate");
+    const { readAiBudget } = await import("~/server/ai/budget");
+    const daylight = vi
+      .spyOn(await import("~/lib/household-date"), "quietHoursEnd")
+      .mockReturnValue(null);
+    onTestFinished(() => daylight.mockRestore());
+    const { authorizeCohortRetry, consumeCohortRetry } =
+      await import("~/server/ai/priced-cohort");
+    const runId = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "agent_work",
+      trigger: "manual",
+    });
+    const send = async (hash: string) => {
+      const token = crypto.randomUUID();
+      const [row] = await getDb(ctx.db)
+        .insert(ask)
+        .values({
+          inputHash: hash,
+          feature: "synthetic-priced-ask",
+          producer: "model",
+          promptVersion: "v1",
+          input: {},
+          state: "sent",
+          claimToken: token,
+          claimDeadline: new Date(Date.now() + 300_000),
+        })
+        .returning({ id: ask.id });
+      if (!row) throw new Error("Missing synthetic Ask");
+      await getDb(ctx.db).insert(askScope).values({
+        askId: row.id,
+        scopeKind: "run",
+        scopeKey: runId,
+        runId,
+      });
+      return { id: row.id, inputHash: hash, token };
+    };
+    const first = await send("synthetic-first-share");
+    const remaining = await send("synthetic-second-share");
+    const quote = {
+      owner: runId,
+      fundingBasis: "synthetic-cohort",
+      memberBasis: "synthetic-roster",
+      maximumUsd: 0.75,
+      shares: [
+        { hash: first.inputHash, micros: 300_000 },
+        { hash: remaining.inputHash, micros: 450_000 },
+      ],
+    };
+    await expect(
+      householdWrite(ctx.db, (tx) => authorizeCohortRetry(tx, quote, false)),
+    ).resolves.toBe(true);
+    const budget = () => readAiBudget(ctx.db, new Date(), true);
+    expect((await budget()).paid.spentUsd).toBeCloseTo(0.75);
+    await expect(
+      consumeCohortRetry(ctx.db, first, 300_000),
+    ).resolves.toMatchObject({ runId });
+    await expect(consumeCohortRetry(ctx.db, first, 300_000)).rejects.toThrow(
+      "changed",
     );
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "completed", endedAt: new Date() })
+      .where(eq(run.id, runId));
+    expect((await budget()).paid.spentUsd).toBeCloseTo(0.3);
+    await expect(
+      consumeCohortRetry(ctx.db, remaining, 450_000),
+    ).rejects.toThrow("changed");
   });
   const create = () => ensureRun(ctx.db, ctx.actor, { purpose: "ai_suggest" });
   const grant = async (runId: RunId, amount: number, order: number) => {

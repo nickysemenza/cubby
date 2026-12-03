@@ -136,38 +136,46 @@ async function decideAskBatch(
       "A member must answer the displayed retry batch.",
     );
   const basis = input.basis;
-  const result = await kernel.householdWrite(db, async (tx) => {
-    const batches = await kernel.askRetryBatches(tx, memberPartyId);
-    const batch = batches.find(
-      ({ item }) =>
-        item.entity === input.entity &&
-        item.shortcode === input.id &&
-        item.firstGap === basis.input &&
-        item.since === basis.since &&
-        isEqual(item.actions, basis.actions),
-    );
-    const answer = batch?.item.actions.find(
-      (action) =>
-        action.subject === selected.subject &&
-        action.channel === selected.channel &&
-        action.kind === selected.kind &&
-        action.field === selected.field &&
-        action.value === selected.value,
-    );
-    if (!batch || !answer) return null;
-    const decisions = await kernel.decide(
-      tx,
-      viewer,
-      batch.inputHashes.map((hash) => ({
-        channel: answer.channel,
-        kind: answer.kind,
-        subject: kernel.askSubject(hash),
-        field: kernel.ASK_OUTCOME_FIELD,
-        value: answer.value ?? null,
-      })),
-      { paidAskBatchAuthorized: true },
-    );
-    return { decisions };
+  const { withAskRetryPrices } = await import("~/server/kernel/ask-gap");
+  const result = await withAskRetryPrices(async () => {
+    await kernel.askRetryBatches(db, memberPartyId);
+    return kernel.householdWrite(db, async (tx) => {
+      const batches = await kernel.askRetryBatches(tx, memberPartyId, true);
+      const batch = batches.find(
+        ({ item }) =>
+          item.entity === input.entity &&
+          item.shortcode === input.id &&
+          item.firstGap === basis.input &&
+          item.since === basis.since &&
+          isEqual(item.actions, basis.actions),
+      );
+      const answer = batch?.item.actions.find(
+        (action) =>
+          action.subject === selected.subject &&
+          action.channel === selected.channel &&
+          action.kind === selected.kind &&
+          action.field === selected.field &&
+          action.value === selected.value,
+      );
+      if (!batch || !answer) return null;
+      if (batch.cohort && answer.value === "retry")
+        await (
+          await import("~/server/ai/priced-cohort")
+        ).authorizeCohortRetry(tx, batch.cohort, true);
+      const decisions = await kernel.decide(
+        tx,
+        viewer,
+        batch.inputHashes.map((hash) => ({
+          channel: answer.channel,
+          kind: answer.kind,
+          subject: kernel.askSubject(hash),
+          field: kernel.ASK_OUTCOME_FIELD,
+          value: answer.value ?? null,
+        })),
+        { paidAskBatchAuthorized: true },
+      );
+      return { decisions };
+    });
   });
   if (result) return result;
   const { publishOwedAskRetries } =

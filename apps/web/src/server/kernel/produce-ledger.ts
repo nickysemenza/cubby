@@ -12,6 +12,9 @@ import { REJECTED_CONTENT } from "~/server/kernel/ask-rejection";
  */
 type Ledger = {
   includedOnly: boolean;
+  paidAdmission?: (
+    request: import("@cubby/shared/ai/gateway-request").GatewayFetchRequest,
+  ) => Promise<void>;
   transmitted: boolean;
   refusal: UnparsedError | undefined;
   rejection: UnparsedError | undefined;
@@ -25,6 +28,8 @@ export const insideProduce = (): boolean => ledgers.getStore() !== undefined;
 
 export const producerRequiresIncludedFunding = () =>
   ledgers.getStore()?.includedOnly === true;
+
+export const producerPaidAdmission = () => ledgers.getStore()?.paidAdmission;
 
 /** A request left, or may have left, the transport. */
 export function markTransmitted(): void {
@@ -115,9 +120,11 @@ export type ProduceOutcome<T> =
 export async function runProduce<T>(
   work: () => Promise<T>,
   includedOnly = false,
+  paidAdmission?: Ledger["paidAdmission"],
 ): Promise<ProduceOutcome<T>> {
   const ledger: Ledger = {
     includedOnly,
+    paidAdmission,
     transmitted: false,
     refusal: undefined,
     rejection: undefined,

@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import { entitySchema } from "@cubby/schemas/entity";
+import { runEntityId } from "@cubby/schemas/identifiers";
 import {
   ASK_BATCH_FIELD,
   type KernelGap,
@@ -12,6 +13,8 @@ import { sql, type SQL } from "drizzle-orm";
 import { formatCurrency } from "~/lib/number-format";
 import { roundTo } from "~/lib/round-to";
 import { AUTOMATIC_PAID_RETRY_LIMIT_CENTS } from "~/server/ai/funding";
+import { pricedCohort } from "~/server/ai/policy/priced-cohort";
+import type { CohortRetryQuote } from "~/server/ai/priced-cohort";
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -37,13 +40,16 @@ export const ASK_OUTCOME_FIELD = "outcome";
 export const askOutcomes = ["retry", "abandoned"] as const;
 export type AskOutcome = (typeof askOutcomes)[number];
 
-const retryPrices = new AsyncLocalStorage<
-  Map<string, Promise<number | null>>
->();
+const retryPrices = new AsyncLocalStorage<{
+  historical: Map<string, Promise<number | null>>;
+  ceilings: Map<string, Promise<number | null>>;
+}>();
 
 /** Admission and publication re-read their candidates against one set of quotes. */
 export function withAskRetryPrices<T>(work: () => Promise<T>): Promise<T> {
-  return retryPrices.getStore() ? work() : retryPrices.run(new Map(), work);
+  return retryPrices.getStore()
+    ? work()
+    : retryPrices.run({ historical: new Map(), ceilings: new Map() }, work);
 }
 
 async function pricesForRetries(
@@ -51,7 +57,8 @@ async function pricesForRetries(
   features: readonly string[],
 ) {
   const prices =
-    retryPrices.getStore() ?? new Map<string, Promise<number | null>>();
+    retryPrices.getStore()?.historical ??
+    new Map<string, Promise<number | null>>();
   const missing = features.filter((feature) => !prices.has(feature));
   if (missing.length) {
     // Match the feature/date index ordering. The time-only index scans the
@@ -322,11 +329,29 @@ export const cohortAskFunding = (
   )
 )`;
 
+export async function cohortRetryCeiling(
+  registry: KernelRegistry,
+  row: { feature: string; inputHash: string; input: unknown },
+  recheckOnly = false,
+) {
+  const stored = retryPrices.getStore()?.ceilings;
+  const known = stored?.get(row.inputHash);
+  if (known) return known;
+  if (recheckOnly) return null;
+  const kind = registry.asks.get(row.feature);
+  const input = kind?.input.safeParse(row.input);
+  if (!input?.success || !kind?.retryMaximumUsd) return null;
+  const maximum = kind.retryMaximumUsd(input.data);
+  stored?.set(row.inputHash, maximum);
+  return maximum;
+}
+
 /** The active Asks behind each quoted batch. No request or payment is sent on read. */
 export async function readAskRetryWork(
   db: RepositoryQueryInput,
   registry: KernelRegistry,
   memberPartyId: string | null | undefined,
+  recheckOnly = false,
 ) {
   const rows = await repositoryQueries(db).execute<{
     feature: string;
@@ -339,6 +364,9 @@ export async function readAskRetryWork(
     entityId: string;
     billingOwner: string | null;
     automaticallyRetried: boolean;
+    cohortOwned: boolean;
+    owner: string | null;
+    cohortBasis: string | null;
   }>(sql`
     SELECT a.feature, a."inputHash", a.input->'input' AS input, a."includedRoute",
       ${isoText(sql`coalesce(a."sentAt", a."createdAt")`)} AS since,
@@ -349,7 +377,11 @@ export async function readAskRetryWork(
         WHEN ${entitySchema.enum.run} THEN
           (SELECT r."ledgerPartyId" FROM "Run" r WHERE r.id = target.id AND ${notDeleted("r")})
       END AS "billingOwner",
-      ${askAutomaticRetryRecorded(sql`a`)} AS "automaticallyRetried"
+      ${cohortAskFunding(sql`a.id`)} AS "cohortOwned", funding.owner, funding.basis AS "cohortBasis",
+      (${askAutomaticRetryRecorded(sql`a`)} OR EXISTS (
+        SELECT FROM "Decision" d WHERE d.subject = 'priced-cohort:' || funding.basis
+          AND d.channel=${"assignment"} AND d.slot='automaticSpendReservation' AND d."actorKind"=${"system"}
+      )) AS "automaticallyRetried"
     FROM (
       SELECT * FROM "Ask" a
       WHERE ${openAskWorkWhere(sql`a.state`, sql`a."cancelledAt"`)}
@@ -357,9 +389,16 @@ export async function readAskRetryWork(
         AND NOT ${classificationRunPaused(sql`a`)} AND NOT ${classificationRunFinished(sql`a`)}
         AND NOT (${terminalRetryFeatures(sql`a`)} AND ${askAutomaticRetryRecorded(sql`a`)})
         AND NOT coalesce(a."claimDeadline" > now(), false)
-        AND NOT ${cohortAskFunding(sql`a.id`)}
       OFFSET 0
     ) a
+    CROSS JOIN LATERAL (
+      SELECT CASE WHEN count(DISTINCT r.id) = 1 THEN min(r.id::text) END AS owner,
+        CASE WHEN count(DISTINCT r.id) = 1 THEN min(c."inputFingerprint") END AS basis
+      FROM "AskScope" s JOIN "Run" r ON r.id=s."runId"
+      JOIN "RunOperation" c ON c."runId"=r.id AND c."operationId"='cohort'
+      WHERE s."askId"=a.id AND s."cancelledAt" IS NULL AND r.purpose=${"agent_work"}
+        AND r.status=${"running"} AND r."retiredAt" IS NULL AND ${notDeleted("r")}
+    ) funding
     CROSS JOIN LATERAL (${askRetryTarget(sql`a.id`, memberPartyId)}) target
     ORDER BY since, a."inputHash"`);
   const candidates = rows.rows.map((row) => {
@@ -374,21 +413,37 @@ export async function readAskRetryWork(
   });
   const features = [
     ...new Set(
-      candidates.flatMap(({ priceFeature }) =>
-        priceFeature ? [priceFeature] : [],
+      candidates.flatMap(({ priceFeature, cohortOwned }) =>
+        priceFeature && !cohortOwned ? [priceFeature] : [],
       ),
     ),
   ];
   const metered = await pricesForRetries(db, features);
   const grouped = new Map<
     string,
-    { price: number; rows: [(typeof candidates)[number], ...typeof candidates] }
+    {
+      price: number;
+      shares: CohortRetryQuote["shares"];
+      rows: [(typeof candidates)[number], ...typeof candidates];
+    }
   >();
   const other = [];
   for (const row of candidates) {
     const feature = row.priceFeature;
-    const price = feature ? metered.get(feature) : null;
-    if (!feature || !price) {
+    const maximum =
+      row.cohortOwned && row.owner && !row.included
+        ? pricedCohort(await cohortRetryCeiling(registry, row, recheckOnly))
+        : null;
+    const micros =
+      maximum?.kind && maximum.kind !== "unknown" ? maximum.micros : null;
+    const price = row.cohortOwned
+      ? micros === null
+        ? null
+        : micros / 1_000_000
+      : feature
+        ? metered.get(feature)
+        : null;
+    if (!feature || price === null || price === undefined) {
       const needsPrice = !row.included;
       other.push({
         entityId: row.entityId,
@@ -397,7 +452,9 @@ export async function readAskRetryWork(
         entity: row.entity,
         shortcode: row.shortcode,
         firstGap: needsPrice
-          ? `A retry price for ${row.label}`
+          ? row.cohortOwned && !row.owner
+            ? "An executable cohort that owns this question"
+            : `A retry price for ${row.label}`
           : `${row.label}: the request was sent and its outcome is unknown`,
         since: row.since,
         reconciler: row.feature,
@@ -409,25 +466,51 @@ export async function readAskRetryWork(
       });
       continue;
     }
-    const group = JSON.stringify([
-      row.billingOwner,
-      row.feature,
-      feature,
-      row.automaticallyRetried,
-    ]);
+    const group = JSON.stringify(
+      row.cohortOwned
+        ? [row.cohortBasis, row.automaticallyRetried]
+        : [row.billingOwner, row.feature, feature, row.automaticallyRetried],
+    );
     const batch = grouped.get(group);
-    if (batch) batch.rows.push(row);
-    else grouped.set(group, { price, rows: [row] });
+    const share = micros === null ? [] : [{ hash: row.inputHash, micros }];
+    if (batch) {
+      batch.rows.push(row);
+      batch.shares.push(...share);
+      if (row.cohortOwned) batch.price += price;
+    } else grouped.set(group, { price, shares: share, rows: [row] });
   }
   const batches = await Promise.all(
     [...grouped].map(async ([group, batch]) => {
       const [first] = batch.rows;
       const inputHashes = batch.rows.map((row) => row.inputHash).sort();
       const cents = Math.ceil(
-        roundTo(batch.price * inputHashes.length * 100, 8),
+        roundTo(
+          batch.price * (first.cohortOwned ? 1 : inputHashes.length) * 100,
+          8,
+        ),
       );
       const dollars = formatCurrency(cents / 100);
-      const basis = await hashCanonical([group, inputHashes, cents]);
+      const basis = await hashCanonical(
+        first.cohortOwned
+          ? [
+              group,
+              batch.shares.slice().sort((a, b) => a.hash.localeCompare(b.hash)),
+            ]
+          : [group, inputHashes, cents],
+      );
+      const cohort: CohortRetryQuote | null =
+        first.owner && first.cohortBasis
+          ? {
+              owner: runEntityId.parse(first.owner),
+              fundingBasis: first.cohortBasis,
+              memberBasis: basis,
+              maximumUsd: batch.price,
+              shares: batch.shares,
+            }
+          : null;
+      const priceLabel = first.cohortOwned
+        ? `up to ${dollars}`
+        : `estimated ${dollars}`;
       const action = (value: AskOutcome, label: string): KernelGapAction => ({
         channel: "assignment",
         kind: "set",
@@ -444,6 +527,7 @@ export async function readAskRetryWork(
         })),
         cents,
         basis,
+        cohort,
         entityId: first.entityId,
         automaticallyRetried: batch.rows.some(
           (row) => row.automaticallyRetried,
@@ -451,36 +535,50 @@ export async function readAskRetryWork(
         item: {
           entity: first.entity,
           shortcode: first.shortcode,
-          firstGap: `Retry ${inputHashes.length} requests for ${first.label} (estimated ${dollars})`,
+          firstGap: first.cohortOwned
+            ? `Retry ${inputHashes.length} cohort questions (${priceLabel})`
+            : `Retry ${inputHashes.length} requests for ${first.label} (${priceLabel})`,
           since: first.since,
           reconciler: first.feature,
           gapKind: "answer" as const,
           workClass: "member_hold" as const,
           holdKind: "paid_spend" as const,
           actions: [
-            action("retry", `Retry batch (estimated ${dollars})`),
+            action("retry", `Retry batch (${priceLabel})`),
             action("abandoned", "Give up on batch"),
           ] satisfies [KernelGapAction, ...KernelGapAction[]],
         },
       };
     }),
   );
-  const paid = batches.filter(
-    ({ cents }) => cents >= AUTOMATIC_PAID_RETRY_LIMIT_CENTS,
+  const paid = batches.filter(({ cents, cohort, automaticallyRetried }) =>
+    cohort
+      ? pricedCohort(cohort.maximumUsd).kind === "member" ||
+        automaticallyRetried
+      : cents >= AUTOMATIC_PAID_RETRY_LIMIT_CENTS,
   );
   const automatic = batches.filter(
-    ({ cents, automaticallyRetried }) =>
-      cents < AUTOMATIC_PAID_RETRY_LIMIT_CENTS && !automaticallyRetried,
+    ({ cents, cohort, automaticallyRetried }) =>
+      !automaticallyRetried &&
+      (cohort
+        ? pricedCohort(cohort.maximumUsd).kind === "automatic"
+        : cents < AUTOMATIC_PAID_RETRY_LIMIT_CENTS),
   );
   for (const {
     cents,
     automaticallyRetried,
+    cohort,
     item,
     entityId,
     inputHashes,
     targets,
   } of batches)
-    if (cents < AUTOMATIC_PAID_RETRY_LIMIT_CENTS) {
+    if (
+      cohort
+        ? !automaticallyRetried &&
+          pricedCohort(cohort.maximumUsd).kind === "automatic"
+        : cents < AUTOMATIC_PAID_RETRY_LIMIT_CENTS
+    ) {
       const { actions: _actions, ...row } = item;
       other.push({
         ...row,

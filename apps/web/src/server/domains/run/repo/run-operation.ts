@@ -16,7 +16,10 @@ import { and, asc, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 
 import type { DrizzleClient, DrizzleTransaction } from "~/server/db";
+import type { Database } from "~/server/db/database";
+import { getDb } from "~/server/db/helpers/core";
 import { run, runOperation } from "~/server/db/schema";
+import { createAppError } from "~/server/errors/app-error";
 
 type Client = DrizzleClient | DrizzleTransaction;
 
@@ -266,4 +269,37 @@ export async function failOperationsForRun(
     .where(
       and(eq(runOperation.runId, runId), eq(runOperation.state, "started")),
     );
+}
+
+export async function reserveScriptTargets(
+  db: Database,
+  runId: RunId,
+  script: { invocation: string; claim: string; deadline: number },
+  targets: ReadonlySet<string>,
+  maximum: number,
+) {
+  const q = getDb(db);
+  const key = { runId, operationId: `script-targets:${script.invocation}` };
+  const prior = await readOperation(q, key, { forUpdate: true });
+  if (
+    prior &&
+    (prior.inputFingerprint !== script.claim || prior.kind !== "script_targets")
+  )
+    throw new Error("Script claim changed.");
+  const previous = prior ? z.array(z.string()).parse(prior.result) : [];
+  const result = [...new Set([...previous, ...targets])];
+  if (Date.now() >= script.deadline || result.length > maximum)
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      "Script target or time limit reached.",
+    );
+  if (prior) await setOperationResult(q, key, result);
+  else
+    await insertOperation(q, {
+      ...key,
+      kind: "script_targets",
+      state: "completed",
+      inputFingerprint: script.claim,
+      result,
+    });
 }

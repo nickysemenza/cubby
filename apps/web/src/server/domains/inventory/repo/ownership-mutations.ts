@@ -13,7 +13,12 @@ import {
   amountToColumns,
   parseInventoryAmount,
 } from "~/server/db/helpers/transform";
-import { expense, inventoryEntry } from "~/server/db/schema";
+import { piPublicationCheck } from "~/server/db/pi-write-context";
+import {
+  expense,
+  expenseAttribution,
+  inventoryEntry,
+} from "~/server/db/schema";
 import { readExpenseById } from "~/server/domains/expense/repo/crud";
 import { replaceExpenseAttributionRole } from "~/server/domains/expense/repo/expense-attribution";
 import {
@@ -132,6 +137,11 @@ export const applyInventoryOwnershipInTransaction = async (
       row.ownershipMode === ownership.ownershipMode &&
       row.ownerLedgerPartyId === ownership.ownerLedgerPartyId,
   );
+  if (piPublicationCheck() && (target || quantity !== undefined))
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      "Confirming ownership must leave the leased inventory entry intact.",
+    );
   const movedAmount = { value: transferValue, unit: sourceAmount.unit };
   const audit: AuditEntryInput[] = [];
   const resultIds: InventoryId[] = [];
@@ -303,6 +313,40 @@ export const confirmInventoryOwnership = async (
       effective.effectiveOwner.id,
     );
     await assertIndividualOwner(tx, ownerId);
+    const scoped = piPublicationCheck();
+    if (scoped) {
+      const sources = effective.evidence?.expenseIds;
+      if (
+        effective.source !== "inherited_beneficiary" ||
+        sources?.length !== 1 ||
+        !sources[0]
+      )
+        throw createAppError(
+          "RUN_CONTROL_REFUSED",
+          "Ownership needs one acquisition Expense with a recorded beneficiary.",
+        );
+      const source = await resolveOrThrow(tx, "expense", sources[0]);
+      const beneficiaries = await tx
+        .select({ owner: expenseAttribution.ledgerPartyId })
+        .from(expenseAttribution)
+        .innerJoin(expense, eq(expense.id, expenseAttribution.expenseId))
+        .where(
+          and(
+            eq(expenseAttribution.expenseId, source),
+            eq(expense.productId, row.productId),
+            notDeleted(expense),
+            eq(expenseAttribution.role, "beneficiary"),
+            notDeleted(expenseAttribution),
+          ),
+        )
+        .limit(2);
+      if (beneficiaries.length !== 1 || beneficiaries[0]?.owner !== ownerId)
+        throw createAppError(
+          "RUN_CONTROL_REFUSED",
+          "The recorded beneficiary must match the current inventory owner.",
+        );
+      await scoped([id, source]);
+    }
     return await applyInventoryOwnershipInTransaction(
       tx,
       id,

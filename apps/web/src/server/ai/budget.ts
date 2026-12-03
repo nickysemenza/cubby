@@ -15,6 +15,7 @@ import type { UnparsedError } from "~/lib/error-utils";
 import { roundTo } from "~/lib/round-to";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { aiUsage, appSettings } from "~/server/db/schema";
 import { WorkDeferredError } from "~/server/kernel/work-errors";
 
@@ -103,8 +104,15 @@ export async function readAiBudget(
   // their uniquely linked gateway response identifies the charge.
   const pending = commitments
     ? sql`coalesce((SELECT sum(greatest(0,
-    (d.value->>'micros')::double precision / 1000000 - coalesce(billed.paid,0)))
-    FROM "Decision" d LEFT JOIN "Decision" response ON response.subject=d.subject AND response.channel=${"assignment"} AND response.slot='pricedResponse' AND response."actorKind"=${"system"} LEFT JOIN LATERAL (
+    CASE WHEN d.value->>'cohortRunId' IS NULL OR EXISTS (
+      SELECT FROM "Run" r WHERE r.id=(d.value->>'cohortRunId')::uuid
+        AND r."endedAt" IS NULL AND r."retiredAt" IS NULL AND ${notDeleted("r")}
+    ) THEN (d.value->>'micros')::double precision
+    ELSE coalesce((SELECT sum((used.value->>'micros')::double precision)
+      FROM "Decision" used WHERE used.subject=d.subject AND used.channel=${"assignment"}
+      AND used.slot='pricedRetrySent' AND used."actorKind"=${"system"}),0)
+    END / 1000000 - coalesce(billed.paid,0)))
+    FROM "Decision" d LEFT JOIN LATERAL (
       SELECT sum(coalesce(u."chargedCost",u."standardCost",0)) AS paid FROM "AiUsage" u
       WHERE u."gatewayLogId"=response.value->>'gatewayLogId'
         AND (u."runId"=(response.value->>'runId')::uuid OR (

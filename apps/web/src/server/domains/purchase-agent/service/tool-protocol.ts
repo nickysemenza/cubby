@@ -1,6 +1,7 @@
 import {
   CUBBY_MCP_TOOL_ACTIONS,
   CUBBY_MCP_MUTATION_ACTIONS,
+  type CubbyMcpMutationAction,
 } from "@cubby/schemas/mcp-tools";
 import { defineDoc } from "@earendil-works/pi-durable";
 
@@ -19,11 +20,25 @@ const catalogActions = new Set(
   ),
 );
 const catalogWrites = new Set<string>(CUBBY_MCP_MUTATION_ACTIONS);
-/** Each nested writer has a bounded footprint and the same domain fence as a direct call. */
-export const cohortScriptWrites = new Set([
+/** Catalog mutations require the delegated writer's proof. A script may only
+ * use mutations with a finite footprint the writer verifies under the gate. */
+export const cohortScriptWrites = new Set<string>([
   "entity.update",
+  "entity.bulkUpdate",
+  "entity.create",
+  "entity.resolve",
+  "entity.merge",
+  "entity.confirm_ownership",
   "image.attach_existing",
-]);
+  "shipments.associate",
+  "activity.resolve_arrived_findings",
+  "data_exception.set_exception",
+  "product_enrichment.propose_product_match",
+  "ai.apply_finance_category_suggestion",
+  "finance.converge",
+  "finance.allocate_settlement",
+  "machinery.decide",
+] satisfies CubbyMcpMutationAction[]);
 export function scriptActionDisposition(
   name: string,
   action: string,

@@ -68,7 +68,7 @@ export async function publishOwedAskRetries(
   `);
     for (const memberPartyId of [null, ...members.map(({ id }) => id)]) {
       const key = memberPartyId ?? unassignedParty;
-      const work = await readAskRetryWork(q, registry, memberPartyId);
+      const work = await readAskRetryWork(q, registry, memberPartyId, true);
       const gaps: QuotedGap[] = [
         ...work.paid.map(({ item, entityId, inputHashes, targets }) => ({
           ...item,

@@ -28,6 +28,21 @@ export const hasPiWriteScope = () => scope.getStore() !== undefined;
 export const inDelegatedPreparedImport = () =>
   scope.getStore()?.preparedImport === true;
 
+/** A transactional writer supplies the actual dependency and child record IDs
+ * it is about to publish. Only the dispatcher installs lease and script checks. */
+type PublicationCheck = (
+  records: string[],
+  children?: string[],
+) => Promise<void>;
+const publication = new AsyncLocalStorage<PublicationCheck>();
+export function withPiPublicationCheck<T>(
+  check: PublicationCheck | void,
+  work: () => Promise<T>,
+) {
+  return check ? publication.run(check, work) : work();
+}
+export const piPublicationCheck = () => publication.getStore();
+
 /** A real conflict between claimed records is settled on the retained Email. */
 export class PiEvidenceHold extends Error {
   constructor(

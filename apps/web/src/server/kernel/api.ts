@@ -208,6 +208,7 @@ export async function listWorkCauseKeys(
 export async function askRetryBatches(
   db: Database,
   memberPartyId: string | null,
+  recheckOnly = false,
 ) {
   const { readAskRetryWork } = await import("./ask-gap");
   return (
@@ -215,6 +216,7 @@ export async function askRetryBatches(
       db,
       (await productionKernel()).registry,
       memberPartyId,
+      recheckOnly,
     )
   ).paid;
 }
