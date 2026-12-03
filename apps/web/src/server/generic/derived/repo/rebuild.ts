@@ -1,3 +1,5 @@
+import { workQueueGapViews } from "@cubby/schemas/work-queue";
+import { workQueueGapChecks } from "@cubby/schemas/work-queue-policy";
 import { sql, type SQL } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
@@ -5,6 +7,7 @@ import {
   entityStoredDerivedDeclarations,
   type EntityStoredDerivedDeclaration,
 } from "~/server/db/derived-declarations";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
@@ -108,6 +111,68 @@ export async function enumerateSnapshotPage(
     }
     ORDER BY source.id LIMIT ${limit}`);
   return result.rows.map((row) => row.id);
+}
+
+type ResearchRevision = { id: string; revision: string };
+
+/** Give edited records with a published Research gap one bounded page. */
+export async function enumerateEditedResearch(
+  db: Database,
+  declarations: readonly EntityStoredDerivedDeclaration[],
+  limit: number,
+) {
+  const candidates = workQueueGapViews.flatMap((view) => {
+    if (view.family !== "research") return [];
+    const declaration = declarations.find(
+      (entry) => entry.compute === `quality.${view.entity}`,
+    );
+    if (!declaration) return [];
+    return [
+      sql`SELECT p.id, p."updatedAt"::text AS revision, ${declaration.target}::text AS target
+      FROM ${sql.identifier(declaration.table)} p
+      JOIN "QualitySnapshot" q ON q."entityId" = p.id AND q.kind = ${view.entity}
+      JOIN "Entity" identity ON identity.id = p.id
+      WHERE ${notDeleted("identity")} AND identity."mergedIntoId" IS NULL
+        AND p."updatedAt" > q."computedAt"
+        AND EXISTS (SELECT FROM unnest(${textArrayParam(workQueueGapChecks(view))}) AS field
+          WHERE q.checks->>field = ${"gap"})`,
+    ];
+  });
+  if (!candidates.length) return null;
+  const { rows } = await getDb(db).execute<
+    ResearchRevision & { target: string }
+  >(sql`
+    SELECT * FROM (${sql.join(candidates, sql` UNION ALL `)}) edited
+    ORDER BY revision, id LIMIT ${limit}`);
+  const target = rows[0]?.target;
+  const declaration = declarations.find((entry) => entry.target === target);
+  return declaration
+    ? { declaration, revisions: rows.filter((row) => row.target === target) }
+    : null;
+}
+
+/** Recheck the observed revision inside the existing fenced publication. */
+export async function publishEditedResearch(
+  tx: Database,
+  declaration: EntityStoredDerivedDeclaration,
+  revisions: readonly ResearchRevision[],
+  publish: (ids: readonly string[]) => Promise<number | void>,
+) {
+  const query = getDb(tx);
+  const { rows } = await query.execute<{ id: string }>(sql`
+    SELECT p.id FROM jsonb_to_recordset(${JSON.stringify(revisions)}::jsonb) AS seen(id uuid, revision timestamp)
+    JOIN ${sql.identifier(declaration.table)} p ON p.id = seen.id AND p."updatedAt" = seen.revision
+    JOIN "QualitySnapshot" q ON q."entityId" = p.id AND q.kind = ${declaration.entity}
+    JOIN "Entity" identity ON identity.id = p.id
+    WHERE ${notDeleted("identity")} AND identity."mergedIntoId" IS NULL AND q."computedAt" < seen.revision`);
+  const ids = rows.map((row) => row.id);
+  if (!ids.length) return;
+  const result = await publish(ids);
+  // A fresh read can leave the checks unchanged. Advance its observation time
+  // so the same source revision cannot occupy the next priority page.
+  await query.execute(sql`UPDATE "QualitySnapshot" SET "computedAt" = clock_timestamp() AT TIME ZONE 'UTC'
+    WHERE kind = ${declaration.entity} AND "entityId" = ANY(${uuidArrayParam(ids)})`);
+  return result;
 }
 
 /** Publish each result to the typed columns its entity declares. */

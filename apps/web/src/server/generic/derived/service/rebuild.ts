@@ -13,6 +13,8 @@ import {
   carrySnapshotHistoryIntoRestart,
   recordSnapshotCursor,
   publishSnapshotPage,
+  enumerateEditedResearch,
+  publishEditedResearch,
   enumerateSnapshotPage,
   publishRebuiltValues,
   rebuildDeclarations,
@@ -59,7 +61,6 @@ export async function rebuildSnapshotPage(
   const missingWorkInputs =
     catchUp &&
     declarations.find((entry) => entry.compute === catchUp.publisher);
-  const declaration = missingWorkInputs || normal;
   const attempted: SnapshotCursor = {
     ...cursor,
     afterId: knownIndex < 0 ? null : cursor.afterId,
@@ -70,6 +71,14 @@ export async function rebuildSnapshotPage(
   };
   // Persist before preparation so an isolate death still shrinks its next page.
   await recordSnapshotCursor(db, claim, attempted);
+  // Keep the sweep moving while serving edited records with published gaps.
+  const research =
+    normal.rebuildPhase === "quality" &&
+    cursor.pages > 0 &&
+    cursor.pages % 20 === 0
+      ? await enumerateEditedResearch(db, declarations, 25)
+      : null;
+  const declaration = research?.declaration ?? (missingWorkInputs || normal);
   const compute = computes[declaration.compute];
   if (!compute)
     throw new Error(`Rebuild compute missing: ${declaration.compute}`);
@@ -91,25 +100,29 @@ export async function rebuildSnapshotPage(
       ...attempted,
       cursorAttempts: cursor.cursorAttempts,
     });
-  const ids = await enumerateSnapshotPage(
-    db,
-    declaration,
-    missingWorkInputs ? (catchUp?.afterId ?? null) : attempted.afterId,
-    limit,
-    missingWorkInputs ? (attempted.startedAt ?? undefined) : undefined,
-  ).catch(async (error: unknown) => {
-    if (databaseBudgetExpired(error)) await restorePreparationAttempt();
-    throw error;
-  });
+  const revisions = research?.revisions.slice(0, limit);
+  const ids = revisions
+    ? revisions.map((row) => row.id)
+    : await enumerateSnapshotPage(
+        db,
+        declaration,
+        missingWorkInputs ? (catchUp?.afterId ?? null) : attempted.afterId,
+        limit,
+        missingWorkInputs ? (attempted.startedAt ?? undefined) : undefined,
+      ).catch(async (error: unknown) => {
+        if (databaseBudgetExpired(error)) await restorePreparationAttempt();
+        throw error;
+      });
   const last = ids.at(-1);
   const following = declarations[index + 1];
-  const next = missingWorkInputs
-    ? { target: normal.target, afterId: attempted.afterId }
-    : ids.length === limit && last
-      ? { target: declaration.target, afterId: last }
-      : following
-        ? { target: following.target, afterId: null }
-        : null;
+  const next =
+    missingWorkInputs || research
+      ? { target: normal.target, afterId: attempted.afterId }
+      : ids.length === limit && last
+        ? { target: declaration.target, afterId: last }
+        : following
+          ? { target: following.target, afterId: null }
+          : null;
   const nextPublisher = catchUp
     ? workInputPublishers[workInputPublishers.indexOf(catchUp.publisher) + 1]
     : undefined;
@@ -173,13 +186,18 @@ export async function rebuildSnapshotPage(
     else if (isDerivedSink(compute)) {
       const prepared = ids.length ? await compute.prepare(db, ids) : undefined;
       if (prepared !== undefined)
-        publish = (tx) =>
-          compute.publish(
-            tx,
-            ids,
-            prepared,
-            Math.max(0, SNAPSHOT_FOLLOW_UP_LIMIT - attempted.followUps),
-          );
+        publish = (tx) => {
+          const apply = (selected: readonly string[]) =>
+            compute.publish(
+              tx,
+              selected,
+              prepared,
+              Math.max(0, SNAPSHOT_FOLLOW_UP_LIMIT - attempted.followUps),
+            );
+          return revisions
+            ? publishEditedResearch(tx, declaration, revisions, apply)
+            : apply(ids);
+        };
     } else {
       const values = ids.length ? await compute(db, ids) : new Map();
       publish = (tx) => publishRebuiltValues(tx, declaration, ids, values);

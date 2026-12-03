@@ -2356,6 +2356,9 @@ results from entity declarations. Each sink names typed storage and `dependsOn`,
 prepares outside publication, and commits with the page cursor. `rebuildPhase`
 orders facts, quality, search and diagnostics. The pass catches up missing
 quality, prices and conversions before search without advancing its cursor.
+During the quality phase it gives edited records with published Research gaps a
+bounded page every twenty pages. That page keeps the
+main cursor in place and publishes only the record revisions it inspected.
 
 ### Views
 
