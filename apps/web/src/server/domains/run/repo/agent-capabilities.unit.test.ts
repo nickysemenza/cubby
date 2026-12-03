@@ -4,7 +4,7 @@ import { expect, it } from "vitest";
 import { assertPiControl } from "~/server/domains/run/repo/agent-capabilities";
 
 it.each([
-  ["run.discover_mail", {}],
+  ["purchase_import.discover_mail", {}],
   ["ai_funding.reset_funding_refusal", {}],
   ["run.lifecycle", { controlAction: "resume" }],
   ["machinery.decide_cluster", { remember: true }],

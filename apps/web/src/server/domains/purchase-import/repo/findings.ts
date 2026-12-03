@@ -664,7 +664,7 @@ export async function reviewImportEvidence(
  * so it stays correct regardless of how many partial receives happened first.
  */
 /** Record satisfied arrivals for Purchases with a line for this Product. */
-export async function settleArrivedFindingsForProduct(
+async function settleArrivedFindingsForProduct(
   db: Database,
   productId: ProductId,
   actor: ActorContext,
@@ -684,6 +684,24 @@ export async function settleArrivedFindingsForProduct(
   for (const { id } of purchases)
     await resolveArrivedFindingsForPurchase(db, { purchaseId: id }, actor);
 }
+
+/**
+ * Applied field Answers that can settle these findings, keyed by
+ * `entity.field`. A Product's category can make it not stock-tracked
+ * (ADR 0013), which settles an import's open arrival finding; the check runs
+ * fresh, so an unchanged category is a no-op.
+ */
+export const findingFieldAnswerEffects = {
+  "product.categoryId": (db, recordId, actor) =>
+    settleArrivedFindingsForProduct(
+      db,
+      parseEntityId("product", recordId),
+      actor,
+    ),
+} satisfies Record<
+  string,
+  (db: Database, recordId: string, actor: ActorContext) => Promise<void>
+>;
 
 export async function resolveArrivedFindingsForPurchase(
   db: Database,

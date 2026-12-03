@@ -25,7 +25,6 @@ import type { Database } from "~/server/db";
 import { unwrapDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { run } from "~/server/db/schema";
-import { queueMailAdmissionRelease } from "~/server/domains/purchase-import/repo/gmail/mail-admission-release";
 import {
   fundingWaitUntilSql,
   RUN_EXECUTE_PASS,
@@ -147,8 +146,10 @@ export async function pauseExecutionRun(
         await import("~/server/domains/run/repo/run-work-retirement");
       await requestHostedTurnRetirement(tx);
     }
-    if (paused[0]?.purpose === "mail_discovery")
-      await queueMailAdmissionRelease(tx, runId);
+    if (paused[0])
+      await (
+        await import("~/server/workflows/runs/run-purposes")
+      ).runPurposePaused(tx, paused[0]);
     return paused.length > 0;
   });
 }

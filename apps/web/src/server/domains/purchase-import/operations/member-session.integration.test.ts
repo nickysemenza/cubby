@@ -10,6 +10,14 @@ import { readResearchBasis } from "~/server/ai/fields/research-record";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { runOperation, run } from "~/server/db/schema";
 import { expireStaleRuns } from "~/server/domains/purchase-import/operations/run-review";
+import {
+  assertPiRecordLeases,
+  completeMemberSessionAssignment,
+  heartbeatMemberSession,
+  readMemberSession,
+  startMemberSession,
+} from "~/server/domains/run/repo/member-session";
+import { insertOperation } from "~/server/domains/run/repo/run-operation";
 import { setDataException } from "~/server/generic/data-quality/repo/exceptions";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
@@ -23,20 +31,11 @@ import { createOperationDispatch } from "~/server/operation-runtime/operation-di
 import { callMcpTool, listMcpTools } from "~/server/testing/mcp-test-utils";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
-import {
-  assertPiRecordLeases,
-  completeMemberSessionAssignment,
-  heartbeatMemberSession,
-  readMemberSession,
-  startMemberSession,
-} from "./member-session";
-import { insertOperation } from "./run-operation";
-
 describe("Member session assignments", () => {
   const ctx = withTestDb();
   async function cohortCaller(runCode: string) {
     const grant = await (
-      await import("./agent-auth")
+      await import("~/server/domains/run/repo/agent-auth")
     ).findActivePurchaseAgentGrant(ctx.db, ctx.actor.userId);
     const [parent] = await getDb(ctx.db)
       .select()
@@ -243,7 +242,7 @@ describe("Member session assignments", () => {
     const { insertFieldsFixture } =
       await import("~/server/ai/fields/fields.fixtures");
     const { admitAgentWork } =
-      await import("~/server/domains/run/operations/agent-work");
+      await import("~/server/domains/purchase-import/operations/agent-work");
     const clock = await import("~/lib/household-date");
     const party = await insertFieldsFixture(ctx.db, "ledgerParty", {
       name: "Synthetic cohort owner",
@@ -377,7 +376,8 @@ describe("Member session assignments", () => {
           { cause: "Another cohort", basis: "another" },
         ),
       ).rejects.toThrow("already claimed");
-      const { controlRun } = await import("./run-control");
+      const { controlRun } =
+        await import("~/server/domains/run/repo/run-control");
       await controlRun(ctx.db, ctx.actor, {
         runPublicId: owners[0]!.shortcode,
         action: "cancel",
@@ -414,7 +414,8 @@ describe("Member session assignments", () => {
         .select()
         .from(run)
         .where(and(eq(run.purpose, "agent_work"), eq(run.status, "running")));
-      const { readCohortBrief } = await import("./member-session");
+      const { readCohortBrief } =
+        await import("~/server/domains/run/repo/member-session");
       const brief = await readCohortBrief(ctx.db, continued!.id);
       expect(brief).toMatchObject({
         work: [
@@ -455,7 +456,8 @@ describe("Member session assignments", () => {
           assertPiWriteScope(ctx.db, delegation, action, args),
         ).rejects.toThrow("not assigned");
       }
-      const { recordRunProgress } = await import("./run-progress");
+      const { recordRunProgress } =
+        await import("~/server/domains/run/repo/run-progress");
       await recordRunProgress(ctx.db, {
         runId: continued!.id,
         generation: continued!.dispatchEventId!,
@@ -468,7 +470,7 @@ describe("Member session assignments", () => {
       expect(
         (
           await (
-            await import("./run-detail")
+            await import("~/server/domains/run/repo/run-detail")
           ).loadRunLog(ctx.db, continued!.shortcode)
         ).entries,
       ).toContainEqual(
@@ -481,7 +483,7 @@ describe("Member session assignments", () => {
       const { HouseholdWriteBusyError } = await import("~/server/kernel/gate");
       const completion = vi
         .spyOn(
-          await import("~/server/domains/run/operations/agent-work"),
+          await import("~/server/domains/purchase-import/operations/agent-work"),
           "settleCohortReceipts",
         )
         .mockRejectedValueOnce(new HouseholdWriteBusyError());
@@ -492,7 +494,8 @@ describe("Member session assignments", () => {
           z.looseObject({}).parse(brief?.work[0]?.input),
           operationId,
         );
-      const operations = await import("./run-operation");
+      const operations =
+        await import("~/server/domains/run/repo/run-operation");
       const { completeOperation } = operations;
       const finish = vi
         .spyOn(operations, "completeOperation")
@@ -571,7 +574,8 @@ describe("Member session assignments", () => {
         .update(runOperation)
         .set({ startedAt: stale, updatedAt: stale })
         .where(eq(runOperation.runId, orphan!.id));
-      const { activeCoordinatorRuns } = await import("./coordinator-dispatch");
+      const { activeCoordinatorRuns } =
+        await import("~/server/domains/run/repo/coordinator-dispatch");
       const exempt = await activeCoordinatorRuns(ctx.db);
       expect(exempt).not.toContain(orphan!.id);
       expect(
@@ -586,7 +590,7 @@ describe("Member session assignments", () => {
         )[0]?.status,
       ).toBe("needs_review");
       const log = await (
-        await import("./run-detail")
+        await import("~/server/domains/run/repo/run-detail")
       ).loadRunLog(ctx.db, crash.run);
       expect(
         log.entries.find(
@@ -743,7 +747,8 @@ describe("Member session assignments", () => {
     await getDb(ctx.db).execute(sql`
       UPDATE "Pass" SET "doneAt" = now() WHERE name = 'run.execute' AND key = ${parent.id}
     `);
-    const { retireEndedRunPasses } = await import("./run-work-retirement");
+    const { retireEndedRunPasses } =
+      await import("~/server/domains/run/repo/run-work-retirement");
     await retireEndedRunPasses(ctx.db);
     const [retired] = await getDb(ctx.db)
       .select({ cancelledAt: ask.cancelledAt })
@@ -806,7 +811,8 @@ describe("Member session assignments", () => {
       .from(run)
       .where(eq(run.shortcode, next.run));
     if (!parent) throw new Error("Missing synthetic Run");
-    const { recordRunProgress } = await import("./run-progress");
+    const { recordRunProgress } =
+      await import("~/server/domains/run/repo/run-progress");
     const detail =
       "A manufacturer page confirming the identity. Reopens when: new source evidence.";
     await recordRunProgress(ctx.db, {
@@ -825,7 +831,8 @@ describe("Member session assignments", () => {
         operationId: "finish-with-wait",
       }),
     ).toMatchObject({ status: "needs_review" });
-    const { currentCohortWaits } = await import("./cohort-input");
+    const { currentCohortWaits } =
+      await import("~/server/domains/run/repo/cohort-input");
     const attempted = async () =>
       (
         await getDb(ctx.db).execute<{ attempted: boolean }>(sql`
@@ -1138,7 +1145,8 @@ describe("Member session assignments", () => {
         controlAction: "cancel",
       }),
     ).rejects.toThrow("not assigned");
-    const { recordRunProgress } = await import("./run-progress");
+    const { recordRunProgress } =
+      await import("~/server/domains/run/repo/run-progress");
     const wait = (code: string, sequence: number) =>
       recordRunProgress(ctx.db, {
         runId: parent.id,
@@ -1163,7 +1171,7 @@ describe("Member session assignments", () => {
       );
     await check(0);
     await (
-      await import("./run-control")
+      await import("~/server/domains/run/repo/run-control")
     ).controlRun(ctx.db, ctx.actor, {
       runPublicId: session.run,
       action: "cancel",

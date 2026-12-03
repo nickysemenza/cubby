@@ -49,6 +49,7 @@ import {
   type ListReadOptions,
 } from "~/server/generic/list/repo/list-projection";
 import { lookupEntityReferences } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { runPurposeLifecycle } from "~/server/workflows/runs/run-purposes";
 
 import { AGENT_RETRYABLE, runActionReasons } from "../run-control-rules";
 import {
@@ -62,10 +63,7 @@ import {
   runWhyLine,
   type RunPhraseContext,
 } from "../run-phrases";
-import {
-  runPurposeLifecycle,
-  UNRESOLVED_TARGET_STATES,
-} from "./purpose-lifecycle";
+import { UNRESOLVED_TARGET_STATES } from "./purpose-lifecycle";
 import { listRunStepsForRuns } from "./run-step";
 import {
   emptyMailRunOutcomeCounts,

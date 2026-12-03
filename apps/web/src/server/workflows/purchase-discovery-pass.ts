@@ -22,7 +22,7 @@ export const agentAdmissionPass = definePass({
   restartFloorMs: PURCHASE_CENSUS_RESTART_FLOOR_MS,
   async run(db) {
     const { admitAgentWork } =
-      await import("~/server/domains/run/operations/agent-work");
+      await import("~/server/domains/purchase-import/operations/agent-work");
     const { reason, at } = await admitAgentWork(db);
     log.info("Agent work admission", {
       reason,

@@ -21,7 +21,7 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import RTable from "~/entity/table/table";
 import { SenderAttributionDetails } from "~/features/email/sender-attribution";
-import { run } from "~/integrations/tanstack-query/generated/domains/run.gen";
+import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/purchaseImport.gen";
 import { householdLocalDate } from "~/lib/household-date";
 import { formatExactCurrency } from "~/lib/number-format";
 import {
@@ -373,7 +373,7 @@ function ControlledMailImport({
   const { from, to, previewEnabled } = draft;
   const canPreview = mailbox.canControl && row.searchesTotal > 0;
   const preview = useQuery({
-    ...run.mailMatchPreview.queryOptions({
+    ...purchaseImport.mailMatchPreview.queryOptions({
       mailboxId: row.mailboxId,
       vendorId: row.vendorId,
       ...(from ? { from } : {}),
@@ -384,11 +384,12 @@ function ControlledMailImport({
     retry: false,
   });
   const control = useActionMutation({
-    mutationFn: () => run.controlledMailImport.mutationOptions(),
+    mutationFn: () => purchaseImport.controlledMailImport.mutationOptions(),
     error: "Couldn't start controlled import",
   });
   const resume = useActionMutation({
-    mutationFn: () => run.resumeControlledMailImport.mutationOptions(),
+    mutationFn: () =>
+      purchaseImport.resumeControlledMailImport.mutationOptions(),
     success: "Previous Mail import setting restored",
     error: "Couldn't resume automatic Mail import",
   });
@@ -1612,7 +1613,7 @@ function MailCoverageContent({
   onViewChange,
 }: MailCoveragePageProps) {
   const query = useSuspenseQuery({
-    ...run.mailCoverage.queryOptions({}),
+    ...purchaseImport.mailCoverage.queryOptions({}),
     refetchInterval: (current) =>
       mailCoverageRefetchInterval(current.state.data),
   });

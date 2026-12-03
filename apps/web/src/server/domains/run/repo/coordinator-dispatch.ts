@@ -29,8 +29,8 @@ import { RUN_EXECUTE_PASS } from "~/server/domains/run/repo/run-execution";
 import { promotedPassCursorSql } from "~/server/kernel/claim";
 import { passRoutineSql } from "~/server/kernel/pass-timing";
 import { wakeAfterCommit } from "~/server/kernel/wake";
+import { runPurposeLifecycle } from "~/server/workflows/runs/run-purposes";
 
-import { runPurposeLifecycle } from "./purpose-lifecycle";
 import { failOperationsForRun } from "./run-operation";
 
 const EVENT_QUEUE = "events";

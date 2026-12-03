@@ -37,6 +37,7 @@ const modules = import.meta.glob<HandlerModule>([
   "../domains/*/operations/*.server.ts",
   "../domains/*/operations.server.ts",
   "../generic/*/operations/*.server.ts",
+  "../ai/operations/*.server.ts",
   "../ai/chatgpt/chatgpt.server.ts",
   "../http/oauth/oauth.server.ts",
   "../mcp/mcp.server.ts",

@@ -275,8 +275,8 @@ async function advance(
   if (RUN_KINDS[purpose].execution === "steps")
     return advanceSteps(db, claim, cursor, runId, params);
   const pending = await (
-    await import("~/server/domains/run/service/ai-work")
-  ).advanceAiWorkRun(db, params);
+    await import("~/server/domains/purchase-import/service/gmail/reclassification-run")
+  ).advanceReclassificationRun(db, params);
   // A page settles its own Email, so the next one is due at once.
   return { cursor, done: !pending };
 }

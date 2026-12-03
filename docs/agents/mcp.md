@@ -119,7 +119,7 @@ MCP operation ID to its input. A short follow-up completes the receipt and
 records the cohort outcome. Repeating the same operation can recover the
 follow-up from the committed import result.
 
-Runs are started by Mail discovery (scheduled, or `run.discover_mail` on the
+Runs are started by Mail discovery (scheduled, or `purchase_import.discover_mail` on the
 member's instruction), photo uploads and a member's own
 `purchase_import.prepare`; nothing else on MCP starts research
 ([ADR 0010](../adr/0010-mail-import-unattended-burn-down-interactive.md)).
@@ -130,7 +130,7 @@ Current mailbox coverage can advance after that Run; the Workflow checkpoint
 belongs to that Run. Unpriced calls remain counted. Missing checkpoint/coverage
 stays null. Query lists are summarized (counts plus the first or next pending
 queries) and an in-flight page reads as message/event counts, so a status read
-stays bounded however many searches a mailbox has. `run_read.mail_import` reads each connected mailbox's Mail import
+stays bounded however many searches a mailbox has. `purchase_import_read.mail_import` reads each connected mailbox's Mail import
 switch and search progress; `ai_funding_read.status` reads household-wide
 frontier AI funding (each source's spend this window, recorded provider
 refusals, the ChatGPT plan state and funding waits). These reads never

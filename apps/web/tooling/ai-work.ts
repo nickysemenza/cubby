@@ -11,12 +11,10 @@ import { eq, sql } from "drizzle-orm";
 import type { Database } from "~/server/db";
 import { run, runStep } from "~/server/db/schema";
 import { getDb } from "~/server/db/helpers/core";
-import {
-  advanceAiWorkRun,
-  type AiWorkPorts,
-} from "~/server/domains/run/service/ai-work";
+import { advanceReclassificationRun } from "~/server/domains/purchase-import/service/gmail/reclassification-run";
+import type { ReclassificationPorts } from "~/server/domains/purchase-import/service/gmail/reclassification-target";
 import { reclassifyEmails } from "~/server/domains/purchase-import/service/gmail/reclassify";
-import { loadMailReclassificationRead } from "~/server/domains/run/repo/run-reclassification-read";
+import { loadMailReclassificationRead } from "~/server/domains/purchase-import/repo/gmail/reclassification-read";
 import { emailReclassifyResults } from "@cubby/schemas/email-actions";
 import type { z } from "zod";
 
@@ -35,7 +33,7 @@ export async function reclassifyForTest(
       .where(eq(run.shortcode, code));
     if (!owner?.ledgerPartyId)
       throw new Error("Synthetic reclassification owner is missing");
-    await driveAiWork(db, owner.id, { reclassification: ports });
+    await driveAiWork(db, owner.id, ports);
     const read = await loadMailReclassificationRead(db, code, {
       userId: actor.userId,
       ledgerPartyId: owner.ledgerPartyId,
@@ -52,7 +50,7 @@ export async function reclassifyForTest(
 export async function driveAiWork(
   db: Database,
   id: RunId,
-  ports: AiWorkPorts = {},
+  ports?: ReclassificationPorts,
   plan?: StepPlan,
   afterPage?: () => Promise<void>,
 ) {
@@ -71,7 +69,7 @@ export async function driveAiWork(
         const result = await advanceStepRun(db, params, plan);
         return result.kind === "finished" || result.kind === "lost";
       }
-      return !(await advanceAiWorkRun(db, params, ports));
+      return !(await advanceReclassificationRun(db, params, ports));
     });
     await afterPage?.();
     if (done) {
