@@ -25,7 +25,10 @@ import {
   email,
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
-import type { Input } from "~/server/domains/financial-transaction/repo/purchase-event-input";
+import type {
+  Input,
+  PurchaseEventBankInput,
+} from "~/server/domains/financial-transaction/repo/purchase-event-input";
 import { orderBookingInput } from "~/server/domains/purchase-import/policy/order-booking";
 import { orderEventKey } from "~/server/domains/purchase-import/policy/payment-keys";
 import { recordedAttributionMargins } from "~/server/domains/purchase-import/policy/replacement-attributions";
@@ -56,14 +59,6 @@ import {
   vendorIdentityRows,
 } from "./money-read-indexes";
 
-type BankInput = Omit<
-  Input,
-  | "orders"
-  | "orderBindings"
-  | "unreadAccepted"
-  | "lumpAttributions"
-  | "carriedExpenseIds"
->;
 const unique = <T extends { id: string }>(rows: readonly T[]): T[] => [
   ...new Map(rows.map((row) => [row.id, row])).values(),
 ];
@@ -238,7 +233,7 @@ async function unreadAcceptedBindings(
 /** Follow only this event's accepted facts, bindings and stored money graph. */
 export async function loadOrderPurchaseInput(
   reads: ScopeReads,
-  input: BankInput,
+  input: PurchaseEventBankInput,
   productReferences: readonly string[],
   {
     eventBindings,

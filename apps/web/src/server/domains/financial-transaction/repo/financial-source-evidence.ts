@@ -57,9 +57,44 @@ type SourceRef = FinancialTransactionSourceRef;
 const refKey = (ref: SourceRef) => JSON.stringify([ref.source, ref.externalId]);
 const occurrenceCode = (ref: SourceRef) =>
   shortcodeSchema("sourceOccurrence").safeParse(ref.externalId);
-const refuse = (message: string): never => {
+export const refuseFinancialSource = (message: string): never => {
   throw createAppError("FINANCIAL_TRANSACTION_SOURCE_REF_CONFLICT", message);
 };
+
+const UNAVAILABLE_OCCURRENCE =
+  "The proven occurrence is unavailable or has a different accepted owner. Refresh its source review.";
+const UNRESOLVED_HISTORY =
+  "Unresolved historical bindings require an explicit ownership review before accepting this source occurrence.";
+
+function occurrenceRefusal(
+  owner: typeof sourceOccurrence.$inferSelect | undefined,
+  ref: SourceRef,
+  held: boolean | undefined,
+  exceptTransactionId?: string,
+): string | null {
+  if (
+    !owner ||
+    owner.source !== ref.source ||
+    owner.deletedAt !== null ||
+    owner.reviewState !== "ready" ||
+    owner.currentObservationId === null ||
+    owner.withdrawnAt !== null ||
+    owner.supersededByOccurrenceId !== null ||
+    owner.replacementObservationId !== null ||
+    (owner.acceptedTransactionId !== null &&
+      owner.acceptedTransactionId !== exceptTransactionId)
+  )
+    return UNAVAILABLE_OCCURRENCE;
+  return held ? UNRESOLVED_HISTORY : null;
+}
+
+const occurrenceCodes = (refs: readonly SourceRef[]) =>
+  uniq(
+    refs.flatMap((ref) => {
+      const code = occurrenceCode(ref);
+      return code.success ? [code.data] : [];
+    }),
+  );
 
 /**
  * Presentation of retained references on an already identified transaction. Never resolve acceptance from these rows.
@@ -212,14 +247,7 @@ export async function assertFinancialSourceRefsAvailableFor(
         : []
       ).map(refKey),
     );
-  const codes = uniq(
-    entries.flatMap((entry) =>
-      entry.refs.flatMap((ref) => {
-        const code = occurrenceCode(ref);
-        return code.success ? [code.data] : [];
-      }),
-    ),
-  );
+  const codes = occurrenceCodes(entries.flatMap((entry) => entry.refs));
   const owners = new Map(
     (codes.length
       ? await query
@@ -295,32 +323,19 @@ export async function assertFinancialSourceRefsAvailableFor(
           have.has(refKey(ref))
         )
           continue;
-        if (
-          !owner ||
-          owner.source !== ref.source ||
-          owner.deletedAt !== null ||
-          owner.reviewState !== "ready" ||
-          owner.currentObservationId === null ||
-          owner.withdrawnAt !== null ||
-          owner.supersededByOccurrenceId !== null ||
-          owner.replacementObservationId !== null ||
-          (owner.acceptedTransactionId !== null &&
-            owner.acceptedTransactionId !== exceptTransactionId)
-        ) {
-          return refuse(
-            "The proven occurrence is unavailable or has a different accepted owner. Refresh its source review.",
-          );
-        }
-        if (history.get(owner.id))
-          refuse(
-            "Unresolved historical bindings require an explicit ownership review before accepting this source occurrence.",
-          );
+        const refusal = occurrenceRefusal(
+          owner,
+          ref,
+          owner && history.get(owner.id),
+          exceptTransactionId,
+        );
+        if (refusal) refuseFinancialSource(refusal);
         continue;
       }
       if (have.has(refKey(ref))) continue;
       // Retired and ambiguous bindings block fresh actions too; alias uniqueness never proves ownership.
       if (aliased.has(refKey(ref)) || /^v[123]:/.test(ref.externalId))
-        refuse(
+        refuseFinancialSource(
           "Retained source evidence requires an explicit identity and ownership review before it can authorize a new transaction.",
         );
     }
@@ -366,7 +381,7 @@ export async function replaceFinancialSourceRefsFor(
       .map((row) => [row.id, row]),
   );
   if (ids.some((id) => !transactions.has(id)))
-    return refuse("The accepted transaction is no longer live.");
+    return refuseFinancialSource("The accepted transaction is no longer live.");
   const currentById = await financialSourceRefsFor(tx, ids);
   const codesByEntry = entries.map(
     (entry) =>
@@ -381,7 +396,7 @@ export async function replaceFinancialSourceRefsFor(
   for (const [index, codes] of codesByEntry.entries())
     for (const code of codes) {
       if (ownerOf.has(code))
-        refuse(
+        refuseFinancialSource(
           "The proven occurrence is unavailable or has a different accepted owner. Refresh its source review.",
         );
       ownerOf.set(code, ids[index]!);
@@ -424,7 +439,7 @@ export async function replaceFinancialSourceRefsFor(
       owner.accountId !== transaction.accountId ||
       head.amount !== financialEvidenceAmountMinor(transaction.amount)
     )
-      refuse(
+      refuseFinancialSource(
         "The current source amount or resolved account differs from the accepted transaction. Review the current facts.",
       );
   }
@@ -493,7 +508,7 @@ export async function replaceFinancialSourceRefsFor(
     released.length !== removedOwners.length ||
     admitted.length !== addedOwners.length
   )
-    refuse(
+    refuseFinancialSource(
       "Accepted source ownership changed while applying the review; refresh and retry.",
     );
   const added: { ref: SourceRef; id: (typeof ids)[number] }[] = [];
@@ -571,7 +586,7 @@ async function insertTransactionRefAliases(
       findPgError(error)?.constraint ===
       "FinancialEvidenceAlias_live_manual_reference_key"
     )
-      refuse(
+      refuseFinancialSource(
         "Another transaction accepted this explicit reference while the reviewed write was waiting.",
       );
     throw error;
@@ -585,17 +600,12 @@ type FreshSourceEntry = {
   amount: number;
 };
 
-const UNAVAILABLE_OCCURRENCE =
-  "The proven occurrence is unavailable or has a different accepted owner. Refresh its source review.";
-
 /**
- * Before a fresh create: row-lock every named occurrence and prove, in one
- * statement, what `assertFinancialSourceRefsAvailableFor` and
- * `replaceFinancialSourceRefsFor` prove for a new owner: available, no
- * unresolved history, current head on the transaction's account and amount,
- * and no occurrence named twice. Explicit references keep the alias checks
+ * Before a fresh create: row-lock every named occurrence and prove it is available, has no
+ * unresolved history, and has a current head on the transaction's account and amount.
+ * Each occurrence may be named once. Explicit references keep the alias checks
  * and refuse outright. Each entry gets its first occurrence refusal in
- * today's check order (availability, then repeats, then current facts);
+ * order (availability, then repeats, then current facts);
  * `refusal` names the one a whole-set create reports.
  */
 export async function lockFreshFinancialSources(
@@ -612,38 +622,19 @@ export async function lockFreshFinancialSources(
       "transaction-ref",
       aliasEntries.flatMap(({ refs }) => refs.map(refKey)),
     );
-  const codesOf = (refs: readonly SourceRef[]) =>
-    uniq(
-      refs.flatMap((ref) => {
-        const code = occurrenceCode(ref);
-        return code.success ? [code.data] : [];
-      }),
-    );
-  const codes = uniq(entries.flatMap((entry) => codesOf(entry.refs)));
+  const codes = occurrenceCodes(entries.flatMap((entry) => entry.refs));
   const locked = codes.length
     ? await repositoryQueries(tx)
         .select({
           occurrence: sourceOccurrence,
           held: sql<boolean>`${sourceOccurrenceHasUnresolvedHistory(sql`${sourceOccurrence.id}`, sql`${sourceOccurrence.acceptedTransactionId}`)}`,
-          headAmount: sourceTransactionRecord.amount,
         })
         .from(sourceOccurrence)
-        .leftJoin(
-          sourceTransactionRecord,
-          and(
-            eq(
-              sourceTransactionRecord.id,
-              sourceOccurrence.currentObservationId,
-            ),
-            notDeleted(sourceTransactionRecord),
-          ),
-        )
         .where(inArray(sourceOccurrence.shortcode, codes))
         .orderBy(asc(sourceOccurrence.id))
         .for("update", { of: sourceOccurrence })
     : [];
-  // A head joined before an occurrence-lock wait can be an older READ COMMITTED snapshot.
-  // Removal takes the occurrence first, so re-read and lock the live heads after that wait.
+  // Removal takes the occurrence first. Read and lock live heads in a fresh snapshot after that wait.
   const liveHeads = locked.length
     ? await repositoryQueries(tx)
         .select({
@@ -668,43 +659,21 @@ export async function lockFreshFinancialSources(
         .for("update")
     : [];
   const owners = new Map(
-    locked.map(
-      (row) =>
-        [
-          row.occurrence.shortcode,
-          {
-            ...row,
-            headAmount:
-              liveHeads.find(
-                (head) => head.id === row.occurrence.currentObservationId,
-              )?.amount ?? null,
-          },
-        ] as const,
-    ),
+    locked.map((row) => [row.occurrence.shortcode, row] as const),
   );
+  const headAmounts = new Map(liveHeads.map((row) => [row.id, row.amount]));
   const available = (ref: SourceRef) => {
     const code = occurrenceCode(ref);
     if (!code.success) return null;
-    const owner = owners.get(code.data)?.occurrence;
-    if (
-      !owner ||
-      owner.source !== ref.source ||
-      owner.deletedAt !== null ||
-      owner.reviewState !== "ready" ||
-      owner.currentObservationId === null ||
-      owner.withdrawnAt !== null ||
-      owner.supersededByOccurrenceId !== null ||
-      owner.replacementObservationId !== null ||
-      owner.acceptedTransactionId !== null
-    )
-      return UNAVAILABLE_OCCURRENCE;
-    return owners.get(code.data)!.held
-      ? "Unresolved historical bindings require an explicit ownership review before accepting this source occurrence."
-      : null;
+    const row = owners.get(code.data);
+    return occurrenceRefusal(row?.occurrence, ref, row?.held);
   };
   const current = (entry: FreshSourceEntry) => {
-    for (const code of codesOf(entry.refs)) {
-      const { occurrence, headAmount } = owners.get(code)!;
+    for (const code of occurrenceCodes(entry.refs)) {
+      const { occurrence } = owners.get(code)!;
+      const headAmount = occurrence.currentObservationId
+        ? (headAmounts.get(occurrence.currentObservationId) ?? null)
+        : null;
       if (
         headAmount === null ||
         occurrence.accountId !== entry.accountId ||
@@ -717,7 +686,7 @@ export async function lockFreshFinancialSources(
   const named = new Set<string>();
   const ranked = entries.map((entry) => {
     const availability = entry.refs.map(available).find(Boolean);
-    const codes = codesOf(entry.refs);
+    const codes = occurrenceCodes(entry.refs);
     const repeated = codes.some((code) => named.has(code));
     for (const code of codes) named.add(code);
     if (availability) return { rank: 0, message: availability };
@@ -740,10 +709,6 @@ export async function lockFreshFinancialSources(
     refusal: first?.message ?? null,
   };
 }
-
-/** A refusal `lockFreshFinancialSources` reported, as the source-ref conflict. */
-export const refuseFreshFinancialSource = (message: string): never =>
-  refuse(message);
 
 /**
  * After the fresh insert: accept every locked occurrence for its new owner
@@ -791,7 +756,7 @@ export async function acceptFreshFinancialSources(
         .returning()
     : [];
   if (admitted.length !== accepting.length)
-    refuse(
+    refuseFinancialSource(
       "Accepted source ownership changed while applying the review; refresh and retry.",
     );
   const aliases = created.flatMap(({ transactionId, refs }) =>

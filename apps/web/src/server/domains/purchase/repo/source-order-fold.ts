@@ -9,21 +9,18 @@ import {
 import { sourceOrderMergeReceipt } from "@cubby/schemas/purchase";
 import { tradeSchema } from "@cubby/schemas/task-fields";
 import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { groupBy } from "es-toolkit";
 
 import type { Database } from "~/server/db";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam } from "~/server/db/helpers/query";
 import { recordKey } from "~/server/db/kernel-schema";
-import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
-  auditLog,
-  email,
-  expense,
-  expenseAttribution,
-  ledgerSourceClaim,
-  purchase,
-} from "~/server/db/schema";
+  repositoryQueries,
+  type RepositoryQueryClient,
+} from "~/server/db/repository-access.boundary";
+import { auditLog, email, expense, purchase } from "~/server/db/schema";
 import {
   rejectPurchaseEventWhere,
   updatePurchaseEventWhere,
@@ -47,6 +44,11 @@ import {
   acceptedOrderLinesSql,
 } from "~/server/domains/purchase-import/repo/accepted-order-read";
 import { settleOrderEvidence } from "~/server/domains/purchase-import/repo/settle-order-evidence";
+import {
+  readFoldLineClaims,
+  readFoldLines,
+  readFoldLineShares,
+} from "~/server/domains/purchase/repo/booking-fold-lines";
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
 import {
@@ -64,68 +66,38 @@ async function readLines(
   lock: boolean,
 ): Promise<Line[]> {
   const tx = repositoryQueries(database);
-  const query = tx
-    .select({
-      id: expense.id,
-      shortcode: expense.shortcode,
-      title: expense.name,
-      amountMinor: expense.cost,
-      lineKind: expense.lineKind,
-      productId: expense.productId,
-      projectId: expense.projectId,
-      productQuantity: expense.productQuantity,
-      economicRole: expense.economicRole,
-      bookingTransactionCode: expense.bookingTransactionCode,
-      spendingCategoryId: expense.spendingCategoryId,
-      trade: expense.trade,
-    })
-    .from(expense)
-    .where(and(eq(expense.purchaseId, purchaseId), notDeleted(expense)));
-  const rows = await (lock ? query.for("update") : query);
-  const recorded = rows.length
-    ? await tx
-        .select({
-          expenseId: expenseAttribution.expenseId,
-          role: expenseAttribution.role,
-          ledgerPartyId: expenseAttribution.ledgerPartyId,
-          weight: expenseAttribution.weight,
+  const rows = await readFoldLines(tx, [purchaseId], { lock });
+  const expenseIds = rows.map((row) => row.id);
+  const recorded = groupBy(
+    await readFoldLineShares(tx, expenseIds),
+    (row) => row.expenseId,
+  );
+  const attributions = groupBy(
+    expenseIds.length
+      ? await loadExpenseAllocations(database, {
+          expenseIds,
+          includeFuture: true,
         })
-        .from(expenseAttribution)
-        .where(
-          and(
-            inArray(
-              expenseAttribution.expenseId,
-              rows.map((row) => row.id),
-            ),
-            notDeleted(expenseAttribution),
-          ),
-        )
-    : [];
-  const attributions = rows.length
-    ? await loadExpenseAllocations(database, {
-        expenseIds: rows.map((row) => row.id),
-        includeFuture: true,
-      })
-    : [];
+      : [],
+    (row) => row.expenseId,
+  );
   return rows.map((row) => ({
     id: row.id,
     shortcode: row.shortcode,
-    title: row.title,
-    amountMinor: row.amountMinor,
+    title: row.name,
+    amountMinor: row.cost,
     economicRole: row.economicRole,
     lineKind: row.lineKind,
     productId: row.productId,
     projectId: row.projectId,
     productQuantity: row.productQuantity,
     effectiveAttribution: JSON.stringify(
-      attributions
-        .filter((item) => item.expenseId === row.id)
+      (attributions[row.id] ?? [])
         .map((item) => [item.role, item.ledgerPartyId, item.cents.toString()])
         .sort(),
     ),
     attribution: JSON.stringify(
-      recorded
-        .filter((item) => item.expenseId === row.id)
+      (recorded[row.id] ?? [])
         .map((item) => [item.role, item.ledgerPartyId, item.weight])
         .sort(),
     ),
@@ -135,6 +107,21 @@ async function readLines(
       trade: row.trade,
     },
   }));
+}
+
+function readOrderLineOwners(
+  q: RepositoryQueryClient,
+  sourceOrderIds: string[],
+  purchaseId?: PurchaseId,
+) {
+  return q.execute<{
+    sourceOrderId: string;
+    lineIndex: number;
+    expenseId: string | null;
+  }>(sql`
+    SELECT "sourceOrderId", "lineIndex", "expenseId" FROM ${acceptedOrderLinesSql} lines
+    WHERE lines."sourceOrderId"=ANY(${textArrayParam(sourceOrderIds)}::uuid[])
+    ${purchaseId === undefined ? sql`` : sql`AND lines."purchaseId"=${purchaseId}::uuid`}`);
 }
 
 /** Converge proven duplicate line sets without rewriting their source captures. */
@@ -319,18 +306,10 @@ export async function planDuplicateSourceOrder(
   const duplicateLines = await readLines(database, duplicateId, lock),
     survivorLines = await readLines(database, survivorId, lock);
   const claimed = duplicateLines.length
-    ? await q
-        .select({ id: ledgerSourceClaim.id })
-        .from(ledgerSourceClaim)
-        .where(
-          and(
-            inArray(
-              ledgerSourceClaim.expenseId,
-              duplicateLines.map((row) => row.id),
-            ),
-            notDeleted(ledgerSourceClaim),
-          ),
-        )
+    ? await readFoldLineClaims(
+        q,
+        duplicateLines.map((row) => row.id),
+      )
     : [];
   const refusal = duplicateSourceOrderRefusal({
     survivor,
@@ -380,13 +359,10 @@ export async function planDuplicateSourceOrder(
       scopes,
     },
   ];
-  const lineOwners = await q.execute<{
-    sourceOrderId: string;
-    lineIndex: number;
-    expenseId: string | null;
-  }>(sql`
-    SELECT "sourceOrderId", "lineIndex", "expenseId" FROM ${acceptedOrderLinesSql} lines
-    WHERE lines."sourceOrderId"=ANY(${textArrayParam(sources.map((row) => row.id))}::uuid[])`);
+  const lineOwners = await readOrderLineOwners(
+    q,
+    sources.map((row) => row.id),
+  );
   const movedBindings: {
     sourceOrderId: string;
     lineIndex: number;
@@ -555,14 +531,11 @@ export async function verifyDuplicateSourceOrder(
     },
   ]);
   if (verifyBindings) {
-    const after = await q.execute<{
-      sourceOrderId: string;
-      lineIndex: number;
-      expenseId: string | null;
-    }>(sql`
-      SELECT "sourceOrderId", "lineIndex", "expenseId" FROM ${acceptedOrderLinesSql} lines
-      WHERE lines."sourceOrderId"=ANY(${textArrayParam(sources.map((row) => row.id))}::uuid[])
-        AND lines."purchaseId"=${survivorId}::uuid`);
+    const after = await readOrderLineOwners(
+      q,
+      sources.map((row) => row.id),
+      survivorId,
+    );
     for (const before of plan.lineOwners) {
       const moved = plan.movedBindings.find(
         (row) =>

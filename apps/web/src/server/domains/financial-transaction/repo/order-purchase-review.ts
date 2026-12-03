@@ -30,7 +30,7 @@ import {
   or,
   sql,
 } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
+import { alias, type SelectedFields } from "drizzle-orm/pg-core";
 import type { z } from "zod";
 
 import {
@@ -157,6 +157,26 @@ export async function readOrderReviewCandidates(
 ): Promise<OrderReviewCandidate[]> {
   const limit = options.limit ?? Number.MAX_SAFE_INTEGER;
   const database = getDb(db);
+  const fields = {
+    shortcode: purchase.shortcode,
+    orderId: purchase.orderId,
+    date: purchase.date,
+  };
+  const candidates = <T extends SelectedFields>(selection: T) =>
+    database
+      .select(selection)
+      .from(purchase)
+      .leftJoin(
+        vendorAccount,
+        and(
+          eq(vendorAccount.id, purchase.vendorAccountId),
+          notDeleted(vendorAccount),
+        ),
+      );
+  const liveVendorPurchase = and(
+    eq(purchase.vendorId, input.vendorId),
+    notDeleted(purchase),
+  );
   const ownAccount = or(
     isNull(vendorAccount.id),
     eq(vendorAccount.ledgerPartyId, input.ledgerPartyId),
@@ -177,25 +197,10 @@ export async function readOrderReviewCandidates(
         )
     : [];
   const thread = siblings.length
-    ? await database
-        .select({
-          shortcode: purchase.shortcode,
-          orderId: purchase.orderId,
-          date: purchase.date,
-          statedTotal: purchase.statedTotal,
-        })
-        .from(purchase)
-        .leftJoin(
-          vendorAccount,
-          and(
-            eq(vendorAccount.id, purchase.vendorAccountId),
-            notDeleted(vendorAccount),
-          ),
-        )
+    ? await candidates({ ...fields, statedTotal: purchase.statedTotal })
         .where(
           and(
-            eq(purchase.vendorId, input.vendorId),
-            notDeleted(purchase),
+            liveVendorPurchase,
             ownAccount,
             sql`${purchase.id} IN (
               SELECT association."purchaseId" FROM "Email"
@@ -216,29 +221,17 @@ export async function readOrderReviewCandidates(
         : Math.round(options.lumpAmount * 100) / 100;
   const lumps =
     input.receivedAt && lumpAmount !== null
-      ? await database
-          .select({
-            shortcode: purchase.shortcode,
-            orderId: purchase.orderId,
-            date: purchase.date,
-            amount: sql<number | null>`(${database
-              .select({ cost: minorToDollarsSql(line.cost, "float8") })
-              .from(line)
-              .where(liveLines)
-              .limit(1)})`,
-          })
-          .from(purchase)
-          .leftJoin(
-            vendorAccount,
-            and(
-              eq(vendorAccount.id, purchase.vendorAccountId),
-              notDeleted(vendorAccount),
-            ),
-          )
+      ? await candidates({
+          ...fields,
+          amount: sql<number | null>`(${database
+            .select({ cost: minorToDollarsSql(line.cost, "float8") })
+            .from(line)
+            .where(liveLines)
+            .limit(1)})`,
+        })
           .where(
             and(
-              eq(purchase.vendorId, input.vendorId),
-              notDeleted(purchase),
+              liveVendorPurchase,
               ownAccount,
               between(
                 purchase.date,
@@ -310,31 +303,19 @@ export async function readOrderReviewCandidates(
     .from(line)
     .where(liveLines)})`;
   const receipts = receipt
-    ? await database
-        .select({
-          shortcode: purchase.shortcode,
-          orderId: purchase.orderId,
-          date: purchase.date,
-          statedTotal: purchase.statedTotal,
-          spent,
-          lines: sql<string[] | null>`(${database
-            .select({ costs: sql`array_agg(${line.cost}::text)` })
-            .from(line)
-            .where(liveLines)})`,
-          accountPartyId: vendorAccount.ledgerPartyId,
-        })
-        .from(purchase)
-        .leftJoin(
-          vendorAccount,
-          and(
-            eq(vendorAccount.id, purchase.vendorAccountId),
-            notDeleted(vendorAccount),
-          ),
-        )
+    ? await candidates({
+        ...fields,
+        statedTotal: purchase.statedTotal,
+        spent,
+        lines: sql<string[] | null>`(${database
+          .select({ costs: sql`array_agg(${line.cost}::text)` })
+          .from(line)
+          .where(liveLines)})`,
+        accountPartyId: vendorAccount.ledgerPartyId,
+      })
         .where(
           and(
-            eq(purchase.vendorId, input.vendorId),
-            notDeleted(purchase),
+            liveVendorPurchase,
             between(
               purchase.date,
               shiftPlainDate(receipt.date, -RECEIPT_DAYS),

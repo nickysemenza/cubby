@@ -51,6 +51,7 @@ export const repositoryOwners = [
   "src/server/domains/purchase-import/policy/combined-charge.ts",
 
   "src/server/domains/financial-transaction/policy/booking-rows.ts",
+  "src/server/domains/financial-transaction/repo/event-assignments.ts",
   "src/server/domains/financial-account/policy/purchaser.ts",
   "src/server/domains/financial-transaction/policy/booking-action.ts",
   "src/server/domains/financial-transaction/policy/booking-fingerprint.ts",

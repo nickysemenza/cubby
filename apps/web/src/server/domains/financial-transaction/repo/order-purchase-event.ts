@@ -14,6 +14,7 @@ import {
   bookingVendors,
 } from "~/server/domains/financial-transaction/repo/purchase-event-records";
 import {
+  purchaseEventTargets,
   recordPurchaseValue,
   retainPurchaseValue,
 } from "~/server/domains/financial-transaction/repo/purchase-record";
@@ -46,15 +47,8 @@ import type { ColumnRef, Pure } from "~/server/kernel/api";
 import { recordSubject, effectiveBindings } from "~/server/kernel/api";
 import { canonicalJson } from "~/server/kernel/keys";
 
-const targets = [
-  purchaseRecords,
-  expenseRecords,
-  allocationRecords,
-  attributionRecords,
-  bookingVendors,
-];
 const keep = (c: Pure) => {
-  for (const target of targets)
+  for (const target of purchaseEventTargets)
     for (const key of c.existing(target)) retainPurchaseValue(c, target, key);
   return c.done();
 };
@@ -334,7 +328,7 @@ function retractionHold(
     belongs: Belongs;
   },
 ): { kind: "decision" | "unsupported"; question: string } | null {
-  const own = targets.flatMap((target) =>
+  const own = purchaseEventTargets.flatMap((target) =>
     c
       .existing(target)
       .map((key) => ({ target, key, id: c.recordId(target, key) })),
@@ -422,7 +416,7 @@ function retractionHold(
  * stays.
  */
 function retractCancelledOrder(c: Pure) {
-  for (const target of targets)
+  for (const target of purchaseEventTargets)
     for (const key of c.existing(target))
       c.retire(target, key, target === bookingVendors ? "keep" : "remove");
   return c.done();
@@ -669,7 +663,7 @@ export function reconcileOrderPurchase(
             )
           : {}),
       },
-      !!seed && !seed.baseline,
+      { authored: !!seed && !seed.baseline, clearUnlinkedQuantity: true },
     );
   };
   const manualAllocations = seeds.filter(
@@ -815,7 +809,7 @@ export function reconcileOrderPurchase(
   if (cancellations.length) {
     if (!ownOrders.some((row) => !row.refund)) {
       // A cancellation alone books nothing and retracts no recorded spending.
-      if (targets.some((target) => c.existing(target).length))
+      if (purchaseEventTargets.some((target) => c.existing(target).length))
         c.gap.agent(
           "whether the merchant's cancellation retracts the recorded spending",
         );
@@ -1875,6 +1869,36 @@ export function reconcileOrderPurchase(
   const payments = input.payments.filter((row) =>
     ownOrders.some((order) => paymentBelongsToOrder(row, order.observation)),
   );
+  const claimsByBankEvent = new Map<
+    string,
+    { count: number; orders: Map<string, OrderHead> }
+  >();
+  const paymentClaims = (eventKey: string) => {
+    const known = claimsByBankEvent.get(eventKey);
+    if (known) return known;
+    const orders = new Map<string, OrderHead>();
+    let count = 0;
+    for (const order of sourceHeads) {
+      if (
+        input.payments.some(
+          (row) =>
+            paymentBelongsToOrder(row, order.observation) &&
+            bindings.some(
+              (link) =>
+                link.fact.kind === "retainedPayment" &&
+                link.fact.id === row.id &&
+                link.eventKey === eventKey,
+            ),
+        )
+      ) {
+        count++;
+        orders.set(orderEventKey(order.observation), order);
+      }
+    }
+    const claims = { count, orders };
+    claimsByBankEvent.set(eventKey, claims);
+    return claims;
+  };
   const matched = new Map<string, bigint>();
   for (const payment of payments) {
     const binding =
@@ -1894,22 +1918,8 @@ export function reconcileOrderPurchase(
       (row) => row.id === transactionId && !row.deletedAt,
     );
     if (!transaction) continue;
-    const claims = sourceHeads.filter((other) =>
-      input.payments.some(
-        (row) =>
-          paymentBelongsToOrder(row, other.observation) &&
-          bindings.some(
-            (link) =>
-              link.fact.kind === "retainedPayment" &&
-              link.fact.id === row.id &&
-              link.eventKey === binding.eventKey,
-          ),
-      ),
-    );
-    const unique = new Map(
-      claims.map((row) => [orderEventKey(row.observation), row]),
-    );
-    const combined = unique.size > 1;
+    const { orders } = paymentClaims(binding.eventKey);
+    const combined = orders.size > 1;
     const amount = combined
       ? (ownOrders.find((row) =>
           paymentBelongsToOrder(payment, row.observation),
@@ -1917,7 +1927,7 @@ export function reconcileOrderPurchase(
       : payment.amountMinor;
     if (
       combined &&
-      [...unique.values()].reduce(
+      [...orders.values()].reduce(
         (sum, row) => sum + (row.totalMinor ?? 0n),
         0n,
       ) !== transaction.amount
@@ -2008,26 +2018,10 @@ export function reconcileOrderPurchase(
     const transaction = input.transactions.find(
       (row) => row.id === transactionId,
     )!;
-    const claims = sourceHeads.filter((other) =>
-      input.payments.some(
-        (row) =>
-          paymentBelongsToOrder(row, other.observation) &&
-          bindings.some(
-            (link) =>
-              link.fact.kind === "retainedPayment" &&
-              link.fact.id === row.id &&
-              link.eventKey === paymentBankEventKey(transactionId),
-          ),
-      ),
-    );
-    const slices = [
-      ...new Map(
-        claims.map((row) => [orderEventKey(row.observation), row]),
-      ).values(),
-    ].map((row) => ({
-      purchaseId: orderEventKey(row.observation),
-      amountMinor:
-        claims.length > 1 ? (row.totalMinor ?? 0n) : transaction.amount,
+    const { orders, count } = paymentClaims(paymentBankEventKey(transactionId));
+    const slices = [...orders].map(([orderKey, row]) => ({
+      purchaseId: orderKey,
+      amountMinor: count > 1 ? (row.totalMinor ?? 0n) : transaction.amount,
     }));
     const violation = allocationSetViolation({
       transactionAmountMinor: transaction.amount,

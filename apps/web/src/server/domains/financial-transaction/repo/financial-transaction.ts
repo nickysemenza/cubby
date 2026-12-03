@@ -68,7 +68,7 @@ import {
   financialSourceRefsFor,
   financialSourceReferenceRows,
   lockFreshFinancialSources,
-  refuseFreshFinancialSource,
+  refuseFinancialSource,
   replaceFinancialSourceRefsFor,
   lockFinancialSourceOccurrences,
 } from "~/server/domains/financial-transaction/repo/financial-source-evidence";
@@ -491,7 +491,7 @@ export async function createFinancialTransactionRows(
       amount: data.amount,
     })),
   );
-  if (proof.refusal) return refuseFreshFinancialSource(proof.refusal);
+  if (proof.refusal) return refuseFinancialSource(proof.refusal);
   const layer = new WriteLayer(tx);
   const created = await insertFreshFinancialTransactions(
     layer,

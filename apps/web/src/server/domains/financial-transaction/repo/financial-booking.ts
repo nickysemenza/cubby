@@ -54,6 +54,7 @@ import { loadAccountPurchaserProofs } from "~/server/domains/financial-account/r
 import { bookingAction as decideBookingAction } from "~/server/domains/financial-transaction/policy/booking-action";
 import { digestValue } from "~/server/domains/financial-transaction/policy/booking-fingerprint";
 import { allocationDollars } from "~/server/domains/financial-transaction/repo/allocation-money";
+import { readSettlementBooking } from "~/server/domains/financial-transaction/repo/financial-transaction-allocations";
 import type { FinancialTransactionDollars } from "~/server/domains/financial-transaction/repo/transaction-money";
 import { transactionDollars } from "~/server/domains/financial-transaction/repo/transaction-money";
 import { unpricedForeignExpenseSql } from "~/server/domains/purchase-import/repo/writer-policy";
@@ -1114,43 +1115,40 @@ export async function commitFinancialBooking(
       )
       .orderBy(sql`${decision.at} DESC`)
       .limit(1);
-    const replayed = isEqual(held?.value, review);
-    if (replayed) {
+    if (isEqual(held?.value, review)) {
       const [row] = await transactionsForBooking(database, [review]);
       const result = await replayBooking(database, review, row!);
       if (!result)
         return constraintViolation("The approved booking receipt is missing.");
       return result;
     }
-    if (!replayed) {
-      const fresh = await previewFinancialBooking(database, {
+    const fresh = await previewFinancialBooking(database, {
+      ...review,
+      spendingCategoryId: review.categoryOverride,
+    });
+    if (fresh.snapshot !== review.snapshot)
+      return constraintViolation(
+        "Booking changed after review; preview it again",
+      );
+    const { jsonSnapshot } = await import("~/server/lib/canonical-json");
+    const choices = Object.entries({
+      ...financialBookingInput.parse({
         ...review,
         spendingCategoryId: review.categoryOverride,
-      });
-      if (fresh.snapshot !== review.snapshot)
-        return constraintViolation(
-          "Booking changed after review; preview it again",
-        );
-      const { jsonSnapshot } = await import("~/server/lib/canonical-json");
-      const choices = Object.entries({
-        ...financialBookingInput.parse({
-          ...review,
-          spendingCategoryId: review.categoryOverride,
-        }),
-        book: true,
-        bookingReview: review,
-      })
-        .filter(([field]) => field !== "transactionId")
-        .map(([field, value]) => ({
-          channel: "assignment" as const,
-          kind: value === null ? ("none" as const) : ("set" as const),
-          subject: `purchaseEvent:${id}`,
-          field,
-          value: jsonSnapshot.parse(value),
-          scopes: [scope],
-        }));
-      await decide(database, actor, choices);
-    }
+      }),
+      book: true,
+      bookingReview: review,
+    })
+      .filter(([field]) => field !== "transactionId")
+      .map(([field, value]) => ({
+        channel: "assignment" as const,
+        kind: value === null ? ("none" as const) : ("set" as const),
+        subject: `purchaseEvent:${id}`,
+        field,
+        value: jsonSnapshot.parse(value),
+        scopes: [scope],
+      }));
+    await decide(database, actor, choices);
     const { acceptedOrdersBoundTo } =
       await import("~/server/domains/purchase-import/repo/accepted-order-read");
     const targetId = review.purchaseId
@@ -1166,29 +1164,12 @@ export async function commitFinancialBooking(
         await import("~/server/domains/purchase-import/repo/settle-order-evidence")
       ).settleOrderEvidence(database, orders);
     const outcomes = await reconcileNow(database, [scope], { revive: actor });
-    const slices = await getDb(database)
-      .select({ purchaseId: purchase.shortcode, expenseId: expense.shortcode })
-      .from(financialTransactionAllocation)
-      .innerJoin(
-        purchase,
-        eq(purchase.id, financialTransactionAllocation.purchaseId),
-      )
-      .leftJoin(
-        expense,
-        and(
-          eq(expense.purchaseId, purchase.id),
-          eq(expense.bookingTransactionCode, review.transactionId),
-          notDeleted(expense),
-        ),
-      )
-      .where(
-        and(
-          eq(financialTransactionAllocation.transactionId, id),
-          notDeleted(financialTransactionAllocation),
-          notDeleted(purchase),
-        ),
-      );
-    if (!slices[0])
+    const saved = await readSettlementBooking(
+      database,
+      id,
+      review.transactionId,
+    );
+    if (!saved)
       return constraintViolation(
         outcomes
           .flatMap((row) => row.error ?? row.gaps.map((gap) => gap.input))
@@ -1206,11 +1187,11 @@ export async function commitFinancialBooking(
       })
       .where(eq(financialTransaction.id, id));
     return {
-      purchaseId: parseShortcodeFor("purchase", slices[0].purchaseId),
-      expenseId: slices[0].expenseId
-        ? parseShortcodeFor("expense", slices[0].expenseId)
+      purchaseId: parseShortcodeFor("purchase", saved.purchaseId),
+      expenseId: saved.expenseId
+        ? parseShortcodeFor("expense", saved.expenseId)
         : null,
-      replayed,
+      replayed: false,
     };
   });
 }

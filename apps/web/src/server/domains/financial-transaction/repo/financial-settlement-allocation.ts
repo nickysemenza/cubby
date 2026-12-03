@@ -2,17 +2,12 @@ import type { ActorContext } from "@cubby/schemas/context";
 import type { FinancialSettlementAllocationInput } from "@cubby/schemas/financial-booking";
 import type { FinancialTransactionId } from "@cubby/schemas/identifiers";
 import { cents } from "@cubby/shared";
-import { and, eq, inArray } from "drizzle-orm";
+import { inArray } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { minorToDollarsSql } from "~/server/db/computed/money";
 import { withTransaction } from "~/server/db/helpers/core";
-import { notDeleted } from "~/server/db/helpers/predicates";
-import {
-  financialTransaction,
-  financialTransactionAllocation,
-  purchase,
-} from "~/server/db/schema";
+import { purchase } from "~/server/db/schema";
+import { readAllocations } from "~/server/domains/financial-transaction/repo/financial-transaction-allocations";
 import { transactionSettlementConflicts } from "~/server/domains/financial-transaction/repo/settlement-conflicts";
 import { createAppError } from "~/server/errors/app-error";
 import { setDataException } from "~/server/generic/data-quality/repo/exceptions";
@@ -81,37 +76,15 @@ export async function applyFinancialSettlementAllocation(
         input.transactionId,
       );
 
-      await tx
-        .select({ id: financialTransaction.id })
-        .from(financialTransaction)
-        .where(
-          and(
-            eq(financialTransaction.id, id),
-            notDeleted(financialTransaction),
-          ),
+      const readCurrent = async () =>
+        ((await readAllocations(tx, [id])).get(id) ?? []).map(
+          ({ purchaseShortcode, amount, confirmsMerchant }) => ({
+            purchaseId: purchaseShortcode,
+            amount,
+            confirmsMerchant,
+          }),
         );
-      const readAllocations = () =>
-        tx
-          .select({
-            purchaseId: purchase.shortcode,
-            amount: minorToDollarsSql(
-              financialTransactionAllocation.amountMinor,
-              "numeric",
-            ).mapWith(Number),
-            confirmsMerchant: financialTransactionAllocation.confirmsMerchant,
-          })
-          .from(financialTransactionAllocation)
-          .innerJoin(
-            purchase,
-            eq(purchase.id, financialTransactionAllocation.purchaseId),
-          )
-          .where(
-            and(
-              eq(financialTransactionAllocation.transactionId, id),
-              notDeleted(financialTransactionAllocation),
-            ),
-          );
-      const current = await readAllocations();
+      const current = await readCurrent();
       if (
         canonicalAllocations(current) !==
         canonicalAllocations(input.priorAllocations)
@@ -128,7 +101,7 @@ export async function applyFinancialSettlementAllocation(
           { transactionId: input.transactionId },
           actor,
         );
-        const allocations = await readAllocations();
+        const allocations = await readCurrent();
         if (
           result.status === "review_required" ||
           allocations.length !== 1 ||

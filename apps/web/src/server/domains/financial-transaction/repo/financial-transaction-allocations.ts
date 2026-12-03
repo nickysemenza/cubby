@@ -14,10 +14,15 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import { minorToDollarsSql } from "~/server/db/computed/money";
 import { touchUpdatedAt } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { financialTransactionAllocation, purchase } from "~/server/db/schema";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import {
+  expense,
+  financialTransactionAllocation,
+  purchase,
+} from "~/server/db/schema";
 import { allocationSetViolation } from "~/server/domains/financial-transaction/policy/allocation-set";
 import { rejectPurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
-import { insertPurchaseEventRows } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
+import { createPurchaseEventRecords } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { createAppError } from "~/server/errors/app-error";
 import {
@@ -98,6 +103,39 @@ export async function readAllocations(
     snapshot.set(row.transactionId, list);
   }
   return snapshot;
+}
+
+/** Read the Purchase and Expense published by a settlement reconciliation. */
+export async function readSettlementBooking(
+  db: Database,
+  transactionId: FinancialTransactionId,
+  bookingCode?: (typeof expense.$inferSelect)["bookingTransactionCode"],
+) {
+  const [row] = await repositoryQueries(db)
+    .select({ purchaseId: purchase.shortcode, expenseId: expense.shortcode })
+    .from(financialTransactionAllocation)
+    .innerJoin(
+      purchase,
+      eq(purchase.id, financialTransactionAllocation.purchaseId),
+    )
+    .leftJoin(
+      expense,
+      and(
+        eq(expense.purchaseId, purchase.id),
+        bookingCode
+          ? eq(expense.bookingTransactionCode, bookingCode)
+          : undefined,
+        notDeleted(expense),
+      ),
+    )
+    .where(
+      and(
+        eq(financialTransactionAllocation.transactionId, transactionId),
+        notDeleted(financialTransactionAllocation),
+        notDeleted(purchase),
+      ),
+    );
+  return row;
 }
 
 /**
@@ -256,7 +294,7 @@ export async function writeAllocationSets(
       )),
     );
   if (inserts.length)
-    await insertPurchaseEventRows(
+    await createPurchaseEventRecords(
       tx,
       "FinancialTransactionAllocation",
       inserts,
