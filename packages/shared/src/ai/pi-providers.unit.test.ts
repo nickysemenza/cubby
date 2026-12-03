@@ -196,7 +196,7 @@ describe("a ladder that keeps the requested tier on every source", () => {
   it.each([
     [
       "gpt-6-luna",
-      { paid: false, pinned: true },
+      { paid: () => false, pinned: true },
       ["openai:openai_credit:gpt-6-luna"],
     ],
     [

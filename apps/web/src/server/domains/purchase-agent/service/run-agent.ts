@@ -396,6 +396,7 @@ export class PurchaseImportRunAgent
           ? COHORT_LIFETIME_MS + 15 * 60_000
           : undefined,
       fundingFallback: true,
+      allowPaidFallback: () => this.identity()?.purpose !== "agent_work",
       fixedModel: this.agentEnv.fixedModel,
       // A harness override measures its named models, never tier substitutes.
       pinnedModel: this.agentEnv.coordinatorModels !== undefined,
@@ -1013,13 +1014,22 @@ export class PurchaseImportRunAgent
     // Durable and bound to one submission, unlike the usage row below, which may
     // not be written: a later attempt must not inherit this turn's funding stop.
     const errorText = message.errorMessage ?? "";
-    // A credit refusal that survives the funding ladder is terminal: park the
-    // Run for funding instead of failing it and releasing its Emails. An
-    // Anthropic turn's Claude credit refusal is a different rung.
+    // A funding refusal that survives the allowed ladder parks the Run.
+    const includedOnly = this.identity()?.purpose === "agent_work";
+    const includedRefused =
+      includedOnly &&
+      classifyFundingRefusal({
+        text: errorText,
+        funding:
+          message.provider === "anthropic"
+            ? "subscriber_credit"
+            : "subscription",
+      }) !== null;
     this.writeState(
       STATE_KEYS.fundingUnavailable,
       message.stopReason === "error" &&
-        (paidFundingRefusal(errorText) !== null ||
+        (includedRefused ||
+          paidFundingRefusal(errorText) !== null ||
           (message.provider !== "anthropic" &&
             classifyFundingRefusal({
               text: errorText,

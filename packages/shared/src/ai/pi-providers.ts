@@ -390,7 +390,7 @@ export function fundedCubbyPiProviders(
     attempt: RefusedAttempt,
   ) => Promise<void>,
   policy: {
-    paid: boolean;
+    paid: boolean | (() => boolean);
     pinned?: boolean;
     planAndPaidOnly?: boolean;
     funding?: InferenceFunding;
@@ -412,10 +412,10 @@ export function fundedCubbyPiProviders(
         const tier = chatTierOf(requested);
         if (!tier && !policy.pinned)
           throw new Error(`${requested} names no chat tier`);
+        const paid =
+          typeof policy.paid === "function" ? policy.paid() : policy.paid;
         const attempts = fundedChatAttempts(
-          tier && !policy.pinned
-            ? { tier, paid: policy.paid }
-            : { model: requested, paid: policy.paid },
+          tier && !policy.pinned ? { tier, paid } : { model: requested, paid },
         ).filter(
           ({ funding }) =>
             (!policy.funding || policy.funding === funding) &&
