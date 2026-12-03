@@ -562,6 +562,8 @@ export interface Pure {
   ): void;
   /** Whether the accepted evidence changed, or null before the first reconciliation. */
   readonly evidenceChanged: boolean | null;
+  /** This visit can reuse retained Answers but cannot request new ones. */
+  readonly storedAnswersOnly: boolean;
   /** Evidence bindings this scope already owns. */
   existingBindings(): readonly Binding[];
   bind(fact: FactRef, eventKey: string, basis?: "proven" | "decision"): void;

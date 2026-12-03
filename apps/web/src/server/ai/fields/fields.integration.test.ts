@@ -161,6 +161,46 @@ describe("fields scope", () => {
         .where(eq(project.id, id))
     )[0]!;
 
+  it("settles a stored-answer refresh when field candidates are incomplete", async () => {
+    const record = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic unresolved tool",
+    });
+    const scope = { kind: FIELDS_SCOPE, key: `product:${record.id}` };
+    const fields = fieldsReconciler();
+    const reconciler = {
+      ...fields,
+      async load(reads: Reads, keys: readonly string[]) {
+        const inputs = await fields.load(reads, keys);
+        for (const input of inputs.values())
+          input.preparations = new Map([
+            [
+              "brandId",
+              { questions: [], queryEmbeddings: [], incomplete: true },
+            ],
+          ]);
+        return inputs;
+      },
+    };
+    const { registry } = createKernel([
+      defineModule({ ...fieldsKernelModule, reconcilers: [reconciler] }),
+      embeddingKernelModule,
+    ]);
+    const read = (storedAnswersOnly: ReadonlySet<string>) =>
+      computeBatch(repositoryQueries(ctx.db), registry, reconciler, [scope], {
+        db: ctx.db,
+        locked: false,
+        hideBaseline: false,
+        visit: { followups: new Set(), storedAnswersOnly },
+      });
+    expect((await read(new Set()))[0]?.error).toMatchObject({
+      message: "The field's semantic search candidates are not ready",
+    });
+    expect((await read(new Set([scope.key])))[0]).toMatchObject({
+      error: null,
+      missing: [],
+    });
+  });
+
   it("keeps a conflicting automatic brand visible and publishes unrelated fields", async () => {
     const brand = await insertFieldsFixture(ctx.db, "vendor", {
       name: "Synthetic collision brand",

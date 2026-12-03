@@ -780,10 +780,13 @@ function fieldDependenciesReady(
     );
     if (vector.status !== "answered") ready = false;
   }
-  if (ready && preparation?.incomplete && options.request)
-    throw new WorkPausedError(
-      "The field's semantic search candidates are not ready",
-    );
+  if (ready && preparation?.incomplete) {
+    if (c.storedAnswersOnly) return false;
+    if (options.request)
+      throw new WorkPausedError(
+        "The field's semantic search candidates are not ready",
+      );
+  }
   return ready;
 }
 

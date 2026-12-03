@@ -1335,6 +1335,7 @@ function createPure(
       });
     },
     evidenceChanged: state.evidenceChanged,
+    storedAnswersOnly: state.storedAnswersOnly,
     existingBindings() {
       if (!writesBindings)
         throw new KernelContractError(
