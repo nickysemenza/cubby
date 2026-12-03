@@ -573,7 +573,6 @@ function ExpenseAnalyzeOneDimension({
             </AnalyzeLedgerValue>
           ),
           footer: () => formatMetric(tail.current[accessor], accessor),
-          enableCellSelection: false,
         }),
       );
     const compareColumn = (
@@ -626,7 +625,6 @@ function ExpenseAnalyzeOneDimension({
               metric,
               projection,
             ),
-          enableCellSelection: false,
         },
       );
     const labelColumn = helper.accessor("label", {
@@ -643,7 +641,6 @@ function ExpenseAnalyzeOneDimension({
         </RecordBucketLabel>
       ),
       footer: () => tailLabel(data),
-      enableCellSelection: false,
     });
     return createCubbyColumnCollection<ExpenseAnalyzeTableRow>((add) => {
       add(labelColumn);
@@ -674,7 +671,6 @@ function ExpenseAnalyzeOneDimension({
     getRowId: (row) => row.id,
     state: { sorting },
     onSortingChange: setSorting,
-    enableCellSelection: false,
   });
 
   return (

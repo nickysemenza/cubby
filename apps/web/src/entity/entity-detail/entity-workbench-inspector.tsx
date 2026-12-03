@@ -15,7 +15,6 @@ import {
   type DetailEntity,
 } from "~/entity/model/detail-contracts";
 import { setInspectedRecord } from "~/entity/preview/inspected-record";
-import { CellSelectionContext } from "~/ui/data-table/cell-selection-context";
 import { QuerySection } from "~/ui/feedback/query-section";
 
 import { EntityPreviewContent } from "../components/entity-preview-content";
@@ -56,22 +55,20 @@ export function EntityWorkbenchInspector({
 }: EntityWorkbenchInspectorProps) {
   useEffect(() => setInspectedRecord(entity, id), [entity, id]);
   return (
-    <CellSelectionContext value={false}>
-      <QuerySection
-        title="record inspector"
-        resetKey={`${entity}:${id}`}
-        fallback={<output>Loading record…</output>}
-      >
-        <EntityWorkbenchInspectorContent
-          key={`${entity}:${id}`}
-          entity={entity}
-          id={id}
-          onClose={onClose}
-          overviewSupplement={overviewSupplement}
-          seedName={seedName}
-        />
-      </QuerySection>
-    </CellSelectionContext>
+    <QuerySection
+      title="record inspector"
+      resetKey={`${entity}:${id}`}
+      fallback={<output>Loading record…</output>}
+    >
+      <EntityWorkbenchInspectorContent
+        key={`${entity}:${id}`}
+        entity={entity}
+        id={id}
+        onClose={onClose}
+        overviewSupplement={overviewSupplement}
+        seedName={seedName}
+      />
+    </QuerySection>
   );
 }
 

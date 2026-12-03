@@ -271,7 +271,6 @@ export function RunTargetsTable({ rows }: { rows: readonly RunTarget[] }) {
         withoutImages="Run targets retain their record links; evidence appears in the inspector."
         currentRowId={open?.id}
         onRowClick={(row) => setOpenId(row.id)}
-        disableMobileDetailsHref
         inspector={{
           content: open ? (
             <TargetEvidence target={open} onClose={close} />

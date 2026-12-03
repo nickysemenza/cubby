@@ -1,18 +1,8 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import {
-  act,
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-} from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
 
-import {
-  CELL_EDIT_EVENT,
-  CellSelectionContext,
-} from "../../ui/data-table/cell-selection-context";
 import { EditableCell, EditableDateRangeCell } from "./editable-cell";
 
 describe("EditableCell component", () => {
@@ -539,77 +529,7 @@ describe("overlay behavior", () => {
   });
 });
 
-describe("EditableCell type-to-edit seeding", () => {
-  function openWithEvent(trigger: HTMLElement, seedText?: string) {
-    act(() => {
-      trigger.dispatchEvent(
-        new CustomEvent(CELL_EDIT_EVENT, {
-          detail: seedText === undefined ? {} : { seedText },
-        }),
-      );
-    });
-  }
-
-  it("seeds the text editor with the typed character, replacing the current value", async () => {
-    render(
-      <CellSelectionContext.Provider value={true}>
-        <EditableCell
-          value="hello"
-          onSave={vi.fn()}
-          config={{ type: "text" }}
-          renderValue={(v) => <span>{v}</span>}
-        />
-      </CellSelectionContext.Provider>,
-    );
-
-    openWithEvent(screen.getByRole("button"), "z");
-
-    const input = await screen.findByRole("textbox");
-    expect(input).toHaveValue("z");
-  });
-
-  it("opens with the current value when there is no seed (Enter / double-click)", async () => {
-    render(
-      <CellSelectionContext.Provider value={true}>
-        <EditableCell
-          value="hello"
-          onSave={vi.fn()}
-          config={{ type: "text" }}
-          renderValue={(v) => <span>{v}</span>}
-        />
-      </CellSelectionContext.Provider>,
-    );
-
-    openWithEvent(screen.getByRole("button"));
-
-    const input = await screen.findByRole("textbox");
-    expect(input).toHaveValue("hello");
-  });
-});
-
 describe("EditableCell date editing", () => {
-  it("seeds the date input from type-to-edit", async () => {
-    render(
-      <CellSelectionContext.Provider value={true}>
-        <EditableCell
-          value="2026-08-18"
-          onSave={vi.fn()}
-          config={{ type: "date" }}
-          renderValue={(value) => <span>{value}</span>}
-        />
-      </CellSelectionContext.Provider>,
-    );
-
-    const trigger = screen.getByRole("button");
-    act(() => {
-      trigger.dispatchEvent(
-        new CustomEvent(CELL_EDIT_EVENT, { detail: { seedText: "8" } }),
-      );
-    });
-
-    expect(await screen.findByRole("textbox")).toHaveValue("8");
-  });
-
   it("commits a typed date on Enter exactly once", async () => {
     const onSave = vi.fn().mockResolvedValue(undefined);
     render(
@@ -746,45 +666,5 @@ describe("EditableCell rich display trigger", () => {
     const editButton = screen.getByRole("button", { name: "Edit value" });
     expect(link.closest("button")).toBeNull();
     expect(editButton.contains(link)).toBe(false);
-  });
-});
-
-describe("EditableCell across a cell-selection mode flip", () => {
-  // RTable's cell-selection mode used to be gated on react-query's
-  // `isPlaceholderData`, so the edit gesture flipped mid-fetch. That coupling is
-  // gone (see `cellSelectionEnabled` in Table.tsx), but the flip is still
-  // reachable — a table can be remounted into a different mode — and an open
-  // editor must ride it out. Edit state is local to the cell and the overlay is
-  // portaled to <body>, so nothing here may key or remount on the context.
-  it("keeps an open editor and its typed draft when the mode flips", async () => {
-    const cell = (
-      <EditableCell
-        value="original"
-        onSave={vi.fn()}
-        config={{ type: "text" }}
-        renderValue={(value) => <span>{value}</span>}
-      />
-    );
-    const { rerender } = render(
-      <CellSelectionContext.Provider value={false}>
-        {cell}
-      </CellSelectionContext.Provider>,
-    );
-
-    fireEvent.click(screen.getByRole("button"));
-    await waitFor(() => {
-      expect(screen.getByRole("textbox")).toBeInTheDocument();
-    });
-    fireEvent.change(screen.getByRole("textbox"), {
-      target: { value: "half-typed" },
-    });
-
-    rerender(
-      <CellSelectionContext.Provider value={true}>
-        {cell}
-      </CellSelectionContext.Provider>,
-    );
-
-    expect(screen.getByRole("textbox")).toHaveValue("half-typed");
   });
 });

@@ -9,12 +9,6 @@ import { EnumPill } from "~/ui/text/enum-pill";
 
 type WorkOwners = Pick<WorkQueueRow, "owners" | "shared">;
 
-export function ownerLabel({ owners, shared }: WorkOwners) {
-  if (shared) return "Anyone";
-  if (owners.length === 0) return "Unresolved";
-  return owners.map((owner) => owner.name).join(", ");
-}
-
 /** Who can act: anyone in the household, named members, or nobody yet. */
 export function OwnerPill({ owners, shared }: WorkOwners) {
   if (shared)

@@ -254,7 +254,6 @@ function DecisionLedgerBody({
         withoutImages="Suggestions are judgments, not image-bearing records."
         currentRowId={open?.id}
         onRowClick={(row) => setOpenId(row.id)}
-        disableMobileDetailsHref
         inspector={{
           content: open ? (
             <DecisionEvidence

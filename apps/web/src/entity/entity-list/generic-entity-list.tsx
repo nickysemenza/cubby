@@ -176,7 +176,6 @@ function useListColumns(
       // the generated entity's update roster.
       onSave: (newValue: string, row: BaseListRow) =>
         onSaveField(row, identity.titleField, newValue),
-      saveFields: onSaveField.row,
     };
   }, [identity, onSaveField, parts.list?.nameEditable]);
   const columns = useMemo(() => {
@@ -187,7 +186,6 @@ function useListColumns(
       overrides,
       {
         onSaveField,
-        onSaveFields: onSaveField?.row,
       },
     );
     const composed = compose

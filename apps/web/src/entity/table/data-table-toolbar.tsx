@@ -40,11 +40,12 @@ import {
 } from "~/ui/primitives/dropdown-menu";
 
 import { isTableLayoutCustomized } from "../../ui/data-table/column-layout";
-import { DataTableViewOptions } from "../../ui/data-table/data-table-view-options";
-import type { FilterSheetSwitch } from "../../ui/data-table/filter-bar";
-import { sortableFields } from "../../ui/data-table/mobile-sort-sheet";
+import {
+  ColumnVisibilityList,
+  DataTableViewOptions,
+} from "../../ui/data-table/data-table-view-options";
 import type { CubbyTable as Table } from "../../ui/data-table/table-features";
-import TableLayoutCustomizer from "../../ui/data-table/table-layout-customizer";
+import { sortableFields } from "../../ui/data-table/table-meta";
 import { SavedViewTabs, TableSavedViewsMenuItems } from "./data-table-views";
 import {
   DisplayMenu,
@@ -77,8 +78,6 @@ interface DataTableToolbarProps<TData extends RowData> {
   >;
   /** Hoist the whole query tier into the stable page-workbench band. */
   portalWorkbenchUtilities?: boolean;
-  /** CSS gate used while desktop and phone table branches coexist pre-hydration. */
-  workbenchUtilityViewport?: "all" | "desktop" | "mobile";
   /** Embedded relationship ledgers keep query tools but omit page-owned views. */
   variant?: "page" | "embedded";
   /**
@@ -87,12 +86,6 @@ interface DataTableToolbarProps<TData extends RowData> {
    * only `RTable` (the table owner) can construct. Ignored for `embedded`.
    */
   actionsMenuExtra?: ReactNode;
-  /**
-   * The list's presentation switches (Grouped, Nested) for the phone band,
-   * whose Filter sheet carries each as a row. Desktop and embedded tables
-   * toggle them beside the table instead.
-   */
-  switches?: readonly FilterSheetSwitch[] | undefined;
 }
 
 function SavedViewsSubmenu<TData extends RowData>({
@@ -360,7 +353,6 @@ function QueryTierFieldset<TData extends RowData>({
   entity,
   isTransitioning,
   isPage,
-  isMobileFilterTier,
   problemStatus,
   additionalContent,
   filterOptionHints,
@@ -368,13 +360,11 @@ function QueryTierFieldset<TData extends RowData>({
   actionsMenuExtra,
   bulkActionBar,
   actions,
-  switches,
 }: {
   table: Table<TData>;
   entity?: Entity;
   isTransitioning: boolean;
   isPage: boolean;
-  isMobileFilterTier: boolean;
   problemStatus: ReactNode;
   additionalContent?: ReactNode;
   filterOptionHints?: DataTableToolbarProps<TData>["filterOptionHints"];
@@ -382,7 +372,6 @@ function QueryTierFieldset<TData extends RowData>({
   actionsMenuExtra?: ReactNode;
   bulkActionBar?: ReactNode;
   actions?: ReactNode;
-  switches?: readonly FilterSheetSwitch[] | undefined;
 }) {
   const actionsTarget = usePageWorkbenchTarget("actions");
   const tabsTarget = usePageWorkbenchTarget("tabs", isPage);
@@ -395,18 +384,12 @@ function QueryTierFieldset<TData extends RowData>({
     table.state.sorting.some((sort) => sort.id !== defaultSort) ||
     Boolean(table.options.meta?.grouping?.active);
   const hasSort = sortableFields(table).length > 0;
-  // A phone's Filter sheet already carries sort and columns; Display keeps layout
-  // and grouping there, and is absent when the list offers neither.
   const displaySections = listQuery?.displaySections ?? ownSections;
-  const display = !isPage ? null : isMobileFilterTier ? (
-    displaySections ? (
-      <DisplayMenu>{displaySections}</DisplayMenu>
-    ) : null
-  ) : (
+  const display = !isPage ? null : (
     <DisplayMenu
       customized={customized}
       columns={
-        showViewOptions ? <TableLayoutCustomizer table={table} /> : undefined
+        showViewOptions ? <ColumnVisibilityList table={table} /> : undefined
       }
     >
       {displaySections}
@@ -417,24 +400,16 @@ function QueryTierFieldset<TData extends RowData>({
       )}
     </DisplayMenu>
   );
-  // Phones keep Actions only for list commands such as a scoped Find suggestions;
-  // saved views and column tools live in their Filter sheet.
-  const menu =
-    isPage && (!isMobileFilterTier || listQuery?.actionsMenuItems) ? (
-      <fieldset
-        disabled={isTransitioning}
-        className={
-          actionsTarget && !isMobileFilterTier ? "hidden md:block" : undefined
-        }
-      >
-        <ActionsMenu
-          table={table}
-          entity={entity}
-          commands={listQuery?.actionsMenuItems}
-          extra={actionsMenuExtra}
-        />
-      </fieldset>
-    ) : null;
+  const menu = isPage ? (
+    <fieldset disabled={isTransitioning}>
+      <ActionsMenu
+        table={table}
+        entity={entity}
+        commands={listQuery?.actionsMenuItems}
+        extra={actionsMenuExtra}
+      />
+    </fieldset>
+  ) : null;
   return (
     <>
       <fieldset disabled={isTransitioning} data-query-bulk className="contents">
@@ -462,14 +437,12 @@ function QueryTierFieldset<TData extends RowData>({
             entity={entity}
             workbench={isPage}
             optionHints={filterOptionHints}
-            variant={isMobileFilterTier ? "mobile" : "desktop"}
-            switches={isMobileFilterTier ? switches : undefined}
           />
         </div>
         {display}
-        {isPage && !isMobileFilterTier && <CopyViewLink />}
-        {!isPage && !isMobileFilterTier && <GroupMenu table={table} />}
-        {isPage && !isMobileFilterTier && tabsTarget
+        {isPage && <CopyViewLink />}
+        {!isPage && <GroupMenu table={table} />}
+        {isPage && tabsTarget
           ? createPortal(
               <SavedViewTabs table={table} entity={entity} />,
               tabsTarget,
@@ -497,10 +470,8 @@ export function DataTableToolbar<TData extends RowData>({
   isTransitioning = false,
   filterOptionHints,
   portalWorkbenchUtilities = false,
-  workbenchUtilityViewport = "all",
   variant = "page",
   actionsMenuExtra,
-  switches,
 }: DataTableToolbarProps<TData>) {
   const workbenchTarget = usePageWorkbenchTarget();
   const hydrated = useHydrated();
@@ -515,14 +486,10 @@ export function DataTableToolbar<TData extends RowData>({
     />
   );
   // Embedded keeps its own compact "Columns" trigger to the left of the query
-  // tier — page-mode folds the equivalent control into `Actions ▾` instead.
+  // tier — page-mode folds the equivalent control into `Display` instead.
   const embeddedUtilities = !isPage && showViewOptions && (
     <DataTableViewOptions table={table} />
   );
-  // The phone band's `Filter` sheet carries its own "Columns" footer entry
-  // (`MobileFilterTier`), so `Actions ▾` on a page-mode phone omits it —
-  // otherwise the same control would live in two places.
-  const isMobileFilterTier = isPage && workbenchUtilityViewport === "mobile";
 
   const fieldset = (
     <QueryTierFieldset
@@ -530,7 +497,6 @@ export function DataTableToolbar<TData extends RowData>({
       entity={entity}
       isTransitioning={isTransitioning}
       isPage={isPage}
-      isMobileFilterTier={isMobileFilterTier}
       problemStatus={problemStatus}
       additionalContent={additionalContent}
       filterOptionHints={filterOptionHints}
@@ -538,7 +504,6 @@ export function DataTableToolbar<TData extends RowData>({
       actionsMenuExtra={actionsMenuExtra}
       bulkActionBar={bulkActionBar}
       actions={actions}
-      switches={switches}
     />
   );
 
@@ -547,14 +512,8 @@ export function DataTableToolbar<TData extends RowData>({
   if (portalWorkbenchUtilities && !hydrated) return null;
 
   if (shouldPortal) {
-    const utilityClass =
-      workbenchUtilityViewport === "desktop"
-        ? "hidden md:contents"
-        : workbenchUtilityViewport === "mobile"
-          ? "contents md:hidden"
-          : "contents";
     return createPortal(
-      <div className={utilityClass}>{fieldset}</div>,
+      <div className="contents">{fieldset}</div>,
       workbenchTarget,
     );
   }

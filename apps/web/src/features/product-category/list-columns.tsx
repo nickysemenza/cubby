@@ -23,7 +23,6 @@ import {
   type CubbyColumnCollection,
 } from "~/ui/data-table/table-features";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Stack } from "~/ui/layout/stack";
 import { SidePanel } from "~/ui/overlays/side-panel";
 import { Description } from "~/ui/text/description";
 
@@ -63,28 +62,6 @@ function MappingSource({ row }: { row: CategoryRow }) {
       </span>
     );
   return <>{mapping?.state === "blocked" ? "Blocked" : "Missing"}</>;
-}
-
-function productCategoryPhoneFooter(row: CategoryTreeRow) {
-  const target = row.spendingCategoryMapping?.category;
-  return (
-    <Stack gap="xs" className="text-sm text-muted-foreground">
-      {row.categoryContext && <span className="block">Ancestor</span>}
-      <div>
-        <MappingSource row={row} />
-      </div>
-      {target && (
-        <div>
-          Spending default:{" "}
-          <EntityRefLink
-            entity="spendingCategory"
-            id={target.id}
-            name={target.name}
-          />
-        </div>
-      )}
-    </Stack>
-  );
 }
 
 const PREVIEW = {
@@ -168,10 +145,7 @@ export const productCategoryListOverride = defineListOverride<
       list,
       tree: hierarchy.tree,
       useWorkbench(list) {
-        return {
-          ...hierarchy.useWorkbench(list),
-          renderMobileRowFooter: productCategoryPhoneFooter,
-        };
+        return hierarchy.useWorkbench(list);
       },
       above: () => (
         <>

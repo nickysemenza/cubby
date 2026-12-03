@@ -1,16 +1,8 @@
 import { cn } from "cn";
-import {
-  createContext,
-  type ReactNode,
-  useContext,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { createContext, type ReactNode, useContext, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { useCellActive, useCoarsePointer, useRowActive } from "./row-activity";
-import { railCovers } from "./use-cell-spill";
 
 /**
  * One anatomy for every decorated table cell: a value slot that truncates
@@ -25,12 +17,9 @@ import { railCovers } from "./use-cell-spill";
  *
  * An `overlay` rail reserves nothing: it mounts only in the hovered or
  * focused cell of the active row and sits over the cell's free edge, the
- * start of a right-aligned number or the end of text. It never paints over
- * a value: when the value is clipped (or its text reaches the rail) the rail
- * turns transparent and click-through in place, and the hover spill-over
- * draws its copy after the full value. Keyboard focus inside the rail still
- * reveals it. Reserved rails put 18px in every cell of 100 list columns.
- * Coarse pointers have no hover, so their rail stays in flow and visible.
+ * start of a right-aligned number or the end of text. Reserved rails put 18px
+ * in every cell of 100 list columns. Coarse pointers have no hover, so their
+ * rail stays in flow and visible.
  *
  * A floating frame nested in another (a relation workbench inside an
  * explanation) portals its controls into the outer rail. Regression: both
@@ -55,23 +44,8 @@ export function CellFrame({
   const floating = overlay && !coarse;
   const nested = floating && host !== undefined;
   const floatingRailShown = floating && !nested && active && cellActive;
-  const valueRef = useRef<HTMLSpanElement>(null);
-  const railRef = useRef<HTMLSpanElement>(null);
-  // Written to the DOM, not state. Regression: a `covers` state set here
-  // re-rendered the cell inside commit and, after a viewport resize, hit
-  // React's update-depth limit (#185) and crashed the page.
-  useLayoutEffect(() => {
-    const valueElement = valueRef.current;
-    const rail = railRef.current;
-    if (!floatingRailShown || !valueElement || !rail) return;
-    rail.toggleAttribute(
-      "data-rail-covers",
-      valueElement.scrollWidth > valueElement.clientWidth + 1 ||
-        railCovers(valueElement, rail),
-    );
-  }, [floatingRailShown, children]);
   const value = (
-    <span ref={valueRef} data-cell-value="" className="min-w-0 flex-1 truncate">
+    <span data-cell-value="" className="min-w-0 flex-1 truncate">
       {children}
     </span>
   );
@@ -92,14 +66,11 @@ export function CellFrame({
         ? host && createPortal(trailing, host)
         : (!floating || floatingRailShown) && (
             <span
-              ref={railRef}
               data-cell-rail=""
               className={cn(
                 "flex shrink-0 items-center",
                 floating &&
                   "absolute inset-y-0 end-0 my-auto h-fit rounded-sm bg-(--table-row-surface) [td.text-right_&]:start-0 [td.text-right_&]:end-auto",
-                floating &&
-                  "data-rail-covers:pointer-events-none data-rail-covers:opacity-0 data-rail-covers:focus-within:pointer-events-auto data-rail-covers:focus-within:opacity-100",
               )}
             >
               {floating && <span ref={setSlot} className="contents" />}

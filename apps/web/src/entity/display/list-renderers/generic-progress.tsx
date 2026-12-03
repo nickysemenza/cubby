@@ -6,7 +6,6 @@ import { z } from "zod";
 
 import { readRecordField } from "~/entity/entity-references";
 import { entityMetadata } from "~/entity/metadata";
-import { textCellData } from "~/ui/data-table/cell-data";
 import { RowLinesContext } from "~/ui/data-table/density";
 import {
   createCubbyColumnCollection,
@@ -63,12 +62,6 @@ function ProgressCell({
   );
 }
 
-/** "394 of 412 products", the meter's own words, for copy and fit. */
-const progressText = (value: z.infer<typeof progressValueSchema>) =>
-  value.total === null
-    ? `${value.done} ${value.unit}`
-    : `${value.done} of ${value.total} ${value.unit}`;
-
 /**
  * The shared `progress` list cell: the declared `presentation.progress`
  * field drawn with `ProgressMeter`, its note appended in single-line rows.
@@ -93,10 +86,6 @@ export const progressListRenderer =
           enableSorting: false,
           meta: attachCubbyColumnMeta<TRow>({
             widthKind: "progress",
-            cellData: textCellData("text", (row) => {
-              const value = read(row);
-              return value ? progressText(value) : null;
-            }),
             mobile: { slot: "meta", priority: 20 },
           }),
           cell: ({ row }) => (

@@ -63,7 +63,7 @@ function batchRollup(
 }
 
 /** A batch's title ("16 Email imports") and its rollup words. */
-export function batchSummary(
+function batchSummary(
   queryClient: QueryClient,
   entity: Entity,
   batch: ListBatch,

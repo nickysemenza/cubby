@@ -1528,7 +1528,6 @@ function CoverageTable({
           withoutImages="Coverage rows use canonical Vendor links."
           currentRowId={selection?.kind === "row" ? selection.key : undefined}
           onRowClick={(row) => open({ kind: "row", key: row.original.key })}
-          disableMobileDetailsHref
           inspector={{
             title,
             onClose: close,

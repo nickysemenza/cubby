@@ -77,16 +77,12 @@ type CallerOwnedProps<TItem extends RowData> = Pick<
   | "footerContent"
   | "filterOptionHints"
   | "getRowClassName"
-  | "getMobileDetailsHref"
-  | "disableMobileDetailsHref"
-  | "renderMobileRowFooter"
   | "inspectorToggle"
   | "currentRowId"
   | "desktopInspector"
   | "onRowClick"
   | "onRowHover"
   | "onRowHoverEnd"
-  | "showCellSelectionStats"
   | "showColumnMenu"
   | "verticalAlign"
   | "rowLines"
@@ -173,8 +169,6 @@ export function useBoundedListWorkbench<
   };
 }
 
-const noDetailsHref = () => undefined;
-
 /**
  * Render a list hook's complete workbench while leaving domain choices local:
  * columns are supplied to the hook; actions, contextual status, honest empty
@@ -209,12 +203,6 @@ export function ListWorkbench<TItem extends RowData>({
         toolbarMode={embedded ? "internal" : "auto"}
         additionalToolbarContent={contextualStatus}
         {...callerOwned}
-        {...(model.navigation?.kind === "none"
-          ? {
-              getMobileDetailsHref: noDetailsHref,
-              disableMobileDetailsHref: true,
-            }
-          : {})}
       />
       {model.deleteDialog}
     </>

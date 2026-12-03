@@ -210,12 +210,11 @@ function SectionBand({
   headingAs?: "h2" | "h3";
 }) {
   const report = useSectionReport(section);
-  const [cue, setCue] = useState<HTMLElement | null>(null);
   const waiting = section.pending === true && report.count === undefined;
   const ghost = !section.bare && (report.empty || waiting);
   const titleId = `${section.id}-title`;
   return report.provide(
-    <BandContext value={{ empty: report.empty, count: report.count, cue }}>
+    <BandContext value={{ empty: report.empty, count: report.count }}>
       <section
         id={section.id}
         tabIndex={-1}
@@ -266,10 +265,6 @@ function SectionBand({
             {section.headerAction != null ? (
               <div className="record-band-actions">{section.headerAction}</div>
             ) : null}
-            {/* Column cue slot. The band's table portals lane T's
-                `<TableColumnCue table={table} />` here through
-                `useBand().cue`; the root agent wires it at integration. */}
-            <div ref={setCue} data-band-cue className="record-band-cue" />
           </header>
         )}
         <div className="record-band-body" hidden={ghost}>

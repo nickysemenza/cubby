@@ -315,21 +315,12 @@ there, not in a second list implementation. `cubby/no-raw-table` rejects raw
 - Grid wrappers around tables use a zero-minimum track (`grid-cols-1`) so wide
   columns scroll inside the table.
 
-### Keyboard, selection and copy
+### Selection and interaction
 
-Arrows move between cells; Cmd/Ctrl+arrow jumps to the data edge; Home/End go to
-the first/last column and Cmd/Ctrl+Home/End to the first/last cell; PageUp/Down
-move one viewport; Shift extends a range; Tab wraps at row boundaries. Editors
-keep their own keys; J/K step rows and Cmd/Ctrl+Enter opens the record. Nested
-links, buttons and ARIA controls (including SVG icon targets) own their clicks and
-keys and never also activate the row; a phone row's own `role=button` is the row
-surface. An open inspector owns Escape before the grid resets selection. Bulk
-selection and the inspector's current row stay independent.
-
-Highlighted text uses native copy. Cell selection copies the complete value even
-when clipped. Scalar columns share `createEditableAccessorColumn`: one
-row-parametrized clipboard descriptor supplies range operations and the editor.
-Columns without a typed clipboard declaration copy as read-only text.
+Clicking an editable cell opens its inline editor. Nested links, buttons and
+ARIA controls (including SVG icon targets) own their clicks and keys and never
+also activate the row. Bulk row selection and the inspector's current row stay
+independent. Scalar columns share `createEditableAccessorColumn`.
 
 ### Row height
 
@@ -441,42 +432,16 @@ on hover).
 - Header labels (`HeaderLabel`) hold one line and paint their short form
   (`display.columnLabel`, or the entity icon for a count; `entity/column-header.ts`),
   keeping the full label as accessible name and tooltip.
-- Columns empty in every loaded row leave the painted grid (`emptyColumnIds`)
-  in page lists and record tables alike; a stored null the cell paints as its
-  field's effective value is not empty. Cell selection skips them.
-- `TableColumnCue({ table })` (`ui/data-table/table-column-cue.tsx`) draws
-  "+N empty", a menu that names and restores those columns, and "+N columns ›",
-  which counts the unpinned columns past the pane's end or under the cue and
-  scrolls the pane. The table publishes both to a store keyed by its instance.
-  The pane draws the cue at the end of its header row, and the trailing gutter
-  is never narrower than it (`--table-cue-width`), so the last column scrolls
-  out from under it; a host that places `TableColumnCue` in its own heading
-  takes over, and the header-row cue steps aside while it is mounted.
-- Clipped values spill over neighbours instead of widening; see
-  [clipped names](#clipped-names).
 - Select (32px), Image and the identity are structural leading columns, kept
   visible and start-pinned; Actions is the structural trailing column. The
   trailing gutter cell stays `w-0`.
-
-### Clipped names
-
-One overlay (`useCellSpill`, mounted by the root route) lifts a clipped value
-over its neighbours on hover or focus. A container opts in with
-`data-spill-root`, naming its spill cells as a selector, or empty when it is the
-one cell: table panes (`TABLE_SPILL_CELLS`), picker option rows, selected chips
-and the closed choose field, ref-link lists outside tables, document viewer file
-names, sidebar and navigator entries, and the shell's page title. A table cell's
-spill forwards presses to its source cell and copies rail controls; elsewhere
-the pointer passes through it. `data-cell-spill-off` exempts a control, and
-`data-cell-spill` or `data-cell-spill-text` mark a source that truncation
-alone does not reveal. Do not add a second overlay.
 
 ### Cells
 
 - Decorated cells render through `CellFrame`; never append icons beside a value
   by hand. Hover-only controls (explanation, relation workbench, resolution
   marks, rich-reference edit pencils) use `CellFrame overlay`, reserve no width,
-  mount only in the hovered or focused row and step aside over clipped text.
+  and mount only in the hovered or focused row.
   Explanation buttons keep 44px targets on phones and coarse pointers, and status
   text uses the body font even in numeric columns.
 - Shared values and editors read their host from `CellSurface`
@@ -496,13 +461,13 @@ alone does not reveal. Do not add a second overlay.
   option.
 - `display.columnBar` adds magnitude against the largest absolute loaded,
   filtered value (`CellMagnitudeBar`); loading more can rescale it. The signed
-  value and clipboard stay authoritative; zero and unavailable values get no bar.
+  value stays authoritative; zero and unavailable values get no bar.
   Opt in for comparable money, counts, durations, calories or sizes; never mix
   units or fabricate targets. A bar is magnitude, not completion.
-- Declared `display.columnGroup`s are metadata for the Columns menu: bands stay
-  contiguous, move and pin as a unit, and Show/Hide toggles members. Every entity
-  list declares its own thematic groups; identity, quality, images and audit
-  timestamps stay outside them. Related-preview columns declare the same groups.
+- Declared `display.columnGroup`s are metadata for column layout: bands stay
+  contiguous when reordered or pinned. Every entity list declares its own
+  thematic groups; identity, quality, images and audit timestamps stay outside
+  them. Related-preview columns declare the same groups.
 
 ### Inspector
 

@@ -29,7 +29,6 @@ import "./table.css";
 import { ArrowLeftIcon } from "@phosphor-icons/react/dist/csr/ArrowLeft";
 import { CalendarBlankIcon } from "@phosphor-icons/react/dist/csr/CalendarBlank";
 import { FunnelIcon } from "@phosphor-icons/react/dist/csr/Funnel";
-import { GearSixIcon } from "@phosphor-icons/react/dist/csr/GearSix";
 import { HashIcon } from "@phosphor-icons/react/dist/csr/Hash";
 import { LinkSimpleIcon } from "@phosphor-icons/react/dist/csr/LinkSimple";
 import { ListChecksIcon } from "@phosphor-icons/react/dist/csr/ListChecks";
@@ -37,7 +36,6 @@ import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGl
 import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import { TextTIcon } from "@phosphor-icons/react/dist/csr/TextT";
 import { ToggleLeftIcon } from "@phosphor-icons/react/dist/csr/ToggleLeft";
-import type { RowData } from "@tanstack/react-table";
 import { cn } from "cn";
 import {
   type ReactNode,
@@ -58,7 +56,6 @@ import { PickerVisual } from "~/ui/combobox/picker-visual";
 import { DatePickerInput } from "~/ui/dates/date-picker-input";
 import { RemoveButton } from "~/ui/forms/remove-button";
 import { focusOnMount } from "~/ui/hooks/focus-on-mount";
-import { Overlay } from "~/ui/overlays/overlay";
 import { Button } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";
 import { Kbd } from "~/ui/primitives/kbd";
@@ -71,7 +68,6 @@ import { Switch } from "~/ui/primitives/switch";
 import { RecordPill } from "~/ui/records/record-pill";
 import { Description } from "~/ui/text/description";
 import { EnumPill } from "~/ui/text/enum-pill";
-import { Pill } from "~/ui/text/pill";
 
 import { listFieldTypeLabel } from "./column-presentation";
 import {
@@ -87,9 +83,6 @@ import {
   withMode,
   withSideValues,
 } from "./filter-bar-core";
-import { sortableFields, SortSection } from "./mobile-sort-sheet";
-import type { CubbyTable as Table } from "./table-features";
-import TableLayoutCustomizer from "./table-layout-customizer";
 
 const EMPTY_FILTER_OPTIONS: NonNullable<FilterBarField["options"]> = [];
 const INVALID_FILTER_OPTION: NonNullable<FilterBarField["options"]>[number] = {
@@ -1782,236 +1775,4 @@ function useFilterEdits({
     clear,
     searchValue,
   };
-}
-
-/**
- * A list presentation switch (Grouped, Nested) carried into the phone Filter
- * sheet: the same choices desktop offers beside the table.
- */
-export interface FilterSheetSwitch {
-  id: string;
-  label: string;
-  active: boolean;
-  onChange: (active: boolean) => void;
-}
-
-/**
- * The band has no room for presentation icon buttons (seg, search and Filter
- * only), so each switch is a row of the sheet, above Sort.
- */
-function SwitchRow({ toggle }: { toggle: FilterSheetSwitch }) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={toggle.active}
-      className="flex min-h-11 items-center justify-between gap-2 border-b border-border px-1 text-left text-sm"
-      onClick={() => toggle.onChange(!toggle.active)}
-    >
-      <span className="font-medium">{toggle.label}</span>
-      {/* The switch's `aria-checked` carries the state for assistive tech. */}
-      <span aria-hidden className="text-muted-foreground">
-        {toggle.active ? "On" : "Off"}
-      </span>
-    </button>
-  );
-}
-
-const NO_SWITCHES: readonly FilterSheetSwitch[] = [];
-
-/**
- * The phone workbench band's query tier: search + a `Filter` button carrying
- * a count badge, then a horizontal strip of only the ACTIVE chips (declared
- * but inactive fields stay inside the sheet — there's no room for an "any"
- * chip row on a 375px band). `Filter` opens one sheet listing every declared
- * field (tap drills into its editor), a `Sort` section, and `Columns` last.
- */
-export function MobileFilterTier<TData extends RowData>({
-  table,
-  filters,
-  fields,
-  onChange,
-  searchKey,
-  searchPlaceholder,
-  switches = NO_SWITCHES,
-}: {
-  table: Table<TData>;
-  filters: Filter[];
-  fields: FilterBarField[];
-  onChange: (filters: Filter[]) => void;
-  searchKey?: string;
-  searchPlaceholder?: string;
-  switches?: readonly FilterSheetSwitch[] | undefined;
-}) {
-  const [sheetOpen, setSheetOpen] = useState(false);
-  const [view, setView] = useState<"fields" | "columns" | string>("fields");
-  const {
-    filtersByField,
-    searchField,
-    chipFields,
-    activeCount,
-    setValues,
-    clear,
-    searchValue,
-  } = useFilterEdits({ filters, fields, onChange, searchKey });
-  const activeChipFields = chipFields.filter((field) =>
-    isFieldActive(filtersByField.get(field.key)),
-  );
-  const editingField = chipFields.find((field) => field.key === view);
-  const fieldTypeId = useId();
-  // The `Filter` sheet is also where phone sort lives — surface the trigger
-  // for a sortable-only table even when it declares no filterable fields.
-  const hasSort = sortableFields(table).length > 0;
-  const showFilterTrigger =
-    chipFields.length > 0 || hasSort || switches.length > 0;
-
-  const openSheet = (nextView: typeof view) => {
-    setView(nextView);
-    setSheetOpen(true);
-  };
-
-  return (
-    <div className="flex w-full flex-col gap-1.5">
-      <div className="flex w-full items-center gap-2">
-        {searchField && (
-          <FilterSearchField
-            label={
-              searchPlaceholder ?? `Search ${searchField.label ?? "records"}`
-            }
-            value={searchValue}
-            onChange={(value) => setValues(searchField, [value])}
-          />
-        )}
-        {showFilterTrigger && (
-          <Button
-            type="button"
-            variant="outline"
-            className="relative h-9 shrink-0"
-            onClick={() => openSheet("fields")}
-          >
-            <FunnelIcon />
-            Filter
-            {activeCount > 0 && (
-              <span className="absolute -top-1.5 -right-1.5 flex size-[18px] items-center justify-center rounded-full bg-primary font-mono text-2xs font-semibold text-primary-foreground">
-                {activeCount}
-              </span>
-            )}
-          </Button>
-        )}
-      </div>
-
-      {activeChipFields.length > 0 && (
-        <div className="flex w-full basis-full [scrollbar-width:none] gap-1.5 overflow-x-auto [&::-webkit-scrollbar]:hidden">
-          {activeChipFields.map((field) => {
-            const filter = filtersByField.get(field.key);
-            const label = field.label ?? field.key;
-            return (
-              <Pill
-                key={field.key}
-                className="h-6 shrink-0 gap-1 border-primary bg-primary/8 px-2 whitespace-nowrap"
-              >
-                <button
-                  type="button"
-                  onClick={() => openSheet(field.key)}
-                  className="flex items-center gap-1"
-                >
-                  <FilterMark field={field} filter={filter} />
-                  <b className="font-medium">{label}</b>
-                  {filterSummary(field, filter)}
-                </button>
-                <RemoveButton
-                  type="button"
-                  aria-label={`Clear ${label} filter`}
-                  onClick={() => clear(field)}
-                />
-              </Pill>
-            );
-          })}
-        </div>
-      )}
-
-      <Overlay
-        placement="panel"
-        open={sheetOpen}
-        onOpenChange={setSheetOpen}
-        title={
-          editingField
-            ? `Filter by ${editingField.label ?? editingField.key}`
-            : view === "columns"
-              ? "Columns"
-              : "Filter"
-        }
-      >
-        {editingField ? (
-          <div>
-            <p className="mb-2 flex items-center gap-2 text-xs text-muted-foreground">
-              <FilterTypeGlyph field={editingField} />
-              {filterTypeLabel(editingField)}
-            </p>
-            {!editingField.unsupportedReason && (
-              <p className="mb-2 text-xs text-muted-foreground">
-                {filterOperationsLabel(editingField)}
-              </p>
-            )}
-            <FilterFieldEditor
-              field={editingField}
-              filter={filtersByField.get(editingField.key)}
-              setValues={(values) => {
-                setValues(editingField, values);
-              }}
-              clear={() => {
-                clear(editingField);
-                setView("fields");
-              }}
-            />
-          </div>
-        ) : view === "columns" ? (
-          <TableLayoutCustomizer table={table} />
-        ) : (
-          <div className="flex flex-col">
-            {chipFields.map((field) => {
-              const filter = filtersByField.get(field.key);
-              return (
-                <button
-                  key={field.key}
-                  type="button"
-                  aria-label={field.label ?? field.key}
-                  aria-describedby={`${fieldTypeId}-${field.key}`}
-                  className="flex min-h-11 items-center justify-between gap-2 border-b border-border px-1 text-left text-sm"
-                  disabled={Boolean(field.unsupportedReason)}
-                  onClick={() => setView(field.key)}
-                >
-                  <FilterTypeGlyph field={field} />
-                  <span className="min-w-0 truncate font-medium">
-                    {field.label ?? field.key}
-                  </span>
-                  <span
-                    id={`${fieldTypeId}-${field.key}`}
-                    className="shrink-0 text-xs text-muted-foreground"
-                  >
-                    {filterTypeLabel(field)}
-                  </span>
-                  <span className="min-w-0 truncate text-muted-foreground">
-                    {field.unsupportedReason ?? filterSummary(field, filter)}
-                  </span>
-                </button>
-              );
-            })}
-            {switches.map((toggle) => (
-              <SwitchRow key={toggle.id} toggle={toggle} />
-            ))}
-            <SortSection table={table} />
-            <button
-              type="button"
-              className="mt-2 flex min-h-11 items-center gap-2 border-t border-border pt-2 text-left text-sm font-medium"
-              onClick={() => setView("columns")}
-            >
-              <GearSixIcon className="size-4" />
-              Columns
-            </button>
-          </div>
-        )}
-      </Overlay>
-    </div>
-  );
 }

@@ -1,7 +1,6 @@
 import { emailPurchaseLink } from "@cubby/schemas/email-fields";
 import type { Entity } from "@cubby/schemas/entity";
 import { computedFieldEnvelope } from "@cubby/schemas/field-envelope";
-import { productCost } from "@cubby/schemas/product-fields";
 import { QueryClientProvider } from "@tanstack/react-query";
 import type { CellData } from "@tanstack/react-table";
 import {
@@ -21,7 +20,6 @@ import {
   referenceTitleQueryOptions,
   type ReferenceTitle,
 } from "~/entity/components/ref-link/reference-title";
-import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import {
   EntityDisplayImagesProvider,
   entityDisplayImageKey,
@@ -30,11 +28,6 @@ import { useStandardColumns } from "~/entity/hooks/use-standard-columns";
 import { entityMetadata } from "~/entity/metadata";
 import { installFeatures } from "~/features/registry";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
-import {
-  dispatchClipboardEvent,
-  makeClipboardData,
-} from "~/ui/data-table/cell-clipboard-test-helpers";
-import { runPastePlan } from "~/ui/data-table/cell-paste-executor";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
@@ -340,7 +333,6 @@ describe("declared entity displays", () => {
     );
     const [projection] = columns.visit((column) => ({
       value: renderRowCell(column.cell, record),
-      writable: column.meta?.cellData?.canWrite?.(record),
     }));
     if (!projection) throw new Error("Missing allocated category column");
     render(<>{projection.value}</>, { wrapper: harness.wrapper });
@@ -348,7 +340,6 @@ describe("declared entity displays", () => {
     expect(
       screen.queryByRole("button", { name: "Edit spending category" }),
     ).toBeNull();
-    expect(projection.writable).toBe(false);
     expect(save).not.toHaveBeenCalled();
     harness.dispose();
   });
@@ -721,85 +712,6 @@ describe("declared entity displays", () => {
     expect(screen.getByText("$0.00")).toBeInTheDocument();
   });
 
-  it("makes updateable singular manifest references editable with ID-only paste and nullable clear", async () => {
-    type PlantingRow = {
-      id: string;
-      ingredientId: string;
-      ingredientName: string;
-      locationId: string | null;
-      locationName: string | null;
-      sourceProductId: string | null;
-      sourceProductName: string | null;
-      taskId: string | null;
-      taskName: string | null;
-      status: string;
-      variety: string | null;
-      quantity: string | null;
-      notes: string | null;
-      plannedWindow: string | null;
-      season: PlantingOut["season"];
-      transplantedOn: string | null;
-    };
-    const row: PlantingRow = {
-      id: "PLT-TEST",
-      ingredientId: "ING-TEST",
-      ingredientName: "Tomato",
-      locationId: "LOC-TEST",
-      locationName: "Raised bed",
-      sourceProductId: null,
-      sourceProductName: null,
-      taskId: null,
-      taskName: null,
-      status: "growing",
-      variety: null,
-      quantity: null,
-      notes: null,
-      plannedWindow: null,
-      season: null,
-      transplantedOn: null,
-    };
-    const onSaveField = vi.fn().mockResolvedValue(undefined);
-    const columns = createEntityDisplayColumns(
-      queryClient,
-      "planting",
-      createCubbyColumnHelper<PlantingRow>(),
-      undefined,
-      { onSaveField },
-    );
-    const cellData = columns
-      .visit((column) =>
-        column.id === "locationId" ? column.meta?.cellData : undefined,
-      )
-      .find((value) => value !== undefined);
-    if (!cellData) throw new Error("Expected a location cell descriptor.");
-
-    expect(cellData.kind).toBe("entity:location");
-    expect(cellData.getCopyPayload(row)).toEqual({
-      text: "Raised bed",
-      json: { id: "LOC-TEST", name: "Raised bed" },
-    });
-    expect(
-      cellData.preparePaste?.({ json: { id: "LOC-NEXT", name: "Sun bed" } }),
-    ).toBe("LOC-NEXT");
-    expect(onSaveField).not.toHaveBeenCalled();
-    await expect(
-      cellData.applyPaste?.(row, {
-        json: { id: "LOC-NEXT", name: "Sun bed" },
-      }),
-    ).resolves.toEqual({ id: "LOC-NEXT", name: "Sun bed" });
-    await expect(cellData.applyClear?.(row)).resolves.toBeNull();
-    expect(onSaveField).toHaveBeenNthCalledWith(
-      1,
-      row,
-      "locationId",
-      "LOC-NEXT",
-    );
-    expect(onSaveField).toHaveBeenNthCalledWith(2, row, "locationId", null);
-    await expect(
-      cellData.applyPaste?.(row, { text: "Raised bed" }),
-    ).rejects.toThrow("Paste a location cell here");
-  });
-
   it("keeps titleField out of declared facts and rejects an override claiming it", () => {
     type Party = { name: string; kind: string; notes: string | null };
     const helper = createCubbyColumnHelper<Party>();
@@ -808,26 +720,16 @@ describe("declared entity displays", () => {
       "ledgerParty",
       helper,
     );
-    const row: Party = {
-      name: "Guest",
-      kind: "guest",
-      notes: "Review these notes",
-    };
     const details = columns.visit((column) => ({
       id: column.id ?? ("accessorKey" in column ? column.accessorKey : null),
       header: z.string().parse(column.header),
-      copied: column.meta?.cellData?.getCopyPayload(row),
     }));
-    expect(details.map(({ id, header }) => ({ id, header }))).toEqual([
+    expect(details).toEqual([
       { id: "dataQuality", header: "Quality" },
       { id: "kind", header: "Kind" },
       { id: "notes", header: "Notes" },
       { id: "dataGaps", header: "Data gaps" },
     ]);
-    expect(details[2]?.copied).toEqual({
-      text: "Review these notes",
-      json: "Review these notes",
-    });
     // The identity lane belongs to the standard-column pipeline alone.
     expect(() =>
       createEntityDisplayColumns(
@@ -1160,127 +1062,6 @@ describe("generic enum fields", () => {
     },
   );
 
-  // Range copy/paste reads `meta.cellData`, never the rendered cell, so an
-  // editable column that renders correctly can still drop out of the copy
-  // range (PR #766 review). Every generic control kind must publish one.
-  it("keeps every editable list control kind in the copy/paste range", async () => {
-    const record = {
-      id: "expense-1",
-      cost: 20,
-      date: "2026-07-20",
-      future: false,
-      productQuantity: 2,
-      costType: "materials",
-    };
-    const helper = createCubbyColumnHelper<typeof record>();
-    const onSaveField = vi.fn().mockResolvedValue(undefined);
-    const onSaveFields = vi.fn().mockResolvedValue(undefined);
-    const columns = createEntityDisplayColumns(
-      queryClient,
-      "expense",
-      helper,
-      undefined,
-      {
-        only: ["cost", "date", "future", "productQuantity", "costType"],
-        onSaveField,
-        onSaveFields,
-      },
-    );
-    const cells = new Map(
-      columns.visit((column) => [column.id, column.meta?.cellData] as const),
-    );
-    expect(
-      Object.fromEntries([...cells].map(([id, data]) => [id, data?.kind])),
-    ).toEqual({
-      cost: "currency",
-      date: "date",
-      future: "boolean",
-      productQuantity: "number",
-      costType: "select",
-    });
-    expect(cells.get("costType")?.getCopyPayload(record)).toEqual({
-      text: "Materials",
-      json: "materials",
-    });
-    // `productQuantity` is signed: a negative quantity on a $0 line is a
-    // discard, so rejecting one would make discards uneditable everywhere.
-    await cells.get("productQuantity")?.applyPaste?.(record, { json: -1 });
-    expect(onSaveField).toHaveBeenCalledWith(record, "productQuantity", -1);
-    await cells.get("future")?.applyPaste?.(record, { json: true });
-    expect(onSaveField).toHaveBeenCalledWith(record, "future", true);
-    onSaveField.mockClear();
-    const result = await runPastePlan({
-      rows: [record],
-      columnCellData: [cells.get("cost") ?? null, cells.get("future") ?? null],
-      ops: [
-        { row: 0, col: 0, source: { kind: "currency", text: "25", json: 25 } },
-        {
-          row: 0,
-          col: 1,
-          source: { kind: "boolean", text: "true", json: true },
-        },
-      ],
-      formatError: String,
-    });
-    expect(result.updated).toBe(2);
-    expect(onSaveFields).toHaveBeenCalledExactlyOnceWith(record, {
-      cost: 25,
-      future: true,
-    });
-    expect(onSaveField).not.toHaveBeenCalled();
-  });
-
-  it("pastes enum labels through the rendered cell and range descriptor with the same stored value", async () => {
-    const record = { id: "TSK-4K7M", status: "not_started" };
-    const save = vi.fn(async () => {});
-    const columns = createEntityDisplayColumns(
-      queryClient,
-      "task",
-      createCubbyColumnHelper<typeof record>(),
-      undefined,
-      {
-        only: ["status"],
-        onSaveField: save,
-      },
-    );
-    const harness = createBrowserTestHarness();
-    const [cell] = columns.visit((column) =>
-      renderRowCell(column.cell, record),
-    );
-    const [data] = columns.visit((column) => column.meta?.cellData);
-    if (!data?.applyPaste) throw new Error("Status needs range paste");
-    const view = render(<>{cell}</>, { wrapper: harness.wrapper });
-    screen.getByRole("button").focus();
-    const pasted = dispatchClipboardEvent(
-      "paste",
-      makeClipboardData({
-        getData: vi.fn((mime: string) => (mime === "text/plain" ? "Done" : "")),
-      }),
-    );
-    expect(pasted.defaultPrevented).toBe(true);
-    await waitFor(() =>
-      expect(save).toHaveBeenLastCalledWith(record, "status", "done"),
-    );
-    expect(screen.getByRole("button")).toHaveTextContent("Not started");
-    const [confirmed] = columns.visit((column) =>
-      renderRowCell(column.cell, { ...record, status: "done" }),
-    );
-    view.rerender(<>{confirmed}</>);
-    expect(screen.getByRole("button")).toHaveTextContent("Done");
-    save.mockClear();
-    await expect(data.applyPaste(record, { text: "Done" })).resolves.toBe(
-      "done",
-    );
-    expect(save).toHaveBeenCalledWith(record, "status", "done");
-    save.mockClear();
-    await expect(
-      data.applyPaste(record, { text: "unknown status" }),
-    ).rejects.toThrow("is not a valid option here");
-    expect(save).not.toHaveBeenCalled();
-    view.unmount();
-    harness.dispose();
-  });
-
   it("saves an editable pick through onSaveField, and clears only a nullable enum", async () => {
     const record = { id: "task-1", status: "not_started", trade: "plumbing" };
     const helper = createCubbyColumnHelper<typeof record>();
@@ -1553,22 +1334,12 @@ it.each(["network", "primaryCardholderId"])(
     expect(dash).toHaveAttribute("tabindex", "0");
     expect(screen.queryByRole("button")).toBeNull();
     view.unmount();
-    const save = vi.fn();
     const helper = createCubbyColumnHelper<typeof record>();
     const overrides = createCubbyColumnCollection<typeof record>((add) =>
       add(
         helper.display({
           id: key,
           cell: () => <button>Edit</button>,
-          meta: {
-            cellData: {
-              kind: "text",
-              getCopyPayload: () => null,
-              applyPaste: save,
-              preparePaste: () => "visa",
-              rowWrite: { field: key, save },
-            },
-          },
         }),
       ),
     );
@@ -1581,71 +1352,10 @@ it.each(["network", "primaryCardholderId"])(
     );
     const [projection] = columns.visit((column) => ({
       value: renderRowCell(column.cell, record),
-      data: column.meta?.cellData,
     }));
     if (!projection) throw new Error("Expected account field column");
     render(<>{projection.value}</>);
     expect(screen.getByRole("note")).toBeVisible();
     expect(screen.queryByRole("button")).toBeNull();
-    await runPastePlan({
-      ops: [
-        {
-          row: 0,
-          col: 0,
-          source: { kind: "text", json: "visa", text: "visa" },
-        },
-      ],
-      rows: [record],
-      columnCellData: [projection.data ?? null],
-      formatError: String,
-    });
-    expect(save).not.toHaveBeenCalled();
   },
 );
-
-type PlantingOut = DetailRecordOf<"planting">;
-
-it("copies and totals the amount from the selected Cost snapshot", () => {
-  const row = {
-    id: "PRD-SYNTHETIC",
-    cost: { amount: 999 },
-    fields: {
-      cost: computedFieldEnvelope(productCost).parse({
-        current: {
-          assignment: null,
-          controls: { kind: "readonly", reason: "computed" },
-        },
-        result: {
-          kind: "cached",
-          computedAt: "2026-10-01T00:00:00Z",
-          freshness: "stale",
-          decision: {
-            outcome: {
-              kind: "value",
-              value: {
-                kind: "service_charge",
-                amount: 13,
-                chargeCount: 2,
-                latestCharge: 10,
-              },
-            },
-            provenance: { kind: "computed" },
-          },
-        },
-      }),
-    },
-  };
-  const columns = createEntityDisplayColumns(
-    queryClient,
-    "product",
-    createCubbyColumnHelper<typeof row>(),
-    undefined,
-    { only: ["cost"] },
-  );
-  const data = columns
-    .visit((column) => column.meta?.cellData)
-    .find((value) => value !== undefined);
-  if (!data) throw new Error("Missing Cost clipboard metadata");
-  expect(data.getCopyPayload(row)).toEqual({ text: "13", json: 13 });
-  expect(data.getNumericValue?.(row)).toBe(13);
-});

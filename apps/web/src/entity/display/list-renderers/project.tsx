@@ -1,7 +1,6 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { fieldEmptyLabel } from "@cubby/schemas/field-envelope-presentation";
 
-import { textCellData } from "~/ui/data-table/cell-data";
 import { createCubbyColumnCollection } from "~/ui/data-table/table-features";
 import { attachCubbyColumnMeta } from "~/ui/data-table/table-meta";
 import { CellBar } from "~/ui/data-table/visuals/cell-visual";
@@ -27,12 +26,6 @@ const taskProgress: ListRenderer<"project"> = (helper) =>
         meta: attachCubbyColumnMeta<ListRowOf<"project">>({
           className: "w-32",
           mono: true,
-          cellData: textCellData("text", (row) => {
-            const effectiveRowTaskProgress = fieldValueOf(
-              row.fields.taskProgress,
-            );
-            return effectiveRowTaskProgress;
-          }),
           mobile: { slot: "meta", priority: 30 },
         }),
         cell: function TaskProgressCell({ row, getValue }) {

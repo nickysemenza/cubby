@@ -65,15 +65,10 @@ export const SectionIndexRegistryContext = createContext<
   ((id: string, state: SectionIndexState | undefined) => void) | null
 >(null);
 
-/** The band a component renders in: its state and its gutter's cue slot. */
+/** The band a component renders in. */
 export interface BandState {
   empty: boolean;
   count: number | undefined;
-  /**
-   * The gutter element that holds a table's column cue ("+N empty", "+N
-   * columns ›"); a band's table portals its cue here. Null outside a band.
-   */
-  cue: HTMLElement | null;
 }
 export const BandContext = createContext<BandState | null>(null);
 export const useBand = () => useContext(BandContext);

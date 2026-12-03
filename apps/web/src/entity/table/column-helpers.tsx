@@ -12,7 +12,6 @@ import {
 } from "@cubby/schemas/entity-manifest";
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import { fieldEnvelope, fieldValueOf } from "@cubby/schemas/field-envelope";
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { isDisplayableImageFile } from "@cubby/schemas/image";
 import { locationType } from "@cubby/schemas/location";
 import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
@@ -79,21 +78,6 @@ import { renderScalarValue } from "~/ui/values/scalar-value";
 
 import type { UnitMappingDisplay } from "../../features/units/unit-mapping-display";
 import type { ComboboxItem } from "../../ui/combobox/combobox-types";
-import type {
-  CellClipboardSpec,
-  CellJsonValue,
-} from "../../ui/data-table/cell-clipboard";
-import {
-  amountCellData,
-  type ColumnCellData,
-  dateCellData,
-  entityCellData,
-  numberCellData,
-  selectCellData,
-  specFromCellData,
-  textCellData,
-  timestampCellData,
-} from "../../ui/data-table/cell-data";
 import { RowLinesContext } from "../../ui/data-table/density";
 import { nameLabel } from "../../ui/data-table/name-label";
 import type {
@@ -253,10 +237,6 @@ export function createNameColumn<T extends BaseRow>(
     className?: string;
     editable?: {
       onSave: (newValue: string, row: T) => Promise<void>;
-      saveFields?: (
-        row: T,
-        values: import("~/ui/data-table/cell-data").PasteFieldValues,
-      ) => Promise<void>;
       /** Stored edit value when the visible identity is a computed title. */
       getValue?: (row: T) => string | null;
     };
@@ -284,17 +264,6 @@ export function createNameColumn<T extends BaseRow>(
   const pluralLabel = entityPluralLabel(entity).toLowerCase();
   const rowLink = options?.rowLink ?? defaultRowLink<T>(entity);
   const editable = options?.editable;
-  const cellData = textCellData<T>(
-    "text",
-    nameValue,
-    editable ? (row, v) => editable.onSave(v ?? "", row) : undefined,
-  );
-  if (editable?.saveFields && cellData.applyPaste) {
-    cellData.rowWrite = {
-      field: options?.id ?? String(resolvedFieldName),
-      save: editable.saveFields,
-    };
-  }
   const config = {
     id: options?.id ?? String(resolvedFieldName),
     enableSorting: options?.enableSorting ?? true,
@@ -303,7 +272,6 @@ export function createNameColumn<T extends BaseRow>(
       entityColumnRole: "identity",
       filterConfig: options?.filterConfig,
       mobile: options?.mobile ?? { slot: "title", priority: 0 },
-      cellData,
     }),
     footer: (info: {
       table: {
@@ -454,7 +422,6 @@ export function createNameColumn<T extends BaseRow>(
             onSave={(newVal) =>
               editable.onSave(newVal ?? "", info.row.original)
             }
-            clipboard={specFromCellData(cellData, info.row.original)}
             config={{ type: "text" }}
             trigger="pencil"
             renderValue={(v) =>
@@ -514,10 +481,8 @@ export function createTimestampColumn<T extends BaseRow>(
     header: TIMESTAMP_HEADERS[id],
     meta: attachCubbyColumnMeta({
       entityColumnRole: "fact",
+      widthKind: "activity",
       mobile: { slot: "hidden" },
-      // Copy-only: the display is compact relative ("3mo") but the copy
-      // payload is the ISO date-time, which pastes usefully into a spreadsheet.
-      cellData: timestampCellData<T>((row) => row[id]),
     }),
     cell: (info) => {
       const value = info.getValue();
@@ -605,7 +570,6 @@ export function createImageColumn<T extends object>(
     enableSorting: false,
     enableHiding: false,
     enablePinning: false,
-    enableCellSelection: false,
     // h-px trick: setting height:1px on td makes h-full work on children
     // overflow-hidden prevents image from expanding the row. The cover fills
     // the row and opens its own display-image chain, so it takes no rail.
@@ -898,7 +862,6 @@ export function createActionsColumnBase<T extends RowData>(
     header: "",
     enableSorting: false,
     enableHiding: false,
-    enableCellSelection: false,
     size: leading ? 104 : 40,
     minSize: leading ? 104 : 40,
     maxSize: leading ? 120 : 72,
@@ -945,11 +908,7 @@ export function createActionsColumnBase<T extends RowData>(
  * row descriptor between range operations and the rendered editor. Accessor
  * reads stay lazy so generated cells can intentionally re-read the original row.
  */
-export function createEditableAccessorColumn<
-  T extends RowData,
-  TValue,
-  TSaved extends CellJsonValue | null | void,
->(
+export function createEditableAccessorColumn<T extends RowData, TValue>(
   columnHelper: ColumnHelper<T>,
   valueFor: (row: T) => TValue,
   options: Pick<
@@ -957,14 +916,9 @@ export function createEditableAccessorColumn<
     "id" | "header" | "enableSorting" | "footer"
   > & {
     id: string;
-    meta?: Omit<NonNullable<CubbyColumnDef<T, TValue>["meta"]>, "cellData">;
-    cellData: ColumnCellData<T, TSaved> | undefined;
+    meta?: NonNullable<CubbyColumnDef<T, TValue>["meta"]>;
     renderValue: (row: T, value: () => TValue) => ReactNode;
-    renderEditable?: (
-      row: T,
-      value: () => TValue,
-      clipboard: CellClipboardSpec<TSaved>,
-    ) => ReactNode;
+    renderEditable?: (row: T, value: () => TValue) => ReactNode;
   },
 ) {
   return columnHelper.accessor(valueFor, {
@@ -972,19 +926,12 @@ export function createEditableAccessorColumn<
     header: options.header,
     enableSorting: options.enableSorting,
     footer: options.footer,
-    meta: attachCubbyColumnMeta({
-      ...options.meta,
-      cellData: options.cellData,
-    }),
+    meta: options.meta ? attachCubbyColumnMeta(options.meta) : undefined,
     cell: (info: CellContext<T, TValue>) => {
       const row = info.row.original;
       const value = () => info.getValue();
-      return options.renderEditable && options.cellData
-        ? options.renderEditable(
-            row,
-            value,
-            specFromCellData(options.cellData, row),
-          )
+      return options.renderEditable
+        ? options.renderEditable(row, value)
         : options.renderValue(row, value);
     },
   });
@@ -1029,29 +976,22 @@ export function createTextColumn<K extends PropertyKey, T extends object>(
       .nullish()
       .parse(readPathValue(row, String(accessor))) ?? null;
 
-  const cellData = textCellData<T>(
-    "text",
-    textValue,
-    editable ? (row, v) => editable.onSave(v, row) : undefined,
-  );
-
   const definition = createEditableAccessorColumn(columnHelper, textValue, {
     id: String(accessor),
     header: options?.header,
     meta: {
       className: options?.className,
       code: options?.code,
+      valueKind: "text",
       mobile: options?.mobile,
       filterConfig: options?.filterConfig,
     },
-    cellData,
     renderValue: (row, value) => renderRow(value(), row),
     renderEditable: editable
-      ? (row, value, clipboard) => (
+      ? (row, value) => (
           <EditableCell
             value={value()}
             onSave={(newValue) => editable.onSave(newValue, row)}
-            clipboard={clipboard}
             config={{ type: "text", placeholder: options?.placeholder }}
             trigger={options?.trigger}
             renderValue={(value) => renderRow(value, row)}
@@ -1091,11 +1031,6 @@ export function createSelectColumn<K extends PropertyKey, T extends object>(
       .string()
       .nullish()
       .parse(readPathValue(row, String(accessor))) ?? null;
-  const cellData = selectCellData<T>(
-    selectValue,
-    roster,
-    editable ? (row, v) => editable.onSave(v, row) : undefined,
-  );
   const definition = createEditableAccessorColumn(columnHelper, selectValue, {
     id: String(accessor),
     header: options.header,
@@ -1104,14 +1039,12 @@ export function createSelectColumn<K extends PropertyKey, T extends object>(
       mobile: options.mobile,
       filterConfig: options.filterConfig,
     },
-    cellData,
     renderValue: (_row, value) => renderOptionCell(value(), roster),
     renderEditable: editable
-      ? (row, value, clipboard) => (
+      ? (row, value) => (
           <EditableCell
             value={value()}
             onSave={(newValue) => editable.onSave(newValue, row)}
-            clipboard={clipboard}
             config={{ type: "select", options: roster }}
             renderValue={(value) => renderOptionCell(value, roster)}
           />
@@ -1181,11 +1114,6 @@ export function createCurrencyColumn<
   // column also weights positive spend.
   const toneClass = (v: number) =>
     signedTone && v >= 0 ? "font-medium" : undefined;
-  const cellData = numberCellData<T>(
-    "currency",
-    (row) => row[accessor] ?? null,
-    editable ? (row, v) => editable.onSave(v, row) : undefined,
-  );
   // Widest realistic formatted value is "-$NNN,NNN.NN" (12 chars, JetBrains
   // Mono); w-20 (80px) clipped it mid-digit with no ellipsis and no way to
   // recover the real number short of opening the row (verified P0). w-32
@@ -1217,7 +1145,6 @@ export function createCurrencyColumn<
         className: cn(options?.className ?? defaultClassName, "truncate"),
         mobile: options?.mobile,
       },
-      cellData,
       footer: (info) => {
         // Only a server aggregate can represent the full filtered set.
         const total =
@@ -1234,11 +1161,10 @@ export function createCurrencyColumn<
       },
       renderValue: (_row, value) => renderValue(value()),
       renderEditable: editable
-        ? (row, value, clipboard) => (
+        ? (row, value) => (
             <EditableCell
               value={value()}
               onSave={(newValue) => editable.onSave(newValue, row)}
-              clipboard={clipboard}
               config={{ type: "currency" }}
               renderValue={renderValue}
             />
@@ -1525,44 +1451,23 @@ export function createSingleEntityInlineLinkColumn<
       : never;
   },
 ) {
-  const editableConfig = options?.editable;
   const valueFor = (row: T): SingleEntityColumnData["data"] => {
     const value = readPathValue(row, String(accessor));
     // Parse the declared entity: an identity-only sibling schema strips its content.
     const parsed = singleEntitySchemas[entity].safeParse(value);
     return parsed.success ? parsed.data : null;
   };
-  // An entity without shortcodes has no generic picker or reference, so it is
-  // never copy/pasteable, editable or a counted reference here.
-  const cellData = !hasShortcodes.has(entity)
-    ? undefined
-    : entityCellData<T, string>(
-        entity,
-        (value) => parseShortcodeFor(entity, value),
-        (row) => {
-          const item = valueFor(row);
-          if (!item) return null;
-          return buildSingleEntityItem(queryClient, entity, item);
-        },
-        editableConfig
-          ? (row, id) => editableConfig.onSave(id, row)
-          : undefined,
-        editableConfig?.clearable
-          ? (row) => editableConfig.onSave(null, row)
-          : undefined,
-      );
 
   return columnHelper.accessor(valueFor, {
     id: String(accessor),
     header: options?.header ?? entityLabel(entity),
     enableSorting: options?.enableSorting ?? false,
-    meta: attachCubbyColumnMeta({
+    meta: attachCubbyColumnMeta<T>({
       columnGroup: options?.columnGroup,
       className: options?.className,
       mobile: options?.mobile,
       filterConfig: options?.filterConfig,
       provenance: options?.provenance,
-      cellData,
       linksTo: entity,
       entityRefs: (row) => {
         const item = valueFor(row);
@@ -1618,7 +1523,6 @@ export function createSingleEntityInlineLinkColumn<
                 : undefined
             }
             onSave={(newId) => editable.onSave(newId, row)}
-            clipboard={cellData ? specFromCellData(cellData, row) : undefined}
             suggest={suggest}
             SearchProvider={SearchProvider}
             renderValue={(v) => {
@@ -1703,13 +1607,6 @@ export function renderOptionCell(
  * `undecided` to make null *selectable*, which a nullable column needs if a row
  * is ever to go back into an undecided worklist — `Product.stockTracked` is the
  * motivating case, where `null` is the backlog the saved view filters on.
- *
- * Encoded over the existing `select` machinery rather than a new cell kind:
- * paste compatibility is keyed on the base kind (`cell-clipboard-model.ts`), so reusing
- * `"select"` means a copied "Tracked" pastes into any boolean column, and
- * `selectCellData`'s label-or-value matching already accepts the human label as
- * text. A dedicated `"boolean"` kind would have been paste-incompatible with
- * every existing column for no gain.
  */
 export function createBooleanColumn<K extends PropertyKey, T extends object>(
   columnHelper: ColumnHelper<T>,
@@ -1775,14 +1672,6 @@ export function createBooleanColumn<K extends PropertyKey, T extends object>(
     v === "true" ? true : v === "false" ? false : null;
 
   const editable = options.editable;
-  const save = editable
-    ? (row: T, value: string | null) => editable.onSave(decode(value), row)
-    : undefined;
-  const cellData = selectCellData<T>(
-    (row) => encode(effective(row)),
-    selectOptions,
-    save,
-  );
   const filterConfig: FilterConfig | undefined =
     options.filterConfig === null
       ? undefined
@@ -1804,14 +1693,12 @@ export function createBooleanColumn<K extends PropertyKey, T extends object>(
         mobile: options.mobile,
         filterConfig,
       },
-      cellData,
       renderValue: (_row, value) => renderOptionCell(value(), selectOptions),
       renderEditable: editable
-        ? (row, value, clipboard) => (
+        ? (row, value) => (
             <EditableCell
               value={encode(stored(row))}
               onSave={(nextValue) => editable.onSave(decode(nextValue), row)}
-              clipboard={clipboard}
               config={{
                 type: "select",
                 options: selectOptions,
@@ -1860,15 +1747,6 @@ export function createExternalLinkColumn<
   const display = options?.display ?? ((value: string) => value);
   const editable = options?.editable;
 
-  const cellData = textCellData<T>(
-    "text",
-    (row) => {
-      const value = row[accessor];
-      return value !== null && value !== undefined ? String(value) : null;
-    },
-    editable ? (row, value) => editable.onSave(value, row) : undefined,
-  );
-
   const renderValue = (value: string | number | null | undefined) => {
     if (value === null || value === undefined) return <NoneValue />;
     const shown = display(String(value));
@@ -1888,16 +1766,14 @@ export function createExternalLinkColumn<
       mobile: options?.mobile,
       filterConfig: options?.filterConfig,
     },
-    cellData,
     renderValue: (_row, value) => renderValue(value()),
     renderEditable: editable
-      ? (row, value, clipboard) => {
+      ? (row, value) => {
           const raw = value();
           return (
             <EditableCell
               value={raw !== null && raw !== undefined ? String(raw) : null}
               onSave={(newValue) => editable.onSave(newValue, row)}
-              clipboard={clipboard}
               config={{ type: "text" }}
               trigger="pencil"
               renderValue={(v) => (v === "" ? <NoneValue /> : renderValue(v))}
@@ -1927,21 +1803,15 @@ export function createEditableAmountColumn<T extends object>(
   },
 ) {
   const valueFor = accessor;
-  const cellData = {
-    ...amountCellData<T>(valueFor, (row, amount) =>
-      options.onSave(amount, row),
-    ),
-    canWrite: (row: T) => options.isEditable?.(row) !== false,
-  };
   const renderDisplay = options.renderDisplay;
   return columnHelper.accessor(valueFor, {
     id: options.id,
     header: options.header ?? "Amount",
     meta: attachCubbyColumnMeta({
       numeric: true,
+      widthKind: "money",
       className: cn("w-40", options.className),
       mobile: options.mobile,
-      cellData,
     }),
     cell: (info) => {
       const amount = info.getValue();
@@ -1965,7 +1835,6 @@ export function createEditableAmountColumn<T extends object>(
           amount={amount}
           unitMappings={unitMappings}
           onSave={(newAmount) => options.onSave(newAmount, row)}
-          clipboard={specFromCellData(cellData, row)}
           trigger={renderDisplay ? "pencil" : "wrap"}
           renderDisplay={
             renderDisplay ? (content) => renderDisplay(content, row) : undefined
@@ -2035,27 +1904,21 @@ export function createPlainDateColumn<K extends PropertyKey, T extends object>(
       <NoneValue />
     );
 
-  // Copy the raw "YYYY-MM-DD" string; paste only when editable (kind "date").
-  const cellData = dateCellData<T>(
-    (row) => (options?.editValue ? options.editValue(row) : valueFor(row)),
-    editable ? (row, value) => editable.onSave(value, row) : undefined,
-  );
-
   return createEditableAccessorColumn(columnHelper, valueFor, {
     id: String(accessor),
     header: options?.header,
     meta: {
       className: options?.className,
+      valueKind: "date",
       mobile: options?.mobile,
       filterConfig: options?.filterConfig,
     },
-    cellData,
     renderValue: (row, value) => {
       const display = options?.displayValue?.(row);
       return renderValue(display?.value ?? value(), row, display?.muted);
     },
     renderEditable: editable
-      ? (row, value, clipboard) => {
+      ? (row, value) => {
           const display = options?.displayValue?.(row);
           const editableValue = options?.editValue
             ? options.editValue(row)
@@ -2064,7 +1927,6 @@ export function createPlainDateColumn<K extends PropertyKey, T extends object>(
             <EditableCell
               value={editableValue}
               onSave={(newValue) => editable.onSave(newValue, row)}
-              clipboard={clipboard}
               config={{
                 type: "date",
                 clearable: editable.clearable?.(row),

@@ -4,7 +4,7 @@ import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
 import "../../ui/data-table/table.css";
 import { ListIcon } from "@phosphor-icons/react/dist/csr/List";
 import { ListDashesIcon } from "@phosphor-icons/react/dist/csr/ListDashes";
-import type { CellSelectionState, RowData } from "@tanstack/react-table";
+import type { RowData } from "@tanstack/react-table";
 import { flexRender } from "@tanstack/react-table";
 import type { VirtualItem } from "@tanstack/react-virtual";
 import { cn } from "cn";
@@ -20,12 +20,6 @@ import {
   StaticTable,
   type StaticTableColumn,
 } from "~/ui/data-table/static-table";
-import {
-  HeaderRowCue,
-  RecordTableCue,
-  TableColumnCue,
-} from "~/ui/data-table/table-column-cue";
-import { TABLE_SPILL_CELLS } from "~/ui/data-table/use-cell-spill";
 import { ValueChangeScope } from "~/ui/derived/value-change";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { QueryRefreshStatus } from "~/ui/feedback/query-refresh-status";
@@ -51,7 +45,6 @@ import {
   additiveForRecord,
   tableMoneyTotals,
 } from "../../ui/data-table/bulk/table-money";
-import { CellSelectionContext } from "../../ui/data-table/cell-selection-context";
 import { isNarrowTable } from "../../ui/data-table/column-kind-widths";
 import {
   columnOffsetValue,
@@ -103,7 +96,6 @@ import { DesktopDataRow as DataRow } from "./desktop-data-row";
 import { TableEmptyState } from "./entity-empty-states";
 import { HeaderFilterEditor } from "./ledger-filters";
 import { useListQuery } from "./list-query-context";
-import { MobileListScreen } from "./mobile-list-screen";
 import { useRowContextMenu } from "./row-context-menu";
 import { TableFooterBar } from "./table-footer-bar";
 import TableHeaderLayout from "./table-header-layout";
@@ -114,18 +106,6 @@ type DesktopPaneStyle = React.CSSProperties & {
 
 const tableChromeVariant = (embedded: boolean): "page" | "embedded" =>
   embedded ? "embedded" : "page";
-
-function showMobileViewOptions({
-  embedded,
-  showColumnMenu,
-  externalToolbar,
-}: {
-  embedded: boolean;
-  showColumnMenu: boolean;
-  externalToolbar: boolean;
-}): boolean {
-  return embedded ? showColumnMenu : externalToolbar;
-}
 
 function desktopPaneStyle({
   embedded,
@@ -194,19 +174,13 @@ export interface RTableProps<TItem extends RowData> {
    */
   rowActions?: EntityActionsEntry;
   actionDialogs?: ReactNode;
-  /** Canonical mobile destination for rows whose entity type varies by row. */
-  getMobileDetailsHref?: (item: TItem) => string | undefined;
   /**
    * Why these rows show no image column. Only rows that are not records take
    * one (usage tallies, aggregates, nutrients); a table of records adds
    * `createImageColumn`, with `imageRef` when its rows are about a record.
    */
   withoutImages?: string;
-  /** Suppress implicit entity links when cards use a specialist row interaction. */
-  disableMobileDetailsHref?: boolean;
-  /** Full-width content below a mobile card's compact identity line. */
-  renderMobileRowFooter?: (item: TItem) => ReactNode;
-  /** Callback when a row is clicked in either the desktop table or mobile card. */
+  /** Callback when a row is clicked. */
   onRowClick?: (row: Row<TItem>) => void;
   /**
    * Record presently shown in the desktop inspector. This intentionally stays
@@ -300,8 +274,6 @@ export interface RTableProps<TItem extends RowData> {
    * when provided.
    */
   emptyState?: ReactNode;
-  /** Expense-ledger-only desktop selection count/sum/average status. */
-  showCellSelectionStats?: boolean;
   /**
    * Wide-desktop companion pane for a current record. Page workbenches may use
    * it; embedded relationship ledgers retain their existing standalone shape.
@@ -443,8 +415,8 @@ function DesktopTableToolbar<TItem extends RowData>({
   externalToolbar: boolean;
   isTransitioning: boolean;
 }) {
-  // `additionalToolbarContent` is a live status readout (a ledger's running
-  // total, cell-selection stats) — it stays visible inline in the query tier
+  // `additionalToolbarContent` is a live status readout (e.g. a ledger's
+  // running total) — it stays visible inline in the query tier
   // at both densities, never folded into a menu a caller would have to open
   // to read it. Only the interactive `inspectorToggle`/nested-list toggle
   // move into the page-mode `Actions ▾` menu; embedded keeps them inline too.
@@ -496,7 +468,6 @@ function DesktopTableToolbar<TItem extends RowData>({
       bulkActionBar={bulkActionBar}
       showViewOptions={!embedded || showColumnMenu}
       portalWorkbenchUtilities={externalToolbar}
-      workbenchUtilityViewport="desktop"
       isTransitioning={isTransitioning}
       variant={embedded ? "embedded" : "page"}
       className={embedded ? "px-2 py-1" : "px-4 py-1"}
@@ -714,42 +685,8 @@ function PinnedFooterCell<TItem extends RowData>({
   );
 }
 
-type RowSelectionProjection = { focused: boolean; version: string };
-
-/**
- * A row subscribes only to the ranges that cover it. The string version keeps
- * DataRow memoization honest when a column operation changes without moving
- * focus, while avoiding whole-table selection subscriptions during scrolling.
- */
-function projectRowSelection<TItem extends RowData>(
-  rows: readonly Row<TItem>[],
-  rowId: string,
-  rowIndex: number,
-): (ranges: CellSelectionState) => RowSelectionProjection {
-  return (ranges) => ({
-    focused: ranges.at(-1)?.focusRowId === rowId,
-    version: ranges
-      .filter((range) => {
-        const anchor = rows.findIndex((row) => row.id === range.anchorRowId);
-        const focus = rows.findIndex((row) => row.id === range.focusRowId);
-        return (
-          anchor >= 0 &&
-          focus >= 0 &&
-          rowIndex >= Math.min(anchor, focus) &&
-          rowIndex <= Math.max(anchor, focus)
-        );
-      })
-      .map(
-        (range) =>
-          `${range.anchorColumnId}:${range.focusColumnId}:${range.operation ?? "include"}`,
-      )
-      .join("|"),
-  });
-}
-
 function VirtualSelectionRow<TItem extends RowData>({
   table,
-  rows,
   row,
   rowIndex,
   height,
@@ -758,7 +695,6 @@ function VirtualSelectionRow<TItem extends RowData>({
   onRowClick,
   onRowHover,
   onRowHoverEnd,
-  suppressCellRowClick,
   rowClassName,
   cellClassName,
   columnsKey,
@@ -771,7 +707,6 @@ function VirtualSelectionRow<TItem extends RowData>({
   retainVirtualRow: (key: string) => () => void;
   unpaintedColumns: ReadonlySet<string>;
   table: ITable<TItem>;
-  rows: readonly Row<TItem>[];
   row: Row<TItem>;
   rowIndex: number;
   height: string;
@@ -780,7 +715,6 @@ function VirtualSelectionRow<TItem extends RowData>({
   onRowClick?: (row: Row<TItem>) => void;
   onRowHover?: (row: Row<TItem>) => void;
   onRowHoverEnd?: (row: Row<TItem>) => void;
-  suppressCellRowClick: boolean;
   rowClassName?: (row: Row<TItem>) => string | undefined;
   cellClassName: string;
   columnsKey: string;
@@ -790,42 +724,31 @@ function VirtualSelectionRow<TItem extends RowData>({
     () => retainVirtualRow(virtualKey),
     [retainVirtualRow, virtualKey],
   );
-  const selectionProjection = projectRowSelection(rows, row.id, rowIndex);
   const classes = cn(rowClassName?.(row));
   return (
     <CellEditorRetentionContext value={retainRow}>
       <table.Subscribe
-        source={table.atoms.cellSelection!}
-        selector={selectionProjection}
+        source={table.atoms.rowSelection!}
+        selector={(selected) => selected[row.id] === true}
       >
-        {(selection) => (
-          <table.Subscribe
-            source={table.atoms.rowSelection!}
-            selector={(selected) => selected[row.id] === true}
-          >
-            {(isSelected) => (
-              <DataRow
-                row={row}
-                rowIndex={rowIndex}
-                isSelected={isSelected}
-                isCurrent={currentRowId === row.id}
-                isExpanded={row.getIsExpanded()}
-                isFocused={selection.focused}
-                isDebugEnabled={isDebugEnabled}
-                onRowClick={onRowClick}
-                onRowHover={onRowHover}
-                onRowHoverEnd={onRowHoverEnd}
-                suppressCellRowClick={suppressCellRowClick}
-                rowClassName={classes}
-                cellClassName={cellClassName}
-                columnsKey={columnsKey}
-                unpaintedColumns={unpaintedColumns}
-                rowContentVersion={rowContentVersion}
-                selectionVersion={selection.version}
-                height={height}
-              />
-            )}
-          </table.Subscribe>
+        {(isSelected) => (
+          <DataRow
+            row={row}
+            rowIndex={rowIndex}
+            isSelected={isSelected}
+            isCurrent={currentRowId === row.id}
+            isExpanded={row.getIsExpanded()}
+            isDebugEnabled={isDebugEnabled}
+            onRowClick={onRowClick}
+            onRowHover={onRowHover}
+            onRowHoverEnd={onRowHoverEnd}
+            rowClassName={classes}
+            cellClassName={cellClassName}
+            columnsKey={columnsKey}
+            unpaintedColumns={unpaintedColumns}
+            rowContentVersion={rowContentVersion}
+            height={height}
+          />
         )}
       </table.Subscribe>
     </CellEditorRetentionContext>
@@ -1003,16 +926,13 @@ function DesktopTableView<TItem extends RowData>({
   entity,
   embedded = false,
   desktopInspector,
-  rowInspectorOpen,
   externalToolbar,
   desktopToolbar,
   showToolbar,
   infiniteScroll,
   showPagination,
-  showCellSelectionStats,
   timing,
   ariaLabel,
-  cellSelectionEnabled,
   statusContent,
   hasStatusContent,
   tableBody,
@@ -1027,7 +947,6 @@ function DesktopTableView<TItem extends RowData>({
   | "embedded"
   | "desktopInspector"
   | "infiniteScroll"
-  | "showCellSelectionStats"
   | "timing"
   | "ariaLabel"
   | "footerContent"
@@ -1038,19 +957,15 @@ function DesktopTableView<TItem extends RowData>({
   desktopToolbar: ReactNode;
   showToolbar: boolean;
   showPagination: boolean;
-  cellSelectionEnabled: boolean;
   statusContent: ReactNode;
   hasStatusContent: boolean;
   tableBody: ReactNode;
-  rowInspectorOpen: boolean;
 }) {
   const {
-    cellSelectionContainerProps,
     unpaintedColumns,
     columnSizeVars,
     isDebugEnabled,
     isTransitioning,
-    isMobile,
     paneWrapperRef,
     paneMaxHeight,
     rows,
@@ -1060,7 +975,6 @@ function DesktopTableView<TItem extends RowData>({
     tableContainerWidth,
   } = controller;
   const declaresTotals = useListQuery(entity)?.declaresTotals ?? false;
-  if (isMobile) return null;
 
   const paneStyle = desktopPaneStyle({
     embedded,
@@ -1070,7 +984,7 @@ function DesktopTableView<TItem extends RowData>({
   const showPager = !infiniteScroll && showPagination;
   // A page list always carries its footer; an embedded table only when it has
   // something to say, so a short relation table spends no row on chrome.
-  const showFooter = !embedded || showPager || showCellSelectionStats;
+  const showFooter = !embedded || showPager;
   const noun =
     entity && isBrowserRoutedEntity(entity)
       ? {
@@ -1086,148 +1000,128 @@ function DesktopTableView<TItem extends RowData>({
   return (
     <>
       {externalToolbar && desktopToolbar ? (
-        <div className="hidden shrink-0 border-b border-hairline-soft bg-card md:block [&:empty]:hidden">
+        <div className="shrink-0 border-b border-hairline-soft bg-card [&:empty]:hidden">
           {desktopToolbar}
         </div>
       ) : null}
-      <CellSelectionContext.Provider value={cellSelectionEnabled}>
-        <div
-          ref={paneWrapperRef}
-          data-slot="table-pane"
-          className={cn(
-            // Inline-size containment: however wide its columns, the table
-            // scrolls inside this pane and never widens a parent track.
-            "relative hidden flex-col [contain:inline-size] md:flex",
-            !embedded && "border-r border-b border-[var(--border)]",
-            // The inspector hook only docks a panel where the presentation is
-            // "dock"; the pane reserves its width whenever one is present.
-            desktopInspector && !embedded && "pr-(--side-panel-width)",
-          )}
-          style={paneStyle}
+      <div
+        ref={paneWrapperRef}
+        data-slot="table-pane"
+        className={cn(
+          // Inline-size containment: however wide its columns, the table
+          // scrolls inside this pane and never widens a parent track.
+          "relative flex flex-col [contain:inline-size]",
+          !embedded && "border-r border-b border-[var(--border)]",
+          // The inspector hook only docks a panel where the presentation is
+          // "dock"; the pane reserves its width whenever one is present.
+          desktopInspector && !embedded && "pr-(--side-panel-width)",
+        )}
+        style={paneStyle}
+      >
+        {showToolbar && !externalToolbar ? (
+          <div className="shrink-0 border-b border-hairline-soft bg-card">
+            {desktopToolbar}
+          </div>
+        ) : null}
+        {/* oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Right-clicking a row delegates through the scroll container to open the row's action menu. */}
+        <section
+          ref={tableContainerRef}
+          data-scroll-restoration-id={scrollRestorationId}
+          // Cells that step down on a narrow pane (the title's kind tag)
+          // read this instead of measuring.
+          data-table-narrow={
+            isNarrowTable(tableContainerWidth) ? "" : undefined
+          }
+          aria-label={ariaLabel}
+          className="min-h-0 flex-1 overflow-auto bg-card outline-none"
+          onContextMenu={rowContextMenu.onContextMenu}
         >
-          {showToolbar && !externalToolbar ? (
-            <div className="shrink-0 border-b border-hairline-soft bg-card">
-              {desktopToolbar}
-            </div>
-          ) : null}
-          {/* oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- This labeled, focusable scroll region owns grid keyboard navigation. */}
-          <section
-            // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- The keyboard-navigable grid and horizontal scroll pane must be directly focusable.
-            tabIndex={0}
-            ref={tableContainerRef}
-            data-scroll-restoration-id={scrollRestorationId}
-            data-spill-root={TABLE_SPILL_CELLS}
-            // Cells that step down on a narrow pane (the title's kind tag)
-            // read this instead of measuring.
-            data-table-narrow={
-              isNarrowTable(tableContainerWidth) ? "" : undefined
-            }
-            aria-label={`${ariaLabel} keyboard navigation`}
-            className="min-h-0 flex-1 overflow-auto bg-card outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset data-[cell-dragging]:select-none"
-            {...cellSelectionContainerProps}
-            onContextMenu={rowContextMenu.onContextMenu}
-            onKeyDown={(event) => {
-              // An open inspector owns Escape; resetting a selected grid cell
-              // here would prevent the shared panel's close handler from seeing it.
-              if (rowInspectorOpen && event.key === "Escape") return;
-              cellSelectionContainerProps.onKeyDown?.(event);
-            }}
+          <Table
+            aria-label={ariaLabel}
+            aria-busy={isTransitioning || isLoading}
+            className={styles.table}
+            containerClassName="overflow-visible"
+            style={pinnedColumnWidthVariables(
+              table.getStartVisibleLeafColumns(),
+              table.getEndVisibleLeafColumns(),
+              columnSizeVars,
+            )}
           >
-            <HeaderRowCue>
-              {embedded ? (
-                <RecordTableCue table={table} />
-              ) : (
-                <TableColumnCue table={table} />
-              )}
-            </HeaderRowCue>
-            <Table
-              aria-label={ariaLabel}
-              aria-busy={isTransitioning || isLoading}
-              className={styles.table}
-              containerClassName="overflow-visible"
-              style={pinnedColumnWidthVariables(
-                table.getStartVisibleLeafColumns(),
-                table.getEndVisibleLeafColumns(),
-                columnSizeVars,
+            {/* Match painted header, record and footer cells: start/center,
+                spacer, end, debug, with unpainted columns omitted. */}
+            <colgroup style={columnSizeVars}>
+              {table.getStartVisibleLeafColumns().map(renderColumn)}
+              {table.getCenterVisibleLeafColumns().map(renderColumn)}
+              <col style={{ width: spacerWidthValue }} />
+              {table.getEndVisibleLeafColumns().map(renderColumn)}
+              {isDebugEnabled && <col />}
+            </colgroup>
+            <TableHeader className="sticky top-0 z-30 border-b border-border bg-card [&_tr]:border-b-0">
+              <TableHeaderLayout
+                table={table}
+                unpaintedColumns={unpaintedColumns}
+                styles={styles}
+                isDebugEnabled={isDebugEnabled}
+              />
+            </TableHeader>
+            <TableBody
+              inert={isTransitioning ? true : undefined}
+              aria-disabled={isTransitioning || undefined}
+              className={cn(
+                "transition-opacity duration-(--brand-motion-fast) ease-cozy",
+                // Delayed so a fast sort or filter never flickers.
+                isTransitioning && "opacity-55 delay-120",
               )}
             >
-              {/* Match painted header, record and footer cells: start/center,
-                  spacer, end, debug, with unpainted columns omitted. */}
-              <colgroup style={columnSizeVars}>
-                {table.getStartVisibleLeafColumns().map(renderColumn)}
-                {table.getCenterVisibleLeafColumns().map(renderColumn)}
-                <col style={{ width: spacerWidthValue }} />
-                {table.getEndVisibleLeafColumns().map(renderColumn)}
-                {isDebugEnabled && <col />}
-              </colgroup>
-              <TableHeader className="sticky top-0 z-30 border-b border-border bg-card [&_tr]:border-b-0">
-                <TableHeaderLayout
-                  table={table}
-                  unpaintedColumns={unpaintedColumns}
-                  styles={styles}
-                  isDebugEnabled={isDebugEnabled}
-                />
-              </TableHeader>
-              <TableBody
-                inert={isTransitioning ? true : undefined}
-                aria-disabled={isTransitioning || undefined}
-                className={cn(
-                  "transition-opacity duration-(--brand-motion-fast) ease-cozy",
-                  // Delayed so a fast sort or filter never flickers.
-                  isTransitioning && "opacity-55 delay-120",
-                )}
-              >
-                {tableBody}
-              </TableBody>
-              {embedded && (
-                <PinnedTableFooter
-                  table={table}
-                  unpaintedColumns={unpaintedColumns}
-                />
-              )}
-            </Table>
-            {hasStatusContent ? (
-              <div className="sticky left-0 flex min-h-24 w-full items-center justify-center overflow-hidden px-2 py-4">
-                {statusContent}
-              </div>
-            ) : null}
-          </section>
-          {showFooter ? (
-            <TableFooterBar
-              table={table}
-              loadedRows={rows.length}
-              hasMore={infiniteScroll?.hasNextPage ?? false}
-              noun={noun}
-              pending={isTransitioning}
-              loading={Boolean(isLoading)}
-              failed={Boolean(error)}
-              declaresTotals={declaresTotals}
-              pagination={
-                showPager || showCellSelectionStats ? (
-                  <DataTablePagination
-                    table={table}
-                    timing={timing}
-                    showPaginationControls={showPager}
-                    showCellSelectionStats={showCellSelectionStats}
-                    variant={tableChromeVariant(embedded)}
-                  />
-                ) : undefined
-              }
-            >
-              {footerContent}
-            </TableFooterBar>
-          ) : null}
-          {rowContextMenu.menu}
-          {desktopInspector && !embedded ? (
-            <div
-              className="absolute inset-y-0 right-0 w-(--side-panel-width) overflow-y-auto border-l border-border bg-card transition-[opacity,translate] duration-(--brand-motion-standard) ease-cozy starting:translate-x-4 starting:opacity-0"
-              data-desktop-inspector
-            >
-              {desktopInspector}
+              {tableBody}
+            </TableBody>
+            {embedded && (
+              <PinnedTableFooter
+                table={table}
+                unpaintedColumns={unpaintedColumns}
+              />
+            )}
+          </Table>
+          {hasStatusContent ? (
+            <div className="sticky left-0 flex min-h-24 w-full items-center justify-center overflow-hidden px-2 py-4">
+              {statusContent}
             </div>
           ) : null}
-        </div>
-      </CellSelectionContext.Provider>
+        </section>
+        {showFooter ? (
+          <TableFooterBar
+            table={table}
+            loadedRows={rows.length}
+            hasMore={infiniteScroll?.hasNextPage ?? false}
+            noun={noun}
+            pending={isTransitioning}
+            loading={Boolean(isLoading)}
+            failed={Boolean(error)}
+            declaresTotals={declaresTotals}
+            pagination={
+              showPager ? (
+                <DataTablePagination
+                  table={table}
+                  timing={timing}
+                  showPaginationControls={showPager}
+                  variant={tableChromeVariant(embedded)}
+                />
+              ) : undefined
+            }
+          >
+            {footerContent}
+          </TableFooterBar>
+        ) : null}
+        {rowContextMenu.menu}
+        {desktopInspector && !embedded ? (
+          <div
+            className="absolute inset-y-0 right-0 w-(--side-panel-width) overflow-y-auto border-l border-border bg-card transition-[opacity,translate] duration-(--brand-motion-standard) ease-cozy starting:translate-x-4 starting:opacity-0"
+            data-desktop-inspector
+          >
+            {desktopInspector}
+          </div>
+        ) : null}
+      </div>
     </>
   );
 }
@@ -1295,9 +1189,6 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
     ariaLabel = "Data Table",
     timing,
     entity,
-    getMobileDetailsHref,
-    disableMobileDetailsHref,
-    renderMobileRowFooter,
     onRowClick,
     currentRowId,
     onRowHover,
@@ -1315,7 +1206,6 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
     showColumnMenu = false,
     toolbarMode = "auto",
     emptyState,
-    showCellSelectionStats = false,
     desktopInspector,
     inspector,
     filterOptionHints,
@@ -1342,7 +1232,6 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
     groupConfig,
     detailRowIds: rowDetail?.openIds,
     verticalAlign,
-    onRowClick,
     rowLines,
   });
   const pageIdentity = usePageIdentity();
@@ -1352,11 +1241,9 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
     columnsKey,
     columnSizeVars,
     dConfig,
-    hydrated,
     isDebugEnabled,
     isFetchingNextPage,
     isTransitioning,
-    isMobile,
     measureElement,
     resolveIndex,
     rows,
@@ -1412,13 +1299,8 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
   );
   const columnHeadHeight = useColumnHeadHeight(
     tableContainerRef,
-    groupConfig !== undefined && !isMobile,
+    groupConfig !== undefined,
   );
-
-  // Desktop tables keep one cell interaction mode through loading and refresh.
-  // The controller separately gates the range engine when its row model is not
-  // ready; switching click/clipboard behavior mid-gesture loses editor intent.
-  const cellSelectionEnabled = !isMobile;
 
   // Embedded tables drop chrome that would carry no information: a toolbar
   // holding only the View menu + page-size control, and a pager for a list that
@@ -1662,7 +1544,6 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
           virtualKey={String(virtualRow.key)}
           retainVirtualRow={retainVirtualRow}
           table={table}
-          rows={rows}
           row={row}
           rowIndex={item.rowIndex}
           height={`${virtualRow.size}px`}
@@ -1671,7 +1552,6 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
           onRowClick={onRowClick}
           onRowHover={onRowHover}
           onRowHoverEnd={onRowHoverEnd}
-          suppressCellRowClick={cellSelectionEnabled}
           rowClassName={(candidate) =>
             cn(styles.row, getRowClassName?.(candidate))
           }
@@ -1757,7 +1637,6 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
             controller={controller}
             entity={entity}
             embedded={embedded}
-            rowInspectorOpen={Boolean(inspector?.content || desktopInspector)}
             desktopInspector={
               desktopInspector ? (
                 <TableRowStepContext.Provider value={stepRow}>
@@ -1770,59 +1649,14 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
             showToolbar={showToolbar}
             infiniteScroll={infiniteScroll}
             showPagination={showPagination}
-            showCellSelectionStats={showCellSelectionStats}
             timing={timing}
             ariaLabel={ariaLabel}
-            cellSelectionEnabled={cellSelectionEnabled}
             statusContent={statusContent}
             hasStatusContent={hasStatusContent}
             tableBody={renderTableBody()}
             footerContent={footerContent}
             rowContextMenu={rowContextMenu}
           />
-
-          {/* Mobile List View. Also rendered pre-hydration (see the desktop
-          wrapper's breakpoint comment) so a phone's first paint is its own
-          rows rather than a clipped desktop table. */}
-          {(isMobile || !hydrated) && (
-            <MobileListScreen
-              table={table}
-              entity={entity}
-              getDetailsHref={getMobileDetailsHref}
-              disableDetailsHref={disableMobileDetailsHref}
-              renderRowFooter={renderMobileRowFooter}
-              onRowClick={onRowClick}
-              additionalToolbarContent={additionalToolbarContent}
-              actions={actions}
-              bulkActionBar={bulkActionBar}
-              isLoading={isLoading}
-              error={error}
-              infiniteScroll={infiniteScroll}
-              refreshControls={refreshControls}
-              groupConfig={groupConfig}
-              presentationSwitches={presentationSwitches(nestToggle)}
-              isTransitioning={isTransitioning}
-              rowContentVersion={rowContentVersion}
-              portalWorkbenchUtilities={externalToolbar}
-              showToolbar={showToolbar}
-              showViewOptions={showMobileViewOptions({
-                embedded,
-                showColumnMenu,
-                externalToolbar,
-              })}
-              toolbarVariant={tableChromeVariant(embedded)}
-              emptyState={emptyState}
-            />
-          )}
-
-          {/* Mobile keeps the inline pager, hidden when infinite scroll is active */}
-          {isMobile && table.getPageCount() > 1 && !infiniteScroll && (
-            <DataTablePagination
-              table={table}
-              timing={timing}
-              variant={tableChromeVariant(embedded)}
-            />
-          )}
         </Stack>
       </TableInspectorLayout>
     </EntityDisplayImagesProvider>

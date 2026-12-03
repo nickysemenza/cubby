@@ -51,10 +51,7 @@ export type ListOverrideWorkbenchProps<TData extends BaseListRow> = Partial<
     ListWorkbenchProps<TData>,
     | "contextualStatus"
     | "filterOptionHints"
-    | "getMobileDetailsHref"
-    | "renderMobileRowFooter"
     | "getRowClassName"
-    | "showCellSelectionStats"
     | "verticalAlign"
   >
 >;

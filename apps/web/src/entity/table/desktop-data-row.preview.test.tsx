@@ -3,7 +3,7 @@ import {
   productListItemOut,
 } from "@cubby/schemas/entities/product";
 import { testShortcode } from "@cubby/schemas/testing";
-import { act, render, renderHook, screen } from "@testing-library/react";
+import { render, renderHook, screen } from "@testing-library/react";
 import { expect, it } from "vitest";
 import { page } from "vitest/browser";
 
@@ -112,7 +112,7 @@ it("draws a pinned boundary where interior columns have no rule", async () => {
   ).toBe("0px");
 });
 
-// A selected pinned cell must still occlude horizontally scrolled content.
+// A selected row's pinned cell must still occlude horizontally scrolled content.
 it("keeps a selected pinned cell's surface opaque", async () => {
   await page.viewport(1440, 900);
   const { result } = renderHook(() =>
@@ -123,14 +123,6 @@ it("keeps a selected pinned cell's surface opaque", async () => {
       initialState: { columnPinning: { start: ["name"], end: [] } },
     }),
   );
-  act(() =>
-    result.current.selectCellRange({
-      anchorRowId: "synthetic-row",
-      anchorColumnId: "name",
-      focusRowId: "synthetic-row",
-      focusColumnId: "name",
-    }),
-  );
   const harness = createBrowserTestHarness();
   render(
     <table>
@@ -138,10 +130,9 @@ it("keeps a selected pinned cell's surface opaque", async () => {
         <DesktopDataRow
           row={result.current.getRow("synthetic-row")}
           rowIndex={0}
-          isSelected={false}
+          isSelected
           isCurrent={false}
           isExpanded={false}
-          isFocused={false}
           isDebugEnabled={false}
           rowClassName=""
           cellClassName=""
@@ -152,7 +143,6 @@ it("keeps a selected pinned cell's surface opaque", async () => {
     { wrapper: harness.wrapper },
   );
   const cell = screen.getByRole("cell");
-  expect(cell.hasAttribute("data-cell-selected")).toBe(true);
   const color = getComputedStyle(cell).backgroundColor;
   // CSSOM can serialize rgb/oklab/color(): a slash denotes a translucent alpha.
   expect(color).not.toMatch(/\/\s*0?\.\d+\s*\)/);

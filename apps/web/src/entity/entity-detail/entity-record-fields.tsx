@@ -91,8 +91,16 @@ function useInlineFieldOverrides(
     [queryClient, entity, fields],
   );
   if (crud === null || save === undefined || keys.length === 0) return {};
-  return editableFieldOverrides(queryClient, crud, record, keys, (variables) =>
-    save.row({ id: variables.id }, variables.data),
+  return editableFieldOverrides(
+    queryClient,
+    crud,
+    record,
+    keys,
+    async (variables) => {
+      for (const [field, value] of Object.entries(variables.data)) {
+        await save({ id: variables.id }, field, value);
+      }
+    },
   );
 }
 

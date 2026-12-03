@@ -2,6 +2,7 @@ import { getErrorMessage } from "@cubby/shared";
 import type { UseMutationOptions } from "@tanstack/react-query";
 import { useMemo } from "react";
 
+import type { EditableFieldValue } from "~/entity/display/entity-display";
 import type { EntityMutationPort } from "~/entity/editing/types";
 import { entityLabel } from "~/entity/entities";
 import type { EntityMutationData } from "~/entity/entity-contracts";
@@ -12,8 +13,6 @@ import {
   type StandardEntity,
 } from "~/entity/entity-contracts";
 import { savedWithBackgroundWork } from "~/lib/recompute-summary";
-import type { CellJsonValue } from "~/ui/data-table/cell-clipboard";
-import type { PasteFieldValues } from "~/ui/data-table/cell-data";
 
 import {
   useActionMutation,
@@ -50,11 +49,7 @@ export function useUpdateMutation<E extends StandardEntity>({
 export type EntityFieldSave = (
   row: { id: string },
   field: string,
-  value: CellJsonValue,
-) => Promise<void>;
-type EntityRowSave = (
-  row: { id: string },
-  values: PasteFieldValues,
+  value: EditableFieldValue,
 ) => Promise<void>;
 
 /**
@@ -67,7 +62,7 @@ type EntityRowSave = (
 export function useEntityFieldSave(
   entity: string,
   options?: { mutationPort?: EntityMutationPort },
-): (EntityFieldSave & { row: EntityRowSave }) | undefined {
+): EntityFieldSave | undefined {
   const standard = isGeneratedBrowserCrudEntity(entity);
   const mutationEntity: StandardEntity = standard ? entity : "product";
   const update = useUpdateMutation({
@@ -78,23 +73,16 @@ export function useEntityFieldSave(
   return useMemo(
     () =>
       standard
-        ? Object.assign(
-            async (
-              row: { id: string },
-              field: string,
-              value: CellJsonValue,
-            ) => {
-              await update.mutateAsync({
-                id: row.id,
-                data: { [field]: value },
-              });
-            },
-            {
-              row: async (row: { id: string }, values: PasteFieldValues) => {
-                await update.mutateAsync({ id: row.id, data: values });
-              },
-            },
-          )
+        ? async (
+            row: { id: string },
+            field: string,
+            value: EditableFieldValue,
+          ) => {
+            await update.mutateAsync({
+              id: row.id,
+              data: { [field]: value },
+            });
+          }
         : undefined,
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- mutation result objects change every render; mutateAsync is the stable operation port.
     [standard, update.mutateAsync],

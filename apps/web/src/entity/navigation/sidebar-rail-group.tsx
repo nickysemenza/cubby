@@ -56,7 +56,6 @@ export function SidebarRailGroup({
                   )}
                   aria-label={group.label}
                   aria-current={active ? "page" : undefined}
-                  data-spill-root=""
                 />
               }
             />

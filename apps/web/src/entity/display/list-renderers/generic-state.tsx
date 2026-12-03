@@ -10,7 +10,6 @@ import { z } from "zod";
 
 import { readRecordField } from "~/entity/entity-references";
 import { entityMetadata } from "~/entity/metadata";
-import { textCellData } from "~/ui/data-table/cell-data";
 import {
   createCubbyColumnCollection,
   type CubbyColumnCollection,
@@ -113,8 +112,6 @@ export const stateListRenderer =
       const state = entityMetadata(queryClient, entity).summary.state;
       if (!state)
         throw new Error(`${entity} names the state renderer without state`);
-      const label = (row: TRow) =>
-        readRecordState(queryClient, entity, row)?.option.label ?? null;
       add(
         helper.accessor(
           (row) => readRecordField(row, state.field, optionalText) ?? null,
@@ -122,7 +119,6 @@ export const stateListRenderer =
             id: state.field,
             meta: attachCubbyColumnMeta<TRow>({
               widthKind: "state",
-              cellData: textCellData("text", label),
               mobile: { slot: "trailing", priority: 10 },
             }),
             cell: ({ row }) => {

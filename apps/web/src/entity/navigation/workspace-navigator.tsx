@@ -72,7 +72,6 @@ function NavigatorLink({
         active && ["font-medium text-foreground-strong", navActiveClass(item)],
       )}
       aria-current={active ? "page" : undefined}
-      data-spill-root=""
     >
       <Icon
         className={cn("size-3.5 shrink-0", navIconClass(item))}

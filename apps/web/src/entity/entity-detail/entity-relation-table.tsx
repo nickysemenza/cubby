@@ -16,7 +16,6 @@ import {
   useMemo,
   useState,
 } from "react";
-import { createPortal } from "react-dom";
 
 import { entityRowActionReadFields } from "~/entity/actions/entity-actions";
 import { createEntityDisplayColumns } from "~/entity/display/entity-display";
@@ -45,14 +44,12 @@ import {
 import {
   connectionRefs,
   connectionRoute,
-  ConnectionPaths,
   ConnectionRoute,
 } from "~/entity/relationships/connection-paths";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { entityList } from "~/integrations/tanstack-query/generated/domains/entityList.gen";
 import { formatCurrency } from "~/lib/number-format";
 import { additiveForRecord } from "~/ui/data-table/bulk/table-money";
-import { TableColumnCue } from "~/ui/data-table/table-column-cue";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { QuerySection } from "~/ui/feedback/query-section";
 import { Button } from "~/ui/primitives/button";
@@ -571,7 +568,6 @@ function LiveEntityRelationTable({
             only: plan.columns ?? undefined,
             skipSpecialized: true,
             onSaveField,
-            onSaveFields: onSaveField?.row,
           },
         )
           .filter(
@@ -693,7 +689,6 @@ function LiveEntityRelationTable({
   const moneyTotal = list.workbench.isLoading
     ? undefined
     : relationMoneyTotal(list.workbench.table);
-  const band = useBand();
   useSectionTotal(
     filtered || moneyTotal === undefined
       ? undefined
@@ -728,7 +723,6 @@ function LiveEntityRelationTable({
     );
   }
 
-  const cueSlot = band?.cue ?? null;
   const truncated =
     plan.limit != null &&
     list.totalCount !== undefined &&
@@ -744,12 +738,6 @@ function LiveEntityRelationTable({
       operations={operations}
     >
       <div className="space-y-2">
-        {cueSlot
-          ? createPortal(
-              <TableColumnCue table={list.workbench.table} />,
-              cueSlot,
-            )
-          : null}
         <EntityDisplayImagesProvider
           refs={connectionRefs(evidenceQuery.data?.items ?? [])}
         >
@@ -769,19 +757,6 @@ function LiveEntityRelationTable({
                 mode="embedded"
                 toolbarMode="none"
                 ariaLabel={title}
-                renderMobileRowFooter={(row) => {
-                  const item = evidence.get(row.id);
-                  return item || movementSource !== null ? (
-                    <div className="border-t border-border/60 pt-2">
-                      {movementSource !== null ? (
-                        <RelationshipMovementBadges id={row.id} />
-                      ) : null}
-                      {item ? (
-                        <ConnectionPaths paths={item.paths} compact />
-                      ) : null}
-                    </div>
-                  ) : null;
-                }}
               />
             </ListQueryProvider>
           </EvidenceContext.Provider>

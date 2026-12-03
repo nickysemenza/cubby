@@ -10,16 +10,13 @@ export function tableMoneyTotals<TData extends RowData>(
 ) {
   return columns.flatMap((column) => {
     const meta = column.columnDef.meta;
-    if (meta?.valueKind !== "money" && meta?.cellData?.kind !== "currency")
-      return [];
+    if (meta?.valueKind !== "money") return [];
     const values = rows.flatMap((row) => {
       // Progressive lists must not invoke accessors before their projection
       // is ready (for example, Product pricing arrives after its identity).
       if (row.original == null || meta.valueUnavailable?.(row.original))
         return [];
-      const value = meta.cellData?.getNumericValue
-        ? meta.cellData.getNumericValue(row.original)
-        : row.getValue(column.id);
+      const value = row.getValue(column.id);
       return typeof value === "number" && Number.isFinite(value) ? [value] : [];
     });
     return values.length

@@ -131,7 +131,6 @@ function OverrideTable({
       ariaLabel="Declaration overrides"
       withoutImages="Declaration overrides are schema metadata, not household records."
       onRowClick={(row) => onSelectEntity(row.original.entity)}
-      disableMobileDetailsHref
     />
   );
 }

@@ -9,7 +9,6 @@ import {
   useCellEditState,
   useEditorCommit,
 } from "../../entity/table/editable-cell";
-import type { CellClipboardSpec } from "../../ui/data-table/cell-clipboard";
 import { CellEditTrigger } from "../../ui/data-table/cell-edit-trigger";
 import { CellEditorOverlay } from "../../ui/data-table/cell-editor-overlay";
 import { TagInput } from "./recipe-form/tag-input";
@@ -30,13 +29,11 @@ interface EditableTagsCellProps {
   value: string[] | null;
   onSave: (value: string[] | null) => Promise<void>;
   renderValue: (value: string[] | null) => React.ReactNode;
-  /** Enable cmd-C / cmd-V on the focused display trigger. */
-  clipboard?: CellClipboardSpec<string[] | null>;
 }
 
 /**
- * Sheets-style inline-editable tags cell — the recipe-tag analogue of
- * `EditableSelectCellInternal`. Enter / double-click opens a `TagInput` editor
+ * Inline-editable tags cell — the recipe-tag analogue of
+ * `EditableSelectCellInternal`. Click or Enter opens a `TagInput` editor
  * over the cell (its chips input uses Enter to add a chip, so commit is the
  * Check button; Escape cancels via the overlay). Composed from the generic
  * data-table cell shell (`CellEditTrigger` + `CellEditorOverlay` +
@@ -47,18 +44,13 @@ export function EditableTagsCell({
   value,
   onSave,
   renderValue,
-  clipboard,
 }: EditableTagsCellProps) {
   const displayValue = value;
-  const edit = useCellEditState(clipboard);
+  const edit = useCellEditState();
 
   return (
     <>
-      <CellEditTrigger
-        ref={edit.triggerRef}
-        onStartEdit={edit.open}
-        clipboard={edit.clipboard}
-      >
+      <CellEditTrigger ref={edit.triggerRef} onStartEdit={edit.open}>
         {renderValue(displayValue)}
       </CellEditTrigger>
       {edit.isEditing && (
@@ -68,7 +60,6 @@ export function EditableTagsCell({
         >
           <EditableTagsEditor
             value={value}
-            seedText={edit.seedText}
             onSave={onSave}
             onCancel={edit.cancel}
             onCommit={edit.cancel}
@@ -81,15 +72,11 @@ export function EditableTagsCell({
 
 function EditableTagsEditor({
   value,
-  seedText,
   onSave,
   onCancel,
   onCommit,
 }: {
   value: string[] | null;
-  /** Type-to-edit: the char that opened the editor, seeded as a NEW tag in the
-   * input (existing chips are kept — chips semantics, not scalar replace). */
-  seedText: string | null;
   onSave: (value: string[] | null) => Promise<void>;
   onCancel: () => void;
   onCommit: (value: string[] | null) => void;
@@ -130,7 +117,6 @@ function EditableTagsEditor({
           }}
           className="w-64"
           focusOnMount
-          initialInputValue={seedText ?? undefined}
           // Enter with text chips it; Enter again (empty input) commits — so the
           // whole edit is type → Enter → Enter without reaching for the ✓.
           onEmptyEnter={isPending ? undefined : () => void handleSave()}

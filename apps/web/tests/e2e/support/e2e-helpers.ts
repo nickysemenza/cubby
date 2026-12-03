@@ -533,14 +533,13 @@ function cellEditorInput(page: Page): Locator {
  *
  * Opening and filling as one retried unit covers both: whatever removed the
  * editor, the next attempt reopens it against a settled table. The adapter
- * emits the trigger's semantic `dblclick` atomically: raw pointer gesture
- * behavior belongs to CellEditTrigger's unit coverage, while this helper owns
- * the editor and mutation lifecycle. Retrying is safe because nothing is
- * written until the closing `press("Enter")` — an attempt that dies earlier
- * leaves no partial edit, and a repeated identical value is a no-op commit.
+ * clicks the trigger atomically so retries handle transient table refreshes.
+ * Retrying is safe because nothing is written until the closing
+ * `press("Enter")` — an attempt that dies earlier leaves no partial edit, and
+ * a repeated identical value is a no-op commit.
  *
- * Detail pages need none of this: they are never in cell-selection mode and have
- * no transition curtain, so a single click opens the editor.
+ * Detail pages need none of this: they have no transition curtain, so a plain
+ * click opens the editor.
  */
 const searchInput = z.object({ query: z.string() });
 
@@ -550,7 +549,7 @@ export async function editListCell(
   value: string,
 ) {
   await expect(async () => {
-    await trigger.dispatchEvent("dblclick");
+    await trigger.click();
     const input = cellEditorInput(page);
     await expect(input).toBeVisible({ timeout: 2_000 });
     await expect(input).toBeEnabled({ timeout: 2_000 });

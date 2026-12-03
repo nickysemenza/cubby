@@ -8,7 +8,6 @@ import { type ReactNode, useEffect } from "react";
 import type { PickerRecordSource } from "~/ui/combobox/picker";
 import type { PickerOption } from "~/ui/combobox/picker-option";
 
-import type { ColumnCellData } from "./cell-data";
 import type { ColumnKind } from "./column-kind-widths";
 import type { CubbyDefaultTableLayout } from "./column-layout";
 import type { FilterBarField, FilterValueType } from "./filter-bar-core";
@@ -62,7 +61,7 @@ export interface FilterConfig {
   records?: PickerRecordSource;
 }
 
-export type MobileSlot =
+type MobileSlot =
   | "title"
   | "subtitle"
   | "meta"
@@ -156,11 +155,8 @@ export interface CubbyColumnMeta<TData = CellData> {
    */
   code?: boolean;
   filterConfig?: FilterConfig;
-  cellData?: ColumnCellData<TData>;
   /** Deferred values must render their state without invoking data accessors. */
   valueUnavailable?: (row: TData) => boolean;
-  /** A present value the cell deliberately paints as nothing. */
-  rendersBlank?: (row: TData) => boolean;
   /** Public refs rendered by this column, collected once at the table owner. */
   entityRefs?: (row: TData) => readonly EntityRef[];
   /**
@@ -247,6 +243,43 @@ export interface CubbyTableMeta {
     groupedColumnIds?: readonly string[];
     onChange: (key: string | null) => void;
   };
+}
+
+/** Sort eligibility is independent of whether the member shows the column. */
+export function sortableFields<TItem extends RowData>(
+  table: CubbyTable<TItem>,
+): {
+  id: string;
+  label: string;
+  presentation: GeneratedListFieldPresentation | undefined;
+  desc: boolean;
+}[] {
+  if (table.options.enableSorting === false) return [];
+  const columns = table.getAllLeafColumns();
+  const declared = table.options.meta?.sortFields;
+  if (declared && table.options.manualSorting)
+    return declared.map(({ key, presentation }) => {
+      const column = columns.find((column) => column.id === key);
+      return {
+        id: key,
+        label: presentation.label,
+        presentation,
+        desc: column
+          ? column.getFirstSortDir() === "desc"
+          : ["number", "money", "date", "count"].includes(
+              presentation.valueType,
+            ),
+      };
+    });
+  return columns
+    .filter((column) => column.getCanSort())
+    .map((column) => ({
+      id: column.id,
+      label:
+        column.columnDef.meta?.presentation?.label ?? mobileColumnLabel(column),
+      presentation: column.columnDef.meta?.presentation,
+      desc: column.getFirstSortDir() === "desc",
+    }));
 }
 
 /** A column's declared label, with explicit names for infrastructure columns. */
