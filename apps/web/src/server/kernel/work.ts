@@ -158,21 +158,26 @@ export function scopeGapRecordsSql(
     memberPartyId?: string | null;
   } = {},
 ): SQL {
-  const actionTokens = (gap: SQL) => sql`ARRAY(
+  const subjectTokens = (gap: SQL) => sql`ARRAY(
     SELECT DISTINCT ref.token
     FROM jsonb_array_elements(coalesce((${gap})->'actions', '[]'::jsonb)) action
     CROSS JOIN LATERAL (VALUES (action->>'subject'), (action->>${"field"})) ref(token)
     WHERE ref.token IS NOT NULL
+    UNION
+    SELECT ref.token
+    FROM jsonb_array_elements_text(coalesce(nullif((${gap})->'relatedSubjects', 'null'::jsonb), '[]'::jsonb)) ref(token)
+    WHERE (${gap})->>'workClass' <> ${"member_hold"}
+      AND jsonb_array_length(coalesce((${gap})->'actions', '[]'::jsonb)) = 0
   )`;
   const canonicalSubjects = (scopes: SQL) => sql`
     SELECT DISTINCT ON (ref."scopeKind", ref."scopeKey")
       ref."scopeKind", ref."scopeKey", e.id, e.kind AS entity, e.shortcode, e."createdAt"
     FROM (
-      SELECT m."scopeKind", m."scopeKey", k."entityId" AS id, k.entity AS kind
+      SELECT m."scopeKind", m."scopeKey", k."entityId" AS id, k.entity AS kind, false AS related
       FROM ${scopes} m JOIN "RecordKey" k USING ("scopeKind", "scopeKey")
       WHERE k."mergedAt" IS NULL AND k."rejectedAt" IS NULL
       UNION ALL
-      SELECT m."scopeKind", m."scopeKey", parsed.id, split_part(m."scopeKey", ':', 1)
+      SELECT m."scopeKind", m."scopeKey", parsed.id, split_part(m."scopeKey", ':', 1), false
       FROM ${scopes} m
       CROSS JOIN LATERAL (
         SELECT CASE WHEN pg_input_is_valid(split_part(m."scopeKey", ':', 2), ${"uuid"})
@@ -181,26 +186,27 @@ export function scopeGapRecordsSql(
       WHERE m."scopeKind" IN ('fields', 'quality')
         AND m."scopeKey" = split_part(m."scopeKey", ':', 1) || ':' || parsed.id::text
       UNION ALL
-      SELECT m."scopeKind", m."scopeKey", parsed.id, consumer.entity
+      SELECT m."scopeKind", m."scopeKey", parsed.id, consumer.entity, false
       FROM ${scopes} m JOIN consumers consumer ON consumer.kind = m."scopeKind"
       CROSS JOIN LATERAL (
         SELECT CASE WHEN pg_input_is_valid(m."scopeKey", ${"uuid"}) THEN m."scopeKey"::uuid END AS id
       ) parsed
       WHERE m."scopeKey" = parsed.id::text
       UNION ALL
-      SELECT m."scopeKind", m."scopeKey", split_part(m."scopeKey", ':', 3)::uuid, ${entitySchema.enum.email}
+      SELECT m."scopeKind", m."scopeKey", split_part(m."scopeKey", ':', 3)::uuid, ${entitySchema.enum.email}, false
       FROM ${scopes} m
       WHERE m."scopeKind" = 'bankEvent' AND starts_with(m."scopeKey", 'work:payment-notice:')
       UNION ALL
       SELECT m."scopeKind", m."scopeKey", split_part(m."scopeKey", ':', 6)::uuid,
-        split_part(m."scopeKey", ':', 5)
+        split_part(m."scopeKey", ':', 5), false
       FROM ${scopes} m
       WHERE m."scopeKind" = 'shipmentPacket' AND starts_with(m."scopeKey", 'work:shipment-packet:')
         AND split_part(m."scopeKey", ':', 4) = ${options.memberPartyId ?? options.retryMemberPartyId ?? null}::text
       UNION ALL
-      SELECT m."scopeKind", m."scopeKey", parsed.id, split_part(ref.token, ':', 1)
+      SELECT m."scopeKind", m."scopeKey", parsed.id, split_part(ref.token, ':', 1),
+        jsonb_array_length(coalesce(m.gap->'actions', '[]'::jsonb)) = 0
       FROM ${scopes} m
-      CROSS JOIN LATERAL unnest(m.action_tokens) ref(token)
+      CROSS JOIN LATERAL unnest(m.subject_tokens) ref(token)
       CROSS JOIN LATERAL (
         SELECT CASE WHEN pg_input_is_valid(split_part(ref.token, ':', 2), ${"uuid"})
                     THEN split_part(ref.token, ':', 2)::uuid END AS id
@@ -210,7 +216,7 @@ export function scopeGapRecordsSql(
     ) ref
     JOIN "Entity" e ON e.id = ref.id AND e.kind = ref.kind
       AND ${notDeleted(publicEntity)} AND e."mergedIntoId" IS NULL
-    ORDER BY ref."scopeKind", ref."scopeKey", (e.kind = 'sourceOccurrence'), e.kind, e.shortcode`;
+    ORDER BY ref."scopeKind", ref."scopeKey", ref.related, (e.kind = 'sourceOccurrence'), e.kind, e.shortcode`;
   return sql`
     WITH consumers AS MATERIALIZED (
       SELECT * FROM jsonb_to_recordset(${JSON.stringify(machineryConsumers(registry))}::jsonb) c(entity text, kind text)
@@ -219,7 +225,7 @@ export function scopeGapRecordsSql(
     ), member_scopes AS MATERIALIZED (
       SELECT s."scopeKind", s."scopeKey", s.stage, detail.gap,
         ${gapSinceSql(sql`detail.gap`, sql`p."createdAt"`, sql`coalesce(s."inputsChangedAt", s."reconciledAt")`)} AS since,
-        ${actionTokens(sql`detail.gap`)} AS action_tokens
+        ${subjectTokens(sql`detail.gap`)} AS subject_tokens
       FROM "ScopeState" s
       LEFT JOIN "Drift" p USING ("scopeKind", "scopeKey")
       CROSS JOIN LATERAL jsonb_array_elements(s.gaps) stored(gap)

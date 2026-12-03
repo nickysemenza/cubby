@@ -9,6 +9,7 @@ import {
   emailPurchaseFact,
 } from "@cubby/schemas/email-relationship-facts";
 import { entitySchema } from "@cubby/schemas/entity";
+import { GROUP_ANSWER_FIELD } from "@cubby/schemas/kernel/stage";
 import {
   decisionChannel,
   type KernelGapAction,
@@ -64,6 +65,7 @@ import { originalEvents } from "~/server/domains/email/repo/email-read-indexes";
 import {
   EMAIL_IMPORT_RESEARCH,
   PURCHASE_LINK_QUESTION_REASON,
+  PURCHASER_QUESTION_REASON,
   readEmailImportQuestionReasons,
 } from "~/server/domains/email/repo/import-question-policy";
 import {
@@ -522,6 +524,16 @@ function publishImportQuestion(
     if (question.reason === EMAIL_IMPORT_RESEARCH) {
       if (!outcome.waitingOn || outcome.category === "transient_failure")
         c.gap.agent(question.reason, { since, cohort: "email:import-gap" });
+    } else if (
+      question.reason.startsWith(PURCHASER_QUESTION_REASON) &&
+      question.actions.length &&
+      !question.actions.some(({ field }) => field === GROUP_ANSWER_FIELD)
+    ) {
+      c.gap.agent(question.reason, {
+        since,
+        cohort: "email:import-gap",
+        actions: question.actions,
+      });
     } else {
       const [first, ...rest] = question.actions;
       if (first)

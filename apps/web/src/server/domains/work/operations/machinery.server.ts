@@ -15,6 +15,10 @@ import {
   GROUP_ANSWER_FIELD,
   groupAnswer,
 } from "@cubby/schemas/kernel/stage";
+import {
+  STATEMENT_SELLER_RESEARCH,
+  statementSellerResearch,
+} from "@cubby/schemas/statement-answers";
 import { isEqual } from "es-toolkit";
 import { z } from "zod";
 
@@ -269,6 +273,11 @@ async function decideForRecord(
         "Choose one displayed group answer.",
       );
     const answer = groupAnswer.parse(selected.value);
+    const research =
+      answer.answerTarget === "vendor" &&
+      answer.choice === STATEMENT_SELLER_RESEARCH
+        ? statementSellerResearch.parse(selected.value)
+        : null;
     const { householdWrite, needsYou } = await import("~/server/kernel/api");
     await householdWrite(db, async (tx) => {
       const offered =
@@ -306,7 +315,13 @@ async function decideForRecord(
         );
       const { writeStandingAnswer } =
         await import("~/server/domains/work/repo/group-answers");
-      await writeStandingAnswer(tx, viewer, selected.subject!, answer);
+      await writeStandingAnswer(
+        tx,
+        viewer,
+        selected.subject!,
+        answer,
+        research?.candidates,
+      );
     });
     return { decisions: [], notice: "Group answer saved." };
   }

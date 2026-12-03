@@ -11,6 +11,26 @@ export const STATEMENT_ANSWER_VERSIONS = {
   merchantSupport: "2026-11-13.1",
 } as const;
 
+import { vendorShortcode } from "./identifier-fields";
+import { groupAnswer } from "./kernel/stage";
+
+export const STATEMENT_SELLER_RESEARCH = "researchStatementSeller";
+export const statementSellerResearch = groupAnswer
+  .extend({
+    answerTarget: z.literal("vendor"),
+    choice: z.literal(STATEMENT_SELLER_RESEARCH),
+    candidates: z.array(vendorShortcode).min(1).max(10),
+  })
+  .strict()
+  .refine(({ candidates }) => new Set(candidates).size === candidates.length);
+
+export const statementSellerCandidates = z
+  .array(vendorShortcode)
+  .min(2)
+  .max(10);
+export const statementSellerSubject = (groupKey: string) =>
+  `statementSeller:${groupKey}`;
+
 /** One merchant key for prompts, answer reuse and Vendor alias matching. */
 export const statementMerchantKey = (merchant: string): string =>
   merchant.trim().replace(/\s+/g, " ").toLowerCase();

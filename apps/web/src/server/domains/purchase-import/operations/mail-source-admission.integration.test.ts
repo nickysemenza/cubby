@@ -612,10 +612,19 @@ describe("Mail import source admission", () => {
       request,
     });
     if (!page.ok) throw new Error(page.error.message);
-    const question = page.data.items.find(
+    expect(
+      page.data.items.some((item) => item.shortcode === row!.shortcode),
+    ).toBe(false);
+    const { needsYou } = await import("~/server/kernel/api");
+    const research = await needsYou(ctx.db, {
+      actor: "agent",
+      memberPartyId: party.id,
+      entities: ["email"],
+    });
+    const question = research.items.find(
       (item) => item.shortcode === row!.shortcode,
     );
-    if (!question) throw new Error("Purchaser question not found");
+    if (!question) throw new Error("Expected the purchaser research record");
     const { label: _label, ...selected } = mine;
     const basis = {
       input: question.firstGap,
@@ -657,12 +666,19 @@ describe("Mail import source admission", () => {
         request,
       }),
     ).toMatchObject({ ok: false });
-    expect(
-      await machineryHandlers.operations.decideCluster({
-        data: clusterInput,
-        request,
-      }),
-    ).toMatchObject({ ok: true });
+    const purchaserAnswer = await machineryHandlers.operations.decide({
+      data: {
+        entity: "email",
+        id: row!.shortcode,
+        decisions: [selected],
+        basis,
+      },
+      request,
+    });
+    if (!purchaserAnswer.ok)
+      throw new Error(
+        purchaserAnswer.error.reason + " " + purchaserAnswer.error.message,
+      );
     await commit("after", answered, "SYN-31");
     expect(
       await getDb(ctx.db)

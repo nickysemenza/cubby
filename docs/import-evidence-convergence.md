@@ -75,7 +75,7 @@ in review.
 A live provider occurrence with unknown status can be refreshed by the account
 holder's laptop session. A pending provider posting waits for its posted
 revision. Both routes keep the charge's Same and Distinct actions available.
-A charge-versus-Purchase question reaches a member when at least two Purchases each have exact remaining capacity. A single unproved candidate or a possible split payment goes to Agent work with the offered Same and Distinct actions. When the missing fact is a pending statement or a payment date, the Evidence wait names it.
+A charge-versus-Purchase question reaches a member when at least two nearby Purchases have exact remaining capacity and any printed order also has matching purchaser and account proof. A single unproved candidate or a possible split payment goes to Agent work with the offered Same and Distinct actions. When the missing fact is a pending statement or a payment date, the Evidence wait names it.
 
 All money continues to be `SUM(Expense.costMinor)`. Interest earned is recorded as
 `interest` with an inflow; interest linked to a Purchase remains an outflow.
@@ -110,14 +110,24 @@ for their transfer pair. Escrow interest is interest. An escrow refund uses the
 original disbursement's category when identified; without a possible original,
 it is income. Explicit
 member choices and an existing Purchase's overrides and inherited
-receipt/order/member evidence remain authoritative. Funding attribution remains
-its own dated contract.
+receipt/order/member evidence remain authoritative. A member can name a standing
+purchaser for a household cash account. That answer applies to unbooked spending
+from that account. Funding attribution remains its own dated contract.
 
 An own-mail purchaser can also come from the live Vendor Account marked as
 standing for that mailbox owner and seller. The current retained original must
 name the owner directly, prove the seller, and support one order. Explicit
 purchaser evidence takes priority. Forwards, shared copies and conflicting
-ownership still require their own evidence or an exact answer.
+ownership go to Agent research until their original or order provides purchaser
+proof.
+
+Unbooked charges with the same unresolved statement seller use one research
+group. One supported Vendor saves the seller as its alias. When research retains
+multiple plausible Vendors, the member selects one Vendor for the alias. The
+alias identifies the seller for matching charges while recorded allocations and
+purchasers stand. A payment with a single candidate and missing card digits
+waits for the dated card evidence or corrected payment. A single candidate with
+a tender, date, or payment-set conflict goes to Agent research.
 
 ### Loan effective movement
 

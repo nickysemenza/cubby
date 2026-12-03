@@ -3,10 +3,15 @@ import type { AgentToolArguments } from "@cubby/schemas/import-run-agent";
 import {
   ASK_BATCH_FIELD,
   GROUP_ANSWER_FIELD,
+  groupAnswer,
   kernelGap,
   type KernelGapAction,
 } from "@cubby/schemas/kernel/stage";
 import type { CubbyMcpToolAction } from "@cubby/schemas/mcp-tools";
+import {
+  STATEMENT_SELLER_RESEARCH,
+  statementSellerResearch,
+} from "@cubby/schemas/statement-answers";
 import { isEqual } from "es-toolkit";
 import { z } from "zod";
 
@@ -96,6 +101,15 @@ export function cohortCanDecide(entity: string, a: KernelGapAction) {
       entity === "financialTransaction" &&
       (a.kind === "same" || a.kind === "distinct")
     );
+  if (entity === "financialTransaction" && a.field === GROUP_ANSWER_FIELD) {
+    const answer = groupAnswer.safeParse(a.value);
+    return (
+      a.channel === "assignment" &&
+      a.kind === "set" &&
+      answer.data?.answerTarget === "vendor" &&
+      answer.data.choice === STATEMENT_SELLER_RESEARCH
+    );
+  }
   return (
     a.channel === "assignment" &&
     a.kind === "set" &&
@@ -145,7 +159,13 @@ export function assertCohortDecision(work: unknown, args: AgentToolArguments) {
       saved.basis.actions.some(
         ({ label, ...offered }) =>
           cohortCanDecide(saved.entity, { label, ...offered }) &&
-          isEqual(offered, choice),
+          (isEqual(offered, choice) ||
+            (choice.field === GROUP_ANSWER_FIELD &&
+              statementSellerResearch.safeParse(choice.value).success &&
+              isEqual(offered, {
+                ...choice,
+                value: groupAnswer.parse(choice.value),
+              }))),
       ),
     )
   )

@@ -84,6 +84,7 @@ import {
   ownAccountNameKey,
 } from "~/server/domains/transaction-import/policy/statement-transaction-kind";
 import {
+  independentBankOccurrences,
   occurrenceEvidence,
   statementEvidence,
 } from "~/server/domains/transaction-import/repo/statement-evidence";
@@ -422,6 +423,7 @@ type BankInput = {
   candidates: (typeof financialTransaction.$inferSelect)[];
   acceptedCandidates: Set<string>;
   sameSourceTargets: Set<string>;
+  independentSourceTargets: Set<string>;
   pendingAcceptances: ReadonlySet<string>;
   peers: {
     inBatch: boolean;
@@ -920,6 +922,12 @@ export function createBankEvent({
           "withdrawnAt",
           "acceptedTransactionId",
           "supersededByOccurrenceId",
+          "identityKind",
+          "identityScope",
+          "providerIdentity",
+          "physicalImportId",
+          "physicalPosition",
+          "replacementObservationId",
         ],
         [acceptedOccurrences],
       ),
@@ -1232,6 +1240,21 @@ export function createBankEvent({
                   )
                   .map((row) => String(row.acceptedTransactionId)),
               ),
+              independentSourceTargets: new Set<string>(
+                accepted.flatMap((row) =>
+                  occurrence &&
+                  row.acceptedTransactionId &&
+                  !row.deletedAt &&
+                  !row.withdrawnAt &&
+                  !row.supersededByOccurrenceId &&
+                  !row.replacementObservationId &&
+                  row.disposition === "open" &&
+                  row.reviewState === "ready" &&
+                  independentBankOccurrences(occurrence, row)
+                    ? [row.acceptedTransactionId]
+                    : [],
+                ),
+              ),
               acceptedCandidates: new Set(
                 accepted
                   .filter((row) => !row.deletedAt)
@@ -1298,6 +1321,19 @@ export function createBankEvent({
               !row.supersededByOccurrenceId
             )
               input.sameSourceTargets.add(link.entityId);
+            const own = input.occurrence;
+            if (
+              own &&
+              row &&
+              !row.deletedAt &&
+              !row.withdrawnAt &&
+              !row.supersededByOccurrenceId &&
+              !row.replacementObservationId &&
+              row.disposition === "open" &&
+              row.reviewState === "ready" &&
+              independentBankOccurrences(own, row)
+            )
+              input.independentSourceTargets.add(link.entityId);
           }
           const nearby = await scoped.lookup(
             sourceTransactionRecord,
@@ -1755,6 +1791,7 @@ export function createBankEvent({
         );
         const unresolved = candidates.filter(
           (row) =>
+            !input.independentSourceTargets.has(row.id) &&
             c.decision(
               "identity",
               subject,
