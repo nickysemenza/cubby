@@ -176,7 +176,7 @@ export function EditableEntityCell<TId extends string>({
  * item in the combobox — including toggling the current item off to clear when
  * `clearable` — saves + closes immediately, no separate ✓ confirm step.
  * Picking the SAME item, or clearing a non-clearable relation, closes without a
- * write; a save rejection toasts and keeps the editor open with the attempted
+ * write; a save rejection appears inline and keeps the editor open with the attempted
  * selection intact. The ✗ button stays as the explicit mouse cancel affordance
  * (Escape via the overlay also works). `Picker` closes its
  * own dropdown on select, so the whole editor folds away in one gesture.

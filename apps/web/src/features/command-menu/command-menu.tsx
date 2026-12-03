@@ -32,7 +32,6 @@ import {
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { useDebug } from "~/ui/hooks/use-debug";
 import { useLocalStorage } from "~/ui/hooks/use-local-storage";
-import { Row } from "~/ui/layout/row";
 import {
   CommandDialog,
   CommandGroup,
@@ -385,12 +384,10 @@ export function GlobalCommandMenu({
                   </CommandGroup>
                 )}
 
-                {/* Loading state — first results only; refetches keep the
-                previous list rendered (dimmed) instead of blanking it */}
                 {isLoading && (
-                  <Row align="center" justify="center" className="py-6">
-                    <Spinner className="text-muted-foreground" />
-                  </Row>
+                  <output className="flex items-center justify-center gap-2 py-6 text-xs text-muted-foreground">
+                    <Spinner /> Searching…
+                  </output>
                 )}
 
                 {/* Empty state */}

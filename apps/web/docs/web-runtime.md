@@ -368,7 +368,8 @@ keep a second committed value in a cell.
 
 Editors show Saving… until acceptance. Offline writes reject without queuing;
 overlapping writes to one record reject while other records stay usable. Draft
-and failed-write retry state stay local. Collection and inherited-value editors
+and failed-write retry state stay local. Inline editors show the error and Retry
+inside the editor. Editing the draft clears the failed attempt. Collection and inherited-value editors
 load an authoritative baseline on reopening when their cache was retired or
 invalidated; field-scoped correction editors keep their reviewed projection. A
 paused or offline read cannot satisfy a fresh-baseline gate. Settlement matching
@@ -546,6 +547,9 @@ scope's rows or totals. Same-scope refreshes keep complete rows and totals and
 block offset paging until reconciliation succeeds. Previous pages may bridge a
 filter change only when their projection covers the newly visible columns.
 Skullet boxes supply placeholders without rendering hidden data readers.
+Scope controls stay usable while the first page loads. Actions that depend on
+the result scope wait for its rows. Search and the command menu show searching
+feedback during debounce and display matches for the current term and kind.
 
 - Browser tables share a 50-record page unless a measured constraint requires
   otherwise; smaller pages repeat population reads to fill the runway.

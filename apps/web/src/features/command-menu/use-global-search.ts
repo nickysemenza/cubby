@@ -3,7 +3,7 @@ import type {
   SearchResultGroup,
 } from "@cubby/schemas/search";
 import { useDebouncedValue } from "@tanstack/react-pacer";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef } from "react";
 
 import { search } from "~/integrations/tanstack-query/generated/domains/search.gen";
@@ -57,7 +57,6 @@ export function useGlobalSearch(
     }),
     enabled: shouldSearch,
     staleTime: 30_000,
-    placeholderData: keepPreviousData,
   });
 
   useEffect(() => {
@@ -66,7 +65,6 @@ export function useGlobalSearch(
       !searchQuery ||
       query !== searchQuery ||
       lexical.isFetching ||
-      lexical.isPlaceholderData ||
       current.recorded
     ) {
       return;
@@ -79,14 +77,7 @@ export function useGlobalSearch(
       scoped: Boolean(entityKind),
       queryLength: searchQuery.trim().length,
     });
-  }, [
-    entityKind,
-    lexical.data,
-    lexical.isFetching,
-    lexical.isPlaceholderData,
-    query,
-    searchQuery,
-  ]);
+  }, [entityKind, lexical.data, lexical.isFetching, query, searchQuery]);
 
   const filteredActions = useMemo(() => {
     if (entityKind) return [];
@@ -101,19 +92,22 @@ export function useGlobalSearch(
     );
   }, [entityKind, searchQuery]);
 
-  const results = shouldSearch ? lexical.data : undefined;
+  const current = searchQuery === query;
+  const results = current && shouldSearch ? lexical.data : undefined;
+  const isLoading =
+    searchQuery.trim().length > 0 && (!current || lexical.isPending);
   return {
     results,
     filteredActions,
-    isLoading: shouldSearch && lexical.isPending,
+    isLoading,
     isFetching: lexical.isFetching,
-    error: lexical.error,
+    error: current ? lexical.error : null,
     retry: () => void lexical.refetch(),
     isEmpty:
+      current &&
       shouldSearch &&
-      !lexical.isPending &&
+      !isLoading &&
       !lexical.error &&
-      !lexical.isPlaceholderData &&
       (results?.length ?? 0) === 0 &&
       filteredActions.length === 0,
   };

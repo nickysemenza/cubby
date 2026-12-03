@@ -436,10 +436,10 @@ function QueryTierFieldset<TData extends RowData>({
       </fieldset>
     ) : null;
   return (
-    <fieldset disabled={isTransitioning} className="contents">
-      <div data-query-bulk className="contents">
+    <>
+      <fieldset disabled={isTransitioning} data-query-bulk className="contents">
         {bulkActionBar}
-      </div>
+      </fieldset>
       <Row
         data-query-rest
         align="center"
@@ -449,7 +449,11 @@ function QueryTierFieldset<TData extends RowData>({
         className={isPage ? "min-w-0 flex-1" : undefined}
       >
         {isPage && problemStatus}
-        {additionalContent}
+        {additionalContent && (
+          <fieldset disabled={isTransitioning} className="contents">
+            {additionalContent}
+          </fieldset>
+        )}
         {/* A 12rem basis wraps the filters onto their own row on a narrow
             pane instead of squeezing their chips under the controls. */}
         <div className="min-w-0 flex-[1_1_12rem]">
@@ -472,9 +476,13 @@ function QueryTierFieldset<TData extends RowData>({
             )
           : null}
         {actionsTarget ? createPortal(menu, actionsTarget) : menu}
-        {actions}
+        {actions && (
+          <fieldset disabled={isTransitioning} className="contents">
+            {actions}
+          </fieldset>
+        )}
       </Row>
-    </fieldset>
+    </>
   );
 }
 

@@ -13,21 +13,7 @@ import {
   CELL_EDIT_EVENT,
   CellSelectionContext,
 } from "../../ui/data-table/cell-selection-context";
-import {
-  EditableCell,
-  EditorNotificationContext,
-  type EditorNotificationPort,
-} from "./editable-cell";
-
-function createEditorNotifications(): EditorNotificationPort & {
-  errors: string[];
-} {
-  const errors: string[] = [];
-  return {
-    errors,
-    showError: (message) => errors.push(message),
-  };
-}
+import { EditableCell, EditableDateRangeCell } from "./editable-cell";
 
 describe("EditableCell component", () => {
   it("renders display mode by default", () => {
@@ -381,33 +367,61 @@ describe("EditableCell select editor (commit-on-pick)", () => {
     ).toBeNull();
   });
 
-  it("shows a toast and stays open when onSave rejects", async () => {
-    const notifications = createEditorNotifications();
+  it("shows an inline error and stays open when onSave rejects", async () => {
     const onSave = vi.fn().mockRejectedValue(new Error("Save failed"));
     render(
-      <EditorNotificationContext.Provider value={notifications}>
-        <EditableCell
-          value="a"
-          onSave={onSave}
-          config={{ type: "select", options: OPTIONS }}
-          renderValue={(value) => <span data-testid="display">{value}</span>}
-        />
-      </EditorNotificationContext.Provider>,
+      <EditableCell
+        value="a"
+        onSave={onSave}
+        config={{ type: "select", options: OPTIONS }}
+        renderValue={(value) => <span data-testid="display">{value}</span>}
+      />,
       { wrapper },
     );
 
     await openDropdown();
     fireEvent.click(await screen.findByRole("option", { name: "Banana" }));
 
-    await waitFor(() => {
-      expect(notifications.errors).toEqual(["Save failed"]);
-    });
+    expect(await screen.findByRole("alert")).toHaveTextContent("Save failed");
     expect(screen.getByRole("combobox")).toBeInTheDocument();
     expect(screen.getByTestId("display")).toHaveTextContent("a");
+    onSave.mockResolvedValueOnce(undefined);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("combobox")).not.toBeInTheDocument(),
+    );
+    expect(onSave).toHaveBeenLastCalledWith("b");
   });
 });
 
 describe("overlay behavior", () => {
+  it("clears a failed retry when calendar controls change the draft", async () => {
+    const onSave = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Save failed"))
+      .mockResolvedValue(undefined);
+    render(
+      <EditableDateRangeCell
+        value={{ start: "2026-01-01", end: "2026-01-05" }}
+        onSave={onSave}
+        renderValue={() => "Jan 1–5"}
+        semantics="period"
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button"));
+    fireEvent.click(await screen.findByRole("button", { name: "Save value" }));
+    expect(await screen.findByRole("button", { name: "Retry" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Dates" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Clear dates" }));
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save value" }));
+
+    await waitFor(() => expect(onSave).toHaveBeenLastCalledWith(null));
+    expect(onSave).toHaveBeenCalledTimes(2);
+  });
+
   it("renders the editor into document.body via portal while keeping the display trigger mounted in place", async () => {
     const { container } = render(
       <EditableCell

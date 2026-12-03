@@ -6,7 +6,7 @@ import type {
 import { searchableEntities } from "@cubby/schemas/search";
 import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
 import { useDebouncedValue } from "@tanstack/react-pacer";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { cn } from "cn";
 import { uniq } from "es-toolkit";
@@ -130,7 +130,6 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
       limit: 50,
     }),
     enabled: primaryShouldSearch,
-    placeholderData: keepPreviousData,
   });
   const related = useQuery({
     ...search.relatedGrouped.queryOptions({
@@ -139,27 +138,14 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
       limit: 12,
     }),
     enabled: relatedShouldSearch,
-    placeholderData: keepPreviousData,
   });
-  // A placeholder belongs to the prior draft. Never let it appear beneath a
-  // newer lexical result set — Related is intentionally a stable, separate
-  // section rather than a best-effort append.
+  // Related results belong to the current draft and arrive independently.
+  const waitingForDraft = draft !== debouncedDraft;
   const relatedResults = useMemo(() => {
-    if (
-      relatedDraft !== draft ||
-      related.isPlaceholderData ||
-      related.data?.status !== "ready"
-    )
-      return [];
+    if (relatedDraft !== draft || related.data?.status !== "ready") return [];
     const primaryRefs = new Set((primary.data ?? []).map((group) => group.key));
     return related.data.groups.filter((group) => !primaryRefs.has(group.key));
-  }, [
-    draft,
-    primary.data,
-    related.data,
-    related.isPlaceholderData,
-    relatedDraft,
-  ]);
+  }, [draft, primary.data, related.data, relatedDraft]);
   // Session-only; nothing here persists across reloads.
   const [recents, setRecents] = useState<string[]>([]);
   const hasQuery = draft.trim().length > 0;
@@ -205,15 +191,15 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
         <Stack gap="md">
           {isMobile ? (
             <MobileSearchResults
-              data={primary.data ?? []}
-              isLoading={primary.isPending}
+              data={waitingForDraft ? [] : (primary.data ?? [])}
+              isLoading={waitingForDraft || primary.isPending}
               error={primary.error}
               onRetry={() => void primary.refetch()}
             />
           ) : (
             <SearchResults
-              data={primary.data ?? []}
-              isLoading={primary.isPending}
+              data={waitingForDraft ? [] : (primary.data ?? [])}
+              isLoading={waitingForDraft || primary.isPending}
               error={primary.error}
               onRetry={() => void primary.refetch()}
               onPreview={onRowClick}
@@ -257,7 +243,7 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
               )}
             </section>
           )}
-          {relatedDraft === draft && !related.isPlaceholderData ? (
+          {relatedDraft === draft ? (
             related.error ? (
               <ErrorDisplay
                 error={related.error}
@@ -712,7 +698,8 @@ function SearchResultsFeedback({
 }) {
   if (state === "loading") {
     return (
-      <output aria-label="Searching" className="block space-y-1 py-2">
+      <output className="block space-y-1 py-2 text-xs text-muted-foreground">
+        <span>Searching…</span>
         {Array.from({ length: 8 }, (_, index) => (
           <Skeleton key={index} className="h-(--table-row-height) w-full" />
         ))}
