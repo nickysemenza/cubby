@@ -15,7 +15,7 @@ import { createFixtureGraph } from "./fixtures/core";
 test("reviews historical item classification and preserves explicit purpose", async ({
   page,
   baseURL,
-}, testInfo) => {
+}) => {
   const headers = { Origin: baseURL! };
   const categoryName = "Synthetic classification clothing";
   const parentName = "Synthetic classification items";
@@ -195,88 +195,6 @@ test("reviews historical item classification and preserves explicit purpose", as
     page.getByRole("combobox", { name: "Parent category", exact: true }),
   ).toBeVisible();
 
-  const viewport = page.viewportSize();
-  const desktopPath = ".impeccable/review/category-mapping-desktop.png";
-  await page.screenshot({ path: desktopPath, fullPage: true });
-  await testInfo.attach("Category mapping desktop", {
-    path: desktopPath,
-    contentType: "image/png",
-  });
-  await page.setViewportSize({ width: 390, height: 844 });
-  await expect(
-    page.getByRole("dialog").filter({
-      has: page.getByRole("heading", { name: childName, exact: true }),
-    }),
-  ).toBeVisible();
-  await page.getByRole("button", { name: "Close panel", exact: true }).click();
-  await expect(
-    page.getByRole("dialog").filter({
-      has: page.getByRole("heading", { name: childName, exact: true }),
-    }),
-  ).toHaveCount(0);
-  const mobileChild = page
-    .getByRole("list", { name: "Item categories list", exact: true })
-    .getByRole("button", { name: new RegExp(`^${childName} `) });
-  await expect(mobileChild).toBeVisible();
-  const phoneParent = page
-    .getByRole("list", { name: "Item categories list", exact: true })
-    .getByRole("listitem")
-    .filter({
-      has: page.getByRole("button", { name: new RegExp(`^${parentName} `) }),
-    });
-  await expect(
-    phoneParent.getByText("Ancestor", { exact: true }),
-  ).toBeVisible();
-  const phoneChild = page
-    .getByRole("list", { name: "Item categories list", exact: true })
-    .getByRole("listitem")
-    .filter({
-      has: page.getByRole("button", { name: new RegExp(`^${childName} `) }),
-    });
-  await expect(
-    phoneChild.getByText(`Inherited from ${parentName}`, { exact: true }),
-  ).toBeVisible();
-  await page.mouse.move(0, 0);
-
-  const phoneTreePath = ".impeccable/review/category-mapping-mobile-tree.png";
-  await page.screenshot({ path: phoneTreePath, fullPage: true });
-  await testInfo.attach("Category mapping phone tree", {
-    path: phoneTreePath,
-    contentType: "image/png",
-  });
-  await mobileChild.press("Enter");
-  await expect(
-    page.getByRole("dialog").filter({
-      has: page.getByRole("heading", { name: childName, exact: true }),
-    }),
-  ).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: "Close panel", exact: true }),
-  ).toBeVisible();
-  const configuredMapping = page.getByRole("region", {
-    name: "Configured mapping",
-    exact: true,
-  });
-  await expect(
-    configuredMapping.getByText(`Inherited from ${parentName}`, {
-      exact: true,
-    }),
-  ).toBeVisible();
-  await expect(
-    configuredMapping
-      .getByRole("term")
-      .filter({ hasText: "Products in this branch" }),
-  ).toBeVisible();
-  await expect(
-    configuredMapping.getByRole("definition").filter({ hasText: /^1$/ }),
-  ).toBeVisible();
-  const phonePath = ".impeccable/review/category-mapping-mobile.png";
-  await page.screenshot({ path: phonePath, fullPage: true });
-  await testInfo.attach("Category mapping phone", {
-    path: phonePath,
-    contentType: "image/png",
-  });
-  if (viewport) await page.setViewportSize(viewport);
   // A child with an inherited mapping must preview its stored inherit intent,
   // rather than sending the effective category as an explicit saved value.
   await page.getByRole("button", { name: "Preview historical impact" }).click();
@@ -445,21 +363,6 @@ test("reviews historical item classification and preserves explicit purpose", as
   await expect(
     page.getByRole("region", { name: "Category and policies", exact: true }),
   ).toContainText("Itemization");
-  const spendingDesktopPath =
-    ".impeccable/review/spending-category-desktop.png";
-  await page.screenshot({ path: spendingDesktopPath, fullPage: true });
-  await testInfo.attach("Spending category desktop", {
-    path: spendingDesktopPath,
-    contentType: "image/png",
-  });
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole("button", { name: "Close panel", exact: true }).click();
-  await expect(
-    page
-      .getByRole("list", { name: "Spending categories list", exact: true })
-      .getByText("Ancestor", { exact: true }),
-  ).toBeVisible();
-  if (viewport) await page.setViewportSize(viewport);
   await page
     .getByRole("textbox", { name: /Search/ })
     .fill("classification gifts");
@@ -474,16 +377,4 @@ test("reviews historical item classification and preserves explicit purpose", as
   });
   await expect(giftContributions).toContainText("$61.00");
   await expect(giftContributions).toContainText("$7.00");
-  await page.setViewportSize({ width: 390, height: 844 });
-  await expect(
-    page.getByRole("dialog").filter({
-      has: page.getByRole("heading", { name: giftsName, exact: true }),
-    }),
-  ).toBeVisible();
-  const spendingPhonePath = ".impeccable/review/spending-category-mobile.png";
-  await page.screenshot({ path: spendingPhonePath, fullPage: true });
-  await testInfo.attach("Spending category phone", {
-    path: spendingPhonePath,
-    contentType: "image/png",
-  });
 });

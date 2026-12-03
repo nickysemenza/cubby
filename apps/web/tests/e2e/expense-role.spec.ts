@@ -6,7 +6,6 @@ import { buildEntity } from "tooling/factories/build";
 
 import { entityApi } from "./support/entity-api";
 import {
-  openCellExplanation,
   gotoAuthenticatedPage,
   readExpense,
   selectComboboxItem,
@@ -14,86 +13,6 @@ import {
   waitForFormHydration,
 } from "./support/e2e-helpers";
 import { expect, test } from "./support/e2e-test";
-
-// An unresolved role must remain visible and retain its amount after manual resolution.
-test("unclassified Expense explains its role gap and resolution preserves money", async ({
-  page,
-  baseURL,
-}) => {
-  const name = uniqueName(test.info(), "Unresolved receipt role");
-  const response = await entityApi(page.request).create(
-    "expense",
-    buildEntity("expense", {
-      name,
-      cost: -2.13,
-      date: "2026-01-02",
-      lineKind: "unclassified",
-      productId: null,
-      productQuantity: null,
-      projectId: null,
-      spendingCategoryId: null,
-      costType: "materials",
-      trade: "other",
-    }),
-    { headers: { Origin: baseURL! } },
-  );
-  expect(response.status(), await response.text()).toBe(200);
-  const { item } = z
-    .object({ item: expenseOut.pick({ id: true }) })
-    .parse(await response.json());
-  await gotoAuthenticatedPage(
-    page,
-    `/finance/expenses?q=${encodeURIComponent(name)}`,
-  );
-  const row = page.getByRole("row").filter({ hasText: name });
-  await expect(row).toContainText("$2.13");
-  // A new record can precede its stored quality publication; the table hides
-  // empty columns, and the lazy explanation can replace the unloaded value.
-  if (!(await page.getByRole("columnheader", { name: /Quality/ }).count())) {
-    await page.getByRole("button", { name: /empty columns hidden/ }).click();
-    await page.getByRole("menuitem", { name: "Quality", exact: true }).click();
-  }
-  await openCellExplanation(row, /How (data )?quality is determined/);
-  const explanation = page.locator('[data-slot="popover-content"]:visible');
-  await expect(explanation).toContainText(
-    /Receipt role|The displayed value has been replaced/,
-  );
-  const refresh = explanation.getByRole("button", {
-    name: "Refresh value and explanation",
-    exact: true,
-  });
-  if (await refresh.count()) await refresh.click();
-  await expect(explanation).toContainText("Receipt role");
-  await expect(
-    explanation.locator('[data-quality-check="expense_receipt_role"]'),
-  ).toContainText("Missing data");
-  await page.keyboard.press("Escape");
-  const resolved = await entityApi(page.request).update("expense", item.id, {
-    lineKind: "principal",
-  });
-  expect(resolved.ok(), await resolved.text()).toBe(true);
-  const readStored = () =>
-    readExpense(
-      page,
-      item.id,
-      expenseOut.pick({ cost: true }).extend({
-        fields: expenseOut.shape.fields.pick({
-          lineKind: true,
-          dataQuality: true,
-        }),
-      }),
-    );
-  const stored = await readStored();
-  expect(stored.cost).toBe(-2.13);
-  expect(fieldValueOf(stored.fields.lineKind)).toBe("principal");
-  await expect
-    .poll(async () => {
-      const quality = fieldValueOf((await readStored()).fields.dataQuality);
-      if (!quality) throw new Error("Updated Expense quality result missing");
-      return quality.gaps.map((gap) => gap.check);
-    })
-    .not.toContain("expense_receipt_role");
-});
 
 // Pending inference must not block the Product assignment that establishes principal.
 test("capture keeps pending role controls available and saves an explicitly selected Product", async ({

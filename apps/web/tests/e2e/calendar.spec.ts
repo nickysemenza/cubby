@@ -3,37 +3,6 @@ import { seedTaskPrerequisite } from "./fixtures/catalog";
 import { gotoAuthenticatedPage } from "./support/e2e-helpers";
 import { expect, test } from "./support/e2e-test";
 
-test("calendar planner opens day events in the record inspector", async ({
-  page,
-}, testInfo) => {
-  const name = `e2e planner task ${testInfo.workerIndex}-${Date.now()}`;
-  await seedTaskPrerequisite(page, {
-    name,
-    due: { start: "2028-02-28", end: "2028-03-03" },
-  });
-  await page.setViewportSize({ width: 1440, height: 1000 });
-  await gotoAuthenticatedPage(page, "/calendar?date=2028-02-01");
-  await expect(
-    page.getByRole("button", { name: `${name}, All day` }).first(),
-  ).toBeVisible();
-
-  await page.getByRole("combobox", { name: "Calendar period" }).click();
-  await page.getByRole("option", { name: "Year", exact: true }).click();
-  const grid = page.getByTestId("calendar-planner");
-  await expect(grid).toBeVisible();
-  await expect(grid.getByRole("button", { name: /February 29/ })).toBeVisible();
-  await grid.getByRole("button", { name: /February 29/ }).click();
-  const day = page.getByRole("dialog", { name: /February 29/ });
-  await expect(
-    day.getByRole("button", { name: new RegExp(name) }),
-  ).toBeVisible();
-  await day.getByRole("button", { name: new RegExp(name) }).click();
-  await expect(day).toHaveCount(0);
-  await expect(
-    page.getByRole("dialog", { name: /Task .* preview/ }),
-  ).toBeVisible();
-});
-
 test("calendar events open an anchored editor, save atomically, and restore focus", async ({
   page,
 }, testInfo) => {

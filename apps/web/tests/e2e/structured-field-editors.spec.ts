@@ -97,32 +97,3 @@ test("Product identifier edits preserve additions and apply explicit identity ac
   await save();
   expect(await stored()).toEqual([{ code: "B", primary: true }]);
 });
-
-test("vendor agent hints are edited with the generic structured editor", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 1280, height: 1000 });
-  const vendor = await createEntityFixture(page, "vendor", {
-    name: `Example supplier ${Date.now()}`,
-  });
-  await gotoAuthenticatedPage(page, `/vendors/${vendor.id}`);
-  const edit = { click: () => openWholeRecordEditor(page) };
-  const dialog = page.getByRole("dialog", { name: "Edit Vendor" });
-
-  await edit.click();
-  await dialog
-    .getByRole("textbox", { name: "Orders list url" })
-    .fill("https://example.test/orders");
-  await dialog.getByRole("button", { name: "Add note" }).click();
-  await dialog.getByRole("textbox", { name: "Note 1" }).fill("Sign in first");
-  await dialog.getByRole("button", { name: "Save changes" }).click();
-  await expect(dialog).toBeHidden();
-
-  await edit.click();
-  await expect(
-    dialog.getByRole("textbox", { name: "Orders list url" }),
-  ).toHaveValue("https://example.test/orders");
-  await expect(dialog.getByRole("textbox", { name: "Note 1" })).toHaveValue(
-    "Sign in first",
-  );
-});

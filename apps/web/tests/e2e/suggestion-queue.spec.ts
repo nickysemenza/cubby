@@ -61,10 +61,6 @@ test("Changes by Cubby lists a reconciled field and its provenance", async ({
   await expect(
     page.getByRole("combobox", { name: "Change family" }),
   ).toBeVisible();
-  await page.screenshot({
-    path: testInfo.outputPath("changes-by-cubby.png"),
-    fullPage: true,
-  });
   await feed.getByRole("button", { name: "Keep", exact: true }).first().click();
   await expect(feed).toContainText("Decision recorded.");
   const kept = await getDb(db)
