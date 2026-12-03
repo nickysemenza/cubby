@@ -11,10 +11,11 @@ import {
 } from "~/server/kernel/scope-history";
 
 import { migrateDatabase } from "./db-migrate";
+import { createPostgresPool } from "./postgres-pool";
 import { withMigrationDatabase } from "./test-database-lease";
 
 it("preserves accepted order ownership when changing keys", async () => {
-  await withMigrationDatabase(async (client) => {
+  await withMigrationDatabase(async (client, databaseUrl) => {
     await migrateDatabase(drizzle({ client }), {
       through: "20261203032104_enqueue_held_order_payment_groups",
     });
@@ -172,17 +173,26 @@ it("preserves accepted order ownership when changing keys", async () => {
         )
       ).rows,
     ).toEqual([{ scopeKey: canonical }]);
-    const query = drizzle({ client, relations: relationalSchema });
+    const pool = createPostgresPool({ connectionString: databaseUrl });
+    const query = drizzle({ client: pool, relations: relationalSchema });
     const runtime = createDatabase(() => ({
       client: query,
       withConnection: (operation) => operation(query),
     }));
-    expect(await reconcileNow(runtime, [successor])).toMatchObject([
-      { status: "clean" },
-    ]);
-    expect(await reconcileNow(runtime, [successor])).toMatchObject([
-      { status: "clean" },
-    ]);
-    expect(await readMoney()).toEqual(before);
+    try {
+      for (const _visit of [1, 2]) {
+        expect(await reconcileNow(runtime, [successor])).toMatchObject([
+          { status: "applied", gaps: [] },
+        ]);
+        const current = (await readScopeHistory(db, [successor])).get(
+          canonical,
+        )!;
+        expect(current.reconciledAt).toBe(history.reconciledAt);
+        expect(current.basis).toEqual(history.basis);
+        expect(await readMoney()).toEqual(before);
+      }
+    } finally {
+      await pool.end();
+    }
   });
 });

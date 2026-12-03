@@ -422,7 +422,7 @@ describe("one order from two source documents", () => {
           key,
           orders: [order(key, orderId)],
         }),
-      ).rejects.toThrow(/Several Purchases of this Vendor carry this order id/);
+      ).rejects.toThrow(/Several Purchases of this Vendor carry this order ID/);
     // A reviewed target settles the ambiguity while the other owner has no lines.
     const reviewed = await memberImport(ctx.db, ctx.actor, {
       key: "reviewed-variant",
