@@ -1,6 +1,6 @@
 # ADR 0014: Start only the CI lanes whose inputs changed
 
-Status: Superseded by [ADR 0020](0020-cache-routed-ci.md). Accepted 2026-10-12.
+Status: Superseded by [ADR 0020](0020-cache-routed-ci.md).
 
 ## Decision
 

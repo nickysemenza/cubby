@@ -165,10 +165,8 @@ claim the same `(source, kind, externalId)` live, which is the intended
 identity rule and also the reason a merge must move or drop the loser's rows
 rather than leave both.
 
-Supersession: ADR 0001's "no generic edge table" and ADR 0006's rejection of a
-generic `EntityRelation` no longer hold for the seven pairings above. Both
-ADRs stay in force for typed FKs, per-operation lifecycle policy, and the
-runtime edge source. ADR 0006's identity rule ("Entity rows are never
+The seven pairings above share the generic edge table. ADRs 0001 and 0006
+own typed FKs, per-operation lifecycle policy and the runtime edge source. ADR 0006's identity rule ("Entity rows are never
 deleted") has one deliberate exception recorded in ADR 0005's amendment:
 `ImageSighting` stopped being an entity, and its `Entity` rows were deleted
 after their audit history moved onto the parent Image.

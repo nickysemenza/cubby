@@ -84,7 +84,7 @@ merged. A key whose shapes differ accepts either shape.
 kernel's clients (the USDA client). Viewer-relative values (an Email's
 `ownedByViewer`) and food enrichment then need no per-entity read path.
 
-**Reads no longer follow merge redirects.** A merged-away code is not found,
+**Reads refuse merged codes.** A merged-away code is not found,
 and its message names the survivor.
 
 ## Rejected alternatives
@@ -103,6 +103,6 @@ and its message names the survivor.
 
 - A new entity's read is one scaffold. A key that its schema declares but
   nothing loads fails when the read plan is built.
-- Generic modules no longer import domain readers or where-builders.
+- Generic modules use repository read declarations.
 - Contracts changed in place: the merge-redirect fields are gone, and the
   native client bumps `APPLE_CLIENT_COMPATIBILITY_VERSION`.

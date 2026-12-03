@@ -24,11 +24,25 @@ export async function renderAgentPromptArtifact(
         [key, await readFile(resolve(root, path), "utf8")] as const,
     ),
   );
+  const prompts = Object.fromEntries(entries);
+  const discounts = /\n## Discounts and tender\n([\s\S]*?)\n## /u
+    .exec(prompts.extraction)?.[1]
+    .trim();
+  const discountLink =
+    "Follow [discounts and tender](extraction.md#discounts-and-tender).";
+  if (!discounts || !prompts.receiptExtraction.includes(discountLink))
+    throw new Error(
+      "Receipt extraction needs the shared discounts and tender rules",
+    );
+  prompts.receiptExtraction = prompts.receiptExtraction.replace(
+    discountLink,
+    discounts,
+  );
   return {
     relativePath:
       "apps/web/src/server/ai/policy/prompts/purchase-import-prompt-text.gen.ts",
     source: rawSource(
-      `${generatedHeader}export const purchaseImportPromptText = ${JSON.stringify(Object.fromEntries(entries))} as const;\n`,
+      `${generatedHeader}export const purchaseImportPromptText = ${JSON.stringify(prompts)} as const;\n`,
     ),
   };
 }

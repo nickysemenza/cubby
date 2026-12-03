@@ -1,7 +1,6 @@
 # ADR 0016: Shared Assessments and Feedback
 
 Status: Superseded by [ADR 0025](0025-radical-simplification-of-background-work.md).
-Accepted 2026-10-15.
 
 ## Decision
 

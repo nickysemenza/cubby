@@ -167,7 +167,7 @@ its truncation recovery.
 
 Temporary refresh errors preserve credentials. Terminal refresh errors clear
 unusable tokens and show Reconnect ChatGPT. `invalid_client` also forgets the
-issued client ID and explains that OpenAI no longer accepts Cubby’s registration.
+issued client ID and explains that OpenAI rejects Cubby’s registration.
 The authorization-code exchange applies the same recovery when a saved client
 is rejected at connect time.
 The host ID and verified subject stay: fresh dynamic registration may replace

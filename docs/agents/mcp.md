@@ -268,7 +268,7 @@ require an authenticated member acting on the offered choice.
 
 ## Playbooks
 
-The household skills in `PLAYBOOK_SKILLS` (`apps/web/generator/playbooks.ts`)
+The household skills in `PLAYBOOK_SKILLS` (`apps/web/generator/playbook-skills.ts`)
 ship with the Worker so every connected client follows the deployed rules:
 the read-only `playbook` tool (`list`, `get`, `read`) and one
 `skill://<name>/<path>` resource per file. The generator bundles each skill's

@@ -40,10 +40,8 @@ the repository.
 ## Ownership and pruning
 
 Docs describe the current contract. Keep contracts, invariants, ownership,
-where code lives, commands, and traps that still bite. Leave out history: PR
-and issue numbers, dates, "no longer", "retired", "previously", cutover steps,
-test-coverage rationale, experiment write-ups and changelog lines. The PR body
-and git history hold those. Link to code rather than restating it, and prefer
+where code lives, commands, and traps that still bite. Keep PR and issue references out of prose. Record dated change notes, rollout
+steps, test-coverage rationale, experiments and changelog entries in the PR. Link to code rather than restating it, and prefer
 short, direct prose.
 
 Keep each fact at one authoritative home. Executable declarations, manifests,
@@ -73,8 +71,8 @@ for a distinct audience, behavior owner or loading branch; extend the existing
 owner otherwise. File count alone is not a pruning criterion: merging
 independent references can increase context loaded.
 
-Mechanical rules belong in the existing formatter, linter or checks; prose
-records judgment and rationale. Before adding a rule after an incident, check
+The [documentation check](../scripts/check-docs.ts) enforces word budgets,
+prose rules and Pi instruction budgets in Validation and docs. Before adding a rule after an incident, check
 whether an existing rule or unwired check already owns it. Fix that owner
 instead of adding another reminder. Keep household guides as product content and
 connector skill entry points as discovery paths.

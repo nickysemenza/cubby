@@ -61,7 +61,7 @@ funding failure surfaces as before. Purchase audit declares `quality` at high
 effort; a proposed fix its caller rejects escalates like any other answer.
 
 **Escalation is one question.** The Mail import coordinator stays on Luna
-(#2151) for the whole Email. Its escalation request names one question; the
+for the whole Email. Its escalation request names one question; the
 host asks `standard`, then `quality`, once each per Email, with the compact
 Email and the coordinator's stated facts, outside the conversation, and returns
 the answer. Switching the conversation's model re-wrote the cached prefix
@@ -149,9 +149,6 @@ dropped when the settings row is read and rewritten.
 - Durable coordinator state written before this change may name a retired model;
   `storedChatModelSchema` reads it as absent and the Run resumes on its
   manifest's model.
-- Usage of retired model ids (`claude-opus-5-5`, `gpt-6-sol`) drops out of the
-  window that contains the cutover, so that window's plan and paid budgets
-  under-count once.
 - Once both credits are spent for the cycle, background work reaches the plan
   and paid budgets sooner than under per-window credit caps.
 - Feature calls keep provider-specific stream options; pi-ai's neutral
