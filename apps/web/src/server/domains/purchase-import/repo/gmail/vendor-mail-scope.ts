@@ -13,7 +13,7 @@ import { householdDateTime, shiftPlainDate } from "~/lib/household-date";
 
 /** Candidate retrieval never includes Spam or Trash, in previews or discovery. */
 export function eligibleMailSearchQuery(query: string): string {
-  return `(${query}) -in:spam -in:trash`;
+  return query ? `(${query}) -in:spam -in:trash` : "-in:spam -in:trash";
 }
 
 /** Preview and import use the same inclusive household days, including DST. */

@@ -390,6 +390,13 @@ export const runContract = defineContract(
       output: mailboxDiscoveryStartOutput,
       invalidates: ["runOnly"],
     }),
+    crawlMailHistory: mutation({
+      description:
+        "Start or continue the full Gmail history crawl of your connected mailbox, excluding Spam and Trash. An active crawl and a completed cursor are reused. This operation grants no paid-classifier authority. Use only on the member's instruction.",
+      input: setMailImportInput.pick({ mailboxId: true }),
+      output: mailboxDiscoveryStartOutput,
+      invalidates: ["runOnly"],
+    }),
     promoteMailDiscovery: mutation({
       description:
         "Move one of the member's own Mail discovery Runs that is waiting for mailbox admission (paused, mail_discovery_admission_wait) to the front of that mailbox's line as member work: it starts now when a search slot is free, otherwise the current owner yields at its next page boundary. Grants no paid AI; funding stays discover_mail paidAllowed or run_now_paid. Member sessions only.",

@@ -30,12 +30,35 @@ import { controlledMailDateRange } from "./mail-coverage-control";
 export const MAILBOX_RESEARCH_VERSION = "2026-10-11.1";
 /** One Reclassify request records at most this many Emails in its Run. */
 export const EMAIL_RECLASSIFY_LIMIT = 200;
+export const MAIL_HISTORY_FALLBACK_LIMIT = 10_000;
 export const mailboxClassification = z.enum([
   "related",
   "unrelated",
   "uncertain",
 ]);
 export type MailboxClassification = z.infer<typeof mailboxClassification>;
+export const mailClassificationQueueInput = z.object({
+  cursor: emailShortcode.optional(),
+  pageSize: z.number().int().min(1).max(100).default(50),
+});
+export const mailClassificationQueueOut = z.object({
+  items: z.array(
+    z.object({
+      id: emailShortcode,
+      mailboxId: z.string(),
+      messageId: z.string(),
+      classification: z.literal("uncertain").nullable(),
+    }),
+  ),
+  nextCursor: emailShortcode.nullable(),
+});
+export const sessionMailClassificationInput = z.strictObject({
+  id: emailShortcode,
+  run: runShortcode,
+  checksum: z.string().regex(/^[a-f0-9]{64}$/u),
+  classification: mailboxClassification.exclude(["uncertain"]),
+  reason: z.string().trim().min(1).max(600),
+});
 /** Which step decided a classification: a deterministic rule, the decision model (Jev or Clef), the relevance model, or an Email resolution. */
 export const mailboxClassificationStage = z.enum([
   "rule",
@@ -180,11 +203,13 @@ const mailboxPage = z.object({
   messageIds: z.array(z.string()),
   /** Completed acquisition prefix; older frozen pages resume at their first message. */
   messageOffset: z.number().int().nonnegative().optional(),
+  unrelatedCount: z.number().int().nonnegative().optional(),
   events: z.array(mailboxHistoryEvent),
   startCoverage: mailboxCoverage,
   nextCoverage: mailboxCoverage,
-  /** The targeted search this page advanced; absent for a new-mail page. */
+  /** The targeted search this page advanced. */
   scopedKey: z.string().min(1).optional(),
+  broad: z.literal(true).optional(),
   /**
    * Whether discovery continues after this page, decided against the full
    * coverage when the page was listed. A frozen page's coverage holds only the
@@ -218,8 +243,8 @@ const mailboxDiscoveryScope = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("query"), key: z.string().min(1) }),
   z.object({
     kind: z.literal("mailbox"),
-    /** Pins ordinary history demand; absent on initialization and unscoped work. */
-    mode: z.literal("new_mail").optional(),
+    /** Pins the cursor of an exclusive mailbox Run. */
+    mode: z.enum(["new_mail", "broad"]).optional(),
   }),
 ]);
 export type MailboxDiscoveryScope = z.infer<typeof mailboxDiscoveryScope>;

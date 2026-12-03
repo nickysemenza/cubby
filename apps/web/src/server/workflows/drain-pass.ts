@@ -10,18 +10,19 @@ import {
   shiftPlainDate,
 } from "~/lib/household-date";
 import type { Database } from "~/server/db/database";
-import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import {
+  repositoryQueries,
+  repositoryTransactionDatabase,
+} from "~/server/db/repository-access.boundary";
 import { ClaimLapsedError, drainWorkState } from "~/server/kernel/claim";
 import { touchDrainWork, withExplicitDrain } from "~/server/kernel/context";
 import { definePass } from "~/server/kernel/define";
-import { householdWrite } from "~/server/kernel/gate";
 import { KERNEL_SLICE_MS } from "~/server/kernel/runner";
 import { startMailCheck } from "~/server/worker/mail-check";
 
 export const DRAIN_PASS = "household.drain";
 const target = { table: "Pass", name: DRAIN_PASS, key: "default" } as const;
 
-const MAX_DRAIN_MS = 30 * 60_000;
 const cursorSchema = drainProgress.extend({
   pending: z
     .array(
@@ -41,7 +42,6 @@ export const drainPass = definePass({
   activeStart: "restart-now",
   async run(db, raw, claim) {
     const { pending, ...progress } = cursorSchema.parse(raw);
-    const end = Date.parse(progress.startedAt) + MAX_DRAIN_MS;
     const stopRenewing = renewEvery(30_000, () => claim.renew());
     try {
       const { runProductionKernel } = await import("~/server/kernel/api");
@@ -51,17 +51,6 @@ export const drainPass = definePass({
         const { registry } = await (
           await import("~/server/kernel/kernel")
         ).productionKernel();
-        if (Date.now() >= end) {
-          const { runnable } = await drainWorkState(db, registry, true);
-          return {
-            done: true,
-            cursor: {
-              ...progress,
-              phase: "capped",
-              runnableRemaining: runnable,
-            },
-          };
-        }
         if (progress.phase === "admitting") {
           const requestedAt = new Date(
             Date.parse(progress.startedAt) + admissionClockOffset(),
@@ -81,11 +70,11 @@ export const drainPass = definePass({
         }
         if (!(await claim.renew())) throw new ClaimLapsedError();
         const result = await runProductionKernel(db, {
-          budgetMs: Math.min(KERNEL_SLICE_MS, Math.max(0, end - Date.now())),
+          budgetMs: KERNEL_SLICE_MS,
         });
         // Coordinator pages can outlast the drain slice. The ordinary consumer
         // takes these rows with their own fence and one-shot admission.
-        if (Date.now() < end && quietHoursEnd()) {
+        if (quietHoursEnd()) {
           await claim.fenced(async (tx) => {
             await repositoryQueries(tx).execute(sql`
               WITH due AS (
@@ -100,26 +89,20 @@ export const drainPass = definePass({
               FROM due WHERE p.name=${"run.execute"} AND p.key=due.key`);
           });
         }
-        const capped = Date.now() >= end;
-        const state = await drainWorkState(db, registry, capped);
+        const state = await drainWorkState(db, registry);
         const next =
-          !result.exhausted && state.at
-            ? new Date(Math.min(Date.parse(state.at), end))
-            : undefined;
-        const continuing = !capped && (result.exhausted || next !== undefined);
+          !result.exhausted && state.at ? new Date(state.at) : undefined;
+        const continuing =
+          result.exhausted || state.runnable > 0 || next !== undefined;
         return {
           done: !continuing,
           ...(continuing &&
             next && { availableAt: next, waitCause: "in_flight" as const }),
           cursor: {
             ...progress,
-            phase: capped ? "capped" : continuing ? "draining" : "idle",
+            phase: continuing ? "draining" : "idle",
             processed: progress.processed + result.ran,
-            ...(capped
-              ? { runnableRemaining: state.runnable }
-              : continuing
-                ? { pending: state.pending }
-                : {}),
+            ...(continuing ? { pending: state.pending } : {}),
           },
         };
       });
@@ -129,14 +112,15 @@ export const drainPass = definePass({
   },
 });
 
-export async function readDrainProgress(db: Database, lock = false) {
+export async function readDrainProgress(db: Database) {
   const { rows } = await repositoryQueries(db).execute<{
     cursor: unknown;
     failed: boolean;
   }>(sql`
-    SELECT cursor, attempts >= "maxAttempts" AS failed
+    SELECT CASE WHEN "doneAt" IS NOT NULL THEN cursor || '{"phase":"idle"}'::jsonb ELSE cursor END AS cursor,
+      attempts >= "maxAttempts" AS failed
     FROM "Pass" WHERE name=${target.name} AND key=${target.key}
-      AND "cancelledAt" IS NULL ${lock ? sql`FOR UPDATE` : sql``}`);
+      AND "cancelledAt" IS NULL`);
   const row = rows[0];
   if (!row) return null;
   const progress = drainProgress.parse(row.cursor);
@@ -144,13 +128,15 @@ export async function readDrainProgress(db: Database, lock = false) {
 }
 
 export function requestDrainNow(db: Database) {
-  return householdWrite(db, async (tx) => {
-    const active = await readDrainProgress(tx, true);
-    const existing =
-      active?.phase === "admitting" || active?.phase === "draining";
-
+  return repositoryTransactionDatabase(db, async (tx) => {
+    // Only drain requests compete for this lock. Admission runs in its Pass.
+    await repositoryQueries(tx).execute(sql`
+      SELECT pg_advisory_xact_lock(hashtextextended('cubby:household-drain-request', 0))`);
+    const active = await readDrainProgress(tx);
+    if (active?.phase === "admitting") return { id: active.id, existing: true };
     const { cancelWork, startPass } = await import("~/server/kernel/api");
     if (active?.phase === "failed") await cancelWork(tx, target);
+    const existing = active?.phase === "draining";
     const id = existing ? active.id : `drain-${crypto.randomUUID()}`;
     await startPass(tx, drainPass, {
       memberRequested: true,

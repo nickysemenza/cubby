@@ -71,7 +71,12 @@ export async function reclassifyEmails(
       (email) => `${email.ledgerPartyId}\u0000${email.mailboxId}`,
     ),
   );
-  const created = await startPreparedReclassifyRuns(db, actor, groups);
+  const created = await startPreparedReclassifyRuns(
+    db,
+    actor,
+    groups,
+    input.fallback,
+  );
   for (const item of created)
     await launchWorkflowRun(db, {
       runId: item.id,

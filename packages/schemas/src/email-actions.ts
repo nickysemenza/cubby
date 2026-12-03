@@ -7,6 +7,7 @@ import {
 } from "./identifier-fields.js";
 import {
   EMAIL_RECLASSIFY_LIMIT,
+  MAIL_HISTORY_FALLBACK_LIMIT,
   mailboxClassification,
   mailboxClassificationStage,
 } from "./mailbox-research.js";
@@ -91,15 +92,17 @@ export type CorrectEmailRelevanceOut = z.infer<typeof correctEmailRelevanceOut>;
 
 export const reclassifyEmailsInput = z
   .object({
-    ids: z
-      .array(emailShortcode)
-      .min(1)
-      .max(
-        EMAIL_RECLASSIFY_LIMIT,
-        `Reclassify at most ${EMAIL_RECLASSIFY_LIMIT} Emails at a time.`,
-      ),
+    fallback: z.literal(true).optional(),
+    ids: z.array(emailShortcode).min(1).max(MAIL_HISTORY_FALLBACK_LIMIT),
   })
-  .strict();
+  .strict()
+  .refine(
+    (input) => input.fallback || input.ids.length <= EMAIL_RECLASSIFY_LIMIT,
+    {
+      path: ["ids"],
+      message: `Reclassify at most ${EMAIL_RECLASSIFY_LIMIT} Emails at a time.`,
+    },
+  );
 /**
  * `replaced` changed the Email's Relevance; `confirmed` kept it and refreshed
  * the deciding stage. The rest only record history: `awaiting_acceptance`

@@ -242,10 +242,10 @@ A member or Member session can start or join an explicit household drain
 through `machinery.drainNow` (MCP `machinery.drain_now`). It checks eligible
 mailboxes without recording a scheduled check, includes Pi record-work
 admission and admits due daily upkeep once. Background Work includes the
-drain receipt, phase and number of claims processed. The drain's Pass owns quiet-hours admission through runnable slices and named
+drain receipt, phase and number of claims processed. A broad mailbox crawl
+runs on its own member-started Pass. The drain's Pass owns quiet-hours admission through runnable slices and named
 waits of up to 60 seconds on work it visited. A member can join and request
-another mail check. At 30 minutes the drain stops admitting work and reports
-`capped` with its runnable count. New routine starts follow the normal clock
+another mail check. Runnable work keeps the drain open across slices. New routine starts follow the normal clock
 when the drain ends. A due coordinator dispatch runs in a separate delivery
 under its own claim. Provider deadlines, budget, stops and approval rules
 apply during a drain.
