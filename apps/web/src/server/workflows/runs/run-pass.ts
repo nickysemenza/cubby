@@ -413,6 +413,7 @@ export const runExecutePass = definePass({
         cursor.purpose === "mail_discovery" &&
         !result.done &&
         result.waitCause &&
+        result.waitCause !== "rate_limit" &&
         result.availableAt &&
         result.availableAt.getTime() > Date.now() + MAIL_DISCOVERY_SLOT_WAIT_MS
       ) {

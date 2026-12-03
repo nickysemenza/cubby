@@ -30,6 +30,7 @@ import {
   askEligibleAt,
   passEligibleAt,
   passRoutineSql,
+  runOwnedPassRoutineSql,
 } from "~/server/kernel/pass-timing";
 import { firstStartAtSql } from "~/server/kernel/quiet-hours";
 
@@ -143,9 +144,7 @@ async function readMailDiscoveryOwners(
       // closed routine window or shorten a real execution wait.
       admissionReady: sql<boolean>`coalesce((SELECT ${firstStartAtSql(
         sql`CASE WHEN p."waitCause" IS NOT NULL OR p."transientFailures" > 0
-          OR (p."availableAt" > ${clock} + ${slotWait}
-            AND p."claimToken" IS NULL
-            AND NOT coalesce(${run.progress} ? 'admissionRecovery', false))
+          OR ${run.progress} ? 'slotYield'
           THEN p."availableAt" ELSE ${clock} END`,
         passRoutineSql(pass),
       )} <= ${clock} FROM "Pass" p
@@ -301,7 +300,9 @@ export async function mailDiscoveryAdmission(
     requester?.status === "paused" &&
     (input.claimed || (input.memberRequested && requester.live))
   )
-    return yieldSleepingOwners(db, owners, input, decision);
+    return (await yieldSleepingOwners(db, owners, input)).length
+      ? "available"
+      : decision;
   return decision;
 }
 
@@ -310,48 +311,66 @@ async function yieldSleepingOwners(
   db: Database,
   owners: MailDiscoveryOwner[],
   input: AdmissionRequest,
-  denied: "capacity" | "scope_busy",
-): Promise<AdmissionDecision> {
+): Promise<RunId[]> {
+  const order = requestOrder(owners, input);
+  if (
+    readyQueueOwners(owners).some(
+      (owner) =>
+        owner.id !== input.runId &&
+        compareAdmissionOrder(ownerOrder(owner), order) < 0,
+    )
+  )
+    return [];
   if (
     admissionDecision(
       owners.filter((owner) => owner.status !== "running"),
       input,
     ) !== "available"
   )
-    return denied;
+    return [];
+  const requestedKey = input.scope.kind === "query" ? input.scope.key : null;
   const ids = owners
     .filter(
       (owner) =>
-        owner.status === "running" && owner.live && !owner.memberRequested,
+        owner.status === "running" &&
+        owner.live &&
+        !owner.memberRequested &&
+        (!requestedKey || owner.pageScopedKey !== requestedKey),
     )
     .map((owner) => owner.id);
-  if (!ids.length) return denied;
+  if (!ids.length) return [];
   const locked = await getDb(db).execute<{ id: RunId }>(sql`
     SELECT r.id FROM "Run" r WHERE r.id::text=ANY(${textArrayParam(ids)})
       AND r.status=${runStatus.enum.running} AND ${notDeleted("r")} AND r."retiredAt" IS NULL
       AND NOT EXISTS (SELECT 1 FROM "Run" next WHERE next."predecessorRunId"=r.id
         AND ${notDeleted("next")})
     ORDER BY r.id FOR UPDATE SKIP LOCKED`);
-  const sleeping = await getDb(db).execute<{ key: RunId; until: string }>(sql`
-    SELECT p.key, to_char(greatest(${passEligibleAt(pass)}, pending.at), 'YYYY-MM-DD"T"HH24:MI:SS.US') AS until
+  const sleeping = await getDb(db).execute<{
+    key: RunId;
+    until: string;
+    reason: keyof typeof slotYieldLabels;
+  }>(sql`
+    SELECT p.key, to_char(greatest(${passEligibleAt(pass)}, pending.at), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS until,
+      CASE WHEN pending.at >= ${passEligibleAt(pass)} THEN ${slotYieldCause.classification}::text
+        WHEN ${passEligibleAt(pass)} > p."availableAt" THEN ${slotYieldCause.quiet_hours}::text
+        ELSE ${slotYieldCause.retry}::text END AS reason
     FROM "Pass" p JOIN "Run" r ON p.key=r.id::text
     LEFT JOIN LATERAL (
       SELECT min(${askEligibleAt(sql`a`)}) AS at
       FROM "AskScope" s JOIN "Ask" a ON a.id=s."askId"
       WHERE s."runId"=r.id AND s."cancelledAt" IS NULL
         AND a."cancelledAt" IS NULL AND a.state=${askState.enum.queued} AND a.attempts<a."maxAttempts"
-        AND p."waitCause" IN (${kernelWaitCause.enum.provider_capacity}, ${kernelWaitCause.enum.in_flight}, ${kernelWaitCause.enum.rate_limit})
+        AND p."waitCause" IN (${kernelWaitCause.enum.provider_capacity}, ${kernelWaitCause.enum.in_flight})
     ) pending ON true
     WHERE p.name=${RUN_EXECUTE_PASS} AND p.key=ANY(${textArrayParam(locked.rows.map(({ id }) => id))})
       AND p.cursor->>'generation'=r.progress->>'attempt' AND p.cursor->>'purpose'=r.purpose
       AND p."doneAt" IS NULL AND p."cancelledAt" IS NULL AND p.attempts<p."maxAttempts"
-      AND p."claimToken" IS NULL
+      AND p."claimToken" IS NULL AND ${runOwnedPassRoutineSql(pass)}
+      AND p."waitCause" IS DISTINCT FROM ${kernelWaitCause.enum.rate_limit}
       AND greatest(${passEligibleAt(pass)}, pending.at) > ${clock} + ${slotWait}
       AND isfinite(greatest(${passEligibleAt(pass)}, pending.at))
     ORDER BY p.key FOR UPDATE OF p SKIP LOCKED`);
-  const deadlines = new Map(
-    sleeping.rows.map(({ key, until }) => [key, until]),
-  );
+  const deadlines = new Map(sleeping.rows.map((wait) => [wait.key, wait]));
   const skipped = new Set<RunId>();
   const candidates = owners
     .filter((owner) => deadlines.has(owner.id))
@@ -370,30 +389,58 @@ async function yieldSleepingOwners(
       ) !== "available"
     )
       continue;
+    const front = lineFront(owners, undefined, new Date());
     for (const id of skipped) {
-      if (!(await requeueMailDiscoverySlot(db, id)))
+      const wait = deadlines.get(id);
+      if (
+        !wait ||
+        !(await requeueMailDiscoverySlot(db, id, { ...wait, front }))
+      )
         throw new Error("Mail discovery slot changed before yield");
       // Preserve a classification Ask's later wake even when the Run used a
       // shorter polling deadline. The Ask's normal answer wake can supersede it.
       await getDb(db).execute(sql`
-        UPDATE "Pass" SET "availableAt"=greatest("availableAt", ${deadlines.get(id)}::timestamp)
+        UPDATE "Pass" SET "availableAt"=greatest("availableAt", ${wait.until}::timestamp)
         WHERE name=${RUN_EXECUTE_PASS} AND key=${id}`);
     }
-    return "available";
+    return [...skipped];
   }
-  return denied;
+  return [];
 }
 
+const slotYieldCause = mailboxDiscoveryProgress.shape.slotYield.unwrap().enum;
+const slotYieldLabels = {
+  quiet_hours: "Waiting for quiet hours to end",
+  classification: "Waiting for mail classification answers",
+  retry: "Waiting for the next mail discovery retry",
+};
+
 /** Keep the current generation, committed page, and its position within the page. */
-export async function requeueMailDiscoverySlot(db: Database, id: RunId) {
+export async function requeueMailDiscoverySlot(
+  db: Database,
+  id: RunId,
+  sleep?: {
+    reason: keyof typeof slotYieldLabels;
+    until: string;
+    front: string;
+  },
+) {
   const successor = alias(run, "mail_yield_successor");
   const [queued] = await getDb(db)
     .update(run)
     .set({
       status: "paused",
       failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
-      dispatchError: "Mail discovery is queued for shared search capacity",
-      progress: sql`(${run.progress} - 'admissionRecovery') || jsonb_build_object('admissionRequestedAt', ${new Date().toISOString()}::text)`,
+      dispatchError: sleep
+        ? `${slotYieldLabels[sleep.reason]} (next eligible ${new Date(sleep.until).toISOString()})`
+        : "Mail discovery is queued for shared search capacity",
+      progress: sql`(${run.progress} - 'admissionRecovery' - 'slotYield') ||
+        jsonb_build_object('admissionRequestedAt', ${
+          sleep
+            ? sql`coalesce(${run.progress}->>'admissionRequestedAt', ${sleep.front})`
+            : sql`${new Date().toISOString()}::text`
+        })
+        ${sleep ? sql`|| jsonb_build_object('slotYield', ${sleep.reason}::text)` : sql``}`,
     })
     .where(
       and(
@@ -452,6 +499,42 @@ const scopesConflict = (
 ) =>
   left.kind === "mailbox" || right.kind === "mailbox" || left.key === right.key;
 
+function readyQueueOwners(owners: MailDiscoveryOwner[]) {
+  const observedAt = new Date().toISOString();
+  return owners.filter(
+    (owner) =>
+      owner.status !== "running" &&
+      owner.admissionReady &&
+      (owner.progress?.databaseRetry?.until ?? "") <= observedAt &&
+      owner.failureCode !== RUN_ASK_OUTCOME_WAIT &&
+      !owners.some((parked) => parkedAskOwnsScope(parked, scopeOf(owner))),
+  );
+}
+
+function requestOrder(
+  owners: MailDiscoveryOwner[],
+  input: AdmissionRequest,
+): AdmissionOrder {
+  const candidate = owners.find((owner) => owner.id === input.runId);
+  // A fresh request or an active owner at a page boundary joins the end of its tier.
+  return {
+    tier: admissionTier(
+      input.scope,
+      input.recovery ||
+        Boolean(
+          input.memberRequested ||
+          candidate?.memberRequested ||
+          candidate?.controlled,
+        ),
+    ),
+    at:
+      candidate && candidate.status !== "running"
+        ? (candidate.progress?.admissionRequestedAt ?? "")
+        : "\uffff",
+    id: input.runId ?? "",
+  };
+}
+
 function admissionDecision(
   owners: MailDiscoveryOwner[],
   input: AdmissionRequest,
@@ -468,15 +551,7 @@ function admissionDecision(
     return RUN_ASK_OUTCOME_WAIT;
   // A parked owner reserves its cursor. Work queued behind that cursor waits
   // outside admission priority so unrelated work can use the free slots.
-  const observedAt = new Date().toISOString();
-  const queueOwners = owners.filter(
-    (owner) =>
-      owner.status !== "running" &&
-      owner.admissionReady &&
-      (owner.progress?.databaseRetry?.until ?? "") <= observedAt &&
-      owner.failureCode !== RUN_ASK_OUTCOME_WAIT &&
-      !owners.some((parked) => parkedAskOwnsScope(parked, scopeOf(owner))),
-  );
+  const queueOwners = readyQueueOwners(owners);
   const queued = queueOwners.filter((owner) => owner.id !== input.runId);
   if (
     active.length >= MAIL_DISCOVERY_CAPACITY ||
@@ -485,24 +560,7 @@ function admissionDecision(
     return "capacity";
   if (active.some((owner) => scopesConflict(scopeOf(owner), input.scope)))
     return "scope_busy";
-  const candidate = owners.find((owner) => owner.id === input.runId);
-  // A fresh request or an active owner at a page boundary joins the end of its tier.
-  const order = {
-    tier: admissionTier(
-      input.scope,
-      input.recovery ||
-        Boolean(
-          input.memberRequested ||
-          candidate?.memberRequested ||
-          candidate?.controlled,
-        ),
-    ),
-    at:
-      candidate && candidate.status !== "running"
-        ? (candidate.progress?.admissionRequestedAt ?? "")
-        : "\uffff",
-    id: input.runId ?? "",
-  };
+  const order = requestOrder(owners, input);
   const precedesCandidate = (owner: MailDiscoveryOwner) =>
     compareAdmissionOrder(ownerOrder(owner), order) < 0;
   const older = queued.filter(precedesCandidate);
@@ -578,16 +636,15 @@ export async function mailDiscoveryWaitersToRelease(
     const recovery = waiter.progress?.admissionClass !== "automatic";
     const request = { scope, runId: waiter.id, recovery };
     const decision = admissionDecision(owners, request);
-    // A page settling a long wait uses the same release as a completed Run.
-    // Wake just this waiter after transferring a slot; it revalidates before
-    // admission and its eventual vacancy brings forward any other waiter.
-    if (
-      !released.length &&
-      (decision === "capacity" || decision === "scope_busy") &&
-      (await yieldSleepingOwners(db, owners, request, decision)) === "available"
-    )
-      return [waiter.id];
-    if (decision !== "available") continue;
+    if (decision === "capacity" || decision === "scope_busy") {
+      const victims = await yieldSleepingOwners(db, owners, request);
+      if (!victims.length) continue;
+      owners = owners.map((owner) =>
+        victims.includes(owner.id)
+          ? { ...owner, status: "paused", admissionReady: false }
+          : owner,
+      );
+    } else if (decision !== "available") continue;
     released.push(waiter.id);
     owners = owners.map((owner) =>
       owner.id === waiter.id
@@ -616,8 +673,16 @@ export async function mailDiscoveryLineFront(
   input: { ledgerPartyId: string; mailboxId: string; runId: RunId },
   now = new Date(),
 ): Promise<string> {
-  const earliest = (await readMailDiscoveryOwners(db, input))
-    .filter((owner) => owner.id !== input.runId && owner.status !== "running")
+  return lineFront(await readMailDiscoveryOwners(db, input), input.runId, now);
+}
+
+function lineFront(
+  owners: MailDiscoveryOwner[],
+  except: RunId | undefined,
+  now: Date,
+) {
+  const earliest = owners
+    .filter((owner) => owner.id !== except && owner.status !== "running")
     .map((owner) => owner.progress?.admissionRequestedAt)
     .filter((at): at is string => Boolean(at))
     .sort()[0];

@@ -1925,22 +1925,85 @@ describe("scheduled Gmail discovery", () => {
         if (!broad) throw new Error("Synthetic broad Run missing");
         const waitingBroad = await readRun(broad.runId);
         expect(waitingBroad.status).toBe("paused");
+        const tryBroad = () =>
+          withRunPassFixture(ctx.db, broad.runId, () =>
+            resumeClaimedWorkflowRun(
+              ctx.db,
+              { ...broad, purpose: "mail_discovery" },
+              "mail_admission",
+            ),
+          );
+        await getDb(ctx.db)
+          .update(run)
+          .set({ trigger: "manual" })
+          .where(eq(run.id, state.params.runId));
+        await tryBroad();
+        expect((await readRun(state.params.runId)).status).toBe("running");
+        await getDb(ctx.db)
+          .update(run)
+          .set({ trigger: "scheduled" })
+          .where(eq(run.id, state.params.runId));
+        const first = await ensureRun(ctx.db, ctx.actor, {
+          purpose: "mail_discovery",
+          trigger: "manual",
+          status: "completed",
+          execution: false,
+          input: mailboxDiscoveryInput.parse({
+            mailboxId: mailbox.mailboxId,
+            scopedQueries: [],
+          }),
+        });
+        await getDb(ctx.db)
+          .update(run)
+          .set({
+            status: "paused",
+            failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
+            progress: mailboxDiscoveryProgress.parse({
+              attempt: 1,
+              phase: "paused",
+              admissionClass: "automatic",
+              discoveryScope: { kind: "mailbox", mode: "new_mail" },
+            }),
+          })
+          .where(eq(run.id, first));
+        await startRunPass(ctx.db, {
+          runId: first,
+          purpose: "mail_discovery",
+          generation: 1,
+          restart: false,
+        });
+        await tryBroad();
+        expect((await readRun(state.params.runId)).status).toBe("running");
+        expect((await readRun(broad.runId)).status).toBe("paused");
+        await controlWorkflowRun(
+          ctx.db,
+          ctx.actor,
+          {
+            runPublicId: (await readRun(first)).shortcode,
+            action: "cancel",
+          },
+          "mail_discovery",
+        );
         await withTransactionDatabase(ctx.db, async (tx) => {
           await lockMailDiscoveryAdmission(tx, mailbox);
           await releaseMailDiscoveryAdmission(tx, mailbox);
         });
-        await withRunPassFixture(ctx.db, broad.runId, () =>
-          resumeClaimedWorkflowRun(
-            ctx.db,
-            { ...broad, purpose: "mail_discovery" },
-            "mail_admission",
-          ),
-        );
+        await tryBroad();
         expect(await readRun(broad.runId)).toMatchObject({ status: "running" });
         expect(await readRun(state.params.runId)).toMatchObject({
           status: "paused",
           failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
-          progress: { page: frozen.page, attempt: state.params.attempt },
+          progress: {
+            page: frozen.page,
+            attempt: state.params.attempt,
+            slotYield:
+              wait === "quiet hours" ? "quiet_hours" : "classification",
+          },
+          dispatchError: expect.stringContaining(
+            wait === "quiet hours"
+              ? "Waiting for quiet hours to end (next eligible"
+              : "Waiting for mail classification answers (next eligible",
+          ),
         });
         expect(await readRunPass(ctx.db, state.params.runId)).toMatchObject({
           attempts: 0,
