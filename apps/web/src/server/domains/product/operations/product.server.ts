@@ -681,7 +681,42 @@ export const productHandlers = implementOperationDomain(productContract, {
     ),
   verifyImages: async (context, input) => {
     const id = await productShortcodes.one(context.db, input.id);
-    await verifyProductImages(context.db, id);
+    const verified = await verifyProductImages(context.db, id);
+    const runId = context.actorContext.runId;
+    if (
+      runId &&
+      verified.length &&
+      verified.every((row) => row.storageStatus === "available")
+    ) {
+      const { withImageVerificationScope } =
+        await import("~/server/domains/image/repo/image");
+      const { getDb } = await import("~/server/db/helpers/core");
+      const { insertOperation } =
+        await import("~/server/domains/run/repo/run-operation");
+      const { sha256Hex } = await import("@cubby/shared/sha256");
+      const fingerprint = await sha256Hex(JSON.stringify(verified));
+      await withImageVerificationScope(context.db, async (tx, delegated) => {
+        if (delegated)
+          await insertOperation(
+            getDb(tx),
+            {
+              runId,
+              operationId: `outcome:verify-images:${id}:${fingerprint}`,
+              kind: "member_session_evidence",
+              inputFingerprint: fingerprint,
+              state: "completed",
+              result: {
+                target: {
+                  entityId: id,
+                  entityKind: "product",
+                  state: "completed",
+                },
+              },
+            },
+            { ifAbsent: true },
+          );
+      });
+    }
     return readPublicEntityRow({
       db: context.db,
       entity: "product",

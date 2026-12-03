@@ -43,6 +43,7 @@ const SELF_GOVERNED_ACTIONS = new Set<string>([
   "purchase_import.prepare",
   "purchase_import.commit",
   "run.commit_prepared",
+  "product_enrichment.verify_images",
   "run.propose_groups",
   "run.commit_group",
 ] satisfies CubbyMcpMutationAction[]);

@@ -7,6 +7,7 @@ import type { AttachableImageRef } from "~/server/domains/image/repo/image";
 import {
   getImagesAttachedToEntity,
   updateImageIntegrity,
+  withImageVerificationScope,
 } from "~/server/domains/image/repo/image";
 import { inspectImageFile } from "~/server/domains/image/repo/image-integrity";
 
@@ -69,57 +70,50 @@ export const verifyImageRows = async (
     }
     if (!response.ok)
       throw new Error(`Failed to read ${row.key}: ${response.status}`);
-    try {
-      const bytes = new Uint8Array(await response.arrayBuffer());
-      const storedContentType = response.headers
-        .get("content-type")
-        ?.split(";", 1)[0]
-        ?.trim()
-        .toLowerCase();
-      const inspected = await ports.inspectImageFile(bytes, row.contentType);
-      // Legacy upright dimensions are safe to normalize only when the exact bytes are proven.
-      const swappedDimensions =
-        row.sha256 !== null &&
-        row.sha256 === inspected.sha256 &&
-        row.width === inspected.height &&
-        row.height === inspected.width;
-      const metadataMismatch =
-        (storedContentType !== undefined &&
-          storedContentType !== row.contentType.toLowerCase()) ||
-        bytes.length !== row.size ||
-        (!swappedDimensions &&
-          row.width !== null &&
-          row.width !== inspected.width) ||
-        (!swappedDimensions &&
-          row.height !== null &&
-          row.height !== inspected.height) ||
-        (row.detectedContentType !== null &&
-          row.detectedContentType !== inspected.detectedContentType) ||
-        (row.sha256 !== null && row.sha256 !== inspected.sha256);
-      if (metadataMismatch) {
-        await ports.updateImageIntegrity(db, row.id, {
-          renderStatus: "failed",
-          storageStatus: "metadata_mismatch",
-          verifiedAt: new Date(),
-        });
-        results.push({ imageId: row.id, storageStatus: "metadata_mismatch" });
-        continue;
-      }
-      await ports.updateImageIntegrity(db, row.id, inspected);
-      results.push({ imageId: row.id, storageStatus: "available" });
-    } catch (error) {
-      // SILENT: an inspection failure (corrupt bytes, unreadable format) is
-      // already surfaced to the caller as this row's `metadata_mismatch`
-      // result below; there's no richer caller-visible channel at this
-      // per-row granularity.
-      log.error("inspect-failed", { id: row.id, error });
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    const storedContentType = response.headers
+      .get("content-type")
+      ?.split(";", 1)[0]
+      ?.trim()
+      .toLowerCase();
+    const inspected = await ports
+      .inspectImageFile(bytes, row.contentType)
+      .catch((error) => {
+        log.error("inspect-failed", { id: row.id, error });
+        return null;
+      });
+    // Legacy upright dimensions are safe to normalize only when the exact bytes are proven.
+    const swappedDimensions =
+      inspected &&
+      row.sha256 !== null &&
+      row.sha256 === inspected.sha256 &&
+      row.width === inspected.height &&
+      row.height === inspected.width;
+    const metadataMismatch =
+      !inspected ||
+      (storedContentType !== undefined &&
+        storedContentType !== row.contentType.toLowerCase()) ||
+      bytes.length !== row.size ||
+      (!swappedDimensions &&
+        row.width !== null &&
+        row.width !== inspected.width) ||
+      (!swappedDimensions &&
+        row.height !== null &&
+        row.height !== inspected.height) ||
+      (row.detectedContentType !== null &&
+        row.detectedContentType !== inspected.detectedContentType) ||
+      (row.sha256 !== null && row.sha256 !== inspected.sha256);
+    if (!inspected || metadataMismatch) {
       await ports.updateImageIntegrity(db, row.id, {
         renderStatus: "failed",
         storageStatus: "metadata_mismatch",
         verifiedAt: new Date(),
       });
       results.push({ imageId: row.id, storageStatus: "metadata_mismatch" });
+      continue;
     }
+    await ports.updateImageIntegrity(db, row.id, inspected);
+    results.push({ imageId: row.id, storageStatus: "available" });
   }
   return results;
 };
@@ -129,8 +123,42 @@ const verifyEntityImages = async (
   entity: AttachableImageRef,
   ports: ImageVerificationPorts,
 ): Promise<ImageVerificationResult[]> => {
-  const rows = await ports.getImagesAttachedToEntity(db, entity);
-  return verifyImageRows(db, rows, ports);
+  const { rows, delegated } = await withImageVerificationScope(
+    db,
+    async (tx, delegated) => ({
+      delegated,
+      rows: await ports.getImagesAttachedToEntity(tx, entity),
+    }),
+  );
+  if (!delegated) return verifyImageRows(db, rows, ports);
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  // Read and inspect bytes outside the gate. The publication rechecks the lease
+  // and the actual attachment before committing a result for those bytes.
+  return verifyImageRows(db, rows, {
+    ...ports,
+    updateImageIntegrity: async (_database, id, values) =>
+      withImageVerificationScope(db, async (tx) => {
+        const expected = byId.get(id);
+        const live = (await ports.getImagesAttachedToEntity(tx, entity)).find(
+          (row) => row.id === id,
+        );
+        if (
+          !live ||
+          !expected ||
+          live.key !== expected.key ||
+          live.sha256 !== expected.sha256 ||
+          live.size !== expected.size ||
+          live.contentType !== expected.contentType ||
+          live.width !== expected.width ||
+          live.height !== expected.height ||
+          live.detectedContentType !== expected.detectedContentType
+        )
+          throw new Error(
+            "The assigned attachment changed during verification.",
+          );
+        await ports.updateImageIntegrity(tx, id, values);
+      }),
+  });
 };
 
 export const verifyProductImages = async (

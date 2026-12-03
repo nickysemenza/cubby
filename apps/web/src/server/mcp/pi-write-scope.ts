@@ -618,6 +618,18 @@ async function checkCohortScope(
       await checkCohortFieldEdit(db, { ...args, id }, assigned, unchanged);
     return;
   }
+  if (action === "product_enrichment.verify_images") {
+    const { id: code } = z.object({ id: z.string() }).parse(args);
+    await assigned([{ entity: "product", id: code }]);
+    const product = await resolveOrThrow(db, "product", code);
+    const { getImagesAttachedToEntity } =
+      await import("~/server/domains/image/repo/image");
+    const images = await getImagesAttachedToEntity(db, {
+      entity: "product",
+      id: product,
+    });
+    return unchanged([product, ...images.map((image) => image.id)]);
+  }
   if (action === "image.attach_existing") {
     const { imageId, targetId, role } = imageAttachExistingInput.parse(args);
     // A singular cover or logo can detach and retire a third image.
