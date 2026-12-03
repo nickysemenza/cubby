@@ -765,11 +765,7 @@ async function load(
       );
       const identityItems = items.flatMap((item, index) => {
         const row = rows[index];
-        const assignment = assignments.get(`product:${item.id}:brandId`);
-        return entity === "product" &&
-          row &&
-          live.includes(row) &&
-          (!assignment || assignment === "release")
+        return entity === "product" && row && live.includes(row)
           ? [{ ...item, name: String(row.name) }]
           : [];
       });
@@ -1159,31 +1155,33 @@ export function fieldsReconciler(
         }
         // A person's decision on a column this scope owns is applied here;
         // the entity's writer applies only authored columns (decide).
-        if (assignment && target && field.apply === "auto") {
-          // SAFETY: an assignment's value is the field's scalar JSON.
-          const setValue = assignment.value as FieldValue;
-          const decided =
-            assignment.kind === "set" ? setValue : field.undecided;
-          if (valueKey(decided) !== valueKey(current)) {
-            c.patch(target, input.id, { [field.key]: decided });
-            changedFields.add(field.key);
-          }
-          continue;
-        }
-        if (cacheOnly && !currentUndecided) continue;
-        const verdict = decideField({
-          apply: field.apply,
-          fillOnly: field.fillOnly,
-          current,
-          currentUndecided,
-          personHolds: !prune && assignment !== null,
-          vetoed,
-          replaced: (input.replaced.get(field.key) ?? []).filter(
-            (value) => value !== valueKey(current),
-          ),
-          proposal,
-        });
+        const authored =
+          assignment && target && field.apply === "auto" ? assignment : null;
+        if (!authored && cacheOnly && !currentUndecided) continue;
+        const verdict = authored
+          ? {
+              kind: "write" as const,
+              // SAFETY: an assignment's value is the field's scalar JSON.
+              value:
+                authored.kind === "set"
+                  ? (authored.value as FieldValue)
+                  : field.undecided,
+            }
+          : decideField({
+              apply: field.apply,
+              fillOnly: field.fillOnly,
+              current,
+              currentUndecided,
+              personHolds: !prune && assignment !== null,
+              vetoed,
+              replaced: (input.replaced.get(field.key) ?? []).filter(
+                (value) => value !== valueKey(current),
+              ),
+              proposal,
+            });
         if (verdict.kind === "write" && target) {
+          if (authored && valueKey(verdict.value) === valueKey(current))
+            continue;
           const collision = fieldIdentityConflict(input, field, verdict.value);
           if (collision) {
             c.gap.agent("Proposed brand matches another Product.", {

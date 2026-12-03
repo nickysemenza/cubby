@@ -5,6 +5,7 @@ import { dataExceptionReasonLabel } from "@cubby/schemas/data-quality";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { backgroundWork } from "@cubby/schemas/kernel/background-work";
 import { FIELDS_SCOPE, recordScopeKey } from "@cubby/schemas/kernel/capability";
+import type { KernelGapAction } from "@cubby/schemas/kernel/stage";
 import { needsYouPage, recordGapsPage } from "@cubby/schemas/kernel/work";
 import {
   mailboxDiscoveryProgress,
@@ -77,6 +78,7 @@ import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
 import {
   createKernel,
+  decide,
   listWorkCauseKeys,
   needsYou,
   reconcileNow,
@@ -97,6 +99,123 @@ import { createTestRequestContext } from "~/server/testing/request-context";
 // The boundary exposes the kernel's member gaps, not a second queue projection.
 describe("machinery.needsYou MCP read", () => {
   const ctx = withTestDb("mcp");
+
+  const keepProductsSeparate = async (id: string, action: KernelGapAction) => {
+    const { label: _label, ...decision } = action;
+    const operation = await loadOperationHandler("machinery.decide");
+    const response = await operation({
+      data: { entity: "product", id, decisions: [decision] },
+      request: {
+        headers: new Headers(),
+        signal: new AbortController().signal,
+        principal: {
+          ...systemPrincipal(
+            requireActor(
+              createTestRequestContext(ctx.db, {
+                auth: { userId: ctx.actor.userId },
+              }),
+            ),
+          ),
+          channel: "browser",
+          credential: "cookie",
+        },
+      },
+    });
+    expect(response.ok).toBe(true);
+  };
+
+  it("retries a retained brand assignment as a duplicate question", async () => {
+    const party = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic research member",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const brand = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic maker",
+    });
+    const name = "Synthetic paired bearing";
+    const first = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name }),
+      ctx.actor,
+    );
+    await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name, brandId: brand.shortcode }),
+      ctx.actor,
+    );
+    await expect(
+      updateProduct(
+        ctx.db,
+        first.entityId,
+        { brandId: brand.shortcode },
+        ctx.actor,
+      ),
+    ).rejects.toMatchObject({ reason: "PRODUCT_ALREADY_EXISTS" });
+
+    // Reproduce the decision and attempt limit left by an earlier deployment.
+    await decide(ctx.db, ctx.actor, [
+      {
+        channel: "assignment",
+        kind: "set",
+        subject: `product:${first.entityId}`,
+        field: "brandId",
+        value: brand.id,
+      },
+    ]);
+    const scope = {
+      kind: FIELDS_SCOPE,
+      key: recordScopeKey("product", first.entityId),
+    };
+    const [dirty] = await getDb(ctx.db)
+      .update(scopeDirty)
+      .set({
+        attempts: 5,
+        lastError: "Synthetic Product_name_brandId_key collision",
+      })
+      .where(eq(scopeDirty.scopeKey, scope.key))
+      .returning({ attempts: scopeDirty.attempts });
+    expect(dirty?.attempts).toBe(5);
+    await getDb(ctx.db)
+      .update(scopeState)
+      .set({ errorClass: "isolated" })
+      .where(eq(scopeState.scopeKey, scope.key));
+    const state = () =>
+      readResearchBasis(ctx.db, {
+        entity: "product",
+        id: first.id,
+        field: "brandId",
+      });
+    const duplicates = async () =>
+      (
+        await needsYou(ctx.db, {
+          memberPartyId: party.id,
+          entities: ["product"],
+        })
+      ).items.filter((item) => item.holdKind === "duplicate");
+    expect(await duplicates()).toHaveLength(0);
+
+    // The ordinary reconciliation Sweep redirties and retries isolated work.
+    const [retried] = await reconcileNow(ctx.db, [scope], { sweep: true });
+    expect(retried?.error).toBeUndefined();
+    expect((await state()).value).toBeNull();
+    const questions = await duplicates();
+    expect(questions).toHaveLength(1);
+    const distinct = questions[0]?.actions.find(
+      ({ kind }) => kind === "distinct",
+    );
+    if (!distinct) throw new Error("Missing duplicate answer");
+    await keepProductsSeparate(first.id, distinct);
+    await reconcileNow(ctx.db, [scope]);
+    expect(await duplicates()).toHaveLength(0);
+    expect((await state()).value).toBeNull();
+    expect(
+      await getDb(ctx.db)
+        .select()
+        .from(scopeDirty)
+        .where(eq(scopeDirty.scopeKey, scope.key)),
+    ).toHaveLength(0);
+  });
 
   it("puts a researched pair in Needs you until the offered distinction is saved", async () => {
     const party = await insertFieldsFixture(ctx.db, "ledgerParty", {
@@ -230,27 +349,7 @@ describe("machinery.needsYou MCP read", () => {
     ]);
     const action = row?.actions.find(({ kind }) => kind === "distinct");
     if (!action) throw new Error("Missing duplicate answer");
-    const { label: _label, ...decision } = action;
-    const operation = await loadOperationHandler("machinery.decide");
-    const response = await operation({
-      data: { entity: "product", id: first.id, decisions: [decision] },
-      request: {
-        headers: new Headers(),
-        signal: new AbortController().signal,
-        principal: {
-          ...systemPrincipal(
-            requireActor(
-              createTestRequestContext(ctx.db, {
-                auth: { userId: ctx.actor.userId },
-              }),
-            ),
-          ),
-          channel: "browser",
-          credential: "cookie",
-        },
-      },
-    });
-    expect(response.ok).toBe(true);
+    await keepProductsSeparate(first.id, action);
     expect((await reconcile())[0]?.error).toBeUndefined();
     expect((await reconcile())[0]?.error).toBeUndefined();
     expect(await fileAnswer()).toMatchObject({ status: "already_answered" });
