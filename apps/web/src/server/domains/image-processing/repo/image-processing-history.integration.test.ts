@@ -1,5 +1,5 @@
 import { type ImageJobId, parseEntityId } from "@cubby/schemas/identifiers";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { TEST_ACTOR, withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
@@ -484,6 +484,34 @@ describe("image execution history conservation", () => {
   // typed provider wait) as a failed attempt with failure backoff. It is a
   // funding wait, like the drain's own cloud dispatch.
 
+  it("closes the image job when the final authorized send has no answer", async () => {
+    const { jobId } = await setup();
+    await getDb(ctx.db).execute(sql`
+      WITH owed AS (
+        UPDATE "Ask" a SET state = ${"unknown"}, "lastError" = 'Synthetic unknown outcome'
+        FROM "ImageProcessingJob" j WHERE j.id = ${jobId}::uuid AND a.id = j."askId"
+        RETURNING a."inputHash"
+      )
+      INSERT INTO "Decision" (channel,subject,slot,kind,value,"actorKind")
+      SELECT ${"assignment"}::text, 'ask:' || "inputHash", 'outcome', ${"set"}::text, '"retry"'::jsonb, ${"system"}::text FROM owed
+    `);
+    const { expireAsks } = await import("~/server/kernel/ask");
+    const { productionKernel } = await import("~/server/kernel/kernel");
+    await expireAsks(ctx.db, (await productionKernel()).registry);
+    const [job] = await getDb(ctx.db)
+      .select()
+      .from(imageProcessingJob)
+      .where(eq(imageProcessingJob.id, jobId));
+    expect(job).toMatchObject({
+      state: "failed",
+      leaseUntil: null,
+      result: {
+        status: "failed",
+        reason: "provider_outcome_unknown",
+        retryable: false,
+      },
+    });
+  });
   it("does not retry skips or work for an obsolete source", async () => {
     const { source, jobId } = await setup();
     const lease = await claim(jobId);

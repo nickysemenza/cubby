@@ -44,6 +44,7 @@ import { findPgError } from "~/server/errors/db-errors";
 import {
   askRecoveryPolicies,
   askFeatureIn,
+  finalAskRetry,
   askStuckSql,
   cohortAskFunding,
   askRunFinished,
@@ -1601,14 +1602,18 @@ async function recoverTerminalAsks(
         const { rows: locked } = await out.execute<{
           id: string;
           answered: boolean;
+          providerOutcome: boolean;
         }>(sql`
-        SELECT a.id, EXISTS (SELECT FROM "Answer" ans WHERE ans."inputHash" = a."inputHash") AS answered
+        SELECT a.id, (a.state = ${ASK.unknown} OR ${finalAskRetry(sql`a`, recovery)}) AS "providerOutcome", EXISTS (SELECT FROM "Answer" ans WHERE ans."inputHash" = a."inputHash") AS answered
         FROM "Ask" a
         JOIN jsonb_to_recordset(${JSON.stringify(batch.map(({ row }) => ({ id: row.id, token: row.token })))}::jsonb)
           AS chosen(id uuid, token uuid) ON a.id = chosen.id
         WHERE ${terminalAskRecovery(sql`a`, recovery)} AND ${terminalAskRecoveryAt(sql`a`)} <= now() AND a."claimToken" IS NOT DISTINCT FROM chosen.token
         ORDER BY a.id FOR UPDATE OF a`);
         const eligible = new Set(locked.map(({ id }) => id));
+        const unknownOutcomes = new Set(
+          locked.filter((row) => row.providerOutcome).map((row) => row.id),
+        );
         const retained = locked
           .filter(({ answered }) => answered)
           .map(({ id }) => id);
@@ -1646,7 +1651,11 @@ async function recoverTerminalAsks(
             ...rows.map(({ wakeMs }) => Number(wakeMs)),
           );
         }
-        const failures: { id: string; error: string }[] = [];
+        const failures: {
+          id: string;
+          error: string;
+          providerOutcome: boolean;
+        }[] = [];
         for (const { row, claim } of ready) {
           if (!eligible.has(row.id)) continue;
           const kind = registry.asks.get(row.feature);
@@ -1679,6 +1688,7 @@ async function recoverTerminalAsks(
           }
           failures.push({
             id: row.id,
+            providerOutcome: unknownOutcomes.has(row.id),
             error: terminalAskError(
               row.state === askState.enum.sent
                 ? LAPSED_SEND_ERROR
@@ -1695,13 +1705,23 @@ async function recoverTerminalAsks(
           const { rows: ended } = await out.execute<{
             id: string;
             inputHash: string;
+            feature: string;
+            providerOutcome: boolean;
           }>(sql`
           UPDATE "Ask" a SET state = ${ASK.queued}, "lastError" = failed.error,
             "claimToken" = NULL, "claimDeadline" = NULL, "waitCause" = NULL,
             "availableAt" = 'infinity', "includedRoute" = NULL, executor = NULL
-          FROM jsonb_to_recordset(${JSON.stringify(failures)}::jsonb) AS failed(id uuid, error text)
-          WHERE a.id = failed.id RETURNING a.id, a."inputHash"`);
+          FROM jsonb_to_recordset(${JSON.stringify(failures)}::jsonb) AS failed(id uuid, error text, "providerOutcome" boolean)
+          WHERE a.id = failed.id RETURNING a.id, a."inputHash", a.feature, failed."providerOutcome"`);
           const ids = ended.map(({ id }) => id);
+          for (const row of ended)
+            await registry.asks
+              .get(row.feature)
+              ?.exhausted?.(
+                tx,
+                row.id,
+                row.providerOutcome ? "provider_outcome_unknown" : undefined,
+              );
           await withdrawUnknownAsks(tx, ids);
           const keys = ended.map(({ inputHash }) => answerKey(inputHash));
           const { rows: settledScopes } = await out.execute<ScopeRef>(sql`

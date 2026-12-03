@@ -127,6 +127,29 @@ describe("Email Purchase link decisions", () => {
       linkState: "linked",
       purchaseLinks: [{ purchaseId: f.purchase.shortcode, state: "linked" }],
     });
+    const [receipt] = await getDb(ctx.db)
+      .select()
+      .from(emailLinkDecisionsRead)
+      .where(eq(emailLinkDecisionsRead.emailId, f.mail.id));
+    if (!receipt) throw new Error("Missing synthetic link receipt");
+    const [stored] = await getDb(ctx.db)
+      .select()
+      .from(decision)
+      .where(eq(decision.id, receipt.id));
+    if (!stored) throw new Error("Missing synthetic decision");
+    await getDb(ctx.db)
+      .insert(decision)
+      .values({
+        ...stored,
+        id: "12345678-1234-f234-1234-123456789abc",
+        at: new Date(stored.at.getTime() + 1),
+      });
+    await reconcileNow(ctx.db, [{ kind: "emailState", key: f.mail.id }]);
+    expect((await facts(f.mail.id)).facts).toContainEqual(
+      expect.objectContaining({
+        decisionId: "12345678-1234-f234-1234-123456789abc",
+      }),
+    );
     await getDb(ctx.db)
       .update(orderMailEvent)
       .set({ supersededAt: new Date() })

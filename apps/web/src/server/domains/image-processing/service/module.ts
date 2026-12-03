@@ -51,6 +51,7 @@ const metadataProducer: typeof imageMetadataAsk = {
 };
 const imageProcessor: typeof imageProcessAsk = {
   ...imageProcessAsk,
+  stopAfterAutomaticRetry: true,
   async executeClaim(db, input, claim) {
     const { parseEntityId } = await import("@cubby/schemas/identifiers");
     await (
@@ -61,10 +62,10 @@ const imageProcessor: typeof imageProcessAsk = {
       { runnerClaim: claim },
     );
   },
-  async exhausted(db, askId) {
+  async exhausted(db, askId, reason) {
     await (
       await import("~/server/domains/image-processing/repo/image-processing")
-    ).failCurrentImageAsk(db, askId, "attempts_exhausted");
+    ).failCurrentImageAsk(db, askId, reason ?? "attempts_exhausted");
   },
 };
 const liftProcessor: typeof imageLiftAsk = {

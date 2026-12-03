@@ -1246,6 +1246,7 @@ export async function failCurrentImageAsk(
   askId: string,
   reason:
     | "attempts_exhausted"
+    | "provider_outcome_unknown"
     | "device_unavailable"
     | "requester_cancelled"
     | "source_obsolete",
@@ -1269,6 +1270,10 @@ export async function failCurrentImageAsk(
         leaseUntil: null,
         waitReason: null,
         lastError: reason,
+        ...(reason === "provider_outcome_unknown" && {
+          result: sql`jsonb_build_object('kind', ${imageProcessingJob.kind},
+            'status', ${"failed"}::text, 'reason', ${reason}::text, 'retryable', false)`,
+        }),
       })
       .where(
         and(

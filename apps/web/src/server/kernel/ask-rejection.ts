@@ -158,7 +158,7 @@ const ownerEnded = (a: SQL, policies: AskRecoveryPolicies) => sql`
       SELECT 1 FROM "AskScope" waiter WHERE waiter."askId" = ${a}.id AND waiter."runId" IS NOT NULL
     )))`;
 
-const finalRetry = (a: SQL, policies: AskRecoveryPolicies) => sql`
+export const finalAskRetry = (a: SQL, policies: AskRecoveryPolicies) => sql`
   (${askFeatureIn(a, policies.finalRetry)} AND NOT ${cohortAskFunding(sql`${a}.id`)} AND ${askAutomaticRetryRecorded(a)}
     AND (${a}.state IN (${askState.enum.sent}, ${askState.enum.unknown}) OR ${a}.attempts >= ${a}."maxAttempts"))`;
 
@@ -176,7 +176,7 @@ export const terminalAskRecovery = (
   AND ${a}."waitCause" IS DISTINCT FROM ${"stopped"}
   AND NOT ${settledWithoutAnswerSql(a)} AND NOT ${askRejectedSql(a)}
   AND NOT (${a}.executor IS NOT NULL AND ${a}."claimToken" IS NOT NULL AND ${liveWaiter(a)})
-  AND (${ownerEnded(a, policies)} OR ${finalRetry(a, policies)}
+  AND (${ownerEnded(a, policies)} OR ${finalAskRetry(a, policies)}
     OR (NOT ${liveWaiter(a)} AND (
       (${a}.state = ${askState.enum.unknown} AND ${a}."includedRoute" IS NULL)
       OR (${a}.state = ${askState.enum.queued} AND ${a}.attempts >= ${a}."maxAttempts"))))`;
