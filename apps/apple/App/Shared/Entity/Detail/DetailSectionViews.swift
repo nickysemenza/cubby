@@ -259,12 +259,10 @@ struct FieldsSectionView: View {
     @State private var resolutionReview: ResolutionActionRequest?
     @State private var inlineSession: InlineEditSession?
 
-    var hasVisibleRows: Bool { !rows.isEmpty }
-    /// The fields this section draws as rows.
-    var visibleFields: [FieldDescriptor] { rows }
+    var hasVisibleRows: Bool { !visibleFields.isEmpty }
 
     var body: some View {
-        let rows = rows
+        let rows = visibleFields
         Group {
             ForEach(rows, id: \.key) { field in
                 if isCompact(field) {
@@ -293,27 +291,19 @@ struct FieldsSectionView: View {
         if rows.isEmpty {
             Text("Nothing recorded").foregroundStyle(.secondary)
                 .preference(key: DetailSectionEmpty.self, value: true)
-        } else if !summary, case let unrecorded = unrecordedFields, !unrecorded.isEmpty {
-            // Fields without a value fold into one line rather than a row of dashes each.
-            DisclosureGroup("\(unrecorded.count) not recorded") {
-                Text(unrecorded.map(\.label).joined(separator: ", "))
-                    .font(.subheadline).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+        } else if !summary {
+            let shown = Set(rows.map(\.key))
+            let unrecorded = candidateFields.filter { !shown.contains($0.key) }
+            if !unrecorded.isEmpty {
+                // Fields without a value fold into one line rather than a row of dashes each.
+                DisclosureGroup("\(unrecorded.count) not recorded") {
+                    Text(unrecorded.map(\.label).joined(separator: ", "))
+                        .font(.subheadline).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
             }
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
-        }
-    }
-
-    /// The section's declared fields this record holds no value for.
-    private var unrecordedFields: [FieldDescriptor] {
-        let shown = Set(rows.map(\.key))
-        let placed = Set(descriptor.presentation.summaryFieldKeys).union(descriptor.headerFieldKeys)
-        return keys.compactMap { key in
-            guard let field = descriptor.field(key), key != descriptor.titleField, key != "id",
-                !placed.contains(key), !shown.contains(key)
-            else { return nil }
-            return field
         }
     }
 
@@ -462,38 +452,34 @@ struct FieldsSectionView: View {
         return url
     }
 
-    private var rows: [FieldDescriptor] {
-        // A field a summary slot or the record header shows has its home there; later sections
-        // omit it, as on web, so no fact appears twice on the screen.
-        let summarized =
+    private var candidateFields: [FieldDescriptor] {
+        // The hero, header and summary have their own slots.
+        let placed =
             summary
             ? descriptor.headerFieldKeys
             : Set(descriptor.presentation.summaryFieldKeys).union(descriptor.headerFieldKeys)
         return keys.compactMap { key in
-            // The hero is the title's and the id's home; repeating them here is a form, not a record.
-            guard let field = descriptor.field(key), key != descriptor.titleField, key != "id",
-                !summarized.contains(key)
-            else {
-                return nil
-            }
-            if field.displayApplicabilityRefusal(in: row.raw) != nil { return field }
-            if NativePresentationCoverage.detailHandoff(field) != nil { return field }
+            guard key != descriptor.titleField, key != "id", !placed.contains(key) else { return nil }
+            return descriptor.field(key)
+        }
+    }
+
+    var visibleFields: [FieldDescriptor] {
+        candidateFields.filter { field in
+            if field.displayApplicabilityRefusal(in: row.raw) != nil { return true }
+            if NativePresentationCoverage.detailHandoff(field) != nil { return true }
             if field.detailRenderer == .expenseSpendingCategory
                 || field.detailRenderer == .spendingCategorySummary
             {
-                return field
+                return true
             }
             if field.detailRenderer == .recipeSource {
-                return RecipeSourcePresentation.parse(row.raw.recordValue(field.key)) == nil ? nil : field
+                return RecipeSourcePresentation.parse(row.raw.recordValue(field.key)) != nil
             }
             if field.itemsPath != nil {
-                return field.detailItems(in: row.raw).isEmpty ? nil : field
+                return !field.detailItems(in: row.raw).isEmpty
             }
-            if EntityFieldValue.reference(in: row.raw, field: field) != nil {
-                return field
-            }
-            guard displayText(field) != nil else { return nil }
-            return field
+            return EntityFieldValue.reference(in: row.raw, field: field) != nil || displayText(field) != nil
         }
     }
 

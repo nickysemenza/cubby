@@ -466,11 +466,14 @@ struct EntityListView: View {
             groupByMenu(model)
         }
         if let model { nestToggle(model) }
+        filterMenuItem
+    }
+
+    @ViewBuilder
+    private var filterMenuItem: some View {
         if !descriptor.filters.isEmpty {
-            Button {
+            Button(filterAccessibilityLabel, systemImage: "line.3.horizontal.decrease.circle") {
                 showingFilters = true
-            } label: {
-                Label(filterAccessibilityLabel, systemImage: "line.3.horizontal.decrease.circle")
             }
             .accessibilityIdentifier("browse.\(key.rawValue).filter")
         }
@@ -489,14 +492,7 @@ struct EntityListView: View {
                 if !descriptor.presentation.savedViews.isEmpty {
                     savedViewsMenu(model)
                 }
-                if !descriptor.filters.isEmpty {
-                    Button {
-                        showingFilters = true
-                    } label: {
-                        Label(filterAccessibilityLabel, systemImage: "line.3.horizontal.decrease.circle")
-                    }
-                    .accessibilityIdentifier("browse.\(key.rawValue).filter")
-                }
+                filterMenuItem
                 if !allTableFields.isEmpty {
                     columnsMenu
                 }
@@ -737,7 +733,7 @@ struct EntityListView: View {
 
     private var toolbarSubtitle: String {
         guard let model else { return "" }
-        let meta = model.isSearching ? model.searchModel?.summaryMeta : model.summaryMeta
+        let meta = model.visibleSummary
         guard let meta else { return "" }
         // Each declared total is labeled: two currency totals must not read as one repeated figure.
         let totals = descriptor.presentation.listTotals.map { total in
@@ -757,7 +753,7 @@ struct EntityListView: View {
     @ViewBuilder
     private var resultMembershipStatus: some View {
         if let model {
-            let meta = model.isSearching ? model.searchModel?.summaryMeta : model.summaryMeta
+            let meta = model.visibleSummary
             if model.resultMembership == .unresolved || (meta?.unresolvedCount ?? 0) > 0 {
                 HStack(alignment: .firstTextBaseline, spacing: FieldGuideTokens.Space.sm) {
                     Text(
@@ -921,8 +917,15 @@ struct EntityListView: View {
                     }
                 }
             }
-        } else if model.view == .shelf {
-            cardGrid(model, rows: model.rows, meta: model.summaryMeta)
+        } else {
+            populatedList(model)
+        }
+    }
+
+    @ViewBuilder
+    private func populatedList(_ model: GenericEntityListModel) -> some View {
+        if model.view == .shelf {
+            cardGrid(model, rows: model.visibleRows, meta: model.visibleSummary)
         } else if model.view == .table && browsePresentation == .table && offersNativeTable {
             tableView(model)
         } else {
@@ -953,12 +956,8 @@ struct EntityListView: View {
                             "No matching \(descriptor.plural)", systemImage: "magnifyingglass")
                     }
                 }
-            } else if model.view == .shelf {
-                cardGrid(model, rows: search.rows, meta: search.summaryMeta)
-            } else if model.view == .table && browsePresentation == .table && offersNativeTable {
-                tableView(model)
             } else {
-                rowList(model)
+                populatedList(model)
             }
         } else {
             ContentUnavailableView("Search unavailable", systemImage: "magnifyingglass")
@@ -1119,7 +1118,7 @@ struct EntityListView: View {
                 .copyable(
                     copyItems(
                         browseSelection?.wrappedValue.flatMap { $0.key == key ? $0.id : nil },
-                        in: model.isSearching ? (model.searchModel?.rows ?? []) : model.rows)
+                        in: model.visibleRows)
                 )
                 .navigationDestination(item: $openedRecord) { record in
                     RouteDestinationView(route: .entityDetail(record.key, id: record.id))
@@ -1275,11 +1274,11 @@ struct EntityListView: View {
 
     @ViewBuilder
     private func tableView(_ model: GenericEntityListModel) -> some View {
-        let visibleRows = model.isSearching ? (model.searchModel?.rows ?? []) : model.rows
-        let visibleMeta = model.isSearching ? model.searchModel?.summaryMeta : model.summaryMeta
+        let visibleRows = model.visibleRows
+        let visibleMeta = model.visibleSummary
         let sections = model.sections
         let actions = sectionActions(model)
-        let hasMore = model.isSearching ? (model.searchModel?.hasMore ?? false) : model.hasMore
+        let hasMore = model.visibleHasMore
         let tree = treeIndex(model, sections: sections, rows: visibleRows)
         #if os(macOS)
             // Every column is declared so hides persist; manifest `listHidden` sets the default.
@@ -1734,18 +1733,16 @@ struct EntityListView: View {
     @ViewBuilder
     private func rows(_ model: GenericEntityListModel) -> some View {
         if hasBanner(model) { Section { banner(model) } }
-        let visibleRows = model.isSearching ? (model.searchModel?.rows ?? []) : model.rows
-        let visibleMeta = model.isSearching ? model.searchModel?.summaryMeta : model.summaryMeta
-        if let meta = visibleMeta {
-            #if !os(macOS)
-                // The row's own trailing inset, so the totals sit over the rail columns.
+        #if !os(macOS)
+            if let meta = model.visibleSummary {
+                // The row's own trailing inset puts totals over the rail columns.
                 listSummary(meta: meta, filtered: !model.filters.isEmpty)
                     .listRowInsets(
                         EdgeInsets(
                             top: FieldGuideTokens.Space.xs, leading: FieldGuideTokens.Space.md,
                             bottom: FieldGuideTokens.Space.xs, trailing: FieldGuideTokens.Space.md))
-            #endif
-        }
+            }
+        #endif
         if let sections = model.sections {
             let actions = sectionActions(model)
             ForEach(sections) { section in
@@ -1762,9 +1759,9 @@ struct EntityListView: View {
                 }
             }
         } else {
-            sectionRows(model, roots: visibleRows, batches: model.rootBatches(in: nil))
+            sectionRows(model, roots: model.visibleRows, batches: model.rootBatches(in: nil))
         }
-        if model.isSearching ? (model.searchModel?.hasMore ?? false) : model.hasMore { loadMore(model) }
+        loadMore(model)
     }
 
     /// A section's rows: flat, or nested under their declared parent with batch rows.
@@ -1848,18 +1845,11 @@ struct EntityListView: View {
 
     @ViewBuilder
     private func loadMore(_ model: GenericEntityListModel) -> some View {
-        let hasMore = model.isSearching ? (model.searchModel?.hasMore ?? false) : model.hasMore
-        if hasMore {
+        if model.visibleHasMore {
             let nextPageError = model.isSearching ? model.searchModel?.nextPageError : model.nextPageError
             if let error = nextPageError { Text(error).foregroundStyle(.secondary) }
             Button {
-                Task {
-                    if model.isSearching {
-                        await model.searchModel?.loadNextPage()
-                    } else {
-                        await model.loadNextPage()
-                    }
-                }
+                Task { await model.loadNextVisiblePage() }
             } label: {
                 if model.isSearching
                     ? model.searchModel?.phase == .loading : model.activity == .loadingNextPage
@@ -1878,13 +1868,7 @@ struct EntityListView: View {
                 let noError =
                     model.isSearching ? model.searchModel?.nextPageError == nil : model.nextPageError == nil
                 guard visible, idle, noError else { return }
-                Task {
-                    if model.isSearching {
-                        await model.searchModel?.loadNextPage()
-                    } else {
-                        await model.loadNextPage()
-                    }
-                }
+                Task { await model.loadNextVisiblePage() }
             }
         }
     }
@@ -1947,5 +1931,27 @@ struct EntityListView: View {
             EntityRowView(key: key, row: row, columns: columns, showsFallbackImage: showsFallbackImage)
         }
         .buttonStyle(.plain)
+    }
+}
+
+private extension GenericEntityListModel {
+    var visibleRows: [EntityRow] {
+        isSearching ? (searchModel?.rows ?? []) : rows
+    }
+
+    var visibleSummary: ListPageMeta? {
+        isSearching ? searchModel?.summaryMeta : summaryMeta
+    }
+
+    var visibleHasMore: Bool {
+        isSearching ? (searchModel?.hasMore ?? false) : hasMore
+    }
+
+    func loadNextVisiblePage() async {
+        if isSearching {
+            await searchModel?.loadNextPage()
+        } else {
+            await loadNextPage()
+        }
     }
 }

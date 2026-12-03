@@ -843,22 +843,14 @@ struct EntityFilterSheet: View {
 
     @ViewBuilder
     private func rangeControl(_ filter: FilterDescriptor) -> some View {
-        let range = draft.range(filter)
+        let from = rangeBinding(\.from, for: filter)
+        let to = rangeBinding(\.to, for: filter)
         let hasPresence: Bool = {
             if case .range(_, _, let presence) = filter.wire { return presence != nil }
             return false
         }()
         if hasPresence {
-            Picker(
-                "Presence",
-                selection: Binding(
-                    get: { range.presence },
-                    set: { value in
-                        var revised = draft.range(filter)
-                        revised.presence = value
-                        draft.setRange(revised, for: filter)
-                    })
-            ) {
+            Picker("Presence", selection: rangeBinding(\.presence, for: filter)) {
                 Text("Any").tag("")
                 Text("Has").tag("has")
                 Text("None").tag("none")
@@ -866,49 +858,33 @@ struct EntityFilterSheet: View {
             .pickerStyle(.segmented)
         }
         if EntityFilterDraft.rangeIsDates(filter, in: descriptor) {
-            dateBound("From", value: range.from) { value in
-                var revised = draft.range(filter)
-                revised.from = value
-                draft.setRange(revised, for: filter)
-            }
-            dateBound("To", value: range.to) { value in
-                var revised = draft.range(filter)
-                revised.to = value
-                draft.setRange(revised, for: filter)
-            }
+            dateBound("From", value: from.wrappedValue) { from.wrappedValue = $0 }
+            dateBound("To", value: to.wrappedValue) { to.wrappedValue = $0 }
         } else {
-            LabeledContent("Min") {
-                TextField(
-                    "Any",
-                    text: Binding(
-                        get: { range.from },
-                        set: { value in
-                            var revised = draft.range(filter)
-                            revised.from = value
-                            draft.setRange(revised, for: filter)
-                        })
-                )
+            numberBound("Min", value: from)
+            numberBound("Max", value: to)
+        }
+    }
+
+    private func rangeBinding(
+        _ keyPath: WritableKeyPath<EntityFilterDraft.Range, String>, for filter: FilterDescriptor
+    ) -> Binding<String> {
+        Binding(
+            get: { draft.range(filter)[keyPath: keyPath] },
+            set: { value in
+                var range = draft.range(filter)
+                range[keyPath: keyPath] = value
+                draft.setRange(range, for: filter)
+            })
+    }
+
+    private func numberBound(_ label: String, value: Binding<String>) -> some View {
+        LabeledContent(label) {
+            TextField("Any", text: value)
                 .multilineTextAlignment(.trailing)
                 #if os(iOS)
                     .keyboardType(.decimalPad)
                 #endif
-            }
-            LabeledContent("Max") {
-                TextField(
-                    "Any",
-                    text: Binding(
-                        get: { range.to },
-                        set: { value in
-                            var revised = draft.range(filter)
-                            revised.to = value
-                            draft.setRange(revised, for: filter)
-                        })
-                )
-                .multilineTextAlignment(.trailing)
-                #if os(iOS)
-                    .keyboardType(.decimalPad)
-                #endif
-            }
         }
     }
 

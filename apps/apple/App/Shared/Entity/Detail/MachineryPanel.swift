@@ -310,9 +310,7 @@ struct MachineryPanel: View {
     }
 
     @ViewBuilder private func sourceLink(_ code: String) -> some View {
-        if let entity = EntityCatalog.all.first(where: {
-            $0.shortcodePrefix == code.components(separatedBy: "-").first
-        })?.key {
+        if let entity = EntityCatalog.descriptor(forShortcode: code)?.key {
             NavigationLink(code, value: Route.entityDetail(entity, id: code))
         } else {
             Text(code).monospaced()

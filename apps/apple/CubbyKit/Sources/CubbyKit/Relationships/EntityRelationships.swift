@@ -211,21 +211,6 @@ public final class EntityRelationshipsModel {
         await refresh()
     }
 
-    /// Starts the depth refresh from a synchronous SwiftUI control action.
-    /// Keeping the task here avoids an Xcode 26.6 IR-generation crash in the
-    /// large relationship view while retaining `setDepth` for awaited callers.
-    public func requestDepth(_ requestedDepth: Int) {
-        Task { @MainActor [self] in
-            await setDepth(requestedDepth)
-        }
-    }
-
-    public func requestRefresh() {
-        Task { @MainActor [self] in
-            await refresh()
-        }
-    }
-
     public func cancel() {
         cancelRequests()
         requestGeneration += 1

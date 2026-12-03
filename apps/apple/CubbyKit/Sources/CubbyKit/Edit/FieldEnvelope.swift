@@ -200,9 +200,6 @@ public struct FieldEnvelope: Sendable, Hashable {
 
     // MARK: - Parsing
 
-    /// Parses a bare result (an explanation's live comparison) with the envelope's rules.
-    public static func parseResult(_ raw: JSONValue) -> Result? { result(raw) }
-
     private static func kind(_ value: JSONValue) -> String {
         value["kind"]?.stringValue ?? "missing kind"
     }

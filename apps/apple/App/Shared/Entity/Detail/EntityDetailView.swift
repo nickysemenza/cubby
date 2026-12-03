@@ -719,21 +719,32 @@ struct EntityDetailContent: View {
     private func propertySections(anchored: Bool) -> some View {
         ForEach(bands.properties) { section in
             if case .fields(let keys) = section.kind {
-                let fields = FieldsSectionView(descriptor: descriptor, row: row, keys: keys)
-                if fields.hasVisibleRows {
-                    if anchored {
-                        ContinuousDetailSection(title: section.title ?? "Details") {
-                            fields
-                            sectionHandoffs(section)
-                        }
-                        .detailContentsAnchor(section.id)
-                    } else {
-                        Section(section.title ?? "Details") {
-                            fields
-                            sectionHandoffs(section)
-                        }
-                    }
-                }
+                fieldSection(section, keys: keys, placement: anchored ? .contents : .inspector)
+            }
+        }
+    }
+
+    private enum FieldSectionPlacement { case standalone, contents, inspector }
+
+    @ViewBuilder
+    private func fieldSection(
+        _ section: DetailSection, keys: [String], placement: FieldSectionPlacement
+    ) -> some View {
+        let fields = FieldsSectionView(descriptor: descriptor, row: row, keys: keys)
+        if fields.hasVisibleRows {
+            let content = Group {
+                fields
+                sectionHandoffs(section)
+            }
+            let title = section.title ?? (placement == .standalone ? "" : "Details")
+            switch placement {
+            case .standalone:
+                ContinuousDetailSection(title: title) { content }
+            case .contents:
+                ContinuousDetailSection(title: title) { content }
+                    .detailContentsAnchor(section.id)
+            case .inspector:
+                Section(title) { content }
             }
         }
     }
@@ -776,13 +787,7 @@ struct EntityDetailContent: View {
     private func declared(_ section: DetailSection) -> some View {
         switch section.kind {
         case .fields(let keys):
-            let fields = FieldsSectionView(descriptor: descriptor, row: row, keys: keys)
-            if fields.hasVisibleRows {
-                ContinuousDetailSection(title: section.title ?? "") {
-                    fields
-                    sectionHandoffs(section)
-                }
-            }
+            fieldSection(section, keys: keys, placement: .standalone)
         case .relation:
             if let model = relationSections.first(where: { $0.id == section.id }) {
                 RelationSectionView(model: model, row: row)

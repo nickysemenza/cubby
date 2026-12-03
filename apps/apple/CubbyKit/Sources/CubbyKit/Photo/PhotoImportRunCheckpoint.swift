@@ -62,23 +62,9 @@ public struct PhotoImportRunCheckpoint: Codable, Sendable {
     }
 
     public static func pending(in directory: URL) throws -> [URL] {
-        guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
-        return try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-            .filter { $0.pathExtension == "json" }
-            .filter {
-                let state = try JSONDecoder().decode(Self.self, from: Data(contentsOf: $0))
-                return state.shouldResume
-            }
-    }
-
-    public static func cancelledAwaitingSeal(in directory: URL) throws -> [URL] {
-        guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
-        return try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-            .filter { $0.pathExtension == "json" }
-            .filter {
-                let state = try JSONDecoder().decode(Self.self, from: Data(contentsOf: $0))
-                return state.cancelled && state.admitted && !state.sealed
-            }
+        try journals(in: directory).filter {
+            try JSONDecoder().decode(Self.self, from: Data(contentsOf: $0)).shouldResume
+        }
     }
 
     public func materializedPhotos(at url: URL) throws -> [PhotoImportRunPhoto] {

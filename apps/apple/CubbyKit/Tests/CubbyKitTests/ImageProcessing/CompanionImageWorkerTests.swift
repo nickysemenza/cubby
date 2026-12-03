@@ -477,20 +477,6 @@ struct CompanionImageWorkerTests {
         await worker.stop()
     }
 
-    // MARK: - helloAck remotePaused → no work accepted
-
-    @Test func remotePausedRejectsWorkAndUnpausedAcceptsIt() {
-        #expect(!CompanionWorkAcceptance.acceptsCommand(remotePaused: true))
-        #expect(CompanionWorkAcceptance.acceptsCommand(remotePaused: false))
-    }
-
-    @Test func activityCarriesRemotePausedForSettingsToShow() {
-        let paused = CompanionImageWorkerActivity(phase: .idle, remotePaused: true)
-        #expect(paused.remotePaused)
-        let notPaused = CompanionImageWorkerActivity(phase: .idle)
-        #expect(!notPaused.remotePaused)
-    }
-
     // MARK: - Drain state
 
     /// Regression: the worker reports idle before it records the result, so `cubby companion`

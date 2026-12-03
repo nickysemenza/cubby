@@ -595,11 +595,11 @@ struct PhotoImportRunUploaderTests {
                 defaults: .init(stockIntent: .receive, locationId: LocationCode("LOC-2345")),
                 processor: .cubby, clientBatchId: UUID().uuidString, imageCount: photos.count))
         #expect(session.progress.total == 1)
-        await session.idle()
+        await session.waitUntilIdle()
         #expect(session.canRetry)
 
         session.start(photos)
-        await session.idle()
+        await session.waitUntilIdle()
         #expect(session.phase == .complete)
         #expect(session.runID == "RUN-TEST")
         let creates = script.requests(matching: "/photoImport/createRun")
@@ -630,7 +630,7 @@ struct PhotoImportRunUploaderTests {
         #expect(script.analysisCallCount(forImageID: "IMG-slow-analysis") == 0)
 
         gate.open()
-        await session.idle()
+        await session.waitUntilIdle()
         #expect(script.analysisCallCount(forImageID: "IMG-slow-analysis") == 1)
     }
 

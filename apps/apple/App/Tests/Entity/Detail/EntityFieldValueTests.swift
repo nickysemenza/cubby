@@ -28,12 +28,11 @@ struct EntityFieldValueTests {
     @Test func summarizedFieldsLeaveLaterSections() {
         let product = EntityCatalog[.product]
         let row = EntityRow(
-            id: "PRD-2345", title: "Cast Iron Skillet", subtitle: "Lodge", imageURL: nil,
-            raw: ["id": "PRD-2345", "name": "Cast Iron Skillet", "brandId": "VEN-2345", "brandName": "Lodge"])
-        #expect(product.presentation.summaryFieldKeys.contains("brandId"))
-        #expect(!FieldsSectionView(descriptor: product, row: row, keys: ["brandId"]).hasVisibleRows)
-        #expect(
-            FieldsSectionView(descriptor: product, row: row, keys: ["brandId"], summary: true).hasVisibleRows)
+            id: "PRD-2345", title: "Rice", subtitle: nil, imageURL: nil,
+            raw: ["id": "PRD-2345", "name": "Rice", "unitPriceDetailLabel": "$2 per kg"])
+        let keys = ["unitPrice"]
+        #expect(!FieldsSectionView(descriptor: product, row: row, keys: keys).hasVisibleRows)
+        #expect(FieldsSectionView(descriptor: product, row: row, keys: keys, summary: true).hasVisibleRows)
     }
 
     /// A `yyyy-MM-dd` column keeps its calendar day regardless of the device zone.

@@ -490,18 +490,6 @@ extension FieldEnvelopePresentation {
     public static func absorbedRecordNotice(_ code: String) -> String {
         "\(code) was merged into this record."
     }
-    public enum DecidingLevel {
-        case source(String), set(String), none(String), cubby, waiting(input: String, actor: String)
-    }
-    public static func fieldDecidingLine(_ level: DecidingLevel) -> String {
-        switch level {
-        case .source(let source): "From \(source)"
-        case .set(let by): "Set by \(by)"
-        case .none(let by): "Set to none by \(by)"
-        case .cubby: "Worked out by Cubby"
-        case .waiting(let input, let actor): "Waiting for \(input) from \(actorLabel(actor))"
-        }
-    }
     public static func columnLabel(_ column: String) -> String {
         switch column {
         case "stage": "Stage"

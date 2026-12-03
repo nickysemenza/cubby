@@ -65,12 +65,7 @@ final class PhotoImportManifest {
     /// failure resumes the same device-local activity rather than starting a second one.
     private let uploadActivityID = UUID().uuidString
 
-    /// `analysisStore` defaults to a throwaway in-memory store: every production call site
-    /// (`PhotosRootView`) passes `AppModel.photoAnalysisStore` explicitly, and so does every test
-    /// fixture (`makeManifest(items:)` in `App/Tests/Photo/PhotoTestStores.swift`, which shares
-    /// one store across the target instead of racing a fresh `ModelContainer` per manifest). The
-    /// default remains only for `#Playground`/`#Preview` fixtures, which build a manifest just to
-    /// exercise assignment/commit logic and run one at a time, never concurrently.
+    /// Camera selection can open before the photo subsystem has a persistent cache.
     init(
         items: [PhotoSelectionItem],
         analysisStore: PhotoAnalysisStore = PhotoImportManifest.ephemeralAnalysisStore(),
@@ -314,40 +309,24 @@ final class PhotoImportManifest {
 
     func createAlternative(for option: PhotoDestinationOption) -> PhotoDestinationOption? {
         guard option.route.kind == .existingRelated else { return nil }
-        return destinationOptions.first {
-            $0.route.kind == .createRelated
-                && $0.route.source == option.route.source
-                && $0.route.target == option.route.target
-                && $0.route.relationPath == option.route.relationPath
-        }
+        return relatedPair(for: option)?.create
     }
 
-    /// The inverse of `createAlternative(for:)`: given a `.createRelated` option, the paired
-    /// `.existingRelated` option for the same source/target/relationPath, when one exists.
-    func existingAlternative(for option: PhotoDestinationOption) -> PhotoDestinationOption? {
-        guard option.route.kind == .createRelated else { return nil }
-        return destinationOptions.first {
-            $0.route.kind == .existingRelated
-                && $0.route.source == option.route.source
-                && $0.route.target == option.route.target
-                && $0.route.relationPath == option.route.relationPath
-        }
-    }
-
-    /// An existing/create pair around `option`, in either direction, when both routes exist for
-    /// the same source/target/relationPath. `chooseSourceRecord` auto-resolves such a pair by
-    /// querying the existing side first, falling back to create only when nothing matches.
+    /// The existing and create routes for the same source, target and relation path.
     private func relatedPair(
         for option: PhotoDestinationOption
     ) -> (existing: PhotoDestinationOption, create: PhotoDestinationOption)? {
-        switch option.route.kind {
-        case .existingRelated:
-            return createAlternative(for: option).map { (option, $0) }
-        case .createRelated:
-            return existingAlternative(for: option).map { ($0, option) }
-        case .`self`, .createSelf:
-            return nil
-        }
+        let route = option.route
+        guard route.kind == .existingRelated || route.kind == .createRelated else { return nil }
+        guard
+            let other = destinationOptions.first(where: {
+                $0.route.kind == (route.kind == .existingRelated ? .createRelated : .existingRelated)
+                    && $0.route.source == route.source
+                    && $0.route.target == route.target
+                    && $0.route.relationPath == route.relationPath
+            })
+        else { return nil }
+        return route.kind == .existingRelated ? (option, other) : (other, option)
     }
 
     /// The routing policy's related-record lookup for an existing/create pair's "existing" side:
@@ -1054,9 +1033,7 @@ final class PhotoImportManifest {
             let committedClientIDs = try await transaction.commit(batch) { [weak self] state in
                 Task { @MainActor in self?.updateProgress(state) }
             }
-            createdDestinationIDs = await transaction.createdDestinations
-            hasCommitted = true
-            progress = "Added"
+            await finishCommit(transaction)
             return committedClientIDs
         } catch let failure as PhotoImportTransaction.Failure {
             switch failure {
@@ -1093,7 +1070,7 @@ final class PhotoImportManifest {
     /// Re-checks a commit whose outcome could not be confirmed (`commitRequiresReview`), without
     /// resending the write — the only way out of that state besides discarding the manifest, since
     /// `commit(client:)` refuses to run while the flag is set (`canCommit`).
-    func checkCommitStatus(client: CubbyClient) async -> [String]? {
+    func checkCommitStatus() async -> [String]? {
         // `let activeTransaction` (rather than shadowing the `transaction` property) so
         // `.stagedImagesExpired` below can still clear the property itself.
         guard commitRequiresReview, let activeTransaction = transaction else { return nil }
@@ -1101,10 +1078,7 @@ final class PhotoImportManifest {
         defer { activityCenter?.end(id: uploadActivityID) }
         do {
             let committedIDs = try await activeTransaction.reconcile(try makeBatch())
-            createdDestinationIDs = await activeTransaction.createdDestinations
-            hasCommitted = true
-            commitRequiresReview = false
-            progress = "Added"
+            await finishCommit(activeTransaction)
             return committedIDs
         } catch let failure as PhotoImportTransaction.Failure {
             switch failure {
@@ -1139,6 +1113,13 @@ final class PhotoImportManifest {
         }
     }
 
+    private func finishCommit(_ transaction: PhotoImportTransaction) async {
+        createdDestinationIDs = await transaction.createdDestinations
+        hasCommitted = true
+        commitRequiresReview = false
+        progress = "Added"
+    }
+
     private func prepareIfNeeded() async throws {
         let missing = items.filter { prepared[$0.id] == nil }
         guard !missing.isEmpty else { return }
@@ -1168,7 +1149,8 @@ final class PhotoImportManifest {
             let file = files[index]
             let analysis = analyses[index]
             prepared[item.id] = (file, analysis)
-            await persistFullAnalysis(analysis, for: item.id)
+            // Cache decoded analysis for diagnostics and the classification sweep.
+            try? await analysisStore.cacheFullAnalysis(analysis, for: item.id)
         }
     }
 
@@ -1226,18 +1208,6 @@ final class PhotoImportManifest {
             }
             return result
         }.value
-    }
-
-    /// Writes the full analysis (hash + classify + OCR + feature print) into the on-device store
-    /// so a later Diagnostics open is instant and the classification sweep skips this photo.
-    /// Best-effort: a store write failure never blocks the import itself.
-    private func persistFullAnalysis(_ analysis: PhotoLocalAnalysis, for localIdentifier: String) async {
-        guard let data = try? JSONEncoder.cubby().encode(analysis) else { return }
-        try? await analysisStore.upsertFullAnalysis(
-            localIdentifier: localIdentifier, analysis: data, version: PhotoLocalAnalysis.currentVersion,
-            categories: PhotoCategoryHit.matchedCategories(for: analysis.classifications),
-            topLabels: PhotoCategoryHit.topLabels(for: analysis.classifications),
-            classifyVersion: PhotoClassificationSweep.classifyVersion)
     }
 
     private func beginUploadActivity() {

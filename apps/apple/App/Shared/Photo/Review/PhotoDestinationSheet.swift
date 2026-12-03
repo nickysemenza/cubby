@@ -228,7 +228,7 @@ struct PhotoDestinationSheet: View {
             if manifest.commitRequiresReview {
                 Button("Check status") {
                     Task {
-                        guard let committedIDs = await manifest.checkCommitStatus(client: appModel.client)
+                        guard let committedIDs = await manifest.checkCommitStatus()
                         else { return }
                         await finish(with: committedIDs)
                     }

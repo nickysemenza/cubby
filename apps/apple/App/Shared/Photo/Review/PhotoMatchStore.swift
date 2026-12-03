@@ -115,10 +115,6 @@ final class PhotoMatchStore {
         PhotoGridBadge.text(for: strongDirectOwnerShortcodes(for: id))
     }
 
-    func ownerAccessibilityDescription(for id: String) -> String? {
-        PhotoGridBadge.accessibilityDescription(for: strongDirectOwnerShortcodes(for: id))
-    }
-
     /// Direct owners backed by a strong local fingerprint match. Borrowed display
     /// images never enter the server summaries, and possible matches remain review-only.
     func strongDirectOwnerShortcodes(for id: String) -> [String] {
@@ -135,14 +131,6 @@ final class PhotoMatchStore {
 
     func directOwnerShortcodes(for imageID: ImageCode) -> [String] {
         directOwnersByImageID[imageID.rawValue] ?? []
-    }
-
-    /// Replaces one index snapshot's ownership summaries atomically. The API
-    /// adapter passes only direct associations; no cell should fetch detail.
-    func setDirectOwnerShortcodes(_ summaries: [String: [String]]) {
-        directOwnersByImageID = summaries
-        revision += 1
-        publishCellStates(for: cellStateBoxes.keys)
     }
 
     /// The per-id, `@Observable` box a grid cell reads instead of this store's dictionaries
