@@ -55,9 +55,6 @@ import {
   withDisplayImages,
 } from "~/server/generic/list/repo/list-read-adapters";
 import { householdWrite } from "~/server/kernel/gate";
-import { workflow } from "~/server/workflows/runtime/builder";
-import { mapWorkflowValue } from "~/server/workflows/runtime/definition";
-import { bindWorkflow } from "~/server/workflows/runtime/operation";
 
 import type {
   EntityBindingSchemas,
@@ -189,139 +186,130 @@ const mutationReadFields = (entity: EntityKernelEntity, fields: unknown) => {
   return requested;
 };
 
-const buildUpdateOperation = <
-  const E extends EntityKernelEntity,
-  const S extends EntityBindingSchemas,
-  const Read extends boolean,
->(
-  binding: EntityKernelCoreBinding<E, S>,
-  readMode: Read,
-) =>
-  bindWorkflow(
-    workflow<
-      EntityKernelContext,
-      {
-        id: string;
-        data: unknown;
-      } & MutationReadDemand<Read>
-    >(`${binding.entity}.update`)
-      .call("validated", async ({ context }, { input }) => {
-        const schema = binding.schemas.updateInput;
-        const read = binding.repository.updateRead;
-        const fields = readMode
-          ? mutationReadFields(binding.entity, input.fields)
-          : undefined;
-        const run = binding.repository.update;
-        if (!schema || !run || !read)
-          throw createAppError(
-            "CONSTRAINT_VIOLATION",
-            `${ENTITY_LABEL[binding.entity]} does not support update`,
-          );
+const buildUpdateOperation =
+  <
+    const E extends EntityKernelEntity,
+    const S extends EntityBindingSchemas,
+    const Read extends boolean,
+  >(
+    binding: EntityKernelCoreBinding<E, S>,
+    readMode: Read,
+  ) =>
+  async (
+    context: EntityKernelContext,
+    input: {
+      id: string;
+      data: unknown;
+    } & MutationReadDemand<Read>,
+  ) => {
+    const schema = binding.schemas.updateInput;
+    const read = binding.repository.updateRead;
+    const responseFields = readMode
+      ? mutationReadFields(binding.entity, input.fields)
+      : undefined;
+    const run = binding.repository.update;
+    if (!schema || !run || !read)
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        `${ENTITY_LABEL[binding.entity]} does not support update`,
+      );
+    const submittedFields = Object.keys(
+      z.record(z.string(), z.unknown()).parse(input.data),
+    );
+    const runUpdate = (
+      writeContext: EntityKernelContext,
+      id: Parameters<typeof run>[1],
+      data: Parameters<typeof run>[2],
+    ) => read(writeContext, id, data, ["id"]);
+    const id = parseSchema<S["id"], string>(binding.schemas.id, input.id);
+    const validatedData = parseSchema(
+      presentSchema<S["updateInput"]>(schema),
+      await normalizeSavedRecordEmoji(
+        context.db,
+        binding.entity,
+        input.id,
+        input.data,
+      ),
+    );
+    const updated = await writeWithChange(
+      context,
+      binding,
+      async (writeContext) => {
+        const previousEmoji = await recordEmojiBeforeUpdate(
+          writeContext.db,
+          binding.entity,
+          z.string().parse(id),
+          validatedData,
+        );
+        const data = Object.assign(
+          {},
+          validatedData,
+          Object.fromEntries(
+            await resolveCollectionPatches(
+              writeContext,
+              binding,
+              id,
+              validatedData,
+            ),
+          ),
+        );
+        const result = await runUpdate(
+          writeContext,
+          id,
+          parseSchema(
+            presentSchema<S["updateInput"]>(binding.schemas.updateInput),
+            repositoryRecordInput(binding.entity, data),
+          ),
+        );
+        await writeRecordEmoji(
+          writeContext.db,
+          writeContext.actorContext,
+          binding.entity,
+          result.entityId,
+          validatedData,
+          previousEmoji ?? null,
+        );
+        await auditRecordEmoji(
+          writeContext.db,
+          writeContext.actorContext,
+          binding.entity,
+          result.entityId,
+          previousEmoji,
+          validatedData,
+        );
+        const receipt = await readMutationReceiptFields(
+          writeContext.db,
+          binding.entity,
+          result.entityId,
+          submittedFields,
+          { scaffold: binding.repository.scaffold },
+        );
         return {
-          responseFields: fields,
-          submittedFields: Object.keys(
-            z.record(z.string(), z.unknown()).parse(input.data),
-          ),
-          run: (
-            context: EntityKernelContext,
-            id: Parameters<typeof run>[1],
-            data: Parameters<typeof run>[2],
-          ) => read(context, id, data, ["id"]),
-          id: parseSchema<S["id"], string>(binding.schemas.id, input.id),
-          data: parseSchema(
-            presentSchema<S["updateInput"]>(schema),
-            await normalizeSavedRecordEmoji(
-              context.db,
-              binding.entity,
-              input.id,
-              input.data,
-            ),
-          ),
-        };
-      })
-      .commit("updated", async ({ context }, { validated }) =>
-        writeWithChange(context, binding, async (writeContext) => {
-          const previousEmoji = await recordEmojiBeforeUpdate(
-            writeContext.db,
-            binding.entity,
-            z.string().parse(validated.id),
-            validated.data,
-          );
-          const data = Object.assign(
-            {},
-            validated.data,
-            Object.fromEntries(
-              await resolveCollectionPatches(
-                writeContext,
-                binding,
-                validated.id,
-                validated.data,
+          ...result,
+          output: {
+            id: receipt.item.id,
+            ...Object.fromEntries(
+              Object.entries(receipt.item).filter(
+                ([key]) =>
+                  key !== "id" &&
+                  submittedFields.includes(key) &&
+                  (!responseFields || responseFields.includes(key)),
               ),
             ),
-          );
-          const updated = await validated.run(
-            writeContext,
-            validated.id,
-            parseSchema(
-              presentSchema<S["updateInput"]>(binding.schemas.updateInput),
-              repositoryRecordInput(binding.entity, data),
-            ),
-          );
-          await writeRecordEmoji(
-            writeContext.db,
-            writeContext.actorContext,
-            binding.entity,
-            updated.entityId,
-            validated.data,
-            previousEmoji ?? null,
-          );
-          await auditRecordEmoji(
-            writeContext.db,
-            writeContext.actorContext,
-            binding.entity,
-            updated.entityId,
-            previousEmoji,
-            validated.data,
-          );
-          const receipt = await readMutationReceiptFields(
-            writeContext.db,
-            binding.entity,
-            updated.entityId,
-            validated.submittedFields,
-            { scaffold: binding.repository.scaffold },
-          );
-          return {
-            ...updated,
-            output: {
-              id: receipt.item.id,
-              ...Object.fromEntries(
-                Object.entries(receipt.item).filter(
-                  ([key]) =>
-                    key !== "id" &&
-                    validated.submittedFields.includes(key) &&
-                    (!validated.responseFields ||
-                      validated.responseFields.includes(key)),
-                ),
-              ),
-            },
-          };
-        }),
-      )
-      .effect("storage", async ({ context }, { updated }) =>
-        deleteDetachedObjects(context, updated.detachedImageKeys),
-      )
-      .output(({ validated, updated }) => {
-        const item = entityMutationItem.parse(updated.output);
-        const result = {
-          action: "update" as const,
-          entity: binding.entity,
-          item,
-          appliedFields: validated.submittedFields,
-          sideEffects: mutationSideEffectsWithWarnings(updated.warnings),
+          },
         };
-        return result;
-      }),
-  );
+      },
+    );
+    await deleteDetachedObjects(context, updated.detachedImageKeys);
+    const item = entityMutationItem.parse(updated.output);
+    return {
+      action: "update" as const,
+      entity: binding.entity,
+      item,
+      appliedFields: submittedFields,
+      sideEffects: mutationSideEffectsWithWarnings(updated.warnings),
+    };
+  };
 
 const buildEntityOperations = <
   const E extends EntityKernelEntity,
@@ -335,462 +323,400 @@ const buildEntityOperations = <
   const updateRow = buildUpdateOperation(binding, false);
   return {
     get: defineEntityGet(binding),
-    list: bindWorkflow(
-      workflow<EntityKernelContext, EntityListInput>(`${binding.entity}.list`)
-        .call("validated", async ({ context }, { input }) => {
-          const { ids, ...repositoryFilters } = z
-            .object({
-              ids: z.array(z.string()).max(500).optional(),
-            })
-            .passthrough()
-            .parse(input.filters);
-          for (const id of ids ?? []) binding.schemas.id.parse(id);
-          const filters = await resolveFilterTokens(
-            context,
-            binding.schemas.filters,
-            parseSchema<S["filters"], unknown>(
-              binding.schemas.filters,
-              repositoryFilters,
-            ),
-          );
-          const searchQuery = entityListSearchSchema.parse(filters).searchQuery;
-          return {
-            filters,
-            ids,
-            pagination: input.pagination ?? DEFAULT_PAGINATION,
-            sorts: parseSorts(binding, input.sort, Boolean(searchQuery)),
-            groupBy: parseGroupBy(binding, input.groupBy),
-            nesting: parseNesting(binding, input.nesting),
+    list: async (context: EntityKernelContext, input: EntityListInput) => {
+      const { ids, ...repositoryFilters } = z
+        .object({
+          ids: z.array(z.string()).max(500).optional(),
+        })
+        .passthrough()
+        .parse(input.filters);
+      for (const id of ids ?? []) binding.schemas.id.parse(id);
+      const filters = await resolveFilterTokens(
+        context,
+        binding.schemas.filters,
+        parseSchema<S["filters"], unknown>(
+          binding.schemas.filters,
+          repositoryFilters,
+        ),
+      );
+      const searchQuery = entityListSearchSchema.parse(filters).searchQuery;
+      const pagination = input.pagination ?? DEFAULT_PAGINATION;
+      const sorts = parseSorts(binding, input.sort, Boolean(searchQuery));
+      const groupBy = parseGroupBy(binding, input.groupBy);
+      const nesting = parseNesting(binding, input.nesting);
+      const rawPage = await binding.repository.listRead(
+        context,
+        withListGroupBy(
+          Object.assign({}, filters, ids === undefined ? {} : { ids }, {
+            nesting,
             resultMembership: input.resultMembership,
-            includeCount: input.includeCount,
-          };
-        })
-        .call("page", async ({ context }, { validated }) => {
-          const page = await binding.repository.listRead(
-            context,
-            withListGroupBy(
-              Object.assign(
-                {},
-                validated.filters,
-                validated.ids === undefined ? {} : { ids: validated.ids },
-                {
-                  nesting: validated.nesting,
-                  resultMembership: validated.resultMembership,
-                },
-              ),
-              validated.groupBy,
+          }),
+          groupBy,
+        ),
+        sorts,
+        pagination,
+        undefined,
+        "page",
+        undefined,
+        input.includeCount,
+      );
+      const page = {
+        ...rawPage,
+        data: withDisplayImages(
+          withChildCounts(
+            rawPage.data.map((row) =>
+              binding.schemas.repositoryList.parse(row),
             ),
-            validated.sorts,
-            validated.pagination,
-            undefined,
-            "page",
-            undefined,
-            validated.includeCount,
+            rawPage.data,
+          ),
+          rawPage.data,
+        ),
+      };
+      const mediaPage = {
+        ...page,
+        data: await withListEntityMedia(context.db, binding.entity, page.data),
+      };
+      const enveloped = await publicFieldEnvelopeRows({
+        db: context.db,
+        entity: binding.entity,
+        schema: binding.schemas.list,
+        rows: mediaPage.data,
+        contexts: mediaPage.fieldReads,
+      });
+      return entityQueryResultSchema.parse({
+        action: "list",
+        entity: binding.entity,
+        ...buildPaginatedResponse(
+          pagination,
+          withChildCounts(enveloped, mediaPage.data),
+          mediaPage.count,
+          {
+            hasNextPage: mediaPage.hasNextPage,
+            unresolvedCount:
+              "unresolvedCount" in mediaPage
+                ? z
+                    .number()
+                    .int()
+                    .nonnegative()
+                    .optional()
+                    .parse(mediaPage.unresolvedCount)
+                : undefined,
+            ...aggregates(
+              binding.entity,
+              "sums" in mediaPage
+                ? z
+                    .record(z.string(), z.number())
+                    .optional()
+                    .parse(mediaPage.sums)
+                : undefined,
+              "groups" in mediaPage
+                ? z
+                    .array(listGroupSummarySchema)
+                    .optional()
+                    .parse(mediaPage.groups)
+                : undefined,
+              "incompleteSums" in mediaPage
+                ? z.array(z.string()).optional().parse(mediaPage.incompleteSums)
+                : undefined,
+            ),
+            margins:
+              "margins" in mediaPage
+                ? z
+                    .array(listGroupMarginSchema)
+                    .optional()
+                    .parse(mediaPage.margins)
+                : undefined,
+            metrics:
+              "metrics" in mediaPage
+                ? z
+                    .record(z.string(), listGroupMetricSchema)
+                    .optional()
+                    .parse(mediaPage.metrics)
+                : undefined,
+            memberships:
+              "memberships" in mediaPage
+                ? z
+                    .array(listGroupMembershipSchema)
+                    .optional()
+                    .parse(mediaPage.memberships)
+                : undefined,
+            membershipCount:
+              "membershipCount" in mediaPage
+                ? z
+                    .number()
+                    .int()
+                    .nonnegative()
+                    .optional()
+                    .parse(mediaPage.membershipCount)
+                : undefined,
+            batches:
+              "batches" in mediaPage
+                ? z.array(listBatchSchema).optional().parse(mediaPage.batches)
+                : undefined,
+          },
+        ),
+      });
+    },
+    create: async (
+      context: EntityKernelContext,
+      input: {
+        data: unknown;
+      } & MutationReadDemand<Read>,
+    ) => {
+      const schema = binding.schemas.createInput;
+      const read = binding.repository.createRead;
+      const responseFields = readMode
+        ? mutationReadFields(binding.entity, input.fields)
+        : undefined;
+      const run = binding.repository.create;
+      if (!schema || !run || !read)
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          `${ENTITY_LABEL[binding.entity]} does not support create`,
+        );
+      const submittedFields = Object.keys(
+        z.record(z.string(), z.unknown()).parse(input.data),
+      );
+      const runCreate = (
+        writeContext: EntityKernelContext,
+        data: Parameters<typeof run>[1],
+      ) => read(writeContext, data, ["id"]);
+      const validatedData = parseSchema(
+        presentSchema<S["createInput"]>(schema),
+        normalizeRecordEmoji(binding.entity, input.data),
+      );
+      const created = await writeWithChange(
+        context,
+        binding,
+        async (writeContext) => {
+          const result = await runCreate(
+            writeContext,
+            parseSchema(
+              presentSchema<S["createInput"]>(binding.schemas.createInput),
+              repositoryRecordInput(binding.entity, validatedData),
+            ),
+          );
+          await writeRecordEmoji(
+            writeContext.db,
+            writeContext.actorContext,
+            binding.entity,
+            result.entityId,
+            validatedData,
+          );
+          const receipt = await readMutationReceiptFields(
+            writeContext.db,
+            binding.entity,
+            result.entityId,
+            submittedFields,
+            { scaffold: binding.repository.scaffold },
           );
           return {
-            ...page,
-            data: withDisplayImages(
-              withChildCounts(
-                page.data.map((row) =>
-                  binding.schemas.repositoryList.parse(row),
+            ...result,
+            output: {
+              id: receipt.item.id,
+              ...Object.fromEntries(
+                Object.entries(receipt.item).filter(
+                  ([key]) =>
+                    key !== "id" &&
+                    submittedFields.includes(key) &&
+                    (!responseFields || responseFields.includes(key)),
                 ),
-                page.data,
               ),
-              page.data,
-            ),
+            },
           };
-        })
-        .call("mediaPage", async ({ context }, { page }) => ({
-          ...page,
-          data: await withListEntityMedia(
-            context.db,
-            binding.entity,
-            page.data,
-          ),
-        }))
-        .call("enveloped", async ({ context }, { mediaPage }) =>
-          publicFieldEnvelopeRows({
-            db: context.db,
-            entity: binding.entity,
-            schema: binding.schemas.list,
-            rows: mediaPage.data,
-            contexts: mediaPage.fieldReads,
-          }),
-        )
-        .output(({ validated, mediaPage, enveloped }) =>
-          entityQueryResultSchema.parse({
-            action: "list",
-            entity: binding.entity,
-            ...buildPaginatedResponse(
-              validated.pagination,
-              withChildCounts(enveloped, mediaPage.data),
-              mediaPage.count,
-              {
-                hasNextPage: mediaPage.hasNextPage,
-                unresolvedCount:
-                  "unresolvedCount" in mediaPage
-                    ? z
-                        .number()
-                        .int()
-                        .nonnegative()
-                        .optional()
-                        .parse(mediaPage.unresolvedCount)
-                    : undefined,
-                ...aggregates(
-                  binding.entity,
-                  "sums" in mediaPage
-                    ? z
-                        .record(z.string(), z.number())
-                        .optional()
-                        .parse(mediaPage.sums)
-                    : undefined,
-                  "groups" in mediaPage
-                    ? z
-                        .array(listGroupSummarySchema)
-                        .optional()
-                        .parse(mediaPage.groups)
-                    : undefined,
-                  "incompleteSums" in mediaPage
-                    ? z
-                        .array(z.string())
-                        .optional()
-                        .parse(mediaPage.incompleteSums)
-                    : undefined,
-                ),
-                margins:
-                  "margins" in mediaPage
-                    ? z
-                        .array(listGroupMarginSchema)
-                        .optional()
-                        .parse(mediaPage.margins)
-                    : undefined,
-                metrics:
-                  "metrics" in mediaPage
-                    ? z
-                        .record(z.string(), listGroupMetricSchema)
-                        .optional()
-                        .parse(mediaPage.metrics)
-                    : undefined,
-                memberships:
-                  "memberships" in mediaPage
-                    ? z
-                        .array(listGroupMembershipSchema)
-                        .optional()
-                        .parse(mediaPage.memberships)
-                    : undefined,
-                membershipCount:
-                  "membershipCount" in mediaPage
-                    ? z
-                        .number()
-                        .int()
-                        .nonnegative()
-                        .optional()
-                        .parse(mediaPage.membershipCount)
-                    : undefined,
-                batches:
-                  "batches" in mediaPage
-                    ? z
-                        .array(listBatchSchema)
-                        .optional()
-                        .parse(mediaPage.batches)
-                    : undefined,
-              },
-            ),
-          }),
-        ),
-    ),
-    create: bindWorkflow(
-      workflow<
-        EntityKernelContext,
-        {
-          data: unknown;
-        } & MutationReadDemand<Read>
-      >(`${binding.entity}.create`)
-        .call("validated", async (_, { input }) => {
-          const schema = binding.schemas.createInput;
-          const read = binding.repository.createRead;
-          const fields = readMode
-            ? mutationReadFields(binding.entity, input.fields)
-            : undefined;
-          const run = binding.repository.create;
-          if (!schema || !run || !read)
-            throw createAppError(
-              "CONSTRAINT_VIOLATION",
-              `${ENTITY_LABEL[binding.entity]} does not support create`,
-            );
-          return {
-            responseFields: fields,
-            submittedFields: Object.keys(
-              z.record(z.string(), z.unknown()).parse(input.data),
-            ),
-            run: (
-              context: EntityKernelContext,
-              data: Parameters<typeof run>[1],
-            ) => read(context, data, ["id"]),
-            data: parseSchema(
-              presentSchema<S["createInput"]>(schema),
-              normalizeRecordEmoji(binding.entity, input.data),
-            ),
-          };
-        })
-        .commit("created", async ({ context }, { validated }) =>
-          writeWithChange(context, binding, async (writeContext) => {
-            const created = await validated.run(
-              writeContext,
-              parseSchema(
-                presentSchema<S["createInput"]>(binding.schemas.createInput),
-                repositoryRecordInput(binding.entity, validated.data),
-              ),
-            );
-            await writeRecordEmoji(
-              writeContext.db,
-              writeContext.actorContext,
-              binding.entity,
-              created.entityId,
-              validated.data,
-            );
-            const receipt = await readMutationReceiptFields(
-              writeContext.db,
-              binding.entity,
-              created.entityId,
-              validated.submittedFields,
-              { scaffold: binding.repository.scaffold },
-            );
-            return {
-              ...created,
-              output: {
-                id: receipt.item.id,
-                ...Object.fromEntries(
-                  Object.entries(receipt.item).filter(
-                    ([key]) =>
-                      key !== "id" &&
-                      validated.submittedFields.includes(key) &&
-                      (!validated.responseFields ||
-                        validated.responseFields.includes(key)),
-                  ),
-                ),
-              },
-            };
-          }),
-        )
-        .effect("storage", async ({ context }, { created }) =>
-          deleteDetachedObjects(context, created.detachedImageKeys),
-        )
-        .output(({ validated, created }) => {
-          const item = entityMutationItem.parse(created.output);
-          const result = {
-            action: "create" as const,
-            entity: binding.entity,
-            item,
-            appliedFields: validated.submittedFields,
-            sideEffects: mutationSideEffectsWithWarnings(created.warnings),
-          };
-          return result;
-        }),
-    ),
+        },
+      );
+      await deleteDetachedObjects(context, created.detachedImageKeys);
+      const item = entityMutationItem.parse(created.output);
+      return {
+        action: "create" as const,
+        entity: binding.entity,
+        item,
+        appliedFields: submittedFields,
+        sideEffects: mutationSideEffectsWithWarnings(created.warnings),
+      };
+    },
     update,
-    delete: bindWorkflow(
-      workflow<EntityKernelContext, string[]>(`${binding.entity}.delete`)
-        .call("validated", async (_, { input }) => {
-          const run = binding.repository.delete;
-          if (!run)
-            throw createAppError(
-              "CONSTRAINT_VIOLATION",
-              `${ENTITY_LABEL[binding.entity]} does not support delete`,
-            );
-          return {
-            run,
-            ids: input.map((id) =>
-              parseSchema<S["id"], string>(binding.schemas.id, id),
-            ),
-          };
-        })
-        .commit("deleted", async ({ context }, { validated }) =>
-          validated.run(context, validated.ids),
-        )
-        .effect("receipt", async (_, { deleted }) => {
-          if (!deleted.affectedEdges)
-            throw new Error(
-              `${binding.entity} delete returned without affected-edge counts`,
-            );
-          return { ...deleted, affectedEdges: deleted.affectedEdges };
-        })
-        .effect("storage", async ({ context }, { receipt }) =>
-          deleteDetachedObjects(context, receipt.detachedImageKeys),
-        )
-        .output(({ receipt }) =>
-          entityBrowserMutationResultSchema.parse({
-            action: "delete",
-            entity: binding.entity,
-            deletedReferences: receipt.deletedReferences,
-            affectedEdges: receipt.affectedEdges,
-            sideEffects: EMPTY_MUTATION_SIDE_EFFECTS,
-          }),
-        ),
-    ),
-    bulkUpdate: bindWorkflow(
-      workflow<EntityKernelContext, { ids: string[]; data: unknown }>(
-        `${binding.entity}.bulkUpdate`,
+    delete: async (context: EntityKernelContext, input: string[]) => {
+      const run = binding.repository.delete;
+      if (!run)
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          `${ENTITY_LABEL[binding.entity]} does not support delete`,
+        );
+      const ids = input.map((id) =>
+        parseSchema<S["id"], string>(binding.schemas.id, id),
+      );
+      const deleted = await run(context, ids);
+      if (!deleted.affectedEdges)
+        throw new Error(
+          `${binding.entity} delete returned without affected-edge counts`,
+        );
+      await deleteDetachedObjects(context, deleted.detachedImageKeys);
+      return entityBrowserMutationResultSchema.parse({
+        action: "delete",
+        entity: binding.entity,
+        deletedReferences: deleted.deletedReferences,
+        affectedEdges: deleted.affectedEdges,
+        sideEffects: EMPTY_MUTATION_SIDE_EFFECTS,
+      });
+    },
+    bulkUpdate: async (
+      context: EntityKernelContext,
+      input: { ids: string[]; data: unknown },
+    ) => {
+      const schema = binding.schemas.bulkUpdateInput;
+      if (!schema || !binding.repository.update)
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          `${ENTITY_LABEL[binding.entity]} does not support bulk update`,
+        );
+      const validatedData = parseSchema(
+        presentSchema<S["bulkUpdateInput"]>(schema),
+        input.data,
+      );
+      if (
+        !Object.values(
+          z.record(z.string(), z.unknown()).parse(validatedData),
+        ).some((value) => value !== undefined)
       )
-        .call("validated", async (_, { input }) => {
-          const schema = binding.schemas.bulkUpdateInput;
-          if (!schema || !binding.repository.update)
-            throw createAppError(
-              "CONSTRAINT_VIOLATION",
-              `${ENTITY_LABEL[binding.entity]} does not support bulk update`,
-            );
-          const data = parseSchema(
-            presentSchema<S["bulkUpdateInput"]>(schema),
-            input.data,
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          "A bulk patch must supply at least one field.",
+        );
+      let offending: string | undefined;
+      let updated: {
+        updatedReferences: { entity: E; id: string }[];
+        skipped: { entity: E; id: string; message: string }[];
+      };
+      try {
+        updated = await householdWrite(context.db, async (db) => {
+          const writeContext = {
+            ...context,
+            db,
+            services: {
+              ...context.services,
+              recipeCosting: context.services.recipeCosting.bindTo(db),
+            },
+          };
+          const updatedReferences: { entity: E; id: string }[] = [];
+          const skipped: { entity: E; id: string; message: string }[] = [];
+          const fields = Object.keys(
+            z.record(z.string(), z.unknown()).parse(validatedData),
+          );
+          const governed = fields.some(
+            (field) =>
+              Object.values(declaredClassificationPolicies).some(
+                (policy) =>
+                  policy.target.entity === binding.entity &&
+                  policy.fields.some((item) => item.field === field),
+              ) ||
+              (columnClassificationPolicy("spendingCategory.productExpectation")
+                .target.entity === binding.entity &&
+                field ===
+                  columnClassificationPolicy(
+                    "spendingCategory.productExpectation",
+                  ).target.field),
           );
           if (
-            !Object.values(z.record(z.string(), z.unknown()).parse(data)).some(
-              (value) => value !== undefined,
+            !governed &&
+            canUpdateColumns(
+              binding.entity,
+              validatedData,
+              binding.repository.updatePolicy,
             )
-          )
-            throw createAppError(
-              "CONSTRAINT_VIOLATION",
-              "A bulk patch must supply at least one field.",
+          ) {
+            await updateColumns(
+              writeContext,
+              binding.entity,
+              input.ids,
+              validatedData,
             );
-          return { ids: input.ids, data };
-        })
-        .commit("updated", async ({ context }, { validated }) => {
-          let offending: string | undefined;
-          try {
-            const updated = await householdWrite(context.db, async (db) => {
-              const writeContext = {
-                ...context,
-                db,
-                services: {
-                  ...context.services,
-                  recipeCosting: context.services.recipeCosting.bindTo(db),
-                },
-              };
-              const updatedReferences: { entity: E; id: string }[] = [];
-              const skipped: { entity: E; id: string; message: string }[] = [];
-              const fields = Object.keys(
-                z.record(z.string(), z.unknown()).parse(validated.data),
-              );
-              const governed = fields.some(
-                (field) =>
-                  Object.values(declaredClassificationPolicies).some(
-                    (policy) =>
-                      policy.target.entity === binding.entity &&
-                      policy.fields.some((item) => item.field === field),
-                  ) ||
-                  (columnClassificationPolicy(
-                    "spendingCategory.productExpectation",
-                  ).target.entity === binding.entity &&
-                    field ===
-                      columnClassificationPolicy(
-                        "spendingCategory.productExpectation",
-                      ).target.field),
-              );
-              if (
-                !governed &&
-                canUpdateColumns(
-                  binding.entity,
-                  validated.data,
-                  binding.repository.updatePolicy,
-                )
-              ) {
-                await updateColumns(
-                  writeContext,
-                  binding.entity,
-                  validated.ids,
-                  validated.data,
-                );
-                updatedReferences.push(
-                  ...validated.ids.map((id) => ({
-                    entity: binding.entity,
+            updatedReferences.push(
+              ...input.ids.map((id) => ({
+                entity: binding.entity,
+                id,
+              })),
+            );
+          } else {
+            for (const id of input.ids) {
+              offending = id;
+              try {
+                await householdWrite(db, async (rowDb) => {
+                  const rowContext = {
+                    ...writeContext,
+                    db: rowDb,
+                    services: {
+                      ...writeContext.services,
+                      recipeCosting:
+                        context.services.recipeCosting.bindTo(rowDb),
+                    },
+                  };
+                  const parsedId = parseSchema<S["id"], string>(
+                    binding.schemas.id,
                     id,
-                  })),
-                );
-              } else {
-                for (const id of validated.ids) {
-                  offending = id;
-                  try {
-                    await householdWrite(db, async (rowDb) => {
-                      const rowContext = {
-                        ...writeContext,
-                        db: rowDb,
-                        services: {
-                          ...writeContext.services,
-                          recipeCosting:
-                            context.services.recipeCosting.bindTo(rowDb),
-                        },
-                      };
-                      const parsedId = parseSchema<S["id"], string>(
-                        binding.schemas.id,
-                        id,
-                      );
-                      const data = Object.assign(
-                        {},
-                        validated.data,
-                        Object.fromEntries(
-                          await resolveCollectionPatches(
-                            rowContext,
-                            binding,
-                            parsedId,
-                            validated.data,
-                            { bulk: true },
-                          ),
-                        ),
-                      );
-                      await updateRow(rowContext, { id, data });
-                    });
-                    updatedReferences.push({ entity: binding.entity, id });
-                  } catch (error) {
-                    const refusal = isPolicyRefusal(error)
-                      ? error
-                      : translateDatabaseError(error);
-                    if (!isPolicyRefusal(refusal)) throw error;
-                    skipped.push({
-                      entity: binding.entity,
-                      id,
-                      message: refusal.message,
-                    });
-                  }
-                }
-              }
-              if (updatedReferences.length)
-                await recordChange(db, {
-                  kind: "source",
-                  categories: [binding.entity],
+                  );
+                  const data = Object.assign(
+                    {},
+                    validatedData,
+                    Object.fromEntries(
+                      await resolveCollectionPatches(
+                        rowContext,
+                        binding,
+                        parsedId,
+                        validatedData,
+                        { bulk: true },
+                      ),
+                    ),
+                  );
+                  await updateRow(rowContext, { id, data });
                 });
-              return { updatedReferences, skipped };
-            });
-
-            return updated;
-          } catch (error) {
-            const pg = findPgError(error);
-            const message = `Bulk ${binding.entity} update failed${offending ? ` at row ${offending}` : ""}; ${validated.ids.length} selected rows. ${pg ? `SQLSTATE ${pg.code}: ${pg.message ?? ""} ${pg.detail ?? ""}. ` : ""}${getErrorMessage(error)}`;
-            if (error instanceof AppError)
-              throw new AppError({
-                code: error.code,
-                reason: error.reason,
-                blockers: error.blockers,
-                blockersIncomplete: error.blockersIncomplete,
-                message,
-                cause: error,
-              });
-            throw new Error(message, { cause: error });
+                updatedReferences.push({ entity: binding.entity, id });
+              } catch (error) {
+                const refusal = isPolicyRefusal(error)
+                  ? error
+                  : translateDatabaseError(error);
+                if (!isPolicyRefusal(refusal)) throw error;
+                skipped.push({
+                  entity: binding.entity,
+                  id,
+                  message: refusal.message,
+                });
+              }
+            }
           }
-        })
-        .output(({ updated }) =>
-          entityBulkUpdateResultSchema.parse({
-            action: "bulkUpdate",
-            entity: binding.entity,
-            updatedReferences: updated.updatedReferences,
-            skipped: updated.skipped,
-            sideEffects: EMPTY_MUTATION_SIDE_EFFECTS,
-          }),
-        ),
-    ),
+          if (updatedReferences.length)
+            await recordChange(db, {
+              kind: "source",
+              categories: [binding.entity],
+            });
+          return { updatedReferences, skipped };
+        });
+      } catch (error) {
+        const pg = findPgError(error);
+        const message = `Bulk ${binding.entity} update failed${offending ? ` at row ${offending}` : ""}; ${input.ids.length} selected rows. ${pg ? `SQLSTATE ${pg.code}: ${pg.message ?? ""} ${pg.detail ?? ""}. ` : ""}${getErrorMessage(error)}`;
+        if (error instanceof AppError)
+          throw new AppError({
+            code: error.code,
+            reason: error.reason,
+            blockers: error.blockers,
+            blockersIncomplete: error.blockersIncomplete,
+            message,
+            cause: error,
+          });
+        throw new Error(message, { cause: error });
+      }
+      return entityBulkUpdateResultSchema.parse({
+        action: "bulkUpdate",
+        entity: binding.entity,
+        updatedReferences: updated.updatedReferences,
+        skipped: updated.skipped,
+        sideEffects: EMPTY_MUTATION_SIDE_EFFECTS,
+      });
+    },
   };
 };
 
-/** Both output contracts retain the same executable graph and dependencies. */
 export const defineEntityOperations = <
   const E extends EntityKernelEntity,
   const S extends EntityBindingSchemas,
@@ -801,29 +727,29 @@ export const defineEntityOperations = <
   const reads = buildEntityOperations(binding, true);
   return {
     ...operations,
-    create: bindWorkflow({
-      ...operations.create.definition,
-      output: mapWorkflowValue(operations.create.definition.output, (result) =>
-        entityBrowserMutationResultSchema.parse(result),
+    create: async (
+      context: EntityKernelContext,
+      input: Parameters<typeof operations.create>[1],
+    ) =>
+      entityBrowserMutationResultSchema.parse(
+        await operations.create(context, input),
       ),
-    }),
-    update: bindWorkflow({
-      ...operations.update.definition,
-      output: mapWorkflowValue(operations.update.definition.output, (result) =>
-        entityBrowserMutationResultSchema.parse(result),
+    update: async (
+      context: EntityKernelContext,
+      input: Parameters<typeof operations.update>[1],
+    ) =>
+      entityBrowserMutationResultSchema.parse(
+        await operations.update(context, input),
       ),
-    }),
-    createRead: bindWorkflow({
-      ...reads.create.definition,
-      output: mapWorkflowValue(reads.create.definition.output, (result) =>
-        entityMutationReadResultSchema.parse(result),
-      ),
-    }),
-    updateRead: bindWorkflow({
-      ...reads.update.definition,
-      output: mapWorkflowValue(reads.update.definition.output, (result) =>
-        entityMutationReadResultSchema.parse(result),
-      ),
-    }),
+    createRead: async (
+      context: EntityKernelContext,
+      input: Parameters<typeof reads.create>[1],
+    ) =>
+      entityMutationReadResultSchema.parse(await reads.create(context, input)),
+    updateRead: async (
+      context: EntityKernelContext,
+      input: Parameters<typeof reads.update>[1],
+    ) =>
+      entityMutationReadResultSchema.parse(await reads.update(context, input)),
   };
 };

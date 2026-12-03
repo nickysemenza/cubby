@@ -64,49 +64,27 @@ import {
   resolveLiveShortcodes,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
-import { workflow } from "~/server/workflows/runtime/builder";
-import { bindWorkflow } from "~/server/workflows/runtime/operation";
 
 type InventoryMutationContext = { db: Database; actorContext: ActorContext };
-const inventoryMutation = <
-  Input,
-  Resolved,
-  Result extends { items: { id: string }[] },
->(
-  name: string,
-  resolve: (db: Database, input: Input) => Promise<Resolved>,
-  write: (
-    db: Database,
-    actorContext: ActorContext,
-    input: Input,
-    resolved: Resolved,
-  ) => Promise<Result>,
-) => {
-  const bound = bindWorkflow(
-    workflow<InventoryMutationContext, Input>(name)
-      .call("resolved", async ({ context }, { input }) =>
-        resolve(context.db, input),
-      )
-      .commit("written", async ({ context }, { input, resolved }) =>
-        withTransactionDatabase(context.db, async (db) => {
-          const written = await write(
-            db,
-            context.actorContext,
-            input,
-            resolved,
-          );
-          await recordChange(db, { kind: "source", categories: ["inventory"] });
-          return written;
-        }),
-      )
-      .output(({ written }) => ({
-        ...written,
-        sideEffects: EMPTY_MUTATION_SIDE_EFFECTS,
-      })),
-  );
-  return (db: Database, actorContext: ActorContext, input: Input) =>
-    bound({ db, actorContext }, input);
-};
+const inventoryMutation =
+  <Input, Resolved, Result extends { items: { id: string }[] }>(
+    resolve: (db: Database, input: Input) => Promise<Resolved>,
+    write: (
+      db: Database,
+      actorContext: ActorContext,
+      input: Input,
+      resolved: Resolved,
+    ) => Promise<Result>,
+  ) =>
+  async (db: Database, actorContext: ActorContext, input: Input) => {
+    const resolved = await resolve(db, input);
+    const written = await withTransactionDatabase(db, async (tx) => {
+      const result = await write(tx, actorContext, input, resolved);
+      await recordChange(tx, { kind: "source", categories: ["inventory"] });
+      return result;
+    });
+    return { ...written, sideEffects: EMPTY_MUTATION_SIDE_EFFECTS };
+  };
 
 const locationShortcodes = bindShortcodeResolver("location");
 const inventoryShortcodes = bindShortcodeResolver("inventory");
@@ -169,7 +147,6 @@ async function resolveEntityIds<
  * touches anything else at the location.
  */
 export const bulkAddInventoryWorkflow = inventoryMutation(
-  "inventory.bulkAdd",
   async (db: Database, input: z.output<typeof inventoryBulkAddPayload>) => {
     const productShortcodes = uniq(input.items.map((item) => item.productId));
     const resolvedProducts = await resolveLiveShortcodes(
@@ -240,70 +217,61 @@ export const bulkAddInventoryWorkflow = inventoryMutation(
 type DiscardContext = InventoryMutationContext & {
   services: { recipeCosting: RecipeCostingService };
 };
-export const bulkDiscardInventoryWorkflow = bindWorkflow(
-  workflow<DiscardContext, z.output<typeof inventoryBulkDiscardPayload>>(
+export async function bulkDiscardInventoryWorkflow(
+  context: DiscardContext,
+  input: z.output<typeof inventoryBulkDiscardPayload>,
+) {
+  const resolvedEntries = await resolveEntityIds(
+    context.db,
+    input.items.map((item) => item.inventoryEntryId),
+    "inventory",
+  );
+  const result = await withTransactionDatabase(context.db, async (db) => {
+    const discarded = await discardFromInventoryEntries(
+      db,
+      {
+        items: input.items.map((item) => ({
+          inventoryEntryId: parseEntityId(
+            "inventory",
+            resolvedEntries.get(item.inventoryEntryId)!,
+          ),
+          quantity: item.quantity,
+        })),
+        trade: input.trade,
+        date: input.date,
+        reason: input.reason,
+      },
+      context.actorContext,
+    );
+    await recordChange(db, {
+      kind: "source",
+      categories: ["expense", "inventory"],
+    });
+    return discarded;
+  });
+  await recomputeRecipesForPriceAffectedProducts(
+    context.db,
+    context.services.recipeCosting,
+    result.priceAffectedProductIds,
     "inventory.bulkDiscard",
-  )
-    .call("resolvedEntries", async ({ context }, { input }) => {
-      const resolvedEntries = await resolveEntityIds(
-        context.db,
-        input.items.map((item) => item.inventoryEntryId),
+  );
+  return {
+    items: result.items.map((line) => ({
+      inventoryEntryId: parseShortcodeFor(
         "inventory",
-      );
-
-      return resolvedEntries;
-    })
-    .commit("result", async ({ context }, { input, resolvedEntries }) => {
-      return withTransactionDatabase(context.db, async (db) => {
-        const result = await discardFromInventoryEntries(
-          db,
-          {
-            items: input.items.map((item) => ({
-              inventoryEntryId: parseEntityId(
-                "inventory",
-                resolvedEntries.get(item.inventoryEntryId)!,
-              ),
-              quantity: item.quantity,
-            })),
-            trade: input.trade,
-            date: input.date,
-            reason: input.reason,
-          },
-          context.actorContext,
-        );
-        await recordChange(db, {
-          kind: "source",
-          categories: ["expense", "inventory"],
-        });
-        return result;
-      });
-    })
-    .effect("sideEffectsRun", async ({ context }, { result }) => {
-      await recomputeRecipesForPriceAffectedProducts(
-        context.db,
-        context.services.recipeCosting,
-        result.priceAffectedProductIds,
-        "inventory.bulkDiscard",
-      );
-    })
-    .output(({ result }) => ({
-      items: result.items.map((line) => ({
-        inventoryEntryId: parseShortcodeFor(
-          "inventory",
-          line.inventory?.entryShortcode ?? "",
-        ),
-        productId: line.productShortcode,
-        expenseId: parseShortcodeFor("expense", line.expenseShortcode),
-        storedQuantity: line.storedQuantity,
-        removed: line.inventory?.removed ?? false,
-        remainingValue: line.inventory?.remainingValue ?? null,
-      })),
-      sideEffects: EMPTY_MUTATION_SIDE_EFFECTS,
+        line.inventory?.entryShortcode ?? "",
+      ),
+      productId: line.productShortcode,
+      expenseId: parseShortcodeFor("expense", line.expenseShortcode),
+      storedQuantity: line.storedQuantity,
+      removed: line.inventory?.removed ?? false,
+      remainingValue: line.inventory?.remainingValue ?? null,
     })),
-);
+    sideEffects: EMPTY_MUTATION_SIDE_EFFECTS,
+  };
+}
 
 export const bulkMoveInventoryWorkflow = inventoryMutation(
-  "inventory.bulkMove",
   async (db: Database, input: z.output<typeof bulkMovePayload>) => {
     const [resolvedLocations, resolvedInventories] = await Promise.all([
       resolveEntityIds(
@@ -352,7 +320,6 @@ export const bulkMoveInventoryWorkflow = inventoryMutation(
 );
 
 export const moveInventoryEntriesWorkflow = inventoryMutation(
-  "inventory.moveEntries",
   async (db: Database, input: z.output<typeof moveInventoryEntriesPayload>) => {
     const [resolvedLocations, resolvedInventories] = await Promise.all([
       resolveEntityIds(
@@ -396,90 +363,85 @@ export const moveInventoryEntriesWorkflow = inventoryMutation(
   },
 );
 
-const reconcileSessionWorkflow = bindWorkflow(
-  workflow<InventoryMutationContext, z.output<typeof reconcileSessionPayload>>(
-    "inventory.reconcileSession",
-  )
-    .call("resolvedInput", async ({ context: { db } }, { input }) => {
-      const inventoryCodes = [
-        ...input.expectedInventoryEntryIds,
-        ...input.resolutions.map((resolution) => resolution.inventoryEntryId),
-      ];
-      const locationCodes = [
-        input.locationId,
-        ...input.resolutions.flatMap((resolution) =>
-          resolution.kind === "relocate" ? [resolution.targetLocationId] : [],
-        ),
-      ];
-      const [resolvedInventories, resolvedLocations] = await Promise.all([
-        resolveEntityIds(db, inventoryCodes, "inventory"),
-        resolveEntityIds(db, locationCodes, "location"),
-      ]);
-      const resolvedInput = {
-        ...input,
-        locationId: parseEntityId(
-          "location",
-          resolvedLocations.get(input.locationId)!,
-        ),
-        expectedInventoryEntryIds: input.expectedInventoryEntryIds.map((id) =>
-          parseEntityId("inventory", resolvedInventories.get(id)!),
-        ),
-        snapshotToken: input.snapshotToken,
-        resolutions: input.resolutions.map((resolution) => {
-          const inventoryEntryId = parseEntityId(
-            "inventory",
-            resolvedInventories.get(resolution.inventoryEntryId)!,
-          );
-          return match(resolution)
-            .with({ kind: "verify" }, () => ({
-              kind: "verify" as const,
-              inventoryEntryId,
-            }))
-            .with({ kind: "adjust" }, (r) => ({
-              kind: "adjust" as const,
-              inventoryEntryId,
-              amount: r.amount,
-            }))
-            .with({ kind: "remove" }, () => ({
-              kind: "remove" as const,
-              inventoryEntryId,
-            }))
-            .with({ kind: "relocate" }, (r) => ({
-              kind: "relocate" as const,
-              inventoryEntryId,
-              targetLocationId: parseEntityId(
-                "location",
-                resolvedLocations.get(r.targetLocationId)!,
-              ),
-            }))
-            .exhaustive();
-        }),
-      };
-      return resolvedInput;
-    })
-    .commit(
-      "result",
-      async ({ context: { db, actorContext } }, { resolvedInput }) => {
-        return withTransactionDatabase(db, async (transactionDb) => {
-          const result = await reconcileLocationSession(
-            transactionDb,
-            resolvedInput,
-            actorContext,
-          );
-          if (result.recomputeNeeded)
-            await recordChange(transactionDb, {
-              kind: "source",
-              categories: ["inventory"],
-            });
-          return result;
+async function reconcileSessionWorkflow(
+  context: InventoryMutationContext,
+  input: z.output<typeof reconcileSessionPayload>,
+) {
+  const inventoryCodes = [
+    ...input.expectedInventoryEntryIds,
+    ...input.resolutions.map((resolution) => resolution.inventoryEntryId),
+  ];
+  const locationCodes = [
+    input.locationId,
+    ...input.resolutions.flatMap((resolution) =>
+      resolution.kind === "relocate" ? [resolution.targetLocationId] : [],
+    ),
+  ];
+  const [resolvedInventories, resolvedLocations] = await Promise.all([
+    resolveEntityIds(context.db, inventoryCodes, "inventory"),
+    resolveEntityIds(context.db, locationCodes, "location"),
+  ]);
+  const resolvedInput = {
+    ...input,
+    locationId: parseEntityId(
+      "location",
+      resolvedLocations.get(input.locationId)!,
+    ),
+    expectedInventoryEntryIds: input.expectedInventoryEntryIds.map((id) =>
+      parseEntityId("inventory", resolvedInventories.get(id)!),
+    ),
+    snapshotToken: input.snapshotToken,
+    resolutions: input.resolutions.map((resolution) => {
+      const inventoryEntryId = parseEntityId(
+        "inventory",
+        resolvedInventories.get(resolution.inventoryEntryId)!,
+      );
+      return match(resolution)
+        .with({ kind: "verify" }, () => ({
+          kind: "verify" as const,
+          inventoryEntryId,
+        }))
+        .with({ kind: "adjust" }, (r) => ({
+          kind: "adjust" as const,
+          inventoryEntryId,
+          amount: r.amount,
+        }))
+        .with({ kind: "remove" }, () => ({
+          kind: "remove" as const,
+          inventoryEntryId,
+        }))
+        .with({ kind: "relocate" }, (r) => ({
+          kind: "relocate" as const,
+          inventoryEntryId,
+          targetLocationId: parseEntityId(
+            "location",
+            resolvedLocations.get(r.targetLocationId)!,
+          ),
+        }))
+        .exhaustive();
+    }),
+  };
+  const result = await withTransactionDatabase(
+    context.db,
+    async (transactionDb) => {
+      const reconciled = await reconcileLocationSession(
+        transactionDb,
+        resolvedInput,
+        context.actorContext,
+      );
+      if (reconciled.recomputeNeeded)
+        await recordChange(transactionDb, {
+          kind: "source",
+          categories: ["inventory"],
         });
-      },
-    )
-    .output(({ result: { items } }) => ({
-      items,
-      sideEffects: EMPTY_MUTATION_SIDE_EFFECTS,
-    })),
-);
+      return reconciled;
+    },
+  );
+  return {
+    items: result.items,
+    sideEffects: EMPTY_MUTATION_SIDE_EFFECTS,
+  };
+}
 
 async function findInventoryDuplicates(
   db: Database,

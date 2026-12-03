@@ -15,7 +15,7 @@ HTTP, MCP and server artifacts. Load the one section a task needs:
 - [List reads](#list-reads): Server list and detail read contracts, write receipts, read timing harness
 - [Filters and search](#filters-and-search): Search, filter semantics and compiler, derived list fields, row sets, scopes
 - [Background derived data](#background-derived-data): Stored results, SQL views, the scheduled pass, completeness
-- [Runtime interface](#runtime-interface), [Workflows](#workflows), [Transports](#transports), [Browser cache policy](#browser-cache-policy): Kernel entry point, workflow runtime, operation dispatch, cache tags
+- [Runtime interface](#runtime-interface), [Workflows](#workflows), [Transports](#transports), [Browser cache policy](#browser-cache-policy): Kernel entry point, server workflows and bulk streams, operation dispatch, cache tags
 - [Child storage](#child-storage): Child and module tables, storage retention
 - [Data quality](#data-quality): Stored checks, statuses, exceptions, Research and Work queue
 - [Relations, deletion, and merge](#relations-deletion-and-merge): Relationship authorship, lifecycle, delete and merge
@@ -2702,27 +2702,24 @@ coverage for domain exceptions.
 
 ## Workflows
 
-The fluent builder is the public graph-authoring interface; a bound workflow exposes the same
-executable definition the inspector shows. Argument adapters supply context and input; application
-decisions belong to named steps. A single repository transaction, provider operation or pure
-computation that needs no graph sequencing is an ordinary registered function: it runs directly with
-tracing and exposes its operation identity without a one-step graph. Repositories exclusively own
-transactions; the runtime has no transaction adapters, transaction nodes or after-commit queues.
+Server workflows are plain `async/await` TypeScript functions calling repositories directly (using
+`Promise.all`, `mapConcurrently`, or `settleConcurrently` from `apps/web/src/lib/concurrency-limiter.ts`
+for bounded concurrency, and `withTrace` from `apps/web/src/server/observability/tracing.ts` when an
+operation carries custom span attributes). Repositories exclusively own transactions; post-commit
+effects (such as R2 object deletes via `runAfterCommit`, recipe costing dispatches, and background
+wakeups) run after the repository transaction commits. Queue messages are wakeups, not durable jobs;
+handlers gate on the row's own staleness marker (README "Background tasks").
 
-The runtime distinguishes reads, commits and required effects. Failure translation preserves
-cancellation and effect-failure evidence. Required effects follow their commit, including when
-cancellation arrives after the write. Ordinary recovery refuses new or ambiguously acknowledged
-writes and is not retried recursively. Queue messages are wakeups, not durable jobs; handlers gate on
-the row's own staleness marker (README "Background tasks").
-
-Mapped and bulk workflows preserve input order and bounded concurrency. Started work settles before
-failure, cancellation or early close is finalized; later windows are not prefetched. Finalization
-receives every completed item even when its progress tick was not consumed, and an empty operation
-keeps its completion metadata without inventing an item. The agent stream is a direct async
-generator that acquires and unconditionally releases read-only tools, preserves event order and
-forwards cancellation. Cookbook preparation feeds the shared bounded bulk executor; there is no
-generic preparation framework. Import settlement keeps committed recipe receipts for final costing
-and indexing. Background payload graphs expose revision checks, replacement dispatch, provider calls
+Streaming bulk and maintenance operations use `streamBulk` and `streamCoordinator` in
+`apps/web/src/server/lib/bulk-stream.ts`, yielding `BulkProgressEvent` ticks over typed Start
+streams. `streamBulk` runs bounded windows in input order without prefetching later windows; every
+started item in the active window settles before failure, cancellation, or early close, and
+finalization runs on the completed subset whenever committed work succeeded. `streamCoordinator`
+selects the exact work set, yields `{ type: "progress", done: 0, total }`, and skips the commit if
+closed before the next pull. The agent stream is a direct async generator that acquires and
+unconditionally releases read-only tools, preserves event order, and forwards cancellation. Cookbook
+preparation feeds `streamBulk` directly; import settlement keeps committed recipe receipts for final
+costing and indexing. Background passes expose revision checks, replacement dispatch, provider calls,
 and persistence; queue draining caches each batch-kind lookup once.
 
 ## Transports

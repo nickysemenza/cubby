@@ -104,7 +104,7 @@ export function violation(
   typeOnly: boolean,
 ): LayerMessage | undefined {
   // Entry points compose services like operations, but stay importable
-  // platform infrastructure (`workflows/runtime`, `http/request-context`).
+  // platform infrastructure (`workflows/runs/execution`, `http/request-context`).
   const fromRole: ReturnType<typeof roleOf> = ENTRY_PATH.test(from)
     ? { area: "entry", role: "operations" }
     : roleOf(from);

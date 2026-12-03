@@ -19,12 +19,8 @@ import {
   reparseStaleIngredientParsesBatch,
 } from "~/server/generic/problems/service/problems.service";
 import { resolveAllOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { streamCoordinator } from "~/server/lib/bulk-stream";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
-import { workflow } from "~/server/workflows/runtime/builder";
-import {
-  bindCoordinatorStream,
-  defineCoordinatorStream,
-} from "~/server/workflows/runtime/stream";
 
 /**
  * The problem operations with real logic. Plain detector reads live in
@@ -83,82 +79,42 @@ export async function deleteUnusedIngredientsWorkflow(
   return { deleted, failed };
 }
 
-const reparseStaleDefinition = defineCoordinatorStream({
-  name: "problems.reparseStale",
-  select: workflow<ProblemsWorkflowContext, undefined>(
-    "problems.reparseStale.items",
-  )
-    .call("selected", async ({ context }) =>
-      selectStaleIngredientParses(context.db),
-    )
-    .output(({ selected }) => selected),
-  commit: workflow<
-    ProblemsWorkflowContext,
-    {
-      input: undefined;
-      selection: Awaited<ReturnType<typeof selectStaleIngredientParses>>;
-    }
-  >("problems.reparseStale.commit")
-    .commit("updated", async ({ context }, { input: { selection } }) =>
-      reparseStaleIngredientParsesBatch(context.db, selection),
-    )
-    .effect("recipes", async ({ context }, { updated }) => {
+export function reparseStaleWorkflow(
+  context: ProblemsWorkflowContext,
+  _input: undefined = undefined,
+  signal: AbortSignal = new AbortController().signal,
+) {
+  return streamCoordinator({
+    signal,
+    select: () => selectStaleIngredientParses(context.db),
+    total: (selection) => selection.length,
+    commit: async (selection) => {
+      const updated = await reparseStaleIngredientParsesBatch(
+        context.db,
+        selection,
+      );
       await context.services.recipeCosting.dispatchRecompute(
         updated.recipesAffected,
         { source: "problems.reparseStale" },
       );
-      return updated;
-    })
-    .output(({ recipes }) => ({
-      updated: recipes.updated,
-      recipesAffected: recipes.recipesAffected.length,
-    })),
-  total: (selection) => selection.length,
-});
-export const reparseStaleWorkflow = bindCoordinatorStream(
-  reparseStaleDefinition,
-  (
-    context: ProblemsWorkflowContext,
-    _input: undefined = undefined,
-    signal: AbortSignal = new AbortController().signal,
-  ) => ({
-    context,
-    input: undefined,
-    signal,
-  }),
-);
+      return {
+        updated: updated.updated,
+        recipesAffected: updated.recipesAffected.length,
+      };
+    },
+  });
+}
 
-const pruneAllUnusedAliasesDefinition = defineCoordinatorStream({
-  name: "problems.pruneAllUnusedAliases",
-  select: workflow<ProblemsWorkflowContext, undefined>(
-    "problems.pruneAllUnusedAliases.items",
-  )
-    .call("selected", async ({ context }) =>
-      selectIngredientsWithUnusedAliases(context.db),
-    )
-    .output(({ selected }) => selected),
-  commit: workflow<
-    ProblemsWorkflowContext,
-    {
-      input: undefined;
-      selection: Awaited<ReturnType<typeof selectIngredientsWithUnusedAliases>>;
-    }
-  >("problems.pruneAllUnusedAliases.commit")
-    .commit("pruned", async ({ context }, { input: { selection } }) =>
-      pruneUnusedIngredientAliasesBatch(context.db, selection),
-    )
-    .output(({ pruned }) => pruned),
-  total: (selection) => selection.length,
-});
-export const pruneAllUnusedAliasesWorkflow = bindCoordinatorStream(
-  pruneAllUnusedAliasesDefinition,
-  (
-    context: ProblemsWorkflowContext,
-    _input: undefined = undefined,
-    signal: AbortSignal = new AbortController().signal,
-  ) => ({
-    context,
-    input: undefined,
+export function pruneAllUnusedAliasesWorkflow(
+  context: ProblemsWorkflowContext,
+  _input: undefined = undefined,
+  signal: AbortSignal = new AbortController().signal,
+) {
+  return streamCoordinator({
     signal,
-  }),
-);
+    select: () => selectIngredientsWithUnusedAliases(context.db),
+    total: (selection) => selection.length,
+    commit: (selection) =>
+      pruneUnusedIngredientAliasesBatch(context.db, selection),
+  });
+}

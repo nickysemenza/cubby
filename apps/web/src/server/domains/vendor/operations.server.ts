@@ -16,34 +16,26 @@ import { executeEntityAs } from "~/server/entity-kernel/execute";
 import { publicFieldEnvelopeRows } from "~/server/generic/derived/repo/public-read";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 import { publishBackgroundTasks } from "~/server/workflows/background-tasks/publish";
-import { workflow } from "~/server/workflows/runtime/builder";
-import { bindWorkflow } from "~/server/workflows/runtime/operation";
 
 /** The logo writer registers its change inside the attachment transaction. */
-const fetchVendorLogoWorkflow = bindWorkflow(
-  workflow<EntityKernelContext, typeof fetchVendorLogoInput._output>(
-    "vendor.fetchLogo",
-  )
-    .commit("fetch", async ({ context }, { input }) =>
-      fetchAndAttachVendorLogo(context.db, input.id, context.actorContext),
-    )
-    .call(
-      "enveloped",
-      async ({ context }, { fetch }) =>
-        (
-          await publicFieldEnvelopeRows({
-            db: context.db,
-            entity: "vendor",
-            schema: vendorOut,
-            rows: [fetch.output],
-          })
-        )[0],
-    )
-    .output(({ enveloped }) => {
-      if (!enveloped) throw new Error("Vendor logo read returned no record");
-      return enveloped;
-    }),
-);
+async function fetchVendorLogoWorkflow(
+  context: EntityKernelContext,
+  input: typeof fetchVendorLogoInput._output,
+) {
+  const fetched = await fetchAndAttachVendorLogo(
+    context.db,
+    input.id,
+    context.actorContext,
+  );
+  const [enveloped] = await publicFieldEnvelopeRows({
+    db: context.db,
+    entity: "vendor",
+    schema: vendorOut,
+    rows: [fetched.output],
+  });
+  if (!enveloped) throw new Error("Vendor logo read returned no record");
+  return enveloped;
+}
 
 export const vendorHandlers = implementOperationDomain(vendorContract, {
   setSender: async (context, input) => {

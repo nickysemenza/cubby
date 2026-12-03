@@ -57,7 +57,6 @@ import {
   renameFixtureRaw,
 } from "~/server/testing/repo.fixtures";
 import type { EmbeddingRefreshPort } from "~/server/workflows/background-tasks/embedding";
-import { executeWorkflow } from "~/server/workflows/runtime/execute";
 
 import {
   advanceEmbeddingFixture,
@@ -200,13 +199,11 @@ describe("semantic search background tasks", () => {
       makeProductInput({ name: "Unembedded source" }),
       ctx.actor,
     );
-    const result = await executeWorkflow(
-      findSimilarEntitiesWorkflow.definition,
-      {
-        context: ctx.db,
-        input: { pair: "product_to_product", sourceId: source.id, limit: 5 },
-      },
-    );
+    const result = await findSimilarEntitiesWorkflow(ctx.db, {
+      pair: "product_to_product",
+      sourceId: source.id,
+      limit: 5,
+    });
     expect(result.source).toEqual({
       entityKind: "product",
       entityId: source.id,

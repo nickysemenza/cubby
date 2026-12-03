@@ -26,6 +26,7 @@ import {
   recipeStreamsContract,
   recipeAvailabilityContract,
 } from "~/contracts/recipe.contract";
+import { mapConcurrently } from "~/lib/concurrency-limiter";
 import { scaleTotals } from "~/lib/nutrition-estimates";
 import { getIngredientMappings } from "~/lib/unit-mapping-utils";
 import { wasm } from "~/lib/wasm";
@@ -55,15 +56,10 @@ import {
   bindShortcodeResolver,
   resolveLiveShortcodes,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { streamCoordinator } from "~/server/lib/bulk-stream";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
 import { implementSubscriptionDomain } from "~/server/operation-runtime/subscription-domain.server";
-import { workflow } from "~/server/workflows/runtime/builder";
-import { bindWorkflow } from "~/server/workflows/runtime/operation";
-import {
-  bindCoordinatorStream,
-  defineCoordinatorStream,
-} from "~/server/workflows/runtime/stream";
 
 import * as imports from "./recipe-import.server";
 import { patchRecipeLine } from "./recipe-line-patch";
@@ -79,30 +75,26 @@ async function getManyRecipesByIDs(
   return getRecipesByIDs(db, await recipeShortcodes.all(db, input.ids));
 }
 
-export const duplicateWorkflow = bindWorkflow(
-  workflow<AuthenticatedOperationContext, typeof recipeIdInput._output>(
-    "recipe.duplicate",
-  )
-    .call("sourceId", async ({ context }, { input }) =>
-      recipeShortcodes.one(context.db, input.id),
-    )
-    .commit("duplicated", async ({ context }, { sourceId }) =>
-      duplicateRecipe(context.db, sourceId, context.actorContext),
-    )
-    .effect("entityId", async ({ context }, { duplicated }) =>
-      recipeShortcodes.one(context.db, duplicated.id),
-    )
-    .effect("costing", async ({ context }, { entityId }) => {
-      await context.services.recipeCosting.dispatchRecompute([entityId], {
-        source: "recipe.duplicate",
-        entity: { entityKind: "recipe", entityId },
-      });
-    })
-    .output(({ duplicated }) => ({
-      ...duplicated,
-      sideEffects: EMPTY_MUTATION_SIDE_EFFECTS,
-    })),
-);
+export async function duplicateWorkflow(
+  context: AuthenticatedOperationContext,
+  input: typeof recipeIdInput._output,
+) {
+  const sourceId = await recipeShortcodes.one(context.db, input.id);
+  const duplicated = await duplicateRecipe(
+    context.db,
+    sourceId,
+    context.actorContext,
+  );
+  const entityId = await recipeShortcodes.one(context.db, duplicated.id);
+  await context.services.recipeCosting.dispatchRecompute([entityId], {
+    source: "recipe.duplicate",
+    entity: { entityKind: "recipe", entityId },
+  });
+  return {
+    ...duplicated,
+    sideEffects: EMPTY_MUTATION_SIDE_EFFECTS,
+  };
+}
 
 const cookbookScoped =
   <Output>(
@@ -134,62 +126,34 @@ async function recomputeOne(
   return { processed };
 }
 
-type RecipeCostingCoordinatorInput = {
-  readonly input: undefined;
-  readonly selection: RecipeId[];
-};
 type RecipeCostingCoordinatorResult = {
   readonly enqueued: number;
   readonly total: number;
 };
 
-const recipeCostingCoordinator = (
-  name: "recipe.recomputeAllDurable" | "recipe.recomputeStaleDurable",
-  select: (costing: Costing) => Promise<RecipeId[]>,
-  enqueue: (
-    costing: Costing,
-    ids: RecipeId[],
-  ) => Promise<RecipeCostingCoordinatorResult>,
-) =>
-  defineCoordinatorStream({
-    name,
-    select: workflow<Costing, undefined>(`${name}.select`)
-      .call("recipeIds", async ({ context }) => select(context))
-      .output(({ recipeIds }) => recipeIds),
-    commit: workflow<Costing, RecipeCostingCoordinatorInput>(`${name}.enqueue`)
-      .commit("queued", async ({ context }, { input: { selection } }) =>
-        enqueue(context, selection),
-      )
-      .output(({ queued }) => queued),
-    total: (ids) => ids.length,
-  });
+const recipeCostingCoordinator =
+  (
+    select: (costing: Costing) => Promise<RecipeId[]>,
+    enqueue: (
+      costing: Costing,
+      ids: RecipeId[],
+    ) => Promise<RecipeCostingCoordinatorResult>,
+  ) =>
+  (costing: Costing, signal?: AbortSignal) =>
+    streamCoordinator({
+      signal,
+      select: () => select(costing),
+      total: (ids) => ids.length,
+      commit: (ids) => enqueue(costing, ids),
+    });
 
-const recomputeAllDurableDefinition = recipeCostingCoordinator(
-  "recipe.recomputeAllDurable",
+export const recomputeAllDurableWorkflow = recipeCostingCoordinator(
   (costing) => costing.selectAllQueued(),
   (costing, ids) => costing.enqueueAllQueued(ids),
 );
-const recomputeStaleDurableDefinition = recipeCostingCoordinator(
-  "recipe.recomputeStaleDurable",
+export const recomputeStaleDurableWorkflow = recipeCostingCoordinator(
   (costing) => costing.selectStaleQueued(),
   (costing, ids) => costing.enqueueStaleQueued(ids),
-);
-
-export const recomputeAllDurableWorkflow = bindCoordinatorStream(
-  recomputeAllDurableDefinition,
-  (costing: Costing, signal?: AbortSignal) => ({
-    context: costing,
-    input: undefined,
-    signal,
-  }),
-);
-export const recomputeStaleDurableWorkflow = bindCoordinatorStream(
-  recomputeStaleDurableDefinition,
-  (costing: Costing, signal?: AbortSignal) => ({
-    context: costing,
-    input: undefined,
-    signal,
-  }),
 );
 
 const convertWithinKind = (
@@ -286,43 +250,34 @@ type MakeableAvailability = Pick<
   AuthenticatedOperationContext["services"]["availability"],
   "getRecipeAvailability"
 >;
-const makeableWorkflow = bindWorkflow(
-  workflow<
-    { db: Database; availability: MakeableAvailability },
-    typeof makeableRecipesInput._output
-  >("recipeAvailability.getMakeable")
-    .call("candidates", async ({ context }) =>
-      recipeScaffold.read(context.db, {
-        filters: { subRecipe: false },
-        sorts: [{ orderBy: "name", direction: "asc" }],
-        pagination: { pageIndex: 0, pageSize: CANDIDATE_CAP },
-        projection: ["id"],
-      }),
-    )
-    .map("availabilities", {
-      items: ({ candidates }) => candidates.data,
-      concurrency: 8,
-      run: async ({ context }, { item }) =>
-        context.availability.getRecipeAvailability(
-          parseShortcodeFor("recipe", item.id),
-        ),
-    })
-    .output(({ input, candidates, availabilities }) => ({
-      recipes: availabilities
-        .filter(
-          (availability) => availability.coverage >= (input.minCoverage ?? 0),
-        )
-        .sort((a, b) => b.coverage - a.coverage)
-        .slice(0, input.limit),
-      truncated: z.number().parse(candidates.count) > CANDIDATE_CAP,
-      candidateCap: CANDIDATE_CAP,
-    })),
-);
-export const getMakeableWorkflow = (
+export async function getMakeableWorkflow(
   db: Database,
   input: typeof makeableRecipesInput._output,
   availability: MakeableAvailability,
-) => makeableWorkflow({ db, availability }, input);
+) {
+  const candidates = await recipeScaffold.read(db, {
+    filters: { subRecipe: false },
+    sorts: [{ orderBy: "name", direction: "asc" }],
+    pagination: { pageIndex: 0, pageSize: CANDIDATE_CAP },
+    projection: ["id"],
+  });
+  const availabilities = await mapConcurrently(
+    candidates.data,
+    8,
+    async (item) =>
+      availability.getRecipeAvailability(parseShortcodeFor("recipe", item.id)),
+  );
+  return {
+    recipes: availabilities
+      .filter(
+        (availability) => availability.coverage >= (input.minCoverage ?? 0),
+      )
+      .sort((a, b) => b.coverage - a.coverage)
+      .slice(0, input.limit),
+    truncated: z.number().parse(candidates.count) > CANDIDATE_CAP,
+    candidateCap: CANDIDATE_CAP,
+  };
+}
 
 export async function explainCostingWorkflow(
   db: Database,

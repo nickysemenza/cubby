@@ -11,8 +11,6 @@ import { getEmbeddingReadiness } from "~/server/generic/embedding/service/embedd
 import { productionVectorStore } from "~/server/generic/embedding/service/semantic/vector-store";
 import { hydrateSearchHitRefs } from "~/server/generic/search/service/search.service";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { workflow } from "~/server/workflows/runtime/builder";
-import { bindWorkflow } from "~/server/workflows/runtime/operation";
 
 import { getSemanticEmbeddingConfig } from "./semantic/config";
 
@@ -65,17 +63,16 @@ export async function findSemanticNeighbours(
   };
 }
 
-export const findSimilarEntitiesWorkflow = bindWorkflow(
-  workflow<Database, SimilarEntitiesInput>("search.similar")
-    .call("matches", ({ context }, { input }) => {
-      const pair = similarEntityPairs[input.pair];
-      if (!pair) throw new Error(`Unsupported relatedness pair: ${input.pair}`);
-      return findSemanticNeighbours(context, {
-        entity: pair.source,
-        id: input.sourceId,
-        target: pair.target,
-        limit: input.limit,
-      });
-    })
-    .output(({ matches }) => matches),
-);
+export async function findSimilarEntitiesWorkflow(
+  db: Database,
+  input: SimilarEntitiesInput,
+): Promise<SimilarEntitiesOut> {
+  const pair = similarEntityPairs[input.pair];
+  if (!pair) throw new Error(`Unsupported relatedness pair: ${input.pair}`);
+  return findSemanticNeighbours(db, {
+    entity: pair.source,
+    id: input.sourceId,
+    target: pair.target,
+    limit: input.limit,
+  });
+}

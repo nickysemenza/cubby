@@ -24,8 +24,6 @@ import {
 } from "~/server/generic/derived/service/public-read";
 import { bindShortcodeResolver } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
-import { workflow } from "~/server/workflows/runtime/builder";
-import { bindWorkflow } from "~/server/workflows/runtime/operation";
 
 export type LocationWorkflowContext = {
   db: Database;
@@ -45,20 +43,16 @@ const rosterFilters = (filters: z.infer<typeof locationFiltersSchema>) => ({
 });
 
 /** The upsert and source intent share one commit. */
-const ensureGlobalUnknownWorkflow = bindWorkflow(
-  workflow<LocationWorkflowContext, undefined>("location.ensureGlobalUnknown")
-    .commit("location", async ({ context }) =>
-      withTransactionDatabase(context.db, async (db) => {
-        const location = await ensureGlobalUnknownLocation(
-          db,
-          context.actorContext,
-        );
-        await recordChange(db, { kind: "source", categories: ["location"] });
-        return location;
-      }),
-    )
-    .output(({ location }) => location),
-);
+function ensureGlobalUnknownWorkflow(context: LocationWorkflowContext) {
+  return withTransactionDatabase(context.db, async (db) => {
+    const location = await ensureGlobalUnknownLocation(
+      db,
+      context.actorContext,
+    );
+    await recordChange(db, { kind: "source", categories: ["location"] });
+    return location;
+  });
+}
 
 export const locationHandlers = implementOperationDomain(locationContract, {
   makeTree: async (context) =>
@@ -89,7 +83,7 @@ export const locationHandlers = implementOperationDomain(locationContract, {
       db: context.db,
       entity: "location",
       projection: "detail",
-      row: await ensureGlobalUnknownWorkflow(context, undefined),
+      row: await ensureGlobalUnknownWorkflow(context),
     }),
   getByShortcodes: async (context, input) =>
     publicFieldEnvelopeRows({
