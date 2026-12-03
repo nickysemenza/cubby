@@ -2152,6 +2152,62 @@ describe("caller-driven purchase import writes", () => {
     ).rejects.toThrow(/fenced in completed/i);
   });
 
+  it("refuses member approval after a Pi commit with findings before review finalizes", async () => {
+    const { vendor } = await memberImportWorld(ctx.db, ctx.actor);
+    const prepared = await prepareMemberImport(ctx.db, ctx.actor, {
+      key: "pi-review-pending",
+      orders: [
+        {
+          stableOrderId: "pi-review-pending",
+          vendorId: vendor.shortcode,
+          source: source("pi-review-pending", "b"),
+          extraction: {
+            status: "ready",
+            candidate: candidate("PI-REVIEW-PENDING", [service()]),
+          },
+        },
+      ],
+      defaultTrade: "other",
+    });
+    const db = getDb(ctx.db);
+    const [owner] = await db
+      .select({ id: run.id, status: run.status })
+      .from(run)
+      .where(eq(run.shortcode, prepared.prepared.runId));
+    expect(owner?.status).toBe("running");
+    // The Pi's atomic booking has committed, but its separate review
+    // transaction has yet to update the Run.
+    const piOperationId = "commit:pi-review";
+    await db.insert(runOperation).values({
+      runId: owner!.id,
+      operationId: piOperationId,
+      kind: "commit_purchase_import",
+      state: "completed",
+      inputFingerprint: "synthetic-pi-commit",
+      result: {
+        runId: prepared.prepared.runId,
+        operationId: piOperationId,
+        status: "running",
+        requiresReview: true,
+        items: [
+          {
+            stableOrderId: "pi-review-pending",
+            outcome: "conflict",
+            purchaseId: null,
+            findingCount: 1,
+          },
+        ],
+      },
+    });
+    const beforePurchases = await db.select().from(purchase);
+    const beforeExpenses = await db.select().from(expense);
+    await expect(prepared.commit()).rejects.toThrow(
+      "This prepared import has already been committed",
+    );
+    expect(await db.select().from(purchase)).toEqual(beforePurchases);
+    expect(await db.select().from(expense)).toEqual(beforeExpenses);
+  });
+
   it.each(["cancel", "expire"] as const)(
     "fences a cached commit after %s during attachment preparation without changing committed money",
     async (transition) => {
