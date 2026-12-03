@@ -202,6 +202,14 @@ export async function isEmailLinked(
 }
 
 /** Accepted order, lifecycle, financial or shipment evidence protects its original. */
+export const emailAcceptedAssociationSql = () =>
+  sql<boolean>`(${emailLinkedSql()} OR EXISTS (
+      SELECT 1 FROM ${emailFinancialAssociationsForEmailSql(sql`"Email"."id"`)} reviewed_financial_evidence
+    ) OR EXISTS (
+      SELECT 1 FROM ${shipmentSourceCapture} shipment_evidence
+      WHERE shipment_evidence."emailId" = "Email"."id"
+    ))`;
+
 export async function hasAcceptedEmailAssociation(
   db: Database | DrizzleTransaction,
   input: {
@@ -214,12 +222,7 @@ export async function hasAcceptedEmailAssociation(
   // Literal qualification preserves the outer correlation in a single-table projection.
   const [record] = await unwrapDb(db)
     .select({
-      linked: sql<boolean>`(${emailLinkedSql()} OR EXISTS (
-      SELECT 1 FROM ${emailFinancialAssociationsForEmailSql(sql`"Email"."id"`)} reviewed_financial_evidence
-    ) OR EXISTS (
-      SELECT 1 FROM ${shipmentSourceCapture} shipment_evidence
-      WHERE shipment_evidence."emailId" = "Email"."id"
-    ))`,
+      linked: emailAcceptedAssociationSql(),
     })
     .from(emailTable)
     .where(

@@ -14,7 +14,7 @@ import type { Database } from "~/server/db";
 import { getDb, isTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { account, email, ledgerParty, run } from "~/server/db/schema";
-import { hasAcceptedEmailAssociation } from "~/server/domains/email/repo/email";
+import { emailAcceptedAssociationSql } from "~/server/domains/email/repo/email";
 import { emailMemberClassificationSql } from "~/server/domains/email/repo/email-sql";
 import { writeEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
 import { gmailProviderForUser } from "~/server/domains/purchase-import/repo/gmail/provider";
@@ -49,6 +49,13 @@ const heldByActiveImport = () => sql`EXISTS (
         sql`, `,
       )})
   )`;
+
+const classificationAssignable = () =>
+  and(
+    classificationPending(),
+    sql`NOT ${heldByActiveImport()}`,
+    sql`NOT ${emailAcceptedAssociationSql()}`,
+  );
 
 function ownedPendingMail(db: Database, actor: ActorContext) {
   return getDb(db)
@@ -87,8 +94,7 @@ export async function mailClassificationQueue(
   const rows = await ownedPendingMail(db, actor)
     .where(
       and(
-        classificationPending(),
-        sql`NOT ${heldByActiveImport()}`,
+        classificationAssignable(),
         input.cursor ? gt(email.shortcode, input.cursor) : undefined,
       ),
     )
@@ -119,17 +125,13 @@ export async function hasMailClassificationWork(
   const [row] = await ownedPendingMail(db, actor)
     .where(
       and(
-        classificationPending(),
-        sql`NOT ${heldByActiveImport()}`,
+        classificationAssignable(),
         eq(email.shortcode, record),
         eq(email.ledgerPartyId, ledgerPartyId.parse(partyId)),
       ),
     )
     .limit(1);
-  return (
-    !!row &&
-    !(await hasAcceptedEmailAssociation(db, { ...row, ledgerPartyId: partyId }))
-  );
+  return !!row;
 }
 
 type ClassificationInput = z.output<typeof sessionMailClassificationInput>;
