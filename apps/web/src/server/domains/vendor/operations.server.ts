@@ -64,11 +64,11 @@ export const vendorHandlers = implementOperationDomain(vendorContract, {
   },
   keepSeparate: async (context, input) => {
     await decideVendorIdentity(context.db, input.vendors, context.actorContext);
-    return { recorded: true };
+    return { recorded: true as const };
   },
   createDistinct: (context, input) =>
     withTransactionDatabase(context.db, async (db) => {
-      const { output } = await createVendor.run(
+      const { output } = await createVendor(
         db,
         { ...input.vendor, distinctFrom: input.distinctFrom },
         context.actorContext,
@@ -89,7 +89,7 @@ export const vendorHandlers = implementOperationDomain(vendorContract, {
       context.actorContext,
       "same",
     );
-    return { recorded: true };
+    return { recorded: true as const };
   },
   merge: async (context, input) => {
     const merge = await executeEntityAs(context, "merge", {
