@@ -88,6 +88,7 @@ export const terminalAskError = (error: string): string =>
 /**
  * Classification uses a Run's mailbox authority. Prefer any active requester
  * to a paused one so shared Asks continue for a Run that still needs them.
+ * Keep the lookup on the current Ask's waiter index during runner startup.
  */
 function hasClassificationRun(a: SQL, paused: boolean): SQL {
   return sql`EXISTS (
@@ -95,6 +96,7 @@ function hasClassificationRun(a: SQL, paused: boolean): SQL {
     WHERE waiter."askId" = ${a}.id AND waiter."cancelledAt" IS NULL
       AND run."retiredAt" IS NULL AND ${notDeleted("run")}
       AND ${paused ? sql`run.status IN (${"paused"}, ${"paused_auth"}, ${"paused_offline"})` : sql`run.status = ${"running"}`}
+    OFFSET 0
   )`;
 }
 
