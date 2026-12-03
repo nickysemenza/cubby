@@ -3,7 +3,7 @@ import { expect, it } from "vitest";
 
 import { createDatabase } from "~/server/db/database-runtime";
 import { relationalSchema } from "~/server/db/schema";
-import { reconcileNow } from "~/server/kernel/api";
+import { inspectScopes, reconcileNow } from "~/server/kernel/api";
 import { KeyLedger } from "~/server/kernel/reads";
 import {
   changesAcceptedInput,
@@ -92,9 +92,9 @@ it("preserves accepted order ownership when changing keys", async () => {
       INSERT INTO "ExpenseAttribution" (id,"expenseId",role,"ledgerPartyId",weight,"createdAt","updatedAt")
       VALUES ('20000000-0000-4000-8000-000000000017','${expenseId}','beneficiary',
         '20000000-0000-4000-8000-000000000003',1,'2026-06-15','2026-06-15');
-      INSERT INTO "Ask" (id,"inputHash",feature,producer,"promptVersion",input,state,"sentAt","createdAt","updatedAt")
+      INSERT INTO "Ask" (id,"inputHash",feature,producer,"promptVersion",input,state,"sentAt","createdAt","updatedAt","availableAt")
       VALUES ('${askId}',repeat('a',64),'synthetic-order','model','fixed',
-        '{"selection":"synthetic","outputRevision":"v1"}','unknown','2026-06-15','2026-06-15','2026-06-15');
+        '{"selection":"synthetic","outputRevision":"v1"}','unknown','2026-06-15','2026-06-15','2026-06-15','2026-06-15');
       INSERT INTO "AskScope" ("askId","scopeKind","scopeKey","createdAt")
       VALUES ('${askId}','purchaseEvent','${legacy}','2026-06-15');
       INSERT INTO "ScopeState" (
@@ -115,6 +115,39 @@ it("preserves accepted order ownership when changing keys", async () => {
       VALUES ('20000000-0000-4000-8000-000000000013','assignment','purchaseEvent:${legacy}',
         'line-record:one','line-record:one','set','"${expenseId}"','member','synthetic','2026-06-15');
     `);
+    const collision =
+      "order:vendor:20000000-0000-4000-8000-000000000001:00042-A";
+    await client.query(`
+      CREATE TEMP TABLE collision_fixture AS
+      SELECT o.id AS "observationId", p.id AS "purchaseId", p.code, p.printed,
+        'order:' || o."ledgerPartyId" || ':' || o."vendorId" || '/order/00042-A' AS scope
+      FROM "SourceOrderObservation" o JOIN (VALUES
+        ('20000000-0000-4000-8000-000000000006','20000000-0000-4000-8000-000000000019','PUR-SYNA','00042-A'),
+        ('20000000-0000-4000-8000-000000000007','20000000-0000-4000-8000-000000000020','PUR-SYNB','00042-a')
+      ) p(observation,id,code,printed) ON o.id=p.observation::uuid;
+      INSERT INTO "Entity" (id,kind,shortcode) SELECT "purchaseId"::uuid,'purchase',code FROM collision_fixture;
+      INSERT INTO "Purchase" (id,shortcode,"vendorId","orderId",date,"createdAt","updatedAt")
+      SELECT "purchaseId"::uuid,code,'20000000-0000-4000-8000-000000000001',printed,
+        '2026-06-15','2026-06-15','2026-06-15' FROM collision_fixture;
+      INSERT INTO "RecordKey" ("scopeKind","scopeKey",entity,"naturalKey","entityId",minted,"createdAt")
+      SELECT 'purchaseEvent',scope,'purchase','purchase',"purchaseId"::uuid,true,'2026-06-15' FROM collision_fixture;
+      INSERT INTO "EvidenceBinding" ("factKind","factId",basis,"eventKey","scopeKind","scopeKey","createdAt")
+      SELECT 'orderObservation',"observationId"::text,'baseline',scope,'purchaseEvent',scope,'2026-06-15' FROM collision_fixture;
+      INSERT INTO "FactKey" (key,"factKind","factId","createdAt")
+      SELECT scope,'orderObservation',"observationId"::text,'2026-06-15' FROM collision_fixture;
+      INSERT INTO "SourceOrderObservation" (id,"vendorId","ledgerPartyId","orderKey","sourceExternalKey",
+        extraction,"productBindings",checksum,"contentFingerprint","createdAt")
+      SELECT '20000000-0000-4000-8000-000000000021','20000000-0000-4000-8000-000000000001',
+        "ledgerPartyId","orderKey",'synthetic-later',extraction,"productBindings",repeat('e',64),
+        'synthetic-later','2026-06-17'
+      FROM "SourceOrderObservation" WHERE id='20000000-0000-4000-8000-000000000007';
+      INSERT INTO "FactKey" (key,"factKind","factId","createdAt")
+      VALUES ('order:20000000-0000-4000-8000-000000000004:20000000-0000-4000-8000-000000000001/order/00042-A',
+        'orderObservation','20000000-0000-4000-8000-000000000021','2026-06-17');
+      INSERT INTO "ScopeDirty" ("scopeKind","scopeKey",lane,reason)
+      VALUES ('purchaseEvent','order:20000000-0000-4000-8000-000000000004:20000000-0000-4000-8000-000000000001/order/00042-A',
+        'money','follow-up');
+    `);
     const readMoney = async () =>
       (
         await client.query(`
@@ -129,6 +162,13 @@ it("preserves accepted order ownership when changing keys", async () => {
       `)
       ).rows;
     const before = await readMoney();
+    const shares = () =>
+      client
+        .query(`
+      SELECT p.* FROM "Purchase" p JOIN collision_fixture f ON f."purchaseId"::uuid=p.id ORDER BY p.id
+    `)
+        .then(({ rows }) => rows);
+    const collidingPurchases = await shares();
     const db = drizzle({ client });
     const predecessor = { kind: "purchaseEvent", key: legacy };
     const prior = (await readScopeHistory(db, [predecessor])).get(legacy)!;
@@ -137,6 +177,15 @@ it("preserves accepted order ownership when changing keys", async () => {
     );
     await migrateDatabase(drizzle({ client }), migration);
     expect(await readMoney()).toEqual(before);
+    expect(await shares()).toEqual(collidingPurchases);
+    expect(
+      (
+        await client.query(`
+      SELECT kind FROM "Decision" WHERE channel='identity' AND subject='purchase:20000000-0000-4000-8000-000000000019'
+        AND other='purchase:20000000-0000-4000-8000-000000000020'
+    `)
+      ).rows,
+    ).toEqual([{ kind: "distinct" }]);
     const successor = { kind: "purchaseEvent", key: canonical };
     const history = (await readScopeHistory(db, [successor])).get(canonical)!;
     expect(changesAcceptedInput(history, new KeyLedger(), successor)).toBe(
@@ -180,6 +229,25 @@ it("preserves accepted order ownership when changing keys", async () => {
       withConnection: (operation) => operation(query),
     }));
     try {
+      expect(
+        await inspectScopes(runtime, "purchaseEvent", [collision]),
+      ).toMatchObject([
+        {
+          desired: {
+            gaps: expect.arrayContaining([
+              expect.objectContaining({
+                holdKind: "duplicate",
+                actions: expect.arrayContaining([
+                  expect.objectContaining({
+                    channel: "assignment",
+                    kind: "none",
+                  }),
+                ]),
+              }),
+            ]),
+          },
+        },
+      ]);
       for (const _visit of [1, 2]) {
         expect(await reconcileNow(runtime, [successor])).toMatchObject([
           { status: "applied", gaps: [] },

@@ -59,7 +59,8 @@ source_keys AS (
   WHERE f.key ~ '^order:[0-9a-f-]{36}:[0-9a-f-]{36}/(order|receipt)/'
 ),
 event_keys AS (
-  SELECT legacy_key scope_key FROM source_keys WHERE legacy_key IS NOT NULL
+  SELECT key AS scope_key FROM "FactKey"
+  WHERE "factKind" = 'orderObservation' AND key ~ '^order:[0-9a-f-]{36}:'
   UNION SELECT "scopeKey" FROM "ScopeState" WHERE "scopeKind" = 'purchaseEvent'
   UNION SELECT "mergedIntoKey" FROM "ScopeState" WHERE "scopeKind" = 'purchaseEvent'
     AND "mergedIntoKey" IS NOT NULL
@@ -111,7 +112,7 @@ classed AS MATERIALIZED (
         THEN 'unmappable'
       WHEN orders.canonical_count = 1 THEN 'keyed'
       WHEN keys.scope_key = orders.occurrence_key THEN 'manual_or_no_key'
-      WHEN orders.occurrences = 1 THEN 'unkeyed_label'
+      WHEN orders.occurrences = 1 THEN 'source_occurrence'
       ELSE 'unmappable'
     END AS mapping_class
   FROM event_keys keys
@@ -121,7 +122,7 @@ classed AS MATERIALIZED (
 SELECT scope_key, mapping_class, vendor_key, printed_key,
   CASE
     WHEN mapping_class = 'keyed' THEN 'order:vendor:' || vendor_key || ':' || printed_key
-    WHEN mapping_class = 'unkeyed_label' THEN occurrence_key
+    WHEN mapping_class = 'source_occurrence' THEN occurrence_key
     ELSE scope_key
   END AS order_key
 FROM classed;
@@ -360,7 +361,7 @@ FROM (
   UNION ALL
   SELECT 'payment:source:' || old_key, 'payment:source:' || tuple_key,
     'payment', 'payment:source:' || new_key
-  FROM order_scope_plan WHERE mapping_class = 'unkeyed_label'
+  FROM order_scope_plan WHERE mapping_class = 'source_occurrence'
 ) plan;
 --> statement-breakpoint
 DROP INDEX "Purchase_vendorId_orderId_key";--> statement-breakpoint
