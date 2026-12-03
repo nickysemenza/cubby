@@ -3,6 +3,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { expect, it } from "vitest";
 
 import { db, withInvocationDb } from "~/server/db";
+import { householdDaySqlText } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { emailState } from "~/server/domains/email/repo/email-state";
 import { readWorkCauses } from "~/server/domains/work/service/work-queue-read";
@@ -142,6 +143,7 @@ it("preserves research age and fences unfinished Email identity questions from o
 
 it("publishes and revisits all five financial gaps without changing the ledger", async () => {
   await withMigrationDatabase(async (client, databaseUrl) => {
+    const householdDay = householdDaySqlText("timezone('UTC', now())");
     const migrationLocks: string[] = [];
     let firstLock: number | undefined;
     const migrationDb = drizzle({
@@ -175,18 +177,18 @@ it("publishes and revisits all five financial gaps without changing the ledger",
         SELECT e.id,e.shortcode,'Synthetic cash','{"kind":"cash"}',m.id FROM "Entity" e, "LedgerParty" m
         WHERE e.shortcode='FAC-MG01' AND m.shortcode='LPY-MG01';
       INSERT INTO "FinancialTransaction" (id,shortcode,"accountId",kind,status,"amountMinor","transactionDate","postedDate")
-        SELECT e.id,e.shortcode,a.id,'purchase','posted',900,current_date,current_date FROM "Entity" e, "FinancialAccount" a
+        SELECT e.id,e.shortcode,a.id,'purchase','posted',900,${householdDay},${householdDay} FROM "Entity" e, "FinancialAccount" a
         WHERE e.shortcode LIKE 'FTX-MG%' AND a.shortcode='FAC-MG01';
       INSERT INTO "ExternalSource" (slug,label) VALUES ('synthetic','Synthetic');
       INSERT INTO "FinancialEvidenceAlias" (source,value,kind,"historicalTransactionId","provenanceKey",provenance,"scopeEvidence")
         SELECT 'synthetic','legacy-shared-reference','transaction_ref',id,'legacy:'||shortcode,'{"kind":"legacy_reference"}','{}'
         FROM "FinancialTransaction" WHERE shortcode LIKE 'FTX-MG%';
       INSERT INTO "Purchase" (id,shortcode,"vendorId","vendorAccountId",date,"statedTotalMinor")
-        SELECT e.id,e.shortcode,a."vendorId",a.id,current_date,CASE WHEN e.shortcode='PUR-MG01' THEN 1500 ELSE 2000 END
+        SELECT e.id,e.shortcode,a."vendorId",a.id,${householdDay},CASE WHEN e.shortcode='PUR-MG01' THEN 1500 ELSE 2000 END
         FROM "Entity" e, "VendorAccount" a WHERE e.shortcode LIKE 'PUR-MG%' AND a.shortcode='VACCT-MG01';
       INSERT INTO "Expense" (id,shortcode,name,"costType","economicRole","costMinor",date,"purchaseId","bookingTransactionCode")
         SELECT e.id,e.shortcode,CASE WHEN e.shortcode='EXP-MG01' THEN 'Synthetic sealant' ELSE 'Synthetic paint' END,
-          'materials','vendor',CASE WHEN e.shortcode='EXP-MG01' THEN 1000 ELSE 2000 END,current_date,
+          'materials','vendor',CASE WHEN e.shortcode='EXP-MG01' THEN 1000 ELSE 2000 END,${householdDay},
           p.id,CASE WHEN e.shortcode='EXP-MG03' THEN 'FTX-MG02' END
         FROM "Entity" e LEFT JOIN "Purchase" p ON p.shortcode=CASE e.shortcode WHEN 'EXP-MG01' THEN 'PUR-MG01' WHEN 'EXP-MG02' THEN 'PUR-MG02' END
         WHERE e.shortcode LIKE 'EXP-MG%';
@@ -339,7 +341,7 @@ it("publishes and revisits all five financial gaps without changing the ledger",
       { gapKind: "time", workClass: "evidence_wait", count: 1 },
     ]);
     await client.query(`
-      UPDATE "FinancialTransaction" SET "transactionDate"=current_date-14 WHERE shortcode='FTX-MG01';
+      UPDATE "FinancialTransaction" SET "transactionDate"=${householdDay}-14 WHERE shortcode='FTX-MG01';
       UPDATE "ScopeDirty" SET "availableAt"=now() WHERE reason='time-gap';
     `);
     await visit();
