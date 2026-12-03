@@ -436,7 +436,6 @@ const isBoolean = (value: DeclarationValue): value is boolean =>
   typeof value === "boolean";
 
 export const objectValue = (
-  // oxlint-disable-next-line anti-slop/no-unknown-parameters -- This compiler boundary validates imported declaration values before consuming them.
   value: unknown,
   context: string,
 ): DeclarationObject => {

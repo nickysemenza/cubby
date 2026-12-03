@@ -1,4 +1,3 @@
-/* eslint-disable anti-slop/no-object-parameters, anti-slop/no-unknown-returns, anti-slop/no-known-value-widening, anti-slop/no-unsafe-dictionary-type -- This deterministic fake implements and recursively inspects the external OpenAI Responses and Anthropic Messages wire shapes. */
 import type {
   ScriptStep,
   ScriptValue,

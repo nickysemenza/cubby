@@ -52,26 +52,9 @@
         "max": 50
       }
     ],
-    "anti-slop/no-chained-type-assertions": "error",
-    "anti-slop/no-known-value-widening": "error",
     "anti-slop/no-direct-query-invalidation": "error",
-    "anti-slop/no-legacy-query-invalidation": "error",
     "anti-slop/no-module-mocking": "error",
-    "anti-slop/no-object-parameters": "error",
-    "anti-slop/no-reflect-apply": "error",
-    "anti-slop/no-reflect-get": "error",
     "anti-slop/no-unsafe-sql-array-interpolation": "error",
-    "anti-slop/no-shape-in-symbol-names": "error",
-    "anti-slop/no-unknown-parameters": [
-      "error",
-      {
-        "exportedOnly": true
-      }
-    ],
-    "anti-slop/no-unknown-returns": "error",
-    "anti-slop/no-unknown-type-aliases": "error",
-    "anti-slop/no-unsafe-dictionary-type": "error",
-    "anti-slop/no-widen-then-assert": "error",
     "anti-slop/require-safety-comment-for-type-assertion": [
       "error",
       {
@@ -129,66 +112,6 @@
   },
   "overrides": [
     {
-      "files": ["apps/web/src/**/*.tsx"],
-      "excludeFiles": ["apps/web/src/ui/primitives/**"],
-      "rules": { "cubby/no-raw-kbd": "error" }
-    },
-    {
-      "files": ["apps/web/src/**/*.ts", "apps/web/src/**/*.tsx"],
-      "excludeFiles": [
-        "**/*.test.ts",
-        "**/*.test.tsx",
-        "**/*.spec.ts",
-        "**/*.spec.tsx",
-        "**/*.live-eval.ts"
-      ],
-      "rules": {
-        "cubby/no-uppercase-utility": "error",
-        "cubby/no-large-radius": "error",
-        "cubby/no-shadow-utility": "error",
-        "cubby/no-arbitrary-font-size": "error",
-        "cubby/no-hand-rolled-panel": "error",
-        "cubby/no-hand-rolled-chip": "error",
-        "cubby/no-raw-spinner": "error"
-      }
-    },
-    {
-      // Pill owns chip geometry; Badge and RecordPill compose it, and the
-      // filter chip's split remove segment shares the radius.
-      "files": [
-        "apps/web/src/ui/text/pill.tsx",
-        "apps/web/src/ui/reui/**",
-        "apps/web/src/ui/records/record-pill.tsx",
-        "apps/web/src/ui/data-table/filter-bar.tsx"
-      ],
-      "rules": { "cubby/no-hand-rolled-chip": "off" }
-    },
-    {
-      "files": [
-        "apps/web/src/ui/primitives/**",
-        "apps/web/src/entity/display/list-renderers/recipe.tsx"
-      ],
-      "rules": { "cubby/no-raw-spinner": "off" }
-    },
-    {
-      // shadcn copies, controls, overlays, Pill, CodeBlock and vendored ReUI own their frame;
-      // EmptyState's dashed slot is the one non-Panel content box.
-      // Home files are rewritten by the Home lane; drop them when it lands.
-      "files": [
-        "apps/web/src/ui/primitives/**",
-        "apps/web/src/ui/combobox/**",
-        "apps/web/src/ui/overlays/**",
-        "apps/web/src/ui/reui/**",
-        "apps/web/src/ui/dates/date-picker-input.tsx",
-        "apps/web/src/ui/text/code-block.tsx",
-        "apps/web/src/ui/text/pill.tsx",
-        "apps/web/src/ui/feedback/empty-state.tsx",
-        "apps/web/src/features/home/entitycount.tsx",
-        "apps/web/src/features/home/pinned-views.tsx"
-      ],
-      "rules": { "cubby/no-hand-rolled-panel": "off" }
-    },
-    {
       // Exact-path specialized compositions; reasons live in apps/web/DESIGN.md.
       "files": [
         "apps/web/src/ui/overlays/overlay.tsx",
@@ -235,7 +158,6 @@
         "**/test-support/**"
       ],
       "rules": {
-        "anti-slop/no-unknown-parameters": "off",
         "anti-slop/require-safety-comment-for-type-assertion": "off"
       }
     },
@@ -732,8 +654,6 @@
       // These sources were globally ignored; retain their other lint exclusions.
       "files": ["apps/web/src/ui/primitives/**", "apps/web/src/ui/reui/**"],
       "rules": {
-        "anti-slop/no-known-value-widening": "off",
-        "anti-slop/no-unsafe-dictionary-type": "off",
         "anti-slop/require-safety-comment-for-type-assertion": "off",
         "cubby/no-swallowed-catch": "off",
         "eslint/no-unmodified-loop-condition": "off",

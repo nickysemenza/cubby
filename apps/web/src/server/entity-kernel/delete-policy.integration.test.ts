@@ -778,7 +778,6 @@ async function enrichUniverse(
     if (!schema) continue;
     try {
       const probe = mock(schema, { seed: 4242, fillOptionals: true });
-      // oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- a sparse patch over the entity's own createInput shape
       const overrides: Record<string, unknown> = {};
       const found: Array<{ path: JsonPath; code: string }> = [];
       collectShortcodePaths(probe, [], found);

@@ -149,7 +149,6 @@ const storedValuation = storedDerivedSql(
 // The ownership resolver runs once per request, only when it filters by owner.
 
 /** The declared read's row: stored columns plus the names `displayName` reads. */
-// oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- matches listScaffold's default Row; bindings read declared keys by name.
 type InventoryReadRow = typeof inventoryEntry.$inferSelect & {
   readonly productName: string;
   readonly locationName: string;

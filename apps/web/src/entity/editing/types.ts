@@ -83,7 +83,6 @@ export type EntityEditMutationData<
  */
 export interface EntityEditRecord {
   id: string;
-  // oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- the values are an entity's own already-parsed read projection; the kernel re-parses each key it reads (`projectEntityEditRecordValue`) rather than claiming a bag shape the record does not have.
   [field: string]: unknown;
 }
 

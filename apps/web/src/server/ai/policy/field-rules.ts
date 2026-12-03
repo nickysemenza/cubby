@@ -51,7 +51,6 @@ export type FieldVerdict =
   | { kind: "review"; proposal: FieldProposal };
 
 /** A stored column value as JSON: the form an Ask input and a decision carry. */
-// oxlint-disable-next-line anti-slop/no-unknown-parameters -- reads any column value a row carries; every branch narrows it.
 export function fieldJson(value: unknown): FieldValue | string[] {
   if (value === null || value === undefined) return null;
   if (value instanceof Date) return value.toISOString();
@@ -67,7 +66,6 @@ export function fieldJson(value: unknown): FieldValue | string[] {
 }
 
 /** Values compare by their text, so an id read from a row equals the same id in a decision. */
-// oxlint-disable-next-line anti-slop/no-unknown-parameters -- compares any column, decision or answer value.
 export function valueKey(value: unknown): string {
   const json =
     value instanceof Date || typeof value === "bigint"

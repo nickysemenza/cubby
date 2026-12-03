@@ -193,7 +193,6 @@ export async function prepareSuggestionClassification(
 /** Enforce every same-record, database-enforced classification policy. */
 export function assertClassificationPolicies(
   entity: string,
-  // oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- policy fields are manifest strings; this must read row[field] generically.
   row: Readonly<Record<string, unknown>>,
 ): void {
   for (const [id, policy] of Object.entries(declaredClassificationPolicies)) {
@@ -235,9 +234,7 @@ export function assertClassificationPolicies(
 /** Fields currently set that become forbidden after a same-record reclassification. */
 export function classificationFieldsToClear(
   entity: string,
-  // oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- source and target fields are manifest-declared strings.
   current: Readonly<Record<string, unknown>>,
-  // oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- source and target fields are manifest-declared strings.
   update: Readonly<Record<string, unknown>>,
 ): string[] {
   const clear = new Set<string>();
@@ -269,7 +266,6 @@ export function classificationFieldsToClear(
 /** Evaluate same-record declarations for a classifier basis. */
 export function classificationAllowsField(
   entity: string,
-  // oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- classifier fields are manifest-declared strings.
   basis: Readonly<Record<string, unknown>>,
   field: string,
 ): boolean {

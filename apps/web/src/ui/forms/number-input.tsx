@@ -58,7 +58,6 @@ export function NumberInput({
       name={name}
       id={id}
     >
-      {/* oxlint-disable-next-line cubby/no-hand-rolled-panel -- This border belongs to the input control. */}
       <NumberField.Group
         className={cn(
           "flex h-(--input-height) w-full min-w-0 rounded-sm border border-border bg-card transition-colors duration-150 focus-within:border-ring focus-within:ring-[2px] focus-within:ring-ring/30 has-disabled:bg-muted has-disabled:opacity-60 has-aria-invalid:border-destructive has-aria-invalid:ring-destructive/20 max-sm:h-11",

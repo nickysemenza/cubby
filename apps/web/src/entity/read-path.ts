@@ -34,7 +34,6 @@ function parseSteps(path: string): readonly Step[] {
   return steps;
 }
 
-// oxlint-disable-next-line anti-slop/no-unknown-returns -- A row path is untyped by construction; the caller parses the projected value.
 function walk(value: unknown, steps: readonly Step[]): unknown {
   let current = value;
   for (const [position, step] of steps.entries()) {
@@ -61,14 +60,13 @@ function walk(value: unknown, steps: readonly Step[]): unknown {
   return current;
 }
 
-// oxlint-disable-next-line anti-slop/no-unknown-parameters, anti-slop/no-unknown-returns -- The projection boundary: rows in, an unparsed value out for the scalar reader to parse.
+// The scalar reader parses the untyped value returned by the row projection.
 export function readPathValue(record: unknown, path: string): unknown {
   return walk(record, parseSteps(path));
 }
 
 /** A child projection retains its parent's publication, never its edit authority. */
 export function fieldEnvelopeAtPath(
-  // oxlint-disable-next-line anti-slop/no-unknown-parameters -- Canonical row projection boundary.
   record: unknown,
   path: string,
 ): ReadableFieldEnvelope | undefined {

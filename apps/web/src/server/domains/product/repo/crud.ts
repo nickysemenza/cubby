@@ -301,7 +301,6 @@ const productHasUsdaKey = sql`(${product.fdc_id} IS NOT NULL OR ${product.labelN
       AND ${notDeleted("pei")}))`;
 
 /** The declared read's row: stored columns plus the helper columns bindings read. */
-// oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- matches listScaffold's default Row; bindings read declared keys by name.
 type ProductReadRow = typeof product.$inferSelect & {
   readonly categorySummary: RawProductCategorySummary | null;
   readonly categoryStockTrackingValue: CategoryStockTracking | null;

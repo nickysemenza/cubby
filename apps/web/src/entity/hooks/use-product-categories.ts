@@ -53,7 +53,6 @@ export function useProductCategories(enabled = true) {
       // schema for exactly `input.fields`; the selected result type is the
       // union over every list entity, so name this entity's row once here.
       flattenUniquePageItems(
-        // oxlint-disable-next-line anti-slop/no-chained-type-assertions -- selected list results are typed as a cross-entity union.
         query.data?.pages as unknown as
           | ReadonlyArray<{ items: readonly ProductCategoryVocabularyRow[] }>
           | undefined,

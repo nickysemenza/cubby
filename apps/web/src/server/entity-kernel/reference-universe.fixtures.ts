@@ -54,7 +54,6 @@ export const prefixOf = (code: string): string | undefined =>
  * collection, in-place patching, and integer rounding); everywhere else in
  * this file works with concrete, named types.
  */
-/* oxlint-disable anti-slop/no-unsafe-dictionary-type -- see block comment above */
 
 /** Walk any mock()-generated value, reporting every shortcode-shaped string. */
 export function collectShortcodePaths(
@@ -94,7 +93,6 @@ export function setAtPath(
   const lastKey = path.at(-1);
   if (lastKey !== undefined) cursor[String(lastKey)] = value;
 }
-/* oxlint-enable anti-slop/no-unsafe-dictionary-type */
 
 /**
  * Drizzle wraps the real Postgres error (e.g. `invalid reference to
@@ -124,7 +122,6 @@ export function describeError<TCaught>(err: TCaught): string {
 function buildReferenceOverrides(
   entity: EntityKernelEntity,
   shortcodeByPrefix: ReadonlyMap<string, string>,
-  // oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- see the walker block comment above
 ): Record<string, unknown> {
   const schema = ENTITY_KERNEL_BINDINGS[entity].schemas.createInput;
   if (!schema) return {};
@@ -134,7 +131,6 @@ function buildReferenceOverrides(
   } catch {
     return {};
   }
-  // oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- see the walker block comment above
   const overrides: Record<string, unknown> = {};
   const found: Array<{ path: JsonPath; code: string }> = [];
   collectShortcodePaths(probe, [], found);
@@ -143,7 +139,6 @@ function buildReferenceOverrides(
     const real = prefix ? shortcodeByPrefix.get(prefix) : undefined;
     if (real) setAtPath(overrides, path, real);
   }
-  // oxlint-disable-next-line anti-slop/no-known-value-widening -- see the walker block comment above
   return overrides;
 }
 
@@ -169,7 +164,6 @@ async function seedPostPipelineCoverage(
   args: {
     seed: (
       entity: EntityKernelEntity,
-      // oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- see the walker block comment above
       extraOverrides?: Record<string, unknown>,
     ) => Promise<{ id: string } | null>;
     record: (shortcode: string) => void;
@@ -270,7 +264,6 @@ export async function seedReferenceUniverse(
 
   const seed = async <E extends EntityKernelEntity>(
     entity: E,
-    // oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- see the walker block comment above
     extraOverrides: Record<string, unknown> = {},
   ) => {
     const skipReason = SKIPPED_ENTITIES.get(entity);
@@ -296,7 +289,6 @@ export async function seedReferenceUniverse(
   await seed("plant");
   const purchase = await seed("purchase");
 
-  // oxlint-disable-next-line anti-slop/no-known-value-widening, anti-slop/no-unsafe-dictionary-type -- see the walker block comment above
   const expenseOverrides: Record<string, unknown> = {
     trade: "drywall",
     date: "2024-01-15",
@@ -305,7 +297,6 @@ export async function seedReferenceUniverse(
   if (purchase) expenseOverrides.purchaseId = purchase.id;
   await seed("expense", expenseOverrides);
 
-  // oxlint-disable-next-line anti-slop/no-known-value-widening, anti-slop/no-unsafe-dictionary-type -- see the walker block comment above
   const taskOverrides: Record<string, unknown> = { trade: "drywall" };
   if (project) taskOverrides.projectId = project.id;
   await seed("task", taskOverrides);
@@ -359,7 +350,6 @@ export async function seedReferenceUniverse(
   const ledgerPartyB = await seed("ledgerParty", { kind: "member" });
   if (ledgerPartyB) record(ledgerPartyB.id);
 
-  // oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- see the walker block comment above
   const financialAccountOverrides: Record<string, unknown> = {};
   if (ledgerPartyA) financialAccountOverrides.ledgerPartyId = ledgerPartyA.id;
   const financialAccount = await seed(
@@ -369,7 +359,6 @@ export async function seedReferenceUniverse(
 
   // Pin a kind whose sign accepts the mock amount and a status that needs no
   // posted date. Generic samples can violate these cross-field constraints.
-  // oxlint-disable-next-line anti-slop/no-known-value-widening, anti-slop/no-unsafe-dictionary-type -- see the walker block comment above
   const financialTransactionOverrides: Record<string, unknown> = {
     kind: "adjustment",
     status: "pending",
@@ -381,7 +370,6 @@ export async function seedReferenceUniverse(
   await seed("productCategory");
   await seed("vendorAccount");
 
-  // oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- see the walker block comment above
   const ledgerTransferOverrides: Record<string, unknown> = {};
   if (ledgerPartyA) ledgerTransferOverrides.fromPartyId = ledgerPartyA.id;
   if (ledgerPartyB) ledgerTransferOverrides.toPartyId = ledgerPartyB.id;

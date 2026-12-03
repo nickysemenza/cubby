@@ -270,7 +270,6 @@ export function useServerTreeChildren<TData extends { id: string }>({
         const batchRowsForScope = scopeBatches.map((batch) => {
           // SAFETY: renderers, selection and grouping consult
           // `serverTreeBatchOf` before reading any record field.
-          // oxlint-disable-next-line anti-slop/no-chained-type-assertions -- a batch row is synthetic: it has an id and a member count, never record fields.
           const row = {
             id: serverTreeBatchId(batch),
             childCount: batch.count,

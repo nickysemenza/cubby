@@ -1,4 +1,3 @@
-/* eslint-disable anti-slop/no-object-parameters, anti-slop/no-unknown-returns -- The scenario adapter forwards Job wakes and peer fixtures unchanged as JSON. */
 import type { RunPurpose } from "@cubby/schemas/run-fields";
 import type { TestHarness } from "./test-runtime";
 import { z } from "zod";

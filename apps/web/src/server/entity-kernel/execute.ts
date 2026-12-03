@@ -380,7 +380,6 @@ export async function executeEntityAs<
 ): Promise<EntityResultForAction<Action, Command["entity"]>> {
   // SAFETY: `Command` is the action-less shape of an `Action` command, so
   // restoring `action` rebuilds a member of the command union.
-  // oxlint-disable-next-line anti-slop/no-chained-type-assertions -- the generic spread cannot be proven to be a union member; executeEntity re-parses it.
   const result = await executeEntity(ctx, {
     ...command,
     action,
@@ -392,7 +391,6 @@ export async function executeEntityAs<
   }
   // SAFETY: the guard proves the result's action is `Action`; the kernel
   // returns the command's own entity.
-  // oxlint-disable-next-line anti-slop/no-chained-type-assertions -- the guard above narrows by value, not by the generic Action.
   return result as unknown as EntityResultForAction<Action, Command["entity"]>;
 }
 

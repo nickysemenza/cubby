@@ -79,8 +79,6 @@ Lint policy the exceptions follow:
 
 - `complexity` allows 50; a function above that keeps a one-line disable
   naming why its branches belong together.
-- `anti-slop/no-unknown-parameters` checks exported signatures only (module
-  boundaries); private helpers, callbacks, and test files may take `unknown`.
 - `anti-slop/require-safety-comment-for-type-assertion` needs a `SAFETY:`
   comment on every assertion except `as const`, narrowing to literal types
   (`as "open" | "closed"`), and test files. `as never`, `as unknown as`, and

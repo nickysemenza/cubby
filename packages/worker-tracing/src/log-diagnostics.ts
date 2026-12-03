@@ -75,7 +75,7 @@ export function serializeLogFields<T extends object>(value: T): object {
           continue;
         }
         try {
-          // oxlint-disable-next-line anti-slop/no-reflect-get -- Error subclasses carry diagnostic fields not declared on the Error interface; inspect them at the console serialization boundary.
+          // Error subclasses can carry diagnostic fields outside the Error interface.
           entries.push([key, visit(Reflect.get(entry, key), depth + 1)]);
         } catch {
           remaining--;

@@ -32,7 +32,6 @@ import type { PgTable } from "drizzle-orm/pg-core";
 import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
 
 /** One record's row by column property name. */
-// oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- rows of every fields table; each table's InferSelectModel is the contract.
 export type FieldsRow = Record<string, unknown>;
 
 /** An audited write's column diff. */
