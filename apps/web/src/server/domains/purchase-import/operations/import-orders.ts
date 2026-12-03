@@ -14,7 +14,6 @@ import {
   emailId,
   runEntityId,
 } from "@cubby/schemas/identifiers";
-import { decisionChannel } from "@cubby/schemas/kernel/stage";
 import { authenticatedPurchaserEvidence } from "@cubby/schemas/mailbox-research";
 import {
   commitPurchaseImportInput,
@@ -29,24 +28,20 @@ import {
   importOperationStatusInput,
   importOperationStatusOut,
   type CommitPurchaseImportInput,
-  type ExtractedOrderCandidate,
   type ExtractedPurchaseLine,
   type PreparePurchaseImportInput,
   type PurchaseImportRunExecution,
 } from "@cubby/schemas/purchase-import";
-import { minorToMoney, moneyToMinor } from "@cubby/shared";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { createLogger } from "@cubby/worker-tracing";
-import { and, asc, count, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, asc, count, eq, inArray, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { scrubErrorMessage } from "~/lib/error-diagnostics";
-import { householdLocalDate, plainDateDaysBetween } from "~/lib/household-date";
 import type { DecisionPort } from "~/server/ai/decision-model";
 import { mailAttributionChoices } from "~/server/ai/policy/prompts/mail";
 import type { Database } from "~/server/db";
 import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
-import { textArrayParam } from "~/server/db/helpers/array-param";
 import {
   boundTransaction,
   getDb,
@@ -56,13 +51,11 @@ import {
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { withKernelApply } from "~/server/db/kernel-apply-context";
-import { recordKey, evidenceBinding } from "~/server/db/kernel-schema";
 import {
   checkPiWriteScope,
   inDelegatedPreparedImport,
 } from "~/server/db/pi-write-context";
 import {
-  auditLog,
   expense,
   importPreparedLine,
   importPreparedOrder,
@@ -74,13 +67,19 @@ import {
   sourceOrderObservation,
   vendor,
 } from "~/server/db/schema";
-import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { emailLinkDecisionsReadForEmails } from "~/server/domains/email/repo/email-decision-sql";
-import { readEmailPurchaseAssociations } from "~/server/domains/email/repo/email-purchase-associations";
 import { reconcileEmailOrderInputs } from "~/server/domains/email/repo/email-purchase-decision";
 import { assertMemberDistinctForImport } from "~/server/domains/email/repo/purchase-link-choice";
 import { decideExpenseLineRole } from "~/server/domains/expense/service/expense-line-role";
-import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
+import {
+  reviewOrderTarget,
+  type OrderBatch,
+} from "~/server/domains/financial-transaction/repo/order-purchase-review";
+import {
+  commitOrderEvidence,
+  publishHeldOrderReview,
+  readOrderSettlement,
+} from "~/server/domains/financial-transaction/repo/order-purchase-settlement";
 import { amazonAsin } from "~/server/domains/product/repo/amazon-asin";
 import {
   externalIdKey,
@@ -125,11 +124,7 @@ import {
   modelStyleTokens,
   sharesModelWithinManufacturer,
 } from "~/server/domains/purchase-import/repo/manufacturer-identity";
-import { PAYMENT_REVIEW_QUESTIONS } from "~/server/domains/purchase-import/repo/payment-match";
-import {
-  resolveImportSourceOrder,
-  recordRetainedImportAcceptance,
-} from "~/server/domains/purchase-import/repo/source-claim-family";
+import { recordRetainedImportAcceptance } from "~/server/domains/purchase-import/repo/source-claim-family";
 import { sourceOrderKey } from "~/server/domains/purchase-import/repo/source-order-key";
 import { actorSnapshot, ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { executeAtomicOperation } from "~/server/domains/run/repo/operation";
@@ -148,22 +143,10 @@ import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import {
-  householdWrite,
-  decide,
-  isDriftGap,
-  recordSubject,
-} from "~/server/kernel/api";
+import { householdWrite, decide, recordSubject } from "~/server/kernel/api";
 import { enterWriteTransaction } from "~/server/kernel/gate";
 import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 
-import {
-  type ExistingOrderCandidate,
-  RECEIPT_DAYS,
-  readExistingOrderCandidates,
-  readWaitWokenPurchases,
-  sortedAmounts,
-} from "../repo/existing-order-candidates";
 import {
   assertCreatedVendorIdentity,
   importVendorCandidates,
@@ -176,24 +159,17 @@ import {
   orderEventKey,
   orderPaymentKeys,
 } from "../repo/order-evidence";
-import {
-  canonicalOrderId,
-  findVendorOrderOwner,
-  normalizeOrderKey,
-  reviewedVendorOrderOwner,
-} from "../repo/order-identity";
+import { normalizeOrderKey } from "../repo/order-identity";
 import {
   assertPurchaserBinding,
   assertTargetOwnedBy,
   readPurchaserProof,
   runVendorAccountFor,
 } from "../repo/purchaser-evidence";
-import { settleOrderEvidence } from "../repo/settle-order-evidence";
 import {
   lineExternalIdentity,
   lineIdentifierRequests,
 } from "../repo/writer-decisions";
-import { planFallbackExpenses } from "../repo/writer-plan";
 import { mailJudgmentEvidence } from "../service/mail-source-judgment";
 import { attachOrderLineThumbnails } from "./line-thumbnails";
 import {
@@ -290,200 +266,6 @@ async function preparedOrderVendor(
     .from(vendor)
     .where(eq(vendor.id, vendorId));
   return { vendorId, vendorCandidates, createdVendor: created?.now === true };
-}
-
-/**
- * The one live Purchase of this Vendor a retained Email is already linked
- * to. An order with no order id cannot converge on an existing Purchase by
- * (Vendor, order id), so importing it without a target would book its lines
- * a second time; the reviewed link is the target instead. An Email linked to
- * several Purchases stays ambiguous and keeps no default.
- */
-async function soleLinkedPurchase(
-  db: Database,
-  mail: RetainedMailSource | null,
-  vendorId: VendorId,
-) {
-  if (!mail) return null;
-  const [message] = await getDb(db)
-    .select({ id: emailTable.id })
-    .from(emailTable)
-    .where(
-      and(
-        eq(emailTable.ledgerPartyId, mail.ledgerPartyId),
-        eq(emailTable.provider, "gmail"),
-        eq(emailTable.mailboxId, mail.mailboxId),
-        eq(emailTable.messageId, mail.messageId),
-        notDeleted(emailTable),
-      ),
-    )
-    .limit(1);
-  if (!message) return null;
-  const linked = (
-    await readEmailPurchaseAssociations(db, parseEntityId("email", message.id))
-  ).filter((row) => !row.purchaseDeleted);
-  const [only] = linked;
-  if (!only || linked.length !== 1) return null;
-  const [target] = await getDb(db)
-    .select({ vendorId: purchase.vendorId })
-    .from(purchase)
-    .where(eq(purchase.id, only.id))
-    .limit(1);
-  return target?.vendorId === vendorId
-    ? { id: only.id, shortcode: only.shortcode }
-    : null;
-}
-
-/**
- * A mail order with no target must not silently become a second Purchase of
- * an order Cubby already holds. When no Purchase carries its order id, every
- * existing-order candidate (a Purchase from the same thread whose order id
- * does not differ, a statement lump of the printed total, or a Purchase with
- * the order's receipt identity on any member's account) must be the target
- * or named in `distinctFromPurchases`. Candidacy alone never chooses the
- * target. Prepare runs it and commit runs it again under the gate, where a
- * candidate that appeared since preparation refuses.
- */
-/** An id-less order committed earlier in the same batch. */
-type BatchReceipt = {
-  stableOrderId: string;
-  vendorId: VendorId;
-  date: string;
-  totalMinor: bigint;
-  lineAmountsMinor: readonly bigint[];
-};
-
-async function assertExistingOrdersReviewed(
-  db: Database,
-  input: {
-    mail: RetainedMailSource | null;
-    vendorId: VendorId;
-    candidate: ExtractedOrderCandidate;
-    distinctFrom: readonly string[];
-    phase: "prepare" | "commit";
-    /** Commit: id-less orders this batch already wrote, compared under the gate. */
-    batch?: BatchReceipt[];
-    stableOrderId?: string;
-  },
-) {
-  const { mail, candidate: order } = input;
-  if (!mail) return;
-  const orderId = canonicalOrderId(order.orderId);
-  if (
-    orderId &&
-    (await findVendorOrderOwner(db, { vendorId: input.vendorId, orderId }))
-      .kind !== "none"
-  )
-    return;
-  const total = order.currency === "USD" ? order.printedGrandTotal : null;
-  const receiptDate = order.orderedAt
-    ? householdLocalDate(new Date(order.orderedAt))
-    : mail.receivedAt
-      ? householdLocalDate(mail.receivedAt)
-      : null;
-  const lineAmountsMinor = order.lines.flatMap((line) =>
-    line.amount === null ? [] : [moneyToMinor(line.amount)],
-  );
-  // Two Emails of one id-less order in one commit both see no Purchase yet:
-  // compare them with each other. Differing itemized lines clear a match.
-  if (input.batch && !orderId && total !== null && receiptDate) {
-    const totalMinor = moneyToMinor(total);
-    const twin = input.batch.find(
-      (row) =>
-        row.vendorId === input.vendorId &&
-        row.totalMinor === totalMinor &&
-        Math.abs(plainDateDaysBetween(row.date, receiptDate)) <= RECEIPT_DAYS &&
-        !(
-          row.lineAmountsMinor.length >= 2 &&
-          lineAmountsMinor.length >= 2 &&
-          sortedAmounts(row.lineAmountsMinor) !==
-            sortedAmounts(lineAmountsMinor)
-        ),
-    );
-    if (twin)
-      throw createAppError(
-        "ORDER_IDENTITY_CANDIDATE",
-        `Prepared orders ${twin.stableOrderId} and ${input.stableOrderId ?? "this order"} may be one order: same Vendor, date window and total. Commit one, then prepare the other again with targetPurchaseId set to its Purchase or naming it in distinctFromPurchases.`,
-      );
-    input.batch.push({
-      stableOrderId: input.stableOrderId ?? "",
-      vendorId: input.vendorId,
-      date: receiptDate,
-      totalMinor,
-      lineAmountsMinor,
-    });
-  }
-  // Every candidate, not the claim's display: a hidden match must still block.
-  const candidates = await readExistingOrderCandidates(
-    db,
-    {
-      ledgerPartyId: mail.ledgerPartyId,
-      vendorId: input.vendorId,
-      mailboxId: mail.mailboxId,
-      messageId: mail.messageId,
-      threadId: mail.threadId,
-      receivedAt: mail.receivedAt,
-    },
-    {
-      lumpAmount: total,
-      receipt:
-        total !== null && receiptDate
-          ? {
-              date: receiptDate,
-              totalMinor: moneyToMinor(total),
-              orderId,
-              lineAmountsMinor,
-            }
-          : null,
-    },
-  );
-  const distinct = new Set(input.distinctFrom);
-  const unreviewed = candidates.filter(
-    (candidate) =>
-      !distinct.has(candidate.id) &&
-      !candidate.differentLines &&
-      (candidate.basis === "thread"
-        ? candidate.orderId === null ||
-          orderId === null ||
-          normalizeOrderKey(candidate.orderId) === normalizeOrderKey(orderId)
-        : total !== null),
-  );
-  // A readmitted wait's import must account for what woke it, at any date.
-  const woken =
-    input.phase === "commit"
-      ? (
-          await readWaitWokenPurchases(db, {
-            emailId: mail.emailId,
-            checksum: mail.rawChecksum,
-          })
-        ).filter(
-          (id) => !distinct.has(id) && !unreviewed.some((row) => row.id === id),
-        )
-      : [];
-  if (woken.length)
-    throw createAppError(
-      "ORDER_IDENTITY_CANDIDATE",
-      `${woken.join(", ")} (the evidence that reopened this Email's wait) may already hold this order. Prepare again with targetPurchaseId set to it, or name it in distinctFromPurchases.`,
-    );
-  const describe = (candidate: ExistingOrderCandidate) =>
-    `${candidate.id} (${
-      candidate.basis === "thread"
-        ? "same Email thread"
-        : candidate.basis === "statement_lump"
-          ? "statement booking"
-          : `same Vendor, date window and total${candidate.sameLines ? " and line amounts" : ""}${candidate.otherMember ? ", on the other member's account" : ""}`
-    })`;
-  if (unreviewed.length)
-    throw createAppError(
-      "ORDER_IDENTITY_CANDIDATE",
-      `${unreviewed.map(describe).join(", ")} may already hold this order${
-        input.phase === "commit"
-          ? ", created since this import was prepared"
-          : ""
-      }. Compare identifiers, lines, totals and dates, then ${
-        input.phase === "commit" ? "prepare again with " : "set "
-      }targetPurchaseId to the same order or name each in distinctFromPurchases. A Purchase with the same line amounts and an accepted source is this order: link the Email to it instead of importing.`,
-    );
 }
 
 /** Each order's verified retained Email, checked before any write. */
@@ -781,122 +563,6 @@ function matchesOrderCapture(
     row.screenshotImageId === candidate.screenshotImageId &&
     canonicalJson(jsonSnapshot.parse(row.extraction)) ===
       canonicalJson(jsonSnapshot.parse(candidate.extraction))
-  );
-}
-
-type TargetRow = typeof purchase.$inferSelect;
-
-/** The writer's own target fences, checked at prepare and again at commit. */
-function assertReviewedTarget(
-  input: {
-    vendorId: VendorId;
-    orderId: string | null;
-    targetPurchaseId?: string | null;
-  },
-  found: {
-    chosen: TargetRow | undefined;
-    ordered: TargetRow | undefined;
-    claim: { purchaseId: string } | undefined;
-  },
-) {
-  const { chosen, ordered, claim } = found;
-  if (input.targetPurchaseId && !chosen)
-    throw new Error("The reviewed Purchase target no longer exists.");
-  // A fresh no-ID original may converge on the reviewed Purchase that already
-  // knows its order id; accepting the source preserves that known identity.
-  if (
-    chosen &&
-    (chosen.vendorId !== input.vendorId ||
-      (chosen.orderId !== null &&
-        input.orderId !== null &&
-        normalizeOrderKey(chosen.orderId) !== normalizeOrderKey(input.orderId)))
-  )
-    throw new Error(
-      "The reviewed Purchase target has a different vendor or order identity.",
-    );
-  if (chosen && ordered && chosen.id !== ordered.id)
-    throw new Error(
-      "Another Purchase already owns this vendor order. Review the two Purchases before importing.",
-    );
-  if (chosen && claim && claim.purchaseId !== chosen.id)
-    throw new Error("This source already belongs to a different Purchase.");
-}
-
-async function computeTargetFingerprint(
-  db: Database,
-  input: {
-    ledgerPartyId: LedgerPartyId;
-    vendorId: VendorId;
-    sourceKind: z.infer<typeof importSourceKind>;
-    sourceExternalKey: string;
-    orderId: string | null;
-    targetPurchaseId?: string | null;
-  },
-) {
-  const database = getDb(db);
-  const retained = await resolveImportSourceOrder(
-    database,
-    {
-      ledgerPartyId: input.ledgerPartyId,
-      kind: input.sourceKind,
-      externalKey: input.sourceExternalKey,
-      orderKey: sourceOrderKey(input),
-      vendorId: input.vendorId,
-    },
-    { lock: "share", writable: true },
-  );
-  const claim = retained?.association;
-  const ordered = await reviewedVendorOrderOwner(
-    db,
-    { vendorId: input.vendorId, orderId: input.orderId },
-    input.targetPurchaseId,
-  );
-  const [chosen] = input.targetPurchaseId
-    ? await database
-        .select()
-        .from(purchase)
-        .where(
-          and(
-            eq(purchase.id, parseEntityId("purchase", input.targetPurchaseId)),
-            notDeleted(purchase),
-          ),
-        )
-        .limit(1)
-    : [];
-  assertReviewedTarget(input, { chosen, ordered, claim });
-  const target = chosen ?? ordered;
-  const expenses = target
-    ? await database
-        .select({ id: expense.id, updatedAt: expense.updatedAt })
-        .from(expense)
-        .where(and(eq(expense.purchaseId, target.id), notDeleted(expense)))
-        .orderBy(asc(expense.id))
-    : [];
-  return sha256Hex(
-    JSON.stringify({
-      claim: claim
-        ? {
-            id: claim.id,
-            checksum: claim.checksum,
-            purchaseId: claim.purchaseId,
-            updatedAt: claim.updatedAt.toISOString(),
-          }
-        : null,
-      target: target
-        ? {
-            ...target,
-            statedTotal:
-              target.statedTotal === null
-                ? null
-                : minorToMoney(target.statedTotal),
-            updatedAt: target.updatedAt.toISOString(),
-          }
-        : null,
-      expenses: expenses.map((row) => ({
-        id: row.id,
-        updatedAt: row.updatedAt.toISOString(),
-      })),
-    }),
   );
 }
 
@@ -1353,46 +1019,18 @@ async function prepareInRun(
               return { ...line, lineKind: role };
             },
           );
-          const linkedTarget =
-            order.targetPurchaseId || candidate.orderId !== null
-              ? null
-              : await soleLinkedPurchase(
-                  transactionDb,
-                  retainedMail.get(order) ?? null,
-                  vendorId,
-                );
-          const explicitTarget = order.targetPurchaseId
-            ? await resolveOrThrow(
-                transactionDb,
-                "purchase",
-                order.targetPurchaseId,
-              )
-            : (linkedTarget?.id ?? null);
-          const orderedTarget = await reviewedVendorOrderOwner(
-            transactionDb,
-            { vendorId, orderId: candidate.orderId },
-            explicitTarget,
-          );
-          const targetPurchaseId = explicitTarget ?? orderedTarget?.id ?? null;
-          if (!targetPurchaseId)
-            await assertExistingOrdersReviewed(transactionDb, {
-              mail: retainedMail.get(order) ?? null,
-              vendorId,
-              candidate,
-              distinctFrom: order.distinctFromPurchases ?? [],
+          const { targetPurchaseId, targetPurchaseCode, targetFingerprint } =
+            await reviewOrderTarget(transactionDb, {
               phase: "prepare",
-            });
-          const targetFingerprint = await computeTargetFingerprint(
-            transactionDb,
-            {
               ledgerPartyId: scope.ledgerPartyId,
               vendorId,
               sourceKind: order.source.kind,
               sourceExternalKey: order.source.externalKey,
-              orderId: candidate.orderId,
-              targetPurchaseId,
-            },
-          );
+              requestedPurchase: order.targetPurchaseId,
+              candidate,
+              mail: retainedMail.get(order) ?? null,
+              distinctFrom: order.distinctFromPurchases ?? [],
+            });
           const evidenceFingerprint = await computeEvidenceFingerprint({
             source: order.source,
             evidenceChecksum: order.evidenceChecksum,
@@ -1500,11 +1138,7 @@ async function prepareInRun(
           if (preparedLines.length)
             await database.insert(importPreparedLine).values(preparedLines);
           outputOrders.push({
-            targetPurchaseId:
-              order.targetPurchaseId ??
-              linkedTarget?.shortcode ??
-              orderedTarget?.shortcode ??
-              null,
+            targetPurchaseId: order.targetPurchaseId ?? targetPurchaseCode,
             stableOrderId: order.stableOrderId,
             itemOperationId: order.itemOperationId,
             source: order.source,
@@ -1968,6 +1602,10 @@ export async function commitPurchaseImport(
           input.prepareOperationId,
         );
         const mailSources = new Map<string, RetainedMailSource | null>();
+        const orderTargets = new Map<
+          string,
+          Awaited<ReturnType<typeof reviewOrderTarget>>["targetPurchaseId"]
+        >();
         const retainedProductReviews = new Set<string>();
         const acceptedReplayObservations = new Set<string>();
         const createdProductIds = new Set<ProductId>();
@@ -1979,7 +1617,7 @@ export async function commitPurchaseImport(
         const standingPurchasers = new Map<string, string>();
         // oxlint-disable-next-line complexity -- order, purchaser and replay checks precede every accepted evidence write.
         async function loadPreparedEvidence() {
-          const batchReceipts: BatchReceipt[] = [];
+          const batchReceipts: OrderBatch[] = [];
           for (const { order, lines } of stored) {
             const vendorId = order.vendorId ?? scope.vendorId;
             if (!vendorId)
@@ -2024,14 +1662,6 @@ export async function commitPurchaseImport(
               throw new Error(
                 "Prepared purchase import order has no candidate",
               );
-            const targetFingerprint = await computeTargetFingerprint(database, {
-              ledgerPartyId: scope.ledgerPartyId,
-              vendorId,
-              sourceKind: source.kind,
-              sourceExternalKey: source.externalKey,
-              orderId: extraction.candidate.orderId,
-              targetPurchaseId: order.targetPurchaseId,
-            });
             const evidenceFingerprint = await computeEvidenceFingerprint({
               source,
               evidenceChecksum: order.evidenceChecksum,
@@ -2040,43 +1670,33 @@ export async function commitPurchaseImport(
               primaryDocumentImageId: order.primaryDocumentImageId,
               screenshotImageId: order.screenshotImageId,
             });
-            if (
-              targetFingerprint !== order.targetFingerprint ||
-              evidenceFingerprint !== order.evidenceFingerprint
-            )
+            if (evidenceFingerprint !== order.evidenceFingerprint)
               throw new Error(
                 "Prepared target or evidence changed before commit",
               );
-            // A Purchase that may hold this order and appeared since
-            // preparation (another Email's commit, a reopened wait's import).
-            if (!order.targetPurchaseId)
-              await assertExistingOrdersReviewed(database, {
-                mail,
+            const { retained: retainedOrder, targetPurchaseId } =
+              await reviewOrderTarget(database, {
+                phase: "commit",
+                ledgerPartyId: scope.ledgerPartyId,
                 vendorId,
+                sourceKind: source.kind,
+                sourceExternalKey: source.externalKey,
                 candidate: extraction.candidate,
+                targetPurchaseId: order.targetPurchaseId,
+                targetFingerprint: order.targetFingerprint,
+                mail,
                 distinctFrom:
                   observedOrders.find(
                     (row) => row.stableOrderId === order.stableOrderId,
                   )?.distinctFromPurchases ?? [],
-                phase: "commit",
                 batch: batchReceipts,
                 stableOrderId: order.stableOrderId,
               });
+            orderTargets.set(order.id, targetPurchaseId);
             const orderKey = sourceOrderKey({
               vendorId,
               orderId: extraction.candidate.orderId,
             });
-            const retainedOrder = await resolveImportSourceOrder(
-              getDb(database),
-              {
-                ledgerPartyId: scope.ledgerPartyId,
-                kind: source.kind,
-                externalKey: source.externalKey,
-                orderKey,
-                vendorId,
-              },
-              { lock: "update", writable: true },
-            );
             const retainedObservationId = retainedOrder
               ? (retainedOrder.association.acceptedObservationId ??
                 (await withTransaction(database, async (tx) =>
@@ -2183,7 +1803,7 @@ export async function commitPurchaseImport(
               await assertTargetOwnedBy(database, {
                 vendorId,
                 orderId: extraction.candidate.orderId,
-                targetPurchaseId: order.targetPurchaseId,
+                targetPurchaseId,
                 partyId: binding.partyId,
               });
               purchaserParties.set(order.id, binding.partyId);
@@ -2400,7 +2020,10 @@ export async function commitPurchaseImport(
               }),
               !priorOrder,
               actorInRun(actor, scope.runId),
-              { purchaseId: storedOrder.order.targetPurchaseId, capture },
+              {
+                purchaseId: orderTargets.get(storedOrder.order.id) ?? null,
+                capture,
+              },
             );
             for (const id of resolved.createdProductIds)
               createdProductIds.add(id);
@@ -2452,7 +2075,7 @@ export async function commitPurchaseImport(
               stableOrderId: order.stableOrderId,
               observationId: observation.id,
               lineIds: lines.map((row) => row.stableLineId),
-              targetPurchaseId: order.targetPurchaseId,
+              targetPurchaseId: orderTargets.get(order.id) ?? null,
               vendorAccountId: evidence[index]?.input.vendorAccountId ?? null,
             };
           }),
@@ -2473,10 +2096,7 @@ export async function commitPurchaseImport(
               observations.map((row) => row.id),
             ),
           );
-        const {
-          prepareDeletedPurchaseReimport,
-          verifyDeletedPurchaseReimport,
-        } =
+        const { prepareDeletedPurchaseReimport } =
           await import("~/server/domains/purchase-import/repo/deleted-purchase-reimport");
         const reimports = await prepareDeletedPurchaseReimport(
           database,
@@ -2595,101 +2215,14 @@ export async function commitPurchaseImport(
           }
         }
         await retainPreparedDecisions();
-        const previousChoices = decisions.length
-          ? await getDb(database).execute<{
-              subject: string;
-              field: string;
-              kind: string;
-              value: unknown;
-            }>(sql`SELECT DISTINCT ON (subject,slot) subject,field,kind,value FROM "Decision"
-          WHERE channel=${decisionChannel.enum.assignment} AND subject=ANY(${textArrayParam([...new Set(decisions.map((row) => row.subject))])})
-          ORDER BY subject,slot,at DESC,id DESC`)
-          : { rows: [] };
-        const changedSubjects = new Set(
-          decisions
-            .filter(
-              (choice) =>
-                !previousChoices.rows.some(
-                  (held) =>
-                    held.subject === choice.subject &&
-                    held.field === choice.field &&
-                    held.kind === choice.kind &&
-                    canonicalJson(jsonSnapshot.parse(held.value)) ===
-                      canonicalJson(jsonSnapshot.parse(choice.value)),
-                ),
-            )
-            .map((row) => row.subject),
-        );
-        const retainedFacts = new Set(
-          (
-            await getDb(database)
-              .select({ id: sourceOrderObservation.id })
-              .from(sourceOrderObservation)
-              .where(
-                and(
-                  inArray(
-                    sourceOrderObservation.id,
-                    observations.map((row) => row.id),
-                  ),
-                  sql`${sourceOrderObservation.createdAt} < transaction_timestamp()`,
-                ),
-              )
-          ).map((row) => row.id),
-        );
-        // A successful command receipt proves acceptance independently of a
-        // later held proposal. Ambiguous preparation handles prove nothing.
-        const acceptedCaptures = await getDb(database).execute<{
-          id: string;
-        }>(sql`
-          SELECT DISTINCT observation.id FROM "SourceOrderObservation" observation
-          JOIN "ImportPreparedOrder" prepared ON prepared."runId"=observation."runId"
-            AND prepared."vendorId"=observation."vendorId"
-            AND prepared."sourceKind"=observation."sourceKind"
-            AND prepared."sourceExternalKey"=observation."sourceExternalKey"
-            AND prepared."sourceChecksum"=observation.checksum
-            AND prepared.extraction=observation.extraction
-            AND prepared."primaryDocumentImageId" IS NOT DISTINCT FROM observation."primaryDocumentImageId"
-            AND prepared."screenshotImageId" IS NOT DISTINCT FROM observation."screenshotImageId"
-          JOIN "RunOperation" operation ON operation."runId"=prepared."runId"
-            AND operation.kind='commit_purchase_import' AND operation.state=${sqlEnumConstant(importOperationStatusOut.shape.state, importOperationStatusOut.shape.state.enum.completed)}
-            AND operation."completedAt">=prepared."createdAt"
-          CROSS JOIN LATERAL jsonb_array_elements(operation.result->'items') item
-          WHERE observation.id=ANY(${textArrayParam(observations.map((row) => row.id))}::uuid[])
-            AND item->>'stableOrderId'=prepared."stableOrderId"
-            AND item->>'outcome' IN (${sqlEnumConstant(commitPurchaseImportOut.shape.items.element.shape.outcome, commitPurchaseImportOut.shape.items.element.shape.outcome.enum.created)},${sqlEnumConstant(commitPurchaseImportOut.shape.items.element.shape.outcome, commitPurchaseImportOut.shape.items.element.shape.outcome.enum.updated)},${sqlEnumConstant(commitPurchaseImportOut.shape.items.element.shape.outcome, commitPurchaseImportOut.shape.items.element.shape.outcome.enum.replayed)})
-            AND NOT EXISTS (SELECT 1 FROM "ImportPreparedOrder" other
-              WHERE other."runId"=prepared."runId" AND other."stableOrderId"=prepared."stableOrderId"
-                AND other.id<>prepared.id)`);
-        for (const row of acceptedCaptures.rows)
-          acceptedReplayObservations.add(row.id);
-        await decide(database, actor, decisions);
-        const { result: outcomes, auditIds } = await (
-          await import("~/server/generic/audit-log/repo/audit-receipts")
-        ).withAuditReceipts(() => settleOrderEvidence(database, observations));
-        await verifyDeletedPurchaseReimport(database, reimports.proofs);
-        if (input.defaultTrade === undefined) {
-          const createdExpenses = await getDb(database)
-            .select({ id: expense.id })
-            .from(expense)
-            .innerJoin(
-              recordKey,
-              and(
-                eq(recordKey.entityId, expense.id),
-                eq(recordKey.entity, "expense"),
-                inArray(recordKey.scopeKey, [
-                  ...new Set(outcomes.map((row) => row.scope.key)),
-                ]),
-              ),
-            )
-            .where(sql`${expense.createdAt} >= transaction_timestamp()`);
-          if (createdExpenses.length)
-            await updatePurchaseEventWhere(
-              database,
-              "expense",
-              { trade: "other" },
-              planFallbackExpenses(createdExpenses.map((row) => row.id)).where,
-            );
-        }
+        const settlement = await commitOrderEvidence(database, actor, {
+          observations,
+          decisions,
+          acceptedReplayObservations,
+          reimportProofs: reimports.proofs,
+          applyDefaultTrade: input.defaultTrade === undefined,
+        });
+        const { auditIds } = settlement;
         const accepted = await getDb(database)
           .select({
             observationId: acceptedOrders.id,
@@ -2779,194 +2312,14 @@ export async function commitPurchaseImport(
               "A member dismissed this Email for that Purchase; review the Email before importing it.",
             );
         }
-        const records = await getDb(database)
-          .select()
-          .from(recordKey)
-          .where(
-            and(
-              eq(recordKey.scopeKind, "purchaseEvent"),
-              eq(recordKey.entity, "purchase"),
-              isNull(recordKey.rejectedAt),
-              isNull(recordKey.mergedAt),
-            ),
-          );
-        const purchases = await getDb(database)
-          .select({
-            id: purchase.id,
-            shortcode: purchase.shortcode,
-            createdThisCommit: sql<boolean>`${purchase.createdAt} >= transaction_timestamp()`,
-          })
-          .from(purchase)
-          .where(notDeleted(purchase));
-        const bindings = await getDb(database)
-          .select()
-          .from(evidenceBinding)
-          .where(
-            and(
-              eq(evidenceBinding.factKind, "orderObservation"),
-              inArray(
-                evidenceBinding.factId,
-                observations.map((row) => row.id),
-              ),
-            ),
-          );
-        const bookedPurchases = new Set(
-          auditIds.length &&
-            outcomes.some((row) =>
-              row.gaps.some(
-                (gap) => gap.kind === "decision" || gap.kind === "unsupported",
-              ),
-            )
-            ? (
-                await getDb(database)
-                  .selectDistinct({ id: expense.purchaseId })
-                  .from(auditLog)
-                  .innerJoin(
-                    expense,
-                    and(eq(auditLog.entityId, expense.id), notDeleted(expense)),
-                  )
-                  .where(
-                    and(
-                      inArray(auditLog.id, auditIds),
-                      eq(auditLog.entityKind, "expense"),
-                      eq(auditLog.action, "create"),
-                    ),
-                  )
-              ).map(({ id }) => id)
-            : [],
-        );
-        const sourceReviews = new Set<string>();
-        const gapReviews = new Map<string, string[]>();
-        const items = preparation.acceptedOrders.map((prepared) => {
-          const observation = observations.find(
-            (row) => row.id === prepared.observationId,
-          )!;
-          const key =
-            bindings.find((row) => row.factId === observation.id)?.eventKey ??
-            orderEventKey(observation);
-          const owned = records.find((row) => row.scopeKey === key);
-          const saved = purchases.find((row) => row.id === owned?.entityId);
-          const relatedScopes = new Set([
-            key,
-            orderEventKey(observation),
-            ...orderPaymentKeys(observation),
-          ]);
-          const relatedOutcomes = outcomes.filter((row) =>
-            relatedScopes.has(row.scope.key),
-          );
-          const gaps = [
-            ...new Map(
-              relatedOutcomes
-                .flatMap((row) => row.gaps)
-                .map((gap) => [`${gap.kind}:${gap.input}`, gap] as const),
-            ).values(),
-          ];
-          // A disagreement whose question an agent owns (equal totals, only
-          // the line mapping open) still needs the source-order review; its
-          // Drift's own approval gap is not that question.
-          const disagrees = relatedOutcomes.some(
-            (row) => !!row.disagreements?.length,
-          );
-          const decisionGaps = gaps.filter(
-            (gap) =>
-              (gap.kind === "decision" || gap.kind === "unsupported") &&
-              !(disagrees && isDriftGap(gap)),
-          );
-          const needsDecision =
-            decisionGaps.length > 0 ||
-            disagrees ||
-            relatedOutcomes.some(
-              (row) => row.status === "failed" || row.status === "conflict",
-            );
-          // Choosing among bank charges can wait after the order books its
-          // Expenses. Ownership disputes still block source acceptance.
-          const bookedWithReview =
-            saved &&
-            needsDecision &&
-            bookedPurchases.has(saved.id) &&
-            accepted.some(
-              (row) =>
-                row.observationId === observation.id &&
-                row.purchaseId === saved.id,
-            ) &&
-            !disagrees &&
-            relatedOutcomes.every(
-              (row) =>
-                row.status !== "failed" &&
-                row.status !== "conflict" &&
-                row.gaps.every(
-                  (gap) =>
-                    (gap.kind !== "decision" && gap.kind !== "unsupported") ||
-                    (row.scope.key.startsWith("payment:") &&
-                      row.scope.key !== key &&
-                      row.scope.key !== orderEventKey(observation) &&
-                      gap.kind === "decision" &&
-                      gap.input.startsWith(
-                        PAYMENT_REVIEW_QUESTIONS.chargeChoice,
-                      )),
-                ),
-            );
-          const acceptedReplay =
-            !!saved &&
-            retainedFacts.has(observation.id) &&
-            acceptedReplayObservations.has(observation.id) &&
-            !changedSubjects.has(
-              `purchaseEvent:${orderEventKey(observation)}`,
-            ) &&
-            !changedSubjects.has(orderEventKey(observation)) &&
-            !outcomes.some(
-              (row) =>
-                row.scope.key === key &&
-                (row.status === "failed" || row.status === "conflict"),
-            );
-          if (
-            !acceptedReplay &&
-            !bookedWithReview &&
-            (decisionGaps.some(
-              (gap) => gap.kind === "decision" && !gap.actions.length,
-            ) ||
-              (disagrees && !decisionGaps.length))
-          )
-            sourceReviews.add(observation.id);
-          if (
-            scope.purpose !== "mail_import" &&
-            !acceptedReplay &&
-            needsDecision
-          )
-            gapReviews.set(observation.id, [
-              ...new Set([
-                ...decisionGaps.map((gap) => gap.input),
-                ...relatedOutcomes.flatMap((row) => row.disagreements ?? []),
-                ...relatedOutcomes.flatMap((row) =>
-                  row.status === "failed" || row.status === "conflict"
-                    ? [
-                        scrubErrorMessage(
-                          row.error ?? "The order could not be reconciled.",
-                        ),
-                      ]
-                    : [],
-                ),
-              ]),
-            ]);
-          return {
-            stableOrderId: prepared.stableOrderId,
-            outcome: acceptedReplay
-              ? "replayed"
-              : saved && (!needsDecision || bookedWithReview)
-                ? saved.createdThisCommit
-                  ? "created"
-                  : retainedFacts.has(observation.id) &&
-                      !changedSubjects.has(
-                        `purchaseEvent:${orderEventKey(observation)}`,
-                      ) &&
-                      !changedSubjects.has(orderEventKey(observation))
-                    ? "replayed"
-                    : "updated"
-                : "conflict",
-            purchaseId: saved?.shortcode ?? null,
-            findingCount: 0,
-          };
-        });
+        const { purchases, items, sourceReviews, gapReviews } =
+          await readOrderSettlement(database, {
+            observations,
+            orders: preparation.acceptedOrders,
+            accepted,
+            settlement,
+            includeAgentGaps: scope.purpose !== "mail_import",
+          });
         async function publishAcceptedSources() {
           for (const prepared of preparation.acceptedOrders) {
             const item = items.find(
@@ -2982,24 +2335,16 @@ export async function commitPurchaseImport(
               ({ order }) => order.stableOrderId === prepared.stableOrderId,
             )?.order;
             if (item && observation) {
-              if (
-                item.outcome === "conflict" &&
-                saved &&
-                sourceReviews.has(observation.id) &&
-                observation.extraction.candidate?.currency === "USD"
-              ) {
-                const review = await (
-                  await import("~/server/domains/purchase-import/repo/reconciliation-publication")
-                ).publishSourceOrderReconciliation(
-                  database,
-                  {
-                    observationId: observation.id,
-                    purchaseId: saved.id,
-                    runId: scope.runId,
-                  },
-                  actor,
-                );
-                item.findingCount += Number(review.created);
+              const sourceReview = await publishHeldOrderReview(database, {
+                sourceReviews,
+                observation,
+                target: saved,
+                outcome: item.outcome,
+                runId: scope.runId,
+                actor,
+              });
+              if (sourceReview !== undefined) {
+                item.findingCount += sourceReview;
               } else {
                 for (const summary of gapReviews.get(observation.id) ?? []) {
                   const review = await publishRunFinding(database, {

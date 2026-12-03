@@ -52,6 +52,13 @@ import {
   vendorAccount,
 } from "~/server/db/schema";
 import { readEmailPurchaseAssociations } from "~/server/domains/email/repo/email-purchase-associations";
+import {
+  bookUnconfirmedOrder,
+  readKeyedOrderTargets,
+  ORDER_REVIEW_CANDIDATES_MAX,
+  readOrderReviewCandidates,
+  type OrderReviewCandidate,
+} from "~/server/domains/financial-transaction/repo/order-purchase-review";
 import { readRetainedMail } from "~/server/domains/mail/repo/retained-mail";
 import { readMailAttemptRecovery } from "~/server/domains/purchase-import/repo/mail-attempts";
 import {
@@ -62,24 +69,17 @@ import { runPassMemberRequested } from "~/server/domains/run/repo/run-execution"
 import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
 import { AppError } from "~/server/errors/app-error";
 
-import {
-  EXISTING_ORDER_CANDIDATES_MAX,
-  readExistingOrderCandidates,
-  type ExistingOrderCandidate,
-} from "../repo/existing-order-candidates";
 import { mailReadContent } from "../repo/gmail/read-content";
 import { senderProofVendor } from "../repo/import-vendor";
 import {
   countRetainedMailAttachments,
   hasUnrecognisedTracking,
   readEmailMailKeys,
-  readMailRuleCandidates,
   readMailProductCandidates,
   type MailKeys,
-  type MailProductEvidence,
   type MailRuleCandidate,
+  type MailProductEvidence,
 } from "../repo/mail-rule-evidence";
-import { createNoticePurchase } from "../repo/notice-purchase";
 import { normalizeOrderKey } from "../repo/order-identity";
 import {
   carrierNotice,
@@ -104,25 +104,24 @@ const KNOWN_PURCHASES_MAX = 5;
  * What Cubby already established for the claimed Email, so the coordinator
  * does not spend model calls on the Vendor and Purchase lookups most Emails
  * otherwise start with: the Vendor its sender proves, the order identifiers
- * it prints, the live Purchases holding one of those order ids, and
- * `existingOrders`: Purchases from this Email's thread or an unitemized
- * statement booking that may be the same order. An existing order is the
- * prepare target, never a second Purchase. `waitingOn`: what the Email's
- * open Evidence wait at this checksum named; a readmitted wait that names a
- * Purchase targets that Purchase.
+ * it prints, and the order phase's keyed targets and advisory matches.
+ * A readmitted wait that names a Purchase keeps that Purchase in view.
  */
 type KnownForEmail = {
   products: MailProductEvidence;
   senderVendor: { id: string; name: string } | null;
   orderIds: string[];
-  purchases: Array<{
-    id: string;
-    orderId: string;
-    vendorId: string;
-    date: string | null;
-    imported: boolean;
-  }>;
-  existingOrders: ExistingOrderCandidate[];
+  purchases: Array<
+    | {
+        basis: "order_id";
+        id: string;
+        orderId: string;
+        vendorId: string;
+        date: string | null;
+        imported: boolean;
+      }
+    | OrderReviewCandidate
+  >;
   waitingOn: z.infer<typeof mailImportWaitingOnOut> | null;
 };
 
@@ -231,7 +230,7 @@ const OBSERVED_KIND = {
  * Purchase an import already sourced, so no lines are lost. A shipping or
  * delivery notice whose sender-proven Vendor prints one order number that no
  * live Purchase holds creates that order's empty Purchase and links to it in
- * one transaction (`createNoticePurchase`); the confirmation later itemizes it.
+ * one transaction (`bookUnconfirmedOrder`); the confirmation later itemizes it.
  */
 /**
  * A lifecycle notice already linked by review to exactly one live Purchase
@@ -565,7 +564,7 @@ async function linkNoticePurchase(
       throw new Error("A notice Purchase requires its Mail import Run");
     const memberRequested = await runPassMemberRequested(db, runId);
     return await withTransaction(db, async (tx) => {
-      const purchaseCode = await createNoticePurchase(tx, {
+      const purchaseCode = await bookUnconfirmedOrder(tx, {
         ledgerPartyId: input.source.email.ledgerPartyId,
         vendorId: input.senderVendorId,
         orderKey: input.orderKey,
@@ -665,7 +664,7 @@ export async function settleClassifiedMailLink(
     return false;
   const proof = await senderProofVendor(db, mail.sender);
   if (!proof) return false;
-  const candidates = await readMailRuleCandidates(db, {
+  const candidates = await readKeyedOrderTargets(db, {
     ledgerPartyId: input.ledgerPartyId,
     vendorId: proof.vendor.id,
     orderKeys: keys.orderKeys,
@@ -716,14 +715,14 @@ async function settleByRule(
   const keys = await readEmailMailKeys(db, mail);
   // Order numbers repeat across Vendors; only the sender-proven Vendor's count.
   const candidates = proof
-    ? await readMailRuleCandidates(db, {
+    ? await readKeyedOrderTargets(db, {
         ledgerPartyId: mail.ledgerPartyId,
         vendorId: proof.vendor.id,
         orderKeys: keys.orderKeys,
       })
     : [];
   const existingOrders = proof
-    ? await readExistingOrderCandidates(
+    ? await readOrderReviewCandidates(
         db,
         {
           ledgerPartyId: mail.ledgerPartyId,
@@ -733,7 +732,7 @@ async function settleByRule(
           threadId: mail.threadId,
           receivedAt: mail.receivedAt,
         },
-        { limit: EXISTING_ORDER_CANDIDATES_MAX },
+        { limit: ORDER_REVIEW_CANDIDATES_MAX },
       )
     : [];
   const [newest] = (
@@ -748,14 +747,20 @@ async function settleByRule(
       ? { id: proof.vendor.shortcode, name: proof.vendor.name }
       : null,
     orderIds: keys.orderKeys,
-    purchases: candidates.slice(0, KNOWN_PURCHASES_MAX).map((candidate) => ({
-      id: candidate.purchaseId,
-      orderId: candidate.orderId,
-      vendorId: candidate.vendorShortcode,
-      date: candidate.date,
-      imported: candidate.importedSource,
-    })),
-    existingOrders,
+    purchases: [
+      ...candidates.slice(0, KNOWN_PURCHASES_MAX).map((candidate) => ({
+        basis: "order_id" as const,
+        id: candidate.purchaseId,
+        orderId: candidate.orderId,
+        vendorId: candidate.vendorShortcode,
+        date: candidate.date,
+        imported: candidate.importedSource,
+      })),
+      ...existingOrders.filter(
+        (candidate) =>
+          !candidates.some((keyed) => keyed.purchaseId === candidate.id),
+      ),
+    ],
     waitingOn:
       newest?.checksum === mail.rawChecksum &&
       newest.judgment.kind === "unresolved"

@@ -37,8 +37,8 @@ would retire needs reviewed, claim-preserving reconciliation.
 
 When two accepted source documents imported one order twice (a pre-payment
 notice and its receipt, both itemizing the same lines), read both originals,
-then call `purchase_import.converge_duplicate_source_order` with the receipt's
-Purchase as survivor. In one transaction it moves the duplicate's accepted
+then call the Purchase merge with `sourceOrder: true`, the receipt's Purchase as
+`keepId` and one duplicate in `mergeIds`. In one transaction it moves the duplicate's accepted
 source orders onto the survivor, binds each duplicate line to a survivor line of
 the same amount (the best valid one-to-one assignment within each amount,
 preferring the most booking-fact matches, then title, then role matches; a tie between two

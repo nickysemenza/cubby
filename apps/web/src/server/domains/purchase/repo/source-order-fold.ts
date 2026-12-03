@@ -3,12 +3,10 @@ import {
   parseEntityId,
   parseShortcodeFor,
   type PurchaseId,
+  type ShortcodeFor,
   type VendorId,
 } from "@cubby/schemas/identifiers";
-import {
-  convergeDuplicateSourceOrderInput,
-  convergeDuplicateSourceOrderOut,
-} from "@cubby/schemas/purchase-import";
+import { sourceOrderMergeReceipt } from "@cubby/schemas/purchase";
 import { tradeSchema } from "@cubby/schemas/task-fields";
 import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 
@@ -140,14 +138,14 @@ async function readLines(
 }
 
 /** Converge proven duplicate line sets without rewriting their source captures. */
-export async function convergeDuplicateSourceOrder(
+export async function mergeDuplicateOrderSources(
   db: Database,
-  raw: { survivorPurchaseId: string; duplicatePurchaseId: string },
+  survivorCode: ShortcodeFor<"purchase">,
+  duplicateCode: ShortcodeFor<"purchase">,
   actor: ActorContext,
 ) {
-  const input = convergeDuplicateSourceOrderInput.parse(raw);
   return householdWrite(db, async (database) => {
-    const first = await resolveForRead(database, input.survivorPurchaseId);
+    const first = await resolveForRead(database, survivorCode);
     if (first?.entity !== "purchase")
       throw new Error("Review two live Purchases");
     const q = repositoryQueries(database);
@@ -159,7 +157,7 @@ export async function convergeDuplicateSourceOrder(
       .from(entityIdentity)
       .where(
         and(
-          eq(entityIdentity.shortcode, input.duplicatePurchaseId),
+          eq(entityIdentity.shortcode, duplicateCode),
           eq(entityIdentity.kind, "purchase"),
         ),
       );
@@ -180,13 +178,13 @@ export async function convergeDuplicateSourceOrder(
       identity: identity ?? null,
       survivorId: first.id,
       survivorCode: first.shortcode,
-      duplicateCode: input.duplicatePurchaseId,
+      duplicateCode: duplicateCode,
       hasReceipt: !!receipt,
     });
     if (replay.kind === "refused")
       throw createAppError(replay.code, replay.reason);
     if (replay.kind === "already_applied")
-      return convergeDuplicateSourceOrderOut.parse({
+      return sourceOrderMergeReceipt.parse({
         status: "already_applied",
         survivorPurchaseId: first.shortcode,
         retiredExpenseIds: [],
@@ -244,7 +242,7 @@ export async function convergeDuplicateSourceOrder(
     if (!result.merged)
       throw new Error(`The orders cannot merge: ${result.reason}`);
     await verifyDuplicateSourceOrder(database, plan, actor);
-    return convergeDuplicateSourceOrderOut.parse({
+    return sourceOrderMergeReceipt.parse({
       status: "applied",
       survivorPurchaseId: first.shortcode,
       retiredExpenseIds: plan.duplicateLines.map((row) =>

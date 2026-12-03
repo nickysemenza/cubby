@@ -77,6 +77,7 @@ import {
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { emailReviewsForEmailSql } from "~/server/domains/email/repo/email-decision-sql";
 import { emailPurchaseEvidenceSql } from "~/server/domains/email/repo/email-purchase-links";
+import { readKeyedOrderTargets } from "~/server/domains/financial-transaction/repo/order-purchase-review";
 import {
   readRetainedMail,
   type RetainedMail,
@@ -140,7 +141,6 @@ import { mailReadContent } from "./gmail/read-content";
 import {
   readEmailMailKeys,
   readEmailMailKeysForMails,
-  readMailRuleCandidates,
 } from "./mail-rule-evidence";
 import { normalizeOrderKey, vendorOrderIdsSql } from "./order-identity";
 
@@ -1084,7 +1084,7 @@ export async function admitMailImport(
           for (const source of sources) {
             const content = mailReadContent(source.content, {});
             if (content.truncated || content.nextByteOffset !== null) return [];
-            const candidates = await readMailRuleCandidates(
+            const candidates = await readKeyedOrderTargets(
               databaseForTransaction(tx),
               {
                 ledgerPartyId: partyId,

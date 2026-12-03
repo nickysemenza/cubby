@@ -71,13 +71,13 @@ import {
   updateFinancialTransaction,
 } from "~/server/domains/financial-transaction/repo/financial-transaction";
 import { manualTransactionEvidence } from "~/server/domains/financial-transaction/repo/manual-evidence";
+import { readOrderReviewCandidates } from "~/server/domains/financial-transaction/repo/order-purchase-review";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { expenseRecords } from "~/server/domains/financial-transaction/repo/purchase-event-records";
 import {
   purchaseAsks,
   statementAsks,
 } from "~/server/domains/financial-transaction/service/purchase-asks";
-import { readExistingOrderCandidates } from "~/server/domains/purchase-import/repo/existing-order-candidates";
 import { deletePurchases } from "~/server/domains/purchase/repo/purchase";
 import { purchaseWorkFacts } from "~/server/domains/purchase/repo/work-facts";
 import { decideStatement } from "~/server/domains/transaction-import/repo/statement-decisions";
@@ -217,7 +217,7 @@ describe("statement spending review and re-import", () => {
       .select()
       .from(financialAccount)
       .where(eq(financialAccount.shortcode, setup.account.output.id));
-    const candidates = await readExistingOrderCandidates(
+    const candidates = await readOrderReviewCandidates(
       ctx.db,
       {
         ledgerPartyId: account!.ledgerPartyId!,

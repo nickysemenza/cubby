@@ -10,6 +10,7 @@ import { expense, purchase, run } from "~/server/db/schema";
 import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { acceptedOrders } from "~/server/domains/purchase-import/repo/accepted-order-read";
+import { mergePurchases } from "~/server/domains/purchase/repo/purchase";
 import {
   findOrCreatePurchase,
   renameChargeOrderId,
@@ -23,7 +24,6 @@ import {
   retainedMailFixture,
   type MemberImportOrder,
 } from "../operations/order-import.fixtures";
-import { convergeDuplicateSourceOrder } from "./source-order-convergence";
 
 const checksum = (digit: string) => digit.repeat(64);
 
@@ -265,9 +265,9 @@ describe("one order from two source documents", () => {
     );
     const changed = await getDb(ctx.db).select().from(expense);
     await expect(
-      convergeDuplicateSourceOrder(
+      mergePurchases(
         ctx.db,
-        { survivorPurchaseId: survivor, duplicatePurchaseId: duplicate },
+        { keepId: survivor, mergeIds: [duplicate], sourceOrder: true },
         ctx.actor,
       ),
     ).rejects.toThrow(/same amount/);
@@ -280,11 +280,12 @@ describe("one order from two source documents", () => {
       ctx.actor,
     );
 
-    const converged = await convergeDuplicateSourceOrder(
+    const merged = await mergePurchases(
       ctx.db,
-      { survivorPurchaseId: survivor, duplicatePurchaseId: duplicate },
+      { keepId: survivor, mergeIds: [duplicate], sourceOrder: true },
       ctx.actor,
     );
+    const converged = merged.mergeSummary.sourceOrder!;
     expect(converged).toMatchObject({
       status: "applied",
       survivorPurchaseId: survivor,
@@ -310,12 +311,14 @@ describe("one order from two source documents", () => {
     expect(await liveCents()).toBe(1250);
     expect(await livePurchases()).toHaveLength(1);
     await expect(
-      convergeDuplicateSourceOrder(
+      mergePurchases(
         ctx.db,
-        { survivorPurchaseId: survivor, duplicatePurchaseId: duplicate },
+        { keepId: survivor, mergeIds: [duplicate], sourceOrder: true },
         ctx.actor,
       ),
-    ).resolves.toMatchObject({ status: "already_applied" });
+    ).resolves.toMatchObject({
+      mergeSummary: { sourceOrder: { status: "already_applied" } },
+    });
   });
 
   it("refuses to converge two rides from different threads when one carries no order id", async () => {
@@ -352,9 +355,9 @@ describe("one order from two source documents", () => {
     const [first, second] = ids;
     if (!first || !second) throw new Error("Both rides must commit");
     await expect(
-      convergeDuplicateSourceOrder(
+      mergePurchases(
         ctx.db,
-        { survivorPurchaseId: first, duplicatePurchaseId: second },
+        { keepId: first, mergeIds: [second], sourceOrder: true },
         ctx.actor,
       ),
     ).rejects.toThrow(/may be two orders/);

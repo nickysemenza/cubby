@@ -1850,12 +1850,14 @@ unresolved-owner fence once rather than per suggestion.
 
 ## Prepared orders and source correspondence
 
-Preparation freezes the extracted order and line identities against the original.
-The commit uses that preparation's revision and the Run's retained resolutions.
-Lock the household gate, Run and operation in that order. A stable operation ID
-recovers an interrupted write. The original capture and its first Run remain
-identifiable after a member reviews a Product binding or a later Run accepts a
-new source head.
+The order phase of `purchaseEvent` gives intake the proposed Purchase target
+and the graph fingerprint to review. The commit rechecks the same target and
+revision under the money gate before applying the Run's retained resolutions.
+Preparation freezes the extracted order and line identities against the
+original. Lock the household gate, Run and operation in that order. A stable
+operation ID recovers an interrupted write. The original capture and its first
+Run remain identifiable after a member reviews a Product binding or a later Run
+accepts a new source head.
 
 When an order lacks a printed identifier, include the source kind and stable
 source key in its identity. Request line handles establish correspondence within
