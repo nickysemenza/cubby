@@ -104,6 +104,7 @@ import {
   classifyUncertainMailFor,
   collectUncertainMail,
   classifyIsolatedGmail,
+  uncertainMailEvidence,
 } from "./uncertain-mail";
 import { isIsolatedClassificationException } from "./uncertain-mail-decision";
 
@@ -825,21 +826,38 @@ async function acquireEligible(
       !(await isHistoryClassificationAvailable(db, prior)))
   )
     return { kind: "skipped" };
-  const restored = await restoreSearchedOriginal(
-    db,
-    input,
-    prior,
-    identity,
-    message,
-    normalized,
-    checksum,
-  );
+  if (session?.confirmation) {
+    const source = uncertainMailEvidence(message, normalized)?.text ?? "";
+    const at = source.indexOf(session.confirmation);
+    if (
+      at < 0 ||
+      session.confirmation.length < 16 ||
+      session.confirmation.length > 512 ||
+      source.indexOf(session.confirmation, at + 1) >= 0
+    )
+      throw createAppError(
+        "MAIL_EVIDENCE_STALE",
+        "Quote one exact confirmation clause from the retained Email body.",
+      );
+  }
+  const restored = session
+    ? null
+    : await restoreSearchedOriginal(
+        db,
+        input,
+        prior,
+        identity,
+        message,
+        normalized,
+        checksum,
+      );
   if (restored) return restored;
   if (
     (!session &&
       (await deferClassificationRefresh(db, executionPolicy, prior))) ||
     prior?.classificationVersion === HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION
   ) {
+    if (session) return { kind: "skipped" };
     await publishGmailEvidence(
       db,
       {
@@ -864,7 +882,10 @@ async function acquireEligible(
     runId: session?.runId ?? input.runId,
     executionPolicy,
     expected: prior,
-    ...(session && { sessionClassification: true as const }),
+    ...(session && {
+      sessionClassification: true as const,
+      writeMode: session.writeMode,
+    }),
     observationId: null,
   };
   const metadata = {
@@ -1339,6 +1360,8 @@ export async function ingestGmailMessages(
     sessionClassification?: {
       runId: RunId;
       checksum: string;
+      confirmation?: string;
+      writeMode?: "queued";
       decision: MailboxClassificationDecision;
       publish: (
         tx: Database,
@@ -1431,7 +1454,7 @@ export async function ingestGmailMessages(
       beforeFetch?.classificationVersion ===
         HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION
     ) {
-      if (input.runId)
+      if (input.runId && !input.sessionClassification)
         await publishGmailEvidence(
           db,
           {

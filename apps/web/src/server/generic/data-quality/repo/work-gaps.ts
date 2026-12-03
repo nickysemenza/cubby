@@ -1,7 +1,10 @@
 import { dataCheckMessage } from "@cubby/schemas/data-quality";
 import type { KernelGap } from "@cubby/schemas/kernel/stage";
 import { workQueueGapViews } from "@cubby/schemas/work-queue";
-import { workQueueGapChecks } from "@cubby/schemas/work-queue-policy";
+import {
+  MEMBER_RESEARCH_WAIT,
+  workQueueGapChecks,
+} from "@cubby/schemas/work-queue-policy";
 import { sql } from "drizzle-orm";
 
 import { textArrayParam } from "~/server/db/helpers/array-param";
@@ -14,19 +17,26 @@ export const qualityWorkGaps = (
   checks: Readonly<Record<string, string>>,
 ): KernelGap[] => {
   const view = workQueueGapViews.find((view) => view.entity === kind)!;
-  const agent =
-    kind !== "email" ||
-    checks.email_relevance_undecided === "gap" ||
-    checks.email_original_missing === "gap";
+  if (kind === "expense") return [];
   return workQueueGapChecks(view).flatMap((check) =>
     checks[check] === "gap"
       ? [
           {
-            kind: "decision",
-            input: dataCheckMessage[check],
+            kind: "evidence",
+            input:
+              kind === "product"
+                ? MEMBER_RESEARCH_WAIT
+                : check === "email_original_missing"
+                  ? "Waiting for the mailbox to supply the retained Email original."
+                  : check === "email_relevance_undecided"
+                    ? "Waiting for an original Email classification with retained proof."
+                    : dataCheckMessage[check],
             cohort: check,
-            actor: agent ? "agent" : "cubby",
-            workClass: agent ? "agent_work" : "evidence_wait",
+            actor:
+              kind === "product"
+                ? "source:member research session"
+                : "source:mail import",
+            workClass: "evidence_wait",
             since: null,
             until: null,
             inputHash: null,

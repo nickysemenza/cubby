@@ -800,7 +800,7 @@ async function stopRunForReviewOnce(
     let cohortSummary: string | undefined;
     let cohortFinished = false;
     if (cohort) {
-      const result = await closeCohortAssignments(tx, runId);
+      const result = await closeCohortAssignments(tx, runId, summary);
       if (result) {
         cohortFinished = result.unverified === 0;
         const outcomes = `${result.settled} settled, ${result.waiting} waiting on evidence, ${result.memberChoices} waiting for a member decision.`;

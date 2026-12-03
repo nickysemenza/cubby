@@ -35,7 +35,6 @@ import {
   sourceOrderObservation,
 } from "~/server/db/schema";
 import { withWorkCauseBudget } from "~/server/db/work-read-budget";
-import { updateExpense } from "~/server/domains/expense/repo/crud";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";
 import {
@@ -357,6 +356,10 @@ describe("Agent work authority", () => {
         since: "2026-01-12T12:00:00.000Z",
       },
       { key: `purchase:${ownerless.id}`, since: "2026-01-14T12:00:00.000Z" },
+      {
+        key: `purchase:${firstPurchase.id}`,
+        since: "2026-01-17T12:00:00.000Z",
+      },
     ];
     await getDb(ctx.db)
       .insert(scopeState)
@@ -376,7 +379,19 @@ describe("Agent work authority", () => {
               since,
               until: null,
               inputHash: null,
-              actions: [],
+              actions:
+                key === `purchase:${firstPurchase.id}`
+                  ? []
+                  : [
+                      {
+                        channel: "assignment" as const,
+                        kind: "set" as const,
+                        subject: key,
+                        field: "notes",
+                        value: "Synthetic note from the retained source",
+                        label: "Apply the retained note",
+                      },
+                    ],
             },
           ],
         })),
@@ -458,7 +473,7 @@ describe("Agent work authority", () => {
         count ??= summary.causes.find((group) => group.key === cause)?.count;
         summaryCursor = summary.nextCursor ?? undefined;
       } while (summaryCursor);
-      expect(count).toBe(expected.length);
+      expect(count ?? 0).toBe(expected.length);
 
       let cursor: string | undefined;
       for (const id of expected) {
@@ -488,42 +503,19 @@ describe("Agent work authority", () => {
         otherPurchase.shortcode,
         ownerless.shortcode,
       ]);
+      // An unclassified Expense without an offered action is not Agent work.
       await expectVisible(
         ctx.actor.userId,
         via,
         "research:expense///agent_work",
-        firstExpenses.map((row) => row.shortcode),
+        [],
       );
-      await expectVisible(otherUserId, via, "research:expense///agent_work", [
-        otherExpense.shortcode,
-      ]);
-    }
-
-    const settled = firstExpenses[0]!;
-    const category = await insertFieldsFixture(ctx.db, "spendingCategory", {
-      name: "Synthetic service category",
-    });
-    await updateExpense(
-      ctx.db,
-      settled.shortcode,
-      { spendingCategoryId: category.shortcode },
-      ctx.actor,
-    );
-    for (const via of ["mcp", "web"] as const) {
-      const page = await read(
-        ctx.actor.userId,
+      await expectVisible(
+        otherUserId,
         via,
         "research:expense///agent_work",
+        [],
       );
-      expect(page.ids).toEqual([]);
-      expect(page.nextCursor).toEqual(expect.any(String));
-      const next = await read(
-        ctx.actor.userId,
-        via,
-        "research:expense///agent_work",
-        page.nextCursor ?? undefined,
-      );
-      expect(next.ids).toEqual([firstExpenses[1]!.shortcode]);
     }
   });
 });

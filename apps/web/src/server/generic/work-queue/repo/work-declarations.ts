@@ -74,7 +74,7 @@ const gapView = (entity: GapEntity) => {
 /** `dynamic` sources route each row from its gaps (see `gapPublicationRead`). */
 export const gapDeclaration = (
   entity: GapEntity,
-  executor: "agent" | "dynamic" = "agent",
+  executor: "agent" | "external" | "dynamic" = "agent",
 ) => ({
   id: `${gapView(entity).family}:${entity}`,
   family: gapView(entity).family,
@@ -215,12 +215,14 @@ export const selectWorkGapCandidates = (
     where,
     columns,
     ctes,
+    reason,
   }: {
     table: PgTable;
     readGap: NonNullable<ReturnType<typeof gapPublicationRead>>;
     where: SQL | undefined;
     columns: Omit<WorkCandidateColumns, "reason" | "reasonKeys">;
     ctes?: WorkCandidates["ctes"];
+    reason?: string;
   },
 ): WorkCandidates => {
   const {
@@ -234,7 +236,11 @@ export const selectWorkGapCandidates = (
   const incomplete = sql<boolean>`gap_input.input_incomplete`;
   return {
     ctes,
-    query: selectWorkCandidates(db, source, { ...columns, ...gaps })
+    query: selectWorkCandidates(db, source, {
+      ...columns,
+      ...gaps,
+      ...(reason && { reason }),
+    })
       .from(table)
       .leftJoin(publication, match)
       .where(and(where, admission)),
@@ -243,7 +249,7 @@ export const selectWorkGapCandidates = (
       source,
       {
         ...columns,
-        reason: sql`CASE WHEN ${incomplete} THEN ${missingColumns.reason}::text ELSE ${gaps.reason} END`,
+        reason: sql`CASE WHEN ${incomplete} THEN ${missingColumns.reason}::text ELSE ${reason ?? gaps.reason} END`,
         reasonKeys: sql`CASE WHEN ${incomplete} THEN ARRAY[${sql.join(
           missingColumns.reasonKeys.map((key) => sql`${key}`),
           sql`, `,
@@ -269,19 +275,21 @@ export const selectWorkGapCandidates = (
 /** Work admission starts from the quality publisher's indexed open scopes. */
 export const selectPublishedQualityWork = (
   db: Database,
-  entity: "email" | "product" | "expense",
+  entity: "email" | "product",
   source: Pick<WorkSource, "id" | "family" | "executor">,
   table: PgTable,
   columns: Omit<WorkCandidateColumns, "reason" | "reasonKeys">,
-  ctes?: WorkCandidates["ctes"],
+  reason?: string,
 ): WorkCandidates => {
   const name = sql.identifier(getTableName(table));
   const checks = workQueueGapChecks(gapView(entity));
   const projection = selectWorkCandidates(db, source, {
     ...columns,
-    reason: sql`published.reason`,
+    reason: reason ?? sql`published.reason`,
     reasonKeys: sql`published.keys`,
-    executor: sql`CASE WHEN state."nextActor" = ${"agent"} THEN ${"agent"} ELSE ${"automatic"} END`,
+    executor:
+      columns.executor ??
+      (source.executor === "dynamic" ? "external" : source.executor),
   })
     .from(sql`"ScopeState" state`)
     .innerJoin(
@@ -304,7 +312,7 @@ export const selectPublishedQualityWork = (
     ...columns,
     reason: checks.map((check) => dataCheckMessage[check]).join(" "),
     reasonKeys: checks,
-    executor: sql`${"agent"}`,
+    executor: source.executor === "dynamic" ? "external" : source.executor,
   })
     .from(table)
     .where(
@@ -313,7 +321,7 @@ export const selectPublishedQualityWork = (
         sql`NOT EXISTS (SELECT 1 FROM "QualitySnapshot" q WHERE q."entityId" = ${name}.id AND q.kind = ${entity})`,
       ),
     );
-  return { query: projection, missingInputs, ctes };
+  return { query: projection, missingInputs };
 };
 
 export const recordScope = (
@@ -331,6 +339,42 @@ export const workProblemActions = (
   }));
 
 /** Domain readers supply their own query; declaration metadata stays shared. */
+// These are gaps in a particular source, with no proven write for a coordinator.
+const problemEvidenceWaits = new Map<ProblemKey, string>([
+  [
+    "ingredientsWithoutProduct",
+    "Waiting for a confirmed Product link for this Ingredient.",
+  ],
+  [
+    "productsWithoutMappings",
+    "Waiting for a source-backed package conversion.",
+  ],
+  [
+    "productsMissingPrice",
+    "Waiting for a Purchase line with a usable unit price.",
+  ],
+  [
+    "unvaluedBucketProducts",
+    "Waiting for a priced Purchase line for this Product.",
+  ],
+  [
+    "inventoryWithoutPricePath",
+    "Waiting for a priced Purchase line and a conversion to the stocked unit.",
+  ],
+  [
+    "understatedCostMeals",
+    "Waiting for the missing Ingredient price or conversion used by this meal.",
+  ],
+  [
+    "unclassifiedExpenses",
+    "Waiting for a supported spending category from the linked charge or Purchase.",
+  ],
+  [
+    "unlinkedExitExpenses",
+    "Waiting for retained sale or disposal evidence identifying the stock exit.",
+  ],
+]);
+
 export const entityProblemSources = (
   entity: ShortcodeEntity,
   read: {
@@ -508,13 +552,17 @@ export const entityProblemSources = (
     };
   };
   const sources: WorkSource[] = definitions.map(({ definition }, index) => {
+    const evidenceWait = problemEvidenceWaits.get(definition.key);
     const source: WorkSource = {
       id: definition.key,
       family: "problem",
       ...(read.onlyInProblems?.includes(definition.key)
         ? { onlyInProblems: true }
         : {}),
-      executor: decisionExecutor(PROBLEM_DECISION[definition.key]),
+      executor: evidenceWait
+        ? "external"
+        : decisionExecutor(PROBLEM_DECISION[definition.key]),
+      ...(evidenceWait && { preserveReason: true }),
       entity,
       link: { kind: "record" },
       reasons: [{ key: definition.key, label: definition.title }],
@@ -552,7 +600,7 @@ export const entityProblemSources = (
           );
           const reasons = admitted.map(
             ({ definition, source, index }) =>
-              sql`(${source.id}::text, ${definition.title}::text, ${source.executor}::text, base.${sql.identifier(`match_${index}`)}, (base.${sql.identifier(`missing_${index}`)} AND NOT base.${sql.identifier(`match_${index}`)}))`,
+              sql`(${source.id}::text, ${problemEvidenceWaits.get(definition.key) ?? definition.title}::text, ${source.executor}::text, base.${sql.identifier(`match_${index}`)}, (base.${sql.identifier(`missing_${index}`)} AND NOT base.${sql.identifier(`match_${index}`)}))`,
           );
           const candidates = (missing: boolean) =>
             selectWorkCandidates(db, source, {
@@ -591,7 +639,7 @@ export const entityProblemSources = (
           selectWorkCandidates(db, source, {
             entity,
             id: sql`base.code`,
-            reason: definition.title,
+            reason: evidenceWait ?? definition.title,
             reasonKeys: [definition.key],
             name: routed("name"),
             owners: routed("owners"),

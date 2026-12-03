@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setCfEnv } from "~/server/cf-env";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { findOrCreateIngredient } from "~/server/domains/ingredient/repo/crud";
 import { createRecipe } from "~/server/domains/recipe/repo/crud";
 import { selectStaleRecipeIds } from "~/server/domains/recipe/repo/totals";
@@ -109,6 +110,31 @@ describe("purchase-agent transaction", () => {
       }
       expect(await inTransaction(publish)).toBe(true);
       expect(publish).toHaveBeenCalledOnce();
+
+      const scopedWrite = <T>(
+        work: (tx: Parameters<typeof withTransactionDatabase>[0]) => Promise<T>,
+      ) =>
+        inPurchaseAgentTransaction(
+          mcpTestPrincipal(requestContext()),
+          (_principal, tx) => work(tx),
+        );
+      const limits = await scopedWrite(async (tx) => {
+        const { rows } = await repositoryQueries(tx).execute<{
+          mode: string;
+          budget: number;
+        }>(sql`SELECT current_setting('cubby.write_limits') AS mode,
+          extract(epoch FROM current_setting('transaction_timeout')::interval)::float8 AS budget`);
+        return rows[0]!;
+      });
+      expect(limits.mode).toBe("queued");
+      expect(limits.budget).toBeGreaterThan(0);
+      expect(limits.budget).toBeLessThanOrEqual(1.5);
+      await expect(
+        scopedWrite(async (tx) => {
+          await getDb(tx).execute(sql`SET LOCAL statement_timeout = '25ms'`);
+          await getDb(tx).execute(sql`SELECT pg_sleep(0.1)`);
+        }),
+      ).rejects.toMatchObject({ reason: "DATABASE_WRITE_BUDGET_EXCEEDED" });
     },
   );
   const seedAliasRecipe = async () => {

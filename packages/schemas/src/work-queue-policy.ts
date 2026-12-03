@@ -1,6 +1,12 @@
 import { entitySummary } from "./generated/entity-summary.gen";
 import { dataCheck, type DataCheck } from "./generated/data-quality-checks.gen";
-import { workQueueGapViews } from "./work-queue";
+import { workQueueGapViews, type WorkQueueRow } from "./work-queue";
+
+export const MEMBER_RESEARCH_WAIT = "Left for a member research session";
+
+export const memberCanWork = (row: Pick<WorkQueueRow, "executor" | "reason">) =>
+  row.executor === "agent" ||
+  (row.executor === "external" && row.reason === MEMBER_RESEARCH_WAIT);
 
 /** The checks a gap view's rows can carry: its declared `dataGaps` filter. */
 export const workQueueGapChecks = (

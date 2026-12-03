@@ -721,8 +721,9 @@ function importWrite<T>(
   db: Database,
   work: (tx: Database) => Promise<T>,
 ): Promise<T> {
+  const delegated = inDelegatedPreparedImport();
   return householdWrite(db, work, {
-    mode: inDelegatedPreparedImport() ? "queued" : undefined,
+    mode: delegated ? "queued" : undefined,
     onAdmissionBusy(cause) {
       throw createAppError(
         "IMPORT_WRITE_BUSY",

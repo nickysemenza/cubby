@@ -241,14 +241,19 @@ Problems repair action remains available when a member has the conversion.
 
 Needs you admits four answerable hold kinds: duplicate, settlement conflict,
 identity ambiguity and paid spend. Missing facts name their Evidence wait.
-A Pi cohort may automatically reserve one priced batch when the household’s
-automatic reservations, including that batch, total less than $1 in the current
-six-hour funding window. Larger batches and additional paid work
-need one member answer showing the exact price. Unknown pricing is an Evidence
+A record cohort’s own turns use included inference. Metered reads and paid
+web search require a member session.
+For a cohort's separate Ask retries, Cubby may automatically reserve one
+priced batch when household automatic reservations, including that batch,
+total less than $1 in the current six-hour funding window. Larger batches
+need a member answer showing the exact price. Unknown pricing is an Evidence
 wait. An approved retry reserves the quoted roster in its funding window.
 Ending the cohort releases any shares it did not send.
-Pi and Member sessions investigate or act on the remaining work. The Pi may
-lease ownerless records under the same proof and receipt rules as owned
+Agent work offers a specific action and a source the assigned agent can read
+with its existing authority. A missing fact with a producer that can supply it
+has a named Evidence wait. Empty optional fields without a source or supported
+action create no Work. Public research waits for a Member research session.
+The Pi may lease ownerless records under the same proof and receipt rules as owned
 records. Private sources still require the owning member’s authority. A proposed
 change to accepted records requires member attention when it changes money
 facts, identity, ownership or bindings. Money takes precedence when a proposal
@@ -266,13 +271,17 @@ settle it.
 
 A mail check or purchase discovery request starts Agent admission independently
 of the purchase census. An explicit drain also checks cohort admission.
-Admission ranks causes with known counts and selects up to five records with
-a supported action from one cause. It can use returned
-records while another source is incomplete. If no cohort can be formed and a
-source is incomplete, its Pass retries outside quiet hours. A completed cohort
-records each unsettled assignment’s missing evidence. That assignment waits
-for a new durable input; eligible records keep moving. The admission Pass
-cursor keeps the latest result across restarts. Read `agentAdmissionReason` with
+Admission ranks causes with known counts and selects up to 20 records with
+a supported action from one cause. A cohort starts at most once per 15 minutes
+and uses the queued write gate so a waiting member enters first. It can use returned
+records while another source is incomplete. Pi publications use the 1.5-second
+queued write budget. If no cohort can be formed and a source is incomplete, its
+Pass retries outside quiet hours. An unverified reported attempt keeps its stop
+reason in the Run and stays in Agent work. New evidence for that cause makes it
+eligible for another attempt. Untouched assignments can enter the next cohort.
+An identical cohort with no verified outcomes waits one hour before retrying.
+Other records and changed evidence remain eligible during that wait.
+The admission Pass cursor keeps the latest result across restarts. Read `agentAdmissionReason` with
 `cubby call workQueue.diagnostics --json-body '{}'`. Workers Logs records each
 check under `Agent work admission`. When a member cancels a cohort, its cause and unfinished
 records stay stopped until the member starts the outstanding selection or
@@ -282,7 +291,8 @@ A cohort holds a fixed one-hour lease from admission. An assignment finishes
 when its gap closes, it records a named evidence wait or it reaches a member
 hold with an answer action. A cohort completes when every assignment finishes.
 Member holds stay with the owning action in Needs you.
-The Agent view can start a Member session for selected records. Its Run holds
+The Agent view and member research rows in Waiting can start a Member session
+for selected records. Its Run holds
 the assignments for a renewable 30-minute lease; another session can claim a
 record after the lease expires or the Run ends. The session supplies its Run
 when recording supported research or mail outcomes. A record is complete only
@@ -295,10 +305,13 @@ sessions after their leases expire.
 Email relevance decided by a rule, the decision model or the relevance model is
 final. Accepted Purchase evidence or a reviewed link for the current Email
 settles the relevance question. An active Mail import owns its question until
-it records an outcome. Other uncertain relevance, unpublished inputs and
-missing originals go to an agent who can re-read the original. An Email a Mail import leaves unresolved follows its recorded gap. A typed
-question can reach Needs you at any age. A held source, transient failure or
-Evidence wait reopens when the source settles or the named evidence arrives.
+it records an outcome. Pi can classify an owned, retained original as related
+from the exact checksum and a verbatim confirmation clause. Missing originals
+wait for the mailbox. A Member session can retrieve an original from its
+connected mailbox and classify it. An Email a Mail import leaves unresolved
+follows its recorded gap. A typed question can reach Needs you at any age. A held
+source, transient failure or Evidence wait reopens when the source settles or
+the named evidence arrives.
 
 Run work follows the affected record's reconciliation gap. The Run retains the
 original outcome and its execution details. A source-order review references the

@@ -859,9 +859,7 @@ describe("composed Work queue engine", () => {
       memberPartyId: null,
       memberOnly: false,
     });
-    expect(agent.meta.incompleteSources).toEqual(
-      unpublished.meta.incompleteSources,
-    );
+    expect(agent.meta.incompleteSources).toEqual([]);
     await publishAllQualityFixtures(ctx.db);
     const queue = await readComposedQueue(ctx.db, {
       input: {
@@ -875,7 +873,8 @@ describe("composed Work queue engine", () => {
       expect.objectContaining({
         id: product.id,
         family: "research",
-        executor: "agent",
+        executor: "external",
+        reason: "Left for a member research session",
         reasonKeys: expect.arrayContaining(["product_category"]),
       }),
     ]);
@@ -923,10 +922,10 @@ describe("composed Work queue engine", () => {
         .sort((a, b) => a.reason!.localeCompare(b.reason!)),
     ).toEqual([
       { reason: "duplicateInventory", executor: "human" },
-      { reason: "productsMissingPrice", executor: "agent" },
+      { reason: "productsMissingPrice", executor: "external" },
     ]);
     expect(
-      (await problems("agent")).items.map((row) => row.reasonKeys),
+      (await problems("external")).items.map((row) => row.reasonKeys),
     ).toEqual([["productsMissingPrice"]]);
     expect(
       (await problems("human")).items.map((row) => row.reasonKeys),

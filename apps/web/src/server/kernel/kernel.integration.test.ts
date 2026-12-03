@@ -2042,8 +2042,8 @@ describe("evidence-facts kernel", () => {
       await q.execute(sql`SELECT pg_sleep(0.5)`);
     }).then(() => null, translateDatabaseWriteFailure);
     expect(timeout).toMatchObject({
-      reason: "DATABASE_WRITE_BUSY",
-      message: "The database write timed out. Try again in a moment.",
+      reason: "DATABASE_WRITE_BUDGET_EXCEEDED",
+      message: expect.stringContaining("execution budget"),
     });
   });
 

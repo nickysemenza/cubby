@@ -323,6 +323,18 @@ describe("Member session assignments", () => {
         (await readMemberSession(ctx.db, ctx.actor, owners[0]!.shortcode))
           .assignments,
       ).toMatchObject([{ record: file.shortcode, state: "claimed" }]);
+      await getDb(ctx.db)
+        .update(run)
+        .set({ status: "failed", endedAt: new Date() })
+        .where(eq(run.id, owners[0]!.id));
+      expect(await admitAgentWork(ctx.db)).toMatchObject({
+        reason: expect.stringContaining("ended without verified outcomes"),
+        at: expect.any(Date),
+      });
+      await getDb(ctx.db)
+        .update(run)
+        .set({ status: "running", endedAt: null })
+        .where(eq(run.id, owners[0]!.id));
       await expect(
         startMemberSession(
           ctx.db,
@@ -718,10 +730,13 @@ describe("Member session assignments", () => {
     const vendor = await createRepoIdentity(ctx, "vendor", {
       name: "Synthetic unresolved vendor",
     });
+    const untouched = await createRepoIdentity(ctx, "vendor", {
+      name: "Synthetic untouched vendor",
+    });
     const next = await startMemberSession(
       ctx.db,
       ctx.actor,
-      [vendor.output.id],
+      [vendor.output.id, untouched.output.id],
       async () => true,
       Date.now(),
       {
@@ -769,6 +784,12 @@ describe("Member session assignments", () => {
       `)
       ).rows;
     expect(await attempted()).toEqual([{ attempted: true }]);
+    expect(
+      (
+        await getDb(ctx.db).execute<{ found: number }>(sql`
+          SELECT 1 AS found FROM (${currentCohortWaits(sql`${untouched.output.id}`)}) owed`)
+      ).rows,
+    ).toEqual([]);
     const { readRecordWorkQueue } =
       await import("~/server/domains/work/service/work-queue-read");
     const read = () =>

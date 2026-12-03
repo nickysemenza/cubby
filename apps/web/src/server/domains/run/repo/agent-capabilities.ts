@@ -1,7 +1,10 @@
 import type { ActorContext } from "@cubby/schemas/context";
+import { entitySchema } from "@cubby/schemas/entity";
 import type { AgentToolArguments } from "@cubby/schemas/import-run-agent";
 import {
   ASK_BATCH_FIELD,
+  decisionChannel,
+  decisionKind,
   GROUP_ANSWER_FIELD,
   groupAnswer,
   kernelGap,
@@ -12,6 +15,7 @@ import {
   STATEMENT_SELLER_RESEARCH,
   statementSellerResearch,
 } from "@cubby/schemas/statement-answers";
+import { sql, type SQL } from "drizzle-orm";
 import { isEqual } from "es-toolkit";
 import { z } from "zod";
 
@@ -94,12 +98,20 @@ const fieldAnswers = z
   )
   .min(1);
 
-/** Shared by cohort admission and the write fence. */
+const memberFields: readonly string[] = [
+  GROUP_ANSWER_FIELD,
+  ASK_BATCH_FIELD,
+  "approval",
+  "transactionReferenceKeeper",
+];
+const memberMailFields: readonly string[] = ["purchaser", "emailPurchaseLink"];
+const identityOutcomes: readonly string[] = ["same", "distinct"];
+
+/** A delegated decision may only use an action the record owner already offered. */
 export function cohortCanDecide(entity: string, a: KernelGapAction) {
   if (a.channel === "identity")
     return (
-      entity === "financialTransaction" &&
-      (a.kind === "same" || a.kind === "distinct")
+      entity === "financialTransaction" && identityOutcomes.includes(a.kind)
     );
   if (entity === "financialTransaction" && a.field === GROUP_ANSWER_FIELD) {
     const answer = groupAnswer.safeParse(a.value);
@@ -114,17 +126,27 @@ export function cohortCanDecide(entity: string, a: KernelGapAction) {
     a.channel === "assignment" &&
     a.kind === "set" &&
     !!a.field &&
-    ![
-      GROUP_ANSWER_FIELD,
-      ASK_BATCH_FIELD,
-      "approval",
-      "transactionReferenceKeeper",
-    ].includes(a.field) &&
-    !(
-      entity === "email" && ["purchaser", "emailPurchaseLink"].includes(a.field)
-    )
+    !memberFields.includes(a.field) &&
+    !(entity === "email" && memberMailFields.includes(a.field))
   );
 }
+
+export const cohortDecisionExists = (entity: SQL, gap: SQL) => sql`EXISTS (
+  SELECT FROM jsonb_array_elements(coalesce((${gap})->'actions', '[]'::jsonb)) offered(action)
+  WHERE (action->>'channel'= ${decisionChannel.enum.identity} AND ${entity} = ${entitySchema.enum.financialTransaction}
+    AND ${JSON.stringify(identityOutcomes)}::jsonb ? (action->>'kind'))
+    OR (action->>'channel'= ${decisionChannel.enum.assignment} AND action->>'kind'= ${decisionKind.enum.set}
+      AND nullif(action->>'field','') IS NOT NULL
+      AND (
+        (NOT (${JSON.stringify(memberFields)}::jsonb ? (action->>'field'))
+          AND NOT (${entity} = ${entitySchema.enum.email} AND ${JSON.stringify(memberMailFields)}::jsonb ? (action->>'field')))
+        OR (${entity} = ${entitySchema.enum.financialTransaction} AND action->>'field' = ${GROUP_ANSWER_FIELD}
+          AND action #>> '{value,answerTarget}' = ${groupAnswer.shape.answerTarget.enum.vendor}
+          AND action #>> '{value,choice}' = ${STATEMENT_SELLER_RESEARCH}
+          AND action #>> '{value,groupKey}' ~ '^[a-f0-9]{64}$'
+          AND action #>> '{value,revision}' ~ '^[a-f0-9]{64}$')
+      ))
+)`;
 
 export function assertCohortDecision(work: unknown, args: AgentToolArguments) {
   const basis = z.object({

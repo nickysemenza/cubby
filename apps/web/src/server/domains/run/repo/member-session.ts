@@ -98,6 +98,8 @@ export async function assertMemberSessionAssignment(
 }
 
 /** Claims only Member-session coordination, never the Worker's provider Asks. */
+export const PI_COHORT_RECORD_LIMIT = 20;
+
 export async function startMemberSession(
   db: Database,
   actor: ActorContext,
@@ -114,7 +116,7 @@ export async function startMemberSession(
   if (
     actor.runId ||
     !records.length ||
-    (routine && records.length > 5) ||
+    (routine && records.length > PI_COHORT_RECORD_LIMIT) ||
     new Set(records).size !== records.length
   )
     throw createAppError(

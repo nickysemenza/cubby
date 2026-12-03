@@ -27,7 +27,7 @@ describe("financial Work sources", () => {
       memberOnly: false,
     });
 
-  it("sums live costs including credits and defers planned purchases before counts", async () => {
+  it("sums live costs including credits and excludes unactionable purchase research", async () => {
     const vendor = await insertWithShortcode(ctx.db, "vendor", {
       name: "Synthetic Work facts vendor",
     });
@@ -62,21 +62,6 @@ describe("financial Work sources", () => {
       vendorId: vendor.id,
       date: "2999-01-01",
     });
-    const plannedLines = await createPurchaseEventRecord(ctx.db, "purchase", {
-      vendorId: vendor.id,
-      date: "2026-09-01",
-    });
-    await createPurchaseEventRecord(ctx.db, "expense", {
-      purchaseId: plannedLines.id,
-      name: "Synthetic planned Work line",
-      costType: "materials",
-      cost: 2000n,
-      date: "2026-09-01",
-      future: true,
-      trade: "other",
-      lineKind: "principal",
-      lineBasis: "item_line",
-    });
     await publishAllQualityFixtures(ctx.db);
     for (const target of [order, empty])
       await seedFieldSuggestion(
@@ -105,14 +90,8 @@ describe("financial Work sources", () => {
       suggestions.items.find((row) => row.id === empty.shortcode)?.amount,
     ).toBeNull();
     const research = await read("purchase_vendor_account");
-    expect(research.items.map((row) => row.id)).toContain(empty.shortcode);
-    expect(research.items.map((row) => row.id)).not.toContain(
-      planned.shortcode,
-    );
-    expect(research.items.map((row) => row.id)).not.toContain(
-      plannedLines.shortcode,
-    );
-    expect(research.meta.totalCount).toBe(2);
+    expect(research.items).toEqual([]);
+    expect(research.meta.totalCount).toBe(0);
     expect(
       (
         await readRecordWorkQueue(ctx.db, {

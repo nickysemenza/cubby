@@ -1002,6 +1002,16 @@ function registerCompiledTool(
             throw new Error(
               "This call requires external access through a member session.",
             );
+          if (!mutation && action.spec.modelBacked) {
+            const [owner] = await getDb(principal.context.db)
+              .select({ purpose: runTable.purpose })
+              .from(runTable)
+              .where(eq(runTable.id, runEntityId.parse(delegation.runId)));
+            if (!owner || owner.purpose === "agent_work")
+              throw new Error(
+                "This model-backed read requires a member session.",
+              );
+          }
         }
         const checkScope = async (
           db: Principal["context"]["db"],

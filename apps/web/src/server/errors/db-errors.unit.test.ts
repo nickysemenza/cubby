@@ -80,8 +80,8 @@ describe("isTransientConnectionError", () => {
         ),
       );
     expect(writeError("25P04")).toMatchObject({
-      reason: "DATABASE_WRITE_BUSY",
-      message: expect.stringContaining("timed out"),
+      reason: "DATABASE_WRITE_BUDGET_EXCEEDED",
+      message: expect.stringContaining("execution budget"),
     });
     expect(writeError("08006")).toMatchObject({
       reason: "DATABASE_WRITE_BUSY",

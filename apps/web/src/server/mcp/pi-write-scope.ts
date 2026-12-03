@@ -870,6 +870,46 @@ async function checkCatalogCohortAction(
   return false;
 }
 
+function cohortMailClassificationTarget(
+  args: AgentToolArguments,
+  runCode: string,
+  work: unknown[],
+) {
+  const input = z
+    .object({
+      id: z.string(),
+      run: z.string(),
+      classification: z.literal("related"),
+    })
+    .parse(args);
+  requireAssigned(
+    input.run === runCode &&
+      work.some(
+        (offer) =>
+          z
+            .object({
+              record: z.literal(input.id),
+              action: z.literal("purchase_import.classify_mail"),
+            })
+            .safeParse(offer).success,
+      ),
+  );
+  return input.id;
+}
+
+async function checkCohortBulkEdit(
+  db: Database,
+  args: AgentToolArguments,
+  assigned: (records: { entity: string; id: string }[]) => Promise<void>,
+  unchanged: (records: string[]) => Promise<void>,
+) {
+  const { ids } = z
+    .object({ ids: z.array(z.string()).min(1).max(20) })
+    .parse(args);
+  for (const id of ids)
+    await checkCohortFieldEdit(db, { ...args, id }, assigned, unchanged);
+}
+
 async function checkCohortScope(
   db: Database,
   id: RunId,
@@ -910,16 +950,19 @@ async function checkCohortScope(
     )
   )
     return;
+  if (action === "purchase_import.classify_mail") {
+    const code = cohortMailClassificationTarget(
+      args,
+      owner.shortcode,
+      claim.data.work,
+    );
+    await assigned([{ entity: "email", id: code }]);
+    return unchanged([await resolveOrThrow(db, "email", code)]);
+  }
   if (action === "entity.update")
     return checkCohortFieldEdit(db, args, assigned, unchanged);
-  if (action === "entity.bulkUpdate") {
-    const { ids } = z
-      .object({ ids: z.array(z.string()).min(1).max(20) })
-      .parse(args);
-    for (const id of ids)
-      await checkCohortFieldEdit(db, { ...args, id }, assigned, unchanged);
-    return;
-  }
+  if (action === "entity.bulkUpdate")
+    return checkCohortBulkEdit(db, args, assigned, unchanged);
   if (action === "product_enrichment.verify_images") {
     const { id: code } = z.object({ id: z.string() }).parse(args);
     await assigned([{ entity: "product", id: code }]);
@@ -1154,7 +1197,7 @@ async function checkCohortScope(
     await unchanged([prep.id]);
     return;
   }
-  if (action === "machinery.decide" || action === "suggestions.research") {
+  if (action === "machinery.decide") {
     const target = z.object({ entity: z.string(), id: z.string() }).parse(args);
     await assigned([target]);
     const resolved = await (
@@ -1167,12 +1210,9 @@ async function checkCohortScope(
     )
       throw notAssigned();
     await unchanged([resolved.id]);
-    if (action === "suggestions.research")
-      requireAssigned(args.run === owner.shortcode);
-    else
-      (
-        await import("~/server/domains/run/repo/agent-capabilities")
-      ).assertCohortDecision(claim.data.work, args);
+    (
+      await import("~/server/domains/run/repo/agent-capabilities")
+    ).assertCohortDecision(claim.data.work, args);
     return;
   }
   throw notAssigned();

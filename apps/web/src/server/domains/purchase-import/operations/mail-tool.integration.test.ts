@@ -1642,7 +1642,7 @@ describe("public mail tool", () => {
             memberOnly: true,
           })
         ).items,
-      ).toContainEqual(expect.objectContaining({ id: identity.shortcode }));
+      ).not.toContainEqual(expect.objectContaining({ id: identity.shortcode }));
       const changeActions = await purchaseLinkQuestionActions(ctx.db, [
         identity.shortcode,
       ]);

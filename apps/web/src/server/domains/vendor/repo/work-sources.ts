@@ -1,4 +1,5 @@
 import { vendorFiltersSchema } from "@cubby/schemas/vendor";
+import { MEMBER_RESEARCH_WAIT } from "@cubby/schemas/work-queue-policy";
 import { and, getTableName, sql } from "drizzle-orm";
 
 import { vendor as table } from "~/server/db/schema";
@@ -13,9 +14,10 @@ import {
 } from "~/server/generic/work-queue/repo/work-declarations";
 import type { WorkSource } from "~/server/generic/work-queue/repo/work-source";
 
-const gaps = gapDeclaration("vendor");
+const gaps = gapDeclaration("vendor", "external");
 const gapSource: WorkSource = {
   ...gaps,
+  preserveReason: true,
   candidates: async (db, scope) => {
     const readGap = gapPublicationRead({ scope, entity: "vendor" });
     if (!readGap) return null;
@@ -26,6 +28,7 @@ const gapSource: WorkSource = {
     return selectWorkGapCandidates(db, gaps, {
       table,
       readGap,
+      reason: MEMBER_RESEARCH_WAIT,
       where: and(baseWhere, recordScope(scope, sql`${table.shortcode}`)),
       columns: {
         entity: "vendor",

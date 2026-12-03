@@ -1,10 +1,10 @@
 import { emailFiltersSchema } from "@cubby/schemas/email";
-import { workExecutor } from "@cubby/schemas/work-queue";
 import { and, sql } from "drizzle-orm";
 
 import { householdDaySql } from "~/server/db/helpers/query";
 import { email } from "~/server/db/schema";
 import { emailScaffold } from "~/server/domains/email/repo/email";
+import { cohortMailClassificationAvailable } from "~/server/domains/purchase-import/repo/gmail/session-classification-read";
 import {
   gapDeclaration,
   gapPublicationRead,
@@ -15,18 +15,23 @@ import {
 import type { WorkSource } from "~/server/generic/work-queue/repo/work-source";
 
 const declaration = gapDeclaration("email", "dynamic");
-const { agent, automatic } = workExecutor.enum;
+const route = (relevance: ReturnType<typeof sql>) =>
+  sql`CASE WHEN ${relevance} AND ${cohortMailClassificationAvailable()}
+    THEN ${"agent"} ELSE ${"external"} END`;
 
-/** Email quality gaps never need the member; import and preview gaps close
- * through background Mail import. */
+/** Mail import owns Email quality and reads the retained source under mailbox authority. */
 export const emailWorkSources: WorkSource[] = [
   {
     ...declaration,
-    executors: ["agent", "automatic"],
+    preserveReason: true,
+    executors: ["agent", "external"],
     candidates: async (db, scope) => {
       if (!scope.record)
         return selectPublishedQualityWork(db, "email", declaration, email, {
           entity: "email",
+          executor: route(
+            sql`${"email_relevance_undecided"} = ANY(published.keys) AND NOT (${"email_original_missing"} = ANY(published.keys))`,
+          ),
           id: sql`${email.shortcode}`,
           name: sql`coalesce("Email".subject, 'Email')`,
           owners: sql`ARRAY["Email"."ledgerPartyId"]`,
@@ -42,22 +47,18 @@ export const emailWorkSources: WorkSource[] = [
       return selectWorkGapCandidates(db, declaration, {
         table: email,
         readGap,
+        reason: "Waiting for mail import or retained source evidence.",
         where: and(baseWhere, recordScope(scope, sql`${email.shortcode}`)),
         columns: {
           entity: "email",
+          executor: route(
+            sql`${readGap.failed("email_relevance_undecided")} AND NOT ${readGap.failed("email_original_missing")}`,
+          ),
           id: sql`${email.shortcode}`,
           name: sql`coalesce("Email".subject, 'Email')`,
           owners: sql`ARRAY["Email"."ledgerPartyId"]`,
           exclusiveOwner: sql`"Email"."ledgerPartyId"`,
           date: householdDaySql(sql`"Email"."receivedAt"`),
-          // Deciding relevance is reversible (a correction re-reads the
-          // original), so uncertain or unpublished relevance and a missing
-          // original are an agent's; import and preview gaps wait on Mail import.
-          executor: sql`CASE
-            WHEN ${readGap.missingInputs} THEN ${agent}
-            WHEN ${readGap.failed("email_relevance_undecided")} THEN ${agent}
-            WHEN ${readGap.failed("email_original_missing")} THEN ${agent}
-            ELSE ${automatic} END`,
         },
       });
     },

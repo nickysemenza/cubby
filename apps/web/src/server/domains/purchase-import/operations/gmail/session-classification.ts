@@ -1,28 +1,32 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import { emailShortcode, ledgerPartyId } from "@cubby/schemas/identifiers";
-import type {
-  mailClassificationQueueInput,
-  mailClassificationQueueOut,
-  sessionMailClassificationInput,
-} from "@cubby/schemas/mailbox-research";
-import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
+import type { sessionMailClassificationInput } from "@cubby/schemas/mailbox-research";
 import { sha256Hex } from "@cubby/shared/sha256";
-import { and, eq, gt, isNull, sql } from "drizzle-orm";
+import { createLogger } from "@cubby/worker-tracing";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import type { z } from "zod";
 
 import type { Database } from "~/server/db";
-import { getDb, isTransaction } from "~/server/db/helpers/core";
+import { getDb, isTransaction, runAfterCommit } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { account, email, ledgerParty, run } from "~/server/db/schema";
-import { emailAcceptedAssociationSql } from "~/server/domains/email/repo/email";
-import { emailMemberClassificationSql } from "~/server/domains/email/repo/email-sql";
+import {
+  checkPiWriteScope,
+  hasPiWriteScope,
+} from "~/server/db/pi-write-context";
+import { email, run } from "~/server/db/schema";
 import { writeEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
 import { gmailProviderForUser } from "~/server/domains/purchase-import/repo/gmail/provider";
 import { exactMemberEmail } from "~/server/domains/purchase-import/repo/gmail/real-time";
+import {
+  classificationPending,
+  cohortMailClassificationAvailable,
+  hasMailClassificationWork,
+  heldByActiveImport,
+  ownedPendingMail,
+} from "~/server/domains/purchase-import/repo/gmail/session-classification-read";
 import { newestUnresolvedOutcome } from "~/server/domains/purchase-import/repo/mail-import-run";
-import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/server/domains/purchase-import/repo/mail-source-identity";
 import { ingestGmailMessages } from "~/server/domains/purchase-import/service/gmail/ingest";
 import { uncertainMailAsk } from "~/server/domains/purchase-import/service/gmail/uncertain-mail";
+import { readAutomaticAiStop } from "~/server/domains/run/repo/automatic-ai-stop";
 import { assertMemberSessionAssignment } from "~/server/domains/run/repo/member-session";
 import {
   insertOperation,
@@ -31,108 +35,6 @@ import {
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { retireObsoleteAsks } from "~/server/kernel/api";
-
-const classificationPending = () => sql`
-  ${email.provider} = 'gmail' AND ${notDeleted(email)}
-  AND ${email.status} NOT IN (${"deleted"}, ${"excluded"}, ${"researching"})
-  AND (${email.classification} IS NULL OR ${email.classification} = ${"uncertain"})
-  AND ${email.classificationStage} IS DISTINCT FROM ${"resolution"}
-  AND ${email.classificationVersion} IS DISTINCT FROM ${HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION}
-  AND (${emailMemberClassificationSql()}) IS NULL`;
-
-const heldByActiveImport = () => sql`EXISTS (
-    SELECT 1 FROM "Run" holder WHERE holder.id = ${email.runId}
-      AND holder.purpose <> ${"mail_discovery"} AND ${notDeleted("holder")}
-      AND holder."retiredAt" IS NULL
-      AND holder.status IN (${sql.join(
-        ACTIVE_RUN_STATUSES.map((status) => sql`${status}`),
-        sql`, `,
-      )})
-  )`;
-
-const classificationAssignable = () =>
-  and(
-    classificationPending(),
-    sql`NOT ${heldByActiveImport()}`,
-    sql`NOT ${emailAcceptedAssociationSql()}`,
-  );
-
-function ownedPendingMail(db: Database, actor: ActorContext) {
-  return getDb(db)
-    .select({
-      id: email.shortcode,
-      mailboxId: email.mailboxId,
-      messageId: email.messageId,
-      classification: email.classification,
-      held: sql<boolean>`${heldByActiveImport()}`,
-    })
-    .from(email)
-    .innerJoin(
-      ledgerParty,
-      and(
-        eq(ledgerParty.id, email.ledgerPartyId),
-        eq(ledgerParty.userId, actor.userId),
-        eq(ledgerParty.kind, "member"),
-        notDeleted(ledgerParty),
-      ),
-    )
-    .innerJoin(
-      account,
-      and(
-        eq(account.userId, actor.userId),
-        eq(account.providerId, "google"),
-        eq(account.accountId, email.mailboxId),
-      ),
-    );
-}
-
-export async function mailClassificationQueue(
-  db: Database,
-  actor: ActorContext,
-  input: z.output<typeof mailClassificationQueueInput>,
-): Promise<z.output<typeof mailClassificationQueueOut>> {
-  const rows = await ownedPendingMail(db, actor)
-    .where(
-      and(
-        classificationAssignable(),
-        input.cursor ? gt(email.shortcode, input.cursor) : undefined,
-      ),
-    )
-    .orderBy(email.shortcode)
-    .limit(input.pageSize + 1);
-  return {
-    items: rows.slice(0, input.pageSize).map((row) => ({
-      mailboxId: row.mailboxId,
-      messageId: row.messageId,
-      id: emailShortcode.parse(row.id),
-      classification:
-        row.classification === "uncertain" ? row.classification : null,
-    })),
-    nextCursor:
-      rows.length > input.pageSize
-        ? emailShortcode.parse(rows[input.pageSize - 1]?.id)
-        : null,
-  };
-}
-
-export async function hasMailClassificationWork(
-  db: Database,
-  actor: ActorContext,
-  record: string,
-  partyId: string,
-) {
-  if (!emailShortcode.safeParse(record).success) return false;
-  const [row] = await ownedPendingMail(db, actor)
-    .where(
-      and(
-        classificationAssignable(),
-        eq(email.shortcode, record),
-        eq(email.ledgerPartyId, ledgerPartyId.parse(partyId)),
-      ),
-    )
-    .limit(1);
-  return !!row;
-}
 
 type ClassificationInput = z.output<typeof sessionMailClassificationInput>;
 
@@ -145,6 +47,15 @@ export async function classifySessionMail(
     throw new Error(
       "Classification preparation requires a root database outside the application transaction.",
     );
+  const pi = actor.agentId?.startsWith("pi:") === true;
+  if (
+    pi &&
+    (!actor.runId || !hasPiWriteScope() || input.classification !== "related")
+  )
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "Pi may classify a leased Email as related using verified original evidence.",
+    );
   const q = getDb(db);
   const runId = await resolveOrThrow(db, "run", input.run);
   const [session] = await q
@@ -154,12 +65,12 @@ export async function classifySessionMail(
       and(
         eq(run.id, runId),
         eq(run.actorUserId, actor.userId),
-        eq(run.purpose, "member_session"),
+        eq(run.purpose, pi ? "agent_work" : "member_session"),
         isNull(run.retiredAt),
         notDeleted(run),
       ),
     );
-  if (!session || actor.runId)
+  if (!session || (pi ? actor.runId !== runId : !!actor.runId))
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
       "Classification requires your own Member session.",
@@ -179,8 +90,22 @@ export async function classifySessionMail(
       "This session already classified the original differently.",
     );
   }
+  if (pi) {
+    if (await readAutomaticAiStop(db))
+      throw createAppError(
+        "RUN_CONTROL_REFUSED",
+        "Automatic AI work is stopped.",
+      );
+    await checkPiWriteScope(db);
+  }
   const [candidate] = await ownedPendingMail(db, actor)
-    .where(and(classificationPending(), eq(email.shortcode, input.id)))
+    .where(
+      and(
+        classificationPending(),
+        eq(email.shortcode, input.id),
+        pi ? cohortMailClassificationAvailable() : undefined,
+      ),
+    )
     .limit(1);
   if (!candidate)
     throw createAppError(
@@ -192,26 +117,37 @@ export async function classifySessionMail(
       "MAIL_SOURCE_HELD_BY_RUN",
       "An active import holds this Email. Retry when that import finishes.",
     );
-  const { email: source } = await exactMemberEmail(db, candidate, actor);
+  const source = pi
+    ? { ...candidate, id: candidate.emailId }
+    : (await exactMemberEmail(db, candidate, actor)).email;
   await assertMemberSessionAssignment(db, actor, runId, "email", source.id);
   const provider = await gmailProviderForUser(
     db,
     actor.userId,
     source.mailboxId,
   );
-  const result = await ingestGmailMessages(db, provider, {
+  await ingestGmailMessages(db, provider, {
     ledgerPartyId: source.ledgerPartyId,
     mailboxId: source.mailboxId,
     messageIds: [source.messageId],
     sessionClassification: {
       runId,
       checksum: input.checksum,
+      ...(pi && { confirmation: input.reason, writeMode: "queued" as const }),
       decision: {
         classification: input.classification,
         stage: "model",
         reason: input.reason,
       },
       publish: async (tx, current) => {
+        if (pi) {
+          if (await readAutomaticAiStop(tx, true))
+            throw createAppError(
+              "RUN_CONTROL_REFUSED",
+              "Automatic AI work is stopped.",
+            );
+          await checkPiWriteScope(tx);
+        }
         const [holder] = await getDb(tx)
           .select({ held: sql<boolean>`${heldByActiveImport()}` })
           .from(email)
@@ -283,9 +219,26 @@ export async function classifySessionMail(
       },
     },
   });
-  if (result.saved.length || result.unrelated.length) return output;
-  if ((await readOperation(q, key))?.inputFingerprint === fingerprint)
+  const receipt = await readOperation(q, key);
+  if (
+    receipt?.state === "completed" &&
+    receipt.inputFingerprint === fingerprint
+  ) {
+    if (pi)
+      await runAfterCommit(db, async (committed) => {
+        const { settleCohortReceipts } =
+          await import("~/server/domains/run/operations/agent-work");
+        try {
+          await settleCohortReceipts(committed, runId);
+        } catch (error) {
+          createLogger("agent-work").warn(
+            "Email classification awaits cohort completion",
+            { error, runId },
+          );
+        }
+      });
     return output;
+  }
   throw createAppError(
     "MAIL_EVIDENCE_STALE",
     "Gmail no longer exposes the original, or its Email changed before publication. Read it again before classifying.",

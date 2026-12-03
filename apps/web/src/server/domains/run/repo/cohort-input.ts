@@ -125,6 +125,19 @@ export function currentCohortWaits(record?: SQL) {
           AND preparation.state = ${runStatus.enum.completed}
           AND split_part(assignment.result #>> '{wait,cause}', '/', 2) = 'preparedImport'
       )
+      AND NOT EXISTS (
+        SELECT FROM "Email" original
+        WHERE split_part(assignment.result #>> '{wait,cause}', '/', 1) = 'email:email'
+          AND original.id = binding.id AND ${notDeleted("original")}
+          AND original.checksum <> (assignment.result #>> '{wait,sourceChecksum}')
+      )
+      AND NOT EXISTS (
+        SELECT FROM "SourceOrderObservation" original
+        WHERE split_part(assignment.result #>> '{wait,cause}', '/', 1) = 'order-source-review'
+          AND original."purchaseId" = binding.id
+          AND original."createdAt" > assignment."startedAt"
+          AND original."runId" IS DISTINCT FROM session.id
+      )
   `;
 }
 

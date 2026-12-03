@@ -122,7 +122,7 @@ export async function repositoryAdmitHouseholdGate(
 export function repositoryHouseholdWriteDatabase<T>(
   db: Database,
   run: (transactionDb: Database) => Promise<T>,
-  mode?: "member" | "background",
+  mode?: "member" | "background" | "queued",
 ): Promise<T> {
   return withHouseholdWriteDatabase(db, run, mode);
 }

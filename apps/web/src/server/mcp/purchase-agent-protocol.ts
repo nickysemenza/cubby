@@ -27,6 +27,10 @@ import {
   readOperation,
 } from "~/server/domains/run/repo/run-operation";
 import { createAppError } from "~/server/errors/app-error";
+import {
+  isWriteBudgetTimeout,
+  translateDatabaseWriteFailure,
+} from "~/server/errors/db-errors";
 import type { Principal, RunDelegation } from "~/server/http/authenticate";
 import {
   bindWriteContext,
@@ -42,7 +46,9 @@ import { householdWrite } from "~/server/kernel/gate";
 const SELF_GOVERNED_ACTIONS = new Set<string>([
   "purchase_import.mail_search",
   "purchase_import.mail_resolve",
+  "purchase_import.classify_mail",
   "purchase_import.prepare",
+  "purchase_import.prepare_reconciliation",
   "purchase_import.commit",
   "run.commit_prepared",
   "product_enrichment.verify_images",
@@ -70,7 +76,7 @@ export async function inPurchaseAgentTransaction<T>(
   const selected = await selectOperationContext(principal.context, "strong");
   return householdWrite(
     selected.db,
-    async (transactionDb) =>
+    (transactionDb) =>
       run(
         {
           ...principal,
@@ -89,27 +95,64 @@ export async function inPurchaseAgentTransaction<T>(
         );
       },
     },
-  );
+  ).catch((error: unknown) => {
+    throw (
+      (isWriteBudgetTimeout(error) && translateDatabaseWriteFailure(error)) ||
+      error
+    );
+  });
 }
 
-function cohortWaitTargets(args: unknown) {
-  const { record, transactionId, runId, data } = z
+async function cohortWaitTargets(
+  db: Database,
+  runId: RunDelegation["runId"],
+  args: unknown,
+) {
+  const request = z
     .object({
+      id: z.string().optional(),
+      ids: z.array(z.string()).optional(),
       record: z.string().optional(),
+      targetId: z.string().optional(),
       transactionId: z.string().optional(),
       runId: z.string().optional(),
       data: z
-        .object({ keepId: z.string(), mergeIds: z.array(z.string()) })
+        .object({
+          keepId: z.string().optional(),
+          mergeIds: z.array(z.string()).optional(),
+        })
         .optional(),
     })
     .parse(args);
-  return [
-    record,
-    transactionId,
-    runId,
-    data?.keepId,
-    ...(data?.mergeIds ?? []),
-  ].filter((id) => id !== undefined);
+  const receipt = await readOperation(getDb(db), {
+    runId: runEntityId.parse(runId),
+    operationId: "cohort",
+  });
+  const claim = z
+    .object({
+      records: z.array(z.string()),
+      work: z.array(
+        z.object({
+          record: z.string(),
+          reviewIds: z.array(z.string()).optional(),
+        }),
+      ),
+    })
+    .safeParse(receipt?.result);
+  if (!claim.success) return [];
+  const codes = new Set([
+    request.id,
+    ...(request.ids ?? []),
+    request.record,
+    request.targetId,
+    request.transactionId,
+    request.runId,
+    request.data?.keepId,
+    ...(request.data?.mergeIds ?? []),
+  ]);
+  for (const offer of claim.data.work)
+    if (offer.reviewIds?.some((id) => codes.has(id))) codes.add(offer.record);
+  return claim.data.records.filter((record) => codes.has(record));
 }
 
 function cohortPublicationTarget(action: string, output: unknown) {
@@ -191,11 +234,21 @@ export async function executePurchaseAgentMutation<T>(input: {
         "Operation id was replayed with different input. Reuse it only for the exact original request, or choose a new operation id for a changed request.",
       );
   };
+  const replay = await readOperation(
+    getDb(input.principal.context.db),
+    operationKey,
+  );
+  if (replay) {
+    checkReplay(replay);
+    if (replay.state === "completed") {
+      // SAFETY: the stable operation id and exact arguments own this output.
+      return replay.result as T;
+    }
+  }
   let importResult: { value: T } | { wait: PiCohortEvidenceWait } | undefined;
   if (splitImport) {
     const db = input.principal.context.db;
-    const receipt = await readOperation(getDb(db), operationKey);
-    if (receipt) checkReplay(receipt);
+    const receipt = replay;
     if (!receipt || receipt.state === "started") {
       const checkScope = input.checkImportScope;
       if (!checkScope)
@@ -262,7 +315,7 @@ export async function executePurchaseAgentMutation<T>(input: {
   if (
     run.purpose === "agent_work" &&
     input.toolName === "maintenance.clear_uncertain_write" &&
-    !(await readOperation(getDb(input.principal.context.db), operationKey))
+    !replay
   ) {
     const { executeLeasedOperation } =
       await import("~/server/domains/run/repo/operation");
@@ -277,9 +330,11 @@ export async function executePurchaseAgentMutation<T>(input: {
       async () => ({ value: await input.run(input.principal) }),
     );
   }
-  const outcome = await inPurchaseAgentTransaction<
-    { value: T } | { refusal: string }
-  >(input.principal, async (transactional, transactionDb) => {
+  type WriteOutcome = { value: T } | { refusal: string };
+  const apply = async (
+    transactional: Principal,
+    transactionDb: Database,
+  ): Promise<WriteOutcome> => {
     const database = getDb(transactionDb);
     // Serialize replay with cancellation and other attempts before any write.
     const [lockedRun] = await database
@@ -450,7 +505,11 @@ export async function executePurchaseAgentMutation<T>(input: {
         await failOperation(database, operationKey, error.message, {
           recordWait: {
             generation: input.delegation.generation,
-            records: cohortWaitTargets(input.args),
+            records: await cohortWaitTargets(
+              transactionDb,
+              input.delegation.runId,
+              input.args,
+            ),
             reason: error.message,
           },
         });
@@ -476,7 +535,8 @@ export async function executePurchaseAgentMutation<T>(input: {
       await failOperation(database, operationKey, error.message);
       return { refusal: error.message };
     }
-  });
+  };
+  const outcome = await inPurchaseAgentTransaction(input.principal, apply);
   if ("refusal" in outcome)
     throw createAppError("MACHINERY_DECISION_NOT_OFFERED", outcome.refusal);
   if (run.purpose === "agent_work" && run.party && run.actorUserId) {

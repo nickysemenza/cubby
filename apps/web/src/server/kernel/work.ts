@@ -31,6 +31,7 @@ import {
 } from "~/server/db/repository-access.boundary";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { financialClaimGroupVisible } from "~/server/domains/financial-transaction/repo/work-facts";
+import { cohortDecisionExists } from "~/server/domains/run/repo/agent-capabilities";
 import { askRejectedSql } from "~/server/kernel/ask-rejection";
 import { isoText } from "~/server/kernel/sql-time";
 
@@ -148,6 +149,7 @@ export function scopeGapRecordsSql(
     workClass?: z.output<typeof gapWorkClass>;
     excludeDirty?: boolean;
     excludePublishedQuality?: boolean;
+    executableAgentOnly?: boolean;
     selectedCause?: {
       reconciler?: string;
       gapKind?: string;
@@ -258,6 +260,7 @@ export function scopeGapRecordsSql(
             : sql``
         }
       ${
+        !options.executableAgentOnly &&
         (!options.workClass || options.workClass === "agent_work") &&
         (!options.selectedCause?.workClass ||
           options.selectedCause.workClass === "agent_work") &&
@@ -295,6 +298,15 @@ export function scopeGapRecordsSql(
         FROM (${canonicalSubjects(sql`actionable`)}) subject
         JOIN actionable m USING ("scopeKind", "scopeKey")
         WHERE subject.shortcode IS NOT NULL
+          ${
+            options.executableAgentOnly
+              ? sql`AND (
+            m.gap->>'workClass' <> ${gapWorkClass.enum.agent_work}
+            OR m."scopeKind" = ${PREPARED_IMPORT_SCOPE}
+            OR ${cohortDecisionExists(sql`subject.entity`, sql`m.gap`)}
+          )`
+              : sql``
+          }
           AND (
             subject.entity <> ${entitySchema.enum.email}
             OR EXISTS (
@@ -332,6 +344,7 @@ export function scopeGapRecordsSql(
       candidate.gap->>'input', candidate.gap
     FROM (${memberAskRetryGaps(options.retryMemberPartyId)}) candidate
     WHERE ${options.workClass ? sql`candidate.gap->>'workClass' = ${options.workClass}` : sql`candidate.gap->>'workClass' <> ${gapWorkClass.enum.member_hold}`}
+      ${options.executableAgentOnly ? sql`AND candidate.gap->>'workClass' <> ${gapWorkClass.enum.agent_work}` : sql``}
       ${options.selectedCause?.reconciler ? sql`AND candidate.gap->>'feature' = ${options.selectedCause.reconciler}` : sql``}
       ${options.selectedCause?.gapKind ? sql`AND candidate.gap->>'kind' = ${options.selectedCause.gapKind}` : sql``}
       ${options.selectedCause?.workClass ? sql`AND candidate.gap->>'workClass' = ${options.selectedCause.workClass}` : sql``}

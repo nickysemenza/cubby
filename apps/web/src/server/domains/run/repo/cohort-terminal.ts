@@ -19,9 +19,15 @@ import {
 export async function closeCohortAssignments(
   tx: DrizzleTransaction,
   runId: RunId,
+  stopReason?: string,
 ) {
   const [cohort] = await tx
-    .select({ progress: run.progressHistory, generation: run.dispatchEventId })
+    .select({
+      progress: run.progressHistory,
+      generation: run.dispatchEventId,
+      error: run.dispatchError,
+      failure: run.failureCode,
+    })
     .from(run)
     .where(and(eq(run.id, runId), eq(run.purpose, "agent_work")));
   if (!cohort) return null;
@@ -39,6 +45,7 @@ export async function closeCohortAssignments(
             gap: z.string().optional(),
             shared: z.boolean().optional(),
             fields: z.array(z.string()).optional(),
+            sourceChecksum: z.string().optional(),
           }),
         )
         .default([]),
@@ -87,10 +94,34 @@ export async function closeCohortAssignments(
     return stored.success ? [stored.data.recordWait] : [];
   });
   const remaining = assignments.filter((row) => row.state === "started");
-  const settled = assignments.filter((row) => row.state === "completed").length;
-
+  let settled = 0;
   let memberChoices = 0;
   let namedWaits = 0;
+  let unverified = 0;
+  for (const assignment of assignments) {
+    if (assignment.state === "started") continue;
+    const outcome = z
+      .object({
+        wait: z
+          .object({
+            memberChoice: z.boolean(),
+            attempted: z.boolean().optional(),
+          })
+          .optional(),
+      })
+      .safeParse(assignment.result).data;
+    if (outcome?.wait?.memberChoice) memberChoices += 1;
+    else if (
+      !outcome ||
+      outcome.wait?.attempted ||
+      assignment.state === "failed"
+    )
+      unverified += 1;
+    else if (assignment.state === "completed") {
+      if (outcome?.wait) namedWaits += 1;
+      else settled += 1;
+    }
+  }
   for (const item of remaining) {
     const target = z
       .object({
@@ -109,7 +140,6 @@ export async function closeCohortAssignments(
           event.generation === cohort.generation,
       )?.detail;
     const offer = metadata.work.find((item) => item.record === target.record);
-    const fields = offer?.fields?.join(", ");
     if (item.memberChoice) memberChoices += 1;
     const scheduled = reported
       ? z
@@ -119,14 +149,16 @@ export async function closeCohortAssignments(
     const namedReason =
       waitReasons.find((wait) => wait.records.includes(target.record))
         ?.reason ?? scheduled?.reason;
+    const attempted = !!reported && !item.memberChoice && !namedReason;
     const reason =
       namedReason ??
-      reported ??
-      (fields
-        ? `Waiting for source evidence that establishes ${fields}.`
-        : offer?.action === "run.commit_prepared"
-          ? "Waiting for a new file import preparation."
-          : "Waiting for a new scoped reconciliation result for this assignment.");
+      (item.memberChoice
+        ? "Waiting for the member’s answer on the record."
+        : (stopReason ??
+          cohort.error ??
+          cohort.failure ??
+          reported ??
+          "The coordinator turn ended before recording an attempt for this assignment."));
     const key = { runId, operationId: item.operationId };
     const outcome = {
       ...target,
@@ -134,20 +166,20 @@ export async function closeCohortAssignments(
         cause: metadata.workCause ?? metadata.cause,
         reason,
         ...(scheduled && { until: scheduled.until }),
-        ...(!item.memberChoice &&
-          !namedReason &&
-          reported && { attempted: true }),
+        ...(attempted && { attempted: true }),
         memberChoice: item.memberChoice,
         gap: offer?.gap ?? null,
         shared: offer?.shared ?? false,
         fields: offer?.fields ?? [],
+        ...(offer?.sourceChecksum && { sourceChecksum: offer.sourceChecksum }),
       },
     };
     if (item.memberChoice || namedReason) {
       if (!item.memberChoice) namedWaits += 1;
       await completeOperation(tx, key, outcome);
     } else {
-      await failOperation(tx, key, reason, outcome);
+      unverified += 1;
+      await failOperation(tx, key, reason, attempted ? outcome : target);
     }
   }
 
@@ -158,8 +190,8 @@ export async function closeCohortAssignments(
   ).startPass(databaseForTransaction(tx), agentAdmissionPass);
   return {
     settled,
-    waiting: remaining.length - memberChoices,
+    waiting: namedWaits,
     memberChoices,
-    unverified: remaining.length - memberChoices - namedWaits,
+    unverified,
   };
 }
