@@ -43,7 +43,10 @@ import {
 } from "~/server/domains/run/repo/run-execution";
 import { recordRunProgress as recordProgress } from "~/server/domains/run/repo/run-progress";
 import { createAppError } from "~/server/errors/app-error";
-import { findPgError } from "~/server/errors/db-errors";
+import {
+  findPgError,
+  isTransientConnectionError,
+} from "~/server/errors/db-errors";
 import { reportServerError } from "~/server/errors/report-error";
 import { classifyWorkFailure, stopsPage } from "~/server/kernel/failure";
 import type { PassPageTransaction } from "~/server/kernel/pass";
@@ -156,20 +159,22 @@ export function mailDiscoveryBackpressure(
 ): Error | undefined {
   // A wrapped database cause cannot turn cancellation or lease loss into demand.
   if (stopsPage(classifyWorkFailure(error))) return undefined;
+  const execution = currentRunExecution();
   const pg = findPgError(error);
-  if (
-    !pg ||
-    (!["40001", "40P01", "55P03", "53300"].includes(pg.code ?? "") &&
-      !(
-        pg.code === "23505" && pg.constraint === "Run_one_active_mail_discovery"
-      ))
-  )
+  const admissionConflict =
+    pg?.code === "23505" && pg.constraint === "Run_one_active_mail_discovery";
+  const databaseContention = ["40001", "40P01", "55P03", "53300"].includes(
+    pg?.code ?? "",
+  );
+  const connectionLost = execution && isTransientConnectionError(error);
+  if (!admissionConflict && !databaseContention && !connectionLost)
     return undefined;
-  log.warn("Mail discovery database capacity wait", { error });
+  log.warn("Mail discovery database capacity wait", {
+    failureClass: pg?.code ?? "connection",
+  });
   const message =
     "Mail discovery is waiting for shared database or search capacity";
-  if (!currentRunExecution())
-    return createAppError("RUN_CONTROL_REFUSED", message, error);
+  if (!execution) return createAppError("RUN_CONTROL_REFUSED", message, error);
   const deferred = new WorkDeferredError(
     message,
     new Date(Date.now() + 15_000),
@@ -537,7 +542,7 @@ export async function releaseRoutineMailDiscovery(
         status: "paused",
         failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
         dispatchError:
-          "Mail discovery is queued again after a database lock wait timed out",
+          "Mail discovery is queued again after database backpressure",
         progress: sql`${runTable.progress} || jsonb_build_object('admissionRequestedAt', ${new Date().toISOString()}::text)`,
       })
       .where(

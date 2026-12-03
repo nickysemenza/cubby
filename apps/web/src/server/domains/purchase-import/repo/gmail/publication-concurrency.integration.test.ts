@@ -540,7 +540,7 @@ describe("Gmail final publication concurrency", () => {
     }).toEqual(before);
   });
 
-  it("defers a waiter when the member lock times out", async () => {
+  it("defers discovery publication after database contention or connection loss", async () => {
     const party = await insertWithShortcode(ctx.db, "ledgerParty", {
       name: "Synthetic lock-timeout member",
       kind: "member",
@@ -558,6 +558,16 @@ describe("Gmail final publication concurrency", () => {
     });
     const held = signal<void>();
     const release = signal<void>();
+    const connectionFailures = [
+      Object.assign(new Error("Synthetic database connection failure"), {
+        code: "08006",
+      }),
+      new Error(
+        "Client has encountered a connection error and is not queryable",
+      ),
+    ];
+    for (const failure of connectionFailures)
+      expect(mailDiscoveryBackpressure(failure)).toBeUndefined();
     const holder = withTransaction(ctx.db, async (tx) => {
       await tx.execute(
         sql`SELECT id FROM "LedgerParty" WHERE id = ${party.id}::uuid FOR NO KEY UPDATE`,
@@ -570,6 +580,14 @@ describe("Gmail final publication concurrency", () => {
     let deferred: Error | undefined;
     try {
       await withRunPassFixture(ctx.db, execution, async () => {
+        for (const failure of connectionFailures) {
+          const wait = mailDiscoveryBackpressure(failure);
+          expect(wait).toBeInstanceOf(WorkDeferredError);
+          if (!(wait instanceof WorkDeferredError))
+            throw new Error("Expected a deferred connection failure");
+          expect(wait.cause).toBe(failure);
+          expect(wait.until.getTime()).toBeGreaterThan(Date.now() + 10_000);
+        }
         try {
           await publishGmailEvidence(
             ctx.db,
@@ -587,11 +605,8 @@ describe("Gmail final publication concurrency", () => {
           // The Pass classifies this wait while its Run execution is current.
           caught = error;
           deferred = mailDiscoveryBackpressure(error as Error);
-          throw error;
         }
       });
-    } catch {
-      // The publication wait is the assertion subject.
     } finally {
       release.resolve();
       await holder;

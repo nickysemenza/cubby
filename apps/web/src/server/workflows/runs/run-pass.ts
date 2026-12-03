@@ -454,7 +454,6 @@ export const runExecutePass = definePass({
             cursor,
             done: false,
             availableAt: deferred.until,
-            waitCause: "provider_capacity",
           };
           return wait;
         }),
