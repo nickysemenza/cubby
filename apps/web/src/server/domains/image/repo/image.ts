@@ -1662,28 +1662,17 @@ export const cullPendingImages = async (
       .where(cullablePendingImageWhere(cutoffDate))
       .for("update", { skipLocked: true });
 
-    if (pendingImages.length === 0) {
-      return {
-        count: 0,
-        deletedIds: [],
-        deletedKeys: [],
-      };
-    }
-
-    const imageIds = pendingImages.map((img) => img.id);
-    const deleted = await deleteImagesTx(tx, imageIds);
-
+    const deleted = await deleteImagesTx(
+      tx,
+      pendingImages.map((img) => img.id),
+    );
     return {
       count: deleted.deletedIds.length,
       deletedIds: deleted.deletedIds,
       deletedKeys: deleted.deletedKeys,
     };
   });
-  return {
-    count: result.count,
-    deletedIds: result.deletedIds,
-    deletedKeys: result.deletedKeys,
-  };
+  return result;
 };
 
 /**
@@ -1849,6 +1838,12 @@ type DeletedImages = {
   deletedKeys: string[];
 };
 
+const noDeletedImages = (): DeletedImages => ({
+  deletedIds: [],
+  deletedShortcodes: [],
+  deletedKeys: [],
+});
+
 /**
  * Hard-delete image rows and return their R2 keys so the caller can drop the
  * objects too.
@@ -1869,12 +1864,8 @@ export const deleteImages = async (
   db: Database,
   imageIds: ImageId[],
 ): Promise<DeletedImages> => {
-  if (imageIds.length === 0)
-    return { deletedIds: [], deletedShortcodes: [], deletedKeys: [] };
-  const deleted = await withTransaction(db, (tx) =>
-    deleteImagesTx(tx, imageIds),
-  );
-  return deleted;
+  if (imageIds.length === 0) return noDeletedImages();
+  return withTransaction(db, (tx) => deleteImagesTx(tx, imageIds));
 };
 
 /**
@@ -1890,20 +1881,10 @@ const deleteImagesTx = async (
   tx: DrizzleTransaction,
   imageIds: ImageId[],
 ): Promise<DeletedImages> => {
-  if (imageIds.length === 0)
-    return {
-      deletedIds: [],
-      deletedShortcodes: [],
-      deletedKeys: [],
-    };
+  if (imageIds.length === 0) return noDeletedImages();
 
   const rows = await fetchExistingImages(tx, imageIds);
-  if (rows.length === 0)
-    return {
-      deletedIds: [],
-      deletedShortcodes: [],
-      deletedKeys: [],
-    };
+  if (rows.length === 0) return noDeletedImages();
 
   const ids = rows.map((row) => row.id);
   const { rows: retiredAsks } = await tx.execute<{
@@ -2058,12 +2039,7 @@ export const reapUnreferencedImages = async (
   tx: DrizzleTransaction,
   imageIds: ImageId[],
 ): Promise<DeletedImages> => {
-  if (imageIds.length === 0)
-    return {
-      deletedIds: [],
-      deletedShortcodes: [],
-      deletedKeys: [],
-    };
+  if (imageIds.length === 0) return noDeletedImages();
   // Existing-image attaches take this lock before adding ownership. Check
   // references only after waiting, so a newly committed shared owner survives.
   await tx
