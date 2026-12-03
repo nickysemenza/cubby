@@ -133,7 +133,7 @@ export const productWorkSources = async (): Promise<WorkSource[]> => [
     published: conversionProblems,
     scaffold: productScaffold,
     parseFilters: productFiltersSchema.parse,
-  }).map((source) =>
+  }).map((source): WorkSource =>
     Object.hasOwn(conversionProblems, source.id)
       ? { ...source, executor: "external", preserveReason: true }
       : source,
