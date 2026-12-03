@@ -3,6 +3,7 @@ import { askState } from "@cubby/schemas/kernel/machinery";
 import { sql, type SQL } from "drizzle-orm";
 
 import { textArrayParam } from "~/server/db/helpers/array-param";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   repositoryTransactionOn,
   type RepositoryQueryInput,
@@ -21,7 +22,8 @@ const runHostedAsksSql = (a: SQL): SQL =>
  * resume or paid run-now relaunches the execution Pass at a fresh dispatch
  * generation, whose hosted calls are new Asks. Scoped to one Run, it cancels
  * live claims too, which stop at their next renewal or fence. Unscoped, it
- * retires the work of every finished Run except live claims, skipping a Run
+ * retires the work of every finished Run except live claims, and queued hosted
+ * calls whose execution Pass completed, skipping a Run
  * another transaction holds; returns how many rows it retired.
  */
 export async function retireFinishedRunWork(
@@ -55,7 +57,17 @@ export async function retireFinishedRunWork(
     ), asks AS (
       UPDATE "Ask" a SET "cancelledAt" = now(), "updatedAt" = now()
       WHERE ${runHostedAsksSql(sql`a`)} AND NOT ${live(sql`a`)}
-        AND EXISTS (SELECT 1 FROM "AskScope" s JOIN finished f ON f.id = s."runId" WHERE s."askId" = a.id)
+        AND (EXISTS (SELECT 1 FROM "AskScope" s JOIN finished f ON f.id = s."runId" WHERE s."askId" = a.id)
+          OR (a.state = ${askState.enum.queued} AND NOT coalesce(a."claimDeadline" > now(), false) AND EXISTS (
+            SELECT 1 FROM "AskScope" s JOIN "Pass" p ON p."runId" = s."runId"
+            JOIN "Run" r ON r.id = s."runId"
+            WHERE s."askId" = a.id AND s."cancelledAt" IS NULL
+              AND s."scopeKind" = ${"pass"} AND s."scopeKey" = p.name || ':' || p.key
+              AND p.name = ${RUN_EXECUTE_PASS} AND p.key = r.id::text AND p."doneAt" IS NOT NULL
+              AND ${notDeleted("r")}
+              AND a.input->'input'->>'generation' = r."dispatchEventId"::text
+              ${runId ? sql`AND r.id = ${runId}::uuid` : sql``}
+          )))
       RETURNING a.id, a.state
     ), passes AS (
       UPDATE "Pass" p SET "cancelledAt" = now(), "updatedAt" = now()

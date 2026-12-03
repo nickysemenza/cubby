@@ -631,7 +631,7 @@ describe("Member session assignments", () => {
         producer: "model",
         promptVersion: "1",
         inputHash: "synthetic-hosted-turn",
-        input: {},
+        input: { input: { generation: parent.dispatchEventId } },
         hosted: true,
       })
       .returning({ id: ask.id });
@@ -715,6 +715,16 @@ describe("Member session assignments", () => {
         nextEligibleAt: retryAt.toISOString(),
       }),
     );
+    await getDb(ctx.db).execute(sql`
+      UPDATE "Pass" SET "doneAt" = now() WHERE name = 'run.execute' AND key = ${parent.id}
+    `);
+    const { retireFinishedRunWork } = await import("./run-work-retirement");
+    expect(await retireFinishedRunWork(ctx.db, parent.id)).toBe(1);
+    const [retired] = await getDb(ctx.db)
+      .select({ cancelledAt: ask.cancelledAt })
+      .from(ask)
+      .where(eq(ask.id, turn.id));
+    expect(retired?.cancelledAt).toBeInstanceOf(Date);
   });
 
   it("keeps a bare reported wait in Agent work without re-admitting the same basis", async () => {

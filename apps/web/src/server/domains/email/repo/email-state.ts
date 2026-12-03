@@ -25,6 +25,7 @@ import { z } from "zod";
 
 import { distinctSenderDomain, senderAddress } from "~/lib/vendor/domains";
 import { user } from "~/server/db/auth.schema";
+import type { Database } from "~/server/db/database";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
 import {
   columnArrayParam,
@@ -86,6 +87,7 @@ import {
 } from "~/server/domains/vendor-account/repo/purchaser-key";
 import {
   defineEvidence,
+  emitWrites,
   bindingWritesFor,
   defineReadIndex,
   effectiveBindings,
@@ -100,6 +102,7 @@ import {
   type Pure,
   type ScopeReads,
 } from "~/server/kernel/api";
+import { MAX_SCOPE_ATTEMPTS } from "~/server/kernel/claim";
 import { entityShortcodes } from "~/server/kernel/identity-keys";
 import { decisionKey } from "~/server/kernel/keys";
 
@@ -1641,3 +1644,25 @@ export const emailState = defineReconciler<Input>({
     return c.done();
   },
 });
+
+/** Requeue failed publications of retained link receipts once their IDs are readable. */
+export async function requeueEmailLinkReceiptFailures(
+  db: Database,
+  limit: number,
+) {
+  const { rows } = await repositoryQueries(db).execute<{ key: string }>(sql`
+    SELECT d."scopeKey" AS key FROM "ScopeDirty" d
+    JOIN "ScopeState" s USING ("scopeKind", "scopeKey")
+    WHERE d."scopeKind" = 'emailState' AND d.attempts >= ${MAX_SCOPE_ATTEMPTS}
+      AND s."mergedIntoKey" IS NULL AND s."errorClass" = ${"failed"}
+      AND s.error LIKE '%ZodError%' AND s.error LIKE '%invalid_format%' AND s.error LIKE '%decisionId%'
+    ORDER BY d."scopeKey" LIMIT ${limit}
+  `);
+  if (!rows.length) return;
+  await emitWrites(db, {
+    table: email,
+    ids: [],
+    columns: [],
+    discovers: rows.map(({ key }) => ({ kind: "emailState", key })),
+  });
+}

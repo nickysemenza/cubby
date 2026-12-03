@@ -55,6 +55,8 @@ attempt's error. Recovery checks for a retained answer on an orphaned
 unknown or exhausted Ask. A busy response cache keeps a timed check because
 a failed cache read cannot prove absence. Without a retained Answer, recovery
 settles eligible orphans as kept without an answer under their Ask-kind policy.
+A cloud image Ask with an exhausted authorized retry and no live receipt
+claim closes its job as failed and retains the provider-outcome failure.
 An Ask given up while still
 `queued` with no spent attempt sent nothing: it is not a member gap, and a
 scope that still needs it re-queues it for its next eligible start. Any other given-up
@@ -135,7 +137,8 @@ and uses its producer's funding and automatic-work rules when the Run ends.
 Member cancellation and budget stops retain their admission refusal.
 A retry, resume or paid run-now relaunches
 the execution Pass at a new dispatch generation, whose hosted turns are new
-Asks. A member pause cancels every Pass of the Run and its hosted Asks.
+Asks. A completed execution Pass retires queued hosted turns from its
+dispatch generation. A member pause cancels every Pass of the Run and its hosted Asks.
 
 A member's abandonment settles that Ask. The same input keeps the recorded
 decision. A changed question can file a new Ask.

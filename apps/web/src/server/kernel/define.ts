@@ -178,8 +178,12 @@ type ClaimedProducer<I> = AskRecoveryPolicy & {
   queuedExternally?: boolean;
   /** Uses external settlement when the same result protocol accepts device receipts. */
   executeClaim?(db: Database, input: I, claim: AskClaim): Promise<void>;
-  /** Publishes a terminal state when the kernel spends the last included attempt. */
-  exhausted?(db: Database, askId: string): Promise<void>;
+  /** Publishes the owning record’s terminal state if there is no Answer. */
+  exhausted?(
+    db: Database,
+    askId: string,
+    reason?: "provider_outcome_unknown",
+  ): Promise<void>;
 };
 
 export type AskKind<I = unknown, O = unknown> = ClaimedProducer<I> & {

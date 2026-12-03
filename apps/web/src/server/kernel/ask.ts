@@ -1695,13 +1695,18 @@ async function recoverTerminalAsks(
           const { rows: ended } = await out.execute<{
             id: string;
             inputHash: string;
+            feature: string;
           }>(sql`
           UPDATE "Ask" a SET state = ${ASK.queued}, "lastError" = failed.error,
             "claimToken" = NULL, "claimDeadline" = NULL, "waitCause" = NULL,
             "availableAt" = 'infinity', "includedRoute" = NULL, executor = NULL
           FROM jsonb_to_recordset(${JSON.stringify(failures)}::jsonb) AS failed(id uuid, error text)
-          WHERE a.id = failed.id RETURNING a.id, a."inputHash"`);
+          WHERE a.id = failed.id RETURNING a.id, a."inputHash", a.feature`);
           const ids = ended.map(({ id }) => id);
+          for (const row of ended)
+            await registry.asks
+              .get(row.feature)
+              ?.exhausted?.(tx, row.id, "provider_outcome_unknown");
           await withdrawUnknownAsks(tx, ids);
           const keys = ended.map(({ inputHash }) => answerKey(inputHash));
           const { rows: settledScopes } = await out.execute<ScopeRef>(sql`

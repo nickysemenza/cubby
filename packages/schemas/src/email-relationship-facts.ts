@@ -14,7 +14,8 @@ export const emailPurchaseFact = z.object({
   purchaseShortcode,
   vendorId: z.uuid(),
   eventId: z.uuid().nullable(),
-  decisionId: z.uuid().nullable().optional(),
+  // Retained Decisions can have PostgreSQL UUIDs outside the RFC version/variant ranges.
+  decisionId: z.guid().nullable().optional(),
   kind: emailLinkEvidenceKind,
   changed: z.boolean(),
   proposedBy: emailLinkProposer.nullable(),
