@@ -3,7 +3,7 @@
 import { emailId } from "@cubby/schemas/identifiers";
 import { runEntityId } from "@cubby/schemas/identifiers";
 import { MAIL_ATTACHMENT_MAX_BYTES } from "@cubby/schemas/mailbox-research";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -547,6 +547,11 @@ describe("member-only exact original relevance correction", () => {
     "retains the reviewed discarded original with %s resolution without admission",
     async (classification) => {
       const f = await fixture();
+      await getDb(ctx.db).execute(sql`
+        INSERT INTO "ScopeDirty" ("scopeKind", "scopeKey", lane, reason, attempts, "availableAt")
+        VALUES (${"emailState"}, ${f.email.id}, ${"money"}, 'synthetic exhaustion', 5, now() + interval '1 hour')
+        ON CONFLICT ("scopeKind", "scopeKey") DO UPDATE SET attempts = 5, "availableAt" = excluded."availableAt"
+      `);
       const corrected = await correctEmailRelevance(
         ctx.db,
         { ...f.input, classification },
@@ -558,6 +563,11 @@ describe("member-only exact original relevance correction", () => {
         classification,
         originalAvailable: true,
       });
+      const [immediate] = await getDb(ctx.db)
+        .select({ classification: emailTable.classification })
+        .from(emailTable)
+        .where(eq(emailTable.id, f.email.id));
+      expect(immediate?.classification).toBe(classification);
       // The returned identity remains usable for another correction of the same bytes.
       expect(
         await correctEmailRelevance(

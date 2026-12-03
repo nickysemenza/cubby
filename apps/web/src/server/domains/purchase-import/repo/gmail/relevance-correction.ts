@@ -22,7 +22,7 @@ import {
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { email as emailTable } from "~/server/db/schema";
-import { writeEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
+import { writeUnreconciledEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
 import {
   lockMailAttachmentUpload,
   discardMailAttachmentUpload,
@@ -454,7 +454,7 @@ export async function publishPreparedEmailRelevanceCorrection(
     { originalCapture },
   );
   // Email retains its original checksum; the resolution owns reviewed bytes.
-  await writeEmailStateWhere(
+  await writeUnreconciledEmailStateWhere(
     tx,
     {
       contentClearedAt: null,
@@ -462,6 +462,10 @@ export async function publishPreparedEmailRelevanceCorrection(
     },
     eq(emailTable.id, current.id),
   );
+  const { reconcileNow } = await import("~/server/kernel/api");
+  await reconcileNow(db, [{ kind: "emailState", key: current.id }], {
+    revive: actor,
+  });
   return correctEmailRelevanceOut.parse({
     id: input.id,
     checksum: current.checksum,
