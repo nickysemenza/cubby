@@ -70,7 +70,7 @@ import {
 
 import { storedEntryFor } from "./entry";
 import { loadDataQualities } from "./hydrate";
-import { checksOf } from "./sql";
+import { checksOf, currentQualityException } from "./sql";
 import {
   evaluateLiveQuality,
   prepareQualityPublications,
@@ -158,6 +158,7 @@ const mutateException = async (
       "RECORD_WORK_STALE",
       "Research outcomes require the evidence read time or an active assignment. A member agent must include its assignment Run.",
     );
+  const researchAssignment = researchWait ? runId : null;
   const moneyCheck =
     entityKind === "purchase" &&
     (input.check === "paperwork_mismatch" ||
@@ -347,17 +348,18 @@ const mutateException = async (
       { dataExceptions: next },
       ["dataExceptions"],
     );
-    if ((changes || (researchWait && runId)) && isAuditableEntity(entityKind)) {
-      await logAuditEntry(
-        tx,
-        runId ? { ...actor, receiptRunId: runId } : actor,
-        {
-          entityKind,
-          entityId: id,
-          action: "update",
-          changes: changes ?? { dataExceptions: { from: current, to: next } },
+    if ((changes || researchAssignment) && isAuditableEntity(entityKind)) {
+      await logAuditEntry(tx, actor, {
+        entityKind,
+        entityId: id,
+        action: "update",
+        changes: {
+          ...(changes ?? { dataExceptions: { from: current, to: next } }),
+          ...(researchAssignment && {
+            researchAssignment: { from: null, to: researchAssignment },
+          }),
         },
-      );
+      });
     }
     if (
       researchWait ||
@@ -538,13 +540,15 @@ export async function publishBrandResearchCollision(
 
 async function storeDistinctBrand(tx: Database, id: string, decision: string) {
   await repositoryQueries(tx).execute(sql`
-    INSERT INTO "DataException" ("entityId", "entityKind", "check", reason, note)
+    INSERT INTO "DataException" ("entityId", "entityKind", "check", reason, note, "updatedAt")
     VALUES (${id}::uuid, ${"product"}, ${"product_brand"}, ${researchDistinctReason},
-      ${"Keeping these Products separate leaves the brand empty. Decision "} || ${decision})
+      ${"Keeping these Products separate leaves the brand empty. Decision "} || ${decision},
+      statement_timestamp() AT TIME ZONE 'UTC')
     ON CONFLICT ("entityId", "check") DO UPDATE SET reason = excluded.reason, note = excluded.note,
       "updatedAt" = excluded."updatedAt"
     WHERE "DataException".reason = ${researchDuplicateReason}
-       OR ("DataException".reason = ${researchDistinctReason} AND "DataException".note <> excluded.note)`);
+       OR ("DataException".reason = ${researchDistinctReason}
+         AND ("DataException".note <> excluded.note OR NOT (${currentQualityException()})))`);
 }
 
 async function publishResearchPair(

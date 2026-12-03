@@ -15,7 +15,7 @@ import {
   type ScoredEntity,
 } from "@cubby/schemas/data-quality";
 import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
-import { RESEARCH_EVIDENCE_ACTOR } from "@cubby/schemas/work-queue-policy";
+import { COHORT_LIFETIME_MS } from "@cubby/schemas/import-run-agent";
 import { type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -69,18 +69,29 @@ export const activeExceptionSql = (
 export const currentQualityException = () => {
   const entityId = outer(dataExceptionRecord.entityId);
   const updatedAt = outer(dataExceptionRecord.updatedAt);
-  const parkRun = sql`(SELECT park."runId" FROM "AuditLog" park
-      WHERE park."entityId" = ${entityId} AND park."createdAt" = ${updatedAt}
-        AND park.changes ? 'dataExceptions' ORDER BY park.id LIMIT 1)`;
-  const outsideRun = (row: string) => sql`NOT EXISTS (SELECT FROM "AuditLog" own
-      WHERE own."entityId" = ${sql.identifier(row)}.id
-        AND own."createdAt" = ${sql.identifier(row)}."createdAt" AND own."runId" = ${parkRun})`;
+  // The assignment and the credential's receipt Run have different lifetimes.
+  const ownWrite = (at: SQL, writer: SQL) => sql`EXISTS (
+    SELECT FROM "AuditLog" park
+    JOIN "Run" assignment_run ON assignment_run.id =
+      coalesce((park.changes #>> '{researchAssignment,to}')::uuid, park."runId")
+    JOIN "RunOperation" assignment ON assignment."runId" = assignment_run.id
+      AND assignment.kind = 'member_session_assignment'
+      AND assignment.result->>'entityId' = ${entityId}::text
+      AND assignment."startedAt" <= park."createdAt"
+    WHERE ${notDeleted("assignment_run")} AND park."entityId" = ${entityId} AND park."createdAt" = ${updatedAt}
+      AND park."runId" = ${writer} AND park.changes ? 'dataExceptions'
+      AND ${at} <= least(
+        CASE WHEN assignment_run.purpose = ${"agent_work"}
+          THEN assignment_run."startedAt" + ${COHORT_LIFETIME_MS} * interval '1 millisecond'
+          ELSE assignment."updatedAt" + interval '30 minutes' END,
+        assignment."completedAt", assignment_run."endedAt"))`;
   const recordEvidence = (
     row: string,
     fields: readonly string[],
   ) => sql`NOT EXISTS (SELECT FROM "AuditLog" own
       WHERE own."entityId" = ${entityId} AND own."createdAt" = ${sql.identifier(row)}."createdAt"
-        AND own."runId" = ${parkRun} AND own.changes ?| ${textArrayParam(fields)})`;
+        AND own.changes ?| ${textArrayParam(fields)}
+        AND ${ownWrite(sql`own."createdAt"`, sql`own."runId"`)})`;
   return sql<boolean>`CASE WHEN ${dataExceptionRecord.reason} = ${researchDistinctReason} THEN EXISTS (
       SELECT FROM "Decision" answer JOIN "Product" peer ON
         'product:' || peer.id::text = CASE WHEN answer.subject = 'product:' || ${entityId}::text
@@ -92,8 +103,8 @@ export const currentQualityException = () => {
           AND newer.subject = answer.subject AND newer.slot = answer.slot
           AND (newer.at, newer.id) > (answer.at, answer.id))
         AND NOT EXISTS (SELECT FROM "AuditLog" change
-          WHERE change."entityId" IN (${entityId}, peer.id) AND change."createdAt" > answer.at
-            AND change.provenance IS NULL AND (${parkRun} IS NULL OR change."runId" IS DISTINCT FROM ${parkRun}) AND change.changes ?| ${textArrayParam(["name", "notes", "brandId", "model", "externalIds", "images"])})
+          WHERE change."entityId" IN (${entityId}, peer.id) AND change."createdAt" > ${updatedAt}
+            AND change.changes ?| ${textArrayParam(["name", "brandId", "model", "externalIds"])})
     ) WHEN ${dataExceptionRecord.reason} = ${researchDuplicateReason}
         THEN EXISTS (SELECT FROM "ScopeState" held
           WHERE held."scopeKind" = ${RESEARCH_DUPLICATE_SCOPE} AND held."mergedIntoKey" IS NULL
@@ -109,7 +120,7 @@ export const currentQualityException = () => {
               AND change."entityId" = ${outer(dataExceptionRecord.entityId)}
               AND change."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
               AND change.provenance IS NULL
-              AND (${parkRun} IS NULL OR change."runId" IS DISTINCT FROM ${parkRun})
+              AND NOT ${ownWrite(sql`change."createdAt"`, sql`change."runId"`)}
               AND (change.changes ?| ${textArrayParam(["name", "description", "notes", "aliases"])}
                 OR change.changes ?| CASE ${dataExceptionRecord.check}
                   WHEN ${"product_brand"} THEN ${textArrayParam(["brandId", "model", "externalIds"])}
@@ -131,23 +142,20 @@ export const currentQualityException = () => {
           OR EXISTS (SELECT FROM "Expense" line
             WHERE line."productId" = ${outer(dataExceptionRecord.entityId)}
               AND line."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
-              AND ${notDeleted("line")} AND ${outsideRun("line")})
+              AND ${notDeleted("line")})
           OR EXISTS (SELECT FROM "Purchase" source
             WHERE source."vendorId" = ${outer(dataExceptionRecord.entityId)}
               AND ${notDeleted("source")}
-              AND ((source."createdAt" > ${outer(dataExceptionRecord.updatedAt)} AND ${outsideRun("source")})
+              AND (source."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
                 OR EXISTS (SELECT FROM "AuditLog" change
                   WHERE change."entityKind" = ${"purchase"} AND change."entityId" = source.id
                     AND change."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
-                    AND change.provenance IS NULL AND (${parkRun} IS NULL OR change."runId" IS DISTINCT FROM ${parkRun}) AND change.changes ? 'vendorId')))
+                    AND change.changes ? 'vendorId')))
           OR EXISTS (SELECT FROM "EntityLink" source
             WHERE ${outer(dataExceptionRecord.entityId)} IN (source."fromEntityId", source."toEntityId")
               AND source.kind = ${"purchaseProduct"}
               AND source."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
-              AND ${notDeleted("source")}
-              AND NOT EXISTS (SELECT FROM "AuditLog" own
-                WHERE own."entityId" = source."fromEntityId" AND own."createdAt" = source."createdAt"
-                  AND own."runId" = ${parkRun} AND own.changes ? 'linkedProductIds'))
+              AND ${notDeleted("source")})
         ) ELSE true END`;
 };
 
@@ -191,7 +199,7 @@ export function catalogResearchWaits() {
 
 export const storedCatalogResearchWait = (kind: SQL, key: SQL, gap: SQL) =>
   sql`(${kind} = 'quality' AND split_part(${key}, ':', 1) IN (${"product"}, ${"vendor"})
-    AND ${gap}->>'actor' = ${RESEARCH_EVIDENCE_ACTOR})`;
+    AND ${gap}->>'kind' = ${"evidence"})`;
 
 function liveWaiver(entity: ScoredEntity, check: DataCheck, t: ScoredTable) {
   if (!dataCheckExemptible[check]) return sql`false`;

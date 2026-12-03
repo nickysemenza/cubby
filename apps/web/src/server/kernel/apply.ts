@@ -1818,7 +1818,7 @@ async function applyBatch(
   for (const plan of plans) await plan.match?.verify();
   for (const plan of plans) {
     const { reconciler, scope } = plan.computed;
-    if (!plan.heldBaseline && reconciler.publishGaps)
+    if (reconciler.publishGaps)
       plan.gaps = await reconciler.publishGaps(tx, scope, plan.gaps);
     const { kind, key } = scope;
     if (

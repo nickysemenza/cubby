@@ -24,6 +24,8 @@ import { z } from "zod";
 import { workQueueContract } from "~/contracts/work-queue.contract";
 import { fieldAsk } from "~/server/ai/fields/ask";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
+import { fieldsKernelModule } from "~/server/ai/fields/module";
+import { fieldsReconciler } from "~/server/ai/fields/reconciler";
 import {
   readResearchBasis,
   recordFieldResearch,
@@ -50,6 +52,8 @@ import {
   sourceOrderObservation,
 } from "~/server/db/schema";
 import { withWorkCauseBudget } from "~/server/db/work-read-budget";
+import { createExpense } from "~/server/domains/expense/repo/crud";
+import { attachExistingImageToEntity } from "~/server/domains/image/repo/image";
 import {
   deleteProducts,
   updateProduct,
@@ -57,6 +61,7 @@ import {
 import { mergeProducts } from "~/server/domains/product/repo/merge";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { insertOperation } from "~/server/domains/run/repo/run-operation";
+import { sessionReceiptRun } from "~/server/domains/run/repo/session-operation";
 import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";
 import { readRecordGaps } from "~/server/domains/work/service/record-gaps";
 import { researchDuplicateReason } from "~/server/generic/data-quality/repo/exception-reasons";
@@ -70,14 +75,21 @@ import {
 } from "~/server/generic/data-quality/repo/stored";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
-import { listWorkCauseKeys, needsYou, reconcileNow } from "~/server/kernel/api";
+import {
+  createKernel,
+  listWorkCauseKeys,
+  needsYou,
+  reconcileNow,
+} from "~/server/kernel/api";
 import { publishUnknownAsks } from "~/server/kernel/ask-retry-publication";
 import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
 import { createMcpServer } from "~/server/mcp/server";
 import { loadOperationHandler } from "~/server/operation-runtime/operation-handlers.server";
 import { callMcpTool } from "~/server/testing/mcp-test-utils";
 import {
+  createImageFixture,
   createProductIdentityFixture,
+  makeExpenseInput,
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
 import { createTestRequestContext } from "~/server/testing/request-context";
@@ -169,14 +181,31 @@ describe("machinery.needsYou MCP read", () => {
           ),
       );
     expect(await fileAnswer()).toMatchObject({ status: "recorded" });
-    const reconcile = () =>
-      reconcileNow(ctx.db, [
-        {
-          kind: FIELDS_SCOPE,
-          key: recordScopeKey("product", first.entityId),
-        },
-      ]);
-    const [reconciled] = await reconcile();
+    const scopes = [
+      { kind: FIELDS_SCOPE, key: recordScopeKey("product", first.entityId) },
+    ];
+    const reconcile = () => reconcileNow(ctx.db, scopes);
+    const fields = fieldsReconciler();
+    const held = createKernel([
+      {
+        ...fieldsKernelModule,
+        reconcilers: [
+          {
+            ...fields,
+            reconcile(input: Parameters<typeof fields.reconcile>[0], pure) {
+              pure.disagree("Synthetic accepted history is held", {
+                asked: true,
+              });
+              return fields.reconcile(input, pure);
+            },
+          },
+        ],
+      },
+    ]);
+    const [reconciled] = await held.reconcileNow(ctx.db, scopes);
+    expect(reconciled?.disagreements).toContain(
+      "Synthetic accepted history is held",
+    );
     expect(reconciled?.error).toBeUndefined();
     expect(
       reconciled?.gaps.some(
@@ -230,15 +259,46 @@ describe("machinery.needsYou MCP read", () => {
     ).toBe(false);
     const { readRecordWorkQueue } =
       await import("~/server/domains/work/service/work-queue-read");
-    expect(
+    const inResearch = async () =>
       (
         await readRecordWorkQueue(ctx.db, {
           id: first.id,
           memberPartyId: party.id,
           memberOnly: true,
         })
-      ).items.some((item) => item.family === "research"),
+      ).items.some((item) => item.family === "research");
+    expect(await inResearch()).toBe(false);
+    const cover = await createImageFixture(ctx.db, "synthetic-distinct-cover");
+    await attachExistingImageToEntity(
+      ctx.db,
+      { targetId: first.id, imageId: cover.shortcode },
+      { ...ctx.actor, runId, agentId: "pi:synthetic" },
+    );
+    expect(await inResearch()).toBe(false);
+    await updateProduct(
+      ctx.db,
+      other.entityId,
+      { name: "Synthetic differently named part" },
+      ctx.actor,
+    );
+    expect(await inResearch()).toBe(true);
+    await updateProduct(
+      ctx.db,
+      other.entityId,
+      { name: "Synthetic replacement part" },
+      ctx.actor,
+    );
+    expect((await reconcile())[0]?.error).toBeUndefined();
+    expect(await inResearch()).toBe(false);
+    expect(
+      (await page()).items.some((item) => item.holdKind === "duplicate"),
     ).toBe(false);
+    expect(
+      await getDb(ctx.db)
+        .select({ key: scopeDirty.scopeKey })
+        .from(scopeDirty)
+        .where(eq(scopeDirty.scopeKey, scopes[0]!.key)),
+    ).toEqual([]);
     const report = async (record: string, candidate: string) =>
       reportResearchDuplicate(ctx.db, ctx.actor, {
         record,
@@ -434,6 +494,133 @@ describe("machinery.needsYou MCP read", () => {
       SELECT count(*)::int AS count FROM "RunOperation"
       WHERE "runId" = ${runId} AND kind = 'member_session_evidence' AND state = ${importOperationStatusOut.shape.state.enum.completed}`);
     expect(rows[0]?.count).toBe(2);
+    const assignmentRun = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "member_session",
+      trigger: "manual",
+      status: "running",
+      execution: false,
+    });
+    const [session] = await getDb(ctx.db)
+      .select({ code: run.shortcode })
+      .from(run)
+      .where(eq(run.id, assignmentRun));
+    await insertOperation(getDb(ctx.db), {
+      runId: assignmentRun,
+      operationId: `member-session:${candidate.id}`,
+      kind: "member_session_assignment",
+      inputFingerprint: "synthetic",
+      result: {
+        record: candidate.id,
+        entityId: candidate.entityId,
+        entityKind: "product",
+      },
+    });
+    const memberAgent = { ...ctx.actor, agentId: "member:synthetic" };
+    const memberActor = {
+      ...memberAgent,
+      receiptRunId: await sessionReceiptRun(ctx.db, memberAgent),
+    };
+    expect(memberActor.receiptRunId).not.toBe(assignmentRun);
+    const park = async () => {
+      const [clock] = await getDb(ctx.db).execute<{ time: string }>(
+        sql`SELECT clock_timestamp()::text AS time`,
+        "objects",
+      );
+      return setDataException(
+        ctx.db,
+        {
+          entityId: candidate.id,
+          check: "product_brand",
+          reason: "research_no_public_source",
+          note: "The synthetic evidence gives no brand.",
+          run: parseShortcodeFor("run", session!.code),
+          checkedAt: new Date(clock!.time).toISOString(),
+        },
+        memberActor,
+      );
+    };
+    // Simulate a legacy snapshot published by the previous catalog writer.
+    await getDb(ctx.db)
+      .insert(scopeState)
+      .values({
+        scopeKind: "quality",
+        scopeKey: `product:${candidate.entityId}`,
+        version: 1,
+        rules: "derived-work",
+        stage: "waiting",
+        gaps: [
+          {
+            kind: "evidence",
+            actor: "source:member research session",
+            workClass: "evidence_wait",
+            input: "Legacy Product research wait",
+            since: null,
+            until: null,
+            inputHash: null,
+            actions: [],
+          },
+        ],
+      })
+      .onConflictDoUpdate({
+        target: [scopeState.scopeKind, scopeState.scopeKey],
+        set: {
+          gaps: [
+            {
+              kind: "evidence",
+              actor: "source:member research session",
+              workClass: "evidence_wait",
+              input: "Legacy Product research wait",
+              since: null,
+              until: null,
+              inputHash: null,
+              actions: [],
+            },
+          ],
+        },
+      });
+    const memberWaits = async () =>
+      (
+        await readRecordGaps(ctx.db, null, {
+          entity: ["product"],
+          order: "oldest",
+          limit: 10,
+          workClass: "evidence_wait",
+          cause: "kernel-gap/quality/evidence/evidence_wait",
+        })
+      ).items.filter((item) => item.shortcode === candidate.id);
+    expect(await memberWaits()).toEqual([]);
+    await park();
+    await updateProduct(
+      ctx.db,
+      candidate.entityId,
+      { notes: "Notes from its leased Member session." },
+      memberActor,
+    );
+    expect(await memberWaits()).toMatchObject([
+      { reason: expect.stringContaining("Research found no public source") },
+    ]);
+    await createExpense(
+      ctx.db,
+      makeExpenseInput({
+        name: "Synthetic retained purchase line",
+        productId: candidate.id,
+        cost: 4,
+        productQuantity: 1,
+      }),
+      memberActor,
+    );
+    expect(await memberWaits()).toEqual([]);
+    await park();
+    await getDb(ctx.db).execute(sql`UPDATE "RunOperation"
+      SET "updatedAt" = now() - interval '31 minutes'
+      WHERE "runId" = ${assignmentRun} AND kind = 'member_session_assignment'`);
+    await updateProduct(
+      ctx.db,
+      candidate.entityId,
+      { notes: "Later notes from the same credential." },
+      memberActor,
+    );
+    expect(await memberWaits()).toEqual([]);
   });
 
   it("pages public records with member gaps and their offered actions", async () => {
