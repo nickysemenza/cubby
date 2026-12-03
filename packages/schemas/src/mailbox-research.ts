@@ -51,7 +51,9 @@ export const mailClassificationQueueOut = z.object({
       classification: z.literal("uncertain").nullable(),
     }),
   ),
-  nextCursor: emailShortcode.nullable(),
+  nextCursor: emailShortcode
+    .nullable()
+    .describe("Continue with this cursor even if this page has no items."),
 });
 export const sessionMailClassificationInput = z.strictObject({
   id: emailShortcode,

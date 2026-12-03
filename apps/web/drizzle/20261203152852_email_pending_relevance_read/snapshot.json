@@ -1,0 +1,100 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "49a0ec9b-0861-4516-9fa5-ed58b31da44a",
+  "prevIds": [
+    "6cc055bb-af2e-46ad-a2e4-c40ff4e4cb44"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Email",
+        "Email_pending_relevance_shortcode_idx"
+      ],
+      "writes": [
+        "s|idx|public.Email_pending_relevance_shortcode_idx",
+        "n|idx|public.Email_pending_relevance_shortcode_idx",
+        "e|idx|public.Email_pending_relevance_shortcode_idx",
+        "n|rel|public.Email_pending_relevance_shortcode_idx"
+      ],
+      "reads": [
+        "n|tbl|public.Email",
+        "n|sch|public",
+        "n|col|public.Email.shortcode"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Decision",
+        "Decision_email_link_original_idx"
+      ],
+      "writes": [
+        "s|idx|public.Decision_email_link_original_idx",
+        "n|idx|public.Decision_email_link_original_idx",
+        "e|idx|public.Decision_email_link_original_idx",
+        "n|rel|public.Decision_email_link_original_idx"
+      ],
+      "reads": [
+        "n|tbl|public.Decision",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Email",
+        "name": "Email_pending_relevance_shortcode_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "shortcode",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"deletedAt\" IS NULL AND (\"classification\" IS NULL OR \"classification\" = 'uncertain')",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Decision",
+        "name": "Decision_email_link_original_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "(\"value\"->>'originalId')",
+            "isExpression": true,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"channel\" = 'assignment' AND \"subject\" LIKE 'email:%' AND \"field\" LIKE 'link:%'",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    }
+  ]
+}

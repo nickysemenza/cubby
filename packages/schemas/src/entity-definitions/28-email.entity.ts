@@ -1210,6 +1210,7 @@ export const { definition, readSchemas } = defineEntityModel({
     },
     sort: {
       fields: [
+        "shortcode",
         "receivedAt",
         "sender",
         "subject",
@@ -1290,6 +1291,12 @@ export const { definition, readSchemas } = defineEntityModel({
       {
         name: "Email_pending_idx",
         on: ["ledgerPartyId", "mailboxId", "status"],
+      },
+      {
+        name: "Email_pending_relevance_shortcode_idx",
+        on: ["shortcode"],
+        where:
+          "{deletedAt} IS NULL AND ({classification} IS NULL OR {classification} = 'uncertain')",
       },
       {
         // An import claim's message key (`purchaseAssociatedEmailsSql`).

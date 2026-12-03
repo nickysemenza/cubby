@@ -12,7 +12,8 @@ Use [Purchase import](../purchase-import/SKILL.md) or [Product enrichment](../pr
    `run_read.member_session_read` and renew with `run.member_session_heartbeat`.
 2. Apply proved outcomes through the owning writer. `suggestions.research`
    records field evidence. For Email classification, read
-   `purchase_import_read.mail_classification_queue`, claim the Email codes and
+   `purchase_import_read.mail_classification_queue`. Follow `nextCursor` until
+   it is null, including after an empty page. Claim the selected Email codes and
    call `purchase_import.classify_mail` with the checksum from `purchase_import_read.mail_read`.
 3. Read back the receipt and call `run.member_session_complete`. Recover a lost
    import reply through `purchase_import_read.operation_status`. Record any

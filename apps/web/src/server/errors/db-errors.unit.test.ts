@@ -83,6 +83,16 @@ describe("isTransientConnectionError", () => {
       reason: "DATABASE_WRITE_BUDGET_EXCEEDED",
       message: expect.stringContaining("execution budget"),
     });
+    const statementTimeout = failedQuery(
+      Object.assign(new Error("canceling statement due to statement timeout"), {
+        code: "57014",
+      }),
+    );
+    const writeTimeout = translateDatabaseWriteFailure(statementTimeout);
+    expect(writeTimeout).toMatchObject({
+      reason: "DATABASE_WRITE_BUDGET_EXCEEDED",
+    });
+    expect(translateDatabaseError(writeTimeout)).toBeNull();
     expect(writeError("08006")).toMatchObject({
       reason: "DATABASE_WRITE_BUSY",
       message: expect.stringContaining("could not confirm"),

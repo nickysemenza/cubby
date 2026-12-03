@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import { emailLinkState } from "./email-fields";
 import {
+  emailShortcode,
   purchaseShortcode,
   vendorAccountShortcode,
   vendorShortcode,
@@ -32,6 +33,8 @@ export const mailCoverageStage = z.enum([
 
 export const emailFilterFields = {
   ...emailBaseFilterFields,
+  pendingRelevance: z.boolean().optional(),
+  relevanceAfter: emailShortcode.optional(),
   coverageVendorId: oneScopeValue(vendorShortcode).optional(),
   coverageStage: oneOrMany(mailCoverageStage).optional(),
   purchaseId: oneScopeValue(purchaseShortcode).optional(),

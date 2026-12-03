@@ -2599,6 +2599,59 @@ describe("scheduled Gmail discovery", () => {
     const { mailClassificationQueue, hasMailClassificationWork } =
       await import("~/server/domains/purchase-import/repo/gmail/session-classification-read");
     const [protectedEmail] = await getDb(ctx.db).select().from(emailTable);
+    const { entityListHandlers } =
+      await import("~/server/operation-runtime/entity-list-runtime.server");
+    const listInput = {
+      entity: "email" as const,
+      filters: { pendingRelevance: true },
+      sort: [{ orderBy: "shortcode", direction: "asc" as const }],
+      pagination: { pageIndex: 0, pageSize: 1 },
+      includeCount: false,
+    };
+    const listRequest = {
+      headers: new Headers(),
+      signal: new AbortController().signal,
+      principal: systemPrincipal(buildKernelContext(ctx.db, ctx.actor.userId), {
+        channel: "mcp",
+      }),
+    };
+    expect(
+      await entityListHandlers.operations.list({
+        request: listRequest,
+        data: listInput,
+      }),
+    ).toMatchObject({
+      ok: true,
+      data: { items: [{ id: protectedEmail!.shortcode }] },
+    });
+    expect(
+      await entityListHandlers.operations.list({
+        request: listRequest,
+        data: {
+          ...listInput,
+          filters: {
+            ...listInput.filters,
+            relevanceAfter: protectedEmail!.shortcode,
+          },
+        },
+      }),
+    ).toMatchObject({ ok: true, data: { items: [] } });
+    for (const changes of [
+      { filters: { classification: ["unclassified"] } },
+      { sort: [{ orderBy: "shortcode", direction: "desc" }] },
+      { includeCount: true },
+      { filters: { relevanceAfter: protectedEmail!.shortcode } },
+    ]) {
+      expect(
+        await entityListHandlers.operations.list({
+          request: listRequest,
+          data: { ...listInput, ...changes },
+        }),
+      ).toMatchObject({
+        ok: false,
+        error: { code: "BAD_REQUEST", reason: "INVALID_LIST_INPUT" },
+      });
+    }
     const [sourceCapture] = await getDb(ctx.db)
       .insert(shipmentSourceCapture)
       .values({
@@ -2616,9 +2669,13 @@ describe("scheduled Gmail discovery", () => {
       })
       .returning({ id: shipmentSourceCapture.id });
     expect(
-      (await mailClassificationQueue(ctx.db, ctx.actor, { pageSize: 10 }))
-        .items,
-    ).toEqual([]);
+      await mailClassificationQueue(ctx.db, ctx.actor, {
+        pageSize: 10,
+      }),
+    ).toEqual({
+      items: [],
+      nextCursor: null,
+    });
     expect(
       await hasMailClassificationWork(
         ctx.db,

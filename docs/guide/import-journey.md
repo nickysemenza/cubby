@@ -50,6 +50,11 @@ work with `purchase_import_read.mail_classification_queue`, claims Email codes
 with `run.member_session_start`, reads the original with
 `purchase_import_read.mail_read`, then uses `purchase_import.classify_mail`
 at that original's checksum. See [classification and import holds](../adr/0011-email-as-a-first-class-entity.md).
+Follow the queue's `nextCursor` even if a page has no claimable Emails.
+For an Email roster read independent of claim eligibility,
+use `entity.list` with `filters.pendingRelevance: true`. It reads in shortcode
+order without counting. Keep `pagination.pageIndex` at 0 and set
+`filters.relevanceAfter` to the last Email's code for each next page.
 If the session cannot classify the evidence, release its claim and send the
 remaining selection together to `purchase_import.email_reclassify` with
 `fallback: true`. See the [shared paid allowance](../import-evidence-convergence.md#acceptance-and-corrections).
