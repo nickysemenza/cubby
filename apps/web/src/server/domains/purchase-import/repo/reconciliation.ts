@@ -621,9 +621,14 @@ export async function prepareSourceOrderReconciliation(
   actor: ActorContext,
 ) {
   const input = prepareSourceOrderReconciliationInput.parse(rawInput);
+  if (actor.agentId?.startsWith("pi:") && !hasPiWriteScope())
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      "Order preview requires the live cohort scope.",
+    );
+  await checkPiWriteScope(db);
   if ("sourceOrderId" in input)
     return prepareAcceptedSourceOrderReconciliation(db, input, actor);
-  await checkPiWriteScope(db);
   const prepared = await withTransaction(
     db,
     async (tx) => {

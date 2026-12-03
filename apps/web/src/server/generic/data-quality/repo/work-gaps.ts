@@ -33,7 +33,9 @@ export const qualityWorkGaps = (
                     : dataCheckMessage[check],
             cohort: check,
             actor:
-              kind === "product" ? "source:web research" : "source:mail import",
+              kind === "product"
+                ? "source:member research session"
+                : "source:mail import",
             workClass: "evidence_wait",
             since: null,
             until: null,

@@ -120,10 +120,10 @@ describe("purchase-agent transaction", () => {
         );
       await expect(
         scopedWrite(async (tx) => {
-          const { rows } = await getDb(tx).execute(sql`
-          SELECT current_setting('transaction_timeout') AS budget
-        `);
-          return rows[0];
+          const [row] = await getDb(tx).select({
+            budget: sql<string>`current_setting('transaction_timeout')`,
+          });
+          return row;
         }),
       ).resolves.toEqual({ budget: "4s" });
       await expect(

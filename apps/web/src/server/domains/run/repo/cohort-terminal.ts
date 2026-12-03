@@ -93,10 +93,30 @@ export async function closeCohortAssignments(
     return stored.success ? [stored.data.recordWait] : [];
   });
   const remaining = assignments.filter((row) => row.state === "started");
-  const settled = assignments.filter((row) => row.state === "completed").length;
-
+  let settled = 0;
   let memberChoices = 0;
   let namedWaits = 0;
+  let unverified = 0;
+  for (const assignment of assignments) {
+    if (assignment.state === "started") continue;
+    const outcome = z
+      .object({
+        wait: z
+          .object({
+            memberChoice: z.boolean(),
+            attempted: z.boolean().optional(),
+          })
+          .optional(),
+      })
+      .parse(assignment.result);
+    if (outcome.wait?.memberChoice) memberChoices += 1;
+    else if (outcome.wait?.attempted || assignment.state === "failed")
+      unverified += 1;
+    else if (assignment.state === "completed") {
+      if (outcome.wait) namedWaits += 1;
+      else settled += 1;
+    }
+  }
   for (const item of remaining) {
     const target = z
       .object({
@@ -152,6 +172,7 @@ export async function closeCohortAssignments(
       if (!item.memberChoice) namedWaits += 1;
       await completeOperation(tx, key, outcome);
     } else {
+      unverified += 1;
       await failOperation(tx, key, reason, outcome);
     }
   }
@@ -165,6 +186,6 @@ export async function closeCohortAssignments(
     settled,
     waiting: namedWaits,
     memberChoices,
-    unverified: remaining.length - memberChoices - namedWaits,
+    unverified,
   };
 }

@@ -106,24 +106,57 @@ export async function inPurchaseAgentTransaction<T>(
   });
 }
 
-function cohortWaitTargets(args: unknown) {
-  const { record, transactionId, runId, data } = z
+async function cohortWaitTargets(
+  db: Database,
+  runId: RunDelegation["runId"],
+  args: unknown,
+) {
+  const request = z
     .object({
+      id: z.string().optional(),
+      ids: z.array(z.string()).optional(),
       record: z.string().optional(),
+      targetId: z.string().optional(),
       transactionId: z.string().optional(),
       runId: z.string().optional(),
       data: z
-        .object({ keepId: z.string(), mergeIds: z.array(z.string()) })
+        .object({
+          keepId: z.string().optional(),
+          mergeIds: z.array(z.string()).optional(),
+        })
         .optional(),
     })
     .parse(args);
-  return [
-    record,
-    transactionId,
-    runId,
-    data?.keepId,
-    ...(data?.mergeIds ?? []),
-  ].filter((id) => id !== undefined);
+  const receipt = await readOperation(getDb(db), {
+    runId: runEntityId.parse(runId),
+    operationId: "cohort",
+  });
+  const claim = z
+    .object({
+      work: z.array(
+        z.object({
+          record: z.string(),
+          reviewIds: z.array(z.string()).optional(),
+        }),
+      ),
+    })
+    .safeParse(receipt?.result);
+  if (!claim.success) return [];
+  const codes = new Set([
+    request.id,
+    ...(request.ids ?? []),
+    request.record,
+    request.targetId,
+    request.transactionId,
+    request.runId,
+    request.data?.keepId,
+    ...(request.data?.mergeIds ?? []),
+  ]);
+  return claim.data.work.flatMap((work) =>
+    codes.has(work.record) || work.reviewIds?.some((id) => codes.has(id))
+      ? [work.record]
+      : [],
+  );
 }
 
 function cohortPublicationTarget(action: string, output: unknown) {
@@ -476,7 +509,11 @@ export async function executePurchaseAgentMutation<T>(input: {
         await failOperation(database, operationKey, error.message, {
           recordWait: {
             generation: input.delegation.generation,
-            records: cohortWaitTargets(input.args),
+            records: await cohortWaitTargets(
+              transactionDb,
+              input.delegation.runId,
+              input.args,
+            ),
             reason: error.message,
           },
         });
