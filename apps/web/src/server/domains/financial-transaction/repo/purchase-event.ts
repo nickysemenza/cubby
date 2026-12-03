@@ -82,6 +82,7 @@ import {
   purchaseRecords,
   restorePurchaseValues,
 } from "~/server/domains/financial-transaction/repo/purchase-event-records";
+import { purchaseValuesWithDecisions } from "~/server/domains/financial-transaction/repo/purchase-record";
 import { paymentBankEventKey } from "~/server/domains/purchase-import/policy/payment-keys";
 import {
   orderEvidence,
@@ -348,37 +349,13 @@ function record(
   provenance: Record<string, string> = {},
 ) {
   const identity = c.identity(target, naturalKey);
-  const desired = { ...values };
-  for (const [field, decision] of c.assignments(
-    recordSubject(target.entity ?? target.name, identity.id),
-  )) {
-    if (!target.columns.includes(field)) continue;
-    Object.assign(
-      desired,
-      restorePurchaseValues({
-        [field]: decision.kind === "none" ? null : decision.value,
-      }),
-    );
-    provenance[field] = decision.id;
-  }
-  const references = {
-    vendorId: "vendor",
-    vendorAccountId: "vendorAccount",
-    purchaserOverrideId: "ledgerParty",
-    defaultProjectId: "project",
-    projectId: "project",
-    spendingCategoryId: "spendingCategory",
-    productId: "product",
-    purchaseId: "purchase",
-    transactionId: "financialTransaction",
-    expenseId: "expense",
-    ledgerPartyId: "ledgerParty",
-  } as const;
-  for (const [field, entity] of Object.entries(references)) {
-    const reference = desired[field];
-    if (typeof reference === "string")
-      desired[field] = c.reference(entity, reference);
-  }
+  const desired = purchaseValuesWithDecisions(
+    c,
+    target,
+    identity.id,
+    values,
+    provenance,
+  );
   return c.record(target, naturalKey, desired, { provenance });
 }
 /**
@@ -2153,8 +2130,10 @@ export function createPurchaseEvent({
         decision?: string;
         baseline?: boolean;
       }[] = [];
-      for (const entry of input.manuals) {
-        const data = entry.payload;
+      const addSeed = (
+        data: Input["manuals"][number]["payload"],
+        authority: { fact: string } | { decision: string },
+      ) => {
         if (
           !data ||
           typeof data !== "object" ||
@@ -2165,7 +2144,7 @@ export function createPurchaseEvent({
           typeof data.values !== "object" ||
           Array.isArray(data.values)
         )
-          continue;
+          return;
         const target = Object.values(purchaseEventTables).find(
           (item) => item.target.name === data.table,
         )?.target;
@@ -2174,36 +2153,16 @@ export function createPurchaseEvent({
             target,
             naturalKey: data.naturalKey,
             values: restorePurchaseValues(data.values),
-            fact: entry.id,
-            baseline: !!data.acceptedScope,
+            ...authority,
+            baseline: "fact" in authority && !!data.acceptedScope,
           });
-      }
+      };
+      for (const entry of input.manuals)
+        addSeed(entry.payload, { fact: entry.id });
       const manualSeeds = [...seeds];
       for (const [field, decision] of c.assignments(subject)) {
-        if (!field.startsWith("record:") || decision.kind !== "set") continue;
-        const data = decision.value;
-        if (
-          !data ||
-          typeof data !== "object" ||
-          Array.isArray(data) ||
-          typeof data.table !== "string" ||
-          typeof data.naturalKey !== "string" ||
-          !data.values ||
-          typeof data.values !== "object" ||
-          Array.isArray(data.values)
-        )
-          continue;
-        const target = Object.values(purchaseEventTables).find(
-          (item) => item.target.name === data.table,
-        )?.target;
-        if (target)
-          seeds.push({
-            target,
-            naturalKey: data.naturalKey,
-            values: restorePurchaseValues(data.values),
-            decision: decision.id,
-            baseline: false,
-          });
+        if (field.startsWith("record:") && decision.kind === "set")
+          addSeed(decision.value, { decision: decision.id });
       }
       const combined = new Map<string, (typeof seeds)[number]>();
       for (const seed of seeds) {

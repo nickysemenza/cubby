@@ -527,6 +527,11 @@ export async function purchaseLinkQuestionActions(
             link.proposedBy === "agent" &&
             link.eventId !== null,
         )
+        .concat(
+          historicalOptions.filter(
+            (link) => link.emailId === row.id && link.eventId,
+          ),
+        )
         .flatMap((link) => {
           const target = targets.find(
             (candidate) => candidate.id === link.purchaseId,
@@ -561,46 +566,7 @@ export async function purchaseLinkQuestionActions(
               label: `Mark distinct from ${target.shortcode}`,
             },
           ];
-        })
-        .concat(
-          historicalOptions
-            .filter((link) => link.emailId === row.id)
-            .flatMap((link) => {
-              const target = targets.find(
-                (candidate) => candidate.id === link.purchaseId,
-              );
-              if (!target || !link.eventId) return [];
-              const common = {
-                channel: "assignment" as const,
-                kind: "set" as const,
-                subject: recordSubject("email", row.id),
-                field: "emailPurchaseLink",
-              };
-              const valueFor = (decision: "linked" | "distinct") => ({
-                purchaseId: parseShortcodeFor("purchase", target.shortcode),
-                choiceBasis: emailPurchaseChoiceBasis({
-                  emailId: row.id,
-                  purchaseId: link.purchaseId,
-                  eventId: link.eventId,
-                  decisionId: link.id,
-                }),
-                expectedChecksum: row.checksum,
-                decision,
-              });
-              return [
-                {
-                  ...common,
-                  value: valueFor("linked"),
-                  label: `Link to ${target.shortcode}`,
-                },
-                {
-                  ...common,
-                  value: valueFor("distinct"),
-                  label: `Mark distinct from ${target.shortcode}`,
-                },
-              ];
-            }),
-        );
+        });
       return actions.length ? [[row.shortcode, actions] as const] : [];
     }),
   );
