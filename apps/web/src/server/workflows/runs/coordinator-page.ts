@@ -2,7 +2,6 @@ import { runEntityId } from "@cubby/schemas/identifiers";
 import { importRunAgentIdentity } from "@cubby/schemas/import-run-agent";
 import { purchaseAgentEvent } from "@cubby/schemas/purchase-import";
 import { runStatusEnded } from "@cubby/schemas/run-work-progress";
-import { renewEvery } from "@cubby/shared/retry";
 import { z } from "zod";
 
 import { quietHoursEnd } from "~/lib/household-date";
@@ -16,6 +15,7 @@ import { readRun } from "~/server/domains/run/repo/ai-work-state";
 import { pendingFundingResumeAt } from "~/server/domains/run/repo/execution-context";
 import type { Claim, PassResult } from "~/server/kernel/api";
 import { ClaimLapsedError } from "~/server/kernel/claim";
+import { call, leased, runEffect } from "~/server/lib/effect-runtime";
 
 // Leave the full ten-minute gateway deadline and room for settlement.
 const SEND_WINDOW_MS = 2 * 60_000;
@@ -98,41 +98,45 @@ export async function runCoordinatorPage(
   if (!(await claim.renew())) throw new ClaimLapsedError();
   if (await expireIfDue())
     return { cursor: { ...cursor, events: [] }, done: true };
-  const stopRenewing = renewEvery(30_000, () => claim.renew().then(() => {}));
-  try {
-    for (const event of cursor.events) {
-      await claim.fence(db);
-      await deliverPurchaseDispatch(event, host);
-    }
-    const parked = await stopOrPark();
-    if (parked) {
-      await Promise.all(pending);
-      return parked;
-    }
-    const coordinator = host.coordinator(
-      importRunAgentIdentity(cursor.runId, scope.purpose),
-    );
-    const outcome = await coordinator.work(host.claim);
-    await Promise.all(pending);
-    const paused = await stopOrPark();
-    if (paused) return paused;
-    if (outcome.state === "daylight")
-      return {
-        cursor: { ...cursor, events: [] },
-        done: false,
-        waitForDaylight: true,
-      };
-    if (outcome.state === "idle")
-      return { cursor: { ...cursor, events: [] }, done: true };
-    return {
-      cursor: outcome.state === "waiting" ? { ...cursor, events: [] } : next,
-      done: false,
-      ...(outcome.state === "waiting" && {
-        availableAt: nextAt(outcome.at),
-        waitCause: "in_flight",
+  return runEffect(
+    leased(
+      30_000,
+      [call(() => claim.renew())],
+      call(async (): Promise<PassResult> => {
+        for (const event of cursor.events) {
+          await claim.fence(db);
+          await deliverPurchaseDispatch(event, host);
+        }
+        const parked = await stopOrPark();
+        if (parked) {
+          await Promise.all(pending);
+          return parked;
+        }
+        const coordinator = host.coordinator(
+          importRunAgentIdentity(cursor.runId, scope.purpose),
+        );
+        const outcome = await coordinator.work(host.claim);
+        await Promise.all(pending);
+        const paused = await stopOrPark();
+        if (paused) return paused;
+        if (outcome.state === "daylight")
+          return {
+            cursor: { ...cursor, events: [] },
+            done: false,
+            waitForDaylight: true,
+          };
+        if (outcome.state === "idle")
+          return { cursor: { ...cursor, events: [] }, done: true };
+        return {
+          cursor:
+            outcome.state === "waiting" ? { ...cursor, events: [] } : next,
+          done: false,
+          ...(outcome.state === "waiting" && {
+            availableAt: nextAt(outcome.at),
+            waitCause: "in_flight",
+          }),
+        };
       }),
-    };
-  } finally {
-    await stopRenewing();
-  }
+    ),
+  );
 }

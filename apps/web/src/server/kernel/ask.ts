@@ -1118,13 +1118,14 @@ async function executeClaimedCalls(
         };
         return;
       }
+      const lapsed = new AbortController();
       /** Send the request and publish its answer; returns a failed request. */
-      const send = async (signal: AbortSignal) => {
+      const send = async () => {
         const outcome = await runProduce(
           () =>
             kind.produce!(entry.input, {
               db,
-              signal,
+              signal: lapsed.signal,
               ask: {
                 id: ask.id,
                 inputHash: ask.inputHash,
@@ -1199,16 +1200,21 @@ async function executeClaimedCalls(
         return null;
       };
       // Both leases are held while the request is sent and its answer is
-      // published. A failed request leaves them before it is settled; a lost
-      // lease only aborts the signal, because the request is still billed.
+      // published. A failed request leaves them before it is settled. A lost
+      // lease aborts the signal with ClaimLapsedError, as a Pass claim's does,
+      // and never the request, which is still billed.
+      const hold = (renew: () => Promise<boolean>) =>
+        call(async () => {
+          if (!(await renew())) lapsed.abort(new ClaimLapsedError());
+        });
       const failed = await runEffect(
         leased(
           RENEW_EVERY_MS,
           [
-            call(() => renewClaim(q, { table: "Ask", id: ask.id }, ask.token)),
-            call(() => askResponseClaims.renew(ask.inputHash, cacheToken)),
+            hold(() => renewClaim(q, { table: "Ask", id: ask.id }, ask.token)),
+            hold(() => askResponseClaims.renew(ask.inputHash, cacheToken)),
           ],
-          (signal) => call(() => send(signal)),
+          call(send),
         ),
       );
       if (!failed) return;

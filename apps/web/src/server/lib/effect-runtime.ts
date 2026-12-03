@@ -139,34 +139,27 @@ export const traced = <A>(
 /**
  * Hold leases while `use` runs. One fiber renews them every `everyMs`:
  * renewals never overlap, a slow one is followed at once by the next, and a
- * failed renewal neither skips the other leases nor ends the heartbeat. A
- * lease that reports itself lost aborts the signal `use` receives; `use` is
- * never interrupted, because a paid request in flight is still billed.
- * Leaving waits for the renewal in flight, so nothing renews afterwards.
+ * failed renewal neither skips the other leases nor ends the heartbeat.
+ * `use` is never interrupted, because a paid request in flight is still
+ * billed; a lease's owner signals its own loss, as a Pass claim's `renew`
+ * does. Leaving waits for the renewal in flight, so nothing renews afterwards.
  */
 export const leased = <A, E>(
   everyMs: number,
-  renewals: readonly Effect.Effect<boolean, Rejection>[],
-  use: (lost: AbortSignal) => Effect.Effect<A, E>,
+  renewals: readonly Effect.Effect<unknown, unknown>[],
+  use: Effect.Effect<A, E>,
 ): Effect.Effect<A, E> =>
-  Effect.suspend(() => {
-    const lost = new AbortController();
-    const renew = Effect.forEach(renewals, Effect.exit, {
-      concurrency: "unbounded",
-    }).pipe(
-      Effect.map((leases) => {
-        if (leases.some((lease) => Exit.isSuccess(lease) && !lease.value))
-          lost.abort();
-      }),
-      Effect.uninterruptible,
-    );
-    return Effect.schedule(renew, Schedule.fixed(everyMs)).pipe(
-      Effect.forkChild,
-      Effect.flatMap((heartbeat) =>
-        Effect.ensuring(use(lost.signal), Fiber.interrupt(heartbeat)),
-      ),
-    );
-  });
+  Effect.forEach(renewals, Effect.exit, {
+    concurrency: "unbounded",
+    discard: true,
+  }).pipe(
+    Effect.uninterruptible,
+    Effect.schedule(Schedule.fixed(everyMs)),
+    Effect.forkChild,
+    Effect.flatMap((heartbeat) =>
+      Effect.ensuring(use, Fiber.interrupt(heartbeat)),
+    ),
+  );
 
 /**
  * A finite wave: `size` known participants each ask a question or pass. It

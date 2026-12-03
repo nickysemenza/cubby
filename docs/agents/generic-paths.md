@@ -215,26 +215,29 @@ and retain their behavior checks; passing the helper's own tests proves only tha
   receive native errors.
 - Retries and waiting: `sleep`, `retryWithBackoff`, `pollUntil`
   (`@cubby/shared/retry`). `retryAfterMs` parses every received `Retry-After`;
-  callers keep their own default and bounds. Every lease heartbeat uses
-  `renewEvery`, or `leased` on the paid AI call path: renewals never overlap, a
-  tick that lands during a renewal runs once it settles, and stopping awaits
-  the one in flight; never a hand-rolled `setInterval`.
-- Effect on the paid AI call path: `server/lib/effect-runtime.ts` is the one
-  runtime for the response cache, the decision request, the Ask claim's leases
-  and the finite waves. `runEffect` runs a program to a promise that rejects
-  with the failure's own `thrown` value; `call` brings promise code in;
-  `Effect.withSpan` and `traced` open Cloudflare spans, and work started
-  inside one nests under it; `leased` holds leases for the work's lifetime and
-  only signals a lost one; `Wave` closes a finite set of participants and
-  places one call per chunk. Do not add another batcher, heartbeat or
-  settle-every-waiter loop there. `gateway-forward.ts` runs its deadlines on
-  Effect, and the Run detail's agent stream
-  (`features/run/agent-observation.ts`) reconnects on an Effect retry over
-  `reconnectDelay`. Effect stays out of the entry chunk and every other
-  route's chunk.
+  callers keep their own default and bounds.
   Provider failures retain HTTP status, full upstream response bodies, and
   original causes after bounded retries. UPC partial failures preserve successful
   lookups while carrying the failed provider diagnostic through the batch error.
+- Effect: `server/lib/effect-runtime.ts` owns finite waves, lease heartbeats
+  and AI spans. `runEffect` runs a program to a promise that rejects with the
+  failure's own `thrown` value; `call` brings promise code in; `traced` and
+  `Effect.withSpan` open Cloudflare spans, and work started inside one nests
+  under it. Every lease heartbeat is `leased`, never a hand-rolled
+  `setInterval`: renewals never overlap, a tick that lands during a renewal
+  runs once it settles, one failed renewal never stops its siblings, and
+  leaving awaits the one in flight. The work is never interrupted; a lease's
+  owner aborts its own signal with `ClaimLapsedError` once a renewal finds the
+  lease lost. `Wave` closes a finite set of participants and places one call
+  per chunk; a chunk whose call throws or rejects fails alone. Do not add
+  another batcher, heartbeat or settle-every-waiter loop. `gateway-forward.ts`
+  runs its deadlines on Effect, and the Run detail's agent stream
+  (`features/run/agent-observation.ts`) reconnects on an Effect retry over
+  `reconnectDelay`. First-request rule: Effect stays out of the entry chunk
+  and every route's first-request closure. Only lazily loaded modules import
+  `effect` or the runtime; a module the Worker entry, server entry or router
+  reaches statically keeps plain helpers. `check-server-closure` reports both
+  closures after a production build.
 - Bounded concurrency (server and browser): `mapConcurrently` is fail-fast (no
   item starts after a failure; started items settle before it is thrown) and
   `settleConcurrently` runs every item into positional `@cubby/schemas/batch`

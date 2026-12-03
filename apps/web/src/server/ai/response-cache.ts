@@ -323,62 +323,59 @@ export async function withAiResponseCache<T>(args: {
           ),
         ),
       ],
-      () =>
-        Effect.gen(function* () {
-          const answer = yield* call(async () => {
-            const kept = keptAnswer(key, args.validate);
-            const usage: AiAvoidedUsage[] = [];
-            const result = kept
-              ? kept.result
-              : args.validate(
-                  jsonSchema.parse(
-                    await args.compute("miss", (recorded) =>
-                      usage.push(recorded),
-                    ),
+      Effect.gen(function* () {
+        const answer = yield* call(async () => {
+          const kept = keptAnswer(key, args.validate);
+          const usage: AiAvoidedUsage[] = [];
+          const result = kept
+            ? kept.result
+            : args.validate(
+                jsonSchema.parse(
+                  await args.compute("miss", (recorded) =>
+                    usage.push(recorded),
                   ),
-                );
-            const value = kept
-              ? kept.value
-              : JSON.stringify({
-                  [ENTRY_MARKER]: ENTRY_VERSION,
-                  value: result,
-                  usage: usage.length ? sumUsage(usage) : null,
-                });
-            const bytes = new TextEncoder().encode(value).byteLength;
-            if (bytes > MAX_VALUE_BYTES)
-              throw new Error(
-                `AI answer ${key} is ${bytes} bytes, above the ${MAX_VALUE_BYTES}-byte response cache bound; it was not stored.`,
+                ),
               );
-            return { result, value, kept };
-          });
-          yield* call(() => store.publish(key, token, answer.value)).pipe(
-            Effect.retry(
-              Schedule.recurs(PUBLISH_ATTEMPTS - 1).pipe(
-                Schedule.addDelay(({ attempt }) =>
-                  Effect.succeed(250 * attempt),
+          const value = kept
+            ? kept.value
+            : JSON.stringify({
+                [ENTRY_MARKER]: ENTRY_VERSION,
+                value: result,
+                usage: usage.length ? sumUsage(usage) : null,
+              });
+          const bytes = new TextEncoder().encode(value).byteLength;
+          if (bytes > MAX_VALUE_BYTES)
+            throw new Error(
+              `AI answer ${key} is ${bytes} bytes, above the ${MAX_VALUE_BYTES}-byte response cache bound; it was not stored.`,
+            );
+          return { result, value, kept };
+        });
+        yield* call(() => store.publish(key, token, answer.value)).pipe(
+          Effect.retry(
+            Schedule.recurs(PUBLISH_ATTEMPTS - 1).pipe(
+              Schedule.addDelay(({ attempt }) => Effect.succeed(250 * attempt)),
+            ),
+          ),
+          Effect.filterOrFail(
+            (written) => written,
+            () =>
+              new Thrown(
+                new Error(
+                  "The cache claim expired before the answer was written.",
                 ),
               ),
-            ),
-            Effect.filterOrFail(
-              (written) => written,
-              () =>
-                new Thrown(
-                  new Error(
-                    "The cache claim expired before the answer was written.",
-                  ),
-                ),
-            ),
-            Effect.mapError(({ thrown }) => {
-              log.error("publish failed", { error: thrown });
-              keepUnwritten(key, token, answer.value);
-              return new Deferral(
-                "The AI answer was not written to the response cache; a retry in this Worker writes it without another model call.",
-                thrown,
-              );
-            }),
-          );
-          return answer;
-        }),
+          ),
+          Effect.mapError(({ thrown }) => {
+            log.error("publish failed", { error: thrown });
+            keepUnwritten(key, token, answer.value);
+            return new Deferral(
+              "The AI answer was not written to the response cache; a retry in this Worker writes it without another model call.",
+              thrown,
+            );
+          }),
+        );
+        return answer;
+      }),
     ).pipe(
       Effect.tapErrorTag("Thrown", () =>
         Effect.promise(() => releaseClaim(store, key, token)),

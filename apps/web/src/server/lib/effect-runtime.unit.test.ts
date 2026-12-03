@@ -36,32 +36,30 @@ describe("program boundary", () => {
 });
 
 // Failure modes: a renewal starts while the previous one is pending; one
-// failed lease ends the other's renewal; a lost lease discards a billed
-// request; a renewal runs after its owner released the claim.
+// failed lease ends the other's renewal; leaving interrupts a billed request;
+// a renewal runs after its owner released the claim.
 describe("leased", () => {
-  it("renews every lease in turn, aborts on a lost one, and stops on leaving", async () => {
+  it("renews every lease in turn and stops on leaving", async () => {
     vi.useFakeTimers({ now: 0 });
     const events: string[] = [];
     let release = () => {};
-    let held = true;
     const slow = call(async () => {
       events.push(`slow@${Date.now()}`);
       await new Promise<void>((resolve) => {
         release = resolve;
       });
-      return held;
     });
     const failing = call(() => {
       events.push(`failing@${Date.now()}`);
       throw new Error("synthetic renewal failure");
     });
     const work = Promise.withResolvers<string>();
-    let signal: AbortSignal | undefined;
     const done = runEffect(
-      leased(1_000, [slow, failing], (lost) => {
-        signal = lost;
-        return call(() => work.promise);
-      }),
+      leased(
+        1_000,
+        [slow, failing],
+        call(() => work.promise),
+      ),
     );
     await vi.advanceTimersByTimeAsync(3_500);
     // Three ticks passed during one pending renewal: nothing overlapped.
@@ -71,10 +69,7 @@ describe("leased", () => {
     // The missed ticks collapse into one renewal, and the failed lease
     // stopped neither its sibling nor the heartbeat.
     expect(events.slice(2)).toEqual(["slow@3500", "failing@3500"]);
-    held = false;
     release();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(signal?.aborted).toBe(true);
     await vi.advanceTimersByTimeAsync(500);
     expect(events.slice(4)).toEqual(["slow@4000", "failing@4000"]);
     // The work is never interrupted; leaving waits for the renewal in flight.
@@ -89,14 +84,10 @@ describe("leased", () => {
     await expect(done).resolves.toBe("billed answer");
     await vi.advanceTimersByTimeAsync(10_000);
     expect(events).toHaveLength(6);
-    // The next lease starts with its own signal, not the lost one.
-    await expect(
-      runEffect(leased(1_000, [], (lost) => Effect.succeed(lost.aborted))),
-    ).resolves.toBe(false);
     // Failed work stops the heartbeat before its program goes on.
     const cleanup = Promise.withResolvers<void>();
     const failed = runEffect(
-      leased(1_000, [slow], () => Effect.fail(new Thrown("failed work"))).pipe(
+      leased(1_000, [slow], Effect.fail(new Thrown("failed work"))).pipe(
         Effect.catch(() => call(() => cleanup.promise)),
       ),
     );
