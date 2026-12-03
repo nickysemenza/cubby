@@ -353,17 +353,15 @@ const serializeQueries = (
 
 const currentStatementTimeout = `(extract(epoch FROM current_setting('statement_timeout')::interval) * 1000)::int`;
 
-/** Use the origin's existing limit when an operation owner set a shorter one. */
-const limitStatement = (ms: number) =>
+const setLocalStatementTimeout = (ms: number) =>
   `SELECT set_config('statement_timeout', least(
     nullif(${currentStatementTimeout}, 0),
     ${ms}
   )::text, true)`;
 
-/**
- * Run after the per-client queue drains. BEGIN/COMMIT belong to the caller
- * when it opened a transaction; an autonomous statement owns its own lease.
- */
+// Small MCP deadline changes fit within the time reserved for the diagnostic.
+const STATEMENT_TIMEOUT_REFRESH_MS = 250;
+
 const budgetClientQuery = (
   client: pg.PoolClient,
   query: QueryBridge,
@@ -380,14 +378,10 @@ const budgetClientQuery = (
       : undefined;
     const bounded = remaining !== undefined || interactive !== undefined;
     if (/^\s*(?:begin|start transaction)\b/iu.test(statement)) {
-      // A query called from an existing write transaction keeps its owner's limits.
       appliedMs = bounded ? Infinity : undefined;
       return query(...args);
     }
-    if (!bounded) return query(...args);
-    const status = client.getTransactionStatus();
     if (
-      status === "E" ||
       /^\s*(?:commit|rollback|savepoint|release|end|set transaction)\b/iu.test(
         statement,
       )
@@ -396,24 +390,28 @@ const budgetClientQuery = (
       if (appliedMs !== undefined) appliedMs = Infinity;
       return query(...args);
     }
+    if (!bounded) return query(...args);
+    const status = client.getTransactionStatus();
+    if (status === "E") return query(...args);
     if (remaining !== undefined && remaining < 1)
       throw new WorkReadSliceExpired();
     const work =
       remaining === undefined ? undefined : workStatementTimeoutMs(remaining);
     const timeoutMs = Math.min(work ?? Infinity, interactive ?? Infinity);
     if (status === "T") {
-      // The transaction owns its setting through COMMIT, including savepoints.
-      // A timed MCP read can have less time left after earlier statements.
-      if (appliedMs === undefined || appliedMs <= timeoutMs)
+      const refreshBelowMs = Math.min(
+        work ?? Infinity,
+        (interactive ?? Infinity) + STATEMENT_TIMEOUT_REFRESH_MS,
+      );
+      if (appliedMs === undefined || appliedMs <= refreshBelowMs)
         return query(...args);
-      return query(limitStatement(timeoutMs)).then(() => {
+      return query(setLocalStatementTimeout(timeoutMs)).then(() => {
         appliedMs = timeoutMs;
         return query(...args);
       });
     }
     appliedMs = undefined;
-    // An origin login with a sufficient default lets Hyperdrive serve the
-    // statement from cache without sending a timeout probe to PostgreSQL.
+    // Preserve Hyperdrive caching when the origin login already caps the read.
     if (
       work === undefined &&
       originStatementTimeoutMs > 0 &&
@@ -422,10 +420,8 @@ const budgetClientQuery = (
       return query(...args);
     return (async () => {
       try {
-        // Work reads require a read-only transaction. Other query handlers
-        // can legitimately record usage or populate a cache.
         await query(
-          `${work === undefined ? "BEGIN" : "BEGIN READ ONLY"}; ${limitStatement(timeoutMs)}`,
+          `${work === undefined ? "BEGIN" : "BEGIN READ ONLY"}; ${setLocalStatementTimeout(timeoutMs)}`,
         );
         const response = await query(...args);
         await query("COMMIT");

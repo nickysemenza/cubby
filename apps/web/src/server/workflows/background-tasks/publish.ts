@@ -119,32 +119,30 @@ export async function wakeKernel(
   if (!queue) return;
   // Only the wake is deferred: callers commit durable intent before getting here.
   // Queue and cron invocations have no request lifetime and still await the send.
-  await afterResponse(
-    (async () => {
-      const tag = options.routine
-        ? { routine: true as const }
-        : await armRecovery(options.source, null);
-      await sendWake(
-        queue,
-        () => ({
-          body: {
-            version: BACKGROUND_TASK_MESSAGE_VERSION,
-            queueType: "background",
-            ...(!options.routine && !("recovery" in tag)
-              ? { admitted: true as const }
-              : {}),
-            ...tag,
-          },
-        }),
-        {
-          source: options.source,
-          exhausted: options.routine
-            ? "routine wake failed; the next daytime check drains committed work"
-            : "wake failed; committed work waits for its next wake",
+  await afterResponse(async () => {
+    const tag = options.routine
+      ? { routine: true as const }
+      : await armRecovery(options.source, null);
+    await sendWake(
+      queue,
+      () => ({
+        body: {
+          version: BACKGROUND_TASK_MESSAGE_VERSION,
+          queueType: "background",
+          ...(!options.routine && !("recovery" in tag)
+            ? { admitted: true as const }
+            : {}),
+          ...tag,
         },
-      );
-    })(),
-  );
+      }),
+      {
+        source: options.source,
+        exhausted: options.routine
+          ? "routine wake failed; the next daytime check drains committed work"
+          : "wake failed; committed work waits for its next wake",
+      },
+    );
+  });
 }
 
 /** Cloudflare Queues' longest delivery delay; anything later waits for the hourly cron. */
@@ -195,28 +193,26 @@ async function sendRing(at: Date, source: string) {
   }
   const queue = getBackgroundQueue();
   if (!queue) return;
-  await afterResponse(
-    (async () => {
-      const tag = await armRecovery(source, at, true);
-      await sendWake(
-        queue,
-        () => ({
-          body: {
-            version: BACKGROUND_TASK_MESSAGE_VERSION,
-            queueType: "background",
-            ring: true,
-            ...tag,
-          },
-          // A retry still lands when the work is due.
-          delaySeconds: delaySecondsUntil(at),
-        }),
-        {
-          source,
-          exhausted: "device ring wake failed; its recovery rings it",
+  await afterResponse(async () => {
+    const tag = await armRecovery(source, at, true);
+    await sendWake(
+      queue,
+      () => ({
+        body: {
+          version: BACKGROUND_TASK_MESSAGE_VERSION,
+          queueType: "background",
+          ring: true,
+          ...tag,
         },
-      );
-    })(),
-  );
+        // A retry still lands when the work is due.
+        delaySeconds: delaySecondsUntil(at),
+      }),
+      {
+        source,
+        exhausted: "device ring wake failed; its recovery rings it",
+      },
+    );
+  });
 }
 
 /**
@@ -256,62 +252,60 @@ export async function offerWake(
       quietHoursEnd()?.getTime() === at.getTime())
   )
     return;
-  await afterResponse(
-    (async () => {
-      let pending: string | undefined;
-      let recovery: string | undefined;
-      if (!options.routine) {
-        // An empty-turn retry is not admitted work and carries no recovery.
-        const token = options.emptyTurns ? undefined : crypto.randomUUID();
-        try {
-          const { offerKernelWake } = await import("./wake-recovery");
-          const won = await offerKernelWake({
-            at: at.toISOString(),
-            ...(token ? { arm: { token, admitted: true as const } } : {}),
-          });
-          if (!won) return;
-          pending = won;
-          recovery = token;
-        } catch (error) {
-          // The wake is still owed; it only cannot be deduplicated or recovered.
-          logger.error(
-            longDelay
-              ? "long wake offer failed; this work waits for the hourly cron"
-              : "wake offer failed; sending unrecorded",
-            { source, error },
-          );
-        }
+  await afterResponse(async () => {
+    let pending: string | undefined;
+    let recovery: string | undefined;
+    if (!options.routine) {
+      // An empty-turn retry is not admitted work and carries no recovery.
+      const token = options.emptyTurns ? undefined : crypto.randomUUID();
+      try {
+        const { offerKernelWake } = await import("./wake-recovery");
+        const won = await offerKernelWake({
+          at: at.toISOString(),
+          ...(token ? { arm: { token, admitted: true as const } } : {}),
+        });
+        if (!won) return;
+        pending = won;
+        recovery = token;
+      } catch (error) {
+        // The wake is still owed; it only cannot be deduplicated or recovered.
+        logger.error(
+          longDelay
+            ? "long wake offer failed; this work waits for the hourly cron"
+            : "wake offer failed; sending unrecorded",
+          { source, error },
+        );
       }
-      // The armed recovery replays a deadline beyond the queue's longest delay.
-      if (longDelay) return;
-      await sendWake(
-        queue,
-        () => ({
-          body: {
-            version: BACKGROUND_TASK_MESSAGE_VERSION,
-            queueType: "background",
-            ...(pending ? { at: pending } : {}),
-            ...(options.routine ? { routine: true as const } : {}),
-            ...(recovery ? { recovery } : {}),
-            ...(!options.routine && !options.emptyTurns && !recovery
-              ? { admitted: true as const }
-              : {}),
-            ...(options.emptyTurns ? { emptyTurns: options.emptyTurns } : {}),
-          },
-          // A retry still lands when the work is due.
-          delaySeconds: delaySecondsUntil(at),
-        }),
-        {
-          source,
-          exhausted: options.routine
-            ? "delayed routine wake failed; the next daytime check drains this work"
-            : "delayed wake failed; this work waits for its next wake",
+    }
+    // The armed recovery replays a deadline beyond the queue's longest delay.
+    if (longDelay) return;
+    await sendWake(
+      queue,
+      () => ({
+        body: {
+          version: BACKGROUND_TASK_MESSAGE_VERSION,
+          queueType: "background",
+          ...(pending ? { at: pending } : {}),
+          ...(options.routine ? { routine: true as const } : {}),
+          ...(recovery ? { recovery } : {}),
+          ...(!options.routine && !options.emptyTurns && !recovery
+            ? { admitted: true as const }
+            : {}),
+          ...(options.emptyTurns ? { emptyTurns: options.emptyTurns } : {}),
         },
-        // Nothing carries this time, so a later offer must be able to win.
-        pending ? () => clearDeliveredWakes([pending]) : undefined,
-      );
-    })(),
-  );
+        // A retry still lands when the work is due.
+        delaySeconds: delaySecondsUntil(at),
+      }),
+      {
+        source,
+        exhausted: options.routine
+          ? "delayed routine wake failed; the next daytime check drains this work"
+          : "delayed wake failed; this work waits for its next wake",
+      },
+      // Nothing carries this time, so a later offer must be able to win.
+      pending ? () => clearDeliveredWakes([pending]) : undefined,
+    );
+  });
 }
 
 /**
