@@ -1,5 +1,4 @@
-import { rawSource } from "../../artifacts.ts";
-import { generatedHeader } from "../../artifacts.ts";
+import { tsModule, tsReference } from "../../artifacts.ts";
 import type { CompiledEntity, EntityArtifacts } from "../declarations.ts";
 
 type ScoredEntity = CompiledEntity & {
@@ -14,15 +13,6 @@ export const scoredEntitiesFor = (
       ? []
       : [{ ...entity, dataQuality: entity.dataQuality }],
   );
-
-const record = (
-  name: string,
-  type: string,
-  entries: readonly (readonly [string, string])[],
-): string =>
-  `export const ${name} = {\n${entries
-    .map(([key, value]) => `  ${JSON.stringify(key)}: ${value},`)
-    .join("\n")}\n} as const satisfies ${type};\n`;
 
 /**
  * `data-quality-checks.gen.ts`: every declared check as one global enum plus
@@ -42,136 +32,183 @@ export const renderDataQualityArtifacts = (
     })),
   );
   const checkIds = checks.map((check) => check.id);
-  const byCheck = (pick: (check: (typeof checks)[number]) => string) =>
-    checks.map((check) => [check.id, pick(check)] as const);
+  const byCheck = <T>(pick: (check: (typeof checks)[number]) => T) =>
+    Object.fromEntries(checks.map((check) => [check.id, pick(check)] as const));
   const facetsOf = (entity: ScoredEntity): string[] => [
     ...new Set(entity.dataQuality.checks.map((check) => check.facet)),
   ];
-  const source =
-    generatedHeader +
-    'import { z } from "zod";\n' +
-    'import type { DataQualityCheckKind, DataQualityFacetName } from "../data-quality-facets";\n\n' +
-    `export const scoredEntities = ${JSON.stringify(scored.map((entity) => entity.key))} as const;\n` +
-    "export type ScoredEntity = (typeof scoredEntities)[number];\n\n" +
-    `export const dataCheck = z.enum(${JSON.stringify(checkIds)});\n` +
-    "export type DataCheck = z.infer<typeof dataCheck>;\n\n" +
-    "/** Each scored entity's own checks, as a Zod enum, in declaration order. */\n" +
-    `export const dataChecksByEntity = {\n${scored
-      .map(
-        (entity) =>
-          `  ${JSON.stringify(entity.key)}: z.enum(${JSON.stringify(entity.dataQuality.checks.map(({ id }) => id))}),`,
-      )
-      .join("\n")}\n} as const;\n` +
-    "export type DataCheckOf<E extends ScoredEntity> = z.infer<(typeof dataChecksByEntity)[E]>;\n\n" +
-    record(
-      "dataCheckEntity",
-      "Record<DataCheck, ScoredEntity>",
-      byCheck((check) => JSON.stringify(check.entity)),
-    ) +
-    "\n" +
-    record(
-      "dataCheckFacet",
-      "Record<DataCheck, DataQualityFacetName>",
-      byCheck((check) => JSON.stringify(check.facet)),
-    ) +
-    "\n" +
-    record(
-      "dataCheckKind",
-      "Record<DataCheck, DataQualityCheckKind>",
-      byCheck((check) => JSON.stringify(check.kind)),
-    ) +
-    "\n" +
-    "/** Whether a check counts toward a record being assessed; diagnostics do not. */\n" +
-    record(
-      "dataCheckAssessed",
-      "Record<DataCheck, boolean>",
-      byCheck((check) => String(check.scoring !== "unscored")),
-    ) +
-    "\n" +
-    record(
-      "dataCheckExemptible",
-      "Record<DataCheck, boolean>",
-      byCheck((check) => String(check.exceptions !== "forbidden")),
-    ) +
-    "\n" +
-    record(
-      "dataCheckLabel",
-      "Record<DataCheck, string>",
-      byCheck((check) => JSON.stringify(check.label)),
-    ) +
-    "\n" +
-    record(
-      "dataCheckMessage",
-      "Record<DataCheck, string>",
-      byCheck((check) => JSON.stringify(check.message)),
-    ) +
-    "\n" +
-    record(
-      "dataCheckPresentation",
-      'Record<DataCheck, Pick<NonNullable<import("../entity-definitions/definition").EntityDeclarationMetadata["capabilities"]["dataQuality"]>["checks"][number], "satisfiedLabel" | "placement">>',
-      byCheck((check) =>
-        JSON.stringify({
-          satisfiedLabel: check.satisfiedLabel,
-          placement: check.placement,
-        }),
-      ),
-    ) +
-    "\n/** Facet order per entity: first appearance in the declared checks. */\n" +
-    record(
-      "dataQualityFacets",
-      "Record<ScoredEntity, readonly DataQualityFacetName[]>",
-      scored.map(
-        (entity) => [entity.key, JSON.stringify(facetsOf(entity))] as const,
-      ),
-    ) +
-    "\n/** Scored entities whose gaps roll up into this entity's `relatedGaps`. */\n" +
-    record(
-      "relatedDataQualityEntities",
-      "Record<ScoredEntity, readonly ScoredEntity[]>",
-      scored.map(
-        (entity) =>
-          [entity.key, JSON.stringify(entity.dataQuality.related)] as const,
-      ),
-    ) +
-    "\n/** Entities that may record `DataException` rows (ADR 0006). */\n" +
-    record(
-      "dataQualityExceptionEntities",
-      "Record<ScoredEntity, boolean>",
-      scored.map(
-        (entity) =>
-          [entity.key, String(entity.dataQuality.exceptions)] as const,
-      ),
-    );
   const checksModule = (key: string) =>
     key.replace(/([a-z0-9])([A-Z])/gu, "$1-$2").toLowerCase();
-  // The stored-quality runtime is imported by domain repositories, so it
-  // resolves each entity's check bindings from their leaf modules rather than
-  // through the repository registry.
-  const entries =
-    generatedHeader +
-    'import type { ScoredEntity } from "@cubby/schemas/data-quality";\n\n' +
-    'import type { ScoredTable } from "~/server/generic/data-quality/repo/registry";\n' +
-    'import type { StoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";\n' +
-    scored
-      .map(
-        (entity) =>
-          `import { ${entity.key}Checks } from "~/server/generic/data-quality/repo/checks/${checksModule(entity.key)}";\n`,
-      )
-      .join("") +
-    "\n// oxfmt-ignore\n" +
-    `export const STORED_QUALITY_ENTRIES = {\n${scored
-      .map((entity) => `  ${entity.key}: ${entity.key}Checks,`)
-      .join(
-        "\n",
-      )}\n} as const satisfies { [E in ScoredEntity]: StoredEntityChecks<E, ScoredTable> };\n`;
+
   return [
     {
       relativePath: "packages/schemas/src/generated/data-quality-checks.gen.ts",
-      source: rawSource(source),
+      source: tsModule({
+        imports: [
+          {
+            from: "../data-quality-facets",
+            typeOnly: true,
+            names: ["DataQualityCheckKind", "DataQualityFacetName"],
+          },
+          {
+            from: "../data-quality-helpers",
+            typeOnly: true,
+            names: [
+              "DataQualityCheckPresentation",
+              "ElementOf",
+              "EntityDataCheckOf",
+              "EnumOutput",
+            ],
+          },
+          {
+            from: "../data-quality-helpers",
+            names: ["buildEnum", "buildEnumMap"],
+          },
+        ],
+        consts: [
+          {
+            name: "scoredEntities",
+            value: scored.map((entity) => entity.key),
+          },
+          {
+            name: "dataCheckIds",
+            exported: false,
+            value: checkIds,
+          },
+          {
+            name: "dataChecksByEntityIds",
+            exported: false,
+            value: Object.fromEntries(
+              scored.map((entity) => [
+                entity.key,
+                entity.dataQuality.checks.map(({ id }) => id),
+              ]),
+            ),
+          },
+          {
+            name: "dataCheckEntity",
+            value: byCheck((check) => check.entity),
+            satisfies: "Record<DataCheck, ScoredEntity>",
+          },
+          {
+            name: "dataCheckFacet",
+            value: byCheck((check) => check.facet),
+            satisfies: "Record<DataCheck, DataQualityFacetName>",
+          },
+          {
+            name: "dataCheckKind",
+            value: byCheck((check) => check.kind),
+            satisfies: "Record<DataCheck, DataQualityCheckKind>",
+          },
+          {
+            name: "dataCheckAssessed",
+            value: byCheck((check) => check.scoring !== "unscored"),
+            satisfies: "Record<DataCheck, boolean>",
+          },
+          {
+            name: "dataCheckExemptible",
+            value: byCheck((check) => check.exceptions !== "forbidden"),
+            satisfies: "Record<DataCheck, boolean>",
+          },
+          {
+            name: "dataCheckLabel",
+            value: byCheck((check) => check.label),
+            satisfies: "Record<DataCheck, string>",
+          },
+          {
+            name: "dataCheckMessage",
+            value: byCheck((check) => check.message),
+            satisfies: "Record<DataCheck, string>",
+          },
+          {
+            name: "dataCheckPresentation",
+            value: byCheck((check) => ({
+              satisfiedLabel: check.satisfiedLabel,
+              placement: check.placement,
+            })),
+            satisfies: "Record<DataCheck, DataQualityCheckPresentation>",
+          },
+          {
+            name: "dataQualityFacets",
+            value: Object.fromEntries(
+              scored.map((entity) => [entity.key, facetsOf(entity)]),
+            ),
+            satisfies: "Record<ScoredEntity, readonly DataQualityFacetName[]>",
+          },
+          {
+            name: "relatedDataQualityEntities",
+            value: Object.fromEntries(
+              scored.map((entity) => [entity.key, entity.dataQuality.related]),
+            ),
+            satisfies: "Record<ScoredEntity, readonly ScoredEntity[]>",
+          },
+          {
+            name: "dataQualityExceptionEntities",
+            value: Object.fromEntries(
+              scored.map((entity) => [
+                entity.key,
+                entity.dataQuality.exceptions,
+              ]),
+            ),
+            satisfies: "Record<ScoredEntity, boolean>",
+          },
+        ],
+        bindings: [
+          {
+            name: "dataCheck",
+            factory: "buildEnum",
+            args: [tsReference("dataCheckIds")],
+          },
+          {
+            name: "dataChecksByEntity",
+            factory: "buildEnumMap",
+            args: [tsReference("dataChecksByEntityIds")],
+          },
+        ],
+        types: [
+          {
+            name: "ScoredEntity",
+            target: "ElementOf<typeof scoredEntities>",
+          },
+          {
+            name: "DataCheck",
+            target: "EnumOutput<typeof dataCheck>",
+          },
+          {
+            name: "DataCheckOf",
+            params: "E extends ScoredEntity",
+            target: "EntityDataCheckOf<typeof dataChecksByEntity, E>",
+          },
+        ],
+      }),
     },
     {
       relativePath: "apps/web/src/server/generated/data-quality-entries.gen.ts",
-      source: rawSource(entries),
+      source: tsModule({
+        imports: [
+          {
+            from: "~/server/generic/data-quality/repo/stored-registry",
+            typeOnly: true,
+            names: ["StoredQualityEntries"],
+          },
+          ...scored.map((entity) => ({
+            from: `~/server/generic/data-quality/repo/checks/${checksModule(entity.key)}`,
+            names: [`${entity.key}Checks`],
+          })),
+        ],
+        consts: [
+          {
+            name: "STORED_QUALITY_ENTRIES",
+            value: Object.fromEntries(
+              scored.map((entity) => [
+                entity.key,
+                tsReference(`${entity.key}Checks`),
+              ]),
+            ),
+            satisfies: "StoredQualityEntries",
+          },
+        ],
+      }),
     },
   ];
 };

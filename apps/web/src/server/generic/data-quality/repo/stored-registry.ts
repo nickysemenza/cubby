@@ -19,6 +19,10 @@ export type QualityEvaluation = QualityRecord & {
   checks: Readonly<Partial<Record<DataCheck, EntityQualityCheckState>>>;
 };
 
+export type StoredQualityEntries = {
+  [E in ScoredEntity]: StoredEntityChecks<E, ScoredTable>;
+};
+
 /** One scored entity's versioned, batch-loaded TypeScript evaluator. */
 export interface StoredEntityChecks<
   E extends ScoredEntity,

@@ -1,18 +1,40 @@
-import { entityEditValidationLoaders } from "~/server/generated/entity-edit-validation.gen";
+import type { z } from "zod";
 
+import type { CanonicalEditResult } from "~/entity/editing/edit-validation-contract";
+import type { generatedEditableEntities } from "~/entity/generated/entity-edit-validation-types.gen";
+
+type EditableEntity = (typeof generatedEditableEntities)[number];
+
+type EditValidationModule = Readonly<{
+  create: z.ZodType | null;
+  update: z.ZodType | null;
+  bulkUpdate: z.ZodType | null;
+}>;
+
+// A relative template import, not `import.meta.glob`: Playwright fixtures load
+// server modules directly under Node, and Vite still splits one chunk per entity.
 /** Canonical schemas retain required checks, transforms and cross-field refinements. */
 export async function validateEntityEditInput(input: {
-  entity: keyof typeof entityEditValidationLoaders;
+  entity: EditableEntity;
   operation: "create" | "update" | "bulkUpdate";
   value: unknown;
-}) {
-  const schemas = await entityEditValidationLoaders[input.entity]();
+}): Promise<CanonicalEditResult> {
+  const schemas: EditValidationModule = await import(
+    `../../../../../../packages/schemas/src/generated/entity-edit-validation.${input.entity}.gen.ts`
+  );
   const schema = schemas[input.operation];
   if (!schema)
     throw new Error(`${input.entity} does not support ${input.operation}`);
   const result = schema.safeParse(input.value);
   return result.success
-    ? { ok: true as const, value: result.data }
+    ? // SAFETY: `schema` is the entity's canonical generated edit validator for `input.operation`.
+      {
+        ok: true as const,
+        value: result.data as Extract<
+          CanonicalEditResult,
+          { ok: true }
+        >["value"],
+      }
     : {
         ok: false as const,
         issues: result.error.issues.map(({ path, message }) => ({

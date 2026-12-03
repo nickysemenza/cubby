@@ -64,7 +64,7 @@ export function collectionArraySchema(
 }
 
 /** Bulk lists share ordinary item validation; record identities are normal collection metadata. */
-export function bulkCollectionPatchSchema(
+function bulkCollectionPatchSchema(
   normalField: z.ZodType,
   identity: "value" | readonly string[],
   id: string,
@@ -132,6 +132,88 @@ export const bulkUpdateInputSchema = <const Fields extends z.ZodRawShape>(
       for (const issue of parsed.error.issues) context.addIssue({ ...issue });
     }
   });
+
+export type BulkUpdateFieldSpec = Readonly<
+  | { key: string; collection?: undefined }
+  | {
+      key: string;
+      collection: Readonly<{
+        key: "value" | readonly string[];
+        id: string;
+      }>;
+    }
+>;
+
+type BulkUpdateFieldShape<
+  SUpdate extends z.ZodObject,
+  Fields extends readonly BulkUpdateFieldSpec[],
+> = {
+  [F in Fields[number] as F["key"]]: F["collection"] extends Readonly<{
+    key: "value" | readonly string[];
+    id: string;
+  }>
+    ? z.ZodOptional<ReturnType<typeof bulkCollectionPatchSchema>>
+    : SUpdate["shape"][F["key"] & keyof SUpdate["shape"]];
+};
+
+/** Build a bulk-update strict schema from an entity's update contract and declared field specs. */
+export function compileBulkUpdateInputSchema<
+  const SUpdate extends z.ZodObject,
+  const Fields extends readonly BulkUpdateFieldSpec[],
+>(
+  normalUpdate: SUpdate,
+  fields: Fields,
+): ReturnType<
+  typeof bulkUpdateInputSchema<BulkUpdateFieldShape<SUpdate, Fields>>
+> {
+  const rules: Record<string, z.ZodType> = {};
+  const collections: string[] = [];
+  for (const field of fields) {
+    const original = normalUpdate.shape[field.key];
+    if (!original)
+      throw new Error(
+        `Bulk update field ${field.key} is missing from update schema`,
+      );
+    if (field.collection) {
+      collections.push(field.key);
+      rules[field.key] = bulkCollectionPatchSchema(
+        original,
+        field.collection.key,
+        field.collection.id,
+      ).optional();
+    } else {
+      rules[field.key] = original;
+    }
+  }
+  // SAFETY: every key in `fields` comes from `normalUpdate.shape` or wraps it
+  // with `bulkCollectionPatchSchema(...).optional()`, matching `BulkUpdateFieldShape`.
+  return bulkUpdateInputSchema(
+    normalUpdate,
+    rules as BulkUpdateFieldShape<SUpdate, Fields>,
+    collections,
+  );
+}
+
+type EditValidationOutput<S> = S extends z.ZodType ? z.output<S> : never;
+
+export type EditValidationOutputsMap<
+  Map extends Readonly<
+    Record<
+      string,
+      Readonly<{
+        create: z.ZodType | null;
+        update: z.ZodType | null;
+        bulkUpdate: z.ZodType | null;
+      }>
+    >
+  >,
+> = {
+  [E in keyof Map]: {
+    create: EditValidationOutput<Map[E]["create"]>;
+    update: EditValidationOutput<Map[E]["update"]>;
+    bulkUpdate: EditValidationOutput<Map[E]["bulkUpdate"]>;
+  };
+};
 
 export type ValueCollectionPatch = z.infer<typeof valueCollectionPatch>;
 

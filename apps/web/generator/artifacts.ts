@@ -34,17 +34,25 @@ export const rawSource = (source: string): string => source;
 
 type ModuleImport = {
   from: string;
-  names: readonly string[];
+  names?: readonly string[];
+  default?: string;
   typeOnly?: boolean;
 };
-type ModuleConst = { name: string; value: unknown; satisfies?: string };
-type ModuleType = { name: string; target: string };
-// A side-effect-free factory applied to imported references: the one call
-// shape data modules allow (operation domains). Arguments are never literals.
+type ModuleConst = {
+  name: string;
+  value: unknown;
+  type?: string;
+  satisfies?: string;
+  exported?: boolean;
+};
+type ModuleType = { name: string; params?: string; target: string };
+// A side-effect-free factory applied to imported or local literal references:
+// the one call shape data modules allow. Arguments are never inline literals.
 type ModuleBinding = {
   name: string;
   factory: string;
   args: readonly ModuleReference[];
+  exported?: boolean;
 };
 type ModuleAlias = {
   from: string;
@@ -71,7 +79,13 @@ function moduleLiteral(value: unknown): string {
   if (value instanceof ModuleReference)
     return (
       value.binding +
-      value.path.map((key) => `[${JSON.stringify(key)}]`).join("")
+      value.path
+        .map((key) =>
+          /^[A-Za-z_$][\w$]*$/u.test(key)
+            ? `.${key}`
+            : `[${JSON.stringify(key)}]`,
+        )
+        .join("")
     );
   if (Array.isArray(value)) return `[${value.map(moduleLiteral).join(",")}]`;
   if (value !== null && typeof value === "object")
@@ -99,14 +113,27 @@ export function tsModule({
   types?: readonly ModuleType[];
   exports?: readonly ModuleAlias[];
 }): string {
-  for (const { name, satisfies } of consts) {
+  for (const { name, type, satisfies } of consts) {
     if (!/^[A-Za-z_$][\w$]*$/u.test(name))
       throw new Error(`Invalid constant name ${name}`);
+    if (type && !/^[A-Za-z_$][\w$]*(?:<[\s\S]*>)?$/u.test(type))
+      throw new Error("type requires a named type");
     if (satisfies && !/^[A-Za-z_$][\w$]*(?:<[\s\S]*>)?$/u.test(satisfies))
       throw new Error("satisfies requires a named type");
   }
+  const localName = (specifier: string) =>
+    specifier.includes(" as ")
+      ? specifier
+          .split(/\s+as\s+/u)
+          .at(-1)!
+          .trim()
+      : specifier;
   const valueImports = new Set(
-    imports.flatMap(({ names, typeOnly }) => (typeOnly ? [] : names)),
+    imports.flatMap(({ names = [], default: defaultName, typeOnly }) =>
+      typeOnly
+        ? []
+        : [...names.map(localName), ...(defaultName ? [defaultName] : [])],
+    ),
   );
   for (const { name, factory, args } of bindings) {
     if (!/^[A-Za-z_$][\w$]*$/u.test(name))
@@ -121,7 +148,12 @@ export function tsModule({
       throw new Error("Type aliases require a named type");
   const grouped = new Map<
     string,
-    { from: string; typeOnly: boolean; names: Set<string> }
+    {
+      from: string;
+      typeOnly: boolean;
+      defaultName?: string;
+      names: Set<string>;
+    }
   >();
   for (const entry of imports) {
     const typeOnly = entry.typeOnly ?? false;
@@ -131,7 +163,12 @@ export function tsModule({
       typeOnly,
       names: new Set<string>(),
     };
-    for (const name of entry.names) group.names.add(name);
+    if (entry.default !== undefined) {
+      if (group.defaultName && group.defaultName !== entry.default)
+        throw new Error(`Conflicting default imports from ${entry.from}`);
+      group.defaultName = entry.default;
+    }
+    for (const name of entry.names ?? []) group.names.add(name);
     grouped.set(key, group);
   }
   return (
@@ -143,20 +180,29 @@ export function tsModule({
             a.from.localeCompare(b.from) ||
             Number(a.typeOnly) - Number(b.typeOnly),
         )
-        .map(
-          ({ from, typeOnly, names }) =>
-            `import ${typeOnly ? "type " : ""}{ ${[...names].sort().join(", ")} } from ${JSON.stringify(from)};`,
-        ),
-      ...consts.map(
-        ({ name, value, satisfies }) =>
-          `export const ${name} = ${moduleLiteral(value)} as const${satisfies ? ` satisfies ${satisfies}` : ""};`,
-      ),
+        .map(({ from, typeOnly, defaultName, names }) => {
+          const named = names.size ? `{ ${[...names].sort().join(", ")} }` : "";
+          const clause = [defaultName, named].filter(Boolean).join(", ");
+          return `import ${typeOnly ? "type " : ""}${clause} from ${JSON.stringify(from)};`;
+        }),
+      ...consts.map(({ name, value, type, satisfies, exported }) => {
+        const prefix = exported === false ? "" : "export ";
+        const typeAnnotation = type ? `: ${type}` : "";
+        const constAssertion =
+          type || value === null || value instanceof ModuleReference
+            ? ""
+            : " as const";
+        return `${prefix}const ${name}${typeAnnotation} = ${moduleLiteral(value)}${constAssertion}${satisfies ? ` satisfies ${satisfies}` : ""};`;
+      }),
       // `@__PURE__` lets the bundler drop an unused binding and its imports.
       ...bindings.map(
-        ({ name, factory, args }) =>
-          `export const ${name} = /* @__PURE__ */ ${factory}(${args.map(moduleLiteral).join(", ")});`,
+        ({ name, factory, args, exported }) =>
+          `${exported === false ? "" : "export "}const ${name} = /* @__PURE__ */ ${factory}(${args.map(moduleLiteral).join(", ")});`,
       ),
-      ...types.map(({ name, target }) => `export type ${name} = ${target};`),
+      ...types.map(
+        ({ name, params, target }) =>
+          `export type ${name}${params ? `<${params}>` : ""} = ${target};`,
+      ),
       ...exports.map(
         ({ from, names, typeOnly }) =>
           `export ${typeOnly ? "type " : ""}{ ${[...names].sort().join(", ")} } from ${JSON.stringify(from)};`,

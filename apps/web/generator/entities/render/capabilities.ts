@@ -20,14 +20,6 @@ type EntityProjectionMaps = Readonly<{
   routes: readonly CompiledEntity[];
 }>;
 
-/** A tree row's `childCount`, present in the `roots`/`children` scopes. */
-export const treeRowExtension = (inspector: {
-  list: { tree: unknown };
-}): string =>
-  inspector.list.tree === null
-    ? ""
-    : ".extend({childCount:listChildCountSchema})";
-
 /** Shared surface selection keeps all generated entity rosters correlated. */
 export const entityProjectionMaps = (
   entities: readonly CompiledEntity[],

@@ -1,9 +1,7 @@
-import { rawSource } from "../../artifacts.ts";
+import { tsModule } from "../../artifacts.ts";
 import { drawsFromValueSchema } from "@cubby/schemas/compiler/native-coverage";
 import { collectionArraySchema } from "@cubby/schemas/entity-collection";
-import { generatedHeader } from "../../artifacts.ts";
 import type { CompiledEntity } from "../declarations.ts";
-import { renderRecord } from "./record.ts";
 import {
   type EntityForPrefix,
   type ValueSchemaJSON,
@@ -69,17 +67,22 @@ export const renderStructuredValueSchemas = (
     {
       relativePath:
         "packages/schemas/src/generated/structured-value-schemas.gen.ts",
-      source: rawSource(
-        generatedHeader +
-          'import type { StructuredValueSchema } from "../structured-value-schema";\n\n' +
-          renderRecord({
+      source: tsModule({
+        imports: [
+          {
+            from: "../structured-value-schema",
+            typeOnly: true,
+            names: ["StructuredValueSchema"],
+          },
+        ],
+        consts: [
+          {
             name: "structuredValueSchemas",
-            entries: schemas,
+            value: schemas,
             satisfies: "Readonly<Record<string, StructuredValueSchema>>",
-            comment:
-              "// The generic structured-value editor's schema per `entity.field`.",
-          }),
-      ),
+          },
+        ],
+      }),
     },
   ];
 };

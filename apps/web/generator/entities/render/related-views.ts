@@ -1,5 +1,4 @@
-import { rawSource } from "../../artifacts.ts";
-import { generatedHeader } from "../../artifacts.ts";
+import { tsModule, tsReference } from "../../artifacts.ts";
 import {
   EntityDeclarationError,
   type CompiledEntity,
@@ -67,49 +66,68 @@ export const renderRelatedViewArtifacts = (
 ): EntityArtifacts[] => {
   const views = compileRelatedViews(entities);
   const registry = views.map(({ filter: _filter, ...view }) => view);
-  const filterEntries = entities.map((entity) => {
-    const fields = new Map<string, string>();
-    for (const view of views.filter(
-      (candidate) => candidate.source === entity.key && candidate.filter,
-    )) {
-      const prefix = view.filterPrefix ?? view.target;
-      const previous = fields.get(`${prefix}Id`);
-      const id = `shortcodeSchema(${JSON.stringify(view.target)})`;
-      // Member references retain @me in both scalar and multi-value filters.
-      const value = entities.find((target) => target.key === view.target)
-        ?.currentMember
-        ? `partyFilter(${id})`
-        : id;
-      const ids = `z.union([${value}, z.array(${value})]).optional()`;
-      if (previous !== undefined && previous !== ids)
-        throw new EntityDeclarationError(
-          `${entity.key} has conflicting related filter prefix ${prefix}.`,
-        );
-      fields.set(`${prefix}Id`, ids);
-      fields.set(
-        `${prefix}PresenceFilter`,
-        'z.enum(["has", "none"]).optional()',
-      );
-      fields.set(`${prefix}Search`, "z.string().optional()");
-    }
-    return `${JSON.stringify(entity.key)}: {${[...fields].map(([key, value]) => `${JSON.stringify(key)}: ${value}`).join(",\n")}}`;
-  });
+  const filterSpec = Object.fromEntries(
+    entities.map((entity) => {
+      const fields = new Map<string, Record<string, unknown>>();
+      for (const view of views.filter(
+        (candidate) => candidate.source === entity.key && candidate.filter,
+      )) {
+        const prefix = view.filterPrefix ?? view.target;
+        const previous = fields.get(`${prefix}Id`);
+        const currentMember =
+          entities.find((target) => target.key === view.target)
+            ?.currentMember === true;
+        const idSpec = {
+          kind: "relatedId",
+          target: view.target,
+          ...(currentMember ? { currentMember: true } : {}),
+        };
+        if (
+          previous !== undefined &&
+          JSON.stringify(previous) !== JSON.stringify(idSpec)
+        )
+          throw new EntityDeclarationError(
+            `${entity.key} has conflicting related filter prefix ${prefix}.`,
+          );
+        fields.set(`${prefix}Id`, idSpec);
+        fields.set(`${prefix}PresenceFilter`, { kind: "relatedPresence" });
+        fields.set(`${prefix}Search`, { kind: "relatedSearch" });
+      }
+      return [entity.key, Object.fromEntries(fields)] as const;
+    }),
+  );
   return [
     {
       relativePath: "packages/schemas/src/generated/related-views.gen.ts",
-      source: rawSource(
-        generatedHeader +
-          `export const relatedViewRegistry = ${JSON.stringify(registry, null, 2)} as const;\n`,
-      ),
+      source: tsModule({
+        consts: [{ name: "relatedViewRegistry", value: registry }],
+      }),
     },
     {
       relativePath:
         "packages/schemas/src/generated/related-view-filters.gen.ts",
-      source: rawSource(
-        generatedHeader +
-          'import { z } from "zod";\nimport { shortcodeSchema } from "../identifier-fields";\nimport { partyFilter } from "../pagination";\n\n' +
-          `export const relatedFilterFieldsByEntity = {${filterEntries.join(",\n")}} as const;\n`,
-      ),
+      source: tsModule({
+        imports: [
+          {
+            from: "../entity-contract-helpers",
+            names: ["compileRelatedFilterFields"],
+          },
+        ],
+        consts: [
+          {
+            name: "relatedFilterFieldSpec",
+            exported: false,
+            value: filterSpec,
+          },
+        ],
+        bindings: [
+          {
+            name: "relatedFilterFieldsByEntity",
+            factory: "compileRelatedFilterFields",
+            args: [tsReference("relatedFilterFieldSpec")],
+          },
+        ],
+      }),
     },
   ];
 };

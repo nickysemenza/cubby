@@ -7,6 +7,9 @@
  * runtime `undefined` — and leaves exactly one place that enumerates it.
  */
 
+/** Typed string key union of a record literal. */
+export type RecordKey<T> = keyof T & string;
+
 /** Build `{ [K]: fn(K) }` over a closed key list, preserving the literal keys. */
 export const mapRecord = <K extends string, V>(
   keys: readonly K[],

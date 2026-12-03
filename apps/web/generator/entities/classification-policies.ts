@@ -1,5 +1,4 @@
-import { rawSource } from "../artifacts.ts";
-import { generatedHeader } from "../artifacts.ts";
+import { tsModule } from "../artifacts.ts";
 import {
   EntityDeclarationError,
   type CompiledEntity,
@@ -151,61 +150,58 @@ export const validateClassificationPolicies = (
 export const renderClassificationPolicyArtifacts = (
   entities: readonly CompiledEntity[],
 ): EntityArtifacts[] => {
-  const entries = entities.flatMap((owner) =>
-    owner.classificationPolicies.map((policy, index) => {
-      const values = classifierValues(
-        owner,
-        policy,
-        `${owner.key}.capabilities.classificationPolicies[${index}]`,
-      );
-      return `  ${JSON.stringify(`${owner.key}.${policy.classifier}`)}: ${JSON.stringify(
-        {
-          owner: owner.key,
-          classifier: policy.classifier,
-          readPath:
-            owner.fieldModel.fields.find(
-              (field) => field.key === policy.classifier,
-            )?.display.readPath ?? policy.classifier,
-          column:
-            owner.fieldModel.storage.find(
-              (field) => field.key === policy.classifier,
-            )?.column ?? policy.classifier,
-          values,
-          target: policy.target
-            ? { ...policy.target }
-            : { entity: owner.key, reference: null },
-          enforced: policy.enforced,
-          fields: policy.fields,
-        },
-      )},`;
-    }),
+  const entries = Object.fromEntries(
+    entities.flatMap((owner) =>
+      owner.classificationPolicies.map((policy, index) => {
+        const values = classifierValues(
+          owner,
+          policy,
+          `${owner.key}.capabilities.classificationPolicies[${index}]`,
+        );
+        return [
+          `${owner.key}.${policy.classifier}`,
+          {
+            owner: owner.key,
+            classifier: policy.classifier,
+            readPath:
+              owner.fieldModel.fields.find(
+                (field) => field.key === policy.classifier,
+              )?.display.readPath ?? policy.classifier,
+            column:
+              owner.fieldModel.storage.find(
+                (field) => field.key === policy.classifier,
+              )?.column ?? policy.classifier,
+            values,
+            target: policy.target
+              ? { ...policy.target }
+              : { entity: owner.key, reference: null },
+            enforced: policy.enforced,
+            fields: policy.fields,
+          },
+        ] as const;
+      }),
+    ),
   );
-  const source =
-    generatedHeader +
-    'import type { FieldPolicyValue } from "../field-policy-fields";\n\n' +
-    "type DeclaredClassificationPolicy = Readonly<{\n" +
-    "  owner: string;\n" +
-    "  classifier: string;\n" +
-    "  readPath: string;\n" +
-    "  column: string;\n" +
-    "  values: readonly string[];\n" +
-    "  target: Readonly<{ entity: string; reference: string | null }>;\n" +
-    "  enforced: boolean;\n" +
-    "  fields: readonly Readonly<{\n" +
-    "    field: string;\n" +
-    "    byValue: Readonly<Record<string, FieldPolicyValue>>;\n" +
-    "    otherwise: FieldPolicyValue;\n" +
-    "    relation: boolean;\n" +
-    "    refusal?: string;\n" +
-    "    gap?: string;\n" +
-    "  }>[];\n" +
-    "}>;\n\n" +
-    `export const declaredClassificationPolicies = {\n${entries.join("\n")}\n} as const satisfies Record<string, DeclaredClassificationPolicy>;\n`;
   return [
     {
       relativePath:
         "packages/schemas/src/generated/classification-field-policies.gen.ts",
-      source: rawSource(source),
+      source: tsModule({
+        imports: [
+          {
+            from: "../field-policy-fields",
+            typeOnly: true,
+            names: ["DeclaredClassificationPolicy"],
+          },
+        ],
+        consts: [
+          {
+            name: "declaredClassificationPolicies",
+            value: entries,
+            satisfies: "Record<string, DeclaredClassificationPolicy>",
+          },
+        ],
+      }),
     },
   ];
 };

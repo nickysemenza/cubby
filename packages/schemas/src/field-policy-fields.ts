@@ -19,3 +19,21 @@ export const fieldPolicyValues = [
 ] as const;
 export const fieldPolicyValue = z.enum(fieldPolicyValues);
 export type FieldPolicyValue = z.infer<typeof fieldPolicyValue>;
+
+export type DeclaredClassificationPolicy = Readonly<{
+  owner: string;
+  classifier: string;
+  readPath: string;
+  column: string;
+  values: readonly string[];
+  target: Readonly<{ entity: string; reference: string | null }>;
+  enforced: boolean;
+  fields: readonly Readonly<{
+    field: string;
+    byValue: Readonly<Record<string, FieldPolicyValue>>;
+    otherwise: FieldPolicyValue;
+    relation: boolean;
+    refusal?: string;
+    gap?: string;
+  }>[];
+}>;

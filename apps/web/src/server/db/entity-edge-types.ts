@@ -1,3 +1,4 @@
+import type { Entity } from "@cubby/schemas/entity";
 import type { EdgeRole, EdgeLiveness } from "@cubby/schemas/entity-integrity";
 import type { EntityManifest } from "@cubby/schemas/entity-manifest";
 import type { AnyColumn } from "drizzle-orm";
@@ -80,3 +81,35 @@ export type NonEntityEdgeTable = Exclude<
   EdgeTable<EdgeKey>,
   NonNullable<EntityManifest[keyof EntityManifest]["dbTable"]>
 >;
+
+type MergedEntityEdges<
+  Ordinary extends Readonly<
+    Record<Entity, Readonly<Record<string, EntityEdge>>>
+  >,
+  Overrides extends Readonly<
+    Record<Entity, Readonly<Record<string, EntityEdge>>>
+  >,
+> = {
+  readonly [E in Entity]: Ordinary[E] & Overrides[E];
+};
+
+/** Combine each entity's declared ordinary edges with its explicit overrides. */
+export function mergeEntityEdges<
+  const Ordinary extends Readonly<
+    Record<Entity, Readonly<Record<string, EntityEdge>>>
+  >,
+  const Overrides extends Readonly<
+    Record<Entity, Readonly<Record<string, EntityEdge>>>
+  >,
+>(
+  ordinary: Ordinary,
+  overrides: Overrides,
+): MergedEntityEdges<Ordinary, Overrides> {
+  const out: Record<string, Record<string, EntityEdge>> = {};
+  // SAFETY: `ordinary` is typed as `Record<Entity, ...>` so its keys are exhaustive `Entity` values.
+  for (const entity of Object.keys(ordinary) as Entity[]) {
+    out[entity] = { ...ordinary[entity], ...overrides[entity] };
+  }
+  // SAFETY: every entity merges its declared ordinary edges with its overrides.
+  return out as MergedEntityEdges<Ordinary, Overrides>;
+}

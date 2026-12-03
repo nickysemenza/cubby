@@ -1,5 +1,4 @@
-import { rawSource } from "../../artifacts.ts";
-import { generatedHeader } from "../../artifacts.ts";
+import { generatedHeader, tsModule } from "../../artifacts.ts";
 import {
   photoCategories,
   photoCategoryKeys,
@@ -30,10 +29,6 @@ const BINDING_SOURCES = [
   "relation-items",
 ] as const;
 const DISPLAY_ORDERINGS = ["declared", "newest", "oldest"] as const;
-
-/** Renders a TS union-of-string-literals type from a wire-value array. */
-const unionType = (values: readonly string[]): string =>
-  values.map((value) => JSON.stringify(value)).join(" | ");
 
 type DeclaredImageIngressChoice =
   CompiledEntity["imagePolicy"]["ingress"][number]["choice"];
@@ -246,21 +241,46 @@ export const renderImagePolicyArtifacts = (
       },
     ]),
   );
-  const ts =
-    generatedHeader +
-    'import type { Entity } from "../entity";\n' +
-    'import type { PhotoCategoryKey } from "../photo-categories";\n\n' +
-    `export type ImageStorage = false | ${unionType(IMAGE_STORAGE_VALUES)};\n` +
-    'export type ImageIngressBinding = { readonly field: string; readonly from: "source-id" | "source-id-list" | "capture-date" } | { readonly field: string; readonly from: "source-field"; readonly sourceField: string } | { readonly field: string; readonly from: "constant"; readonly value: string | number | boolean | null } | { readonly field: string; readonly from: "relation-items"; readonly item: { readonly field: string; readonly from: "source-id" | "source-field" | "constant"; readonly sourceField?: string; readonly value?: string | number | boolean | null } };\n' +
-    "type ImageRoutePredicate = { readonly field: string; readonly oneOf: readonly string[] };\n" +
-    `export type ImageIngressRoute = { readonly routeId: string; readonly sourceEntity: Entity; readonly targetEntity: Entity; readonly kind: ${unionType(ROUTE_KINDS)}; readonly storage: ImageStorage; readonly relationPath: readonly string[]; readonly bindings: readonly ImageIngressBinding[]; readonly append: boolean; readonly requiresReplaceConfirmation: boolean; readonly choice: ${unionType(ROUTE_CHOICES)}; readonly primaryWhen: ImageRoutePredicate | null; readonly enabled: boolean; readonly disabledReason: string | null };\n` +
-    `export type ImageDisplayBinding = { readonly relationPath: readonly string[]; readonly targetEntity: Entity; readonly priority: number; readonly ordering: ${unionType(DISPLAY_ORDERINGS)}; readonly identityEvidence: false };\n\n` +
-    `type ImageVisualEvidenceBinding = { readonly relationPath: readonly string[]; readonly targetEntity: Entity; readonly priority: number; readonly ordering: ${unionType(DISPLAY_ORDERINGS)} };\n\n` +
-    "export type ImageRoutingPolicy = { readonly candidateFields: readonly string[]; readonly temporalFields: readonly string[]; readonly lifecycleFilters: readonly ({ readonly field: string; readonly equals: string | boolean } | { readonly field: string; readonly oneOf: readonly (string | boolean)[] })[]; readonly signals: { readonly ocrFields: readonly string[]; readonly classifierLabels: readonly string[] }; readonly visualEvidence: readonly ImageVisualEvidenceBinding[]; readonly abstention: { readonly minimumScore: number; readonly minimumMargin: number }; readonly category: PhotoCategoryKey };\n" +
-    'export type ImagePolicy = { readonly storage: ImageStorage; readonly excludedDisplayPurpose: "label" | null; readonly preserveGalleryProjection: boolean; readonly displaySources: readonly ImageDisplayBinding[]; readonly ingress: readonly ImageIngressRoute[]; readonly routing: ImageRoutingPolicy | null };\n\n' +
-    `export const imagePolicyCatalog = ${JSON.stringify(policyCatalog)} as const satisfies Record<Entity, ImagePolicy>;\n\n` +
-    "export type PhotoCategory = { readonly key: PhotoCategoryKey; readonly label: string; readonly emoji: string; readonly classifierLabels: readonly string[]; readonly entities: readonly Entity[] };\n" +
-    `export const photoCategories = ${JSON.stringify(categoryCatalog)} as const satisfies Record<PhotoCategoryKey, PhotoCategory>;\n`;
+  const ts = tsModule({
+    imports: [
+      { from: "../entity", typeOnly: true, names: ["Entity"] },
+      {
+        from: "../photo-categories",
+        typeOnly: true,
+        names: ["PhotoCategoryKey"],
+      },
+      {
+        from: "../image-policy-types",
+        typeOnly: true,
+        names: ["ImagePolicy", "PhotoCategory"],
+      },
+    ],
+    consts: [
+      {
+        name: "imagePolicyCatalog",
+        value: policyCatalog,
+        satisfies: "Record<Entity, ImagePolicy>",
+      },
+      {
+        name: "photoCategories",
+        value: categoryCatalog,
+        satisfies: "Record<PhotoCategoryKey, PhotoCategory>",
+      },
+    ],
+    exports: [
+      {
+        from: "../image-policy-types",
+        typeOnly: true,
+        names: [
+          "ImageDisplayBinding",
+          "ImageIngressBinding",
+          "ImageIngressRoute",
+          "ImagePolicy",
+          "PhotoCategory",
+        ],
+      },
+    ],
+  });
   /** Wire string ("source-field") -> Swift enum case identifier (sourceField). `self` is a Swift
    * keyword, so that one case is backticked; the same identifier is valid at both the
    * declaration site and every `.<case>` reference. */
@@ -364,7 +384,7 @@ export const renderImagePolicyArtifacts = (
   return [
     {
       relativePath: "packages/schemas/src/generated/image-policy.gen.ts",
-      source: rawSource(ts),
+      source: ts,
     },
     {
       relativePath:
