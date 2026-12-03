@@ -13,7 +13,7 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import type { Database } from "~/server/db";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { ledgerParty, run, vendor } from "~/server/db/schema";
+import { ledgerParty, run, vendor, vendorAccount } from "~/server/db/schema";
 import {
   findControlledMailImport,
   type ControlledMailRequest,
@@ -30,6 +30,7 @@ import {
 import { setMailImport } from "~/server/domains/purchase-import/repo/mail-import-settings";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { recordPaidGrant } from "~/server/domains/run/repo/paid-grant";
+import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { launchWorkflowRun } from "~/server/workflows/runs/lifecycle";
 
@@ -87,6 +88,7 @@ async function selectedMailScope(
   input: ControlledMailImportInput,
 ): Promise<{
   seller: typeof vendor.$inferSelect;
+  selectedAccountId: typeof vendorAccount.$inferSelect.id | null;
   mailbox: Awaited<ReturnType<typeof listMemberMailboxes>>[number];
 }> {
   const mailbox = (await listMemberMailboxes(db)).find(
@@ -95,7 +97,34 @@ async function selectedMailScope(
   );
   if (!mailbox)
     throw new Error("Selected mailbox is not connected to this member.");
-  const vendorId = await resolveOrThrow(db, "vendor", input.vendorId);
+  const selectedAccountId = input.vendorAccountId
+    ? await resolveOrThrow(db, "vendorAccount", input.vendorAccountId)
+    : null;
+  const [selectedAccount] = selectedAccountId
+    ? await getDb(db)
+        .select()
+        .from(vendorAccount)
+        .where(
+          and(
+            eq(vendorAccount.id, selectedAccountId),
+            eq(vendorAccount.ledgerPartyId, mailbox.ledgerPartyId),
+            notDeleted(vendorAccount),
+          ),
+        )
+    : [];
+  if (selectedAccountId && !selectedAccount)
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      "Choose a VendorAccount owned by this mailbox member.",
+    );
+  const vendorId = input.vendorId
+    ? await resolveOrThrow(db, "vendor", input.vendorId)
+    : selectedAccount?.vendorId;
+  if (!vendorId || (selectedAccount && selectedAccount.vendorId !== vendorId))
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      "The VendorAccount belongs to a different Vendor.",
+    );
   const [seller] = await getDb(db)
     .select()
     .from(vendor)
@@ -109,7 +138,7 @@ async function selectedMailScope(
     .limit(1);
   if (!seller)
     throw new Error("Choose a live Vendor with a mail search identity.");
-  return { seller, mailbox };
+  return { seller, mailbox, selectedAccountId };
 }
 
 export async function startControlledMailImport(
@@ -118,7 +147,11 @@ export async function startControlledMailImport(
   submitted: ControlledMailImportInput,
 ): Promise<ControlledMailImportOutput> {
   const input = controlledMailImportInput.parse(submitted);
-  const { seller, mailbox } = await selectedMailScope(db, actor, input);
+  const { seller, mailbox, selectedAccountId } = await selectedMailScope(
+    db,
+    actor,
+    input,
+  );
   // A new request must find mail received since a prior search completed.
   // Frozen request keys resume on replay without resetting canonical cursors.
   const controlKey = crypto.randomUUID();
@@ -146,6 +179,25 @@ export async function startControlledMailImport(
       .from(ledgerParty)
       .where(eq(ledgerParty.id, mailbox.ledgerPartyId))
       .for("no key update");
+    if (selectedAccountId) {
+      const [owned] = await getDb(tx)
+        .select({ id: vendorAccount.id })
+        .from(vendorAccount)
+        .where(
+          and(
+            eq(vendorAccount.id, selectedAccountId),
+            eq(vendorAccount.ledgerPartyId, mailbox.ledgerPartyId),
+            eq(vendorAccount.vendorId, seller.id),
+            notDeleted(vendorAccount),
+          ),
+        )
+        .for("share");
+      if (!owned)
+        throw createAppError(
+          "RUN_CONTROL_REFUSED",
+          "The VendorAccount scope changed.",
+        );
+    }
     const existing = await findControlledMailImport(tx, mailbox.mailboxId);
     if (existing)
       throw new Error(
@@ -186,6 +238,7 @@ export async function startControlledMailImport(
         status: "paused",
         endedAt: null,
         vendorId: seller.id,
+        vendorAccountId: selectedAccountId,
         failureCode: "controlled_mail_queued",
       })
       .where(eq(run.id, id));

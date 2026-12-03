@@ -1,4 +1,7 @@
-import { runEntityId, vendorShortcode } from "@cubby/schemas/identifiers";
+import {
+  runEntityId,
+  vendorAccountShortcode,
+} from "@cubby/schemas/identifiers";
 import { agentImportRunPurpose } from "@cubby/schemas/import-run-agent";
 import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import { purchaseAgentEvent } from "@cubby/schemas/purchase-import";
@@ -192,15 +195,37 @@ describe("purchase import run admission", () => {
       name: "Synthetic Controlled Vendor",
       orderEmailSenders: ["orders@controlled.example.test"],
     });
+    const other = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic other account owner",
+      kind: "member",
+    });
+    const foreign = await insertWithShortcode(ctx.db, "vendorAccount", {
+      vendorId: seller.id,
+      ledgerPartyId: other.id,
+    });
+    await expect(
+      startControlledMailImport(ctx.db, ctx.actor, {
+        mailboxId: "synthetic-restart-mailbox",
+        vendorAccountId: vendorAccountShortcode.parse(foreign.shortcode),
+      }),
+    ).rejects.toThrow("owned by this mailbox member");
+    const scopedAccount = await insertWithShortcode(ctx.db, "vendorAccount", {
+      vendorId: seller.id,
+      ledgerPartyId: party.id,
+    });
     const request = await startControlledMailImport(ctx.db, ctx.actor, {
       mailboxId: "synthetic-restart-mailbox",
-      vendorId: vendorShortcode.parse(seller.shortcode),
+      vendorAccountId: vendorAccountShortcode.parse(scopedAccount.shortcode),
     });
     const [control] = await getDb(ctx.db)
       .select()
       .from(runTable)
       .where(eq(runTable.shortcode, request.run));
     if (!control) throw new Error("Controlled import was not persisted");
+    expect(control).toMatchObject({
+      vendorId: seller.id,
+      vendorAccountId: scopedAccount.id,
+    });
     const wait = () =>
       waitForActiveMailboxImports(ctx.db, {
         mailboxId: "synthetic-restart-mailbox",
@@ -239,6 +264,7 @@ describe("purchase import run admission", () => {
     await resumeControlledMailImport(ctx.db, "synthetic-restart-mailbox");
     expect(await readMailImportSettings(ctx.db)).toEqual({
       enabledMailboxes: [],
+      historyEnabledAt: null,
       controlledPauses: [],
     });
     expect(

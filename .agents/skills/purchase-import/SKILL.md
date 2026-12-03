@@ -23,7 +23,11 @@ and [session authority](../../../docs/adr/0031-member-sessions-answer-record-gap
 | Ownership or payment conflict            | Read the [settlement proof](references/financial-settlement.md). The mailbox, device, Run owner and search rank cannot establish who purchased or paid. |
 
 Read the Run with `run_read.work_snapshot`. For a targeted mailbox import,
-use `run_read.mail_coverage` and `run_read.mail_match_preview`. Use the retained
+use `run_read.mail_coverage` and `run_read.mail_match_preview`. Use
+`run.controlled_mail_import` for a selected Vendor or owned Vendor Account.
+A whole-mailbox `run.crawl_mail_history` requires Historical mailbox import on.
+Only the member controls the household setting with
+`run.set_mail_history`. Use the retained
 original for purchase facts and public sources for catalog identity. Name
 inaccessible originals in the [Evidence wait](../../../docs/jobs.md#open-work).
 

@@ -4,7 +4,10 @@
  * one is settled, not Stuck. Read from the stored raw error (`rawError`).
  */
 import { askState } from "@cubby/schemas/kernel/machinery";
-import { MAIL_DISCOVERY_ADMISSION_WAIT } from "@cubby/schemas/mailbox-research";
+import {
+  HISTORICAL_MAIL_IMPORT_OFF,
+  MAIL_DISCOVERY_ADMISSION_WAIT,
+} from "@cubby/schemas/mailbox-research";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
@@ -98,7 +101,7 @@ export const askRunCanProduce = (alias: string, mode: SQL) => {
   return sql`(${run}."retiredAt" IS NULL AND ${notDeleted(alias)}
     AND (${run}.status = ${"running"} OR (${mode} = ${"retained_mail"}
       AND ${run}.status = ${"paused"} AND ${run}.purpose = ${"mail_discovery"}
-      AND ${run}."failureCode" = ${MAIL_DISCOVERY_ADMISSION_WAIT})))`;
+      AND ${run}."failureCode" IN (${MAIL_DISCOVERY_ADMISSION_WAIT}, ${HISTORICAL_MAIL_IMPORT_OFF}))))`;
 };
 
 function hasRequestingRun(a: SQL, condition: SQL): SQL {

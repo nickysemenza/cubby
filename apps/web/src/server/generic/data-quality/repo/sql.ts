@@ -16,7 +16,7 @@ import {
 } from "@cubby/schemas/data-quality";
 import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
 import { COHORT_LIFETIME_MS } from "@cubby/schemas/import-run-agent";
-import { type SQL, sql } from "drizzle-orm";
+import { getTableName, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { textArrayParam } from "~/server/db/helpers/array-param";
@@ -24,6 +24,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer } from "~/server/db/helpers/related";
 import { dataExceptionRecord } from "~/server/db/retained-tables";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { historyHeldEmailSql } from "~/server/domains/email/repo/email-sql";
 import {
   researchDuplicateReason,
   researchDistinctReason,
@@ -36,7 +37,11 @@ import {
 } from "~/server/kernel/work-publication";
 
 import { storedEntryFor } from "./entry";
-import { storedCheckStateSql, storedGapCountSql } from "./stored-sql";
+import {
+  heldHistoryChecks,
+  storedCheckStateSql,
+  storedGapCountSql,
+} from "./stored-sql";
 
 /**
  * Every builder here returns ONE parenthesized group. Callers embed these
@@ -229,10 +234,14 @@ export const publishedGapMembership = (
   entity: ScoredEntity,
   check: DataCheck,
   t: ScoredTable,
-): SQL => sql`${t.id} IN (
+): SQL => sql`(${t.id} IN (
   SELECT dq."entityId" FROM "QualitySnapshot" dq
   WHERE dq.kind = ${entity} AND dq.checks->>${check} = ${state("gap")}
-)`;
+)${
+  entity === "email" && heldHistoryChecks.some((held) => held === check)
+    ? sql` AND NOT ${historyHeldEmailSql(getTableName(t))}`
+    : sql``
+})`;
 
 const orGroup = (conditions: readonly SQL[]): SQL =>
   conditions.length === 0

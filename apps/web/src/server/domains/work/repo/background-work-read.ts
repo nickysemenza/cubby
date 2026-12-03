@@ -23,6 +23,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { openScopeWorkWhere } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { loadRunController } from "~/server/domains/run/repo/control-scope";
+import { parkedMailDiscoveryPredicate } from "~/server/domains/run/repo/work-attention";
 import { workRunVisibleTo } from "~/server/domains/run/repo/work-owners";
 import { CLASSIFY_HISTORY } from "~/server/domains/transaction-import/repo/statement-history";
 import {
@@ -408,6 +409,7 @@ export async function readBackgroundWork(
       FROM open_passes p LEFT JOIN pass_targets target ON target.name=p.name AND target.key=p.key
       LEFT JOIN visible_runs owner ON owner.id=p."runId"
       WHERE ${JSON.stringify([...kernel.registry.passes.keys()])}::jsonb ? p.name
+        AND NOT coalesce(${parkedMailDiscoveryPredicate({ purpose: sql`owner.purpose`, status: sql`owner.status`, failureCode: sql`owner."failureCode"` })}, false)
       UNION ALL
       SELECT ${"ask"}::text, a.feature, a.id::text, asks.label,
         CASE WHEN a."lateAnswerCheck" THEN ${terminalAskRecoveryAt(sql`a`, observed)}

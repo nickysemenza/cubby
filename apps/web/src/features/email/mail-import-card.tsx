@@ -48,14 +48,20 @@ export function MailImportSettings() {
       queryClient.setQueryData(run.mailImport.queryOptions({}).queryKey, data);
     },
   });
+  const historicalToggle = useActionMutation({
+    mutationFn: () => run.setMailHistory.mutationOptions(),
+    success: "Historical mailbox import updated",
+    error: "Couldn't update historical mailbox import",
+    onSuccess: (data) => {
+      queryClient.setQueryData(run.mailImport.queryOptions({}).queryKey, data);
+    },
+  });
   const mailboxes = status.data?.mailboxes ?? [];
   return (
     <div className="space-y-3">
       <Description size="xs">
-        At 7 a.m. and 7 p.m. Pacific, discovery reads new mail and searches the
-        history of known Vendors, observed shared senders and unmatched
-        transactions. Unambiguous purchases are imported; anything uncertain
-        waits in the{" "}
+        At 7 a.m. and 7 p.m. Pacific, Mail import checks for new mail.
+        Unambiguous purchases are imported. Uncertain new mail waits in the{" "}
         <Link to="/work/queue" className="underline">
           Work queue
         </Link>
@@ -94,6 +100,29 @@ export function MailImportSettings() {
             </div>
           );
         })}
+        {status.data ? (
+          <div>
+            <label
+              htmlFor="historical-mail-import"
+              className="flex min-h-11 items-center justify-between gap-4 text-sm"
+            >
+              <span>Historical mailbox import</span>
+              <Switch
+                id="historical-mail-import"
+                checked={status.data.historicalEnabled}
+                disabled={historicalToggle.isPending}
+                onCheckedChange={(enabled) =>
+                  historicalToggle.mutate({ enabled })
+                }
+              />
+            </label>
+            <Description size="xs">
+              Runs the whole-mailbox crawl and automatic historical searches.
+              Turning this off keeps their progress. Vendor and Vendor Account
+              history imports remain available.
+            </Description>
+          </div>
+        ) : null}
         {mailboxes.length > 0 ? <NeedsYouLink /> : null}
         <Link
           to="/emails/coverage"

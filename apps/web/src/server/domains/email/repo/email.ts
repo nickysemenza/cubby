@@ -61,6 +61,7 @@ import {
 import {
   emailLinkedSql,
   emailPendingRelevanceSql,
+  historyHeldEmailSql,
   emailPurchaseAssociationsSql,
   emailReviewConflictSql,
 } from "~/server/domains/email/repo/email-sql";
@@ -401,6 +402,20 @@ const emailRead: ListReadOptions<EmailRow> = {
       for (const review of reviews)
         if (!latestReviews.has(review.emailId))
           latestReviews.set(review.emailId, review);
+      const heldHistory = rows.length
+        ? await unwrapDb(db)
+            .select({ id: emailTable.id })
+            .from(emailTable)
+            .where(
+              and(
+                inArray(
+                  emailTable.id,
+                  rows.map((row) => row.id),
+                ),
+                historyHeldEmailSql(),
+              ),
+            )
+        : [];
       const outcomes = await loadEmailImportOutcomes(
         db,
         rows.map((row) => ({
@@ -418,25 +433,17 @@ const emailRead: ListReadOptions<EmailRow> = {
         ),
         importOutcome: outcomes,
         purchaseLinks,
+        heldHistory: new Set(heldHistory.map(({ id }) => id)),
         viewerParties: new Set<string>(owners.map((row) => row.id)),
       };
     });
     return [
-      bind(
-        rawEmailOut.pick({ displayName: true, relevanceLabel: true }),
-        (row) => ({
-          displayName:
-            row.subject?.trim() || row.sender?.trim() || row.shortcode,
-          relevanceLabel: relevanceLabel(
-            mailboxClassification.nullable().parse(row.classification),
-            mailboxClassificationStage
-              .nullable()
-              .parse(row.classificationStage),
-          ),
-        }),
-      ),
+      bind(rawEmailOut.pick({ displayName: true }), (row) => ({
+        displayName: row.subject?.trim() || row.sender?.trim() || row.shortcode,
+      })),
       facts.fields(
         rawEmailOut.pick({
+          relevanceLabel: true,
           storedProjectionVersions: true,
           linked: true,
           reviewConflict: true,
@@ -449,6 +456,14 @@ const emailRead: ListReadOptions<EmailRow> = {
           reviewedClassificationReason: true,
         }),
         (row, loaded) => ({
+          relevanceLabel: loaded.heldHistory.has(row.id)
+            ? "History saved for scoped import"
+            : relevanceLabel(
+                mailboxClassification.nullable().parse(row.classification),
+                mailboxClassificationStage
+                  .nullable()
+                  .parse(row.classificationStage),
+              ),
           linked: loaded.linked.get(row.id) ?? null,
           reviewConflict: loaded.reviewConflict.get(row.id) ?? false,
           storedProjectionVersions: {
@@ -525,7 +540,7 @@ export const emailScaffold = listScaffold("email", emailTable, {
     return (
       and(
         "pendingRelevance" in filters && filters.pendingRelevance === true
-          ? emailPendingRelevanceSql()
+          ? sql`(${emailPendingRelevanceSql()} AND NOT ${historyHeldEmailSql()})`
           : undefined,
         after ? sql`${emailTable.shortcode} > ${after}` : undefined,
       ) ?? sql`true`

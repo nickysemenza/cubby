@@ -969,6 +969,7 @@ export async function admitMailImport(
               // Admission reads the parent's policy, never its query roster.
               input: sql<unknown>`${run.input} - 'scopedQueries'`,
               vendorId: run.vendorId,
+              vendorAccountId: run.vendorAccountId,
             })
             .from(run)
             .where(eq(run.id, input.parentRunId))
@@ -1165,6 +1166,9 @@ export async function admitMailImport(
           actorLedgerPartyKind: snapshot.ledgerPartyKind,
           parentRunId: input.parentRunId ?? null,
           vendorId: controlled ? (parent?.vendorId ?? null) : null,
+          vendorAccountId: controlled
+            ? (parent?.vendorAccountId ?? null)
+            : null,
           cause: memberSelected ? "member_request" : "source_discovered",
           coordinatorModel: coordinatorModelFor("mail_import"),
           skillRevision: MAIL_IMPORT_SKILL_REVISION,

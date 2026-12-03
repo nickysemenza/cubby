@@ -7,6 +7,7 @@ import {
 } from "@cubby/schemas/mail-import-settings";
 import {
   MAIL_HISTORY_FALLBACK_LIMIT,
+  HISTORICAL_MAIL_IMPORT_OFF,
   MAIL_DISCOVERY_ADMISSION_WAIT,
 } from "@cubby/schemas/mailbox-research";
 import { STATEMENT_HISTORY_PASS } from "@cubby/schemas/statement-decision";
@@ -437,7 +438,8 @@ const mailAdmissionWait = (
 ) =>
   owner.purpose === "mail_discovery" &&
   owner.status === "paused" &&
-  owner.failureCode === MAIL_DISCOVERY_ADMISSION_WAIT;
+  (owner.failureCode === MAIL_DISCOVERY_ADMISSION_WAIT ||
+    owner.failureCode === HISTORICAL_MAIL_IMPORT_OFF);
 
 const mailClassificationBudgetWait =
   "Waiting for the next automatic mail classification funding window.";

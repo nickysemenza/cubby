@@ -16,6 +16,7 @@ import { emailAcceptedAssociationSql } from "~/server/domains/email/repo/email";
 import {
   emailMemberClassificationSql,
   emailPendingRelevanceSql,
+  historyHeldEmailSql,
 } from "~/server/domains/email/repo/email-sql";
 import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/server/domains/purchase-import/repo/mail-source-identity";
 
@@ -28,6 +29,7 @@ const pendingClassificationCandidate = () => sql`
 
 export const classificationPending = () => sql`
   ${pendingClassificationCandidate()}
+  AND NOT ${historyHeldEmailSql()}
   AND (${emailMemberClassificationSql()}) IS NULL`;
 
 export const heldByActiveImport = () => sql`EXISTS (

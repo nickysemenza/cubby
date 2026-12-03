@@ -21,6 +21,7 @@ import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";
 import { run } from "~/server/db/retained-tables";
+import { historicalMailImportEnabledSql } from "~/server/domains/purchase-import/repo/mail-import-settings";
 import {
   RUN_EXECUTE_PASS,
   runHasLivePass,
@@ -104,6 +105,23 @@ export function retainedMailDiscoveryScope(
     : { kind: "mailbox" };
 }
 
+export const historicalMailDiscoverySql = () => sql<boolean>`
+  (${run.input}->>'controlled' IS NULL AND (
+    ${run.progress} #>> '{discoveryScope,kind}' = 'query' OR
+    ${run.progress} #>> '{discoveryScope,mode}' = ${"broad"} OR
+    ${run.progress} #>> '{page,scopedKey}' IS NOT NULL
+  ))`;
+
+export async function historyDisabledForRun(db: Database, id: RunId) {
+  const [row] = await getDb(db)
+    .select({
+      disabled: sql<boolean>`${historicalMailDiscoverySql()} AND NOT ${historicalMailImportEnabledSql()}`,
+    })
+    .from(run)
+    .where(eq(run.id, id));
+  return row?.disabled === true;
+}
+
 type MailDiscoveryOwner = Pick<
   typeof run.$inferSelect,
   "id" | "status" | "failureCode"
@@ -135,6 +153,8 @@ async function readMailDiscoveryOwners(
     .select({
       id: run.id,
       mailboxId: sql<string | null>`${run.input}->>'mailboxId'`,
+      historyEnabled: historicalMailImportEnabledSql(),
+      historical: historicalMailDiscoverySql(),
       status: run.status,
       failureCode: run.failureCode,
       controlled: sql<boolean>`${run.input}->'controlled' IS NOT NULL`,
@@ -206,8 +226,12 @@ async function readMailDiscoveryOwners(
         ),
       ),
     );
-  return rows.flatMap(({ mailboxId, ...owner }) => {
-    if (mailboxId !== input.mailboxId) return [];
+  return rows.flatMap(({ mailboxId, historyEnabled, historical, ...owner }) => {
+    if (
+      mailboxId !== input.mailboxId ||
+      (!historyEnabled && historical && owner.status !== "running")
+    )
+      return [];
     const progress =
       mailboxDiscoveryProgress.safeParse(owner.progress).data ?? null;
     return [
