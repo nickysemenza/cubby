@@ -46,7 +46,6 @@ import {
   getIngredientUsage,
   getRecipeDependencyGraph,
 } from "~/server/domains/recipe/repo/queries";
-import { getRecipeFlowState } from "~/server/domains/recipe/repo/recipe-flow-state";
 import { generateRecipeFlow } from "~/server/domains/recipe/service/recipe-flow/recipe-flow.service";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { executeEntityAs } from "~/server/entity-kernel/execute";
@@ -348,11 +347,6 @@ export const recipeHandlers = implementOperationDomain(recipeContract, {
     context.services.recipeCosting.dryRunRecomputeTotals(),
   explainCosting: (context, input) =>
     explainCostingWorkflow(context.db, input, context.services.recipeCosting),
-  getFlow: async (context, input) =>
-    getRecipeFlowState(
-      context.db,
-      await recipeShortcodes.one(context.db, input.id),
-    ),
   generateFlow: async (context, input) => {
     return generateRecipeFlow(
       context.db,

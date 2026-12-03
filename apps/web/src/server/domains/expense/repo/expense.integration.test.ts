@@ -35,14 +35,12 @@ import {
 } from "~/server/db/schema";
 import {
   expenseAnalyzeWorkflow,
-  expenseChartDataWorkflow,
   expenseFacetCountsWorkflow,
 } from "~/server/domains/expense/operations/expense.server";
 import {
   expenseAnalytics,
   expenseMonthlySummary,
   expenseSpendSummary,
-  expenseTradeAffinity,
 } from "~/server/domains/expense/repo/analytics";
 import { expenseChargeContextWorkflow } from "~/server/domains/expense/repo/charge-context";
 import {
@@ -100,13 +98,10 @@ type ExpenseBulkUpdateAttempt = Partial<ExpenseCreateInput>;
 type ExpenseCreateSeed = z.input<typeof expenseCreateInput>;
 
 const createExpenseWorkflowCaller = (db: Database) => ({
-  chartData: (input: Parameters<typeof expenseChartDataWorkflow>[1]) =>
-    expenseChartDataWorkflow(db, input),
   analytics: (input: Parameters<typeof expenseAnalytics>[1]) =>
     expenseAnalytics(db, input),
   chargeContext: (input: Parameters<typeof expenseChargeContextWorkflow>[1]) =>
     expenseChargeContextWorkflow(db, input),
-  tradeAffinity: () => expenseTradeAffinity(db),
 });
 
 const purchaseIdOf = (expense: RawExpenseOut): PurchaseShortcode => {

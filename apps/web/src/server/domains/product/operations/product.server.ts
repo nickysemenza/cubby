@@ -23,7 +23,6 @@ import type {
 } from "@cubby/schemas/product";
 import { productCategorySummary } from "@cubby/schemas/product-category-fields";
 import { productSearchInput } from "@cubby/schemas/product-workflow";
-import type { productProjectUsesSetInput } from "@cubby/schemas/project";
 import type { z } from "zod";
 
 import {
@@ -73,10 +72,7 @@ import {
   getProductSummaries,
   getProductWithFood,
 } from "~/server/domains/product/repo/write/product-writes";
-import {
-  listProductProjectUses,
-  setProductProjectUses,
-} from "~/server/domains/project/repo/tools";
+import { listProductProjectUses } from "~/server/domains/project/repo/tools";
 import { publicFieldEnvelopeRows } from "~/server/generic/derived/repo/public-read";
 import {
   readPublicEntityRow,
@@ -98,7 +94,6 @@ export type ProductWorkflowContext = ReturnType<typeof requireActor>;
 
 const productShortcodes = bindShortcodeResolver("product");
 const locationShortcodes = bindShortcodeResolver("location");
-const projectShortcodes = bindShortcodeResolver("project");
 const inventoryShortcodes = bindShortcodeResolver("inventory");
 
 export { productSearchInput };
@@ -294,22 +289,6 @@ export async function quickCreateProductWorkflow(
   });
 }
 
-async function setProjectUses(
-  context: ProductWorkflowContext,
-  input: z.output<typeof productProjectUsesSetInput>,
-) {
-  const [productId, projectIds] = await Promise.all([
-    productShortcodes.one(context.db, input.productId),
-    projectShortcodes.all(context.db, input.projectIds),
-  ]);
-  return setProductProjectUses(
-    context.db,
-    productId,
-    projectIds,
-    context.actorContext,
-  );
-}
-
 export async function discardProductWorkflow(
   context: ProductWorkflowContext,
   input: z.output<typeof productDiscardInput>,
@@ -498,7 +477,6 @@ export const productHandlers = implementOperationDomain(productContract, {
       context.db,
       await productShortcodes.one(context.db, input.productId),
     ),
-  setProjectUses,
   discard: discardProductWorkflow,
   addToInventoryPreview: async (context, input) =>
     previewProductAddToInventory(

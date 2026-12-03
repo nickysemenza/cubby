@@ -54,8 +54,6 @@ import { recipeDependencyGraphSchema } from "@cubby/schemas/recipe-dependency-gr
 import {
   recipeFlowArtifactSchema,
   recipeFlowGenerateInputSchema,
-  recipeFlowGetInputSchema,
-  recipeFlowStateSchema,
 } from "@cubby/schemas/recipe-flow";
 import { recipeCostingExplain } from "@cubby/schemas/recipe-shared";
 import {
@@ -227,11 +225,6 @@ export const recipeContract = defineContract(
       input: recipeIdInput,
       output: recipeCostingExplain,
       cache: { tags: [["recipe", "costing"]] },
-    }),
-    getFlow: query({
-      input: recipeFlowGetInputSchema,
-      output: recipeFlowStateSchema,
-      cache: { tags: [["recipe", "flow"]] },
     }),
     generateFlow: mutation({
       command: { label: "Generate walkthrough", confirmation: null },

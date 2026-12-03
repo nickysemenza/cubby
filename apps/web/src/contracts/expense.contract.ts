@@ -16,10 +16,6 @@ import { defineContract, mutation, query } from "~/contracts/define";
 export const expenseContract = defineContract(
   "expense",
   {
-    chartData: query({
-      input: schemas.expenseFiltersSchema,
-      output: z.array(expenseFieldEnvelopeSchemas.detail),
-    }),
     analytics: query({
       exposure: "capability",
       description:
@@ -54,10 +50,6 @@ export const expenseContract = defineContract(
     facetCounts: query({
       input: schemas.expenseFacetCountsInput,
       output: schemas.expenseFacetCountsOut,
-    }),
-    tradeAffinity: query({
-      input: z.undefined(),
-      output: z.array(schemas.expenseTradeAffinityOut),
     }),
     chargeContext: query({
       readPolicy: "strong",

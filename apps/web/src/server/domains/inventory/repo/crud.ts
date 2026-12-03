@@ -391,7 +391,7 @@ const resolveUpdatedOwnership = (
         : before.ownerLedgerPartyId,
 });
 
-const validateUpdatedOwnership = async (
+const validateRawOwnership = async (
   db: Database,
   ownership: InventoryRawOwnership,
 ) => {
@@ -414,26 +414,30 @@ const changesInventorySlot = (data: UpdateInventoryEntryData) =>
   data.ownershipMode !== undefined ||
   data.ownerLedgerPartyId !== undefined;
 
-const assertUpdatedSlotAvailable = async (
+const assertInventorySlotAvailable = async (
   db: Database,
-  id: InventoryId,
-  before: InventoryRow,
-  data: UpdateInventoryEntryData,
-  ownership: InventoryRawOwnership,
+  slot: {
+    productId: ProductId;
+    locationId: LocationId;
+    placement: InventoryPlacement;
+    ownership: InventoryRawOwnership;
+    excludeId?: InventoryId;
+  },
+  hint: string,
 ) => {
-  if (!changesInventorySlot(data)) return;
-  const targetPlacement = data.placement ?? before.placement;
   const occupant = await getDb(db).query.inventoryEntry.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
           table,
           and(
-            eq(inventoryEntry.productId, data.productId ?? before.productId),
-            eq(inventoryEntry.locationId, data.locationId ?? before.locationId),
-            eq(inventoryEntry.placement, targetPlacement),
-            inventoryOwnershipSlotCondition(ownership),
-            not(eq(inventoryEntry.id, id)),
+            eq(inventoryEntry.productId, slot.productId),
+            eq(inventoryEntry.locationId, slot.locationId),
+            eq(inventoryEntry.placement, slot.placement),
+            inventoryOwnershipSlotCondition(slot.ownership),
+            slot.excludeId
+              ? not(eq(inventoryEntry.id, slot.excludeId))
+              : undefined,
             notDeleted(inventoryEntry),
           ),
         ),
@@ -443,7 +447,7 @@ const assertUpdatedSlotAvailable = async (
   if (occupant) {
     throw createAppError(
       "CONSTRAINT_VIOLATION",
-      `Another ${targetPlacement} entry for this product already sits at this location (${occupant.shortcode}). Merge them by moving one onto the other instead.`,
+      `Another ${slot.placement} entry for this product already sits at this location (${occupant.shortcode}). ${hint}`,
     );
   }
 };
@@ -496,7 +500,7 @@ export const updateInventoryEntry = defineMutationWriter({
       );
     }
     const rawOwnership = resolveUpdatedOwnership(before, data);
-    await validateUpdatedOwnership(db, rawOwnership);
+    await validateRawOwnership(db, rawOwnership);
 
     // An ownership-only patch (the shared Confirm / Use inherited / None
     // actions) folds into an existing entry with that ownership instead of
@@ -530,7 +534,19 @@ export const updateInventoryEntry = defineMutationWriter({
     // installed when an installed row of that product already sits in that room.
     // That pair is legitimate, which is exactly why the key allows it, so this is
     // reachable by design rather than a corrupt state.
-    await assertUpdatedSlotAvailable(db, id, before, data, rawOwnership);
+    if (changesInventorySlot(data)) {
+      await assertInventorySlotAvailable(
+        db,
+        {
+          productId: data.productId ?? before.productId,
+          locationId: data.locationId ?? before.locationId,
+          placement: data.placement ?? before.placement,
+          ownership: rawOwnership,
+          excludeId: id,
+        },
+        "Merge them by moving one onto the other instead.",
+      );
+    }
 
     const amountColumns =
       data.amount === undefined ? undefined : amountToColumns(data.amount);
@@ -590,53 +606,30 @@ export const insertInventoryEntry = async (
     locationId: data.locationId,
   });
 
-  const ownershipMode =
-    data.ownershipMode ?? (data.ownerLedgerPartyId ? "explicit" : "inherit");
-  const ownerLedgerPartyId = data.ownerLedgerPartyId ?? null;
-  try {
-    assertValidRawInventoryOwnership({ ownershipMode, ownerLedgerPartyId });
-  } catch {
-    throw createAppError(
-      "CONSTRAINT_VIOLATION",
-      "Inherited ownership cannot retain an owner.",
-    );
-  }
-  if (ownerLedgerPartyId)
-    await assertIndividualOwner(getDb(db), ownerLedgerPartyId);
+  const rawOwnership: InventoryRawOwnership = {
+    ownershipMode:
+      data.ownershipMode ?? (data.ownerLedgerPartyId ? "explicit" : "inherit"),
+    ownerLedgerPartyId: data.ownerLedgerPartyId ?? null,
+  };
+  await validateRawOwnership(db, rawOwnership);
 
   const placement = data.placement ?? "stock";
-  const occupant = await getDb(db).query.inventoryEntry.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(
-            eq(inventoryEntry.productId, data.productId),
-            eq(inventoryEntry.locationId, data.locationId),
-            eq(inventoryEntry.placement, placement),
-            inventoryOwnershipSlotCondition({
-              ownershipMode,
-              ownerLedgerPartyId,
-            }),
-            notDeleted(inventoryEntry),
-          ),
-        ),
+  await assertInventorySlotAvailable(
+    db,
+    {
+      productId: data.productId,
+      locationId: data.locationId,
+      placement,
+      ownership: rawOwnership,
     },
-    columns: { shortcode: true },
-  });
-  if (occupant) {
-    throw createAppError(
-      "CONSTRAINT_VIOLATION",
-      `Another ${placement} entry for this product already sits at this location (${occupant.shortcode}). Add to or move into that entry instead.`,
-    );
-  }
+    "Add to or move into that entry instead.",
+  );
 
   const values: Omit<typeof inventoryEntry.$inferInsert, "shortcode"> = {
     productId: data.productId,
     locationId: data.locationId,
     ...amountToColumns(data.amount),
-    ownershipMode,
-    ownerLedgerPartyId,
+    ...rawOwnership,
   };
   if (data.placement) values.placement = data.placement;
   if (data.verifiedAt) values.verifiedAt = data.verifiedAt;

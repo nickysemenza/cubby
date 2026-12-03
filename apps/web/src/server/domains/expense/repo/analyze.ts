@@ -32,7 +32,7 @@ import {
   type SQLWrapper,
   sql,
 } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
+import { alias, type PgSelect } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
 import { plainDateDaysBetween, shiftPlainDate } from "~/lib/household-date";
@@ -301,6 +301,67 @@ const isAllocatedDimension = (dimension: Dimension) =>
 
 const unpricedCount = sql<number>`count(distinct ${expense.id}) filter (where ${expense.cost} IS NULL)::int`;
 
+const allocatedSharesRelation = (
+  allocationScope?: ExpenseAllocationProjectScope,
+  prepared?: ExpenseDerivedBatchRead,
+) =>
+  prepared?.allocations ??
+  sql`(${expenseDerivedReadSql("shares", { scope: allocationScope })}) allocation`;
+
+const allocatedScopeCondition = (
+  allocationScope?: ExpenseAllocationProjectScope,
+) =>
+  allocationScope
+    ? expenseAllocationScopeConditionSql("allocation", allocationScope)
+    : undefined;
+
+function withAllocatedDimensionJoins<T extends PgSelect>(
+  qb: T,
+  allocationScope: ExpenseAllocationProjectScope | undefined,
+  prepared: ExpenseDerivedBatchRead | undefined,
+  chargeAlias?: string,
+) {
+  const base = qb
+    .innerJoin(
+      allocatedSharesRelation(allocationScope, prepared),
+      sql`allocation."expenseId" = ${expense.id}`,
+    )
+    .leftJoin(
+      project,
+      and(sql`${project.id} = allocation."projectId"`, notDeleted(project)),
+    )
+    .leftJoin(
+      spendingCategory,
+      and(
+        sql`${spendingCategory.id} = allocation."spendingCategoryId"`,
+        notDeleted(spendingCategory),
+      ),
+    );
+  const withRoots = <Q extends PgSelect>(query: Q) =>
+    query
+      .leftJoin(
+        rootSpendingCategoryJoins.roots.table,
+        rootSpendingCategoryJoins.roots.on,
+      )
+      .leftJoin(
+        rootSpendingCategoryJoins.root.table,
+        rootSpendingCategoryJoins.root.on,
+      );
+  if (!chargeAlias) return withRoots(base);
+  const charge = alias(purchase, chargeAlias);
+  return withRoots(
+    base
+      .leftJoin(
+        charge,
+        and(eq(expense.purchaseId, charge.id), notDeleted(charge)),
+      )
+      .leftJoin(
+        vendor,
+        and(eq(charge.vendorId, vendor.id), notDeleted(vendor)),
+      ),
+  );
+}
+
 function scopeAggregateQuery(
   db: Database,
   where: SQL | undefined,
@@ -322,18 +383,11 @@ function allocatedAggregateQuery(
     .select({ ...expenseShareAggregateFields(), unpricedCount })
     .from(expense)
     .innerJoin(
-      prepared?.allocations ??
-        sql`(${expenseDerivedReadSql("shares", { scope: allocationScope })}) allocation`,
+      allocatedSharesRelation(allocationScope, prepared),
       sql`allocation."expenseId" = ${expense.id}`,
     )
     .where(
-      and(
-        where,
-        shareCondition,
-        allocationScope
-          ? expenseAllocationScopeConditionSql("allocation", allocationScope)
-          : undefined,
-      ),
+      and(where, shareCondition, allocatedScopeCondition(allocationScope)),
     );
 }
 
@@ -345,54 +399,27 @@ function groupedDimensionQuery(
   prepared?: ExpenseDerivedBatchRead,
   rollup: Rollup = "none",
 ) {
-  const database = getDb(db);
   const spec = dimensionSpecFor(dimension, rollup);
   if (isAllocatedDimension(dimension)) {
-    const query = database
-      .select({
-        key: spec.key,
-        label: spec.label,
-        ...expenseShareAggregateFields(),
-        unpricedCount,
-      })
-      .from(expense)
-      .innerJoin(
-        prepared?.allocations ??
-          sql`(${expenseDerivedReadSql("shares", { scope: allocationScope })}) allocation`,
-        sql`allocation."expenseId" = ${expense.id}`,
-      )
-      .leftJoin(
-        project,
-        and(sql`${project.id} = allocation."projectId"`, notDeleted(project)),
-      )
-      .leftJoin(
-        spendingCategory,
-        and(
-          sql`${spendingCategory.id} = allocation."spendingCategoryId"`,
-          notDeleted(spendingCategory),
-        ),
-      )
-      .leftJoin(
-        rootSpendingCategoryJoins.roots.table,
-        rootSpendingCategoryJoins.roots.on,
-      )
-      .leftJoin(
-        rootSpendingCategoryJoins.root.table,
-        rootSpendingCategoryJoins.root.on,
-      )
-      .$dynamic();
     return (
-      query
+      withAllocatedDimensionJoins(
+        getDb(db)
+          .select({
+            key: spec.key,
+            label: spec.label,
+            ...expenseShareAggregateFields(),
+            unpricedCount,
+          })
+          .from(expense)
+          .$dynamic(),
+        allocationScope,
+        prepared,
+      )
         .where(
           and(
             where,
             isNotNull(spec.key),
-            allocationScope
-              ? expenseAllocationScopeConditionSql(
-                  "allocation",
-                  allocationScope,
-                )
-              : undefined,
+            allocatedScopeCondition(allocationScope),
           ),
         )
         // Bound vocabulary values receive new parameter indexes when repeated.
@@ -435,61 +462,32 @@ function groupedCellsQuery(
   prepared?: ExpenseDerivedBatchRead,
   rollup: Rollup = "none",
 ) {
-  const database = getDb(db);
   const row = dimensionSpecFor(rowDimension, rollup);
   const column = dimensionColumns(columnDimension, rollup);
   if (
     isAllocatedDimension(rowDimension) ||
     isAllocatedDimension(columnDimension)
   ) {
-    const charge = alias(purchase, "analyzeAllocatedCellCharge");
-    const query = database
-      .select({
-        rowKey: row.key,
-        columnKey: column.key,
-        ...expenseShareAggregateFields(),
-        unpricedCount,
-      })
-      .from(expense)
-      .innerJoin(
-        prepared?.allocations ??
-          sql`(${expenseDerivedReadSql("shares", { scope: allocationScope })}) allocation`,
-        sql`allocation."expenseId" = ${expense.id}`,
-      )
-      .leftJoin(
-        project,
-        and(sql`${project.id} = allocation."projectId"`, notDeleted(project)),
-      )
-      .leftJoin(
-        spendingCategory,
-        and(
-          sql`${spendingCategory.id} = allocation."spendingCategoryId"`,
-          notDeleted(spendingCategory),
-        ),
-      )
-      .leftJoin(
-        charge,
-        and(eq(expense.purchaseId, charge.id), notDeleted(charge)),
-      )
-      .leftJoin(vendor, and(eq(charge.vendorId, vendor.id), notDeleted(vendor)))
-      .leftJoin(
-        rootSpendingCategoryJoins.roots.table,
-        rootSpendingCategoryJoins.roots.on,
-      )
-      .leftJoin(
-        rootSpendingCategoryJoins.root.table,
-        rootSpendingCategoryJoins.root.on,
-      )
-      .$dynamic();
-    return query
+    return withAllocatedDimensionJoins(
+      getDb(db)
+        .select({
+          rowKey: row.key,
+          columnKey: column.key,
+          ...expenseShareAggregateFields(),
+          unpricedCount,
+        })
+        .from(expense)
+        .$dynamic(),
+      allocationScope,
+      prepared,
+      "analyzeAllocatedCellCharge",
+    )
       .where(
         and(
           where,
           row.relation !== "expense" ? isNotNull(row.key) : undefined,
           column.relation !== "expense" ? isNotNull(column.key) : undefined,
-          allocationScope
-            ? expenseAllocationScopeConditionSql("allocation", allocationScope)
-            : undefined,
+          allocatedScopeCondition(allocationScope),
         ),
       )
       .groupBy(row.key, column.key)
@@ -536,52 +534,18 @@ function allocatedGridCountQuery(
     .map((dimension) => dimensionSpecFor(dimension, rollup))
     .filter((spec) => spec.relation !== "expense")
     .map((spec) => isNotNull(spec.key));
-  const charge = alias(purchase, "analyzeGridCountCharge");
-  const query = getDb(db)
-    .select({
-      count: sql<number>`count(distinct ${expense.id})::int`,
-      unpricedCount,
-    })
-    .from(expense)
-    .innerJoin(
-      prepared?.allocations ??
-        sql`(${expenseDerivedReadSql("shares", { scope: allocationScope })}) allocation`,
-      sql`allocation."expenseId" = ${expense.id}`,
-    )
-    .leftJoin(
-      project,
-      and(sql`${project.id} = allocation."projectId"`, notDeleted(project)),
-    )
-    .leftJoin(
-      spendingCategory,
-      and(
-        sql`${spendingCategory.id} = allocation."spendingCategoryId"`,
-        notDeleted(spendingCategory),
-      ),
-    )
-    .leftJoin(
-      charge,
-      and(eq(expense.purchaseId, charge.id), notDeleted(charge)),
-    )
-    .leftJoin(vendor, and(eq(charge.vendorId, vendor.id), notDeleted(vendor)))
-    .leftJoin(
-      rootSpendingCategoryJoins.roots.table,
-      rootSpendingCategoryJoins.roots.on,
-    )
-    .leftJoin(
-      rootSpendingCategoryJoins.root.table,
-      rootSpendingCategoryJoins.root.on,
-    )
-    .$dynamic();
-  return query.where(
-    and(
-      where,
-      ...keys,
-      allocationScope
-        ? expenseAllocationScopeConditionSql("allocation", allocationScope)
-        : undefined,
-    ),
-  );
+  return withAllocatedDimensionJoins(
+    getDb(db)
+      .select({
+        count: sql<number>`count(distinct ${expense.id})::int`,
+        unpricedCount,
+      })
+      .from(expense)
+      .$dynamic(),
+    allocationScope,
+    prepared,
+    "analyzeGridCountCharge",
+  ).where(and(where, ...keys, allocatedScopeCondition(allocationScope)));
 }
 
 export function previousExpenseFilters(filters: ExpenseFilters) {
@@ -731,18 +695,11 @@ function allocatedFacetQuery(
     })
     .from(expense)
     .innerJoin(
-      prepared?.allocations ??
-        sql`(${expenseDerivedReadSql("shares", { scope: allocationScope })}) allocation`,
+      allocatedSharesRelation(allocationScope, prepared),
       sql`allocation."expenseId" = ${expense.id}`,
     )
     .where(
-      and(
-        where,
-        isNotNull(value),
-        allocationScope
-          ? expenseAllocationScopeConditionSql("allocation", allocationScope)
-          : undefined,
-      ),
+      and(where, isNotNull(value), allocatedScopeCondition(allocationScope)),
     )
     .groupBy(value);
 }
@@ -768,22 +725,14 @@ function entityFacetQuery(
       })
       .from(expense)
       .innerJoin(
-        prepared?.allocations ??
-          sql`(${expenseDerivedReadSql("shares", { scope: allocationScope })}) allocation`,
+        allocatedSharesRelation(allocationScope, prepared),
         sql`allocation."expenseId" = ${expense.id}`,
       )
       .innerJoin(
         project,
         and(sql`${project.id} = allocation."projectId"`, notDeleted(project)),
       )
-      .where(
-        and(
-          where,
-          allocationScope
-            ? expenseAllocationScopeConditionSql("allocation", allocationScope)
-            : undefined,
-        ),
-      )
+      .where(and(where, allocatedScopeCondition(allocationScope)))
       .groupBy(project.shortcode, project.name)
       .orderBy(project.name);
   }
@@ -845,8 +794,7 @@ function projectPresenceFacetQuery(
     })
     .from(expense)
     .innerJoin(
-      prepared?.allocations ??
-        sql`(${expenseDerivedReadSql("shares", { scope: allocationScope })}) allocation`,
+      allocatedSharesRelation(allocationScope, prepared),
       sql`allocation."expenseId" = ${expense.id}`,
     )
     .where(where);

@@ -893,12 +893,6 @@ const rawExpenseMatchOut = expenseMatchOut.extend({
 });
 export type RawExpenseMatchOut = z.infer<typeof rawExpenseMatchOut>;
 
-export const expenseTradeAffinityOut = z.object({
-  projectId: projectShortcode,
-  trade: tradeSchema,
-  count: z.number(),
-});
-
 export const projectResourceProjectInput = z.object({
   projectId: projectShortcode,
 });
@@ -1036,21 +1030,6 @@ export const productProjectUsesOut = projectResourceIdentity.extend({
   ),
 });
 export type ProductProjectUsesOut = z.infer<typeof productProjectUsesOut>;
-
-/**
- * Full replacement of the project set for one tool — `[]` clears it. The
- * product-keyed mirror of the project-keyed bulk attach, for editing a tool's
- * history from the tool's own page. N relation attaches can't be
- * atomic and would write N project-keyed audit entries.
- */
-export const productProjectUsesSetInput = z.object({
-  productId: productShortcode,
-  projectIds: z.array(projectShortcode).max(200),
-});
-
-export const productProjectUsesSetOut = z.object({
-  changed: z.number().int().nonnegative(),
-});
 
 /**
  * Shared scope filters for both dashboard endpoints. Empty/omitted

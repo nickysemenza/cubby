@@ -10,11 +10,8 @@ import type {
   ExpenseId,
   ExpenseShortcode,
   ProductId,
-  ProductShortcode,
   ProjectId,
-  ProjectShortcode,
   PurchaseId,
-  PurchaseShortcode,
   SpendingCategoryId,
 } from "@cubby/schemas/identifiers";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
@@ -48,8 +45,10 @@ import {
   requireLineRoleClassifier,
   type ExpenseLineRoleClassifier,
 } from "~/server/domains/expense/repo/line-role-classifier";
-import { createPurchaseEventRecords } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
-import { updatePurchaseEventRecords } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
+import {
+  createPurchaseEventRecords,
+  updatePurchaseEventRecords,
+} from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import {
   assertExplicitSourceClaimsForAmountChange,
   replaceLedgerSourceClaims,
@@ -122,20 +121,18 @@ type ResolvedExpenseUpdate = Omit<
   purchaseId?: PurchaseId | null;
 };
 
-const resolveLiveProjectId = (
+const resolveOptionalRef = <
+  E extends "project" | "product" | "purchase" | "spendingCategory",
+>(
   tx: DrizzleTransaction,
-  shortcode: ProjectShortcode,
-): Promise<ProjectId> => resolveOrThrow(tx, "project", shortcode);
-
-const resolveLiveProductId = (
-  tx: DrizzleTransaction,
-  shortcode: ProductShortcode,
-): Promise<ProductId> => resolveOrThrow(tx, "product", shortcode);
-
-const resolveLivePurchaseId = (
-  tx: DrizzleTransaction,
-  shortcode: PurchaseShortcode,
-): Promise<PurchaseId> => resolveOrThrow(tx, "purchase", shortcode);
+  entity: E,
+  value: string | null | undefined,
+) =>
+  value === undefined
+    ? Promise.resolve(undefined)
+    : value === null
+      ? Promise.resolve(null)
+      : resolveOrThrow(tx, entity, value);
 
 const expenseUpdateValues = (data: ResolvedExpenseUpdate) =>
   buildPartialUpdateValues({
@@ -306,41 +303,11 @@ const resolveCharge = async (
   return target;
 };
 
-const resolveOptionalProjectId = (
-  tx: DrizzleTransaction,
-  value: ExpenseUpdateData["projectId"],
-) =>
-  value === undefined
-    ? Promise.resolve(undefined)
-    : value === null
-      ? Promise.resolve(null)
-      : resolveLiveProjectId(tx, value);
-
-const resolveOptionalProductId = (
-  tx: DrizzleTransaction,
-  value: ExpenseUpdateData["productId"],
-) =>
-  value === undefined
-    ? Promise.resolve(undefined)
-    : value === null
-      ? Promise.resolve(null)
-      : resolveLiveProductId(tx, value);
-
-const resolveOptionalPurchaseId = (
-  tx: DrizzleTransaction,
-  value: ExpenseUpdateData["purchaseId"],
-) =>
-  value === undefined
-    ? Promise.resolve(undefined)
-    : value === null
-      ? Promise.resolve(null)
-      : resolveLivePurchaseId(tx, value);
-
 const assertExpenseProductLink = (input: {
   productId: ProductId | null;
   lineKind: string;
   lineBasis: string;
-  spendingCategoryId?: SpendingCategoryId | null;
+  spendingCategoryId?: string | null;
   projectId?: ProjectId | null;
   productQuantity: number | null;
   cost: number | null;
@@ -611,24 +578,20 @@ export const updateExpense = defineMutationWriter({
       tx: DrizzleTransaction,
       state: UpdateState,
     ) => {
-      const resolvedProjectId = await resolveOptionalProjectId(tx, projectId);
-      const resolvedProductId = await resolveOptionalProductId(tx, productId);
-      const explicitPurchaseId = await resolveOptionalPurchaseId(
-        tx,
-        purchaseId,
-      );
+      const [
+        resolvedProjectId,
+        resolvedProductId,
+        explicitPurchaseId,
+        resolvedSpendingCategoryId,
+      ] = await Promise.all([
+        resolveOptionalRef(tx, "project", projectId),
+        resolveOptionalRef(tx, "product", productId),
+        resolveOptionalRef(tx, "purchase", purchaseId),
+        resolveOptionalRef(tx, "spendingCategory", data.spendingCategoryId),
+      ]);
       const update: ResolvedExpenseUpdate = {
         ...restColumns,
-        spendingCategoryId:
-          data.spendingCategoryId === undefined
-            ? undefined
-            : data.spendingCategoryId === null
-              ? null
-              : await resolveOrThrow(
-                  tx,
-                  "spendingCategory",
-                  data.spendingCategoryId,
-                ),
+        spendingCategoryId: resolvedSpendingCategoryId,
       };
       if (resolvedProductId === null && data.productQuantity === undefined) {
         update.productQuantity = null;
@@ -765,91 +728,34 @@ export const updateExpense = defineMutationWriter({
         priceCandidates,
       );
 
-      if (!needsResolve) {
-        await applyNestedChanges(tx, state);
-        const update = { ...rest };
-        if (explicitPurchaseId !== undefined) {
-          update.purchaseId = explicitPurchaseId;
-        }
-        await validateUpdateState(
-          tx,
-          state,
-          update,
-          explicitPurchaseId === undefined
-            ? (state.qualityBefore?.purchaseId ?? null)
-            : explicitPurchaseId,
-        );
-        await updatePurchaseEventRecords(
-          databaseForTransaction(tx),
-          "expense",
-          [{ id: state.id, values: expenseUpdateValues(update) }],
-          actor,
-        );
-        const receipt = { entityId: state.id };
-        // A Product or category change can put a Product where its spending
-        // category forbids one.
-        await validateProductPolicy(tx, { expenseIds: [state.id] });
-
-        if (state.nestedBefore)
-          await auditNestedChanges(
-            tx,
-            state,
-            await readNestedExpenseAudit(tx, state.id),
-          );
-        if (qualityCanChange) {
-          await touchUpdatedAt(
-            tx,
-            product,
-            [state.qualityBefore?.productId, resolvedProductId].filter(
-              (value) => value != null,
-            ),
-          );
-          await touchUpdatedAt(
-            tx,
-            purchase,
-            [state.qualityBefore?.purchaseId, explicitPurchaseId].filter(
-              (value) => value != null,
-            ),
-          );
-        }
-        const priceAffectedProductIds = await syncChangedEffectivePrices(
-          tx,
-          pricesBefore,
-        );
-        return readOutput(
-          { ...receipt, priceAffectedProductIds },
-          async () => ({
-            output: await readExpenseById(tx, state.id),
-            entityId: state.id,
-            priceAffectedProductIds,
-          }),
-        );
-      }
-
       // Count and charge metadata are read on `tx`; using the outer handle would
       // miss this transaction's writes and race the reassignment decision.
-      const { existing, current } = await currentCharge(tx, state);
-      const resolved = await resolveCharge(
-        tx,
-        actor,
-        {
-          ...data,
-          date: data.date === undefined ? existing?.date : data.date,
-        },
-        current,
-      );
+      const nextPurchaseId = needsResolve
+        ? await (async () => {
+            const { existing, current } = await currentCharge(tx, state);
+            return resolveCharge(
+              tx,
+              actor,
+              {
+                ...data,
+                date: data.date === undefined ? existing?.date : data.date,
+              },
+              current,
+            );
+          })()
+        : explicitPurchaseId;
 
       await applyNestedChanges(tx, state);
 
       const update = { ...rest };
-      if (resolved !== undefined) update.purchaseId = resolved;
+      if (nextPurchaseId !== undefined) update.purchaseId = nextPurchaseId;
       await validateUpdateState(
         tx,
         state,
         update,
-        resolved === undefined
+        nextPurchaseId === undefined
           ? (state.qualityBefore?.purchaseId ?? null)
-          : resolved,
+          : nextPurchaseId,
       );
       await updatePurchaseEventRecords(
         databaseForTransaction(tx),
@@ -863,7 +769,9 @@ export const updateExpense = defineMutationWriter({
       // target Purchase's other lines, so check it whole once this line lands.
       await validateProductPolicy(
         tx,
-        resolved ? { purchaseId: resolved } : { expenseIds: [state.id] },
+        needsResolve && nextPurchaseId
+          ? { purchaseId: nextPurchaseId }
+          : { expenseIds: [state.id] },
       );
 
       if (state.nestedBefore)
@@ -872,20 +780,22 @@ export const updateExpense = defineMutationWriter({
           state,
           await readNestedExpenseAudit(tx, state.id),
         );
-      await touchUpdatedAt(
-        tx,
-        product,
-        [state.qualityBefore?.productId, resolvedProductId].filter(
-          (value) => value != null,
-        ),
-      );
-      await touchUpdatedAt(
-        tx,
-        purchase,
-        [state.qualityBefore?.purchaseId, resolved].filter(
-          (value) => value != null,
-        ),
-      );
+      if (needsResolve || qualityCanChange) {
+        await touchUpdatedAt(
+          tx,
+          product,
+          [state.qualityBefore?.productId, resolvedProductId].filter(
+            (value) => value != null,
+          ),
+        );
+        await touchUpdatedAt(
+          tx,
+          purchase,
+          [state.qualityBefore?.purchaseId, nextPurchaseId].filter(
+            (value) => value != null,
+          ),
+        );
+      }
       const priceAffectedProductIds = await syncChangedEffectivePrices(
         tx,
         pricesBefore,
@@ -967,22 +877,16 @@ function expenseCreateTuple(
   data: ExpenseCreateInput,
   references: ExpenseReferences,
 ) {
-  const { lineKind, projectId, productId } = references;
-  assertClassificationPolicies("expense", {
-    lineKind,
+  assertExpenseProductLink({
+    lineKind: references.lineKind,
     lineBasis: data.lineBasis ?? "item_line",
-    productId,
+    productId: references.productId,
     spendingCategoryId: data.spendingCategoryId ?? null,
-    projectId,
+    projectId: references.projectId,
+    productQuantity: data.productQuantity,
+    cost: data.cost,
   });
-  if (data.productQuantity !== null && productId === null) {
-    throw createAppError(
-      "CONSTRAINT_VIOLATION",
-      "Product quantity requires a linked product.",
-    );
-  }
   assertExpenseDate(data.cost, data.date);
-  assertQuantitySignMatchesCost(data.cost, data.productQuantity);
   return { ...references, trade: data.trade };
 }
 

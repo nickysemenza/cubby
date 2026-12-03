@@ -12,7 +12,6 @@ import {
   expenseAnalyzeOut,
   expenseFacetCountsInput,
   expenseFacetCountsOut,
-  expenseFiltersSchema,
 } from "@cubby/schemas/project";
 import type { z } from "zod";
 
@@ -22,7 +21,6 @@ import {
   expenseAnalytics,
   expenseMonthlySummary,
   expenseSpendSummary,
-  expenseTradeAffinity,
 } from "~/server/domains/expense/repo/analytics";
 import {
   buildExpenseAnalysisGrid,
@@ -46,7 +44,6 @@ import { loadEffectiveInventoryOwnershipById } from "~/server/domains/inventory/
 import { confirmInventoryExpenseBeneficiary } from "~/server/domains/inventory/repo/ownership-mutations";
 import { publicFieldEnvelopeBatch } from "~/server/generic/derived/repo/public-read";
 import { readPublicEntityRows } from "~/server/generic/derived/service/public-read";
-import { listAll } from "~/server/generic/list/repo/list-all";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
@@ -57,22 +54,6 @@ export {
   expenseFacetCountsInput,
   expenseFacetCountsOut,
 };
-
-type ExpenseFilters = z.output<typeof expenseFiltersSchema>;
-
-export const expenseChartDataWorkflow = async (
-  db: Database,
-  input: ExpenseFilters,
-) =>
-  (
-    await listAll((pagination) =>
-      expenseScaffold.read(db, {
-        filters: input,
-        sorts: [{ orderBy: "date", direction: "asc" }],
-        pagination,
-      }),
-    )
-  ).data;
 
 type TraceAttributes = Record<string, string | number | boolean | undefined>;
 export const expenseAnalyzeTraceAttributes = (
@@ -272,13 +253,6 @@ async function confirmInventoryBeneficiary(
 }
 
 export const expenseHandlers = implementOperationDomain(expenseContract, {
-  chartData: async (context, input) =>
-    readPublicEntityRows({
-      db: context.db,
-      entity: "expense",
-      projection: "detail",
-      rows: await expenseChartDataWorkflow(context.db, input),
-    }),
   analytics: (context, input) => expenseAnalytics(context.db, input),
   spendSummary: (context, input) => expenseSpendSummary(context.db, input),
   monthlySummary: (context, input) => expenseMonthlySummary(context.db, input),
@@ -286,7 +260,6 @@ export const expenseHandlers = implementOperationDomain(expenseContract, {
   flowSankey: (context, input) => expenseFlowSankey(context.db, input),
   facetCounts: (context, input) =>
     expenseFacetCountsWorkflow(context.db, input),
-  tradeAffinity: (context) => expenseTradeAffinity(context.db),
   chargeContext: async (context, input) => {
     const result = await expenseChargeContextWorkflow(context.db, input);
     if (!result) return null;

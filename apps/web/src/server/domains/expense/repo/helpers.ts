@@ -235,6 +235,15 @@ const expenseSpendingCategoryAllocationSource = (
       ? "purchase default"
       : "Principal line allocation";
 
+const purchaseSourceEntity = (purchaseRow: ExpenseRow["purchase"]) =>
+  purchaseRow
+    ? {
+        entityKind: "purchase" as const,
+        entityId: purchaseRow.shortcode,
+        name: purchaseRow.displayLabel ?? purchaseRow.orderId ?? null,
+      }
+    : null;
+
 const expenseSpendingCategoryFieldResolution = (
   row: ExpenseComputationRow,
   purchaseRow: ExpenseRow["purchase"],
@@ -267,12 +276,8 @@ const expenseSpendingCategoryFieldResolution = (
         fromPurchase,
       ),
       sourceEntity:
-        fromPurchase && categories.length === 1 && purchaseRow
-          ? {
-              entityKind: "purchase",
-              entityId: purchaseRow.shortcode,
-              name: purchaseRow.displayLabel ?? purchaseRow.orderId ?? null,
-            }
+        fromPurchase && categories.length === 1
+          ? purchaseSourceEntity(purchaseRow)
           : null,
       matchesFallback: true,
       canReset: false,
@@ -299,12 +304,8 @@ const expenseSpendingCategoryFieldResolution = (
           entityId: storedValue,
           name: row.spendingCategoryName ?? null,
         }
-      : value && purchaseRow
-        ? {
-            entityKind: "purchase",
-            entityId: purchaseRow.shortcode,
-            name: purchaseRow.displayLabel ?? purchaseRow.orderId ?? null,
-          }
+      : value
+        ? purchaseSourceEntity(purchaseRow)
         : null,
     matchesFallback: value === fallbackValue,
     canReset: storedValue !== null,
@@ -364,11 +365,7 @@ const expenseProjectFieldResolution = (
       }
     : null;
   if ((source === "purchase default" || mode === "allocated") && purchaseRow) {
-    sourceEntity = {
-      entityKind: "purchase" as const,
-      entityId: purchaseRow.shortcode,
-      name: purchaseRow.displayLabel ?? purchaseRow.orderId ?? null,
-    };
+    sourceEntity = purchaseSourceEntity(purchaseRow);
   }
   return {
     mode,
@@ -453,12 +450,8 @@ const expenseTradeFieldResolution = (
         ? "inherited default"
         : "none");
   let sourceEntity = null;
-  if (source === "purchase default" && purchaseRow) {
-    sourceEntity = {
-      entityKind: "purchase" as const,
-      entityId: purchaseRow.shortcode,
-      name: purchaseRow.displayLabel ?? purchaseRow.orderId ?? null,
-    };
+  if (source === "purchase default") {
+    sourceEntity = purchaseSourceEntity(purchaseRow);
   } else if (source === "project default" && effectiveProjectShortcode) {
     sourceEntity = {
       entityKind: "project" as const,
@@ -538,6 +531,7 @@ type ExpenseComputationRow = Omit<ExpenseRow, "attributions" | "sourceClaims">;
 
 export const expenseRelationFields = (row: ExpenseRow) => {
   const purchaseRow = row.purchase?.deletedAt === null ? row.purchase : null;
+  const evidence = expenseEvidenceFields(row);
 
   const effectiveProjectShortcode =
     row.effectiveProjectShortcode === undefined
@@ -545,8 +539,8 @@ export const expenseRelationFields = (row: ExpenseRow) => {
       : row.effectiveProjectShortcode;
 
   return {
-    spendingCategoryId: expenseEvidenceFields(row).spendingCategoryId,
-    spendingCategoryName: expenseEvidenceFields(row).spendingCategoryName,
+    spendingCategoryId: evidence.spendingCategoryId,
+    spendingCategoryName: evidence.spendingCategoryName,
     projectId: expenseProjectId(row, effectiveProjectShortcode),
     projectName: expenseProjectName(row),
     productId: brandJoinShortcode(

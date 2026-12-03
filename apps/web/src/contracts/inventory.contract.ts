@@ -1,6 +1,5 @@
 import { inventoryFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/inventory";
 import {
-  bulkMovePayload,
   inventoryBulkAddOut,
   inventoryBulkAddPayload,
   inventoryBulkDiscardOut,
@@ -78,16 +77,6 @@ export const inventoryContract = defineContract(
       input: inventoryBulkDiscardPayload,
       output: inventoryBulkDiscardOut,
       invalidates: ["expense"],
-    }),
-    bulkMove: mutation({
-      exposure: "view",
-      note: "The web multi-select move; entity.move_entries moves entries per destination",
-      command: { label: "Move inventory", confirmation: null },
-      input: bulkMovePayload,
-      output: inventoryWithLocationAndProductListAndSideEffectsOut.extend({
-        items: inventoryItemsRead,
-      }),
-      invalidates: ["inventory"],
     }),
     moveEntries: mutation({
       description:

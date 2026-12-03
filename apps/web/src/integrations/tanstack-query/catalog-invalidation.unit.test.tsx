@@ -78,14 +78,14 @@ describe("catalog-driven invalidation", () => {
     // `["inventory", "locationSnapshot"]`, which `ripple.inventory` reaches by prefix.
     const snapshot = cacheQuery("snapshot", inventory.locationSnapshot);
     const subtree = cacheQuery("subtree", location.subtree);
-    const flow = cacheQuery("flow", recipe.getFlow);
+    const costing = cacheQuery("costing", recipe.explainCosting);
     const tools = cacheQuery("tools", mcp.listTools);
 
-    await runMutation(wrapper, inventory.bulkMove, {});
+    await runMutation(wrapper, inventory.moveEntries, {});
 
     expect(snapshot.state.isInvalidated).toBe(true);
     expect(subtree.state.isInvalidated).toBe(true);
-    expect(flow.state.isInvalidated).toBe(false);
+    expect(costing.state.isInvalidated).toBe(false);
     expect(tools.state.isInvalidated).toBe(false);
   });
 
