@@ -7,22 +7,17 @@ import {
   type ProductId,
 } from "@cubby/schemas/identifiers";
 import {
-  resolveRunFindingInput,
-  resolveRunFindingOut,
-  type ResolveRunFindingInput,
-} from "@cubby/schemas/problems";
-import {
-  runFindingEntity,
+  reviewImportEvidenceInput,
+  reviewImportEvidenceOut,
+  type ReviewImportEvidenceInput,
   storedImportFix,
   type ProposedImportFix,
-  type RunFindingRoutingKind,
 } from "@cubby/schemas/purchase-import";
 import {
   cents,
   wholeCentToMinor,
   nullableWholeCentToMinor,
 } from "@cubby/shared";
-import { sha256Hex } from "@cubby/shared/sha256";
 import {
   and,
   count,
@@ -40,7 +35,11 @@ import {
 import { isEqual } from "es-toolkit";
 
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
-import { getDb, withTransaction } from "~/server/db/helpers/core";
+import {
+  databaseForTransaction,
+  getDb,
+  withTransaction,
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   expense,
@@ -51,7 +50,6 @@ import {
   orderMailEvent,
   product,
   purchase,
-  runFinding,
 } from "~/server/db/schema";
 import { validateExpenseInheritance } from "~/server/domains/expense/repo/expense-inheritance";
 import { validateProductPolicy } from "~/server/domains/expense/repo/inheritance-validation";
@@ -62,13 +60,13 @@ import { receivableProductIds } from "~/server/domains/inventory/repo/stock-trac
 import { decideLineWrite } from "~/server/domains/purchase-import/policy/import-lines";
 import { replacementLineFields } from "~/server/domains/purchase-import/policy/replacement-lines";
 import { findingHasExpired } from "~/server/domains/run/repo/finding-expiry";
+import { answerImportReview } from "~/server/domains/run/repo/import-review-gaps";
+import { importReviewHistory as runFinding } from "~/server/domains/run/repo/import-review-read";
 import {
-  publishRunFinding,
-  resolveRunFindingRow,
-  runFindingColumns,
-  runFindingStatus,
-  runFindingStatusSql,
-} from "~/server/domains/run/repo/run-finding";
+  importReviewColumns,
+  importReviewStatus,
+  presentedReviewStatus,
+} from "~/server/domains/run/repo/import-review-read";
 import { assertClassificationPolicies } from "~/server/domains/spending-category/repo/classification-field-policy";
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
@@ -487,32 +485,26 @@ async function assertFindingOwner(
   if (!owner) throw new Error("Import finding owner changed for this member.");
 }
 
-export async function resolveRunFinding(
+export async function reviewImportEvidence(
   db: Database,
-  rawInput: ResolveRunFindingInput,
+  rawInput: ReviewImportEvidenceInput,
   actor: ActorContext,
 ) {
-  const input = resolveRunFindingInput.parse(rawInput);
-  const question = input.action === "ask_member" ? input.question : undefined;
-  if (input.action === "ask_member" && !question)
-    throw createAppError(
-      "REQUIRED_FIELD_MISSING",
-      "ask_member needs the one question the member must answer.",
-    );
+  const input = reviewImportEvidenceInput.parse(rawInput);
   return withTransaction(db, async (tx) => {
     await enterWriteTransaction(tx, { lane: "money", mode: "member" });
     await lockFindingSettlement(tx, input.id, actor);
     const [finding] = await tx
       .select({
-        id: runFindingColumns.id,
-        status: runFindingColumns.status,
+        id: importReviewColumns.id,
+        status: importReviewColumns.status,
         storedStatus: runFinding.status,
-        expiresAt: runFindingColumns.expiresAt,
-        proposedFix: runFindingColumns.proposedFix,
-        runId: runFindingColumns.runId,
-        ledgerPartyId: runFindingColumns.ledgerPartyId,
-        entityKind: runFindingColumns.entityKind,
-        entityId: runFindingColumns.entityId,
+        expiresAt: importReviewColumns.expiresAt,
+        proposedFix: importReviewColumns.proposedFix,
+        runId: importReviewColumns.runId,
+        ledgerPartyId: importReviewColumns.ledgerPartyId,
+        entityKind: importReviewColumns.entityKind,
+        entityId: importReviewColumns.entityId,
       })
       .from(runFinding)
       .innerJoin(
@@ -524,11 +516,29 @@ export async function resolveRunFinding(
         ),
       )
       .where(eq(runFinding.id, input.id))
-      .limit(1)
-      .for("update", { of: runFinding });
+      .limit(1);
     if (!finding) throw new Error("Import finding not found for this member.");
     await assertFindingOwner(tx, actor, finding.ledgerPartyId);
     const historical = storedImportFix.parse(finding.proposedFix);
+    const delegated = actor.agentId?.startsWith("pi:");
+    if (delegated) {
+      if (
+        !actor.runId ||
+        input.action !== "apply" ||
+        historical?.kind !== "reconcile_source_order"
+      )
+        throw new Error("A leased source-order approval is required.");
+      const { assertMemberSessionAssignment } =
+        await import("~/server/domains/run/repo/member-session");
+      await assertMemberSessionAssignment(
+        databaseForTransaction(tx),
+        actor,
+        actor.runId,
+        "purchase",
+        finding.entityId,
+      );
+    }
+
     if (
       input.action === "dismiss" &&
       historical?.kind === "reconcile_source_order" &&
@@ -541,7 +551,7 @@ export async function resolveRunFinding(
           "Review the current order lines before keeping the recorded Expenses.",
         );
       if (finding.storedStatus === "rejected")
-        return resolveRunFindingOut.parse({
+        return reviewImportEvidenceOut.parse({
           id: finding.id,
           status: finding.status,
         });
@@ -563,16 +573,16 @@ export async function resolveRunFinding(
           "The recorded Expenses or source evidence changed.",
         );
     }
-    if (finding.status !== runFindingStatus.enum.open) {
+    if (finding.status !== importReviewStatus.enum.open) {
       const fix = storedImportFix.parse(finding.proposedFix);
       if (
-        finding.status === runFindingStatus.enum.applied &&
+        finding.status === importReviewStatus.enum.applied &&
         input.action === "apply" &&
         fix?.kind === "reconcile_source_order" &&
         fix.review &&
         input.reviewedFingerprint === fix.reviewedFingerprint
       )
-        return resolveRunFindingOut.parse({
+        return reviewImportEvidenceOut.parse({
           id: finding.id,
           status: finding.status,
         });
@@ -612,40 +622,36 @@ export async function resolveRunFinding(
         await applyFix(tx, fix, actor, finding.ledgerPartyId);
       }
     }
-    if (question) {
-      // The question replaces the finding; answering it is the member's
-      // dismiss once they have acted.
-      const filed = await publishRunFinding(tx, {
-        runId: finding.runId,
-        ledgerPartyId: finding.ledgerPartyId,
-        entityKind: runFindingEntity.parse(finding.entityKind),
-        entityId: finding.entityId,
-        kind: "member_question" satisfies RunFindingRoutingKind,
-        summary: question,
-        proposedFix: null,
-        evidenceFingerprint: await sha256Hex(
-          `member-question:${finding.id}:${question}`,
-        ),
-      });
-      await resolveRunFindingRow(tx, finding.id, {
-        verdict: "asked_member",
-        intent: "history",
-        actorUserId: actor.userId,
-        metadata: { questionId: filed.id },
-        status: "superseded",
-      });
-      return resolveRunFindingOut.parse({
-        id: finding.id,
-        status: runFindingStatus.enum.dismissed,
-      });
-    }
     const applied = input.action === "apply";
-    await resolveRunFindingRow(tx, finding.id, {
+    await answerImportReview(tx, finding.id, {
       verdict: applied ? "correct" : "dismissed",
       intent: applied ? "apply" : "history",
       actorUserId: actor.userId,
+      ...(actor.runId && { authority: "automatic" as const }),
       status: applied ? "applied" : "rejected",
     });
+    if (delegated && actor.runId) {
+      const { insertOperation } =
+        await import("~/server/domains/run/repo/run-operation");
+      await insertOperation(
+        tx,
+        {
+          runId: actor.runId,
+          operationId: `source-order-approval:${input.id}`,
+          kind: "member_session_evidence",
+          state: "completed",
+          inputFingerprint: input.reviewedFingerprint ?? input.id,
+          result: {
+            target: {
+              entityKind: "purchase",
+              entityId: finding.entityId,
+              state: "completed",
+            },
+          },
+        },
+        { ifAbsent: true },
+      );
+    }
     if (
       historical?.kind === "reconcile_source_order" &&
       historical.retainedPreparation
@@ -659,11 +665,11 @@ export async function resolveRunFinding(
         actor,
       );
     }
-    return resolveRunFindingOut.parse({
+    return reviewImportEvidenceOut.parse({
       id: finding.id,
       status: applied
-        ? runFindingStatus.enum.applied
-        : runFindingStatus.enum.dismissed,
+        ? importReviewStatus.enum.applied
+        : importReviewStatus.enum.dismissed,
     });
   });
 }
@@ -687,7 +693,7 @@ export async function resolveRunFinding(
 const openArrivedFinding = and(
   eq(runFinding.entityKind, "purchase"),
   eq(runFinding.kind, "arrived"),
-  sql`${runFindingStatusSql} = ${runFindingStatus.enum.open}`,
+  sql`${presentedReviewStatus(runFinding)} = ${importReviewStatus.enum.open}`,
 );
 
 /** Re-check the open arrival prompts of every Purchase with a line for this Product. */
@@ -697,7 +703,7 @@ export async function settleArrivedFindingsForProduct(
   actor: ActorContext,
 ) {
   const purchases = await getDb(db)
-    .selectDistinct({ id: runFindingColumns.entityId })
+    .selectDistinct({ id: importReviewColumns.entityId })
     .from(runFinding)
     .innerJoin(
       expense,
@@ -730,8 +736,9 @@ export async function resolveArrivedFindingsForPurchase(
           notDeleted(ledgerParty),
         ),
       )
-      .where(and(openArrivedFinding, eq(runFinding.entityId, input.purchaseId)))
-      .for("update", { of: runFinding });
+      .where(
+        and(openArrivedFinding, eq(runFinding.entityId, input.purchaseId)),
+      );
     if (openFindings.length === 0) return { resolved: 0 };
 
     const productLines = await tx
@@ -773,7 +780,7 @@ export async function resolveArrivedFindingsForPurchase(
     // Receiving is the member's act; each prompt records that member as its
     // resolver and closes as the consequence.
     for (const id of ids)
-      await resolveRunFindingRow(tx, id, {
+      await answerImportReview(tx, id, {
         verdict: "correct",
         intent: "apply",
         actorUserId: actor.userId,

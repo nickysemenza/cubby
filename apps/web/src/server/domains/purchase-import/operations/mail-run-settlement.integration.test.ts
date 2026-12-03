@@ -23,12 +23,12 @@ import {
 } from "~/server/db/schema";
 import type { RetainedMail } from "~/server/domains/mail/repo/retained-mail";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
+import { publishImportReview } from "~/server/domains/run/repo/import-review-gaps";
 import { canDispatchRunCoordinator } from "~/server/domains/run/repo/run-control";
-import { publishRunFinding } from "~/server/domains/run/repo/run-finding";
 import { runFinding } from "~/server/testing/run-finding.fixtures";
 
 import * as intent from "../repo/email-review-intent";
-import { resolveRunFinding } from "../repo/findings";
+import { reviewImportEvidence } from "../repo/findings";
 import * as settlement from "../repo/mail-run-settlement";
 import { settleReviewedMailRun } from "../repo/mail-run-settlement";
 import * as extraction from "./agents/extract";
@@ -148,7 +148,7 @@ describe("Mail import settlement", () => {
     const runId = owner.id as RunId;
     const actor: ActorContext = { ...ctx.actor, runId };
     if (openFinding)
-      await publishRunFinding(ctx.db, {
+      await publishImportReview(ctx.db, {
         runId,
         ledgerPartyId: party.id,
         entityKind: "run",
@@ -367,7 +367,7 @@ describe("Mail import settlement", () => {
       sibling: "researching",
       dismissGenuine: true,
       status: "needs_review",
-      open: ["other"],
+      open: [],
     },
   ] as const)(
     "moves an Email its ended Run left unresolved to the member's import: $name",
@@ -387,7 +387,7 @@ describe("Mail import settlement", () => {
             .from(runFinding)
             .where(eq(runFinding.runId, settled.runId))
         ).filter((finding) => finding.kind === "variant_doubt");
-        await resolveRunFinding(
+        await reviewImportEvidence(
           ctx.db,
           { id: genuine!.id, action: "dismiss" },
           ctx.actor,
@@ -432,7 +432,7 @@ describe("Mail import settlement", () => {
         .select({ id: runFinding.id })
         .from(runFinding)
         .where(eq(runFinding.kind, "variant_doubt"));
-      await resolveRunFinding(
+      await reviewImportEvidence(
         ctx.db,
         { id: genuine!.id, action: "dismiss" },
         ctx.actor,
@@ -534,17 +534,15 @@ describe("Mail import settlement", () => {
       expect(settled.status).toBe("needs_review");
       expect(settled.findings).toContainEqual(
         expect.objectContaining({
-          kind: "unresolved_targets",
-          summary: expect.stringMatching(/variant_doubt/u),
+          kind: "variant_doubt",
         }),
       );
-      // The derived summary only restates the genuine finding: resolving
-      // that finding completes the Run and closes the summary.
+      // Resolving the substantive finding settles the Run's review.
       const [genuine] = await getDb(ctx.db)
         .select({ id: runFinding.id })
         .from(runFinding)
         .where(eq(runFinding.kind, "variant_doubt"));
-      await resolveRunFinding(
+      await reviewImportEvidence(
         ctx.db,
         { id: genuine!.id, action: "dismiss" },
         ctx.actor,

@@ -87,7 +87,7 @@ const run: RunDetail = {
     coordinatorStartedAt: null,
   },
   affectedPurchases: [],
-  findings: [],
+  reportedWork: [],
   operations: [],
   preparedOrders: [],
   targets: [

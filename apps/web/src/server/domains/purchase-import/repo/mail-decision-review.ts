@@ -1,13 +1,14 @@
 import { correctEmailRelevanceInput } from "@cubby/schemas/email-actions";
+import {
+  emailEvidenceJudgments,
+  emailEvidenceSubjects,
+  reviewEmailEvidenceInput,
+  reviewEmailEvidenceOut,
+  type EmailEvidenceKind,
+} from "@cubby/schemas/email-decision-review";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { mailboxClassification } from "@cubby/schemas/mailbox-research";
-import {
-  suggestionJudgments,
-  suggestionReviewInput,
-  suggestionReviewOut,
-  suggestionSubjects,
-  type MailDecisionFamily,
-} from "@cubby/schemas/suggestion";
+import { suggestionReviewOut } from "@cubby/schemas/suggestion";
 import { and, eq, like, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -19,7 +20,8 @@ import {
   emailClassificationObservation,
   emailReview,
   purchase,
-  runFinding,
+  ledgerParty,
+  orderMail,
   runOperation,
 } from "~/server/db/schema";
 import {
@@ -41,11 +43,11 @@ import {
 } from "~/server/domains/purchase-import/repo/mail-outcome/outcome";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 
-type Review = z.infer<typeof suggestionReviewInput>;
+type Review = z.infer<typeof reviewEmailEvidenceInput>;
 
 /** One reviewable mail decision, whichever owner holds it. */
-export type MailDecisionHandle = {
-  family: MailDecisionFamily;
+type MailDecisionHandle = {
+  family: EmailEvidenceKind;
   id: string;
   subject: unknown;
   judgment: unknown;
@@ -59,14 +61,14 @@ const REVIEW_ACTIONS = {
   email_relevance: ["correct", "wrong", "uncertain"],
   email_link: ["correct", "wrong", "dismissed"],
   mail_import_outcome: ["correct", "wrong", "uncertain", "ungraded"],
-} as const satisfies Record<MailDecisionFamily, readonly Review["verdict"][]>;
+} as const satisfies Record<EmailEvidenceKind, readonly Review["verdict"][]>;
 
 const observationHandle = (
   row: typeof emailClassificationObservation.$inferSelect,
 ): MailDecisionHandle => ({
   family: "email_relevance",
   id: row.id,
-  subject: suggestionSubjects.email_relevance.parse({
+  subject: emailEvidenceSubjects.email_relevance.parse({
     kind: "email_relevance",
     entity: "email",
     recordId: row.emailId,
@@ -84,7 +86,7 @@ const observationHandle = (
  * Resolve a stored review handle to its owner. Carried decisions keep their old
  * Suggestion id; a prediction's Suggestion handle resolves through its subject.
  */
-export async function resolveMailDecisionHandle(
+async function resolveMailDecisionHandle(
   db: Database,
   id: string,
 ): Promise<MailDecisionHandle | null> {
@@ -121,7 +123,7 @@ export async function resolveMailDecisionHandle(
     return {
       family: "mail_import_outcome",
       id: stored.mailOutcome.id,
-      subject: suggestionSubjects.mail_import_outcome.parse({
+      subject: emailEvidenceSubjects.mail_import_outcome.parse({
         kind: "mail_import_outcome",
         entity: "email",
         recordId: stored.target.entityId,
@@ -141,19 +143,11 @@ export async function resolveMailDecisionHandle(
     .where(eq(emailClassificationObservation.id, id))
     .limit(1);
   if (observation) return observationHandle(observation);
-  const [finding] = await client
-    .select({ id: runFinding.id })
-    .from(runFinding)
-    .where(eq(runFinding.id, id))
-    .limit(1);
-  // Problems findings are resolved by their own path.
-  if (finding)
-    throw new Error("run_finding Suggestions are not reviewed as Suggestions");
   return null;
 }
 
 function emailRelevanceApplication(
-  subject: z.infer<typeof suggestionSubjects.email_relevance>,
+  subject: z.infer<typeof emailEvidenceSubjects.email_relevance>,
   input: Review,
 ) {
   if (!input.correction.present)
@@ -164,7 +158,7 @@ function emailRelevanceApplication(
     expectedChecksum: subject.checksum,
     reviewedChecksum: subject.checksum,
     classification: input.correction.value,
-    reason: input.reason ?? "Member reviewed the Suggestion",
+    reason: input.reason ?? "Member reviewed the Email evidence",
   });
 }
 
@@ -172,18 +166,6 @@ function assertReviewable(handle: MailDecisionHandle, input: Review) {
   const { family } = handle;
   if (!REVIEW_ACTIONS[family].some((action) => action === input.verdict))
     throw new Error(`Unsupported ${family} review action ${input.verdict}`);
-  if (input.suppression) {
-    if (
-      !["dismissed", "wrong"].includes(input.verdict) ||
-      input.intent !== "history"
-    )
-      throw new Error(
-        "Suppression requires history-only Dismissal or Wrong Feedback",
-      );
-    throw new Error(
-      "This Suggestion does not declare a presentation suppression scope",
-    );
-  }
   if (
     input.intent === "apply" &&
     input.verdict !== "correct" &&
@@ -194,18 +176,16 @@ function assertReviewable(handle: MailDecisionHandle, input: Review) {
     );
   if (input.intent !== "history" && family === "mail_import_outcome")
     throw new Error("Mail import outcome grades are history only");
-  if (input.intent === "draft")
-    throw new Error("Only field Suggestions support draft acceptance");
   if (input.intent === "apply" && family === "email_relevance")
     emailRelevanceApplication(
-      suggestionSubjects.email_relevance.parse(handle.subject),
+      emailEvidenceSubjects.email_relevance.parse(handle.subject),
       input,
     );
   if (input.correction.present) {
     if (family === "mail_import_outcome")
-      suggestionJudgments.mail_import_outcome.parse(input.correction.value);
+      emailEvidenceJudgments.mail_import_outcome.parse(input.correction.value);
     if (family === "email_link")
-      suggestionJudgments.email_link.parse(input.correction.value);
+      emailEvidenceJudgments.email_link.parse(input.correction.value);
     if (family === "email_relevance")
       mailboxClassification.parse(input.correction.value);
   }
@@ -217,7 +197,7 @@ function reviewedClassification(handle: MailDecisionHandle, input: Review) {
   const value = input.correction.present
     ? input.correction.value
     : input.verdict === "correct"
-      ? suggestionJudgments.email_relevance.parse(handle.judgment)
+      ? emailEvidenceJudgments.email_relevance.parse(handle.judgment)
           .classification
       : null;
   return mailboxClassification.safeParse(value).data ?? null;
@@ -244,7 +224,7 @@ async function applicationReceipt(
   return receipt;
 }
 
-type Outcome = z.infer<typeof suggestionReviewOut>;
+type Outcome = z.infer<typeof reviewEmailEvidenceOut>;
 
 /** Domain mutation, then its receipt, in the caller's one transaction. */
 async function applyReview(
@@ -266,7 +246,12 @@ async function applyReview(
       .safeParse(prior.metadata);
     if (receipt.data?.commandFeedbackId !== command.id)
       throw new Error("Invalid immutable application receipt for this command");
-    return suggestionReviewOut.parse(prior.receipt);
+    const current = reviewEmailEvidenceOut.safeParse(prior.receipt);
+    if (current.success) return current.data;
+    const { suggestionId, ...legacy } = suggestionReviewOut.parse(
+      prior.receipt,
+    );
+    return reviewEmailEvidenceOut.parse({ ...legacy, id: suggestionId });
   }
   if (handle.family === "email_link") {
     const links = emailLinkDecisionsReadForDecision(sql`${handle.id}`);
@@ -276,16 +261,12 @@ async function applyReview(
       .where(eq(links.id, handle.id))
       .limit(1);
     if (!current?.active || current.status === "superseded")
-      throw new Error(
-        "Suggestion evidence is stale; request a fresh suggestion before applying",
-      );
+      throw new Error("Email link evidence is stale");
     if (current.status === "applied")
-      throw new Error(
-        "Suggestion already resolved by another command; request a fresh suggestion",
-      );
+      throw new Error("Another command already resolved this Email decision");
     if (input.expectedFingerprint !== (current.evidenceChecksum ?? handle.id))
-      throw new Error("Suggestion evidence fingerprint changed");
-    const subject = suggestionSubjects.email_link.parse(handle.subject);
+      throw new Error("Email evidence fingerprint changed");
+    const subject = emailEvidenceSubjects.email_link.parse(handle.subject);
     if (!subject.recordId || !subject.eventId)
       throw new Error("Historical Email event has no current Email target");
     const [mail] = await getDb(db)
@@ -293,7 +274,7 @@ async function applyReview(
       .from(email)
       .where(eq(email.id, parseEntityId("email", subject.recordId)))
       .limit(1);
-    const decision = suggestionJudgments.email_link.parse(
+    const decision = emailEvidenceJudgments.email_link.parse(
       input.correction.present ? input.correction.value : handle.judgment,
     ).decision;
     const [target] = await getDb(db)
@@ -349,11 +330,9 @@ async function applyReview(
       )
       .limit(1);
     if (resolved)
-      throw new Error(
-        "Suggestion already resolved by another command; request a fresh suggestion",
-      );
+      throw new Error("Another command already resolved this Email decision");
     if (input.expectedFingerprint !== (handle.fingerprint ?? handle.id))
-      throw new Error("Suggestion evidence fingerprint changed");
+      throw new Error("Email evidence fingerprint changed");
     if (!scope)
       throw new Error("Email application requires its outer write scope");
     if (!prepared || prepared.emailId !== handle.emailId)
@@ -370,7 +349,7 @@ async function applyReview(
   // The review commits with its application: a refused application records nothing.
   const { event: command } = await writeReview(db);
   const outcome: Outcome = {
-    suggestionId: handle.id,
+    id: handle.id,
     feedbackId: command.id,
     status: "applied",
     applied: true,
@@ -407,7 +386,7 @@ async function prepareAndApplyRelevance(
   const hasReceipt = async () =>
     Boolean(await applicationReceipt(db, handle, input.operationId));
   if (await hasReceipt()) return execute(null);
-  const subject = suggestionSubjects.email_relevance.parse(handle.subject);
+  const subject = emailEvidenceSubjects.email_relevance.parse(handle.subject);
   const correction = emailRelevanceApplication(subject, input);
   const [source] = await getDb(db)
     .select({ code: email.shortcode })
@@ -438,17 +417,38 @@ async function prepareAndApplyRelevance(
   return withEmailRelevancePreparation(db, prepared, execute);
 }
 
-/**
- * `suggestion.review` of a mail decision. Draft and history verdicts settle on
- * their own; an applying review commits with its application.
- */
-export async function settleMailDecisionReview(
+/** Review the exact evidence revision and use the Email owner's write boundary. */
+export async function reviewEmailEvidence(
   db: Database,
   context: EntityKernelContext,
-  input: Review,
-  handle: MailDecisionHandle,
+  raw: z.input<typeof reviewEmailEvidenceInput>,
   emailScope?: EmailEvidenceWriteScope,
 ): Promise<Outcome> {
+  const input = reviewEmailEvidenceInput.parse(raw);
+  const actor = context.actorContext;
+  if (actor.runId || actor.agentId?.startsWith("pi:"))
+    throw new Error("Email evidence review requires a member");
+  const handle = await resolveMailDecisionHandle(db, input.id);
+  if (!handle || handle.family !== input.kind)
+    throw new Error("Email evidence not found");
+  const client = getDb(db);
+  const [owned] = await client
+    .select({ id: ledgerParty.id })
+    .from(ledgerParty)
+    .where(
+      and(
+        eq(ledgerParty.kind, "member"),
+        eq(ledgerParty.userId, actor.userId),
+        notDeleted(ledgerParty),
+        // includes-deleted: the original owner can still review retained Email evidence.
+        sql`(EXISTS (SELECT 1 FROM ${email} WHERE ${email.id} = ${handle.emailId}::uuid AND ${email.ledgerPartyId} = ${ledgerParty.id})
+        OR EXISTS (SELECT 1 FROM ${orderMail} WHERE ${orderMail.id} = ${handle.originalId}::uuid AND ${orderMail.ledgerPartyId} = ${ledgerParty.id}))`,
+      ),
+    )
+    .limit(1);
+  if (!owned) throw new Error("Email evidence not found");
+  if (input.checksum !== handle.checksum)
+    throw new Error("Email evidence checksum changed");
   assertReviewable(handle, input);
   const writeReview = (transactionDb: Database) =>
     appendEmailReviewWithInsertion(transactionDb, {
@@ -542,7 +542,7 @@ export async function settleMailDecisionReview(
     emailScope,
   );
   return {
-    suggestionId: handle.id,
+    id: handle.id,
     feedbackId: event.id,
     status,
     applied: false,

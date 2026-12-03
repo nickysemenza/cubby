@@ -1,9 +1,5 @@
 import { shortcodeEntities } from "@cubby/schemas/entity-manifest";
-import {
-  mailDecisionFamily,
-  type SuggestionFamily,
-  type MailDecisionFamily,
-} from "@cubby/schemas/suggestion";
+import type { SuggestionFamily } from "@cubby/schemas/suggestion";
 import { suggestionReviewFamilies } from "@cubby/schemas/suggestion-review-family";
 import { sql, type SQL } from "drizzle-orm";
 import { alias, QueryBuilder } from "drizzle-orm/pg-core";
@@ -34,15 +30,14 @@ export const reviewQueryBuilder = new QueryBuilder();
  */
 export type ReviewFamily = Exclude<
   keyof typeof suggestionReviewFamilies,
-  MailDecisionFamily | "recommendation"
+  "recommendation"
 >;
 
 export const isReviewFamily = (
   family: SuggestionFamily,
 ): family is ReviewFamily =>
   family !== "recommendation" &&
-  Object.hasOwn(suggestionReviewFamilies, family) &&
-  !mailDecisionFamily.safeParse(family).success;
+  Object.hasOwn(suggestionReviewFamilies, family);
 
 export type JsonPath = {
   column:

@@ -1,6 +1,5 @@
 import { suggestionStatus } from "@cubby/schemas/ai";
 import {
-  mailDecisionFamily,
   suggestionJudgments,
   suggestionProjectionTargets,
   suggestionPublication,
@@ -341,8 +340,6 @@ async function insertSuggestions(
       projection.suggestedValue === undefined
         ? input.judgment
         : projection.suggestedValue;
-    if (mailDecisionFamily.safeParse(input.family).success)
-      throw new Error("Mail decisions live with their domain owners");
     const { entity, recordId } = input.subject;
     const state = {
       // An answer for an unsaved record has no target to validate yet.

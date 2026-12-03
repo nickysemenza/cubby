@@ -1,4 +1,3 @@
-import { sourceOrderReconciliationResolution } from "./purchase-import";
 import { duplicateProductIdentitySchema } from "./problem-identities";
 export { duplicateProductIdentitySchema } from "./problem-identities";
 import { withFieldEnvelopes } from "./field-envelope";
@@ -28,7 +27,6 @@ import {
   mealShortcode,
   productShortcode,
   projectShortcode,
-  purchaseShortcode,
   recipeShortcode,
   taskShortcode,
   vendorShortcode,
@@ -39,7 +37,6 @@ import {
   type ProjectAttentionType,
   projectAttentionItemSchema,
 } from "./project";
-import { proposedImportFix } from "./purchase-import";
 import type { MemberDecision } from "./work-queue";
 import { imageMetadataOutcome } from "./image-capture-fields";
 
@@ -435,52 +432,6 @@ const invalidFinancialJsonSchema = z.discriminatedUnion("entity", [
 // manual dry-run/fix-all actions in Settings → Maintenance instead.
 const sectionTotalsSchema = z.record(z.string(), z.number().int());
 
-/** @public Names a generated native model. */
-export const runFindingProblemSchema = z.object({
-  id: z.uuid(),
-  /** The record the finding is about (`RunFinding.entityKind`); null for a code-less tombstone. */
-  targetId: anyShortcodeSchema([
-    "purchase",
-    "expense",
-    "product",
-    "run",
-    "email",
-  ]).nullable(),
-  kind: z.string(),
-  summary: z.string(),
-  probability: z.number().nullable(),
-  proposedFix: proposedImportFix.nullable(),
-  createdAt: dateTime,
-});
-
-/**
- * `ask_member` is an agent's handoff: it closes the finding and files one
- * specific question for the member on the same record, routed to Needs you.
- */
-export const resolveRunFindingInput = z.object({
-  reviewedReplacement:
-    sourceOrderReconciliationResolution.options[1].optional(),
-  reviewedFingerprint: z.string().optional(),
-  id: z.uuid(),
-  action: z.enum(["apply", "dismiss", "ask_member"]),
-  /** Required with `ask_member`: the one question the member must answer. */
-  question: z.string().trim().min(1).max(1_000).optional(),
-});
-export type ResolveRunFindingInput = z.infer<typeof resolveRunFindingInput>;
-
-export const resolveRunFindingOut = z.object({
-  id: z.uuid(),
-  status: z.enum(["applied", "dismissed"]),
-});
-
-/** Receiving is interactive; this only closes `arrived` once every product line landed. */
-export const resolveArrivedFindingsInput = z.object({
-  purchaseId: purchaseShortcode,
-});
-export const resolveArrivedFindingsOut = z.object({
-  resolved: z.number().int().nonnegative(),
-});
-
 /**
  * Which cost-grouped query a detector runs in. `fast` is DB-only (no WASM, no
  * network); `coverage` tolerates a per-product WASM call; `upc` calls the UPC
@@ -516,7 +467,6 @@ const detector = <
  */
 export const rawProblemDetectors = {
   // --- fast lane ---
-  runFindings: detector("fast", "defect", runFindingProblemSchema),
   duplicateInventory: detector("fast", "defect", problemRowSchema),
   // Two rows for one SKU is unambiguously wrong — spend, stock, and identifiers
   // are split across both — and it converges to zero: `mergeProducts` folds the
@@ -970,7 +920,6 @@ export { problemClasses as PROBLEM_CLASS };
  * routes its rows to the agent backlog. A new detector must declare one.
  */
 export const PROBLEM_DECISION = {
-  runFindings: null,
   duplicateInventory: "stock",
   duplicateProductIdentities: "merge",
   orphanedProducts: "delete",

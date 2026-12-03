@@ -18,6 +18,14 @@ export const agentAdmissionPass = definePass({
   activeStart: "restart",
   restartFloorMs: PURCHASE_CENSUS_RESTART_FLOOR_MS,
   async run(db) {
+    const { applyProvenSourceOrderReviews } =
+      await import("~/server/domains/purchase-import/repo/reconciliation");
+    const applied = await applyProvenSourceOrderReviews(db);
+    if (applied)
+      return {
+        cursor: { waitingFor: "Applied source-backed order approvals" },
+        done: false,
+      };
     const { admitAgentWork } =
       await import("~/server/domains/run/operations/agent-work");
     const { reason, at } = await admitAgentWork(db);

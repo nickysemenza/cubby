@@ -6,6 +6,7 @@ type AdvisoryLockNamespace =
   | "account-alias"
   | "ai-evaluation-page"
   | "mail-classification-funding"
+  | "import-review"
   | "source"
   | "reviewed-booking"
   | "transaction-ref"

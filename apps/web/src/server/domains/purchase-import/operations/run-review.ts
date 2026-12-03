@@ -59,6 +59,10 @@ import { emitEmailRunAssignment } from "~/server/domains/purchase-import/repo/ma
 import { releaseUnsettledMailRunSources } from "~/server/domains/purchase-import/repo/mail-run-membership";
 import { closeCohortAssignments } from "~/server/domains/run/repo/cohort-terminal";
 import {
+  publishImportReview,
+  reviseImportReview,
+} from "~/server/domains/run/repo/import-review-gaps";
+import {
   loadRunScope,
   STALE_RUN_MS,
   assertRunActive,
@@ -66,17 +70,15 @@ import {
 } from "~/server/domains/run/repo/run-control";
 import { preparedImportWaitingSql } from "~/server/domains/run/repo/run-execution";
 import {
-  publishRunFinding,
-  updateRunFinding,
-} from "~/server/domains/run/repo/run-finding";
-import { failOperationsForRun } from "~/server/domains/run/repo/run-operation";
+  failOperationsForRun,
+} from "~/server/domains/run/repo/run-operation";
 import { recordChange } from "~/server/generic/changes/repo/change";
 
 import {
   loadPurchaseAuditBatch,
   purchaseImportJudgmentSql,
 } from "../repo/audit-batch";
-import { resolveRunFinding } from "../repo/findings";
+import { reviewImportEvidence } from "../repo/findings";
 import {
   completeSettledMailRun,
   readMailRunSettlement,
@@ -472,7 +474,7 @@ export async function expireStaleRuns(
   for (const run of stale) {
     try {
       if (run.pastLifetime) {
-        if ((await expireCohort(db, run.id, run.generation, now)).findingId)
+        if ((await expireCohort(db, run.id, run.generation, now)).stopped)
           expired++;
         continue;
       }
@@ -646,7 +648,7 @@ export async function auditImportBatch(
         allocationExpenseIds.has(parseEntityId("expense", relinkExpenseId)))
     )
       continue;
-    const inserted = await publishRunFinding(db, {
+    const inserted = await publishImportReview(db, {
       runId,
       ledgerPartyId: scope.ledgerPartyId,
       entityKind: relinkExpenseId ? "expense" : "purchase",
@@ -661,7 +663,7 @@ export async function auditImportBatch(
     stored += 1;
     if (finding.probability >= 0.95 && proposedFix?.kind === "relink_product") {
       try {
-        await resolveRunFinding(
+        await reviewImportEvidence(
           db,
           { id: inserted.id, action: "apply" },
           actor,
@@ -669,7 +671,7 @@ export async function auditImportBatch(
       } catch (error) {
         const detail =
           error instanceof Error ? error.message : "Automated fix was refused";
-        await updateRunFinding(db, inserted.id, {
+        await reviseImportReview(db, inserted.id, {
           summary: `${finding.summary} Auto-fix refused: ${detail}`.slice(
             0,
             1_000,
@@ -734,7 +736,7 @@ async function stopRunForReviewOnce(
     scope.public.status !== "needs_review" &&
     !ACTIVE_RUN_STATUSES.some((status) => status === scope.public.status)
   ) {
-    if (input.expiredCohortAt) return { findingId: null };
+    if (input.expiredCohortAt) return { stopped: false };
     throw new Error(`Import run is fenced in status ${scope.public.status}`);
   }
   const cohort = scope.public.purpose === "agent_work";
@@ -782,25 +784,13 @@ async function stopRunForReviewOnce(
         current.generation !== input.dispatchEventId) ||
       !(await staleRunStillEligible(tx, runId, input.staleBefore))
     )
-      return { findingId: null };
-    if (cohort && current.status === "needs_review") return { findingId: null };
-    let finding;
+      return { stopped: false };
+    if (cohort && current.status === "needs_review") return { stopped: false };
     let cohortSummary: string | undefined;
     if (cohort) {
       const result = await closeCohortAssignments(tx, runId);
       if (result)
         cohortSummary = `${result.settled} settled, ${result.waiting} waiting on evidence, ${result.memberChoices} waiting for a member decision. ${summary}`;
-    } else {
-      finding = await publishRunFinding(tx, {
-        runId,
-        ledgerPartyId: scope.ledgerPartyId,
-        entityKind: "run",
-        entityId: runId,
-        kind,
-        summary,
-        proposedFix: null,
-        evidenceFingerprint: await sha256Hex(`${kind}:${summary}`),
-      });
     }
     await tx
       .update(photoRunImage)
@@ -819,7 +809,7 @@ async function stopRunForReviewOnce(
       .update(runTable)
       .set({
         status: "needs_review",
-        ...(cohortSummary && { dispatchError: cohortSummary }),
+        dispatchError: cohortSummary ?? summary,
         auditedAt,
         endedAt: new Date(),
         updatedAt: new Date(),
@@ -850,7 +840,7 @@ async function stopRunForReviewOnce(
         tx,
         (await releaseUnsettledMailRunSources(tx, runId)).map((row) => row.id),
       );
-    return { findingId: finding?.open ? finding.id : null };
+    return { stopped: !!stopped };
   });
 }
 

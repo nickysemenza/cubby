@@ -84,7 +84,7 @@ import {
 import { dollarExpenseColumns } from "~/server/testing/repo.fixtures";
 
 import { startImportRunFixture } from "../service/import-run.fixtures";
-import { resolveRunFinding } from "./findings";
+import { reviewImportEvidence } from "./findings";
 import { prepareSourceOrderReconciliation } from "./reconciliation";
 import { commitAcceptedSourceOrderReconciliation } from "./reconciliation-accepted";
 
@@ -256,7 +256,7 @@ async function createConvergenceHarness(ctx: TestDbContext) {
       expect(observedEvidence).toEqual(expect.arrayContaining(beforeEvidence));
       expect(observedEvidence).toHaveLength(beforeEvidence.length + 1);
       const detail = await loadRunDetail(db, run.publicId);
-      const findings = detail.findings.filter(
+      const findings = detail.reportedWork.filter(
         (finding) =>
           finding.status === "open" &&
           finding.proposedFix?.kind === "reconcile_source_order",
@@ -535,10 +535,10 @@ async function createConvergenceHarness(ctx: TestDbContext) {
         action: "apply" as const,
         reviewedFingerprint: review.reviewedFingerprint,
       };
-      expect(await resolveRunFinding(db, input, actor)).toMatchObject({
+      expect(await reviewImportEvidence(db, input, actor)).toMatchObject({
         status: "applied",
       });
-      expect(await resolveRunFinding(db, input, actor)).toMatchObject({
+      expect(await reviewImportEvidence(db, input, actor)).toMatchObject({
         status: "applied",
       });
     }

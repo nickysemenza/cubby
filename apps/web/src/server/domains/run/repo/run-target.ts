@@ -29,11 +29,11 @@ import {
   auditLog,
   run as runTable,
   photoRunImage,
-  runFinding,
   runOperation,
   vendor,
   vendorAccount,
 } from "~/server/db/schema";
+import { importReviewHistory as runFinding } from "~/server/domains/run/repo/import-review-read";
 import {
   resolveLiveShortcode,
   resolveOrThrow,

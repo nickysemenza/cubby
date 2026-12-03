@@ -17,6 +17,7 @@ import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer } from "~/server/db/helpers/related";
 import { run as runTable } from "~/server/db/schema";
+import { loadRunReportedWork } from "~/server/domains/run/repo/import-review-gaps";
 import {
   aiUsageBlocks,
   changesBlocks,
@@ -38,7 +39,6 @@ import {
   loadRunTimeline,
 } from "~/server/domains/run/repo/run-detail";
 import { runPassMemberRequestedSql } from "~/server/domains/run/repo/run-execution";
-import { loadRunFindings } from "~/server/domains/run/repo/run-finding";
 import { getRunLiveProgress } from "~/server/domains/run/repo/run-progress";
 import { readRunSteps } from "~/server/domains/run/repo/run-step";
 import { identityShortcodes } from "~/server/entity-kernel/repo/entity-identity";
@@ -109,7 +109,7 @@ const runBase = reportDependency(async (execution) => {
     hasImportRunReports(header.purpose) &&
     execution.request.slots.some(
       (slot) =>
-        slot !== "run.import-findings" &&
+        slot !== "run.open-work" &&
         slot !== "run.import-timeline" &&
         isImportReportSlot(slot),
     );
@@ -257,11 +257,32 @@ export const RUN_REPORTS = {
   "run.import-progress-live": importSlot("run.import-progress-live"),
   "run.import-progress-stopped": importSlot("run.import-progress-stopped"),
   "run.import-purchases": importSlot("run.import-purchases"),
-  "run.import-findings": runSlot(async (execution) => ({
-    blocks: runFindingBlocks(
-      await loadRunFindings(execution.request.db, await execution.read(runId)),
-    ),
-  })),
+  "run.open-work": runSlot(async (execution) => {
+    const id = await execution.read(runId);
+    const db = execution.request.db;
+    const [evidence, work] = await Promise.all([
+      loadRunReportedWork(db, id),
+      runWork(db, id),
+    ]);
+    const open = (row: { stage: string }) =>
+      row.stage !== "done" && row.stage !== "ended";
+    const current = {
+      ...work,
+      scopes: work.scopes.filter(open),
+      asks: work.asks.filter(open),
+      passes: work.passes.filter(open),
+    };
+    return {
+      blocks: [
+        ...(current.scopes.length ||
+        current.asks.length ||
+        current.passes.length
+          ? runDiagnosticsBlocks(current)
+          : []),
+        ...runFindingBlocks(evidence),
+      ],
+    };
+  }),
   "run.import-targets": importSlot("run.import-targets"),
   "run.import-prepared-orders": importSlot("run.import-prepared-orders"),
   "run.import-timeline": runSlot(async (execution) => ({

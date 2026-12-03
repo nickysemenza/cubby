@@ -63,7 +63,6 @@ import {
   product,
   purchase,
   run as runTable,
-  runFinding,
   sourceOrderObservation,
   vendor,
 } from "~/server/db/schema";
@@ -127,13 +126,13 @@ import {
 import { recordRetainedImportAcceptance } from "~/server/domains/purchase-import/repo/source-claim-family";
 import { sourceOrderKey } from "~/server/domains/purchase-import/repo/source-order-key";
 import { actorSnapshot, ensureRun } from "~/server/domains/run/repo/ensure-run";
+import { importReviewGap } from "~/server/domains/run/repo/import-review-read";
 import { executeAtomicOperation } from "~/server/domains/run/repo/operation";
 import { publishPreparedImport } from "~/server/domains/run/repo/prepared-import-work";
 import {
   assertRunCapability,
   runPurposePolicy,
 } from "~/server/domains/run/repo/purpose-policy";
-import { publishRunFinding } from "~/server/domains/run/repo/run-finding";
 import {
   insertOperation,
   readOperation,
@@ -1343,15 +1342,15 @@ async function finalizeReviewRun(
     if (current?.status !== "running" || !receipt.requiresReview)
       return commitPurchaseImportOut.parse(receipt);
 
-    // Count the same rows Run reads use, including audit findings about an Expense.
+    // Count the retained reports, including audit evidence about an Expense.
     const counts = await tx
       .select({ purchaseId: purchase.shortcode, count: count() })
-      .from(runFinding)
+      .from(importReviewGap)
       .leftJoin(
         expense,
         and(
-          eq(runFinding.entityKind, runFindingEntity.enum.expense),
-          eq(runFinding.entityId, expense.id),
+          eq(importReviewGap.entityKind, runFindingEntity.enum.expense),
+          eq(importReviewGap.entityId, expense.id),
         ),
       )
       .innerJoin(
@@ -1359,24 +1358,32 @@ async function finalizeReviewRun(
         or(
           eq(purchase.id, expense.purchaseId),
           and(
-            eq(runFinding.entityKind, runFindingEntity.enum.purchase),
-            eq(runFinding.entityId, purchase.id),
+            eq(importReviewGap.entityKind, runFindingEntity.enum.purchase),
+            eq(importReviewGap.entityId, purchase.id),
           ),
         ),
       )
-      .where(eq(runFinding.runId, runId))
+      .where(eq(importReviewGap.runId, runId))
       .groupBy(purchase.shortcode);
+    const reports = new Map(counts.map((row) => [row.purchaseId, row.count]));
+    const scopeGaps = new Map(receipt.scopeGapCounts);
     const result = commitPurchaseImportOut.parse({
       ...receipt,
       status: "needs_review",
-      items: receipt.items.map((item) => ({
-        ...item,
-        findingCount:
-          item.outcome === "replayed"
-            ? 0
-            : (counts.find((row) => row.purchaseId === item.purchaseId)
-                ?.count ?? item.findingCount),
-      })),
+      items: receipt.items.map((item) => {
+        const reported = item.purchaseId
+          ? reports.get(item.purchaseId)
+          : undefined;
+        return {
+          ...item,
+          findingCount:
+            item.outcome === "replayed"
+              ? 0
+              : reported === undefined
+                ? item.findingCount
+                : reported + (scopeGaps.get(item.stableOrderId) ?? 0),
+        };
+      }),
     });
     await setOperationResult(tx, key, {
       ...receipt,
@@ -1411,6 +1418,7 @@ async function finalizeReviewRun(
 const recordedCommit = commitPurchaseImportOut.extend({
   requiresReview: z.boolean().default(false),
   auditIds: z.array(z.string()).default([]),
+  scopeGapCounts: z.array(z.tuple([z.string(), z.number().int()])).optional(),
 });
 
 type CommittedImport = {
@@ -2281,14 +2289,17 @@ export async function commitPurchaseImport(
               "A member dismissed this Email for that Purchase; review the Email before importing it.",
             );
         }
-        const { purchases, items, sourceReviews, gapReviews } =
-          await readOrderSettlement(database, {
+        const { purchases, items, sourceReviews } = await readOrderSettlement(
+          database,
+          {
             observations,
             orders: preparation.acceptedOrders,
             accepted,
             settlement,
             includeAgentGaps: scope.purpose !== "mail_import",
-          });
+          },
+        );
+        const scopeGapCounts = new Map<string, number>();
         async function publishAcceptedSources() {
           for (const prepared of preparation.acceptedOrders) {
             const item = items.find(
@@ -2312,32 +2323,9 @@ export async function commitPurchaseImport(
                 runId: scope.runId,
                 actor,
               });
-              if (sourceReview !== undefined) {
-                item.findingCount += sourceReview;
-              } else {
-                for (const summary of gapReviews.get(observation.id) ?? []) {
-                  const review = await publishRunFinding(database, {
-                    runId: scope.runId,
-                    ledgerPartyId: scope.ledgerPartyId,
-                    entityKind: saved
-                      ? "purchase"
-                      : observation.emailId
-                        ? "email"
-                        : "run",
-                    entityId: saved?.id ?? observation.emailId ?? scope.runId,
-                    kind: "other",
-                    summary: summary.slice(0, 1_000),
-                    proposedFix: null,
-                    evidenceFingerprint: await sha256Hex(
-                      JSON.stringify({
-                        observationId: observation.id,
-                        summary,
-                      }),
-                    ),
-                  });
-                  item.findingCount += Number(review.created);
-                }
-              }
+              if (sourceReview !== undefined) item.findingCount = sourceReview;
+              else if (item.findingCount)
+                scopeGapCounts.set(item.stableOrderId, item.findingCount);
             }
             if (
               item &&
@@ -2565,6 +2553,7 @@ export async function commitPurchaseImport(
           ...result,
           requiresReview,
           auditIds,
+          scopeGapCounts: [...scopeGapCounts],
         });
         if (scope.purpose === "file_import")
           await publishPreparedImport(database, scope.runId, null);

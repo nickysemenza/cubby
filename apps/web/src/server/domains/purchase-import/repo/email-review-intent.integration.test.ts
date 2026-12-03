@@ -9,8 +9,8 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { emailReview, ledgerParty } from "~/server/db/schema";
 import { appendEmailReview } from "~/server/domains/email/repo/email-review-write";
+import { reviewEmailEvidence } from "~/server/domains/purchase-import/repo/mail-decision-review";
 import { kernelCtx } from "~/server/domains/run/service/suggestion-sweep.fixtures";
-import { reviewSuggestion } from "~/server/generic/suggestions/repo/review";
 
 import { withEmailEvidenceWrite } from "./email-evidence-write-scope";
 import { readEmailProtectingIntent } from "./email-review-intent";
@@ -46,7 +46,9 @@ describe("Email review transaction and retained intent", () => {
       });
     const prediction = await publish(mail.checksum ?? "synthetic-current");
     const input = {
-      suggestionId: prediction.id,
+      kind: "email_relevance",
+      id: prediction.id,
+      checksum: prediction.checksum,
       operationId: crypto.randomUUID(),
       verdict: "wrong",
       intent: "history",
@@ -97,7 +99,7 @@ describe("Email review transaction and retained intent", () => {
     const f = await fixture();
     await withTransactionDatabase(ctx.db, async (db) => {
       await expect(
-        reviewSuggestion(db, kernelCtx(ctx), f.input),
+        reviewEmailEvidence(db, kernelCtx(ctx), f.input),
       ).rejects.toThrow("root Database");
     });
     expect(await getDb(ctx.db).select().from(emailReview)).toEqual([]);
@@ -128,11 +130,11 @@ describe("Email review transaction and retained intent", () => {
 
   it("rolls back an aborted review atomically", async () => {
     const f = await fixture();
-    await reviewSuggestion(ctx.db, kernelCtx(ctx), f.input);
+    await reviewEmailEvidence(ctx.db, kernelCtx(ctx), f.input);
     const before = await reviewsOf(f.prediction.id);
     await expect(
       withEmailEvidenceWrite(ctx.db, async (db, scope) => {
-        await reviewSuggestion(
+        await reviewEmailEvidence(
           db,
           kernelCtx(ctx),
           {

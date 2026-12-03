@@ -36,7 +36,7 @@ export async function readSuggestionRecordRefs(
   return resolveStoredRecordRefs(db, rows);
 }
 
-export async function resolveStoredRecordRefs(
+async function resolveStoredRecordRefs(
   db: Database,
   rows: readonly { id: string; refs: unknown }[],
 ) {

@@ -19,7 +19,6 @@ import {
   ledgerParty,
   importSourceOrder,
   importSourceClaim,
-  runFinding,
   sourceOrderObservation,
 } from "~/server/db/schema";
 import { importedLineMatchesExpense } from "~/server/domains/purchase-import/policy/import-lines";
@@ -34,11 +33,12 @@ import {
   readSourceFamilyOrder,
 } from "~/server/domains/purchase-import/repo/source-claim-family";
 import {
-  publishRunFinding,
-  updateRunFinding,
-  resolveRunFindingRow,
-  runFindingStatusSql,
-} from "~/server/domains/run/repo/run-finding";
+  publishImportReview,
+  reviseImportReview,
+  answerImportReview,
+} from "~/server/domains/run/repo/import-review-gaps";
+import { importReviewHistory as runFinding } from "~/server/domains/run/repo/import-review-read";
+import { presentedReviewStatus } from "~/server/domains/run/repo/import-review-read";
 import { enterWriteTransaction } from "~/server/kernel/gate";
 
 import {
@@ -119,7 +119,7 @@ export async function publishSourceOrderReconciliation(
       observationId: observation.id,
       purchaseId,
     });
-    return publishRunFinding(tx, {
+    return publishImportReview(tx, {
       runId: input.runId,
       ledgerPartyId: observation.ledgerPartyId,
       entityKind: "purchase",
@@ -249,7 +249,7 @@ async function filePreparation(
   const fingerprint = await historicalDiscrepancyFingerprint(state);
   fix.retainedPreparation.evidenceFingerprint = fingerprint;
   fix.reviewedFingerprint = fingerprint;
-  const finding = await publishRunFinding(tx, {
+  const finding = await publishImportReview(tx, {
     runId: original.order.runId,
     ledgerPartyId: owner,
     entityKind: "purchase",
@@ -281,7 +281,7 @@ async function filePreparation(
             ref.stableOrderId === preparation.stableOrderId,
         )
       )
-        await updateRunFinding(tx, finding.id, {
+        await reviseImportReview(tx, finding.id, {
           proposedFix: {
             ...stored,
             otherPreparations: [
@@ -296,30 +296,9 @@ async function filePreparation(
         });
     }
   }
-  let open = finding.open;
-  if (!open) {
-    const restored = await tx
-      .update(runFinding)
-      .set({
-        status: "pending",
-        active: true,
-        autoApplied: false,
-        runId: original.order.runId,
-        proposedFix: proposedImportFix.parse(fix),
-      })
-      .where(
-        and(
-          eq(runFinding.id, finding.id),
-          eq(runFinding.status, "superseded"),
-          eq(runFinding.autoApplied, true),
-        ),
-      )
-      .returning({ id: runFinding.id });
-    open = restored.length > 0;
-  }
   return {
     purchaseId: parseShortcodeFor("purchase", original.target.shortcode),
-    alreadyApplied: !open,
+    alreadyApplied: !finding.open,
     findingId: finding.id,
   };
 }
@@ -344,17 +323,18 @@ export async function refreshPurchaseReviews(
         eq(runFinding.ledgerPartyId, owner),
         eq(runFinding.entityKind, "purchase"),
         eq(runFinding.entityId, purchaseId),
-        or(eq(runFindingStatusSql, "open"), eq(runFinding.status, "rejected")),
+        or(
+          eq(presentedReviewStatus(runFinding), "open"),
+          eq(runFinding.status, "rejected"),
+        ),
         sql`${runFinding.proposedFix}->'retainedPreparation' IS NOT NULL`,
       ),
     )
-    .orderBy(runFinding.id)
-    .for("update");
+    .orderBy(runFinding.id);
   for (const row of rows) {
     const fix = storedImportFix.parse(row.fix);
     if (fix?.kind !== "reconcile_source_order" || !fix.retainedPreparation)
       continue;
-    let survivor: string | null = null;
     let currentSource = false;
     for (const ref of [
       fix.retainedPreparation,
@@ -368,7 +348,6 @@ export async function refreshPurchaseReviews(
           actor,
         );
         if (!current) continue;
-        survivor = current.findingId;
         if (current.findingId !== row.id || currentSource) continue;
         currentSource = true;
         if (ref !== fix.retainedPreparation && row.status === "pending") {
@@ -378,7 +357,7 @@ export async function refreshPurchaseReviews(
             ref,
             actor,
           );
-          await updateRunFinding(tx, row.id, {
+          await reviseImportReview(tx, row.id, {
             proposedFix: {
               ...fix,
               source: original.source,
@@ -409,16 +388,12 @@ export async function refreshPurchaseReviews(
       }
     }
     if (currentSource || row.status !== "pending") continue;
-    await resolveRunFindingRow(tx, row.id, {
+    await answerImportReview(tx, row.id, {
       verdict: "dismissed",
       intent: "history",
       actorUserId: null,
       authority: "automatic",
       status: "superseded",
-      metadata: {
-        reason: "retained order review refreshed",
-        findingId: survivor,
-      },
     });
   }
 }

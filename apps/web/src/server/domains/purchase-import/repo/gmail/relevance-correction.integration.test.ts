@@ -28,9 +28,9 @@ import {
 } from "~/server/db/schema";
 import { emailReviewsRead as emailReview } from "~/server/domains/email/repo/email-decision-sql";
 import { readEmailProtectingIntent } from "~/server/domains/purchase-import/repo/email-review-intent";
+import { reviewEmailEvidence } from "~/server/domains/purchase-import/repo/mail-decision-review";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { kernelCtx } from "~/server/domains/run/service/suggestion-sweep.fixtures";
-import { reviewSuggestion } from "~/server/generic/suggestions/repo/review";
 
 import { withEmailEvidenceWrite } from "../email-evidence-write-scope";
 import { productionOrderMailAttachmentStorage } from "./attachment-storage";
@@ -177,7 +177,9 @@ describe("member-only exact original relevance correction", () => {
       model: "typesafe/jev",
     });
     const review = {
-      suggestionId: observation.id,
+      kind: "email_relevance" as const,
+      id: observation.id,
+      checksum: observation.checksum,
       operationId: "synthetic-prepared-review",
       verdict: "wrong" as const,
       intent: "apply" as const,
@@ -300,12 +302,12 @@ describe("member-only exact original relevance correction", () => {
   });
   it("replays a successful shared application without consulting an unavailable provider", async () => {
     const f = await sharedReviewFixture();
-    const first = await reviewSuggestion(ctx.db, kernelCtx(ctx), f.review);
+    const first = await reviewEmailEvidence(ctx.db, kernelCtx(ctx), f.review);
     const application = (
       await getDb(ctx.db)
         .select()
         .from(emailReview)
-        .where(eq(emailReview.subjectId, f.review.suggestionId))
+        .where(eq(emailReview.subjectId, f.review.id))
     ).find(
       (event) =>
         event.operationId === `command-application:${f.review.operationId}`,
@@ -324,7 +326,7 @@ describe("member-only exact original relevance correction", () => {
     f.factory.mockRejectedValue(
       new Error("Synthetic provider unavailable after success"),
     );
-    expect(await reviewSuggestion(ctx.db, kernelCtx(ctx), f.review)).toEqual(
+    expect(await reviewEmailEvidence(ctx.db, kernelCtx(ctx), f.review)).toEqual(
       first,
     );
     expect(f.factory).toHaveBeenCalledTimes(1);
@@ -393,8 +395,10 @@ describe("member-only exact original relevance correction", () => {
       model: "typesafe/jev",
     });
     expect(
-      await reviewSuggestion(ctx.db, kernelCtx(ctx), {
-        suggestionId: observation.id,
+      await reviewEmailEvidence(ctx.db, kernelCtx(ctx), {
+        kind: "email_relevance" as const,
+        id: observation.id,
+        checksum: observation.checksum,
         operationId: "synthetic-valid-relevance",
         verdict: "wrong",
         intent: "apply",

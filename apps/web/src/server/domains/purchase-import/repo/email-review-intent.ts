@@ -1,13 +1,14 @@
 import {
+  emailEvidenceKind,
+  emailEvidenceSubjects,
+  type EmailEvidenceKind,
+} from "@cubby/schemas/email-decision-review";
+import {
   emailProtectingIntentFrontier,
   type EmailProtectingIntentFrontier,
 } from "@cubby/schemas/email-observations";
 import { emailId } from "@cubby/schemas/identifiers";
-import {
-  suggestionFamily,
-  suggestionProducer,
-  suggestionSubjects,
-} from "@cubby/schemas/suggestion";
+import { suggestionProducer } from "@cubby/schemas/suggestion";
 import { correctionAuthorityReceiptKinds } from "@cubby/schemas/suggestion-correction";
 import { and, asc, eq, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
@@ -29,7 +30,7 @@ import {
 } from "~/server/domains/purchase-import/repo/email-evidence-write-scope";
 
 type ReviewSubject = {
-  family: z.infer<typeof suggestionFamily>;
+  family: EmailEvidenceKind;
   subject: unknown;
 };
 
@@ -42,13 +43,13 @@ const relevantReview = (input: ReviewSubject) => {
 function emailIntentSubjectSql(id: SQL, originalId: SQL) {
   return and(
     inArray(emailReviewsRead.family, [
-      suggestionFamily.enum.email_relevance,
-      suggestionFamily.enum.email_link,
+      emailEvidenceKind.enum.email_relevance,
+      emailEvidenceKind.enum.email_link,
     ]),
     or(
       eq(emailReviewsRead.emailId, id),
       and(
-        eq(emailReviewsRead.family, suggestionFamily.enum.email_link),
+        eq(emailReviewsRead.family, emailEvidenceKind.enum.email_link),
         isNull(emailReviewsRead.emailId),
         eq(emailReviewsRead.originalId, originalId),
       ),
@@ -110,7 +111,11 @@ export async function readEmailProtectingIntent(
     const domainDecision =
       row.kind === "email_resolution" || row.kind === "email_link";
     if (!command && !domainDecision) continue;
-    if (!suggestionSubjects[row.family].safeParse(row.subject).success)
+    const kind = emailEvidenceKind.safeParse(row.family);
+    if (
+      !kind.success ||
+      !emailEvidenceSubjects[kind.data].safeParse(row.subject).success
+    )
       return {
         status: "held",
         emailId: id,

@@ -18,12 +18,12 @@ import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import {
   auditLog,
   shipment,
+  scopeState,
   shipmentObservation,
   shipmentPackageObservation,
   shipmentSourceCapture,
   shipmentSourcePackage,
   vendor,
-  runFinding,
   expense,
   factKey,
   inventoryEntry,
@@ -102,6 +102,11 @@ const capture = (
 
 describe("Shipment retained evidence", () => {
   const ctx = withTestDb();
+  const packetGaps = () =>
+    getDb(ctx.db)
+      .select({ key: scopeState.scopeKey, gaps: scopeState.gaps })
+      .from(scopeState)
+      .where(eq(scopeState.scopeKind, "shipmentPacket"));
 
   const setCarrierFixture = async (
     code: string,
@@ -328,9 +333,9 @@ describe("Shipment retained evidence", () => {
           .where(eq(shipment.shortcode, code))
       )[0],
     ).toMatchObject({ carrierId: betaId });
-    const findings = await getDb(ctx.db).select().from(runFinding);
+    const gaps = await packetGaps();
     await recordShipmentEvidence(ctx.db, proof, ctx.actor);
-    expect(await getDb(ctx.db).select().from(runFinding)).toEqual(findings);
+    expect(await packetGaps()).toEqual(gaps);
     await setCarrierFixture(code, alphaId);
     expect(
       (
@@ -1486,9 +1491,21 @@ describe("Shipment retained evidence", () => {
         reason: expect.stringContaining("cannot prove which nearby Shipment"),
       },
     ]);
-    const heldFindings = async () =>
-      (await getDb(ctx.db).select().from(runFinding)).length;
-    expect(await heldFindings()).toBe(1);
+    const heldPackets = async () => (await packetGaps()).length;
+    expect(await packetGaps()).toEqual([
+      {
+        key: expect.stringMatching(/^work:shipment-packet:/),
+        gaps: [
+          expect.objectContaining({
+            actor: "agent",
+            workClass: "agent_work",
+            input: expect.stringContaining(
+              "cannot prove which nearby Shipment",
+            ),
+          }),
+        ],
+      },
+    ]);
 
     // Another member's package is not a candidate, and never refuses the tracked sibling.
     const seller = await createRepoIdentity(ctx, "vendor", {
@@ -1616,7 +1633,7 @@ describe("Shipment retained evidence", () => {
       siblingNumber: string,
       list: string,
     ) => {
-      const [findings, count] = [await heldFindings(), await shipmentCount()];
+      const [findings, count] = [await heldPackets(), await shipmentCount()];
       const result = await record(
         hrefs,
         trackingless(parcelKey),
@@ -1631,7 +1648,7 @@ describe("Shipment retained evidence", () => {
       ]);
       expect(result.shipmentIds).toHaveLength(1);
       expect(result.shipmentIds).not.toContain(unjoined);
-      expect(await heldFindings()).toBe(findings + 1);
+      expect(await heldPackets()).toBe(findings + 1);
       // Only the tracked sibling became a Shipment.
       expect(await shipmentCount()).toBe(count + 1);
     };

@@ -11,8 +11,8 @@ export const findingHasExpired = (
   expiresAt !== null && new Date(expiresAt).getTime() <= at.getTime();
 
 /**
- * An open, unexpired row of a RunFinding alias. Read eligibility never changes
- * the finding's retained resolution history.
+ * An open, unexpired report. Eligibility is read against its retained
+ * resolution history.
  */
 export const activeFindingSql = (
   alias: string,

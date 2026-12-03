@@ -673,7 +673,8 @@ const summaryOrder = (source: WorkSource) => {
   if (source.id === "research:expense" || source.id === "research:purchase")
     return 5;
   if (
-    source.family === "finding" ||
+    source.id === "reported-evidence" ||
+    source.id === "order-source-review" ||
     source.entity === "run" ||
     source.entity === "project"
   )

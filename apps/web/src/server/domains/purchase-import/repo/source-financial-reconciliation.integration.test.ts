@@ -50,8 +50,12 @@ import {
   retainedMailFixture,
 } from "../operations/order-import.fixtures";
 import { acceptedOrders } from "./accepted-order-read";
-import { resolveRunFinding } from "./findings";
-import { prepareSourceOrderReconciliation } from "./reconciliation";
+import { reviewImportEvidence } from "./findings";
+import {
+  applyProvenSourceOrderReviews,
+  prepareSourceOrderReconciliation,
+  readHistoricalReconciliation,
+} from "./reconciliation";
 import {
   recordSourceOrderObservation,
   reconciliationFingerprint,
@@ -535,6 +539,13 @@ describe("accepted source financial reconciliation", () => {
       .select()
       .from(runFinding)
       .where(eq(runFinding.entityId, accepted.id));
+    expect(await applyProvenSourceOrderReviews(ctx.db)).toBe(0);
+    expect(
+      await readHistoricalReconciliation(ctx.db, finding!.id, ctx.actor),
+    ).toMatchObject({
+      fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
+      expenses: [{ id: initial.expenses[0]!.shortcode }],
+    });
     const expenseId = parseShortcodeFor(
       "expense",
       initial.expenses[0]!.shortcode,
@@ -579,7 +590,7 @@ describe("accepted source financial reconciliation", () => {
     });
     const before = await snapshot();
     await expect(
-      resolveRunFinding(
+      reviewImportEvidence(
         ctx.db,
         {
           id: finding!.id,
@@ -661,7 +672,7 @@ describe("accepted source financial reconciliation", () => {
         },
         ctx.actor,
       );
-      await resolveRunFinding(
+      await reviewImportEvidence(
         ctx.db,
         {
           id: finding.id,
@@ -831,7 +842,7 @@ describe("accepted source financial reconciliation", () => {
       action: "apply" as const,
       reviewedFingerprint: preview.reviewedFingerprint,
     };
-    expect(await resolveRunFinding(ctx.db, input, ctx.actor)).toMatchObject({
+    expect(await reviewImportEvidence(ctx.db, input, ctx.actor)).toMatchObject({
       status: "applied",
     });
     const after = await state();
@@ -875,7 +886,7 @@ describe("accepted source financial reconciliation", () => {
     await patchRunFindingData(ctx.db, finding!.id, {
       expiresAt: new Date("2000-01-01T00:00:00.000Z"),
     });
-    expect(await resolveRunFinding(ctx.db, input, ctx.actor)).toMatchObject({
+    expect(await reviewImportEvidence(ctx.db, input, ctx.actor)).toMatchObject({
       status: "applied",
     });
     expect(await state()).toEqual(after);
@@ -938,7 +949,7 @@ describe("accepted source financial reconciliation", () => {
     );
     const changed = await state();
     await expect(
-      resolveRunFinding(
+      reviewImportEvidence(
         ctx.db,
         {
           id: finding!.id,
@@ -1163,7 +1174,7 @@ describe("accepted source financial reconciliation", () => {
         ? storedFix.review?.attributions
         : null,
     ).toEqual(preview.attributions);
-    await resolveRunFinding(
+    await reviewImportEvidence(
       ctx.db,
       {
         id: finding!.id,
@@ -1268,7 +1279,7 @@ describe("accepted source financial reconciliation", () => {
       },
       ctx.actor,
     );
-    await resolveRunFinding(
+    await reviewImportEvidence(
       ctx.db,
       {
         id: finding.id,
@@ -1548,7 +1559,7 @@ describe("accepted source financial reconciliation", () => {
       ctx.actor,
     );
     expect(preview.spend).toEqual({ before: 40, after: 40, delta: 0 });
-    await resolveRunFinding(
+    await reviewImportEvidence(
       ctx.db,
       {
         id: finding!.id,

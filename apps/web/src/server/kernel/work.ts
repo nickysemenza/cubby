@@ -191,6 +191,12 @@ export function scopeGapRecordsSql(
       FROM ${scopes} m
       WHERE m."scopeKind" = 'bankEvent' AND starts_with(m."scopeKey", 'work:payment-notice:')
       UNION ALL
+      SELECT m."scopeKind", m."scopeKey", split_part(m."scopeKey", ':', 6)::uuid,
+        split_part(m."scopeKey", ':', 5)
+      FROM ${scopes} m
+      WHERE m."scopeKind" = 'shipmentPacket' AND starts_with(m."scopeKey", 'work:shipment-packet:')
+        AND split_part(m."scopeKey", ':', 4) = ${options.memberPartyId ?? options.retryMemberPartyId ?? null}::text
+      UNION ALL
       SELECT m."scopeKind", m."scopeKey", parsed.id, split_part(ref.token, ':', 1)
       FROM ${scopes} m
       CROSS JOIN LATERAL unnest(m.action_tokens) ref(token)
@@ -217,7 +223,7 @@ export function scopeGapRecordsSql(
       LEFT JOIN "Drift" p USING ("scopeKind", "scopeKey")
       CROSS JOIN LATERAL jsonb_array_elements(s.gaps) stored(gap)
       CROSS JOIN LATERAL (${classifiedGapSql(sql`stored.gap`, sql`s."scopeKind"`, sql`s."scopeKey"`, sql`p.difference`)}) detail
-      WHERE s."scopeKind" <> ${askRetryScope} AND ${openScopeWorkWhere(sql`s.gaps`, sql`s."mergedIntoKey"`)}
+      WHERE s."scopeKind" NOT IN (${askRetryScope}, 'importReview') AND ${openScopeWorkWhere(sql`s.gaps`, sql`s."mergedIntoKey"`)}
         ${options.memberPartyId === undefined ? sql`` : sql`AND ${financialClaimGroupVisible(sql`detail.gap`, sql`${options.memberPartyId}::uuid`)}`}
         ${options.selectedCause?.reconciler ? sql`AND s."scopeKind" = ${options.selectedCause.reconciler}` : sql``}
         ${options.selectedCause?.gapKind ? sql`AND detail.gap->>'kind' = ${options.selectedCause.gapKind}` : sql``}

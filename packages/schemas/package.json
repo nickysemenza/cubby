@@ -265,6 +265,7 @@
     "./classification-field-policy": "./src/classification-field-policy.ts",
     "./emoji": "./src/emoji.ts",
     "./email-actions": "./src/email-actions.ts",
+    "./email-decision-review": "./src/email-decision-review.ts",
     "./ai-evaluation": "./src/ai-evaluation.ts",
     "./field-authority": "./src/field-authority.ts",
     "./suggestion": "./src/suggestion.ts",

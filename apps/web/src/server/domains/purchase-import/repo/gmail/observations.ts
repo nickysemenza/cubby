@@ -13,7 +13,7 @@ import type { RunId } from "@cubby/schemas/identifiers";
 import type { EmailId } from "@cubby/schemas/identifiers";
 import { parseEntityId, runEntityId } from "@cubby/schemas/identifiers";
 import { sha256Hex } from "@cubby/shared/sha256";
-import { and, desc, eq, ne, sql } from "drizzle-orm";
+import { and, desc, eq, ne } from "drizzle-orm";
 import { isEqual } from "es-toolkit";
 import { z } from "zod";
 
@@ -28,16 +28,10 @@ import {
   emailCandidateObservation,
   emailRetrievalFailure,
   email as emailTable,
-  runFinding,
   run,
 } from "~/server/db/schema";
 import { appendEmailReview } from "~/server/domains/email/repo/email-review-write";
-import { emailPurchaseAssociationsSql } from "~/server/domains/email/repo/email-sql";
 import { readRetainedMail } from "~/server/domains/mail/repo/retained-mail";
-import {
-  publishRunFinding,
-  resolveRunFindingRow,
-} from "~/server/domains/run/repo/run-finding";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { findOrCreateWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
@@ -123,72 +117,6 @@ export async function snapshotStoredEmailPrediction(
     throw new Error("Email historical prediction insert returned no row");
   await recordChange(tx, { kind: "source", categories: ["email"] });
   return snapshot;
-}
-
-const acceptedAssociationConflictSummary =
-  "Email was classified unrelated despite an accepted Purchase association";
-
-/** Retire only findings whose current Email no longer has the conflict. */
-async function reconcileAcceptedAssociationFindings(
-  tx: DrizzleTransaction,
-  emailId: EmailId,
-): Promise<boolean> {
-  const [current] = await tx
-    .select({
-      classification: emailTable.classification,
-      checksum: emailTable.checksum,
-      hasAssociation: sql<boolean>`EXISTS (
-        SELECT 1 FROM (${emailPurchaseAssociationsSql()}) association
-      )`,
-    })
-    .from(emailTable)
-    .where(eq(emailTable.id, emailId))
-    .for("update")
-    .limit(1);
-  if (!current) return false;
-  const conflictStillCurrent =
-    current.classification === "unrelated" && current.hasAssociation;
-  if (conflictStillCurrent) return true;
-
-  const stale = await tx
-    .select({ id: runFinding.id })
-    .from(runFinding)
-    .where(
-      and(
-        eq(runFinding.entityKind, "email"),
-        eq(runFinding.entityId, emailId),
-        eq(runFinding.kind, "other"),
-        eq(runFinding.summary, acceptedAssociationConflictSummary),
-        eq(runFinding.active, true),
-        eq(runFinding.status, "pending"),
-      ),
-    )
-    .for("update");
-  for (const finding of stale)
-    await resolveRunFindingRow(tx, finding.id, {
-      verdict: "correct",
-      intent: "history",
-      authority: "automatic",
-      actorUserId: null,
-      status: "superseded",
-      metadata: {
-        kind: "email_classification_conflict_no_longer_current",
-        classification: current.classification,
-        currentChecksum: current.checksum,
-        acceptedPurchaseAssociation: current.hasAssociation,
-      },
-    });
-  return false;
-}
-
-/** The current Email state and accepted Purchase association own this finding. */
-export async function reconcileEmailAcceptedAssociationFindings(
-  db: Database,
-  emailId: EmailId,
-) {
-  return publicationHouseholdWrite(db, (tx) =>
-    reconcileAcceptedAssociationFindings(tx, emailId),
-  );
 }
 
 function sameClassificationObservation(
@@ -366,22 +294,6 @@ export async function recordEmailClassificationObservation(
         },
         metadata: { kind: "email_resolution", predictionId: observation.id },
       });
-    // A review conflict is a worklist filter, not a Run finding. Retain it only
-    // as a Run finding when the observation itself provides the contradiction.
-    if (parsed.conflict?.kind === "accepted_unrelated" && parsed.runId)
-      await publishRunFinding(tx, {
-        runId: runEntityId.parse(parsed.runId),
-        ledgerPartyId: email.ledgerPartyId,
-        entityId: email.id,
-        entityKind: "email",
-        kind: "other",
-        summary:
-          "Email was classified unrelated despite an accepted Purchase association",
-        evidenceFingerprint: `email-classification:${observation.id}:${observation.checksum ?? "unknown"}`,
-        // A conflict is not an executable fix; any other payload here made
-        // the Run's findings unreadable (2026-11-09).
-        proposedFix: null,
-      });
     await recordChange(tx, { kind: "source", categories: ["email"] });
     return observation;
   });
@@ -443,9 +355,6 @@ export async function recordEmailClassificationApplication(
           database,
           emailIds.map((key) => ({ kind: "emailState", key })),
         );
-      if (shouldReconcile)
-        for (const emailId of emailIds)
-          await reconcileAcceptedAssociationFindings(tx, emailId);
     },
     withHouseholdWrite,
     { deferred: true },

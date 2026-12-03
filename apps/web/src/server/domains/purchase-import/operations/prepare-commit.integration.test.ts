@@ -34,6 +34,7 @@ import {
   factKey,
   manualEntry,
   recordKey,
+  scopeState,
 } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
@@ -89,7 +90,7 @@ import {
   runFinding,
 } from "~/server/testing/run-finding.fixtures";
 
-import { resolveRunFinding } from "../repo/findings";
+import { reviewImportEvidence } from "../repo/findings";
 import { prepareSourceOrderReconciliation } from "../repo/reconciliation";
 import { startImportRunFixture } from "../service/import-run.fixtures";
 import * as extraction from "./agents/extract";
@@ -619,18 +620,25 @@ describe("caller-driven purchase import", () => {
         status: "needs_review",
         imported: booked ? 1 : 0,
       });
-      expect(detail.findings).toContainEqual(
-        expect.objectContaining({
-          summary: expect.stringContaining(question),
-          target: { entity: "purchase", id: purchaseId },
-        }),
+      const paymentGaps = await repositoryQueries(ctx.db)
+        .select({ gaps: scopeState.gaps })
+        .from(scopeState)
+        .where(
+          and(
+            eq(scopeState.scopeKind, "purchaseEvent"),
+            sql`${scopeState.scopeKey} LIKE 'payment:%'`,
+          ),
+        );
+      expect(paymentGaps.flatMap(({ gaps }) => gaps)).toContainEqual(
+        expect.objectContaining({ input: expect.stringContaining(question) }),
       );
-      expect(detail.findings).toContainEqual(
+      expect(detail.reportedWork).toContainEqual(
         expect.objectContaining({
           summary,
           target: { entity: "purchase", id: purchaseId },
         }),
       );
+      expect(detail.reportedWork).toHaveLength(1);
 
       const read = await readMail(ctx.db, mail, ctx.actor);
       expect(read).toMatchObject({
@@ -3222,7 +3230,7 @@ describe("shared purchase-import prepare and commit", () => {
     expect(
       await getDb(ctx.db).select(dollarExpenseColumns()).from(expense),
     ).toEqual(before);
-    await resolveRunFinding(
+    await reviewImportEvidence(
       ctx.db,
       {
         id: finding.id,
@@ -3287,7 +3295,7 @@ describe("shared purchase-import prepare and commit", () => {
         .from(financialTransactionAllocation);
       const finding = await replacementFinding(manualPurchase.id);
       await expect(
-        resolveRunFinding(
+        reviewImportEvidence(
           ctx.db,
           { id: finding.id, action: "apply" },
           ctx.actor,
@@ -3355,7 +3363,7 @@ describe("shared purchase-import prepare and commit", () => {
         action: "apply" as const,
         reviewedFingerprint: review.reviewedFingerprint,
       };
-      const outcome = await resolveRunFinding(ctx.db, input, ctx.actor).then(
+      const outcome = await reviewImportEvidence(ctx.db, input, ctx.actor).then(
         () => "applied",
         (error) => (error instanceof Error ? error.message : String(error)),
       );
@@ -3377,7 +3385,9 @@ describe("shared purchase-import prepare and commit", () => {
         productId: changed ? null : existingProduct.entityId,
       });
       if (changed) return;
-      expect(await resolveRunFinding(ctx.db, input, ctx.actor)).toMatchObject({
+      expect(
+        await reviewImportEvidence(ctx.db, input, ctx.actor),
+      ).toMatchObject({
         status: "applied",
       });
       const after = await getDb(ctx.db)
@@ -3394,7 +3404,9 @@ describe("shared purchase-import prepare and commit", () => {
       expect((await getDb(ctx.db).select().from(purchase))[0]?.orderId).toBe(
         "MANUAL-ORDER-1",
       );
-      expect(await resolveRunFinding(ctx.db, input, ctx.actor)).toMatchObject({
+      expect(
+        await reviewImportEvidence(ctx.db, input, ctx.actor),
+      ).toMatchObject({
         status: "applied",
       });
       expect(
@@ -3466,7 +3478,7 @@ describe("shared purchase-import prepare and commit", () => {
         stock: await getDb(ctx.db).select().from(inventoryEntry),
       };
       await expect(
-        resolveRunFinding(
+        reviewImportEvidence(
           ctx.db,
           {
             id: finding.id,

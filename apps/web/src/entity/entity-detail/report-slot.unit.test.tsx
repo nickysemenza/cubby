@@ -550,7 +550,7 @@ describe("EntityReportSlot records", () => {
   it("keeps a completed empty report visible", async () => {
     answer = () => ({ live: false, status: "completed", blocks: [] });
     const { container } = render(
-      <EntityReportSlot slot="run.import-findings" id={RUN_ID} />,
+      <EntityReportSlot slot="run.open-work" id={RUN_ID} />,
       { wrapper: harness.wrapper },
     );
     await waitFor(() => expect(calls).toHaveLength(1));

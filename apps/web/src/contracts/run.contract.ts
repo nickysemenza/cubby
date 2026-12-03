@@ -136,7 +136,7 @@ const runDetail = z
         orderId: z.string().nullable(),
       }),
     ),
-    findings: z.array(
+    reportedWork: z.array(
       z.object({
         id: z.string().min(1),
         kind: z.string().min(1),
@@ -415,7 +415,7 @@ export const runContract = defineContract(
     }),
     workSnapshot: query({
       description:
-        "One Run's live state: status, waiting reason, counts, findings (each `id` is what activity.resolve_run_finding takes; activity_read.report shows a proposed fix), each target's outcome (`warning` holds a skip's reason), progress history, write operations, and stepFailures (each failed step's scrubbed error sample). An owned discovery Run also returns mailDiscovery: a paged emails audit (emailCursor/emailLimit, follow nextCursor), execution-time outcomes/ownership alongside current Email state, explicitly incomplete historical coverage, frozen mailbox scope and current mailbox coverage summarized as query counts with the next pending queries, persisted Workflow checkpoint with its in-flight page as counts, recorded AI usage/retries, and failure diagnostics. Reads stored evidence only; it never loads or resumes execution. An owned relevance reclassification Run returns mailReclassification: selected Email codes/checksums, durable publication receipts (null for legacy Runs), retained possibly truncated notes, and separately labeled classification observations that are not publication receipts. After a client timeout, read receipts before rerunning; historical completed receipts can include deferred work with linked recovery. Failed or absent receipts have unknown publication outcomes and require reconciliation before retrying. Read this to follow a run instead of polling entity_read.",
+        "One Run's live state: status, waiting reason, counts, reportedWork from current source evidence and its decisions, each target's outcome (`warning` holds a skip's reason), progress history, write operations, and stepFailures (each failed step's scrubbed error sample). An owned discovery Run also returns mailDiscovery: a paged emails audit (emailCursor/emailLimit, follow nextCursor), execution-time outcomes/ownership alongside current Email state, explicitly incomplete historical coverage, frozen mailbox scope and current mailbox coverage summarized as query counts with the next pending queries, persisted Workflow checkpoint with its in-flight page as counts, recorded AI usage/retries, and failure diagnostics. Reads stored evidence only; it never loads or resumes execution. An owned relevance reclassification Run returns mailReclassification: selected Email codes/checksums, durable publication receipts (null for legacy Runs), retained possibly truncated notes, and separately labeled classification observations that are not publication receipts. After a client timeout, read receipts before rerunning; historical completed receipts can include deferred work with linked recovery. Failed or absent receipts have unknown publication outcomes and require reconciliation before retrying. Read this to follow a run instead of polling entity_read.",
       nativeModels: { output: "json" },
       input: z.object({
         runId: runShortcode,
@@ -435,7 +435,7 @@ export const runContract = defineContract(
         imported: z.number().int(),
         updated: z.number().int(),
         skipped: z.number().int(),
-        findings: runDetail.shape.findings,
+        reportedWork: runDetail.shape.reportedWork,
         targetsTotal: z.number().int(),
         targetsCompleted: z.number().int(),
         workProgress: runWorkProgress,
@@ -557,7 +557,7 @@ export const runContract = defineContract(
     }),
     retryStep: mutation({
       description:
-        "Retry one failed step in a Run after correcting its cause. Inspect Run status and findings first; retrying may repeat that step’s external or stored side effects.",
+        "Retry one failed step in a Run after correcting its cause. Inspect Run status and open work first; retrying may repeat that step’s external or stored side effects.",
       command: { label: "Retry step", confirmation: null },
       input: runRetryStepInput,
       output: z.object({ run: runDetail }),
@@ -583,7 +583,7 @@ export const runContract = defineContract(
     }),
     logs: query({
       description:
-        "Read raw diagnostic log lines for one Run. Use work_snapshot for progress and findings; logs are lower-level troubleshooting evidence.",
+        "Read raw diagnostic log lines for one Run. Use work_snapshot for progress and open work; logs are lower-level troubleshooting evidence.",
       input: z.object({ runId: runShortcode }),
       output: z.object({
         entries: z.array(runLogEntry),

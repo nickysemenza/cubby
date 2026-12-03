@@ -3790,15 +3790,16 @@ browsing stays informational; photo-import choices stay in their Run.
 The **Changes by Cubby** tab is the generic audit of automatic decisions, newest first, with family and
 review-status filters, and Workbench bookmarks redirect to the queue or the Product
 detail. Field rows offer Keep and "Wrong, clear it" (`suggestion.fieldAuthority`), and editing a
-value there is the correction. Email relevance, automatic Email links,
-mail-import outcomes and automatic-rule receipts enter through declarations; member-made Email link
-decisions stay ordinary history. Mail decisions read from `EmailClassificationObservation`,
-event-scoped `Decision` receipts and the `target_outcome` RunOperation. Report incorrect records Wrong feedback
-through the family path (an `EmailReview` for mail) without applying a correction or pausing
-automation; applied effects remain, and affected records link to their domain actions. Wrong and
-corrected decisions stay in the audit. Email predictions with `application` `unverified` appear as
-**Unverified application** even when they disagree with current relevance; ingestion sets
-`application` atomically with routing, and known unapplied predictions stay ordinary history. The
+value there is the correction. Automatic-rule receipts enter through the Suggestion declarations.
+Report incorrect results as Wrong feedback. Applied effects remain, and affected records link
+to their domain actions.
+
+The Email Accuracy view and `purchase_import_read.email_decisions` read judgments from
+`EmailClassificationObservation`, event-scoped Decisions and `target_outcome` Run receipts.
+`purchase_import.review_email_evidence` takes the evidence kind, judgment ID and checksum.
+History reviews preserve the original, verdict and correction separately from any application.
+Email predictions with `application` `unverified` remain available to the audit. Ingestion sets
+`application` atomically with routing, and unapplied predictions stay in ordinary history. The
 `/ai` page's Decisions tab catalogs every decision's basis, options, rules and rendered request
 (`ai.decisionCatalog`) with a Jev/Clef Try panel. Work has one row per Suggestion family linking into
 the page, and a Sweep Run's detail links to its own.

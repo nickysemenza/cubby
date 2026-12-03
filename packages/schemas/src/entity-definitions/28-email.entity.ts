@@ -1617,29 +1617,6 @@ export const { definition, readSchemas } = defineEntityModel({
             { table: "Email", from: "ledgerPartyId", to: "id" },
           ],
         },
-        // Retired captures keep their positions, so pending tickets still expand.
-        {
-          table: "Suggestion",
-          capture: false,
-          match: { subject: "id" },
-          json: { key: "recordId" },
-          where: { family: "email_relevance" },
-        },
-        {
-          table: "Suggestion",
-          capture: false,
-          match: { id: "id" },
-          path: [
-            {
-              table: "Suggestion",
-              from: "id",
-              to: "subject",
-              jsonKey: "recordId",
-              where: { family: "email_relevance" },
-            },
-          ],
-        },
-
         { table: "OrderMail", match: { id: "orderMailId" } },
         {
           table: "OrderMailAttachment",

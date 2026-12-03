@@ -1351,16 +1351,16 @@ export const emailState = defineReconciler<Input>({
     if (!row || row.deletedAt) return c.done();
     const subject = recordSubject("email", row.id);
     const choices = c.assignments(subject);
-    const prediction = input.predictions
-      .filter(
-        (value) =>
-          value.checksum === row.checksum && value.application === "applied",
-      )
+    const predictions = input.predictions
+      .filter((value) => value.checksum === row.checksum)
       .sort(
         (a, b) =>
           b.createdAt.getTime() - a.createdAt.getTime() ||
           b.id.localeCompare(a.id),
-      )[0];
+      );
+    const prediction = predictions.find(
+      (value) => value.application === "applied",
+    );
     const projected = {
       classification: prediction?.classification ?? row.classification,
       classificationStage: prediction?.stage ?? row.classificationStage,
@@ -1426,6 +1426,15 @@ export const emailState = defineReconciler<Input>({
       (fact) =>
         !fact.changed && (fact.kind === "accepted" || fact.kind === "linked"),
     );
+    const reported = predictions[0];
+    if (
+      currentPurchaseEvidence &&
+      reported?.conflict?.kind === "accepted_unrelated"
+    )
+      c.gap.agent(
+        "Investigate an unrelated classification on an Email with accepted Purchase evidence",
+        { since: reported.createdAt },
+      );
     publishImportGap(
       input,
       row,

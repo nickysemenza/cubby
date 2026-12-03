@@ -12,7 +12,6 @@ import { projectShortcode } from "./identifier-fields";
 import { anyShortcodeSchema } from "./identifier-fields";
 import { nonEmptyTuple } from "./identifiers";
 import { ledgerPartyRefOut } from "./ledger-party-fields";
-import { kernelGap } from "./kernel/stage";
 import {
   defineRelationList,
   relationGroupChoice,
@@ -57,7 +56,6 @@ const workFamily = z.enum([
   "reconciliation",
   "execution",
   "account",
-  "finding",
   "problem",
   "suggestion",
 ]);
@@ -73,7 +71,6 @@ const humanLabels = {
   reconciliation: "Reconciliation",
   execution: "Execution",
   account: "Account",
-  finding: "Finding",
   problem: "Problem",
   suggestion: "Suggestion",
 } as const satisfies Record<WorkExecutor | WorkFamily, string>;
@@ -176,10 +173,6 @@ const workQueueRowSchema = z
     date: plainDate.nullable(),
     link: workLink,
     actions: z.array(workAction),
-    /** Current owner-only member decision choices for a single-record Work read. */
-    memberDecision: kernelGap
-      .pick({ input: true, since: true, actions: true })
-      .optional(),
     /** Resolved thumbnails on household reads; empty on member reads. */
     displayImages: displayImagesField,
   })

@@ -1,16 +1,10 @@
 import { entitySchema } from "@cubby/schemas/entity";
-import {
-  proposedImportFix,
-  RUN_FINDING_ROUTING,
-  type RunFindingRoutingKind,
-} from "@cubby/schemas/purchase-import";
-import { decisionExecutor, workExecutor } from "@cubby/schemas/work-queue";
+import { workExecutor } from "@cubby/schemas/work-queue";
 import { and, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { textArrayParam } from "~/server/db/helpers/query";
-import { email, entityIdentity, runFinding } from "~/server/db/schema";
+import { email, entityIdentity } from "~/server/db/schema";
 import {
   workExpenseSourceOwners,
   workExpenseOwners,
@@ -21,6 +15,7 @@ import {
   workPurchaseOwners,
 } from "~/server/domains/purchase/repo/work-owners";
 import { activeFindingSql } from "~/server/domains/run/repo/finding-expiry";
+import { importReviewRows } from "~/server/domains/run/repo/import-review-read";
 import { workRunReviewOwners } from "~/server/domains/run/repo/work-owners";
 import { workRecordFacts } from "~/server/domains/work/repo/record-facts";
 import {
@@ -28,16 +23,14 @@ import {
   type WorkSource,
 } from "~/server/generic/work-queue/repo/work-source";
 
-const finding = alias(runFinding, "finding");
-const fixIntent = (kind: string) => {
-  const intent = proposedImportFix.options.find(
-    (option) => option.shape.kind.value === kind,
-  );
-  if (!intent)
-    throw new Error(`Import fix ${kind} is missing from the contract`);
-  return intent.shape.kind.value;
+const finding = importReviewRows("finding");
+const workLabel = {
+  "order-source-review": "Review retained order evidence",
+  "reported-evidence": "Investigate retained evidence",
+  "import-receiving": "Wait for receipt of remaining product lines",
+  "import-review-authority": "Wait for current source and payment ownership",
 };
-const findingSources = sql`CASE WHEN finding."proposedFix"->>'kind' = ${fixIntent("relink_product")}
+const findingSources = sql`CASE WHEN finding."proposedFix"->>'kind' = ${"relink_product"}
     THEN CASE WHEN finding."entityKind" = ${entitySchema.enum.expense}
       AND finding."proposedFix"->>'expenseId' = finding."entityId"::text
       THEN ${workExpenseSourceOwners(sql`finding."entityId"`)}
@@ -46,37 +39,19 @@ const findingSources = sql`CASE WHEN finding."proposedFix"->>'kind' = ${fixInten
     WHEN ${entitySchema.enum.purchase} THEN ${workPurchaseOwners(sql`finding."entityId"`)}
     WHEN ${entitySchema.enum.expense} THEN ${workExpenseOwners(sql`finding."entityId"`)}
     WHEN ${entitySchema.enum.email} THEN ARRAY(SELECT e."ledgerPartyId" FROM "Email" e WHERE e.id = finding."entityId" AND ${notDeleted(alias(email, "e"))})
-    ELSE ${workRunReviewOwners(sql`finding."runId"`)} END END`;
+    WHEN ${entitySchema.enum.run} THEN ${workRunReviewOwners(sql`finding."runId"`)}
+    ELSE ARRAY[finding."ledgerPartyId"] END END`;
 
-// SAFETY: the keys of a const object literal are exactly its key union.
-const routingKinds = Object.keys(
-  RUN_FINDING_ROUTING,
-) as RunFindingRoutingKind[];
-const sourceConflictFix = fixIntent("reconcile_source_order");
-/**
- * The finding's routing kind. A source-order conflict and an Email relevance
- * conflict are filed as `other`; their fix and record tell them apart.
- */
-const routingKind = sql`CASE
-    WHEN finding."proposedFix"->>'kind' = ${sourceConflictFix} THEN ${"source_conflict" satisfies RunFindingRoutingKind}
-    WHEN finding.kind = ${"other" satisfies RunFindingRoutingKind} AND finding."entityKind" = ${entitySchema.enum.email} THEN ${"relevance_conflict" satisfies RunFindingRoutingKind}
-    WHEN finding.kind = ANY(${textArrayParam(routingKinds)}) THEN finding.kind
-    ELSE ${"other" satisfies RunFindingRoutingKind} END`;
-const memberKinds = routingKinds.filter(
-  (kind) =>
-    kind !== "source_conflict" &&
-    decisionExecutor(RUN_FINDING_ROUTING[kind].decision) === "human",
-);
-
-/**
- * Each open finding is one item named by its kind. Member decisions go to
- * Needs you, the rest to the agent backlog. A Run's unresolved-targets finding
- * is no item: every Email it names is its own `email:import-gap` item.
- */
-function findingSource(historical: boolean): WorkSource {
+/** Reports without an independent live owner remain Agent investigations. */
+function observationSource(id: keyof typeof workLabel): WorkSource {
+  const sourceOrder = id === "order-source-review";
+  const receiving = id === "import-receiving";
+  const authorityWait = id === "import-review-authority";
+  const wait = receiving || authorityWait;
+  const executor = wait ? workExecutor.enum.external : workExecutor.enum.agent;
   const source: WorkSource = {
-    id: historical ? "historical-order-finding" : "finding",
-    actions: historical
+    id,
+    actions: sourceOrder
       ? [
           {
             id: "review-order-lines",
@@ -86,56 +61,67 @@ function findingSource(historical: boolean): WorkSource {
           },
         ]
       : [],
-    family: "finding",
-    executor: "dynamic",
-    executors: ["agent", "human"],
+    family: "reconciliation",
+    executor,
+    preserveReason: true,
     entity: null,
     link: { kind: "record" },
-    reasons: routingKinds.map((kind) => ({
-      key: `finding:${kind}`,
-      label: RUN_FINDING_ROUTING[kind].label,
-    })),
+    reasons: [
+      {
+        key: id,
+        label: workLabel[id],
+      },
+    ],
     candidates: async (db, scope) => ({
-      relationKey: "finding",
+      relationKey: source.id,
       ctes: [workAcceptedOrderOwners],
       query: selectWorkCandidates(db, source, {
-        source: sql`CASE WHEN finding."proposedFix"->'retainedPreparation' IS NULL THEN ${"finding"}::text ELSE ${"historical-order-finding"}::text END`,
         entity: sql`identity.kind`,
         id: sql`identity.shortcode`,
-        name: sql`finding.summary`,
-        key: sql`'finding:' || finding.id::text`,
-        executor: sql`CASE WHEN (${routingKind}) = ANY(${textArrayParam(memberKinds)}) THEN ${workExecutor.enum.human} ELSE ${workExecutor.enum.agent} END`,
-        reason: sql`CASE (${routingKind}) ${sql.join(
-          routingKinds.map(
-            (kind) => sql`WHEN ${kind} THEN ${RUN_FINDING_ROUTING[kind].label}`,
-          ),
-          sql` `,
-        )} END`,
-        reasonKeys: sql`ARRAY['finding:' || (${routingKind})]`,
-        owners: sql`(SELECT CASE WHEN cardinality(authority.owners) > 0
-        AND NOT EXISTS (SELECT 1 FROM unnest(authority.owners) owner WHERE owner IS NULL OR owner <> finding."ledgerPartyId")
-        THEN ARRAY[finding."ledgerPartyId"] ELSE ARRAY[NULL::uuid] END
-        FROM (SELECT ${findingSources} AS owners OFFSET 0) authority)`,
+        name: wait ? sql`${workLabel[id]}` : sql`finding.summary`,
+        key: sql`'import-evidence:' || finding.id::text`,
+        executor,
+        reasonKeys: [source.id],
+        reason: wait ? workLabel[id] : sql`finding.summary`,
+        owners: sql`ARRAY[finding."ledgerPartyId"]`,
         exclusiveOwner: sql`finding."ledgerPartyId"`,
         ...workRecordFacts(sql`identity.kind`, sql`finding."entityId"`),
       })
         .from(finding)
         .innerJoin(
           sql`LATERAL (
+            SELECT cardinality(authority.owners) > 0
+              AND NOT EXISTS (SELECT FROM unnest(authority.owners) owner WHERE owner IS DISTINCT FROM finding."ledgerPartyId") AS proven
+            FROM (SELECT ${findingSources} AS owners OFFSET 0) authority
+          ) authority`,
+          sql`true`,
+        )
+        .innerJoin(
+          sql`LATERAL (
             SELECT e.id, e.kind, e.shortcode FROM ${entityIdentity} e
-            WHERE e.id = finding."entityId" AND e.kind = finding."entityKind"
-              AND ${notDeleted("e")} OFFSET 0
+            WHERE (
+              (e.id = finding."entityId" AND e.kind = finding."entityKind")
+              OR (e.id = finding."runId" AND e.kind = ${entitySchema.enum.run})
+              OR (e.id = finding."ledgerPartyId" AND e.kind = ${entitySchema.enum.ledgerParty})
+            ) AND ${notDeleted("e")}
+            ORDER BY CASE WHEN e.id = finding."entityId" THEN 0 WHEN e.id = finding."runId" THEN 1 ELSE 2 END
+            LIMIT 1
           ) identity`,
           sql`true`,
         )
         .where(
           and(
             activeFindingSql("finding"),
-            scope.cause?.source || scope.summarize
-              ? sql`(finding."proposedFix"->'retainedPreparation' IS NOT NULL) = ${historical}`
-              : undefined,
+            receiving
+              ? sql`finding.kind = ${"arrived"}`
+              : and(
+                  sql`finding.kind <> ${"arrived"} AND authority.proven = ${!authorityWait}`,
+                  authorityWait
+                    ? undefined
+                    : sql`(finding."proposedFix"->>'kind' IS NOT DISTINCT FROM ${"reconcile_source_order"}) = ${sourceOrder}`,
+                ),
             sql`NOT ${obsoleteExecutionFindingSql("finding")}`,
-            sql`NOT (finding."entityKind" = ${entitySchema.enum.run} AND finding.kind = ${"unresolved_targets" satisfies RunFindingRoutingKind})`,
+            sql`NOT (finding."entityKind" = ${entitySchema.enum.run} AND finding.kind = ${"unresolved_targets"})`,
             scope.record
               ? sql`identity.kind = ${scope.record.entity} AND identity.shortcode = ${scope.record.id}`
               : undefined,
@@ -145,4 +131,9 @@ function findingSource(historical: boolean): WorkSource {
   };
   return source;
 }
-export const findingWorkSources = [findingSource(false), findingSource(true)];
+export const reportedWorkSources = [
+  observationSource("reported-evidence"),
+  observationSource("order-source-review"),
+  observationSource("import-receiving"),
+  observationSource("import-review-authority"),
+];

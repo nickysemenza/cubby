@@ -13,7 +13,7 @@ import { eq, notInArray, sql, type SQL } from "drizzle-orm";
 import { textArrayParam } from "~/server/db/helpers/query";
 import { related } from "~/server/db/helpers/related";
 import { imageProcessingJob } from "~/server/db/retained-tables";
-import { activeFindingSql } from "~/server/domains/run/repo/finding-expiry";
+import { openRunImportReviews } from "~/server/domains/run/repo/import-review-read";
 import {
   runPassOwed,
   runHasLivePass,
@@ -87,7 +87,7 @@ export function historicalRoutineRunPredicate(input: {
   THEN NOT ${runHasLiveWork(input.id)}
     AND NOT EXISTS (SELECT 1 FROM "AskScope" s WHERE s."runId" = ${input.id} OFFSET 0)
     AND NOT ${unresolvedImageWorkExists(input.id)}
-    AND NOT EXISTS (SELECT 1 FROM "RunFinding" historical_finding WHERE historical_finding."runId" = ${input.id} AND ${activeFindingSql("historical_finding")})
+    AND NOT ${openRunImportReviews(input.id)}
     AND NOT EXISTS (SELECT 1 FROM "PhotoGroupProposal" historical_proposal WHERE historical_proposal."runId" = ${input.id} AND historical_proposal.state = ${photoGroupProposalState.enum.proposed})
   ELSE false END`;
 }

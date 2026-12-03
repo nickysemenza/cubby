@@ -1,4 +1,3 @@
-import { suggestionStatus } from "@cubby/schemas/ai";
 import { runEntityId } from "@cubby/schemas/identifiers";
 import { agentImportRunPurpose } from "@cubby/schemas/import-run-agent";
 import { emailStatus } from "@cubby/schemas/mailbox-research";
@@ -10,8 +9,7 @@ import {
   getDb,
   withTransaction,
 } from "~/server/db/helpers/core";
-import { quotedTable } from "~/server/db/helpers/related";
-import { email, run as runTable, runFinding } from "~/server/db/schema";
+import { email, run as runTable } from "~/server/db/schema";
 /**
  * Coordinator disposal for settled agent Runs. A Mail import transcript holds
  * the Email text the agent read. Disposal destroys that retained conversation;
@@ -19,7 +17,6 @@ import { email, run as runTable, runFinding } from "~/server/db/schema";
  * Automatic disposal is disabled; docs/jobs.md owns the explicit-retirement policy.
  */
 import { publishPreparedImport } from "~/server/domains/run/repo/prepared-import-work";
-import { recordChange } from "~/server/generic/changes/repo/change";
 
 // includes-deleted: retirement closes obsolete execution alerts even on retained deleted Run identities.
 /** Legacy coordinator alerts have exact machine-written summaries; source review stays open. */
@@ -33,34 +30,6 @@ export const obsoleteExecutionFindingSql = (findingAlias: string) =>
   /* includes-deleted: retired identity history still owns obsolete execution alerts. */
   AND EXISTS (SELECT 1 FROM "Run" retired WHERE retired.id = ${findingAlias}."runId" AND retired."retiredAt" IS NOT NULL)
 )`);
-
-const openFinding = and(
-  eq(runFinding.active, true),
-  eq(runFinding.status, suggestionStatus.enum.pending),
-);
-
-/** Retired coordinators' execution alerts close without a member resolution. */
-async function closeExecutionFindings(
-  db: Parameters<typeof getDb>[0],
-  runId?: typeof runFinding.$inferSelect.runId,
-) {
-  const closed = await getDb(db)
-    .update(runFinding)
-    .set({ status: suggestionStatus.enum.rejected })
-    .where(
-      and(
-        runId ? eq(runFinding.runId, runId) : undefined,
-        openFinding,
-        obsoleteExecutionFindingSql(quotedTable(runFinding)),
-      ),
-    )
-    .returning({ id: runFinding.id });
-  if (closed.length)
-    await recordChange(db, {
-      kind: "projection",
-      categories: ["ai", "suggestions", "problems", "run"],
-    });
-}
 
 const TERMINAL = ["completed", "failed", "needs_review"] as const;
 
@@ -142,7 +111,6 @@ export async function retireSettledCoordinators(
   before: Date,
   limit = 200,
 ) {
-  await closeExecutionFindings(db);
   const rows = await getDb(db)
     .select({
       id: runTable.id,
@@ -197,7 +165,7 @@ export async function retireSettledCoordinators(
           .returning({ id: runTable.id });
         if (!retiredRun) return false;
         await publishPreparedImport(databaseForTransaction(tx), id, null);
-        await closeExecutionFindings(databaseForTransaction(tx), id);
+
         return true;
       });
       if (stamped) retired += 1;
