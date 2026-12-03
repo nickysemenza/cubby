@@ -18,19 +18,6 @@ import { email, run as runTable } from "~/server/db/schema";
  */
 import { publishPreparedImport } from "~/server/domains/run/repo/prepared-import-work";
 
-// includes-deleted: retirement closes obsolete execution alerts even on retained deleted Run identities.
-/** Legacy coordinator alerts have exact machine-written summaries; source review stays open. */
-export const obsoleteExecutionFindingSql = (findingAlias: string) =>
-  sql.raw(`(
-  ${findingAlias}."entityKind" = 'run'
-  AND ${findingAlias}."entityId" = ${findingAlias}."runId"
-  AND ${findingAlias}.kind = 'other'
-  AND jsonb_typeof(${findingAlias}."proposedFix") IS DISTINCT FROM 'object'
-  AND ${findingAlias}.summary IN ('No coordinator activity for two hours', 'Coordinator ended without finishing the run')
-  /* includes-deleted: retired identity history still owns obsolete execution alerts. */
-  AND EXISTS (SELECT 1 FROM "Run" retired WHERE retired.id = ${findingAlias}."runId" AND retired."retiredAt" IS NOT NULL)
-)`);
-
 const TERMINAL = ["completed", "failed", "needs_review"] as const;
 
 /**

@@ -25,6 +25,7 @@ import {
   runFinding,
   seedRunFinding,
 } from "~/server/testing/run-finding.fixtures";
+import { readWorkQueueFixture } from "~/server/testing/work-queue.fixtures";
 
 import {
   retainedMailFixture,
@@ -265,6 +266,13 @@ describe("resolveArrivedFindingsForPurchase", () => {
       purchase.id,
       "mixed-finding",
     );
+    const receivingWork = () =>
+      readWorkQueueFixture(ctx.db, {
+        input: { view: "external", reason: ["import-receiving"] },
+        memberPartyId: party.id,
+        memberOnly: true,
+      });
+    expect((await receivingWork()).items).toHaveLength(1);
     const location = await createLocationFixture(
       ctx.db,
       makeLocationInput({ name: "Findings Mixed Shelf" }),
@@ -279,6 +287,8 @@ describe("resolveArrivedFindingsForPurchase", () => {
       },
       ctx.actor,
     );
+    expect((await readFinding(findingId)).status).toBe("open");
+    expect((await receivingWork()).items).toEqual([]);
     await expect(
       resolveArrivedFindingsForPurchase(
         ctx.db,

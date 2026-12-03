@@ -102,6 +102,13 @@ export const importReviewHistory = importReviewRows(
   true,
 );
 
+/** A gap has a live subject and its exclusive evidence deadline has not passed. */
+export const openImportReviewSql = (row: typeof importReviewGap) =>
+  sql`(${row.active} AND (${row.expiresAt} IS NULL OR ${row.expiresAt} > now() AT TIME ZONE 'UTC'))`;
+
+export const findingHasExpired = (expiresAt: Date | string | null): boolean =>
+  expiresAt !== null && new Date(expiresAt).getTime() <= Date.now();
+
 export const openRunImportReviews = (runId: ReturnType<typeof sql>) => sql`(
   (${runId})::text IN (SELECT s.gaps->0->'review'->>'runId' FROM "ScopeState" s
   WHERE s."scopeKind"='importReview' AND s."mergedIntoKey" IS NULL AND s.gaps <> '[]'::jsonb

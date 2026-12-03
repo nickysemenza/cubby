@@ -24,8 +24,6 @@ import {
   desc,
   eq,
   gt,
-  inArray,
-  isNotNull,
   isNull,
   ne,
   not,
@@ -45,7 +43,6 @@ import { piPublicationCheck } from "~/server/db/pi-write-context";
 import {
   expense,
   auditLog,
-  inventoryEntry,
   ledgerParty,
   orderMail,
   orderMailEvent,
@@ -57,13 +54,13 @@ import { validateProductPolicy } from "~/server/domains/expense/repo/inheritance
 import { insertPurchaseEventRows } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
-import { receivableProductIds } from "~/server/domains/inventory/repo/stock-tracking";
+import { purchaseReceivingPendingSql } from "~/server/domains/inventory/repo/stock-tracking";
 import { decideLineWrite } from "~/server/domains/purchase-import/policy/import-lines";
 import { replacementLineFields } from "~/server/domains/purchase-import/policy/replacement-lines";
-import { findingHasExpired } from "~/server/domains/run/repo/finding-expiry";
 import { answerImportReview } from "~/server/domains/run/repo/import-review-gaps";
 import { importReviewHistory as runFinding } from "~/server/domains/run/repo/import-review-read";
 import {
+  findingHasExpired,
   importReviewColumns,
   importReviewStatus,
   presentedReviewStatus,
@@ -755,40 +752,10 @@ export async function resolveArrivedFindingsForPurchase(
       );
     if (openFindings.length === 0) return { resolved: 0 };
 
-    const productLines = await tx
-      .select({ productId: expense.productId })
-      .from(expense)
-      .where(
-        and(
-          eq(expense.purchaseId, parseEntityId("purchase", input.purchaseId)),
-          isNotNull(expense.productId),
-          notDeleted(expense),
-        ),
-      );
-    // No product-bearing line at all: nothing to receive against, so leave
-    // the finding open rather than resolving it vacuously.
-    if (productLines.length === 0) return { resolved: 0 };
-    // Only receivable Products need stock: an untracked one is never
-    // received (ADR 0013), so lines that are all untracked resolve.
-    const productIds = [
-      ...(await receivableProductIds(
-        tx,
-        productLines.flatMap(({ productId }) => (productId ? [productId] : [])),
-        parseEntityId("purchase", input.purchaseId),
-      )),
-    ];
-    const stocked = await tx
-      .select({ productId: inventoryEntry.productId })
-      .from(inventoryEntry)
-      .where(
-        and(
-          inArray(inventoryEntry.productId, productIds),
-          notDeleted(inventoryEntry),
-        ),
-      );
-    const stockedIds = new Set(stocked.map((row) => row.productId));
-    const everyLineReceived = productIds.every((id) => stockedIds.has(id));
-    if (!everyLineReceived) return { resolved: 0 };
+    const current = await tx.execute<{ pending: boolean }>(
+      sql`SELECT ${purchaseReceivingPendingSql(sql`${parseEntityId("purchase", input.purchaseId)}`)} AS pending`,
+    );
+    if (current.rows[0]?.pending !== false) return { resolved: 0 };
 
     const ids = openFindings.map((finding) => finding.id);
     const scoped = piPublicationCheck();
