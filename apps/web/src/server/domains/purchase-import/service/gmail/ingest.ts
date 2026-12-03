@@ -43,6 +43,7 @@ import {
 } from "~/server/domains/purchase-import/repo/gmail/types";
 import { readEmailMailKeys } from "~/server/domains/purchase-import/repo/mail-rule-evidence";
 import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/server/domains/purchase-import/repo/mail-source-identity";
+import { hasLiveMemberSessionAssignment } from "~/server/domains/run/repo/member-session";
 import { AskAbandonedError, AskRejectedError } from "~/server/kernel/api";
 import {
   WorkDeferredError,
@@ -285,6 +286,23 @@ function classificationCallFor(
 }
 
 type PriorMessage = Awaited<ReturnType<typeof readEmail>>;
+export async function isHistoryClassificationAvailable(
+  db: Database,
+  current: NonNullable<PriorMessage>,
+) {
+  return (
+    !current.deletedAt &&
+    current.status !== "deleted" &&
+    current.status !== "excluded" &&
+    current.status !== "researching" &&
+    current.classificationStage !== "resolution" &&
+    current.classificationVersion !== HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION &&
+    (!current.classification || current.classification === "uncertain") &&
+    !(await readMemberClassification(db, current.id)) &&
+    !(await hasAcceptedEmailAssociation(db, current)) &&
+    !(await hasLiveMemberSessionAssignment(db, current.shortcode))
+  );
+}
 /** Accepted Purchases outrank the member's review; both are protected evidence. */
 async function classificationConflict(
   db: Database,
@@ -743,11 +761,16 @@ function isolateClassificationFor(
     !input.runId ||
     input.triage ||
     input.relevance ||
-    previous?.classification !== "uncertain" ||
-    !isIsolatedClassificationException(previous.classificationReason)
+    (!input.historyFallback &&
+      (previous?.classification !== "uncertain" ||
+        !isIsolatedClassificationException(previous.classificationReason)))
   )
     return isolated;
-  const retry = classifyUncertainMailFor(db, { runId: input.runId });
+  const retry = classifyUncertainMailFor(
+    db,
+    { runId: input.runId },
+    input.historyFallback,
+  );
   return async (ref: { messageId: string; checksum: string }) => {
     const [result] = await retry(input, [ref]);
     if (!result)
@@ -768,6 +791,7 @@ function serializeGmailPublication() {
   };
 }
 
+// oxlint-disable-next-line eslint/complexity -- Routing and publication share the prepared original and its stale-evidence fence.
 async function acquireEligible(
   db: Database,
   provider: GmailProvider,
@@ -782,6 +806,23 @@ async function acquireEligible(
 ): Promise<GmailAcquisitionOutcome> {
   const normalized = normalizeMessage(identity.mailboxId, message);
   const checksum = await originalChecksum(normalized);
+  const session = input.sessionClassification;
+  if (
+    session &&
+    (!prior ||
+      session.checksum !== checksum ||
+      (prior.checksum !== null && prior.checksum !== checksum))
+  )
+    throw new Error(
+      "The assigned Gmail original changed. Read it again before classifying.",
+    );
+  if (
+    input.historyFallback &&
+    (!prior ||
+      prior.checksum !== checksum ||
+      !(await isHistoryClassificationAvailable(db, prior)))
+  )
+    return { kind: "skipped" };
   const restored = await restoreSearchedOriginal(
     db,
     input,
@@ -811,11 +852,13 @@ async function acquireEligible(
     return { kind: "skipped" };
   }
   const unchanged =
-    !input.reclassify && (await unchangedClassification(db, prior, checksum));
+    !session &&
+    !input.reclassify &&
+    (await unchangedClassification(db, prior, checksum));
   const search = memberSearchOwnership(input, prior, executionPolicy);
   const publication: Parameters<typeof publishGmailEvidence>[1] = {
     ...identity,
-    runId: input.runId,
+    runId: session?.runId ?? input.runId,
     executionPolicy,
     expected: prior,
     observationId: null,
@@ -824,7 +867,10 @@ async function acquireEligible(
     ledgerPartyId: input.ledgerPartyId,
     mail: normalized.mail,
     checksum,
-    executionPolicy: search.executionPolicy,
+    executionPolicy:
+      session || input.historyFallback
+        ? (prior?.executionPolicy ?? search.executionPolicy)
+        : search.executionPolicy,
     memberSearch: search.memberSearch,
   };
   const replay =
@@ -900,67 +946,81 @@ async function acquireEligible(
           normalized,
         })
       : null;
-  const classification = await withAiInputs(
-    preparingAiInputs(),
-    () =>
-      classifyMessage(
-        unchanged ||
-          (input.refreshStage === "mailbox-relevance" &&
-            prior?.checksum === checksum)
-          ? prior
-          : null,
-        input.searchActor
-          ? async () => ({
-              classification: "uncertain",
-              stage: "rule",
-              reason: "Awaiting classification",
-            })
-          : routed
-            ? async () => routed
-            : classifyOriginal
-              ? async () => {
-                  const isolated = await classifyIsolatedGmail(
-                    message,
-                    normalized,
-                    { messageId: identity.messageId, checksum },
-                    classifyOriginal,
-                  );
-                  literalOrderIds.push(...isolated.literalOrderIds);
-                  return isolated.decision;
-                }
-              : async () =>
-                  (
-                    await routeGmailMessage(
+  const deferred =
+    input.historyAcquisition && !input.triage && !input.relevance;
+  const classify = () =>
+    withAiInputs(
+      preparingAiInputs(),
+      () =>
+        classifyMessage(
+          unchanged ||
+            (input.refreshStage === "mailbox-relevance" &&
+              prior?.checksum === checksum)
+            ? prior
+            : null,
+          input.searchActor
+            ? async () => ({
+                classification: "uncertain",
+                stage: "rule",
+                reason: "Awaiting classification",
+              })
+            : routed
+              ? async () => routed
+              : classifyOriginal
+                ? async () => {
+                    const isolated = await classifyIsolatedGmail(
                       message,
                       normalized,
-                      ports.triage,
-                      undefined,
-                      (sender) =>
-                        readSenderHistory(db, {
-                          ledgerPartyId: input.ledgerPartyId,
-                          ...sender,
-                        }),
-                    )
-                  ).decision,
-        input.searchActor ||
-          routed ||
-          classifyOriginal ||
-          (unchanged &&
-            !input.refreshStage &&
-            prior?.classificationStage === "model")
-          ? null
-          : () =>
-              interpretMailRelevance(
-                provider,
-                normalized,
-                ports.relevance,
-                gmailOriginalComplete(message, normalized),
-                (sourceKey, encoded) =>
-                  transientAttachments.set(sourceKey, encoded),
-              ),
-      ),
-    { providerFree: preparingWithoutProviders() },
-  );
+                      { messageId: identity.messageId, checksum },
+                      classifyOriginal,
+                    );
+                    literalOrderIds.push(...isolated.literalOrderIds);
+                    return isolated.decision;
+                  }
+                : async () =>
+                    (
+                      await routeGmailMessage(
+                        message,
+                        normalized,
+                        ports.triage,
+                        undefined,
+                        (sender) =>
+                          readSenderHistory(db, {
+                            ledgerPartyId: input.ledgerPartyId,
+                            ...sender,
+                          }),
+                      )
+                    ).decision,
+          input.searchActor ||
+            routed ||
+            classifyOriginal ||
+            (unchanged &&
+              !input.refreshStage &&
+              prior?.classificationStage === "model")
+            ? null
+            : () =>
+                interpretMailRelevance(
+                  provider,
+                  normalized,
+                  ports.relevance,
+                  gmailOriginalComplete(message, normalized),
+                  (sourceKey, encoded) =>
+                    transientAttachments.set(sourceKey, encoded),
+                ),
+        ),
+      { providerFree: preparingWithoutProviders() },
+    );
+  const pending = deferred
+    ? ({
+        classification: "uncertain",
+        stage: "rule",
+        reason: "Awaiting mailbox history classification",
+      } as const)
+    : null;
+  const selected = session?.decision ?? pending;
+  const classification = selected
+    ? { result: selected, inputs: [] }
+    : await classify();
   const decision = classification.result;
   if (
     await deferClassificationRefresh(
@@ -974,11 +1034,15 @@ async function acquireEligible(
     });
     return { kind: "skipped" };
   }
-  const retain = retainResearchOriginal(
-    decision.classification,
-    normalized,
-    transientAttachments,
-  );
+  // History acquisition needs only the identity. A session reads its exact
+  // original on demand and retains it when it establishes relevance.
+  const retain =
+    !deferred &&
+    retainResearchOriginal(
+      decision.classification,
+      normalized,
+      transientAttachments,
+    );
   const staged = retain
     ? await stageGmailAttachments(
         db,
@@ -1018,12 +1082,22 @@ async function acquireEligible(
         db,
         publication,
         async (tx, current, { recordObservation }) => {
+          if (
+            input.historyFallback &&
+            (!current || !(await isHistoryClassificationAvailable(tx, current)))
+          )
+            return { kind: "skipped" };
+          if (session) {
+            if (!current)
+              throw new Error("The assigned Email no longer exists.");
+            await session.publish(tx, current);
+          }
           await saveMailboxMetadata(tx, metadata);
           const observation = input.searchActor
             ? null
             : await observeClassification(
                 tx,
-                input,
+                session ? { ...input, runId: session.runId } : input,
                 identity,
                 await readEmail(tx, identity),
                 checksum,
@@ -1047,7 +1121,7 @@ async function acquireEligible(
               );
           recordObservation(observation ?? null);
           const reclassified =
-            input.reclassify && current
+            input.reclassify && !input.historyFallback && current
               ? await reclassifyPublication(
                   tx,
                   current,
@@ -1066,11 +1140,10 @@ async function acquireEligible(
             classificationReason: decision.reason,
           };
           if (!retain) {
-            const protectedOriginal = await clearUnrelatedOriginal(
-              tx,
-              identity,
-              storage,
-            );
+            const protectedOriginal =
+              session || deferred || input.historyFallback
+                ? null
+                : await clearUnrelatedOriginal(tx, identity, storage);
             if (protectedOriginal)
               return protectOriginalOutcome(
                 tx,
@@ -1151,7 +1224,8 @@ async function acquireEligible(
             await recordEmailClassificationApplication(tx, observation.id);
           if (
             decision.classification === "related" &&
-            (input.reclassify ||
+            (session ||
+              input.reclassify ||
               (current?.checksum !== checksum && current?.runId))
           )
             await (
@@ -1252,6 +1326,17 @@ export async function ingestGmailMessages(
     messageIds: readonly string[];
     triage?: MailTriage;
     isolatedDiscovery?: true;
+    historyAcquisition?: boolean;
+    historyFallback?: boolean;
+    sessionClassification?: {
+      runId: RunId;
+      checksum: string;
+      decision: MailboxClassificationDecision;
+      publish: (
+        tx: Database,
+        current: NonNullable<PriorMessage>,
+      ) => Promise<void>;
+    };
     /** Routine residue after retained decisions; null leaves the classifier unchanged. */
     classifyUncertain?: (input: {
       ledgerPartyId: string;
@@ -1292,9 +1377,10 @@ export async function ingestGmailMessages(
   if (!input.mailboxId.trim() || input.mailboxId === "me")
     throw new Error("A stable Google account id is required");
   const storage = input.storage ?? productionOrderMailAttachmentStorage;
-  const executionPolicy = input.searchActor
-    ? "classification_only"
-    : await gmailExecutionPolicy(db, input.runId, input);
+  const executionPolicy =
+    input.searchActor || input.sessionClassification
+      ? "classification_only"
+      : await gmailExecutionPolicy(db, input.runId, input);
   const outcome: GmailIngestOutcome = {
     saved: [],
     orderMailIds: [],
@@ -1320,6 +1406,16 @@ export async function ingestGmailMessages(
       messageId,
     };
     const beforeFetch = await readEmail(db, identity);
+    if (
+      input.historyAcquisition &&
+      !input.triage &&
+      !input.relevance &&
+      beforeFetch
+    ) {
+      handled += 1;
+      await reportAcquisitionProgress(input, handled);
+      return;
+    }
     if (
       ((await deferClassificationRefresh(db, executionPolicy, beforeFetch)) &&
         !(await missingSearchBody(db, input, beforeFetch))) ||
@@ -1360,6 +1456,12 @@ export async function ingestGmailMessages(
         ? "excluded"
         : null;
     if (removed) {
+      if (
+        input.sessionClassification ||
+        input.historyAcquisition ||
+        input.historyFallback
+      )
+        return;
       const published = await publishGmailEvidence(
         db,
         {
@@ -1429,7 +1531,7 @@ export async function ingestGmailMessages(
               )
             : false;
         const preview =
-          result.classified || settled
+          input.sessionClassification || result.classified || settled
             ? null
             : await relatedEmailPreview(db, input, messageId, executionPolicy);
         if (
@@ -1453,6 +1555,8 @@ export async function ingestGmailMessages(
   const ids = [...new Set(input.messageIds)];
   if (
     !input.isolatedDiscovery ||
+    input.historyAcquisition ||
+    input.sessionClassification ||
     !input.runId ||
     input.searchActor ||
     input.reclassify ||

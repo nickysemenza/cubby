@@ -230,6 +230,8 @@ async function changeMailImport(
 export const runHandlers = implementOperationDomain(runContract, {
   memberSessionStart: async (context, input) => {
     const party = await memberParty(context);
+    const { hasMailClassificationWork } =
+      await import("~/server/domains/purchase-import/operations/gmail/session-classification");
     const { readRecordWorkQueue } =
       await import("~/server/domains/work/service/work-queue-read");
     return (
@@ -239,6 +241,12 @@ export const runHandlers = implementOperationDomain(runContract, {
       context.actorContext,
       input.records,
       async (tx, id) =>
+        (await hasMailClassificationWork(
+          tx,
+          context.actorContext,
+          id,
+          party.id,
+        )) ||
         (
           await readRecordWorkQueue(tx, {
             id,
@@ -255,6 +263,8 @@ export const runHandlers = implementOperationDomain(runContract, {
     ),
   memberSessionComplete: async (context, input) => {
     const party = await memberParty(context);
+    const { hasMailClassificationWork } =
+      await import("~/server/domains/purchase-import/operations/gmail/session-classification");
     const { readRecordWorkQueue } =
       await import("~/server/domains/work/service/work-queue-read");
     return (
@@ -265,6 +275,15 @@ export const runHandlers = implementOperationDomain(runContract, {
       input.run,
       input.record,
       async (tx, id) => {
+        if (
+          await hasMailClassificationWork(
+            tx,
+            context.actorContext,
+            id,
+            party.id,
+          )
+        )
+          return true;
         const work = await readRecordWorkQueue(tx, {
           id,
           memberPartyId: party.id,
@@ -329,6 +348,18 @@ export const runHandlers = implementOperationDomain(runContract, {
           paidOverBudgetUsd: input.paidOverBudgetUsd,
         },
       }),
+    });
+  },
+  crawlMailHistory: async (context, input) => {
+    const party = await memberParty(context);
+    return startMailDiscovery(context.db, {
+      target: {
+        ledgerPartyId: party.id,
+        userId: context.auth.userId,
+        mailboxId: input.mailboxId,
+      },
+      requestedBy: context.actorContext,
+      broad: true,
     });
   },
   promoteMailDiscovery: async (context, input) => {

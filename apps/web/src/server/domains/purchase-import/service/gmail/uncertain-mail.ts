@@ -3,7 +3,10 @@ import {
   runEntityId,
   type RunId,
 } from "@cubby/schemas/identifiers";
-import type { MailboxClassificationDecision } from "@cubby/schemas/mailbox-research";
+import {
+  MAIL_HISTORY_FALLBACK_LIMIT,
+  type MailboxClassificationDecision,
+} from "@cubby/schemas/mailbox-research";
 import { providerFor } from "@cubby/shared/ai/models";
 import { z } from "zod";
 
@@ -34,6 +37,7 @@ import {
   gmailOriginalComplete,
   unreadableMailImages,
 } from "~/server/domains/purchase-import/service/gmail/triage";
+import { hasLiveMemberSessionAssignment } from "~/server/domains/run/repo/member-session";
 import {
   authorizeMailClassificationBatch,
   consumeMailClassificationTicket,
@@ -207,7 +211,9 @@ export const uncertainMailAsk = defineAsk({
       if (
         current?.deletedAt ||
         (current?.classification && current.classification !== "uncertain") ||
-        (current && current.checksum !== message.checksum)
+        (current?.checksum && current.checksum !== message.checksum) ||
+        (current &&
+          (await hasLiveMemberSessionAssignment(db, current.shortcode)))
       )
         throw new WorkEvidenceObsoleteError(
           "The classification original is unavailable or changed.",
@@ -335,9 +341,46 @@ export const uncertainMailAsk = defineAsk({
 /** The post-routing consumer supplies one mailbox's undecided references. */
 type MessageRef = z.input<typeof messageRefSchema>;
 
+/** Offers cover the frozen batch before any per-Email producer claims it. */
+export async function authorizeUncertainMailFallback(
+  db: Database,
+  runId: RunId,
+  owner: z.input<typeof ownerSchema>,
+  current: MessageRef,
+  remaining: () => readonly MessageRef[],
+) {
+  if (!(await readOpenAiCreditRefusal())) return;
+  const policy = classificationFundingPolicy();
+  const currentHash = await askInputHash(uncertainMailAsk, {
+    owner,
+    message: current,
+  });
+  if (await hasMailClassificationTicket(db, runId, currentHash, policy.window))
+    return;
+  const quote = await classificationQuote();
+  if (!quote) throw classificationWait(missingPrice);
+  const hashes = await mapConcurrently(
+    messageRefSchema
+      .array()
+      .max(MAIL_HISTORY_FALLBACK_LIMIT)
+      .parse(remaining()),
+    8,
+    (message) => askInputHash(uncertainMailAsk, { owner, message }),
+  );
+  const refusal = await authorizeMailClassificationBatch(
+    db,
+    runId,
+    hashes,
+    quote,
+    policy,
+  );
+  if (refusal) throw classificationWait(refusal);
+}
+
 export function classifyUncertainMailFor(
   db: Database,
   waiters: AskWaiters & { runId: RunId },
+  wholeSelectionPriced = false,
 ) {
   return async function classifyUncertainMail(
     owner: z.input<typeof ownerSchema>,
@@ -351,7 +394,11 @@ export function classifyUncertainMailFor(
       readAskAnswer(db, uncertainMailAsk, question),
     );
     const fresh = questions.filter((_, index) => cached[index] === undefined);
-    if (fresh.length && (await readOpenAiCreditRefusal())) {
+    if (
+      !wholeSelectionPriced &&
+      fresh.length &&
+      (await readOpenAiCreditRefusal())
+    ) {
       const quote = await classificationQuote();
       if (!quote) throw classificationWait(missingPrice);
       const hashes = await Promise.all(

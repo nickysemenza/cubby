@@ -8,7 +8,8 @@ A daytime check at 07:00 or 19:00 Pacific admits mail planning and catches up mi
 The morning check also admits daily upkeep. An explicit drain from a
 member or a Member session uses the same admission and can check mail at
 any hour. Its claim carries first-start permission through runnable slices
-while runnable work or a short, named wait remains, up to 30 minutes. It preserves mailbox switches, individual
+while runnable work or a short, named wait remains. The broad mailbox crawl
+uses its own member-started Pass and yields between provider pages. A drain preserves mailbox switches, individual
 backoff, member stops and paid approvals.
 
 Member requests run at any hour. The first claim records admission. Its pages, retries,

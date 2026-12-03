@@ -21,6 +21,9 @@ import {
   mailImportOutcomesOut,
 } from "@cubby/schemas/mail-import-outcome";
 import {
+  mailClassificationQueueInput,
+  mailClassificationQueueOut,
+  sessionMailClassificationInput,
   mailReadInput,
   mailReadOut,
   mailResolveInput,
@@ -102,7 +105,7 @@ export const purchaseImportContract = defineContract(
     }),
     emailReclassify: mutation({
       description:
-        "Rerun Relevance for at most 200 owned Emails (one Run per mailbox), refetching originals. The decision model handles routine messages; uncertain results may use the relevance model. Records history and automatically settles unaccepted negatives through protected content disposal. Completed/researching imports and unreadable refetches of retained evidence await acceptance. Accepted evidence, member resolutions and same-checksum independent reviews are preserved; disagreements report conflicts. Never admits import.",
+        "Rerun Relevance for at most 200 owned Emails from their originals. For mailbox history use fallback:true only when a Member session cannot classify the selected Emails. Submit the remaining IDs in one selection. Fallback skips live session assignments, keeps originals and quotes the selected work once when cumulative paid fallback for the mailbox reaches $1. Runs are per mailbox. Ordinary reruns preserve accepted evidence and member decisions. Never admits import.",
       command: {
         label: "Reclassify Email",
         confirmation: null,
@@ -189,6 +192,22 @@ export const purchaseImportContract = defineContract(
             .extend({ id: z.uuid() }),
         ),
       }),
+    }),
+    mailClassificationQueue: query({
+      description:
+        "List owned Gmail Emails awaiting classification. Claim their Email codes through run.member_session_start, then read the Gmail original with mail_read.",
+      input: mailClassificationQueueInput,
+      output: mailClassificationQueueOut,
+    }),
+    classifyMail: mutation({
+      description:
+        "Submit a related or unrelated classification for a claimed Gmail Email in your active Member session at the checksum from mail_read. Use only the observed original, with a short evidence reason. Preserves member decisions, accepted sources and retained originals.",
+      input: sessionMailClassificationInput,
+      output: sessionMailClassificationInput.pick({
+        id: true,
+        classification: true,
+      }),
+      invalidates: ["email"],
     }),
     mailRead: query({
       description:

@@ -149,7 +149,19 @@ export async function startPass(
         AND (NOT ${coalesceActive} OR "claimToken" IS NULL
         OR "claimDeadline" <= now()) AS claimable`);
   const row = started.rows[0];
-  if (row?.live) touchDrainWork("pass", pass.name, options.key ?? "default");
+  const cursor = options.cursor;
+  const separate = pass.separateFromDrain;
+  if (
+    row?.live &&
+    separate !== true &&
+    !(
+      separate &&
+      cursor &&
+      typeof cursor === "object" &&
+      separate.cursorFlags.some((flag) => flag in cursor)
+    )
+  )
+    touchDrainWork("pass", pass.name, options.key ?? "default");
   // A pending Pass that spent its attempts keeps them until a member retries
   // it or a scheduled start revives it, so no runner can claim it and no wake
   // is owed. One revival per scheduled start bounds a Pass that always fails.

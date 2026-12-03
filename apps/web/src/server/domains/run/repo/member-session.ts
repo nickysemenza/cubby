@@ -25,6 +25,30 @@ const operationId = (id: string) => `member-session:${id}`;
 const withinCohortLifetime = sql`${run.startedAt} + ${COHORT_LIFETIME_MS} * interval '1 millisecond' > clock_timestamp()`;
 const completed = sql<boolean>`EXISTS (SELECT 1 FROM "RunOperation" receipt WHERE receipt."runId" = "RunOperation"."runId" AND receipt.kind IN ('target_outcome', 'member_session_evidence') AND receipt.state = ${runStatus.enum.completed} AND receipt."completedAt" >= "RunOperation"."startedAt" AND receipt."completedAt" <= "RunOperation"."updatedAt" + interval '30 minutes' AND receipt.result #>> '{target,state}' = ${runStatus.enum.completed} AND receipt.result #>> '{target,entityId}' = "RunOperation".result->>'entityId' AND receipt.result #>> '{target,entityKind}' = "RunOperation".result->>'entityKind')`;
 
+export async function hasLiveMemberSessionAssignment(
+  db: Database,
+  record: string,
+) {
+  const [row] = await getDb(db)
+    .select({ id: runOperation.id })
+    .from(runOperation)
+    .innerJoin(run, eq(run.id, runOperation.runId))
+    .where(
+      and(
+        eq(run.purpose, "member_session"),
+        eq(run.status, "running"),
+        notDeleted(run),
+        isNull(run.retiredAt),
+        eq(runOperation.kind, KIND),
+        eq(runOperation.state, "started"),
+        eq(runOperation.operationId, operationId(record)),
+        gt(runOperation.updatedAt, new Date(Date.now() - LEASE_MS)),
+      ),
+    )
+    .limit(1);
+  return !!row;
+}
+
 /** Called under the household gate by a domain writer before its side effects. */
 export async function assertMemberSessionAssignment(
   db: Database,

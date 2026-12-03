@@ -383,7 +383,8 @@ export async function readBackgroundWork(
       LEFT JOIN pass_targets target ON target.name=p.name AND target.key=p.key
       UNION ALL
       SELECT ${"ask"}::text, a.feature, a.id::text, asks.label, CASE WHEN a.state=${"sent"}::text THEN a."claimDeadline" WHEN NOT a."runPaused" THEN nullif(${freeAt(sql`a`)}, 'infinity'::timestamp) END, a."claimDeadline", a."claimToken",
-        CASE WHEN a."lateAnswerCheck" THEN 'late_answer_check'
+        CASE WHEN a."lateAnswerCheck" AND a."waitCause" = ${"in_flight"} THEN 'late_answer_cache'
+          WHEN a."lateAnswerCheck" THEN 'late_answer_check'
           WHEN a."runPaused" THEN 'run_paused' ELSE coalesce(retry.reason, a."retryReason", a."waitCause") END, a.attempts,
         a."maxAttempts", a.state=${"unknown"}::text, a."runId", a."scopeKind", a."scopeKey", a."createdAt",
         a.runnable AND NOT a.immediate AND a."admittedAt" IS NULL,
@@ -415,6 +416,7 @@ export async function readBackgroundWork(
         md5(kind || ':' || name || ':' || key) AS "itemId",
         CASE WHEN state=${"active"}::text THEN 'In progress'
           WHEN "waitCause" = 'late_answer_check' THEN 'Checking for a late answer'
+          WHEN "waitCause" = 'late_answer_cache' THEN 'Waiting for the late-answer cache'
           WHEN "waitCause" = 'run_paused' THEN 'Waiting for its Run to resume'
           WHEN uncertain THEN coalesce("waitCause", 'Retry state is being published')
           WHEN settling THEN 'Waiting for an answer or claim recovery'
