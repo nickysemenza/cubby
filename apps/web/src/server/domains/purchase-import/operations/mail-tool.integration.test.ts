@@ -60,8 +60,8 @@ import {
   assertMemberDistinctForImport,
   decideEmailPurchase,
   purchaseLinkQuestionActions,
+  readPurchaseLinkResolutionHistory,
 } from "~/server/domains/email/repo/email-purchase-decision";
-import { mailOutcomeHistory } from "~/server/domains/email/repo/import-outcome";
 import { readEmailImportHold } from "~/server/domains/email/service/import-hold";
 import { seedBankTransaction } from "~/server/domains/financial-transaction/repo/bank.fixtures";
 import {
@@ -1400,13 +1400,18 @@ describe("public mail tool", () => {
         agentActor,
       );
       const reopened = await readMail(ctx.db, ref, ctx.actor);
-      const history = (await mailOutcomeHistory(ctx.db, source.emailId)).map(
-        (entry) => ({
-          judgment: entry.judgment,
-          producer: entry.producer?.kind,
-          purpose: entry.purpose,
-        }),
-      );
+      const history = (
+        await readPurchaseLinkResolutionHistory(ctx.db, source, {
+          kind: "unresolved",
+          category: "identity_ambiguity",
+          question: "purchase_link",
+          reason: "Review the synthetic Purchase link.",
+        })
+      ).map((entry) => ({
+        judgment: entry.judgment,
+        producer: entry.producer?.kind,
+        purpose: entry.purpose,
+      }));
       expect(history).toHaveLength(4);
       expect(
         history.map((entry) => [
