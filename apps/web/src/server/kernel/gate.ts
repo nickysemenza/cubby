@@ -21,7 +21,7 @@ import {
 import { findPgError } from "~/server/errors/db-errors";
 import { WorkRetryableError } from "~/server/kernel/work-errors";
 
-import { routineGate } from "./context";
+import { inPassPage, routineGate } from "./context";
 
 type Q = Pick<RepositoryQueryClient, "execute">;
 
@@ -115,11 +115,11 @@ const writeLimits = (mode: WriteMode) => {
 const GATE_LOCK = sql`pg_advisory_xact_lock(hashtextextended('cubby:household-write', 0))`;
 
 const effectiveMode = (mode: WriteMode): WriteMode =>
-  mode === "member" && routineGate() ? "queued" : mode;
+  mode === "member" && (inPassPage() || routineGate()) ? "queued" : mode;
 
 // Inline revision statements are composed once. Render the limits in the
 // work context that executes the statement, preserving the outer timer.
-export const takeHouseholdGate = sql`${{ getSQL: () => writeLimits(routineGate() ? "background" : "member") }} AS limits, ${GATE_LOCK} AS gate`;
+export const takeHouseholdGate = sql`${{ getSQL: () => writeLimits(inPassPage() || routineGate() ? "background" : "member") }} AS limits, ${GATE_LOCK} AS gate`;
 
 /**
  * Top-level transactions whose first statement took the gate

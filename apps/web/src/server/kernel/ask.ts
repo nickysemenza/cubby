@@ -1577,18 +1577,21 @@ async function recoverTerminalAsks(
   let settled = false;
   let cacheWake = Infinity;
   try {
-    settled = await repositoryTransactionDatabase(db, async (tx) => {
-      await enterHouseholdGate(tx, "background");
+    // Cache lookup fan-out is separate from publication under the gate.
+    for (let offset = 0; offset < cache.length; offset += 8) {
+      const batch = cache.slice(offset, offset + 8);
+      const published = await repositoryTransactionDatabase(db, async (tx) => {
       const out = repositoryQueries(tx);
-      const ready = cache.filter(({ claim }) => claim.kind !== "busy");
-      const waiting = cache.filter(({ claim }) => claim.kind === "busy");
+      await enterWriteTransaction(out, { lane: "money", mode: "background", nonblockingGate: true });
+      const ready = batch.filter(({ claim }) => claim.kind !== "busy");
+      const waiting = batch.filter(({ claim }) => claim.kind === "busy");
       const { rows: locked } = await out.execute<{
         id: string;
         answered: boolean;
       }>(sql`
         SELECT a.id, EXISTS (SELECT FROM "Answer" ans WHERE ans."inputHash" = a."inputHash") AS answered
         FROM "Ask" a
-        JOIN jsonb_to_recordset(${JSON.stringify(cache.map(({ row }) => ({ id: row.id, token: row.token })))}::jsonb)
+        JOIN jsonb_to_recordset(${JSON.stringify(batch.map(({ row }) => ({ id: row.id, token: row.token })))}::jsonb)
           AS chosen(id uuid, token uuid) ON a.id = chosen.id
         WHERE ${terminalAskRecovery(sql`a`, recovery)} AND ${terminalAskRecoveryAt(sql`a`)} <= now() AND a."claimToken" IS NOT DISTINCT FROM chosen.token
         ORDER BY a.id FOR UPDATE OF a`);
@@ -1625,7 +1628,7 @@ async function recoverTerminalAsks(
           WHERE id IN (SELECT value::uuid FROM jsonb_array_elements_text(${JSON.stringify(waiting.filter(({ row }) => eligible.has(row.id)).map(({ row }) => row.id))}::jsonb))
             AND "waitCause" IS DISTINCT FROM ${kernelWaitCause.enum.stopped}
           RETURNING extract(epoch FROM "availableAt" AT TIME ZONE 'UTC') * 1000 AS "wakeMs"`);
-        cacheWake = Math.min(...rows.map(({ wakeMs }) => Number(wakeMs)));
+        cacheWake = Math.min(cacheWake, ...rows.map(({ wakeMs }) => Number(wakeMs)));
       }
       const failures: { id: string; error: string }[] = [];
       for (const { row, claim } of ready) {
@@ -1704,7 +1707,9 @@ async function recoverTerminalAsks(
         if (await wakeWaitingPasses(out, ids)) await wakeAfterCommit(tx);
       }
       return locked.length > 0;
-    });
+      });
+      settled ||= published;
+    }
   } finally {
     await mapConcurrently(cache, 4, async ({ row, claim }) => {
       if (claim.kind === "claimed")

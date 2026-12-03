@@ -55,5 +55,6 @@ export const withPassPage = <T>(
   );
 export const routineGate = () =>
   isRoutineScopeWork() || passPage.getStore()?.routine === true;
+export const inPassPage = () => passPage.getStore() !== undefined;
 export const passPageLimit = (limit: number) =>
   Math.max(1, Math.floor(limit / 2 ** (passPage.getStore()?.failures ?? 0)));

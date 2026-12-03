@@ -28,7 +28,6 @@ import {
 } from "~/server/domains/purchase-import/repo/email-evidence-write-scope";
 import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/server/domains/purchase-import/repo/mail-source-identity";
 import type { Outcome } from "~/server/kernel/api";
-import { routineGate } from "~/server/kernel/context";
 import { HouseholdWriteBusyError } from "~/server/kernel/gate";
 
 /** Refresh does not transfer, repair or readmit an assigned import source. */
@@ -428,13 +427,9 @@ export async function publishGmailEvidence<T>(
   }
   // The owned transaction is this publication alone: any failure rolls it
   // back whole, so it needs no savepoint of its own.
-  return withEmailEvidenceWrite(
-    db,
-    (transactionDb, ownedScope) => {
-      const tx = boundTransaction(transactionDb);
-      if (!tx) throw new Error("Email evidence scope has no open transaction");
-      return commitEvidence(tx, ownedScope, true);
-    },
-    routineGate() ? "background" : "member",
-  );
+  return withEmailEvidenceWrite(db, (transactionDb, ownedScope) => {
+    const tx = boundTransaction(transactionDb);
+    if (!tx) throw new Error("Email evidence scope has no open transaction");
+    return commitEvidence(tx, ownedScope, true);
+  });
 }
