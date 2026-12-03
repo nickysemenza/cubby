@@ -1,5 +1,6 @@
 import type { EntityPhase } from "@cubby/schemas/entity-definitions/definition";
 import { describeRunWait, type RunWaitingOn } from "@cubby/schemas/execution";
+import { TARGETED_MAIL_SEARCH_WAIT_KIND } from "@cubby/schemas/execution";
 import { kernelStageLabel } from "@cubby/schemas/field-envelope-presentation";
 import type { KernelStage } from "@cubby/schemas/kernel/stage";
 import { PauseIcon } from "@phosphor-icons/react/dist/csr/Pause";
@@ -60,6 +61,10 @@ function useWaitText(wait: RunWaitingOn | undefined): string | null {
 
 /** What the estimate rests on, for the header's detail line. */
 function paceText(wait: RunWaitingOn): string | null {
+  if (wait.kind === TARGETED_MAIL_SEARCH_WAIT_KIND) {
+    const count = Math.round((wait.perMinute ?? 0) * wait.paceMinutes);
+    return `${formatCount(count)} targeted mail ${count === 1 ? "search" : "searches"} completed in the last ${wait.paceMinutes} minutes.`;
+  }
   if (wait.position === null || wait.kind === null) return null;
   const kind = wait.kind;
   return wait.perMinute === null

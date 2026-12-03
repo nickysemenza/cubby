@@ -2,6 +2,7 @@ import type {
   WorkWaitingOnReason,
   RunWaitGroup,
 } from "@cubby/schemas/execution";
+import { TARGETED_MAIL_SEARCH_WAIT_KIND } from "@cubby/schemas/execution";
 /**
  * A Run's execution as the kernel's `run.execute` Pass (ADR 0029 section 7):
  * one Pass row per step-ledger or AI-work Run, keyed by the Run's id. These
@@ -28,6 +29,7 @@ import {
   quietHoursEnd,
 } from "~/lib/household-date";
 import { textArrayParam } from "~/server/db/helpers/array-param";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   repositoryQueries,
   type RepositoryQueryInput,
@@ -55,6 +57,7 @@ export const preparedImportWaitingSql = (owner: {
     AND NOT EXISTS (SELECT 1 FROM "RunOperation" o WHERE o."runId" = ${owner.id} AND o.kind = 'commit_purchase_import'))`;
 
 export const RUN_EXECUTE_PASS = "run.execute";
+const MAIL_SEARCH_PACE_MINUTES = 60;
 
 /** Executed kinds the `run.execute` Pass runs: the step ledger and AI work. */
 export type PassRunPurpose = ExecutedRunPurpose;
@@ -111,6 +114,7 @@ export type RunPassState = {
   claimDeadline: Date | null;
   updatedAt: Date;
   medianPageMs: number | null;
+  targetedSearchesCompleted: number | null;
 };
 
 type PassRow = {
@@ -126,6 +130,7 @@ type PassRow = {
   claimDeadline: string | null;
   updatedAt: string;
   medianPageMs: number | null;
+  targetedSearchesCompleted: number | null;
   done: boolean;
   cancelled: boolean;
   working: boolean;
@@ -148,14 +153,31 @@ export async function readRunPasses(
         "cancelledAt", "claimToken", "claimPartition"
       FROM "Pass"
       WHERE name = ${RUN_EXECUTE_PASS} AND key = ANY(${textArrayParam(runIds)})
+    ), requested_searches AS MATERIALIZED (
+      SELECT selected.key AS "runKey", owner."ledgerPartyId", owner.input->>'mailboxId' AS mailbox
+      FROM selected JOIN "Run" owner ON owner.id=selected.key::uuid AND ${notDeleted("owner")}
+      WHERE owner.purpose=${"mail_discovery"}
+        AND (owner.progress->'discoveryScope'->>'kind'=${"query"}
+          OR owner.progress->'discoveryScope'->>'mode'=${"broad"})
     ), medians AS MATERIALIZED (
       SELECT history.name,
         CASE WHEN count(*) >= 3 THEN percentile_cont(0.5) WITHIN GROUP (ORDER BY (sample->>'ms')::float8) END AS "medianPageMs"
-      FROM (SELECT DISTINCT name FROM selected) names
+      FROM (SELECT DISTINCT name FROM selected
+        WHERE NOT EXISTS (SELECT 1 FROM requested_searches r WHERE r."runKey"=selected.key)) names
       JOIN "Pass" history USING (name)
       CROSS JOIN LATERAL jsonb_array_elements(history."durationHistory") sample
       WHERE (sample->>'at')::timestamptz > now() - interval '7 days'
       GROUP BY history.name
+    ), search_pace AS MATERIALIZED (
+      SELECT requested.*, totals.completed
+      FROM (SELECT DISTINCT "ledgerPartyId", mailbox FROM requested_searches) requested
+      CROSS JOIN LATERAL (
+        SELECT count(*)::int AS completed FROM "Run" history
+        WHERE history."ledgerPartyId"=requested."ledgerPartyId" AND history.input->>'mailboxId'=requested.mailbox
+          AND ${notDeleted("history")} AND history.purpose=${"mail_discovery"} AND history.status=${"completed"}
+          AND history.progress->'discoveryScope'->>'kind'=${"query"}
+          AND history."endedAt">=now()-make_interval(mins=>${MAIL_SEARCH_PACE_MINUTES})
+      ) totals
     )
     SELECT name, key AS "runId", cursor, ${iso("eligibleAt")} AS "availableAt", CASE WHEN "eligibleAt" > "freeAt" THEN ${"quiet_hours"} ELSE "waitCause" END AS "waitCause",
       attempts, "maxAttempts", "transientFailures", "lastError",
@@ -164,8 +186,10 @@ export async function readRunPasses(
       ${iso("updatedAt")} AS "updatedAt",
       "doneAt" IS NOT NULL AS done, "cancelledAt" IS NOT NULL AS cancelled,
       ("claimToken" IS NOT NULL AND "claimDeadline" > now() AND "claimPartition" IS DISTINCT FROM ${PASS_DEPLOY_FENCE}) AS working,
-      "eligibleAt" <= now() AS due
-    FROM selected LEFT JOIN medians USING (name)`);
+      "eligibleAt" <= now() AS due, search_pace.completed AS "targetedSearchesCompleted"
+    FROM selected LEFT JOIN medians USING (name)
+    LEFT JOIN requested_searches owner ON owner."runKey"=selected.key
+    LEFT JOIN search_pace ON search_pace."ledgerPartyId"=owner."ledgerPartyId" AND search_pace.mailbox=owner.mailbox`);
   return new Map(
     result.rows.map((row) => {
       const cursor = runPassCursor.safeParse(row.cursor).data;
@@ -196,6 +220,7 @@ export async function readRunPasses(
           claimDeadline: row.claimDeadline ? new Date(row.claimDeadline) : null,
           updatedAt: new Date(row.updatedAt),
           medianPageMs: row.medianPageMs,
+          targetedSearchesCompleted: row.targetedSearchesCompleted,
         },
       ];
     }),
@@ -279,6 +304,7 @@ export function runPassRollup(
   reason: WorkWaitingOnReason;
   group: RunWaitGroup | null;
   perMinute: number | null;
+  paceMinutes?: number;
 } | null {
   if (!pass) return null;
   if (pass.state === "working")
@@ -297,18 +323,28 @@ export function runPassRollup(
       : cause === "ai_funding_window"
         ? "waiting_funding"
         : "backing_off";
+  const searchPace = pass.targetedSearchesCompleted;
   return {
     reason,
     perMinute:
-      pass.medianPageMs && pass.medianPageMs > 0
-        ? 60_000 / pass.medianPageMs
-        : null,
+      searchPace !== null
+        ? searchPace / MAIL_SEARCH_PACE_MINUTES
+        : pass.medianPageMs && pass.medianPageMs > 0
+          ? 60_000 / pass.medianPageMs
+          : null,
+    ...(searchPace !== null && { paceMinutes: MAIL_SEARCH_PACE_MINUTES }),
     group: {
-      kind: pass.name,
+      kind: searchPace !== null ? TARGETED_MAIL_SEARCH_WAIT_KIND : pass.name,
       reason: cause ?? (pass.attempts > 0 ? "retry" : "turn"),
       mine: 1,
-      position: pass.state === "due" ? (position?.position ?? null) : null,
-      total: pass.state === "due" ? (position?.total ?? null) : null,
+      position:
+        searchPace === null && pass.state === "due"
+          ? (position?.position ?? null)
+          : null,
+      total:
+        searchPace === null && pass.state === "due"
+          ? (position?.total ?? null)
+          : null,
       nextAt: pass.availableAt,
       errorClass: errorClassOf(pass.lastError),
     },

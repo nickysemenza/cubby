@@ -223,7 +223,10 @@ from the same sender kept adjacent.
   a different partial position for the same query and baseline, or after that
   search is pruned, preserving current coverage and adding no shared counts. A
   pruned search stays absent; settling the handled page does not restore it. A
-  continuation carries only unchanged searches still present in coverage.
+  continuation carries only unchanged searches still present in coverage. A
+  replay after a committed completion retries that continuation from the
+  retained roster. The Run wait shows completed targeted searches for the
+  mailbox over the last hour.
 - A controlled page, changed query or baseline, and an identical token with
   rewritten metadata refuse rather than overwriting coverage. Opaque tokens
   establish no order; a reset position can enumerate that range again through
