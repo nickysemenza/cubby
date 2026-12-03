@@ -602,14 +602,12 @@ async function commitAnswer(
       throw error;
     }
     const q = repositoryQueries(tx);
-    // A retry publishes only for the caller that still holds a live claim on
-    // an Ask nobody cancelled while it waited; the row lock follows the gate.
-    if (holder) {
-      const held = await q.execute<{ held: number }>(sql`
-        SELECT 1 AS held FROM "Ask" WHERE id = ${ask.id}::uuid AND "claimToken" = ${holder}::uuid
-          AND "claimDeadline" > now() AND "cancelledAt" IS NULL FOR UPDATE`);
-      if (!held.rows.length) return null;
-    }
+    // Fence cancellation on every publication, and the live claim on retries.
+    const held = await q.execute<{ held: number }>(sql`
+      SELECT 1 AS held FROM "Ask" WHERE id = ${ask.id}::uuid AND "cancelledAt" IS NULL
+      ${holder ? sql`AND "claimToken" = ${holder}::uuid AND "claimDeadline" > now()` : sql``}
+      FOR UPDATE`);
+    if (!held.rows.length) return null;
     const output = kernelJson.parse(produced.output);
     const inserted = await q
       .insert(answer)
@@ -699,7 +697,7 @@ async function publishAnswer(
         refused === undefined ? undefined : ask.token,
       );
       if (published) return published.output;
-      throw refused;
+      throw refused ?? new ClaimLapsedError();
     } catch (error) {
       if (refused !== undefined && error === refused) throw error;
       refused ??= error;

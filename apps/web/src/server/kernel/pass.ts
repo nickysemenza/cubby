@@ -53,15 +53,16 @@ const restartCursor = (pass: Pass, fresh: SQL, previous: SQL) =>
 
 function touchPassDrainWork(pass: Pass, key: string, cursor: unknown) {
   const separate = pass.separateFromDrain;
-  if (separate === true) return;
+  if (separate === true) return false;
   if (
     cursor &&
     typeof cursor === "object" &&
     (separate?.cursorFlags.some((flag) => flag in cursor) ||
       pass.untrackedDrainCursorFlags?.some((flag) => flag in cursor))
   )
-    return;
+    return false;
   touchDrainWork("pass", pass.name, key);
+  return true;
 }
 
 /**
@@ -357,7 +358,7 @@ export async function runClaimedPages(
 export async function runOnePass(
   db: Database,
   registry: KernelRegistry,
-  onPage?: (name: string) => void,
+  onPage?: (name: string, trackedByDrain: boolean) => void,
 ): Promise<boolean> {
   return withTrace("kernel.pass.page", (span) =>
     withDatabaseRequestMetrics(span, async () => {
@@ -366,8 +367,12 @@ export async function runOnePass(
       if (!claimed) return false;
       span.setAttribute("kernel.pass.name", claimed.name);
       const pass = registry.passes.get(claimed.name)!;
-      touchPassDrainWork(pass, claimed.key, claimed.cursor);
-      onPage?.(claimed.name);
+      const trackedByDrain = touchPassDrainWork(
+        pass,
+        claimed.key,
+        claimed.cursor,
+      );
+      onPage?.(claimed.name, trackedByDrain);
       const target = {
         table: "Pass" as const,
         name: claimed.name,

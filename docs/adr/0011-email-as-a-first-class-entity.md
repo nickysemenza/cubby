@@ -133,6 +133,10 @@ A classifier-version refresh defers Emails already assigned to a frozen import
 Run, including ambiguous historical assignments, before fetching from Gmail.
 Their status, Run assignment, checksum, retained content and historical prediction
 metadata survive unchanged; the refresh emits no model work or admission.
+A Member session can publish classification against the exact original. A
+related result releases a completed import's hold on an unsettled Email or
+a pending Email with an unresolved outcome. Other import holds remain with
+their Run and follow ordinary readmission.
 Provider and model calls finish before publication. Publication locks the owner
 shared, then its requester and captured Runs in one sorted statement, then the
 Email, and rechecks the captured routing state. Unrelated Emails publish

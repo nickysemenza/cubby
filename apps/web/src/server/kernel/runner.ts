@@ -216,13 +216,19 @@ export async function runKernel(
           let admitted: number | null | undefined;
           let exhausted = true;
           let ran = 0;
+          let independentPages = 0;
           while (Date.now() < deadline) {
             const scopes = await runScopeBatch(db, registry);
             const asks = await runQueuedAsks(db, registry, ASK_BATCH);
             let ranDrain = false;
-            const passes = (await runOnePass(db, registry, (name) => {
-              ranDrain = name === "household.drain";
-            }))
+            const passes = (await runOnePass(
+              db,
+              registry,
+              (name, trackedByDrain) => {
+                ranDrain = name === "household.drain";
+                if (inExplicitDrain() && !trackedByDrain) independentPages++;
+              },
+            ))
               ? 1
               : 0;
             let retries = 0;
@@ -255,7 +261,11 @@ export async function runKernel(
               ),
             );
           }
-          return { ran, exhausted };
+          return {
+            ran,
+            exhausted:
+              exhausted && (independentPages === 0 || ran > independentPages),
+          };
         }),
       ),
     ),

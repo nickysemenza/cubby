@@ -1175,17 +1175,24 @@ describe("machinery.backgroundWork MCP read", () => {
   it("reports the runner's Ask classes and routine scope eligibility outside a window", async () => {
     const now = new Date("2026-11-29T10:00:00Z");
     const due = new Date("2026-11-29T09:59:00Z");
-    const makeRun = (manual = false) =>
+    const makeRun = (manual = false, finished = false) =>
       insertFieldsFixture(ctx.db, "run", {
         purpose: "background",
         trigger: manual ? "manual" : "scheduled",
         cause: manual ? "member_request" : "scheduled",
-        status: "paused",
+        status: finished ? "completed" : "paused",
         actorUserId: ctx.actor.userId,
         actorName: "Synthetic snapshot actor",
         actorEmail: "snapshot@example.test",
       });
     const cases = [
+      {
+        key: "late-recovery",
+        state: "queued" as const,
+        terminal: true,
+        expectedState: "waiting",
+        expectedClass: "routine",
+      },
       {
         key: "routine",
         state: "queued" as const,
@@ -1256,11 +1263,11 @@ describe("machinery.backgroundWork MCP read", () => {
     ];
     const seeded = [];
     for (const entry of cases) {
-      const owner = await makeRun(entry.manual);
+      const owner = await makeRun(entry.manual, entry.terminal);
       const [question] = await getDb(ctx.db)
         .insert(ask)
         .values({
-          feature: fieldAsk.feature,
+          feature: entry.terminal ? "uncertain-mail" : fieldAsk.feature,
           producer: "model",
           promptVersion: fieldAsk.promptVersion,
           inputHash: `synthetic-class-${entry.key}`,

@@ -3155,6 +3155,27 @@ describe("evidence-facts kernel", () => {
       { feature: hosted.feature, cancelled: true },
       { feature: shared.feature, cancelled: false },
     ]);
+    const retired = defineAsk({
+      ...hosted,
+      feature: "fixture.cancel-answer",
+      hosted: false,
+      produce: async () => {
+        await repositoryQueries(ctx.db).execute(
+          sql`UPDATE "Ask" SET "cancelledAt" = now() WHERE feature = ${retired.feature}`,
+        );
+        return { output: "Synthetic late answer" };
+      },
+    });
+    await expect(
+      kernel.withAsk(ctx.db, retired, "synthetic"),
+    ).rejects.toBeInstanceOf(ClaimLapsedError);
+    expect(
+      (
+        await repositoryQueries(ctx.db).execute<{ found: number }>(
+          sql`SELECT 1 AS found FROM "Answer" WHERE feature = ${retired.feature}`,
+        )
+      ).rows,
+    ).toEqual([]);
     expect(
       (
         await repositoryQueries(ctx.db).execute<{ cancelled: boolean }>(
