@@ -11,7 +11,10 @@ import { quietHoursEnd } from "~/lib/household-date";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { askRejectedSql } from "~/server/kernel/ask-rejection";
+import {
+  askRejectedSql,
+  settledWithoutAnswerSql,
+} from "~/server/kernel/ask-rejection";
 import {
   askHasLiveWaiter,
   askRoutineSql,
@@ -45,6 +48,7 @@ const unfinishedWork = (
         OR ${askHasLiveWaiter(sql`"Ask"`)})
       -- A content rejection settled the Ask: it is no unfinished work.
       AND NOT ${askRejectedSql(sql`"Ask"`)}
+      AND NOT ${settledWithoutAnswerSql(sql`"Ask"`)}
     UNION ALL SELECT ${"pass"}, name, key, NULL::uuid, "availableAt", "createdAt", "updatedAt", "claimDeadline", attempts, "maxAttempts", "lastError", false, ${passRoutineSql(sql`"Pass"`)}, true
     FROM "Pass" WHERE "doneAt" IS NULL AND "cancelledAt" IS NULL`;
 const stuckReason = sql`CASE WHEN unknown THEN ${"unknown_outcome"}::text

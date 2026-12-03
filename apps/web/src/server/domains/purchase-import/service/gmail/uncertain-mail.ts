@@ -49,6 +49,7 @@ import {
   withAsk,
   type AskWaiters,
 } from "~/server/kernel/api";
+import { refusedBeforeSending } from "~/server/kernel/produce-ledger";
 import {
   WorkDeferredError,
   WorkEvidenceObsoleteError,
@@ -63,6 +64,7 @@ import {
   isolatedClassificationException,
   retainedMailDecision,
   uncertainMailFeature,
+  unavailableMailClassifierReason,
   type UncertainMailDecision,
 } from "./uncertain-mail-decision";
 
@@ -195,57 +197,73 @@ export const uncertainMailAsk = defineAsk({
   },
   async produce({ owner, message }, { db, runId, ask, includedRoute, signal }) {
     if (!runId)
-      throw new WorkEvidenceObsoleteError(
-        "Classification lost its owning Run.",
+      throw refusedBeforeSending(
+        new WorkEvidenceObsoleteError("Classification lost its owning Run."),
       );
-    await gmailExecutionPolicy(db, runId, owner);
-    const identity = { ...owner, messageId: message.messageId };
-    const current = await readEmail(db, identity);
-    if (
-      current?.deletedAt ||
-      (current?.classification && current.classification !== "uncertain") ||
-      (current && current.checksum !== message.checksum)
-    )
-      throw new WorkEvidenceObsoleteError(
-        "The classification original is unavailable or changed.",
-      );
+    const { current, evidence } = await (async () => {
+      await gmailExecutionPolicy(db, runId, owner);
+      const identity = { ...owner, messageId: message.messageId };
+      const current = await readEmail(db, identity);
+      if (
+        current?.deletedAt ||
+        (current?.classification && current.classification !== "uncertain") ||
+        (current && current.checksum !== message.checksum)
+      )
+        throw new WorkEvidenceObsoleteError(
+          "The classification original is unavailable or changed.",
+        );
 
-    const mailbox = (await listMemberMailboxes(db)).find(
-      (row) =>
-        row.ledgerPartyId === owner.ledgerPartyId &&
-        row.mailboxId === owner.mailboxId,
-    );
-    if (!mailbox?.userId)
-      throw new WorkEvidenceObsoleteError(
-        "The classification original is unavailable or changed.",
+      const mailbox = (await listMemberMailboxes(db)).find(
+        (row) =>
+          row.ledgerPartyId === owner.ledgerPartyId &&
+          row.mailboxId === owner.mailboxId,
       );
+      if (!mailbox?.userId)
+        throw new WorkEvidenceObsoleteError(
+          "The classification original is unavailable or changed.",
+        );
 
-    const provider = await gmailProviderForUser(
-      db,
-      mailbox.userId,
-      owner.mailboxId,
-    );
-    const raw = await provider
-      .getMessage(message.messageId)
-      .catch((error: unknown) => {
-        if (
-          error instanceof GmailApiError &&
-          (error.status === 404 || error.status === 410)
-        )
-          return null;
-        throw error;
-      });
-    if (!raw || raw.id !== message.messageId)
-      throw new WorkEvidenceObsoleteError(
-        "The classification original is unavailable or changed.",
+      const provider = await gmailProviderForUser(
+        db,
+        mailbox.userId,
+        owner.mailboxId,
       );
-    const original = normalizeMessage(owner.mailboxId, raw);
-    if ((await originalChecksum(original)) !== message.checksum)
-      throw new WorkEvidenceObsoleteError(
-        "The classification original is unavailable or changed.",
-      );
+      const raw = await provider
+        .getMessage(message.messageId)
+        .catch((error: unknown) => {
+          if (
+            error instanceof GmailApiError &&
+            (error.status === 404 || error.status === 410)
+          )
+            return null;
+          throw error;
+        });
+      if (!raw || raw.id !== message.messageId)
+        throw new WorkEvidenceObsoleteError(
+          "The classification original is unavailable or changed.",
+        );
+      const original = normalizeMessage(owner.mailboxId, raw);
+      if ((await originalChecksum(original)) !== message.checksum)
+        throw new WorkEvidenceObsoleteError(
+          "The classification original is unavailable or changed.",
+        );
 
-    const evidence = uncertainMailEvidence(raw, original);
+      await gmailExecutionPolicy(db, runId, owner);
+      signal.throwIfAborted();
+      return { current, evidence: uncertainMailEvidence(raw, original) };
+    })().catch((error: unknown) => {
+      if (
+        error instanceof WorkDeferredError ||
+        error instanceof WorkEvidenceObsoleteError
+      )
+        throw refusedBeforeSending(error);
+      throw refusedBeforeSending(
+        new WorkRetryableError(
+          "Could not prepare the original for classification.",
+          { cause: error },
+        ),
+      );
+    });
     if (!evidence) return { output: ambiguous };
     return {
       output: await decideUncertainMail(
@@ -411,20 +429,27 @@ export async function classifyIsolatedGmail(
           : [],
     };
   const reason = {
-    invalid_evidence: "A quote could not be verified against this Email.",
-    classifier_unavailable: "The model call could not complete.",
-    original_changed: "The original is unavailable or changed.",
-    ambiguous: "The original did not settle classification.",
+    invalid_evidence: isolatedClassificationException(
+      "A quote could not be verified against this Email.",
+    ),
+    classifier_unavailable: unavailableMailClassifierReason,
+    original_changed: isolatedClassificationException(
+      "The original is unavailable or changed.",
+    ),
+    ambiguous: isolatedClassificationException(
+      "The original did not settle classification.",
+    ),
   };
   return {
     decision: {
       classification: "uncertain",
       stage: "model",
-      reason: isolatedClassificationException(
+      reason:
         result?.disposition === "exception"
           ? reason[result.reason]
-          : "Complete readable evidence is unavailable.",
-      ),
+          : isolatedClassificationException(
+              "Complete readable evidence is unavailable.",
+            ),
     },
     literalOrderIds: [],
   };

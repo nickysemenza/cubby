@@ -18,8 +18,9 @@ exhausted and `unknown` Asks always count); diagnostics, health and Background W
 runner's own waiter test. When a recompute drops a scope's last link to a
 queued Ask that nothing started or names by id (no Answer, no image job), the
 same statement deletes that Stranded Ask rather than cancelling it, which
-would read as a member's abandonment once it is filed again. Any remaining
-link, a cancelled Run's included, keeps the Ask. A Pass claim lasts 90 seconds;
+would read as a member's abandonment once it is filed again. A remaining link
+keeps shared work. Mail classification requires an executable Run; a paused
+Run resuming releases its wait. A Pass claim lasts 90 seconds;
 Run execution renews every 30 seconds; the kernel arranges a recovery wake at
 each claim deadline. Expired claims admit another worker. A funding or provider wait
 keeps its deadline and cause without spending a failure attempt.
@@ -176,8 +177,11 @@ only when the saved route and the actual retry transport both guarantee zero
 marginal cost. Prepaid credit is metered. For a priced uncertain-send retry,
 Cubby authorizes a batch below $1 once under household funding. A batch of
 $1 or more presents one priced member question. Missing price, unavailable
-funding or another unknown after automatic authorization produces an Evidence
-wait naming what is missing. Initial sends follow the ordinary funding policy.
+funding produces an Evidence wait naming what is missing. Classification waits
+while its Run is paused. A finished Run or an unresolved classification after
+the authorized retry keeps the Email unclassified. A field answer that remains
+unresolved after its authorized retry ends with its error on the record.
+Initial sends follow the ordinary funding policy.
 A late Answer settles the same question once and wakes its consumers. A discovery pause frees its mailbox slot and announces the vacancy after commit. A parked automatic discovery page keeps ownership of its query cursor or the mailbox history cursor. Other automatic discovery scopes can use the vacancy. The woken discovery Pass goes through mailbox admission before it resumes. Abandoning mailbox triage leaves an uncertain verdict for relevance or the member to decide. Abandoning relevance preserves the uncertain verdict. Both allow the page to advance coverage.
 
 A mailbox-discovery Run that finds no free slot pauses as `mail_discovery_queued` and retains its frozen page, generation and FIFO demand. Its stored denial distinguishes capacity, a busy search cursor and a cursor parked on an unknown outcome. A vacancy releases the next Run. A capacity denial retries with jitter after five minutes; repeated unchanged denials back off to 15, 30 and then 60 minutes. A changed denial, successful admission, explicit member launch or new member promotion resets recovery. The Pass waits on a plain deadline, so Background Work reports the Run's queue reason, never provider capacity. A routine discovery page that meets database backpressure, such as a lock wait timing out, queues its Run again and frees the mailbox slot under the admission lock; a member-requested Run retries in place.

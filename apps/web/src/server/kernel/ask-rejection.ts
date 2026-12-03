@@ -7,6 +7,8 @@ import { askState } from "@cubby/schemas/kernel/machinery";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
+import { notDeleted } from "~/server/db/helpers/predicates";
+
 /**
  * Rejections of the request's own content (malformed, too large, an
  * unsupported or unreadable attachment such as a password-protected PDF).
@@ -59,6 +61,57 @@ export const askRejectedSql = (a: SQL): SQL => sql`(NOT ${a}.hosted
 
 /** SQL true when an `"Ask"` row counts toward Stuck: unknown, or out of attempts and not settled. */
 export const askStuckSql = (a: SQL): SQL => sql`(${a}."cancelledAt" IS NULL
+  AND NOT ${settledWithoutAnswerSql(a)}
   AND (${a}.state = ${askState.enum.unknown}
     OR (${a}.state = ${askState.enum.queued} AND ${a}.attempts >= ${a}."maxAttempts"
       AND NOT ${askRejectedSql(a)})))`;
+
+export const MAIL_CLASSIFICATION_ASK = "uncertain-mail";
+const FIELD_ANSWER_ASK = "field-suggestion";
+const terminalMarker = "AskProducerSettled";
+
+export const settledWithoutAnswerSql = (a: SQL): SQL =>
+  sql`coalesce(${a}."lastError" LIKE ${`{"settlement":"${terminalMarker}",%`}, false)`;
+
+export const settledWithoutAnswer = (lastError: string | null): boolean =>
+  lastError?.startsWith(`{"settlement":"${terminalMarker}",`) ?? false;
+
+/** Keep the previously recorded cause chain readable by record diagnostics. */
+export const terminalAskError = (error: string): string =>
+  error.startsWith('{"causes":')
+    ? `{"settlement":"${terminalMarker}",${error.slice(1)}`
+    : JSON.stringify({
+        settlement: terminalMarker,
+        causes: [{ name: "Error", message: error }],
+      });
+
+/**
+ * Classification uses a Run's mailbox authority. Prefer any active requester
+ * to a paused one so shared Asks continue for a Run that still needs them.
+ * Keep the lookup on the current Ask's waiter index during runner startup.
+ */
+function hasClassificationRun(a: SQL, paused: boolean): SQL {
+  return sql`EXISTS (
+    SELECT 1 FROM "AskScope" waiter JOIN "Run" run ON run.id = waiter."runId"
+    WHERE waiter."askId" = ${a}.id AND waiter."cancelledAt" IS NULL
+      AND run."retiredAt" IS NULL AND ${notDeleted("run")}
+      AND ${paused ? sql`run.status IN (${"paused"}, ${"paused_auth"}, ${"paused_offline"})` : sql`run.status = ${"running"}`}
+    OFFSET 0
+  )`;
+}
+
+export const classificationRunPaused = (a: SQL): SQL =>
+  sql`(${a}.feature = ${MAIL_CLASSIFICATION_ASK}
+    AND ${hasClassificationRun(a, true)} AND NOT ${hasClassificationRun(a, false)})`;
+
+export const classificationRunFinished = (a: SQL): SQL =>
+  sql`(${a}.feature = ${MAIL_CLASSIFICATION_ASK}
+    AND NOT ${hasClassificationRun(a, true)} AND NOT ${hasClassificationRun(a, false)})`;
+
+export const askAutomaticRetryRecorded = (a: SQL): SQL =>
+  sql`EXISTS (SELECT 1 FROM "Decision" d
+    WHERE d.subject = 'ask:' || ${a}."inputHash" AND d.slot = 'outcome'
+      AND d."actorKind" = ${"system"} AND d.kind = ${"set"} AND d.value = '"retry"'::jsonb)`;
+
+export const terminalRetryFeatures = (a: SQL): SQL =>
+  sql`${a}.feature IN (${MAIL_CLASSIFICATION_ASK}, ${FIELD_ANSWER_ASK})`;

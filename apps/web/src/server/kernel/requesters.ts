@@ -4,7 +4,10 @@ import { sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { askRejectedSql } from "~/server/kernel/ask-rejection";
+import {
+  askRejectedSql,
+  settledWithoutAnswerSql,
+} from "~/server/kernel/ask-rejection";
 import {
   PASS_ANSWER_WAKE_FLOOR_MS,
   runOwnedPassRoutineSql,
@@ -69,6 +72,7 @@ export async function awaitRunAsks(
       SELECT a.id FROM "Ask" a
       WHERE a.id IN (SELECT "askId" FROM "AskScope" WHERE "runId" = ${runId}::uuid)
         AND a.state IN (${ASK.queued}, ${ASK.sent}) AND a."cancelledAt" IS NULL
+        AND NOT ${settledWithoutAnswerSql(sql`a`)}
         AND NOT EXISTS (SELECT 1 FROM "AskScope" s WHERE s."askId" = a.id
           AND s."scopeKind" = ${PASS_WAITER} AND s."scopeKey" = ${scopeKey} AND s."cancelledAt" IS NULL)
       ORDER BY a.id FOR UPDATE OF a
@@ -94,7 +98,7 @@ export async function runAnswerRecovery(
     WITH pending AS (
       SELECT count(*)::int AS n, min(${askEligibleAt(sql`a`)}) FILTER (WHERE a."waitCause" IS DISTINCT FROM ${kernelWaitCause.enum.stopped}) AS earliest
       FROM "Ask" a WHERE a.state IN (${ASK.queued}, ${ASK.sent}) AND a."cancelledAt" IS NULL
-        AND a.attempts < a."maxAttempts" AND EXISTS (SELECT 1 FROM "AskScope" s
+        AND a.attempts < a."maxAttempts" AND NOT ${settledWithoutAnswerSql(sql`a`)} AND EXISTS (SELECT 1 FROM "AskScope" s
           WHERE s."askId" = a.id AND s."runId" = ${pass.key}::uuid AND s."cancelledAt" IS NULL)
     ), paced AS (
       SELECT *, CASE WHEN n = ${previous?.pending ?? -1} THEN greatest(${seconds}::int, least(21600, ${previous?.seconds ?? 0}::int * 2))

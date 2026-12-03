@@ -28,7 +28,11 @@ import {
 } from "~/server/ai/policy/features";
 import { account } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
-import { ask as askTable, kernelPass } from "~/server/db/kernel-schema";
+import {
+  ask as askTable,
+  askScope,
+  kernelPass,
+} from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   mailboxCursor,
@@ -43,6 +47,7 @@ import { setMailImport } from "~/server/domains/purchase-import/repo/mail-import
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import {
   authorizeMailClassificationBatch,
+  completeFinishedMailOffers,
   consumeMailClassificationTicket,
 } from "~/server/domains/run/repo/paid-send";
 import { readRunPass } from "~/server/domains/run/repo/run-execution";
@@ -351,6 +356,47 @@ describe("scheduled Gmail discovery", () => {
         .where(eq(runOperation.runId, id)),
     ).toHaveLength(6);
     expect(policy.checkFunding).toHaveBeenCalledTimes(4);
+    const [unused] = await getDb(ctx.db)
+      .insert(askTable)
+      .values({
+        inputHash: "synthetic-third",
+        input: {},
+        feature: "uncertain-mail",
+        promptVersion: "synthetic",
+        producer: "model",
+      })
+      .returning({ id: askTable.id });
+    await getDb(ctx.db).insert(askScope).values({
+      askId: unused!.id,
+      runId: id,
+      scopeKind: "run",
+      scopeKey: id,
+    });
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "completed", endedAt: new Date() })
+      .where(eq(run.id, id));
+    await completeFinishedMailOffers(ctx.db, [unused!.id]);
+    const next = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "mail_reclassify",
+    });
+    const hasFunding = vi.fn(
+      async (_db: typeof ctx.db, total: number) => total <= 1.61,
+    );
+    await expect(
+      authorizeMailClassificationBatch(
+        ctx.db,
+        next,
+        ["synthetic-fresh"],
+        cheap,
+        {
+          ...policy,
+          hasFunding,
+        },
+      ),
+    ).resolves.toBeNull();
+    expect(hasFunding).toHaveBeenCalledTimes(1);
+    expect(hasFunding.mock.calls[0]?.[1]).toBeCloseTo(1.6);
   });
 
   it.each([false, true])(
@@ -402,7 +448,17 @@ describe("scheduled Gmail discovery", () => {
         ]);
         expect(
           research.mock.calls.map(([, request]) => request.messageIds.length),
-        ).toEqual(mixed ? [9] : [8, 1]);
+        ).toEqual(mixed ? [8] : []);
+        const originals = await getDb(ctx.db).select().from(emailTable);
+        expect(originals).toHaveLength(9);
+        expect(
+          originals.filter(
+            ({ classification }) => classification === "related",
+          ),
+        ).toHaveLength(mixed ? 8 : 0);
+        expect(originals.every(({ orderMailId }) => orderMailId !== null)).toBe(
+          true,
+        );
       } finally {
         bind.mockRestore();
       }

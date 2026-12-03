@@ -12,11 +12,13 @@ import { advisoryXactLock } from "~/server/db/advisory-lock";
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { ask } from "~/server/db/kernel-schema";
 import { run, runOperation } from "~/server/db/schema";
 import { findActivePurchaseAgentGrant } from "~/server/domains/run/repo/agent-auth";
 import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
 import { createAppError } from "~/server/errors/app-error";
+import { settledWithoutAnswerSql } from "~/server/kernel/ask-rejection";
 
 import { readAutomaticAiStop } from "./automatic-ai-stop";
 import { assertExecutableRun } from "./execution-context";
@@ -44,6 +46,27 @@ const offerState = z.object({
     .optional(),
 });
 const offerKind = "paid_send_offer";
+
+/** Close a finished Run's classification offer while retaining the unused
+ * hashes, so only tickets actually consumed remain charged to its window. */
+export async function completeFinishedMailOffers(
+  db: Database,
+  askIds: readonly string[],
+) {
+  if (!askIds.length) return;
+  await getDb(db).execute(sql`
+    WITH finished AS MATERIALIZED (
+      SELECT r.id FROM "Run" r
+      WHERE (r.status IN (${"completed"}, ${"failed"}, ${"dispatch_failed"})
+        OR r."deletedAt" IS NOT NULL OR r."retiredAt" IS NOT NULL)
+        AND EXISTS (SELECT 1 FROM "AskScope" s WHERE s."runId" = r.id
+          AND s."askId" = ANY(${uuidArrayParam(askIds)}))
+      ORDER BY r.id FOR SHARE OF r NOWAIT
+    )
+    UPDATE ${runOperation} o SET state = ${"completed"}, "completedAt" = now(), "updatedAt" = now()
+    FROM finished WHERE o."runId" = finished.id AND o.kind = ${offerKind}
+      AND o.state = ${"started"} AND o.result ? 'batch'`);
+}
 
 const lockMailFunding = (db: Database) =>
   advisoryXactLock(getDb(db), "mail-classification-funding", "household");
@@ -269,7 +292,11 @@ export async function authorizeMailClassificationBatch(
     await lockMailFunding(tx);
     const q = getDb(tx);
     const offers = await q
-      .select({ result: runOperation.result, runId: runOperation.runId })
+      .select({
+        result: runOperation.result,
+        runId: runOperation.runId,
+        status: runOperation.state,
+      })
       .from(runOperation)
       .where(
         and(
@@ -277,14 +304,15 @@ export async function authorizeMailClassificationBatch(
           sql`${runOperation.result} -> 'batch' -> 'requests' ?| ${textArrayParam(hashes)}`,
         ),
       );
-    const previous = offers.flatMap(({ result, runId: offerRunId }) => {
+    const previous = offers.flatMap(({ result, runId: offerRunId, status }) => {
       const offer = offerState.safeParse(result).data;
       return offer?.batch
-        ? [{ state: offer, batch: offer.batch, offerRunId }]
+        ? [{ state: offer, batch: offer.batch, offerRunId, status }]
         : [];
     });
     const pending = previous.find(
-      ({ state, offerRunId }) => !state.approvedBy && offerRunId === runId,
+      ({ state, offerRunId, status }) =>
+        status === "started" && !state.approvedBy && offerRunId === runId,
     )?.state.message;
     if (pending) {
       await parkMailClassificationOffer(tx, runId, pending);
@@ -293,9 +321,9 @@ export async function authorizeMailClassificationBatch(
     const [eligibility] = await q
       .execute<{ retryable: string[]; unavailable: string[] }>(sql`
       SELECT coalesce(array_agg(a."inputHash") FILTER (
-        WHERE a.state = ${"queued"} AND a."cancelledAt" IS NULL), '{}') AS retryable,
+        WHERE a.state = ${"queued"} AND a."cancelledAt" IS NULL AND NOT ${settledWithoutAnswerSql(sql`a`)}), '{}') AS retryable,
         coalesce(array_agg(a."inputHash") FILTER (
-        WHERE a.state <> ${"queued"} OR a."cancelledAt" IS NOT NULL), '{}') AS unavailable
+        WHERE a.state <> ${"queued"} OR a."cancelledAt" IS NOT NULL OR ${settledWithoutAnswerSql(sql`a`)}), '{}') AS unavailable
       FROM ${ask} a WHERE a."inputHash" = ANY(${textArrayParam(hashes)})
     `)
       .then(({ rows }) => rows);
@@ -309,7 +337,8 @@ export async function authorizeMailClassificationBatch(
           state.approvedBy && !batch.remaining.includes(hash),
       );
       const live = related.some(
-        ({ state, batch, offerRunId }) =>
+        ({ state, batch, offerRunId, status }) =>
+          status === "started" &&
           offerRunId === runId &&
           state.approvedBy &&
           batch.remaining.includes(hash) &&
@@ -332,8 +361,11 @@ export async function authorizeMailClassificationBatch(
       } = await q.execute<{ usd: number }>(sql`
         SELECT coalesce(sum(CASE
           WHEN o.result->'batch'->>'automaticWindow' = ${policy.window}
-            THEN (o.result->>'maxCostUsd')::float8
-          WHEN o.result->>'approvedBy' <> ${"system"} AND r.status = ${"running"}
+            THEN CASE WHEN o.state = ${"completed"} AND jsonb_array_length(o.result->'batch'->'remaining') > 0
+              THEN ceil((jsonb_array_length(o.result->'batch'->'requests') - jsonb_array_length(o.result->'batch'->'remaining')) *
+                (o.result->'batch'->>'maxCostPerRequestUsd')::numeric * 100) / 100
+              ELSE (o.result->>'maxCostUsd')::float8 END
+          WHEN o.result->>'approvedBy' <> ${"system"} AND r.status = ${"running"} AND o.state = ${"started"}
             THEN jsonb_array_length(o.result->'batch'->'remaining') *
               (o.result->'batch'->>'maxCostPerRequestUsd')::float8
           ELSE 0 END), 0)::float8 AS usd
