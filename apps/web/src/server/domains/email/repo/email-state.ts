@@ -516,11 +516,12 @@ function publishImportQuestion(
           actions: [first, ...rest],
         });
       else
-        c.gap.agent(
+        c.gap.evidence(
           question.reason === PURCHASE_LINK_QUESTION_REASON
-            ? "Find the order evidence needed to offer a Purchase-link choice"
-            : "Find the evidence needed to identify who bought this order",
-          { since, cohort: "email:import-gap" },
+            ? "a retained order or matching Purchase that identifies this Email’s Purchase"
+            : "retained order evidence identifying the member who bought this order",
+          sourceActor("the Email"),
+          { since },
         );
     }
   }

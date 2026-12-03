@@ -7,7 +7,7 @@ import { z } from "zod";
 
 import { readResearchBasis } from "~/server/ai/fields/research-record";
 import { getDb } from "~/server/db/helpers/core";
-import { aiUsage, runOperation, run, runFinding } from "~/server/db/schema";
+import { runOperation, run, runFinding } from "~/server/db/schema";
 import { expireStaleRuns } from "~/server/domains/purchase-import/operations/run-review";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
@@ -517,7 +517,7 @@ describe("Member session assignments", () => {
             .from(run)
             .where(eq(run.id, orphan!.id))
         )[0]?.status,
-      ).toBe("needs_review");
+      ).toBe("completed");
       const log = await (
         await import("./run-detail")
       ).loadRunLog(ctx.db, crash.run);
@@ -534,21 +534,17 @@ describe("Member session assignments", () => {
           })
           .from(runFinding)
           .where(eq(runFinding.runId, orphan!.id)),
-      ).toEqual([{ entity: "run", target: orphan!.id }]);
+      ).toEqual([]);
     } finally {
       daylight.mockRestore();
     }
   });
-  it("stops admission after two cohorts that ran and settled nothing until a member resumes", async () => {
-    const { admitAgentWork } =
-      await import("~/server/domains/run/operations/agent-work");
+  it("retains cohort waits on their records and reopens on a new decision", async () => {
     const { reconcileSettledRun } =
       await import("~/server/domains/purchase-import/operations/run-review");
-    const { controlRun } = await import("./run-control");
-    const { resumeAutomaticAi } = await import("./automatic-ai-stop");
     const { insertFieldsFixture } =
       await import("~/server/ai/fields/fields.fixtures");
-    await insertFieldsFixture(ctx.db, "ledgerParty", {
+    const party = await insertFieldsFixture(ctx.db, "ledgerParty", {
       name: "Synthetic cohort member",
       kind: "member",
       userId: ctx.actor.userId,
@@ -556,74 +552,65 @@ describe("Member session assignments", () => {
     const vendor = await createRepoIdentity(ctx, "vendor", {
       name: "Synthetic unresolved vendor",
     });
-    const daylight = vi
-      .spyOn(await import("~/lib/household-date"), "quietHoursEnd")
-      .mockReturnValue(null);
-    try {
-      const stopReason = "Two consecutive cohorts settled no records today";
-      async function attempted(cause: string, generated = true) {
-        const next = await startMemberSession(
-          ctx.db,
-          ctx.actor,
-          [vendor.output.id],
-          async () => true,
-          Date.now(),
-          { cause, basis: cause },
-        );
-        const [parent] = await getDb(ctx.db)
-          .select()
-          .from(run)
-          .where(eq(run.shortcode, next.run));
-        if (!parent) throw new Error("Missing synthetic Run");
-        if (generated)
-          await getDb(ctx.db).insert(aiUsage).values({
-            runId: parent.id,
-            feature: "purchase_import_agent",
-            operation: "agent.generation",
-            provider: "synthetic",
-            model: "synthetic",
-            durationMs: 1,
-          });
-        return parent;
-      }
-      for (const cause of ["Expired before a turn", "Released before a turn"]) {
-        const empty = await attempted(cause, false);
-        await reconcileSettledRun(ctx.db, {
-          runId: empty.id,
-          generation: empty.dispatchEventId,
-          operationId: "no-turn",
-        });
-      }
-      const cancelled = await attempted("Member cancelled");
-      await controlRun(ctx.db, ctx.actor, {
-        runPublicId: cancelled.shortcode,
-        action: "cancel",
+    const next = await startMemberSession(
+      ctx.db,
+      ctx.actor,
+      [vendor.output.id],
+      async () => true,
+      Date.now(),
+      { cause: "research:vendor///agent_work", basis: "synthetic" },
+    );
+    const [parent] = await getDb(ctx.db)
+      .select()
+      .from(run)
+      .where(eq(run.shortcode, next.run));
+    if (!parent) throw new Error("Missing synthetic Run");
+    const { recordRunProgress } = await import("./run-progress");
+    const detail =
+      "A manufacturer page confirming the identity. Reopens on new source evidence.";
+    await recordRunProgress(ctx.db, {
+      runId: parent.id,
+      generation: parent.dispatchEventId!,
+      sequence: 1,
+      eventId: `wait:${vendor.output.id}`,
+      currentItem: vendor.output.id,
+      phase: "record_wait",
+      detail,
+    });
+    expect(
+      await reconcileSettledRun(ctx.db, {
+        runId: parent.id,
+        generation: parent.dispatchEventId,
+        operationId: "finish-with-wait",
+      }),
+    ).toMatchObject({ status: "completed" });
+    const { readRecordWorkQueue } =
+      await import("~/server/domains/work/service/work-queue-read");
+    const read = () =>
+      readRecordWorkQueue(ctx.db, {
+        id: vendor.output.id,
+        memberPartyId: party.id,
+        memberOnly: true,
       });
-      for (const cause of ["First attempted cause", "Second attempted cause"]) {
-        expect((await admitAgentWork(ctx.db)).reason).not.toBe(stopReason);
-        const parent = await attempted(cause);
-        expect(
-          await reconcileSettledRun(ctx.db, {
-            runId: parent.id,
-            generation: parent.dispatchEventId,
-            operationId: "finish",
-          }),
-        ).toMatchObject({ status: "needs_review" });
-        expect(
-          (
-            await getDb(ctx.db)
-              .select({ summary: run.dispatchError })
-              .from(run)
-              .where(eq(run.id, parent.id))
-          )[0]?.summary,
-        ).toContain("0 settled, 1 left");
-      }
-      expect((await admitAgentWork(ctx.db)).reason).toBe(stopReason);
-      await resumeAutomaticAi(ctx.db);
-      expect((await admitAgentWork(ctx.db)).reason).not.toBe(stopReason);
-    } finally {
-      daylight.mockRestore();
-    }
+    expect((await read()).items).toContainEqual(
+      expect.objectContaining({
+        executor: "external",
+        reason: detail,
+      }),
+    );
+    const { decide } = await import("~/server/kernel/api");
+    await decide(ctx.db, ctx.actor, [
+      {
+        channel: "assignment",
+        kind: "set",
+        subject: `vendor:${vendor.entityId}`,
+        field: "notes",
+        value: "Synthetic manufacturer evidence",
+      },
+    ]);
+    expect((await read()).items).not.toContainEqual(
+      expect.objectContaining({ reason: detail }),
+    );
   });
   it("fences Email decisions and record waits to the live cohort offer", async () => {
     const { authorizePurchaseAgent } =
@@ -766,7 +753,7 @@ describe("Member session assignments", () => {
           .where(eq(run.id, next.parent.id))
       )[0],
     ).toMatchObject({
-      status: "needs_review",
+      status: "completed",
       summary: expect.stringContaining("one-hour lifetime"),
     });
   });
@@ -807,13 +794,24 @@ describe("Member session assignments", () => {
         "Calendar feed availability",
       );
     }
-    expect(
-      await getDb(ctx.db)
-        .select({ summary: runFinding.summary })
-        .from(runFinding)
-        .where(eq(runFinding.runId, parent.id)),
-    ).toEqual([
-      { summary: expect.stringContaining("CalDAV uncertain-write marker") },
+    const { reconcileSettledRun } =
+      await import("~/server/domains/purchase-import/operations/run-review");
+    await reconcileSettledRun(ctx.db, {
+      runId: parent.id,
+      generation: parent.dispatchEventId,
+      operationId: "finish-calendar-wait",
+    });
+    const { readRecordWorkQueue } =
+      await import("~/server/domains/work/service/work-queue-read");
+    const work = await readRecordWorkQueue(ctx.db, {
+      id: code,
+      memberPartyId: parent.ledgerPartyId,
+      memberOnly: true,
+    });
+    expect(work.items.filter((item) => item.executor === "external")).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining("CalDAV uncertain-write marker"),
+      }),
     ]);
   });
   it("fences a Pi reconciliation to its current cohort at start and again on publication", async () => {

@@ -89,6 +89,26 @@ export async function inPurchaseAgentTransaction<T>(
   );
 }
 
+function cohortWaitTargets(args: unknown) {
+  const { record, transactionId, runId, data } = z
+    .object({
+      record: z.string().optional(),
+      transactionId: z.string().optional(),
+      runId: z.string().optional(),
+      data: z
+        .object({ keepId: z.string(), mergeIds: z.array(z.string()) })
+        .optional(),
+    })
+    .parse(args);
+  return [
+    record,
+    transactionId,
+    runId,
+    data?.keepId,
+    ...(data?.mergeIds ?? []),
+  ].filter((id) => id !== undefined);
+}
+
 export async function executePurchaseAgentMutation<T>(input: {
   principal: Principal;
   delegation: RunDelegation;
@@ -393,16 +413,12 @@ export async function executePurchaseAgentMutation<T>(input: {
         run.purpose === "agent_work" &&
         run.party
       ) {
-        const { publishCohortWait } =
-          await import("~/server/domains/run/repo/run-finding");
-        await publishCohortWait(
-          transactionDb,
-          run.id,
-          run.party,
-          error.message,
-          error.message,
-        );
-        await failOperation(database, operationKey, error.message);
+        await failOperation(database, operationKey, error.message, {
+          recordWait: {
+            records: cohortWaitTargets(input.args),
+            reason: error.message,
+          },
+        });
         return { refusal: error.message };
       }
       if (!(error instanceof PiEvidenceHold)) throw error;

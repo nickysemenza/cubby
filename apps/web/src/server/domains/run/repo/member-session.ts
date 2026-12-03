@@ -69,7 +69,12 @@ export async function startMemberSession(
   records: string[],
   eligible: (tx: Database, id: string) => Promise<boolean>,
   now = Date.now(),
-  routine?: { cause: string; basis: string; work?: z.JSONType[] },
+  routine?: {
+    cause: string;
+    basis: string;
+    workCause?: string;
+    work?: z.JSONType[];
+  },
 ) {
   if (
     actor.runId ||
@@ -129,7 +134,7 @@ export async function startMemberSession(
       actor.channel !== "system" &&
       !actor.agentId?.startsWith("pi:")
     ) {
-      await q.execute(sql`UPDATE "RunOperation" c SET result=c.result - 'memberStopped' || '{"memberResumed":true}'::jsonb
+      await q.execute(sql`UPDATE "RunOperation" c SET result=c.result - 'memberStopped'
         FROM "Run" r WHERE r.id=c."runId" AND r."actorUserId"=${actor.userId}
         AND c.kind='agent_work_cohort' AND c.result ? 'memberStopped'
         AND c.result->'memberStopped' <@ ${JSON.stringify(records)}::jsonb`);
@@ -179,6 +184,7 @@ export async function startMemberSession(
         result: {
           kind: "agent_work",
           cause: routine.cause,
+          workCause: routine.workCause ?? routine.cause,
           records,
           work: routine.work ?? [],
         },

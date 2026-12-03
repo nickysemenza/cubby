@@ -381,34 +381,38 @@ describe("composed Work queue engine", () => {
       kind: "member",
       userId: otherUser,
     });
-    const base = fakeSource("owners", [
-      {
-        key: "mine",
-        reasons: ["a"],
-        owners: [first.id],
-        exclusiveOwner: first.id,
-      },
-      {
-        key: "theirs",
-        reasons: ["a"],
-        owners: [second.id],
-        exclusiveOwner: second.id,
-      },
-      { key: "both", reasons: ["a"], owners: [first.id, second.id] },
-      {
-        key: "shared",
-        reasons: ["a"],
-        shared: true,
-        exclusiveOwner: second.id,
-      },
-      {
-        key: "unresolved",
-        reasons: ["a"],
-        owners: [null],
-        exclusiveOwner: second.id,
-      },
-      { key: "missing", reasons: ["a"] },
-    ]);
+    const base = fakeSource(
+      "owners",
+      [
+        {
+          key: "mine",
+          reasons: ["a"],
+          owners: [first.id],
+          exclusiveOwner: first.id,
+        },
+        {
+          key: "theirs",
+          reasons: ["a"],
+          owners: [second.id],
+          exclusiveOwner: second.id,
+        },
+        { key: "both", reasons: ["a"], owners: [first.id, second.id] },
+        {
+          key: "shared",
+          reasons: ["a"],
+          shared: true,
+          exclusiveOwner: second.id,
+        },
+        {
+          key: "unresolved",
+          reasons: ["a"],
+          owners: [null],
+          exclusiveOwner: second.id,
+        },
+        { key: "missing", reasons: ["a"] },
+      ],
+      { executor: "agent" },
+    );
     const source: WorkSource = {
       ...base,
       inputLabel: "Synthetic source checks",
@@ -493,8 +497,12 @@ describe("composed Work queue engine", () => {
       memberPartyId: first.id,
       memberOnly: true,
     });
-    expect(fenced.items.map((row) => row.key)).toEqual(["mine", "shared"]);
-    expect(fenced.meta.incompleteSources?.[0]?.count).toBe(2);
+    expect(fenced.items.map((row) => row.key)).toEqual([
+      "mine",
+      "missing",
+      "shared",
+    ]);
+    expect(fenced.meta.incompleteSources?.[0]?.count).toBe(3);
     const fencedSummary = await readWorkQueueWith(ctx.db, composition, {
       input: { pageSize: 0 },
       memberPartyId: first.id,

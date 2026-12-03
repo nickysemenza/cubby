@@ -72,8 +72,10 @@ not deferred.
 7. **Cubby acts; members rarely decide.** Cubby and the Pi apply what the
    evidence supports and record what they did. This includes pairing equal
    groups of same-amount charges and orders oldest-to-oldest when every pair
-   passes settlement proof. A Member session has the same
-   authority and tools as the Pi, however it connects. A member is asked only to
+   passes settlement proof. A Member session has the same authority and tools
+   as the Pi, however it connects. The Pi can work owned and ownerless records
+   under the same proof and receipt rules. It cannot authorize new spending,
+   delete household data, or resume work a member stopped. A member is asked only to
    choose between likely duplicates, settle a money conflict, resolve an
    identity ambiguity, or authorize new spending. Each question offers an
    answer action. Paid batches under $1 are pre-approved. Other paid batches

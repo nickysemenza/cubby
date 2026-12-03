@@ -25,6 +25,7 @@ import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
 import { sha256Hex } from "@cubby/shared/sha256";
 import {
   and,
+  desc,
   eq,
   inArray,
   isNotNull,
@@ -65,12 +66,12 @@ import {
 } from "~/server/domains/run/repo/run-control";
 import { preparedImportWaitingSql } from "~/server/domains/run/repo/run-execution";
 import {
-  publishCohortWait,
   publishRunFinding,
   updateRunFinding,
 } from "~/server/domains/run/repo/run-finding";
 import {
   failOperation,
+  readOperation,
   failOperationsForRun,
 } from "~/server/domains/run/repo/run-operation";
 import { recordChange } from "~/server/generic/changes/repo/change";
@@ -764,7 +765,6 @@ async function stopRunForReviewOnce(
         failureCode: runTable.failureCode,
         purpose: runTable.purpose,
         input: runTable.input,
-        notes: runTable.notes,
         progress: runTable.progressHistory,
       })
       .from(runTable)
@@ -789,10 +789,26 @@ async function stopRunForReviewOnce(
       !(await staleRunStillEligible(tx, runId, input.staleBefore))
     )
       return { findingId: null };
-    const database = databaseForTransaction(tx);
+    if (cohort && current.status === "needs_review") return { findingId: null };
     let finding;
     let cohortSummary: string | undefined;
     if (cohort) {
+      const receipt = await readOperation(tx, { runId, operationId: "cohort" });
+      const metadata = z
+        .object({
+          workCause: z.string().optional(),
+          cause: z.string(),
+          work: z
+            .array(
+              z.object({
+                record: z.string(),
+                gap: z.string(),
+                fields: z.array(z.string()).optional(),
+              }),
+            )
+            .default([]),
+        })
+        .parse(receipt?.result);
       const assignments = await tx
         .select({
           operationId: runOperation.operationId,
@@ -806,34 +822,64 @@ async function stopRunForReviewOnce(
             eq(runOperation.kind, "member_session_assignment"),
           ),
         );
+      const toolWaits = await tx
+        .select({ result: runOperation.result })
+        .from(runOperation)
+        .where(
+          and(
+            eq(runOperation.runId, runId),
+            sql`${runOperation.result} ? 'recordWait'`,
+          ),
+        )
+        .orderBy(desc(runOperation.updatedAt));
+      const waitReasons = toolWaits.flatMap(({ result }) => {
+        const stored = z
+          .object({
+            recordWait: z.object({
+              records: z.array(z.string()),
+              reason: z.string(),
+            }),
+          })
+          .safeParse(result);
+        return stored.success ? [stored.data.recordWait] : [];
+      });
       const remaining = assignments.filter((row) => row.state === "started");
       const settled = assignments.filter(
         (row) => row.state === "completed",
       ).length;
-      cohortSummary = `${settled} settled, ${assignments.length - settled} left. ${summary}. See each assignment’s finding for its reopening event.`;
+      cohortSummary = `${settled} settled, ${remaining.length} waiting on evidence. ${summary}`;
       for (const item of remaining) {
-        const { record } = z.object({ record: z.string() }).parse(item.result);
-        const detail =
-          current.progress
-            ?.slice()
-            .reverse()
-            .find(
-              (event) =>
-                event.phase === "record_wait" && event.currentItem === record,
-            )?.detail ??
-          `${summary}. New source evidence for ${current.notes ?? "the assigned gap"} reopens this record.`;
-        const reason = `${record}: ${detail}`.slice(0, 1000);
-        finding = await publishCohortWait(
-          database,
-          runId,
-          scope.ledgerPartyId,
-          reason,
-          record,
+        const target = z
+          .object({
+            record: z.string(),
+            entityId: z.uuid(),
+            entityKind: z.string(),
+          })
+          .parse(item.result);
+        const reported = current.progress?.find(
+          (event) =>
+            event.phase === "record_wait" &&
+            event.currentItem === target.record,
+        )?.detail;
+        const offer = metadata.work.find(
+          (item) => item.record === target.record,
         );
+        const fields = offer?.fields?.join(", ");
+        const reason =
+          waitReasons.find((wait) => wait.records.includes(target.record))
+            ?.reason ??
+          reported ??
+          (fields
+            ? `Waiting for source evidence that establishes ${fields}.`
+            : `Waiting for source evidence that proves a result for ${offer?.gap ?? metadata.cause}.`);
         await failOperation(
           tx,
           { runId, operationId: item.operationId },
           reason,
+          {
+            ...target,
+            wait: { cause: metadata.workCause ?? metadata.cause, reason },
+          },
         );
       }
     } else {
@@ -864,7 +910,7 @@ async function stopRunForReviewOnce(
     const [stopped] = await tx
       .update(runTable)
       .set({
-        status: "needs_review",
+        status: cohort ? "completed" : "needs_review",
         ...(cohortSummary && { dispatchError: cohortSummary }),
         auditedAt,
         endedAt: new Date(),
