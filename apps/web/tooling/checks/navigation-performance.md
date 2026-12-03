@@ -30,6 +30,7 @@ fixture; its selectors are deliberately illustrative, not a runnable member jour
     "useful": "[data-synthetic-field]",
     "control": "button[aria-label='Open actions']"
   },
+  "response": "[data-synthetic-detail-loading], main [data-synthetic-detail] h1",
   "link": "a[href='/products/synthetic-fixture']",
   "returnLink": "a[href='/products']",
   "secondary": {
@@ -48,7 +49,7 @@ offscreen enrichment. `tbody tr` is insufficient: virtual spacers and loading ro
 can satisfy it. Select an actual populated identity/field and trial an actionable
 control in that record, then verify the selector under an intentionally slow read.
 Route-specific scopes prevent stale source content from
-satisfying readiness. Both link selectors must uniquely select same-origin
+satisfying readiness. The link selectors must uniquely select same-origin
 anchors. SPA samples reject document navigations. The trial click checks hit
 testing and actionability without invoking the control. Combined with shell
 hydration and two animation frames, this is an observed readiness proxy; it
@@ -80,8 +81,9 @@ Each repetition measures separate contexts for:
 - `cold-document`: fresh browser context with empty browser HTTP and query
   caches. This does not reset the browser process, server, database, OS or Vite
   caches. Source-map/dev compilation effects belong in the environment notes.
-- `warm-spa`: prime the target, return through its source anchor, then measure
-  navigation back to the target while preserving the document and query cache.
+- `warm-spa`: prime the target, return through the optional `returnLink` or
+  browser Back, then measure navigation to the target again while preserving
+  the document and query cache.
 - `fresh-spa`: load the source in a fresh context, then measure its target link.
   Source link preloading may still warm target data; inspect the observed
   operation-response counts before describing this as a fresh read.
@@ -99,6 +101,15 @@ pack, sample count, runtime mode and device settings on both revisions. Save
 before/after reports separately. Repetitions are paired by index; sequential
 before/after runs do not remove machine load or temporal bias. Small-sample p95
 is descriptive and often equals the maximum.
+
+An optional `response` CSS selector measures the first visible destination
+response. Match either the pending identity or the loaded title, and exclude
+content visible at the source. The browser samples in-viewport visibility
+across consecutive animation frames. Both `visibleResponseMs` and
+`actionableDetailMs` start at the anchor click for SPA samples and the
+document time origin for cold samples. Actionable detail uses the same
+readiness checks as `usefulInteractiveMs`. A response that the probe never
+observed is null and is excluded from the visible-response median.
 
 `usefulInteractiveMs` includes automation observation overhead. Document timings
 and startup resource counts apply only to cold document samples. CPU deltas

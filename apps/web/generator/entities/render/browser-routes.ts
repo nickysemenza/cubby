@@ -152,13 +152,18 @@ const renderDetailRoute = (entity: RoutedEntity): string => {
     "});\n\n" +
     `const ${name}NotFound = notFoundPage(${JSON.stringify(entity.key)});\n\n` +
     `export const Route = createFileRoute(${JSON.stringify(`/_authenticated/${basePath}/$${detailParam}`)})({\n` +
-    `  beforeLoad: ({ context }) => ensureEntityMetadata(context.queryClient, ${JSON.stringify(entity.key)}).then(() => undefined),\n` +
-    "  loader: ({ params, context, location }) =>\n" +
-    `    ensureDetailRecord(context.queryClient, ${query(`params.${detailParam}`)}, {\n` +
-    `      shortcode: params.${detailParam},\n` +
-    "      href: location.href,\n" +
-    "    }),\n" +
+    "  loader: async ({ params, context, location }) => {\n" +
+    "    await Promise.all([\n" +
+    `      ensureDetailRecord(context.queryClient, ${query(`params.${detailParam}`)}, {\n` +
+    `        shortcode: params.${detailParam},\n` +
+    "        href: location.href,\n" +
+    "      }),\n" +
+    `      ensureEntityMetadata(context.queryClient, ${JSON.stringify(entity.key)}),\n` +
+    "    ]);\n" +
+    "  },\n" +
     "  pendingComponent: DetailPagePending,\n" +
+    "  pendingMs: 0,\n" +
+    "  pendingMinMs: 0,\n" +
     "  errorComponent: RouteErrorComponent,\n" +
     `  notFoundComponent: ${name}NotFound,\n` +
     "  head: shortcodeHead,\n" +

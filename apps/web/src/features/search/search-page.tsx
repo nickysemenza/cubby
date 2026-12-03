@@ -626,13 +626,10 @@ function MobileSearchResults({
                       <SearchShortcode key="code" item={group.primary} />,
                     ]}
                     // A real `<Link>` href gives TanStack's touchstart intent
-                    // preload (`defaultPreload: "intent"` in `src/router.tsx`)
-                    // a chance to resolve the detail loader before the tap
-                    // releases, so a phone tap usually skips the pending
-                    // skeleton. `onClick` stays for the whole-row body tap
-                    // (`handleBodyClick` skips clicks that land on the title
-                    // `<a>` itself).
+                    // preload a chance to resolve the detail loader before
+                    // the tap releases. The body tap uses the same destination.
                     detailsHref={getSearchResultHref(group.primary)}
+                    detailsState={getSearchResultRoute(group.primary).state}
                     onClick={() =>
                       navigate(getSearchResultRoute(group.primary))
                     }
@@ -675,6 +672,7 @@ function MobileSearchResults({
             imageSlot={<SearchResultMedia item={item} variant="mobile" />}
             rightValues={[<SearchShortcode key="code" item={item} />]}
             detailsHref={getSearchResultHref(item)}
+            detailsState={getSearchResultRoute(item).state}
             onClick={() => navigate(getSearchResultRoute(item))}
           >
             <SearchFacts item={item} mobile />

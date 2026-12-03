@@ -18,6 +18,8 @@ export const Route = createFileRoute("/_authenticated/usda/$id")({
     return { description: data.foodInfo.description };
   },
   pendingComponent: DetailPagePending,
+  pendingMs: 0,
+  pendingMinMs: 0,
   errorComponent: RouteErrorComponent,
   notFoundComponent: () => (
     <Page variant="list" title="USDA food not found" entity="usda-food">

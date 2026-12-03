@@ -1,6 +1,6 @@
 import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
 import type { Icon } from "@phosphor-icons/react/lib";
-import { Link } from "@tanstack/react-router";
+import { Link, type LinkProps } from "@tanstack/react-router";
 import { cn } from "cn";
 import {
   Children,
@@ -37,6 +37,7 @@ interface MobileCardProps {
   children?: ReactNode;
   className?: string;
   detailsHref?: string;
+  detailsState?: LinkProps["state"];
   title?: ReactNode;
   titleIcon?: Icon;
   subtitle?: ReactNode;
@@ -65,12 +66,14 @@ interface MobileCardProps {
 function PrimaryTitle({
   title,
   detailsHref,
+  detailsState,
   onClick,
   titleIcon: TitleIcon,
   iconClassName = "size-3.5",
 }: {
   title: ReactNode;
   detailsHref?: string;
+  detailsState?: LinkProps["state"];
   onClick?: () => void;
   titleIcon?: Icon;
   iconClassName?: string;
@@ -98,6 +101,7 @@ function PrimaryTitle({
     return (
       <Link
         to={detailsHref}
+        state={detailsState}
         className="flex min-h-11 w-full min-w-0 items-center text-left"
       >
         {content}
@@ -249,6 +253,7 @@ function CompactMobileRow({
   children,
   className,
   detailsHref,
+  detailsState,
   title,
   titleIcon,
   subtitle,
@@ -363,6 +368,7 @@ function CompactMobileRow({
         <PrimaryTitle
           title={title}
           detailsHref={detailsHref}
+          detailsState={detailsState}
           onClick={onClick}
           titleIcon={titleIcon}
         />
@@ -397,6 +403,7 @@ export function MobileCard({
   children,
   className,
   detailsHref,
+  detailsState,
   title,
   titleIcon: TitleIcon,
   subtitle,
@@ -418,6 +425,7 @@ export function MobileCard({
         actions={actions}
         className={className}
         detailsHref={detailsHref}
+        detailsState={detailsState}
         title={title}
         titleIcon={TitleIcon}
         subtitle={subtitle}
@@ -481,6 +489,7 @@ export function MobileCard({
                   <PrimaryTitle
                     title={title}
                     detailsHref={detailsHref}
+                    detailsState={detailsState}
                     onClick={onClick}
                     titleIcon={TitleIcon}
                     iconClassName="size-4"
@@ -504,6 +513,7 @@ export function MobileCard({
                 {detailsHref && (
                   <Link
                     to={detailsHref}
+                    state={detailsState}
                     className="flex size-11 items-center justify-center text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                     aria-label="View details"
                   >

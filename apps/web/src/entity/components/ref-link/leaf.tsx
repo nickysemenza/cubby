@@ -23,6 +23,7 @@ import {
   type EntityDetailParams,
   type EntityDetailRoute,
 } from "~/entity/entities";
+import { recordOpeningState } from "~/entity/navigation/record-opening-state";
 import { useIsInspected } from "~/entity/preview/inspected-record";
 import {
   hoverPreviewEntities,
@@ -77,6 +78,7 @@ export const dottedEntityLink =
 
 type PreviewRefLinkProps = {
   entity: HoverPreviewEntity;
+  title: string;
   /**
    * The canonical public id used for both navigation and the preview query.
    * For `usda-food` this is `String(fdc_id)`.
@@ -106,6 +108,7 @@ type PreviewRefLinkProps = {
 function PreviewRefLink({
   entity,
   id,
+  title,
   children,
   displayImage,
   fallbackMark,
@@ -132,6 +135,7 @@ function PreviewRefLink({
         render={
           <Link
             {...browserEntityDetailLink(entity, id)}
+            state={recordOpeningState(id, { title, image: displayImage })}
             className={linkClass}
             aria-label={ariaLabel}
             onClick={(event) => event.stopPropagation()}
@@ -215,6 +219,7 @@ type TableLinkBase = {
   className?: string;
   title?: string;
   ariaLabel?: string;
+  state?: LinkProps["state"];
 } & (USDALookupRoute | EntityRoute);
 
 /**
@@ -230,12 +235,14 @@ export function TableRefLink({
   title,
   ariaLabel,
   tone,
+  state,
 }: { tone?: TableLinkRole } & TableLinkBase) {
   return (
     <Link
       className={tableLinkVariants({ tone, className })}
       to={to}
       params={params}
+      state={state}
       title={title}
       aria-label={ariaLabel}
       onClick={(event) => event.stopPropagation()}
@@ -335,6 +342,7 @@ export function ChipRefLink({
     <PreviewRefLink
       entity={entity}
       id={id}
+      title={leaf}
       displayImage={displayImage ?? null}
       showIdentityMark={false}
       className={tableLinkVariants({
@@ -353,6 +361,7 @@ export function ChipRefLink({
     <TableRefLink
       to={entities[entity].routes.detail}
       params={entityDetailParams(id)}
+      state={recordOpeningState(id, { title: leaf, image: displayImage })}
       title={label}
       ariaLabel={!identity && (parent || qualifier) ? label : undefined}
       tone={identity ? "identity" : undefined}

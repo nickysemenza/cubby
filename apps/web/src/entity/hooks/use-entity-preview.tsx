@@ -24,6 +24,7 @@ import {
   prefetchEntityPreview,
 } from "~/entity/entity-query";
 import { readRecordField } from "~/entity/entity-references";
+import { recordOpeningState } from "~/entity/navigation/record-opening-state";
 import { SidePanel } from "~/ui/overlays/side-panel";
 import { Button } from "~/ui/primitives/button";
 import { Sheet, SheetContent, SheetTitle } from "~/ui/primitives/sheet";
@@ -71,7 +72,11 @@ const SHEET_MEDIA_QUERY = "not all";
 export type PreviewPresentation = "dock" | "sheet" | "mobile";
 
 export interface EntityPreviewBrowserOperations {
-  navigateToDetail: (entity: Entity, id: string) => void | Promise<void>;
+  navigateToDetail: (
+    entity: Entity,
+    id: string,
+    name?: string,
+  ) => void | Promise<void>;
   prefetchDetail: (entity: Entity, id: string) => void | Promise<void>;
   cancelPrefetch: (queryKey: readonly unknown[]) => void | Promise<void>;
 }
@@ -263,9 +268,12 @@ export function useEntityPreview(
   const router = useRouter();
   const productionBrowserOperations = useMemo<EntityPreviewBrowserOperations>(
     () => ({
-      navigateToDetail: (entity, id) => {
+      navigateToDetail: (entity, id, name) => {
         if (!isBrowserRoutedEntity(entity)) return;
-        return navigate(browserEntityDetailLink(entity, id));
+        return navigate({
+          ...browserEntityDetailLink(entity, id),
+          state: name ? recordOpeningState(id, { title: name }) : undefined,
+        });
       },
       prefetchDetail: (entity, id) =>
         prefetchEntityPreview(queryClient, entity, id),
@@ -417,6 +425,7 @@ export function useEntityPreview(
         void browserOperations.navigateToDetail(
           resolved.entityKind,
           resolved.id,
+          resolved.name,
         );
         return;
       }

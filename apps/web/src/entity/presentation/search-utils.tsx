@@ -5,6 +5,7 @@ import { cn } from "cn";
 import { EntityCover } from "~/entity/components/entity-cover";
 import { RecordEmoji } from "~/entity/components/record-emoji";
 import { EntityIcon, entities, entityDetailParams } from "~/entity/entities";
+import { recordOpeningState } from "~/entity/navigation/record-opening-state";
 import { IconTile } from "~/ui/media/icon-tile";
 
 import { getLocationIcon, getLocationTypeColor } from "./location-type-theme";
@@ -25,6 +26,11 @@ export function getSearchResultRoute(item: SearchDestination) {
   return {
     to: entities[entity].routes.detail,
     params: entityDetailParams(item.id),
+    state: recordOpeningState(item.id, {
+      title: item.title,
+      context: searchHitContext(item),
+      image: item.imageUrl ? { url: item.imageUrl } : undefined,
+    }),
   };
 }
 
