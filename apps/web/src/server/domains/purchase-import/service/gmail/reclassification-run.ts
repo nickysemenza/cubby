@@ -3,24 +3,23 @@ import { mailReclassifyRunInput } from "@cubby/schemas/run-fields";
 
 import type { Database } from "~/server/db";
 import { readReclassificationReceipts } from "~/server/domains/purchase-import/repo/gmail/reclassification-receipt";
-import {
-  type ReclassificationPorts,
-  executeReclassificationTarget,
-} from "~/server/domains/purchase-import/service/gmail/reclassification-target";
 import { writeRunningAttemptProgress } from "~/server/domains/run/repo/ai-work-state";
 import type { WorkflowRunParams } from "~/server/workflows/runs/contract";
 import { claimWorkflowRun } from "~/server/workflows/runs/lifecycle";
 
-export type AiWorkPorts = {
-  reclassification?: ReclassificationPorts;
-  sweep?: import("./suggestion-sweep").SuggestionSweepPorts;
-};
+import {
+  type ReclassificationPorts,
+  executeReclassificationTarget,
+} from "./reclassification-target";
 
-/** One captured Email per page; model Answers and the Run checkpoint survive retries. */
-export async function advanceAiWorkRun(
+/**
+ * Advances a relevance reclassification Run by one captured Email per page;
+ * model Answers and the Run checkpoint survive retries.
+ */
+export async function advanceReclassificationRun(
   db: Database,
   params: WorkflowRunParams,
-  ports: AiWorkPorts = {},
+  ports?: ReclassificationPorts,
 ) {
   const owner = await claimWorkflowRun(db, params);
   if (!owner) return null;
@@ -42,14 +41,7 @@ export async function advanceAiWorkRun(
   }
   const target = input.emails[results.length];
   if (target)
-    results.push(
-      await executeReclassificationTarget(
-        db,
-        owner,
-        target,
-        ports.reclassification,
-      ),
-    );
+    results.push(await executeReclassificationTarget(db, owner, target, ports));
   const complete = results.length === input.emails.length;
   const failed = results.some((result) => result.outcome === "failed");
   await writeRunningAttemptProgress(db, owner.id, params.attempt, {

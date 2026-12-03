@@ -546,7 +546,11 @@ describe("MCP catalog", () => {
     });
     for (const [tool, action, input] of [
       ["ai_funding", "reset_funding_refusal", {}],
-      ["run", "discover_mail", { mailboxId: "synthetic@example.test" }],
+      [
+        "purchase_import",
+        "discover_mail",
+        { mailboxId: "synthetic@example.test" },
+      ],
       [
         "entity",
         "merge",

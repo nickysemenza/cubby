@@ -212,7 +212,7 @@ export async function classifySessionMail(
     if (pi)
       await runAfterCommit(db, async (committed) => {
         const { settleCohortReceipts } =
-          await import("~/server/domains/run/operations/agent-work");
+          await import("~/server/domains/purchase-import/operations/agent-work");
         try {
           await settleCohortReceipts(committed, runId);
         } catch (error) {

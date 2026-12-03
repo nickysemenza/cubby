@@ -4,7 +4,7 @@ import { Link } from "@tanstack/react-router";
 import { entityListHref } from "~/entity/entity-list-href";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { entityMetadataQueryOptions } from "~/entity/metadata";
-import { run } from "~/integrations/tanstack-query/generated/domains/run.gen";
+import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/purchaseImport.gen";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { Stack } from "~/ui/layout/stack";
 import { Switch } from "~/ui/primitives/switch";
@@ -36,24 +36,30 @@ function NeedsYouLink() {
 export function MailImportSettings() {
   const queryClient = useQueryClient();
   const status = useQuery({
-    ...run.mailImport.queryOptions({}),
+    ...purchaseImport.mailImport.queryOptions({}),
     refetchOnMount: true,
     refetchOnWindowFocus: true,
   });
   const toggle = useActionMutation({
-    mutationFn: () => run.setMailImport.mutationOptions(),
+    mutationFn: () => purchaseImport.setMailImport.mutationOptions(),
     success: "Mail import updated",
     error: "Couldn't update Mail import",
     onSuccess: (data) => {
-      queryClient.setQueryData(run.mailImport.queryOptions({}).queryKey, data);
+      queryClient.setQueryData(
+        purchaseImport.mailImport.queryOptions({}).queryKey,
+        data,
+      );
     },
   });
   const historicalToggle = useActionMutation({
-    mutationFn: () => run.setMailHistory.mutationOptions(),
+    mutationFn: () => purchaseImport.setMailHistory.mutationOptions(),
     success: "Historical mailbox import updated",
     error: "Couldn't update historical mailbox import",
     onSuccess: (data) => {
-      queryClient.setQueryData(run.mailImport.queryOptions({}).queryKey, data);
+      queryClient.setQueryData(
+        purchaseImport.mailImport.queryOptions({}).queryKey,
+        data,
+      );
     },
   });
   const mailboxes = status.data?.mailboxes ?? [];

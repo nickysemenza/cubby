@@ -19,7 +19,10 @@ domains between `src/app/` and `src/features/` under different names.
   sibling feature folders in `domains/` (`purchase-import`, `purchase-agent`,
   `photo-import`, `calendar`, `usda-release`, `transaction-import`,
   `household-contribution`, `mail`, `image-processing`, `garden`,
-  `dashboard`, `recommendation`).
+  `dashboard`, `recommendation`). `run` holds only the generic Run
+  lifecycle; a purpose's behavior stays in its owning domain, and generic Run
+  code reaches it through the `workflows/runs/run-purposes.ts` composition
+  root, which the layer rule treats as an entry point.
 - **Generic capabilities.** Entity-agnostic capabilities live in
   `apps/web/src/server/generic/<capability>/` (merge, removal, relatedness,
   data-quality, problems, entity-report, entity-graph, embedding, search,

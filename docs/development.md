@@ -95,6 +95,12 @@ Start streams   →  cancellable workflow streams
   `observability/`, `mcp/`, `ai/`). The client mirrors the domain names in
   `src/features/<domain>/`; `src/entity/` is the generic entity platform and
   `src/ui/` the shared component kit.
+- `src/server/domains/run/` owns only the generic Run lifecycle: control,
+  steps, operations, progress and detail. Purpose behavior stays in its owning
+  domain (Mail import, discovery, reclassification and the Pi's agent-work
+  admission in `purchase-import`); generic Run code reaches it only
+  through `src/server/workflows/runs/run-purposes.ts`. AI operations live in
+  `src/server/ai/operations/`.
 - Services own workflows and external enrichment. Repositories own
   transactions, invariants and entity-specific SQL. `Database` is a
   request-scoped handle, and repository helpers resolve its Drizzle client.

@@ -525,7 +525,7 @@ export async function executePurchaseAgentMutation<T>(input: {
     throw createAppError("MACHINERY_DECISION_NOT_OFFERED", outcome.refusal);
   if (run.purpose === "agent_work" && run.party && run.actorUserId) {
     const { settleCohortReceipts } =
-      await import("~/server/domains/run/operations/agent-work");
+      await import("~/server/domains/purchase-import/operations/agent-work");
     await runAfterCommit(input.principal.context.db, async (db) => {
       try {
         await settleCohortReceipts(db, run.id);

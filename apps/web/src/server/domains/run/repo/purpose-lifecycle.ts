@@ -1,10 +1,5 @@
 import type { LedgerPartyId, RunId } from "@cubby/schemas/identifiers";
-import {
-  agentImportRunPurpose,
-  type AgentImportRunPurpose,
-} from "@cubby/schemas/import-run-agent";
 import type { AgentFailureCode } from "@cubby/schemas/purchase-agent-services";
-import type { RunPurpose } from "@cubby/schemas/run-fields";
 
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
 import type { run } from "~/server/db/schema";
@@ -37,8 +32,9 @@ export type RunTargetRow = {
 
 /**
  * What an agent-coordinated purpose does at each generic Run transition. The
- * owning domain implements it; generic control calls it inside the control
- * transaction after its own row writes.
+ * owning domain implements it and `workflows/runs/run-purposes.ts` registers
+ * it; generic control calls it inside the control transaction after its own
+ * row writes.
  */
 export type RunPurposeLifecycle = {
   readonly targets: (
@@ -91,19 +87,6 @@ export type RunPurposeLifecycle = {
   ) => Promise<void>;
 };
 
-const lifecycles = {
-  mail_import: async () =>
-    (await import("~/server/domains/purchase-import/repo/mail-run-lifecycle"))
-      .mailRunLifecycle,
-  photo_inventory: async () =>
-    (await import("~/server/domains/photo-import/repo/run/photo-run"))
-      .photoRunLifecycle,
-} satisfies Record<
-  Exclude<AgentImportRunPurpose, "agent_work">,
-  () => Promise<RunPurposeLifecycle>
->;
-
-/** The owning domain's lifecycle, or null for a purpose without a coordinator. */
 /** Target states a retry carries to its successor. */
 export const UNRESOLVED_TARGET_STATES: ReadonlySet<string> = new Set([
   "pending",
@@ -112,12 +95,3 @@ export const UNRESOLVED_TARGET_STATES: ReadonlySet<string> = new Set([
   "needs_evidence",
   "unavailable",
 ]);
-
-export async function runPurposeLifecycle(
-  purpose: RunPurpose | string,
-): Promise<RunPurposeLifecycle | null> {
-  const agent = agentImportRunPurpose.safeParse(purpose);
-  return agent.success && agent.data !== "agent_work"
-    ? lifecycles[agent.data]()
-    : null;
-}

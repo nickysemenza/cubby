@@ -12,13 +12,12 @@ import {
   preparePurchaseImport,
 } from "~/server/domains/purchase-import/operations/import-orders";
 import { startAgentRunFixture } from "~/server/domains/purchase-import/service/import-run.fixtures";
+import { executeLeasedOperation } from "~/server/domains/run/repo/operation";
 import { insertDebugEventOperations } from "~/server/domains/run/repo/run-operation";
 import { requireActor } from "~/server/http/request-context";
 import { executePurchaseAgentMutation } from "~/server/mcp/purchase-agent-protocol";
 import { mcpTestPrincipal } from "~/server/testing/mcp-test-utils";
 import { createTestRequestContext } from "~/server/testing/request-context";
-
-import { executeLeasedOperation } from "./operation";
 
 /**
  * RunOperation rows outlive deploys: a Run paused today resumes on tomorrow's

@@ -227,8 +227,8 @@ const fieldEvaluate: StepDriversFor<"sweep">["field_evaluate"] = {
     const pending = asks.length - completed - failed - skipped;
     if (pending === 0)
       await (
-        await import("../repo/ai-work-state")
-      ).settleFieldSweepEffects(
+        await import("~/server/ai/fields/repo/answer-effects")
+      ).settleFieldAnswerEffects(
         db,
         run.id,
         buildActorContext(run.actorUserId, run.channel, { runId: run.id }),

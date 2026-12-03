@@ -46,12 +46,10 @@ import {
   runOperation,
   vendorAccount,
 } from "~/server/db/schema";
-import {
-  runPurposeLifecycle,
-  type RunTargetRow,
-} from "~/server/domains/run/repo/purpose-lifecycle";
+import type { RunTargetRow } from "~/server/domains/run/repo/purpose-lifecycle";
 import { getRunHeaderByShortcode } from "~/server/domains/run/repo/run";
 import { DEBUG_EVENT_KIND } from "~/server/domains/run/repo/run-operation";
+import { runPurposeLifecycle } from "~/server/workflows/runs/run-purposes";
 
 import { loadRunReportedWork } from "./import-review-gaps";
 import { listRunTargetOutcomes, readMailRunGapCategories } from "./run-target";

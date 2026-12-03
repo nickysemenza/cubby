@@ -61,10 +61,7 @@ import {
   loadRunControlScopeByShortcode,
 } from "~/server/domains/run/repo/control-scope";
 import { dispatchStartedRun } from "~/server/domains/run/repo/coordinator-dispatch";
-import {
-  runPurposeLifecycle,
-  UNRESOLVED_TARGET_STATES,
-} from "~/server/domains/run/repo/purpose-lifecycle";
+import { UNRESOLVED_TARGET_STATES } from "~/server/domains/run/repo/purpose-lifecycle";
 import {
   readRunPurpose,
   runPurposePolicy,
@@ -79,6 +76,7 @@ import { runControlRefusal } from "~/server/domains/run/run-control-rules";
 import { createAppError } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+import { runPurposeLifecycle } from "~/server/workflows/runs/run-purposes";
 
 /**
  * Consumer-side fence: only the active event generation may admit the agent.

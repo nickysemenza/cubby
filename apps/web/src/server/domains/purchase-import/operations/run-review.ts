@@ -165,7 +165,7 @@ async function reconcileSettledRunOnce(
     return { reconciled: false as const, status: "running" as const };
   if (scope.public.purpose === "agent_work" && !input.staleBefore) {
     const { settleCohortReceipts } =
-      await import("~/server/domains/run/operations/agent-work");
+      await import("~/server/domains/purchase-import/operations/agent-work");
     await settleCohortReceipts(db, input.runId, true);
     if ((await loadRunScope(db, input.runId)).public.status === "completed") {
       await abortCohortAfterCommit(db, input.runId);
@@ -393,7 +393,7 @@ export async function expireCohort(
   now = new Date(),
 ) {
   const { settleCohortReceipts } =
-    await import("~/server/domains/run/operations/agent-work");
+    await import("~/server/domains/purchase-import/operations/agent-work");
   await settleCohortReceipts(db, runId, false, { at: now, generation });
   const scope = await loadRunScope(db, runId);
   if (scope.public.status === "completed") {

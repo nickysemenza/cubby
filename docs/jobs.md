@@ -276,7 +276,7 @@ govern routine admission.
 one household drain at any hour. It admits due work in a short surge across
 runnable slices and brief, named waits, then ends so the database can sleep.
 Background Work shows its receipt, phase and processed count. A mailbox
-history crawl (`run.crawl_mail_history`, CLI `cubby call run.crawlMailHistory`)
+history crawl (`purchase_import.crawl_mail_history`, CLI `cubby call purchaseImport.crawlMailHistory`)
 yields to new mail and targeted searches. A drain can advance due crawl pages
 within its slice. Crawl pages alone never extend the drain, and the Pass wakes itself.
 

@@ -34,7 +34,7 @@ slip through appear in the duplicate-Vendor review.
 ## Mail import
 
 Mail import is one switch per connected mailbox (Settings → Mail import, or
-`run.set_mail_import` over MCP). While it is on, the daily discovery pass needs
+`purchase_import.set_mail_import` over MCP). While it is on, the daily discovery pass needs
 no further approval. It classifies new mail from every sender so an unfamiliar
 Vendor can be discovered. **Historical mailbox import** is a separate household
 setting, off by default. It enables the broad crawl and automatic historical
@@ -42,14 +42,14 @@ Vendor, sender and unallocated-charge searches. Turn it off to park that work at
 its checkpoint and free its mailbox slots. Turning it on instructs Cubby to
 resume or recreate the crawl from saved coverage, including after an earlier
 member cancellation. Cancelling a crawl while the switch is on stops that Run
-until the next off-to-on transition. Set it with MCP `run.set_mail_history` or CLI
-`cubby call run.setMailHistory`. With it on, an owned mailbox crawl can
-also be started with `run.crawl_mail_history` or `cubby call run.crawlMailHistory`
+until the next off-to-on transition. Set it with MCP `purchase_import.set_mail_history` or CLI
+`cubby call purchaseImport.setMailHistory`. With it on, an owned mailbox crawl can
+also be started with `purchase_import.crawl_mail_history` or `cubby call purchaseImport.crawlMailHistory`
 and a `mailboxId`. Every search excludes Spam and Trash.
 
 Use **Import mail history** on a Vendor or owned Vendor Account for an explicit
 scoped import, including when the household switch is off. MCP
-`run.controlled_mail_import` accepts the mailbox and `vendorId` or
+`purchase_import.controlled_mail_import` accepts the mailbox and `vendorId` or
 `vendorAccountId`. It uses matching retained evidence before looking for missing
 originals. Broad-acquired undecided Email appears as **History saved for scoped
 import** while off. A scoped import or matching new-mail thread can reopen it

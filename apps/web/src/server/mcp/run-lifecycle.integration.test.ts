@@ -256,7 +256,9 @@ describe("Mail import switch and discovery through MCP", () => {
     });
     // Coverage must expose unsearched relationships without inventing an account
     // or claiming that absent sender identity means Gmail contains no matches.
-    const coverage = await call("run_read", { action: "mail_coverage" });
+    const coverage = await call("purchase_import_read", {
+      action: "mail_coverage",
+    });
     expect(coverage.isError).not.toBe(true);
     expect(coverage.structuredContent).toMatchObject({
       mailboxes: [{ mailboxId, enabled: false, canControl: true }],
@@ -276,11 +278,12 @@ describe("Mail import switch and discovery through MCP", () => {
       ],
     });
     expect(
-      (await call("run_read", { action: "mail_import" })).structuredContent,
+      (await call("purchase_import_read", { action: "mail_import" }))
+        .structuredContent,
     ).toMatchObject({ mailboxes: [{ mailboxId, enabled: false }] });
     expect(
       (
-        await call("run", {
+        await call("purchase_import", {
           action: "discover_mail",
           mailboxId,
         })
@@ -308,13 +311,13 @@ describe("Mail import switch and discovery through MCP", () => {
           eq(kernelPass.key, classificationOnly.id),
         ),
       );
-    const enabled = await call("run", enable());
+    const enabled = await call("purchase_import", enable());
     expect(enabled.isError).not.toBe(true);
     expect(enabled.structuredContent).toMatchObject({
       mailboxes: [{ mailboxId, enabled: true }],
     });
 
-    const discovered = await call("run", {
+    const discovered = await call("purchase_import", {
       action: "discover_mail",
       mailboxId,
     });
@@ -375,7 +378,8 @@ describe("Mail import switch and discovery through MCP", () => {
       },
     });
     expect(
-      (await call("run_read", { action: "mail_import" })).structuredContent,
+      (await call("purchase_import_read", { action: "mail_import" }))
+        .structuredContent,
     ).not.toHaveProperty("budget");
     const reset = await call("ai_funding", {
       action: "reset_funding_refusal",
@@ -391,8 +395,8 @@ describe("Mail import switch and discovery through MCP", () => {
       },
       paid: { state: "refused" },
     });
-    expect((await call("run", enable())).isError).not.toBe(true);
-    const discovered = await call("run", {
+    expect((await call("purchase_import", enable())).isError).not.toBe(true);
+    const discovered = await call("purchase_import", {
       action: "discover_mail",
       mailboxId,
     });
@@ -402,9 +406,10 @@ describe("Mail import switch and discovery through MCP", () => {
 
   it("refuses a caller without a member link and a mailbox the member does not own", async () => {
     await connect(mailboxId);
-    expect((await call("run", enable())).isError).toBe(true);
+    expect((await call("purchase_import", enable())).isError).toBe(true);
     expect(
-      (await call("run", { action: "discover_mail", mailboxId })).isError,
+      (await call("purchase_import", { action: "discover_mail", mailboxId }))
+        .isError,
     ).toBe(true);
     await insertWithShortcode(ctx.db, "ledgerParty", {
       name: "Synthetic MCP approval member",
@@ -412,11 +417,12 @@ describe("Mail import switch and discovery through MCP", () => {
       userId: ctx.actor.userId,
     });
     expect(
-      (await call("run", enable("synthetic-unowned-mailbox"))).isError,
+      (await call("purchase_import", enable("synthetic-unowned-mailbox")))
+        .isError,
     ).toBe(true);
     expect(
       (
-        await call("run", {
+        await call("purchase_import", {
           action: "discover_mail",
           mailboxId: "synthetic-unowned-mailbox",
         })
@@ -456,7 +462,7 @@ describe("Mail import switch and discovery through MCP", () => {
   it("refuses a Run-delegated agent turning on Mail import", async () => {
     const run = await agentRun("mail_import");
     await connect(mailboxId);
-    const refused = await call("run", enable(), run.id);
+    const refused = await call("purchase_import", enable(), run.id);
     expect(refused.isError).toBe(true);
     const vendor = await insertWithShortcode(ctx.db, "vendor", {
       name: "Synthetic delegated control Vendor",
@@ -464,7 +470,7 @@ describe("Mail import switch and discovery through MCP", () => {
     expect(
       (
         await call(
-          "run",
+          "purchase_import",
           {
             action: "controlled_mail_import",
             mailboxId,
@@ -477,7 +483,7 @@ describe("Mail import switch and discovery through MCP", () => {
     expect(
       (
         await call(
-          "run",
+          "purchase_import",
           { action: "resume_controlled_mail_import", mailboxId },
           run.id,
         )

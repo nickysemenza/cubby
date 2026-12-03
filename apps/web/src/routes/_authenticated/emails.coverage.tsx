@@ -5,7 +5,7 @@ import { z } from "zod";
 import { ensureEntityMetadata } from "~/entity/metadata";
 import { Page } from "~/entity/page/page";
 import { MailCoveragePage } from "~/features/email/mail-coverage";
-import { run } from "~/integrations/tanstack-query/generated/domains/run.gen";
+import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/purchaseImport.gen";
 import { pageTitle } from "~/lib/page-title";
 
 const searchSchema = z.object({
@@ -27,7 +27,9 @@ export const Route = createFileRoute("/_authenticated/emails/coverage")({
     );
   },
   loader: ({ context }) => {
-    void context.queryClient.prefetchQuery(run.mailCoverage.queryOptions({}));
+    void context.queryClient.prefetchQuery(
+      purchaseImport.mailCoverage.queryOptions({}),
+    );
   },
   head: () => ({ meta: [{ title: pageTitle("Mail coverage") }] }),
   component: CoverageRoute,

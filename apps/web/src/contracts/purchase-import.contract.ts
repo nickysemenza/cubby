@@ -16,11 +16,24 @@ import {
   reviewEmailEvidenceInput,
   reviewEmailEvidenceOut,
 } from "@cubby/schemas/email-decision-review";
+import { runShortcode } from "@cubby/schemas/identifiers";
+import { mailCoverage } from "@cubby/schemas/mail-coverage";
+import {
+  controlledMailImportInput,
+  controlledMailImportOutput,
+  mailMatchPreview,
+} from "@cubby/schemas/mail-coverage-control";
 import {
   mailImportOutcomesInput,
   mailImportOutcomesOut,
 } from "@cubby/schemas/mail-import-outcome";
 import {
+  mailImportStatus,
+  setMailImportInput,
+  historicalMailImportInput,
+} from "@cubby/schemas/mail-import-settings";
+import {
+  mailboxDiscoveryStartOutput,
   mailClassificationQueueInput,
   mailClassificationQueueOut,
   sessionMailClassificationInput,
@@ -48,6 +61,7 @@ import {
   reviewImportEvidenceInput,
   reviewImportEvidenceOut,
 } from "@cubby/schemas/purchase-import";
+import { runStatus } from "@cubby/schemas/run-fields";
 import { z } from "zod";
 
 import { defineContract, mutation, query } from "~/contracts/define";
@@ -233,6 +247,84 @@ export const purchaseImportContract = defineContract(
       input: mailResolveInput,
       output: mailResolveOut,
       invalidates: ["purchase", "email", "shipment"],
+    }),
+    mailCoverage: query({
+      description:
+        "Vendor-by-mailbox search coverage, local scanned/classified/retained Email counts and distinct linked Purchases, with existing Vendor Account context. Local counts are not Gmail totals; absent search identities and unknown historical match totals remain explicit.",
+      input: z.strictObject({}),
+      output: mailCoverage,
+      cache: {
+        tags: [["run"], ["email"], ["vendor"], ["vendorAccount"]],
+        profile: "live-status",
+      },
+    }),
+    mailMatchPreview: query({
+      description:
+        "Preview matching Gmail message counts for one Vendor or owned VendorAccount and the connected member mailbox, using the same inclusive date bounds and verified sender/domain search as controlled import. Larger results are estimates; no messages are ingested and automation is unchanged.",
+      input: controlledMailImportInput,
+      output: mailMatchPreview,
+    }),
+    controlledMailImport: mutation({
+      description:
+        "Import mail scoped to one Vendor or your VendorAccount from a connected member mailbox, optionally within inclusive received-date bounds (omitted means all history). Pauses other automatic imports for that mailbox until explicitly resumed; active work finishes before this scope starts. Sender/domain search is candidate retrieval; normal attribution and purchase-evidence rules still apply.",
+      input: controlledMailImportInput,
+      output: controlledMailImportOutput,
+      invalidates: ["runOnly"],
+    }),
+    resumeControlledMailImport: mutation({
+      description:
+        "Release a mailbox's controlled-import pause and restore its previous automatic-import setting. A mailbox that was off stays off; already queued work may continue after the active controlled scope finishes.",
+      input: setMailImportInput.pick({ mailboxId: true }),
+      output: mailImportStatus,
+      invalidates: ["runOnly"],
+    }),
+    mailImport: query({
+      description:
+        "The member's connected Gmail mailboxes with their automatic Mail import switch and targeted-search progress. AI funding for the imports is household-wide: ai_funding_read.status.",
+      input: z.strictObject({}),
+      output: mailImportStatus,
+      // Search progress moves while discovery runs; Run writes refresh it.
+      cache: { tags: [["run"]], profile: "live-status" },
+    }),
+    setMailImport: mutation({
+      description:
+        "Turn automatic Mail import on or off for one connected mailbox (state: purchase_import_read.mail_import). On, scheduled discovery searches known Vendors' senders and unmatched transaction merchants and imports unambiguous purchases using household AI funding (ai_funding_read.status), waiting only while every funding source refuses.",
+      input: setMailImportInput,
+      output: mailImportStatus,
+      invalidates: ["runOnly"],
+    }),
+    setMailHistory: mutation({
+      description:
+        "Enable or park household mailbox-history acquisition and automatic targeted mail searches. Member control only. New mail and explicitly scoped imports follow their existing rules.",
+      input: historicalMailImportInput,
+      output: mailImportStatus,
+      invalidates: ["runOnly", "email"],
+    }),
+    discoverMail: mutation({
+      description:
+        "Start Mail discovery now for one mailbox with Mail import on; replays an active launch.",
+      openWorld: true,
+      input: setMailImportInput.pick({ mailboxId: true }),
+      output: mailboxDiscoveryStartOutput,
+      invalidates: ["runOnly"],
+    }),
+    crawlMailHistory: mutation({
+      description:
+        "With Historical mailbox import on, start or continue the full Gmail history crawl of your connected mailbox, excluding Spam and Trash. An active crawl and a completed cursor are reused. Use only on the member's instruction.",
+      input: setMailImportInput.pick({ mailboxId: true }),
+      output: mailboxDiscoveryStartOutput,
+      invalidates: ["runOnly"],
+    }),
+    promoteMailDiscovery: mutation({
+      description:
+        "Move one of the member's own Mail discovery Runs that is waiting for mailbox admission (paused, mail_discovery_admission_wait) to the front of that mailbox's line as member work: it starts now when a search slot is free, otherwise the current owner yields at its next page boundary. Member sessions only.",
+      input: z.object({ runId: runShortcode }),
+      output: z.object({
+        runId: runShortcode,
+        status: runStatus,
+        failureCode: z.string().nullable(),
+      }),
+      invalidates: ["runOnly"],
     }),
   },
   { exposure: "capability" },

@@ -5,7 +5,7 @@ import { useState } from "react";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
-import { run } from "~/integrations/tanstack-query/generated/domains/run.gen";
+import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/purchaseImport.gen";
 import { Picker } from "~/ui/combobox/picker";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { Overlay } from "~/ui/overlays/overlay";
@@ -17,9 +17,12 @@ type Scope = Pick<ControlledMailImportInput, "vendorId" | "vendorAccountId">;
 function ImportMailHistory({ scope }: { scope: Scope }) {
   const [open, setOpen] = useState(false);
   const [selectedMailbox, setSelectedMailbox] = useState("");
-  const mail = useQuery({ ...run.mailImport.queryOptions({}), enabled: open });
+  const mail = useQuery({
+    ...purchaseImport.mailImport.queryOptions({}),
+    enabled: open,
+  });
   const start = useActionMutation({
-    mutationFn: () => run.controlledMailImport.mutationOptions(),
+    mutationFn: () => purchaseImport.controlledMailImport.mutationOptions(),
     success: "Mail history import requested",
     error: "Couldn't import mail history",
   });

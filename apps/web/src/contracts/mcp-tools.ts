@@ -133,11 +133,11 @@ export const MCP_TOOL_DESCRIPTIONS = {
   },
   purchase_import: {
     description:
-      "Import a purchase from its source: prepare then commit one immutable import plan; confirm a merchant's Vendor; reclassify a Purchase document. A member's Claude/Codex session and Pi's Mail import use the same writers.",
+      "Import a purchase from its source: prepare then commit one immutable import plan; confirm a merchant's Vendor; reclassify a Purchase document; control the member's Mail import and Mail discovery. A member's Claude/Codex session and Pi's Mail import use the same writers. set_mail_import, discover_mail and crawl_mail_history require the member's explicit instruction.",
   },
   run: {
     description:
-      "Control Runs (Mail import, photo inventory, or a member's import); read one with run_read.work_snapshot. A photo-inventory Run's item grouping is proposed for human review (propose_groups) or committed when the user asks to skip review (commit_group). Continue an existing prepared import with commit_prepared and its original operation IDs when its resolutions are known. set_mail_import, discover_mail, crawl_mail_history and approve/reject require the member's explicit instruction.",
+      "Control Runs (Mail import, photo inventory, or a member's import); read one with run_read.work_snapshot. A photo-inventory Run's item grouping is proposed for human review (propose_groups) or committed when the user asks to skip review (commit_group). Continue an existing prepared import with commit_prepared and its original operation IDs when its resolutions are known. approve/reject require the member's explicit instruction.",
   },
   search: {
     description:
