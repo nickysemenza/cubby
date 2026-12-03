@@ -11,7 +11,7 @@ it("carries event link decisions and unfinished connection work through the owne
   await withMigrationDatabase(async (client) => {
     const db = drizzle({ client });
     await migrateDatabase(db, {
-      through: "20261202172541_consolidate_coordinator_run_pass",
+      through: "20261202223102_drop_kernel_wake",
     });
     await client.query(`
       INSERT INTO "Entity" (id,kind,shortcode)
