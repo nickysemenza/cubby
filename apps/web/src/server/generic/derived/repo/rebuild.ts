@@ -308,8 +308,8 @@ async function enqueueRebuild(
 ) {
   const force = options.force ?? true;
   const keepsRetry = sql`"Pass"."doneAt" IS NULL AND "Pass"."cancelledAt" IS NULL
-    AND NOT ${force} AND "Pass"."transientFailures" > 0
-    AND "Pass".attempts < "Pass"."maxAttempts"`;
+    AND NOT ${force} AND ("Pass"."transientFailures" > 0
+      OR "Pass".attempts >= "Pass"."maxAttempts")`;
   const promote = (cursor: SQL) =>
     force ? promotedPassCursorSql(cursor) : cursor;
   const changed = await getDb(db).execute<{

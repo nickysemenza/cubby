@@ -278,6 +278,7 @@ function passClaim(
     token: claimed.token,
     workClass: claimed.routine ? "routine" : "immediate",
     deadline: claimed.deadline,
+    retryingExhausted: claimed.retryingExhausted,
     signal: controller.signal,
     async renew() {
       const held = await renewClaim(
@@ -526,6 +527,7 @@ export async function runOnePass(
             error,
             claimed.wakeVersion,
             sizing.canShrink,
+            pass.retryExhausted,
           );
         if (pass.afterFailure) {
           await repositoryTransactionDatabase(db, async (tx) => {

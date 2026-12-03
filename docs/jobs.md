@@ -312,9 +312,12 @@ commit” when the preparation resolves its Product identities. Preparations wit
 refreshes on open or demand and derives its observation age and countdown locally.
 
 The derived snapshot Pass walks views and typed snapshots in one scheduled bulk cycle. Reads use the last published page while the next snapshot waits for daylight; its page writes probe the household write gate and get an early turn among
-routine Passes. A claim publishes and checkpoints each page before starting
-another, until its lease runs short. The next claim
-continues an unfinished cycle from its saved cursor. A page's attempt record fences the claim without the gate. `machinery.gaps` re-evaluates its page's quality checks live without publishing, so a write that closes a gap drops the row before the next cycle. The cursor lives in Pass; current snapshot state is the derived progress read.
+routine Passes. Each claim publishes one bounded page and advances its cursor
+before returning to the queue. The snapshot and vector Passes retry exhausted
+work at most once an hour from the saved cursor. Background Work shows the
+first timed retry as waiting. A failed revival without progress also counts
+as stuck and keeps its next eligible time. A committed page restores the
+normal retry schedule. A page's attempt record fences the claim without the gate. `machinery.gaps` re-evaluates its page's quality checks live without publishing, so a write that closes a gap drops the row before the next cycle. The cursor lives in Pass; current snapshot state is the derived progress read.
 
 Retention prunes completed Passes after eight days and cancelled Passes after fourteen. It pages through image events older than 30 days in timestamp and ID order. Each page rechecks eligibility under the publication fence and commits the deletion with the cursor. The cursor advances past protected events and wraps at the cutoff, then waits an hour. Unfinished work, Answers, the latest receipt for each image attempt, bound evidence, source evidence, decisions, Run and RunStep stay. Calendar invalidation keeps its post-commit Durable Object fast path; only a failed mark starts the origin-keyed fallback Pass.
 

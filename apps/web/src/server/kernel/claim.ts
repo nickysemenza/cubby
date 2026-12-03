@@ -46,6 +46,7 @@ import { contentionBackoff } from "~/server/kernel/pass-timing";
 import {
   PASS_TRANSIENT_FAILURES_PER_ATTEMPT,
   backoffInterval,
+  BACKOFF_MAX_MS,
   backoffMs,
   askEligibleAt,
   askRoutineSql,
@@ -222,11 +223,19 @@ export async function settleFailure(
   error: UnparsedError,
   wakeVersion?: number,
   canShrink = false,
+  retryExhausted = false,
 ): Promise<WorkFailure> {
   const failure = classifyWorkFailure(error);
   const raw = rawError(error);
   const owned = sql`${identity(target)} AND "claimToken" = ${token}::uuid
     ${target.table === "Pass" ? sql`AND "claimDeadline" > now() AND "cancelledAt" IS NULL` : sql``}`;
+  const cappedPassRetry = retryExhausted && target.table === "Pass";
+  const retrying = sql`${cappedPassRetry} AND attempts >= "maxAttempts"`;
+  const retryAt = (nextAttempts: SQL, fallback: SQL) =>
+    cappedPassRetry
+      ? sql`CASE WHEN ${nextAttempts} >= "maxAttempts" THEN now() + ${leaseInterval(BACKOFF_MAX_MS)}
+          ELSE ${fallback} END`
+      : fallback;
   switch (failure.kind) {
     case "interrupted":
       return failure;
@@ -265,18 +274,21 @@ export async function settleFailure(
         ) {
           await q.execute(sql`
             UPDATE "Pass" SET "claimToken" = NULL, "claimDeadline" = NULL,
-              "availableAt" = now() + ${contentionBackoff(sql`"Pass"`)}, "updatedAt" = now(),
+              attempts = CASE WHEN ${retrying} THEN "maxAttempts" + 1 ELSE attempts END,
+              "availableAt" = ${retryAt(sql`attempts`, sql`now() + ${contentionBackoff(sql`"Pass"`)}`)}, "updatedAt" = now(),
               "waitCause" = NULL, "lastError" = ${raw}
             WHERE ${owned}`);
           return failure;
         }
         const streak = sql`("transientFailures" + 1)`;
         const chargesAttempt = !canShrink || !databaseBudgetExpired(error);
+        const nextAttempts = sql`CASE WHEN ${retrying} THEN "maxAttempts" + 1
+          ELSE attempts + (${chargesAttempt} AND ${streak} % ${PASS_TRANSIENT_FAILURES_PER_ATTEMPT} = 0)::int END`;
         await q.execute(sql`
           UPDATE "Pass" SET "claimToken" = NULL, "claimDeadline" = NULL,
             "transientFailures" = ${streak},
-            attempts = attempts + (${chargesAttempt} AND ${streak} % ${PASS_TRANSIENT_FAILURES_PER_ATTEMPT} = 0)::int,
-            "availableAt" = now() + ${backoffInterval(sql`greatest(attempts, ${streak})`)},
+            attempts = ${nextAttempts},
+            "availableAt" = ${retryAt(nextAttempts, sql`now() + ${backoffInterval(sql`greatest(attempts, ${streak})`)}`)},
             "waitCause" = NULL, "lastError" = ${raw}
           WHERE ${owned}`);
         return failure;
@@ -292,9 +304,9 @@ export async function settleFailure(
     case "failed":
       await q.execute(sql`
         UPDATE ${tableOf(target)} SET "claimToken" = NULL, "claimDeadline" = NULL,
-          attempts = attempts + 1,
+          attempts = ${cappedPassRetry ? sql`least(attempts + 1, "maxAttempts" + 1)` : sql`attempts + 1`},
           ${target.table === "Pass" ? sql`"transientFailures" = 0,` : sql``}
-          "availableAt" = now() + ${leaseInterval(backoffMs(attempts + 1))},
+          "availableAt" = ${retryAt(sql`attempts + 1`, sql`now() + ${leaseInterval(backoffMs(attempts + 1))}`)},
           "waitCause" = NULL, "lastError" = ${raw}
         WHERE ${owned}`);
       return failure;
@@ -410,7 +422,10 @@ export const runnerAsk = (
 export const askHasLiveWaiter = (a: SQL): SQL =>
   sql`EXISTS (SELECT 1 FROM "AskScope" s WHERE s."askId" = ${a}.id AND s."cancelledAt" IS NULL)`;
 
-/** Unfinished Passes of these names with attempts left; exhausted ones wait for a member retry. */
+export const passRetriesExhaustion = (p: SQL, passes: Iterable<Pass>): SQL =>
+  sql`${p}.name = ANY(${textArrayParam([...passes].filter((pass) => pass.retryExhausted).map((pass) => pass.name))})`;
+
+/** Unfinished Passes with attempts left or a declared automatic retry. */
 const runnerPass = (p: SQL, passes: readonly Pass[]): SQL => {
   const withinDrain = inExplicitDrain();
   const eligible = withinDrain
@@ -426,7 +441,7 @@ const runnerPass = (p: SQL, passes: readonly Pass[]): SQL => {
           : [],
       )
     : [];
-  return sql`${p}."doneAt" IS NULL AND ${p}."cancelledAt" IS NULL AND ${p}.attempts < ${p}."maxAttempts"
+  return sql`${p}."doneAt" IS NULL AND ${p}."cancelledAt" IS NULL AND (${p}.attempts < ${p}."maxAttempts" OR ${passRetriesExhaustion(p, eligible)})
     AND ${p}.name = ANY(${textArrayParam(allowed)}) ${sql.join(exclusions, sql` `)}`;
 };
 
@@ -841,6 +856,7 @@ export type ClaimedPass = {
   token: string;
   deadline: Date;
   recoveryAt: Date;
+  retryingExhausted: boolean;
   /** Routine work: its waits and recovery fall in work windows. */
   routine: boolean;
   /** When the admitting window closes, for routine work. */
@@ -941,6 +957,8 @@ export async function claimPass(
   return null;
 }
 
+// A revival keeps its exhausted count while it holds a claim. A failed
+// revival advances to maxAttempts + 1 until a successful page resets it.
 async function claimPassGroup(
   db: Database,
   pass: Pass,
@@ -966,11 +984,14 @@ async function claimPassGroup(
         transientFailures: number;
         deadline: string | null;
         recoveryAt: string;
+        retryingExhausted: boolean;
         routine: boolean;
       }>(sql`
     WITH picked AS (
       SELECT name, key,
-        attempts + ("claimToken" IS NOT NULL AND "claimPartition" IS DISTINCT FROM ${PASS_DEPLOY_FENCE})::int AS spent,
+        least(attempts + ("claimToken" IS NOT NULL AND "claimPartition" IS DISTINCT FROM ${PASS_DEPLOY_FENCE})::int,
+          "maxAttempts" + 1) AS spent,
+        ${pass.retryExhausted === true} AND attempts >= "maxAttempts" AND "claimToken" IS NULL AS reviving,
         "claimToken" IS NOT NULL AND "claimPartition" IS DISTINCT FROM ${PASS_DEPLOY_FENCE} AS lapsed, "maxAttempts",
         ${passRoutineSql(sql`"Pass"`)} AS routine
       FROM "Pass"
@@ -979,16 +1000,18 @@ async function claimPassGroup(
       FOR UPDATE SKIP LOCKED
     )
     UPDATE "Pass" p SET attempts = picked.spent,
-      "transientFailures" = CASE WHEN picked.lapsed THEN 0 ELSE p."transientFailures" END,
+      "transientFailures" = CASE WHEN picked.lapsed OR picked.reviving THEN 0 ELSE p."transientFailures" END,
+      "availableAt" = CASE WHEN ${pass.retryExhausted === true} AND NOT picked.reviving AND picked.spent >= picked."maxAttempts"
+        THEN now() + ${leaseInterval(BACKOFF_MAX_MS)} ELSE p."availableAt" END,
       "lastError" = CASE WHEN picked.lapsed THEN ${rawError(new ClaimLapsedError())} ELSE p."lastError" END,
       "admittedAt" = CASE WHEN picked.routine AND ${drainAdmitsOvernight()} THEN p."admittedAt"
         ELSE coalesce(p."admittedAt", now()) END,
-      "claimToken" = CASE WHEN picked.spent < picked."maxAttempts" THEN ${token}::uuid END,
+      "claimToken" = CASE WHEN picked.reviving OR picked.spent < picked."maxAttempts" THEN ${token}::uuid END,
       "claimPartition" = ${limit?.partition ?? null},
-      "claimDeadline" = CASE WHEN picked.spent < picked."maxAttempts" THEN now() + ${leaseInterval(CLAIM_LEASE_MS)} END
+      "claimDeadline" = CASE WHEN picked.reviving OR picked.spent < picked."maxAttempts" THEN now() + ${leaseInterval(CLAIM_LEASE_MS)} END
       ${
         pass.restartFloorMs
-          ? sql`, cursor = CASE WHEN picked.spent < picked."maxAttempts"
+          ? sql`, cursor = CASE WHEN picked.reviving OR picked.spent < picked."maxAttempts"
               AND NOT coalesce(p.cursor ? 'censusStartedAt', false)
             THEN coalesce(nullif(p.cursor, 'null'::jsonb), '{}'::jsonb)
               || jsonb_build_object('censusStartedAt', now()::timestamp)
@@ -999,7 +1022,7 @@ async function claimPassGroup(
     RETURNING p.name, p.key, CASE WHEN jsonb_typeof(p.cursor) = 'object'
       THEN p.cursor - ${PASS_MEMBER_KEY}::text ${pass.restartFloorMs ? sql`- 'censusStartedAt'::text` : sql``}
       ELSE p.cursor END AS cursor, p."wakeVersion", p.attempts, p."transientFailures", ${isoText(sql`p."claimDeadline"`)} AS deadline,
-      ${isoText(passRecoveryAt(sql`p`))} AS "recoveryAt", picked.routine`);
+      ${isoText(passRecoveryAt(sql`p`))} AS "recoveryAt", picked.reviving AS "retryingExhausted", picked.routine`);
       const row = result.rows[0];
       return row?.deadline
         ? {

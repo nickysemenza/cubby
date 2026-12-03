@@ -7,6 +7,7 @@ const stuckGroup = z.object({
   reason: z.enum([
     "unknown_outcome",
     "attempt_limit",
+    "attempt_limit_retrying",
     "unregistered_reconciler",
   ]),
   count: z.number().int().positive(),

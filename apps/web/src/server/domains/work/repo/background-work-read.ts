@@ -173,8 +173,10 @@ export async function readBackgroundWork(
   const researchKey = sql`s."scopeKey" || ':' || md5(gap->>'input')`;
   const recovering = sql`"waitCause" IN ('late_answer_check', 'late_answer_cache')`;
   const waitingOnRun = sql`"waitCause" IN ('run_paused', 'run_mail_capacity', 'run_mail_cursor', 'run_mail_outcome', 'run_mail_database_retry')`;
+  const retriesPass = sql`"waitCause" IN ('pass_retry', ${"attempt_limit_retrying"})`;
+  const passesAttemptGate = sql`(attempts<maximum OR ${retriesPass})`;
   const visibleEligibility = sql`(${recovering} OR ${waitingOnRun}
-    OR ((runnable OR "waitCause"='hosted_run_pass') AND NOT uncertain AND attempts<maximum))`;
+    OR ((runnable OR "waitCause"='hosted_run_pass') AND NOT uncertain AND ${passesAttemptGate}))`;
   const groupId = sql`md5(jsonb_build_array(kind, name, label, routine, state, reason)::text)`;
   const read = await repositoryQueries(db).execute<{
     items: unknown;
@@ -184,7 +186,7 @@ export async function readBackgroundWork(
     nextRoutineAt: string | null;
   }>(sql`
     WITH consumers AS (SELECT * FROM jsonb_to_recordset(${JSON.stringify(consumerScopes)}::jsonb) c(kind text, entity text)),
-    kernel_work AS NOT MATERIALIZED (${kernelWorkRows(runnerFeatures, recovery.runOwned, itemId)}),
+    kernel_work AS NOT MATERIALIZED (${kernelWorkRows(runnerFeatures, recovery.runOwned, kernel.registry.passes.values(), itemId)}),
     ask_rows AS NOT MATERIALIZED (
       SELECT a.*, a.name AS feature, a.key AS "inputHash", a."lastError" IS NOT NULL AS retrying
       FROM kernel_work a WHERE a.type = ${"ask"}
@@ -458,7 +460,7 @@ export async function readBackgroundWork(
       )
     ), classified AS (
       SELECT *, CASE WHEN kind <> ${"finding"}::text AND NOT uncertain AND "claimToken" IS NOT NULL AND "claimDeadline">${observed} THEN ${"active"}::text
-        WHEN runnable AND (NOT routine OR ${routineAdmissionOpen}) AND attempts<maximum AND NOT uncertain AND "availableAt"<=${observed} THEN ${"eligible"}::text
+        WHEN runnable AND (NOT routine OR ${routineAdmissionOpen}) AND ${passesAttemptGate} AND NOT uncertain AND "availableAt"<=${observed} THEN ${"eligible"}::text
         ELSE ${"waiting"}::text END AS state FROM visible
     ), explained AS MATERIALIZED (
       SELECT *,
@@ -478,7 +480,7 @@ export async function readBackgroundWork(
           WHEN settling THEN 'Waiting for an answer or claim recovery'
           WHEN kind = ${"finding"}::text THEN 'Attempt limit reached · ' || "waitCause"
           WHEN label IN ('Accepted bank history', ${RESEARCH_WAIT_LABEL}) THEN "waitCause"
-          WHEN attempts>=maximum THEN 'Attempt limit reached'
+          WHEN attempts>=maximum AND NOT coalesce(${retriesPass}, false) THEN 'Attempt limit reached'
           WHEN "waitCause" = ${kernelWaitCause.enum.stopped} THEN 'Automatic AI work is stopped'
           WHEN kind=${"run"}::text THEN "waitCause"
           WHEN "waitCause" IS NOT NULL AND ("availableAt" IS NULL OR "availableAt">${observed}) THEN
@@ -493,6 +495,8 @@ export async function readBackgroundWork(
               WHEN ${kernelWaitCause.enum.provider_capacity} THEN 'Waiting to retry'
               WHEN ${kernelWaitCause.enum.rate_limit} THEN 'Waiting for a provider rate limit'
               WHEN 'claim_slots' THEN 'Waiting for a Cubby slot'
+              WHEN 'pass_retry' THEN 'Waiting for its next automatic retry'
+              WHEN ${"attempt_limit_retrying"} THEN 'Still failing · waiting for its next automatic retry'
               WHEN ${"in_flight"}::text THEN 'Waiting for its answers'
               ELSE 'Waiting for ' || replace("waitCause", '_', ' ') END
           WHEN NOT runnable THEN 'Waiting for its producer'
@@ -550,11 +554,11 @@ export async function readBackgroundWork(
       (SELECT ${isoText(sql`min(at)`)} FROM (
         SELECT CASE WHEN settling THEN greatest("availableAt", ${observed}) ELSE "availableAt" END AS at
         FROM classified WHERE state=${"waiting"}::text AND NOT routine AND NOT uncertain
-          AND (settling OR (runnable AND attempts<maximum)) AND (settling OR "availableAt">${observed})
+          AND (settling OR (runnable AND ${passesAttemptGate})) AND (settling OR "availableAt">${observed})
         UNION ALL SELECT "claimDeadline" FROM classified WHERE state=${"active"}::text
       ) relevant) AS "nextAt",
       (SELECT ${isoText(sql`min("availableAt")`)} FROM classified
-        WHERE state=${"waiting"}::text AND routine AND (${recovering} OR (runnable AND attempts<maximum AND NOT uncertain))) AS "nextRoutineAt",
+        WHERE state=${"waiting"}::text AND routine AND (${recovering} OR (runnable AND ${passesAttemptGate} AND NOT uncertain))) AS "nextRoutineAt",
       coalesce((SELECT jsonb_agg(jsonb_build_object(
         ${"id"}::text, g."groupId", ${"kind"}::text, g.kind, ${"label"}::text, g.label, ${"workClass"}::text, CASE WHEN g.routine THEN ${"routine"}::text ELSE ${"immediate"}::text END,
         ${"actor"}::text, CASE WHEN g.kind=${"run"}::text OR g.name IN (${"image.process"}, ${"image.process.lift"}) THEN ${"agent"}::text END, ${"state"}::text, g.state, ${"reason"}::text, g.reason, ${"count"}::text, g.count, ${"unknownTargetCount"}::text, g.unknown,
