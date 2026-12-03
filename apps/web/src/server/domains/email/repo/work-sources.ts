@@ -30,7 +30,7 @@ export const emailWorkSources: WorkSource[] = [
         return selectPublishedQualityWork(db, "email", declaration, email, {
           entity: "email",
           executor: route(
-            sql`${"email_relevance_undecided"} = ANY(published.keys)`,
+            sql`${"email_relevance_undecided"} = ANY(published.keys) AND NOT (${"email_original_missing"} = ANY(published.keys))`,
           ),
           id: sql`${email.shortcode}`,
           name: sql`coalesce("Email".subject, 'Email')`,

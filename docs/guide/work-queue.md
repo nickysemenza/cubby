@@ -273,9 +273,9 @@ Admission ranks causes with known counts and selects up to 20 records with
 a supported action from one cause. A cohort starts at most once per 15 minutes
 and uses the queued write gate so a waiting member enters first. It can use returned
 records while another source is incomplete. If no cohort can be formed and a
-source is incomplete, its Pass retries outside quiet hours. A completed cohort
-records each unsettled assignment’s missing evidence. That assignment waits
-for a new durable input; eligible records keep moving. The admission Pass
+source is incomplete, its Pass retries outside quiet hours. An unverified
+attempt keeps its stop reason in the Run and stays in Agent work. Only new
+evidence for that cause makes it eligible for another attempt. The admission Pass
 cursor keeps the latest result across restarts. Read `agentAdmissionReason` with
 `cubby call workQueue.diagnostics --json-body '{}'`. Workers Logs records each
 check under `Agent work admission`. When a member cancels a cohort, its cause and unfinished
@@ -299,9 +299,13 @@ sessions after their leases expire.
 Email relevance decided by a rule, the decision model or the relevance model is
 final. Accepted Purchase evidence or a reviewed link for the current Email
 settles the relevance question. An active Mail import owns its question until
-it records an outcome. Pi can classify an owned, retained original as related from the exact checksum and a verbatim confirmation clause. Missing originals wait for the mailbox. A Member session can retrieve an original from its connected mailbox and classify it. An Email a Mail import leaves unresolved follows its recorded gap. A typed
-question can reach Needs you at any age. A held source, transient failure or
-Evidence wait reopens when the source settles or the named evidence arrives.
+it records an outcome. Pi can classify an owned, retained original as related
+from the exact checksum and a verbatim confirmation clause. Missing originals
+wait for the mailbox. A Member session can retrieve an original from its
+connected mailbox and classify it. An Email a Mail import leaves unresolved
+follows its recorded gap. A typed question can reach Needs you at any age. A held
+source, transient failure or Evidence wait reopens when the source settles or
+the named evidence arrives.
 
 Run work follows the affected record's reconciliation gap. The Run retains the
 original outcome and its execution details. A source-order review references the
