@@ -18,6 +18,11 @@ import {
   type WorkSource,
 } from "~/server/generic/work-queue/repo/work-source";
 
+import {
+  firstOrderItemisationSql,
+  unresolvedRivals,
+} from "./reconciliation-publication";
+
 const review = importReviewRows("review");
 const workLabel = {
   "order-source-review": "Review retained order evidence",
@@ -29,7 +34,7 @@ const workLabel = {
   "import-review-authority": "Wait for current source and payment ownership",
 };
 /** The writer rechecks this source and its current checksum before applying the review. */
-export const retainedOrderReviewAvailable = (fix: SQL) => sql`(
+const retainedOrderReviewAvailable = (fix: SQL) => sql`(
   EXISTS (
     SELECT FROM "SourceOrderObservation" obs
     WHERE obs.id = CASE WHEN pg_input_is_valid((${fix})->>'observationId', ${"uuid"})
@@ -44,6 +49,37 @@ export const retainedOrderReviewAvailable = (fix: SQL) => sql`(
   )
 )`;
 
+const compatibleIdentity = sql`NOT EXISTS (
+  SELECT FROM "SourceOrderObservation" original
+  WHERE original.id = CASE WHEN pg_input_is_valid(review."proposedFix"->>'observationId', ${"uuid"})
+    THEN (review."proposedFix"->>'observationId')::uuid END
+    AND original."ledgerPartyId" = review."ledgerPartyId"
+    AND original.checksum = review."proposedFix"#>>'{source,checksum}'
+    AND EXISTS (${unresolvedRivals(sql`review."entityId"`)})
+)`;
+
+const firstOrderPolicyWait = sql`EXISTS (
+  SELECT FROM "SourceOrderObservation" original
+  JOIN "Purchase" p ON p.id = review."entityId" AND ${notDeleted("p")}
+  WHERE original.id = CASE WHEN pg_input_is_valid(review."proposedFix"->>'observationId', ${"uuid"})
+    THEN (review."proposedFix"->>'observationId')::uuid END
+    AND original."ledgerPartyId" = review."ledgerPartyId"
+    AND original.checksum = review."proposedFix"#>>'{source,checksum}'
+    AND original."sourceExternalKey" = review."proposedFix"#>>'{source,externalKey}'
+    AND ${firstOrderItemisationSql(sql`p.id`)}
+)`;
+
+export const recordedPurchaseItemisationWait = (userId: string) => sql`
+  SELECT min(review."createdAt") AS at,
+    concat('Waiting for a member decision on itemising recorded Purchases from order Emails (', count(*), ' findings)') AS reason
+  FROM ${review}
+  JOIN "LedgerParty" party ON party.id = review."ledgerPartyId"
+    AND party."userId" = ${userId} AND ${notDeleted("party")}
+  WHERE ${openImportReviewSql(review)} AND review."entityKind" = ${entitySchema.enum.purchase}
+    AND review."proposedFix"->>'kind' = 'reconcile_source_order' AND ${firstOrderPolicyWait} AND ${compatibleIdentity}
+  HAVING count(*) > 0
+`;
+
 /** Import reports retain the evidence. Current Purchase, stock and ownership decide the gap. */
 function purchaseEvidenceSource(id: keyof typeof workLabel): WorkSource {
   const sourceOrder = id === "order-source-review";
@@ -52,7 +88,7 @@ function purchaseEvidenceSource(id: keyof typeof workLabel): WorkSource {
   const proof = retainedOrderReviewAvailable(sql`review."proposedFix"`);
   const typedOrder = sql`review."proposedFix"->>'kind' = 'reconcile_source_order'`;
   const wait = !sourceOrder;
-  const executor = wait ? workExecutor.enum.external : workExecutor.enum.agent;
+  const executor = wait ? workExecutor.enum.external : workExecutor.enum.human;
   const source: WorkSource = {
     id,
     actions: sourceOrder
@@ -112,9 +148,19 @@ function purchaseEvidenceSource(id: keyof typeof workLabel): WorkSource {
             receiving
               ? sql`review.kind = ${"arrived"}`
               : sourceOrder
-                ? and(typedOrder, proof, sql`authority.proven`)
+                ? and(
+                    typedOrder,
+                    proof,
+                    compatibleIdentity,
+                    sql`NOT ${firstOrderPolicyWait}`,
+                    sql`authority.proven`,
+                  )
                 : authorityWait
-                  ? and(typedOrder, sql`NOT authority.proven`)
+                  ? and(
+                      typedOrder,
+                      compatibleIdentity,
+                      sql`NOT authority.proven AND NOT ${firstOrderPolicyWait}`,
+                    )
                   : id === "import-review-original"
                     ? and(typedOrder, sql`authority.proven AND NOT ${proof}`)
                     : sql`review.kind IN (${"receipt_required"}, ${"missing_line"})

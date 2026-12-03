@@ -14,6 +14,7 @@ import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 /** Every payer uses the same exact USD movement key, before either side exists. */
 export const paymentAmountKey = (amount: bigint) =>
   `payment:amount:USD:${amount}`;
+export const reviewedOrderPurchaseField = "reviewedPurchaseId";
 export const orderEventKey = (
   row: Pick<
     typeof sourceOrderObservation.$inferSelect,

@@ -21,20 +21,6 @@ export const agentAdmissionPass = definePass({
   activeStart: "restart",
   restartFloorMs: PURCHASE_CENSUS_RESTART_FLOOR_MS,
   async run(db) {
-    const { applyProvenSourceOrderReviews } =
-      await import("~/server/domains/purchase-import/repo/reconciliation");
-    const applied = await applyProvenSourceOrderReviews(db).catch((error) => {
-      // The original gaps stay open if a fresh proof cannot be applied.
-      log.warn("Automatic source approval deferred", {
-        errorType: error instanceof Error ? error.name : "unknown",
-      });
-      return 0;
-    });
-    if (applied)
-      return {
-        cursor: { waitingFor: "Applied source-backed order approvals" },
-        done: false,
-      };
     const { admitAgentWork } =
       await import("~/server/domains/run/operations/agent-work");
     const { reason, at } = await admitAgentWork(db);
@@ -47,6 +33,21 @@ export const agentAdmissionPass = definePass({
       done: !at,
       ...(at && { availableAt: at }),
     };
+  },
+});
+
+/** Revisit retained findings only when the producer publishes new evidence. */
+export const recordedOrderHistoryPass = definePass({
+  name: "purchase.recorded-order-history",
+  activeStart: "restart",
+  async run(db, raw, claim) {
+    const after = z.object({ after: z.uuid() }).safeParse(raw).data?.after;
+    const { keepRecordedOrderReviewPage } =
+      await import("~/server/domains/purchase-import/repo/reconciliation-publication");
+    const next = await keepRecordedOrderReviewPage(db, after, claim.fenced);
+    return next
+      ? { cursor: { after: next }, done: false }
+      : { cursor: null, done: true };
   },
 });
 

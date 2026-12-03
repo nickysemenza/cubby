@@ -31,6 +31,7 @@ import {
 } from "~/server/domains/purchase-import/policy/order-identity";
 import {
   orderEventKey,
+  reviewedOrderPurchaseField,
   orderPurchaseNaturalKey,
   paymentBankEventKey,
   createOrderPaymentMatcher,
@@ -78,7 +79,15 @@ function orderIdentityHold(
   );
   let visited = false;
   for (const row of peers) {
-    if (ownerOf(row.observation.id)) continue;
+    const subject = captureSubject(row);
+    const reviewed = c.decision(
+      "assignment",
+      subject,
+      reviewedOrderPurchaseField,
+    );
+    const choice = reviewed ?? c.decision("assignment", subject, "purchaseId");
+    const current = ownerOf(row.observation.id);
+    if (current && reviewed?.kind !== "set") continue;
     const conflicting = peers.some(
       (peer) =>
         peer.observation.ledgerPartyId !== row.observation.ledgerPartyId ||
@@ -87,10 +96,7 @@ function orderIdentityHold(
           Math.abs(plainDateDaysBetween(peer.date, row.date)) >
             ORDER_ID_REUSE_DAYS),
     );
-    if (!conflicting && owners.size < 2) continue;
-    visited = true;
-    const subject = captureSubject(row);
-    const choice = c.decision("assignment", subject, "purchaseId");
+    if (!conflicting && owners.size < 2 && reviewed?.kind !== "set") continue;
     const targets = new Map(
       peers.flatMap((peer) =>
         peer.purchaseOwner &&
@@ -99,6 +105,25 @@ function orderIdentityHold(
           : [],
       ),
     );
+    for (const key of reviewed?.kind === "set"
+      ? c.existing(purchaseRecords)
+      : []) {
+      const id = c.recordId(purchaseRecords, key);
+      if (
+        id &&
+        input.purchases.some(
+          (purchase) =>
+            purchase.id === id &&
+            !purchase.deletedAt &&
+            purchase.vendorId === row.observation.vendorId &&
+            normalizeOrderKey(purchase.orderId ?? "") ===
+              normalizeOrderKey(
+                row.observation.extraction.candidate?.orderId ?? "",
+              ),
+        )
+      )
+        targets.set(id, { id, scope: input.key });
+    }
     const chosen =
       typeof choice?.value === "string" ? targets.get(choice.value) : undefined;
     const scope =
@@ -106,6 +131,8 @@ function orderIdentityHold(
         ? `order:occurrence:${row.observation.id}`
         : chosen?.scope;
     if (scope) {
+      if (scope === current) continue;
+      visited = true;
       c.bind(
         { kind: "orderObservation", id: row.observation.id },
         scope,
@@ -114,6 +141,8 @@ function orderIdentityHold(
       if (scope !== input.key) c.emit({ kind: "purchaseEvent", key: scope });
       continue;
     }
+    if (current) continue;
+    visited = true;
     c.gap.choose("which occurrence the printed order number identifies", {
       holdKind: "duplicate",
       actions: [

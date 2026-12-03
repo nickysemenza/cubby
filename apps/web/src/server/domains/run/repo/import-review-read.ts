@@ -28,6 +28,11 @@ const history = sql`SELECT DISTINCT ON (d.slot)
   false AS "autoApplied", coalesce(d.value->'answers', '[]'::jsonb) AS resolutions
 FROM "Decision" d
 WHERE d.channel = ${sqlEnumConstant(decisionChannel, "assignment")} AND d.kind = ${sqlEnumConstant(decisionKind, "set")} AND d.field = 'importReview'
+  AND (d.value->>'retainsPendingReview' IS DISTINCT FROM 'true' OR NOT EXISTS (
+    SELECT FROM "ScopeState" s WHERE s."scopeKind" = 'importReview'
+      AND s."scopeKey" = d.slot AND s."mergedIntoKey" IS NULL
+      AND s.gaps <> '[]'::jsonb
+  ))
 ORDER BY d.slot, d.at DESC, (d.value->>'legacyOrdinal')::int DESC NULLS LAST, d.id DESC`;
 
 const withinReviewDeadline = (expiresAt: SQLWrapper) =>

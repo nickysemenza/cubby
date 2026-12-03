@@ -28,6 +28,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { openScopeWorkWhere } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION } from "~/server/domains/image-processing/repo/processor-policy";
+import { recordedPurchaseItemisationWait } from "~/server/domains/purchase-import/repo/work-sources";
 import { loadRunController } from "~/server/domains/run/repo/control-scope";
 import { parkedMailDiscoveryPredicate } from "~/server/domains/run/repo/work-attention";
 import { workRunVisibleTo } from "~/server/domains/run/repo/work-owners";
@@ -179,6 +180,7 @@ export async function readBackgroundWork(
   const itemId = input.itemId;
   const researchKey = sql`s."scopeKey" || ':' || md5(s.reason)`;
   const recovering = sql`"waitCause" IN ('late_answer_check', 'late_answer_cache', 'hosted_answer_publication')`;
+  const itemisationWaitLabel = "Recorded Purchase itemisation";
   const waitingOnRun = sql`"waitCause" = 'run_paused'`;
   const autoRetry = sql`"waitCause" IN ('pass_retry', ${"attempt_limit_retrying"})`;
   const passesAttemptGate = sql`(attempts<maximum OR kind = ${"scope"} OR ${autoRetry})`;
@@ -396,6 +398,10 @@ export async function readBackgroundWork(
         NULL,NULL,w.reason,0,1,
         false,NULL,'quality',w."scopeKey",w.at,false,false,false,false,false FROM research_waits w
       UNION ALL
+      SELECT ${"scope"}::text, 'importReview', 'purchase-itemisation', ${itemisationWaitLabel}, NULL,
+        NULL,NULL,w.reason,0,1,false,NULL,NULL,NULL,w.at,false,false,false,false,false
+      FROM (${recordedPurchaseItemisationWait(viewer.userId)}) w
+      UNION ALL
       SELECT ${"pass"}::text::text, p.name, p.key,
         CASE WHEN p.name='fields.reconcile' AND target."scopeKey" LIKE 'run:%' THEN 'Run summary'
           WHEN p.name='fields.reconcile' AND target."scopeKey" LIKE 'location:%' THEN 'Location description'
@@ -481,7 +487,7 @@ export async function readBackgroundWork(
           WHEN uncertain THEN coalesce("waitCause", 'Retry state is being published')
           WHEN settling THEN 'Waiting for an answer or claim recovery'
           WHEN kind = ${"finding"}::text THEN 'Attempt limit reached · ' || "waitCause"
-          WHEN label IN ('Accepted bank history', ${RESEARCH_WAIT_LABEL}) THEN "waitCause"
+          WHEN label IN ('Accepted bank history', ${RESEARCH_WAIT_LABEL}, ${itemisationWaitLabel}) THEN "waitCause"
           WHEN NOT coalesce(${passesAttemptGate}, false) THEN 'Attempt limit reached'
           WHEN "waitCause" = ${kernelWaitCause.enum.stopped} THEN 'Automatic AI work is stopped'
           WHEN kind=${"run"}::text THEN "waitCause"

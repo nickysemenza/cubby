@@ -30,7 +30,6 @@ import {
 } from "~/server/db/schema";
 import { withWorkStatementLimit } from "~/server/db/work-read-budget";
 import { readCohortClassifiableMail } from "~/server/domains/purchase-import/repo/gmail/session-classification-read";
-import { retainedOrderReviewAvailable } from "~/server/domains/purchase-import/repo/work-sources";
 import { findActivePurchaseAgentGrant } from "~/server/domains/run/repo/agent-auth";
 import { cohortCanDecide } from "~/server/domains/run/repo/agent-capabilities";
 import { readAutomaticAiStop } from "~/server/domains/run/repo/automatic-ai-stop";
@@ -38,7 +37,6 @@ import {
   cohortInputAt,
   currentCohortWaits,
 } from "~/server/domains/run/repo/cohort-input";
-import { importReviewGap } from "~/server/domains/run/repo/import-review-read";
 import { PI_COHORT_RECORD_LIMIT } from "~/server/domains/run/repo/member-session";
 import {
   startMemberSession,
@@ -64,9 +62,7 @@ type Offer = {
   action:
     | "machinery.decide"
     | "run.commit_prepared"
-    | "purchase_import.prepare_reconciliation"
     | "purchase_import.classify_mail";
-  reviewIds?: string[];
   mail?: { mailboxId: string; messageId: string };
   sourceChecksum?: string;
   workClass?: "agent_work";
@@ -84,7 +80,6 @@ type Offer = {
 const causePriority = (group: { source: string; workCause: string }) => {
   if (group.workCause.startsWith(`kernel-gap/${PREPARED_IMPORT_SCOPE}/`))
     return 0;
-  if (group.source === "order-source-review") return 1;
   if (/\/(purchaseEvent|bankEvent)\//.test(group.workCause)) return 2;
   if (group.source === "email:email") return 4;
   return 5;
@@ -120,59 +115,7 @@ async function cohortOffers(
         : [];
     });
   }
-  if (source === "order-source-review") {
-    const reviews = await getDb(db)
-      .select({
-        record: entityIdentity.shortcode,
-        id: importReviewGap.id,
-      })
-      .from(importReviewGap)
-      .innerJoin(
-        entityIdentity,
-        and(
-          eq(entityIdentity.id, importReviewGap.entityId),
-          eq(entityIdentity.kind, "purchase"),
-          notDeleted(entityIdentity),
-        ),
-      )
-      .where(
-        and(
-          eq(importReviewGap.ledgerPartyId, scope.id),
-          eq(importReviewGap.entityKind, "purchase"),
-          eq(importReviewGap.active, true),
-          inArray(
-            entityIdentity.shortcode,
-            rows.map((row) => row.shortcode),
-          ),
-          sql`${importReviewGap.proposedFix}->>'kind' = ${"reconcile_source_order"}`,
-          retainedOrderReviewAvailable(sql`${importReviewGap.proposedFix}`),
-          sql`(${importReviewGap.expiresAt} IS NULL OR ${importReviewGap.expiresAt} > now() AT TIME ZONE 'UTC')`,
-        ),
-      )
-      .orderBy(importReviewGap.createdAt, importReviewGap.id);
-    const byRecord = new Map<string, string[]>();
-    for (const { record, id } of reviews) {
-      if (record === null) continue;
-      const ids = byRecord.get(record) ?? [];
-      ids.push(id);
-      byRecord.set(record, ids);
-    }
-    return rows.flatMap((row) => {
-      const reviewed = byRecord.get(row.shortcode);
-      return reviewed
-        ? [
-            {
-              record: row.shortcode,
-              entity: row.entity,
-              gap: row.reason,
-              shared: row.shared ?? false,
-              action: "purchase_import.prepare_reconciliation" as const,
-              reviewIds: reviewed,
-            },
-          ]
-        : [];
-    });
-  }
+  if (source === "order-source-review") return [];
   const offered: Offer[] = [];
   const prepared = rows.filter(
     (row) =>
@@ -462,7 +405,7 @@ async function selectCohort(
     shortcode: string;
     cause: string;
   }>(sql`
-    SELECT shortcode, cause FROM (${currentCohortWaits()}) owed WHERE attempted`);
+    SELECT shortcode, cause FROM (${currentCohortWaits()}) owed WHERE attempted OR unreported`);
   const attempted = new Set(
     attempts.map(({ shortcode, cause }) => JSON.stringify([shortcode, cause])),
   );

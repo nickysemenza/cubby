@@ -8,6 +8,7 @@ import {
 import { BACKGROUND_TASK_MESSAGE_VERSION } from "@cubby/schemas/queue-messages";
 import { retryWithBackoff } from "@cubby/shared/retry";
 import { createLogger } from "@cubby/worker-tracing";
+import { sql } from "drizzle-orm";
 
 import { quietHoursEnd } from "~/lib/household-date";
 import { afterResponse, getBackgroundQueue } from "~/server/cf-env";
@@ -15,6 +16,7 @@ import type { Database } from "~/server/db";
 import { runAfterCommit } from "~/server/db/helpers/core";
 import {
   repositoryAfterCommit,
+  repositoryQueries,
   repositoryTransactionDatabase,
 } from "~/server/db/repository-access.boundary";
 
@@ -360,9 +362,16 @@ export async function publishBackgroundTasks(
           agentAdmissionPass,
           mailboxDiscoveryPass,
           purchaseDiscoveryPass,
+          recordedOrderHistoryPass,
         } = await import("../purchase-discovery-pass");
         const { startPass } = await import("~/server/kernel/api");
         await startPass(tx, agentAdmissionPass);
+        const { rows } = await repositoryQueries(tx).execute<{
+          present: boolean;
+        }>(sql`
+          SELECT EXISTS (SELECT FROM "Pass" WHERE name = ${recordedOrderHistoryPass.name}) AS present
+        `);
+        if (!rows[0]?.present) await startPass(tx, recordedOrderHistoryPass);
         if (await startPass(tx, purchaseDiscoveryPass))
           await startPass(tx, mailboxDiscoveryPass);
         continue;

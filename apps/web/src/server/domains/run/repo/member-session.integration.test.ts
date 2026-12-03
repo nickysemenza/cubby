@@ -828,8 +828,8 @@ describe("Member session assignments", () => {
     expect(await attempted()).toEqual([{ attempted: true }]);
     expect(
       (
-        await getDb(ctx.db).execute<{ found: number }>(sql`
-          SELECT 1 AS found FROM (${currentCohortWaits(sql`${untouched.output.id}`)}) owed`)
+        await getDb(ctx.db).execute<{ unreported: boolean }>(sql`
+          SELECT unreported FROM (${currentCohortWaits(sql`${untouched.output.id}`)}) owed`)
       ).rows,
     ).toEqual([]);
     const { readRecordWorkQueue } =

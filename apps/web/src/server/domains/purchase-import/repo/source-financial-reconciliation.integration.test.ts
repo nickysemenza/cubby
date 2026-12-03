@@ -5,7 +5,7 @@ import {
   type ExtractedOrderCandidate,
 } from "@cubby/schemas/purchase-import";
 import { moneyToMinor } from "@cubby/shared";
-import { and, eq, or, inArray } from "drizzle-orm";
+import { and, eq, or, inArray, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test-setup";
@@ -53,7 +53,6 @@ import {
 import { acceptedOrders } from "./accepted-order-read";
 import { reviewImportEvidence } from "./findings";
 import {
-  applyProvenSourceOrderReviews,
   prepareSourceOrderReconciliation,
   readHistoricalReconciliation,
 } from "./reconciliation";
@@ -414,6 +413,7 @@ describe("accepted source financial reconciliation", () => {
           source,
           orderKey: association.orderKey,
           observationId: observation.id,
+          purchaseId: w.accepted.id,
         }),
         proposedFix: {
           kind: "reconcile_source_order",
@@ -540,14 +540,13 @@ describe("accepted source financial reconciliation", () => {
       .select()
       .from(runFinding)
       .where(eq(runFinding.entityId, accepted.id));
-    expect(await applyProvenSourceOrderReviews(ctx.db)).toBe(0);
     expect(
       await readRecordGaps(ctx.db, finding!.ledgerPartyId, {
         cause: "order-source-review///agent_work",
         order: "valuable",
         limit: 5,
       }),
-    ).toMatchObject({ items: [{ shortcode: accepted.shortcode }] });
+    ).toMatchObject({ items: [] });
     expect(
       await readHistoricalReconciliation(ctx.db, finding!.id, ctx.actor),
     ).toMatchObject({
@@ -1006,7 +1005,220 @@ describe("accepted source financial reconciliation", () => {
     expect(await state()).toEqual(initial);
   });
 
-  it("reviews changed extraction from the same immutable source bytes", async () => {
+  it("settles retained review pages with a durable history receipt and no accepted writes", async () => {
+    const { propose, state, initial, database } = await retainedReviewWorld();
+    const finding = await propose("retained-for-history", "c".repeat(64), {
+      ...candidate,
+      lines: [
+        { ...candidate.lines[0]!, title: "Different synthetic source title" },
+      ],
+    });
+    const fix = storedImportFix.parse(finding.proposedFix);
+    if (fix?.kind !== "reconcile_source_order" || !fix.observationId)
+      throw new Error("Missing synthetic observation");
+    const mail = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: finding.ledgerPartyId,
+      mailboxId: "synthetic-history-mailbox",
+      messageId: "synthetic-earlier-order-message",
+      checksum: "c".repeat(64),
+      sender: "orders@workshop.example",
+      subject: "Synthetic earlier order",
+      receivedAt: new Date("2020-01-01T00:00:00Z"),
+      content: {
+        snippet: null,
+        bodyText: "Synthetic earlier order",
+        bodyHtml: null,
+      },
+    });
+    if (!mail) throw new Error("Missing synthetic Email");
+    const { email } = await import("~/server/db/schema");
+    const [retained] = await database
+      .select({ id: email.id })
+      .from(email)
+      .where(eq(email.orderMailId, mail.id));
+    if (!retained) throw new Error("Missing synthetic Email identity");
+    await database
+      .update(sourceOrderObservation)
+      .set({ emailId: retained.id })
+      .where(eq(sourceOrderObservation.id, fix.observationId));
+    const { keepRecordedOrderReviewPage } =
+      await import("./reconciliation-publication");
+    const { scopeDirty, scopeState } =
+      await import("~/server/db/kernel-schema");
+    // Older findings can carry a different hash for the same live referents.
+    await database
+      .update(scopeState)
+      .set({
+        gaps: sql`jsonb_set(${scopeState.gaps}, '{0,review,evidenceFingerprint}', to_jsonb(${"f".repeat(64)}::text))`,
+      })
+      .where(
+        and(
+          eq(scopeState.scopeKind, "importReview"),
+          eq(scopeState.scopeKey, `work:import-review:${finding.id}`),
+        ),
+      );
+    const before = await database.select().from(scopeDirty);
+    await keepRecordedOrderReviewPage(ctx.db);
+    await keepRecordedOrderReviewPage(ctx.db);
+    expect(await state()).toEqual(initial);
+    expect(await database.select().from(scopeDirty)).toEqual(before);
+    const [closed] = await database
+      .select()
+      .from(runFinding)
+      .where(eq(runFinding.id, finding.id));
+    expect(closed).toMatchObject({
+      status: "dismissed",
+      resolvedByUserId: null,
+    });
+    const { runOperation } = await import("~/server/db/schema");
+    expect(
+      await database
+        .select()
+        .from(runOperation)
+        .where(eq(runOperation.kind, "recorded_order_history")),
+    ).toMatchObject([{ inputFingerprint: finding.evidenceFingerprint }]);
+  });
+
+  it.each([false, true])(
+    "remembers a retained-order identity answer (first order: %s)",
+    async (firstOrder) => {
+      const { propose, accepted, state, database } =
+        await retainedReviewWorld();
+      const other = await insertWithShortcode(ctx.db, "purchase", {
+        vendorId: accepted.vendorId,
+        orderId: "SYNTHETIC-OTHER-ORDER",
+      });
+      const proposed = { ...candidate, orderId: other.orderId };
+      const identity = firstOrder
+        ? {
+            kind: "mail_message" as const,
+            externalKey: "synthetic-first-order",
+          }
+        : undefined;
+      const one = await propose(
+        "conflicting-target-a",
+        "c".repeat(64),
+        proposed,
+        identity,
+      );
+      await propose("conflicting-target-b", "d".repeat(64), proposed, identity);
+      if (firstOrder) {
+        await database
+          .update(importSourceOrder)
+          .set({ purchaseId: other.id })
+          .where(eq(importSourceOrder.purchaseId, accepted.id));
+        await updatePurchaseEventWhere(
+          ctx.db,
+          "expense",
+          { lineBasis: "allocation", productId: null },
+          eq(expense.purchaseId, accepted.id),
+        );
+      }
+      const { recordedPurchaseItemisationWait } =
+        await import("./work-sources");
+      const readWait = () =>
+        database.execute<{ reason: string }>(
+          recordedPurchaseItemisationWait(ctx.actor.userId),
+        );
+      expect((await readWait()).rows).toEqual([]);
+      const before = await state();
+      const {
+        keepRecordedOrderReviewPage,
+        answerRetainedOrderIdentity,
+        retainedOrderIdentityOffers,
+        retainedOrderIdentityChoice,
+      } = await import("./reconciliation-publication");
+      await keepRecordedOrderReviewPage(ctx.db);
+      const [offer, ...others] = await retainedOrderIdentityOffers(
+        ctx.db,
+        one.ledgerPartyId,
+      );
+      expect(others).toEqual([]);
+      expect(offer).toMatchObject({
+        shortcode: accepted.shortcode,
+        holdKind: "identity_ambiguity",
+      });
+      if (offer?.workClass !== "member_hold")
+        throw new Error("Missing synthetic identity question");
+      const { scopeDirty } = await import("~/server/db/kernel-schema");
+      const queued = await database.select().from(scopeDirty);
+      await answerRetainedOrderIdentity(
+        ctx.db,
+        ctx.actor,
+        one.ledgerPartyId,
+        accepted.shortcode,
+        offer.actions[0]?.subject,
+        retainedOrderIdentityChoice.parse(offer.actions[0]?.value),
+      );
+      expect(await database.select().from(scopeDirty)).toEqual(queued);
+      expect(await state()).toEqual(before);
+      expect((await readWait()).rows.map(({ reason }) => reason)).toEqual(
+        firstOrder
+          ? [
+              "Waiting for a member decision on itemising recorded Purchases from order Emails (2 findings)",
+            ]
+          : [],
+      );
+      await propose(
+        "same-source-reextraction",
+        "e".repeat(64),
+        proposed,
+        identity,
+      );
+      expect(
+        await retainedOrderIdentityOffers(ctx.db, one.ledgerPartyId),
+      ).toEqual([]);
+    },
+  );
+
+  it("leaves a later order Email open against a Purchase with accepted history", async () => {
+    const { propose, database, state } = await retainedReviewWorld();
+    const finding = await propose(
+      "later-mail-evidence",
+      "e".repeat(64),
+      candidate,
+    );
+    const fix = storedImportFix.parse(finding.proposedFix);
+    if (fix?.kind !== "reconcile_source_order" || !fix.observationId)
+      throw new Error("Missing synthetic observation");
+    const mail = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: finding.ledgerPartyId,
+      mailboxId: "synthetic-history-mailbox",
+      messageId: "synthetic-later-order-message",
+      checksum: "e".repeat(64),
+      sender: "orders@workshop.example",
+      subject: "Synthetic later order",
+      receivedAt: new Date(Date.now() + 60_000),
+      content: {
+        snippet: null,
+        bodyText: "Synthetic later order",
+        bodyHtml: null,
+      },
+    });
+    if (!mail) throw new Error("Missing synthetic Email");
+    const { email } = await import("~/server/db/schema");
+    const [retained] = await database
+      .select({ id: email.id })
+      .from(email)
+      .where(eq(email.orderMailId, mail.id));
+    if (!retained) throw new Error("Missing synthetic Email identity");
+    await database
+      .update(sourceOrderObservation)
+      .set({ emailId: retained.id })
+      .where(eq(sourceOrderObservation.id, fix.observationId));
+    const before = await state();
+    const { keepRecordedOrderReviewPage } =
+      await import("./reconciliation-publication");
+    await keepRecordedOrderReviewPage(ctx.db);
+    const [open] = await database
+      .select()
+      .from(runFinding)
+      .where(eq(runFinding.id, finding.id));
+    expect(open?.status).toBe("open");
+    expect(await state()).toEqual(before);
+  });
+
+  it("keeps recorded spending for changed extraction from the same immutable source bytes", async () => {
     const { submit, state, initial, database } = await retainedReviewWorld();
     const result = await submit("same-bytes-correction", "a".repeat(64), {
       ...candidate,
@@ -1017,6 +1229,11 @@ describe("accepted source financial reconciliation", () => {
       findingCount: 1,
     });
     expect(await state()).toEqual(initial);
+    const [finding] = await database.select().from(runFinding);
+    expect(finding).toMatchObject({
+      status: "open",
+      resolvedByUserId: null,
+    });
     const observations = await database.select().from(sourceOrderObservation);
     expect(observations).toHaveLength(2);
     expect(new Set(observations.map((row) => row.checksum)).size).toBe(1);
@@ -1484,6 +1701,10 @@ describe("accepted source financial reconciliation", () => {
       .select()
       .from(runFinding)
       .where(eq(runFinding.entityId, accepted.id));
+    expect(finding).toMatchObject({
+      status: "open",
+      resolvedByUserId: null,
+    });
     expect(finding!.proposedFix).toMatchObject({
       kind: "reconcile_source_order",
       observationId: expect.any(String),

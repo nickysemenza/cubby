@@ -148,7 +148,7 @@ const cohortWorkWaitSource: WorkSource = {
       ORDER BY shortcode, cause, ended DESC
     ) waiting`)
       .where(
-        sql`NOT waiting.attempted AND NOT waiting."memberHold" AND (waiting.shared OR waiting.owner = ${scope.memberPartyId ?? null}::uuid)`,
+        sql`NOT waiting.attempted AND NOT waiting.unreported AND NOT waiting."memberHold" AND (waiting.shared OR waiting.owner = ${scope.memberPartyId ?? null}::uuid)`,
       ),
   }),
 };

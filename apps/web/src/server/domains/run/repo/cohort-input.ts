@@ -68,6 +68,7 @@ export function currentCohortWaits(record?: SQL) {
       assignment.result #>> '{wait,reason}' AS reason,
       assignment.result #> '{wait,shared}' = 'true'::jsonb AS shared,
       coalesce(assignment.result #> '{wait,attempted}', 'false'::jsonb) = 'true'::jsonb AS attempted,
+      coalesce(assignment.result #> '{wait,unreported}', 'false'::jsonb) = 'true'::jsonb AS unreported,
       assignment.result #>> '{wait,cause}' AS cause, session."endedAt" AS ended,
       ${cohortHasMemberChoice(sql`binding.id`, sql`binding.kind || ':' || binding.id`)} AS "memberHold"
     FROM "Run" session
@@ -82,6 +83,11 @@ export function currentCohortWaits(record?: SQL) {
       AND coalesce((assignment.result #>> '{wait,until}')::timestamptz, 'infinity'::timestamptz) > now()
       AND ${notDeleted("binding")} AND binding."mergedIntoId" IS NULL
       AND ${record ? sql`binding.shortcode = ${record}` : sql`true`}
+      AND NOT (
+        coalesce(assignment.result #>> '{wait,unreported}' = 'true', false) AND
+        coalesce(${cohortInputAt(sql`binding.id`, sql`binding.kind || ':' || binding.id`, sql`session.id`)}
+          > assignment."startedAt", false)
+      )
       AND NOT EXISTS (
         SELECT FROM "Decision" d
         WHERE d.at > assignment."startedAt" AND d."actorKind" = ${decisionActorKind.enum.member}
@@ -147,6 +153,6 @@ export const cohortWorkWaitDeferral = () => sql`
     work.entity, work.id, concat(work.source, '/', coalesce(work.cause->>'reconciler',''),
       '/', coalesce(work.cause->>'gapKind',''), '/', ${gapWorkClass.enum.agent_work}::text)
   ) IN (
-    SELECT waiting.kind, waiting.shortcode, waiting.cause FROM (${currentCohortWaits()}) waiting WHERE NOT waiting.attempted
+    SELECT waiting.kind, waiting.shortcode, waiting.cause FROM (${currentCohortWaits()}) waiting WHERE NOT waiting.attempted AND NOT waiting.unreported
   )
 `;

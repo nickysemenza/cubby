@@ -515,7 +515,31 @@ export async function needsYou(
   db: Database,
   options?: NeedsYouOptions,
 ): Promise<NeedsYouPage> {
-  return (await productionKernel()).needsYou(db, options);
+  const partyId = options?.memberPartyId;
+  if (
+    !partyId ||
+    (options.actor && options.actor !== "you") ||
+    (options.entities && !options.entities.includes("purchase"))
+  )
+    return (await productionKernel()).needsYou(db, options);
+  const { retainedOrderIdentityOffers } =
+    await import("~/server/domains/purchase-import/repo/reconciliation-publication");
+  const offers = await retainedOrderIdentityOffers(db, partyId);
+  return (await productionKernel()).needsYou(db, {
+    ...options,
+    additional: [
+      ...(options.additional ?? []),
+      ...offers.filter(
+        (offer) =>
+          !options.selected ||
+          options.selected.some(
+            (record) =>
+              offer.entity === record.entity &&
+              offer.shortcode === record.shortcode,
+          ),
+      ),
+    ],
+  });
 }
 
 /** The scopes, asks and Pass instances carrying a Run, from one snapshot. */

@@ -70,7 +70,7 @@ type Q = Pick<RepositoryQueryClient, "execute">;
 
 type WorkItem = NeedsYouPage["items"][number];
 type WorkAction = WorkItem["actions"][number];
-type NeedsYouSupplement = Pick<
+type NeedsYouSupplement = { cohort?: string } & Pick<
   WorkItem,
   "entity" | "shortcode" | "firstGap" | "since" | "reconciler" | "gapKind"
 > &
@@ -440,6 +440,7 @@ export async function readNeedsYou(
         WITH ORDINALITY AS extra(item, ordinal)
       CROSS JOIN LATERAL (SELECT jsonb_build_object(
         'input', extra.item->>'firstGap', 'kind', extra.item->>'gapKind',
+        'cohort', extra.item->>'cohort',
         'workClass', extra.item->>'workClass', 'holdKind', extra.item->>'holdKind',
         'actions', coalesce(extra.item->'actions', '[]'::jsonb)
       ) AS gap) detail

@@ -208,6 +208,36 @@ async function decideForRecord(
   input: DecideInput,
   memberPartyId?: LedgerPartyId | null,
 ) {
+  const {
+    RETAINED_ORDER_IDENTITY_FIELD,
+    answerRetainedOrderIdentity,
+    retainedOrderIdentityChoice,
+  } =
+    await import("~/server/domains/purchase-import/repo/reconciliation-publication");
+  const retained = input.decisions[0];
+  if (retained?.field === RETAINED_ORDER_IDENTITY_FIELD) {
+    requireMemberControl(viewer);
+    if (
+      !memberPartyId ||
+      viewer.runId ||
+      input.entity !== "purchase" ||
+      input.decisions.length !== 1 ||
+      retained.channel !== "assignment" ||
+      retained.kind !== "set"
+    )
+      throw createAppError(
+        "MACHINERY_DECISION_NOT_OFFERED",
+        "Choose one displayed retained order answer.",
+      );
+    return answerRetainedOrderIdentity(
+      db,
+      viewer,
+      memberPartyId,
+      input.id,
+      retained.subject,
+      retainedOrderIdentityChoice.parse(retained.value),
+    );
+  }
   const keeper = input.decisions.find(
     ({ field }) =>
       field === accountAliasKeeperField ||
@@ -789,7 +819,9 @@ async function decideCluster(
         action.label === input.action.label,
     );
     const action =
-      row.basis.actions.length <= 2 && matches.length === 1
+      (row.basis.actions.length <= 2 ||
+        input.action.field === "retainedOrderIdentity") &&
+      matches.length === 1
         ? matches[0]
         : undefined;
     if (
@@ -805,6 +837,36 @@ async function decideCluster(
       );
     return { row, action };
   });
+  const {
+    RETAINED_ORDER_IDENTITY_FIELD,
+    answerRetainedOrderIdentity,
+    retainedOrderIdentityChoice,
+  } =
+    await import("~/server/domains/purchase-import/repo/reconciliation-publication");
+  if (input.action.field === RETAINED_ORDER_IDENTITY_FIELD) {
+    if (!memberPartyId || viewer.runId)
+      throw createAppError(
+        "HOUSEHOLD_MEMBER_REQUIRED",
+        "A household member must answer this question.",
+      );
+    for (const { row, action } of selected)
+      await answerRetainedOrderIdentity(
+        db,
+        viewer,
+        memberPartyId,
+        row.id,
+        action.subject,
+        retainedOrderIdentityChoice.parse(action.value),
+      );
+    return {
+      applied: selected.length,
+      stale: 0,
+      busy: 0,
+      missing: 0,
+      skipped: 0,
+      remaining: Math.max(0, page.count - selected.length),
+    };
+  }
   const prepared = await Promise.all(
     selected.map(async ({ row, action }) => {
       const decision = {
@@ -1010,7 +1072,9 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
       context.db,
       context.actorContext,
       input,
-      (input.entity === "email" || input.entity === "financialTransaction") &&
+      (input.entity === "email" ||
+        input.entity === "financialTransaction" ||
+        input.entity === "purchase") &&
         !context.actorContext.runId
         ? ((await context.currentParty())?.id ?? null)
         : undefined,

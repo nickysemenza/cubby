@@ -32,6 +32,11 @@ export async function closeCohortAssignments(
     .where(and(eq(run.id, runId), eq(run.purpose, "agent_work")));
   if (!cohort) return null;
   const { progress } = cohort;
+  const retryUntil = unreportedRetryUntil(
+    cohort.failure,
+    cohort.error,
+    stopReason,
+  );
   const receipt = await readOperation(tx, { runId, operationId: "cohort" });
   const parsed = z
     .object({
@@ -179,7 +184,19 @@ export async function closeCohortAssignments(
       await completeOperation(tx, key, outcome);
     } else {
       unverified += 1;
-      await failOperation(tx, key, reason, attempted ? outcome : target);
+      await failOperation(
+        tx,
+        key,
+        reason,
+        failedCohortAssignment(
+          target,
+          outcome,
+          Boolean(offer),
+          attempted,
+          retryUntil,
+          cohort.failure === "user_cancelled",
+        ),
+      );
     }
   }
 
@@ -194,4 +211,39 @@ export async function closeCohortAssignments(
     memberChoices,
     unverified,
   };
+}
+
+function failedCohortAssignment<T extends object, W extends object>(
+  target: T,
+  outcome: T & { wait: W },
+  offered: boolean,
+  attempted: boolean,
+  retryUntil: string | undefined,
+  cancelled: boolean,
+) {
+  // A member stop is owned by the Run's existing stop receipt.
+  if (cancelled || (!offered && !attempted)) return target;
+  return {
+    ...outcome,
+    wait: {
+      ...outcome.wait,
+      unreported: !attempted,
+      ...(retryUntil ? { until: retryUntil } : {}),
+    },
+  };
+}
+
+function unreportedRetryUntil(
+  failure: string | null,
+  error: string | null,
+  stopReason?: string,
+) {
+  if (
+    !failure &&
+    !error &&
+    (!stopReason ||
+      stopReason === "Waiting for a verified outcome for the assigned gap")
+  )
+    return;
+  return new Date(Date.now() + 60 * 60_000).toISOString();
 }
