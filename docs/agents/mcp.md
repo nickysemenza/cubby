@@ -278,6 +278,8 @@ a link that does not resolve. Engineering skills stay repository-only. Every
 linked document ships whole in the Worker, so a household skill links a large
 doc only for a section it needs, and states a short contract inline instead.
 
+Pi and external Member sessions use the same read-only playbook actions.
+
 The repository is also a Claude plugin marketplace
 (`.claude-plugin/marketplace.json` → `plugins/cubby`). Its skills are pointer
 stubs that call `playbook.get`, so they change only when a playbook's name or

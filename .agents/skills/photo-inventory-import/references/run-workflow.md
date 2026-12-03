@@ -1,7 +1,8 @@
 # Photo inventory run workflow
 
 Coordinate one `photo_inventory` Run (`{{runId}}`) through Cubby MCP.
-Activate the `photo-inventory-import` skill and apply its product identity,
+Call `mcp__cubby__playbook` with action `get` and input name
+`photo-inventory-import`. Use action `read` for referenced sections and apply its product identity,
 grouping, ownership, and location rules.
 
 1. In the hosted import agent, call `claim_next_import_work`.

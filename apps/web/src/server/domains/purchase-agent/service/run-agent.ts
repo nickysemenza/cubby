@@ -62,11 +62,7 @@ import type { ToolExecutionApi } from "@earendil-works/pi-durable";
 import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
 import * as Sentry from "@sentry/cloudflare";
 import { Agent } from "agents";
-import {
-  PiHarness,
-  skills as piSkills,
-  type PiHarnessContext,
-} from "agents/harness/pi";
+import { PiHarness, type PiHarnessContext } from "agents/harness/pi";
 import { z } from "zod";
 
 import { createContextRecorder } from "./context-breakdown";
@@ -648,9 +644,6 @@ export class PurchaseImportRunAgent
     };
     this.escalation = escalation;
     this.primaryModel = models.primary;
-    const workflow = workflowForRun(purpose, runId, {
-      escalation: escalation.active,
-    });
     const agentTools = new Set<string>(manifest.agentTools);
     this.registry.install(
       defineExtension({
@@ -993,6 +986,7 @@ export class PurchaseImportRunAgent
               "finance_read",
               "suggestions",
               "suggestions_read",
+              "playbook",
             ]
           : undefined,
       ),
@@ -1008,8 +1002,6 @@ export class PurchaseImportRunAgent
         ),
       );
     }
-    if (workflow.skills)
-      this.registry.install(await piSkills([workflow.skills]));
     this.installed = runId;
   }
 

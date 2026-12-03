@@ -329,6 +329,7 @@ export function cubbyMcpExtension(
     "purchase_import",
     "purchase_import_read",
     "shipments",
+    "playbook",
   ],
 ): Extension {
   return defineExtension({
