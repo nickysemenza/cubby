@@ -35,38 +35,26 @@ import {
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
-import { workflow } from "~/server/workflows/runtime/builder";
-import { bindWorkflow } from "~/server/workflows/runtime/operation";
 
-type MutationContext = { db: Database; actor: ActorContext };
 type CreateFromTasksInput = z.output<typeof createProjectFromTasksInput>;
 type RepointInput = z.output<typeof repointProjectUsesInput>;
 type ToolUsageInput = z.output<typeof projectToolUsageSetInput>;
 
-const createFromTasksWorkflow = bindWorkflow(
-  workflow<MutationContext, CreateFromTasksInput>("project.createFromTasks")
-    .commit("created", async ({ context }, { input }) =>
-      withTransactionDatabase(context.db, async (transactionDb) => {
-        const result = await createProjectFromTasks(
-          transactionDb,
-          input,
-          context.actor,
-        );
-        await recordChange(transactionDb, {
-          kind: "source",
-          categories: ["project", "task"],
-        });
-        return result;
-      }),
-    )
-    .output(({ created }) => created.output),
-);
-
-export const projectCreateFromTasksWorkflow = (
+export async function projectCreateFromTasksWorkflow(
   db: Database,
   input: CreateFromTasksInput,
   actor: ActorContext,
-) => createFromTasksWorkflow({ db, actor }, input);
+) {
+  const created = await withTransactionDatabase(db, async (transactionDb) => {
+    const result = await createProjectFromTasks(transactionDb, input, actor);
+    await recordChange(transactionDb, {
+      kind: "source",
+      categories: ["project", "task"],
+    });
+    return result;
+  });
+  return created.output;
+}
 
 export async function projectRepointUsesWorkflow(
   db: Database,

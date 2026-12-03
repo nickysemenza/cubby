@@ -1,8 +1,8 @@
 import { type SearchIndexRepairEvent } from "@cubby/schemas/maintenance";
 import { sleep } from "@cubby/shared/retry";
 
+import { abortError } from "~/lib/concurrency-limiter";
 import type { Database } from "~/server/db";
-import { WorkflowCancelledError } from "~/server/workflows/runtime/execute";
 
 import {
   scheduleSearchRepair,
@@ -16,11 +16,7 @@ export async function* repairSearchIndex(
 ): AsyncGenerator<SearchIndexRepairEvent, void> {
   await scheduleSearchRepair(db);
   while (true) {
-    if (signal?.aborted)
-      throw new WorkflowCancelledError({
-        committed: true,
-        effectsPending: true,
-      });
+    if (signal?.aborted) throw abortError();
     const pass = await readSearchRepairProgress(db);
     if (pass.error) throw new Error(pass.error);
     const result = {

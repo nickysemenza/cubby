@@ -42,54 +42,45 @@ import { ENTITY_KERNEL_BINDINGS } from "~/server/generated/entity-kernel-runtime
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { readPublicEntityRows } from "~/server/generic/derived/service/public-read";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
-import { workflow } from "~/server/workflows/runtime/builder";
-import { bindWorkflow } from "~/server/workflows/runtime/operation";
 
-export const linkExpensesToPurchaseWorkflow = bindWorkflow(
-  workflow<EntityKernelContext, typeof linkExpensesToPurchaseInput._output>(
-    "purchase.link",
-  )
-    .commit("link", ({ context }, { input }) =>
-      withTransactionDatabase(context.db, async (transactionDb) => {
-        const result = await linkExpensesToPurchase(
-          transactionDb,
-          input,
-          context.actorContext,
-        );
-        await recordChange(transactionDb, {
-          kind: "source",
-          categories: ["expense"],
-        });
-        return result;
-      }),
-    )
-    .output(({ link }) => link),
-);
+export function linkExpensesToPurchaseWorkflow(
+  context: EntityKernelContext,
+  input: typeof linkExpensesToPurchaseInput._output,
+) {
+  return withTransactionDatabase(context.db, async (transactionDb) => {
+    const result = await linkExpensesToPurchase(
+      transactionDb,
+      input,
+      context.actorContext,
+    );
+    await recordChange(transactionDb, {
+      kind: "source",
+      categories: ["expense"],
+    });
+    return result;
+  });
+}
 
-export const splitExpenseWorkflow = bindWorkflow(
-  workflow<EntityKernelContext, typeof splitExpenseInput._output>(
-    "purchase.split",
-  )
-    .commit("split", ({ context }, { input }) =>
-      splitExpense(
-        context.db,
-        input,
-        context.actorContext,
-        expenseLineRoleClassifier(),
-      ),
-    )
-    .effect("pricing", async ({ context }, { split }) => {
-      if (split.priceAffectedProductIds.length > 0) {
-        await recomputeRecipesForPriceAffectedProducts(
-          context.db,
-          context.services.recipeCosting,
-          split.priceAffectedProductIds,
-          "purchase.split",
-        );
-      }
-    })
-    .output(({ split }) => split.items),
-);
+export async function splitExpenseWorkflow(
+  context: EntityKernelContext,
+  input: typeof splitExpenseInput._output,
+) {
+  const split = await splitExpense(
+    context.db,
+    input,
+    context.actorContext,
+    expenseLineRoleClassifier(),
+  );
+  if (split.priceAffectedProductIds.length > 0) {
+    await recomputeRecipesForPriceAffectedProducts(
+      context.db,
+      context.services.recipeCosting,
+      split.priceAffectedProductIds,
+      "purchase.split",
+    );
+  }
+  return split.items;
+}
 
 async function loadSettlementTransaction(
   context: EntityKernelContext,

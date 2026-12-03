@@ -16,8 +16,6 @@ import { recordChange } from "~/server/generic/changes/repo/change";
 import { readPublicEntityRows } from "~/server/generic/derived/service/public-read";
 import { listAll } from "~/server/generic/list/repo/list-all";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
-import { workflow } from "~/server/workflows/runtime/builder";
-import { bindWorkflow } from "~/server/workflows/runtime/operation";
 
 /**
  * `task.bulkReorder` stays bespoke — it is positional, not a field patch, so
@@ -25,34 +23,29 @@ import { bindWorkflow } from "~/server/workflows/runtime/operation";
  * inside its own transaction, like the kernel's scalar bulk updates.
  */
 type ReorderInput = z.output<typeof taskBulkReorderInput>;
-type ReorderContext = { db: Database; actorContext: ActorContext };
-const bulkReorderWorkflow = bindWorkflow(
-  workflow<ReorderContext, ReorderInput>("task.bulkReorder")
-    .commit("items", async ({ context }, { input }) =>
-      withTransactionDatabase(context.db, async (transactionDb) => {
-        const result = await reorderTasks(
-          transactionDb,
-          taskBulkReorderInput.parse(input),
-          context.actorContext,
-        );
-        await recordChange(transactionDb, {
-          kind: "source",
-          categories: ["task"],
-        });
-        return result;
-      }),
-    )
-    .output(({ items }) => ({
-      items,
-      sideEffects: EMPTY_MUTATION_SIDE_EFFECTS,
-    })),
-);
 
-export const taskBulkReorderWorkflow = Object.assign(
-  (db: Database, input: ReorderInput, actorContext: ActorContext) =>
-    bulkReorderWorkflow({ db, actorContext }, input),
-  { definition: bulkReorderWorkflow.definition },
-);
+export async function taskBulkReorderWorkflow(
+  db: Database,
+  input: ReorderInput,
+  actorContext: ActorContext,
+) {
+  const items = await withTransactionDatabase(db, async (transactionDb) => {
+    const result = await reorderTasks(
+      transactionDb,
+      taskBulkReorderInput.parse(input),
+      actorContext,
+    );
+    await recordChange(transactionDb, {
+      kind: "source",
+      categories: ["task"],
+    });
+    return result;
+  });
+  return {
+    items,
+    sideEffects: EMPTY_MUTATION_SIDE_EFFECTS,
+  };
+}
 
 export const taskHandlers = implementOperationDomain(taskContract, {
   maintenanceHistory: (context, input) =>

@@ -48,10 +48,8 @@ import { publicFieldEnvelopeBatch } from "~/server/generic/derived/repo/public-r
 import { readPublicEntityRows } from "~/server/generic/derived/service/public-read";
 import { listAll } from "~/server/generic/list/repo/list-all";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { TraceNames } from "~/server/observability/tracing";
+import { TraceNames, withTrace } from "~/server/observability/tracing";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
-import { workflow } from "~/server/workflows/runtime/builder";
-import { tracedWorkflow } from "~/server/workflows/runtime/operation";
 
 export {
   expenseAnalyzeInput,
@@ -126,32 +124,30 @@ export const expenseFacetTraceAttributes = (
 type ExpenseAnalyzeInput = z.output<typeof expenseAnalyzeInput>;
 type ExpenseFacetCountsInput = z.output<typeof expenseFacetCountsInput>;
 
-const expenseAnalyzeDefinition = workflow<Database, ExpenseAnalyzeInput>(
-  "expense.analyze",
-)
-  .call("currentWhere", ({ context }, { input }) =>
-    expenseScaffold.prepareWhere(context, analyticsFilters(input.filters)),
-  )
-  .call("comparison", async (_, { input }) =>
-    input.comparison === "previousPeriod"
-      ? previousExpenseFilters(input.filters)
-      : null,
-  )
-  .call("previousWhere", ({ context }, { comparison }) =>
-    comparison
-      ? expenseScaffold.prepareWhere(
-          context,
+export function expenseAnalyzeWorkflow(
+  db: Database,
+  input: ExpenseAnalyzeInput,
+) {
+  return withTrace(TraceNames.service("expense", "analyze"), async (span) => {
+    span.setAttributes(expenseAnalyzeTraceAttributes(input));
+    const currentWhere = await expenseScaffold.prepareWhere(
+      db,
+      analyticsFilters(input.filters),
+    );
+    const comparison =
+      input.comparison === "previousPeriod"
+        ? previousExpenseFilters(input.filters)
+        : null;
+    const previousWhere = comparison
+      ? await expenseScaffold.prepareWhere(
+          db,
           analyticsFilters(comparison.filters),
         )
-      : Promise.resolve(undefined),
-  )
-  .call("projectScope", async (_, { input }) =>
-    expenseAllocationScope(input.filters),
-  )
-  .parallel("periods", 2, {
-    current: ({ context }, { input, currentWhere, projectScope }) =>
+      : undefined;
+    const projectScope = expenseAllocationScope(input.filters);
+    const [currentPeriod, previousPeriod] = await Promise.all([
       loadExpenseAnalysisPeriod(
-        context,
+        db,
         currentWhere,
         currentWhere,
         input.rowDimension,
@@ -159,13 +155,9 @@ const expenseAnalyzeDefinition = workflow<Database, ExpenseAnalyzeInput>(
         projectScope,
         input.spendingCategoryRollup,
       ),
-    previous: (
-      { context },
-      { input, comparison, previousWhere, projectScope },
-    ) =>
       comparison
         ? loadExpenseAnalysisPeriod(
-            context,
+            db,
             previousWhere,
             previousWhere,
             input.rowDimension,
@@ -174,84 +166,67 @@ const expenseAnalyzeDefinition = workflow<Database, ExpenseAnalyzeInput>(
             input.spendingCategoryRollup,
           )
         : Promise.resolve(null),
-  })
-  .call("grid", async (_, { input, comparison, periods }) =>
-    buildExpenseAnalysisGrid(
-      periods.current,
-      periods.previous,
+    ]);
+    const grid = buildExpenseAnalysisGrid(
+      currentPeriod,
+      previousPeriod,
       comparison,
       input.columnDimension,
       input.rowDimension,
-    ),
-  )
-  .branch("withinGridLimits", {
-    when: async (_, { grid }) => grid.limitResult === null,
-    whenTrue: (branch) =>
-      branch
-        .call("emoji", ({ context }, { input }) =>
-          loadAnalysisBucketEmoji(context, input.input, input.grid),
-        )
-        .parallel("causes", 2, {
-          current: ({ context }, { input }) =>
-            loadExpenseAnalysisCauses(
-              context,
-              input.input,
-              input.currentWhere,
-              input.projectScope,
-              input.periods.current.causes,
-            ),
-          previous: ({ context }, { input }) =>
-            input.comparison
-              ? loadExpenseAnalysisCauses(
-                  context,
-                  input.input,
-                  input.previousWhere,
-                  input.projectScope,
-                  input.periods.previous?.causes,
-                )
-              : Promise.resolve(null),
-        })
-        .output(({ input, causes, emoji }) =>
-          readyExpenseAnalysisOutput(
-            input.input,
-            input.comparison,
-            input.periods.current,
-            input.periods.previous,
-            input.grid,
-            causes.current,
-            causes.previous,
-            emoji,
-          ),
+    );
+    let output: z.output<typeof expenseAnalyzeOut>;
+    if (grid.limitResult !== null) {
+      output = grid.limitResult;
+    } else {
+      const emoji = await loadAnalysisBucketEmoji(db, input, grid);
+      const [currentCauses, previousCauses] = await Promise.all([
+        loadExpenseAnalysisCauses(
+          db,
+          input,
+          currentWhere,
+          projectScope,
+          currentPeriod.causes,
         ),
-    whenFalse: (branch) =>
-      branch.output(({ input }) => {
-        if (!input.grid.limitResult)
-          throw new Error("Limited expense analysis has no limit result");
-        return input.grid.limitResult;
-      }),
-  })
-  .output(({ withinGridLimits }) => withinGridLimits);
+        comparison
+          ? loadExpenseAnalysisCauses(
+              db,
+              input,
+              previousWhere,
+              projectScope,
+              previousPeriod?.causes,
+            )
+          : Promise.resolve(null),
+      ]);
+      output = readyExpenseAnalysisOutput(
+        input,
+        comparison,
+        currentPeriod,
+        previousPeriod,
+        grid,
+        currentCauses,
+        previousCauses,
+        emoji,
+      );
+    }
+    span.setAttributes(expenseAnalyzeTraceAttributes(input, output));
+    return output;
+  });
+}
 
-export const expenseAnalyzeWorkflow = tracedWorkflow({
-  name: TraceNames.service("expense", "analyze"),
-  definition: expenseAnalyzeDefinition,
-  attrs: expenseAnalyzeTraceAttributes,
-});
-
-const expenseFacetCountsDefinition = workflow<
-  Database,
-  ExpenseFacetCountsInput
->("expense.facetCounts")
-  .call("facets", ({ context }, { input }) =>
-    loadExpenseFacetCounts(context, input),
-  )
-  .output(({ facets }) => facets);
-
-export const expenseFacetCountsWorkflow = tracedWorkflow({
-  name: TraceNames.service("expense", "facetCounts"),
-  definition: expenseFacetCountsDefinition,
-  attrs: expenseFacetTraceAttributes,
-});
+export function expenseFacetCountsWorkflow(
+  db: Database,
+  input: ExpenseFacetCountsInput,
+) {
+  return withTrace(
+    TraceNames.service("expense", "facetCounts"),
+    async (span) => {
+      span.setAttributes(expenseFacetTraceAttributes(input));
+      const output = await loadExpenseFacetCounts(db, input);
+      span.setAttributes(expenseFacetTraceAttributes(input, output));
+      return output;
+    },
+  );
+}
 async function expenseInventoryOwnershipContext(
   db: Database,
   input: z.output<typeof expenseInventoryOwnershipContextInput>,

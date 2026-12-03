@@ -46,7 +46,7 @@ domains between `src/app/` and `src/features/` under different names.
   same or a lower role — `operations` → `service` → `repo` → `db` — in any
   domain. The entry points `http/`, `mcp/`, `worker/`, and `workflows/` import like
   `operations` but are imported as platform infrastructure
-  (`workflows/runtime`, `http/request-context`). `ai/repo/` ranks as `repo`.
+  (`workflows/runs/execution`, `http/request-context`). `ai/repo/` ranks as `repo`.
   `repo` never imports `ai/` except `ai/repo/` and `ai/policy/`: the model-free
   declarations (feature identities, prompt builders, field-suggest rules,
   catalog field rows and the AI refresh manifest) that repos read to stamp

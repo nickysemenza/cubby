@@ -37,6 +37,7 @@ import {
   productContract,
   productStreamsContract,
 } from "~/contracts/product.contract";
+import { abortError } from "~/lib/concurrency-limiter";
 import { recomputeRecipesForPriceAffectedProducts } from "~/server/domains/expense/repo/price-affected-recipes";
 import { verifyProductImages } from "~/server/domains/image/service/image-verification.service";
 import { previewProductAddToInventory } from "~/server/domains/product/repo/add-to-inventory-preview";
@@ -98,15 +99,9 @@ import {
   resolveLiveShortcode,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import type { requireActor } from "~/server/http/request-context";
+import { streamBulk } from "~/server/lib/bulk-stream";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 import { implementSubscriptionDomain } from "~/server/operation-runtime/subscription-domain.server";
-import { workflow } from "~/server/workflows/runtime/builder";
-import {
-  bindBulkWorkflow,
-  defineBulkWorkflow,
-  type BulkWorkflowSummary,
-} from "~/server/workflows/runtime/bulk";
-import { bindWorkflow } from "~/server/workflows/runtime/operation";
 
 export type ProductWorkflowContext = ReturnType<typeof requireActor>;
 
@@ -324,75 +319,73 @@ async function setProjectUses(
   );
 }
 
-export const discardProductWorkflow = bindWorkflow(
-  workflow<ProductWorkflowContext, z.output<typeof productDiscardInput>>(
+export async function discardProductWorkflow(
+  context: ProductWorkflowContext,
+  input: z.output<typeof productDiscardInput>,
+) {
+  const productId = await productShortcodes.one(context.db, input.productId);
+  const inventoryEntryId =
+    input.adjustInventory && input.inventoryEntryId
+      ? await inventoryShortcodes.one(context.db, input.inventoryEntryId)
+      : null;
+  const result = await discardProductUnits(
+    context.db,
+    {
+      productId,
+      quantity: input.quantity,
+      trade: input.trade,
+      date: input.date,
+      reason: input.reason,
+      inventoryEntryId,
+      adjustInventory: input.adjustInventory,
+    },
+    context.actorContext,
+  );
+  await recomputeRecipesForPriceAffectedProducts(
+    context.db,
+    context.services.recipeCosting,
+    result.priceAffectedProductIds,
     "product.discard",
-  )
-    .call("resolved", async ({ context }, { input }) => ({
-      productId: await productShortcodes.one(context.db, input.productId),
-      inventoryEntryId:
-        input.adjustInventory && input.inventoryEntryId
-          ? await inventoryShortcodes.one(context.db, input.inventoryEntryId)
-          : null,
-    }))
-    .commit("result", async ({ context }, { input, resolved }) =>
-      discardProductUnits(
-        context.db,
-        {
-          productId: resolved.productId,
-          quantity: input.quantity,
-          trade: input.trade,
-          date: input.date,
-          reason: input.reason,
-          inventoryEntryId: resolved.inventoryEntryId,
-          adjustInventory: input.adjustInventory,
-        },
-        context.actorContext,
-      ),
-    )
-    .effect("recipesRecomputed", async ({ context }, { result }) =>
-      recomputeRecipesForPriceAffectedProducts(
-        context.db,
-        context.services.recipeCosting,
-        result.priceAffectedProductIds,
-        "product.discard",
-      ),
-    )
-    .output(({ result }) => ({
-      expenseId: parseShortcodeFor("expense", result.expenseShortcode),
-      storedQuantity: result.storedQuantity,
-      inventory: result.inventory
-        ? {
-            entryId: parseShortcodeFor(
-              "inventory",
-              result.inventory.entryShortcode,
-            ),
-            removed: result.inventory.removed,
-            remainingValue: result.inventory.remainingValue,
-          }
-        : null,
-      sideEffects: EMPTY_MUTATION_SIDE_EFFECTS,
-    })),
-);
+  );
+  return {
+    expenseId: parseShortcodeFor("expense", result.expenseShortcode),
+    storedQuantity: result.storedQuantity,
+    inventory: result.inventory
+      ? {
+          entryId: parseShortcodeFor(
+            "inventory",
+            result.inventory.entryShortcode,
+          ),
+          removed: result.inventory.removed,
+          remainingValue: result.inventory.remainingValue,
+        }
+      : null,
+    sideEffects: EMPTY_MUTATION_SIDE_EFFECTS,
+  };
+}
 
 type CreateProductItem = z.output<typeof productCreateManyInput>[number];
-const createManyProductsDefinition = defineBulkWorkflow({
-  name: "product.createMany",
-  items: workflow<ProductWorkflowContext, CreateProductItem[]>(
-    "product.createMany.items",
-  ).output(({ input }) => input),
-  item: workflow<ProductWorkflowContext, CreateProductItem>(
-    "product.createMany.item",
-  )
-    .commit("created", async ({ context }, { input }) =>
-      createProductWithFood(
+export function createManyProductsWorkflow(
+  context: ProductWorkflowContext,
+  input: z.output<typeof productCreateManyInput>,
+  signal: AbortSignal = new AbortController().signal,
+) {
+  return streamBulk<
+    CreateProductItem,
+    IngredientId | null,
+    never,
+    CreateManyProductResult
+  >({
+    items: input,
+    signal,
+    onItemError: "continue",
+    runItem: async (item) => {
+      const created = await createProductWithFood(
         context.db,
         context.usdaClient,
-        input,
+        item,
         context.actorContext,
-      ),
-    )
-    .effect("ingredientId", async ({ context }, { created }) => {
+      );
       if (!created.output.ingredient?.id) return null;
       const id = await resolveLiveShortcode(
         context.db,
@@ -400,134 +393,81 @@ const createManyProductsDefinition = defineBulkWorkflow({
         "ingredient",
       );
       return id ? parseEntityId("ingredient", id) : null;
-    })
-    .output(({ ingredientId }) => ingredientId),
-  finalize: workflow<
-    ProductWorkflowContext,
-    BulkWorkflowSummary<CreateProductItem, IngredientId | null>
-  >("product.createMany.finalize")
-    .commit("recipesRecomputed", async ({ context }, { input }) =>
-      context.services.recipeCosting.recomputeForIngredients(
-        input.succeeded.flatMap(({ result }) => (result ? [result] : [])),
+    },
+    finalize: async ({ succeeded, failed }) => {
+      await context.services.recipeCosting.recomputeForIngredients(
+        succeeded.flatMap(({ result }) => (result ? [result] : [])),
         { source: "product.createMany" },
-      ),
-    )
-    .output(({ input }): CreateManyProductResult => ({
-      created: input.succeeded.length,
-      sideEffects: EMPTY_MUTATION_SIDE_EFFECTS,
-      failed: input.failed.map(({ index, item, error }) => ({
-        index,
-        name: item.name,
-        error: getErrorMessage(error),
-      })),
-    })),
-  onItemError: "continue",
-  progress: () => undefined,
-});
-export const createManyProductsWorkflow = bindBulkWorkflow(
-  createManyProductsDefinition,
-  (
-    context: ProductWorkflowContext,
-    input: z.output<typeof productCreateManyInput>,
-    signal: AbortSignal = new AbortController().signal,
-  ) => ({ context, input, signal }),
-);
+      );
+      return {
+        created: succeeded.length,
+        sideEffects: EMPTY_MUTATION_SIDE_EFFECTS,
+        failed: failed.map(({ index, item, error }) => ({
+          index,
+          name: item.name,
+          error: getErrorMessage(error),
+        })),
+      };
+    },
+  });
+}
 
-const markProductsUsdaUnavailableDefinition = defineBulkWorkflow({
-  name: "product.markUsdaUnavailableMany",
-  items: workflow<
-    ProductWorkflowContext,
-    z.output<typeof productMarkUsdaUnavailableManyInput>
-  >("product.markUsdaUnavailableMany.items").output(({ input }) => input.ids),
-  item: workflow<
-    ProductWorkflowContext,
-    z.output<typeof productMarkUsdaUnavailableManyInput>["ids"][number]
-  >("product.markUsdaUnavailableMany.item")
-    .call("id", async ({ context }, { input }) =>
-      productShortcodes.one(context.db, input),
-    )
-    .commit("updated", async ({ context }, { id }) =>
-      updateProductWithFood(
+export function markProductsUsdaUnavailableWorkflow(
+  context: ProductWorkflowContext,
+  input: z.output<typeof productMarkUsdaUnavailableManyInput>,
+  signal: AbortSignal = new AbortController().signal,
+) {
+  return streamBulk({
+    items: input.ids,
+    signal,
+    onItemError: "stop",
+    runItem: async (shortcode) => {
+      const id = await productShortcodes.one(context.db, shortcode);
+      await updateProductWithFood(
         context.db,
         context.usdaClient,
         id,
         { usdaUnavailable: true },
         context.actorContext,
-      ),
-    )
-    .output(() => undefined),
-  finalize: workflow<
-    ProductWorkflowContext,
-    BulkWorkflowSummary<
-      z.output<typeof productMarkUsdaUnavailableManyInput>["ids"][number],
-      undefined
-    >
-  >("product.markUsdaUnavailableMany.finalize").output(({ input }) => ({
-    updated: input.succeeded.length,
-  })),
-  onItemError: "stop",
-  progress: () => undefined,
-});
-export const markProductsUsdaUnavailableWorkflow = bindBulkWorkflow(
-  markProductsUsdaUnavailableDefinition,
-  (
-    context: ProductWorkflowContext,
-    input: z.output<typeof productMarkUsdaUnavailableManyInput>,
-    signal: AbortSignal = new AbortController().signal,
-  ) => ({ context, input, signal }),
-);
+      );
+    },
+    finalize: ({ succeeded }) => ({
+      updated: succeeded.length,
+    }),
+  });
+}
 
-const backfillProductUpcImagesDefinition = defineBulkWorkflow({
-  name: "product.backfillUPCImages",
-  items: workflow<ProductWorkflowContext, undefined>(
-    "product.backfillUPCImages.select",
-  )
-    .call("candidates", async ({ context }) =>
-      selectUpcImageBackfill(context.db),
-    )
-    .output(({ candidates }) => candidates),
-  item: workflow<
-    ProductWorkflowContext,
-    Awaited<ReturnType<typeof selectUpcImageBackfill>>[number]
-  >("product.backfillUPCImages.item")
-    .commit("result", async ({ context }, { input }) =>
+export async function* backfillProductUpcImagesWorkflow(
+  context: ProductWorkflowContext,
+  signal?: AbortSignal,
+) {
+  if (signal?.aborted) throw abortError();
+  const candidates = await selectUpcImageBackfill(context.db);
+  yield* streamBulk({
+    items: candidates,
+    signal,
+    concurrency: 10,
+    progressCadence: "window",
+    onItemError: "stop",
+    runItem: (candidate) =>
       importUpcImageBackfillCandidate(
         context.db,
         context.upcLookupClient,
-        input,
+        candidate,
       ),
-    )
-    .output(({ result }) => result),
-  finalize: workflow<
-    ProductWorkflowContext,
-    BulkWorkflowSummary<
-      Awaited<ReturnType<typeof selectUpcImageBackfill>>[number],
-      Awaited<ReturnType<typeof importUpcImageBackfillCandidate>>
-    >
-  >("product.backfillUPCImages.finalize").output(({ input }) => {
-    const summary = summarizeUpcImageBackfill(
-      input.succeeded.map(({ result }) => result),
-    );
-    return {
-      found: summary.found,
-      imported: summary.imported,
-      failed: summary.failed,
-      skipped: summary.skipped,
-    };
-  }),
-  concurrency: 10,
-  progressCadence: "window",
-  onItemError: "stop",
-  progress: () => undefined,
-});
-export const backfillProductUpcImagesWorkflow = bindBulkWorkflow(
-  backfillProductUpcImagesDefinition,
-  (context: ProductWorkflowContext, signal?: AbortSignal) => ({
-    context,
-    input: undefined,
-    signal,
-  }),
-);
+    finalize: ({ succeeded }) => {
+      const summary = summarizeUpcImageBackfill(
+        succeeded.map(({ result }) => result),
+      );
+      return {
+        found: summary.found,
+        imported: summary.imported,
+        failed: summary.failed,
+        skipped: summary.skipped,
+      };
+    },
+  });
+}
 
 export const productHandlers = implementOperationDomain(productContract, {
   createWithInventory: createProductWithInventory,

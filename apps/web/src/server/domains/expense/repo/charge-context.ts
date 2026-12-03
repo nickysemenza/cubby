@@ -1,7 +1,6 @@
 import {
   type expenseShortcode,
   parseEntityId,
-  type PurchaseId,
 } from "@cubby/schemas/identifiers";
 import { expenseChargeContextPurchaseOut } from "@cubby/schemas/project";
 import type { z } from "zod";
@@ -17,71 +16,49 @@ import {
   resolveLiveShortcode,
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { workflow } from "~/server/workflows/runtime/builder";
-import { bindWorkflow } from "~/server/workflows/runtime/operation";
 
 type ChargeContextInput = z.output<typeof expenseShortcode>;
-const requirePurchase = (id: PurchaseId | null): PurchaseId => {
-  if (id === null)
-    throw new Error("Charge-context purchase branch received null");
-  return id;
-};
 
-export const expenseChargeContextWorkflow = bindWorkflow(
-  workflow<Database, ChargeContextInput>("expense.chargeContext")
-    .call("resolveExpense", ({ context }, { input }) =>
-      resolveOrThrow(context, "expense", input),
-    )
-    .call("loadExpense", ({ context }, { resolveExpense }) =>
-      readExpenseById(context, resolveExpense),
-    )
-    .call("resolvePurchase", async ({ context }, { loadExpense }) => {
-      if (!loadExpense.purchaseId) return null;
-      const id = await resolveLiveShortcode(
-        context,
-        loadExpense.purchaseId,
-        "purchase",
+export async function expenseChargeContextWorkflow(
+  db: Database,
+  input: ChargeContextInput,
+) {
+  const expenseId = await resolveOrThrow(db, "expense", input);
+  const expense = await readExpenseById(db, expenseId);
+  if (!expense.purchaseId) return null;
+  const rawPurchaseId = await resolveLiveShortcode(
+    db,
+    expense.purchaseId,
+    "purchase",
+  );
+  if (rawPurchaseId === null) return null;
+  const purchaseId = parseEntityId("purchase", rawPurchaseId);
+  const [purchase, lines] = await Promise.all([
+    (async () => {
+      const read = await purchaseScaffold.getByIds(
+        db,
+        [purchaseId],
+        ["orderId", "displayLabel", "date", "vendorId", "vendorName"],
       );
-      return id === null ? null : parseEntityId("purchase", id);
-    })
-    .branch("purchaseAvailable", {
-      when: async (_, { resolvePurchase }) => resolvePurchase !== null,
-      whenTrue: (branch) =>
-        branch
-          .parallel("chargeReads", 2, {
-            purchase: async ({ context }, { input: { resolvePurchase } }) => {
-              const read = await purchaseScaffold.getByIds(
-                context,
-                [requirePurchase(resolvePurchase)],
-                ["orderId", "displayLabel", "date", "vendorId", "vendorName"],
-              );
-              const purchase = read.data[0];
-              if (!purchase) return null;
-              const [result] = await publicFieldEnvelopeRows({
-                db: context,
-                entity: "purchase",
-                schema: expenseChargeContextPurchaseOut,
-                rows: [purchase],
-                contexts: read.fieldReads,
-              });
-              if (!result)
-                throw new Error("Charge context Purchase read produced no row");
-              return result;
-            },
-            lines: ({ context }, { input: { resolvePurchase } }) =>
-              getPurchaseExpenses(context, requirePurchase(resolvePurchase)),
-          })
-          .output(({ input, chargeReads }) =>
-            chargeReads.purchase
-              ? {
-                  purchase: chargeReads.purchase,
-                  siblings: chargeReads.lines.filter(
-                    (row) => row.id !== input.input,
-                  ),
-                }
-              : null,
-          ),
-      whenFalse: (branch) => branch.output(() => null),
-    })
-    .output(({ purchaseAvailable }) => purchaseAvailable),
-);
+      const row = read.data[0];
+      if (!row) return null;
+      const [result] = await publicFieldEnvelopeRows({
+        db,
+        entity: "purchase",
+        schema: expenseChargeContextPurchaseOut,
+        rows: [row],
+        contexts: read.fieldReads,
+      });
+      if (!result)
+        throw new Error("Charge context Purchase read produced no row");
+      return result;
+    })(),
+    getPurchaseExpenses(db, purchaseId),
+  ]);
+  return purchase
+    ? {
+        purchase,
+        siblings: lines.filter((row) => row.id !== input),
+      }
+    : null;
+}

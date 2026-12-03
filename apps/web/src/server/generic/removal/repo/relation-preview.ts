@@ -21,8 +21,6 @@ import {
   lookupShortcodes,
   resolveLiveShortcodes,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { workflow } from "~/server/workflows/runtime/builder";
-import { bindWorkflow } from "~/server/workflows/runtime/operation";
 
 /**
  * Transport-neutral attach/detach preview dispatch. Each planner shares the mutation's
@@ -42,115 +40,78 @@ type PreviewPlan = {
   unresolved?: string[];
 };
 
-type PreviewInput = { command: GeneratedEntityRelationCommand; now: Date };
-
-const previewWorkflow = bindWorkflow(
-  workflow<Database, PreviewInput>("entityIntegrity.previewOperation")
-    .parallel("ids", 2, {
-      parent: async ({ context }, { input }) =>
-        resolveLiveShortcodes(
-          context,
-          [input.command.id],
-          input.command.entity,
-        ),
-      targets: async ({ context }, { input }) =>
-        resolveLiveShortcodes(
-          context,
-          generatedEntityRelationItemIds(input.command),
-          generatedEntityRelationTarget(input.command),
-        ),
-    })
-    .call("resolved", async (_, { input: { command }, ids }) => {
-      const codes = generatedEntityRelationItemIds(command);
-      return {
-        targetEntity: generatedEntityRelationTarget(command),
-        parentId: ids.parent.get(command.id),
-        targets: codes.flatMap((code) => {
-          const id = ids.targets.get(code);
-          return id ? [id] : [];
-        }),
-        unresolved: [
-          ...(ids.parent.has(command.id) ? [] : [command.id]),
-          ...codes.filter((code) => !ids.targets.has(code)),
-        ],
-      };
-    })
-    .branch("plan", {
-      when: async (_, { resolved }) => resolved.unresolved.length === 0,
-      whenTrue: (branch) =>
-        branch
-          .call(
-            "planned",
-            async ({ context }, { input: { input, resolved } }) =>
-              previewGeneratedRelationMutation(
-                context,
-                input.command,
-                // All requested shortcodes resolved before entering this branch.
-                resolved.parentId!,
-                resolved.targets,
-              ),
-          )
-          .call(
-            "publicIds",
-            async ({ context }, { input: { input, resolved } }) => {
-              const refs = [
-                parseEntityRef(input.command.entity, resolved.parentId!),
-                ...resolved.targets.map((id) =>
-                  parseEntityRef(resolved.targetEntity, id),
-                ),
-              ];
-              const codes = await lookupShortcodes(context, refs);
-              return new Map(
-                refs.flatMap(({ entity, id }) => {
-                  const code = codes.get(entityRefKey(entity, id));
-                  return code ? [[id, code] as const] : [];
-                }),
-              );
-            },
-          )
-          .output(({ planned, publicIds }): PreviewPlan => ({
-            planned,
-            publicIdByEntityId: publicIds,
-          })),
-      whenFalse: (branch) =>
-        branch.output(({ input: { resolved } }): PreviewPlan => ({
-          planned: EMPTY_PLAN,
-          publicIdByEntityId: new Map(),
-          unresolved: resolved.unresolved,
-        })),
-    })
-    .output(({ input: { command, now }, plan }): PreviewOperation => {
-      const { planned, publicIdByEntityId, unresolved } = plan;
-      return previewOperationSchema.parse({
-        operation: command.action,
-        entity: command.entity,
-        relation: command.relation,
-        targetCount: command.items.length,
-        canProceed: planned.blockers.length === 0 && !unresolved,
-        blockers: [
-          ...planned.blockers.map((item) =>
-            publicImpact(item, publicIdByEntityId),
-          ),
-          ...(unresolved
-            ? [unresolvedBlocker(command.relation, unresolved)]
-            : []),
-        ],
-        changes: planned.changes.map((item) =>
-          publicImpact(item, publicIdByEntityId),
-        ),
-        sideEffects: (planned.sideEffects ?? []).map((item) =>
-          publicImpact(item, publicIdByEntityId),
-        ),
-        generatedAt: now.toISOString(),
-      });
-    }),
-);
-
-export const previewOperation = (
+export async function previewOperation(
   db: Database,
   command: GeneratedEntityRelationCommand,
   now: Date,
-) => previewWorkflow(db, { command, now });
+): Promise<PreviewOperation> {
+  const codes = generatedEntityRelationItemIds(command);
+  const targetEntity = generatedEntityRelationTarget(command);
+  const [parentIds, targetIds] = await Promise.all([
+    resolveLiveShortcodes(db, [command.id], command.entity),
+    resolveLiveShortcodes(db, codes, targetEntity),
+  ]);
+  const parentId = parentIds.get(command.id);
+  const targets = codes.flatMap((code) => {
+    const id = targetIds.get(code);
+    return id ? [id] : [];
+  });
+  const unresolved = [
+    ...(parentIds.has(command.id) ? [] : [command.id]),
+    ...codes.filter((code) => !targetIds.has(code)),
+  ];
+
+  let plan: PreviewPlan;
+  if (unresolved.length === 0) {
+    const planned = await previewGeneratedRelationMutation(
+      db,
+      command,
+      // All requested shortcodes resolved before entering this branch.
+      parentId!,
+      targets,
+    );
+    const refs = [
+      parseEntityRef(command.entity, parentId!),
+      ...targets.map((id) => parseEntityRef(targetEntity, id)),
+    ];
+    const publicCodes = await lookupShortcodes(db, refs);
+    const publicIdByEntityId = new Map(
+      refs.flatMap(({ entity, id }) => {
+        const code = publicCodes.get(entityRefKey(entity, id));
+        return code ? [[id, code] as const] : [];
+      }),
+    );
+    plan = { planned, publicIdByEntityId };
+  } else {
+    plan = {
+      planned: EMPTY_PLAN,
+      publicIdByEntityId: new Map(),
+      unresolved,
+    };
+  }
+
+  const { planned, publicIdByEntityId } = plan;
+  return previewOperationSchema.parse({
+    operation: command.action,
+    entity: command.entity,
+    relation: command.relation,
+    targetCount: command.items.length,
+    canProceed: planned.blockers.length === 0 && !plan.unresolved,
+    blockers: [
+      ...planned.blockers.map((item) => publicImpact(item, publicIdByEntityId)),
+      ...(plan.unresolved
+        ? [unresolvedBlocker(command.relation, plan.unresolved)]
+        : []),
+    ],
+    changes: planned.changes.map((item) =>
+      publicImpact(item, publicIdByEntityId),
+    ),
+    sideEffects: (planned.sideEffects ?? []).map((item) =>
+      publicImpact(item, publicIdByEntityId),
+    ),
+    generatedAt: now.toISOString(),
+  });
+}
 
 const unresolvedBlocker = (entity: string, codes: string[]): ImpactItem => ({
   code: "block-unresolved-target",

@@ -62,8 +62,6 @@ import { publicFieldEnvelopeRows } from "~/server/generic/derived/repo/public-re
 import { readPublicEntityRows } from "~/server/generic/derived/service/public-read";
 import { bindShortcodeResolver } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
-import { workflow } from "~/server/workflows/runtime/builder";
-import { bindWorkflow } from "~/server/workflows/runtime/operation";
 
 const mealShortcodes = bindShortcodeResolver("meal");
 
@@ -72,113 +70,94 @@ type MealMutationContext = {
   actorContext: Parameters<typeof saveMealRecipePreparation>[2];
 };
 
-export const saveMealRecipePreparationWorkflow = bindWorkflow(
-  workflow<MealMutationContext, SaveMealRecipePreparationInput>(
-    "meal.savePreparation",
-  )
-    .commit("saved", async ({ context }, { input }) =>
-      withTransactionDatabase(context.db, async (transactionDb) => {
-        const result = await saveMealRecipePreparation(
-          transactionDb,
-          input,
-          context.actorContext,
-        );
-        await recordChange(transactionDb, {
-          kind: "source",
-          categories: ["meal"],
-        });
-        return result;
-      }),
-    )
-    .output(({ saved }) => saved),
-);
+export function saveMealRecipePreparationWorkflow(
+  context: MealMutationContext,
+  input: SaveMealRecipePreparationInput,
+) {
+  return withTransactionDatabase(context.db, async (transactionDb) => {
+    const result = await saveMealRecipePreparation(
+      transactionDb,
+      input,
+      context.actorContext,
+    );
+    await recordChange(transactionDb, {
+      kind: "source",
+      categories: ["meal"],
+    });
+    return result;
+  });
+}
 
-export const addRecipeToMealWorkflow = bindWorkflow(
-  workflow<MealMutationContext, typeof mealAddRecipeInput._output>(
-    "meal.addRecipe",
-  )
-    .call("mealId", async ({ context }, { input }) =>
-      mealShortcodes.one(context.db, input.mealId),
-    )
-    .commit("updated", async ({ context }, { input, mealId }) =>
-      withTransactionDatabase(context.db, async (transactionDb) => {
-        const result = await withTransactionDatabase(
-          transactionDb,
-          async (db) => {
-            if (input.convertToCooked)
-              await updateMeal(
-                db,
-                mealId,
-                { mealKind: "cooked" },
-                context.actorContext,
-              );
-            return addRecipeToMeal(
-              db,
-              mealId,
-              {
-                recipeId: input.recipeId,
-                scale: input.scale,
-                sortOrder: input.sortOrder,
-              },
-              context.actorContext,
-            );
-          },
-        );
-        await recordChange(transactionDb, {
-          kind: "source",
-          categories: ["meal"],
-        });
-        return result;
-      }),
-    )
-    .output(({ updated }) => updated),
-);
-
-export const duplicateMealWorkflow = bindWorkflow(
-  workflow<MealMutationContext, typeof mealDuplicateInput._output>(
-    "meal.duplicate",
-  )
-    .call("mealId", async ({ context }, { input }) =>
-      mealShortcodes.one(context.db, input.mealId),
-    )
-    .commit("copied", async ({ context }, { input, mealId }) =>
-      withTransactionDatabase(context.db, async (transactionDb) => {
-        const result = await duplicateMeal(
-          transactionDb,
-          context.actorContext,
+export async function addRecipeToMealWorkflow(
+  context: MealMutationContext,
+  input: typeof mealAddRecipeInput._output,
+) {
+  const mealId = await mealShortcodes.one(context.db, input.mealId);
+  return withTransactionDatabase(context.db, async (transactionDb) => {
+    const result = await withTransactionDatabase(transactionDb, async (db) => {
+      if (input.convertToCooked)
+        await updateMeal(
+          db,
           mealId,
-          input.date,
-        );
-        await recordChange(transactionDb, {
-          kind: "source",
-          categories: ["meal"],
-        });
-        return result;
-      }),
-    )
-    .output(({ copied }) => copied),
-);
-
-export const copyMealRangeWorkflow = bindWorkflow(
-  workflow<MealMutationContext, typeof mealCopyRangeInput._output>(
-    "meal.copyRange",
-  )
-    .commit("copied", async ({ context }, { input }) =>
-      withTransactionDatabase(context.db, async (transactionDb) => {
-        const result = await copyMealRange(
-          transactionDb,
+          { mealKind: "cooked" },
           context.actorContext,
-          input,
         );
-        await recordChange(transactionDb, {
-          kind: "source",
-          categories: ["meal"],
-        });
-        return result;
-      }),
-    )
-    .output(({ copied }) => copied),
-);
+      return addRecipeToMeal(
+        db,
+        mealId,
+        {
+          recipeId: input.recipeId,
+          scale: input.scale,
+          sortOrder: input.sortOrder,
+        },
+        context.actorContext,
+      );
+    });
+    await recordChange(transactionDb, {
+      kind: "source",
+      categories: ["meal"],
+    });
+    return result;
+  });
+}
+
+export async function duplicateMealWorkflow(
+  context: MealMutationContext,
+  input: typeof mealDuplicateInput._output,
+) {
+  const mealId = await mealShortcodes.one(context.db, input.mealId);
+  return withTransactionDatabase(context.db, async (transactionDb) => {
+    const result = await duplicateMeal(
+      transactionDb,
+      context.actorContext,
+      mealId,
+      input.date,
+    );
+    await recordChange(transactionDb, {
+      kind: "source",
+      categories: ["meal"],
+    });
+    return result;
+  });
+}
+
+export function copyMealRangeWorkflow(
+  context: MealMutationContext,
+  input: typeof mealCopyRangeInput._output,
+) {
+  return withTransactionDatabase(context.db, async (transactionDb) => {
+    const result = await copyMealRange(
+      transactionDb,
+      context.actorContext,
+      input,
+    );
+    await recordChange(transactionDb, {
+      kind: "source",
+      categories: ["meal"],
+    });
+    return result;
+  });
+}
 
 export async function updateMealRecipeWorkflow(
   context: MealMutationContext,
@@ -193,26 +172,27 @@ export async function updateMealRecipeWorkflow(
   return updated.output;
 }
 
-export const removeMealRecipeWorkflow = bindWorkflow(
-  workflow<MealMutationContext, typeof mealRecipeIdInput._output>(
-    "meal.removeRecipe",
-  )
-    .commit("removed", async ({ context }, { input }) =>
-      withTransactionDatabase(context.db, async (transactionDb) => {
-        const result = await removeMealRecipeWithEntityId(
-          transactionDb,
-          input.id,
-          context.actorContext,
-        );
-        await recordChange(transactionDb, {
-          kind: "source",
-          categories: ["meal"],
-        });
-        return result;
-      }),
-    )
-    .output(({ removed }) => removed.output),
-);
+export async function removeMealRecipeWorkflow(
+  context: MealMutationContext,
+  input: typeof mealRecipeIdInput._output,
+) {
+  const removed = await withTransactionDatabase(
+    context.db,
+    async (transactionDb) => {
+      const result = await removeMealRecipeWithEntityId(
+        transactionDb,
+        input.id,
+        context.actorContext,
+      );
+      await recordChange(transactionDb, {
+        kind: "source",
+        categories: ["meal"],
+      });
+      return result;
+    },
+  );
+  return removed.output;
+}
 
 type ShoppingInput = typeof shoppingListInput._output;
 type ShoppingMeals = Awaited<ReturnType<typeof getMealsByDateRange>>;

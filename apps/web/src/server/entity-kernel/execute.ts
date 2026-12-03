@@ -27,8 +27,6 @@ import {
   findSearchHits,
 } from "~/server/generic/search/service/search.service";
 import { householdWrite } from "~/server/kernel/gate";
-import { workflow } from "~/server/workflows/runtime/builder";
-import { bindWorkflow } from "~/server/workflows/runtime/operation";
 
 import type { EntityKernelContext } from "./adapter";
 import {
@@ -88,112 +86,97 @@ const mergePlanSchema = z.object({
   keepId: z.string().min(1),
   mergeIds: z.array(z.string().min(1)).min(1),
 });
-const executeMerge = bindWorkflow(
-  workflow<EntityKernelContext, MergeCommand>("entity.merge")
-    .call("owner", async (_, { input }) => {
-      const binding = ENTITY_KERNEL_BINDINGS[input.entity];
-      const operation = binding.mergeOperation;
-      if (!operation || !binding.lifecycle.merge) {
-        throw createAppError(
-          "CONSTRAINT_VIOLATION",
-          `${ENTITY_LABEL[binding.entity]} does not support merge`,
-        );
-      }
-      return { binding, operation };
-    })
-    .commit("merged", async ({ context }, { input, owner }) =>
-      householdWrite(context.db, async (db) => {
-        const writeContext = {
-          ...context,
-          db,
-          services: {
-            ...context.services,
-            recipeCosting: context.services.recipeCosting.bindTo(db),
-          },
-        };
-        const survivor =
-          input.survivorValues && Object.keys(input.survivorValues).length > 0
-            ? mergePlanSchema.parse(input.data)
-            : null;
-        // Checked against the live candidates before the merge removes them.
-        // Loaded lazily: the preview reads the edge source, whose lifecycle
-        // registry needs the kernel bindings this module helps initialize.
-        const survivorValues =
-          survivor && input.survivorValues
-            ? await (
-                await import("~/server/generic/merge/repo/merge-preview")
-              ).checkSurvivorValues(
-                db,
-                {
-                  entity: input.entity,
-                  keepId: survivor.keepId,
-                  mergeIds: survivor.mergeIds,
-                  survivorValues: input.survivorValues,
-                },
-                async (entity, code) =>
-                  (
-                    await executeEntityAs(writeContext, "get", {
-                      entity,
-                      id: code,
-                      missing: "null",
-                    })
-                  ).item,
-              )
-            : null;
-        const merged = await owner.operation.execute(writeContext, input.data);
-        // After the merge, so a value taken from a merged-away candidate no
-        // longer collides with that candidate's live unique key (Vendor names).
-        if (survivor && survivorValues) {
-          // The kernel update parses `data` with the entity's update schema.
-          await ENTITY_KERNEL_OPERATIONS[input.entity].update(writeContext, {
-            id: survivor.keepId,
-            data: survivorValues,
-          });
+const executeMerge = async (
+  context: EntityKernelContext,
+  input: MergeCommand,
+) => {
+  const binding = ENTITY_KERNEL_BINDINGS[input.entity];
+  const operation = binding.mergeOperation;
+  if (!operation || !binding.lifecycle.merge) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      `${ENTITY_LABEL[binding.entity]} does not support merge`,
+    );
+  }
+  const merged = await householdWrite(context.db, async (db) => {
+    const writeContext = {
+      ...context,
+      db,
+      services: {
+        ...context.services,
+        recipeCosting: context.services.recipeCosting.bindTo(db),
+      },
+    };
+    const survivor =
+      input.survivorValues && Object.keys(input.survivorValues).length > 0
+        ? mergePlanSchema.parse(input.data)
+        : null;
+    // Checked against the live candidates before the merge removes them.
+    // Loaded lazily: the preview reads the edge source, whose lifecycle
+    // registry needs the kernel bindings this module helps initialize.
+    const survivorValues =
+      survivor && input.survivorValues
+        ? await (
+            await import("~/server/generic/merge/repo/merge-preview")
+          ).checkSurvivorValues(
+            db,
+            {
+              entity: input.entity,
+              keepId: survivor.keepId,
+              mergeIds: survivor.mergeIds,
+              survivorValues: input.survivorValues,
+            },
+            async (entity, code) =>
+              (
+                await executeEntityAs(writeContext, "get", {
+                  entity,
+                  id: code,
+                  missing: "null",
+                })
+              ).item,
+          )
+        : null;
+    const result = await operation.execute(writeContext, input.data);
+    // After the merge, so a value taken from a merged-away candidate no
+    // longer collides with that candidate's live unique key (Vendor names).
+    if (survivor && survivorValues) {
+      // The kernel update parses `data` with the entity's update schema.
+      await ENTITY_KERNEL_OPERATIONS[input.entity].update(writeContext, {
+        id: survivor.keepId,
+        data: survivorValues,
+      });
+    }
+    await recordChange(db, {
+      kind: "source",
+      categories: [binding.entity],
+    });
+    return survivor && survivorValues
+      ? {
+          ...result,
+          item:
+            (await operation.readKeeper(writeContext, survivor.keepId)) ??
+            result.item,
         }
-        await recordChange(db, {
-          kind: "source",
-          categories: [owner.binding.entity],
-        });
-        return survivor && survivorValues
-          ? {
-              ...merged,
-              item:
-                (await owner.operation.readKeeper(
-                  writeContext,
-                  survivor.keepId,
-                )) ?? merged.item,
-            }
-          : merged;
-      }),
-    )
-    // Inside a caller's transaction the R2 delete waits for its commit.
-    .effect("storage", async ({ context }, { merged }) =>
-      runAfterCommit(context.db, () =>
-        deleteStoredObjects(merged.detachedImageKeys ?? []),
-      ),
-    )
-    .call(
-      "enveloped",
-      async ({ context }, { owner, merged }) =>
-        (
-          await publicFieldEnvelopeRows({
-            db: context.db,
-            entity: owner.binding.entity,
-            schema: owner.binding.schemas.output,
-            rows: [merged.item],
-          })
-        )[0],
-    )
-    .output(({ input, merged, enveloped }) =>
-      entityBrowserMutationResultSchema.parse({
-        action: input.action,
-        entity: input.entity,
-        item: enveloped,
-        mergeSummary: merged.mergeSummary,
-        sideEffects: EMPTY_MUTATION_SIDE_EFFECTS,
-      }),
-    ),
-);
+      : result;
+  });
+  // Inside a caller's transaction the R2 delete waits for its commit.
+  await runAfterCommit(context.db, () =>
+    deleteStoredObjects(merged.detachedImageKeys ?? []),
+  );
+  const [enveloped] = await publicFieldEnvelopeRows({
+    db: context.db,
+    entity: binding.entity,
+    schema: binding.schemas.output,
+    rows: [merged.item],
+  });
+  return entityBrowserMutationResultSchema.parse({
+    action: input.action,
+    entity: input.entity,
+    item: enveloped,
+    mergeSummary: merged.mergeSummary,
+    sideEffects: EMPTY_MUTATION_SIDE_EFFECTS,
+  });
+};
 
 /**
  * The merge port's own refusals for one plan (`entity.mergePreview`

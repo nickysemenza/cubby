@@ -256,7 +256,11 @@ test("http, mcp, worker, and workflows import like operations and stay importabl
     undefined,
   );
   assert.equal(
-    violation(`${S}/domains/run/repo/run.ts`, `${S}/workflows/runtime`, false),
+    violation(
+      `${S}/domains/run/repo/run.ts`,
+      `${S}/workflows/runs/execution`,
+      false,
+    ),
     undefined,
   );
 });

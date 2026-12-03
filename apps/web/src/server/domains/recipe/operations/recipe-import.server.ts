@@ -28,6 +28,7 @@ import { sha256Hex } from "@cubby/shared/sha256";
 import { createLogger } from "@cubby/worker-tracing";
 import type { z } from "zod";
 
+import { abortError } from "~/lib/concurrency-limiter";
 import { topoOrder } from "~/lib/cookbook-graph";
 import { forwardGatewayRequest } from "~/server/ai/gateway-forward";
 import { aiCallOwner } from "~/server/ai/policy/call-owner";
@@ -81,16 +82,8 @@ import {
 import { appErrorFromUnknown, createAppError } from "~/server/errors/app-error";
 import { readPublicEntityRow } from "~/server/generic/derived/service/public-read";
 import { bindShortcodeResolver } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { streamBulk } from "~/server/lib/bulk-stream";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
-import { workflow } from "~/server/workflows/runtime/builder";
-import {
-  bindBulkWorkflow,
-  defineBulkWorkflow,
-  executeBulkWorkflow,
-  type BulkWorkflowSummary,
-} from "~/server/workflows/runtime/bulk";
-import { executeWorkflow } from "~/server/workflows/runtime/execute";
-import { bindWorkflow } from "~/server/workflows/runtime/operation";
 
 const log = createLogger("cookbook.upsert");
 
@@ -113,122 +106,102 @@ const productionRecipeImportWorkflowPorts: RecipeImportWorkflowPorts = {
 };
 
 type ImportRecipeInput = z.output<typeof importRecipeSchema>;
-type ImportRecipeContext = {
-  operation: AuthenticatedOperationContext;
-  ports: RecipeImportWorkflowPorts;
-};
-const insertImport = bindWorkflow(
-  workflow<ImportRecipeContext, ImportRecipeInput>("recipe.insertImport")
-    .commit("imported", async ({ context }, { input }) =>
-      upsertImportRecipe(
-        input,
-        context.operation.db,
-        context.operation.actorContext,
-      ),
-    )
-    .effect("image", async ({ context }, { input, imported }) => {
-      if (input.image?.kind !== "url") return undefined;
-      return importRecipeImageFromUrl(
-        context.operation.db,
-        imported.id,
-        input.image.url,
-        {
-          ...productionRecipeImageImportPort,
-          importFromUrl: context.ports.importImageFromUrl,
-        },
-      );
-    })
-    .effect("costing", ({ context }, { imported }) =>
-      context.operation.services.recipeCosting.dispatchRecompute(
-        [imported.id],
-        {
-          source: "recipe.import",
-          entity: { entityKind: "recipe", entityId: imported.id },
-        },
-      ),
-    )
-    .output(({ imported }) => ({
-      id: parseShortcodeFor("recipe", imported.shortcode),
-    })),
-);
-export const insertImportWorkflow = Object.assign(
-  (
-    operation: AuthenticatedOperationContext,
-    input: ImportRecipeInput,
-    ports: RecipeImportWorkflowPorts = productionRecipeImportWorkflowPorts,
-  ) => insertImport({ operation, ports }, input),
-  { definition: insertImport.definition },
-);
+export async function insertImportWorkflow(
+  operation: AuthenticatedOperationContext,
+  input: ImportRecipeInput,
+  ports: RecipeImportWorkflowPorts = productionRecipeImportWorkflowPorts,
+) {
+  const imported = await upsertImportRecipe(
+    input,
+    operation.db,
+    operation.actorContext,
+  );
+  if (input.image?.kind === "url") {
+    await importRecipeImageFromUrl(operation.db, imported.id, input.image.url, {
+      ...productionRecipeImageImportPort,
+      importFromUrl: ports.importImageFromUrl,
+    });
+  }
+  await operation.services.recipeCosting.dispatchRecompute([imported.id], {
+    source: "recipe.import",
+    entity: { entityKind: "recipe", entityId: imported.id },
+  });
+  return {
+    id: parseShortcodeFor("recipe", imported.shortcode),
+  };
+}
 
 type UpsertCookbookInput = z.output<typeof upsertCookbookInput>;
-export const upsertCookbookWorkflow = bindWorkflow(
-  workflow<AuthenticatedOperationContext, UpsertCookbookInput>(
-    "recipe.upsertCookbook",
-  )
-    // Before the commit: the run must not roll back with a failed upsert.
-    .call("actor", ({ context }, { input }) =>
-      actorWithRun(
-        context.db,
-        context.actorContext,
-        cookbookRunInput(input.name),
-      ),
-    )
-    .call("coverImageId", async ({ context }, { input }) => {
-      if (!input.coverUploadId) return input.coverImageId;
-      const manifest = input.bundleManifest ?? input.rawJson.bundleManifest;
-      const asset =
-        manifest && input.rawJson.cover
-          ? cookbookBundleMetadataSchema
-              .parse({
-                manifest,
-                cookbook: input.rawJson,
-                report: input.report,
-              })
-              .manifest.images.find(
-                (image) => image.source_path === input.rawJson.cover?.path,
-              )
-          : undefined;
-      if (manifest && !asset)
-        throw createAppError(
-          "CONSTRAINT_VIOLATION",
-          "Bundle has no matching cover evidence",
-        );
-      return validateStagedImageUpload(context.db, input.coverUploadId, {
+export async function upsertCookbookWorkflow(
+  context: AuthenticatedOperationContext,
+  input: UpsertCookbookInput,
+) {
+  // Before the commit: the run must not roll back with a failed upsert.
+  const actor = await actorWithRun(
+    context.db,
+    context.actorContext,
+    cookbookRunInput(input.name),
+  );
+  let coverImageId = input.coverImageId;
+  if (input.coverUploadId) {
+    const manifest = input.bundleManifest ?? input.rawJson.bundleManifest;
+    const asset =
+      manifest && input.rawJson.cover
+        ? cookbookBundleMetadataSchema
+            .parse({
+              manifest,
+              cookbook: input.rawJson,
+              report: input.report,
+            })
+            .manifest.images.find(
+              (image) => image.source_path === input.rawJson.cover?.path,
+            )
+        : undefined;
+    if (manifest && !asset)
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "Bundle has no matching cover evidence",
+      );
+    coverImageId = await validateStagedImageUpload(
+      context.db,
+      input.coverUploadId,
+      {
         contentType: input.rawJson.cover?.mime,
         expectedBytes: asset?.bytes,
         expectedSha256: asset?.sha256,
-      });
-    })
-    .commit("upserted", ({ context }, { input, actor, coverImageId }) =>
-      upsertCookbook(context.db, { ...input, coverImageId }, actor),
-    )
-    .effect("isbnLink", async ({ context }, { input, upserted }) => {
-      if (!input.isbn) return undefined;
-      try {
-        const { product } = await findOrCreateByUPC(
-          context.db,
-          context.usdaClient,
-          context.upcLookupClient,
-          input.isbn,
-          input.name,
-          context.actorContext,
-        );
-        return setCookbookProduct(
-          context.db,
-          context.actorContext,
-          upserted.entityId,
-          await productShortcodes.one(context.db, product.id),
-        );
-      } catch (error) {
-        log.error(
-          `ISBN ${input.isbn} did not resolve to a product; link it by hand`,
-          { error },
-        );
-        return undefined;
-      }
-    })
-    .output(({ upserted }) => upserted.output),
-);
+      },
+    );
+  }
+  const upserted = await upsertCookbook(
+    context.db,
+    { ...input, coverImageId },
+    actor,
+  );
+  if (input.isbn) {
+    try {
+      const { product } = await findOrCreateByUPC(
+        context.db,
+        context.usdaClient,
+        context.upcLookupClient,
+        input.isbn,
+        input.name,
+        context.actorContext,
+      );
+      await setCookbookProduct(
+        context.db,
+        context.actorContext,
+        upserted.entityId,
+        await productShortcodes.one(context.db, product.id),
+      );
+    } catch (error) {
+      log.error(
+        `ISBN ${input.isbn} did not resolve to a product; link it by hand`,
+        { error },
+      );
+    }
+  }
+  return upserted.output;
+}
 
 type CookbookIdInput = z.output<typeof cookbookIdInput>;
 export async function getCookbookSourceWorkflow(
@@ -252,92 +225,60 @@ const productionCookbookRecipePhotoPorts: CookbookRecipePhotoPorts = {
   attachFile: attachFileToEntity,
 };
 
-type PhotoWorkflowContext = {
-  db: AuthenticatedOperationContext["db"];
-  ports: CookbookRecipePhotoPorts;
-};
-const attachCookbookRecipePhoto = bindWorkflow(
-  workflow<PhotoWorkflowContext, CookbookRecipePhotoInput>(
-    "recipe.attachCookbookRecipePhoto",
-  )
-    .call("cookbookId", ({ context }, { input }) =>
-      cookbookShortcodes.one(context.db, input.cookbookId),
-    )
-    .call("recipeId", ({ context }, { input }) =>
-      recipeShortcodes.one(context.db, input.recipeId),
-    )
-    .call("source", ({ context }, { input, cookbookId, recipeId }) =>
-      getCookbookRecipePhotoSource(
-        context.db,
-        cookbookId,
-        recipeId,
-        input.sourceRecipeId,
-      ),
-    )
-    .call("hasImages", ({ context }, { recipeId }) =>
-      recipeHasImages(context.db, recipeId),
-    )
-    .branch("attachment", {
-      when: (_, { hasImages }) => Promise.resolve(hasImages),
-      whenTrue: (branch) =>
-        branch.output(() => ({ status: "skipped-existing" as const })),
-      whenFalse: (branch) =>
-        branch
-          .call("request", async (_, { input: values }) => {
-            const { input, source } = values;
-            const filename = source.path.split("/").at(-1) || "recipe-photo";
-            const pathDigest = await sha256Hex(source.path);
-            return {
-              entityKind: "recipe" as const,
-              entityId: input.recipeId,
-              ...("uploadId" in input
-                ? { uploadId: input.uploadId }
-                : { data: input.data }),
-              contentType: source.mime,
-              expectedSha256:
-                "expectedSha256" in source ? source.expectedSha256 : undefined,
-              expectedBytes:
-                "expectedBytes" in source ? source.expectedBytes : undefined,
-              filename,
-              idempotencyKey: `epub-photo:${input.recipeId}:${pathDigest}`,
-              expectedImageCount: 0,
-            };
-          })
-          .commit("attached", async ({ context }, { request }) => {
-            try {
-              const attached = await context.ports.attachFile(
-                context.db,
-                request,
-              );
-              const result: z.output<typeof attachCookbookRecipePhotoOut> = {
-                status: attached.reused ? "reused" : "attached",
-              };
-              if (attached.cleanupWarning)
-                result.cleanupWarning = attached.cleanupWarning;
-              if ("uploadId" in request) result.photoUrl = attached.url;
-              return result;
-            } catch (error) {
-              const appError = appErrorFromUnknown(error);
-              if (appError?.reason === "IMAGE_PRECONDITION_FAILED")
-                return { status: "skipped-existing" as const };
-              if (appError) throw appError;
-              throw createAppError(
-                "IMAGE_ATTACH_FAILED",
-                "Could not attach the cookbook recipe photo",
-                error,
-              );
-            }
-          })
-          .output(({ attached }) => attached),
-    })
-    .output(({ attachment }) => attachment),
-);
-export const attachCookbookRecipePhotoWorkflow = (
+export async function attachCookbookRecipePhotoWorkflow(
   context: Pick<AuthenticatedOperationContext, "db"> &
     Partial<Pick<AuthenticatedOperationContext, "actorContext">>,
   input: CookbookRecipePhotoInput,
   ports: CookbookRecipePhotoPorts = productionCookbookRecipePhotoPorts,
-) => attachCookbookRecipePhoto({ db: context.db, ports }, input);
+): Promise<z.output<typeof attachCookbookRecipePhotoOut>> {
+  const cookbookId = await cookbookShortcodes.one(context.db, input.cookbookId);
+  const recipeId = await recipeShortcodes.one(context.db, input.recipeId);
+  const source = await getCookbookRecipePhotoSource(
+    context.db,
+    cookbookId,
+    recipeId,
+    input.sourceRecipeId,
+  );
+  if (await recipeHasImages(context.db, recipeId)) {
+    return { status: "skipped-existing" as const };
+  }
+  const filename = source.path.split("/").at(-1) || "recipe-photo";
+  const pathDigest = await sha256Hex(source.path);
+  const request = {
+    entityKind: "recipe" as const,
+    entityId: input.recipeId,
+    ...("uploadId" in input
+      ? { uploadId: input.uploadId }
+      : { data: input.data }),
+    contentType: source.mime,
+    expectedSha256:
+      "expectedSha256" in source ? source.expectedSha256 : undefined,
+    expectedBytes: "expectedBytes" in source ? source.expectedBytes : undefined,
+    filename,
+    idempotencyKey: `epub-photo:${input.recipeId}:${pathDigest}`,
+    expectedImageCount: 0,
+  };
+  try {
+    const attached = await ports.attachFile(context.db, request);
+    const result: z.output<typeof attachCookbookRecipePhotoOut> = {
+      status: attached.reused ? "reused" : "attached",
+    };
+    if (attached.cleanupWarning)
+      result.cleanupWarning = attached.cleanupWarning;
+    if ("uploadId" in request) result.photoUrl = attached.url;
+    return result;
+  } catch (error) {
+    const appError = appErrorFromUnknown(error);
+    if (appError?.reason === "IMAGE_PRECONDITION_FAILED")
+      return { status: "skipped-existing" as const };
+    if (appError) throw appError;
+    throw createAppError(
+      "IMAGE_ATTACH_FAILED",
+      "Could not attach the cookbook recipe photo",
+      error,
+    );
+  }
+}
 
 type ImportSummary = { succeeded: number; failed: number };
 type CookbookImportItem = {
@@ -348,107 +289,89 @@ type CookbookImportItem = {
   readonly cookbook: { readonly id: CookbookId; readonly name: string };
   readonly importContext: CookbookImportContext;
 };
-type CookbookImportResult = CookbookImportProjection;
-const cookbookImportDefinition = defineBulkWorkflow({
-  name: "recipe.importCookbookStream",
-  items: workflow<
-    AuthenticatedOperationContext,
-    z.output<typeof importCookbookStreamInput>
-  >("recipe.importCookbookStream.select")
-    .call("cookbookId", ({ context }, { input }) =>
-      cookbookShortcodes.one(context.db, input.cookbookId),
-    )
-    .call("source", ({ context }, { cookbookId }) =>
-      getCookbookSource(context.db, cookbookId),
-    )
-    .call("importContext", async ({ context }, { cookbookId, source }) => ({
-      titleToId: await getCookbookRecipeIdsByTitle(context.db, cookbookId),
-      extraction: source.cookbook,
-      ingredientIdByName: new Map(),
-    }))
-    // Dependency order: a sub-recipe imports before the recipe that uses it,
-    // so the reference links on its first insert.
-    .output(({ input, cookbookId, source, importContext }) => {
-      const byId = cookbookRecipesById(source.cookbook);
-      return topoOrder(source.cookbook, input.recipeIds).map(
-        (sourceRecipeId): CookbookImportItem => ({
-          sourceRecipeId,
-          recipe: byId.get(sourceRecipeId),
-          cookbook: { id: cookbookId, name: source.name },
-          importContext,
-        }),
-      );
+
+export async function* importCookbookWorkflow(
+  context: AuthenticatedOperationContext,
+  input: z.output<typeof importCookbookStreamInput>,
+  signal?: AbortSignal,
+) {
+  if (signal?.aborted) throw abortError();
+  const cookbookId = await cookbookShortcodes.one(context.db, input.cookbookId);
+  const source = await getCookbookSource(context.db, cookbookId);
+  const importContext: CookbookImportContext = {
+    titleToId: await getCookbookRecipeIdsByTitle(context.db, cookbookId),
+    extraction: source.cookbook,
+    ingredientIdByName: new Map(),
+  };
+  // Dependency order: a sub-recipe imports before the recipe that uses it,
+  // so the reference links on its first insert.
+  const byId = cookbookRecipesById(source.cookbook);
+  const items = topoOrder(source.cookbook, input.recipeIds).map(
+    (sourceRecipeId): CookbookImportItem => ({
+      sourceRecipeId,
+      recipe: byId.get(sourceRecipeId),
+      cookbook: { id: cookbookId, name: source.name },
+      importContext,
     }),
-  item: workflow<AuthenticatedOperationContext, CookbookImportItem>(
-    "recipe.importCookbookStream.item",
-  )
-    .call("recipe", async (_, { input }) => {
-      if (input.recipe) return input.recipe;
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        `Recipe ${input.sourceRecipeId} is not in this cookbook's extraction`,
-      );
-    })
-    // Before the commit: the run must not roll back with a failed item.
-    .call("actor", ({ context }, { input }) =>
-      actorWithRun(
+  );
+  yield* streamBulk<
+    CookbookImportItem,
+    CookbookImportProjection,
+    CookbookImportProjection["event"],
+    ImportSummary
+  >({
+    items,
+    signal,
+    onItemError: "continue",
+    runItem: async (item) => {
+      if (!item.recipe) {
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          `Recipe ${item.sourceRecipeId} is not in this cookbook's extraction`,
+        );
+      }
+      // Before the commit: the run must not roll back with a failed item.
+      const actor = await actorWithRun(
         context.db,
         context.actorContext,
-        cookbookRunInput(input.cookbook.name),
-      ),
-    )
-    .commit("imported", ({ context }, { input, recipe, actor }) =>
-      upsertCookbookRecipeFromCookbook(
-        recipe.recipe,
-        recipe.chapter,
-        input.cookbook,
+        cookbookRunInput(item.cookbook.name),
+      );
+      const imported = await upsertCookbookRecipeFromCookbook(
+        item.recipe.recipe,
+        item.recipe.chapter,
+        item.cookbook,
         context.db,
         actor,
-        input.importContext,
-      ),
-    )
-    .effect("event", ({ context }, { input, imported }) =>
-      projectCookbookImportEvent(
-        input.sourceRecipeId,
+        item.importContext,
+      );
+      return projectCookbookImportEvent(
+        item.sourceRecipeId,
         imported,
         recipeHasImages(context.db, imported.id),
-      ),
-    )
-    .output(({ event }) => event),
-  finalize: workflow<
-    AuthenticatedOperationContext,
-    BulkWorkflowSummary<CookbookImportItem, CookbookImportResult>
-  >("recipe.importCookbookStream.finalize")
-    .commit("costing", async ({ context }, { input }) => {
-      const recipeIds = input.succeeded.map(({ result }) => result.recipeId);
-      return recipeIds.length
-        ? context.services.recipeCosting.dispatchRecompute(recipeIds, {
-            source: "recipe.importCookbookStream",
-          })
-        : 0;
-    })
-    .output(({ input }): ImportSummary => ({
-      succeeded: input.succeeded.filter(({ result }) => result.event.ok).length,
-      failed:
-        input.failed.length +
-        input.succeeded.filter(({ result }) => !result.event.ok).length,
-    })),
-  onItemError: "continue",
-  progress: (result) => result.event,
-  errorProgress: (error, item) => ({
-    sourceRecipeId: item.sourceRecipeId,
-    ok: false as const,
-    error: getErrorMessage(error),
-  }),
-});
-export const importCookbookWorkflow = bindBulkWorkflow(
-  cookbookImportDefinition,
-  (
-    context: AuthenticatedOperationContext,
-    input: z.output<typeof importCookbookStreamInput>,
-    signal?: AbortSignal,
-  ) => ({ context, input, signal }),
-);
+      );
+    },
+    progress: (result) => result.event,
+    errorProgress: (error, item) => ({
+      sourceRecipeId: item.sourceRecipeId,
+      ok: false as const,
+      error: getErrorMessage(error),
+    }),
+    finalize: async ({ succeeded, failed }) => {
+      const recipeIds = succeeded.map(({ result }) => result.recipeId);
+      if (recipeIds.length > 0) {
+        await context.services.recipeCosting.dispatchRecompute(recipeIds, {
+          source: "recipe.importCookbookStream",
+        });
+      }
+      return {
+        succeeded: succeeded.filter(({ result }) => result.event.ok).length,
+        failed:
+          failed.length +
+          succeeded.filter(({ result }) => !result.event.ok).length,
+      };
+    },
+  });
+}
 
 type CookbookDiffInput = z.output<typeof cookbookDiffInput>;
 export async function getCookbookDiffWorkflow(
@@ -482,120 +405,66 @@ export async function setCookbookProductWorkflow(
 }
 
 type DeleteCookbookInput = z.output<typeof cookbookIdInput>;
-export const deleteCookbookWorkflow = bindWorkflow(
-  workflow<AuthenticatedOperationContext, DeleteCookbookInput>(
-    "recipe.deleteCookbook",
-  )
-    .call("cookbookId", ({ context }, { input }) =>
-      cookbookShortcodes.one(context.db, input.cookbookId),
-    )
-    .commit("deleted", ({ context }, { cookbookId }) =>
-      deleteCookbook(context.db, cookbookId, context.actorContext),
-    )
-    .effect("storage", (_, { deleted }) =>
-      deleteStoredObjects(deleted.detachedImageKeys),
-    )
-    .output(({ deleted }) => ({
-      deletedRecipes: deleted.deletedRecipeIds.length,
-    })),
-);
+export async function deleteCookbookWorkflow(
+  context: AuthenticatedOperationContext,
+  input: DeleteCookbookInput,
+) {
+  const cookbookId = await cookbookShortcodes.one(context.db, input.cookbookId);
+  const deleted = await deleteCookbook(
+    context.db,
+    cookbookId,
+    context.actorContext,
+  );
+  await deleteStoredObjects(deleted.detachedImageKeys);
+  return {
+    deletedRecipes: deleted.deletedRecipeIds.length,
+  };
+}
 
-type ReprocessPreparedContext = {
-  readonly operation: AuthenticatedOperationContext;
-  readonly selection: Awaited<ReturnType<typeof prepareCookbookReprocessing>>;
-};
-type ReprocessPreparedInput = {
-  readonly recipes: Awaited<
-    ReturnType<typeof prepareCookbookReprocessing>
-  >["recipes"];
-};
 /** A bounded slice of the imported recipes; absent means all of them (the stream). */
 type ReprocessWindow = { readonly offset: number; readonly limit: number };
 
-const reprocessCookbookPreparation = workflow<
-  AuthenticatedOperationContext,
-  z.output<typeof cookbookIdInput> & { readonly window?: ReprocessWindow }
->("recipe.reprocessCookbook.prepare")
-  .call("cookbookId", ({ context }, { input }) =>
-    cookbookShortcodes.one(context.db, input.cookbookId),
-  )
-  .call("selection", ({ context }, { cookbookId }) =>
-    prepareCookbookReprocessing(context.db, cookbookId),
-  )
-  .call("prepared", async ({ context }, { selection, input }) => ({
-    context: { operation: context, selection },
-    input: {
-      recipes: input.window
-        ? selection.recipes.slice(
-            input.window.offset,
-            input.window.offset + input.window.limit,
-          )
-        : selection.recipes,
-    },
-  }))
-  .output(({ prepared }) => prepared);
-const reprocessCookbookDefinition = defineBulkWorkflow({
-  name: "recipe.reprocessCookbook",
-  items: workflow<ReprocessPreparedContext, ReprocessPreparedInput>(
-    "recipe.reprocessCookbook.items",
-  ).output(({ input }) => input.recipes),
-  item: workflow<
-    ReprocessPreparedContext,
-    ReprocessPreparedInput["recipes"][number]
-  >("recipe.reprocessCookbook.item")
-    .commit("reprocessed", ({ context }, { input }) =>
+export async function* reprocessCookbookWorkflow(
+  context: AuthenticatedOperationContext,
+  input: z.output<typeof cookbookIdInput>,
+  signal?: AbortSignal,
+  window?: ReprocessWindow,
+) {
+  if (signal?.aborted) throw abortError();
+  const cookbookId = await cookbookShortcodes.one(context.db, input.cookbookId);
+  const selection = await prepareCookbookReprocessing(context.db, cookbookId);
+  const recipes = window
+    ? selection.recipes.slice(window.offset, window.offset + window.limit)
+    : selection.recipes;
+  yield* streamBulk<
+    (typeof selection.recipes)[number],
+    RecipeId,
+    never,
+    { reprocessed: number; importableExtras: string[] }
+  >({
+    items: recipes,
+    signal,
+    initialProgress: false,
+    onItemError: "stop",
+    runItem: (recipe) =>
       reprocessCookbookRecipe(
-        context.operation.db,
-        context.selection,
-        input,
-        context.operation.actorContext,
+        context.db,
+        selection,
+        recipe,
+        context.actorContext,
       ),
-    )
-    .output(({ reprocessed }) => reprocessed),
-  finalize: workflow<
-    ReprocessPreparedContext,
-    BulkWorkflowSummary<ReprocessPreparedInput["recipes"][number], RecipeId>
-  >("recipe.reprocessCookbook.finalize")
-    .commit("costing", ({ context }, { input }) =>
-      context.operation.services.recipeCosting.dispatchRecompute(
-        input.succeeded.map(({ result }) => result),
+    finalize: async ({ succeeded }) => {
+      await context.services.recipeCosting.dispatchRecompute(
+        succeeded.map(({ result }) => result),
         { source: "recipe.reprocessCookbook" },
-      ),
-    )
-    .effect("summary", async ({ context }, { input }) => ({
-      reprocessed: input.succeeded.length,
-      importableExtras: [...context.selection.importableExtras],
-    }))
-    .output(({ summary }) => summary),
-  initialProgress: false,
-  onItemError: "stop",
-  progress: () => undefined,
-});
-
-export const reprocessCookbookWorkflow = Object.assign(
-  (
-    context: AuthenticatedOperationContext,
-    input: z.output<typeof cookbookIdInput>,
-    signal?: AbortSignal,
-    window?: ReprocessWindow,
-  ) => {
-    const run = async function* () {
-      const prepared = await executeWorkflow(reprocessCookbookPreparation, {
-        context,
-        input: { ...input, window },
-        signal,
-      });
-      const { context: preparedContext, input: preparedInput } = prepared;
-      yield* executeBulkWorkflow(reprocessCookbookDefinition, {
-        context: preparedContext,
-        input: preparedInput,
-        signal,
-      });
-    };
-    return run();
-  },
-  { definition: reprocessCookbookDefinition },
-);
+      );
+      return {
+        reprocessed: succeeded.length,
+        importableExtras: [...selection.importableExtras],
+      };
+    },
+  });
+}
 /**
  * What a chunked call does after its bulk workflow: stamp stale and re-dispatch costing for the
  * book's recipes an earlier interrupted call left without fresh totals, with the side effects a

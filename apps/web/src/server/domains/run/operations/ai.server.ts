@@ -6,15 +6,12 @@ import type {
   FieldSuggestionsInput,
   enrichmentProposalPrecomputeInput,
 } from "@cubby/schemas/ai";
-import {
-  parseEntityId,
-  type IngredientId,
-  type LocationId,
-} from "@cubby/schemas/identifiers";
+import { parseEntityId, type IngredientId } from "@cubby/schemas/identifiers";
 import { createLogger } from "@cubby/worker-tracing";
 import { z } from "zod";
 
 import { aiContract, aiStreamsContract } from "~/contracts/ai.contract";
+import { abortError } from "~/lib/concurrency-limiter";
 import {
   suggestIngredientMerge,
   suggestIngredientMergeBatch,
@@ -56,19 +53,10 @@ import {
   resolveLiveShortcodes,
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { streamBulk, streamCoordinator } from "~/server/lib/bulk-stream";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
 import { implementSubscriptionDomain } from "~/server/operation-runtime/subscription-domain.server";
-import { workflow } from "~/server/workflows/runtime/builder";
-import {
-  bindBulkWorkflow,
-  defineBulkWorkflow,
-  type BulkWorkflowSummary,
-} from "~/server/workflows/runtime/bulk";
-import {
-  bindCoordinatorStream,
-  defineCoordinatorStream,
-} from "~/server/workflows/runtime/stream";
 
 const log = createLogger("precomputeEnrichmentProposals");
 
@@ -84,121 +72,87 @@ const skippedUsda: EnrichmentProposal["usda"] = {
   confidence: "low",
   reasoning: "",
 };
-const precomputeEnrichmentDefinition = defineBulkWorkflow({
-  name: "ai.precomputeEnrichmentProposals",
-  items: workflow<AuthenticatedOperationContext, EnrichmentPrecomputeInput>(
-    "ai.precomputeEnrichmentProposals.items",
-  )
-    .call("resolved", async ({ context }, { input }) => {
-      const owner = aiCallOwner(context.actorContext);
-      const resolved = await resolveLiveShortcodes(
-        context.db,
-        input.items.map((item) => item.id),
-        "ingredient",
-      );
-      return input.items.flatMap((item) => {
-        const id = resolved.get(item.id);
-        return id
-          ? [
-              {
-                ...item,
-                ingredientId: parseEntityId("ingredient", id),
-                owner,
-              },
-            ]
-          : [];
-      });
-    })
-    .output(({ resolved }) => resolved),
-  item: workflow<AuthenticatedOperationContext, EnrichmentPrecomputeItem>(
-    "ai.precomputeEnrichmentProposals.item",
-  )
-    .parallel("lookups", 2, {
-      usda: async ({ context }, { input }) =>
-        input.wantUsda
-          ? suggestUsdaFood(context.usdaService, context.db, input.name, {
-              ingredientId: input.ingredientId,
-              owner: input.owner,
+export async function* precomputeEnrichmentProposalsWorkflow(
+  context: AuthenticatedOperationContext,
+  input: EnrichmentPrecomputeInput,
+  signal: AbortSignal = new AbortController().signal,
+) {
+  if (signal.aborted) throw abortError();
+  const owner = aiCallOwner(context.actorContext);
+  const resolved = await resolveLiveShortcodes(
+    context.db,
+    input.items.map((item) => item.id),
+    "ingredient",
+  );
+  const items: EnrichmentPrecomputeItem[] = input.items.flatMap((item) => {
+    const id = resolved.get(item.id);
+    return id
+      ? [{ ...item, ingredientId: parseEntityId("ingredient", id), owner }]
+      : [];
+  });
+  yield* streamBulk<
+    EnrichmentPrecomputeItem,
+    EnrichmentProposal,
+    EnrichmentProposal,
+    { processed: number }
+  >({
+    items,
+    signal,
+    concurrency: 5,
+    onItemError: "continue",
+    runItem: async (item) => {
+      const [usda, merge] = await Promise.all([
+        item.wantUsda
+          ? suggestUsdaFood(context.usdaService, context.db, item.name, {
+              ingredientId: item.ingredientId,
+              owner: item.owner,
             })
-          : skippedUsda,
-      merge: async ({ context }, { input }) =>
-        input.wantMerge
+          : Promise.resolve(skippedUsda),
+        item.wantMerge
           ? suggestIngredientMerge(
               context.db,
-              {
-                id: input.ingredientId,
-                name: input.name,
-              },
-              input.owner,
+              { id: item.ingredientId, name: item.name },
+              item.owner,
             )
-          : null,
-    })
-    .output(({ input, lookups }): EnrichmentProposal => ({
-      id: input.id,
-      usda: lookups.usda,
-      merge: lookups.merge,
-    })),
-  finalize: workflow<
-    AuthenticatedOperationContext,
-    BulkWorkflowSummary<EnrichmentPrecomputeItem, EnrichmentProposal>
-  >("ai.precomputeEnrichmentProposals.finalize").output(({ input }) => ({
-    processed: input.succeeded.length + input.failed.length,
-  })),
-  onItemError: "continue",
-  concurrency: 5,
-  progress: (proposal) => proposal,
-  errorProgress: (error, item) => {
-    log.error(`${item.name} failed`, { error });
-    return {
-      id: item.id,
-      usda: {
-        food: null,
-        confidence: "low",
-        reasoning: "Lookup failed.",
-      },
-      merge: null,
-    } satisfies EnrichmentProposal;
-  },
-});
-export const precomputeEnrichmentProposalsWorkflow = bindBulkWorkflow(
-  precomputeEnrichmentDefinition,
-  (
-    context: AuthenticatedOperationContext,
-    input: EnrichmentPrecomputeInput,
-    signal: AbortSignal = new AbortController().signal,
-  ) => ({ context, input, signal }),
-);
-const locationDescriptionBackfillDefinition = defineCoordinatorStream({
-  name: "ai.backfillLocationDescriptions",
-  select: workflow<Database, undefined>(
-    "ai.backfillLocationDescriptions.select",
-  )
-    .call("locationIds", async ({ context }) =>
-      selectLocationDescriptionBackfill(context),
-    )
-    .output(({ locationIds }) => locationIds),
-  commit: workflow<
-    Database,
-    { readonly input: undefined; readonly selection: readonly LocationId[] }
-  >("ai.backfillLocationDescriptions.enqueue")
-    .commit("enqueued", async ({ context }, { input: { selection } }) =>
-      enqueueLocationDescriptionBackfill(context, selection),
-    )
-    .output(({ enqueued }) => enqueued),
-  total: (locationIds) => locationIds.length,
-  completionProgress: (locationIds, result) => ({
-    done: result.enqueued,
-    total: locationIds.length,
-  }),
-});
-export const backfillLocationDescriptionsWorkflow = bindCoordinatorStream(
-  locationDescriptionBackfillDefinition,
-  (db: Database, signal?: AbortSignal) => ({
-    context: db,
-    input: undefined,
+          : Promise.resolve(null),
+      ]);
+      return { id: item.id, usda, merge };
+    },
+    progress: (proposal) => proposal,
+    errorProgress: (error, item) => {
+      log.error(`${item.name} failed`, { error });
+      return {
+        id: item.id,
+        usda: {
+          food: null,
+          confidence: "low",
+          reasoning: "Lookup failed.",
+        },
+        merge: null,
+      } satisfies EnrichmentProposal;
+    },
+    finalize: ({ succeeded, failed }) => ({
+      processed: succeeded.length + failed.length,
+    }),
+  });
+}
+
+export function backfillLocationDescriptionsWorkflow(
+  db: Database,
+  signal?: AbortSignal,
+) {
+  return streamCoordinator({
     signal,
-  }),
-);
+    select: () => selectLocationDescriptionBackfill(db),
+    total: (locationIds) => locationIds.length,
+    commit: (locationIds) =>
+      enqueueLocationDescriptionBackfill(db, locationIds),
+    completionProgress: (locationIds, result) => ({
+      done: result.enqueued,
+      total: locationIds.length,
+    }),
+  });
+}
 
 /** AI reads are authoritative: suggestions must see the row just written. */
 export const inferFieldSuggestions = async (
