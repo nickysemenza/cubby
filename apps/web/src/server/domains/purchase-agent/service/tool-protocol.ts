@@ -31,7 +31,6 @@ export const cohortScriptWrites = new Set<string>([
   "entity.confirm_ownership",
   "image.attach_existing",
   "shipments.associate",
-  "activity.resolve_arrived_findings",
   "data_exception.set_exception",
   "product_enrichment.propose_product_match",
   "ai.apply_finance_category_suggestion",

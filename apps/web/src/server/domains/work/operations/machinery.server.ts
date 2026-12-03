@@ -139,7 +139,7 @@ async function decideAskBatch(
   const { withAskRetryPrices } = await import("~/server/kernel/ask-gap");
   const result = await withAskRetryPrices(async () => {
     await kernel.askRetryBatches(db, memberPartyId);
-    return kernel.householdWrite(db, async (tx) => {
+    const batchResult = await kernel.householdWrite(db, async (tx) => {
       const batches = await kernel.askRetryBatches(tx, memberPartyId, true);
       const batch = batches.find(
         ({ item }) =>
@@ -176,12 +176,15 @@ async function decideAskBatch(
       );
       return { decisions };
     });
+    if (!batchResult) {
+      const { publishOwedAskRetries } =
+        await import("~/server/kernel/ask-retry-publication");
+      const { productionKernel } = await import("~/server/kernel/kernel");
+      await publishOwedAskRetries(db, (await productionKernel()).registry);
+    }
+    return batchResult;
   });
   if (result) return result;
-  const { publishOwedAskRetries } =
-    await import("~/server/kernel/ask-retry-publication");
-  const { productionKernel } = await import("~/server/kernel/kernel");
-  await publishOwedAskRetries(db, (await productionKernel()).registry);
   throw createAppError(
     "MACHINERY_DECISION_NOT_OFFERED",
     "The retry batch or its price changed. Refresh it before answering.",

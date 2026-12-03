@@ -241,8 +241,9 @@ Problems repair action remains available when a member has the conversion.
 
 Needs you admits four answerable hold kinds: duplicate, settlement conflict,
 identity ambiguity and paid spend. Missing facts name their Evidence wait.
-A Pi cohort may reserve one priced batch below $1 automatically when its
-current funding window can cover it. Larger batches and additional paid work
+A Pi cohort may automatically reserve one priced batch when the household’s
+automatic reservations, including that batch, total less than $1 in the current
+six-hour funding window. Larger batches and additional paid work
 need one member answer showing the exact price. Unknown pricing is an Evidence
 wait. An approved retry reserves the quoted roster in its funding window.
 Ending the cohort releases any shares it did not send.

@@ -40,6 +40,13 @@ export async function reservePricedCohort(
     .limit(1);
   if (seen) return "consumed" as const;
   const budget = await readAiBudget(db, new Date(), true);
+  if (
+    !approved &&
+    (await automaticCohortReservedMicros(db, budget.windowStart)) +
+      price.micros >=
+      1_000_000
+  )
+    return "approval" as const;
   const allowanceUsd = approved?.runId
     ? ((await (
         await import("./funding")
@@ -69,6 +76,22 @@ export async function reservePricedCohort(
     },
   });
   return "reserved" as const;
+}
+
+/** The cap covers every automatic reservation in one household funding window. */
+export async function automaticCohortReservedMicros(
+  db: import("~/server/db/repository-access.boundary").RepositoryQueryInput,
+  windowStart: string,
+) {
+  const { repositoryQueries } =
+    await import("~/server/db/repository-access.boundary");
+  const {
+    rows: [row],
+  } = await repositoryQueries(db).execute<{ reserved: number }>(sql`
+    SELECT coalesce(sum((value->>'micros')::bigint),0)::float8 AS reserved
+    FROM "Decision" WHERE other=${"funding-window:" + windowStart}
+      AND slot=${field} AND "actorKind"=${"system"} AND value->>'authorization'=${"automatic"}`);
+  return row?.reserved ?? 0;
 }
 
 /** A matching usage row can account for a receipt only once. Absence of a gateway id retains the reservation. */
@@ -138,7 +161,7 @@ export async function consumeCohortRetry(
   const { readAutomaticAiStop } =
     await import("~/server/domains/run/repo/automatic-ai-stop");
   const { quietHoursEnd } = await import("~/lib/household-date");
-  const { WorkDeferredError, WorkEvidenceObsoleteError } =
+  const { AskRetryPriceRequired, WorkDeferredError } =
     await import("~/server/kernel/work-errors");
   return householdWrite(db, async (tx) => {
     const q = getDb(tx);
@@ -150,12 +173,17 @@ export async function consumeCohortRetry(
         micros: number;
         maximumUsd: number;
         member: boolean;
+        usedBy: string | null;
+        usedSubject: string | null;
       }>(sql`
       SELECT d.id,d.other AS basis,(d.value->>'owner')::uuid AS owner,
         (d.value->>'micros')::float8 AS micros,(d.value->>'maximumUsd')::float8 AS "maximumUsd",
-        (d.value->>'member')::boolean AS member
+        (d.value->>'member')::boolean AS member,
+        used.value->>'claimToken' AS "usedBy", used.subject AS "usedSubject"
       FROM "Decision" d JOIN "Run" r ON r.id=(d.value->>'owner')::uuid
       JOIN "Ask" a ON a.id=${ask.id}::uuid
+      LEFT JOIN "Decision" used ON used.other=d.id::text
+        AND used.slot='pricedRetrySent' AND used."actorKind"=${"system"}
       WHERE d.subject=${"ask:" + ask.inputHash} AND d.slot='pricedRetrySend'
         AND d."actorKind"=${"system"} AND r.status=${"running"} AND ${notDeleted("r")}
         AND r."retiredAt" IS NULL AND a.state=${"sent"} AND a."claimToken"=${ask.token}::uuid
@@ -167,18 +195,20 @@ export async function consumeCohortRetry(
         AND NOT EXISTS (SELECT FROM "Decision" newer WHERE newer.subject=d.subject
           AND newer.slot=d.slot AND newer."actorKind"=d."actorKind"
           AND (newer.at,newer.id)>(d.at,d.id))
-        AND NOT EXISTS (SELECT FROM "Decision" used WHERE used.other=d.id::text
-          AND used.slot='pricedRetrySent' AND used."actorKind"=${"system"})
       ORDER BY d.at DESC, d.id DESC LIMIT 1 FOR SHARE OF r NOWAIT FOR UPDATE OF a
     `)
     ).rows;
-    if (!share || maximumMicros > share.micros)
-      throw new WorkEvidenceObsoleteError(
+    if (
+      !share ||
+      maximumMicros > share.micros ||
+      (share.usedSubject && share.usedBy !== ask.token)
+    )
+      throw new AskRetryPriceRequired(
         "The cohort retry or its quoted price changed.",
       );
     const window = aiBudgetWindow();
     const morning = share.member ? null : quietHoursEnd();
-    if (morning || (await readAutomaticAiStop(tx))) {
+    if (morning || (await readAutomaticAiStop(tx, true))) {
       throw new WorkDeferredError(
         "The cohort's automatic work is paused.",
         morning ?? window.end,
@@ -197,6 +227,14 @@ export async function consumeCohortRetry(
       reserved?.current || !reserved
         ? share.basis
         : `${share.basis}:${window.start.toISOString()}`;
+    const reservationSubject = "priced-cohort:" + basis;
+    if (share.usedSubject) {
+      if (share.usedSubject !== reservationSubject)
+        throw new AskRetryPriceRequired(
+          "This retry needs a quote for the new funding window.",
+        );
+      return { basis, runId: share.owner };
+    }
     const result = await reservePricedCohort(
       tx,
       basis,
@@ -204,6 +242,10 @@ export async function consumeCohortRetry(
       share.member ? { runId: share.owner } : undefined,
       share.owner,
     );
+    if (result === "approval")
+      throw new AskRetryPriceRequired(
+        "The household's automatic retry allowance has been used.",
+      );
     if (result === "budget")
       throw new WorkDeferredError(
         "The quoted retry waits for the next funding window.",
@@ -214,10 +256,10 @@ export async function consumeCohortRetry(
       channel: "assignment",
       kind: "set",
       actorKind: "system",
-      subject: "priced-cohort:" + basis,
+      subject: reservationSubject,
       slot: "pricedRetrySent",
       other: share.id,
-      value: { micros: share.micros },
+      value: { micros: share.micros, claimToken: ask.token },
     });
     return { basis, runId: share.owner };
   });

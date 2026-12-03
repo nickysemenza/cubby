@@ -25,8 +25,8 @@ import { aiBudgetWindow, fundingResumeAt } from "./budget-window";
  * Household caps on frontier chat-model spend per fixed six-hour UTC window
  * (ADR 0027): the paid budget sums charged cost and the plan budget its
  * standard API cost. Provider credits have no window budget: they run until
- * the provider refuses, and the status reports their spend. Embeddings and
- * closed-set decision models are not budgeted. Admission (`paidRunPreflight`,
+ * the provider refuses, and the status reports their spend. Cohort decision
+ * sends count when linked to a priced receipt. Admission (`paidRunPreflight`,
  * `withAiBudget`, `withPlanBudget`) and accounting (`readAiBudget`) share
  * `aiBudgetCovers`.
  */
@@ -114,11 +114,13 @@ export async function readAiBudget(
     END / 1000000 - coalesce(billed.paid,0)))
     FROM "Decision" d LEFT JOIN LATERAL (
       SELECT sum(coalesce(u."chargedCost",u."standardCost",0)) AS paid FROM "AiUsage" u
-      WHERE u."gatewayLogId"=response.value->>'gatewayLogId'
+      WHERE EXISTS (SELECT FROM "Decision" response WHERE response.subject=d.subject
+        AND response.channel=${"assignment"} AND response.slot='pricedResponse' AND response."actorKind"=${"system"}
         AND (u."runId"=(response.value->>'runId')::uuid OR (
           u."runId" IS NULL AND d.value->>'authorization'=${"classification"}
         ))
-        AND u."createdAt" >= ${window.start.toISOString()}::timestamp AND u.model IN ${[...FRONTIER_MODELS]}
+        AND u."gatewayLogId"=response.value->>'gatewayLogId')
+        AND u."createdAt" >= ${window.start.toISOString()}::timestamp
         AND (u."costEvidence"->>'billingReason') IS DISTINCT FROM 'subscriber_credit'
     ) billed ON true WHERE d.other=${`funding-window:${window.start.toISOString()}`}
       AND d.slot='automaticSpendReservation' AND d."actorKind"=${"system"}),0)`
@@ -138,7 +140,11 @@ export async function readAiBudget(
     .where(
       and(
         gte(aiUsage.createdAt, window.start),
-        inArray(aiUsage.model, [...FRONTIER_MODELS]),
+        sql`(${inArray(aiUsage.model, [...FRONTIER_MODELS])} OR EXISTS (
+          SELECT FROM "Decision" linked WHERE linked.slot='pricedResponse' AND linked."actorKind"=${"system"}
+          AND ${aiUsage.runId}=(linked.value->>'runId')::uuid
+          AND ${aiUsage.gatewayLogId}=linked.value->>'gatewayLogId'
+        ))`,
       ),
     );
   // The aggregate returns a row even without usage. Wrapping metadata keeps

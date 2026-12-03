@@ -1059,9 +1059,7 @@ function registerCompiledTool(
               action.invoke(input, unit, action.name, execution, raw);
             if (!delegation || !mutation) return run();
             // The domain writer rechecks after replay and immediately before publication.
-            return withPiWriteScope(async (db, item) => {
-              await checkScope(db, item);
-            }, run);
+            return withPiWriteScope(checkScope, run);
           }
           if (!execution) {
             stage = "input";
@@ -1076,11 +1074,7 @@ function registerCompiledTool(
             toolName: action.name,
             args: input,
             execution,
-            checkImportScope: splitImport
-              ? async (db) => {
-                  await checkScope(db);
-                }
-              : undefined,
+            checkImportScope: splitImport ? checkScope : undefined,
             run: async (inTransaction) => {
               const publication = splitImport
                 ? undefined

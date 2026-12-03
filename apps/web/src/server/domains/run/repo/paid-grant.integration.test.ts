@@ -3,6 +3,7 @@ import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { z } from "zod";
 
 import { admitAgentPaidSend } from "~/server/ai/agent-spend-context";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
@@ -121,39 +122,82 @@ describe("fresh paid grant lineage reads", () => {
     await expect(send(small, "different request", 0.99)).rejects.toThrow(
       "$0.99",
     );
+    const other = await createCohort("synthetic-other");
+    await expect(send(other, "below one dollar alone", 0.01)).rejects.toThrow(
+      "$0.01",
+    );
     const large = await createCohort("synthetic-large");
     await expect(send(large, "priced request", 1)).rejects.toThrow("$1.00");
     expect(
       (await readAiBudget(ctx.db, new Date(), true)).paid.spentUsd,
     ).toBeCloseTo(0.99);
   });
-  it("releases unsent retry shares when the cohort ends and retains the spent share", async () => {
-    const { ask, askScope } = await import("~/server/db/kernel-schema");
+  it("fences Workers AI retry sends and releases only the unsent shares", async () => {
+    const { gatewayFetch } = await import("~/server/ai/gateway");
+    const { ask, askScope, decision } =
+      await import("~/server/db/kernel-schema");
     const { householdWrite } = await import("~/server/kernel/gate");
     const { readAiBudget } = await import("~/server/ai/budget");
+    const { defineAsk, defineModule } = await import("~/server/kernel/define");
+    const { createKernel } = await import("~/server/kernel/kernel");
+    const { runQueuedAsks } = await import("~/server/kernel/ask");
+    const { resumeAutomaticAi, stopAutomaticAi } =
+      await import("~/server/domains/run/repo/automatic-ai-stop");
     const daylight = vi
       .spyOn(await import("~/lib/household-date"), "quietHoursEnd")
       .mockReturnValue(null);
-    onTestFinished(() => daylight.mockRestore());
-    const { authorizeCohortRetry, consumeCohortRetry } =
-      await import("~/server/ai/priced-cohort");
+    const physical = vi.fn(async () => {
+      await stopAutomaticAi(ctx.db, ctx.actor);
+      return Response.json(
+        {},
+        { headers: { "cf-aig-log-id": "synthetic-priced-send" } },
+      );
+    });
+    const peer = vi
+      .spyOn(await import("~/server/cf-env"), "getTestAiGateway")
+      .mockReturnValue({ fetch: physical });
+    onTestFinished(() => {
+      daylight.mockRestore();
+      peer.mockRestore();
+    });
+
+    const kind = defineAsk({
+      feature: "synthetic-priced-ask",
+      producer: "model",
+      promptVersion: "v1",
+      input: z.string(),
+      output: z.string(),
+      retryMaximumUsd: async () => 0.3,
+      produce: async (input) => {
+        const send = gatewayFetch("workers-ai", {
+          metadata: { feature: "synthetic", operation: "retry" },
+        });
+        for (let attempt = 0; attempt < 2; attempt++)
+          await send("https://gateway.invalid/run/typesafe/jev", {
+            method: "POST",
+            body: JSON.stringify({ input }),
+          });
+        return { output: input };
+      },
+    });
+    const kernel = createKernel([
+      defineModule({ name: "synthetic-retry", asks: [kind] }),
+    ]);
+    const { authorizeCohortRetry } = await import("~/server/ai/priced-cohort");
     const runId = await ensureRun(ctx.db, ctx.actor, {
       purpose: "agent_work",
       trigger: "manual",
     });
-    const send = async (hash: string) => {
-      const token = crypto.randomUUID();
+    const seed = async (hash: string, availableAt: Date) => {
       const [row] = await getDb(ctx.db)
         .insert(ask)
         .values({
           inputHash: hash,
-          feature: "synthetic-priced-ask",
-          producer: "model",
-          promptVersion: "v1",
-          input: {},
-          state: "sent",
-          claimToken: token,
-          claimDeadline: new Date(Date.now() + 300_000),
+          feature: kind.feature,
+          producer: kind.producer,
+          promptVersion: kind.promptVersion,
+          input: { input: hash, promptVersion: "v1" },
+          availableAt,
         })
         .returning({ id: ask.id });
       if (!row) throw new Error("Missing synthetic Ask");
@@ -163,39 +207,86 @@ describe("fresh paid grant lineage reads", () => {
         scopeKey: runId,
         runId,
       });
-      return { id: row.id, inputHash: hash, token };
+      return { id: row.id, hash };
     };
-    const first = await send("synthetic-first-share");
-    const remaining = await send("synthetic-second-share");
-    const quote = {
-      owner: runId,
-      fundingBasis: "synthetic-cohort",
-      memberBasis: "synthetic-roster",
-      maximumUsd: 0.75,
-      shares: [
-        { hash: first.inputHash, micros: 300_000 },
-        { hash: remaining.inputHash, micros: 450_000 },
-      ],
-    };
+    const first = await seed(
+      "synthetic-first-share",
+      new Date(Date.now() - 1000),
+    );
+    const remaining = await seed(
+      "synthetic-second-share",
+      new Date(Date.now() + 300_000),
+    );
     await expect(
-      householdWrite(ctx.db, (tx) => authorizeCohortRetry(tx, quote, false)),
+      householdWrite(ctx.db, (tx) =>
+        authorizeCohortRetry(
+          tx,
+          {
+            owner: runId,
+            fundingBasis: "synthetic-cohort",
+            memberBasis: "synthetic-roster",
+            maximumUsd: 0.75,
+            shares: [
+              { hash: first.hash, micros: 300_000 },
+              { hash: remaining.hash, micros: 450_000 },
+            ],
+          },
+          false,
+        ),
+      ),
     ).resolves.toBe(true);
     const budget = () => readAiBudget(ctx.db, new Date(), true);
     expect((await budget()).paid.spentUsd).toBeCloseTo(0.75);
-    await expect(
-      consumeCohortRetry(ctx.db, first, 300_000),
-    ).resolves.toMatchObject({ runId });
-    await expect(consumeCohortRetry(ctx.db, first, 300_000)).rejects.toThrow(
-      "changed",
-    );
+    await runQueuedAsks(ctx.db, kernel.registry, 1);
+    expect(physical).toHaveBeenCalledTimes(1);
+    expect(
+      await getDb(ctx.db)
+        .select()
+        .from(decision)
+        .where(eq(decision.slot, "pricedRetrySent")),
+    ).toHaveLength(1);
+    await resumeAutomaticAi(ctx.db);
+    // Re-deliver the reserved input without an Answer after the first send.
+    await getDb(ctx.db)
+      .update(ask)
+      .set({
+        state: "queued",
+        waitCause: null,
+        availableAt: new Date(Date.now() - 1000),
+        lastError: null,
+      })
+      .where(eq(ask.id, first.id));
+    const replayed = await runQueuedAsks(ctx.db, kernel.registry, 1);
+    expect(physical).toHaveBeenCalledTimes(1);
+    const [replay] = await getDb(ctx.db)
+      .select()
+      .from(ask)
+      .where(eq(ask.id, first.id));
+    expect({
+      replayed,
+      state: replay?.state,
+      waitCause: replay?.waitCause,
+      error: replay?.lastError,
+    }).toMatchObject({ replayed: 1, state: "queued", waitCause: null });
+    expect(replay?.attempts).toBe(replay?.maxAttempts);
     await getDb(ctx.db)
       .update(run)
       .set({ status: "completed", endedAt: new Date() })
       .where(eq(run.id, runId));
     expect((await budget()).paid.spentUsd).toBeCloseTo(0.3);
-    await expect(
-      consumeCohortRetry(ctx.db, remaining, 450_000),
-    ).rejects.toThrow("changed");
+    const { aiUsage } = await import("~/server/db/schema");
+    await getDb(ctx.db).insert(aiUsage).values({
+      runId,
+      provider: "typesafe",
+      model: "typesafe/jev",
+      operation: "retry",
+      feature: "synthetic-priced-ask",
+      durationMs: 1,
+      gatewayLogId: "synthetic-priced-send",
+      chargedCost: 0.05,
+    });
+    expect((await readAiBudget(ctx.db)).paid.spentUsd).toBeCloseTo(0.05);
+    expect((await budget()).paid.spentUsd).toBeCloseTo(0.3);
   });
   const create = () => ensureRun(ctx.db, ctx.actor, { purpose: "ai_suggest" });
   const grant = async (runId: RunId, amount: number, order: number) => {

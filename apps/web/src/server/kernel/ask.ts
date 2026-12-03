@@ -45,6 +45,7 @@ import {
   MAIL_CLASSIFICATION_ASK,
   askStuckSql,
   classificationRunFinished,
+  cohortAskFunding,
   classificationRunPaused,
   settledWithoutAnswer,
   settledWithoutAnswerSql,
@@ -60,6 +61,7 @@ import {
 } from "~/server/kernel/pass-timing";
 import { isoText } from "~/server/kernel/sql-time";
 import {
+  AskRetryPriceRequired,
   WorkDeferredError,
   WorkEvidenceObsoleteError,
   WorkRetryableError,
@@ -67,7 +69,6 @@ import {
 
 import {
   ASK_OUTCOME_FIELD,
-  cohortAskFunding,
   cohortRetryCeiling,
   unknownAskRetry,
   type AskOutcome,
@@ -761,6 +762,20 @@ async function settleSent(
   const { unsent, rejected } = ledger;
   await repositoryTransactionDatabase(db, async (tx) => {
     const q = repositoryQueries(tx);
+    if (unsent instanceof AskRetryPriceRequired) {
+      const { rows } = await q.execute<{ id: string }>(sql`
+        UPDATE "Ask" SET state=${ASK.queued}, "sentAt"=NULL, "includedRoute"=NULL,
+          "claimToken"=NULL, "claimDeadline"=NULL, "waitCause"=NULL,
+          attempts="maxAttempts", "lastError"=${rawError(unsent)}
+        WHERE id=${ask.id}::uuid AND "claimToken"=${ask.token}::uuid
+          AND "claimDeadline">clock_timestamp() AND "cancelledAt" IS NULL
+        RETURNING id`);
+      if (rows.length) {
+        await requestAskRetryPublication(tx, registry);
+        await wakeAfterCommit(tx);
+      }
+      return;
+    }
     if (unsent || rejected) {
       const requeued = await q.execute<{ id: string }>(sql`
         UPDATE "Ask" SET state = ${ASK.queued}, "sentAt" = NULL, "includedRoute" = ${retryRouteAfterRefusal}
@@ -874,14 +889,9 @@ function cohortRetryAdmission(
   ask: ClaimedEntry["ask"],
   maximumMicros: number,
 ) {
-  let admitted: Promise<{ basis: string; runId: string }> | undefined;
   return async (request: GatewayFetchRequest) => {
     const ledger = await import("~/server/ai/priced-cohort");
-    const reservation = await (admitted ??= ledger.consumeCohortRetry(
-      db,
-      ask,
-      maximumMicros,
-    ));
+    const reservation = await ledger.consumeCohortRetry(db, ask, maximumMicros);
     request.linkPaidUsage = async (logId) => {
       try {
         await ledger.linkPricedResponse(
@@ -968,12 +978,15 @@ async function executeClaimedCalls(
         askId: entry.ask.id,
         background: background || (requester !== null && fundingRun === null),
       });
-      const route = entry.kind.admitRoute
-        ? await entry.kind.admitRoute(db, entry.input, {
-            runId: fundingRun,
-            inputHash: entry.ask.inputHash,
-          })
-        : includedRouteOf(entry);
+      const route =
+        owner?.includedOnly && entry.kind.retryMaximumUsd
+          ? null
+          : entry.kind.admitRoute
+            ? await entry.kind.admitRoute(db, entry.input, {
+                runId: fundingRun,
+                inputHash: entry.ask.inputHash,
+              })
+            : includedRouteOf(entry);
       const retryPrice =
         owner?.includedOnly && owner.pricedRetry
           ? pricedCohort(

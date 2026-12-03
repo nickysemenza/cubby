@@ -314,6 +314,11 @@ export const confirmInventoryOwnership = async (
     );
     await assertIndividualOwner(tx, ownerId);
     const scoped = piPublicationCheck();
+    if (actor.runId && !scoped)
+      throw createAppError(
+        "RUN_CONTROL_REFUSED",
+        "The Run has no approved record assignment.",
+      );
     if (scoped) {
       const sources = effective.evidence?.expenseIds;
       if (

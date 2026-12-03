@@ -69,6 +69,23 @@ export async function publishOwedAskRetries(
     for (const memberPartyId of [null, ...members.map(({ id }) => id)]) {
       const key = memberPartyId ?? unassignedParty;
       const work = await readAskRetryWork(q, registry, memberPartyId, true);
+      const unpriced = new Set(work.unpricedCohortHashes);
+      const preserved = unpriced.size
+        ? (
+            await q.execute<{ gap: QuotedGap }>(sql`
+            SELECT gap.value AS gap FROM "ScopeState" s
+            CROSS JOIN LATERAL jsonb_array_elements(s.gaps) gap(value)
+            WHERE s."scopeKind"=${scopeKind} AND s."scopeKey"=${key}
+              AND gap.value->>'holdKind'=${"paid_spend"}`)
+          ).rows
+            .map(({ gap }) => gap)
+            .filter((gap) =>
+              gap.inputHashes.every((hash) => unpriced.has(hash)),
+            )
+        : [];
+      const alreadyQuoted = new Set(
+        preserved.flatMap((gap) => gap.inputHashes),
+      );
       const gaps: QuotedGap[] = [
         ...work.paid.map(({ item, entityId, inputHashes, targets }) => ({
           ...item,
@@ -77,14 +94,18 @@ export async function publishOwedAskRetries(
           targets,
           actor: "you" as const,
         })),
-        ...work.other.map((item) => ({
-          ...item,
-          actions: [],
-          actor:
-            item.workClass === "agent_work"
-              ? ("agent" as const)
-              : ("source:retry price or funding" as const),
-        })),
+        ...work.other
+          .filter(
+            (row) => !row.inputHashes.every((hash) => alreadyQuoted.has(hash)),
+          )
+          .map((item) => ({
+            ...item,
+            actions: [],
+            actor:
+              item.workClass === "agent_work"
+                ? ("agent" as const)
+                : ("source:retry price or funding" as const),
+          })),
       ].map(
         ({
           entity,
@@ -115,6 +136,7 @@ export async function publishOwedAskRetries(
           until: null,
         }),
       );
+      gaps.unshift(...preserved);
       if (!gaps.length) {
         await q.execute(sql`DELETE FROM "ScopeState" WHERE "scopeKind" = ${scopeKind}
         AND "scopeKey" = ${key} AND rules = 'work-publication'`);

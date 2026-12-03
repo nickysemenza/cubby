@@ -18,8 +18,8 @@ import { z } from "zod";
 import type { DrizzleClient, DrizzleTransaction } from "~/server/db";
 import type { Database } from "~/server/db/database";
 import { getDb } from "~/server/db/helpers/core";
+import { PiCohortEvidenceWait } from "~/server/db/pi-write-context";
 import { run, runOperation } from "~/server/db/schema";
-import { createAppError } from "~/server/errors/app-error";
 
 type Client = DrizzleClient | DrizzleTransaction;
 
@@ -271,35 +271,35 @@ export async function failOperationsForRun(
     );
 }
 
-export async function reserveScriptTargets(
+export async function reserveCohortWriteTargets(
   db: Database,
   runId: RunId,
-  script: { invocation: string; claim: string; deadline: number },
-  targets: ReadonlySet<string>,
+  claim: string,
+  targets: readonly string[],
   maximum: number,
 ) {
   const q = getDb(db);
-  const key = { runId, operationId: `script-targets:${script.invocation}` };
+  const key = { runId, operationId: "cohort-write-targets" };
   const prior = await readOperation(q, key, { forUpdate: true });
   if (
     prior &&
-    (prior.inputFingerprint !== script.claim || prior.kind !== "script_targets")
+    (prior.inputFingerprint !== claim || prior.kind !== "cohort_write_targets")
   )
-    throw new Error("Script claim changed.");
+    throw new Error("Cohort write claim changed.");
   const previous = prior ? z.array(z.string()).parse(prior.result) : [];
   const result = [...new Set([...previous, ...targets])];
-  if (Date.now() >= script.deadline || result.length > maximum)
-    throw createAppError(
-      "RUN_CONTROL_REFUSED",
-      "Script target or time limit reached.",
+  if (result.length > maximum)
+    throw new PiCohortEvidenceWait(
+      "Waiting for a verified write affecting at most 20 records in one cohort.",
     );
+  if (prior && result.length === previous.length) return;
   if (prior) await setOperationResult(q, key, result);
   else
     await insertOperation(q, {
       ...key,
-      kind: "script_targets",
+      kind: "cohort_write_targets",
       state: "completed",
-      inputFingerprint: script.claim,
+      inputFingerprint: claim,
       result,
     });
 }

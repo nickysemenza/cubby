@@ -791,7 +791,13 @@ export async function resolveArrivedFindingsForPurchase(
     if (!everyLineReceived) return { resolved: 0 };
 
     const ids = openFindings.map((finding) => finding.id);
-    await piPublicationCheck()?.(
+    const scoped = piPublicationCheck();
+    if (actor.runId && !scoped)
+      throw createAppError(
+        "RUN_CONTROL_REFUSED",
+        "The Run has no approved finding assignment.",
+      );
+    await scoped?.(
       [],
       ids.map((id) => `finding:${id}`),
     );

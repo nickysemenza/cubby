@@ -109,12 +109,15 @@ async function admitAutomaticPaidRetries(
   db: Database,
   registry: KernelRegistry,
 ) {
-  const { automatic } = await withPassPageTransaction(
-    db,
-    (tx) => readAskRetryWork(tx, registry, undefined),
-    undefined,
-    RETRY_QUOTE_STATEMENT_MS,
-    RETRY_QUOTE_TRANSACTION_MS,
+  const { withDecisionPricing } = await import("~/server/ai/pricing");
+  const { automatic } = await withDecisionPricing(() =>
+    withPassPageTransaction(
+      db,
+      (tx) => readAskRetryWork(tx, registry, undefined),
+      undefined,
+      RETRY_QUOTE_STATEMENT_MS,
+      RETRY_QUOTE_TRANSACTION_MS,
+    ),
   );
   if (!automatic.length) return 0;
   return householdWrite(

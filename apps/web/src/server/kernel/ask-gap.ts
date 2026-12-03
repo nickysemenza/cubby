@@ -26,6 +26,7 @@ import {
   askStuckSql,
   classificationRunFinished,
   classificationRunPaused,
+  cohortAskFunding,
   settledWithoutAnswer,
   storedContentRejection,
   terminalRetryFeatures,
@@ -317,18 +318,6 @@ export const askRetryTarget = (
       LIMIT 1
 `;
 
-/** includes-deleted: retiring the original cohort cannot authorize a paid call. */
-export const cohortAskFunding = (
-  askId: SQL,
-  requester: SQL = sql`NULL::uuid`,
-) => sql`EXISTS (
-  SELECT FROM "Run" r WHERE r.purpose = ${"agent_work"} AND r.id IN (
-    SELECT ${requester}
-    UNION ALL
-    SELECT s."runId" FROM "AskScope" s WHERE s."askId" = ${askId} AND s."runId" IS NOT NULL
-  )
-)`;
-
 export async function cohortRetryCeiling(
   registry: KernelRegistry,
   row: { feature: string; inputHash: string; input: unknown },
@@ -367,6 +356,7 @@ export async function readAskRetryWork(
     cohortOwned: boolean;
     owner: string | null;
     cohortBasis: string | null;
+    retryRevision: string | null;
   }>(sql`
     SELECT a.feature, a."inputHash", a.input->'input' AS input, a."includedRoute",
       ${isoText(sql`coalesce(a."sentAt", a."createdAt")`)} AS since,
@@ -379,9 +369,14 @@ export async function readAskRetryWork(
       END AS "billingOwner",
       ${cohortAskFunding(sql`a.id`)} AS "cohortOwned", funding.owner, funding.basis AS "cohortBasis",
       (${askAutomaticRetryRecorded(sql`a`)} OR EXISTS (
+        SELECT FROM "Decision" proof WHERE proof.subject='ask:' || a."inputHash"
+          AND proof.slot='pricedRetrySend' AND proof."actorKind"=${"system"}
+      ) OR EXISTS (
         SELECT FROM "Decision" d WHERE d.subject = 'priced-cohort:' || funding.basis
           AND d.channel=${"assignment"} AND d.slot='automaticSpendReservation' AND d."actorKind"=${"system"}
       )) AS "automaticallyRetried"
+    , (SELECT d.id::text FROM "Decision" d WHERE d.subject='ask:' || a."inputHash"
+      AND d.slot='pricedRetrySend' AND d."actorKind"=${"system"} ORDER BY d.at DESC,d.id DESC LIMIT 1) AS "retryRevision"
     FROM (
       SELECT * FROM "Ask" a
       WHERE ${openAskWorkWhere(sql`a.state`, sql`a."cancelledAt"`)}
@@ -495,6 +490,9 @@ export async function readAskRetryWork(
           ? [
               group,
               batch.shares.slice().sort((a, b) => a.hash.localeCompare(b.hash)),
+              batch.rows
+                .map((row) => [row.inputHash, row.retryRevision])
+                .sort(),
             ]
           : [group, inputHashes, cents],
       );
@@ -551,17 +549,30 @@ export async function readAskRetryWork(
       };
     }),
   );
+  const automaticReserved = batches.some(({ cohort }) => cohort)
+    ? await (
+        await import("~/server/ai/priced-cohort")
+      ).automaticCohortReservedMicros(
+        db,
+        (await import("~/server/ai/budget-window"))
+          .aiBudgetWindow()
+          .start.toISOString(),
+      )
+    : 0;
+  const cohortNeedsMember = (cohort: CohortRetryQuote) =>
+    automaticReserved +
+      cohort.shares.reduce((sum, share) => sum + share.micros, 0) >=
+    1_000_000;
   const paid = batches.filter(({ cents, cohort, automaticallyRetried }) =>
     cohort
-      ? pricedCohort(cohort.maximumUsd).kind === "member" ||
-        automaticallyRetried
+      ? cohortNeedsMember(cohort) || automaticallyRetried
       : cents >= AUTOMATIC_PAID_RETRY_LIMIT_CENTS,
   );
   const automatic = batches.filter(
     ({ cents, cohort, automaticallyRetried }) =>
       !automaticallyRetried &&
       (cohort
-        ? pricedCohort(cohort.maximumUsd).kind === "automatic"
+        ? !cohortNeedsMember(cohort)
         : cents < AUTOMATIC_PAID_RETRY_LIMIT_CENTS),
   );
   for (const {
@@ -575,8 +586,7 @@ export async function readAskRetryWork(
   } of batches)
     if (
       cohort
-        ? !automaticallyRetried &&
-          pricedCohort(cohort.maximumUsd).kind === "automatic"
+        ? !automaticallyRetried && !cohortNeedsMember(cohort)
         : cents < AUTOMATIC_PAID_RETRY_LIMIT_CENTS
     ) {
       const { actions: _actions, ...row } = item;
@@ -592,5 +602,15 @@ export async function readAskRetryWork(
         holdKind: null,
       });
     }
-  return { paid, automatic, other };
+  const unpricedCohortHashes = recheckOnly
+    ? candidates.flatMap((row) =>
+        row.cohortOwned &&
+        row.owner &&
+        !row.included &&
+        !retryPrices.getStore()?.ceilings.has(row.inputHash)
+          ? [row.inputHash]
+          : [],
+      )
+    : [];
+  return { paid, automatic, other, unpricedCohortHashes };
 }

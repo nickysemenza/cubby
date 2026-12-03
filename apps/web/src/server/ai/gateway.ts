@@ -25,7 +25,10 @@ import {
   producerRequiresIncludedFunding,
   refusedBeforeSending,
 } from "~/server/kernel/produce-ledger";
-import { WorkDeferredError } from "~/server/kernel/work-errors";
+import {
+  AskRetryPriceRequired,
+  WorkDeferredError,
+} from "~/server/kernel/work-errors";
 
 import {
   checkAgentPaidSend,
@@ -162,12 +165,24 @@ export function gatewayFetch(
     requestTimeoutMs: opts.requestTimeoutMs,
     collectPayload: opts.collectPayload,
   };
+  const admittedRequests = new WeakSet<object>();
   const admitProducerSpend = async (
     request: Parameters<typeof checkAgentPaidSend>[0],
   ) => {
-    if (provider === "workers-ai" || !producerRequiresIncludedFunding())
-      return false;
+    if (!producerRequiresIncludedFunding()) return false;
+    if (admittedRequests.has(request)) return true;
     const admit = producerPaidAdmission();
+    const decision =
+      provider === "workers-ai" &&
+      (request.endpoint === "run/typesafe/jev" ||
+        request.endpoint === "run/@cf/cloudflare/clef");
+    if (!admit && decision)
+      throw refusedBeforeSending(
+        new AskRetryPriceRequired(
+          "This decision model needs a priced approval.",
+        ),
+      );
+    if (!admit && provider === "workers-ai") return false;
     if (!admit)
       throw refusedBeforeSending(
         new WorkDeferredError(
@@ -176,12 +191,9 @@ export function gatewayFetch(
           "provider_capacity",
         ),
       );
-    try {
-      await admit(request);
-      return true;
-    } catch (error) {
-      throw refusedBeforeSending(error);
-    }
+    await admit(request);
+    admittedRequests.add(request);
+    return true;
   };
   return gatewayFetchThrough({
     provider,
@@ -210,19 +222,20 @@ export function gatewayFetch(
     flex: hasAgentSpendContext() ? false : opts.flex,
     beforeHostedSearchRequest:
       producerRequiresIncludedFunding() || hasAgentSpendContext()
-        ? async (request) => {
-            if (!(await admitProducerSpend(request)))
-              await checkAgentPaidSend(request);
-          }
+        ? (request) =>
+            admission(async () => {
+              if (!(await admitProducerSpend(request)))
+                await checkAgentPaidSend(request);
+            })
         : undefined,
     beforePaidRequest: (request) =>
       admission(async () => {
         await (
           await import("~/server/workflows/runs/execution")
         ).assertWorkflowCurrent();
-        if (await admitProducerSpend(request)) return;
         await opts.beforePaidRequest?.(request);
-        await checkAgentPaidSend(request);
+        if (!(await admitProducerSpend(request)))
+          await checkAgentPaidSend(request);
       }),
     beforePlanRequest: (request) =>
       admission(async () => {

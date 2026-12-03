@@ -287,7 +287,7 @@ export async function reserveAgentPaidSend(
     basis: string,
     ceiling: number,
     approved?: { runId: RunId },
-  ) => Promise<"reserved" | "consumed" | "budget">,
+  ) => Promise<"reserved" | "consumed" | "budget" | "approval">,
   sessionActor?: ActorContext,
 ) {
   const refusal = await householdWrite(db, async (tx) => {

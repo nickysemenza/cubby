@@ -125,6 +125,11 @@ const mutateException = async (
         .orderBy(dataExceptionRecord.check)
     ).map(storedException);
     const delegated = piPublicationCheck();
+    if (actor.runId && !delegated)
+      throw createAppError(
+        "RUN_CONTROL_REFUSED",
+        "The Run has no approved record assignment.",
+      );
     if (delegated) {
       if (
         !("reason" in input) ||

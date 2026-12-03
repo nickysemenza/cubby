@@ -5,23 +5,27 @@ import type { AgentToolArguments } from "@cubby/schemas/import-run-agent";
 import type { Database } from "./database";
 
 /** Self-governed writers recheck the dispatcher's claim after replay, under their write lock. */
-type WriteScope = (
+export type PiWriteScope = (
   db: Database,
   item?: { action: string; args: AgentToolArguments },
-) => Promise<void>;
+) => Promise<PublicationCheck | void>;
 const scope = new AsyncLocalStorage<{
-  check: WriteScope;
+  check: PiWriteScope;
+  publication?: PublicationCheck | void;
   preparedImport?: true;
 }>();
 export const withPiWriteScope = <T>(
-  check: WriteScope,
+  check: PiWriteScope,
   work: () => Promise<T>,
   options?: { preparedImport: true },
 ) => scope.run({ check, ...options }, work);
-export const checkPiWriteScope = (
+export const checkPiWriteScope = async (
   db: Database,
   item?: { action: string; args: AgentToolArguments },
-) => scope.getStore()?.check(db, item);
+) => {
+  const current = scope.getStore();
+  if (current) current.publication = await current.check(db, item);
+};
 
 export const hasPiWriteScope = () => scope.getStore() !== undefined;
 
@@ -33,6 +37,7 @@ export const inDelegatedPreparedImport = () =>
 type PublicationCheck = (
   records: string[],
   children?: string[],
+  writeDb?: Database,
 ) => Promise<void>;
 const publication = new AsyncLocalStorage<PublicationCheck>();
 export function withPiPublicationCheck<T>(
@@ -41,7 +46,12 @@ export function withPiPublicationCheck<T>(
 ) {
   return check ? publication.run(check, work) : work();
 }
-export const piPublicationCheck = () => publication.getStore();
+export const piPublicationCheck = () =>
+  publication.getStore() ?? scope.getStore()?.publication;
+
+export async function recordPiWrites(db: Database, ids: readonly string[]) {
+  if (ids.length) await piPublicationCheck()?.([], [...ids], db);
+}
 
 /** A real conflict between claimed records is settled on the retained Email. */
 export class PiEvidenceHold extends Error {

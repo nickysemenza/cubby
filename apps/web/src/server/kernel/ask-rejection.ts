@@ -113,8 +113,20 @@ export const askAutomaticRetryRecorded = (a: SQL): SQL =>
     WHERE d.subject = 'ask:' || ${a}."inputHash" AND d.slot = 'outcome'
       AND d."actorKind" = ${"system"} AND d.kind = ${"set"} AND d.value = '"retry"'::jsonb)`;
 
+/** includes-deleted: retiring the original cohort cannot authorize a paid call. */
+export const cohortAskFunding = (
+  askId: SQL,
+  requester: SQL = sql`NULL::uuid`,
+) => sql`EXISTS (
+  SELECT FROM "Run" r WHERE r.purpose = ${"agent_work"} AND r.id IN (
+    SELECT ${requester}
+    UNION ALL
+    SELECT s."runId" FROM "AskScope" s WHERE s."askId" = ${askId} AND s."runId" IS NOT NULL
+  )
+)`;
+
 export const terminalRetryFeatures = (a: SQL): SQL =>
-  sql`${a}.feature IN (${MAIL_CLASSIFICATION_ASK}, ${FIELD_ANSWER_ASK})`;
+  sql`(${a}.feature IN (${MAIL_CLASSIFICATION_ASK}, ${FIELD_ANSWER_ASK}) AND NOT ${cohortAskFunding(sql`${a}.id`)})`;
 
 /** The recovery queue owns these Asks after their requester or authorized retry ends. */
 export const terminalAskRecovery = (a: SQL) => sql`

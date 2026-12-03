@@ -216,9 +216,7 @@ export async function assertPiWriteScope(
       latest?.id !== script.claim)
   )
     throw notAssigned();
-  const scriptTargets = new Set<string>();
   async function unchanged(records: string[]) {
-    if (script) for (const record of records) scriptTargets.add(record);
     if (!latest?.completedAt || !records.length) throw notAssigned();
     if (owner?.purpose === "agent_work") {
       const [other] = await q
@@ -263,24 +261,14 @@ export async function assertPiWriteScope(
       args,
       unchanged,
     );
-    const reserveTargets = async () => {
-      if (!script) return;
-      if (!scriptTargets.size) throw notAssigned();
-      await (
-        await import("~/server/domains/run/repo/run-operation")
-      ).reserveScriptTargets(db, id, script, scriptTargets, 20);
-    };
-    if (script && (action === "entity.create" || action === "entity.resolve")) {
-      const { sha256Hex } = await import("@cubby/shared/sha256");
-      scriptTargets.add(
-        "new:" + (await sha256Hex(JSON.stringify([action, args]))),
-      );
-    }
-    await reserveTargets();
-    return async (records: string[], children: string[] = []) => {
+    const claim = latest?.id;
+    if (!claim) throw notAssigned();
+    return async (records: string[], children: string[] = [], writeDb = db) => {
       if (records.length) await unchanged(records);
-      if (script) for (const child of children) scriptTargets.add(child);
-      await reserveTargets();
+      if (children.length)
+        await (
+          await import("~/server/domains/run/repo/run-operation")
+        ).reserveCohortWriteTargets(writeDb, id, claim, children, 20);
     };
   }
   if (owner.purpose === "photo_inventory") {
@@ -806,11 +794,6 @@ function publicationRoot(action: string, args: AgentToolArguments) {
           .object({ shipmentId: z.string(), purchaseId: z.string() })
           .parse(args).shipmentId,
       } as const;
-    case "activity.resolve_arrived_findings":
-      return {
-        entity: "purchase",
-        id: z.string().parse(args.purchaseId),
-      } as const;
     default:
       return null;
   }
@@ -999,10 +982,7 @@ async function checkCohortScope(
       unchanged,
     );
   }
-  if (
-    action === "finance.converge" ||
-    action === "finance.allocate_settlement"
-  ) {
+  if (["finance.converge", "finance.allocate_settlement"].includes(action)) {
     const { transactionId } = z
       .object({ transactionId: z.string() })
       .parse(args);
