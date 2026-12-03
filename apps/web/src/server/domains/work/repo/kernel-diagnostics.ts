@@ -33,11 +33,11 @@ import { wakeAfterCommit } from "~/server/kernel/wake";
 const unfinishedWork = (
   features: readonly string[],
 ) => sql`SELECT ${"scope"}::text AS type, "scopeKind" AS kind, "scopeKey" AS key,
-      NULL::uuid AS id, "availableAt", "createdAt", "updatedAt", "claimToken", "claimDeadline", attempts,
+      NULL::uuid AS id, "availableAt", "createdAt", "updatedAt", "claimDeadline", attempts,
       CASE WHEN "lastError" = ${UNREGISTERED_RECONCILER} || "scopeKind" THEN 0 ELSE ${MAX_SCOPE_ATTEMPTS} END::int AS max,
       "lastError", false AS unknown, "admittedAt" IS NULL AS routine, true AS runnable
     FROM "ScopeDirty"
-    UNION ALL SELECT ${"ask"}, feature, "inputHash", id, "availableAt", "createdAt", "updatedAt", "claimToken", "claimDeadline", attempts, "maxAttempts", "lastError", state=${ASK.unknown}, ${askRoutineSql(sql`"Ask"`)}, ${runnerAsk(sql`"Ask"`, features)}
+    UNION ALL SELECT ${"ask"}, feature, "inputHash", id, "availableAt", "createdAt", "updatedAt", "claimDeadline", attempts, "maxAttempts", "lastError", state=${ASK.unknown}, ${askRoutineSql(sql`"Ask"`)}, ${runnerAsk(sql`"Ask"`, features)}
     FROM "Ask" WHERE state<>${ASK.answered} AND "cancelledAt" IS NULL
       -- A runner-produced Ask still to run counts only while something waits
       -- on it, as the runner claims it; unknown and exhausted Asks always count.
@@ -45,7 +45,7 @@ const unfinishedWork = (
         OR ${askHasLiveWaiter(sql`"Ask"`)})
       -- A content rejection settled the Ask: it is no unfinished work.
       AND NOT ${askRejectedSql(sql`"Ask"`)}
-    UNION ALL SELECT ${"pass"}, name, key, NULL::uuid, "availableAt", "createdAt", "updatedAt", "claimToken", "claimDeadline", attempts, "maxAttempts", "lastError", false, ${passRoutineSql(sql`"Pass"`)}, true
+    UNION ALL SELECT ${"pass"}, name, key, NULL::uuid, "availableAt", "createdAt", "updatedAt", "claimDeadline", attempts, "maxAttempts", "lastError", false, ${passRoutineSql(sql`"Pass"`)}, true
     FROM "Pass" WHERE "doneAt" IS NULL AND "cancelledAt" IS NULL`;
 const stuckReason = sql`CASE WHEN unknown THEN ${"unknown_outcome"}::text
   WHEN max=0 THEN ${"unregistered_reconciler"}::text
@@ -92,7 +92,7 @@ export async function readKernelHealth(db: Database, now: Date) {
   };
 }
 
-/** All queues share the same member diagnostics, including work with no record gap. */
+/** Stuck work diagnostics, including failures with no record gap. */
 export async function readKernelDiagnostics(
   db: Database,
   viewer: ActorContext,
@@ -102,13 +102,8 @@ export async function readKernelDiagnostics(
   const [groups, failures, finished] = await Promise.all([
     q.execute<
       z.infer<typeof workDiagnostics>["groups"][number]
-    >(sql`WITH work AS (${work}) SELECT type, kind,
-      count(*) FILTER (WHERE ${waiting} AND "availableAt"<=now())::int AS due,
-      count(*) FILTER (WHERE "claimToken" IS NOT NULL AND "claimDeadline">now())::int AS claimed,
-      count(*) FILTER (WHERE ${waiting})::int AS waiting,
-      count(*) FILTER (WHERE ${stuck})::int AS stuck,
-      ${isoText(sql`min("createdAt") FILTER (WHERE ${waiting})`)} AS "oldestWaiting"
-      FROM work GROUP BY type,kind ORDER BY type,kind`),
+    >(sql`WITH work AS (${work}) SELECT type, kind, count(*)::int AS stuck
+      FROM work WHERE ${stuck} GROUP BY type, kind ORDER BY type, kind`),
     q.execute<
       z.infer<typeof workDiagnostics>["failures"][number]
     >(sql`WITH work AS (${work}) SELECT

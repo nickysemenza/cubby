@@ -73,9 +73,6 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
     /stuck|Catching up/i,
   );
   await expect(page.getByRole("tab")).toHaveCount(0);
-  await expect(
-    page.getByRole("heading", { name: "Queue by kind" }),
-  ).toBeVisible();
   const workPages = page.getByRole("navigation", { name: "Work pages" });
   await expect(
     workPages.getByRole("link", { name: "Changes by Cubby" }),

@@ -123,12 +123,9 @@ describe("Work health", () => {
       },
       queries: 1,
     });
-    expect(
-      baseline.diagnostics.groups.reduce(
-        (total, group) => total + group.stuck,
-        0,
-      ),
-    ).toBe(100);
+    expect(baseline.diagnostics.groups).toEqual([
+      { type: "ask", kind: "synthetic-health", stuck: 100 },
+    ]);
     expect(baseline.diagnostics.failures).toHaveLength(100);
     expect(baseline.queries).toBeGreaterThan(actual.queries);
     const cutoff = new Date(old.getTime() + 5 * 60_000);

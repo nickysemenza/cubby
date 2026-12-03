@@ -718,9 +718,8 @@ comes first as ledger lines grouped by cause. Each line shows the reconciler, ga
 Each line opens in place and pages through its own records. A standing identity question displays one choice and the number of records it covers. Stuck
 work lines are flat with hairlines, one per kind; diagnostics sit in a muted
 panel. Record machinery discloses attempts, next availability, duration, last reconciliation
-and raw errors beside the affected evidence. Queue by kind counts due, running
-and waiting work in a content-sized table with right-aligned tabular figures and
-the oldest waiting date, with a magnitude bar under Waiting; per-item Retry lives under Stuck work. Queue reason lines draw their share of all matching work as a bar under the digest, and a reason's records hide columns that are empty or the same on every loaded row. Needs you's
+and raw errors beside the affected evidence. Background lists active, ready and
+waiting work. Per-item Retry lives under Stuck work. Queue reason lines draw their share of all matching work as a bar under the digest, and a reason's records hide columns that are empty or the same on every loaded row. Needs you's
 group list and record reads has loading, raw error with Retry, and an inline `Nothing needs you.`
 empty state. Citron is never a warning: the sidebar Work row and collapsed rail
 use a static warning glyph or dot only for stuck or stale work, and healthy work

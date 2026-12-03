@@ -10,11 +10,6 @@ import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQ
 import { copyTextWithToast } from "~/lib/clipboard";
 import { formatRelative } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
-import {
-  StaticTable,
-  type StaticTableColumn,
-} from "~/ui/data-table/static-table";
-import { CellBar } from "~/ui/data-table/visuals/cell-visual";
 import { EmptyState } from "~/ui/feedback/empty-state";
 import { showErrorToast } from "~/ui/feedback/error-details";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
@@ -169,8 +164,7 @@ interface StuckKind {
  * An Ask failure names no kind, so several stuck Ask kinds share one line.
  */
 function stuckKinds(data: Diagnostics): StuckKind[] {
-  const stuck = data.groups.filter((group) => group.stuck > 0);
-  const asks = stuck.filter((group) => group.type === "ask");
+  const asks = data.groups.filter((group) => group.type === "ask");
   const askKey = asks.length === 1 && asks[0] ? `ask:${asks[0].kind}` : "ask:*";
   const kinds = new Map<string, StuckKind>();
   const lineFor = (key: string, type: StuckKind["type"], title: string) => {
@@ -180,7 +174,7 @@ function stuckKinds(data: Diagnostics): StuckKind[] {
     kinds.set(key, line);
     return line;
   };
-  for (const group of stuck) {
+  for (const group of data.groups) {
     const key = group.type === "ask" ? askKey : `${group.type}:${group.kind}`;
     const title = key === "ask:*" ? "Answers" : kindLabel(group.kind);
     lineFor(key, group.type, title).stuck += group.stuck;
@@ -447,88 +441,6 @@ function StuckWork({ read, now }: { read: DiagnosticsRead; now: number }) {
   );
 }
 
-const NUMBER_CELL = "text-right font-mono tabular-nums";
-
-const queueColumns = (
-  mostWaiting: number,
-): readonly StaticTableColumn<DiagnosticsGroup>[] => [
-  {
-    id: "kind",
-    header: "Work",
-    rowHeader: true,
-    cellClassName: "text-left font-normal whitespace-normal",
-    cell: (group) => (
-      <>
-        <span className="text-foreground">{kindLabel(group.kind)}</span>{" "}
-        <span className="text-muted-foreground">{TYPE_LABEL[group.type]}</span>
-      </>
-    ),
-  },
-  {
-    id: "waiting",
-    header: "Waiting",
-    headClassName: "text-right",
-    // Room for the bar to compare kinds.
-    cellClassName: `${NUMBER_CELL} md:min-w-28 [--table-row-height:var(--table-cell-leading)]`,
-    cell: (group) => (
-      <CellBar
-        value={group.waiting}
-        maximum={mostWaiting}
-        label="Bar compares waiting work across kinds"
-      >
-        {formatCount(group.waiting)}
-      </CellBar>
-    ),
-  },
-  {
-    id: "due",
-    header: "Due now",
-    headClassName: "text-right",
-    cellClassName: NUMBER_CELL,
-    cell: (group) => formatCount(group.due),
-  },
-  {
-    id: "claimed",
-    header: "Running",
-    headClassName: "text-right",
-    cellClassName: NUMBER_CELL,
-    cell: (group) => formatCount(group.claimed),
-  },
-  {
-    id: "oldest",
-    header: "Oldest waiting",
-    cell: (group) =>
-      group.oldestWaiting ? (
-        <DateDisplay timestamp={group.oldestWaiting} stacked />
-      ) : (
-        <span className="text-muted-foreground">—</span>
-      ),
-  },
-];
-
-/** Waiting and running work by kind; stuck counts live in Stuck work. */
-function QueueByKind({ read }: { read: DiagnosticsRead }) {
-  if (!read.data) return null;
-  const rows = read.data.groups
-    .filter((group) => group.waiting > 0 || group.claimed > 0)
-    .sort((a, b) => b.waiting + b.claimed - (a.waiting + a.claimed));
-  return (
-    <Section headingAs="h2" title="Queue by kind">
-      {rows.length === 0 ? (
-        <EmptyState size="inline">Nothing is waiting or running.</EmptyState>
-      ) : (
-        <StaticTable
-          rows={rows}
-          columns={queueColumns(Math.max(...rows.map((row) => row.waiting)))}
-          rowKey={(group) => `${group.type}:${group.kind}`}
-          className="table-auto md:w-auto"
-          headClassName="whitespace-nowrap"
-        />
-      )}
-    </Section>
-  );
-}
-
 /** Kernel health, member gaps and stuck work; the Work tabs reach the queue, research and history. */
 export function WorkPage({ fromRetiredJobs }: { fromRetiredJobs: boolean }) {
   const now = useDisplayNow() ?? Date.now();
@@ -543,7 +455,6 @@ export function WorkPage({ fromRetiredJobs }: { fromRetiredJobs: boolean }) {
       ) : null}
       <NeedsYou />
       <StuckWork read={diagnostics} now={now} />
-      <QueueByKind read={diagnostics} />
     </Stack>
   );
 }
