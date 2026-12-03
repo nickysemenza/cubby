@@ -36,7 +36,10 @@ import {
 import { corroboratesRecordedInvoiceBreakdown } from "~/server/domains/purchase-import/policy/recorded-invoice-breakdown";
 import { replacementAttributions } from "~/server/domains/purchase-import/policy/replacement-attributions";
 import { replacementLineFields } from "~/server/domains/purchase-import/policy/replacement-lines";
-import { resolveOrderOccurrence } from "~/server/domains/purchase-import/repo/order-identity";
+import {
+  orderBindingScope,
+  resolveOrderOccurrence,
+} from "~/server/domains/purchase-import/repo/order-identity";
 import { acceptedOrderHeads } from "~/server/domains/purchase-import/repo/payment-match";
 import { lineIdentifiers } from "~/server/domains/purchase-import/repo/writer-decisions";
 import type { ColumnRef, Pure } from "~/server/kernel/api";
@@ -690,13 +693,7 @@ export function reconcileOrderPurchase(
       .filter(({ fact }) => fact.kind === "orderObservation")
       .map((binding) => [binding.fact.id, binding]),
   );
-  const sourceScope = (id: string) => {
-    const accepted = acceptedOrders.get(id);
-    return accepted?.basis === "baseline" &&
-      accepted.scope.kind === "purchaseEvent"
-      ? accepted.scope.key
-      : accepted?.eventKey;
-  };
+  const sourceScope = (id: string) => orderBindingScope(acceptedOrders.get(id));
   if (
     resolveOrderOccurrence(input, c, sourceHeads, sourceScope, () =>
       c

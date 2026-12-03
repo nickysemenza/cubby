@@ -18,7 +18,11 @@ import {
   reviewedOrderPurchaseField,
 } from "~/server/domains/purchase-import/policy/payment-keys";
 import { normalizedOrderIdSql } from "~/server/domains/purchase-import/repo/order-identity-sql";
-import { effectiveBindings, type Pure } from "~/server/kernel/api";
+import {
+  effectiveBindings,
+  type Binding,
+  type Pure,
+} from "~/server/kernel/api";
 export {
   canonicalOrderId,
   normalizeOrderKey,
@@ -115,6 +119,12 @@ export async function reviewedVendorOrderOwner(
   );
 }
 
+export function orderBindingScope(binding: Binding | undefined) {
+  return binding?.basis === "baseline" && binding.scope.kind === "purchaseEvent"
+    ? binding.scope.key
+    : binding?.eventKey;
+}
+
 /** One settlement destination per capture, using kernel binding precedence. */
 export function orderSettlementRoutes(
   orders: readonly (Parameters<typeof orderEventKey>[0] & { id: string })[],
@@ -128,7 +138,7 @@ export function orderSettlementRoutes(
         eventKey: row.eventKey,
         scope: { kind: row.scopeKind, key: row.scopeKey },
       })),
-    ).map((binding) => [binding.fact.id, binding.eventKey]),
+    ).map((binding) => [binding.fact.id, orderBindingScope(binding)]),
   );
   return new Map(
     orders.map((order) => [
