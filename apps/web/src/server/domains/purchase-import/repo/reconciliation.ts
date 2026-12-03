@@ -45,13 +45,13 @@ import {
   orderSourceHeadField,
 } from "~/server/domains/purchase-import/policy/payment-keys";
 import { hasExclusivePurchaseReviewAuthority } from "~/server/domains/purchase/repo/work-owners";
-import { findingHasExpired } from "~/server/domains/run/repo/finding-expiry";
 import {
   answerImportReview,
   reviseImportReview,
 } from "~/server/domains/run/repo/import-review-gaps";
 import { importReviewHistory as runFinding } from "~/server/domains/run/repo/import-review-read";
 import {
+  findingHasExpired,
   importReviewColumns,
   importReviewRows,
   importReviewStatus,

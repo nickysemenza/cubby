@@ -1,15 +1,13 @@
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import type { FieldResolution } from "@cubby/schemas/field-resolution";
-import type { ProductId, PurchaseId } from "@cubby/schemas/identifiers";
 import { vendorSpendingProfile } from "@cubby/schemas/spending-classification";
-import { and, inArray, sql, type SQL } from "drizzle-orm";
+import { sql, type SQL, type SQLWrapper } from "drizzle-orm";
 
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
 import { type CategoryStockTracking } from "~/server/db/computed/product-category-sql";
-import { type Database } from "~/server/db/database";
+import { inventoryEntry } from "~/server/db/generated/entity-table-definitions.gen";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { type RepositoryQueryTransaction as DrizzleTransaction } from "~/server/db/repository-access.boundary";
-import { repositoryQueries as unwrapDb } from "~/server/db/repository-access.boundary";
+import { related } from "~/server/db/helpers/related";
 import { product } from "~/server/db/retained-tables";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { effectiveExpenseSpendingCategorySql } from "~/server/domains/expense/repo/expense-category-resolution";
@@ -66,11 +64,14 @@ const foodRetail = sqlEnumConstant(
   vendorSpendingProfile,
   vendorSpendingProfile.enum.food_retail,
 );
-const undecidedArrivalQuietSql = (purchaseId: PurchaseId): SQL => sql`(
+const undecidedArrivalQuietSql = (
+  purchaseId: SQLWrapper,
+  productId: SQL,
+): SQL => sql`(
   EXISTS (
     SELECT 1 FROM "Expense" arrival_line
     WHERE arrival_line."purchaseId" = ${purchaseId}
-      AND arrival_line."productId" = ${product.id}
+      AND arrival_line."productId" = ${productId}
       AND arrival_line."lineKind" = ${principalLine}
       AND ${notDeleted("arrival_line")}
   ) AND NOT EXISTS (
@@ -79,7 +80,7 @@ const undecidedArrivalQuietSql = (purchaseId: PurchaseId): SQL => sql`(
     LEFT JOIN "Vendor" arrival_vendor ON arrival_vendor.id = arrival_purchase."vendorId"
       AND ${notDeleted("arrival_vendor")}
     WHERE arrival_line."purchaseId" = ${purchaseId}
-      AND arrival_line."productId" = ${product.id}
+      AND arrival_line."productId" = ${productId}
       AND arrival_line."lineKind" = ${principalLine}
       AND ${notDeleted("arrival_line")}
       AND ${notDeleted("arrival_purchase")}
@@ -90,32 +91,31 @@ const undecidedArrivalQuietSql = (purchaseId: PurchaseId): SQL => sql`(
   )
 )`;
 
-/**
- * The Products among `ids` whose arrival on `purchaseId` asks to be received:
- * effectively stock-tracked, or still undecided so a member makes the call.
- * An explicit or inherited `false` stays quiet (ADR 0013), and so does an
- * undecided Product on a not-tracked spending context (see
- * `undecidedArrivalQuietSql`); a Product's own decision always wins. Shared by
- * the import writer, which files the `arrived` finding, and its resolution,
- * which waits for exactly these Products to be stocked.
- */
-export const receivableProductIds = async (
-  db: Database | DrizzleTransaction,
-  ids: readonly ProductId[],
-  purchaseId: PurchaseId,
-): Promise<Set<ProductId>> => {
-  if (ids.length === 0) return new Set();
-  const tracking = effectiveFieldSql("product", "stockTracked");
-  const rows = await unwrapDb(db)
-    .select({ id: product.id })
-    .from(product)
-    .where(
-      and(
-        inArray(product.id, [...new Set(ids)]),
-        notDeleted(product),
-        sql`${tracking} IS DISTINCT FROM false`,
-        sql`NOT (${tracking} IS NULL AND ${undecidedArrivalQuietSql(purchaseId)})`,
-      ),
-    );
-  return new Set(rows.map((row) => row.id));
-};
+/** A reported arrival needs either its product lines or receipt of their stock. */
+export function purchaseReceivingPendingSql(purchaseId: SQLWrapper) {
+  const productLines = sql`FROM "Expense" arrival_expense
+    WHERE arrival_expense."purchaseId" = ${purchaseId}
+      AND arrival_expense."productId" IS NOT NULL
+      AND ${notDeleted("arrival_expense")}`;
+  const outstanding = related(
+    product,
+    (lineProduct) => sql`${lineProduct.id} = arrival_expense."productId"`,
+  )
+    .where((lineProduct) => {
+      const tracking = effectiveFieldSql("product", "stockTracked", {
+        id: lineProduct.id,
+      });
+      const stocked = related(
+        inventoryEntry,
+        (entry) => sql`${entry.productId} = ${lineProduct.id}`,
+      ).exists();
+      return sql`${tracking} IS DISTINCT FROM false
+        AND NOT (${tracking} IS NULL AND ${undecidedArrivalQuietSql(purchaseId, lineProduct.id)})
+        AND NOT ${stocked}`;
+    })
+    .exists();
+  return sql<boolean>`(
+    NOT EXISTS (SELECT 1 ${productLines})
+    OR EXISTS (SELECT 1 ${productLines} AND ${outstanding})
+  )`;
+}

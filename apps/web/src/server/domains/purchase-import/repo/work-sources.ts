@@ -1,29 +1,24 @@
 import { entitySchema } from "@cubby/schemas/entity";
 import { workExecutor } from "@cubby/schemas/work-queue";
 import { and, sql, type SQL } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
 
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { email, entityIdentity } from "~/server/db/schema";
-import {
-  workExpenseSourceOwners,
-  workExpenseOwners,
-} from "~/server/domains/expense/repo/work-owners";
-import { obsoleteExecutionFindingSql } from "~/server/domains/purchase-import/repo/run-retirement";
+import { entityIdentity } from "~/server/db/schema";
 import {
   workAcceptedOrderOwners,
   workPurchaseOwners,
 } from "~/server/domains/purchase/repo/work-owners";
-import { activeFindingSql } from "~/server/domains/run/repo/finding-expiry";
-import { importReviewRows } from "~/server/domains/run/repo/import-review-read";
-import { workRunReviewOwners } from "~/server/domains/run/repo/work-owners";
+import {
+  importReviewRows,
+  openImportReviewSql,
+} from "~/server/domains/run/repo/import-review-read";
 import { workRecordFacts } from "~/server/domains/work/repo/record-facts";
 import {
   selectWorkCandidates,
   type WorkSource,
 } from "~/server/generic/work-queue/repo/work-source";
 
-const finding = importReviewRows("finding");
+const review = importReviewRows("review");
 const workLabel = {
   "order-source-review": "Review retained order evidence",
   "reported-evidence":
@@ -33,18 +28,6 @@ const workLabel = {
   "import-receiving": "Wait for receipt of remaining product lines",
   "import-review-authority": "Wait for current source and payment ownership",
 };
-const findingSources = sql`CASE WHEN finding."proposedFix"->>'kind' = ${"relink_product"}
-    THEN CASE WHEN finding."entityKind" = ${entitySchema.enum.expense}
-      AND finding."proposedFix"->>'expenseId' = finding."entityId"::text
-      THEN ${workExpenseSourceOwners(sql`finding."entityId"`)}
-      ELSE ARRAY[NULL::uuid] END
-    ELSE CASE finding."entityKind"
-    WHEN ${entitySchema.enum.purchase} THEN ${workPurchaseOwners(sql`finding."entityId"`)}
-    WHEN ${entitySchema.enum.expense} THEN ${workExpenseOwners(sql`finding."entityId"`)}
-    WHEN ${entitySchema.enum.email} THEN ARRAY(SELECT e."ledgerPartyId" FROM "Email" e WHERE e.id = finding."entityId" AND ${notDeleted(alias(email, "e"))})
-    WHEN ${entitySchema.enum.run} THEN ${workRunReviewOwners(sql`finding."runId"`)}
-    ELSE ARRAY[finding."ledgerPartyId"] END END`;
-
 /** The writer rechecks this source and its current checksum before applying the review. */
 export const retainedOrderReviewAvailable = (fix: SQL) => sql`(
   EXISTS (
@@ -52,6 +35,7 @@ export const retainedOrderReviewAvailable = (fix: SQL) => sql`(
     WHERE obs.id = CASE WHEN pg_input_is_valid((${fix})->>'observationId', ${"uuid"})
       THEN ((${fix})->>'observationId')::uuid END
       AND obs.checksum=(${fix})#>>'{source,checksum}'
+      AND obs."orderKey"=(${fix})->>'orderKey'
   )
   OR EXISTS (
     SELECT FROM "ImportSourceOrder" accepted
@@ -60,13 +44,13 @@ export const retainedOrderReviewAvailable = (fix: SQL) => sql`(
   )
 )`;
 
-/** Raw findings stay on their source. Work exposes the owned writer or its missing input. */
-function observationSource(id: keyof typeof workLabel): WorkSource {
+/** Import reports retain the evidence. Current Purchase, stock and ownership decide the gap. */
+function purchaseEvidenceSource(id: keyof typeof workLabel): WorkSource {
   const sourceOrder = id === "order-source-review";
   const receiving = id === "import-receiving";
   const authorityWait = id === "import-review-authority";
-  const proof = retainedOrderReviewAvailable(sql`finding."proposedFix"`);
-  const typedOrder = sql`finding."entityKind" = ${entitySchema.enum.purchase} AND finding."proposedFix"->>'kind' = 'reconcile_source_order'`;
+  const proof = retainedOrderReviewAvailable(sql`review."proposedFix"`);
+  const typedOrder = sql`review."proposedFix"->>'kind' = 'reconcile_source_order'`;
   const wait = !sourceOrder;
   const executor = wait ? workExecutor.enum.external : workExecutor.enum.agent;
   const source: WorkSource = {
@@ -98,53 +82,44 @@ function observationSource(id: keyof typeof workLabel): WorkSource {
       query: selectWorkCandidates(db, source, {
         entity: sql`identity.kind`,
         id: sql`identity.shortcode`,
-        name: wait ? sql`${workLabel[id]}` : sql`finding.summary`,
-        key: sql`'import-evidence:' || finding.id::text`,
+        name: wait ? sql`${workLabel[id]}` : sql`review.summary`,
+        key: sql`'import-evidence:' || review.id::text`,
         executor,
         reasonKeys: [source.id],
-        reason: wait ? workLabel[id] : sql`finding.summary`,
-        owners: sql`ARRAY[finding."ledgerPartyId"]`,
-        exclusiveOwner: sql`finding."ledgerPartyId"`,
-        ...workRecordFacts(sql`identity.kind`, sql`finding."entityId"`),
+        reason: wait ? workLabel[id] : sql`review.summary`,
+        owners: sql`ARRAY[review."ledgerPartyId"]`,
+        exclusiveOwner: sql`review."ledgerPartyId"`,
+        ...workRecordFacts(sql`identity.kind`, sql`review."entityId"`),
       })
-        .from(finding)
+        .from(review)
         .innerJoin(
           sql`LATERAL (
             SELECT cardinality(authority.owners) > 0
-              AND NOT EXISTS (SELECT FROM unnest(authority.owners) owner WHERE owner IS DISTINCT FROM finding."ledgerPartyId") AS proven
-            FROM (SELECT ${findingSources} AS owners OFFSET 0) authority
+              AND NOT EXISTS (SELECT FROM unnest(authority.owners) owner WHERE owner IS DISTINCT FROM review."ledgerPartyId") AS proven
+            FROM (SELECT ${workPurchaseOwners(sql`review."entityId"`)} AS owners OFFSET 0) authority
           ) authority`,
           sql`true`,
         )
         .innerJoin(
-          sql`LATERAL (
-            SELECT e.id, e.kind, e.shortcode FROM ${entityIdentity} e
-            WHERE (
-              (e.id = finding."entityId" AND e.kind = finding."entityKind")
-              OR (e.id = finding."runId" AND e.kind = ${entitySchema.enum.run})
-              OR (e.id = finding."ledgerPartyId" AND e.kind = ${entitySchema.enum.ledgerParty})
-            ) AND ${notDeleted("e")}
-            ORDER BY CASE WHEN e.id = finding."entityId" THEN 0 WHEN e.id = finding."runId" THEN 1 ELSE 2 END
-            LIMIT 1
-          ) identity`,
-          sql`true`,
+          sql`${entityIdentity} identity`,
+          sql`identity.id = review."entityId" AND identity.kind = ${entitySchema.enum.purchase}
+            AND ${notDeleted("identity")}`,
         )
         .where(
           and(
-            activeFindingSql("finding"),
+            openImportReviewSql(review),
+            sql`review."entityKind" = ${entitySchema.enum.purchase}`,
             receiving
-              ? sql`finding.kind = ${"arrived"}`
+              ? sql`review.kind = ${"arrived"}`
               : sourceOrder
                 ? and(typedOrder, proof, sql`authority.proven`)
                 : authorityWait
                   ? and(typedOrder, sql`NOT authority.proven`)
                   : id === "import-review-original"
                     ? and(typedOrder, sql`authority.proven AND NOT ${proof}`)
-                    : sql`finding."entityKind" = ${entitySchema.enum.purchase} AND finding.kind IN (${"receipt_required"}, ${"missing_line"})
-                        AND finding."proposedFix"->>'kind' IS DISTINCT FROM 'reconcile_source_order'
+                    : sql`review.kind IN (${"receipt_required"}, ${"missing_line"})
+                        AND review."proposedFix"->>'kind' IS DISTINCT FROM 'reconcile_source_order'
                         AND authority.proven`,
-            sql`NOT ${obsoleteExecutionFindingSql("finding")}`,
-            sql`NOT (finding."entityKind" = ${entitySchema.enum.run} AND finding.kind = ${"unresolved_targets"})`,
             scope.record
               ? sql`identity.kind = ${scope.record.entity} AND identity.shortcode = ${scope.record.id}`
               : undefined,
@@ -155,9 +130,9 @@ function observationSource(id: keyof typeof workLabel): WorkSource {
   return source;
 }
 export const reportedWorkSources = [
-  observationSource("reported-evidence"),
-  observationSource("order-source-review"),
-  observationSource("import-review-original"),
-  observationSource("import-receiving"),
-  observationSource("import-review-authority"),
+  purchaseEvidenceSource("reported-evidence"),
+  purchaseEvidenceSource("order-source-review"),
+  purchaseEvidenceSource("import-review-original"),
+  purchaseEvidenceSource("import-receiving"),
+  purchaseEvidenceSource("import-review-authority"),
 ];
