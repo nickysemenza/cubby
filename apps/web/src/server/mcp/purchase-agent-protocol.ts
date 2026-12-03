@@ -43,6 +43,7 @@ const SELF_GOVERNED_ACTIONS = new Set<string>([
   "purchase_import.prepare",
   "purchase_import.commit",
   "run.commit_prepared",
+  "product_enrichment.verify_images",
   "run.propose_groups",
   "run.commit_group",
 ] satisfies CubbyMcpMutationAction[]);
@@ -87,6 +88,38 @@ export async function inPurchaseAgentTransaction<T>(
       },
     },
   );
+}
+
+function cohortWaitTargets(args: unknown) {
+  const { record, transactionId, runId, data } = z
+    .object({
+      record: z.string().optional(),
+      transactionId: z.string().optional(),
+      runId: z.string().optional(),
+      data: z
+        .object({ keepId: z.string(), mergeIds: z.array(z.string()) })
+        .optional(),
+    })
+    .parse(args);
+  return [
+    record,
+    transactionId,
+    runId,
+    data?.keepId,
+    ...(data?.mergeIds ?? []),
+  ].filter((id) => id !== undefined);
+}
+
+function cohortPublicationTarget(action: string, output: unknown) {
+  if (action === "entity.update")
+    return z
+      .object({ item: z.object({ id: z.string() }) })
+      .parse(purchaseAgentArguments.parse(output)).item.id;
+  if (action === "image.attach_existing")
+    return z
+      .object({ targetId: z.string() })
+      .parse(purchaseAgentArguments.parse(output)).targetId;
+  return null;
 }
 
 export async function executePurchaseAgentMutation<T>(input: {
@@ -348,11 +381,13 @@ export async function executePurchaseAgentMutation<T>(input: {
               merged: z.literal(1),
             })
             .safeParse(result);
+        const publicationTarget =
+          target ?? cohortPublicationTarget(input.toolName, result);
         const targets =
           merge && merge.success
             ? [merge.data.keepId, ...merge.data.deletedIds]
-            : target
-              ? [target]
+            : publicationTarget
+              ? [publicationTarget]
               : [];
         for (const code of targets) {
           const [record] = await database
@@ -393,16 +428,12 @@ export async function executePurchaseAgentMutation<T>(input: {
         run.purpose === "agent_work" &&
         run.party
       ) {
-        const { publishCohortWait } =
-          await import("~/server/domains/run/repo/run-finding");
-        await publishCohortWait(
-          transactionDb,
-          run.id,
-          run.party,
-          error.message,
-          error.message,
-        );
-        await failOperation(database, operationKey, error.message);
+        await failOperation(database, operationKey, error.message, {
+          recordWait: {
+            records: cohortWaitTargets(input.args),
+            reason: error.message,
+          },
+        });
         return { refusal: error.message };
       }
       if (!(error instanceof PiEvidenceHold)) throw error;

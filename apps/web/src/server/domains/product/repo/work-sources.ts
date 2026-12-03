@@ -8,7 +8,10 @@ import {
   product as table,
   productConversionCoverage,
 } from "~/server/db/schema";
-import { currentProductConversionCoverageCondition } from "~/server/domains/product/repo/conversion-coverage";
+import {
+  PRODUCT_CONVERSION_EVIDENCE_WAIT,
+  currentProductConversionCoverageCondition,
+} from "~/server/domains/product/repo/conversion-coverage";
 import { productScaffold } from "~/server/domains/product/repo/crud";
 import { labelSql } from "~/server/generic/entity-graph/repo/record-label";
 import {
@@ -79,7 +82,8 @@ const conversionWork = async (
       name: sql`${table.name}`,
       owners: sql`ARRAY[]::uuid[]`,
       shared: true,
-      reason: source.reasons[0]!.label,
+      executor: "external",
+      reason: PRODUCT_CONVERSION_EVIDENCE_WAIT,
       reasonKeys: [source.id],
     });
   return {
@@ -112,6 +116,11 @@ const conversionWork = async (
   };
 };
 
+const conversionProblems = {
+  ingredientsWithPartialCoverage: conversionWork,
+  productsWithIslandedMappings: conversionWork,
+};
+
 export const productWorkSources = async (): Promise<WorkSource[]> => [
   gapSource,
   ...entityProblemSources("product", {
@@ -121,11 +130,12 @@ export const productWorkSources = async (): Promise<WorkSource[]> => [
       owners: sql`ARRAY[]::uuid[]`,
       shared: true,
     },
-    published: {
-      ingredientsWithPartialCoverage: conversionWork,
-      productsWithIslandedMappings: conversionWork,
-    },
+    published: conversionProblems,
     scaffold: productScaffold,
     parseFilters: productFiltersSchema.parse,
-  }),
+  }).map((source): WorkSource =>
+    Object.hasOwn(conversionProblems, source.id)
+      ? { ...source, executor: "external", preserveReason: true }
+      : source,
+  ),
 ];

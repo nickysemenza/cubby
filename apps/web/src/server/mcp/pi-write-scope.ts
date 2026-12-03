@@ -1,7 +1,11 @@
 import { financialSettlementAllocationInput } from "@cubby/schemas/financial-booking";
 import type { RunId, EmailId, ProductId } from "@cubby/schemas/identifiers";
 import { runEntityId } from "@cubby/schemas/identifiers";
-import type { AgentToolArguments } from "@cubby/schemas/import-run-agent";
+import { imageAttachExistingInput } from "@cubby/schemas/image";
+import {
+  type AgentToolArguments,
+  type scriptOperationScope,
+} from "@cubby/schemas/import-run-agent";
 import { GROUP_ANSWER_FIELD, groupAnswer } from "@cubby/schemas/kernel/stage";
 import { decisionActorKind } from "@cubby/schemas/kernel/stage";
 import { mailReadOut, mailResolveInput } from "@cubby/schemas/mailbox-research";
@@ -57,6 +61,7 @@ import {
 import { previewMergeProducts } from "~/server/domains/product/repo/merge";
 import { lookupProductIdentifierSources } from "~/server/domains/product/repo/product-identifier-source";
 import { loadProductIdentifierClaims } from "~/server/domains/product/repo/product-identity-claims";
+import { cohortScriptWrites } from "~/server/domains/purchase-agent/service/tool-protocol";
 import { normalizeOrderKey } from "~/server/domains/purchase-import/policy/order-identity";
 import {
   provenEmailSettlement,
@@ -74,7 +79,7 @@ import {
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import type { RunDelegation } from "~/server/http/authenticate";
 import { fenceClaim } from "~/server/kernel/claim";
-import { recordSubject } from "~/server/kernel/keys";
+import { recordSubject, rowKey } from "~/server/kernel/keys";
 
 const notAssigned = () =>
   createAppError(
@@ -120,7 +125,13 @@ export async function assertPiWriteScope(
   delegation: RunDelegation,
   action: string,
   args: AgentToolArguments,
+  script?: ReturnType<typeof scriptOperationScope>,
 ) {
+  if (
+    script &&
+    (!cohortScriptWrites.has(action) || Date.now() >= script.deadline)
+  )
+    throw notAssigned();
   const q = getDb(db);
   const id = runEntityId.parse(delegation.runId);
   if (!delegation.passToken) throw notAssigned();
@@ -193,6 +204,13 @@ export async function assertPiWriteScope(
     )
     .orderBy(sql`${runOperation.completedAt} DESC, ${runOperation.id} DESC`)
     .limit(1);
+  if (
+    script &&
+    (Date.now() >= script.deadline ||
+      owner.purpose !== "agent_work" ||
+      latest?.id !== script.claim)
+  )
+    throw notAssigned();
   async function unchanged(records: string[]) {
     if (!latest?.completedAt || !records.length) throw notAssigned();
     if (owner?.purpose === "agent_work") {
@@ -466,6 +484,102 @@ async function checkMailScope(
   throw notAssigned();
 }
 
+async function checkCohortFieldEdit(
+  db: Database,
+  args: AgentToolArguments,
+  assigned: (records: { entity: string; id: string }[]) => Promise<void>,
+  unchanged: (ids: string[]) => Promise<void>,
+) {
+  // Generic CRUD records a field assignment. Only issue it for a supported
+  // first fill that the current fields reconciler itself would write.
+  const {
+    entity,
+    id: code,
+    data,
+  } = z
+    .object({
+      entity: z.string(),
+      id: z.string(),
+      data: z.record(
+        z.string(),
+        z.union([z.string(), z.number(), z.boolean()]),
+      ),
+    })
+    .parse(args);
+  await assigned([{ entity, id: code }]);
+  const { fieldsPlanOf } = await import("~/server/ai/fields/repo/plan");
+  const plan = fieldsPlanOf(entity);
+  if (!plan || !Object.keys(data).length) throw noProof();
+  const target = await resolveOrThrow(db, plan.entity, code);
+  const { externalIds, ...scalar } = data;
+  if (externalIds !== undefined) {
+    if (entity !== "product") throw noProof();
+    const productId = await resolveOrThrow(db, "product", code);
+    const requests = z
+      .array(
+        z.strictObject({
+          op: z.literal("add"),
+          key: z.strictObject({
+            source: z.string(),
+            kind: z.string(),
+            externalId: z.string(),
+          }),
+          value: z
+            .strictObject({ isPrimary: z.literal(false).optional() })
+            .optional(),
+        }),
+      )
+      .min(1)
+      .max(8)
+      .parse(externalIds);
+    const claims = await loadProductIdentifierClaims(db, productId);
+    requireProof(
+      requests.every(({ key }) =>
+        claims.some(
+          (claim) =>
+            claim.exactVariant &&
+            claim.source === key.source &&
+            claim.kind === key.kind &&
+            claim.value === key.externalId,
+        ),
+      ),
+    );
+  }
+  if (!Object.keys(scalar).length) return unchanged([target]);
+  const { inspectScopes } = await import("~/server/kernel/api");
+  const { FIELDS_SCOPE, recordScopeKey } =
+    await import("@cubby/schemas/kernel/capability");
+  const [scope] = await inspectScopes(db, FIELDS_SCOPE, [
+    recordScopeKey(plan.entity, target),
+  ]);
+  const dependencies = [String(target)];
+  for (const [key, value] of Object.entries(scalar)) {
+    const field = plan.fields.find(
+      (f) => f.key === key && f.apply === "auto" && f.mode === "fill",
+    );
+    if (!field) throw noProof();
+    if (
+      typeof value !== "string" &&
+      typeof value !== "boolean" &&
+      typeof value !== "number"
+    )
+      throw noProof();
+    const stored = field.reference
+      ? await resolveOrThrow(db, field.reference, String(value))
+      : value;
+    const matches = scope?.desired.patches.some(
+      (patch) =>
+        patch.id === target &&
+        patch.target.entity === entity &&
+        patch.provenance[key] === "supported-field-fill" &&
+        patch.values[key] === stored,
+    );
+    requireProof(Boolean(matches));
+    if (field.reference) dependencies.push(String(stored));
+  }
+  return unchanged(dependencies);
+}
+
 async function checkCohortScope(
   db: Database,
   id: RunId,
@@ -493,6 +607,49 @@ async function checkCohortScope(
   async function assigned(records: { entity: string; id: string }[]) {
     requireAssigned(records.every((row) => selected.has(row.id)));
     await assertPiRecordLeases(db, id, owner.userId, records);
+  }
+  if (action === "entity.update")
+    return checkCohortFieldEdit(db, args, assigned, unchanged);
+  if (action === "entity.bulkUpdate") {
+    const { ids } = z
+      .object({ ids: z.array(z.string()).min(1).max(20) })
+      .parse(args);
+    for (const id of ids)
+      await checkCohortFieldEdit(db, { ...args, id }, assigned, unchanged);
+    return;
+  }
+  if (action === "product_enrichment.verify_images") {
+    const { id: code } = z.object({ id: z.string() }).parse(args);
+    await assigned([{ entity: "product", id: code }]);
+    const product = await resolveOrThrow(db, "product", code);
+    const { getImagesAttachedToEntity } =
+      await import("~/server/domains/image/repo/image");
+    const images = await getImagesAttachedToEntity(db, {
+      entity: "product",
+      id: product,
+    });
+    return unchanged([product, ...images.map((image) => image.id)]);
+  }
+  if (action === "image.attach_existing") {
+    const { imageId, targetId, role } = imageAttachExistingInput.parse(args);
+    // A singular cover or logo can detach and retire a third image.
+    requireAssigned(!role || role === "attachment");
+    requireAssigned(selected.has(imageId) && selected.has(targetId));
+    const { resolveForRead } = await import("~/server/kernel/api");
+    const target = await resolveForRead(db, targetId);
+    const image = await resolveForRead(db, imageId);
+    if (
+      target?.shortcode !== targetId ||
+      image?.shortcode !== imageId ||
+      image.entity !== "image"
+    )
+      throw notAssigned();
+    await assigned([
+      { entity: target.entity, id: targetId },
+      { entity: "image", id: imageId },
+    ]);
+    await unchanged([target.id, image.id]);
+    return;
   }
   if (action === "maintenance.clear_uncertain_write") {
     const input = z
@@ -569,10 +726,19 @@ async function checkCohortScope(
       )
         destination = allocation.purchaseId;
     }
-    if (!destination)
-      throw new PiCohortEvidenceWait(
-        "Waiting for a unique posted payment and accepted order. New bank or order evidence reopens settlement.",
+    if (!destination) {
+      // The payment owner checks the entire retained candidate set and publishes
+      // the exact Same/Different actions when evidence leaves a choice.
+      const { raiseKeys } = await import("~/server/kernel/api");
+      await raiseKeys(
+        db,
+        [rowKey("FinancialTransaction", posting)],
+        "settlement-proof-review",
       );
+      throw new PiCohortEvidenceWait(
+        "Waiting for the payment matcher to confirm the retained order or publish the payment choices.",
+      );
+    }
     const purchaseId = await resolveOrThrow(db, "purchase", destination);
     const lines = await q
       .select({ id: expense.id })

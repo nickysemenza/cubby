@@ -41,16 +41,25 @@ export async function checkAgentPaidSend(request: GatewayFetchRequest) {
 
 export const hasAgentSpendContext = () => caller.getStore() !== undefined;
 
+// The catalog prices standard inference. A faster service tier or a separately
+// priced modality needs its own enforceable quote before a provider can see it.
+const pricedChatOptions = z.looseObject({
+  service_tier: z.enum(["default", "standard_only", "flex"]).nullish(),
+  speed: z.literal("standard").nullish(),
+  prompt_cache_retention: z.literal("in_memory").nullish(),
+  modalities: z.tuple([z.literal("text")]).optional(),
+  audio: z.never().optional(),
+});
+
 export async function admitAgentPaidSend(
   db: Database,
   runId: RunId,
   request: GatewayFetchRequest,
   sessionActor?: ActorContext,
+  linkUsage?: (basis: string, logId: string) => Promise<void>,
 ) {
-  const [{ quoteAiChatRequestUsd }, { admitPaid }] = await Promise.all([
-    import("~/server/ai/pricing"),
-    import("~/server/ai/funding-wait"),
-  ]);
+  const { quoteAiChatRequestUsd, quoteAiDecisionRequestUsd } =
+    await import("~/server/ai/pricing");
   const body = await request.query();
   const endpoint = request.endpoint.split("?")[0];
   const provider =
@@ -72,19 +81,68 @@ export async function admitAgentPaidSend(
     tools.data.every(
       (t) => t.type === "function" || (!t.type && t.input_schema),
     );
-  const quote =
-    provider && typeof body.model === "string" && localTools
+  // A single hosted search has at most one model round before and one after the tool.
+  // Price both full contexts and the search fee. Other hosted tools have no verified ceiling.
+  const singleSearch =
+    provider === "anthropic"
+      ? z
+          .tuple([
+            z.strictObject({
+              type: z.literal("web_search_20250305"),
+              name: z.literal("web_search"),
+              max_uses: z.literal(1),
+            }),
+          ])
+          .safeParse(body.tools).success
+      : provider === "openai" &&
+        body.max_tool_calls === 1 &&
+        z
+          .tuple([z.strictObject({ type: z.literal("web_search") })])
+          .safeParse(body.tools).success;
+  const modelQuote =
+    provider &&
+    typeof body.model === "string" &&
+    pricedChatOptions.safeParse(body).success &&
+    (localTools || singleSearch)
       ? await quoteAiChatRequestUsd({ provider, model: body.model })
       : null;
-  const basis = await sha256Hex(JSON.stringify([provider, body]));
-  return (
+  const quote =
+    modelQuote && singleSearch
+      ? { ...modelQuote, maxCostUsd: modelQuote.maxCostUsd * 2 + 0.01 }
+      : endpoint === "run/typesafe/jev" && !body.model && !body.tools
+        ? await quoteAiDecisionRequestUsd({
+            provider: "typesafe",
+            model: "typesafe/jev",
+            questionCount: Object.keys(
+              z.record(z.string(), z.unknown()).parse(body.questions),
+            ).length,
+          })
+        : modelQuote;
+  const basis = await sha256Hex(JSON.stringify([endpoint, body]));
+  const reservation = await (
     await import("~/server/domains/run/repo/paid-send")
   ).reserveAgentPaidSend(
     db,
     runId,
     basis,
     quote,
-    (tx) => admitPaid(tx, { runId }),
+    (await import("./priced-cohort")).reservePricedCohort,
     sessionActor,
   );
+  if (reservation)
+    request.linkPaidUsage = async (logId) => {
+      try {
+        if (linkUsage) await linkUsage(reservation, logId);
+        else
+          await (
+            await import("./priced-cohort")
+          ).linkPricedResponse(db, reservation, runId, logId);
+      } catch (error) {
+        const { createLogger } = await import("@cubby/worker-tracing");
+        createLogger("ai/budget").error(
+          "Failed to correlate paid response; retained the reserved ceiling",
+          { error },
+        );
+      }
+    };
 }

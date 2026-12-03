@@ -916,6 +916,8 @@ export type ChatGptInference = (
 
 /** One provider request as a gateway route receives it. */
 export interface GatewayFetchRequest {
+  /** Host accounting for this physical response. No accounting key goes to the provider. */
+  linkPaidUsage?: (gatewayLogId: string) => Promise<void>;
   endpoint: string;
   /** The SDK's headers without its placeholder credentials. */
   headers: Headers;
@@ -1071,7 +1073,8 @@ export function gatewayFetchThrough(routes: GatewayFetchRoutes): typeof fetch {
           (query) => routes.rewriteQuery?.(query) ?? query,
         )),
     };
-    if (routes.beforeHostedSearchRequest) {
+    const admitHostedTools = async () => {
+      if (!routes.beforeHostedSearchRequest) return;
       const tools = (await request.query()).tools;
       if (
         Array.isArray(tools) &&
@@ -1085,7 +1088,7 @@ export function gatewayFetchThrough(routes: GatewayFetchRoutes): typeof fetch {
         )
       )
         await routes.beforeHostedSearchRequest(request);
-    }
+    };
     if (routes.funding)
       for (const [name, value] of Object.entries(
         inferenceFundingHeaders(routes.funding),
@@ -1103,8 +1106,14 @@ export function gatewayFetchThrough(routes: GatewayFetchRoutes): typeof fetch {
         }
       return z.object({ stream: z.literal(true) }).safeParse(query).success;
     };
-    const observe = async (response: Response) =>
-      observeGatewayResponse(response, routes, await streamRequested());
+    const linkUsage = async (response: Response) => {
+      const logId = gatewayResponseInfo(response).gatewayLogId;
+      if (response.ok && logId) await request.linkPaidUsage?.(logId);
+    };
+    const observe = async (response: Response) => {
+      await linkUsage(response);
+      return observeGatewayResponse(response, routes, await streamRequested());
+    };
 
     if (
       routes.funding === "subscriber_credit" ||
@@ -1124,6 +1133,7 @@ export function gatewayFetchThrough(routes: GatewayFetchRoutes): typeof fetch {
         routes.funding !== "subscription"
       )
         await routes.beforePaidRequest?.(request);
+      else await admitHostedTools();
       routes.onTransport?.("gateway");
       return observe(await testPeer(request));
     }
@@ -1147,12 +1157,14 @@ export function gatewayFetchThrough(routes: GatewayFetchRoutes): typeof fetch {
       );
     }
     if (routes.chatGpt && planRefusal === null) {
+      await admitHostedTools();
       const subscription = await routes.chatGpt(await request.query(), {
         signal: request.signal,
         requestTimeoutMs: routes.requestTimeoutMs,
         onSelected: () => routes.onTransport?.("chatgpt"),
       });
       if (subscription) {
+        await linkUsage(subscription);
         const result = await routeSubscriptionResponse(
           subscription,
           routes,
@@ -1185,6 +1197,7 @@ export function gatewayFetchThrough(routes: GatewayFetchRoutes): typeof fetch {
       routes.funding !== "openai_credit"
     )
       await routes.beforePaidRequest?.(request);
+    else await admitHostedTools();
     request.signal?.throwIfAborted();
     routes.onTransport?.("gateway");
     if (

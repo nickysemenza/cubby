@@ -258,12 +258,37 @@ export function runServicesFor(
       return fn(db, service, operation);
     });
   return {
+    latestCohortClaim: () =>
+      withDatabase(async (db) => {
+        const { getDb } = await import("~/server/db/helpers/core");
+        const { runOperation } = await import("~/server/db/schema");
+        const { and, eq } = await import("drizzle-orm");
+        const [claim] = await getDb(db)
+          .select({ id: runOperation.id })
+          .from(runOperation)
+          .where(
+            and(
+              eq(runOperation.runId, runId),
+              eq(runOperation.operationId, "cohort"),
+            ),
+          );
+        return claim?.id ?? null;
+      }),
     admitPaidInference: (request) =>
       admissionRead(() =>
         withDatabase(async (db) => {
           await (
             await import("~/server/ai/agent-spend-context")
-          ).admitAgentPaidSend(db, runId, request);
+          ).admitAgentPaidSend(db, runId, request, undefined, (basis, logId) =>
+            withHostDatabase(env, ctx, async (ledger) =>
+              (await import("~/server/ai/priced-cohort")).linkPricedResponse(
+                ledger,
+                basis,
+                runId,
+                logId,
+              ),
+            ),
+          );
         }),
       ),
     admitPlanInference: (request) =>

@@ -59,6 +59,9 @@ export const workPurchaseSourceOwners = (
     UNION ALL
     SELECT unnest(${workRunOwners(sql`p."runId"`)}) WHERE p."vendorAccountId" IS NULL
     UNION ALL
+    SELECT NULL::uuid WHERE p."vendorAccountId" IS NULL AND p."runId" IS NOT NULL
+      AND NOT EXISTS (SELECT FROM "Run" source WHERE source.id = p."runId" AND ${notDeleted("source")})
+    UNION ALL
     SELECT party::uuid FROM jsonb_array_elements_text(
       (SELECT by_purchase FROM ${sql.identifier(source)}) -> p.id::text
     ) party

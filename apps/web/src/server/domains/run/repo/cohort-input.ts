@@ -1,0 +1,119 @@
+import { entitySchema } from "@cubby/schemas/entity-core";
+import { decisionActorKind, gapWorkClass } from "@cubby/schemas/kernel/stage";
+import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
+import { workExecutor } from "@cubby/schemas/work-queue";
+import { sql, type SQL } from "drizzle-orm";
+
+import { notDeleted } from "~/server/db/helpers/predicates";
+
+/** Timestamp of a new input for a record. Projection and reconciliation audit rows cannot reopen it. */
+export function cohortInputAt(id: SQL, subject: SQL, previous: SQL) {
+  return sql`greatest(
+    (select max(a."createdAt") from "AuditLog" a where a."entityId"=${id}::uuid
+      and a.provenance IS NULL and a."runId" IS DISTINCT FROM ${previous}::uuid),
+    (select max(d.at) from "Decision" d where d."actorKind"=${decisionActorKind.enum.member} and ${subject} in (d.subject,d.other)),
+    (select max(ans."createdAt") from "AskScope" s join "Answer" ans on ans."askId"=s."askId"
+      where s."scopeKey" in (${id}::text,${subject}) and not exists (
+        select 1 from "Run" producer
+        where producer.id in (ans."runId",s."runId") and (producer.id=${previous} or producer."parentRunId"=${previous}))),
+    (select max(o."completedAt") from "RunOperation" o
+      where o."runId" = ${id}::uuid AND ${subject} = 'run:' || o."runId"
+        AND o.kind = 'prepare_purchase_import' AND o.state = ${runStatus.enum.completed}),
+    (select max(obs."createdAt") from "SourceOccurrence" o join "SourceTransactionRecord" obs on obs.id=o."currentObservationId"
+      where ${notDeleted("o")} and ${notDeleted("obs")} and o."acceptedTransactionId"=${id}::uuid)
+  )`;
+}
+
+/** A published member choice takes precedence over a request for more evidence. */
+export const cohortHasMemberChoice = (id: SQL, subject: SQL) => sql`EXISTS (
+  SELECT FROM "ScopeState" scope
+  WHERE scope."mergedIntoKey" IS NULL AND (
+    (scope."scopeKey" IN (${id}::text, ${subject}, 'work:' || ${subject}) AND
+      scope.gaps @> '[{"workClass":"member_hold"}]'::jsonb AND EXISTS (
+        SELECT FROM jsonb_array_elements(scope.gaps) gap
+        WHERE gap->>'workClass' = ${gapWorkClass.enum.member_hold}
+          AND jsonb_array_length(gap->'actions') > 0
+      ))
+    OR scope.gaps @> jsonb_build_array(jsonb_build_object(
+      'workClass', ${gapWorkClass.enum.member_hold}::text,
+      'actions', jsonb_build_array(jsonb_build_object('subject', ${subject}))))
+    OR scope.gaps @> jsonb_build_array(jsonb_build_object(
+      'workClass', ${gapWorkClass.enum.member_hold}::text,
+      'actions', jsonb_build_array(jsonb_build_object('field', ${subject}))))
+  )
+)`;
+
+/** A completed assignment's wait is owed only until its next durable input. */
+export function currentCohortWaits(record?: SQL) {
+  return sql`
+    SELECT binding.shortcode, binding.kind, session."ledgerPartyId" AS owner,
+      assignment.result #>> '{wait,reason}' AS reason,
+      assignment.result #> '{wait,shared}' = 'true'::jsonb AS shared,
+      assignment.result #>> '{wait,cause}' AS cause, session."endedAt" AS ended,
+      ${cohortHasMemberChoice(sql`binding.id`, sql`binding.kind || ':' || binding.id`)} AS "memberHold"
+    FROM "Run" session
+    JOIN "RunOperation" assignment ON assignment."runId" = session.id
+    JOIN "Entity" binding ON assignment."operationId" = 'member-session:' || binding.shortcode
+      AND binding.id::text = assignment.result->>'entityId'
+      AND binding.kind = assignment.result->>'entityKind'
+    WHERE session.purpose = ${runPurpose.enum.agent_work} AND session.status IN (${runStatus.enum.completed}, ${runStatus.enum.needs_review}, ${runStatus.enum.failed}, ${runStatus.enum.dispatch_failed})
+      AND session."endedAt" IS NOT NULL AND ${notDeleted("session")}
+      AND assignment.kind = 'member_session_assignment' AND assignment.state = ${runStatus.enum.failed}
+      AND assignment.result ? 'wait'
+      AND ${notDeleted("binding")} AND binding."mergedIntoId" IS NULL
+      AND ${record ? sql`binding.shortcode = ${record}` : sql`true`}
+      AND NOT EXISTS (
+        SELECT FROM "Decision" d
+        WHERE d.at > assignment."startedAt" AND d."actorKind" = ${decisionActorKind.enum.member}
+          AND (
+            (d.subject = binding.kind || ':' || binding.id
+              AND (assignment.result #> '{wait,fields}') ? d.field)
+            OR (assignment.result #> '{wait,memberChoice}' = 'true'::jsonb
+              AND d.channel = ${"identity"} AND binding.kind || ':' || binding.id IN (d.subject, d.field))
+          )
+      )
+      AND NOT EXISTS (
+        SELECT FROM "AuditLog" a
+        WHERE a."entityId" = binding.id AND a."createdAt" > assignment."startedAt"
+          AND a.provenance IS NULL AND a.channel <> ${"system"}
+          AND NOT EXISTS (
+            SELECT FROM "Run" writer WHERE writer.id = a."runId" AND ${notDeleted("writer")}
+              AND writer.purpose = ${runPurpose.enum.agent_work}
+          )
+          AND EXISTS (
+            SELECT FROM jsonb_array_elements_text(coalesce(assignment.result #> '{wait,fields}', '[]'::jsonb)) field
+            WHERE a.changes ? field
+          )
+      )
+      AND NOT EXISTS (
+        SELECT FROM "ScopeState" source
+        CROSS JOIN LATERAL jsonb_array_elements(source.gaps) changed(gap)
+        WHERE source."scopeKind" = split_part(assignment.result #>> '{wait,cause}', '/', 2)
+          AND source."scopeKey" IN (binding.id::text, binding.kind || ':' || binding.id,
+            'work:' || binding.kind || ':' || binding.id)
+          AND source."mergedIntoKey" IS NULL
+          AND changed.gap->>'kind' = split_part(assignment.result #>> '{wait,cause}', '/', 3)
+          AND changed.gap->>'input' = assignment.result #>> '{wait,gap}'
+          AND changed.gap->>'inputHash' IS NOT NULL
+          AND (changed.gap->>'since')::timestamptz > assignment."startedAt"
+      )
+      AND NOT EXISTS (
+        SELECT FROM "RunOperation" preparation
+        WHERE binding.kind = ${entitySchema.enum.run} AND preparation."runId" = binding.id
+          AND preparation."completedAt" > assignment."startedAt"
+          AND preparation.kind = 'prepare_purchase_import'
+          AND preparation.state = ${runStatus.enum.completed}
+          AND split_part(assignment.result #>> '{wait,cause}', '/', 2) = 'preparedImport'
+      )
+  `;
+}
+
+/** A wait replaces only the original Agent work cause, even on a multi-gap record. */
+export const cohortWorkWaitDeferral = () => sql`
+  executor = ${workExecutor.enum.agent} AND work.id IS NOT NULL AND work.entity IS NOT NULL AND (
+    work.entity, work.id, concat(work.source, '/', coalesce(work.cause->>'reconciler',''),
+      '/', coalesce(work.cause->>'gapKind',''), '/', ${gapWorkClass.enum.agent_work}::text)
+  ) IN (
+    SELECT waiting.kind, waiting.shortcode, waiting.cause FROM (${currentCohortWaits()}) waiting
+  )
+`;

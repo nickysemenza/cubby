@@ -257,6 +257,15 @@ const resolvedOwners = sql`cardinality(owners) > 0 AND NOT EXISTS (
     SELECT 1 FROM unnest(owners) owner
     WHERE owner IS NULL OR NOT EXISTS (SELECT 1 FROM members member WHERE member.id = owner))`;
 
+/** An empty roster is household work; an unresolved or foreign owner remains fenced. */
+const memberWorkFence = (party: LedgerPartyId | null) =>
+  sql`(shared OR ((exclusive_owner IS NULL OR exclusive_owner = ${party}::uuid)
+    AND ((${party}::uuid IS NOT NULL AND executor = ${workExecutor.enum.agent} AND cardinality(owners) = 0) OR (
+      ${resolvedOwners} AND NOT EXISTS (
+        SELECT FROM unnest(owners) owner WHERE owner IS DISTINCT FROM ${party}::uuid
+      )
+    ))))`;
+
 /** Owner codes, section key and label for each `work` row. */
 const routedWork = sql`SELECT work.*, routing.owner_codes,
         CASE WHEN shared THEN 'anyone' ELSE nullif(array_to_string(routing.owner_codes, ','), '') END AS owner_key,
@@ -284,8 +293,7 @@ async function queryRecordWork(
   );
   const candidates = await candidateUnion(db, sources, scope, true);
   const memberFence = read.memberOnly
-    ? sql`(shared OR ((exclusive_owner IS NULL OR exclusive_owner = ${read.memberPartyId}::uuid) AND ${resolvedOwners} AND NOT EXISTS (
-    SELECT FROM unnest(owners) owner WHERE owner IS DISTINCT FROM ${read.memberPartyId}::uuid)))`
+    ? memberWorkFence(read.memberPartyId)
     : undefined;
   const admitted = and(
     memberFence,
@@ -546,11 +554,7 @@ function causeFilters(
   const filters = and(
     ...composition.deferrals.map((deferral) => sql`NOT (${deferral})`),
     read.recordsOnly ? sql`entity IS NOT NULL AND id IS NOT NULL` : undefined,
-    read.memberOnly
-      ? sql`(shared OR ((exclusive_owner IS NULL OR exclusive_owner = ${read.memberPartyId}::uuid)
-        AND ${resolvedOwners} AND NOT EXISTS (
-          SELECT FROM unnest(owners) owner WHERE owner IS DISTINCT FROM ${read.memberPartyId}::uuid)))`
-      : undefined,
+    read.memberOnly ? memberWorkFence(read.memberPartyId) : undefined,
     !read.memberOnly
       ? sql`(source NOT IN (${"kernel-gap"}, ${"research:expense"}) OR shared OR NOT (${resolvedOwners})
         OR ${read.memberPartyId}::uuid = ANY(owners)
