@@ -31,6 +31,7 @@ import { FIELDS_SCOPE } from "@cubby/schemas/kernel/capability";
 import type { MachineryCapability } from "@cubby/schemas/kernel/capability";
 import { getTableColumns, getTableName, sql, type SQL } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
+import { groupBy } from "es-toolkit";
 import { z } from "zod";
 
 import { productBrandAliases } from "~/server/ai/fields/repo/product-brand-aliases";
@@ -243,8 +244,9 @@ const labelIndexes = new Map(
   }),
 );
 
-/** Candidate rosters are refreshed when their question is prepared. Only
- * references actually named by the record or its precedents subscribe to row edits.
+/**
+ * Fence projected labels and inherited values along the complete parent
+ * chain before loading effective fields or preparing a candidate roster.
  */
 async function trackFieldReferences(
   scoped: ScopeReads,
@@ -472,18 +474,76 @@ async function loadRuledOutSince(
   return byRecord;
 }
 
-/**
- * Person assignments by `entity.field`. Setting or releasing a person's value
- * raises its key, so the records that show that field's precedents rerun.
- */
+function fieldAssignmentKeys(
+  plan: EntityFieldsPlan,
+  field: FieldPlan,
+  row: Row,
+) {
+  return field.parents.flatMap((parent) => {
+    const value = row[parent];
+    return typeof value === "string"
+      ? [JSON.stringify([plan.entity, field.key, parent, value])]
+      : [];
+  });
+}
+
 const fieldAssignments = defineReadIndex(decision, {
   name: "decision.fieldAssignment",
-  values: (row) =>
-    row.channel === "assignment"
-      ? [`${row.subject.slice(0, row.subject.indexOf(":"))}.${row.slot}`]
-      : [],
-  where: (values) =>
-    sql`${decision.channel} = ${"assignment"} AND split_part(${decision.subject}, ':', 1) || '.' || ${decision.slot} = ANY(${textArrayParam(values)})`,
+  values: () => [],
+  // The joined predicate is fenced with prepare; precedent selection uses
+  // the parent columns of both rows in its own query.
+  where: () => sql`false`,
+  related: {
+    tables: [decision],
+    async load(db, changes) {
+      const assignments = changes.flatMap(({ table, after, id }) => {
+        if (
+          table !== "Decision" ||
+          after?.channel !== "assignment" ||
+          typeof after.subject !== "string"
+        )
+          return [];
+        const [entity, recordId] = after.subject.split(":");
+        const plan = entity ? fieldsPlanOf(entity) : undefined;
+        const field = plan?.fields.find(({ key }) => key === after.slot);
+        if (
+          !plan ||
+          !field?.parents.length ||
+          !recordId ||
+          !z.uuid().safeParse(recordId).success
+        )
+          return [];
+        return [{ id, plan, field, recordId }];
+      });
+      const byEntity = groupBy(assignments, ({ plan }) => plan.entity);
+      return (
+        await Promise.all(
+          Object.values(byEntity).map(async (entries) => {
+            const { plan } = entries[0]!;
+            const rows = await repositoryQueries(db)
+              .select()
+              .from(plan.table)
+              .where(
+                sql`${plan.table.id} = ANY(${uuidArrayParam(entries.map(({ recordId }) => recordId))})`,
+              );
+            const byId = new Map(rows.map((row) => [row.id, row]));
+            return entries.flatMap(({ id, field, recordId }) => {
+              const row = byId.get(recordId);
+              return row && !row.deletedAt
+                ? [
+                    {
+                      id,
+                      matches: true,
+                      values: fieldAssignmentKeys(plan, field, row),
+                    },
+                  ]
+                : [];
+            });
+          }),
+        )
+      ).flat();
+    },
+  },
 });
 
 const candidateRow = z.object({
@@ -496,9 +556,9 @@ const candidateRow = z.object({
 
 /**
  * Each subject's corrected and ordinary precedent candidates. A subject's
- * scope depends on its field's person assignments and on the rows it shows,
- * never on the entity's columns: a write to another record changes its
- * question only when that record is one of its precedents.
+ * scope depends on assignments to siblings that share a parent value and on
+ * the precedent rows it shows. Sibling assignments can change the roster
+ * without reopening accepted inference.
  */
 export async function loadFieldPrecedents(
   reads: Reads,
@@ -539,22 +599,36 @@ export async function loadFieldPrecedents(
     }),
     sql` UNION ALL `,
   );
-  const found = z.array(candidateRow).parse(
-    await reads.for(subjects.map((subject) => subject.key)).prepare(
-      [
-        {
-          index: fieldAssignments,
-          values: fields.map((field) => `${plan.entity}.${field.key}`),
-        },
-      ],
-      async (db) =>
-        (
-          await repositoryQueries(db).execute<z.input<typeof candidateRow>>(
-            candidates,
-          )
-        ).rows,
+  await Promise.all(
+    subjects.map(({ key, row }) =>
+      reads.for(key).prepare(
+        [
+          {
+            index: fieldAssignments,
+            values: fields.flatMap((field) =>
+              fieldAssignmentKeys(plan, field, row),
+            ),
+          },
+        ],
+        async () => {},
+      ),
     ),
   );
+  const found = z
+    .array(candidateRow)
+    .parse(
+      await reads
+        .for(subjects.map(({ key }) => key))
+        .prepare(
+          [],
+          async (db) =>
+            (
+              await repositoryQueries(db).execute<z.input<typeof candidateRow>>(
+                candidates,
+              )
+            ).rows,
+        ),
+    );
   const byField = new Map(
     fields.map((field) => [field.key, new Map<string, Precedent[]>()]),
   );

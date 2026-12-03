@@ -100,6 +100,7 @@ import {
   paymentMatching,
   type PaymentMatchInput,
 } from "~/server/domains/purchase-import/repo/payment-match";
+import { purchaserMembers } from "~/server/domains/purchase-import/repo/purchaser-read-indexes";
 import {
   postingGraceEndSql,
   purchasePostingStartSql,
@@ -247,7 +248,11 @@ const tableReads = [
     "statementDate",
     "deletedAt",
   ]),
-  source.table(ledgerParty, ["kind", "userId", "deletedAt"]),
+  source.table(
+    ledgerParty,
+    ["kind", "userId", "deletedAt"],
+    [purchaserMembers],
+  ),
   source.table(vendorAccount, ["vendorId", "ledgerPartyId", "deletedAt"]),
   // SAFETY: the target declares columns of this exact table.
   source.table(
@@ -2151,14 +2156,9 @@ export function createPurchaseEvent({
                   party.kind === "guest" ||
                   (party.kind === "household" &&
                     account.identity.kind === "cash"))
-                  ? await scoped.prepare([ledgerParty], async (database) =>
-                      repositoryQueries(database)
-                        .select()
-                        .from(ledgerParty)
-                        .where(
-                          sql`${notDeleted(ledgerParty)} AND ${ledgerParty.kind} = ${"member"} AND ${ledgerParty.userId} IS NOT NULL`,
-                        ),
-                    )
+                  ? await scoped.lookup(ledgerParty, purchaserMembers, [
+                      "member",
+                    ])
                   : [];
               return [
                 key,

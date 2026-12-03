@@ -2207,7 +2207,13 @@ function ordinaryVisit(options: ApplyOptions, claims: readonly ClaimedScope[]) {
       claims
         .filter(
           ({ reason }) =>
-            reason?.startsWith("write:") || reason?.startsWith("output:"),
+            reason === "decision" ||
+            reason === "identity" ||
+            reason === "merge" ||
+            reason === "reference-repoint" ||
+            reason?.startsWith("merged:") ||
+            reason?.startsWith("write:") ||
+            reason?.startsWith("output:"),
         )
         .map(({ key }) => key),
     ),

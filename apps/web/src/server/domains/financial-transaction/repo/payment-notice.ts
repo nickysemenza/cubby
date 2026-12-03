@@ -16,6 +16,7 @@ import { and, desc, eq, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { householdDateTime, shiftPlainDate } from "~/lib/household-date";
+import { distinctSenderDomain, senderAddress } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db/database";
 import { columnArrayParam } from "~/server/db/helpers/array-param";
 import { withTransaction } from "~/server/db/helpers/core";
@@ -29,7 +30,6 @@ import {
   ledgerParty,
   ledgerTransfer,
   runOperation,
-  vendor,
 } from "~/server/db/retained-tables";
 import { emailFinancialAssociationsRead } from "~/server/domains/email/repo/email-decision-sql";
 import { decideEmailFinancialAssociation } from "~/server/domains/email/repo/email-financial-decisions";
@@ -45,6 +45,7 @@ import {
   mailOutcomeSnapshotFor,
   writeMailOutcomeReceipt,
 } from "~/server/domains/purchase-import/repo/mail-outcome/outcome";
+import { purchaserSender } from "~/server/domains/purchase-import/repo/purchaser-read-indexes";
 import {
   decide,
   emitWrites,
@@ -272,16 +273,13 @@ export async function loadBankPaymentNotice(
       ledgerTransferId ? [ledgerTransferId] : [],
     ),
   );
+  const sender = senderAddress(row.sender);
+  const domain = sender ? distinctSenderDomain(sender) : null;
   const issuers = await scoped.prepare(
     [
       {
-        table: vendor,
-        columns: [
-          "website",
-          "orderEmailSenders",
-          "orderEmailSenderPolicies",
-          "deletedAt",
-        ],
+        index: purchaserSender,
+        values: [sender, domain].filter((value) => value !== null),
       },
     ],
     (db) => paymentNoticeIssuerVendors(db, row.sender),

@@ -31,7 +31,7 @@ import type { DecisionInput, DecisionRef, ScopeRef } from "./define";
 import { markDirty } from "./dirty";
 import { admitHouseholdGate } from "./gate";
 import { clearRejected, markRejected, removeRecords } from "./identity";
-import { rowIndexKeys } from "./index-keys";
+import { membershipKeys, relatedMemberships, rowIndexKeys } from "./index-keys";
 import {
   columnKey,
   decisionKey,
@@ -347,6 +347,16 @@ export async function decide(
       )
         await writers.field(tx, decision);
     }
+    const assignments = await relatedMemberships(
+      tx,
+      registry,
+      rows.map((row) => ({
+        table: "Decision",
+        id: row.id,
+        before: null,
+        after: row,
+      })),
+    );
     const dirtied = await markDirty(q, registry, {
       keys: [
         ...new Set(
@@ -361,6 +371,7 @@ export async function decide(
         ...removalKeys,
         // Decisions are insert-only: a row's read-index membership is fixed.
         ...rows.flatMap((row) => rowIndexKeys(registry, "Decision", row)),
+        ...membershipKeys(assignments, true),
       ],
       discovers: discovered,
       reason: "decision",

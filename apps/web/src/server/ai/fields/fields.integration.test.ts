@@ -484,12 +484,13 @@ describe("fields scope", () => {
         corrected: false,
       })),
     ]);
-    // Precedents depend on the field's person assignments and the rows they
-    // show, never on the entity's columns.
+    // A precedent depends on assignments on the same field and parent value.
     expect(sources).toEqual([
       {
         index: "decision.fieldAssignment",
-        values: expect.arrayContaining(["product.tags"]),
+        values: expect.arrayContaining([
+          JSON.stringify(["product", "tags", "brandId", brand.id]),
+        ]),
       },
     ]);
     expect(new Set(shown)).toEqual(
@@ -1034,7 +1035,9 @@ describe("fields scope", () => {
         },
       }),
     );
-    expect(assigned).toContain(`product:${sibling.entityId}`);
+    expect(assigned.filter((key) => key.startsWith("product:"))).toEqual(
+      [`product:${held.entityId}`, `product:${sibling.entityId}`].sort(),
+    );
     await kernel.reconcileNow(ctx.db, scopes);
     const precedents = (await questions()).flatMap((input) => {
       const parsed = fieldAskInput.safeParse(input);

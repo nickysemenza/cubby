@@ -103,27 +103,28 @@ async function carriedExpenseIds(
     sql`${recordKey.entity}=${sqlEnumConstant(entitySchema, entitySchema.enum.purchase)} AND ${recordKey.scopeKind}='purchaseEvent'
       AND ${recordKey.entityId}=ANY(${textArrayParam(purchaseIds)}::uuid[])`,
   );
-  const sources = await reads.prepare(
-    [sourceOrderObservation],
-    async (database) => {
-      const orders = acceptedOrdersBoundTo(
-        (id) => sql`${id}=ANY(${textArrayParam(purchaseIds)}::uuid[])`,
-      );
-      return repositoryQueries(database)
-        .select({
-          id: orders.id,
-          ledgerPartyId: orders.ledgerPartyId,
-          vendorId: orders.vendorId,
-          orderKey: orders.orderKey,
-          extraction: sql<{
-            candidate: { orderId: string | null };
-          }>`jsonb_build_object('candidate', jsonb_build_object('orderId', ${orders.extraction}#>'{candidate,orderId}'))`,
-          sourceKind: orders.sourceKind,
-          sourceExternalKey: orders.sourceExternalKey,
-          sourceClaimId: orders.sourceClaimId,
-        })
-        .from(orders);
-    },
+  const sources = await reads.prepare([], async (database) => {
+    const orders = acceptedOrdersBoundTo(
+      (id) => sql`${id}=ANY(${textArrayParam(purchaseIds)}::uuid[])`,
+    );
+    return repositoryQueries(database)
+      .select({
+        id: orders.id,
+        ledgerPartyId: orders.ledgerPartyId,
+        vendorId: orders.vendorId,
+        orderKey: orders.orderKey,
+        extraction: sql<{
+          candidate: { orderId: string | null };
+        }>`jsonb_build_object('candidate', jsonb_build_object('orderId', ${orders.extraction}#>'{candidate,orderId}'))`,
+        sourceKind: orders.sourceKind,
+        sourceExternalKey: orders.sourceExternalKey,
+        sourceClaimId: orders.sourceClaimId,
+      })
+      .from(orders);
+  });
+  await reads.rows(
+    sourceOrderObservation,
+    sources.map((row) => row.id),
   );
   await reads.bindings({
     facts: sources.map((row) => ({ kind: "orderObservation", id: row.id })),
