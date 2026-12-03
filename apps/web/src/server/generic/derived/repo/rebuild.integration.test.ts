@@ -183,7 +183,7 @@ describe("hourly deterministic snapshot Pass", () => {
     expect(await requestDerivedRebuild(ctx.db)).toEqual({ existing: true });
   });
 
-  it("publishes a waiver behind the saved cursor at the next daytime check", async () => {
+  it("publishes an edited Research record while the saved cursor is still on Email", async () => {
     const row = await createProductIdentityFixture(
       ctx.db,
       makeProductInput({ name: "Synthetic unbranded item", brandId: null }),
@@ -214,6 +214,22 @@ describe("hourly deterministic snapshot Pass", () => {
       ctx.actor,
     );
     expect(live.gaps.map((gap) => gap.check)).not.toContain("product_brand");
+    // Anchor the fixture's source revision to Postgres. The test runner and
+    // the database can have different wall clocks.
+    await getDb(ctx.db).execute(sql`
+      UPDATE "Product" SET "updatedAt" = clock_timestamp() AT TIME ZONE 'UTC'
+      WHERE id = ${row.entityId}`);
+    await getDb(ctx.db)
+      .update(kernelPass)
+      .set({
+        cursor: {
+          ...(await cursor()),
+          target: "email.dataQuality",
+          afterId: "00000000-0000-4000-8000-000000000001",
+          pages: 20,
+        },
+      })
+      .where(eq(kernelPass.name, DERIVED_SNAPSHOT_PASS));
     const saved = await cursor();
     await requestDerivedRebuild(ctx.db, { force: false });
     await requestDerivedRebuild(ctx.db, { force: false });
@@ -222,10 +238,18 @@ describe("hourly deterministic snapshot Pass", () => {
       afterId: saved.afterId,
       processedRecords: saved.processedRecords,
     });
-    await complete(computes);
+    expect(await runSnapshotPage(ctx.db, computes)).toBe(true);
+    expect(await cursor()).toMatchObject({
+      target: saved.target,
+      afterId: saved.afterId,
+      processedRecords: saved.processedRecords + 1,
+    });
     expect(
       (await storedQuality(ctx.db, row.entityId))?.checks.product_brand,
     ).toBe("waived");
+    expect(await runSnapshotPage(ctx.db, computes)).toBe(true);
+    expect((await cursor()).target).not.toBe(saved.target);
+    await complete(computes);
     expect((await readSnapshotState(ctx.db)).history).toHaveLength(2);
   });
 
