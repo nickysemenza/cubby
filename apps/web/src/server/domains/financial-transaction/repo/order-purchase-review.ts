@@ -40,7 +40,7 @@ import {
 } from "~/lib/household-date";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { minorToDollarsSql } from "~/server/db/computed/money";
-import { getDb } from "~/server/db/helpers/core";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
@@ -48,6 +48,7 @@ import {
   expense,
   financialTransactionAllocation,
   purchase,
+  sourceOrderObservation,
   vendorAccount,
   vendor,
 } from "~/server/db/schema";
@@ -689,13 +690,14 @@ export async function reviewOrderTarget(
             null)
           : null;
   const database = getDb(db);
+  const orderKey = sourceOrderKey({ vendorId: input.vendorId, orderId });
   const retained = await resolveImportSourceOrder(
     database,
     {
       ledgerPartyId: input.ledgerPartyId,
       kind: input.sourceKind,
       externalKey: input.sourceExternalKey,
-      orderKey: sourceOrderKey({ vendorId: input.vendorId, orderId }),
+      orderKey,
       vendorId: input.vendorId,
     },
     { lock: input.phase === "commit" ? "update" : "share", writable: true },
@@ -759,14 +761,59 @@ export async function reviewOrderTarget(
   if (input.phase === "commit" && fingerprint !== input.targetFingerprint)
     throw new Error("Prepared target or evidence changed before commit");
   if (!target) await assertExistingOrdersReviewed(db, input);
+  const original =
+    input.phase === "commit" && retained
+      ? await restoreOrderOriginal(db, retained.association, input.vendorId)
+      : undefined;
   return {
     targetPurchaseId: target?.id ?? null,
     targetPurchaseCode: target
       ? parseShortcodeFor("purchase", target.shortcode)
       : null,
     targetFingerprint: fingerprint,
+    orderKey: retained?.association.orderKey ?? orderKey,
     retained,
+    original,
   };
+}
+
+async function restoreOrderOriginal(
+  db: Database,
+  association: NonNullable<
+    Awaited<ReturnType<typeof resolveImportSourceOrder>>
+  >["association"],
+  vendorId: VendorId,
+) {
+  const {
+    promoteHistoricalAcceptedObservation,
+    sourceObservationIdentityMatches,
+  } =
+    await import("~/server/domains/purchase-import/repo/reconciliation-observations");
+  const observationId =
+    association.acceptedObservationId ??
+    (await withTransaction(db, (tx) =>
+      promoteHistoricalAcceptedObservation(tx, association.id),
+    ));
+  if (!observationId) return undefined;
+  association.acceptedObservationId = observationId;
+  const database = getDb(db);
+  const [original] = await database
+    .select()
+    .from(sourceOrderObservation)
+    .where(eq(sourceOrderObservation.id, observationId));
+  if (
+    original &&
+    !(await sourceObservationIdentityMatches(
+      database,
+      "vendor",
+      original.vendorId,
+      vendorId,
+    ))
+  )
+    throw new Error(
+      "The accepted source and prepared Vendor have different identities",
+    );
+  return original;
 }
 
 /**

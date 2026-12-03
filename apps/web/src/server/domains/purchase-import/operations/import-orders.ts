@@ -1615,7 +1615,6 @@ export async function commitPurchaseImport(
         /** Each mail order's proven purchaser, by prepared order id. */
         const purchaserParties = new Map<string, LedgerPartyId>();
         const standingPurchasers = new Map<string, string>();
-        // oxlint-disable-next-line complexity -- order, purchaser and replay checks precede every accepted evidence write.
         async function loadPreparedEvidence() {
           const batchReceipts: OrderBatch[] = [];
           for (const { order, lines } of stored) {
@@ -1674,63 +1673,29 @@ export async function commitPurchaseImport(
               throw new Error(
                 "Prepared target or evidence changed before commit",
               );
-            const { retained: retainedOrder, targetPurchaseId } =
-              await reviewOrderTarget(database, {
-                phase: "commit",
-                ledgerPartyId: scope.ledgerPartyId,
-                vendorId,
-                sourceKind: source.kind,
-                sourceExternalKey: source.externalKey,
-                candidate: extraction.candidate,
-                targetPurchaseId: order.targetPurchaseId,
-                targetFingerprint: order.targetFingerprint,
-                mail,
-                distinctFrom:
-                  observedOrders.find(
-                    (row) => row.stableOrderId === order.stableOrderId,
-                  )?.distinctFromPurchases ?? [],
-                batch: batchReceipts,
-                stableOrderId: order.stableOrderId,
-              });
-            orderTargets.set(order.id, targetPurchaseId);
-            const orderKey = sourceOrderKey({
+            const {
+              retained: retainedOrder,
+              original: retainedOriginal,
+              targetPurchaseId,
+              orderKey,
+            } = await reviewOrderTarget(database, {
+              phase: "commit",
+              ledgerPartyId: scope.ledgerPartyId,
               vendorId,
-              orderId: extraction.candidate.orderId,
+              sourceKind: source.kind,
+              sourceExternalKey: source.externalKey,
+              candidate: extraction.candidate,
+              targetPurchaseId: order.targetPurchaseId,
+              targetFingerprint: order.targetFingerprint,
+              mail,
+              distinctFrom:
+                observedOrders.find(
+                  (row) => row.stableOrderId === order.stableOrderId,
+                )?.distinctFromPurchases ?? [],
+              batch: batchReceipts,
+              stableOrderId: order.stableOrderId,
             });
-            const retainedObservationId = retainedOrder
-              ? (retainedOrder.association.acceptedObservationId ??
-                (await withTransaction(database, async (tx) =>
-                  (
-                    await import("~/server/domains/purchase-import/repo/reconciliation-observations")
-                  ).promoteHistoricalAcceptedObservation(
-                    tx,
-                    retainedOrder.association.id,
-                  ),
-                )))
-              : null;
-            if (retainedOrder && retainedObservationId)
-              retainedOrder.association.acceptedObservationId =
-                retainedObservationId;
-            const [retainedOriginal] = retainedObservationId
-              ? await getDb(database)
-                  .select()
-                  .from(sourceOrderObservation)
-                  .where(eq(sourceOrderObservation.id, retainedObservationId))
-              : [];
-            if (
-              retainedOriginal &&
-              !(await (
-                await import("~/server/domains/purchase-import/repo/reconciliation-observations")
-              ).sourceObservationIdentityMatches(
-                getDb(database),
-                "vendor",
-                retainedOriginal.vendorId,
-                vendorId,
-              ))
-            )
-              throw new Error(
-                "The accepted source and prepared Vendor have different identities",
-              );
+            orderTargets.set(order.id, targetPurchaseId);
             // The same bytes this member's accepted source already holds,
             // with its canonical Purchase live, only verify: no new binding
             // or attribution write, so no fresh purchaser proof.
@@ -1845,7 +1810,7 @@ export async function commitPurchaseImport(
                     },
                   }
                 : {}),
-              orderKey: retainedOrder?.association.orderKey ?? orderKey,
+              orderKey,
               emailId: mail?.emailId,
               input: importWriterInput.parse({
                 runId: scope.runId,

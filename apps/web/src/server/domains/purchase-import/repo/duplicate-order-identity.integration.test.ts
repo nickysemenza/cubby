@@ -10,9 +10,9 @@ import { expense, purchase, run } from "~/server/db/schema";
 import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { acceptedOrders } from "~/server/domains/purchase-import/repo/accepted-order-read";
-import { mergePurchases } from "~/server/domains/purchase/repo/purchase";
 import {
   findOrCreatePurchase,
+  mergePurchases,
   renameChargeOrderId,
 } from "~/server/domains/purchase/repo/purchase";
 
@@ -357,7 +357,11 @@ describe("one order from two source documents", () => {
     await expect(
       mergePurchases(
         ctx.db,
-        { keepId: first, mergeIds: [second], sourceOrder: true },
+        {
+          keepId: parseShortcodeFor("purchase", first),
+          mergeIds: [parseShortcodeFor("purchase", second)],
+          sourceOrder: true,
+        },
         ctx.actor,
       ),
     ).rejects.toThrow(/may be two orders/);
