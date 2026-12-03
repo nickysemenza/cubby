@@ -471,7 +471,23 @@ describe("MCP catalog", () => {
       kind: "claim_next_work",
       inputFingerprint: "synthetic",
       state: "completed",
-      result: { kind: "email", email: source },
+      result: {
+        kind: "email",
+        email: source,
+        known: {
+          senderVendor: { id: "VEN-ABCD", name: "Synthetic shop" },
+          orderIds: ["ORDER-1"],
+          purchases: [
+            { id: "PUR-ABCD", basis: "thread", orderId: null },
+            {
+              id: "PUR-BCDE",
+              basis: "order_id",
+              orderId: "ORDER-1",
+              vendorId: "VEN-ABCD",
+            },
+          ],
+        },
+      },
     });
     const context = requireActor(
       createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
@@ -517,6 +533,17 @@ describe("MCP catalog", () => {
         principal,
         extra,
       );
+    const advisory = await call("purchase_import", "mail_resolve", {
+      ...source,
+      disposition: {
+        kind: "linked",
+        purchaseIds: ["PUR-ABCD"],
+        event: "confirmation",
+      },
+    });
+    expect(advisory._meta?.["cubby/error"]).toMatchObject({
+      reason: "MACHINERY_DECISION_NOT_OFFERED",
+    });
     for (const [tool, action, input] of [
       ["ai_funding", "set_budget", { paidLimitUsd: 5, planLimitUsd: 3 }],
       [

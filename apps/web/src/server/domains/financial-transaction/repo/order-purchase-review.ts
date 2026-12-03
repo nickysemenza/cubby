@@ -650,7 +650,8 @@ function assertReviewedTarget(
     throw new Error(
       "Another Purchase already owns this vendor order. Review the two Purchases before importing.",
     );
-  if (chosen && claim && claim.purchaseId !== chosen.id)
+  const target = chosen ?? ordered;
+  if (target && claim && claim.purchaseId !== target.id)
     throw new Error("This source already belongs to a different Purchase.");
 }
 

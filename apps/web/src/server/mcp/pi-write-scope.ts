@@ -317,8 +317,9 @@ async function checkMailScope(
             .array(
               z.object({
                 id: z.string(),
-                orderId: z.string(),
-                vendorId: z.string(),
+                basis: z.string().optional(),
+                orderId: z.string().nullable().optional(),
+                vendorId: z.string().optional(),
               }),
             )
             .optional(),
@@ -335,7 +336,10 @@ async function checkMailScope(
     if (purchaseCodes.has(code)) return true;
     const matches = known?.purchases?.filter(
       (p) =>
+        (p.basis === undefined || p.basis === "order_id") &&
+        !!p.vendorId &&
         p.vendorId === known.senderVendor?.id &&
+        typeof p.orderId === "string" &&
         known.orderIds?.includes(p.orderId),
     );
     return matches?.length === 1 && matches[0]?.id === code;

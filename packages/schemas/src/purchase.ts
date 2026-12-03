@@ -629,6 +629,13 @@ export const deleteEmptyPurchasesOut = z.object({
 });
 export type DeleteEmptyPurchasesOut = z.infer<typeof deleteEmptyPurchasesOut>;
 
+export const sourceOrderMergeReceipt = z.object({
+  status: z.enum(["applied", "already_applied"]),
+  survivorPurchaseId: purchaseShortcode,
+  retiredExpenseIds: z.array(expenseShortcode),
+  movedSourceOrders: z.number().int().nonnegative(),
+});
+
 /**
  * What a purchase merge actually moved.
  *
@@ -639,13 +646,6 @@ export type DeleteEmptyPurchasesOut = z.infer<typeof deleteEmptyPurchasesOut>;
  * `foldChargeInto` runs (the partial unique index needs the slot vacated), so
  * the count cannot come from `finalizeMerge` the way the others do.
  */
-export const sourceOrderMergeReceipt = z.object({
-  status: z.enum(["applied", "already_applied"]),
-  survivorPurchaseId: purchaseShortcode,
-  retiredExpenseIds: z.array(expenseShortcode),
-  movedSourceOrders: z.number().int().nonnegative(),
-});
-
 export const mergePurchasesOut = z.object({
   purchase: purchaseOut,
   mergeSummary: z.object({

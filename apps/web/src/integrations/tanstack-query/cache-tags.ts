@@ -673,10 +673,12 @@ export const entityMutationRipple = (
     ];
   // A product merge re-parents inventory, expenses and project uses and
   // recomputes dependent recipe costs, none of which a product write does.
-  if (input.action === "merge")
-    return input.entity === "product"
-      ? ripple.productMerge
-      : entityRipple(input.entity);
+  if (input.action === "merge") {
+    if (input.entity === "product") return ripple.productMerge;
+    if (input.entity === "purchase")
+      return rippleTags(entityRipple("purchase"), [["email"]]);
+    return entityRipple(input.entity);
+  }
   return input.entity === "product"
     ? productWriteTags(input)
     : // A location reparent moves inventory, product and problem views
