@@ -25,7 +25,6 @@ import {
   product,
   orderMailAttachment,
   purchase,
-  vendor,
   vendorAccount,
 } from "~/server/db/schema";
 import type { RetainedMail } from "~/server/domains/mail/repo/retained-mail";
@@ -36,7 +35,6 @@ import {
   type ProductHit,
 } from "~/server/domains/product/repo/find-by-external-ids";
 import { lookupProductIdentifierSources } from "~/server/domains/product/repo/product-identifier-source";
-import { acceptedOrdersBoundTo } from "~/server/domains/purchase-import/repo/accepted-order-read";
 import {
   carrierFromHost,
   carrierFromNumber,
@@ -49,7 +47,7 @@ import {
 import { wasm } from "~/server/wasm";
 
 import { mailReadContent } from "./gmail/read-content";
-import { normalizeOrderKey, vendorOrderIdsSql } from "./order-identity";
+import { normalizeOrderKey } from "./order-identity";
 import { lineIdentifierRequests } from "./writer-decisions";
 
 const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9_/-]{2,39}$/u;
@@ -369,100 +367,6 @@ export type MailRuleCandidate = {
   importedSource: boolean;
   acceptedSourceFingerprint?: string;
 };
-
-/** A candidate as the claim also shows it to the coordinator. */
-type MailOrderPurchase = MailRuleCandidate & {
-  vendorShortcode: ShortcodeFor<"vendor">;
-  orderId: string;
-  date: string | null;
-};
-
-/**
- * Every live Purchase at this Vendor whose normalized order id equals one of
- * the Email's normalized order keys. Another Vendor's equal number is never a
- * candidate.
- */
-export async function readMailRuleCandidates(
-  db: Database,
-  input: {
-    ledgerPartyId: LedgerPartyId;
-    vendorId: VendorId;
-    orderKeys: readonly string[];
-  },
-): Promise<MailOrderPurchase[]> {
-  const orderKeys = [...new Set(input.orderKeys.map(normalizeOrderKey))];
-  if (!orderKeys.length) return [];
-  const rows = await getDb(db)
-    .select({
-      id: purchase.id,
-      shortcode: purchase.shortcode,
-      vendorId: purchase.vendorId,
-      vendorShortcode: vendor.shortcode,
-      orderId: purchase.orderId,
-      date: purchase.date,
-      accountPartyId: vendorAccount.ledgerPartyId,
-      accountVendorId: vendorAccount.vendorId,
-    })
-    .from(purchase)
-    .innerJoin(vendor, eq(vendor.id, purchase.vendorId))
-    .leftJoin(
-      vendorAccount,
-      and(
-        eq(vendorAccount.id, purchase.vendorAccountId),
-        notDeleted(vendorAccount),
-      ),
-    )
-    .where(
-      and(
-        eq(purchase.vendorId, input.vendorId),
-        vendorOrderIdsSql(purchase.orderId, orderKeys),
-        notDeleted(purchase),
-      ),
-    );
-  const boundOrders = acceptedOrdersBoundTo((id) =>
-    inArray(
-      id,
-      rows.map((row) => row.id),
-    ),
-  );
-  const accepted = rows.length
-    ? await getDb(db)
-        .select({
-          purchaseId: boundOrders.purchaseId,
-          checksum: boundOrders.checksum,
-          sourceClaimId: boundOrders.sourceClaimId,
-          orderKey: boundOrders.orderKey,
-        })
-        .from(boundOrders)
-    : [];
-  const imported = new Set(accepted.map((row) => row.purchaseId));
-  return rows.flatMap(
-    ({ id, shortcode, vendorId, vendorShortcode, orderId, date, ...account }) =>
-      vendorId && orderId
-        ? [
-            {
-              purchaseId: parseShortcodeFor("purchase", shortcode),
-              vendorId,
-              vendorShortcode: parseShortcodeFor("vendor", vendorShortcode),
-              orderId,
-              date,
-              ownAccount:
-                account.accountPartyId === input.ledgerPartyId &&
-                account.accountVendorId === vendorId,
-              importedSource: imported.has(id),
-              acceptedSourceFingerprint: JSON.stringify(
-                accepted
-                  .filter((row) => row.purchaseId === id)
-                  .map((row) => [row.sourceClaimId, row.orderKey, row.checksum])
-                  .sort((a, b) =>
-                    JSON.stringify(a).localeCompare(JSON.stringify(b)),
-                  ),
-              ),
-            },
-          ]
-        : [],
-  );
-}
 
 /** Attachments whose retained bytes would need a purpose decision before a link. */
 export async function countRetainedMailAttachments(

@@ -718,22 +718,6 @@ export const commitAcceptedSourceOrderReconciliationOut = z.object({
   findingId: z.uuid().optional(),
 });
 
-/** Converge one order that two source documents imported as two Purchases. */
-export const convergeDuplicateSourceOrderInput = z.object({
-  survivorPurchaseId: purchaseShortcode.describe(
-    "The Purchase to keep, normally the one from the paid receipt.",
-  ),
-  duplicatePurchaseId: purchaseShortcode.describe(
-    "The Purchase the other source document created for the same order.",
-  ),
-});
-export const convergeDuplicateSourceOrderOut = z.object({
-  status: z.enum(["applied", "already_applied"]),
-  survivorPurchaseId: purchaseShortcode,
-  retiredExpenseIds: z.array(expenseShortcode),
-  movedSourceOrders: z.number().int().nonnegative(),
-});
-
 export const proposedImportFix = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("reconcile_source_order"),
@@ -978,7 +962,7 @@ const preparedImportOrderInput = z
       .max(50)
       .optional()
       .describe(
-        "Reviewed existing-order candidates (the claim's known.existingOrders) this order is not, after reading their identifiers, lines, totals and dates. A mail order with a candidate needs targetPurchaseId or this.",
+        "Reviewed existing-order candidates (the claim's known.purchases) this order is not, after reading their identifiers, lines, totals and dates. A mail order with a candidate needs targetPurchaseId or this.",
       ),
     purchaser: authenticatedPurchaserEvidence.optional(),
     stableOrderId: stableImportItemId,

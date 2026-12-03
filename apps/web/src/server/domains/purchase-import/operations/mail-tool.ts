@@ -72,7 +72,6 @@ import {
   shipmentObservation,
   shipmentObservationCapture,
   shipmentSourceCapture,
-  vendorAccount,
 } from "~/server/db/schema";
 import {
   emailLinkDecisionsReadForEmail,
@@ -96,6 +95,7 @@ import {
   hasAmbiguousMailOutcomeOrder,
   mailOutcomeHistory,
 } from "~/server/domains/email/repo/purchase-link-choice";
+import { lockOrderLinkTargets } from "~/server/domains/financial-transaction/repo/order-purchase-review";
 import {
   admitBankPaymentNotice,
   paymentNoticePrefix,
@@ -808,7 +808,7 @@ async function attachRetainedSource(
   db: Database,
   input: {
     orderMailId: string;
-    purchaseId: string;
+    purchase: Awaited<ReturnType<typeof lockOrderLinkTargets>>[number];
     prepared: PreparedMailAttachmentDecisions;
   },
 ) {
@@ -854,7 +854,7 @@ async function attachRetainedSource(
       imageId = await linkStagedPurchaseAttachment(
         db,
         prepared.upload.reserved,
-        parseEntityId("purchase", input.purchaseId),
+        input.purchase.id,
         `retained-mail:${attachment.id}`,
       );
       await getDb(db)
@@ -867,7 +867,7 @@ async function attachRetainedSource(
         .insert(entityAttachment)
         .values({
           entityKind: "purchase",
-          entityId: parseEntityId("purchase", input.purchaseId),
+          entityId: input.purchase.id,
           imageId,
           role: "attachment",
           idempotencyKey: `retained-mail:${attachment.id}`,
@@ -886,7 +886,7 @@ async function linkOrderMail(
   db: Database,
   input: {
     mail: RetainedMail;
-    purchaseId: string;
+    purchase: Awaited<ReturnType<typeof lockOrderLinkTargets>>[number];
     event: MailEvent;
     actorUserId: string;
     /**
@@ -909,35 +909,7 @@ async function linkOrderMail(
       "Email evidence changed after its attachment purposes were reviewed; retry the link.",
     );
   const tx = getDb(db);
-  const [chosen] = await tx
-    .select({
-      id: purchase.id,
-      shortcode: purchase.shortcode,
-      orderId: purchase.orderId,
-      vendorId: purchase.vendorId,
-      accountPartyId: sql<LedgerPartyId | null>`coalesce(${purchase.purchaserOverrideId}, ${vendorAccount.ledgerPartyId})`,
-    })
-    .from(purchase)
-    .leftJoin(
-      vendorAccount,
-      and(
-        eq(vendorAccount.id, purchase.vendorAccountId),
-        notDeleted(vendorAccount),
-      ),
-    )
-    .where(
-      and(
-        eq(purchase.id, parseEntityId("purchase", input.purchaseId)),
-        notDeleted(purchase),
-      ),
-    )
-    .for("update", { of: purchase })
-    .limit(1);
-  if (!chosen)
-    throw createAppError(
-      "PURCHASE_NOT_FOUND",
-      "That Purchase no longer exists.",
-    );
+  const chosen = input.purchase;
   if (
     chosen.accountPartyId &&
     chosen.accountPartyId !==
@@ -1047,7 +1019,7 @@ async function linkOrderMail(
     );
   await attachRetainedSource(db, {
     orderMailId: input.mail.id,
-    purchaseId: chosen.id,
+    purchase: chosen,
     prepared: input.attachmentDecisions,
   });
   return chosen;
@@ -2167,29 +2139,7 @@ export async function resolveMail(
           "Purchase links must resolve to distinct Purchases.",
         );
       await assertNoMemberDistinctForTargets(tdb, mail, ids);
-      const targets = await getDb(tdb)
-        .select({
-          id: purchase.id,
-          vendorId: purchase.vendorId,
-          orderId: purchase.orderId,
-          accountPartyId: sql<LedgerPartyId | null>`coalesce(${purchase.purchaserOverrideId}, ${vendorAccount.ledgerPartyId})`,
-        })
-        .from(purchase)
-        .leftJoin(
-          vendorAccount,
-          and(
-            eq(vendorAccount.id, purchase.vendorAccountId),
-            notDeleted(vendorAccount),
-          ),
-        )
-        .where(and(inArray(purchase.id, ids), notDeleted(purchase)))
-        .orderBy(purchase.id)
-        .for("update", { of: purchase });
-      if (targets.length !== ids.length)
-        throw createAppError(
-          "PURCHASE_NOT_FOUND",
-          "A reviewed Purchase no longer exists.",
-        );
+      const targets = await lockOrderLinkTargets(tdb, ids);
       await assertPurchaseLinkQuestion(tdb, {
         mail,
         purchaseIds: ids,
@@ -2258,11 +2208,11 @@ export async function resolveMail(
           "A member dismissed this Email for a reviewed Purchase.",
         );
       const chosen = [];
-      for (const id of [...ids].sort())
+      for (const target of targets)
         chosen.push(
           await linkOrderMail(tdb, {
             mail,
-            purchaseId: id,
+            purchase: target,
             event: disposition.event,
             actorUserId: actor.userId,
             proposedBy: rule ? "heuristic" : "agent",
@@ -2271,7 +2221,7 @@ export async function resolveMail(
                 ? { revision: rule.revision, runId: importRunId }
                 : undefined,
             attachmentDecisions,
-            purchaserPartyId: provenParty(id),
+            purchaserPartyId: provenParty(target.id),
           }),
         );
       for (const target of targets) {
@@ -2939,10 +2889,15 @@ export async function linkImportedMail(
       "MAIL_EVIDENCE_STALE",
       "The imported Email changed or was disposed of; read it again.",
     );
+  const purchases = await lockOrderLinkTargets(db, [
+    ...new Set(
+      input.purchases.map((row) => parseEntityId("purchase", row.purchaseId)),
+    ),
+  ]);
   for (const target of input.purchases)
     await linkOrderMail(db, {
       mail: { ...input.mail, ...mail },
-      purchaseId: target.purchaseId,
+      purchase: purchases.find((row) => row.id === target.purchaseId)!,
       event: target.event,
       actorUserId: input.actorUserId,
       proposedBy: "import",

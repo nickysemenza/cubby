@@ -2322,6 +2322,35 @@ export const mergePurchases = async (
 ): Promise<
   Omit<MergePurchasesOut, "purchase"> & { purchase: RawPurchaseOut }
 > => {
+  if (input.sourceOrder) {
+    const [duplicate] = input.mergeIds;
+    if (!duplicate || input.mergeIds.length !== 1 || duplicate === input.keepId)
+      throw createAppError(
+        "PURCHASE_SOURCE_CONVERGENCE_REFUSED",
+        "Review one duplicate Purchase and a different Purchase to keep.",
+      );
+    const { mergeDuplicateOrderSources } =
+      await import("~/server/domains/purchase/repo/source-order-fold");
+    const sourceOrder = await mergeDuplicateOrderSources(
+      db,
+      input.keepId,
+      duplicate,
+      actor,
+    );
+    const applied = sourceOrder.status === "applied";
+    return {
+      purchase: await readPurchaseById(
+        db,
+        await resolveOrThrow(db, "purchase", sourceOrder.survivorPurchaseId),
+      ),
+      mergeSummary: {
+        keepId: sourceOrder.survivorPurchaseId,
+        deletedIds: applied ? [duplicate] : [],
+        merged: Number(applied),
+        sourceOrder,
+      },
+    };
+  }
   const { keepId, loserIds: losers } = await resolveMergeTargets(db, {
     entity: "purchase",
     keepId: input.keepId,

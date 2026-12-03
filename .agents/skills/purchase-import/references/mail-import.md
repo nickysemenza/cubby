@@ -82,12 +82,13 @@ recovery when Code Mode is unavailable.
      `{"kind":"unresolved","category":"missing_evidence","reason":"what is missing","waitingOn":{"kind":"order","orderId":"…","vendorId":"VEN-…"}}`, and a member can dispose of an unrelated original with `kind: "unrelated"`.
      The claim's `known` holds the lookups an Email usually starts with:
      `senderVendor`, the Vendor its sender proves (null when none), and
-     `purchases`, the live Purchases (at most 5) whose order id is one of
+     `known.purchases` lists the order phase’s candidates. `basis: "order_id"`
+     names a live Purchase (at most 5) whose order id is one of
      `orderIds`, the order identifiers Cubby recognized in the Email, with
      `imported` true when an import already itemized it. Use them instead of
      repeating those lookups; look up only what they lack, such as an order id
-     Cubby did not recognize. `known.existingOrders` lists Purchases of the
-     sender's Vendor that may already be this order: `basis: "thread"` when
+     Cubby did not recognize. Advisory entries are Purchases of the sender's
+     Vendor that may already be this order: `basis: "thread"` when
      another Email in this Gmail thread produced or links it, and
      `basis: "statement_lump"` when a card or bank booking holds it as one
      unitemized line near this Email's date. Candidacy is not proof. Compare the
@@ -102,7 +103,7 @@ recovery when Code Mode is unavailable.
    - **A pre-payment notice** that says it is not a receipt and that a
      receipt follows (a charge summary, payment pending): resolve it
      `unresolved` with category `source_held` naming the receipt it waits for.
-     When `known.existingOrders` already holds that order's receipt Purchase,
+     When `known.purchases` already holds that order's receipt Purchase,
      `linked` it there instead. For a scheduled debit whose original prints a
      Vendor, amount and calendar day, search retained statement evidence first.
      When the debit has yet to appear, name that payment as the wake evidence.
@@ -127,7 +128,7 @@ recovery when Code Mode is unavailable.
      For an ordinary complete Email body without attachments or omitted content,
      call `import_extracted_order` once with `mail` (the claim's mailboxId,
      messageId and read checksum), the Vendor, the target Purchase when
-     `known.purchases` or `known.existingOrders` holds this order (otherwise
+     `known.purchases` holds this order (otherwise
      `distinctFromPurchases` for each reviewed candidate it is not),
      `extraction` and `products`. Include `candidate.sourceReferences`: literal
      excerpts for the order ID, order date, printed total, and one per line and

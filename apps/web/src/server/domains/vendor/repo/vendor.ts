@@ -99,7 +99,6 @@ import { vendorSearchTerms } from "~/server/domains/purchase-import/repo/gmail/v
 import { vendorMailQueries } from "~/server/domains/purchase-import/repo/gmail/vendor-mail-scope";
 import { lockSenderAttributionAddress } from "~/server/domains/purchase-import/repo/sender-attribution";
 import { readSenderAttributions } from "~/server/domains/purchase-import/repo/sender-attribution-read";
-import type { DuplicateSourceOrderPlan } from "~/server/domains/purchase-import/repo/source-order-convergence";
 import {
   assertBookingFolds,
   bookingFoldBlockers,
@@ -117,6 +116,7 @@ import {
   purchaseHasPrimaryDocumentSql,
 } from "~/server/domains/purchase/repo/purchase-evidence-policy";
 import { vendorEvidenceFieldResolutionsSql } from "~/server/domains/purchase/repo/purchase-evidence-policy";
+import type { DuplicateSourceOrderPlan } from "~/server/domains/purchase/repo/source-order-fold";
 import { repointShipmentCarrierReferences } from "~/server/domains/shipment/repo/carrier-references";
 import { assertReviewedSpendingClassification } from "~/server/domains/spending-category/repo/spending-classification-review-authorization";
 import { foldVendorAccountsInto } from "~/server/domains/vendor-account/repo/vendor-account";
@@ -1121,7 +1121,7 @@ async function planVendorPurchaseFolds(
       continue;
     try {
       const { planDuplicateSourceOrder } =
-        await import("~/server/domains/purchase-import/repo/source-order-convergence");
+        await import("~/server/domains/purchase/repo/source-order-fold");
       const source = await planDuplicateSourceOrder(
         db,
         slot.survivorId,
@@ -1541,7 +1541,7 @@ export const mergeVendors = async (
     for (const { booking, sourceConvergence } of plan.folded)
       if (sourceConvergence && booking.rule !== "c") {
         const { verifyDuplicateSourceOrder } =
-          await import("~/server/domains/purchase-import/repo/source-order-convergence");
+          await import("~/server/domains/purchase/repo/source-order-fold");
         await verifyDuplicateSourceOrder(
           databaseForTransaction(tx),
           sourceConvergence,

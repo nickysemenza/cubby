@@ -100,6 +100,6 @@ export async function reviewedVendorOrderOwner(
     if (!lined) return reviewed;
   }
   throw new Error(
-    `Several Purchases of this Vendor carry this order id (${owner.purchases.map((row) => row.shortcode).join(", ")}). Name one as targetPurchaseId, or converge them with purchase_import.converge_duplicate_source_order.`,
+    `Several Purchases of this Vendor carry this order id (${owner.purchases.map((row) => row.shortcode).join(", ")}). Name one as targetPurchaseId, or review a source-order Purchase merge.`,
   );
 }
