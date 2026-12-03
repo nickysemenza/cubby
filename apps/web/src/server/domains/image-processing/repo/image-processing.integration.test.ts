@@ -24,18 +24,18 @@ import {
   imageProcessingOrphan,
   searchDocument,
 } from "~/server/db/schema";
-import { imageDescriptionInputFingerprint } from "~/server/domains/image-processing/repo/description-policy";
 import { imageExecutionReceipts } from "~/server/domains/image-processing/repo/execution-receipts";
 import {
-  readImageExecutions,
-  releaseImageFixture,
-  updateImageExecution,
-} from "~/server/domains/image-processing/repo/image-execution.fixtures";
-import {
+  imageDescriptionInputFingerprint,
   IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION,
   IMAGE_DESCRIPTION_PROCESSOR_REVISION,
   IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION,
 } from "~/server/domains/image-processing/repo/processor-policy";
+import {
+  readImageExecutions,
+  releaseImageFixture,
+  updateImageExecution,
+} from "~/server/domains/image-processing/testing/image-execution.fixtures";
 import {
   createUploadedImageRecord,
   deleteImages,

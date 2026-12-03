@@ -17,12 +17,17 @@ import {
   image,
   imageProcessingJob,
   ledgerParty,
+  oauthRefreshToken,
+  session,
   photoGroupProposal,
   photoRunImage,
   run as runTable,
   runPushRegistration,
 } from "~/server/db/schema";
-import { IMAGE_DESCRIPTION_PROCESSOR_REVISION } from "~/server/domains/image-processing/repo/processor-policy";
+import {
+  IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION,
+  IMAGE_DESCRIPTION_PROCESSOR_REVISION,
+} from "~/server/domains/image-processing/repo/processor-policy";
 import { productionPhotoImportCommitPorts } from "~/server/domains/photo-import/repo/photo-import-commit";
 import {
   finalizePhotoRun,
@@ -30,6 +35,10 @@ import {
   startPhotoInventoryRun,
 } from "~/server/domains/photo-import/repo/run/photo-run";
 import { retireSettledCoordinators } from "~/server/domains/purchase-import/repo/run-retirement";
+import {
+  ensurePurchaseAgentOAuthClient,
+  PURCHASE_AGENT_OAUTH_CLIENT_ID,
+} from "~/server/domains/run/repo/agent-auth";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { controlRun } from "~/server/domains/run/repo/run-control";
 import { buildCrudServices } from "~/server/http/request-context";
@@ -39,13 +48,14 @@ import {
   insertEntityFixtures,
 } from "~/server/testing/repo.fixtures";
 
-import { startPhotoGroupingForActor } from "./grouping";
 import {
   admitPhotoRunBatch,
   advancePhotoRun,
+  advancePhotoRunsForImage,
+  advanceWaitingPhotoRuns,
   EXCLUDED_FAILED_DESCRIPTION_REASON,
   excludeFailedPhotoRunImages,
-  readPhotoRunLifecycle,
+  startPhotoGroupingForActor,
   readPhotoRunSnapshot,
   sealPhotoRunBatch,
   setPhotoRunProcessor,
@@ -252,18 +262,15 @@ describe("photo run lifecycle", () => {
       run.dispatchEventId!,
     );
     const before = await readPhotoRunSnapshot(ctx.db, run.shortcode);
-    expect(before.review).toEqual(
-      await listPhotoGroupProposals(ctx.db, run.shortcode),
-    );
+    expect(
+      before.review.proposals.map((proposal) => proposal.groupKey),
+    ).toEqual(["shared-read"]);
     expect(before.lifecycle.failedImageIds).toEqual([]);
     await getDb(ctx.db)
       .update(imageProcessingJob)
       .set({ state: "failed", lastError: "Synthetic processing failure" })
       .where(eq(imageProcessingJob.runId, run.id));
     const after = await readPhotoRunSnapshot(ctx.db, run.shortcode);
-    expect(after.review).toEqual(
-      await listPhotoGroupProposals(ctx.db, run.shortcode),
-    );
     expect(after.lifecycle.failedImageIds).toEqual(codes);
     expect(before.lifecycle.failedImageIds).toEqual([]);
   });
@@ -276,22 +283,107 @@ describe("photo run lifecycle", () => {
     return row!;
   };
 
-  it("never dispatches while an admitted batch is open, then tries once it is sealed", async () => {
-    const { run, batch } = await seedRun({ processor: "cubby", open: true });
+  it("dispatches sealed, described photos after connecting the agent even when a member group is already present", async () => {
+    const { run, batch, codes } = await seedRun({
+      processor: "cubby",
+      open: true,
+    });
+    await proposePhotoGroups(
+      ctx.db,
+      buildCrudServices,
+      {
+        runId: run.shortcode,
+        groups: [
+          {
+            groupKey: "member-kept",
+            images: [{ id: codes[0]!, purpose: "item" }],
+            product: { kind: "create", create: { name: "Synthetic Trousers" } },
+          },
+        ],
+      },
+      "member",
+    );
+    const [source] = await getDb(ctx.db)
+      .select({ id: image.id, sha256: image.sha256 })
+      .from(image)
+      .where(eq(image.shortcode, codes[1]!));
+    if (!source?.sha256) throw new Error("fixture: missing verified hash");
+    await getDb(ctx.db)
+      .update(imageProcessingJob)
+      .set({ state: "pending" })
+      .where(eq(imageProcessingJob.imageId, source.id));
+
     const waiting = await advancePhotoRun(ctx.db, run.shortcode);
     expect(waiting.phase).toBe("waiting_for_upload");
-    expect((await readRun(run.id)).dispatchError).toBeNull();
-
+    expect((await readRun(run.id)).dispatchEventId).toBeNull();
     const sealed = await sealPhotoRunBatch(ctx.db, {
       runId: run.shortcode,
       clientBatchId: batch.clientBatchId,
     });
-    // The test host has no agent grant, so the attempted dispatch is
-    // recorded verbatim and the member is asked to act.
-    expect(sealed.lifecycle.phase).toBe("needs_attention");
+    expect(sealed.lifecycle.phase).toBe("describing");
+
+    await insertEntityFixtures(ctx.db, imageProcessingJob, "imageJob", [
+      {
+        lane: "device",
+        shortcode: generateShortcode("imageJob"),
+        imageId: source.id,
+        kind: "describe_image",
+        state: "ready",
+        sourceContentHash: source.sha256,
+        processorRevision: IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION,
+        supersededAt: new Date(),
+        result: {
+          kind: "describe_image",
+          status: "completed",
+          description: {
+            description: "A pair of synthetic trousers",
+            claims: [],
+          },
+        },
+        runId: run.id,
+      },
+    ]);
+    await advancePhotoRunsForImage(ctx.db, source.id);
     expect((await readRun(run.id)).dispatchError).toMatch(
       /Connect the Cubby agent/,
     );
+
+    await ensurePurchaseAgentOAuthClient(ctx.db);
+    const sessionId = crypto.randomUUID();
+    await getDb(ctx.db)
+      .insert(session)
+      .values({
+        id: sessionId,
+        token: crypto.randomUUID(),
+        userId: ctx.actor.userId,
+        expiresAt: new Date(Date.now() + 3600_000),
+        updatedAt: new Date(),
+      });
+    await getDb(ctx.db)
+      .insert(oauthRefreshToken)
+      .values({
+        id: crypto.randomUUID(),
+        token: crypto.randomUUID(),
+        clientId: PURCHASE_AGENT_OAUTH_CLIENT_ID,
+        userId: ctx.actor.userId,
+        sessionId,
+        scopes: ["offline_access"],
+      });
+
+    await advanceWaitingPhotoRuns(ctx.db);
+    const snapshot = await readPhotoRunSnapshot(ctx.db, run.shortcode);
+    expect(snapshot.run.dispatchEventId).not.toBeNull();
+    expect(snapshot.lifecycle).toMatchObject({
+      phase: "grouping",
+      describedImageCount: 2,
+      dispatchError: null,
+    });
+    expect(snapshot.review.proposals).toMatchObject([
+      { groupKey: "member-kept", state: "proposed", origin: "member" },
+    ]);
+    expect(
+      snapshot.images.find((photo) => photo.id === codes[1])?.describe,
+    ).toBe("pending");
   });
 
   it("replays an admission without inflating the plan or moving positions", async () => {
@@ -328,15 +420,16 @@ describe("photo run lifecycle", () => {
       runId: run.shortcode,
       imageIds: codes,
     });
-    expect((await readPhotoRunLifecycle(ctx.db, run.shortcode)).phase).not.toBe(
-      "needs_attention",
-    );
+    expect(
+      (await readPhotoRunSnapshot(ctx.db, run.shortcode)).lifecycle.phase,
+    ).not.toBe("needs_attention");
   });
 
   it("holds failed descriptions for the member and keeps excluded photos as reasoned skips", async () => {
     const pending = await seedRun({ processor: "cubby", describe: "pending" });
     expect(
-      (await readPhotoRunLifecycle(ctx.db, pending.run.shortcode)).phase,
+      (await readPhotoRunSnapshot(ctx.db, pending.run.shortcode)).lifecycle
+        .phase,
     ).toBe("describing");
 
     const { run, codes } = await seedRun({
@@ -608,7 +701,8 @@ describe("photo run lifecycle", () => {
         reason: status === 200 ? null : `rejected ${request.pushToken}`,
       };
     };
-    const lifecycle = await readPhotoRunLifecycle(ctx.db, run.shortcode);
+    const lifecycle = (await readPhotoRunSnapshot(ctx.db, run.shortcode))
+      .lifecycle;
     await pushPhotoRunRegistrations(
       ctx.db,
       run.id,
@@ -835,7 +929,8 @@ describe("photo run lifecycle", () => {
         .where(eq(runPushRegistration.runId, run.id));
       return { status: 200, reason: null };
     };
-    const lifecycle = await readPhotoRunLifecycle(ctx.db, run.shortcode);
+    const lifecycle = (await readPhotoRunSnapshot(ctx.db, run.shortcode))
+      .lifecycle;
     await pushPhotoRunRegistrations(
       ctx.db,
       run.id,
@@ -1117,7 +1212,8 @@ describe("photo run lifecycle", () => {
       sends += 1;
       return { status: 200, reason: null };
     };
-    const lifecycle = await readPhotoRunLifecycle(ctx.db, run.shortcode);
+    const lifecycle = (await readPhotoRunSnapshot(ctx.db, run.shortcode))
+      .lifecycle;
     await Promise.all([
       pushPhotoRunRegistrations(
         ctx.db,

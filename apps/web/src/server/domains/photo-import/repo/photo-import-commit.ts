@@ -1,6 +1,6 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import type { EntityRef, ImageId, UserId } from "@cubby/schemas/identifiers";
-import { parseEntityId } from "@cubby/schemas/identifiers";
+import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { ImageSightingReportFields } from "@cubby/schemas/image-sighting";
 
 import type {
@@ -319,6 +319,14 @@ async function verifyCommitImages(
   );
   return staged.map(({ row, integrity }): VerifiedImportImage => {
     const candidates = itemsByImageId.get(row.shortcode) ?? [];
+    const provenance = {
+      sightings: candidates.flatMap(({ library }) =>
+        library ? [library] : [],
+      ),
+      ownDeviceProvenance: candidates.some(({ analysis }) =>
+        isOwnDeviceProvenance(analysis.provenance.source),
+      ),
+    };
     if (row.status === "UPLOADED") {
       if (candidates.some((item) => item.duplicateDecision !== "reuse")) {
         throw createAppError(
@@ -346,10 +354,7 @@ async function verifyCommitImages(
         row,
         integrity,
         analysis: null,
-        sightings: candidates.flatMap((c) => (c.library ? [c.library] : [])),
-        ownDeviceProvenance: candidates.some((c) =>
-          isOwnDeviceProvenance(c.analysis.provenance.source),
-        ),
+        ...provenance,
       };
     }
     const item = candidates[0];
@@ -370,10 +375,7 @@ async function verifyCommitImages(
       row,
       integrity,
       analysis: item.analysis,
-      sightings: candidates.flatMap((c) => (c.library ? [c.library] : [])),
-      ownDeviceProvenance: candidates.some((c) =>
-        isOwnDeviceProvenance(c.analysis.provenance.source),
-      ),
+      ...provenance,
     };
   });
 }
@@ -436,7 +438,9 @@ export async function commitPhotoImport(
   // preflight is still safe: the transaction compares the locked row status with this snapshot
   // before any route write, so only one request can consume a PENDING image.
   const verified = await verifyCommitImages(context, input, ports);
-  const imageCodes = [...new Set(input.images.map((item) => item.imageId))];
+  const imageCodes = verified.map(({ row }) =>
+    parseShortcodeFor("image", row.shortcode),
+  );
 
   const result = await ports.withTransaction(
     context.db,

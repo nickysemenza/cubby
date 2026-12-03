@@ -19,7 +19,7 @@ import { aiAnalysis, image } from "~/server/db/schema";
 import {
   isCurrentPreferredImageDescription,
   parseImageDescriptionInputFingerprint,
-} from "~/server/domains/image-processing/repo/description-policy";
+} from "~/server/domains/image-processing/repo/processor-policy";
 import { readImageDescriptionConfirmations } from "~/server/domains/image/repo/image-description-read";
 
 /** Source-fenced descriptions and confirmed corrections are loaded in batches. */

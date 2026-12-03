@@ -14,7 +14,7 @@ import { IMAGE_IDENTIFICATION_PROCESSOR_REVISION } from "~/server/domains/image-
 import {
   imageDescriptionInputFingerprint,
   preferredImageDescriptionPolicy,
-} from "~/server/domains/image-processing/repo/description-policy";
+} from "~/server/domains/image-processing/repo/processor-policy";
 import {
   IMAGE_IDENTIFICATION_MODEL,
   IMAGE_IDENTIFICATION_PROMPT_REVISION,

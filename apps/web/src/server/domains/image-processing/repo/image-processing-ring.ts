@@ -8,6 +8,7 @@ import { imageProcessingJob } from "~/server/db/image-processing-schema";
 import { wakeAt } from "~/server/workflows/background-tasks/publish";
 
 import { companionDoorbell } from "./companion-doorbell";
+import { imageJobDueAt } from "./image-job-state";
 
 const log = createLogger("image-processing");
 
@@ -74,7 +75,7 @@ export async function parkedDeviceWork(
   now: Date,
 ): Promise<{ due: boolean; next: Date | null }> {
   const instant = sql`${now.toISOString()}::timestamp`;
-  const until = sql`coalesce(${imageProcessingJob.leaseUntil}, ${imageProcessingJob.runAt})`;
+  const until = imageJobDueAt();
   const [row] = await getDb(db)
     .select({
       due: sql<boolean | null>`bool_or(${until} <= ${instant})`,

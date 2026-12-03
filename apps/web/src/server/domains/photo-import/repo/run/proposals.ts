@@ -2,19 +2,14 @@ import type { ActorContext } from "@cubby/schemas/context";
 import {
   parseShortcodeFor,
   type ImageId,
-  type ImageShortcode,
   type RunId,
+  type ImageShortcode,
   type LedgerPartyId,
   type LocationId,
   type ProductCategoryId,
   type ProductId,
 } from "@cubby/schemas/identifiers";
-import {
-  imageId,
-  runEntityId,
-  runShortcode as runShortcodeSchema,
-  inventoryShortcode,
-} from "@cubby/schemas/identifiers";
+import { inventoryShortcode } from "@cubby/schemas/identifiers";
 import { selectImageDescriptionEvidence } from "@cubby/schemas/image-processing";
 import { inventoryOwnershipMode } from "@cubby/schemas/inventory-ownership";
 import {
@@ -37,10 +32,8 @@ import {
   type PhotoGroupProposalOrigin,
   type ProposePhotoGroupsOutput,
 } from "@cubby/schemas/photo-import-run";
-import { runPurpose, runStatus } from "@cubby/schemas/purchase-import";
 import { brandNameKey } from "@cubby/schemas/vendor";
 import { getErrorMessage } from "@cubby/shared";
-import { PHOTO_RUN_IMAGE_LIMIT } from "@cubby/shared/client-constants";
 /**
  * Review queue in front of the photo-inventory writer: an agent proposes item
  * groups for a run, a household member edits and approves them on the run
@@ -74,10 +67,8 @@ import { checkPiWriteScope } from "~/server/db/pi-write-context";
 import {
   vendor,
   aiAnalysis,
-  image,
   imageProcessingJob,
   run as runTable,
-  photoRunImage,
   ledgerParty,
   location,
   photoGroupProposal,
@@ -92,19 +83,26 @@ import { IMAGE_DESCRIPTION_PROCESSOR_REVISION } from "~/server/domains/image-pro
 import { loadImageAnalysisEvidence } from "~/server/domains/image/repo/image-analysis-summary";
 import { currentMemberLedgerParty } from "~/server/domains/ledger-party/repo/current-member-party";
 import { loadLocationAncestors } from "~/server/domains/location/repo/tree";
-import { photoFieldCrossCheck } from "~/server/domains/photo-import/repo/photo-correctness";
-import { photoRunImageOrder } from "~/server/domains/photo-import/repo/photo-import";
-import { photoBrandEvidence } from "~/server/domains/photo-import/repo/run/brand-evidence";
 import {
+  photoFieldCrossCheck,
   effectivePhotoGroupConcern,
   photoGroupSteps,
-} from "~/server/domains/photo-import/repo/run/photo-group-steps";
+} from "~/server/domains/photo-import/repo/photo-correctness";
 import {
+  photoBrandEvidence,
   photoBrandCreateInputFingerprint,
   photoProductSuggestions,
-} from "~/server/domains/photo-import/repo/run/product-suggestions";
+} from "~/server/domains/photo-import/repo/run/photo-review-evidence";
+import {
+  loadPhotoRun as loadRun,
+  loadRunImages,
+  PhotoRunNotFoundError,
+  photoReviewDescriptionBlocked,
+  type LoadedRun,
+  type PhotoRunImageRoster,
+  type RunImage,
+} from "~/server/domains/photo-import/repo/run/run-state";
 import { getProductCoverImageUrlsByProductIds } from "~/server/domains/product/repo/crud";
-import { assertRunCapability } from "~/server/domains/run/repo/purpose-policy";
 import type { KernelServicesFor } from "~/server/entity-kernel/adapter";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -127,13 +125,6 @@ function normalizeReview(review: PhotoGroupReview | null | undefined) {
 const DISCARD_REASON = "Discarded in review";
 
 type ProposalRow = typeof photoGroupProposal.$inferSelect;
-type RunImage = {
-  imageId: ImageId;
-  shortcode: string;
-  state: string;
-  diff: typeof photoRunImage.$inferSelect.commitReceipt;
-};
-
 const storedCreate = commitPhotoGroupProduct.options[1].shape.create;
 const storedInventory = z.object({
   ownershipMode: inventoryOwnershipMode.optional(),
@@ -143,14 +134,6 @@ const storedInventory = z.object({
   /** An explicit `ownerPartyId: null`: household stock, not a missing owner. */
   household: z.literal(true).optional(),
 });
-
-/** A run that does not exist, or that this actor may not review; routes map it to 404. */
-class PhotoRunNotFoundError extends Error {
-  constructor(runShortcode: string) {
-    super(`Import run ${runShortcode} was not found`);
-    this.name = "PhotoRunNotFoundError";
-  }
-}
 
 /**
  * The browser surface's household-member gate, matching
@@ -164,51 +147,6 @@ export async function assertPhotoRunReviewer(
   const member = await currentMemberLedgerParty(db, actor);
   if (!member) throw new PhotoRunNotFoundError(runShortcode);
   await loadRun(db, runShortcode);
-}
-
-async function loadRun(db: Database, runShortcode: string) {
-  const [row] = await getDb(db)
-    .select({
-      id: runTable.id,
-      shortcode: runTable.shortcode,
-      purpose: runTable.purpose,
-      status: runTable.status,
-      input: runTable.input,
-    })
-    .from(runTable)
-    .where(eq(runTable.shortcode, runShortcodeSchema.parse(runShortcode)))
-    .limit(1);
-  if (!row) throw new PhotoRunNotFoundError(runShortcode);
-  assertRunCapability(runPurpose.parse(row.purpose), "photo_commit");
-  return {
-    id: runEntityId.parse(row.id),
-    shortcode: runShortcodeSchema.parse(row.shortcode),
-    status: runStatus.parse(row.status),
-    input: storedPhotoRunInput.parse(row.input ?? null),
-  };
-}
-type LoadedRun = Awaited<ReturnType<typeof loadRun>>;
-
-async function loadRunImages(db: Database, runId: RunId) {
-  const rows = await getDb(db)
-    .select({
-      imageId: image.id,
-      shortcode: image.shortcode,
-      state: photoRunImage.state,
-      diff: photoRunImage.commitReceipt,
-    })
-    .from(photoRunImage)
-    .innerJoin(image, eq(image.id, photoRunImage.imageId))
-    .where(eq(photoRunImage.runId, runId))
-    .orderBy(...photoRunImageOrder())
-    .limit(PHOTO_RUN_IMAGE_LIMIT);
-  const ordered: RunImage[] = rows.map((row) => ({
-    ...row,
-    imageId: imageId.parse(row.imageId),
-  }));
-  const byCode = new Map(ordered.map((entry) => [entry.shortcode, entry]));
-  const byId = new Map(ordered.map((entry) => [entry.imageId, entry]));
-  return { byCode, byId, ordered };
 }
 
 const loadProposalRows = (db: Database, runId: RunId) =>
@@ -366,19 +304,32 @@ async function linkedCodes(db: Database, rows: readonly ProposalRow[]) {
       parseShortcodeFor("ledgerParty", row.shortcode),
     ]),
   );
+  const categoryCodeOf = (row: ProposalRow) =>
+    row.productCreateCategoryId
+      ? (categoryById.get(row.productCreateCategoryId) ?? null)
+      : null;
   return {
-    createBrandId: brandCodeOf,
     create: (row: ProposalRow) => ({
       ...storedCreate.parse(row.productCreate),
       brandId: brandCodeOf(row),
-      categoryId: row.productCreateCategoryId
-        ? (categoryById.get(row.productCreateCategoryId) ?? null)
-        : null,
+      categoryId: categoryCodeOf(row),
     }),
-    createCategoryId: (row: ProposalRow) =>
-      row.productCreateCategoryId
-        ? (categoryById.get(row.productCreateCategoryId) ?? null)
-        : null,
+    review: (row: ProposalRow) => {
+      if (!row.review) return undefined;
+      const changes = row.review.productChanges;
+      return {
+        ...row.review,
+        productChanges: changes
+          ? {
+              ...changes,
+              ...("brandId" in changes ? { brandId: brandCodeOf(row) } : {}),
+              ...("categoryId" in changes
+                ? { categoryId: categoryCodeOf(row) }
+                : {}),
+            }
+          : changes,
+      };
+    },
     ownerPartyId: (row: ProposalRow) =>
       row.inventoryOwnerPartyId
         ? ownerById.get(row.inventoryOwnerPartyId)
@@ -555,35 +506,11 @@ async function toViews(
           inventory && place
             ? { locationName: place.name, quantity: inventory.quantity }
             : null,
-        descriptionBlocked: processing.some(
-          (photo) =>
-            roster.imageCodes.includes(photo.id) &&
-            photo.describe !== null &&
-            !["ready", "skipped"].includes(photo.describe),
+        descriptionBlocked: roster.images.some(({ imageId }) =>
+          photoReviewDescriptionBlocked(imagesById.get(imageId)!),
         ),
       }),
-      review: row.review
-        ? {
-            ...row.review,
-            productChanges:
-              row.review.productChanges &&
-              "categoryId" in row.review.productChanges
-                ? {
-                    ...row.review.productChanges,
-                    ...("brandId" in row.review.productChanges
-                      ? { brandId: linked.createBrandId(row) }
-                      : {}),
-                    categoryId: linked.createCategoryId(row),
-                  }
-                : row.review.productChanges &&
-                    "brandId" in row.review.productChanges
-                  ? {
-                      ...row.review.productChanges,
-                      brandId: linked.createBrandId(row),
-                    }
-                  : row.review.productChanges,
-          }
-        : undefined,
+      review: linked.review(row),
       state: row.state,
       images: roster.images.map((entry, index) => ({
         id: roster.imageCodes[index]!,
@@ -651,26 +578,23 @@ async function toViews(
   });
 }
 
-async function buildList(
-  db: Database,
-  run: LoadedRun,
-  processingRead = loadPhotoRunImages(db, run),
-): Promise<PhotoGroupProposalList> {
-  const [images, rows, processing] = await Promise.all([
-    loadRunImages(db, run.id),
+async function loadPhotoRunReview(db: Database, run: LoadedRun) {
+  const rosterRead = loadRunImages(db, run.id);
+  const [roster, proposals, images] = await Promise.all([
+    rosterRead,
     loadProposalRows(db, run.id),
-    processingRead,
+    rosterRead.then(({ ordered }) => loadPhotoRunImages(db, ordered)),
   ]);
   const assigned = new Set(
-    rows
+    proposals
       .filter((row) => row.state === "proposed")
       .flatMap((row) => [...row.images, ...row.skip].map((e) => e.imageId)),
   );
-  return photoGroupProposalList.parse({
+  const review = photoGroupProposalList.parse({
     runId: run.shortcode,
     runStatus: run.status,
-    proposals: await toViews(db, rows, images.byId, run.status, processing),
-    unassignedImageIds: images.ordered
+    proposals: await toViews(db, proposals, roster.byId, run.status, images),
+    unassignedImageIds: roster.ordered
       .filter(
         (entry) =>
           (entry.state === "pending" ||
@@ -679,6 +603,18 @@ async function buildList(
       )
       .map((entry) => entry.shortcode),
   });
+  return {
+    run,
+    roster,
+    proposals,
+    images,
+    review,
+    defaults: run.input?.defaults ?? null,
+  };
+}
+
+async function buildList(db: Database, run: LoadedRun) {
+  return (await loadPhotoRunReview(db, run)).review;
 }
 
 export async function listPhotoGroupProposals(
@@ -706,11 +642,11 @@ export async function readRemainingPhotoRunContext(
       .where(eq(runTable.id, run.id))
       .for("update");
     run.input = storedPhotoRunInput.parse(locked?.input ?? null);
-    const [images, rows, processing] = await Promise.all([
+    const [images, rows] = await Promise.all([
       loadRunImages(txDb, run.id),
       loadProposalRows(txDb, run.id),
-      loadPhotoRunImages(txDb, run),
     ]);
+    const processing = await loadPhotoRunImages(txDb, images.ordered);
     const assigned = new Set(
       rows.flatMap((row) =>
         [...row.images, ...row.skip].map((entry) => entry.imageId),
@@ -807,13 +743,7 @@ export async function setPhotoRunDefaults(
 
 /** Review and lifecycle use the same current image evidence within one read. */
 export async function readPhotoRunReview(db: Database, runShortcode: string) {
-  const run = await loadRun(db, runShortcode);
-  const processing = loadPhotoRunImages(db, run);
-  const [images, review] = await Promise.all([
-    processing,
-    buildList(db, run, processing),
-  ]);
-  return { images, review, defaults: run.input?.defaults ?? null };
+  return loadPhotoRunReview(db, await loadRun(db, runShortcode));
 }
 
 type ResolvedGroup = {
@@ -1377,7 +1307,7 @@ export async function proposePhotoGroups(
     }
 
     const processingForBrands = writable.length
-      ? await listPhotoRunImages(txDb, run.shortcode)
+      ? await loadPhotoRunImages(txDb, runImages.ordered)
       : [];
     const brandEvidence = await photoBrandEvidence(
       txDb,
@@ -1730,6 +1660,7 @@ async function commitInputFor(
     throw new Error(
       `Every photo in group ${row.groupKey} was deleted; remove the group instead of approving it`,
     );
+  const linked = await linkedCodes(db, [row]);
   let productChoice: CommitPhotoGroupInput["product"];
   if (row.productKind === "existing") {
     if (!row.productId)
@@ -1749,7 +1680,7 @@ async function commitInputFor(
   } else {
     productChoice = {
       kind: "create",
-      create: (await linkedCodes(db, [row])).create(row),
+      create: linked.create(row),
     };
   }
   let inventory: CommitPhotoGroupInput["inventory"];
@@ -1773,7 +1704,7 @@ async function commitInputFor(
       ownershipMode: stored.ownershipMode,
       mode: stored.mode,
       existingEntryId: stored.existingEntryId,
-      ownerPartyId: (await linkedCodes(db, [row])).ownerPartyId(row),
+      ownerPartyId: linked.ownerPartyId(row),
     };
   }
   return {
@@ -1784,34 +1715,7 @@ async function commitInputFor(
       purpose: entry.purpose,
     })),
     product: productChoice,
-    review: row.review
-      ? {
-          ...row.review,
-          productChanges:
-            row.review.productChanges &&
-            "categoryId" in row.review.productChanges
-              ? {
-                  ...row.review.productChanges,
-                  ...("brandId" in row.review.productChanges
-                    ? {
-                        brandId: (await linkedCodes(db, [row])).createBrandId(
-                          row,
-                        ),
-                      }
-                    : {}),
-                  categoryId: (await linkedCodes(db, [row])).createCategoryId(
-                    row,
-                  ),
-                }
-              : row.review.productChanges &&
-                  "brandId" in row.review.productChanges
-                ? {
-                    ...row.review.productChanges,
-                    brandId: (await linkedCodes(db, [row])).createBrandId(row),
-                  }
-                : row.review.productChanges,
-        }
-      : undefined,
+    review: linked.review(row),
     inventory,
     skip: roster.skip.map((entry, index) => ({
       id: roster.skipCodes[index]!,
@@ -1957,51 +1861,13 @@ async function approveRow(
     };
     if (roster.images.length && row.review.unresolvedReason)
       throw new Error(row.review.unresolvedReason);
-    if (roster.images.length) {
-      const descriptionJobs = await getDb(db)
-        .select({
-          imageId: imageProcessingJob.imageId,
-          state: imageProcessingJob.state,
-          processorRevision: imageProcessingJob.processorRevision,
-        })
-        .from(imageProcessingJob)
-        .innerJoin(image, eq(image.id, imageProcessingJob.imageId))
-        .where(
-          and(
-            inArray(
-              imageProcessingJob.imageId,
-              roster.images.map((entry) => entry.imageId),
-            ),
-            eq(imageProcessingJob.kind, "describe_image"),
-            inArray(imageProcessingJob.processorRevision, [
-              IMAGE_DESCRIPTION_PROCESSOR_REVISION,
-            ]),
-            eq(imageProcessingJob.sourceContentHash, image.sha256),
-          ),
-        );
-      // Either description settles a photo: running out of AI money never
-      // blocks one an Apple device already described.
-      const settled = new Set<ImageId>();
-      const requested = new Set<ImageId>();
-      for (const job of descriptionJobs) {
-        const id = imageId.parse(job.imageId);
-        if (job.processorRevision === IMAGE_DESCRIPTION_PROCESSOR_REVISION)
-          requested.add(id);
-        if (
-          job.state === "ready" ||
-          (job.state === "skipped" &&
-            job.processorRevision === IMAGE_DESCRIPTION_PROCESSOR_REVISION)
-        )
-          settled.add(id);
-      }
-      const unfinished = roster.images.filter(
-        (entry) => requested.has(entry.imageId) && !settled.has(entry.imageId),
+    const unfinished = roster.images.filter(({ imageId }) =>
+      photoReviewDescriptionBlocked(imagesById.get(imageId)!),
+    );
+    if (unfinished.length)
+      throw new Error(
+        `AI description is still processing or needs retry for ${countLabel(unfinished.length, "photo")}`,
       );
-      if (unfinished.length)
-        throw new Error(
-          `AI description is still processing or needs retry for ${countLabel(unfinished.length, "photo")}`,
-        );
-    }
     const input = await commitInputFor(db, run, row, roster);
     const result = await commitPhotoGroup(
       db,
@@ -2231,32 +2097,15 @@ export async function listPhotoRunImages(
   db: Database,
   runShortcode: string,
 ): Promise<PhotoRunImage[]> {
-  return loadPhotoRunImages(db, await loadRun(db, runShortcode));
+  const run = await loadRun(db, runShortcode);
+  const roster = await loadRunImages(db, run.id);
+  return loadPhotoRunImages(db, roster.ordered);
 }
 
 async function loadPhotoRunImages(
   db: Database,
-  run: LoadedRun,
+  rows: PhotoRunImageRoster["ordered"],
 ): Promise<PhotoRunImage[]> {
-  const rows = await getDb(db)
-    .select({
-      imageId: image.id,
-      shortcode: image.shortcode,
-      sha256: image.sha256,
-      position: photoRunImage.position,
-      capturedAt: image.capturedAt,
-      capturedAtOffsetMinutes: image.capturedAtOffsetMinutes,
-      state: photoRunImage.state,
-      skipReason: photoRunImage.skipReason,
-      deviceWorkState: photoRunImage.deviceWorkState,
-      deviceWorkError: photoRunImage.deviceWorkError,
-      deviceWorkAttempts: photoRunImage.deviceWorkAttempts,
-    })
-    .from(photoRunImage)
-    .innerJoin(image, eq(image.id, photoRunImage.imageId))
-    .where(eq(photoRunImage.runId, run.id))
-    .orderBy(...photoRunImageOrder())
-    .limit(PHOTO_RUN_IMAGE_LIMIT);
   if (!rows.length) return [];
   const shortcodes = rows.map((row) => row.shortcode);
   const [
@@ -2284,7 +2133,7 @@ async function loadPhotoRunImages(
         and(
           inArray(
             imageProcessingJob.imageId,
-            rows.map((row) => imageId.parse(row.imageId)),
+            rows.map((row) => row.imageId),
           ),
           isNull(imageProcessingJob.supersededAt),
         ),
@@ -2299,7 +2148,7 @@ async function loadPhotoRunImages(
           eq(aiAnalysis.feature, "photo-local-analysis"),
           inArray(
             aiAnalysis.entityId,
-            rows.map((row) => imageId.parse(row.imageId)),
+            rows.map((row) => row.imageId),
           ),
           notDeleted(aiAnalysis),
         ),

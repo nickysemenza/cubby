@@ -78,10 +78,6 @@ import {
 } from "~/server/db/image-processing-schema";
 import { ask } from "~/server/db/kernel-schema";
 import { aiAnalysis, image } from "~/server/db/schema";
-import {
-  isCurrentPreferredImageDescription,
-  parseImageDescriptionInputFingerprint,
-} from "~/server/domains/image-processing/repo/description-policy";
 import { appendExecutionReceipt } from "~/server/domains/image-processing/repo/execution-receipt-write";
 import { latestImageExecutionReceipt } from "~/server/domains/image-processing/repo/execution-receipts";
 import {
@@ -90,6 +86,8 @@ import {
   imageRepresentationsFromRows,
 } from "~/server/domains/image-processing/repo/image-representations";
 import {
+  isCurrentPreferredImageDescription,
+  parseImageDescriptionInputFingerprint,
   imageProcessingLane,
   compatibleSubjectLiftOutputs,
   IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION,
@@ -105,7 +103,11 @@ import { UNREGISTERED_ASK_KIND } from "~/server/kernel/vocab";
 import { WorkSupersededError } from "~/server/kernel/work-errors";
 
 import { queueCloudImageAsk, queueImageAsk } from "./image-asks";
-import { imageJobClaimable, imageJobDisplayStateSql } from "./image-job-state";
+import {
+  imageJobClaimable,
+  imageJobDisplayStateSql,
+  imageJobReference,
+} from "./image-job-state";
 import {
   appendInitialImageReceipt,
   recordImageProcessingEvent,
@@ -220,17 +222,18 @@ export type ClaimedImageProcessingJob = {
  * steps; inside another, a savepoint. A device hand-off runs its claim,
  * assignment and release in one.
  */
-export async function withImageProcessingTransaction<T>(
+export function withImageProcessingTransaction<T>(
   db: Database,
   operation: (transactionDb: Database) => Promise<T>,
 ): Promise<T> {
   return withTransactionDatabase(db, operation);
 }
 
-/** Read-only source boundary shared by scheduling and the AI Gateway service. */
+/** The source must be uploaded and verified before scheduling or analysis. */
 export async function getUploadedImageProcessingSource(
   db: Database,
   imageId: ImageId,
+  lock = false,
 ): Promise<{
   id: ImageId;
   shortcode: string;
@@ -238,7 +241,7 @@ export async function getUploadedImageProcessingSource(
   sha256: string;
   contentType: string;
 } | null> {
-  const [source] = await getDb(db)
+  const query = getDb(db)
     .select({
       id: image.id,
       shortcode: image.shortcode,
@@ -250,6 +253,7 @@ export async function getUploadedImageProcessingSource(
     .from(image)
     .where(and(eq(image.id, imageId), notDeleted(image)))
     .limit(1);
+  const [source] = await (lock ? query.for("update") : query);
   if (!source || source.status !== "UPLOADED" || !source.sha256) return null;
   return {
     id: parseEntityId("image", source.id),
@@ -467,12 +471,7 @@ export async function retireObsoleteImageProcessingJobs(
   const scoped = "jobId" in input;
   const obsolete = and(
     inArray(imageProcessingJob.state, ["pending", "failed"]),
-    scoped
-      ? or(
-          eq(imageProcessingJob.id, input.jobId),
-          eq(imageProcessingJob.askId, input.jobId),
-        )
-      : undefined,
+    scoped ? imageJobReference(input.jobId) : undefined,
     scoped && input.expectedAskId
       ? eq(imageProcessingJob.askId, input.expectedAskId)
       : undefined,
@@ -597,10 +596,7 @@ export async function assertImageLeaseHeld(
     .from(imageProcessingJob)
     .where(
       and(
-        or(
-          eq(imageProcessingJob.id, claim.id),
-          eq(imageProcessingJob.askId, claim.id),
-        ),
+        imageJobReference(claim.id),
         eq(imageProcessingJob.attemptId, claim.attemptId),
         eq(imageProcessingJob.state, "pending"),
         sql`${imageProcessingJob.leaseUntil} > clock_timestamp()`,
@@ -711,12 +707,7 @@ export async function claimImageProcessingJob(
               input.expectedAskId
                 ? eq(imageProcessingJob.askId, input.expectedAskId)
                 : undefined,
-              input.jobId
-                ? or(
-                    eq(imageProcessingJob.id, input.jobId),
-                    eq(imageProcessingJob.askId, input.jobId),
-                  )
-                : undefined,
+              input.jobId ? imageJobReference(input.jobId) : undefined,
               input.attemptId
                 ? eq(imageProcessingJob.attemptId, input.attemptId)
                 : undefined,
@@ -1008,6 +999,14 @@ export async function finalizeCompanionImageLeases(
  */
 const attemptOwnsLease = () => isNotNull(imageProcessingJob.leaseUntil);
 
+const imageJobAttempt = (input: { jobId: ImageJobId; attemptId: string }) =>
+  and(
+    imageJobReference(input.jobId),
+    eq(imageProcessingJob.attemptId, input.attemptId),
+    eq(imageProcessingJob.state, "pending"),
+    attemptOwnsLease(),
+  );
+
 /** Read the one output key bound to the current attempt before validating its bytes. */
 export async function getLeasedImageProcessingOutputKey(
   db: Database,
@@ -1020,17 +1019,7 @@ export async function getLeasedImageProcessingOutputKey(
       imageDerivative,
       and(eq(imageDerivative.id, imageProcessingJob.derivativeId)),
     )
-    .where(
-      and(
-        or(
-          eq(imageProcessingJob.id, input.jobId),
-          eq(imageProcessingJob.askId, input.jobId),
-        ),
-        eq(imageProcessingJob.attemptId, input.attemptId),
-        eq(imageProcessingJob.state, "pending"),
-        attemptOwnsLease(),
-      ),
-    )
+    .where(imageJobAttempt(input))
     .limit(1);
   return row[0]?.key ?? null;
 }
@@ -1065,17 +1054,7 @@ export async function getLeasedImageProcessingJobContext(
         eq(image.sha256, imageProcessingJob.sourceContentHash),
       ),
     )
-    .where(
-      and(
-        or(
-          eq(imageProcessingJob.id, input.jobId),
-          eq(imageProcessingJob.askId, input.jobId),
-        ),
-        eq(imageProcessingJob.attemptId, input.attemptId),
-        eq(imageProcessingJob.state, "pending"),
-        attemptOwnsLease(),
-      ),
-    )
+    .where(imageJobAttempt(input))
     .limit(1);
   return rows[0] ?? null;
 }
@@ -1106,17 +1085,7 @@ export async function releaseImageProcessingLease(
         kind: imageProcessingJob.kind,
       })
       .from(imageProcessingJob)
-      .where(
-        and(
-          or(
-            eq(imageProcessingJob.id, input.jobId),
-            eq(imageProcessingJob.askId, input.jobId),
-          ),
-          eq(imageProcessingJob.attemptId, input.attemptId),
-          eq(imageProcessingJob.state, "pending"),
-          attemptOwnsLease(),
-        ),
-      )
+      .where(imageJobAttempt(input))
       .for("update");
     if (!job) return false;
     const { cancelExternalAsk, releaseExternalAsk } =
@@ -1179,12 +1148,7 @@ export async function releaseImageProcessingLease(
         waitReason: null,
         runAt: input.delayMs ? runAt : sql`clock_timestamp()`,
       })
-      .where(
-        or(
-          eq(imageProcessingJob.id, input.jobId),
-          eq(imageProcessingJob.askId, input.jobId),
-        ),
-      );
+      .where(imageJobReference(input.jobId));
     // The displayed status returns from Leased to Pending; rings replace polling.
     await recordChange(tx, {
       kind: "projection",
@@ -1899,7 +1863,8 @@ async function applyImageCompletion(
     });
     if (
       job.kind === "describe_image" &&
-      job.processorRevision !== IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION
+      (job.processorRevision !== IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION ||
+        outcome.status === "completed")
     )
       settledImageId = job.imageId;
     return { adopted: true, orphanKey: null };
@@ -2285,12 +2250,7 @@ async function deviceAssignment(
     })
     .from(imageProcessingJob)
     .leftJoinLateral(assignmentReceipt, sql`true`)
-    .where(
-      or(
-        eq(imageProcessingJob.id, input.jobId),
-        eq(imageProcessingJob.askId, input.jobId),
-      ),
-    )
+    .where(imageJobReference(input.jobId))
     .limit(1)
     .for("update", { of: [imageProcessingJob] });
   if (!assignment) return { status: "obsolete" as const };
@@ -2362,10 +2322,7 @@ export async function renewAssignedImageProcessingLease(
       .innerJoin(imageProcessingJob, eq(imageProcessingJob.imageId, image.id))
       .where(
         and(
-          or(
-            eq(imageProcessingJob.id, input.jobId),
-            eq(imageProcessingJob.askId, input.jobId),
-          ),
+          imageJobReference(input.jobId),
           notDeleted(image),
           eq(image.status, ImageStatus.enum.UPLOADED),
           eq(image.sha256, imageProcessingJob.sourceContentHash),
@@ -2384,12 +2341,7 @@ export async function renewAssignedImageProcessingLease(
     await tx
       .update(imageProcessingJob)
       .set({ leaseUntil })
-      .where(
-        or(
-          eq(imageProcessingJob.id, input.jobId),
-          eq(imageProcessingJob.askId, input.jobId),
-        ),
-      );
+      .where(imageJobReference(input.jobId));
     return { ok: true as const, leaseExpiresAt: leaseUntil.toISOString() };
   });
 }

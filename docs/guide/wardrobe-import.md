@@ -56,20 +56,22 @@ from each photo while it uploads.
 
 ## What the Run does by itself
 
-After upload the Run stays open and waits; it never creates Products on its own
-and never expires while waiting for you.
+After upload the Run stays open through processing and review. Product and
+Inventory writes still require your approval.
 
 - **On your device, during upload**: text recognition reads tags and labels.
-- **In Cubby**: each photo gets a written description, when image work is on.
-  While it is paused, the Run's page says so and grouping waits.
-  Independent Apple description jobs wait for a capable participating device.
+- **In Cubby**: each photo gets a written description when image work is on.
+  A completed Apple description for the same source also clears the grouping
+  prerequisite. Apple description jobs wait for a capable participating device.
   Clef also proposes existing Products for supported single-object photos;
   open an image to see unconfirmed suggestions or why it abstained. No match
   changes a Product, attachment, or inventory without confirmation.
 - **On a connected Apple device**: each garment photo gets a background-removed
   cutout, when a device is available. Tag photos are never cut out.
 
-Nothing groups the photos until you start an agent in step 3.
+Cubby starts hosted grouping once all batches are sealed and every pending
+photo has a description. Existing member proposals stay available while Cubby
+groups newly added photos. A Run set to Claude or Codex waits for your handoff.
 
 ## 3. Have an agent propose groups
 
@@ -77,9 +79,9 @@ Either:
 
 - **Your own Claude Code or Codex session.** Ask: "Use the
   photo-inventory-import skill on RUN-4K7M." The run code is on the run page.
-- **Cubby's hosted agent.** Open the Run in the app and choose **Start
-  grouping**. It starts once every photo has its description, and requires the
-  Cubby agent to be connected for your login.
+- **Cubby's hosted agent.** Choose Cubby as the Run's grouping processor.
+  If the Run asks you to connect the Cubby agent, grouping starts automatically
+  once it can use that connection.
 
 The agent reads the photos in the order they were taken, checks each garment against existing
 Products (including ones from past orders), and proposes one group per garment:

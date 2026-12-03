@@ -7,14 +7,14 @@ import {
   renewAssignedImageProcessingLease,
 } from "~/server/domains/image-processing/repo/image-processing";
 import {
+  persistImageProcessingSubmission,
+  persistAppleImageDescriptionSubmission,
+} from "~/server/domains/image-processing/repo/image-processing-submission";
+import {
   pullCompanionImageProcessing,
   completeAssignedCompanionImageProcessing,
 } from "~/server/domains/image-processing/service/image-processing.service";
 import { retryImageProcessingFailures } from "~/server/domains/image-processing/service/image-processing.service";
-import {
-  scheduleAppleImageDescriptionEvaluation,
-  scheduleImageProcessingJobs,
-} from "~/server/domains/image-processing/service/image-processing.service";
 import { imageAnalysisHistory } from "~/server/domains/image/repo/image-analysis-history";
 import { confirmImageDescription } from "~/server/domains/image/repo/image-description-confirmation";
 import { publicFieldEnvelopeRows } from "~/server/generic/derived/repo/public-read";
@@ -77,8 +77,8 @@ export const imageProcessingHandlers = implementOperationDomain(
     retry: async (context, input) =>
       retryImageProcessingFailures(context.db, input),
     schedule: async (context, input) =>
-      scheduleImageProcessingJobs(context.db, input),
+      persistImageProcessingSubmission(context.db, input),
     evaluateAppleDescription: async (context, input) =>
-      scheduleAppleImageDescriptionEvaluation(context.db, input),
+      persistAppleImageDescriptionSubmission(context.db, input),
   },
 );

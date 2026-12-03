@@ -182,16 +182,10 @@ function photoRunActivityContent(
   lifecycle: PhotoRunLifecycle,
 ): PhotoRunLiveActivityContentState {
   const planned = lifecycle.plannedImageCount ?? lifecycle.finalizedImageCount;
-  const describeTotal =
-    lifecycle.describedImageCount +
-    lifecycle.failedImageIds.length +
-    Math.max(
-      0,
-      lifecycle.finalizedImageCount -
-        lifecycle.skippedImageCount -
-        lifecycle.describedImageCount -
-        lifecycle.failedImageIds.length,
-    );
+  const describeTotal = Math.max(
+    lifecycle.describedImageCount + lifecycle.failedImageIds.length,
+    lifecycle.finalizedImageCount - lifecycle.skippedImageCount,
+  );
   const base = { needsAttention: false };
   switch (lifecycle.phase) {
     case "waiting_for_upload":

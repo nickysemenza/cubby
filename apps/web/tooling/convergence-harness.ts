@@ -44,7 +44,7 @@ import {
 } from "~/server/domains/image-processing/repo/image-processing";
 import { IMAGE_DESCRIPTION_PROCESSOR_REVISION } from "~/server/domains/image-processing/repo/processor-policy";
 import { assignImageProcessingExecutor } from "~/server/domains/image-processing/repo/image-processing-history";
-import { imageDescriptionInputFingerprint } from "~/server/domains/image-processing/repo/description-policy";
+import { imageDescriptionInputFingerprint } from "~/server/domains/image-processing/repo/processor-policy";
 
 import type { CreatableEntity, EntityOverrides } from "./factories/build";
 import { inventoryOwnershipMode } from "@cubby/schemas/inventory-ownership";

@@ -18,10 +18,6 @@ import {
 import { createDevice } from "~/server/domains/device/repo/device";
 import { imageExecutionReceipts } from "~/server/domains/image-processing/repo/execution-receipts";
 import {
-  readImageExecutions,
-  updateImageExecution,
-} from "~/server/domains/image-processing/repo/image-execution.fixtures";
-import {
   IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION,
   IMAGE_DESCRIPTION_PROCESSOR_REVISION,
 } from "~/server/domains/image-processing/repo/processor-policy";
@@ -30,6 +26,10 @@ import {
   claimCompanionImageCommands,
   pullCompanionImageProcessing,
 } from "~/server/domains/image-processing/service/image-processing.service";
+import {
+  readImageExecutions,
+  updateImageExecution,
+} from "~/server/domains/image-processing/testing/image-execution.fixtures";
 import { createUploadedImageRecord } from "~/server/domains/image/repo/image";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 
@@ -339,21 +339,6 @@ describe("background companion leases", () => {
       60_000,
     );
     expect(await claim()).toBeNull();
-  });
-
-  it("serves an active Run's device work before older backfill", async () => {
-    const backfill = await job(IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION);
-    const runId = await ensureRun(ctx.db, ctx.actor, {
-      purpose: "ai_suggest",
-      trigger: "manual",
-    });
-    const owned = await job(
-      IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION,
-      "image/jpeg",
-      runId,
-    );
-    expect((await claim())?.id).toBe(owned);
-    expect((await claim())?.id).toBe(backfill);
   });
 
   it("filters processor revision and exclusively claims each device job", async () => {

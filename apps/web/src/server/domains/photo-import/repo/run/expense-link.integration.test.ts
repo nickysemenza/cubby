@@ -25,7 +25,7 @@ import {
 } from "~/server/testing/repo.fixtures";
 import { runFinding } from "~/server/testing/run-finding.fixtures";
 
-import { linkablePhotoGroupExpenses } from "./expense-link";
+import { linkablePhotoGroupExpenses } from "../photo-group-candidates";
 
 describe("photo review Expense link", () => {
   const ctx = withTestDb();
