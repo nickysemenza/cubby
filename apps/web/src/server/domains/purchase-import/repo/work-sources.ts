@@ -4,7 +4,6 @@ import { and, sql, type SQL } from "drizzle-orm";
 
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { entityIdentity } from "~/server/db/schema";
-import { purchaseReceivingPendingSql } from "~/server/domains/inventory/repo/stock-tracking";
 import {
   workAcceptedOrderOwners,
   workPurchaseOwners,
@@ -111,10 +110,7 @@ function purchaseEvidenceSource(id: keyof typeof workLabel): WorkSource {
             openImportReviewSql(review),
             sql`review."entityKind" = ${entitySchema.enum.purchase}`,
             receiving
-              ? and(
-                  sql`review.kind = ${"arrived"}`,
-                  purchaseReceivingPendingSql(review.entityId),
-                )
+              ? sql`review.kind = ${"arrived"}`
               : sourceOrder
                 ? and(typedOrder, proof, sql`authority.proven`)
                 : authorityWait

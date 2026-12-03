@@ -1,6 +1,6 @@
-import { parseEntityId } from "@cubby/schemas/identifiers";
+import { parseEntityId, type RunId } from "@cubby/schemas/identifiers";
 import { testUserId } from "@cubby/schemas/testing";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
@@ -12,6 +12,8 @@ import {
   user,
 } from "~/server/db/schema";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
+import { ensureRun } from "~/server/domains/run/repo/ensure-run";
+import { openRunImportReviews } from "~/server/domains/run/repo/import-review-read";
 import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
 import {
   createInventoryFixture,
@@ -49,8 +51,10 @@ describe("resolveArrivedFindingsForPurchase", () => {
     ledgerPartyId: string,
     purchaseId: string,
     fingerprint: string,
+    runId?: RunId,
   ) => {
     const row = await seedRunFinding(ctx.db, {
+      runId,
       ledgerPartyId: parseEntityId("ledgerParty", ledgerPartyId),
       entityKind: "purchase",
       entityId: purchaseId,
@@ -211,8 +215,11 @@ describe("resolveArrivedFindingsForPurchase", () => {
     expect(resolved.resolvedByUserId).toBe(ctx.actor.userId);
     expect(resolved.resolvedAt).not.toBeNull();
 
-    // The other member's finding on the same purchase was never in scope.
-    expect((await readFinding(otherFindingId)).status).toBe("open");
+    // The other member sees that the Purchase has stock. No answer was written for them.
+    expect(await readFinding(otherFindingId)).toMatchObject({
+      status: "dismissed",
+      resolvedAt: null,
+    });
   });
 
   // An untracked line is never received, so requiring it would leave the
@@ -261,11 +268,19 @@ describe("resolveArrivedFindingsForPurchase", () => {
         productId: product.entityId,
         purchaseId: purchase.id,
       });
+    const runId = await ensureRun(ctx.db, ctx.actor, { purpose: "background" });
     const findingId = await fileArrivedFinding(
       party.id,
       purchase.id,
       "mixed-finding",
+      runId,
     );
+    const hasOpenReview = async () =>
+      (
+        await getDb(ctx.db).execute<{ open: boolean }>(
+          sql`SELECT ${openRunImportReviews(sql`${runId}::uuid`)} AS open`,
+        )
+      ).rows[0]?.open;
     const receivingWork = () =>
       readWorkQueueFixture(ctx.db, {
         input: { view: "external", reason: ["import-receiving"] },
@@ -273,6 +288,7 @@ describe("resolveArrivedFindingsForPurchase", () => {
         memberOnly: true,
       });
     expect((await receivingWork()).items).toHaveLength(1);
+    expect(await hasOpenReview()).toBe(true);
     const location = await createLocationFixture(
       ctx.db,
       makeLocationInput({ name: "Findings Mixed Shelf" }),
@@ -287,8 +303,12 @@ describe("resolveArrivedFindingsForPurchase", () => {
       },
       ctx.actor,
     );
-    expect((await readFinding(findingId)).status).toBe("open");
+    expect(await readFinding(findingId)).toMatchObject({
+      status: "dismissed",
+      resolvedAt: null,
+    });
     expect((await receivingWork()).items).toEqual([]);
+    expect(await hasOpenReview()).toBe(false);
     await expect(
       resolveArrivedFindingsForPurchase(
         ctx.db,

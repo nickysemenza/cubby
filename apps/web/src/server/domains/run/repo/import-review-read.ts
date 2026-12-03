@@ -1,13 +1,16 @@
 import { suggestionStatus } from "@cubby/schemas/ai";
 import type { LedgerPartyId, RunId } from "@cubby/schemas/identifiers";
 import { decisionChannel, decisionKind } from "@cubby/schemas/kernel/stage";
-import { sql } from "drizzle-orm";
+import { sql, type SQLWrapper } from "drizzle-orm";
 import { QueryBuilder } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { related } from "~/server/db/helpers/related";
 import { scopeState } from "~/server/db/kernel-schema";
+import { entityIdentity } from "~/server/db/retained-tables";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { purchaseReceivingPendingSql } from "~/server/domains/inventory/repo/stock-tracking";
 
 const current = sql`SELECT
   substr(s."scopeKey", 20)::uuid AS id,
@@ -27,10 +30,27 @@ FROM "Decision" d
 WHERE d.channel = ${sqlEnumConstant(decisionChannel, "assignment")} AND d.kind = ${sqlEnumConstant(decisionKind, "set")} AND d.field = 'importReview'
 ORDER BY d.slot, d.at DESC, (d.value->>'legacyOrdinal')::int DESC NULLS LAST, d.id DESC`;
 
+const withinReviewDeadline = (expiresAt: SQLWrapper) =>
+  sql`(${expiresAt} IS NULL OR ${expiresAt} > now() AT TIME ZONE 'UTC')`;
+
 /** Work reads its current gaps directly. The Run detail and explicit review
  * commands can also read members' decisions on those records. */
 export function importReviewRows(name: string, withHistory = false) {
   const original = sql`source.review`;
+  const entityKind = sql<string>`${original}->>'entityKind'`;
+  const entityId = sql<string>`coalesce(target."mergedIntoId", (${original}->>'entityId')::uuid)`;
+  const kind = sql<string>`${original}->>'kind'`;
+  const expiresAt = sql<Date | null>`(${original}->>'expiresAt')::timestamptz AT TIME ZONE 'UTC'`;
+  const recordedActive = sql`source.active AND (${notDeleted("target")} OR target."mergedIntoId" IS NOT NULL)`;
+  const livePurchase = related(
+    entityIdentity,
+    (target) =>
+      sql`${target.id} = ${entityId} AND ${target.kind} = ${"purchase"}`,
+  ).exists();
+  const purchaseArrival = sql`${entityKind} = ${"purchase"} AND ${livePurchase}`;
+  const arrivalPending = sql`CASE WHEN ${kind} = ${"arrived"}
+    THEN ${purchaseArrival} AND ${purchaseReceivingPendingSql(entityId)}
+    ELSE true END`;
   const fix = sql`${original}->'proposedFix'`;
   const renderedFix = withHistory
     ? sql`CASE WHEN retained.id IS NULL OR ${fix}?'proposedExtraction' THEN ${fix}
@@ -47,12 +67,9 @@ export function importReviewRows(name: string, withHistory = false) {
         sql<LedgerPartyId>`(${original}->>'ledgerPartyId')::uuid`.as(
           "ledgerPartyId",
         ),
-      entityKind: sql<string>`${original}->>'entityKind'`.as("entityKind"),
-      entityId:
-        sql<string>`coalesce(target."mergedIntoId", (${original}->>'entityId')::uuid)`.as(
-          "entityId",
-        ),
-      kind: sql<string>`${original}->>'kind'`.as("kind"),
+      entityKind: entityKind.as("entityKind"),
+      entityId: entityId.as("entityId"),
+      kind: kind.as("kind"),
       summary: sql<string>`source.summary`.as("summary"),
       proposedFix: sql<unknown>`nullif(${renderedFix},'null'::jsonb)`.as(
         "proposedFix",
@@ -60,17 +77,19 @@ export function importReviewRows(name: string, withHistory = false) {
       probability: sql<number | null>`(${original}->>'probability')::float8`.as(
         "probability",
       ),
-      expiresAt:
-        sql<Date | null>`(${original}->>'expiresAt')::timestamptz AT TIME ZONE 'UTC'`
-          .mapWith(scopeState.reconciledAt)
-          .as("expiresAt"),
+      expiresAt: expiresAt.mapWith(scopeState.reconciledAt).as("expiresAt"),
       evidenceFingerprint: sql<string>`${original}->>'evidenceFingerprint'`.as(
         "evidenceFingerprint",
       ),
       status: sql<string>`source.status`.as("status"),
-      active:
-        sql<boolean>`source.active AND (${notDeleted("target")} OR target."mergedIntoId" IS NOT NULL)`.as(
-          "active",
+      active: sql<boolean>`${recordedActive} AND ${arrivalPending}
+        AND (${kind} IS DISTINCT FROM ${"arrived"} OR ${withinReviewDeadline(expiresAt)})`.as(
+        "active",
+      ),
+      // Explicit receiving can record a receipt on an attestation that the live read already clears.
+      arrivalSatisfied:
+        sql<boolean>`${recordedActive} AND ${purchaseArrival} AND NOT (${arrivalPending})`.as(
+          "arrivalSatisfied",
         ),
       autoApplied: sql<boolean>`source."autoApplied"`.as("autoApplied"),
       resolutions: sql<unknown>`source.resolutions`.as("resolutions"),
@@ -104,16 +123,14 @@ export const importReviewHistory = importReviewRows(
 
 /** A gap has a live subject and its exclusive evidence deadline has not passed. */
 export const openImportReviewSql = (row: typeof importReviewGap) =>
-  sql`(${row.active} AND (${row.expiresAt} IS NULL OR ${row.expiresAt} > now() AT TIME ZONE 'UTC'))`;
+  sql`(${row.active} AND ${withinReviewDeadline(row.expiresAt)})`;
 
 export const findingHasExpired = (expiresAt: Date | string | null): boolean =>
   expiresAt !== null && new Date(expiresAt).getTime() <= Date.now();
 
 export const openRunImportReviews = (runId: ReturnType<typeof sql>) => sql`(
-  (${runId})::text IN (SELECT s.gaps->0->'review'->>'runId' FROM "ScopeState" s
-  WHERE s."scopeKind"='importReview' AND s."mergedIntoKey" IS NULL AND s.gaps <> '[]'::jsonb
-    AND (s.gaps->0->>'until' IS NULL OR (s.gaps->0->>'until')::timestamptz > now())
-    AND s.gaps->0->'review'->>'runId' IS NOT NULL)
+  (${runId}) IN (SELECT ${importReviewGap.runId} FROM ${importReviewGap}
+    WHERE ${importReviewGap.runId} IS NOT NULL AND ${openImportReviewSql(importReviewGap)})
 )`;
 
 /** The status reads show: retired and rejected findings read dismissed. */

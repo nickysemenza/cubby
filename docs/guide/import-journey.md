@@ -159,8 +159,11 @@ When an import books the spending, the Email is imported and the Run counts the
 booking. The Run shows each report against its record. Reusing the same evidence
 returns the accepted Purchase. Work checks the current record to see what
 remains. An arrival report waits for missing product lines or remaining stock
-receipts. An order review waits for the retained source and current source and
-payment ownership before offering an action.
+receipts. Work and Run attention use the same current receiving check. Stock
+added outside receiving clears the wait while that stock is present. A
+recorded receiving resolution closes the report. An order review waits for the
+retained source and current source and payment ownership before offering an
+action.
 
 Arrival, itemization and settlement do not receive or remove inventory.
 Source coverage, financial correctness and physical ownership are separate
