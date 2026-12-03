@@ -1,4 +1,4 @@
-import type { z } from "zod";
+import { z } from "zod";
 
 import { entityListContract } from "~/contracts/entity-list.contract";
 import { entityListInputSchema } from "~/entity/model/list-contracts";
@@ -6,6 +6,7 @@ import { loadEntityListSchemas } from "~/entity/model/read-schemas/loaders";
 import { resolveFilterTokens } from "~/server/entity-kernel/filter-tokens";
 import { listOperations } from "~/server/entity-kernel/list-operations";
 import { executeEntitySelectionIds } from "~/server/entity-kernel/selection-ids";
+import { createAppError } from "~/server/errors/app-error";
 import {
   entityActionReadFields,
   withEntityActionStates,
@@ -27,11 +28,31 @@ export const entityListHandlers = implementOperationDomain(entityListContract, {
     input: entityListInputSchema,
     run: async (context, input) => {
       const schemas = await loadEntityListSchemas(input.entity);
-      const parsed = schemas.listInput.parse(input);
+      const pendingEmail =
+        input.entity === "email" && input.filters.pendingRelevance === true;
+      if (pendingEmail && (input.pagination?.pageIndex ?? 0) !== 0)
+        throw createAppError(
+          "INVALID_LIST_INPUT",
+          "Page pending Email relevance with filters.relevanceAfter.",
+        );
+      const parsed = schemas.listInput.safeParse(
+        pendingEmail
+          ? {
+              ...input,
+              sort: [{ orderBy: "shortcode", direction: "asc" }],
+              includeCount: false,
+            }
+          : input,
+      );
+      if (!parsed.success)
+        throw createAppError(
+          "INVALID_LIST_INPUT",
+          z.prettifyError(parsed.error),
+        );
       const resolved = await resolveFilterTokens(
         context,
         schemas.listInput,
-        parsed,
+        parsed.data,
       );
       if (input.fields !== undefined) {
         const result = await (

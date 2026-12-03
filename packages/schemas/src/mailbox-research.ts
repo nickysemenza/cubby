@@ -41,6 +41,10 @@ export type MailboxClassification = z.infer<typeof mailboxClassification>;
 export const mailClassificationQueueInput = z.object({
   cursor: emailShortcode.optional(),
   pageSize: z.number().int().min(1).max(100).default(50),
+  includeCounts: z
+    .boolean()
+    .optional()
+    .describe("Include exact counts of assignable Emails across all pages."),
 });
 export const mailClassificationQueueOut = z.object({
   items: z.array(
@@ -51,7 +55,15 @@ export const mailClassificationQueueOut = z.object({
       classification: z.literal("uncertain").nullable(),
     }),
   ),
-  nextCursor: emailShortcode.nullable(),
+  nextCursor: emailShortcode
+    .nullable()
+    .describe("Continue with this cursor even if this page has no items."),
+  counts: z
+    .object({
+      unclassified: z.number().int().nonnegative(),
+      uncertain: z.number().int().nonnegative(),
+    })
+    .optional(),
 });
 export const sessionMailClassificationInput = z.strictObject({
   id: emailShortcode,

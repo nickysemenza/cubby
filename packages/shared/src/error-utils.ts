@@ -273,6 +273,7 @@ export const AppErrors = {
   REQUIRED_FIELD_MISSING: "BAD_REQUEST",
   CLASSIFICATION_POLICY_REFUSED: "BAD_REQUEST",
   CONSTRAINT_VIOLATION: "BAD_REQUEST",
+  INVALID_LIST_INPUT: "BAD_REQUEST",
 
   // AI suggestions: the model answered, but with an id that names no live
   // location. Never surfaced as the model's word — a 5xx, because a suggester
@@ -282,6 +283,7 @@ export const AppErrors = {
 
   // A checkout expired before the waiting statement or transaction could start.
   DATABASE_CONNECTION_TIMEOUT: "SERVICE_UNAVAILABLE",
+  DATABASE_STATEMENT_TIMEOUT: "SERVICE_UNAVAILABLE",
   DATABASE_WRITE_BUSY: "SERVICE_UNAVAILABLE",
   DATABASE_WRITE_BUDGET_EXCEEDED: "SERVICE_UNAVAILABLE",
 

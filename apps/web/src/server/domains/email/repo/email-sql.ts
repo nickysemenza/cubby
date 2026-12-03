@@ -1,5 +1,6 @@
 import { emailPurchaseLinkState } from "@cubby/schemas/email-fields";
 import {
+  mailboxClassification,
   mailboxClassificationStage,
   type MailboxClassification,
 } from "@cubby/schemas/mailbox-research";
@@ -7,6 +8,7 @@ import { feedbackAuthority } from "@cubby/schemas/suggestion";
 import { sql, type SQL } from "drizzle-orm";
 
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
   emailAutomaticBindingsSql,
   emailLinkDecisionsForEmailSql,
@@ -132,7 +134,12 @@ export const emailReviewConflictSql = () => sql<boolean>`
 `;
 
 /** The same SQL owns filter/count membership and the hydrated linked value. */
+export const emailPendingRelevanceSql = () =>
+  sql`("Email".classification IS NULL OR "Email".classification = ${sqlEnumConstant(mailboxClassification, mailboxClassification.enum.uncertain)})`;
+
 export const emailLinkedSql = () =>
   // Existence does not need the complete, deduplicated association list.
   sql<boolean>`(EXISTS (${emailAcceptedEvidenceSql()})
-    OR EXISTS (${emailLinkedDecisionPurchasesSql()}))`;
+    OR CASE WHEN "Email"."orderMailId" IS NOT NULL
+      THEN EXISTS (${emailLinkedDecisionPurchasesSql()})
+      ELSE false END)`;

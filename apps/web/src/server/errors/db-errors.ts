@@ -299,15 +299,19 @@ export async function runWithConflictRecovery<T>(
 }
 
 /**
- * Translate a database constraint violation into a friendly AppError, or return
- * null if the error isn't a recognized Postgres constraint error (so the caller
- * can rethrow the original).
+ * Translate recognized Postgres failures into public AppErrors.
  */
 export function translateDatabaseError(
   error: UnparsedDatabaseError,
 ): AppError | null {
   const pg = findPgError(error);
   if (!pg) return null;
+  if (pg.code === "57014" && /statement timeout/iu.test(pg.message ?? ""))
+    return createAppError(
+      "DATABASE_STATEMENT_TIMEOUT",
+      `SQLSTATE ${pg.code}: ${pg.message}`,
+      error,
+    );
 
   const entity = prettyTable(pg.table);
   if (

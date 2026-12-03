@@ -2599,6 +2599,49 @@ describe("scheduled Gmail discovery", () => {
     const { mailClassificationQueue, hasMailClassificationWork } =
       await import("~/server/domains/purchase-import/repo/gmail/session-classification-read");
     const [protectedEmail] = await getDb(ctx.db).select().from(emailTable);
+    const { entityListHandlers } =
+      await import("~/server/operation-runtime/entity-list-runtime.server");
+    const listInput = {
+      entity: "email" as const,
+      filters: { pendingRelevance: true },
+      sort: [{ orderBy: "shortcode", direction: "asc" as const }],
+      pagination: { pageIndex: 0, pageSize: 1 },
+      includeCount: false,
+    };
+    const listRequest = {
+      headers: new Headers(),
+      signal: new AbortController().signal,
+      principal: systemPrincipal(buildKernelContext(ctx.db, ctx.actor.userId), {
+        channel: "mcp",
+      }),
+    };
+    expect(
+      await entityListHandlers.operations.list({
+        request: listRequest,
+        data: listInput,
+      }),
+    ).toMatchObject({
+      ok: true,
+      data: { items: [{ id: protectedEmail!.shortcode }] },
+    });
+    expect(
+      await entityListHandlers.operations.list({
+        request: listRequest,
+        data: {
+          ...listInput,
+          filters: {
+            ...listInput.filters,
+            relevanceAfter: protectedEmail!.shortcode,
+          },
+        },
+      }),
+    ).toMatchObject({ ok: true, data: { items: [] } });
+    expect(
+      await entityListHandlers.operations.list({
+        request: listRequest,
+        data: { ...listInput, filters: { classification: ["unclassified"] } },
+      }),
+    ).toMatchObject({ ok: false, error: { reason: "INVALID_LIST_INPUT" } });
     const [sourceCapture] = await getDb(ctx.db)
       .insert(shipmentSourceCapture)
       .values({
@@ -2616,9 +2659,15 @@ describe("scheduled Gmail discovery", () => {
       })
       .returning({ id: shipmentSourceCapture.id });
     expect(
-      (await mailClassificationQueue(ctx.db, ctx.actor, { pageSize: 10 }))
-        .items,
-    ).toEqual([]);
+      await mailClassificationQueue(ctx.db, ctx.actor, {
+        pageSize: 10,
+        includeCounts: true,
+      }),
+    ).toEqual({
+      items: [],
+      nextCursor: null,
+      counts: { uncertain: 0, unclassified: 0 },
+    });
     expect(
       await hasMailClassificationWork(
         ctx.db,
@@ -2647,7 +2696,9 @@ describe("scheduled Gmail discovery", () => {
       await import("~/server/domains/run/repo/member-session");
     const queue = await mailClassificationQueue(ctx.db, ctx.actor, {
       pageSize: 10,
+      includeCounts: true,
     });
+    expect(queue.counts).toEqual({ uncertain: 1, unclassified: 0 });
     const candidate = queue.items[0];
     if (!candidate) throw new Error("Synthetic crawl Email was not claimable");
     const eligible = (db: typeof ctx.db, id: string) =>

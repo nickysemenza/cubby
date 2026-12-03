@@ -60,6 +60,7 @@ import {
 } from "~/server/domains/email/repo/email-purchase-links";
 import {
   emailLinkedSql,
+  emailPendingRelevanceSql,
   emailPurchaseAssociationsSql,
   emailReviewConflictSql,
 } from "~/server/domains/email/repo/email-sql";
@@ -516,6 +517,20 @@ const coverageScope = listPrepare(async (db) => {
 
 export const emailScaffold = listScaffold("email", emailTable, {
   readSchema: emailRepositoryReadSchema,
+  population: (filters) => {
+    const after =
+      "relevanceAfter" in filters
+        ? emailFiltersSchema.shape.relevanceAfter.parse(filters.relevanceAfter)
+        : undefined;
+    return (
+      and(
+        "pendingRelevance" in filters && filters.pendingRelevance === true
+          ? emailPendingRelevanceSql()
+          : undefined,
+        after ? sql`${emailTable.shortcode} > ${after}` : undefined,
+      ) ?? sql`true`
+    );
+  },
   rows: {
     coverageCandidates: coverageScope.rows(
       (candidates) => sql`

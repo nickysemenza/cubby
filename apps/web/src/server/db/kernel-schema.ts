@@ -156,6 +156,12 @@ export const decision = pgTable(
     index("Decision_link_event_idx")
       .on(sql`(${table.value}->>'eventId')`)
       .where(sql`${table.field} LIKE 'link:%'`),
+    // Carried links can name the original under an earlier Email subject.
+    index("Decision_email_link_original_idx")
+      .on(sql`(${table.value}->>'originalId')`)
+      .where(
+        sql`${table.channel} = ${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)} AND ${table.subject} LIKE 'email:%' AND ${table.field} LIKE 'link:%'`,
+      ),
     // Purchase-scoped Email reads start from requested identities and their redirects.
     index("Decision_email_link_purchase_idx")
       .on(
