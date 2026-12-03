@@ -16,10 +16,7 @@ import { z } from "zod";
 import { quietHoursEnd } from "~/lib/household-date";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import {
-  openAskWorkWhere,
-  openScopeWorkWhere,
-} from "~/server/db/kernel-schema";
+import { openScopeWorkWhere } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { loadRunController } from "~/server/domains/run/repo/control-scope";
 import { workRunVisibleTo } from "~/server/domains/run/repo/work-owners";
@@ -28,12 +25,11 @@ import {
   passCanRunNow,
   scopeCanRunNow,
 } from "~/server/domains/work/repo/background-work-admission";
+import { kernelWorkRows } from "~/server/domains/work/repo/kernel-diagnostics";
 import {
   askAutomaticRetryRecorded,
-  askRejectedSql,
   classificationRunFinished,
   classificationRunPaused,
-  settledWithoutAnswerSql,
   terminalRetryFeatures,
 } from "~/server/kernel/ask-rejection";
 import {
@@ -43,14 +39,11 @@ import {
 import {
   freeAt,
   livePartitionClaims,
-  MAX_SCOPE_ATTEMPTS,
-  runnerAsk,
   runnerAskKinds,
-  runWaiterImmediateSql,
 } from "~/server/kernel/claim";
 import { evidenceVisibleTo } from "~/server/kernel/define";
 import { productionKernel } from "~/server/kernel/kernel";
-import { passFreeAt, passRoutineSql } from "~/server/kernel/pass-timing";
+import { passFreeAt } from "~/server/kernel/pass-timing";
 import { isoText } from "~/server/kernel/sql-time";
 import { jsonCursor } from "~/server/lib/json-cursor";
 
@@ -106,7 +99,6 @@ export async function readBackgroundWork(
   const viewerCanRunNow = Boolean(controller);
   const observedAt = now.toISOString();
   const observed = sql`${observedAt}::timestamp`;
-  const kinds = [...kernel.registry.reconcilers.keys()];
   const asks = [...kernel.registry.asks.values()].map(
     ({ feature, label, claimLimit }) => ({
       feature,
@@ -115,12 +107,10 @@ export async function readBackgroundWork(
       slots: claimLimit?.slots,
     }),
   );
-  const passes = [...kernel.registry.passes.keys()];
   const runnerFeatures = runnerAskKinds(kernel.registry).map(
     (kind) => kind.feature,
   );
   const routineAdmissionOpen = !quietHoursEnd(now);
-  const passRoutine = passRoutineSql(sql`p`);
   const protectedFacts = [...kernel.registry.evidence.values()]
     .filter((evidence) => evidence.ownership)
     .map((evidence) => {
@@ -169,18 +159,6 @@ export async function readBackgroundWork(
   ];
   // A targeted control lookup resolves the same visibility rules for just its candidate.
   const itemId = input.itemId;
-  const scopeItem = itemId
-    ? sql`AND md5('scope:' || d."scopeKind" || ':' || d."scopeKey")=${itemId}`
-    : sql``;
-  const askItem = itemId
-    ? sql`AND md5('ask:' || feature || ':' || id::text)=${itemId}`
-    : sql``;
-  const passItem = itemId
-    ? sql`AND md5('pass:' || p.name || ':' || p.key)=${itemId}`
-    : sql``;
-  const askColumns = sql`a.id, a."inputHash", a.feature, a.state, a.hosted, a.executor, a."admittedAt",
-      a."cancelledAt", a."availableAt", a."claimDeadline", a."claimToken", a."waitCause", a."claimPartition",
-      a.attempts, a."maxAttempts", a."createdAt", a."lastError", a."lastError" IS NOT NULL AS retrying`;
   const groupId = sql`md5(jsonb_build_array(kind, name, label, routine, state, reason)::text)`;
   const read = await repositoryQueries(db).execute<{
     items: unknown;
@@ -190,15 +168,17 @@ export async function readBackgroundWork(
     nextRoutineAt: string | null;
   }>(sql`
     WITH consumers AS (SELECT * FROM jsonb_to_recordset(${JSON.stringify(consumerScopes)}::jsonb) c(kind text, entity text)),
-    open_asks AS MATERIALIZED (
-      SELECT ${askColumns}, NULL::text AS "retryReason" FROM "Ask" a
-      WHERE ${openAskWorkWhere(sql`a.state`, sql`a."cancelledAt"`)} AND a.state <> ${"unknown"} ${askItem}
-        AND NOT ${askRejectedSql(sql`a`)} AND NOT ${settledWithoutAnswerSql(sql`a`)}
+    kernel_work AS NOT MATERIALIZED (${kernelWorkRows(runnerFeatures, itemId)}),
+    ask_rows AS NOT MATERIALIZED (
+      SELECT a.*, a.name AS feature, a.key AS "inputHash", a."lastError" IS NOT NULL AS retrying
+      FROM kernel_work a WHERE a.type = ${"ask"}
+    ), open_asks AS MATERIALIZED (
+      SELECT a.*, NULL::text AS "retryReason" FROM ask_rows a WHERE a.state <> ${"unknown"} AND NOT a.settled
       UNION ALL
-      SELECT ${askColumns}, s."firstGap" FROM "ScopeState" s
+      SELECT a.*, s."firstGap" FROM "ScopeState" s
       JOIN LATERAL (
-        SELECT * FROM "Ask" a WHERE a.id = CASE WHEN pg_input_is_valid(s."scopeKey", ${"uuid"}) THEN s."scopeKey"::uuid END
-          AND a.state = ${"unknown"} AND a."cancelledAt" IS NULL ${askItem}
+        SELECT * FROM ask_rows a WHERE a.id = CASE WHEN pg_input_is_valid(s."scopeKey", ${"uuid"}) THEN s."scopeKey"::uuid END
+          AND a.state = ${"unknown"}
         OFFSET 0
       ) a ON true
       WHERE s."scopeKind" = ${unknownAskScope}
@@ -213,7 +193,7 @@ export async function readBackgroundWork(
         SELECT * FROM "AskScope" s WHERE s."askId"=a.id AND s."cancelledAt" IS NULL OFFSET 0
       ) s ON true
     ), open_passes AS MATERIALIZED (
-      SELECT p.* FROM "Pass" p WHERE p."doneAt" IS NULL AND p."cancelledAt" IS NULL ${passItem}
+      SELECT * FROM kernel_work WHERE type = ${"pass"}
     ), pass_targets AS (
       SELECT p.name, p.key, ${"fields"}::text AS "scopeKind", p.cursor->>'key' AS "scopeKey"
       FROM open_passes p
@@ -245,7 +225,7 @@ export async function readBackgroundWork(
         ${itemId ? sql`AND md5('scope:bankEvent:' || s."scopeKey")=${itemId}` : sql``}
       ORDER BY s."scopeKey", (s."scopeKind" = ${STATEMENT_HISTORY_FAILURE_SCOPE}) DESC
     ), candidate_scopes AS MATERIALIZED (
-      SELECT d."scopeKind", d."scopeKey" FROM "ScopeDirty" d WHERE true ${scopeItem}
+      SELECT name AS "scopeKind", key AS "scopeKey" FROM kernel_work WHERE type = ${"scope"}
       UNION SELECT "scopeKind", "scopeKey" FROM candidate_ask_links
       UNION SELECT "scopeKind", "scopeKey" FROM pass_targets
       UNION SELECT 'bankEvent',id::text FROM history_rows
@@ -327,22 +307,12 @@ export async function readBackgroundWork(
         SELECT 1 FROM hidden_scopes h WHERE h."scopeKind"=s."scopeKind" AND h."scopeKey"=s."scopeKey"
       ) AND (s."runId" IS NULL OR requester.id IS NOT NULL)
       ORDER BY s."askId", s."createdAt", s."scopeKind", s."scopeKey"
-    ), immediate_ask_runs AS MATERIALIZED (
-      SELECT requester."runId"
-      FROM (SELECT DISTINCT "runId" FROM candidate_ask_links WHERE "runId" IS NOT NULL) requester
-      WHERE ${runWaiterImmediateSql(sql`requester`)}
-    ), immediate_asks AS (
-      SELECT DISTINCT s."askId"
-      FROM candidate_ask_links s LEFT JOIN immediate_ask_runs r ON r."runId"=s."runId"
-      WHERE s."runId" IS NULL OR r."runId" IS NOT NULL
     ), visible_asks AS MATERIALIZED (
-      SELECT a.*, link."runId", link."scopeKind", link."scopeKey", ${runnerAsk(sql`a`, runnerFeatures)} AS runnable,
+      SELECT a.*, link."runId" AS "waitingRunId", link."scopeKind", link."scopeKey",
         ${classificationRunPaused(sql`a`)} AS "runPaused",
         (${classificationRunFinished(sql`a`)} OR (a.state = ${"unknown"} AND ${terminalRetryFeatures(sql`a`)}
-          AND ${askAutomaticRetryRecorded(sql`a`)})) AS "lateAnswerCheck",
-        immediate."askId" IS NOT NULL AS immediate
+          AND ${askAutomaticRetryRecorded(sql`a`)})) AS "lateAnswerCheck"
       FROM open_asks a JOIN first_visible_ask_link link ON link."askId"=a.id
-      LEFT JOIN immediate_asks immediate ON immediate."askId"=a.id
     ), first_record AS (
       SELECT DISTINCT ON (target."scopeKind", target."scopeKey") target."scopeKind", target."scopeKey", e.kind, e.shortcode, e.id
       FROM candidate_records target
@@ -351,7 +321,7 @@ export async function readBackgroundWork(
         WHERE e.id=target.id AND e.kind=target.entity AND ${notDeleted("e")} AND e."mergedIntoId" IS NULL OFFSET 0
       ) e ON true
       ORDER BY target."scopeKind", target."scopeKey", e.kind, e.shortcode
-    ), kinds AS (SELECT jsonb_array_elements_text(${JSON.stringify(kinds)}::jsonb) AS kind),
+    ),
     asks AS (SELECT * FROM jsonb_to_recordset(${JSON.stringify(asks)}::jsonb) AS a(feature text, label text, partition text, slots int)),
     ask_slot_labels AS MATERIALIZED (
       SELECT asks.feature, format('Queued behind %s running (limit %s)',
@@ -361,20 +331,19 @@ export async function readBackgroundWork(
           AND a."waitCause" = ${kernelWaitCause.enum.provider_capacity} AND NOT a.retrying
       )
     ),
-    passes AS (SELECT jsonb_array_elements_text(${JSON.stringify(passes)}::jsonb) AS name),
     work AS (
-      SELECT CASE WHEN d.attempts >= ${MAX_SCOPE_ATTEMPTS} THEN ${"finding"}::text ELSE ${"scope"}::text END AS kind,
-        d."scopeKind" AS name, d."scopeKey" AS key,
-        CASE WHEN d.attempts >= ${MAX_SCOPE_ATTEMPTS} THEN 'Work health · ' || d."scopeKind"
-          ELSE 'Record reconciliation' END AS label, nullif(${freeAt(sql`d`)}, 'infinity'::timestamp) AS "availableAt", d."claimDeadline", d."claimToken", CASE WHEN d.attempts >= ${MAX_SCOPE_ATTEMPTS} THEN coalesce(
-          (SELECT s."errorClass" FROM "ScopeState" s WHERE s."scopeKind"=d."scopeKind" AND s."scopeKey"=d."scopeKey"), ${"unclassified"}::text
+      SELECT CASE WHEN d.attempts >= d."maxAttempts" THEN ${"finding"}::text ELSE ${"scope"}::text END AS kind,
+        d.name, d.key,
+        CASE WHEN d.attempts >= d."maxAttempts" THEN 'Work health · ' || d.name
+          ELSE 'Record reconciliation' END AS label, nullif(${freeAt(sql`d`)}, 'infinity'::timestamp) AS "availableAt", d."claimDeadline", d."claimToken", CASE WHEN d.attempts >= d."maxAttempts" THEN coalesce(
+          (SELECT s."errorClass" FROM "ScopeState" s WHERE s."scopeKind"=d.name AND s."scopeKey"=d.key), ${"unclassified"}::text
         ) ELSE d."waitCause" END, d.attempts,
-        ${MAX_SCOPE_ATTEMPTS}::int AS maximum, false AS uncertain, NULL::uuid AS "runId",
-        d."scopeKind", d."scopeKey", d."createdAt", d."admittedAt" IS NULL AS routine, true AS runnable, false AS settling,
+        d."maxAttempts" AS maximum, false AS uncertain, NULL::uuid AS "runId",
+        d.name AS "scopeKind", d.key AS "scopeKey", d."createdAt", d.routine, true AS runnable, false AS settling,
         d."lastError" IS NOT NULL AS retrying, (${viewerCanRunNow} AND ${scopeCanRunNow(sql`d`, sql`now()`)}) AS "actionable"
-      FROM "ScopeDirty" d LEFT JOIN kinds ON kinds.kind=d."scopeKind"
-      WHERE (kinds.kind IS NOT NULL OR d.attempts >= ${MAX_SCOPE_ATTEMPTS}) ${scopeItem}
-        AND NOT EXISTS (SELECT 1 FROM history_rows h WHERE d."scopeKind"='bankEvent' AND d."scopeKey"=h.id::text)
+      FROM kernel_work d
+      WHERE d.type = ${"scope"} AND (${JSON.stringify([...kernel.registry.reconcilers.keys()])}::jsonb ? d.name OR d.attempts >= d."maxAttempts")
+        AND NOT EXISTS (SELECT 1 FROM history_rows h WHERE d.name='bankEvent' AND d.key=h.id::text)
       UNION ALL
       SELECT ${"scope"}::text,'bankEvent',h.id,'Accepted bank history',NULL,
         NULL,NULL,h.reason,0,1,
@@ -390,10 +359,10 @@ export async function readBackgroundWork(
           AND p.cursor->>'evidenceWait'='true' THEN 'statement_evidence' ELSE p."waitCause" END, p.attempts,
         p."maxAttempts", false, p."runId",
         target."scopeKind", target."scopeKey",
-        p."createdAt", ${passRoutine}, true, false, p."transientFailures" > 0 OR p."lastError" IS NOT NULL,
+        p."createdAt", p.routine, true, false, p."transientFailures" > 0 OR p."lastError" IS NOT NULL,
         (${viewerCanRunNow} AND ${passCanRunNow(sql`p`, sql`now()`, viewer.userId)})
-      FROM open_passes p JOIN passes ON passes.name=p.name
-      LEFT JOIN pass_targets target ON target.name=p.name AND target.key=p.key
+      FROM open_passes p LEFT JOIN pass_targets target ON target.name=p.name AND target.key=p.key
+      WHERE ${JSON.stringify([...kernel.registry.passes.keys()])}::jsonb ? p.name
       UNION ALL
       SELECT ${"ask"}::text, a.feature, a.id::text, asks.label, CASE WHEN a.state=${"sent"}::text THEN a."claimDeadline" WHEN NOT a."runPaused" THEN nullif(${freeAt(sql`a`)}, 'infinity'::timestamp) END, a."claimDeadline", a."claimToken",
         CASE WHEN a."lateAnswerCheck" AND a."waitCause" = ${"in_flight"} THEN 'late_answer_cache'
@@ -401,8 +370,8 @@ export async function readBackgroundWork(
           WHEN a."runPaused" THEN 'run_paused'
           WHEN asks.partition=a."claimPartition" AND NOT a.retrying AND a."waitCause" = ${kernelWaitCause.enum.provider_capacity} THEN 'claim_slots'
           ELSE coalesce(retry.reason, a."retryReason", a."waitCause") END, a.attempts,
-        a."maxAttempts", a.state=${"unknown"}::text, a."runId", a."scopeKind", a."scopeKey", a."createdAt",
-        a.runnable AND NOT a.immediate AND a."admittedAt" IS NULL,
+        a."maxAttempts", a.state=${"unknown"}::text, a."waitingRunId", a."scopeKind", a."scopeKey", a."createdAt",
+        a.runnable AND a.routine,
         a.runnable, a.state=${"sent"}::text, a.retrying, false
       FROM visible_asks a JOIN asks ON asks.feature=a.feature
       LEFT JOIN retry_reasons retry ON retry.hash=a."inputHash"
