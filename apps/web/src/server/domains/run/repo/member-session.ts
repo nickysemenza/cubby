@@ -71,7 +71,7 @@ export async function assertMemberSessionAssignment(
   entityId: string,
 ) {
   const [row] = await getDb(db)
-    .select({ id: runOperation.id })
+    .select({ startedAt: runOperation.startedAt })
     .from(runOperation)
     .innerJoin(run, eq(run.id, runOperation.runId))
     .where(
@@ -96,6 +96,7 @@ export async function assertMemberSessionAssignment(
       "MACHINERY_DECISION_NOT_OFFERED",
       "This record is not assigned to an active Member session.",
     );
+  return row.startedAt;
 }
 
 /** Claims only Member-session coordination, never the Worker's provider Asks. */
@@ -498,21 +499,18 @@ export async function completeMemberSessionAssignment(
       [{ id: target.entityId, entity: target.entityKind }],
       checkedAt,
     );
-    if (!actor.runId) {
-      const research = workQueueGapViews.find(
-        (view) =>
-          view.family === "research" && view.entity === target.entityKind,
-      );
-      if (research) {
-        const { prepareQualityPublications, publishQualitySnapshots } =
-          await import("~/server/generic/data-quality/repo/stored");
-        const ids = [target.entityId];
-        await publishQualitySnapshots(tx, {
-          kind: research.entity,
-          ids,
-          rows: await prepareQualityPublications(tx, research.entity, ids),
-        });
-      }
+    const research = workQueueGapViews.find(
+      (view) => view.family === "research" && view.entity === target.entityKind,
+    );
+    if (research) {
+      const { prepareQualityPublications, publishQualitySnapshots } =
+        await import("~/server/generic/data-quality/repo/stored");
+      const ids = [target.entityId];
+      await publishQualitySnapshots(tx, {
+        kind: research.entity,
+        ids,
+        rows: await prepareQualityPublications(tx, research.entity, ids),
+      });
     }
     await completeOperation(
       q,

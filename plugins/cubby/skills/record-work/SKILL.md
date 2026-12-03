@@ -14,3 +14,6 @@ needs with `{"action": "read", "path": "…"}`, passing a link's `#anchor` as
 
 If the Cubby connector is not connected, ask the member to connect it
 (`https://cubby.nickysemenza.com/api/mcp`) before continuing.
+
+Park last. Record research waits after evidence writes and use the fresh read time.
+An image attached after parking reopens the check.

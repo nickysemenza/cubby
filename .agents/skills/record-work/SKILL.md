@@ -24,3 +24,6 @@ For a Research check that has no public source or cannot be identified, use
 Work only the checks still missing on the fresh record. If two Products or
 Vendors might be the same record, name both through
 `data_exception.report_research_duplicate` and include the comparison evidence.
+
+Park last. Record research waits after evidence writes and use the fresh read time.
+An image attached after parking reopens the check.

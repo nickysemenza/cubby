@@ -14,6 +14,7 @@ import {
   ASK_BATCH_FIELD,
   GROUP_ANSWER_FIELD,
   groupAnswer,
+  researchDuplicateMerge,
 } from "@cubby/schemas/kernel/stage";
 import {
   STATEMENT_SELLER_RESEARCH,
@@ -371,6 +372,17 @@ async function prepareRecordDecision(
     await import("~/server/kernel/api");
   const record = await recordOf(db, input.entity, input.id);
   const subject = recordSubject(input.entity, record.id);
+  if (
+    input.decisions.some(
+      (decision) =>
+        decision.kind === "same" &&
+        researchDuplicateMerge.safeParse(decision.value).success,
+    )
+  )
+    throw createAppError(
+      "MACHINERY_DECISION_NOT_OFFERED",
+      "Open the reviewed merge for this pair and confirm its survivor.",
+    );
   const read = await machinery(db, viewer, {
     entity: input.entity,
     id: record.id,

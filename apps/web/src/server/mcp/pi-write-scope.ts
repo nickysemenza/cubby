@@ -21,6 +21,7 @@ import {
   recordShipmentEvidenceInput,
   type RetainedShipmentEvidence,
 } from "@cubby/schemas/shipment-evidence";
+import { parseShortcode } from "@cubby/shared";
 import { and, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 import { escapeRegExp } from "es-toolkit";
 import { z } from "zod";
@@ -782,12 +783,34 @@ function publicationRoot(action: string, args: AgentToolArguments) {
         entity: "inventory",
         id: z.string().parse(args.inventoryEntryId),
       } as const;
-    case "data_exception.set_exception":
+    case "data_exception.report_research_duplicate": {
+      const id = z.string().parse(args.record);
+      const entity = parseShortcode(id)?.type;
+      requireProof(entity === "product" || entity === "vendor");
+      return {
+        entity: entity === "vendor" ? "vendor" : "product",
+        id,
+      } as const;
+    }
+    case "data_exception.set_exception": {
+      if (
+        args.reason === "research_no_public_source" ||
+        args.reason === "research_not_identifiable"
+      ) {
+        const id = z.string().parse(args.entityId);
+        const entity = parseShortcode(id)?.type;
+        requireProof(entity === "product" || entity === "vendor");
+        return {
+          entity: entity === "vendor" ? "vendor" : "product",
+          id,
+        } as const;
+      }
       requireProof(
         args.check === "email_original_missing" &&
           args.reason === "unavailable",
       );
       return { entity: "email", id: z.string().parse(args.entityId) } as const;
+    }
     case "shipments.associate":
       return {
         entity: "shipment",

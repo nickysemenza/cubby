@@ -94,9 +94,11 @@ for claims, receipts and completion.
 
 A dependency belongs to its action. Missing Vendor website evidence can block
 a domain search while independent logo research stays eligible. A known receipt
-sender can support discovery. Record a data exception after research establishes
-that a fact is unavailable or inapplicable. A dependent action still needs its
-own evidence.
+sender can support discovery. Record a research wait when public sources have
+been checked or the record could not be identified. Include the evidence read
+time or live assignment. New evidence on the same record reopens the check.
+A possible duplicate belongs in Needs you, where a member can review a merge
+or keep the records separate. A dependent action still needs its own evidence.
 
 When a prerequisite changes, recheck only affected work through its owning
 writer. Reuse Run references and preserve explicit stops and completed receipts.

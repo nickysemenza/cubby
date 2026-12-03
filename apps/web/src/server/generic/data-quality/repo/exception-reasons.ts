@@ -20,6 +20,12 @@ export const researchDuplicateReason = "research_duplicate_pending";
 export const isResearchOutcome = (reason: string) =>
   isResearchWaitReason(reason) || reason === researchDuplicateReason;
 
+const protectedResearchChecks = new Set<DataCheck>([
+  "purchase_itemization",
+  "order_id",
+  "expense_product_resolution",
+]);
+
 /** The one source of the reasons each exemptible check accepts. */
 const EXCEPTION_REASONS = {
   email_original_missing: ["unavailable"],
@@ -44,22 +50,15 @@ const EXCEPTION_REASONS = {
   // A check absent from this map admits no reason and cannot be excepted.
   // Unbranded components and separately uncatalogued kit parts may have no
   // brandName or issued identifier to record.
-  product_brand: ["not_applicable", "unavailable"],
-  product_category: ["not_applicable", "insufficient_detail"],
-  product_external_id: ["not_issued", "unavailable"],
-  // `unavailable` is the common one and the reason this check earns its keep:
-  // a discontinued item whose listings are all retired has NO canonical asset,
-  // and substituting a neighbouring generation is worse than no image because
-  // the swap is undetectable later. Before this check existed that finding had
-  // nowhere to live but free-text notes, so every sweep re-researched the same
-  // dead ends. `not_applicable` covers a `misc:` bucket row, which is a
-  // stocked pseudo-product that no single photograph describes.
-  product_image: ["unavailable", "not_applicable"],
+  product_brand: ["not_applicable"],
+  product_category: ["not_applicable"],
+  product_external_id: ["not_issued"],
+  // A catalogue bucket has no single representative image.
+  product_image: ["not_applicable"],
   // A subject may not lift from its photo, and some stock never needs a cutout.
   product_cutout: ["unavailable", "not_applicable"],
   // A regional or defunct vendor can have no mark or site worth recording.
-  vendor_logo: ["unavailable"],
-  vendor_website: ["unavailable", "not_applicable"],
+  vendor_website: ["not_applicable"],
   vendor_order_evidence: ["not_applicable"],
   // A price that enrichment could not find stays unknowable; a freebie or
   // sample has none to find.
@@ -97,6 +96,8 @@ export const exceptionReasonsFor = (
         ...(Object.entries(EXCEPTION_REASONS).find(
           ([key]) => key === check,
         )?.[1] ?? []),
-        ...(researchChecks.has(check) ? researchWaitReasons : []),
+        ...(researchChecks.has(check) && !protectedResearchChecks.has(check)
+          ? researchWaitReasons
+          : []),
       ]
     : [];

@@ -1,9 +1,11 @@
 import { entitySummary } from "@cubby/schemas/entity-summary";
 import { productFiltersSchema } from "@cubby/schemas/product";
 import { workQueueInput } from "@cubby/schemas/work-queue";
+import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   createExpense,
   updateExpense,
@@ -155,14 +157,26 @@ describe("stored Product quality", () => {
 
   it("parks a researched missing fact and reopens it only on that record's evidence", async () => {
     const { item, kit } = await seed();
+    const checkedAt = async () => {
+      const {
+        rows: [clock],
+      } = await repositoryQueries(ctx.db).execute<{ time: string }>(
+        sql`SELECT clock_timestamp()::text AS time`,
+      );
+      return new Date(clock!.time).toISOString();
+    };
+    const outcome = {
+      entityId: item.id,
+      check: "product_category",
+      reason: "research_not_identifiable",
+      note: "The synthetic packaging gives no item identity.",
+    } as const;
+    await expect(setDataException(ctx.db, outcome, ctx.actor)).rejects.toThrow(
+      /evidence read time/,
+    );
     await setDataException(
       ctx.db,
-      {
-        entityId: item.id,
-        check: "product_category",
-        reason: "research_not_identifiable",
-        note: "The synthetic packaging gives no item identity.",
-      },
+      { ...outcome, checkedAt: await checkedAt() },
       ctx.actor,
     );
     const offersCategory = async () =>
@@ -191,6 +205,23 @@ describe("stored Product quality", () => {
       ctx.db,
       item.entityId,
       { model: "New-model-1" },
+      ctx.actor,
+    );
+    await refresh();
+    expect(await offersCategory()).toBe(true);
+    await setDataException(
+      ctx.db,
+      { ...outcome, checkedAt: await checkedAt() },
+      ctx.actor,
+    );
+    await createExpense(
+      ctx.db,
+      makeExpenseInput({
+        name: "Synthetic new order evidence",
+        productId: item.id,
+        cost: 4,
+        productQuantity: 1,
+      }),
       ctx.actor,
     );
     await refresh();

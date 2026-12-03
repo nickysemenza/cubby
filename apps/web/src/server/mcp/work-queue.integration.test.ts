@@ -39,8 +39,11 @@ import {
   sourceOrderObservation,
 } from "~/server/db/schema";
 import { withWorkCauseBudget } from "~/server/db/work-read-budget";
+import { deleteProducts } from "~/server/domains/product/repo/crud";
+import { mergeProducts } from "~/server/domains/product/repo/merge";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";
+import { researchDuplicateReason } from "~/server/generic/data-quality/repo/exception-reasons";
 import { reportResearchDuplicate } from "~/server/generic/data-quality/repo/exceptions";
 import {
   prepareQualityPublications,
@@ -70,6 +73,13 @@ describe("machinery.needsYou MCP read", () => {
       kind: "member",
       userId: ctx.actor.userId,
     });
+    const checkedAt = async () => {
+      const [clock] = await getDb(ctx.db).execute<{ time: string }>(
+        sql`SELECT clock_timestamp()::text AS time`,
+        "objects",
+      );
+      return new Date(clock!.time).toISOString();
+    };
     const first = await createProductIdentityFixture(
       ctx.db,
       makeProductInput({
@@ -89,6 +99,7 @@ describe("machinery.needsYou MCP read", () => {
         record: first.id,
         candidate: other.id,
         note: "Identical labels, but no model appears on either package.",
+        checkedAt: await checkedAt(),
       }),
     ).toEqual({ offered: true });
     const page = () =>
@@ -97,9 +108,10 @@ describe("machinery.needsYou MCP read", () => {
       (item) => item.holdKind === "duplicate",
     );
     expect(row?.actions).toMatchObject([
+      { channel: "identity", kind: "same" },
       { channel: "identity", kind: "distinct" },
     ]);
-    const action = row?.actions[0];
+    const action = row?.actions.find(({ kind }) => kind === "distinct");
     if (!action) throw new Error("Missing duplicate answer");
     const { label: _label, ...decision } = action;
     const operation = await loadOperationHandler("machinery.decide");
@@ -125,6 +137,61 @@ describe("machinery.needsYou MCP read", () => {
     expect(
       (await page()).items.some((item) => item.holdKind === "duplicate"),
     ).toBe(false);
+    const report = async (record: string, candidate: string) =>
+      reportResearchDuplicate(ctx.db, ctx.actor, {
+        record,
+        candidate,
+        note: "Possible duplicate based on synthetic packaging.",
+        checkedAt: await checkedAt(),
+      });
+    expect(await report(first.id, other.id)).toEqual({ offered: false });
+    expect(await report(other.id, first.id)).toEqual({ offered: false });
+    const survivor = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic survivor assembly" }),
+      ctx.actor,
+    );
+    await mergeProducts(
+      ctx.db,
+      { keepId: survivor.id, mergeIds: [other.id] },
+      ctx.actor,
+    );
+    expect(await report(first.id, survivor.id)).toEqual({ offered: false });
+
+    for (const action of ["merge", "delete"] as const) {
+      for (const retireReporter of [false, true]) {
+        const retired = await createProductIdentityFixture(
+          ctx.db,
+          makeProductInput({
+            name: `Synthetic retired ${action} ${retireReporter}`,
+          }),
+          ctx.actor,
+        );
+        const record = retireReporter ? retired : first;
+        const candidate = retireReporter ? first : retired;
+        expect(await report(record.id, candidate.id)).toEqual({
+          offered: true,
+        });
+        if (action === "merge") {
+          await mergeProducts(
+            ctx.db,
+            { keepId: survivor.id, mergeIds: [retired.id] },
+            ctx.actor,
+          );
+        } else {
+          await deleteProducts(ctx.db, [retired.entityId], ctx.actor);
+        }
+        expect(
+          (await page()).items.some((item) => item.holdKind === "duplicate"),
+        ).toBe(false);
+        const { rows } = await repositoryQueries(ctx.db).execute<{
+          found: number;
+        }>(sql`
+          SELECT 1 AS found FROM "DataException"
+          WHERE "entityId" = ${record.entityId} AND reason = ${researchDuplicateReason}`);
+        expect(rows).toHaveLength(0);
+      }
+    }
   });
 
   it("pages public records with member gaps and their offered actions", async () => {

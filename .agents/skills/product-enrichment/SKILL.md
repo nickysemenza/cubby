@@ -52,6 +52,9 @@ adding another image; skip redundant catalog views.
 
 ## Research and identity
 
+Park last. Attach any proved image and write the sourced facts before recording a research wait.
+An image attached after parking reopens the check.
+
 An unidentified free packet or replacement part can retain a Product for the
 supported item identity while its variety, model or maker remains unknown.
 Use a descriptive name such as "Unidentified free seed packet"; keep the
@@ -115,8 +118,7 @@ identifier kinds and issuer ownership.
 Your writes are the member's: a supported value may replace an existing one, and
 preserve useful prior research in notes with enough context to distinguish it. A
 fact with no official source after searching gets a `data_exception` on that gap
-(`reason: unavailable`, its note naming what you searched: "searched, not
-available") so the record leaves the Research queue until new evidence changes
+(`reason: research_no_public_source`, with the sources searched in its note) so the record leaves the Research queue until new evidence changes
 it; do not loop on unchanged failures. The same rules cover a Vendor's website
 and logo gaps: the Vendor's own site and its own logo image, found by search,
 fill them; a Vendor with no official site found gets the exception, and several

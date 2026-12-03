@@ -22,6 +22,7 @@ import type { z } from "zod";
 
 import type { dataQualityContract } from "~/contracts/data-quality.contract";
 import type { Database } from "~/server/db";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import {
   databaseForTransaction,
   getDb,
@@ -31,9 +32,11 @@ import { piPublicationCheck } from "~/server/db/pi-write-context";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { dataExceptionRecord, email } from "~/server/db/schema";
 import { currentMemberLedgerParty } from "~/server/domains/ledger-party/repo/current-member-party";
-import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
 import { assertMemberSessionAssignment } from "~/server/domains/run/repo/member-session";
-import { insertOperation } from "~/server/domains/run/repo/run-operation";
+import {
+  insertOperation,
+  readOperation,
+} from "~/server/domains/run/repo/run-operation";
 import { createAppError } from "~/server/errors/app-error";
 import {
   computeChanges,
@@ -60,6 +63,8 @@ import { enterHouseholdGate } from "~/server/kernel/gate";
 import {
   publishWorkGap,
   researchDuplicateScope,
+  RESEARCH_DUPLICATE_SCOPE,
+  livePublishedPair,
 } from "~/server/kernel/work-publication";
 
 import { storedEntryFor } from "./entry";
@@ -77,6 +82,25 @@ const storedException = (row: {
   note: string;
 }) =>
   dataException.parse({ check: row.check, reason: row.reason, note: row.note });
+
+async function verifyResearchBasis(
+  db: Database,
+  records: readonly { entity: string; id: string }[],
+  readAt: string | undefined,
+  assignedAt: Date | null,
+) {
+  const checkedAt = readAt ? new Date(readAt) : assignedAt;
+  const [clock] = await getDb(db).execute<{ at: string }>(
+    sql`SELECT clock_timestamp()::text AS at`,
+    "objects",
+  );
+  if (!checkedAt || !clock || checkedAt.getTime() > Date.parse(clock.at))
+    throw createAppError(
+      "RECORD_WORK_STALE",
+      "Read the current evidence before recording your research outcome.",
+    );
+  await assertRecordWorkUnchanged(db, records, checkedAt);
+}
 
 const mutateException = async (
   db: Database,
@@ -115,8 +139,14 @@ const mutateException = async (
     researchWait && input.run
       ? await resolveOrThrow(db, "run", input.run)
       : null;
-  const checkedAt =
-    researchWait && input.checkedAt ? new Date(input.checkedAt) : new Date();
+  if (
+    researchWait &&
+    ((actor.agentId && !runId) || (!runId && !input.checkedAt))
+  )
+    throw createAppError(
+      "RECORD_WORK_STALE",
+      "Research outcomes require the evidence read time or an active assignment. Agents must include the assignment Run.",
+    );
   const moneyCheck =
     entityKind === "purchase" &&
     (input.check === "paperwork_mismatch" ||
@@ -125,8 +155,15 @@ const mutateException = async (
   await withTransaction(db, async (tx) => {
     if (moneyCheck || researchWait) await enterHouseholdGate(tx);
     const source = databaseForTransaction(tx);
-    if (runId)
-      await assertMemberSessionAssignment(source, actor, runId, entityKind, id);
+    const assignedAt = runId
+      ? await assertMemberSessionAssignment(
+          source,
+          actor,
+          runId,
+          entityKind,
+          id,
+        )
+      : null;
     // Lock the record so concurrent waiver edits serialize on it.
     const locked = await tx.execute(
       sql`SELECT 1 FROM ${table} WHERE ${table.id} = ${id} AND ${liveQualityRow(table)} FOR UPDATE`,
@@ -171,7 +208,9 @@ const mutateException = async (
         "RUN_CONTROL_REFUSED",
         "The Run has no approved record assignment.",
       );
-    if (delegated) {
+    if (delegated && researchWait) {
+      await delegated([id]);
+    } else if (delegated) {
       if (
         !("reason" in input) ||
         input.check !== "email_original_missing" ||
@@ -214,15 +253,11 @@ const mutateException = async (
           "CONSTRAINT_VIOLATION",
           "This record has no missing fact to research.",
         );
-      if (checkedAt.getTime() > Date.now())
-        throw createAppError(
-          "RECORD_WORK_STALE",
-          "The evidence read time is in the future.",
-        );
-      await assertRecordWorkUnchanged(
+      await verifyResearchBasis(
         source,
         [{ entity: entityKind, id }],
-        checkedAt,
+        input.checkedAt,
+        assignedAt,
       );
     }
     if ("reason" in input) {
@@ -241,11 +276,12 @@ const mutateException = async (
     }
     const now = new Date();
     const retained = current.filter((item) => item.check !== input.check);
-    const note = delegated
-      ? "The Email provider confirmed that the original was deleted."
-      : "reason" in input
-        ? input.note.trim()
-        : "";
+    const note =
+      delegated && !researchWait
+        ? "The Email provider confirmed that the original was deleted."
+        : "reason" in input
+          ? input.note.trim()
+          : "";
     if ("reason" in input) {
       await tx
         .insert(dataExceptionRecord)
@@ -255,13 +291,14 @@ const mutateException = async (
           check: input.check,
           reason: input.reason,
           note,
+          ...(researchWait && { updatedAt: sql`now() AT TIME ZONE 'UTC'` }),
         })
         .onConflictDoUpdate({
           target: [dataExceptionRecord.entityId, dataExceptionRecord.check],
           set: {
             reason: input.reason,
             note,
-            updatedAt: now,
+            updatedAt: researchWait ? sql`now() AT TIME ZONE 'UTC'` : now,
           },
         });
     } else {
@@ -369,7 +406,6 @@ export async function reportResearchDuplicate(
   actor: ActorContext,
   input: ReportInput,
 ) {
-  requireMemberControl(actor);
   const kind = parseShortcode(input.record)?.type;
   const refuse = () =>
     createAppError(
@@ -383,17 +419,45 @@ export async function reportResearchDuplicate(
   )
     throw refuse();
   const runId = input.run ? await resolveOrThrow(db, "run", input.run) : null;
+  if ((actor.agentId && !runId) || (!runId && !input.checkedAt))
+    throw createAppError(
+      "RECORD_WORK_STALE",
+      "A duplicate report needs the evidence read time or a live assignment. Agents must include the assignment Run.",
+    );
   return householdWrite(db, async (tx) => {
     const id = await resolveLiveShortcode(tx, input.record, kind);
     const candidate = await resolveLiveShortcode(tx, input.candidate, kind);
     if (!id || !candidate || id === candidate) throw refuse();
-    if (runId) await assertMemberSessionAssignment(tx, actor, runId, kind, id);
+    const operationId = `research-duplicate:${id}`;
+    const assignedAt = runId
+      ? await assertMemberSessionAssignment(tx, actor, runId, kind, id)
+      : null;
+    const delegated = piPublicationCheck();
+    if (actor.agentId?.startsWith("pi:") && !delegated) throw refuse();
+    await delegated?.([id]);
+    if (runId && (await readOperation(getDb(tx), { runId, operationId })))
+      return { offered: false };
+    await verifyResearchBasis(
+      tx,
+      [
+        { entity: kind, id },
+        { entity: kind, id: candidate },
+      ],
+      input.checkedAt,
+      assignedAt,
+    );
     const subject = recordSubject(kind, id);
     const other = recordSubject(kind, candidate);
-    const [first, second] = [subject, other].sort();
     const result = await repositoryQueries(tx).execute<{ kind: string }>(sql`
-      SELECT kind FROM "Decision" WHERE channel = ${"identity"} AND subject = ${first}
-        AND slot = ${second} ORDER BY at DESC, id DESC LIMIT 1`);
+      WITH RECURSIVE aliases(root, id) AS (
+        VALUES (1, ${id}::uuid), (2, ${candidate}::uuid)
+        UNION
+        SELECT aliases.root, e.id FROM aliases JOIN "Entity" e ON e."mergedIntoId" = aliases.id AND e.kind = ${kind}
+      )
+      SELECT d.kind FROM "Decision" d
+      JOIN aliases a ON d.subject = ${kind} || ':' || a.id::text
+      JOIN aliases b ON d.slot = ${kind} || ':' || b.id::text AND a.root <> b.root
+      WHERE d.channel = ${"identity"} ORDER BY d.at DESC, d.id DESC LIMIT 1`);
     if (result.rows[0]?.kind && result.rows[0].kind !== "release")
       return { offered: false };
 
@@ -411,6 +475,19 @@ export async function reportResearchDuplicate(
       actions: [
         {
           channel: "identity",
+          kind: "same",
+          subject,
+          field: other,
+          value: {
+            researchMerge: {
+              entity: kind,
+              records: [input.record, input.candidate],
+            },
+          },
+          label: "Review merge",
+        },
+        {
+          channel: "identity",
           kind: "distinct",
           subject,
           field: other,
@@ -424,6 +501,15 @@ export async function reportResearchDuplicate(
     const queries = repositoryQueries(tx);
     if (quality && pending.length) {
       const note = input.note;
+      const storedBefore = await queries
+        .select()
+        .from(dataExceptionRecord)
+        .where(
+          and(
+            eq(dataExceptionRecord.entityId, id),
+            inArray(dataExceptionRecord.check, pending),
+          ),
+        );
       await queries
         .insert(dataExceptionRecord)
         .values(
@@ -433,11 +519,34 @@ export async function reportResearchDuplicate(
             check,
             reason: researchDuplicateReason,
             note,
+            updatedAt: sql`now() AT TIME ZONE 'UTC'`,
           })),
         )
         .onConflictDoUpdate({
           target: [dataExceptionRecord.entityId, dataExceptionRecord.check],
-          set: { reason: researchDuplicateReason, note, updatedAt: new Date() },
+          set: {
+            reason: researchDuplicateReason,
+            note,
+            updatedAt: sql`now() AT TIME ZONE 'UTC'`,
+          },
+        });
+      const changes = computeChanges(
+        { dataExceptions: storedBefore.map(storedException) },
+        {
+          dataExceptions: pending.map((check) => ({
+            check,
+            reason: researchDuplicateReason,
+            note,
+          })),
+        },
+        ["dataExceptions"],
+      );
+      if (changes)
+        await logAuditEntry(tx, actor, {
+          entityKind: kind,
+          entityId: id,
+          action: "update",
+          changes,
         });
       await publishQualitySnapshots(tx, { kind, ids: [id], rows: [quality] });
     }
@@ -446,7 +555,7 @@ export async function reportResearchDuplicate(
         getDb(tx),
         {
           runId,
-          operationId: `research-duplicate:${id}:${candidate}`,
+          operationId,
           kind: "member_session_evidence",
           inputFingerprint: scope.key,
           state: "completed",
@@ -466,17 +575,48 @@ export async function resolveResearchDuplicate(
   subject: string,
   other: string,
 ) {
-  const scope = researchDuplicateScope(subject, other);
-  const owned = await repositoryQueries(tx).execute<{ ids: string[] }>(sql`
+  await removeResearchDuplicates(
+    tx,
+    kind,
+    sql`"scopeKey" = ${researchDuplicateScope(subject, other).key}`,
+  );
+}
+
+export async function retireResearchDuplicates(
+  tx: Database,
+  kind: "product" | "vendor",
+  ids: readonly string[],
+) {
+  await removeResearchDuplicates(
+    tx,
+    kind,
+    sql`EXISTS (SELECT FROM unnest(string_to_array("scopeKey", '|')) AS record(subject) WHERE record.subject = ANY(${textArrayParam(ids.map((id) => recordSubject(kind, id)))}))`,
+  );
+}
+
+async function removeResearchDuplicates(
+  tx: Database,
+  kind: "product" | "vendor",
+  match: ReturnType<typeof sql>,
+) {
+  const query = repositoryQueries(tx);
+  const owned = await query.execute<{ ids: string[] }>(sql`
     DELETE FROM "ScopeState"
-    WHERE "scopeKind" = ${scope.kind} AND "scopeKey" = ${scope.key} AND rules = 'work-publication'
+    WHERE "scopeKind" = ${RESEARCH_DUPLICATE_SCOPE} AND ${match} AND rules = 'work-publication'
     RETURNING ARRAY[split_part(gaps #>> '{0,actions,0,subject}', ':', 2),
       split_part(gaps #>> '{0,actions,0,field}', ':', 2)] AS ids`);
-  const ids = owned.rows.flatMap((row) => row.ids);
-  if (ids.length)
+  const ids = [...new Set(owned.rows.flatMap((row) => row.ids))];
+  if (ids.length) {
+    await query.execute(sql`DELETE FROM "DataException" d
+      WHERE d."entityId"::text = ANY(${textArrayParam(ids)}) AND d."entityKind" = ${kind}
+        AND d.reason = ${researchDuplicateReason} AND NOT EXISTS (
+          SELECT FROM "ScopeState" held WHERE held."scopeKind" = ${RESEARCH_DUPLICATE_SCOPE}
+            AND (${kind} || ':' || d."entityId"::text) = ANY(string_to_array(held."scopeKey", '|'))
+            AND ${livePublishedPair(sql`held."scopeKind"`, sql`held."scopeKey"`)})`);
     await publishQualitySnapshots(tx, {
       kind,
       ids,
       rows: await prepareQualityPublications(tx, kind, ids),
     });
+  }
 }

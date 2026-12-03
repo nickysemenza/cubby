@@ -82,7 +82,7 @@ async function loadExceptions(
               AND change."entityId" = ${outer(dataExceptionRecord.entityId)}
               AND change."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
               AND change.provenance IS NULL
-              AND change.changes ?| ${textArrayParam(["name", "description", "model", "brandId", "vendorId", "orderId", "notes", "website", "externalIds"])})
+              AND change.changes ?| ${textArrayParam(["name", "description", "model", "brandId", "vendorId", "orderId", "notes", "website", "externalIds", "aliases"])})
           OR EXISTS (SELECT FROM "EntityAttachment" evidence
             WHERE evidence."entityId" = ${outer(dataExceptionRecord.entityId)}
               AND evidence."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
@@ -91,6 +91,19 @@ async function loadExceptions(
             WHERE evidence."entityId" = ${outer(dataExceptionRecord.entityId)}
               AND evidence."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
               AND ${notDeleted("evidence")})
+          OR EXISTS (SELECT FROM "Expense" line
+            WHERE line."productId" = ${outer(dataExceptionRecord.entityId)}
+              AND line."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
+              AND ${notDeleted("line")})
+          OR EXISTS (SELECT FROM "Purchase" source
+            WHERE source."vendorId" = ${outer(dataExceptionRecord.entityId)}
+              AND source."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
+              AND ${notDeleted("source")})
+          OR EXISTS (SELECT FROM "EntityLink" source
+            WHERE ${outer(dataExceptionRecord.entityId)} IN (source."fromEntityId", source."toEntityId")
+              AND source.kind = ${"purchaseProduct"}
+              AND source."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
+              AND ${notDeleted("source")})
         ) ELSE true END`,
     })
     .from(dataExceptionRecord)
@@ -200,7 +213,13 @@ export async function prepareQualityPublications(
   ids: readonly string[],
 ): Promise<QualityPublication[]> {
   const entry = storedEntryFor(kind);
-  const observedAt = new Date().toISOString();
+  const [clock] = await unwrapDb(db).execute<{ at: string }>(
+    sql`SELECT (clock_timestamp() AT TIME ZONE 'UTC')::text AS at`,
+    "objects",
+  );
+  if (!clock)
+    throw new Error("Quality publication could not read the database clock.");
+  const observedAt = clock.at;
   // Loaders need not promise source-row order; publication comparisons do.
   return (await evaluateLiveQuality(db, entry, ids))
     .map((row) => ({
@@ -283,7 +302,7 @@ export async function publishQualitySnapshots(
       RETURNING q."entityId"
     ), written AS (
       INSERT INTO "QualitySnapshot" ("entityId", kind, "rulesVersion", checks, "computedAt")
-      SELECT r."entityId", r.kind, r."rulesVersion", r.checks, now() AT TIME ZONE 'UTC'
+      SELECT r."entityId", r.kind, r."rulesVersion", r.checks, clock_timestamp() AT TIME ZONE 'UTC'
       FROM input r JOIN "Entity" live ON live.id = r."entityId" AND live.kind = r.kind
         AND ${notDeleted("live")}
       ON CONFLICT ("entityId") DO UPDATE SET

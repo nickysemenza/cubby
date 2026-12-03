@@ -303,8 +303,8 @@ describe("commitPhotoGroup", () => {
       {
         entityId: existing.id,
         check: "product_external_id",
-        reason: "unavailable",
-        note: "No readable identifier was available in the earlier catalog evidence.",
+        reason: "not_issued",
+        note: "The original maker confirms this style was not assigned an identifier.",
       },
       ctx.actor,
     );
