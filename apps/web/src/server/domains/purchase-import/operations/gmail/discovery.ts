@@ -790,9 +790,12 @@ export async function startMailDiscovery(
 export async function reconcileHistoricalMailDiscovery(
   db: Database,
   transaction: PassPageTransaction,
-  after?: RunId,
+  options: { after?: RunId; historyEnabled?: boolean } = {},
 ) {
-  const { historyEnabledAt } = await transaction(readMailImportSettings);
+  const { after } = options;
+  const historyEnabled =
+    options.historyEnabled ??
+    Boolean((await transaction(readMailImportSettings)).historyEnabledAt);
   const rosterSize = 16;
   const owners = await transaction((tx) =>
     getDb(tx)
@@ -811,7 +814,7 @@ export async function reconcileHistoricalMailDiscovery(
           historicalMailDiscoverySql(),
           after ? gt(runTable.id, after) : undefined,
           sql`NOT ${runPassWorking(sql`${runTable.id}`)}`,
-          historyEnabledAt
+          historyEnabled
             ? eq(runTable.failureCode, HISTORICAL_MAIL_IMPORT_OFF)
             : or(
                 eq(runTable.status, "running"),
@@ -839,7 +842,7 @@ export async function reconcileHistoricalMailDiscovery(
     )
       continue;
     await transaction(async (tx) => {
-      if (historyEnabledAt)
+      if (historyEnabled)
         await launchWorkflowRun(tx, {
           runId: owner.id,
           purpose: "mail_discovery",
@@ -851,7 +854,7 @@ export async function reconcileHistoricalMailDiscovery(
   }
   const next =
     owners.length === rosterSize ? (owners.at(-1)?.id ?? null) : null;
-  if (!historyEnabledAt || next) return next;
+  if (!historyEnabled || next) return next;
   const mailboxes = await transaction(listMemberMailboxes);
   for (const mailbox of mailboxes) {
     if (!mailbox.userId) continue;

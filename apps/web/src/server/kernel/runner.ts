@@ -238,25 +238,24 @@ export async function runKernel(
           let exhausted = true;
           let ran = 0;
           let independentPages = 0;
+          let ranDrain = false;
+          const onPage = (name: string, trackedByDrain: boolean) => {
+            ranDrain = name === "household.drain";
+            if (inExplicitDrain() && !trackedByDrain) independentPages++;
+          };
           // Recovery before the first round can exhaust the whole slice.
           // Preserve one ordinary Pass turn even when no round could start.
           if (outer && kernelSliceExpired()) {
-            if (await runOnePass(db, registry)) ran++;
+            if (
+              await runOnePass(db, registry, onPage, { startAfterSlice: true })
+            )
+              ran++;
           }
           while (Date.now() < deadline) {
             const scopes = await runScopeBatch(db, registry);
             const asks = await runQueuedAsks(db, registry, ASK_BATCH);
-            let ranDrain = false;
-            const passes = (await runOnePass(
-              db,
-              registry,
-              (name, trackedByDrain) => {
-                ranDrain = name === "household.drain";
-                if (inExplicitDrain() && !trackedByDrain) independentPages++;
-              },
-            ))
-              ? 1
-              : 0;
+            ranDrain = false;
+            const passes = (await runOnePass(db, registry, onPage)) ? 1 : 0;
             let retries = 0;
             if (
               outer &&

@@ -278,9 +278,10 @@ single pending wake for the earliest admitted deadline. A worker acknowledges a
 late automatic permit before opening Postgres.
 A live claim retains its lease recovery. Empty deliveries back off with jitter
 for up to four retries. Four failed recovery replays leave the work for daylight.
-An ordinary delivery still attempts one Pass claim when Ask expiry and cache
-recovery use the entire slice before its first claim round. Paid Ask retry
-admission and quote publication run after the first claim round.
+Ask expiry and cache recovery stop at the delivery's slice boundary. An
+ordinary delivery still offers one Pass page if recovery used the slice
+before its first claim round. Paid Ask retry admission and quote publication
+run after the first claim round.
 The outer runner owns this check for nested drains and shares each feature's
 price across admission and publication in that invocation. The quote uses the
 latest 25 positive usage samples for that feature. A failed check records its

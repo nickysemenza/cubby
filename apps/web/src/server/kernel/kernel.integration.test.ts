@@ -4588,8 +4588,8 @@ describe("evidence-facts kernel", () => {
     const ranPass = vi.fn();
     const pass = definePass({
       name: "fixture.ready-pass",
-      async run(_db, cursor) {
-        ranPass();
+      async run(_db, cursor, claim) {
+        ranPass(claim.startAfterSlice);
         return { cursor, done: true };
       },
     });
@@ -4689,7 +4689,7 @@ describe("evidence-facts kernel", () => {
     try {
       await withExplicitDrain(async () => {
         await kernel.run(ctx.db, RUN);
-        expect(ranPass).toHaveBeenCalledOnce();
+        expect(ranPass).toHaveBeenCalledExactlyOnceWith(true);
         clock.mockRestore();
         expect(
           (await drainWorkState(ctx.db, kernel.registry)).runnable,

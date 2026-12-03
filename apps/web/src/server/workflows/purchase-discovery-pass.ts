@@ -2,6 +2,7 @@ import { runEntityId } from "@cubby/schemas/identifiers";
 import { createLogger } from "@cubby/worker-tracing";
 import { z } from "zod";
 
+import { readMailImportSettings } from "~/server/domains/purchase-import/repo/mail-import-settings";
 import {
   definePass,
   withPassPageTransaction,
@@ -70,6 +71,11 @@ export const mailboxDiscoveryPass = definePass({
     if (gmailOAuthConfigured()) {
       const pageTransaction: PassPageTransaction = (work) =>
         withPassPageTransaction(db, work, claim);
+      const historyEnabled = Boolean(
+        (await pageTransaction(readMailImportSettings)).historyEnabledAt,
+      );
+      // Resolve terminal execution before checking for history admission.
+      if (historyEnabled) await reconcileRunPasses(db, pageTransaction);
       const { startMailDiscovery, reconcileHistoricalMailDiscovery } =
         await import("~/server/domains/purchase-import/operations/gmail/discovery");
       const after = z.object({ historyAfter: runEntityId }).safeParse(cursor)
@@ -77,10 +83,10 @@ export const mailboxDiscoveryPass = definePass({
       const historyAfter = await reconcileHistoricalMailDiscovery(
         db,
         pageTransaction,
-        after,
+        { after, historyEnabled },
       );
       if (historyAfter) return { cursor: { historyAfter }, done: false };
-      await reconcileRunPasses(db, pageTransaction);
+      if (!historyEnabled) await reconcileRunPasses(db, pageTransaction);
       const mail = await startMailDiscovery(db, { pageTransaction });
       log.info("purchase discovery", {
         mailPassesStarted: mail.started,
