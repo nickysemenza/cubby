@@ -46,7 +46,6 @@ import {
   readImportSourceClaimFamily,
   readSourceFamilyOrder,
 } from "~/server/domains/purchase-import/repo/source-claim-family";
-import { firstOrderItemisationSql } from "~/server/domains/purchase-import/repo/work-sources";
 import {
   publishImportReview,
   keepRecordedImportReview,
@@ -137,7 +136,7 @@ const observationRivals = (target: SQL) => sql`
   WHERE p.id <> ${target}
 `;
 
-const unresolvedRivals = (target: SQL) => sql`
+export const unresolvedRivals = (target: SQL) => sql`
   SELECT jsonb_agg(p.id ORDER BY p.id) AS ids,
     jsonb_agg(jsonb_build_object('id', p.id, 'code', p.shortcode, 'pairKey', p."pairKey") ORDER BY p.id) AS choices
   FROM (${observationRivals(target)}) p
@@ -162,6 +161,22 @@ async function rememberedObservationIdentity(
   return remembered[0]?.slot.slice("work:import-review:".length);
 }
 
+export const firstOrderItemisationSql = (target: SQL) => sql`(
+  (original."emailId" IS NOT NULL OR original."sourceKind" = ${"mail_message"})
+  AND coalesce(original.extraction#>>'{candidate,sourceEvent}', '') NOT IN (${"refunded"}, ${"cancelled"})
+  AND NOT (
+    EXISTS (SELECT FROM jsonb_array_elements(original.extraction#>'{candidate,lines}') item
+      WHERE item->>'lineKind' = ${"other_adjustment"})
+    AND NOT EXISTS (SELECT FROM jsonb_array_elements(original.extraction#>'{candidate,lines}') item
+      WHERE item->>'lineKind' = ${"principal"})
+  )
+  AND NOT EXISTS (SELECT FROM "ImportSourceOrder" accepted WHERE accepted."purchaseId" = ${target})
+  AND NOT EXISTS (
+    SELECT FROM "Expense" line WHERE line."purchaseId" = ${target}
+      AND line."lineBasis" = ${"item_line"} AND ${notDeleted("line")}
+  )
+)`;
+
 async function identityFindings(db: Database, partyId: string) {
   const { rows } = await getDb(db).execute<{
     id: string;
@@ -171,10 +186,12 @@ async function identityFindings(db: Database, partyId: string) {
     since: string;
     identity: string;
     scope: string;
+    firstOrder: boolean;
     choices: { id: string; code: string; pairKey: string }[];
   }>(sql`
     SELECT review.id, target.shortcode, original.id AS observation,
       review."evidenceFingerprint" AS fingerprint, rival.choices, basis.identity,
+      ${firstOrderItemisationSql(sql`target.id`)} AS "firstOrder",
       to_char(review."createdAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS since,
       concat('order:vendor:', original."vendorId", ':', ${normalizedOrderIdSql(sql`original.extraction#>>'{candidate,orderId}'`)}) AS scope
     FROM ${reviewRows}
@@ -189,7 +206,6 @@ async function identityFindings(db: Database, partyId: string) {
     WHERE review.active AND review."ledgerPartyId" = ${partyId}::uuid
       AND review."entityKind" = ${entitySchema.enum.purchase}
       AND review."proposedFix"->>'kind' = 'reconcile_source_order'
-      AND NOT ${firstOrderItemisationSql(sql`target.id`)}
       AND (review."expiresAt" IS NULL OR review."expiresAt" > now() AT TIME ZONE 'UTC')
     ORDER BY review."createdAt", review.id
   `);
@@ -307,6 +323,8 @@ export async function answerRetainedOrderIdentity(
           row.fingerprint,
           actor.userId,
           metadata,
+          row.fingerprint,
+          row.firstOrder,
         );
       else
         await answerImportReview(tx, row.id, {

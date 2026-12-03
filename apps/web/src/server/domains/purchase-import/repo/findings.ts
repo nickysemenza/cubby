@@ -24,8 +24,6 @@ import {
   desc,
   eq,
   gt,
-  inArray,
-  isNotNull,
   isNull,
   ne,
   not,
@@ -45,7 +43,6 @@ import { piPublicationCheck } from "~/server/db/pi-write-context";
 import {
   expense,
   auditLog,
-  inventoryEntry,
   ledgerParty,
   orderMail,
   orderMailEvent,
@@ -57,16 +54,14 @@ import { validateProductPolicy } from "~/server/domains/expense/repo/inheritance
 import { insertPurchaseEventRows } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
-import { receivableProductIds } from "~/server/domains/inventory/repo/stock-tracking";
 import { decideLineWrite } from "~/server/domains/purchase-import/policy/import-lines";
 import { replacementLineFields } from "~/server/domains/purchase-import/policy/replacement-lines";
-import { findingHasExpired } from "~/server/domains/run/repo/finding-expiry";
 import { answerImportReview } from "~/server/domains/run/repo/import-review-gaps";
 import { importReviewHistory as runFinding } from "~/server/domains/run/repo/import-review-read";
 import {
+  findingHasExpired,
   importReviewColumns,
   importReviewStatus,
-  presentedReviewStatus,
 } from "~/server/domains/run/repo/import-review-read";
 import { assertClassificationPolicies } from "~/server/domains/spending-category/repo/classification-field-policy";
 import { createAppError } from "~/server/errors/app-error";
@@ -704,13 +699,7 @@ export async function reviewImportEvidence(
  * resolving vacuously. This is checked fresh on every call rather than cached,
  * so it stays correct regardless of how many partial receives happened first.
  */
-const openArrivedFinding = and(
-  eq(runFinding.entityKind, "purchase"),
-  eq(runFinding.kind, "arrived"),
-  sql`${presentedReviewStatus(runFinding)} = ${importReviewStatus.enum.open}`,
-);
-
-/** Re-check the open arrival prompts of every Purchase with a line for this Product. */
+/** Record satisfied arrivals for Purchases with a line for this Product. */
 export async function settleArrivedFindingsForProduct(
   db: Database,
   productId: ProductId,
@@ -727,7 +716,7 @@ export async function settleArrivedFindingsForProduct(
         notDeleted(expense),
       ),
     )
-    .where(openArrivedFinding);
+    .where(eq(runFinding.arrivalSatisfied, true));
   for (const { id } of purchases)
     await resolveArrivedFindingsForPurchase(db, { purchaseId: id }, actor);
 }
@@ -739,7 +728,7 @@ export async function resolveArrivedFindingsForPurchase(
 ): Promise<{ resolved: number }> {
   return withTransaction(db, async (tx) => {
     await enterWriteTransaction(tx, { lane: "money", mode: "member" });
-    const openFindings = await tx
+    const satisfied = await tx
       .select({ id: runFinding.id })
       .from(runFinding)
       .innerJoin(
@@ -751,46 +740,14 @@ export async function resolveArrivedFindingsForPurchase(
         ),
       )
       .where(
-        and(openArrivedFinding, eq(runFinding.entityId, input.purchaseId)),
-      );
-    if (openFindings.length === 0) return { resolved: 0 };
-
-    const productLines = await tx
-      .select({ productId: expense.productId })
-      .from(expense)
-      .where(
         and(
-          eq(expense.purchaseId, parseEntityId("purchase", input.purchaseId)),
-          isNotNull(expense.productId),
-          notDeleted(expense),
+          eq(runFinding.arrivalSatisfied, true),
+          eq(runFinding.entityId, input.purchaseId),
         ),
       );
-    // No product-bearing line at all: nothing to receive against, so leave
-    // the finding open rather than resolving it vacuously.
-    if (productLines.length === 0) return { resolved: 0 };
-    // Only receivable Products need stock: an untracked one is never
-    // received (ADR 0013), so lines that are all untracked resolve.
-    const productIds = [
-      ...(await receivableProductIds(
-        tx,
-        productLines.flatMap(({ productId }) => (productId ? [productId] : [])),
-        parseEntityId("purchase", input.purchaseId),
-      )),
-    ];
-    const stocked = await tx
-      .select({ productId: inventoryEntry.productId })
-      .from(inventoryEntry)
-      .where(
-        and(
-          inArray(inventoryEntry.productId, productIds),
-          notDeleted(inventoryEntry),
-        ),
-      );
-    const stockedIds = new Set(stocked.map((row) => row.productId));
-    const everyLineReceived = productIds.every((id) => stockedIds.has(id));
-    if (!everyLineReceived) return { resolved: 0 };
+    if (satisfied.length === 0) return { resolved: 0 };
 
-    const ids = openFindings.map((finding) => finding.id);
+    const ids = satisfied.map((finding) => finding.id);
     const scoped = piPublicationCheck();
     if (actor.agentId?.startsWith("pi:") && !scoped)
       throw createAppError(

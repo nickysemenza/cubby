@@ -169,7 +169,7 @@ const executeMerge = bindWorkflow(
     // Inside a caller's transaction the R2 delete waits for its commit.
     .effect("storage", async ({ context }, { merged }) =>
       runAfterCommit(context.db, () =>
-        deleteStoredObjects(merged.detachedImageKeys),
+        deleteStoredObjects(merged.detachedImageKeys ?? []),
       ),
     )
     .call(

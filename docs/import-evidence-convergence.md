@@ -131,6 +131,15 @@ purchasers stand. A single charge with missing card digits or a tender, date, or
 payment-set conflict goes to Agent research. The Agent can rule out the charge
 when evidence shows that the payments are distinct.
 
+Vendor creation checks live names and aliases under the household write gate.
+An exact-case Vendor name takes precedence over another Vendor’s alias. A new
+seller with a shared website domain can be created with the other Vendors named
+in `distinctFrom`. The duplicate review groups connected identity candidates.
+Keep separate prevents a merge until a member records Same Vendor. Pi can merge
+one assigned pair with a member Same Vendor decision or a shared merchant key.
+Shared orders require member review. Web and MCP use the same merge preview and
+receipt, and the survivor retains the retired Vendor’s images.
+
 ### Loan effective movement
 
 `statementEffectiveMovement` is the one projection from a row's provider
@@ -1658,11 +1667,12 @@ A retained observation that disagrees with a Purchase's lines or total keeps
 the recorded ledger when the Purchase has an accepted order or recorded item
 lines and the Email arrived by acceptance. The history receipt names the
 reviewed observation fingerprint. The source stays on its Email and carries
-no new accepted order or payment authority. First-order Emails wait together
-in Background Work for the member’s itemisation policy. Emails received after
-acceptance stay in order review. Competing Purchase keys
+no new accepted order or payment authority. Competing Purchase keys first
 present an identity choice in Needs you, remembered for each Email and
-Purchase pair. Refunds, cancellations and adjustments retain their settlement
+Purchase pair. First-order Emails with resolved identity wait together in
+Background Work for the member’s itemisation policy. Keeping a first-order
+Purchase as recorded resolves its identity and places the finding in that wait.
+Emails received after acceptance stay in order review. Refunds, cancellations and adjustments retain their settlement
 owner. Explicit source-order review offers the recorded and
 proposed Expenses with the reviewed basis.
 Stored `replace_aggregate_line` approvals remain applicable through their

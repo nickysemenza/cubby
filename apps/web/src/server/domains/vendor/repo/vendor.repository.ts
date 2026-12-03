@@ -45,7 +45,7 @@ export const vendorRepository = defineRepository("vendor", {
       (await previewVendorMerge(ctx.db, input)).blockers,
     summary: (output) => output.mergeSummary,
     execute: async (ctx, input) => {
-      const { vendor, detachedImageKeys, mergeSummary } = await mergeVendors(
+      const { vendor, mergeSummary } = await mergeVendors(
         ctx.db,
         input,
         ctx.actorContext,
@@ -54,7 +54,6 @@ export const vendorRepository = defineRepository("vendor", {
       return {
         output: { vendor, mergeSummary },
         entityId: entityId ? parseEntityId("vendor", entityId) : null,
-        detachedImageKeys,
       };
     },
   },

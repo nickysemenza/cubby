@@ -189,12 +189,8 @@ describe("vendor repository — findOrCreateVendor", () => {
   const ctx = withTestDb();
 
   it("two concurrent calls for one new name produce exactly one vendor", async () => {
-    // The reason `findOrCreateVendor` goes through `findOrCreate`
-    // (`ON CONFLICT DO NOTHING` + re-select) rather than findFirst + insert:
-    // two concurrent imports naming the same new vendor must yield one row, not
-    // a 500 on the normalized live-name unique index.
     const [a, b] = await Promise.all([
-      findOrCreateVendor(ctx.db, " FLOW FORM PLUMBING "),
+      findOrCreateVendor(ctx.db, " FLOW   FORM PLUMBING "),
       findOrCreateVendor(ctx.db, "Flow Form Plumbing"),
     ]);
 
@@ -202,7 +198,9 @@ describe("vendor repository — findOrCreateVendor", () => {
     const rows = await getDb(ctx.db)
       .select({ id: vendor.id })
       .from(vendor)
-      .where(sql`lower(btrim(${vendor.name})) = 'flow form plumbing'`);
+      .where(
+        sql`lower(regexp_replace(btrim(${vendor.name}), '[[:space:]]+', ' ', 'g')) = 'flow form plumbing'`,
+      );
     expect(rows).toHaveLength(1);
   });
 

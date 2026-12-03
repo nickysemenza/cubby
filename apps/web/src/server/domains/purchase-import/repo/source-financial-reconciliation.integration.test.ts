@@ -1051,51 +1051,95 @@ describe("accepted source financial reconciliation", () => {
     ).toMatchObject([{ inputFingerprint: finding.evidenceFingerprint }]);
   });
 
-  it("offers one retained-order identity question and remembers the member’s keep answer", async () => {
-    const { propose, accepted, state, database } = await retainedReviewWorld();
-    const other = await insertWithShortcode(ctx.db, "purchase", {
-      vendorId: accepted.vendorId,
-      orderId: "SYNTHETIC-OTHER-ORDER",
-    });
-    const proposed = { ...candidate, orderId: other.orderId };
-    const one = await propose("conflicting-target-a", "c".repeat(64), proposed);
-    await propose("conflicting-target-b", "d".repeat(64), proposed);
-    const before = await state();
-    const {
-      keepRecordedOrderReviewPage,
-      answerRetainedOrderIdentity,
-      retainedOrderIdentityOffers,
-      retainedOrderIdentityChoice,
-    } = await import("./reconciliation-publication");
-    await keepRecordedOrderReviewPage(ctx.db);
-    const [offer, ...others] = await retainedOrderIdentityOffers(
-      ctx.db,
-      one.ledgerPartyId,
-    );
-    expect(others).toEqual([]);
-    expect(offer).toMatchObject({
-      shortcode: accepted.shortcode,
-      holdKind: "identity_ambiguity",
-    });
-    if (offer?.workClass !== "member_hold")
-      throw new Error("Missing synthetic identity question");
-    const { scopeDirty } = await import("~/server/db/kernel-schema");
-    const queued = await database.select().from(scopeDirty);
-    await answerRetainedOrderIdentity(
-      ctx.db,
-      ctx.actor,
-      one.ledgerPartyId,
-      accepted.shortcode,
-      offer.actions[0]?.subject,
-      retainedOrderIdentityChoice.parse(offer.actions[0]?.value),
-    );
-    expect(await database.select().from(scopeDirty)).toEqual(queued);
-    expect(await state()).toEqual(before);
-    await propose("same-source-reextraction", "e".repeat(64), proposed);
-    expect(
-      await retainedOrderIdentityOffers(ctx.db, one.ledgerPartyId),
-    ).toEqual([]);
-  });
+  it.each([false, true])(
+    "remembers a retained-order identity answer (first order: %s)",
+    async (firstOrder) => {
+      const { propose, accepted, state, database } =
+        await retainedReviewWorld();
+      const other = await insertWithShortcode(ctx.db, "purchase", {
+        vendorId: accepted.vendorId,
+        orderId: "SYNTHETIC-OTHER-ORDER",
+      });
+      const proposed = { ...candidate, orderId: other.orderId };
+      const identity = firstOrder
+        ? {
+            kind: "mail_message" as const,
+            externalKey: "synthetic-first-order",
+          }
+        : undefined;
+      const one = await propose(
+        "conflicting-target-a",
+        "c".repeat(64),
+        proposed,
+        identity,
+      );
+      await propose("conflicting-target-b", "d".repeat(64), proposed, identity);
+      if (firstOrder) {
+        await database
+          .update(importSourceOrder)
+          .set({ purchaseId: other.id })
+          .where(eq(importSourceOrder.purchaseId, accepted.id));
+        await updatePurchaseEventWhere(
+          ctx.db,
+          "expense",
+          { lineBasis: "allocation", productId: null },
+          eq(expense.purchaseId, accepted.id),
+        );
+      }
+      const { recordedPurchaseItemisationWait } =
+        await import("./work-sources");
+      const readWait = () =>
+        database.execute(recordedPurchaseItemisationWait(ctx.actor.userId));
+      expect((await readWait()).rows).toEqual([]);
+      const before = await state();
+      const {
+        keepRecordedOrderReviewPage,
+        answerRetainedOrderIdentity,
+        retainedOrderIdentityOffers,
+        retainedOrderIdentityChoice,
+      } = await import("./reconciliation-publication");
+      await keepRecordedOrderReviewPage(ctx.db);
+      const [offer, ...others] = await retainedOrderIdentityOffers(
+        ctx.db,
+        one.ledgerPartyId,
+      );
+      expect(others).toEqual([]);
+      expect(offer).toMatchObject({
+        shortcode: accepted.shortcode,
+        holdKind: "identity_ambiguity",
+      });
+      if (offer?.workClass !== "member_hold")
+        throw new Error("Missing synthetic identity question");
+      const { scopeDirty } = await import("~/server/db/kernel-schema");
+      const queued = await database.select().from(scopeDirty);
+      await answerRetainedOrderIdentity(
+        ctx.db,
+        ctx.actor,
+        one.ledgerPartyId,
+        accepted.shortcode,
+        offer.actions[0]?.subject,
+        retainedOrderIdentityChoice.parse(offer.actions[0]?.value),
+      );
+      expect(await database.select().from(scopeDirty)).toEqual(queued);
+      expect(await state()).toEqual(before);
+      expect((await readWait()).rows.map(({ reason }) => reason)).toEqual(
+        firstOrder
+          ? [
+              "Waiting for a member decision on itemising recorded Purchases from order Emails (2 findings)",
+            ]
+          : [],
+      );
+      await propose(
+        "same-source-reextraction",
+        "e".repeat(64),
+        proposed,
+        identity,
+      );
+      expect(
+        await retainedOrderIdentityOffers(ctx.db, one.ledgerPartyId),
+      ).toEqual([]);
+    },
+  );
 
   it("leaves a later order Email open against a Purchase with accepted history", async () => {
     const { propose, database, state } = await retainedReviewWorld();

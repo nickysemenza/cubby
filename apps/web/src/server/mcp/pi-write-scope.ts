@@ -1030,6 +1030,8 @@ async function checkCohortScope(
       },
     ]);
   }
+  if (await checkCohortVendorIdentity(db, action, args, assigned, unchanged))
+    return;
   if (action === "entity.merge") {
     requireProof(args.entity === "product");
     const { keepId, mergeIds } = z
@@ -1279,6 +1281,69 @@ async function checkPhotoScope(
     return;
   }
   throw notAssigned();
+}
+
+async function checkCohortVendorIdentity(
+  db: Database,
+  action: string,
+  args: AgentToolArguments,
+  assigned: (records: { entity: string; id: string }[]) => Promise<void>,
+  unchanged: (ids: string[]) => Promise<void>,
+) {
+  if (action === "imports.keep_separate") {
+    const { vendors } = z
+      .strictObject({ vendors: z.array(z.string()).min(2) })
+      .parse(args);
+    await assigned(vendors.map((code) => ({ entity: "vendor", id: code })));
+    await unchanged(
+      await Promise.all(
+        vendors.map((code) => resolveOrThrow(db, "vendor", code)),
+      ),
+    );
+    return true;
+  }
+  if (action === "entity.merge" && args.entity === "vendor") {
+    const q = getDb(db);
+    const { mergeVendorsInput } = await import("@cubby/schemas/vendor");
+    const input = mergeVendorsInput.parse(args.data);
+    requireProof(
+      input.mergeIds.length === 1 &&
+        input.orderChoices === undefined &&
+        args.survivorValues === undefined,
+    );
+    const codes = [input.keepId, ...input.mergeIds];
+    await assigned(codes.map((code) => ({ entity: "vendor", id: code })));
+    const ids = await Promise.all(
+      codes.map((code) => resolveOrThrow(db, "vendor", code)),
+    );
+    await unchanged(ids);
+    const [keepId, loserId] = ids;
+    if (!keepId || !loserId || keepId === loserId) throw noProof();
+    const { readVendorPairDecisions, vendorPair } =
+      await import("~/server/domains/vendor/repo/vendor-name-match");
+    const decision = (await readVendorPairDecisions(db)).get(
+      vendorPair(keepId, loserId).join("|"),
+    );
+    requireProof(decision?.kind !== "distinct");
+    const { previewVendorMerge, vendorIdentityMatches } =
+      await import("~/server/domains/vendor/repo/vendor");
+    if (decision?.kind !== "same" || decision.actorKind !== "member") {
+      const [keep] = await q
+        .select({ name: vendor.name, aliases: vendor.aliases })
+        .from(vendor)
+        .where(eq(vendor.id, keepId));
+      if (!keep) throw noProof();
+      const matches = await vendorIdentityMatches(db, {
+        names: [keep.name, ...keep.aliases],
+        website: null,
+        excludeIds: [keepId],
+      });
+      requireProof(matches.some((row) => row.id === loserId));
+    }
+    requireProof(!(await previewVendorMerge(db, input)).blockers.length);
+    return true;
+  }
+  return false;
 }
 
 async function checkProductMerge(

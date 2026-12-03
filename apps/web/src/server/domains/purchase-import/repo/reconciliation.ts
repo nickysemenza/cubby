@@ -47,10 +47,7 @@ import {
 } from "~/server/domains/run/repo/import-review-read";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import {
-  enterWriteTransaction,
-  HouseholdWriteBusyError,
-} from "~/server/kernel/gate";
+import { enterWriteTransaction } from "~/server/kernel/gate";
 import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 
 import { redistributeBoundReplacementAttributions } from "./aggregate-replacement";
@@ -738,10 +735,6 @@ export async function prepareSourceOrderReconciliation(
         review: publication.review,
       }),
     });
-  }).catch((error: unknown) => {
-    if (delegated && error instanceof HouseholdWriteBusyError)
-      throw createAppError("DATABASE_WRITE_BUSY", error.message, error);
-    throw error;
   });
   return prepared.out;
 }

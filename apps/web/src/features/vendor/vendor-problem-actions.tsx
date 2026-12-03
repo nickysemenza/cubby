@@ -14,21 +14,6 @@ import { Button } from "~/ui/primitives/button";
 /** `1 purchase` / `4 purchases` — a vendor's weight in the merge decision. */
 const purchases = (n: number) => countLabel(n, "purchase");
 
-/**
- * Fold a duplicate vendor into the spelling that carries more purchases.
- *
- * The one Problems fix that RETIRES an entity rather than editing a field, so it
- * spells out both sides and which one survives before offering the button —
- * `mergeVendors` soft-deletes the loser, and there is no restore.
- *
- * All of the actual work belongs to `mergeVendors` (repo/vendor.ts): it carries
- * `website`/`notes` over only when the keeper lacks them, and folds purchases
- * the member confirms represent the same order.
- *
- * `vendor.merge` ripples as a PURCHASE write, not a vendor one: folding a
- * purchase re-parents its expenses, so the expense/project/dashboard rollups go
- * stale too. See `ripple.vendorMerge`.
- */
 export function DuplicateVendorMergeFix({
   variant,
   close,
@@ -36,23 +21,69 @@ export function DuplicateVendorMergeFix({
   variant: ProblemItem<"duplicateVendors">;
   close: () => void;
 }) {
+  const [reviewing, setReviewing] = useState(false);
+  const confirmSame = useActionMutation({
+    mutationFn: vendor.confirmSame.mutationOptions,
+    onSuccess: () => setReviewing(true),
+  });
+  const mergeIds = [
+    variant.sampleId,
+    ...(variant.additional ?? []).map(({ sampleId }) => sampleId),
+  ];
+  const keepSeparate = useActionMutation({
+    mutationFn: vendor.keepSeparate.mutationOptions,
+    success: "Vendors kept separate",
+    onSuccess: close,
+  });
   return (
     <Stack gap="sm">
       <p className="text-xs text-muted-foreground">
-        Merge <span className="font-medium">{variant.value}</span> (
-        {purchases(variant.count)}) into{" "}
-        <span className="font-medium">{variant.canonical}</span> (
-        {purchases(variant.canonicalCount)})? Every purchase moves to{" "}
-        {variant.canonical} and {variant.value} leaves the roster. Its website
-        and notes carry over only where {variant.canonical} has none.
+        Are these the same Vendor? A merge keeps {variant.canonical} and moves
+        the other Vendors’ purchases and images there.
       </p>
-      <VendorMergeReview
-        input={{
-          keepId: variant.canonicalSampleId,
-          mergeIds: [variant.sampleId],
-        }}
-        close={close}
-      />
+      <ul className="text-xs">
+        <li>
+          {variant.canonical} · {purchases(variant.canonicalCount)}
+        </li>
+        <li>
+          {variant.value} · {purchases(variant.count)}
+        </li>
+        {variant.additional?.map(({ sampleId, value, count }) => (
+          <li key={sampleId}>
+            {value} · {purchases(count)}
+          </li>
+        ))}
+      </ul>
+      <Button
+        variant="outline"
+        size="sm"
+        disabled={keepSeparate.isPending || confirmSame.isPending}
+        onClick={() =>
+          keepSeparate.mutate({
+            vendors: [variant.canonicalSampleId, ...mergeIds],
+          })
+        }
+      >
+        {keepSeparate.isPending ? "Saving…" : "Keep separate"}
+      </Button>
+      {reviewing ? (
+        <VendorMergeReview
+          input={{ keepId: variant.canonicalSampleId, mergeIds }}
+          close={close}
+        />
+      ) : (
+        <Button
+          size="sm"
+          disabled={keepSeparate.isPending || confirmSame.isPending}
+          onClick={() =>
+            confirmSame.mutate({
+              vendors: [variant.canonicalSampleId, ...mergeIds],
+            })
+          }
+        >
+          Same Vendor · Review merge
+        </Button>
+      )}
     </Stack>
   );
 }

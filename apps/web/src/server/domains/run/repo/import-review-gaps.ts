@@ -305,6 +305,7 @@ export async function answerImportReview(
     actorUserId: string | null;
     authority?: "automatic";
     historyFingerprint?: string;
+    retainGap?: boolean;
     metadata?: z.infer<ReturnType<typeof z.json>>;
     status: "applied" | "rejected" | "superseded";
   },
@@ -326,6 +327,7 @@ export async function answerImportReview(
         summary: gap.input,
         createdAt: gap.since,
         status: input.status,
+        ...(input.retainGap && { retainsPendingReview: true }),
         answers: [
           {
             id: crypto.randomUUID(),
@@ -352,7 +354,7 @@ export async function answerImportReview(
       },
     });
   }
-  await tx.delete(scopeState).where(activeKey(id));
+  if (!input.retainGap) await tx.delete(scopeState).where(activeKey(id));
   await notify(tx, gap.review.entityKind);
 }
 
@@ -363,6 +365,7 @@ export async function keepRecordedImportReview(
   actorUserId?: string,
   metadata?: z.infer<ReturnType<typeof z.json>>,
   canonicalFingerprint = fingerprint,
+  retainGap = false,
 ) {
   await lockImportReview(tx, id);
   const gap = await readGap(tx, id);
@@ -392,6 +395,7 @@ export async function keepRecordedImportReview(
     actorUserId: actorUserId ?? null,
     ...(actorUserId === undefined && { authority: "automatic" }),
     historyFingerprint: canonicalFingerprint,
+    retainGap,
     metadata,
     status: "rejected",
   });
