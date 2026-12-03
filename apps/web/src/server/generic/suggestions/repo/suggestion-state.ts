@@ -23,14 +23,9 @@ import { recordChange } from "~/server/generic/changes/repo/change";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
 
 /** Evidence is immutable and can be very wide; nothing that moves a Suggestion reads it. */
-const { evidence: _evidence, ...stateColumns } =
+const { evidence: _evidence, ...suggestionStateColumns } =
   getTableColumns(suggestionTable);
-export const suggestionStateColumns = stateColumns;
-export type SuggestionStateRow = Omit<
-  typeof suggestionTable.$inferSelect,
-  "evidence"
->;
-type StateRow = SuggestionStateRow;
+type StateRow = Omit<typeof suggestionTable.$inferSelect, "evidence">;
 type TransitionResult = Pick<StateRow, "id" | "entity" | "active" | "status">;
 type StateColumn = Exclude<
   keyof typeof suggestionTable.$inferInsert,
@@ -75,7 +70,7 @@ const columnWrites = (patch: ProjectionPatch): SuggestionStatePatch =>
  * The only writer of a Suggestion's status after publication. Unchanged columns
  * are not written.
  */
-export async function transitionSuggestionStates(
+async function transitionSuggestionStates(
   db: RepositoryQueryInput,
   where: SQL | undefined,
   patch:
@@ -150,12 +145,6 @@ async function transitionSuggestionStateBatch(
     ],
   });
   return updated;
-}
-
-/** The record a Suggestion targets; only an answer for an unsaved record has none. */
-export function suggestionRecordId(row: { recordId: string | null }) {
-  if (row.recordId === null) throw new Error("Suggestion has no saved record");
-  return row.recordId;
 }
 
 /** One row by id; null when it does not exist or nothing changed. */

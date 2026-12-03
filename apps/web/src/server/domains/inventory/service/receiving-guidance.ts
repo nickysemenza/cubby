@@ -14,8 +14,8 @@ type Guidance = Pick<
 
 /**
  * The one definition of receiving defaults; web and native render it as-is.
- * Importing a purchase never stocks, so a Product that is already counted (own
- * stock, or a stocked match that may be the same item) prefills no quantity.
+ * Importing a purchase never stocks, so a Product that already has stock
+ * prefills no quantity.
  * A one-of-a-kind item (`expectedQuantity === 1`) with exactly one entry moves
  * wherever it is received, mirroring `validateReceivingChoice`, which refuses
  * anything else for it.
@@ -27,11 +27,8 @@ export function deriveReceivingGuidance(input: {
       amount: { unit: string };
     }
   >;
-  matches: Array<{ inventoryCount: number }>;
 }): Guidance {
-  const alreadyCounted =
-    input.stock.length > 0 ||
-    input.matches.some((match) => match.inventoryCount > 0);
+  const alreadyCounted = input.stock.length > 0;
   const sole =
     input.expectedQuantity === 1 && input.stock.length === 1
       ? input.stock[0]

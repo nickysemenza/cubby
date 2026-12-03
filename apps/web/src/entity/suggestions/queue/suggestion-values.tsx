@@ -155,8 +155,7 @@ export function WhatChanges({ row }: { row: SuggestionListRow }) {
         <span className="text-muted-foreground">
           {transferPairChange(evidence)}
         </span>
-        {row.other ? <RecordLink record={row.other} /> : null}
       </span>
     ))
-    .otherwise(({ evidence }) => <span>{evidence.description}</span>);
+    .exhaustive();
 }

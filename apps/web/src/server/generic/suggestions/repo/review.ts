@@ -2,132 +2,107 @@ import {
   suggestionReviewInput,
   suggestionReviewBatchInput,
   suggestionSubjects,
-  suggestionReviewOut,
 } from "@cubby/schemas/suggestion";
 import { getErrorMessage } from "@cubby/shared";
-import { type SQL } from "drizzle-orm";
+import { and, eq, notInArray } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { suggestionTable } from "~/server/db/schema";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { recordFeedbackWithInsertion } from "~/server/generic/suggestions/repo/suggestion";
-import { suggestionFamilies } from "~/server/generic/suggestions/repo/suggestion-family-declarations";
-import type { ApplicationTerms } from "~/server/generic/suggestions/repo/suggestion-presentation";
 import { isReviewFamily } from "~/server/generic/suggestions/repo/suggestion-record-discovery";
-import type { SuggestionStateRow } from "~/server/generic/suggestions/repo/suggestion-state";
+import { transitionSuggestionState } from "~/server/generic/suggestions/repo/suggestion-state";
 
 import { reviewGap } from "./gap-review";
-import { executeReviewApplication } from "./review-application";
-import { settleReviewHistory } from "./review-history";
-import { loadReviewPrediction } from "./review-load";
-import { assertReviewAction, planReviewInput } from "./review-plan";
 
 export type Review = z.infer<typeof suggestionReviewInput>;
 
-export type Handler = {
-  subject?: z.ZodType;
-  target?: z.ZodType;
-  actions?: readonly Review["verdict"][];
-  transactionBound?: boolean;
-  /** Domain parent locks must precede the suggestion's projection row lock. */
-  lockForApply?: (
-    db: Database,
-    prediction: Pick<
-      typeof suggestionTable.$inferSelect,
-      "subject" | "judgment"
-    >,
-  ) => Promise<void>;
-  /**
-   * The fingerprint a list publishes for this row when it is computed live
-   * rather than stored; the review must name it. Defaults to the stored one.
-   */
-  applicationKey?: (
-    db: Database,
-    state: SuggestionStateRow,
-  ) => Promise<string | null>;
-  /**
-   * What applying writes, as published and as it is now, by part name; a
-   * refusal names each part that differs.
-   */
-  applicationTerms?: (
-    db: Database,
-    state: SuggestionStateRow,
-  ) => Promise<ApplicationTerms>;
-  apply: (
-    db: Database,
-    context: EntityKernelContext,
-    state: SuggestionStateRow,
-    input: Review,
-  ) => Promise<z.infer<typeof suggestionReviewOut>["applicationResult"] | void>;
-
-  /**
-   * The family's live rows for these subjects on its own slot index. An apply
-   * supersedes a duplicate through it; whole-subject equality has no index and
-   * would read, and serializably lock, the family's entire live backlog.
-   */
-  liveSubjectRows?: (subjects: readonly unknown[]) => SQL;
-};
-
 /**
- * Draft and history verdicts settle on their own. An applying review commits
- * with its application, so a stale or refused application records nothing and
- * the same operation may retry with a corrected review.
+ * Field reviews settle their kernel gap. A retained Suggestion row of another
+ * family takes history Feedback only: no family publishes or applies rows.
  */
 export async function reviewSuggestion(
   db: Database,
   context: EntityKernelContext,
   raw: z.input<typeof suggestionReviewInput>,
 ) {
-  let input = suggestionReviewInput.parse(raw);
+  const input = suggestionReviewInput.parse(raw);
   const gap = await reviewGap(db, context, input);
   if (gap) return gap;
-  const authority = "member" as const;
-  const prediction = await loadReviewPrediction(db, input);
+  const [prediction] = input.suggestionId
+    ? await getDb(db)
+        .select({
+          id: suggestionTable.id,
+          family: suggestionTable.family,
+          subject: suggestionTable.subject,
+        })
+        .from(suggestionTable)
+        .where(
+          and(
+            eq(suggestionTable.id, input.suggestionId),
+            notInArray(suggestionTable.family, ["field", "recommendation"]),
+          ),
+        )
+        .limit(1)
+    : [];
   if (!prediction) throw new Error("Suggestion not found");
-  // Problems findings and grading rosters are resolved by their own paths.
   const name = prediction.family;
   if (!isReviewFamily(name))
     throw new Error(`${name} Suggestions are not reviewed as Suggestions`);
-  const family = suggestionFamilies[name];
-  (family.subject ?? suggestionSubjects[name]).parse(prediction.subject);
-  assertReviewAction(name, input.verdict);
-
-  input = planReviewInput(input, prediction);
-  const writeReview = (transactionDb: Database) =>
-    recordFeedbackWithInsertion(transactionDb, {
-      ...input,
-      suggestionId: prediction.id,
-      authority,
-      actorUserId: context.actorContext.userId,
-      metadata: {
-        kind: "assessment_review",
-        application: input.application ?? null,
-        expectedFingerprint: input.expectedFingerprint ?? null,
-      },
-    });
-  if (input.intent === "apply") {
-    return executeReviewApplication(
-      db,
-      context,
-      input,
-      prediction,
-      name,
-      family,
-      writeReview,
+  suggestionSubjects[name].parse(prediction.subject);
+  if (input.intent !== "history")
+    throw new Error(
+      `Retained ${name} Suggestions take history Feedback only; nothing applies them`,
     );
-  }
-  const { event } = await writeReview(db);
-  if (input.intent === "draft") {
-    return {
-      suggestionId: prediction.id,
-      feedbackId: event.id,
-      status: "draft",
-      applied: false,
-    };
-  }
-  return settleReviewHistory(db, input, prediction, event);
+  if (input.suppression)
+    throw new Error(
+      "This Suggestion does not declare a presentation suppression scope",
+    );
+  const { event } = await recordFeedbackWithInsertion(db, {
+    ...input,
+    suggestionId: prediction.id,
+    authority: "member",
+    actorUserId: context.actorContext.userId,
+    metadata: {
+      kind: "assessment_review",
+      application: input.application ?? null,
+      expectedFingerprint: input.expectedFingerprint ?? null,
+    },
+  });
+  const status = await withTransactionDatabase(db, async (transactionDb) => {
+    const [state] = await getDb(transactionDb)
+      .select({
+        id: suggestionTable.id,
+        active: suggestionTable.active,
+        status: suggestionTable.status,
+      })
+      .from(suggestionTable)
+      .where(eq(suggestionTable.id, prediction.id))
+      .for("update")
+      .limit(1);
+    if (
+      !state?.active ||
+      ["applied", "superseded"].includes(state.status) ||
+      input.verdict === "uncertain"
+    )
+      return state?.status ?? "historical";
+    const nextStatus = input.verdict === "wrong" ? "rejected" : "resolved";
+    await transitionSuggestionState(transactionDb, state.id, {
+      status: nextStatus,
+      ...(input.correction.present && { correctValue: input.correction.value }),
+    });
+    return nextStatus;
+  });
+  return {
+    suggestionId: prediction.id,
+    feedbackId: event.id,
+    status,
+    applied: false,
+  };
 }
+
 export async function reviewSuggestionBatch(
   db: Database,
   context: EntityKernelContext,

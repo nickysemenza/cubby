@@ -151,7 +151,6 @@ export function defineFeature<
   return { ...declaration, model };
 }
 
-export const PRODUCT_IDENTITY_RULE_REVISION = "identity-v7";
 export const PRODUCT_IDENTITY_FEATURE = defineFeature({
   feature: "product-identity",
   tier: "decision",

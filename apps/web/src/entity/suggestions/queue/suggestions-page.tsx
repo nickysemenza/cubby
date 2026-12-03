@@ -96,16 +96,7 @@ function PendingSuggestions({ search }: { search: SuggestionsSearch }) {
         />
       ) : null}
       <ProposalRows
-        data={
-          read.data && {
-            items: read.data.items.filter(
-              (row) =>
-                !search.candidate ||
-                (row.family === "product_pair" &&
-                  row.other?.id === search.candidate),
-            ),
-          }
-        }
+        data={read.data}
         pending={read.isPending}
         failed={read.isError}
       />

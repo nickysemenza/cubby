@@ -19,7 +19,6 @@ import {
   vendor as vendorTable,
 } from "~/server/db/schema";
 import * as identifierParents from "~/server/domains/product/repo/identifier-locks";
-import { listProductMatchRows } from "~/server/domains/product/repo/match/product-match-candidate";
 import { syncProductExternalIds } from "~/server/domains/product/repo/update-helpers";
 import { acceptedOrders } from "~/server/domains/purchase-import/repo/accepted-order-read";
 import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
@@ -60,7 +59,7 @@ describe("purchase import identifier collisions", () => {
     return row.shortcode;
   }
 
-  it("keeps the reviewed Product, leaves the identifier with its owner, and proposes the pair for review", async () => {
+  it("keeps the reviewed Product and leaves the identifier with its owner", async () => {
     const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor, {
       vendor: {
         name: "Collision import Amazon fixture",
@@ -204,17 +203,6 @@ describe("purchase import identifier collisions", () => {
     expect(
       identifiers.filter((row) => row.externalId === "B0COLLIDE1"),
     ).toHaveLength(1);
-
-    const proposals = (await listProductMatchRows(ctx.db, owner.entityId))
-      .filter(
-        (row) =>
-          row.productAId === reviewed.entityId ||
-          row.productBId === reviewed.entityId,
-      )
-      .map((row) => ({ state: row.state, evidence: row.evidence }));
-    expect(proposals).toEqual([
-      { state: "open", evidence: expect.stringContaining("B0COLLIDE1") },
-    ]);
   });
 
   // Concurrent imports must neither duplicate spend nor deadlock: a canonical

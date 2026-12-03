@@ -27,7 +27,3 @@ or household cash Account. Follow-ups use stored Answers without sending new
 Asks. [Accepted history](../adr/0032-accepted-history-stands.md) stands.
 
 ## Record proposals
-
-Relationships marks pending Product pairs as **Possible match**. Import matching
-and `product_enrichment.propose_product_match` supply candidates. The identity
-writer applies merge proof and recorded suppression.

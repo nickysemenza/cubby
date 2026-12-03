@@ -1,11 +1,8 @@
-import { suggestionReviewInput } from "@cubby/schemas/suggestion";
 import type { SuggestionListRow } from "@cubby/schemas/suggestion-list";
 import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
 import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
 import { useState, type ReactNode } from "react";
 
-import { isBrowserRoutedEntity } from "~/entity/entities";
-import { EntityMergeDialog } from "~/entity/merge/entity-merge-dialog";
 import { MoreMenuTrigger } from "~/ui/navigation/more-menu-trigger";
 import { Overlay } from "~/ui/overlays/overlay";
 import { Button } from "~/ui/primitives/button";
@@ -194,7 +191,6 @@ function FamilySuggestionActions({
 }: {
   suggestion: SuggestionListRow;
 }) {
-  const [merging, setMerging] = useState(false);
   const [correcting, setCorrecting] = useState(false);
   const [correctionValue, setCorrectionValue] = useState(
     suggestion.review?.correction?.value ?? "",
@@ -210,7 +206,6 @@ function FamilySuggestionActions({
   );
   const wrong = wrongItem(suggestion);
   const never = neverSuggestItem(suggestion);
-  const merge = suggestion.review?.merge;
   const hasMenu = wrong !== null || never !== null;
 
   return (
@@ -253,35 +248,6 @@ function FamilySuggestionActions({
             onChange={(event) => setCorrectionValue(event.target.value)}
           />
         </Overlay>
-      ) : null}
-      {offers(suggestion, "review_merge") && merge ? (
-        <Button size="xs" disabled={busy} onClick={() => setMerging(true)}>
-          Review merge
-        </Button>
-      ) : null}
-      {merging && merge && isBrowserRoutedEntity(merge.entity) ? (
-        <EntityMergeDialog
-          entity={merge.entity}
-          rows={merge.rows}
-          open
-          onOpenChange={setMerging}
-          isPending={busy}
-          onConfirm={async (keepId, aliasIds) => {
-            const mergeId = aliasIds[0];
-            if (!mergeId) return;
-            const failures = await review([suggestion], (target) =>
-              suggestionReviewInput.parse({
-                suggestionId: target.suggestionId,
-                operationId: crypto.randomUUID(),
-                verdict: "correct",
-                intent: "apply",
-                expectedFingerprint: target.fingerprint,
-                application: { ...target.review?.application, keepId, mergeId },
-              }),
-            );
-            if (!failures.length) setMerging(false);
-          }}
-        />
       ) : null}
       {state?.state === "failed" ? (
         <span

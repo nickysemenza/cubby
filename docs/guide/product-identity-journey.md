@@ -109,11 +109,9 @@ flowchart LR
 ```
 
 A registered identifier has one Product owner. Accepted order lines retain
-their actual Product bindings. A raw receipt SKU establishes association; its variant granularity remains unknown. Explicit ASINs can support exact identity. A raw SKU stays a ranking clue even when current Sources corroborate matching size, color and pack: other relevant dimensions can differ. A shared model/style identifier stays a ranking clue. Retained source-grounded variant judgments (color, size and pack, each same, different or unknown with its exact quote) remain evidence on the pair; a quote containing several possible variants stays unknown unless it explicitly binds the chosen literal. There is no title keyword classifier or inferred pack default.
+their actual Product bindings. A raw receipt SKU establishes association; its variant granularity remains unknown. Explicit ASINs can support exact identity. A raw SKU stays a ranking clue even when current Sources corroborate matching size, color and pack: other relevant dimensions can differ. A shared model/style identifier stays a ranking clue. Retained source-grounded variant judgments (color, size and pack, each same, different or unknown with its exact quote) remain evidence; a quote containing several possible variants stays unknown unless it explicitly binds the chosen literal. There is no title keyword classifier or inferred pack default.
 
-Preparation, review reads, Problems, proposals and merges consume stored evidence without model calls. Every Product merge entry point checks all pairs among the combined Products, including loser-to-loser pairs, after acquiring Product and identifier parent locks and before mutation. Inference exclusions never bypass merge safety. Source or Product edits retire current pair actions. A historical grounded contradiction remains a verification guard after its support changes or disappears: a new agent proposal or exact-identifier outage fallback cannot clear it. Fresh current grounded evidence must address the conflicting dimensions and acknowledge the prior conflict lineage before merging can proceed. Partial or uncertain grounding leaves that guard pending. A recorded contradiction between structured model values also stays pending when a supporting Source disappears; current Source-bound agreeing model values clear only that model-specific reason. Exact identifier admission remains separate from semantic variant evidence. A confirmed variant contradiction under an exact claim exposes a conflict
-without assigning the identifier twice. Shared URLs and partial variant words
-remain clues for review.
+Merges consume stored evidence without model calls. Every Product merge entry point refuses two distinct recorded models among the combined Products, and any combined pair whose retained variant-conflict evidence still matches its current identity, after acquiring Product and identifier parent locks and before mutation. An identifier another Product already owns stays with its owner. Shared URLs and partial variant words remain clues for review.
 
 The statement does not identify an item, and a photo does not prove where it
 was bought. A delivered email and a card charge do not receive inventory.
@@ -132,10 +130,10 @@ rejects a candidate Product for those photos, and the rejection follows the
 photos through combine and split. Adding photos to a Cubby Run regroups only
 unapproved agent proposals; member-edited, approved and discarded groups stay.
 
-Possible duplicate Products come from import-time matching and agent proposals;
-no model scans the catalogue. Review merge suggests a keeper and applies one
-pair at a time; when merging is blocked, it says why, quoting the conflicting
-variant evidence.
+No model scans the catalogue for duplicate Products. The duplicate-Product
+Problem lists live Products that share a brand and exact model; the member
+merges them through the Product merge preview, which says why a merge is
+blocked.
 
 ```mermaid
 flowchart LR
@@ -171,7 +169,7 @@ flowchart LR
    may connect a new order line to an existing Product; a style or family
    number shared by sizes or colors only ranks candidates. A Product named
    exactly as the order line, with no recorded field contradicting it, is
-   that line's Product. A merely similar descriptive match is proposed for
+   that line's Product. A merely similar descriptive match stays a candidate for
    review. If two variants remain plausible, show both and the distinguishing
    evidence. If duplicate Products already exist, the merge preview shows
    which scalar values survive, which values are filled, and which images and

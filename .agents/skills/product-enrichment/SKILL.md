@@ -138,8 +138,8 @@ write, collision, batch, kit, replacement, or verification.
 Before enriching, check whether this Product has a merge candidate on the
 other side (a photo Product for a purchase-created one, or vice versa) per
 [product identity](references/product-identity.md)'s either-side-first
-contract. Apply its obvious-duplicate merge rule or propose the unresolved pair
-with `product_enrichment.propose_product_match` before enriching both records.
+contract. Apply its obvious-duplicate merge rule, or route the unresolved pair
+as open work, before enriching both records.
 
 Set `kind` (`consumable` or `durable`) only when the published product or the
 order context makes it clear; never guess, and leave it unset when uncertain. It

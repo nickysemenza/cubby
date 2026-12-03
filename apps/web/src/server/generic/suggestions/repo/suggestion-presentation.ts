@@ -16,13 +16,11 @@ import {
   type SuggestionStrength,
   type suggestionAction,
 } from "@cubby/schemas/suggestion-list";
-import { sql, type SQL } from "drizzle-orm";
+import type { SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
-import { uuidArrayParam } from "~/server/db/helpers/query";
 import { suggestionCounts } from "~/server/generic/suggestions/repo/field-gaps";
-import { canonicalJson } from "~/server/lib/canonical-json";
 
 type ShortcodeEntity = SuggestionRecordRef["entity"];
 
@@ -50,12 +48,6 @@ export type SuggestionFamilyQuery = {
   suggestionIds?: readonly string[];
 };
 
-/** Push declared secondary-record matches into each family's indexed key read. */
-export const suggestionIdScope = (
-  ids: readonly string[] | undefined,
-  column: SQL,
-) => (ids ? sql`${column} = ANY(${uuidArrayParam(ids)})` : sql`true`);
-
 export type SuggestionPendingCounts = Pick<
   SuggestionCountsOut["families"][number],
   "pending" | "strong" | "medium" | "weak"
@@ -67,26 +59,6 @@ export const emptyPendingCounts = (): SuggestionPendingCounts => ({
   medium: 0,
   weak: 0,
 });
-
-/** What a review must name: the stored fingerprint, or the row itself when it has none. */
-export const reviewKey = (row: {
-  suggestionId: string;
-  fingerprint: string | null;
-}) => row.fingerprint ?? row.suggestionId;
-
-/** What an application writes, by part name, as reviewed and as it is now. */
-export type ApplicationTerms = { reviewed: object; current: object };
-
-/** Part names whose canonical value differs between review and now. */
-export function changedTerms({ reviewed, current }: ApplicationTerms) {
-  const before = new Map(Object.entries(reviewed));
-  const after = new Map(Object.entries(current));
-  return [...new Set([...before.keys(), ...after.keys()])].filter(
-    (key) =>
-      canonicalJson(before.get(key) ?? null) !==
-      canonicalJson(after.get(key) ?? null),
-  );
-}
 
 type Action = z.infer<typeof suggestionAction>;
 type RowOf<F extends SuggestionListFamily> = Extract<
@@ -110,9 +82,7 @@ type SuggestionOutcomes = {
 };
 
 /**
- * Presentation for one Suggestion family. Candidate matching, freshness
- * rechecks and apply authority stay with the family's review handler in
- * `suggestion-review.ts`; this adds listing, Strength and Impact.
+ * Presentation for one Suggestion family: listing, Strength and Impact.
  */
 export type SuggestionFamilyPresentation<F extends SuggestionListFamily> = {
   /**
@@ -151,7 +121,8 @@ export const verbs = (...list: Action["verb"][]): Action[] =>
 export const keyBase = (key: SuggestionKey) => ({
   id: key.suggestionId,
   suggestionId: key.suggestionId,
-  fingerprint: reviewKey(key),
+  // A review names the stored fingerprint, or the row itself when it has none.
+  fingerprint: key.fingerprint ?? key.suggestionId,
   strength: key.strength,
   impact: key.impact,
   matchedRules: key.matchedRules,

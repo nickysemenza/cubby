@@ -1,19 +1,8 @@
 import { z } from "zod";
-import { suggestionChildHandle } from "./suggestion-reference";
 import { productShortcode } from "./identifier-fields";
 
+/** Live Products sharing one brand and model; the member merges them through the Product merge. */
 export const duplicateProductIdentitySchema = z.object({
-  suggestionId: suggestionChildHandle,
-  fingerprint: z.string().nullable(),
-  identityConflict: z.boolean(),
-  pairs: z.array(
-    z.object({
-      suggestionId: suggestionChildHandle,
-      fingerprint: z.string().nullable(),
-      identityConflict: z.boolean(),
-      productIds: z.tuple([productShortcode, productShortcode]),
-    }),
-  ),
   brandName: z.string().nullable(),
   model: z.string(),
   products: z.array(

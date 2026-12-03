@@ -19,7 +19,7 @@ import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
 
 const log = createLogger("product-identity-claims");
 
-export const retainedProductIdentifierClaim = z.object({
+const retainedProductIdentifierClaim = z.object({
   productId: z.uuid(),
   source: z.string(),
   kind: z.string(),

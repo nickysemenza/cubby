@@ -8,7 +8,6 @@ export {
   suggestionSuppression,
 } from "./suggestion-reference";
 import {
-  productShortcode,
   shipmentShortcode,
   entityIdSchema,
   anyShortcodeSchema,
@@ -18,7 +17,6 @@ import { shortcodeEntities } from "./generated/entity-roster.gen";
 
 import { z } from "zod";
 import { entityGraphRootSchema } from "./entity-graph";
-import { transferPairJudgment } from "./transfer-pair-suggestion";
 
 /** Unknown historical values stay nullable; corrections explicitly distinguish absent from JSON null. */
 export const suggestionCorrection = z.discriminatedUnion("present", [
@@ -27,7 +25,6 @@ export const suggestionCorrection = z.discriminatedUnion("present", [
 ]);
 export const suggestionFamily = z.enum([
   "field",
-  "product_pair",
   "recommendation",
 
   "transfer_pair",
@@ -48,17 +45,6 @@ export const suggestionSubjects = {
     field: z.string().min(1),
     draft: z.boolean().default(false),
   }),
-  product_pair: z
-    .object({
-      kind: z.literal("product_pair"),
-      entity: z.literal("product"),
-      recordId: z.uuid(),
-      otherId: z.uuid(),
-    })
-    .refine(
-      ({ recordId, otherId }) => recordId < otherId,
-      "Product pairs must be canonical and distinct",
-    ),
   recommendation: z.object({
     kind: z.literal("recommendation"),
     ...record,
@@ -76,7 +62,6 @@ export const suggestionSubjects = {
 };
 const suggestionSubject = z.discriminatedUnion("kind", [
   suggestionSubjects.field,
-  suggestionSubjects.product_pair,
   suggestionSubjects.recommendation,
 
   suggestionSubjects.transfer_pair,
@@ -89,7 +74,6 @@ const publicSuggestionTarget = z.object({
 });
 export const suggestionProjectionTargets = {
   field: publicSuggestionTarget,
-  product_pair: z.object({ entity: z.literal("product"), recordId: z.uuid() }),
   recommendation: publicSuggestionTarget,
   /** A Suggestion retains the canonical observation UUID behind its public code. */
 
@@ -131,23 +115,6 @@ export const mailImportOutcome = z.discriminatedUnion("kind", [
     question: z.enum(["purchaser", "purchase_link"]).optional(),
   }),
 ]);
-export const suggestionJudgments = {
-  field: z.object({
-    outcome: z.json().optional(),
-    value: z.json(),
-    confidence: z.number().optional(),
-    runnerUpValue: z.json().optional(),
-    runnerUpConfidence: z.number().nullable().optional(),
-    kind: z.string().optional(),
-    operation: z.enum(["set", "remove"]).optional(),
-    removals: z.json().optional(),
-  }),
-  product_pair: z.object({ actionable: z.boolean(), conflict: z.boolean() }),
-  recommendation: z.object({ candidateKey: z.string() }),
-
-  transfer_pair: transferPairJudgment,
-};
-
 export const suggestionProducer = z.object({
   kind: z.enum(["model", "rule", "agent"]),
   model: z.string().nullable(),
@@ -234,11 +201,6 @@ export const suggestionReviewInput = feedbackEvent
     expectedFingerprint: z.string().min(1).optional(),
     application: z
       .discriminatedUnion("kind", [
-        z.object({
-          kind: z.literal("product_merge"),
-          keepId: productShortcode,
-          mergeId: productShortcode,
-        }),
         z.object({
           kind: z.literal("saved_field"),
           recordId: anyShortcodeSchema(nonEmptyTuple(shortcodeEntities)),

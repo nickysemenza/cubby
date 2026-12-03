@@ -49,7 +49,7 @@ import { mapProductExternalIds } from "~/server/domains/product/repo/mappers";
 import {
   productIdentityOverlap,
   productIdentityWords,
-} from "~/server/domains/product/repo/match/product-identity-overlap";
+} from "~/server/domains/product/repo/product-identity-overlap";
 import { unknownProductVariantComparison } from "~/server/domains/product/repo/product-variant-comparison";
 import { loadProductQuantitySummaries } from "~/server/domains/product/repo/quantity-ledger";
 import { acceptedOrdersBoundTo } from "~/server/domains/purchase-import/repo/accepted-order-read";

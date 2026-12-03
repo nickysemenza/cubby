@@ -14,10 +14,6 @@ import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import { getDb } from "~/server/db/helpers/core";
 import { entityEmbedding } from "~/server/db/schema";
 import { countUnembeddedEntities } from "~/server/domains/maintenance/service/maintenance.service";
-import { productPairFingerprint } from "~/server/domains/product/repo/match/product-identity-snapshot";
-import { publishProductPair } from "~/server/domains/product/repo/match/product-match-candidate";
-import { kernelCtx } from "~/server/domains/run/service/suggestion-sweep.fixtures";
-import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
 import {
   queryEmbeddingAsk,
   vectorizeSync,
@@ -42,13 +38,10 @@ import {
   hydrateSearchHitRefs,
   readSearchHitRefs,
 } from "~/server/generic/search/service/search.service";
-import { reviewSuggestion } from "~/server/generic/suggestions/repo/review";
-import { listSuggestionPage } from "~/server/generic/suggestions/repo/suggestion-list";
 import { createKernel, defineModule, readAskAnswer } from "~/server/kernel/api";
 import { releaseParkedProbes } from "~/server/kernel/claim";
 import { runOnePass } from "~/server/kernel/pass";
 import { gatewayEgressEnv } from "~/server/testing/ai-gateway-egress";
-import { drainStoredDerived } from "~/server/testing/background-queue";
 import {
   createProductFixture as createProduct,
   makeExpenseInput,
@@ -243,115 +236,6 @@ describe("semantic search background tasks", () => {
         ({ ref }) => ref,
       ),
     ).toEqual([product.entityId]);
-  });
-
-  it("dismisses a current duplicate group and suppresses its recommendation", async () => {
-    const source = await createProduct(
-      ctx.db,
-      makeProductInput({
-        name: "Duplicate identity one",
-        brandId: await findOrCreateVendor(ctx.db, "Example Fixtures"),
-        model: "MODEL-REF",
-        externalIds: [
-          { source: "example-one", kind: "retailer_sku", externalId: "DUP-1" },
-        ],
-      }),
-      ctx.actor,
-    );
-    const duplicate = await createProduct(
-      ctx.db,
-      makeProductInput({
-        name: "Duplicate identity two",
-        brandId: await findOrCreateVendor(ctx.db, "Example Fixtures"),
-        model: "MODEL-REF",
-        externalIds: [
-          { source: "example-two", kind: "retailer_sku", externalId: "DUP-2" },
-        ],
-      }),
-      ctx.actor,
-    );
-    await publishProductPair(ctx.db, {
-      productIds: [source.entityId, duplicate.entityId],
-      fingerprint: await productPairFingerprint(ctx.db, [
-        source.entityId,
-        duplicate.entityId,
-      ]),
-      source: "detector",
-      actionable: true,
-      evidence: "Synthetic retained exact identity",
-      sourceUrls: [],
-    });
-    await drainStoredDerived(ctx.db);
-    const [recommendation] = (
-      await listSuggestionPage(ctx.db, {
-        family: "product_pair",
-        recordIds: [source.id],
-      })
-    ).items;
-    if (!recommendation?.review?.suppression)
-      throw new Error("Synthetic pair review missing");
-    await reviewSuggestion(ctx.db, kernelCtx(ctx), {
-      suggestionId: recommendation.suggestionId,
-      expectedFingerprint: recommendation.fingerprint,
-      suppression: recommendation.review.suppression,
-      operationId: crypto.randomUUID(),
-      verdict: "dismissed",
-      intent: "history",
-    });
-    await publishProductPair(ctx.db, {
-      productIds: [source.entityId, duplicate.entityId],
-      fingerprint: await productPairFingerprint(ctx.db, [
-        source.entityId,
-        duplicate.entityId,
-      ]),
-      source: "detector",
-      actionable: true,
-      evidence: "Synthetic retained exact identity",
-      sourceUrls: [],
-    });
-    await drainStoredDerived(ctx.db);
-    expect(
-      (
-        await listSuggestionPage(ctx.db, {
-          family: "product_pair",
-          recordIds: [source.id],
-        })
-      ).items,
-    ).toEqual([]);
-  });
-
-  it("rejects stale recommendation dismissals without storing them", async () => {
-    const source = await createProduct(
-      ctx.db,
-      makeProductInput({ name: "Unrelated source" }),
-      ctx.actor,
-    );
-    const target = await createProduct(
-      ctx.db,
-      makeProductInput({ name: "Unrelated target" }),
-      ctx.actor,
-    );
-    expect(
-      (
-        await listSuggestionPage(ctx.db, {
-          family: "product_pair",
-          recordIds: [source.id],
-        })
-      ).items,
-    ).toEqual([]);
-    await expect(
-      reviewSuggestion(ctx.db, kernelCtx(ctx), {
-        suggestionId: crypto.randomUUID(),
-        operationId: crypto.randomUUID(),
-        verdict: "dismissed",
-        intent: "history",
-        suppression: {
-          scope: "product.related",
-          candidateKey: target.id,
-          fingerprint: null,
-        },
-      }),
-    ).rejects.toThrow("Suggestion not found");
   });
 
   it("reuses settled entity and query embeddings without another provider call", async () => {

@@ -1,8 +1,5 @@
 import { formatConfidence } from "@cubby/schemas/ai";
-import type {
-  SuggestionListRow,
-  DeclaredSuggestionEvidence,
-} from "@cubby/schemas/suggestion-list";
+import type { SuggestionListRow } from "@cubby/schemas/suggestion-list";
 import { suggestionValueLabel } from "@cubby/schemas/suggestion-list-declarations";
 import { countLabel } from "@cubby/shared/pluralize";
 import { useQueryClient } from "@tanstack/react-query";
@@ -323,9 +320,6 @@ function TransferPairEvidence({
 }
 
 /** A row's own evidence, opened beneath it. */
-
-/** Why a listed candidate cannot take this charge; it never blocks a create. */
-
 export function SuggestionEvidence({ row }: { row: SuggestionListRow }) {
   return (
     <div className="px-3 py-2.5 pl-12">
@@ -340,32 +334,7 @@ export function SuggestionEvidence({ row }: { row: SuggestionListRow }) {
         .with({ family: "transfer_pair" }, (pair) => (
           <TransferPairEvidence row={pair} />
         ))
-        .otherwise(({ evidence }) => (
-          <DeclaredEvidence evidence={evidence} />
-        ))}
-    </div>
-  );
-}
-
-function DeclaredEvidence({
-  evidence,
-}: {
-  evidence: DeclaredSuggestionEvidence;
-}) {
-  return (
-    <div className="space-y-2">
-      <p className="text-sm whitespace-pre-wrap">{evidence.description}</p>
-      <Facts
-        layout="inline"
-        facts={evidence.facts.map((fact, index) => ({
-          id: `${fact.label}:${index}`,
-          label: fact.label,
-          value:
-            typeof fact.value === "string"
-              ? fact.value
-              : JSON.stringify(fact.value),
-        }))}
-      />
+        .exhaustive()}
     </div>
   );
 }

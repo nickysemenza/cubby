@@ -1,11 +1,11 @@
 import { ProblemItem } from "@cubby/schemas/problems";
 
 import { entityMutationOptionsFactory } from "~/entity/entity-contracts";
+import { entityMergeMutationOptions } from "~/entity/entity-mutation";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { EntityMergeDialog } from "~/entity/merge/entity-merge-dialog";
 import type { WorkActionProps } from "~/entity/work-queue/work-actions";
 import { ProblemItemsAction } from "~/features/work-queue/problem-items-action";
-import { suggestion as suggestionApi } from "~/integrations/tanstack-query/generated/domains/suggestion.gen";
 import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 
@@ -50,23 +50,12 @@ export function OrphanedDeleteFix({
 }
 
 /**
- * Fold a cluster of duplicate product rows (same maker part number, split
- * across retailers) into one, via the shared {@link EntityMergeDialog} —
- * `entities.tsx`'s `product.mergeable` config (keeperMode "ranked") supplies
- * the picker copy and row rendering. Unlike {@link DuplicateVendorMergeFix},
- * the detector (`findDuplicateProductIdentities`) has no canonical row to
- * default to — every member is an equally plausible keeper — so ranked mode's
- * toggle-button picker (defaulting to the first row) fits, same as ingredient.
- *
- * The card's `close` doubles as the dialog's dismiss: this component only
- * mounts while the problem/recommendation card is expanded, so there is no
- * separate open state to track — Cancel or a successful merge both collapse
- * the card the same way.
- *
- * A product merge carries `ripple.productMerge`, not the plain product one —
- * for the same reason {@link DuplicateVendorMergeFix} reaches past the vendor
- * set. A merge re-parents inventory, expenses, and projectUses and recomputes
- * dependent recipe costs, none of which an ordinary product write touches.
+ * Fold a brand-and-model group of Products into one through the shared
+ * {@link EntityMergeDialog}; `entities.tsx`'s `product.mergeable` config
+ * (keeperMode "ranked") supplies the picker. Every member is an equally
+ * plausible keeper, so the picker starts on the first row. The card's `close`
+ * doubles as the dialog's dismiss: the component mounts only while the card
+ * is expanded.
  */
 export function DuplicateProductMergeFix({
   variant,
@@ -76,8 +65,8 @@ export function DuplicateProductMergeFix({
   close: () => void;
 }) {
   const mutation = useActionMutation({
-    mutationFn: () => suggestionApi.review.mutationOptions(),
-    success: "Merged Product identity",
+    mutationFn: entityMergeMutationOptions("product"),
+    success: "Products merged",
     onSuccess: close,
   });
   return (
@@ -89,30 +78,10 @@ export function DuplicateProductMergeFix({
         if (!open) close();
       }}
       onConfirm={(keepId, mergeIds) => {
-        const mergeId = mergeIds[0];
-        const pair = variant.pairs.find(
-          (candidate) =>
-            candidate.productIds.some((id) => id === keepId) &&
-            mergeId &&
-            candidate.productIds.some((id) => id === mergeId),
-        );
-        if (
-          mergeIds.length !== 1 ||
-          !mergeId ||
-          !pair?.fingerprint ||
-          pair.identityConflict
-        )
-          throw new Error(
-            "Choose one independently assessed pair with current identity evidence",
-          );
         mutation.mutate({
-          suggestionId: pair.suggestionId,
-          operationId: crypto.randomUUID(),
-          verdict: "correct",
-          correction: { present: false },
-          intent: "apply",
-          expectedFingerprint: pair.fingerprint,
-          application: { kind: "product_merge", keepId, mergeId },
+          action: "merge",
+          entity: "product",
+          data: { keepId, mergeIds },
         });
       }}
       isPending={mutation.isPending}
@@ -131,7 +100,7 @@ export function OrphanedProductDeleteAction(props: WorkActionProps<"item">) {
   );
 }
 
-/** `duplicateProductIdentities:merge`: each duplicate cluster's merge. */
+/** `duplicateProductIdentities:merge`: each brand-and-model group's merge. */
 export function DuplicateProductMergeAction(props: WorkActionProps<"item">) {
   return (
     <ProblemItemsAction {...props} problemKey="duplicateProductIdentities">

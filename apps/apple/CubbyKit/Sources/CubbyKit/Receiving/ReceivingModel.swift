@@ -22,29 +22,6 @@ public struct ReceivingStock: Sendable, Hashable, Identifiable {
     }
 }
 
-/// An open Product match candidate (agent proposal or detector pair) that may be the same item.
-public struct ReceivingMatch: Sendable, Hashable, Identifiable {
-    public var id: ProductCode { candidateID }
-    public let candidateID: ProductCode
-    public let candidateName: String
-    public let stockOnHand: Int
-    public let evidence: String?
-    public let warnings: [String]
-
-    public init(
-        candidateID: ProductCode, candidateName: String, stockOnHand: Int, evidence: String?,
-        warnings: [String]
-    ) {
-        self.candidateID = candidateID
-        self.candidateName = candidateName
-        self.stockOnHand = stockOnHand
-        self.evidence = evidence
-        self.warnings = warnings
-    }
-
-    public var noticeTitle: String { "This may already be counted as \(candidateName)" }
-}
-
 /// What "receive" will do at a chosen location. The server picks it (`inventory.receivingContext`);
 /// the client only looks it up.
 public enum ReceivingPlan: Sendable, Hashable {
@@ -54,12 +31,11 @@ public enum ReceivingPlan: Sendable, Hashable {
     case create
 }
 
-/// The server's receiving context: stock, matches, and the defaults every client renders as-is.
+/// The server's receiving context: stock and the defaults every client renders as-is.
 public struct ReceivingSnapshot: Sendable, Hashable {
     public let productID: ProductCode
     public let productName: String
     public let stock: [ReceivingStock]
-    public let matches: [ReceivingMatch]
     public let alreadyCounted: Bool
     /// `nil` when the Product is already counted, so units are never added without typing.
     public let defaultQuantity: Double?
@@ -70,14 +46,13 @@ public struct ReceivingSnapshot: Sendable, Hashable {
     public let locationPlans: [LocationCode: ReceivingPlan]
 
     public init(
-        productID: ProductCode, productName: String, stock: [ReceivingStock], matches: [ReceivingMatch],
+        productID: ProductCode, productName: String, stock: [ReceivingStock],
         alreadyCounted: Bool, defaultQuantity: Double?, defaultUnit: String, suggestedPlan: ReceivingPlan,
         locationPlans: [LocationCode: ReceivingPlan]
     ) {
         self.productID = productID
         self.productName = productName
         self.stock = stock
-        self.matches = matches
         self.alreadyCounted = alreadyCounted
         self.defaultQuantity = defaultQuantity
         self.defaultUnit = defaultUnit
@@ -183,7 +158,6 @@ public final class ReceivingModel {
     }
 
     public var alreadyCounted: Bool { snapshot?.alreadyCounted ?? false }
-    public var stockedMatches: [ReceivingMatch] { snapshot?.matches.filter { $0.stockOnHand > 0 } ?? [] }
     public var ownUnits: Double { snapshot?.stock.reduce(0) { $0 + $1.value } ?? 0 }
 
     public func chooseAdditionalUnits() { decision = .additionalUnits }
@@ -262,11 +236,6 @@ extension CubbyClient: ReceivingService {
                 return ReceivingStock(
                     id: entry.id, locationID: locationID, locationName: entry.locationName,
                     value: amount.value, unit: amount.unit)
-            },
-            matches: loaded.matches.map {
-                ReceivingMatch(
-                    candidateID: $0.candidate.id, candidateName: $0.candidate.name,
-                    stockOnHand: $0.candidate.inventoryCount, evidence: $0.evidence, warnings: $0.warnings)
             },
             alreadyCounted: loaded.alreadyCounted, defaultQuantity: loaded.defaultQuantity,
             defaultUnit: loaded.defaultUnit, suggestedPlan: try ReceivingPlan(loaded.suggestedPlan),

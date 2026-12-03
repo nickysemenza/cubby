@@ -98,13 +98,7 @@ attachment; a vendor-import association is compatible with this candidate.
 Read label position and context before assigning size or fit (a letter beside
 "Loose Fit" may describe fit while a separate boxed letter is the size).
 Set `existingId` when the evidence proves one variant. Record competing variants
-as unresolved. Create a photo Product when no existing variant fits. Use
-`product_enrichment.propose_product_match` if new evidence connects old Products.
-
-A server detector also surfaces candidate pairs automatically from both
-sides. Agents call `product_enrichment.propose_product_match` themselves when they hold evidence
-the detector lacks — a vendor product page confirmed to match the photo, a
-label transcription, an exact identifier the detector hasn't indexed.
+as unresolved. Create a photo Product when no existing variant fits.
 
 **Merge.** Use `entity.merge` for a proved Product duplicate under
 [session authority](../../../../docs/adr/0031-member-sessions-answer-record-gaps.md#authority):
@@ -121,8 +115,8 @@ label transcription, an exact identifier the detector hasn't indexed.
   quantity or money remains. Record the evidence and verify the survivor,
   identifiers, links, images and unchanged spend/stock after the merge.
 
-Record unresolved pairs with `product_enrichment.propose_product_match`. Use
-[open work](../../../../docs/jobs.md#open-work) to route the unresolved cause.
+Use [open work](../../../../docs/jobs.md#open-work) to route an unresolved
+pair, citing both Products and the evidence in their `notes`.
 For Purchase and Expense duplicates, follow the
 [duplicate bookkeeping rules](../../purchase-import/references/duplicates.md).
 

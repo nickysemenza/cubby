@@ -3,14 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import { createInventoryEntry } from "~/server/domains/inventory/repo/crud";
 import { listProductStock } from "~/server/domains/inventory/repo/product-stock";
-import {
-  listProductMatchRows,
-  productPairKey,
-} from "~/server/domains/product/repo/match/product-match-candidate";
-import { proposeProductMatch } from "~/server/domains/product/repo/match/product-match-review";
 import { mergeProducts } from "~/server/domains/product/repo/merge";
-import { kernelCtx } from "~/server/domains/run/service/suggestion-sweep.fixtures";
-import { reviewSuggestion } from "~/server/generic/suggestions/repo/review";
 import {
   createLocationFixture,
   createProductFixture,
@@ -21,9 +14,7 @@ import {
 
 import { getReceivingContext } from "./receiving-context.service";
 
-// Failure modes: a photo-created stocked Product that is probably the same
-// item is invisible at receive time (double count); a dismissed pair keeps
-// nagging; the read itself writes stock; a merge adds stock beyond summation.
+// Failure modes: the read itself writes stock; a merge adds stock beyond summation.
 describe("receiving context", () => {
   const ctx = withTestDb();
   const product = (name: string) =>
@@ -63,41 +54,6 @@ describe("receiving context", () => {
     productId: Parameters<typeof getReceivingContext>[1]["productId"],
   ) => getReceivingContext(ctx.db, { productId });
 
-  it("surfaces a stocked photo Product proposed as the same item, and not once dismissed", async () => {
-    const photo = await product("Synthetic canvas tote");
-    const bought = await product("Canvas tote bag, natural");
-    await stockOf(photo.entityId, "Synthetic closet shelf");
-    await proposeProductMatch(ctx.db, {
-      productIds: [bought.id, photo.id],
-      evidence: "Same stitched label on the vendor page",
-    });
-    const before = await totalUnits(photo.entityId, bought.entityId);
-
-    const context = await read(bought.id);
-    expect(context.stock).toEqual([]);
-    expect(context.matches).toMatchObject([
-      {
-        source: "agent",
-        evidence: "Same stitched label on the vendor page",
-        candidate: { id: photo.id, role: "photo", inventoryCount: 1 },
-      },
-    ]);
-    expect(await totalUnits(photo.entityId, bought.entityId)).toBe(before);
-
-    const [pair] = await listProductMatchRows(ctx.db, bought.entityId);
-    await reviewSuggestion(ctx.db, kernelCtx(ctx), {
-      suggestionId: pair!.id,
-      operationId: crypto.randomUUID(),
-      verdict: "dismissed",
-      suppression: {
-        scope: "product_pair",
-        candidateKey: productPairKey(bought.entityId, photo.entityId),
-        fingerprint: null,
-      },
-    });
-    expect((await read(bought.id)).matches).toEqual([]);
-  });
-
   it("returns the Product's own live stock", async () => {
     const own = await product("Synthetic desk lamp");
     await stockOf(own.entityId, "Synthetic desk shelf");
@@ -108,7 +64,6 @@ describe("receiving context", () => {
         amount: { value: 1, unit: "each" },
       },
     ]);
-    expect(context.matches).toEqual([]);
   });
 
   it("serves the receiving defaults from the Product's own expectedQuantity and live stock", async () => {
@@ -143,7 +98,7 @@ describe("receiving context", () => {
     });
   });
 
-  it("merging a counted photo Product only sums existing stock (BOTH_STOCKED_WARNING)", async () => {
+  it("merging a counted photo Product only sums existing stock", async () => {
     const photo = await product("Synthetic wool scarf");
     const bought = await product("Wool scarf, grey");
     await stockOf(photo.entityId, "Synthetic scarf shelf");

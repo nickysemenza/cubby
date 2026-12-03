@@ -851,26 +851,6 @@ async function checkCatalogCohortAction(
     );
     return true;
   }
-  if (action === "product_enrichment.propose_product_match") {
-    const { productIds } = z
-      .object({
-        productIds: z.tuple([z.string(), z.string()]),
-        sourceUrls: z.array(z.never()).optional(),
-      })
-      .parse(args);
-    requireAssigned(productIds[0] !== productIds[1]);
-    await assigned(productIds.map((id) => ({ entity: "product", id })));
-    const pair = [
-      await resolveOrThrow(db, "product", productIds[0]),
-      await resolveOrThrow(db, "product", productIds[1]),
-    ] as const;
-    const { prepareProductIdentityPair } =
-      await import("~/server/domains/product/repo/match/product-identity-snapshot");
-    const proof = await prepareProductIdentityPair(db, pair);
-    requireProof(proof?.exact === true && !proof.conflict);
-    await unchanged([...pair]);
-    return true;
-  }
   if (action === "ai.apply_finance_category_suggestion") {
     const { entity, entityId, spendingCategoryId } = z
       .object({

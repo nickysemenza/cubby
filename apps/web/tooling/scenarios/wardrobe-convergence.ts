@@ -11,8 +11,8 @@ import {
   commitPurchaseImportOut,
   preparePurchaseImportOut,
 } from "@cubby/schemas/purchase-import";
-import { parseEntityId } from "@cubby/schemas/identifiers";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { testUserId } from "@cubby/schemas/testing";
 import { chromium, expect as baseExpect, request } from "@playwright/test";
 import { and, eq } from "drizzle-orm";
@@ -23,7 +23,7 @@ import { z } from "zod";
 
 import type { Database } from "~/server/db";
 
-import { publishProductPair } from "~/server/domains/product/repo/match/product-match-candidate";
+import { mergeProducts } from "~/server/domains/product/repo/merge";
 import { financialAccount, sourceTransactionRecord } from "~/server/db/schema";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -44,9 +44,6 @@ const expect = baseExpect.configure({ timeout: 15_000 });
 const photoName = "Synthetic Gray Crew Shirt";
 const purchaseName = "Synthetic Heather Crew Tee";
 const orderId = "111-2222222-3333333";
-const matchEvidence =
-  "The synthetic order's gray crew tee matches the photographed shirt and its label; the vendor Product has the purchase history.";
-
 type ScenarioInput = {
   databaseURL: string;
   origin: string;
@@ -255,84 +252,6 @@ function assertAfterMerge(
       `Product merge lost photo, stock, or spend: ${JSON.stringify(facts)}`,
     );
   assertStatementSettlement(facts);
-}
-
-async function reviewMatchInBrowser(input: {
-  origin: string;
-  artifacts: string;
-  photoProductId: string;
-}): Promise<void> {
-  const { origin, artifacts, photoProductId } = input;
-  const api = await request.newContext({
-    baseURL: origin,
-    extraHTTPHeaders: { Origin: origin },
-  });
-  try {
-    const login = await api.post("/api/auth/sign-in/email", {
-      data: {
-        email: "sim@cubby.localhost",
-        password: "cubby-sim-local-only",
-      },
-    });
-    if (!login.ok())
-      throw new Error(`Match review sign-in failed: ${await login.text()}`);
-    const state = await api.storageState();
-    state.cookies = state.cookies.filter(
-      (cookie) => !cookie.name.endsWith("session_data"),
-    );
-    const browser = await chromium.launch();
-    try {
-      const browserContext = await browser.newContext({
-        storageState: state,
-        viewport: { width: 1280, height: 900 },
-      });
-      const page = await browserContext.newPage();
-      const videoPath = `${artifacts}/match-review.mp4`;
-      const recorder = await attachRecorder(page, { path: videoPath });
-      try {
-        await page.goto(
-          `${origin}/suggestions?family=product_pair&record=product:${photoProductId}`,
-        );
-        const card = page.getByRole("row").filter({
-          has: page.getByRole("button", { name: "Review merge", exact: true }),
-        });
-        await expect(card).toBeVisible();
-        await card
-          .getByRole("button", { name: "Show evidence", exact: true })
-          .click();
-        await expect(
-          page.getByRole("paragraph").filter({ hasText: matchEvidence }),
-        ).toBeVisible();
-        await card.getByRole("button", { name: "Review merge" }).click();
-        const dialog = page.getByRole("dialog");
-        await expect(dialog).toContainText(purchaseName);
-        await expect(dialog).toContainText(photoName);
-        await dialog
-          .getByRole("button", { name: "Merge", exact: true })
-          .click();
-        await expect(card).toHaveCount(0);
-        await expect(
-          page.getByText(
-            "No pending suggestions here. Find suggestions to look again.",
-          ),
-        ).toBeVisible();
-      } finally {
-        try {
-          await recorder.stop();
-          await recorder.finalized;
-          console.log(
-            `[headless-wardrobe-e2e] Match review video: ${videoPath}`,
-          );
-        } finally {
-          await browserContext.close();
-        }
-      }
-    } finally {
-      await browser.close();
-    }
-  } finally {
-    await api.dispose();
-  }
 }
 
 async function verifyJoinedProductInBrowser(input: {
@@ -1212,24 +1131,14 @@ export async function runWardrobeConvergenceScenario({
       ),
     );
 
-    // Script identity judgment at the same seam as photo-group-review.spec.ts;
-    // name-only MCP proposals are informational, not reviewable merge decisions.
-    await publishProductPair(db, {
-      productIds: [
-        parseEntityId("product", photoProduct.id),
-        parseEntityId("product", purchaseProduct.id),
-      ],
-      source: "agent",
-      evidence: matchEvidence,
-      sourceUrls: ["https://shop.example.test/products/crew-tee"],
-      actionable: true,
-    });
-
-    await reviewMatchInBrowser({
-      origin,
-      artifacts,
-      photoProductId: photoProduct.shortcode,
-    });
+    await mergeProducts(
+      db,
+      {
+        keepId: parseShortcodeFor("product", purchaseProduct.shortcode),
+        mergeIds: [parseShortcodeFor("product", photoProduct.shortcode)],
+      },
+      buildActorContext(testUserId(userId), "mcp"),
+    );
 
     const afterMerge = await readConvergenceFacts(
       pool,

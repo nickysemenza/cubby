@@ -34,7 +34,6 @@ export const cohortScriptWrites = new Set<string>([
   "shipments.associate",
   "data_exception.set_exception",
   "data_exception.report_research_duplicate",
-  "product_enrichment.propose_product_match",
   "ai.apply_finance_category_suggestion",
   "finance.converge",
   "finance.allocate_settlement",

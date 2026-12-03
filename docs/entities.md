@@ -3239,7 +3239,7 @@ multiple projects are reported together.
 Email Purchase links are offered by the Email owner. The
 [entity connections guide](guide/entity-connections.md) describes their review entry points.
 The graph and relationship tables read published evidence. Scoped Suggestions retain their
-own field and Product pair review actions.
+own field review actions.
 
 FinancialTransaction Product connections follow confirmed purchase allocations through itemized
 Expenses or explicit purchase–Product links, with inverse paths for Product navigation. A split
@@ -3590,10 +3590,13 @@ same transaction (ADR 0005 owns precedence).
 
 ## Suggestions
 
-Suggestion families are `field`, `recommendation`, `transfer_pair` and
-`product_pair` (`server/generic/suggestions/repo/suggestion-family-declarations.ts`). The generic
-owner is `generic/suggestions`; field-resolution evidence belongs to `generic/field-explanation`.
-Product pairs merge only through `suggestions.review` with a `product_merge` application.
+Suggestion families are `field`, `recommendation` and `transfer_pair`
+(`server/generic/suggestions/repo/suggestion-family-declarations.ts`). The generic owner is
+`generic/suggestions`; field-resolution evidence belongs to `generic/field-explanation`. Nothing
+publishes new `Suggestion` rows: field work reads kernel gaps and Decisions, Ledger transfers review
+on their `transferPair` scopes, and stored rows are retained history. Retained `product_pair`
+rows keep member decisions and variant-conflict evidence; no reader surfaces them and the
+Product merge guard reads them. Products merge through the entity merge command.
 
 ### Field suggestions
 
@@ -3685,10 +3688,9 @@ chosen assignment. Saved field guesses are accepted through their Decision actio
 guess records a veto. Finance Apply uses its fingerprint-fenced domain writer and preserves newer
 unsaved edits when the response arrives.
 
-Product pairs, statement transactions and transfer pairs retain their domain Suggestion storage and
-review contracts. Their typed subjects, judgments, evidence and original producer metadata are
-immutable; current targets and scoped suppression are projections. Merges and deletes preserve
-subjects. Handles accept the PostgreSQL GUID shape. Runs attribute requests and writes without owning
+Retained statement and transfer-pair Suggestions keep their typed subjects, judgments, evidence
+and original producer metadata immutable; current targets are projections. Merges and deletes
+preserve subjects. Handles accept the PostgreSQL GUID shape. Runs attribute requests and writes without owning
 history. Email judgments follow the [Email link owner](guide/entity-connections.md#email-and-purchase-links).
 
 Statement questions retain their producer input and paid results as kernel Asks and Answers.
@@ -3696,12 +3698,10 @@ Input changes dirty the owning scopes; unchanged input reuses its Answer. A memb
 or veto is an independent Decision. Scope stages and gaps expose unresolved statement work,
 and Work retries an exhausted scope or Ask without a bulk statement pass.
 
-`suggestion.review` and `suggestion.reviewBatch` commit each applying review with its domain
-application. A refused or stale application records nothing. Every applying command carries the
-listed fingerprint; the owning domain compares the terms that application writes. An identical
-command replays its receipt, and another command cannot inherit a resolved application. Email
-corrections retain their member, source-lock and exact-evidence guards. Evaluation-only Email grades
-never change routing. Pair merges retain survivor confirmation and identity-conflict checks.
+`suggestion.review` and `suggestion.reviewBatch` settle a field review through its kernel gap. A
+retained Suggestion row of another family takes history Feedback only; apply and draft intents are
+refused. Email corrections retain their member, source-lock and exact-evidence guards.
+Evaluation-only Email grades never change routing.
 
 Stored-family lists select identity and status before loading immutable evidence. Scoped reads
 resolve subjects once and pass matched identities to family readers. Field gaps are scoped to their
@@ -3709,11 +3709,12 @@ subject; connection gaps belong to both endpoints. Account and Vendor filters se
 advice. Canonical serialization sorts object keys and preserves array order, scalar encoding and
 explicit nulls. Outcome counts for field review read Decision history.
 
-Product pairs use deterministic import matching and Product enrichment proposals. Exact identifiers
-are independent of name/model gates; semantic similarity supplies candidates. Conflicting identity
-history and current model disagreements block application. Research notes cannot establish identity.
-Merging and survivor image ordering commit together; combining stock and correcting duplicate
-receiving remain separate domain decisions.
+A Product merge refuses two distinct recorded models, and any combined pair, loser–loser included,
+whose retained `product_pair` conflict still carries the pair's current identity fingerprint;
+changed identity inputs release it. The duplicate-Product Problem groups live Products by brand and
+exact model and merges through the same command. An identifier another Product already owns
+stays with its owner when an import learns it. Merging and survivor image ordering commit
+together; combining stock and correcting duplicate receiving remain separate domain decisions.
 
 ### Shared proposal queue and automatic decisions
 
@@ -3733,18 +3734,16 @@ retries and existing decisions keep their identity.
 `suggestions.list` reads what needs a member from fields (Disagreements and `apply: "review"`
 fields, through the field family's `disposition` column; guesses are listed only when asked for with
 `disposition: ["guess"]`), statement transactions, connections
-and recommendations, Product pairs and transfer pairs over the family registry. Members answer them
+and recommendations, and transfer pairs over the family registry. Members answer them
 in scoped Pending suggestions and in the record's proposal section.
 `/work/suggestions` opens Changes by Cubby by default. A record, family or Run
 scope opens its pending Suggestions. Find suggestions estimates and starts a Sweep. Each family
-owns presentation, affected-record discovery and review commands in one typed declaration; generic
-readers compose the same static declarations. The registry exposes live accessors because family
+owns presentation and affected-record discovery in one typed declaration; generic readers compose
+the same static declarations. The registry exposes live accessors because family
 implementations depend on generic review, and eager values could capture an unfinished circular
 import. Reference resolution, touching-record queries and Work tokens have separate runtimes.
 
-Stored money-family Suggestions publish through `suggestion-publication.ts`, with family-owned
-suppression, unchanged and replacement policies. Field and connection families read kernel gaps and
-Decisions. Field review commits the Decision and any authored-field write, then returns `waiting` while the dirty scope reworks its gaps. The row says "Cubby is reworking this"; preparing model questions belongs to the background runner. Photo-import review stays with its Run and uses Decisions for approved fields and rejected
+Field and connection families read kernel gaps and Decisions. Field review commits the Decision and any authored-field write, then returns `waiting` while the dirty scope reworks its gaps. The row says "Cubby is reworking this"; preparing model questions belongs to the background runner. Photo-import review stays with its Run and uses Decisions for approved fields and rejected
 candidates.
 
 Today's `kind`, `record` (`<kind>:<CODE>`), `run` and `sweep` params scope Needs you. Every

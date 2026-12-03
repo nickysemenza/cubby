@@ -55,22 +55,18 @@ struct ReceivingModelTests {
     nonisolated static let garage = LocationCode("LOC-BBBB")
 
     static func snapshot(
-        stock: [ReceivingStock] = [], matches: [ReceivingMatch] = [], alreadyCounted: Bool = false,
+        stock: [ReceivingStock] = [], alreadyCounted: Bool = false,
         suggestedPlan: ReceivingPlan = .create, locationPlans: [LocationCode: ReceivingPlan] = [:]
     ) -> ReceivingSnapshot {
         ReceivingSnapshot(
             productID: ProductCode("PRD-4K7M"), productName: "Sample flour", stock: stock,
-            matches: matches, alreadyCounted: alreadyCounted, defaultQuantity: alreadyCounted ? nil : 1,
+            alreadyCounted: alreadyCounted, defaultQuantity: alreadyCounted ? nil : 1,
             defaultUnit: "each", suggestedPlan: suggestedPlan, locationPlans: locationPlans)
     }
 
     static let pantryStock = ReceivingStock(
         id: InventoryEntryCode("INV-1111"), locationID: pantry, locationName: "Pantry", value: 2, unit: "each"
     )
-
-    static let stockedMatch = ReceivingMatch(
-        candidateID: ProductCode("PRD-9ZZZ"), candidateName: "Flour 5 lb", stockOnHand: 3,
-        evidence: "same GTIN", warnings: ["Both sides are stocked; merging sums them."])
 
     func loaded(_ snapshot: ReceivingSnapshot, service: FakeService? = nil) async -> (
         ReceivingModel, FakeService
@@ -92,20 +88,8 @@ struct ReceivingModelTests {
         #expect(fake.received.isEmpty)
     }
 
-    @Test func stockedMatchAloneAlsoDefaultsToNothingNew() async {
-        let (model, _) = await loaded(
-            Self.snapshot(matches: [Self.stockedMatch], alreadyCounted: true))
-        #expect(model.decision == .nothingNew)
-        #expect(model.stockedMatches.map(\.candidateName) == ["Flour 5 lb"])
-        #expect(model.stockedMatches[0].noticeTitle == "This may already be counted as Flour 5 lb")
-        #expect(model.stockedMatches[0].warnings == ["Both sides are stocked; merging sums them."])
-    }
-
     @Test func serverVerdictDecidesCountedNotTheClient() async {
-        let unstocked = ReceivingMatch(
-            candidateID: ProductCode("PRD-8YYY"), candidateName: "Bagged flour", stockOnHand: 0,
-            evidence: nil, warnings: [])
-        let (model, _) = await loaded(Self.snapshot(matches: [unstocked]))
+        let (model, _) = await loaded(Self.snapshot(stock: [Self.pantryStock]))
         #expect(!model.alreadyCounted)
         #expect(model.decision == .additionalUnits)
     }

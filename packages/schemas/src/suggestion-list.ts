@@ -18,7 +18,6 @@ export const suggestionListFamily = z.enum([
   "field",
 
   "transfer_pair",
-  "product_pair",
 ]);
 export type SuggestionListFamily = z.infer<typeof suggestionListFamily>;
 
@@ -73,7 +72,6 @@ export const suggestionActionVerb = z.enum([
   "reject",
   "dismiss",
   "never_suggest",
-  "review_merge",
 ]);
 export type SuggestionActionVerb = z.infer<typeof suggestionActionVerb>;
 /** `ownerOnly`: only the record's owner may take this action. */
@@ -103,18 +101,11 @@ const rowBase = {
   /** Pass as `expectedFingerprint` when reviewing this row. */
   fingerprint: z.string(),
   record: suggestionRecordRef,
-  other: suggestionRecordRef.optional(),
   review: z
     .object({
       application: suggestionReviewInput.shape.application,
       suppression: suggestionSuppression.optional(),
       correction: z.object({ label: z.string(), value: z.string() }).optional(),
-      merge: z
-        .object({
-          entity: shortcodeEntity,
-          rows: z.array(z.object({ id: z.string(), name: z.string() })).min(2),
-        })
-        .optional(),
     })
     .optional(),
   summary: z.array(suggestionSummaryPart),
@@ -133,19 +124,6 @@ const rowBase = {
   ),
 };
 
-/**
- * Server-owned evidence for additional proposal scopes; clients share one renderer.
- * @public Names a generated native model.
- */
-export const declaredSuggestionEvidence = z.object({
-  kind: z.literal("declared"),
-  description: z.string(),
-  facts: z.array(z.object({ label: z.string(), value: z.json() })),
-});
-export type DeclaredSuggestionEvidence = z.infer<
-  typeof declaredSuggestionEvidence
->;
-
 export const fieldSuggestionRow = z.object({
   ...rowBase,
   family: z.literal("field"),
@@ -157,11 +135,6 @@ const transferPairSuggestionRow = z.object({
   family: z.literal("transfer_pair"),
   evidence: transferPairJudgment,
 });
-export const productPairSuggestionRow = z.object({
-  ...rowBase,
-  family: z.literal("product_pair"),
-  evidence: declaredSuggestionEvidence,
-});
 /**
  * One Suggestion of any family; `evidence` is the family's own payload.
  * @public Names a generated native model.
@@ -170,7 +143,6 @@ export const suggestionListRow = z.discriminatedUnion("family", [
   fieldSuggestionRow,
 
   transferPairSuggestionRow,
-  productPairSuggestionRow,
 ]);
 export type SuggestionListRow = z.infer<typeof suggestionListRow>;
 

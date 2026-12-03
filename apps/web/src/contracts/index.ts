@@ -58,7 +58,6 @@ export {
   recipeAvailabilityContract,
   recipeStreamsContract,
 } from "./recipe.contract";
-export { productMatchContract } from "./product-match.contract";
 export { relatedDataContract } from "./related-data.contract";
 export { runContract } from "./run.contract";
 export { runDetailContract } from "./run-detail.contract";
