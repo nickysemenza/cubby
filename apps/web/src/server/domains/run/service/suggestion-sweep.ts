@@ -13,7 +13,7 @@ import { z } from "zod";
 import {
   suggestFields,
   type SuggestFieldsPorts,
-} from "~/server/ai/field-suggest/suggest-fields";
+} from "~/server/ai/fields/suggest";
 import type { Database } from "~/server/db";
 import { spendingClassificationRevision } from "~/server/domains/expense/repo/expense-category-resolution";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";

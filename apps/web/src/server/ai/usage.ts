@@ -352,6 +352,9 @@ async function usageBilling(
       positiveTokens ||
       input.standardCost !== 0 ||
       input.costEvidence.standard.source === "provider_reported");
+  const sdkPriced =
+    retainedComparison &&
+    input.costEvidence?.standard?.pricingSource === "pi_sdk";
   const supportedComparison = replayed
     ? retainedComparison
     : !gatewayReplay || positiveTokens || retainedComparison;
@@ -368,9 +371,12 @@ async function usageBilling(
     ].some((tokens) => tokens != null && tokens > 0)
       ? input.avoidedUsage
       : null;
+  // Chat calls priced by pi-ai already carry usage.cost and a captured rate
+  // snapshot (including context tiers and flex rates); only unpriced/non-pi
+  // calls and application-cache avoided usage consult the models.dev catalog.
   const quoted = avoidedUsage
     ? await snapshotPrice(input.provider, input.model, avoidedUsage)
-    : supportedComparison && quotableTokens
+    : !sdkPriced && supportedComparison && quotableTokens
       ? await snapshotPrice(input.provider, input.model, input)
       : null;
   const snapshot =

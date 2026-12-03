@@ -5,7 +5,7 @@
  * requires.
  *
  * Moved out of `clients/ai.ts` so both `AiClient`'s two decision-tier
- * methods and `field-suggest/suggest-fields.ts`'s enum targets share the one
+ * methods and `fields/suggest.ts`'s enum targets share the one
  * implementation.
  */
 import { runDecisionChoice } from "~/server/ai/decision-model";

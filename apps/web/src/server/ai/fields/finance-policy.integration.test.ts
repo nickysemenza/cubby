@@ -13,7 +13,7 @@ import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
-import { suggestFields } from "./suggest-fields";
+import { suggestFields } from "./suggest";
 
 // Failure modes: invented or deleted categories; lost parent context; policy
 // proposals overwriting explicit decisions before a separate reviewed update.

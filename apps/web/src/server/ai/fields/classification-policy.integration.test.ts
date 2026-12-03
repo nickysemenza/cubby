@@ -13,7 +13,7 @@ import {
 } from "~/server/domains/spending-category/repo/classification-field-policy";
 
 import type { ReferenceSuggestSpec } from "./registry";
-import { suggestFields } from "./suggest-fields";
+import { suggestFields } from "./suggest";
 
 type Candidate = { id: string; title: string };
 

@@ -7,7 +7,7 @@ import { expectStatementBudget } from "tooling/statement-budget";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
-import { createProductCategoryOptionsReader } from "~/server/ai/field-suggest/registry";
+import { createProductCategoryOptionsReader } from "~/server/ai/fields/registry";
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
 import { getDb } from "~/server/db/helpers/core";
 import {

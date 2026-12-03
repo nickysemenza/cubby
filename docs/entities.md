@@ -360,7 +360,7 @@ and explanations on web and Apple ([Field explanations](#field-explanations)). I
 same ordered source primitive with view-only thumbnail strips; allocation contributors stay
 independent sources. Suggestion previews use the shared suggestion context keys and draft
 inheritance policy, which also owns expense line classification for suggestion preparation.
-`server/ai/field-suggest/draft-policy.ts` is the single owner of draft inheritance: which entities
+`server/ai/fields/draft-policy.ts` is the single owner of draft inheritance: which entities
 resolve a draft (expense, task), their extra preview context keys, whether a create must resolve a
 trade, and evidence-backed draft resolution for purchases and financial transactions. A field
 suggestion's draft keeps each field's declared inherit mode for every entity; only entities with a

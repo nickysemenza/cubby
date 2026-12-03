@@ -21,8 +21,8 @@ import {
   inheritanceDraftSchema,
   normalizeSuggestionDraft,
   resolveSuggestionDraft,
-} from "~/server/ai/field-suggest/draft-policy";
-import { suggestFields } from "~/server/ai/field-suggest/suggest-fields";
+} from "~/server/ai/fields/draft-policy";
+import { suggestFields } from "~/server/ai/fields/suggest";
 import { aiCallOwner } from "~/server/ai/policy/call-owner";
 import { ENTITY_SCHEMA_BINDINGS } from "~/server/generated/entity-bindings.gen";
 import { generatedMcpEntityActionEntities } from "~/server/generated/entity-kernel-entities.gen";

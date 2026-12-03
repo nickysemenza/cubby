@@ -165,7 +165,7 @@ export const INGREDIENT_MERGE_FEATURE = defineFeature({
  * selection alike — runs as this one feature. Per-target telemetry comes from
  * `AiRunContext.operation` (`suggestFields.<entity>.<field>`), not a
  * per-field feature record, so adding a field to
- * `FIELD_SUGGEST_REGISTRY` (`field-suggest/registry.ts`) needs no new entry
+ * `FIELD_SUGGEST_REGISTRY` (`fields/registry.ts`) needs no new entry
  * here.
  */
 export const FIELD_SUGGESTION_FEATURE = defineFeature({

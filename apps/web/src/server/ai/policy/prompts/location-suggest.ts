@@ -65,7 +65,7 @@ Rules:
 6. Decline only when no roster location fits at all.`;
 
 /** Consumed by `FIELD_SUGGEST_REGISTRY["inventory.locationId"]`
- * (`server/ai/field-suggest/registry.ts`), which supplies its own roster
+ * (`server/ai/fields/registry.ts`), which supplies its own roster
  * (`getLocationPutAwayCandidates`) and resolves the outcome itself. */
 export const locationSuggestionSpec: AiSelectionSpec<LocationPutAwayCandidate> =
   {
