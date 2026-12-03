@@ -1,6 +1,14 @@
+import { presenceOptions, relatedFilterTriplet } from "./filter-helpers";
 import { fkEdge } from "./edges";
 import { galleryImagesField, galleryWriteFields } from "./image-fields";
-import { aliasList, readOnly, timestampField } from "./field-policy";
+import {
+  aliasList,
+  entitySelect,
+  optionalVal,
+  readField,
+  readOnly,
+  timestampField,
+} from "./field-policy";
 import {
   attachedImageInputs,
   imageDescriptionInputs,
@@ -478,11 +486,7 @@ Rules:
             columnGroup: "Place",
             mobile: { slot: "subtitle", priority: 15 },
           },
-          validation: {
-            read: locationType,
-            create: locationType.optional(),
-            update: locationType.optional(),
-          },
+          validation: optionalVal(locationType),
         },
         {
           audit: false,
@@ -505,7 +509,7 @@ Rules:
           nullable: true,
           readKey: "product",
           reference: { entity: "product" },
-          control: { kind: "specialized", renderer: "entity-select" },
+          control: entitySelect(),
           display: { list: false },
           validation: {
             read: null,
@@ -519,7 +523,7 @@ Rules:
           kind: "identifier",
           nullable: true,
           reference: { entity: "location" },
-          control: { kind: "specialized", renderer: "entity-select" },
+          control: entitySelect(),
           display: { list: false },
           validation: {
             read: null,
@@ -534,12 +538,9 @@ Rules:
             .optional()
             .describe("existing image ids in display order; first = cover"),
         }),
-        {
-          key: "id",
-          kind: "identifier",
+        readField("id", "identifier", locationShortcode, {
           display: { list: false },
-          validation: readOnly(locationShortcode),
-        },
+        }),
         {
           key: "product",
           kind: "json",
@@ -568,9 +569,7 @@ Rules:
           },
           validation: readOnly(locationIdentityProductOut.nullable()),
         },
-        {
-          key: "lastBulkInventory",
-          kind: "timestamp",
+        readField("lastBulkInventory", "timestamp", dateTime.nullable(), {
           nullable: true,
           display: {
             columnGroup: "Stock",
@@ -578,8 +577,7 @@ Rules:
             format: "timestamp",
             mobile: { slot: "meta", priority: 90 },
           },
-          validation: readOnly(dateTime.nullable()),
-        },
+        }),
         {
           key: "aiDescription",
           kind: "text",
@@ -916,10 +914,7 @@ Rules:
           kind: "presence",
           derived: "hasImage",
           placeholder: "Filter images...",
-          options: [
-            { value: "has", label: "Has image", meta: true },
-            { value: "none", label: "(none)", meta: true },
-          ],
+          options: presenceOptions("Has image"),
         },
         {
           // "Not counted in N days" is the bound `@today-Nd` ORed with No
@@ -968,10 +963,7 @@ Rules:
           kind: "presence",
           derived: "hasChildren",
           placeholder: "Filter children...",
-          options: [
-            { value: "has", label: "Has children", meta: true },
-            { value: "none", label: "(none)", meta: true },
-          ],
+          options: presenceOptions("Has children"),
         },
         {
           columnId: "aiDescription",
@@ -979,10 +971,7 @@ Rules:
           kind: "presence",
           derived: "hasAiDescription",
           placeholder: "Filter descriptions...",
-          options: [
-            { value: "has", label: "Has description", meta: true },
-            { value: "none", label: "(none)", meta: true },
-          ],
+          options: presenceOptions("Has description"),
         },
         {
           columnId: "name",
@@ -1113,24 +1102,15 @@ Rules:
           placeholder: "Filter inventory presence...",
           derived: "hasInventory",
         },
-        {
+        ...relatedFilterTriplet({
           columnId: "related:location.ingredients",
           field: "ingredientSearch",
           urlKey: "related-ingredient",
-          kind: "text",
-          placeholder: "Search related ingredients...",
-        },
-        {
-          columnId: "ingredientId",
-          kind: "idMulti",
-          placeholder: "Filter by related ingredients id...",
-          brandRef: { entity: "ingredient" },
-        },
-        {
-          columnId: "ingredientPresenceFilter",
-          kind: "presence",
-          placeholder: "Filter related ingredients presence...",
-        },
+          entity: "ingredient",
+          label: "related ingredients",
+          idColumnId: "ingredientId",
+          presenceColumnId: "ingredientPresenceFilter",
+        }),
       ],
     },
 

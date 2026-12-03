@@ -1,6 +1,7 @@
+import { presenceOptions } from "./filter-helpers";
 import { fkEdge } from "./edges";
 import { sourceIdentityResolution } from "../source-occurrence-fields";
-import { readOnly, timestampField } from "./field-policy";
+import { readField, readOnly, timestampField } from "./field-policy";
 import { capitalize } from "@cubby/shared/text-case";
 import { z } from "zod";
 import { dateTime } from "../codec";
@@ -356,12 +357,12 @@ export const { definition, readSchemas } = defineEntityModel({
         display: { list: false },
         validation: { read: z.string(), create: null, update: null },
       },
-      {
-        key: "id",
-        kind: "identifier",
-        display: { list: false },
-        validation: readOnly(shortcodeSchema("sourceTransactionRecord")),
-      },
+      readField(
+        "id",
+        "identifier",
+        shortcodeSchema("sourceTransactionRecord"),
+        { display: { list: false } },
+      ),
       {
         key: "displayName",
         provenance: {
@@ -381,13 +382,10 @@ export const { definition, readSchemas } = defineEntityModel({
         display: { columnGroup: "Source" },
         validation: readOnly(shortcodeSchema("transactionImport")),
       },
-      {
+      readField("source", "text", z.string(), {
         audit: true,
-        key: "source",
-        kind: "text",
         display: { columnGroup: "Source" },
-        validation: readOnly(z.string()),
-      },
+      }),
       {
         audit: true,
         key: "externalId",
@@ -529,13 +527,10 @@ export const { definition, readSchemas } = defineEntityModel({
         display: {},
         validation: readOnly(z.json().nullable()),
       },
-      {
+      readField("accountDescriptor", "text", z.string(), {
         audit: true,
-        key: "accountDescriptor",
-        kind: "text",
         display: { columnGroup: "Source" },
-        validation: readOnly(z.string()),
-      },
+      }),
       {
         audit: true,
         key: "statementDate",
@@ -544,17 +539,14 @@ export const { definition, readSchemas } = defineEntityModel({
         display: { columnGroup: "Source" },
         validation: readOnly(plainDate),
       },
-      {
+      readField("amount", "number", z.number(), {
         audit: true,
-        key: "amount",
-        kind: "number",
         display: {
           columnGroup: "Source",
           columnBar: true,
           format: "currency",
         },
-        validation: readOnly(z.number()),
-      },
+      }),
       {
         audit: true,
         key: "providerAmount",
@@ -574,13 +566,10 @@ export const { definition, readSchemas } = defineEntityModel({
         },
         validation: readOnly(z.string().nullable()),
       },
-      {
+      readField("rawDescription", "text", z.string(), {
         audit: true,
-        key: "rawDescription",
-        kind: "text",
         display: { columnGroup: "Source" },
-        validation: readOnly(z.string()),
-      },
+      }),
       {
         audit: true,
         key: "sourceCategory",
@@ -769,19 +758,11 @@ export const { definition, readSchemas } = defineEntityModel({
           sources: [{ label: "Current reconciliation update" }],
         },
       },
-      {
+      readField("deletedAt", "timestamp", dateTime.nullable(), {
         output: false,
-        key: "deletedAt",
-        kind: "timestamp",
         nullable: true,
-        validation: readOnly(dateTime.nullable()),
-      },
-      {
-        output: false,
-        key: "shortcode",
-        kind: "text",
-        validation: readOnly(z.string()),
-      },
+      }),
+      readField("shortcode", "text", z.string(), { output: false }),
       {
         key: "importFingerprint",
         provenance: {
@@ -1066,10 +1047,7 @@ export const { definition, readSchemas } = defineEntityModel({
           presence: "withdrawnAtPresenceFilter",
         },
         placeholder: "Filter by withdrawn at...",
-        options: [
-          { value: "has", label: "Has date", meta: true },
-          { value: "none", label: "(none)", meta: true },
-        ],
+        options: presenceOptions("Has date"),
       },
       {
         columnId: "lastObservedAt",

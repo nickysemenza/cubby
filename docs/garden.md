@@ -74,11 +74,12 @@ titles and an Empty cue; their create actions remain available.
 ## Guides and the household microclimate
 
 Curated sow/transplant windows are data in
-`packages/schemas/src/garden-guides.ts`, keyed by source and crop. Household
+`apps/web/src/lib/garden-guides.ts`, keyed by source and crop. Household
 practice — `starts` (`direct | tray | indoor | bought`), `successionWeeks`,
 and crop-level `maturity` ranges marked with a cited source or `"estimate"`
-— is `packages/schemas/src/garden-practice.ts`, whose keys are a superset of
-the guide keys. A Plant's `gardenGuideKey` associates it with both.
+— is `apps/web/src/lib/garden-practice.ts`, whose keys are a superset of
+the guide keys (both validated by schemas and crop keys in
+`packages/schemas/src/garden-guide.ts`). A Plant's `gardenGuideKey` associates it with both.
 `guideSowWindow`/`guideTransplantWindow` are read-only projections on Plant
 and Planting; `routes` on Plant reads each start route against this month
 (seed routes against sow windows, `bought` against transplant windows); a

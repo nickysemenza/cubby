@@ -1,5 +1,14 @@
+import { booleanOptions, presenceOptions } from "./filter-helpers";
 import { fkEdge } from "./edges";
-import { idField, readOnly, timestampField } from "./field-policy";
+import {
+  defaultVal,
+  entitySelect,
+  hiddenField,
+  readField,
+  readOnly,
+  recordBaseFields,
+  requiredVal,
+} from "./field-policy";
 import { z } from "zod";
 import { dateTime } from "../codec";
 import {
@@ -211,40 +220,28 @@ export const { definition, readSchemas } = defineEntityModel({
         key: "vendorId",
         kind: "identifier",
         reference: { entity: "vendor" },
-        control: { kind: "specialized", renderer: "entity-select" },
+        control: entitySelect(),
         display: {
           columnGroup: "Account",
           mobile: { slot: "subtitle", priority: 10 },
           labelPath: "vendorName",
         },
-        validation: {
-          read: vendorShortcode,
-          create: vendorShortcode,
-          update: vendorShortcode.optional(),
-        },
+        validation: requiredVal(vendorShortcode),
       },
       {
         key: "ledgerPartyId",
         kind: "identifier",
         reference: { entity: "ledgerParty" },
-        control: { kind: "specialized", renderer: "entity-select" },
+        control: entitySelect(),
         display: { columnGroup: "Account", labelPath: "ledgerPartyName" },
-        validation: {
-          read: ledgerPartyShortcode,
-          create: ledgerPartyShortcode,
-          update: ledgerPartyShortcode.optional(),
-        },
+        validation: requiredVal(ledgerPartyShortcode),
       },
       {
         key: "inventoryOwnerDefaultEnabled",
         kind: "boolean",
         control: { kind: "checkbox" },
         display: { list: false },
-        validation: {
-          read: z.boolean(),
-          create: z.boolean().default(false),
-          update: z.boolean().optional(),
-        },
+        validation: defaultVal(z.boolean(), false),
       },
       {
         key: "standingMailPurchaser",
@@ -252,18 +249,9 @@ export const { definition, readSchemas } = defineEntityModel({
         label: "Standing purchaser for own mail",
         control: { kind: "checkbox" },
         display: { list: false },
-        validation: {
-          read: z.boolean(),
-          create: z.boolean().default(false),
-          update: z.boolean().optional(),
-        },
+        validation: defaultVal(z.boolean(), false),
       },
-      {
-        display: { detail: false, list: false },
-        key: "cursor",
-        kind: "json",
-        validation: readOnly(vendorAccountCursor),
-      },
+      hiddenField("cursor", "json", vendorAccountCursor),
       {
         key: "lastRunAt",
         kind: "timestamp",
@@ -306,21 +294,9 @@ export const { definition, readSchemas } = defineEntityModel({
         },
         validation: readOnly(z.number().int().nonnegative()),
       },
-      {
-        key: "vendorName",
-        kind: "text",
-        validation: readOnly(z.string()),
-      },
-      {
-        key: "ledgerPartyName",
-        kind: "text",
-        validation: readOnly(z.string()),
-      },
-      idField(vendorAccountShortcode),
-      timestampField("createdAt"),
-      timestampField("updatedAt"),
-      { output: false, key: "shortcode", kind: "text" },
-      { output: false, key: "deletedAt", kind: "timestamp", nullable: true },
+      readField("vendorName", "text", z.string()),
+      readField("ledgerPartyName", "text", z.string()),
+      ...recordBaseFields(vendorAccountShortcode),
     ],
     storage: [
       {
@@ -389,10 +365,7 @@ export const { definition, readSchemas } = defineEntityModel({
         kind: "boolean",
         deriveSchema: true,
         placeholder: "Filter by inventory owner default...",
-        options: [
-          { value: "true", label: "Owner default on" },
-          { value: "false", label: "Owner default off" },
-        ],
+        options: booleanOptions("Owner default on", "Owner default off"),
       },
       {
         columnId: "lastRunAt",
@@ -408,10 +381,7 @@ export const { definition, readSchemas } = defineEntityModel({
           presence: "lastRunAtPresenceFilter",
         },
         placeholder: "Filter by last run...",
-        options: [
-          { value: "has", label: "Has date", meta: true },
-          { value: "none", label: "(none)", meta: true },
-        ],
+        options: presenceOptions("Has date"),
       },
       {
         columnId: "related:vendorAccount.purchases",

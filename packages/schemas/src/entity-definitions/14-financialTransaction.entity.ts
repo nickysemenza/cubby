@@ -1,12 +1,20 @@
+import { presenceOptions, relatedFilterTriplet } from "./filter-helpers";
 import { fkEdge } from "./edges";
 import { historicalDateRangePresets } from "../date-range";
-import { idField, readOnly, timestampField } from "./field-policy";
+import {
+  defaultVal,
+  entitySelect,
+  hiddenField,
+  idField,
+  readOnly,
+  requiredVal,
+  timestampField,
+} from "./field-policy";
 import {
   attachedImageInputs,
   imageDescriptionInputs,
 } from "./image-description-inputs";
 import { financialTransactionReadSchemas } from "../financial-transaction-fields";
-import { financialTransactionChildren } from "../child-tables/financialTransaction.js";
 import { spendingCategorySummarySchema } from "../spending-classification";
 import { financialTransactionCoverage } from "../purchase-evidence-policy";
 import { spendingCategoryShortcode } from "../identifier-fields";
@@ -158,7 +166,6 @@ export const { definition, readSchemas } = defineEntityModel(
       basePath: "financial-transactions",
     },
     table: "FinancialTransaction",
-    children: financialTransactionChildren,
     identifiers: {
       brand: "FinancialTransactionId",
       shortcode: "FTX-",
@@ -535,10 +542,7 @@ export const { definition, readSchemas } = defineEntityModel(
           },
           validation: readOnly(financialTransactionCoverage.shape.products),
         },
-        {
-          display: { detail: false, list: false },
-          key: "coverage",
-          kind: "json",
+        hiddenField("coverage", "json", financialTransactionCoverage, {
           provenance: {
             kind: "derived",
             sources: [{ label: "Source evidence and booked expenses" }],
@@ -548,8 +552,7 @@ export const { definition, readSchemas } = defineEntityModel(
             description:
               "Booking, itemization, and Product coverage are evaluated independently against household expectations; documents are optional.",
           },
-          validation: readOnly(financialTransactionCoverage),
-        },
+        }),
         {
           key: "spendingCategorySummary",
           kind: "json",
@@ -573,16 +576,12 @@ export const { definition, readSchemas } = defineEntityModel(
           },
           validation: readOnly(spendingCategorySummarySchema),
         },
-        {
-          key: "spendingCategoryId",
-          kind: "identifier",
-          nullable: true,
-          reference: { entity: "spendingCategory" },
-          display: { detail: false, list: false },
-          validation: readOnly(
-            spendingCategoryShortcode.nullable().default(null),
-          ),
-        },
+        hiddenField(
+          "spendingCategoryId",
+          "identifier",
+          spendingCategoryShortcode.nullable().default(null),
+          { nullable: true, reference: { entity: "spendingCategory" } },
+        ),
         {
           key: "itemizationExpectation",
           description:
@@ -684,17 +683,13 @@ export const { definition, readSchemas } = defineEntityModel(
           key: "accountId",
           kind: "identifier",
           reference: { entity: "financialAccount" },
-          control: { kind: "specialized", renderer: "entity-select" },
+          control: entitySelect(),
           display: {
             columnGroup: "Transaction",
             width: "md",
             mobile: { slot: "subtitle", priority: 10, interactive: true },
           },
-          validation: {
-            read: financialAccountShortcode,
-            create: financialAccountShortcode,
-            update: financialAccountShortcode.optional(),
-          },
+          validation: requiredVal(financialAccountShortcode),
         },
         {
           audit: false,
@@ -702,15 +697,11 @@ export const { definition, readSchemas } = defineEntityModel(
           kind: "identifier",
           nullable: true,
           reference: { entity: "purchase" },
-          control: { kind: "specialized", renderer: "entity-select" },
+          control: entitySelect(),
           // Detail shows `allocations` instead: this mirror is NULL exactly
           // when a charge settles more than one purchase.
           display: { columnGroup: "Booking", detail: false, width: "sm" },
-          validation: {
-            read: purchaseShortcode.nullable(),
-            create: purchaseShortcode.nullable().default(null),
-            update: purchaseShortcode.nullable().optional(),
-          },
+          validation: defaultVal(purchaseShortcode.nullable(), null),
         },
         {
           output: false,
@@ -827,11 +818,7 @@ export const { definition, readSchemas } = defineEntityModel(
             optionRole: "category",
             optionColor: "domain-finance",
           },
-          validation: {
-            read: financialTransactionKind,
-            create: financialTransactionKind,
-            update: financialTransactionKind.optional(),
-          },
+          validation: requiredVal(financialTransactionKind),
         },
         {
           key: "status",
@@ -870,11 +857,7 @@ export const { definition, readSchemas } = defineEntityModel(
             optionRole: "status",
             optionColor: "neutral-status",
           },
-          validation: {
-            read: financialTransactionStatus,
-            create: financialTransactionStatus,
-            update: financialTransactionStatus.optional(),
-          },
+          validation: requiredVal(financialTransactionStatus),
         },
         {
           key: "amount",
@@ -894,11 +877,7 @@ export const { definition, readSchemas } = defineEntityModel(
             format: "currency",
             mobile: { slot: "trailing", priority: 1 },
           },
-          validation: {
-            read: financialTransactionNonZeroAmount,
-            create: financialTransactionNonZeroAmount,
-            update: financialTransactionNonZeroAmount.optional(),
-          },
+          validation: requiredVal(financialTransactionNonZeroAmount),
         },
         {
           key: "transactionDate",
@@ -912,11 +891,7 @@ export const { definition, readSchemas } = defineEntityModel(
             format: "plainDate",
             mobile: { slot: "meta", priority: 25 },
           },
-          validation: {
-            read: plainDate.nullable(),
-            create: plainDate.nullable().default(null),
-            update: plainDate.nullable().optional(),
-          },
+          validation: defaultVal(plainDate.nullable(), null),
         },
         {
           key: "postedDate",
@@ -928,11 +903,7 @@ export const { definition, readSchemas } = defineEntityModel(
             format: "plainDate",
             mobile: { slot: "meta", priority: 30 },
           },
-          validation: {
-            read: plainDate.nullable(),
-            create: plainDate.nullable().default(null),
-            update: plainDate.nullable().optional(),
-          },
+          validation: defaultVal(plainDate.nullable(), null),
         },
         {
           key: "merchant",
@@ -944,11 +915,7 @@ export const { definition, readSchemas } = defineEntityModel(
             width: "md",
             listHidden: true,
           },
-          validation: {
-            read: z.string().nullable(),
-            create: z.string().nullable().default(null),
-            update: z.string().nullable().optional(),
-          },
+          validation: defaultVal(z.string().nullable(), null),
         },
         {
           key: "rawDescription",
@@ -960,11 +927,7 @@ export const { definition, readSchemas } = defineEntityModel(
             detail: false,
             listHidden: true,
           },
-          validation: {
-            read: z.string().nullable(),
-            create: z.string().nullable().default(null),
-            update: z.string().nullable().optional(),
-          },
+          validation: defaultVal(z.string().nullable(), null),
         },
         {
           key: "sourceCategory",
@@ -972,11 +935,7 @@ export const { definition, readSchemas } = defineEntityModel(
           nullable: true,
           control: { kind: "text" },
           display: { columnGroup: "Evidence", detail: false, listHidden: true },
-          validation: {
-            read: z.string().nullable(),
-            create: z.string().nullable().default(null),
-            update: z.string().nullable().optional(),
-          },
+          validation: defaultVal(z.string().nullable(), null),
         },
         {
           key: "sourceRefs",
@@ -1001,11 +960,7 @@ export const { definition, readSchemas } = defineEntityModel(
             readPath: "sourceRefs[].source",
             format: "join",
           },
-          validation: {
-            read: financialTransactionSourceRefs,
-            create: financialTransactionSourceRefs.default([]),
-            update: financialTransactionSourceRefs.optional(),
-          },
+          validation: defaultVal(financialTransactionSourceRefs, []),
         },
         {
           key: "notes",
@@ -1018,11 +973,7 @@ export const { definition, readSchemas } = defineEntityModel(
             listHidden: true,
             width: "xl",
           },
-          validation: {
-            read: z.string().nullable(),
-            create: z.string().nullable().default(null),
-            update: z.string().nullable().optional(),
-          },
+          validation: defaultVal(z.string().nullable(), null),
         },
         {
           audit: false,
@@ -1048,11 +999,7 @@ export const { definition, readSchemas } = defineEntityModel(
               { path: "allocations", label: "Confirmed allocations" },
             ],
           },
-          validation: {
-            read: financialTransactionAllocations,
-            create: financialTransactionAllocations.default([]),
-            update: financialTransactionAllocations.optional(),
-          },
+          validation: defaultVal(financialTransactionAllocations, []),
         },
         {
           key: "itemization",
@@ -1107,28 +1054,18 @@ export const { definition, readSchemas } = defineEntityModel(
           validation: readOnly(financialTransactionItemization),
         },
         idField(financialTransactionShortcode),
-        {
-          display: { detail: false, list: false },
-          key: "ledgerTransferId",
-          kind: "identifier",
+        hiddenField(
+          "ledgerTransferId",
+          "identifier",
+          ledgerTransferShortcode.nullable(),
+          { nullable: true, reference: { entity: "ledgerTransfer" } },
+        ),
+        hiddenField("spendingCategoryName", "text", z.string().nullable(), {
           nullable: true,
-          reference: { entity: "ledgerTransfer" },
-          validation: readOnly(ledgerTransferShortcode.nullable()),
-        },
-        {
-          display: { detail: false, list: false },
-          key: "spendingCategoryName",
-          kind: "text",
+        }),
+        hiddenField("accountName", "text", z.string().nullable(), {
           nullable: true,
-          validation: readOnly(z.string().nullable()),
-        },
-        {
-          display: { detail: false, list: false },
-          key: "accountName",
-          kind: "text",
-          nullable: true,
-          validation: readOnly(z.string().nullable()),
-        },
+        }),
         {
           key: "vendorInference",
           kind: "json",
@@ -1489,10 +1426,7 @@ export const { definition, readSchemas } = defineEntityModel(
           kind: "presence",
           derived: "purchase",
           placeholder: "Filter purchase links...",
-          options: [
-            { value: "has", label: "Has purchase", meta: true },
-            { value: "none", label: "(none)", meta: true },
-          ],
+          options: presenceOptions("Has purchase"),
         },
         {
           columnId: "itemization",
@@ -1589,60 +1523,33 @@ export const { definition, readSchemas } = defineEntityModel(
           kind: "text",
           placeholder: "Posted date to...",
         },
-        {
+        ...relatedFilterTriplet({
           columnId: "related:financialTransaction.vendor",
           field: "vendorSearch",
           urlKey: "related-vendor",
-          kind: "text",
-          placeholder: "Search related vendor...",
-        },
-        {
-          columnId: "vendorId",
-          kind: "idMulti",
-          placeholder: "Filter by related vendor id...",
-          brandRef: { entity: "vendor" },
-        },
-        {
-          columnId: "vendorPresenceFilter",
-          kind: "presence",
-          placeholder: "Filter related vendor presence...",
-        },
-        {
+          entity: "vendor",
+          label: "related vendor",
+          idColumnId: "vendorId",
+          presenceColumnId: "vendorPresenceFilter",
+        }),
+        ...relatedFilterTriplet({
           columnId: "related:financialTransaction.expenses",
           field: "expenseSearch",
           urlKey: "related-expense",
-          kind: "text",
-          placeholder: "Search related expenses...",
-        },
-        {
-          columnId: "expenseId",
-          kind: "idMulti",
-          placeholder: "Filter by related expenses id...",
-          brandRef: { entity: "expense" },
-        },
-        {
-          columnId: "expensePresenceFilter",
-          kind: "presence",
-          placeholder: "Filter related expenses presence...",
-        },
-        {
+          entity: "expense",
+          label: "related expenses",
+          idColumnId: "expenseId",
+          presenceColumnId: "expensePresenceFilter",
+        }),
+        ...relatedFilterTriplet({
           columnId: "related:financialTransaction.products",
           field: "productSearch",
           urlKey: "related-product",
-          kind: "text",
-          placeholder: "Search related products...",
-        },
-        {
-          columnId: "productId",
-          kind: "idMulti",
-          placeholder: "Filter by related products id...",
-          brandRef: { entity: "product" },
-        },
-        {
-          columnId: "productPresenceFilter",
-          kind: "presence",
-          placeholder: "Filter related products presence...",
-        },
+          entity: "product",
+          label: "related products",
+          idColumnId: "productId",
+          presenceColumnId: "productPresenceFilter",
+        }),
       ],
     },
 

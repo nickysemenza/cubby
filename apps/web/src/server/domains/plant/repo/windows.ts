@@ -2,24 +2,21 @@
  * Sow/transplant recommendations derived on read from a Plant's crop key
  * (`gardenGuideKey`), for the household's own microclimate (falling back to
  * the region-wide calendar). The guide data itself (`plantingGuides`) is
- * curated reference data in `@cubby/schemas/garden-guides`; household practice
- * (start routes, crop maturity) is in `@cubby/schemas/garden-practice`. This
+ * curated reference data in `~/lib/garden-guides`; household practice
+ * (start routes, crop maturity) is in `~/lib/garden-practice`. This
  * module only resolves both for one household and formats them for display.
  */
-import type {
-  GardenGuideMethod,
-  GardenGuideMicroclimate,
-} from "@cubby/schemas/garden-guide";
-import { plantingGuides } from "@cubby/schemas/garden-guides";
 import {
   type GardenCropKey,
+  type GardenGuideMethod,
+  type GardenGuideMicroclimate,
   gardenCropKeys,
   gardenCropLabel,
-  gardenPractice,
-  gardenPracticeSources,
-} from "@cubby/schemas/garden-practice";
+} from "@cubby/schemas/garden-guide";
 
 import { formatCalendarDay } from "~/lib/date-format";
+import { plantingGuides } from "~/lib/garden-guides";
+import { gardenPractice, gardenPracticeSources } from "~/lib/garden-practice";
 import { shiftPlainDate } from "~/lib/household-date";
 
 export type GardenGuideKey = GardenCropKey;

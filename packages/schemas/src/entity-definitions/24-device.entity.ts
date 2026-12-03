@@ -1,6 +1,15 @@
+import { booleanOptions, presenceOptions } from "./filter-helpers";
 import { fkEdge, unsupported } from "./edges";
 import { attachedImageInputs } from "./image-description-inputs";
-import { idField, readOnly, timestampField } from "./field-policy";
+import {
+  defaultVal,
+  entitySelect,
+  hiddenField,
+  optionalVal,
+  readField,
+  readOnly,
+  recordBaseFields,
+} from "./field-policy";
 import { z } from "zod";
 import { dateTime } from "../codec";
 import { devicePushRegistration, devicePlatform } from "../device-fields.js";
@@ -348,22 +357,14 @@ export const { definition, readSchemas } = defineEntityModel({
         kind: "boolean",
         control: { kind: "checkbox" },
         display: { columnGroup: "Background work", columnLabel: "Automatic" },
-        validation: {
-          read: z.boolean(),
-          create: z.boolean().default(true),
-          update: z.boolean().optional(),
-        },
+        validation: defaultVal(z.boolean(), true),
       },
       {
         key: "remotePaused",
         kind: "boolean",
         control: { kind: "checkbox" },
         display: { columnGroup: "Background work", columnLabel: "Paused" },
-        validation: {
-          read: z.boolean(),
-          create: z.boolean().default(false),
-          update: z.boolean().optional(),
-        },
+        validation: defaultVal(z.boolean(), false),
       },
       {
         // Written by the companion hello; null until a hello reports it.
@@ -409,17 +410,13 @@ export const { definition, readSchemas } = defineEntityModel({
         kind: "identifier",
         nullable: true,
         reference: { entity: "ledgerParty" },
-        control: { kind: "specialized", renderer: "entity-select" },
+        control: entitySelect(),
         display: {
           mobile: { slot: "meta", priority: 20 },
           columnGroup: "Device",
           labelPath: "ledgerPartyName",
         },
-        validation: {
-          read: ledgerPartyShortcode.nullable(),
-          create: ledgerPartyShortcode.nullable().optional(),
-          update: ledgerPartyShortcode.nullable().optional(),
-        },
+        validation: optionalVal(ledgerPartyShortcode.nullable()),
       },
       {
         key: "productId",
@@ -433,11 +430,7 @@ export const { definition, readSchemas } = defineEntityModel({
           suggest: { basis: ["name", "platform"], apply: "review" },
         },
         display: { list: false, labelPath: "productName" },
-        validation: {
-          read: productShortcode.nullable(),
-          create: productShortcode.nullable().optional(),
-          update: productShortcode.nullable().optional(),
-        },
+        validation: optionalVal(productShortcode.nullable()),
       },
       {
         key: "ledgerPartyName",
@@ -468,26 +461,14 @@ export const { definition, readSchemas } = defineEntityModel({
         },
         validation: readOnly(z.string().nullable()),
       },
-      {
-        key: "pushRegistered",
-        kind: "boolean",
-        validation: readOnly(z.boolean().default(false)),
-        display: { list: false, detail: false },
-      },
-      {
-        key: "backgroundAlerts",
-        kind: "boolean",
-        validation: readOnly(z.boolean().default(false)),
+      hiddenField("pushRegistered", "boolean", z.boolean().default(false)),
+      readField("backgroundAlerts", "boolean", z.boolean().default(false), {
         display: { list: false },
-      },
-      {
-        key: "pushLastError",
+      }),
+      hiddenField("pushLastError", "text", z.string().nullable(), {
         audit: false,
-        kind: "text",
         nullable: true,
-        validation: readOnly(z.string().nullable()),
-        display: { list: false, detail: false },
-      },
+      }),
       {
         key: "pushRegistration",
         audit: false,
@@ -500,11 +481,7 @@ export const { definition, readSchemas } = defineEntityModel({
           update: null,
         },
       },
-      idField(deviceShortcode),
-      timestampField("createdAt"),
-      timestampField("updatedAt"),
-      { output: false, key: "shortcode", kind: "text" },
-      { output: false, key: "deletedAt", kind: "timestamp", nullable: true },
+      ...recordBaseFields(deviceShortcode),
     ],
     storage: [
       {
@@ -571,10 +548,7 @@ export const { definition, readSchemas } = defineEntityModel({
         kind: "boolean",
         deriveSchema: true,
         placeholder: "Filter by Apple Intelligence...",
-        options: [
-          { value: "true", label: "Available" },
-          { value: "false", label: "Unavailable" },
-        ],
+        options: booleanOptions("Available", "Unavailable"),
       },
       {
         columnId: "name",
@@ -608,20 +582,14 @@ export const { definition, readSchemas } = defineEntityModel({
         kind: "boolean",
         placeholder: "Filter by automatic work...",
         deriveSchema: true,
-        options: [
-          { value: "true", label: "Automatic work on" },
-          { value: "false", label: "Automatic work off" },
-        ],
+        options: booleanOptions("Automatic work on", "Automatic work off"),
       },
       {
         columnId: "remotePaused",
         kind: "boolean",
         placeholder: "Filter by paused state...",
         deriveSchema: true,
-        options: [
-          { value: "true", label: "Paused" },
-          { value: "false", label: "Not paused" },
-        ],
+        options: booleanOptions("Paused", "Not paused"),
       },
       {
         columnId: "ledgerPartyId",
@@ -644,10 +612,7 @@ export const { definition, readSchemas } = defineEntityModel({
           presence: "lastSeenAtPresenceFilter",
         },
         placeholder: "Filter by last seen...",
-        options: [
-          { value: "has", label: "Seen", meta: true },
-          { value: "none", label: "(none)", meta: true },
-        ],
+        options: presenceOptions("Seen"),
       },
     ],
   },

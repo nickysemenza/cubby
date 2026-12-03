@@ -1,0 +1,413 @@
+import type { Amount } from "@cubby/schemas/codec";
+import type {
+  IngredientId,
+  LedgerPartyId,
+  MealFoodEntryId,
+  MealId,
+  MealRecipeId,
+  MealRecipePortionId,
+  ProductId,
+  RecipeId,
+} from "@cubby/schemas/identifiers";
+import type { MealFoodNutrients } from "@cubby/schemas/meal";
+import type { StoredRecipeInstruction } from "@cubby/schemas/recipe-shared";
+import { sql, getTableName } from "drizzle-orm";
+import {
+  type PgTableExtraConfigValue,
+  check,
+  doublePrecision,
+  foreignKey,
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  real,
+  text,
+  timestamp,
+  uniqueIndex,
+  uuid,
+} from "drizzle-orm/pg-core";
+import { z } from "zod";
+
+import {
+  ingredient,
+  ledgerParty,
+  meal,
+  product,
+  recipe,
+} from "../generated/entity-table-definitions.gen";
+import { sqlEnumConstant } from "../sql-enum";
+
+const mealFoodSourceKind = z.enum(["ingredient", "product", "manual"]);
+
+export const productUnitMappings = pgTable(
+  "ProductUnitMapping",
+  {
+    id: uuid("id")
+      .primaryKey()
+      .default(sql`gen_random_uuid()`),
+    productId: uuid("productId").notNull().$type<ProductId>(),
+    aValue: doublePrecision("aValue").notNull(),
+    aUnit: text("aUnit").notNull(),
+    bValue: doublePrecision("bValue").notNull(),
+    bUnit: text("bUnit").notNull(),
+    source: text("source"),
+    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
+    updatedAt: timestamp("updatedAt", { mode: "date" })
+      .notNull()
+      .defaultNow()
+      .$onUpdate(() => new Date()),
+    deletedAt: timestamp("deletedAt", { mode: "date" }),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    foreignKey({
+      name: [
+        "ProductUnitMapping",
+        "productId",
+        getTableName(product),
+        "id",
+        "fk",
+      ]
+        .join("_")
+        .slice(0, 63),
+      columns: [table.productId],
+      foreignColumns: [product.id],
+    }),
+    index("ProductUnitMapping_productId_idx").on(table.productId),
+  ],
+);
+
+export const productConversionCoverage = pgTable(
+  "ProductConversionCoverage",
+  {
+    productId: uuid("productId").primaryKey().$type<ProductId>(),
+    coverageTier: text("coverageTier").notNull(),
+    coveredKinds: text("coveredKinds")
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    applicableKinds: text("applicableKinds")
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    islandCount: integer("islandCount").notNull().default(0),
+    status: text("status").notNull().default("ready"),
+    engineVersion: text("engineVersion").notNull(),
+    computedAt: timestamp("computedAt", { mode: "date" }).notNull(),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    foreignKey({
+      name: [
+        "ProductConversionCoverage",
+        "productId",
+        getTableName(product),
+        "id",
+        "fk",
+      ]
+        .join("_")
+        .slice(0, 63),
+      columns: [table.productId],
+      foreignColumns: [product.id],
+    }).onDelete("cascade"),
+    index("ProductConversionCoverage_tier_idx").on(table.coverageTier),
+    index("ProductConversionCoverage_island_idx").on(table.islandCount),
+    index("ProductConversionCoverage_status_idx").on(table.status),
+  ],
+);
+
+export const recipeSection = pgTable(
+  "RecipeSection",
+  {
+    id: uuid("id")
+      .primaryKey()
+      .default(sql`gen_random_uuid()`),
+    recipeId: uuid("recipeId").notNull().$type<RecipeId>(),
+    name: text("name"),
+    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
+    updatedAt: timestamp("updatedAt", { mode: "date" })
+      .notNull()
+      .defaultNow()
+      .$onUpdate(() => new Date()),
+    deletedAt: timestamp("deletedAt", { mode: "date" }),
+    instructions: jsonb("instructions")
+      .notNull()
+      .$type<StoredRecipeInstruction[]>()
+      .default(sql`'[]'::jsonb`),
+    sortOrder: integer("sortOrder"),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    foreignKey({
+      name: ["RecipeSection", "recipeId", getTableName(recipe), "id", "fk"]
+        .join("_")
+        .slice(0, 63),
+      columns: [table.recipeId],
+      foreignColumns: [recipe.id],
+    }),
+    index("RecipeSection_recipeId_idx").on(table.recipeId),
+    index("RecipeSection_createdAt_idx").on(table.createdAt),
+  ],
+);
+
+export const recipeSectionIngredient = pgTable(
+  "RecipeSectionIngredient",
+  {
+    id: uuid("id")
+      .primaryKey()
+      .default(sql`gen_random_uuid()`),
+    recipeSectionId: uuid("recipeSectionId").notNull(),
+    ingredientId: uuid("ingredientId").notNull().$type<IngredientId>(),
+    amounts: jsonb("amounts")
+      .notNull()
+      .$type<Amount[]>()
+      .default(sql`'[]'::jsonb`),
+    rawLine: text("rawLine"),
+    modifier: text("modifier"),
+    sortOrder: integer("sortOrder"),
+    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
+    updatedAt: timestamp("updatedAt", { mode: "date" })
+      .notNull()
+      .defaultNow()
+      .$onUpdate(() => new Date()),
+    deletedAt: timestamp("deletedAt", { mode: "date" }),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    foreignKey({
+      name: [
+        "RecipeSectionIngredient",
+        "recipeSectionId",
+        getTableName(recipeSection),
+        "id",
+        "fk",
+      ]
+        .join("_")
+        .slice(0, 63),
+      columns: [table.recipeSectionId],
+      foreignColumns: [recipeSection.id],
+    }),
+    foreignKey({
+      name: [
+        "RecipeSectionIngredient",
+        "ingredientId",
+        getTableName(ingredient),
+        "id",
+        "fk",
+      ]
+        .join("_")
+        .slice(0, 63),
+      columns: [table.ingredientId],
+      foreignColumns: [ingredient.id],
+    }),
+    index("RecipeSectionIngredient_recipeSectionId_idx").on(
+      table.recipeSectionId,
+    ),
+    index("RecipeSectionIngredient_ingredientId_idx").on(table.ingredientId),
+  ],
+);
+
+export const mealRecipe = pgTable(
+  "MealRecipe",
+  {
+    id: uuid("id")
+      .primaryKey()
+      .$type<MealRecipeId>()
+      .default(sql`gen_random_uuid()`),
+    mealId: uuid("mealId").notNull().$type<MealId>(),
+    recipeId: uuid("recipeId").notNull().$type<RecipeId>(),
+    scale: real("scale").notNull().default(1),
+    sortOrder: integer("sortOrder"),
+    estimatedYieldGrams: integer("estimatedYieldGrams"),
+    actualYieldGrams: integer("actualYieldGrams"),
+    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
+    updatedAt: timestamp("updatedAt", { mode: "date" })
+      .notNull()
+      .defaultNow()
+      .$onUpdate(() => new Date()),
+    deletedAt: timestamp("deletedAt", { mode: "date" }),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    foreignKey({
+      name: ["MealRecipe", "mealId", getTableName(meal), "id", "fk"]
+        .join("_")
+        .slice(0, 63),
+      columns: [table.mealId],
+      foreignColumns: [meal.id],
+    }),
+    foreignKey({
+      name: ["MealRecipe", "recipeId", getTableName(recipe), "id", "fk"]
+        .join("_")
+        .slice(0, 63),
+      columns: [table.recipeId],
+      foreignColumns: [recipe.id],
+    }),
+    index("MealRecipe_mealId_idx").on(table.mealId),
+    index("MealRecipe_recipeId_idx").on(table.recipeId),
+    check(
+      "MealRecipe_estimatedYieldGrams_check",
+      sql`${table.estimatedYieldGrams} IS NULL OR ${table.estimatedYieldGrams} > 0`,
+    ),
+    check(
+      "MealRecipe_actualYieldGrams_check",
+      sql`${table.actualYieldGrams} IS NULL OR ${table.actualYieldGrams} > 0`,
+    ),
+  ],
+);
+
+export const mealRecipePortion = pgTable(
+  "MealRecipePortion",
+  {
+    id: uuid("id")
+      .primaryKey()
+      .$type<MealRecipePortionId>()
+      .default(sql`gen_random_uuid()`),
+    mealRecipeId: uuid("mealRecipeId").notNull().$type<MealRecipeId>(),
+    mealId: uuid("mealId").notNull().$type<MealId>(),
+    ledgerPartyId: uuid("ledgerPartyId").notNull().$type<LedgerPartyId>(),
+    amountValue: doublePrecision("amountValue").notNull(),
+    amountUnit: text("amountUnit").notNull(),
+    confirmedAt: timestamp("confirmedAt", { mode: "date" }),
+    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
+    updatedAt: timestamp("updatedAt", { mode: "date" })
+      .notNull()
+      .defaultNow()
+      .$onUpdate(() => new Date()),
+    deletedAt: timestamp("deletedAt", { mode: "date" }),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    foreignKey({
+      name: [
+        "MealRecipePortion",
+        "mealRecipeId",
+        getTableName(mealRecipe),
+        "id",
+        "fk",
+      ]
+        .join("_")
+        .slice(0, 63),
+      columns: [table.mealRecipeId],
+      foreignColumns: [mealRecipe.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: ["MealRecipePortion", "mealId", getTableName(meal), "id", "fk"]
+        .join("_")
+        .slice(0, 63),
+      columns: [table.mealId],
+      foreignColumns: [meal.id],
+    }),
+    foreignKey({
+      name: [
+        "MealRecipePortion",
+        "ledgerPartyId",
+        getTableName(ledgerParty),
+        "id",
+        "fk",
+      ]
+        .join("_")
+        .slice(0, 63),
+      columns: [table.ledgerPartyId],
+      foreignColumns: [ledgerParty.id],
+    }),
+    uniqueIndex("MealRecipePortion_live_source_target_eater_key")
+      .on(table.mealRecipeId, table.mealId, table.ledgerPartyId)
+      .where(sql`${table.deletedAt} IS NULL`),
+    index("MealRecipePortion_mealRecipeId_idx").on(table.mealRecipeId),
+    index("MealRecipePortion_mealId_idx").on(table.mealId),
+    index("MealRecipePortion_ledgerPartyId_idx").on(table.ledgerPartyId),
+    check(
+      "MealRecipePortion_amount_check",
+      sql`
+  (${table.amountValue} IS NULL AND ${table.amountUnit} IS NULL) OR (
+    ${table.amountValue} IS NOT NULL AND ${table.amountUnit} IS NOT NULL
+    AND ${table.amountValue} > 0 AND ${table.amountValue} < 'Infinity'::double precision
+    AND length(trim(${table.amountUnit})) > 0 AND ${table.amountUnit} = trim(${table.amountUnit})
+  )
+`,
+    ),
+  ],
+);
+
+export const mealFoodEntry = pgTable(
+  "MealFoodEntry",
+  {
+    id: uuid("id")
+      .primaryKey()
+      .$type<MealFoodEntryId>()
+      .default(sql`gen_random_uuid()`),
+    mealId: uuid("mealId").notNull().$type<MealId>(),
+    ledgerPartyId: uuid("ledgerPartyId").notNull().$type<LedgerPartyId>(),
+    sourceKind: text("sourceKind")
+      .notNull()
+      .$type<"ingredient" | "product" | "manual">(),
+    ingredientId: uuid("ingredientId").$type<IngredientId>(),
+    productId: uuid("productId").$type<ProductId>(),
+    amountValue: doublePrecision("amountValue"),
+    amountUnit: text("amountUnit"),
+    name: text("name"),
+    nutrients: jsonb("nutrients").$type<MealFoodNutrients>(),
+    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
+    updatedAt: timestamp("updatedAt", { mode: "date" })
+      .notNull()
+      .defaultNow()
+      .$onUpdate(() => new Date()),
+    deletedAt: timestamp("deletedAt", { mode: "date" }),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    foreignKey({
+      name: ["MealFoodEntry", "mealId", getTableName(meal), "id", "fk"]
+        .join("_")
+        .slice(0, 63),
+      columns: [table.mealId],
+      foreignColumns: [meal.id],
+    }),
+    foreignKey({
+      name: [
+        "MealFoodEntry",
+        "ledgerPartyId",
+        getTableName(ledgerParty),
+        "id",
+        "fk",
+      ]
+        .join("_")
+        .slice(0, 63),
+      columns: [table.ledgerPartyId],
+      foreignColumns: [ledgerParty.id],
+    }),
+    foreignKey({
+      name: [
+        "MealFoodEntry",
+        "ingredientId",
+        getTableName(ingredient),
+        "id",
+        "fk",
+      ]
+        .join("_")
+        .slice(0, 63),
+      columns: [table.ingredientId],
+      foreignColumns: [ingredient.id],
+    }),
+    foreignKey({
+      name: ["MealFoodEntry", "productId", getTableName(product), "id", "fk"]
+        .join("_")
+        .slice(0, 63),
+      columns: [table.productId],
+      foreignColumns: [product.id],
+    }),
+    index("MealFoodEntry_mealId_idx").on(table.mealId),
+    index("MealFoodEntry_ledgerPartyId_idx").on(table.ledgerPartyId),
+    index("MealFoodEntry_ingredientId_idx").on(table.ingredientId),
+    index("MealFoodEntry_productId_idx").on(table.productId),
+    check(
+      "MealFoodEntry_amount_check",
+      sql`
+  (${table.amountValue} IS NULL AND ${table.amountUnit} IS NULL) OR (
+    ${table.amountValue} IS NOT NULL AND ${table.amountUnit} IS NOT NULL
+    AND ${table.amountValue} > 0 AND ${table.amountValue} < 'Infinity'::double precision
+    AND length(trim(${table.amountUnit})) > 0 AND ${table.amountUnit} = trim(${table.amountUnit})
+  )
+`,
+    ),
+    check(
+      "MealFoodEntry_source_check",
+      sql`(${table.sourceKind} = ${sqlEnumConstant(mealFoodSourceKind, "ingredient")} AND ${table.ingredientId} IS NOT NULL AND ${table.productId} IS NULL AND ${table.amountValue} IS NOT NULL AND ${table.name} IS NULL AND ${table.nutrients} IS NULL) OR (${table.sourceKind} = ${sqlEnumConstant(mealFoodSourceKind, "product")} AND ${table.ingredientId} IS NULL AND ${table.productId} IS NOT NULL AND ${table.amountValue} IS NOT NULL AND ${table.name} IS NULL AND ${table.nutrients} IS NULL) OR (${table.sourceKind} = ${sqlEnumConstant(mealFoodSourceKind, "manual")} AND ${table.ingredientId} IS NULL AND ${table.productId} IS NULL AND length(trim(${table.name})) > 0 AND ${table.name} IS NOT NULL AND ${table.nutrients} IS NOT NULL AND jsonb_typeof(${table.nutrients}) = 'object' AND ${table.nutrients} <> '{}'::jsonb)`,
+    ),
+  ],
+);

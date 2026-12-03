@@ -1,4 +1,4 @@
-import type { GardenGuidesDocumentInput } from "./garden-guide";
+import type { GardenGuidesDocumentInput } from "@cubby/schemas/garden-guide";
 
 /**
  * Source-specific planting-window calendar data for the household's garden
@@ -1902,46 +1902,3 @@ export const plantingGuides = {
 } satisfies GardenGuidesDocumentInput;
 
 /** Every guide key, in declaration order — usable directly by `z.enum`. */
-export const gardenGuideKeys = [
-  "artichoke",
-  "basil",
-  "bean-fava",
-  "bean-runner",
-  "bean-snap",
-  "beet",
-  "broccoli",
-  "brussels-sprout",
-  "cabbage",
-  "carrot",
-  "cauliflower",
-  "celery",
-  "chard",
-  "collard",
-  "corn",
-  "cucumber",
-  "eggplant",
-  "garlic",
-  "kale",
-  "kohlrabi",
-  "leek",
-  "lettuce",
-  "mustard",
-  "onion",
-  "parsnip",
-  "pea",
-  "pepper",
-  "potato",
-  "radish",
-  "rhubarb",
-  "shallot",
-  "spinach",
-  "squash-summer",
-  "squash-winter",
-  "sunflower",
-  "tomato",
-  "turnip",
-  "melon",
-  "pumpkin",
-  "rutabaga",
-  "watermelon",
-] as const;

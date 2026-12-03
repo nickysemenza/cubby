@@ -1,6 +1,4 @@
-import type { ChildTableDeclaration } from "@cubby/schemas/compiler/entity-definitions/child-definition";
 import { z } from "zod";
-import { retainedTableExports } from "@cubby/schemas/compiler/child-tables/retained";
 
 import type { EntityDeclarationMetadata } from "@cubby/schemas/entity-definitions/definition";
 import { storedReference } from "@cubby/schemas/entity-definitions/field-policy";
@@ -16,7 +14,7 @@ import {
 } from "./declaration-types.ts";
 
 /** `{columnKey}` placeholders in declared table SQL. */
-export const TABLE_SQL_PLACEHOLDER = /\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
+const TABLE_SQL_PLACEHOLDER = /\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
 
 const lowerFirst = (value: string) =>
   `${value[0]?.toLowerCase() ?? ""}${value.slice(1)}`;
@@ -295,23 +293,17 @@ export const compileEntityTable = (
   };
 };
 
-/** Every entity FK targets declared entity or child storage (or `user`). */
+/** Every entity FK targets a declared entity table or a hand-written table (or `user`). */
 export const validateEntityTables = (
   entities: readonly CompiledEntity[],
-  moduleChildren: readonly ChildTableDeclaration[] = [],
+  externalTableExports: ReadonlySet<string>,
 ) => {
   const tables = new Set([
-    ...retainedTableExports,
+    ...externalTableExports,
     ...entities.flatMap((entity) =>
       entity.table === null ? [] : [entity.key],
     ),
   ]);
-  for (const child of [
-    ...entities.flatMap((entity) => entity.children),
-    ...moduleChildren,
-  ]) {
-    tables.add(child.exportName);
-  }
   for (const entity of entities) {
     if (entity.table === null) continue;
     const references = [

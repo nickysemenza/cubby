@@ -1,6 +1,16 @@
+import { presenceOptions, relatedFilterTriplet } from "./filter-helpers";
 import { fkEdge } from "./edges";
 import { galleryImagesField, galleryWriteFields } from "./image-fields";
-import { idField, readOnly, timestampField } from "./field-policy";
+import {
+  defaultVal,
+  entitySelect,
+  hiddenField,
+  idField,
+  optionalVal,
+  readField,
+  requiredVal,
+  timestampField,
+} from "./field-policy";
 import {
   attachedImageInputs,
   imageDescriptionInputs,
@@ -343,11 +353,7 @@ export const { definition, readSchemas } = defineEntityModel({
           standard: "name",
           readFields: ["subtaskCount", "doneSubtaskCount"],
         },
-        validation: {
-          read: z.string().min(1),
-          create: z.string().min(1),
-          update: z.string().min(1).optional(),
-        },
+        validation: requiredVal(z.string().min(1)),
       },
       {
         key: "status",
@@ -357,11 +363,7 @@ export const { definition, readSchemas } = defineEntityModel({
           columnGroup: "Work",
           mobile: { slot: "subtitle", priority: 10 },
         },
-        validation: {
-          read: taskStatusSchema,
-          create: taskStatusSchema.default("not_started"),
-          update: taskStatusSchema.optional(),
-        },
+        validation: defaultVal(taskStatusSchema, "not_started"),
       },
       {
         key: "assigneeId",
@@ -371,7 +373,7 @@ export const { definition, readSchemas } = defineEntityModel({
           entity: "ledgerParty",
           filters: [{ field: "kind", values: ["member"] }],
         },
-        control: { kind: "specialized", renderer: "entity-select" },
+        control: entitySelect(),
         display: {
           columnGroup: "Assignment",
           columnLabel: "Assignee",
@@ -411,11 +413,7 @@ export const { definition, readSchemas } = defineEntityModel({
             },
           ],
         },
-        validation: {
-          read: ledgerPartyShortcode.nullable(),
-          create: ledgerPartyShortcode.nullable().optional(),
-          update: ledgerPartyShortcode.nullable().optional(),
-        },
+        validation: optionalVal(ledgerPartyShortcode.nullable()),
       },
       {
         output: false,
@@ -439,22 +437,13 @@ export const { definition, readSchemas } = defineEntityModel({
           ],
         },
       },
-      {
-        display: { detail: false, list: false },
-        key: "assigneeName",
-        kind: "text",
-        validation: readOnly(z.string().nullable()),
-      },
+      hiddenField("assigneeName", "text", z.string().nullable()),
       {
         key: "projectId",
         kind: "identifier",
         nullable: true,
         reference: { entity: "project" },
-        control: {
-          kind: "specialized",
-          renderer: "entity-select",
-          suggest: { basis: ["name"] },
-        },
+        control: entitySelect({ suggest: { basis: ["name"] } }),
         display: {
           columnGroup: "Assignment",
           width: "md",
@@ -497,11 +486,7 @@ export const { definition, readSchemas } = defineEntityModel({
             },
           ],
         },
-        validation: {
-          read: projectShortcode.nullable(),
-          create: projectShortcode.nullable().default(null),
-          update: projectShortcode.nullable().optional(),
-        },
+        validation: defaultVal(projectShortcode.nullable(), null),
       },
       {
         output: false,
@@ -532,10 +517,7 @@ export const { definition, readSchemas } = defineEntityModel({
         reference: { entity: "product" },
         // Not suggested: a title shares words with materials, not with the
         // one Product a task is about.
-        control: {
-          kind: "specialized",
-          renderer: "entity-select",
-        },
+        control: entitySelect(),
         display: {
           columnGroup: "Assignment",
           columnLabel: "Product",
@@ -581,11 +563,7 @@ export const { definition, readSchemas } = defineEntityModel({
             },
           ],
         },
-        validation: {
-          read: productShortcode.nullable(),
-          create: productShortcode.nullable().default(null),
-          update: productShortcode.nullable().optional(),
-        },
+        validation: defaultVal(productShortcode.nullable(), null),
       },
       {
         output: false,
@@ -614,14 +592,10 @@ export const { definition, readSchemas } = defineEntityModel({
         kind: "identifier",
         nullable: true,
         reference: { entity: "task" },
-        control: { kind: "specialized", renderer: "entity-select" },
+        control: entitySelect(),
         // Empty except for subtasks.
         display: { columnGroup: "Dependencies", listHidden: true },
-        validation: {
-          read: taskShortcode.nullable(),
-          create: taskShortcode.nullable().default(null),
-          update: taskShortcode.nullable().optional(),
-        },
+        validation: defaultVal(taskShortcode.nullable(), null),
       },
       {
         key: "due",
@@ -650,11 +624,7 @@ export const { definition, readSchemas } = defineEntityModel({
         nullable: true,
         control: { kind: "date", required: false },
         display: { columnGroup: "Work", format: "plainDate" },
-        validation: {
-          read: plainDate.nullable(),
-          create: plainDate.nullable().optional(),
-          update: plainDate.nullable().optional(),
-        },
+        validation: optionalVal(plainDate.nullable()),
       },
       { output: false, key: "dueDate", kind: "date", nullable: true },
       { output: false, key: "dueEndDate", kind: "date", nullable: true },
@@ -712,11 +682,7 @@ export const { definition, readSchemas } = defineEntityModel({
             },
           ],
         },
-        validation: {
-          read: tradeSchema.nullable(),
-          create: tradeSchema.nullable().default(null),
-          update: tradeSchema.nullable().optional(),
-        },
+        validation: defaultVal(tradeSchema.nullable(), null),
       },
       {
         audit: false,
@@ -725,11 +691,7 @@ export const { definition, readSchemas } = defineEntityModel({
         nullable: true,
         control: { kind: "number" },
         display: { detail: false, listHidden: true },
-        validation: {
-          read: z.number().nullable(),
-          create: z.number().nullable().default(null),
-          update: z.number().nullable().optional(),
-        },
+        validation: defaultVal(z.number().nullable(), null),
       },
       {
         audit: false,
@@ -747,46 +709,21 @@ export const { definition, readSchemas } = defineEntityModel({
       ...galleryWriteFields(),
       galleryImagesField("task", "Task", z.array(imageOut)),
       idField(taskShortcode),
-      {
-        display: { detail: false, list: false },
-        key: "projectName",
-        kind: "text",
+      hiddenField("projectName", "text", z.string().nullable(), {
         nullable: true,
-        validation: readOnly(z.string().nullable()),
-      },
-      {
-        display: { detail: false, list: false },
-        key: "subjectProductName",
-        kind: "text",
+      }),
+      hiddenField("subjectProductName", "text", z.string().nullable(), {
         nullable: true,
-        validation: readOnly(z.string().nullable()),
-      },
-      {
-        display: { detail: false, list: false },
-        key: "parentTaskName",
-        kind: "text",
+      }),
+      hiddenField("parentTaskName", "text", z.string().nullable(), {
         nullable: true,
-        validation: readOnly(z.string().nullable()),
-      },
-      {
-        key: "blockingIds",
-        kind: "identifier",
+      }),
+      readField("blockingIds", "identifier", z.array(taskShortcode), {
         reference: { entity: "task", multiple: true },
         display: { list: false },
-        validation: readOnly(z.array(taskShortcode)),
-      },
-      {
-        display: { detail: false, list: false },
-        key: "subtaskCount",
-        kind: "number",
-        validation: readOnly(z.number().int()),
-      },
-      {
-        display: { detail: false, list: false },
-        key: "doneSubtaskCount",
-        kind: "number",
-        validation: readOnly(z.number().int()),
-      },
+      }),
+      hiddenField("subtaskCount", "number", z.number().int()),
+      hiddenField("doneSubtaskCount", "number", z.number().int()),
       timestampField("createdAt", { detail: false, list: false }),
       timestampField("updatedAt", { detail: false, list: false }),
       { output: false, key: "shortcode", kind: "text" },
@@ -1053,10 +990,7 @@ export const { definition, readSchemas } = defineEntityModel({
           presence: "dueStartPresenceFilter",
         },
         placeholder: "Filter by due window start...",
-        options: [
-          { value: "has", label: "Has due date", meta: true },
-          { value: "none", label: "(none)", meta: true },
-        ],
+        options: presenceOptions("Has due date"),
       },
       {
         columnId: "dueEnd",
@@ -1072,10 +1006,7 @@ export const { definition, readSchemas } = defineEntityModel({
           presence: "dueEndPresenceFilter",
         },
         placeholder: "Filter by due window end...",
-        options: [
-          { value: "has", label: "Has due window end", meta: true },
-          { value: "none", label: "(none)", meta: true },
-        ],
+        options: presenceOptions("Has due window end"),
       },
       {
         columnId: "completedOn",
@@ -1090,10 +1021,7 @@ export const { definition, readSchemas } = defineEntityModel({
           presence: "completedOnPresenceFilter",
         },
         placeholder: "Filter by completion date...",
-        options: [
-          { value: "has", label: "Completed", meta: true },
-          { value: "none", label: "(none)", meta: true },
-        ],
+        options: presenceOptions("Completed"),
       },
       {
         columnId: "completion",
@@ -1147,24 +1075,15 @@ export const { definition, readSchemas } = defineEntityModel({
         placeholder: "Top-level tasks only",
         derived: "topLevel",
       },
-      {
+      ...relatedFilterTriplet({
         columnId: "related:task.blockedBy",
         field: "blockedByTaskSearch",
         urlKey: "related-blockedByTask",
-        kind: "text",
-        placeholder: "Search related blocked by...",
-      },
-      {
-        columnId: "blockedByTaskId",
-        kind: "idMulti",
-        placeholder: "Filter by related blocked by id...",
-        brandRef: { entity: "task" },
-      },
-      {
-        columnId: "blockedByTaskPresenceFilter",
-        kind: "presence",
-        placeholder: "Filter related blocked by presence...",
-      },
+        entity: "task",
+        label: "related blocked by",
+        idColumnId: "blockedByTaskId",
+        presenceColumnId: "blockedByTaskPresenceFilter",
+      }),
       {
         columnId: "related:task.parent",
         field: "parentTaskSearch",

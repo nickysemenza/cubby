@@ -155,6 +155,13 @@ export { entityIdentity } from "~/server/db/entity-identity-schema";
 // Entity tables + relations are generated from their declarations
 // (`packages/schemas/src/entity-definitions/*.entity.ts`, `storage`).
 export * from "./generated/entity-table-definitions.gen";
+export * from "./tables/finance";
+export * from "./tables/food";
+export * from "./tables/imports";
+export * from "./tables/mail";
+export * from "./tables/media";
+export * from "./tables/runs";
+export * from "./tables/shipments";
 
 /**
  * Materialized UPC-provider answers, keyed by the stable barcode rather than a

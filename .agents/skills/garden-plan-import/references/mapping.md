@@ -62,14 +62,14 @@ belong on the GardenEntry the household logs later.
 
 ## Plant
 
-| Plan concept                                                          | Field                                                                                                                    |
-| --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| Cultivar as sold ("Sun Gold F1", "Windsor"), or the species when none | `name`                                                                                                                   |
-| The crop                                                              | `gardenGuideKey` — an existing key in `gardenCropKeys` (`packages/schemas/src/garden-practice.ts`); never invented       |
-| Undecided between cultivars ("DiCicco or Belstar")                    | Resolve the top pick; name the alternate in `Plant.notes`                                                                |
-| Grow / maybe / skip lists, "never X here"                             | `verdict: yes \| maybe \| no`; the reason in `notes`. A crop-level "never" is a species Plant ("Okra") with verdict `no` |
-| Days to maturity from a cited packet or listing                       | `daysFromSowMin/Max` or `daysFromTransplantMin/Max`, URL in `notes`; crop estimates stay in `garden-practice.ts`         |
-| The cooking ingredient the harvest becomes                            | `ingredientId` (informational only; pass `ingredientName` to `entity.resolve`)                                           |
+| Plan concept                                                          | Field                                                                                                                             |
+| --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| Cultivar as sold ("Sun Gold F1", "Windsor"), or the species when none | `name`                                                                                                                            |
+| The crop                                                              | `gardenGuideKey` — an existing key in `gardenCropKeys` (`packages/schemas/src/garden-guide.ts`); never invented                   |
+| Undecided between cultivars ("DiCicco or Belstar")                    | Resolve the top pick; name the alternate in `Plant.notes`                                                                         |
+| Grow / maybe / skip lists, "never X here"                             | `verdict: yes \| maybe \| no`; the reason in `notes`. A crop-level "never" is a species Plant ("Okra") with verdict `no`          |
+| Days to maturity from a cited packet or listing                       | `daysFromSowMin/Max` or `daysFromTransplantMin/Max`, URL in `notes`; crop estimates stay in `apps/web/src/lib/garden-practice.ts` |
+| The cooking ingredient the harvest becomes                            | `ingredientId` (informational only; pass `ingredientName` to `entity.resolve`)                                                    |
 
 The Plant's `routes` read out how and when each practice start route
 applies this month, and a Planting's `expectedHarvest` is computed from its

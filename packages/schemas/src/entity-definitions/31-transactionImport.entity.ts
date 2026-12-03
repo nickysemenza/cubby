@@ -1,5 +1,6 @@
+import { presenceOptions } from "./filter-helpers";
 import { fkEdge } from "./edges";
-import { readOnly, timestampField } from "./field-policy";
+import { readField, readOnly, timestampField } from "./field-policy";
 import { capitalize } from "@cubby/shared/text-case";
 import { z } from "zod";
 import { dateTime } from "../codec";
@@ -179,36 +180,21 @@ export const { definition, readSchemas } = defineEntityModel({
   },
   model: {
     fields: [
-      {
-        key: "id",
-        kind: "identifier",
+      readField("id", "identifier", shortcodeSchema("transactionImport"), {
         display: { list: false },
-        validation: readOnly(shortcodeSchema("transactionImport")),
-      },
-      {
+      }),
+      readField("source", "text", z.string(), {
         audit: true,
-        key: "source",
-        kind: "text",
         display: {
           mobile: { slot: "subtitle", priority: 10 },
           columnGroup: "Source",
         },
-        validation: readOnly(z.string()),
-      },
-      {
+      }),
+      readField("label", "text", z.string(), { audit: true, display: {} }),
+      readField("fingerprint", "text", z.string(), {
         audit: true,
-        key: "label",
-        kind: "text",
-        display: {},
-        validation: readOnly(z.string()),
-      },
-      {
-        audit: true,
-        key: "fingerprint",
-        kind: "text",
         display: { list: false },
-        validation: readOnly(z.string()),
-      },
+      }),
       {
         audit: true,
         key: "dateKind",
@@ -239,13 +225,10 @@ export const { definition, readSchemas } = defineEntityModel({
         display: { columnGroup: "Rows", columnBar: true },
         validation: readOnly(z.number().int().nullable()),
       },
-      {
+      readField("observedAt", "timestamp", dateTime, {
         audit: true,
-        key: "observedAt",
-        kind: "timestamp",
         display: { columnGroup: "Source", format: "timestamp" },
-        validation: readOnly(dateTime),
-      },
+      }),
       {
         audit: true,
         key: "coverage",
@@ -272,19 +255,11 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       timestampField("createdAt", { format: "timestamp" }),
       timestampField("updatedAt", { list: false, format: "timestamp" }),
-      {
+      readField("deletedAt", "timestamp", dateTime.nullable(), {
         output: false,
-        key: "deletedAt",
-        kind: "timestamp",
         nullable: true,
-        validation: readOnly(dateTime.nullable()),
-      },
-      {
-        output: false,
-        key: "shortcode",
-        kind: "text",
-        validation: readOnly(z.string()),
-      },
+      }),
+      readField("shortcode", "text", z.string(), { output: false }),
       {
         key: "rowCountStored",
         provenance: {
@@ -398,10 +373,7 @@ export const { definition, readSchemas } = defineEntityModel({
           presence: "completedAtPresenceFilter",
         },
         placeholder: "Filter by completion time...",
-        options: [
-          { value: "has", label: "Completed", meta: true },
-          { value: "none", label: "(none)", meta: true },
-        ],
+        options: presenceOptions("Completed"),
       },
       {
         columnId: "sourceTransactionRecordId",

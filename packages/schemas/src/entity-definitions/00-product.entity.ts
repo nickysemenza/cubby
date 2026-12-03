@@ -1,7 +1,21 @@
+import {
+  booleanOptions,
+  presenceOptions,
+  relatedFilterTriplet,
+} from "./filter-helpers";
 import { fkEdge } from "./edges";
 import { galleryImagesField } from "./image-fields";
 import { historicalDateRangePresets } from "../date-range";
-import { aliasList, readOnly, timestampField } from "./field-policy";
+import {
+  aliasList,
+  defaultVal,
+  entitySelect,
+  hiddenField,
+  optionalVal,
+  readField,
+  readOnly,
+  timestampField,
+} from "./field-policy";
 import { PRODUCT_OWNERSHIP_INPUTS } from "./ownership-inputs";
 import { storedProductOwnership } from "@cubby/schemas/inventory-ownership";
 import { PRODUCT_PRICING_INPUTS } from "./product-pricing-inputs";
@@ -14,7 +28,6 @@ import {
   productReadSchemas,
   productReadFacts,
 } from "../product-read-fields";
-import { productChildren } from "../child-tables/product.js";
 import { defineEntity, defineEntityModel } from "./definition.js";
 import {
   CURRENT_MEMBER_FILTER,
@@ -529,7 +542,6 @@ export const { definition, readSchemas } = defineEntityModel(
       basePath: "products",
     },
     table: "Product",
-    children: productChildren,
     identifiers: { brand: "ProductId", shortcode: "PRD-" },
     presentation: {
       searchFacts: ["model", "price"],
@@ -1485,11 +1497,7 @@ Rules:
             format: "external-link",
             listHidden: true,
           },
-          validation: {
-            read: fdcId.nullable(),
-            create: fdcId.nullable().optional(),
-            update: fdcId.nullable().optional(),
-          },
+          validation: optionalVal(fdcId.nullable()),
         },
         {
           key: "brandId",
@@ -1502,12 +1510,10 @@ Rules:
               "The marketed brand. Generic / Unbranded is an explicit brand; null means unknown. This does not identify the physical factory or imply a commodity.",
             sourceDependencies: [{ path: "brandId", label: "Stored brand" }],
           },
-          control: {
-            kind: "specialized",
-            renderer: "entity-select",
+          control: entitySelect({
             width: "half",
             suggest: { basis: ["name", "model", "notes"] },
-          },
+          }),
           display: {
             columnGroup: "Catalog",
             labelPath: "brandName",
@@ -1515,19 +1521,12 @@ Rules:
             mobile: { slot: "subtitle", priority: 20 },
             listHidden: true,
           },
-          validation: {
-            read: vendorShortcode.nullable(),
-            create: vendorShortcode.nullable().default(null),
-            update: vendorShortcode.nullable().optional(),
-          },
+          validation: defaultVal(vendorShortcode.nullable(), null),
         },
-        {
+        readField("brandName", "text", z.string().nullable(), {
           display: { columnGroup: "Catalog" },
-          key: "brandName",
-          kind: "text",
           nullable: true,
-          validation: readOnly(z.string().nullable()),
-        },
+        }),
         {
           key: "model",
           explanation: {
@@ -1540,11 +1539,7 @@ Rules:
           nullable: true,
           control: { kind: "text", width: "half" },
           display: { columnGroup: "Catalog", width: "md", listHidden: true },
-          validation: {
-            read: z.string().nullable(),
-            create: z.string().nullable().optional(),
-            update: z.string().nullable().optional(),
-          },
+          validation: optionalVal(z.string().nullable()),
         },
         {
           audit: false,
@@ -1553,11 +1548,7 @@ Rules:
           nullable: true,
           control: { kind: "textarea" },
           display: { columnGroup: "Catalog", width: "xl", listHidden: true },
-          validation: {
-            read: z.string().nullable(),
-            create: z.string().nullable().optional(),
-            update: z.string().nullable().optional(),
-          },
+          validation: optionalVal(z.string().nullable()),
         },
         {
           display: { detail: false, list: false },
@@ -1569,11 +1560,7 @@ Rules:
           // (`ledgerExpectedQuantity`, aliased to this same "expectedQuantity"
           // column id) instead of this raw stored override — this field stays
           // create/update-only.
-          validation: {
-            read: z.number().nullable(),
-            create: z.number().nullable().optional(),
-            update: z.number().nullable().optional(),
-          },
+          validation: optionalVal(z.number().nullable()),
         },
         {
           key: "categoryId",
@@ -1588,9 +1575,7 @@ Rules:
           kind: "identifier",
           nullable: true,
           reference: { entity: "productCategory" },
-          control: {
-            kind: "specialized",
-            renderer: "entity-select",
+          control: entitySelect({
             suggest: {
               basis: [
                 "name",
@@ -1600,18 +1585,14 @@ Rules:
                 "classificationEvidence",
               ],
             },
-          },
+          }),
           display: {
             columnGroup: "Catalog",
             width: "md",
             renderer: { detail: "product-category" },
             mobile: { slot: "subtitle", priority: 30 },
           },
-          validation: {
-            read: productCategoryShortcode.nullable(),
-            create: productCategoryShortcode.nullable().optional(),
-            update: productCategoryShortcode.nullable().optional(),
-          },
+          validation: optionalVal(productCategoryShortcode.nullable()),
         },
         {
           display: { detail: false, list: false },
@@ -1643,37 +1624,24 @@ Rules:
             sources: [{ entity: "productCategory", relation: "category" }],
           },
         },
-        {
-          display: { detail: false, list: false },
-          key: "classificationEvidence",
-          kind: "text",
-          validation: readOnly(z.string()),
-        },
-        {
-          display: { detail: false, list: false },
-          key: "itemImageCount",
-          kind: "number",
-          validation: readOnly(z.number().int().nonnegative()),
-        },
-        {
-          display: { detail: false, list: false },
-          key: "labelImageCount",
-          kind: "number",
-          validation: readOnly(z.number().int().nonnegative()),
-        },
+        hiddenField("classificationEvidence", "text", z.string()),
+        hiddenField("itemImageCount", "number", z.number().int().nonnegative()),
+        hiddenField(
+          "labelImageCount",
+          "number",
+          z.number().int().nonnegative(),
+        ),
         {
           output: false,
           key: "ingredientId",
           kind: "identifier",
           nullable: true,
           reference: { entity: "ingredient" },
-          control: {
-            kind: "specialized",
-            renderer: "entity-select",
+          control: entitySelect({
             suggest: {
               basis: ["name", "brandId", "categoryId", "notes"],
             },
-          },
+          }),
           display: {
             list: false,
             readPath: "ingredient.id",
@@ -1690,19 +1658,13 @@ Rules:
           kind: "identifier",
           nullable: true,
           reference: { entity: "plant" },
-          control: {
-            kind: "specialized",
-            renderer: "entity-select",
+          control: entitySelect({
             suggest: {
               basis: ["name", "brandId", "categoryId", "notes"],
             },
-          },
+          }),
           display: { list: false },
-          validation: {
-            read: plantShortcode.nullable(),
-            create: plantShortcode.nullable().optional(),
-            update: plantShortcode.nullable().optional(),
-          },
+          validation: optionalVal(plantShortcode.nullable()),
         },
         {
           key: "price",
@@ -1832,11 +1794,7 @@ Rules:
           // projection), so it still reaches `productTopLevelFields` (the
           // output roster) for costing/API consumers.
           control: { kind: "specialized", renderer: "label-nutrition" },
-          validation: {
-            read: productLabelNutrition.nullable(),
-            create: productLabelNutrition.nullable().optional(),
-            update: productLabelNutrition.nullable().optional(),
-          },
+          validation: optionalVal(productLabelNutrition.nullable()),
         },
         {
           key: "externalIds",
@@ -1889,11 +1847,7 @@ Rules:
           // was already declared `list: true` before this migration, but the
           // page never wired `createEntityDisplayColumns` up to render it.
           display: { columnGroup: "Food", detail: false, listHidden: true },
-          validation: {
-            read: z.boolean().nullable(),
-            create: z.boolean().nullable().optional(),
-            update: z.boolean().nullable().optional(),
-          },
+          validation: optionalVal(z.boolean().nullable()),
         },
         {
           audit: false,
@@ -1935,11 +1889,7 @@ Rules:
               },
             ],
           },
-          validation: {
-            read: z.boolean().nullable(),
-            create: z.boolean().nullable().optional(),
-            update: z.boolean().nullable().optional(),
-          },
+          validation: optionalVal(z.boolean().nullable()),
         },
         {
           audit: false,
@@ -1954,11 +1904,7 @@ Rules:
             options: selectControlOptions.productKind,
           },
           display: { columnGroup: "Catalog", listHidden: true },
-          validation: {
-            read: productKindSchema.nullable(),
-            create: productKindSchema.nullable().optional(),
-            update: productKindSchema.nullable().optional(),
-          },
+          validation: optionalVal(productKindSchema.nullable()),
         },
         {
           // An explicit member decision, never inferred from a placeholder
@@ -2040,12 +1986,9 @@ Rules:
             update: z.array(imageShortcode).optional(),
           },
         },
-        {
-          key: "id",
-          kind: "identifier",
+        readField("id", "identifier", productShortcode, {
           display: { list: false, renderer: { detail: "product-id" } },
-          validation: readOnly(productShortcode),
-        },
+        }),
         {
           key: "primaryGtin",
           kind: "text",
@@ -2070,12 +2013,7 @@ Rules:
           },
           validation: readOnly(gtin.nullable()),
         },
-        {
-          display: { detail: false, list: false },
-          key: "labelImages",
-          kind: "json",
-          validation: readOnly(z.array(productAttachmentImageOut)),
-        },
+        hiddenField("labelImages", "json", z.array(productAttachmentImageOut)),
         galleryImagesField(
           "product",
           "Product",
@@ -3201,20 +3139,14 @@ Rules:
           kind: "boolean",
           deriveSchema: true,
           placeholder: "Filter by commodity...",
-          options: [
-            { value: "true", label: "Commodity" },
-            { value: "false", label: "Not a commodity" },
-          ],
+          options: booleanOptions("Commodity", "Not a commodity"),
         },
         {
           columnId: "usdaUnavailable",
           kind: "boolean",
           deriveSchema: true,
           placeholder: "Filter by USDA availability...",
-          options: [
-            { value: "true", label: "USDA unavailable" },
-            { value: "false", label: "USDA available" },
-          ],
+          options: booleanOptions("USDA unavailable", "USDA available"),
         },
         // The exact effective decision (own, else category). The "stockTracked"
         // presence filter keeps its decided/undecided meaning.
@@ -3227,10 +3159,7 @@ Rules:
           placeholder: "Filter by stock tracking decision...",
           schemaDescription:
             "Filter to products whose effective stock-tracking decision (the Product's own, else its category's) is tracked (true) or not tracked (false). Undecided products match neither.",
-          options: [
-            { value: "true", label: "Tracked" },
-            { value: "false", label: "Not tracked" },
-          ],
+          options: booleanOptions("Tracked", "Not tracked"),
         },
         // The Locations that are this Product (Location.productId), not where
         // its stock sits.
@@ -3312,20 +3241,14 @@ Rules:
           placeholder: "Filter model presence...",
           deriveSchema: true,
           stored: { columns: ["model"] },
-          options: [
-            { value: "has", label: "Has model", meta: true },
-            { value: "none", label: "(none)", meta: true },
-          ],
+          options: presenceOptions("Has model"),
         },
         {
           columnId: "upcPresence",
           field: "upcPresenceFilter",
           kind: "presence",
           placeholder: "Filter UPC presence...",
-          options: [
-            { value: "has", label: "Has UPC", meta: true },
-            { value: "none", label: "(none)", meta: true },
-          ],
+          options: presenceOptions("Has UPC"),
         },
         // Effective ownership, never stored on a Product: stocked entries'
         // effective owners, or an Unlocated product's inherited owner.
@@ -3385,10 +3308,7 @@ Rules:
           field: "servingAsLocationPresenceFilter",
           kind: "presence",
           placeholder: "Filter in service...",
-          options: [
-            { value: "has", label: "Has in service as a location", meta: true },
-            { value: "none", label: "(none)", meta: true },
-          ],
+          options: presenceOptions("Has in service as a location"),
         },
         {
           columnId: "ingredient",
@@ -3538,10 +3458,7 @@ Rules:
           placeholder: "Filter notes presence...",
           deriveSchema: true,
           stored: { columns: ["notes"] },
-          options: [
-            { value: "has", label: "Has notes", meta: true },
-            { value: "none", label: "(none)", meta: true },
-          ],
+          options: presenceOptions("Has notes"),
         },
         {
           columnId: "externalIds",
@@ -3633,20 +3550,14 @@ Rules:
           field: "usdaPresenceFilter",
           kind: "presence",
           placeholder: "Filter USDA...",
-          options: [
-            { value: "has", label: "Has USDA key", meta: true },
-            { value: "none", label: "(none)", meta: true },
-          ],
+          options: presenceOptions("Has USDA key"),
         },
         {
           columnId: "image",
           field: "imagePresenceFilter",
           kind: "presence",
           placeholder: "Filter images...",
-          options: [
-            { value: "has", label: "Has image", meta: true },
-            { value: "none", label: "(none)", meta: true },
-          ],
+          options: presenceOptions("Has image"),
         },
         {
           columnId: "inventoryMultiplicity",
@@ -3698,10 +3609,7 @@ Rules:
           field: "unitMappingPresenceFilter",
           kind: "presence",
           placeholder: "Filter mappings...",
-          options: [
-            { value: "has", label: "Has mappings", meta: true },
-            { value: "none", label: "(none)", meta: true },
-          ],
+          options: presenceOptions("Has mappings"),
         },
         {
           columnId: "stockTracked",
@@ -3818,42 +3726,24 @@ Rules:
           brandRef: { entity: "purchase" },
           nullable: { field: "purchasePresenceFilter", label: "purchase" },
         },
-        {
+        ...relatedFilterTriplet({
           columnId: "related:product.expenses",
           field: "expenseSearch",
           urlKey: "related-expense",
-          kind: "text",
-          placeholder: "Search related expenses...",
-        },
-        {
-          columnId: "expenseId",
-          kind: "idMulti",
-          placeholder: "Filter by related expenses id...",
-          brandRef: { entity: "expense" },
-        },
-        {
-          columnId: "expensePresenceFilter",
-          kind: "presence",
-          placeholder: "Filter related expenses presence...",
-        },
-        {
+          entity: "expense",
+          label: "related expenses",
+          idColumnId: "expenseId",
+          presenceColumnId: "expensePresenceFilter",
+        }),
+        ...relatedFilterTriplet({
           columnId: "related:product.inventory",
           field: "relatedInventorySearch",
           urlKey: "related-relatedInventory",
-          kind: "text",
-          placeholder: "Search related inventory...",
-        },
-        {
-          columnId: "relatedInventoryId",
-          kind: "idMulti",
-          placeholder: "Filter by related inventory id...",
-          brandRef: { entity: "inventory" },
-        },
-        {
-          columnId: "relatedInventoryPresenceFilter",
-          kind: "presence",
-          placeholder: "Filter related inventory presence...",
-        },
+          entity: "inventory",
+          label: "related inventory",
+          idColumnId: "relatedInventoryId",
+          presenceColumnId: "relatedInventoryPresenceFilter",
+        }),
         {
           columnId: "related:product.tasks",
           derived: "taskDue",
@@ -3901,24 +3791,15 @@ Rules:
           placeholder: "Filter by related tasks id...",
           brandRef: { entity: "task" },
         },
-        {
+        ...relatedFilterTriplet({
           columnId: "related:product.meals",
           field: "mealSearch",
           urlKey: "related-meal",
-          kind: "text",
-          placeholder: "Search related meals...",
-        },
-        {
-          columnId: "mealId",
-          kind: "idMulti",
-          placeholder: "Filter by related meals id...",
-          brandRef: { entity: "meal" },
-        },
-        {
-          columnId: "mealPresenceFilter",
-          kind: "presence",
-          placeholder: "Filter related meals presence...",
-        },
+          entity: "meal",
+          label: "related meals",
+          idColumnId: "mealId",
+          presenceColumnId: "mealPresenceFilter",
+        }),
         {
           columnId: "related:product.eaters",
           field: "eaterSearch",

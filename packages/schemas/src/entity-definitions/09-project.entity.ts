@@ -1,5 +1,16 @@
+import { presenceOptions, relatedFilterTriplet } from "./filter-helpers";
 import { fkEdge } from "./edges";
-import { idField, readOnly, timestampField } from "./field-policy";
+import {
+  defaultVal,
+  entitySelect,
+  hiddenField,
+  idField,
+  optionalVal,
+  readField,
+  readOnly,
+  requiredVal,
+  timestampField,
+} from "./field-policy";
 import { workDiagnosticFacts } from "../work-diagnostic-facts";
 import {
   attachedImageInputs,
@@ -613,11 +624,7 @@ export const { definition, readSchemas } = defineEntityModel({
         kind: "text",
         control: { kind: "text", placeholder: "What are you working on?" },
         display: { standard: "name" },
-        validation: {
-          read: z.string().min(1),
-          create: z.string().min(1),
-          update: z.string().min(1).optional(),
-        },
+        validation: requiredVal(z.string().min(1)),
       },
       {
         key: "status",
@@ -630,11 +637,7 @@ export const { definition, readSchemas } = defineEntityModel({
           columnGroup: "Plan",
           mobile: { slot: "subtitle", priority: 10 },
         },
-        validation: {
-          read: projectStatusSchema,
-          create: projectStatusSchema.default("planning"),
-          update: projectStatusSchema.optional(),
-        },
+        validation: defaultVal(projectStatusSchema, "planning"),
       },
       {
         key: "kind",
@@ -657,11 +660,7 @@ Rules:
           },
         },
         display: { columnGroup: "Plan" },
-        validation: {
-          read: projectKindSchema.nullable(),
-          create: projectKindSchema.nullable().default(null),
-          update: projectKindSchema.nullable().optional(),
-        },
+        validation: defaultVal(projectKindSchema.nullable(), null),
       },
       {
         key: "locations",
@@ -739,7 +738,7 @@ Rules:
           entity: "ledgerParty",
           filters: [{ field: "kind", values: ["member"] }],
         },
-        control: { kind: "specialized", renderer: "entity-select" },
+        control: entitySelect(),
         display: {
           columnGroup: "Responsibility",
           columnLabel: "Assignee",
@@ -779,11 +778,7 @@ Rules:
             },
           ],
         },
-        validation: {
-          read: ledgerPartyShortcode.nullable(),
-          create: ledgerPartyShortcode.nullable().optional(),
-          update: ledgerPartyShortcode.nullable().optional(),
-        },
+        validation: optionalVal(ledgerPartyShortcode.nullable()),
       },
       {
         output: false,
@@ -807,12 +802,7 @@ Rules:
           ],
         },
       },
-      {
-        display: { detail: false, list: false },
-        key: "assigneeName",
-        kind: "text",
-        validation: readOnly(z.string().nullable()),
-      },
+      hiddenField("assigneeName", "text", z.string().nullable()),
       {
         key: "defaultTrade",
         kind: "enum",
@@ -859,11 +849,7 @@ Rules:
             },
           ],
         },
-        validation: {
-          read: tradeSchema.nullable(),
-          create: tradeSchema.nullable().default(null),
-          update: tradeSchema.nullable().optional(),
-        },
+        validation: defaultVal(tradeSchema.nullable(), null),
       },
       {
         key: "costEstimate",
@@ -894,13 +880,9 @@ Rules:
         kind: "identifier",
         nullable: true,
         reference: { entity: "project" },
-        control: { kind: "specialized", renderer: "entity-select" },
+        control: entitySelect(),
         display: { columnGroup: "Dependencies", columnLabel: "Parent" },
-        validation: {
-          read: projectShortcode.nullable(),
-          create: projectShortcode.nullable().default(null),
-          update: projectShortcode.nullable().optional(),
-        },
+        validation: defaultVal(projectShortcode.nullable(), null),
       },
       {
         key: "dates",
@@ -945,11 +927,7 @@ Rules:
         },
         control: { kind: "text", renderer: "url" },
         display: { columnGroup: "References", columnLabel: "Drive folder" },
-        validation: {
-          read: googleDriveFolderUrl,
-          create: googleDriveFolderUrl.default(null),
-          update: googleDriveFolderUrl.optional(),
-        },
+        validation: defaultVal(googleDriveFolderUrl, null),
       },
       {
         audit: false,
@@ -988,38 +966,28 @@ Rules:
         },
         validation: readOnly(z.string().nullable()),
       },
-      {
-        key: "childProjectIds",
-        kind: "identifier",
+      readField("childProjectIds", "identifier", z.array(projectShortcode), {
         reference: { entity: "project", multiple: true },
         display: {
           columnGroup: "Dependencies",
           detail: false,
           columnLabel: "Subprojects",
         },
-        validation: readOnly(z.array(projectShortcode)),
-      },
-      {
-        key: "blockingIds",
-        kind: "identifier",
+      }),
+      readField("blockingIds", "identifier", z.array(projectShortcode), {
         reference: { entity: "project", multiple: true },
         display: { columnGroup: "Dependencies" },
-        validation: readOnly(z.array(projectShortcode)),
-      },
+      }),
       timestampField("createdAt", { detail: false, list: false }),
       timestampField("updatedAt"),
-      {
-        display: { detail: false, list: false },
-        key: "rollup",
+      hiddenField("rollup", "json", projectRollup.nullable(), {
         provenance: {
           kind: "derived",
           sources: [{ label: "Project activity and descendants" }],
         },
         storedKey: "rollups",
         storedPath: ["rollup"],
-        kind: "json",
-        validation: readOnly(projectRollup.nullable()),
-      },
+      }),
       // Preview projections of `rollup`: the numbers a hover asks for.
       {
         key: "spent",
@@ -1064,18 +1032,14 @@ Rules:
             .nullable(),
         ),
       },
-      {
-        display: { detail: false, list: false },
-        key: "dateWindow",
+      hiddenField("dateWindow", "json", projectDateWindow.nullable(), {
         provenance: {
           kind: "derived",
           sources: [{ label: "Project dates and activity" }],
         },
         storedKey: "rollups",
         storedPath: ["dateWindow"],
-        kind: "json",
-        validation: readOnly(projectDateWindow.nullable()),
-      },
+      }),
       { output: false, key: "shortcode", kind: "text" },
       { output: false, key: "deletedAt", kind: "timestamp", nullable: true },
     ],
@@ -1471,10 +1435,7 @@ Rules:
         field: "imagePresenceFilter",
         kind: "presence",
         placeholder: "Filter images...",
-        options: [
-          { value: "has", label: "Has image", meta: true },
-          { value: "none", label: "(none)", meta: true },
-        ],
+        options: presenceOptions("Has image"),
       },
       {
         columnId: "name",
@@ -1584,10 +1545,7 @@ Rules:
           presence: "startPresenceFilter",
         },
         placeholder: "Filter by start date...",
-        options: [
-          { value: "has", label: "Has start date", meta: true },
-          { value: "none", label: "(none)", meta: true },
-        ],
+        options: presenceOptions("Has start date"),
       },
       {
         columnId: "end",
@@ -1603,10 +1561,7 @@ Rules:
           presence: "endPresenceFilter",
         },
         placeholder: "Filter by end date...",
-        options: [
-          { value: "has", label: "Has end date", meta: true },
-          { value: "none", label: "(none)", meta: true },
-        ],
+        options: presenceOptions("Has end date"),
       },
       {
         columnId: "completionYear",
@@ -1626,132 +1581,69 @@ Rules:
         deriveSchema: true,
         stored: { columns: ["parentProjectId"] },
       },
-      {
+      ...relatedFilterTriplet({
         columnId: "related:project.blockedBy",
         field: "projectSearch",
         urlKey: "related-project",
-        kind: "text",
-        placeholder: "Search related blocked by...",
-      },
-      {
-        columnId: "projectId",
-        kind: "idMulti",
-        placeholder: "Filter by related blocked by id...",
-        brandRef: { entity: "project" },
-      },
-      {
-        columnId: "projectPresenceFilter",
-        kind: "presence",
-        placeholder: "Filter related blocked by presence...",
-      },
-      {
+        entity: "project",
+        label: "related blocked by",
+        idColumnId: "projectId",
+        presenceColumnId: "projectPresenceFilter",
+      }),
+      ...relatedFilterTriplet({
         columnId: "related:project.tasks",
         field: "taskSearch",
         urlKey: "related-task",
-        kind: "text",
-        placeholder: "Search related tasks...",
-      },
-      {
-        columnId: "taskId",
-        kind: "idMulti",
-        placeholder: "Filter by related tasks id...",
-        brandRef: { entity: "task" },
-      },
-      {
-        columnId: "taskPresenceFilter",
-        kind: "presence",
-        placeholder: "Filter related tasks presence...",
-      },
-      {
+        entity: "task",
+        label: "related tasks",
+        idColumnId: "taskId",
+        presenceColumnId: "taskPresenceFilter",
+      }),
+      ...relatedFilterTriplet({
         columnId: "related:project.expenses",
         field: "expenseSearch",
         urlKey: "related-expense",
-        kind: "text",
-        placeholder: "Search related expenses...",
-      },
-      {
-        columnId: "expenseId",
-        kind: "idMulti",
-        placeholder: "Filter by related expenses id...",
-        brandRef: { entity: "expense" },
-      },
-      {
-        columnId: "expensePresenceFilter",
-        kind: "presence",
-        placeholder: "Filter related expenses presence...",
-      },
-      {
+        entity: "expense",
+        label: "related expenses",
+        idColumnId: "expenseId",
+        presenceColumnId: "expensePresenceFilter",
+      }),
+      ...relatedFilterTriplet({
         columnId: "related:project.taskProducts",
         field: "taskProductSearch",
         urlKey: "related-taskProduct",
-        kind: "text",
-        placeholder: "Search related task products...",
-      },
-      {
-        columnId: "taskProductId",
-        kind: "idMulti",
-        placeholder: "Filter by related task products id...",
-        brandRef: { entity: "product" },
-      },
-      {
-        columnId: "taskProductPresenceFilter",
-        kind: "presence",
-        placeholder: "Filter related task products presence...",
-      },
-      {
+        entity: "product",
+        label: "related task products",
+        idColumnId: "taskProductId",
+        presenceColumnId: "taskProductPresenceFilter",
+      }),
+      ...relatedFilterTriplet({
         columnId: "related:project.purchasedProducts",
         field: "purchasedProductSearch",
         urlKey: "related-purchasedProduct",
-        kind: "text",
-        placeholder: "Search related purchased products...",
-      },
-      {
-        columnId: "purchasedProductId",
-        kind: "idMulti",
-        placeholder: "Filter by related purchased products id...",
-        brandRef: { entity: "product" },
-      },
-      {
-        columnId: "purchasedProductPresenceFilter",
-        kind: "presence",
-        placeholder: "Filter related purchased products presence...",
-      },
-      {
+        entity: "product",
+        label: "related purchased products",
+        idColumnId: "purchasedProductId",
+        presenceColumnId: "purchasedProductPresenceFilter",
+      }),
+      ...relatedFilterTriplet({
         columnId: "related:project.usedTools",
         field: "usedToolSearch",
         urlKey: "related-usedTool",
-        kind: "text",
-        placeholder: "Search related reusable resources...",
-      },
-      {
-        columnId: "usedToolId",
-        kind: "idMulti",
-        placeholder: "Filter by related reusable resources id...",
-        brandRef: { entity: "product" },
-      },
-      {
-        columnId: "usedToolPresenceFilter",
-        kind: "presence",
-        placeholder: "Filter related reusable resources presence...",
-      },
-      {
+        entity: "product",
+        label: "related reusable resources",
+        idColumnId: "usedToolId",
+        presenceColumnId: "usedToolPresenceFilter",
+      }),
+      ...relatedFilterTriplet({
         columnId: "related:project.vendors",
         field: "vendorSearch",
         urlKey: "related-vendor",
-        kind: "text",
-        placeholder: "Search related vendors...",
-      },
-      {
-        columnId: "vendorId",
-        kind: "idMulti",
-        placeholder: "Filter by related vendors id...",
-        brandRef: { entity: "vendor" },
-      },
-      {
-        columnId: "vendorPresenceFilter",
-        kind: "presence",
-        placeholder: "Filter related vendors presence...",
-      },
+        entity: "vendor",
+        label: "related vendors",
+        idColumnId: "vendorId",
+        presenceColumnId: "vendorPresenceFilter",
+      }),
     ],
   },
 

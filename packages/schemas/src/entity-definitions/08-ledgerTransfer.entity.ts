@@ -1,5 +1,13 @@
 import { fkEdge } from "./edges";
-import { idField, readOnly, timestampField } from "./field-policy";
+import {
+  defaultVal,
+  entitySelect,
+  hiddenField,
+  idField,
+  readOnly,
+  requiredVal,
+  timestampField,
+} from "./field-policy";
 import { defineEntity, defineEntityModel } from "./definition.js";
 import { plainDate } from "@cubby/schemas/base-entity";
 import {
@@ -163,46 +171,28 @@ export const { definition, readSchemas } = defineEntityModel({
         key: "fromPartyId",
         kind: "identifier",
         reference: { entity: "ledgerParty" },
-        control: { kind: "specialized", renderer: "entity-select" },
+        control: entitySelect(),
         display: {
           columnGroup: "Transfer",
           width: "md",
           mobile: { slot: "title", priority: 0 },
         },
-        validation: {
-          read: ledgerPartyShortcode,
-          create: ledgerPartyShortcode,
-          update: ledgerPartyShortcode.optional(),
-        },
+        validation: requiredVal(ledgerPartyShortcode),
       },
       {
         key: "toPartyId",
         kind: "identifier",
         reference: { entity: "ledgerParty" },
-        control: { kind: "specialized", renderer: "entity-select" },
+        control: entitySelect(),
         display: {
           columnGroup: "Transfer",
           width: "md",
           mobile: { slot: "subtitle", priority: 10 },
         },
-        validation: {
-          read: ledgerPartyShortcode,
-          create: ledgerPartyShortcode,
-          update: ledgerPartyShortcode.optional(),
-        },
+        validation: requiredVal(ledgerPartyShortcode),
       },
-      {
-        display: { detail: false, list: false },
-        key: "fromPartyName",
-        kind: "text",
-        validation: readOnly(z.string()),
-      },
-      {
-        display: { detail: false, list: false },
-        key: "toPartyName",
-        kind: "text",
-        validation: readOnly(z.string()),
-      },
+      hiddenField("fromPartyName", "text", z.string()),
+      hiddenField("toPartyName", "text", z.string()),
       {
         key: "amount",
         kind: "number",
@@ -229,11 +219,7 @@ export const { definition, readSchemas } = defineEntityModel({
           format: "plainDate",
           mobile: { slot: "meta", priority: 20 },
         },
-        validation: {
-          read: plainDate,
-          create: plainDate,
-          update: plainDate.optional(),
-        },
+        validation: requiredVal(plainDate),
       },
       {
         key: "notes",
@@ -241,11 +227,7 @@ export const { definition, readSchemas } = defineEntityModel({
         nullable: true,
         control: { kind: "textarea" },
         display: { columnGroup: "Evidence", width: "xl" },
-        validation: {
-          read: z.string().nullable(),
-          create: z.string().nullable().default(null),
-          update: z.string().nullable().optional(),
-        },
+        validation: defaultVal(z.string().nullable(), null),
       },
       {
         display: { detail: false, list: false },

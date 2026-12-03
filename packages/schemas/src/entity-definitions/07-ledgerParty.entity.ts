@@ -1,5 +1,6 @@
+import { relatedFilterTriplet } from "./filter-helpers";
 import { fkEdge } from "./edges";
-import { idField, timestampField } from "./field-policy";
+import { defaultVal, recordBaseFields, requiredVal } from "./field-policy";
 import { defineEntity, defineEntityModel } from "./definition.js";
 import { selectControlOptions } from "./select-control-options.js";
 import { ledgerPartyShortcode } from "../identifier-fields.js";
@@ -694,11 +695,7 @@ export const { definition, readSchemas } = defineEntityModel({
           columnGroup: "Party",
           mobile: { slot: "subtitle", priority: 10 },
         },
-        validation: {
-          read: ledgerPartyKind,
-          create: ledgerPartyKind,
-          update: ledgerPartyKind.optional(),
-        },
+        validation: requiredVal(ledgerPartyKind),
       },
       {
         key: "notes",
@@ -706,17 +703,9 @@ export const { definition, readSchemas } = defineEntityModel({
         nullable: true,
         control: { kind: "textarea" },
         display: { columnGroup: "Party", width: "xl" },
-        validation: {
-          read: z.string().nullable(),
-          create: z.string().nullable().default(null),
-          update: z.string().nullable().optional(),
-        },
+        validation: defaultVal(z.string().nullable(), null),
       },
-      idField(ledgerPartyShortcode),
-      timestampField("createdAt"),
-      timestampField("updatedAt"),
-      { output: false, key: "shortcode", kind: "text" },
-      { output: false, key: "deletedAt", kind: "timestamp", nullable: true },
+      ...recordBaseFields(ledgerPartyShortcode),
     ],
     storage: [
       {
@@ -832,42 +821,24 @@ export const { definition, readSchemas } = defineEntityModel({
           { value: "household", label: "Household" },
         ],
       },
-      {
+      ...relatedFilterTriplet({
         columnId: "related:ledgerParty.meals",
         field: "mealSearch",
         urlKey: "related-meal",
-        kind: "text",
-        placeholder: "Search related meals...",
-      },
-      {
-        columnId: "mealId",
-        kind: "idMulti",
-        placeholder: "Filter by related meals id...",
-        brandRef: { entity: "meal" },
-      },
-      {
-        columnId: "mealPresenceFilter",
-        kind: "presence",
-        placeholder: "Filter related meals presence...",
-      },
-      {
+        entity: "meal",
+        label: "related meals",
+        idColumnId: "mealId",
+        presenceColumnId: "mealPresenceFilter",
+      }),
+      ...relatedFilterTriplet({
         columnId: "related:ledgerParty.recipesEaten",
         field: "recipeSearch",
         urlKey: "related-recipe",
-        kind: "text",
-        placeholder: "Search related recipes...",
-      },
-      {
-        columnId: "recipeId",
-        kind: "idMulti",
-        placeholder: "Filter by related recipes id...",
-        brandRef: { entity: "recipe" },
-      },
-      {
-        columnId: "recipePresenceFilter",
-        kind: "presence",
-        placeholder: "Filter related recipes presence...",
-      },
+        entity: "recipe",
+        label: "related recipes",
+        idColumnId: "recipeId",
+        presenceColumnId: "recipePresenceFilter",
+      }),
     ],
   },
 

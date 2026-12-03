@@ -1,10 +1,8 @@
 import { z } from "zod";
-import { retainedTableExports } from "@cubby/schemas/compiler/child-tables/retained";
 import type {
   EdgeDefinition,
   EdgePolicyReference,
 } from "@cubby/schemas/entity-definitions/edges";
-import type { ChildTableDeclaration } from "@cubby/schemas/compiler/entity-definitions/child-definition";
 import { generatedHeader, rawSource } from "../../artifacts.ts";
 import type { CompiledEntity, EntityArtifacts } from "../declarations.ts";
 import { EntityDeclarationError } from "../source.ts";
@@ -19,19 +17,14 @@ type Hook = {
 export const renderDeclaredEdges = (
   edges: readonly EdgeDefinition[],
   entities: readonly CompiledEntity[],
-  children: readonly ChildTableDeclaration[],
+  tableExportsByName: ReadonlyMap<string, string>,
 ): EntityArtifacts[] => {
   const tables = new Map([
-    ...retainedTableExports.map(
-      (name) => [name.charAt(0).toUpperCase() + name.slice(1), name] as const,
-    ),
+    ...tableExportsByName,
     ...entities.flatMap((entity) =>
       entity.table
         ? [[entity.table.name, entity.table.exportName] as const]
         : [],
-    ),
-    ...[...children, ...entities.flatMap((entity) => entity.children)].map(
-      (table) => [table.name, table.exportName] as const,
     ),
   ]);
   const imports = new Set<string>();

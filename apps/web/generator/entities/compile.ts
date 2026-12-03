@@ -14,7 +14,6 @@ import {
 } from "./presentation.ts";
 import { deriveBulkUpdateFields } from "./bulk.ts";
 import { collectionArraySchema } from "@cubby/schemas/entity-collection";
-import type { ChildTableDeclaration } from "@cubby/schemas/compiler/entity-definitions/child-definition";
 import {
   servesKernelGet,
   hasGenericListOperation,
@@ -58,7 +57,7 @@ import {
   compileDataQuality,
   validateDataQualityDeclarations,
 } from "./data-quality.ts";
-import { compileEntityTable, validateEntityTables } from "./table-storage.ts";
+import { compileEntityTable } from "./table-storage.ts";
 import { compileListFields } from "./list-fields.ts";
 import { validateClassificationPolicies } from "./classification-policies.ts";
 import {
@@ -2927,7 +2926,6 @@ export const compileEntity = (
     operationOwners,
     fieldModel,
     table,
-    children: declaration.children,
     dataQuality,
     searchInputs: declaration.search.inputs,
     classificationPolicies: declaration.capabilities.classificationPolicies,
@@ -3594,7 +3592,6 @@ const validateImagePolicies = (entities: readonly CompiledEntity[]): void => {
 
 export const compileEntityDeclarations = (
   declarations: readonly unknown[],
-  moduleChildren: readonly ChildTableDeclaration[] = [],
 ): CompiledEntity[] => {
   if (declarations.length === 0)
     throw new EntityDeclarationError("Entity declarations must not be empty.");
@@ -3701,7 +3698,6 @@ export const compileEntityDeclarations = (
       }
     }
   }
-  validateEntityTables(entities, moduleChildren);
   validateReferenceScopes(entities);
   validatePhotoCategoryLabels(photoCategories);
   validateImagePolicies(entities);

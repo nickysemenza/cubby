@@ -1,3 +1,4 @@
+import { booleanOptions } from "./filter-helpers";
 import { readOnly } from "./field-policy";
 import { defineEntity, defineEntityModel } from "./definition.js";
 import { unitMappingWithMetadata } from "@cubby/schemas/unitmapping";
@@ -318,10 +319,7 @@ export const { definition, readSchemas } = defineEntityModel(
           label: "Records",
           kind: "boolean",
           placeholder: "Filter to foods...",
-          options: [
-            { value: "true", label: "Foods only" },
-            { value: "false", label: "All records" },
-          ],
+          options: booleanOptions("Foods only", "All records"),
           wire: { kind: "param", name: "foodsOnly" },
         },
         {
@@ -329,10 +327,7 @@ export const { definition, readSchemas } = defineEntityModel(
           label: "Linked products",
           kind: "boolean",
           placeholder: "Filter by linked products...",
-          options: [
-            { value: "true", label: "Linked to products" },
-            { value: "false", label: "Any linkage" },
-          ],
+          options: booleanOptions("Linked to products", "Any linkage"),
           wire: { kind: "param", name: "linkedProductsOnly" },
         },
       ],

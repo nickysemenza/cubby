@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import { plantShortcode } from "./identifiers";
-import { gardenCropKey } from "./garden-practice";
+import { gardenCropKey } from "./garden-guide";
 import { plantFilterFields as plantBaseFilterFields } from "@cubby/schemas/entities/plant";
 
 export const plantFilterFields = plantBaseFilterFields;

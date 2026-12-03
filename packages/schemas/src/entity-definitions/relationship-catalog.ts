@@ -2,7 +2,7 @@
 import type { entityAttachmentStorage } from "../entity-attachment";
 import type { imageAssociationStorage } from "./image-association-storage.gen";
 import type { ENTITY_LINK_KINDS } from "../entity-link-catalog.gen";
-import type { modulesChildren } from "../child-tables/modules";
+import type { ChildTableEdge } from "./child-edges.gen";
 import type {
   RelationshipQueryKey,
   RelationshipQuerySource,
@@ -63,31 +63,6 @@ type ExtraEdges<D> = D extends {
     ? Edge<`${Table}.${Key}`, Table, RelationshipEntityTable<Target>>
     : never
   : never;
-type OwnedChildren<D> = D extends { children: readonly (infer C)[] }
-  ? C
-  : never;
-type Children = OwnedChildren<Definitions> | (typeof modulesChildren)[number];
-type ExportTable<D> = D extends { table: infer T extends string }
-  ? { exportName: Uncapitalize<T>; name: T }
-  : never;
-type Tables = Children | ExportTable<Definitions>;
-type TargetTable<Export extends string> =
-  Extract<Tables, { exportName: Export }> extends infer T
-    ? T extends { name: infer Name extends string }
-      ? Name
-      : never
-    : never;
-type ChildEdges<C> = C extends {
-  name: infer Table extends string;
-  columns: readonly (infer F)[];
-}
-  ? F extends {
-      key: infer Key extends string;
-      reference: { table: infer Target extends string };
-    }
-    ? Edge<`${Table}.${Key}`, Table, TargetTable<Target>>
-    : never
-  : never;
 type LinkKinds = typeof ENTITY_LINK_KINDS;
 type LinkEdges = {
   [K in keyof LinkKinds]:
@@ -110,17 +85,6 @@ type QueryEdges = {
   >;
 }[RelationshipQueryKey];
 
-type DeclaredForeignKeyEdges<C> = C extends {
-  name: infer Table extends string;
-  foreignKeys: readonly (infer FK)[];
-}
-  ? FK extends {
-      columns: readonly (infer Key extends string)[];
-      table: infer Target extends string;
-    }
-    ? Edge<`${Table}.${Key}`, Table, TargetTable<Target>>
-    : never
-  : never;
 type Attachment = typeof entityAttachmentStorage;
 type AttachmentOwner = keyof typeof imageAssociationStorage.shape;
 type AttachmentEdges =
@@ -138,8 +102,7 @@ type AttachmentEdges =
 type SourceRelationshipEdge =
   | FieldEdges<Definitions>
   | ExtraEdges<Definitions>
-  | ChildEdges<Children>
-  | DeclaredForeignKeyEdges<Children>
+  | ChildTableEdge
   | LinkEdges
   | QueryEdges
   | AttachmentEdges;

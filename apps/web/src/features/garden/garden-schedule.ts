@@ -1,8 +1,9 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import type { GardenGuideWindow } from "@cubby/schemas/garden-guide";
-import { plantingGuides } from "@cubby/schemas/garden-guides";
-import type { GardenCropKey } from "@cubby/schemas/garden-practice";
-import { gardenCropLabel } from "@cubby/schemas/garden-practice";
+import {
+  type GardenCropKey,
+  type GardenGuideWindow,
+  gardenCropLabel,
+} from "@cubby/schemas/garden-guide";
 
 import type { ListRowOf } from "~/entity/display/list-renderer-types";
 import type {
@@ -10,6 +11,7 @@ import type {
   ScheduleSegment,
   ScheduleWindow,
 } from "~/features/schedule/schedule-grid";
+import { plantingGuides } from "~/lib/garden-guides";
 import { shiftPlainDate } from "~/lib/household-date";
 
 export const yearWindow = (year: number): ScheduleWindow => ({

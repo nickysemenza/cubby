@@ -1,7 +1,13 @@
+import { getTableName, is } from "drizzle-orm";
+import { getTableConfig, PgTable } from "drizzle-orm/pg-core";
 import { renderLinkCatalog } from "./entities/render/link-catalog.ts";
 import { renderDeclaredEdges } from "./entities/render/declared-edges.ts";
-import { retainedTableExports } from "@cubby/schemas/compiler/child-tables/retained";
-import { readFile, writeFile } from "node:fs/promises";
+import {
+  renderChildEdgesArtifact,
+  renderEntityTableRelationsArtifact,
+} from "./entities/render/tables.ts";
+import { validateEntityTables } from "./entities/table-storage.ts";
+import { writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
@@ -102,8 +108,6 @@ const main = async () => {
   const { declaredLinkEdges } =
     await import("@cubby/schemas/entity-definitions/link-edges");
   await settle([renderLinkCatalog(declaredLinkEdges)]);
-  const { modulesChildren } =
-    await import("@cubby/schemas/compiler/child-tables/modules");
   const {
     collectEdgeDeclarations,
     validateEdgeDeclarations,
@@ -112,8 +116,6 @@ const main = async () => {
   } = await import("./entities/edges.ts");
   const { validateEntityDeclarationImportBoundary } =
     await import("./entities/import-boundary.ts");
-  const { validateRetainedTableBoundary } =
-    await import("./entities/child-table-boundary.ts");
   const { loadEntityDeclarationBundle } =
     await import("./entities/declarations.ts");
   const { renderOverrideComparisonArtifact } =
@@ -137,10 +139,6 @@ const main = async () => {
   const { renderTimelineArtifacts } =
     await import("./entities/render/entity-timelines.ts");
   validateEntityDeclarationImportBoundary();
-  validateRetainedTableBoundary(
-    await readFile(resolve(ROOT, "apps/web/src/server/db/schema.ts"), "utf8"),
-    new Set(retainedTableExports),
-  );
   const { entities, declarations } = await loadEntityDeclarationBundle();
   validateConnectedViews(entities);
   const edges = [
@@ -152,8 +150,7 @@ const main = async () => {
     await renderPlaybookArtifact(ROOT),
   ]);
   await settle([
-    ...renderEntityArtifacts(entities, modulesChildren),
-    ...renderDeclaredEdges(edges, entities, modulesChildren),
+    ...renderEntityArtifacts(entities),
     renderOverrideComparisonArtifact(declarations, entities),
     ...renderRelationArtifacts(entities),
     ...renderKernelBindingsArtifacts(entities, edges),
@@ -161,6 +158,27 @@ const main = async () => {
     ...renderSearchArtifacts(entities),
     ...renderTimelineArtifacts(entities),
     ...renderBrowserRouteArtifacts(entities),
+  ]);
+  // Hand-written child and infrastructure tables live directly in Drizzle
+  // modules re-exported by `retained-tables.ts`. Introspecting the loaded
+  // tables supplies exact export names, soft-delete columns, and child FK
+  // edges without any parallel child-table DSL.
+  const retainedTables = await import("~/server/db/retained-tables");
+  const externalTableExports = new Set<string>();
+  const tableExportsByName = new Map<string, string>();
+  const softDeletedTables = new Set<string>();
+  for (const [exportName, value] of Object.entries(retainedTables)) {
+    if (!is(value, PgTable)) continue;
+    externalTableExports.add(exportName);
+    tableExportsByName.set(getTableName(value), exportName);
+    if (getTableConfig(value).columns.some((col) => col.name === "deletedAt"))
+      softDeletedTables.add(exportName);
+  }
+  validateEntityTables(entities, externalTableExports);
+  await settle([
+    renderEntityTableRelationsArtifact(entities, softDeletedTables),
+    ...renderDeclaredEdges(edges, entities, tableExportsByName),
+    renderChildEdgesArtifact(entities, retainedTables),
   ]);
   const { drizzleSchema } = await import("~/server/db/drizzle-schema");
   validateEdgeDeclarations(
