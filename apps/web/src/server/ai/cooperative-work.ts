@@ -1,6 +1,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
-import { executionWaitReason } from "@cubby/schemas/execution";
+import {
+  executionWaitReason,
+  type ExecutionWaitReason,
+} from "@cubby/schemas/execution";
 
 import type { UnparsedError } from "~/lib/error-utils";
 import { WorkDeferredError } from "~/server/kernel/work-errors";
@@ -12,15 +15,21 @@ export const withCooperativeAiWork = <T>(work: () => Promise<T>) =>
   cooperative.run(true, work);
 
 export class AiWorkDeferredError extends Error {
-  constructor(readonly until: number) {
+  constructor(
+    readonly until: number,
+    readonly reason: ExecutionWaitReason = "provider_capacity",
+  ) {
     super("AI work is waiting for shared capacity");
   }
 }
 
-export function deferCooperativeAiWork(until: number) {
+export function deferCooperativeAiWork(
+  until: number,
+  reason: ExecutionWaitReason,
+) {
   // Admission already supplies a retry deadline; do not stretch a short wait into idle time.
   if (cooperative.getStore())
-    throw new AiWorkDeferredError(Math.max(until, Date.now() + 1_000));
+    throw new AiWorkDeferredError(Math.max(until, Date.now() + 1_000), reason);
 }
 
 export function aiWorkDeferral(
@@ -37,7 +46,10 @@ export function aiWorkDeferral(
       return null;
     // Cache contention uses the Job control signal; item isolation must retain the wait.
     if (error instanceof WorkDeferredError) {
-      const deferred = new AiWorkDeferredError(error.until.getTime());
+      const deferred = new AiWorkDeferredError(
+        error.until.getTime(),
+        error.reason,
+      );
       deferred.cause = error;
       return deferred;
     }

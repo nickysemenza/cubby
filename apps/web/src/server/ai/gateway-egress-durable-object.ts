@@ -325,7 +325,8 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
           ]),
         )
         .get()?.untilMs ?? 0;
-    if (cooldown > now) return { kind: "wait", until: cooldown };
+    if (cooldown > now)
+      return { kind: "wait", until: cooldown, providerRateLimit: true };
     if (bucket === "unified") {
       const active = this.db
         .select({ count: count(), earliest: min(permits.deadline) })
@@ -477,7 +478,9 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
             "retry-after": String(
               Math.max(1, Math.ceil((admitted.until - Date.now()) / 1_000)),
             ),
-            "x-cubby-admission-wait": "true",
+            "x-cubby-admission-wait": admitted.providerRateLimit
+              ? "rate_limit"
+              : "true",
           },
         },
       );

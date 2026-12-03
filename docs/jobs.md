@@ -69,7 +69,8 @@ An Ask or Pass declaration may name a `claimLimit` partition and slot count.
 The household shares those slots across both tables, including inline
 `withAsk` calls. Admission serializes under a short database lock, counts only
 live uncancelled claims, and releases the lock before doing network work. A
-full partition records `provider_capacity` and spends no attempt. Repeated refusals
+full partition spends no attempt. Background Work shows the active slots and
+limit for a queued Ask. Repeated refusals
 double the previous delay from a 15-second floor up to one hour, with 20% jitter. Renewals keep a slot; completion, cancellation or expiry frees it.
 All declarations using one partition must use the same slot count.
 
@@ -139,7 +140,7 @@ question again reads a member gap with the Ask again action and no Cubby
 answer, which a member or a Member session can fill, and a changed question
 files a new Ask that is sent as usual.
 
-Funding waits are `funding` waits on Asks and Passes. Resetting funding makes waits due in database time and increments their wake versions in one statement, so a holder cannot publish an older wait over the reset. Provider capacity, rate limits, in-flight producers and device waits keep their causes and deadlines. Background Work names a stored cause only until its deadline passes; after that a routine item reads as waiting for daytime admission. A Run step's own pacing and an unexplained timed pause are deadlines with no cause. A member pause or cancellation revokes the execution claim; retaining paid Answers does not authorize another model call.
+Funding waits are `funding` waits on Asks and Passes. Resetting funding makes waits due in database time and increments their wake versions in one statement, so a holder cannot publish an older wait over the reset. Background Work shows a provider rate limit when gateway admission is honoring an upstream 429, with the retry deadline as the next eligible time. Background Work names a stored cause only until its deadline passes; after that a routine item reads as waiting for daytime admission. A Run step's own pacing and an unexplained timed pause are deadlines with no cause. A member pause or cancellation revokes the execution claim; retaining paid Answers does not authorize another model call.
 
 Recovering a Run that conflicts with another active Run waits 30 seconds with
 `provider_capacity` before rechecking admission. The wait spends no attempt.
