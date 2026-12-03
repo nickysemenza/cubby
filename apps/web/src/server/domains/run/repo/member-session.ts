@@ -8,7 +8,7 @@ import { and, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers/core";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { run, runOperation, runStep } from "~/server/db/schema";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
@@ -18,8 +18,14 @@ import {
 } from "~/server/domains/run/repo/run-operation";
 import { createAppError } from "~/server/errors/app-error";
 import { householdWrite, resolveForRead } from "~/server/kernel/api";
+import {
+  enterWriteTransaction,
+  HouseholdWriteBusyError,
+} from "~/server/kernel/gate";
 
 const LEASE_MS = 30 * 60_000;
+const COHORT_RENEW_MS = 10 * 60_000;
+const BUSY_RENEW_MS = 30_000;
 const KIND = "member_session_assignment";
 const operationId = (id: string) => `member-session:${id}`;
 const withinCohortLifetime = sql`${run.startedAt} + ${COHORT_LIFETIME_MS} * interval '1 millisecond' > clock_timestamp()`;
@@ -227,21 +233,46 @@ export async function startMemberSession(
   });
 }
 
-/** Only live leases can be renewed. A stalled dispatch cannot reclaim a member's record. */
-export async function renewCohortLeases(db: Database, runId: RunId) {
-  await householdWrite(
-    db,
-    async (tx) => {
-      await getDb(tx)
-        .execute(sql`UPDATE "RunOperation" a SET "updatedAt"=clock_timestamp()
-      FROM "Run" r WHERE r.id=${runId} AND r.purpose=${runPurpose.enum.agent_work} AND r.status=${runStatus.enum.running}
-      AND r."retiredAt" IS NULL AND ${notDeleted("r")} AND a."runId"=r.id
-      AND r."startedAt" + ${COHORT_LIFETIME_MS} * interval '1 millisecond' > clock_timestamp()
-      AND a.kind='member_session_assignment' AND a.state=${importOperationStatusOut.shape.state.enum.started}
-      AND a."updatedAt" > clock_timestamp() - interval '30 minutes'`);
-    },
-    { mode: "queued" },
-  );
+/** Return the next renewal check, or null when the cohort has no live assignments.
+ * A busy gate cannot stop execution while the existing leases are still live. */
+export async function maintainCohortLeases(
+  db: Database,
+  runId: RunId,
+): Promise<number | null> {
+  const live = sql`r.id=${runId} AND r.purpose=${runPurpose.enum.agent_work} AND r.status=${runStatus.enum.running}
+    AND r."retiredAt" IS NULL AND ${notDeleted("r")} AND a."runId"=r.id
+    AND r."startedAt" + ${COHORT_LIFETIME_MS} * interval '1 millisecond' > clock_timestamp()
+    AND a.kind=${KIND} AND a.state=${importOperationStatusOut.shape.state.enum.started}
+    AND a."updatedAt" > clock_timestamp() - interval '30 minutes'`;
+  const {
+    rows: [lease],
+  } = await getDb(db).execute<{ oldest: number | null }>(sql`
+    SELECT extract(epoch FROM min(a."updatedAt"))::float8 * 1000 AS oldest
+    FROM "RunOperation" a JOIN "Run" r ON ${live}`);
+  if (lease?.oldest == null) return null;
+  const next = lease.oldest + COHORT_RENEW_MS;
+  if (next > Date.now()) return next;
+  try {
+    return await withTransactionDatabase(db, async (tx) => {
+      const q = getDb(tx);
+      await enterWriteTransaction(q, {
+        lane: "money",
+        mode: "queued",
+        nonblockingGate: true,
+      });
+      const { rows } = await q.execute<{ renewed: number }>(sql`
+        UPDATE "RunOperation" a SET "updatedAt"=clock_timestamp()
+        FROM "Run" r WHERE ${live} RETURNING 1 AS renewed
+      `);
+      return rows.length ? Date.now() + COHORT_RENEW_MS : null;
+    });
+  } catch (error) {
+    if (!(error instanceof HouseholdWriteBusyError)) throw error;
+    const expiresAt = lease.oldest + LEASE_MS;
+    return expiresAt > Date.now()
+      ? Math.min(expiresAt, Date.now() + BUSY_RENEW_MS)
+      : null;
+  }
 }
 
 /** One read for the startup signal. Only the still-leased part of the saved offer is visible. */

@@ -535,6 +535,104 @@ describe("Member session assignments", () => {
       daylight.mockRestore();
     }
   });
+  it("keeps a leased cohort executable while its renewal waits for the gate", async () => {
+    const { maintainCohortLeases } = await import("./member-session");
+    const { ask, askScope } = await import("~/server/db/kernel-schema");
+    const { readBackgroundWork } =
+      await import("~/server/domains/work/repo/background-work-read");
+    const vendor = await createRepoIdentity(ctx, "vendor", {
+      name: "Synthetic leased vendor",
+    });
+    const cohort = await startMemberSession(
+      ctx.db,
+      ctx.actor,
+      [vendor.output.id],
+      async () => true,
+      Date.now(),
+      { cause: "synthetic cohort", basis: "synthetic producer wait" },
+    );
+    const [parent] = await getDb(ctx.db)
+      .select()
+      .from(run)
+      .where(eq(run.shortcode, cohort.run));
+    if (!parent) throw new Error("Missing synthetic cohort");
+    const lastRenewed = new Date(Date.now() - 11 * 60_000);
+    await getDb(ctx.db)
+      .update(runOperation)
+      .set({ updatedAt: lastRenewed })
+      .where(
+        and(
+          eq(runOperation.runId, parent.id),
+          eq(runOperation.kind, "member_session_assignment"),
+        ),
+      );
+    const retryAt = new Date(Date.now() + 120_000);
+    await getDb(ctx.db).execute(sql`
+      UPDATE "Pass" SET "availableAt"=${retryAt.toISOString()}::timestamp, "admittedAt"=now()
+      WHERE name='run.execute' AND key=${parent.id}
+    `);
+    const [turn] = await getDb(ctx.db)
+      .insert(ask)
+      .values({
+        feature: "purchase.agent-turn",
+        producer: "model",
+        promptVersion: "1",
+        inputHash: "synthetic-hosted-turn",
+        input: {},
+        hosted: true,
+      })
+      .returning({ id: ask.id });
+    if (!turn) throw new Error("Missing synthetic hosted Ask");
+    await getDb(ctx.db)
+      .insert(askScope)
+      .values({
+        askId: turn.id,
+        runId: parent.id,
+        scopeKind: "pass",
+        scopeKey: `run.execute:${parent.id}`,
+      });
+
+    await getDb(ctx.db).transaction(async (tx) => {
+      await tx.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtextextended('cubby:household-write', 0))`,
+      );
+      expect(await maintainCohortLeases(ctx.db, parent.id)).toBeGreaterThan(
+        Date.now(),
+      );
+      const [lease] = await getDb(ctx.db)
+        .select({ updatedAt: runOperation.updatedAt })
+        .from(runOperation)
+        .where(
+          and(
+            eq(runOperation.runId, parent.id),
+            eq(runOperation.kind, "member_session_assignment"),
+          ),
+        );
+      expect(lease?.updatedAt).toEqual(lastRenewed);
+    });
+    expect(await maintainCohortLeases(ctx.db, parent.id)).toBeGreaterThan(
+      Date.now() + 5 * 60_000,
+    );
+    const work = await readBackgroundWork(ctx.db, ctx.actor, { summary: true });
+    expect(work.groups).toContainEqual(
+      expect.objectContaining({
+        kind: "ask",
+        reason: "Waiting for its Run to resume the model turn",
+        nextEligibleAt: retryAt.toISOString(),
+      }),
+    );
+    await getDb(ctx.db)
+      .update(runOperation)
+      .set({ updatedAt: new Date(Date.now() - 31 * 60_000) })
+      .where(
+        and(
+          eq(runOperation.runId, parent.id),
+          eq(runOperation.kind, "member_session_assignment"),
+        ),
+      );
+    expect(await maintainCohortLeases(ctx.db, parent.id)).toBeNull();
+  });
+
   it("retains cohort waits on their records and reopens on a new decision", async () => {
     const { reconcileSettledRun } =
       await import("~/server/domains/purchase-import/operations/run-review");

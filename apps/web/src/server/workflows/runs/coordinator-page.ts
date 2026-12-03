@@ -99,23 +99,20 @@ export async function runCoordinatorPage(
   let nextLeaseRenewal = 0;
   let running = false;
   const maintainAssignments = async () => {
-    if (await expireIfDue()) return;
+    if (await expireIfDue()) return false;
     if (
       !running ||
       scope.purpose !== "agent_work" ||
       (!drainAdmitted && quietHoursEnd()) ||
       Date.now() < nextLeaseRenewal
     )
-      return;
-    const { renewCohortLeases } =
+      return true;
+    const { maintainCohortLeases } =
       await import("~/server/domains/run/repo/member-session");
-    nextLeaseRenewal = Date.now() + 10 * 60_000;
-    try {
-      await renewCohortLeases(db, runId);
-    } catch (error) {
-      nextLeaseRenewal = 0;
-      throw error;
-    }
+    const next = await maintainCohortLeases(db, runId);
+    if (next === null) return false;
+    nextLeaseRenewal = next;
+    return true;
   };
   const stopRenewing = renewEvery(30_000, async () => {
     if (await claim.renew()) await maintainAssignments();
@@ -131,7 +128,21 @@ export async function runCoordinatorPage(
       return parked;
     }
     running = true;
-    await maintainAssignments();
+    if (!(await maintainAssignments())) {
+      await claim.fence(db);
+      const { reconcileSettledRun } =
+        await import("~/server/domains/purchase-import/operations/run-review");
+      const settled = await reconcileSettledRun(db, {
+        runId,
+        generation: scope.generation,
+        operationId: "cohort-assignment-leases-ended",
+        detail:
+          "The cohort's assignment leases ended before all outcomes were verified.",
+      });
+      if (runStatusEnded(settled.status)) return { cursor: next, done: true };
+      const paused = await stopOrPark();
+      if (paused) return paused;
+    }
     const coordinator = host.coordinator(
       importRunAgentIdentity(cursor.runId, scope.purpose),
     );
