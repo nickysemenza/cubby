@@ -116,6 +116,7 @@ import { isDriftGap } from "./held-gap";
 import { mergeRecords, removeRecords, reviveRetiredRecords } from "./identity";
 import { identityKeys } from "./identity-keys";
 import {
+  changedRowIndexKeys,
   membershipKeys,
   relatedMemberships,
   rowIndexKeys,
@@ -1503,7 +1504,11 @@ async function applyBatch(
   const charge = piPublicationCheck();
   const footprint = new Set<string>();
   const entities = new Set<string>();
-  const touch = (target: ColumnRef, row: ColumnValues) => {
+  const touch = (
+    target: ColumnRef,
+    row: ColumnValues,
+    before?: ColumnValues,
+  ) => {
     changed.add(tableKey(target.name));
     for (const column of [...target.columns, ...(target.createOnly ?? [])])
       changed.add(columnKey(target.name, column));
@@ -1513,8 +1518,14 @@ async function applyBatch(
     if (target.projection !== "row")
       changed.add(`record:${recordEntity(target)}:${String(row.id)}`);
     for (const key of target.keys?.(row) ?? []) changed.add(key);
-    for (const key of rowIndexKeys(registry, target.name, row))
-      changed.add(key);
+    const membership = before
+      ? changedRowIndexKeys(registry, target.name, before, row)
+      : rowIndexKeys(registry, target.name, row);
+    for (const key of membership) changed.add(key);
+    if (before) {
+      for (const key of target.keys?.(before) ?? []) changed.add(key);
+      discovered.push(...(target.discovers?.(before) ?? []));
+    }
     discovered.push(...(target.discovers?.(row) ?? []));
     if (target.entity) entities.add(target.entity);
   };
@@ -1603,8 +1614,11 @@ async function applyBatch(
         for (const [name, rows] of published)
           await storeIndexFacts(q, registry, name, [...rows.values()]);
         for (const entry of combined.updates) {
-          touch(entry.target, { ...entry.row, ...entry.seen });
-          touch(entry.target, entry.row);
+          touch(
+            entry.target,
+            published.get(entry.target.name)!.get(entry.id)!,
+            { ...entry.row, ...entry.seen },
+          );
         }
         await auditApply(
           tx,

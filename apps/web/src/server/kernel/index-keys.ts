@@ -1,9 +1,9 @@
 /**
  * Declared index keys of written rows (ADR 0029 section 5). Predicate reads
- * record index membership keys, including empty reads, so every writer of an
- * indexed table raises the keys of the rows before and after its write: plain
- * indexes from row values, joined predicates from memberships loaded from the
- * committed graph before and after the write.
+ * record index membership keys, including empty reads. Creates and removals
+ * raise the affected memberships. Updates to a projected index raise a key
+ * only when the membership or projected value changes. Joined predicates
+ * use memberships from the committed graph before and after the write.
  *
  * A reconciler publication and a repoint hold both rows. An authored writer
  * reports after its write, so the kernel stores each row's membership as
@@ -41,6 +41,28 @@ export function rowIndexKeys(
   return plainIndexes(registry, table).flatMap((index) =>
     index.values(row).map((value) => indexKey(index.name, value)),
   );
+}
+
+/** An update raises changed memberships and changed projections within a membership. */
+export function changedRowIndexKeys(
+  registry: KernelRegistry,
+  table: string,
+  before: ColumnValues,
+  after: ColumnValues,
+): Key[] {
+  return plainIndexes(registry, table).flatMap((index) => {
+    const prior = new Set(index.values(before));
+    const next = new Set(index.values(after));
+    return [...new Set([...prior, ...next])]
+      .filter(
+        (value) =>
+          !prior.has(value) ||
+          !next.has(value) ||
+          !index.project ||
+          index.project(before, value) !== index.project(after, value),
+      )
+      .map((value) => indexKey(index.name, value));
+  });
 }
 
 /** Index fact rows for written rows of an indexed table. */

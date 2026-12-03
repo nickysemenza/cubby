@@ -275,7 +275,10 @@ export type ReadIndex = {
   readonly table: KeyedTable;
   readonly name: string;
   values(row: ColumnValues): string[];
-  /** Stable content consumed per membership, for narrow authored invalidations. */
+  /**
+   * Stable content consumed per membership. Use only the projected columns
+   * from this lookup, or also read the rows by row key.
+   */
   project?(row: ColumnValues, value: string): string | null;
   readonly standing?: true;
   where(values: readonly string[]): SQL;
