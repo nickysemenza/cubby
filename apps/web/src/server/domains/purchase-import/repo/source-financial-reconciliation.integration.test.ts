@@ -1073,14 +1073,62 @@ describe("accepted source financial reconciliation", () => {
       ctx.actor,
       one.ledgerPartyId,
       accepted.shortcode,
-      offer.actions[1]?.subject,
-      retainedOrderIdentityChoice.parse(offer.actions[1]?.value),
+      offer.actions[0]?.subject,
+      retainedOrderIdentityChoice.parse(offer.actions[0]?.value),
     );
     expect(await database.select().from(scopeDirty)).toEqual(queued);
     expect(await state()).toEqual(before);
+    await propose("same-source-reextraction", "e".repeat(64), proposed);
     expect(
       await retainedOrderIdentityOffers(ctx.db, one.ledgerPartyId),
     ).toEqual([]);
+  });
+
+  it("leaves a later order Email open against a Purchase with accepted history", async () => {
+    const { propose, database, state } = await retainedReviewWorld();
+    const finding = await propose(
+      "later-mail-evidence",
+      "e".repeat(64),
+      candidate,
+    );
+    const fix = storedImportFix.parse(finding.proposedFix);
+    if (fix?.kind !== "reconcile_source_order" || !fix.observationId)
+      throw new Error("Missing synthetic observation");
+    const mail = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: finding.ledgerPartyId,
+      mailboxId: "synthetic-history-mailbox",
+      messageId: "synthetic-later-order-message",
+      checksum: "e".repeat(64),
+      sender: "orders@workshop.example",
+      subject: "Synthetic later order",
+      receivedAt: new Date(Date.now() + 60_000),
+      content: {
+        snippet: null,
+        bodyText: "Synthetic later order",
+        bodyHtml: null,
+      },
+    });
+    if (!mail) throw new Error("Missing synthetic Email");
+    const { email } = await import("~/server/db/schema");
+    const [retained] = await database
+      .select({ id: email.id })
+      .from(email)
+      .where(eq(email.orderMailId, mail.id));
+    if (!retained) throw new Error("Missing synthetic Email identity");
+    await database
+      .update(sourceOrderObservation)
+      .set({ emailId: retained.id })
+      .where(eq(sourceOrderObservation.id, fix.observationId));
+    const before = await state();
+    const { keepRecordedOrderReviewPage } =
+      await import("./reconciliation-publication");
+    await keepRecordedOrderReviewPage(ctx.db);
+    const [open] = await database
+      .select()
+      .from(runFinding)
+      .where(eq(runFinding.id, finding.id));
+    expect(open?.status).toBe("open");
+    expect(await state()).toEqual(before);
   });
 
   it("keeps recorded spending for changed extraction from the same immutable source bytes", async () => {

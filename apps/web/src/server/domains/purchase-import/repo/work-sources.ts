@@ -74,6 +74,8 @@ function observationSource(id: keyof typeof workLabel): WorkSource {
       AND ${matchingOrderIdSql(sql`rival."orderId"`, sql`original.extraction#>>'{candidate,orderId}'`)}
     WHERE original.id = CASE WHEN pg_input_is_valid(finding."proposedFix"->>'observationId', ${"uuid"})
       THEN (finding."proposedFix"->>'observationId')::uuid END
+      AND original."ledgerPartyId" = finding."ledgerPartyId"
+      AND original.checksum = finding."proposedFix"#>>'{source,checksum}'
   )`;
   const typedOrder = sql`finding."entityKind" = ${entitySchema.enum.purchase} AND finding."proposedFix"->>'kind' = 'reconcile_source_order'`;
   const wait = !sourceOrder;

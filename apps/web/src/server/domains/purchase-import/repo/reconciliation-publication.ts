@@ -5,7 +5,6 @@ import {
   parseShortcodeFor,
   type RunId,
 } from "@cubby/schemas/identifiers";
-import { mailEvent } from "@cubby/schemas/mailbox-research";
 import {
   type CommitAcceptedSourceOrderReconciliationInput,
   importSourceKind,
@@ -24,6 +23,8 @@ import {
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   ledgerParty,
+  email,
+  expense,
   purchase,
   importSourceOrder,
   importSourceClaim,
@@ -57,6 +58,7 @@ import {
   importReviewRows,
 } from "~/server/domains/run/repo/import-review-read";
 import { presentedReviewStatus } from "~/server/domains/run/repo/import-review-read";
+import { reportServerError } from "~/server/errors/report-error";
 import { enterWriteTransaction } from "~/server/kernel/gate";
 
 import {
@@ -112,23 +114,67 @@ export const retainedOrderIdentityChoice = z.object({
   fingerprint: z.string(),
 });
 
+const identityKey = (source: SQL, target: SQL, candidates: SQL) =>
+  sql`jsonb_build_array(${source}, ${target}::text, ${candidates})::text`;
+
+const stableObservationSource = (original: SQL) => sql`coalesce(
+  ${original}."emailId"::text,
+  concat(${original}."sourceKind", ':', ${original}."sourceExternalKey")
+)`;
+
+const rememberedIdentity = (key: SQL, owner: SQL) => sql`
+  SELECT d.slot FROM "Decision" d
+  WHERE d.field = 'importReview' AND d.value #>> '{review,ledgerPartyId}' = ${owner}::text
+    AND (d.value #> '{answers,0,metadata,retainedOrderIdentity}') ? ${key}
+  LIMIT 1
+`;
+
+const observationRivals = (target: SQL) => sql`
+  SELECT p.id, p.shortcode,
+    ${identityKey(stableObservationSource(sql`original`), target, sql`p.id`)} AS "pairKey"
+  FROM (${matchingPurchases(sql`original."vendorId"`, sql`original.extraction#>>'{candidate,orderId}'`)}) p
+  WHERE p.id <> ${target}
+`;
+
+const unresolvedRivals = (target: SQL) => sql`
+  SELECT jsonb_agg(p.id ORDER BY p.id) AS ids,
+    jsonb_agg(jsonb_build_object('id', p.id, 'code', p.shortcode, 'pairKey', p."pairKey") ORDER BY p.id) AS choices
+  FROM (${observationRivals(target)}) p
+  WHERE NOT EXISTS (${rememberedIdentity(sql`p."pairKey"`, sql`original."ledgerPartyId"`)})
+  HAVING count(*) > 0
+`;
+
+async function rememberedObservationIdentity(
+  tx: DrizzleTransaction,
+  observationId: string,
+  purchaseId: string,
+) {
+  const target = sql`${purchaseId}::uuid`;
+  const { rows: remembered } = await tx.execute<{ slot: string }>(sql`
+        SELECT stored.slot FROM "SourceOrderObservation" original
+        CROSS JOIN LATERAL (${observationRivals(target)}) rival
+        CROSS JOIN LATERAL (${rememberedIdentity(sql`rival."pairKey"`, sql`original."ledgerPartyId"`)}) stored
+        WHERE original.id = ${observationId}
+          AND NOT EXISTS (${unresolvedRivals(target)})
+        LIMIT 1
+      `);
+  return remembered[0]?.slot.slice("work:import-review:".length);
+}
+
 async function identityFindings(db: Database, partyId: string) {
   const { rows } = await getDb(db).execute<{
     id: string;
-    target: string;
-    other: string;
     shortcode: string;
     observation: string;
     fingerprint: string;
     since: string;
-    otherCode: string;
+    identity: string;
     scope: string;
+    choices: { id: string; code: string; pairKey: string }[];
   }>(sql`
-    SELECT review.id, review."entityId" AS target, other.id AS other,
-      target.shortcode, original.id AS observation,
-      review."evidenceFingerprint" AS fingerprint,
+    SELECT review.id, target.shortcode, original.id AS observation,
+      review."evidenceFingerprint" AS fingerprint, rival.choices, basis.identity,
       to_char(review."createdAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS since,
-      other.shortcode AS "otherCode",
       concat('order:vendor:', original."vendorId", ':', ${normalizedOrderIdSql(sql`original.extraction#>>'{candidate,orderId}'`)}) AS scope
     FROM ${reviewRows}
     JOIN "SourceOrderObservation" original
@@ -137,17 +183,12 @@ async function identityFindings(db: Database, partyId: string) {
       AND original."ledgerPartyId" = review."ledgerPartyId"
       AND original.checksum = review."proposedFix"#>>'{source,checksum}'
     JOIN "Purchase" target ON target.id = review."entityId" AND ${notDeleted("target")}
-    JOIN LATERAL (
-      SELECT (array_agg(p.id))[1] AS id, min(p.shortcode) AS shortcode
-      FROM (${matchingPurchases(sql`original."vendorId"`, sql`original.extraction#>>'{candidate,orderId}'`)}) p
-      HAVING count(*) = 1
-    ) other ON other.id <> target.id
+    CROSS JOIN LATERAL (${unresolvedRivals(sql`target.id`)}) rival
+    CROSS JOIN LATERAL (SELECT ${identityKey(stableObservationSource(sql`original`), sql`target.id`, sql`rival.ids`)} AS identity) basis
     WHERE review.active AND review."ledgerPartyId" = ${partyId}::uuid
       AND review."entityKind" = ${entitySchema.enum.purchase}
       AND review."proposedFix"->>'kind' = 'reconcile_source_order'
-      AND target."createdAt" < original."createdAt"
       AND (review."expiresAt" IS NULL OR review."expiresAt" > now() AT TIME ZONE 'UTC')
-      AND coalesce(original.extraction#>>'{candidate,sourceEvent}', '') NOT IN (${mailEvent.enum.refunded}, ${mailEvent.enum.cancelled})
     ORDER BY review."createdAt", review.id
   `);
   return rows;
@@ -161,7 +202,7 @@ export async function retainedOrderIdentityOffers(
 > {
   const groups = new Set<string>();
   return (await identityFindings(db, partyId)).flatMap((row) => {
-    const key = [row.target, row.other].sort().join(":");
+    const key = row.identity;
     if (groups.has(key)) return [];
     groups.add(key);
     const action = {
@@ -175,7 +216,7 @@ export async function retainedOrderIdentityOffers(
         entity: "purchase" as const,
         shortcode: row.shortcode,
         cohort: key,
-        firstGap: `Which Purchase does this order Email belong to? The order number points to ${row.otherCode}.`,
+        firstGap: "Which Purchase does this order Email belong to?",
         since: row.since,
         reconciler: "importReview",
         gapKind: "decision" as const,
@@ -184,22 +225,22 @@ export async function retainedOrderIdentityOffers(
         actions: [
           {
             ...action,
-            label: "This Email’s order is that Purchase",
-            value: {
-              kind: "use_order_key",
-              purchase: row.otherCode,
-              fingerprint: row.fingerprint,
-            },
-          },
-          {
-            ...action,
             label: "Keep as recorded",
             value: {
               kind: "keep_recorded",
-              purchase: row.otherCode,
+              purchase: row.shortcode,
               fingerprint: row.fingerprint,
             },
           },
+          ...row.choices.map((purchase) => ({
+            ...action,
+            label: `Use ${purchase.code}`,
+            value: {
+              kind: "use_order_key",
+              purchase: purchase.code,
+              fingerprint: row.fingerprint,
+            },
+          })),
         ] as const,
       },
     ];
@@ -224,19 +265,23 @@ export async function answerRetainedOrderIdentity(
         row.shortcode === shortcode &&
         subject === `orderObservation:${row.observation}`,
     );
+    const chosen = selected?.choices.find(
+      ({ code }) => code === choice.purchase,
+    );
     if (
       !selected ||
-      selected.otherCode !== choice.purchase ||
-      selected.fingerprint !== choice.fingerprint
+      selected.fingerprint !== choice.fingerprint ||
+      (choice.kind === "use_order_key"
+        ? !chosen
+        : choice.purchase !== selected.shortcode)
     )
       throw new Error(
         "The retained order question changed. Refresh before answering.",
       );
-    const group = rows.filter(
-      (row) =>
-        (row.target === selected.target && row.other === selected.other) ||
-        (row.target === selected.other && row.other === selected.target),
-    );
+    const group = rows.filter((row) => row.identity === selected.identity);
+    const metadata = {
+      retainedOrderIdentity: selected.choices.map((row) => row.pairKey),
+    };
     const decisions =
       choice.kind === "use_order_key"
         ? await decide(
@@ -247,7 +292,7 @@ export async function answerRetainedOrderIdentity(
               kind: "set" as const,
               subject: `orderObservation:${row.observation}`,
               field: reviewedOrderPurchaseField,
-              value: row.other,
+              value: chosen!.id,
               scopes: [{ kind: "purchaseEvent", key: row.scope }],
             })),
           )
@@ -259,6 +304,7 @@ export async function answerRetainedOrderIdentity(
           row.id,
           row.fingerprint,
           actor.userId,
+          metadata,
         );
       else
         await answerImportReview(tx, row.id, {
@@ -266,6 +312,7 @@ export async function answerRetainedOrderIdentity(
           intent: "history",
           actorUserId: actor.userId,
           status: "superseded",
+          metadata,
         });
     }
     return { decisions };
@@ -275,6 +322,8 @@ export async function answerRetainedOrderIdentity(
 export async function keepRecordedOrderReviewPage(
   db: Database,
   after?: string,
+  pageTransaction: import("~/server/kernel/api").PassPageTransaction = (work) =>
+    work(db),
 ) {
   const limit = 20;
   const { rows } = await getDb(db).execute<{ id: string; partyId: string }>(sql`
@@ -288,42 +337,76 @@ export async function keepRecordedOrderReviewPage(
     ORDER BY review.id LIMIT ${limit}
   `);
   for (const row of rows) {
-    await withTransaction(db, async (tx) => {
-      await enterWriteTransaction(tx, { lane: "money", mode: "background" });
-      await lockPartySettlement(tx, parseEntityId("ledgerParty", row.partyId));
-      await lockImportReview(tx, row.id);
-      const [finding] = await tx
-        .select()
-        .from(runFinding)
-        .where(and(eq(runFinding.id, row.id), eq(runFinding.active, true)));
-      const fix = storedImportFix.safeParse(finding?.proposedFix).data;
-      if (
-        !finding ||
-        fix?.kind !== "reconcile_source_order" ||
-        !fix.observationId ||
-        fix.retainedPreparation
-      )
-        return;
-      const [observation] = await tx
-        .select()
-        .from(sourceOrderObservation)
-        .where(
-          and(
-            eq(sourceOrderObservation.id, fix.observationId),
-            eq(sourceOrderObservation.ledgerPartyId, finding.ledgerPartyId),
-            eq(sourceOrderObservation.checksum, fix.source.checksum),
-          ),
-        );
-      if (
-        !observation ||
-        (await observationFingerprint(observation, finding.entityId)) !==
-          finding.evidenceFingerprint ||
-        (await recordedOrderDisposition(tx, observation, finding.entityId)) !==
-          "keep"
-      )
-        return;
-      await keepRecordedImportReview(tx, row.id, finding.evidenceFingerprint);
-    });
+    try {
+      await pageTransaction((pageDb) =>
+        withTransaction(pageDb, async (tx) => {
+          await enterWriteTransaction(tx, {
+            lane: "money",
+            mode: "background",
+          });
+          await lockPartySettlement(
+            tx,
+            parseEntityId("ledgerParty", row.partyId),
+          );
+          await lockImportReview(tx, row.id);
+          const [finding] = await tx
+            .select()
+            .from(runFinding)
+            .where(and(eq(runFinding.id, row.id), eq(runFinding.active, true)));
+          const fix = storedImportFix.safeParse(finding?.proposedFix).data;
+          if (
+            !finding ||
+            fix?.kind !== "reconcile_source_order" ||
+            !fix.observationId ||
+            fix.retainedPreparation
+          )
+            return;
+          const [observation] = await tx
+            .select()
+            .from(sourceOrderObservation)
+            .where(
+              and(
+                eq(sourceOrderObservation.id, fix.observationId),
+                eq(sourceOrderObservation.ledgerPartyId, finding.ledgerPartyId),
+                eq(sourceOrderObservation.checksum, fix.source.checksum),
+              ),
+            );
+          if (
+            !observation ||
+            (await observationFingerprint(observation, finding.entityId)) !==
+              finding.evidenceFingerprint
+          )
+            return;
+          const disposition = await recordedOrderDisposition(
+            tx,
+            observation,
+            finding.entityId,
+          );
+          if (
+            disposition !== "keep" &&
+            (disposition !== "identity" ||
+              !(await rememberedObservationIdentity(
+                tx,
+                observation.id,
+                finding.entityId,
+              )))
+          )
+            return;
+          await keepRecordedImportReview(
+            tx,
+            row.id,
+            finding.evidenceFingerprint,
+          );
+        }),
+      );
+    } catch (error) {
+      const { classifyWorkFailure, stopsPage } =
+        await import("~/server/kernel/failure");
+      if (stopsPage(classifyWorkFailure(error))) throw error;
+      reportServerError(error, {
+        operation: "recorded-order-history.close-finding",
+      });
+    }
   }
   return rows.length === limit ? rows.at(-1)?.id : undefined;
 }
@@ -333,24 +416,57 @@ async function recordedOrderDisposition(
   observation: Observation,
   id: string,
 ) {
-  if (isAdjustment(observation)) return "review";
-  const [target] = await tx
-    .select({ createdAt: purchase.createdAt })
-    .from(purchase)
-    .where(
-      and(eq(purchase.id, parseEntityId("purchase", id)), notDeleted(purchase)),
-    )
-    .for("share");
-  if (!target || target.createdAt >= observation.createdAt) return "review";
   const { rows } = await tx.execute<{ id: string }>(
     matchingPurchases(
       sql`${observation.vendorId}::uuid`,
       sql`${observation.extraction.candidate?.orderId ?? null}::text`,
     ),
   );
-  return rows.length === 0 || (rows.length === 1 && rows[0]?.id === id)
-    ? "keep"
-    : "identity";
+  if (rows.some((row) => row.id !== id)) return "identity";
+  if (isAdjustment(observation)) return "review";
+  const purchaseId = parseEntityId("purchase", id);
+  const [target] = await tx
+    .select({ createdAt: purchase.createdAt })
+    .from(purchase)
+    .where(and(eq(purchase.id, purchaseId), notDeleted(purchase)))
+    .for("share");
+  if (!target) return "review";
+  const [history] = await tx
+    .select({
+      at: sql<Date | null>`min(${importSourceOrder.createdAt})`.mapWith(
+        importSourceOrder.createdAt,
+      ),
+    })
+    .from(importSourceOrder)
+    .where(eq(importSourceOrder.purchaseId, purchaseId));
+  const [item] = await tx
+    .select({ id: expense.id })
+    .from(expense)
+    .where(
+      and(
+        eq(expense.purchaseId, purchaseId),
+        eq(expense.lineBasis, "item_line"),
+        notDeleted(expense),
+      ),
+    )
+    .limit(1);
+  if (!history?.at && !item) return "review";
+  if (observation.emailId) {
+    const [original] = await tx
+      .select({ receivedAt: email.receivedAt })
+      .from(email)
+      .where(
+        and(
+          eq(email.id, observation.emailId),
+          eq(email.ledgerPartyId, observation.ledgerPartyId!),
+          notDeleted(email),
+        ),
+      );
+    const acceptedAt = history?.at ? new Date(history.at) : target.createdAt;
+    if (!original?.receivedAt || original.receivedAt > acceptedAt)
+      return "review";
+  } else if (target.createdAt >= observation.createdAt) return "review";
+  return "keep";
 }
 
 /** A held capture enters the existing member financial review without accepting its money. */
@@ -396,6 +512,14 @@ export async function publishSourceOrderReconciliation(
       observation,
       purchaseId,
     );
+    if (disposition === "identity") {
+      const remembered = await rememberedObservationIdentity(
+        tx,
+        observation.id,
+        purchaseId,
+      );
+      if (remembered) return { id: remembered, created: false, open: false };
+    }
     const identity = {
       ledgerPartyId: observation.ledgerPartyId,
       kind: source.kind,
@@ -426,7 +550,7 @@ export async function publishSourceOrderReconciliation(
       observation,
       purchaseId,
     );
-    return publishImportReview(
+    const publication = await publishImportReview(
       tx,
       {
         runId: input.runId,
@@ -449,6 +573,13 @@ export async function publishSourceOrderReconciliation(
       },
       disposition === "keep",
     );
+    if (publication.created) {
+      const { startPass } = await import("~/server/kernel/api");
+      const { recordedOrderHistoryPass } =
+        await import("~/server/workflows/purchase-discovery-pass");
+      await startPass(databaseForTransaction(tx), recordedOrderHistoryPass);
+    }
+    return publication;
   });
 }
 

@@ -13,6 +13,8 @@ const imageEventPruneCursor = z.object({
 });
 
 /** Prune expired execution history and keep answers, decisions, evidence, Run history, latest attempt receipts and unfinished work. */
+import { recordedOrderHistoryPass } from "./purchase-discovery-pass";
+
 export const retentionPass = definePass({
   name: "retention",
   async run(db, cursor, claim) {
@@ -41,8 +43,10 @@ export const retentionPass = definePass({
         }>(sql`
           WITH doomed AS (
             SELECT name, key FROM "Pass"
-            WHERE ("doneAt" IS NOT NULL AND "updatedAt" < now() - interval '8 days')
+            WHERE name <> ${recordedOrderHistoryPass.name} AND (
+              ("doneAt" IS NOT NULL AND "updatedAt" < now() - interval '8 days')
               OR ("cancelledAt" IS NOT NULL AND "updatedAt" < now() - interval '14 days')
+            )
             LIMIT ${limit} FOR UPDATE SKIP LOCKED
           ) DELETE FROM "Pass" p USING doomed d WHERE p.name = d.name AND p.key = d.key RETURNING 1`);
         return deleted.rows.length === limit;

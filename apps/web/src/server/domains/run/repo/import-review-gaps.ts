@@ -361,6 +361,7 @@ export async function keepRecordedImportReview(
   id: string,
   fingerprint: string,
   actorUserId?: string,
+  metadata?: z.infer<ReturnType<typeof z.json>>,
 ) {
   await lockImportReview(tx, id);
   const gap = await readGap(tx, id);
@@ -390,6 +391,7 @@ export async function keepRecordedImportReview(
     actorUserId: actorUserId ?? null,
     ...(actorUserId === undefined && { authority: "automatic" }),
     historyFingerprint: fingerprint,
+    metadata,
     status: "rejected",
   });
   return true;

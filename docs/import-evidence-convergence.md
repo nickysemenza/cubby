@@ -1654,12 +1654,15 @@ existing Vendor. A matched Expense keeps its title when only case or whitespace
 differs. The receipt retains its original text. An accepted Expense keeps its
 recorded quantity, including an unspecified quantity, when the source supplies
 no quantity and the Product association is unchanged.
-A retained observation that disagrees with an accepted Purchase's lines or
-total keeps the recorded ledger. Its history receipt names the reviewed
-observation fingerprint. The source remains on its Email and carries no new
-accepted order or payment authority. A competing Purchase key presents an
-identity choice in Needs you. Refunds, cancellations and adjustments retain
-their settlement owner. Explicit source-order review offers the recorded and
+A retained observation that disagrees with a Purchase's lines or total keeps
+the recorded ledger when the Purchase has an accepted order or recorded item
+lines and the Email arrived by acceptance. The history receipt names the
+reviewed observation fingerprint. The source stays on its Email and carries
+no new accepted order or payment authority. First-order evidence and Emails
+received after acceptance stay in order review. Competing Purchase keys
+present an identity choice in Needs you, remembered for each Email and
+Purchase pair. Refunds, cancellations and adjustments retain their settlement
+owner. Explicit source-order review offers the recorded and
 proposed Expenses with the reviewed basis.
 Stored `replace_aggregate_line` approvals remain applicable through their
 reviewed-snapshot consumer. Photo groups remain editable and require approval

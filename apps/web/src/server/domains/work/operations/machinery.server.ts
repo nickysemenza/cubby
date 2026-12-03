@@ -819,7 +819,9 @@ async function decideCluster(
         action.label === input.action.label,
     );
     const action =
-      row.basis.actions.length <= 2 && matches.length === 1
+      (row.basis.actions.length <= 2 ||
+        input.action.field === "retainedOrderIdentity") &&
+      matches.length === 1
         ? matches[0]
         : undefined;
     if (

@@ -831,7 +831,7 @@ describe("Member session assignments", () => {
         await getDb(ctx.db).execute<{ unreported: boolean }>(sql`
           SELECT unreported FROM (${currentCohortWaits(sql`${untouched.output.id}`)}) owed`)
       ).rows,
-    ).toEqual([{ unreported: true }]);
+    ).toEqual([]);
     const { readRecordWorkQueue } =
       await import("~/server/domains/work/service/work-queue-read");
     const read = () =>
