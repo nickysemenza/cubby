@@ -45,6 +45,7 @@ import { financialTransactionNonZeroAmount } from "./financial-transaction-field
 import { vendorAccountCursor } from "./vendor-account-fields.js";
 import {
   EMAIL_RECLASSIFY_LIMIT,
+  MAIL_HISTORY_FALLBACK_LIMIT,
   mailboxDiscoveryInput,
   mailboxDiscoveryProgress,
 } from "./mailbox-research.js";
@@ -410,21 +411,26 @@ export type RunRestartInput = z.infer<typeof runRestartInput>;
  * A member's Reclassify, extraction-preview rerun, or read-only triage preview
  * of selected Emails in one mailbox.
  */
-export const mailReclassifyRunInput = z.strictObject({
-  kind: z.literal("mail_reclassify"),
-  fallback: z.literal(true).optional(),
-  mode: z.enum(["relevance", "preview", "triage_preview"]),
-  mailboxId: z.string().min(1),
-  emails: z
-    .array(
-      z.strictObject({
-        emailId: entityIdSchema("email"),
-        checksum: z.string(),
-      }),
-    )
-    .min(1)
-    .max(EMAIL_RECLASSIFY_LIMIT),
-});
+export const mailReclassifyRunInput = z
+  .strictObject({
+    kind: z.literal("mail_reclassify"),
+    fallback: z.literal(true).optional(),
+    mode: z.enum(["relevance", "preview", "triage_preview"]),
+    mailboxId: z.string().min(1),
+    emails: z
+      .array(
+        z.strictObject({
+          emailId: entityIdSchema("email"),
+          checksum: z.string(),
+          messageId: z.string().min(1).optional(),
+        }),
+      )
+      .min(1)
+      .max(MAIL_HISTORY_FALLBACK_LIMIT),
+  })
+  .refine(
+    (input) => input.fallback || input.emails.length <= EMAIL_RECLASSIFY_LIMIT,
+  );
 export type MailReclassifyRunInput = z.infer<typeof mailReclassifyRunInput>;
 /** A member's Reclassify Run: classification-tier work that never admits import. */
 export const isMailReclassifyRun = (run: { purpose: string; input: unknown }) =>

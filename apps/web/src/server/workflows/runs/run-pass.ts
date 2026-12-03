@@ -18,6 +18,7 @@ import {
 import { RUN_ASK_OUTCOME_WAIT, RUN_KINDS } from "@cubby/schemas/run-fields";
 import { renewEvery } from "@cubby/shared/retry";
 import { and, eq, sql } from "drizzle-orm";
+import { z } from "zod";
 
 import { findErrorCause } from "~/lib/error-diagnostics";
 import { findFundingWait } from "~/server/ai/budget";
@@ -77,6 +78,7 @@ import {
 const fundingRelease = mailboxDiscoveryProgress.pick({
   fundingReleasedAt: true,
 });
+const nextMailPage = z.object({ phase: z.literal("list") });
 
 const passTarget = (runId: string) => ({
   table: "Pass" as const,
@@ -237,6 +239,10 @@ async function advance(
     return {
       cursor: { ...cursor, ...(page.cursor ? { page: page.cursor } : {}) },
       done: page.done,
+      ...(cursor.broadMail &&
+        nextMailPage.safeParse(page.cursor).success && {
+          availableAt: new Date(Date.now() + 1_000),
+        }),
     };
   }
   // SAFETY: the cursor was written by `startRunPass` for a Pass-executed kind.
@@ -375,7 +381,7 @@ async function asWait(
 
 export const runExecutePass = definePass({
   name: RUN_EXECUTE_PASS,
-  separateFromDrain: { cursorFlag: "coordinator" },
+  separateFromDrain: { cursorFlags: ["coordinator", "broadMail"] },
   claimLimit: {
     partition: "household.coordinator-pages",
     slots: 4,
@@ -506,6 +512,18 @@ export async function startRunPass(
   },
 ) {
   const target = passTarget(input.runId);
+  const [mailbox] =
+    input.purpose === "mail_discovery"
+      ? await getDb(db)
+          .select({
+            mode: sql<
+              string | null
+            >`${run.progress}->'discoveryScope'->>'mode'`,
+          })
+          .from(run)
+          .where(eq(run.id, input.runId))
+          .limit(1)
+      : [];
   // An exhausted Pass is still pending to `startPass`; cancelling first makes it restart fresh.
   if (input.restart) await cancelWork(db, target);
   await startPass(db, runExecutePass, {
@@ -515,6 +533,7 @@ export async function startRunPass(
       runId: input.runId,
       purpose: input.purpose,
       generation: input.generation,
+      ...(mailbox?.mode === "broad" && { broadMail: true }),
     },
     memberRequested: input.memberRequested,
   });

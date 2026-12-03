@@ -420,7 +420,7 @@ const runnerPass = (p: SQL, passes: readonly Pass[]): SQL => {
     ? eligible.flatMap(({ name, separateFromDrain }) =>
         typeof separateFromDrain === "object"
           ? [
-              sql`AND (${p}.name <> ${name} OR NOT coalesce(${p}.cursor ? ${separateFromDrain.cursorFlag}, false))`,
+              sql`AND (${p}.name <> ${name} OR NOT coalesce(${p}.cursor ?| ${textArrayParam(separateFromDrain.cursorFlags)}, false))`,
             ]
           : [],
       )

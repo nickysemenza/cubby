@@ -36,6 +36,7 @@ import {
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   mailboxCursor,
+  aiUsage,
   email as emailTable,
   orderMail,
   orderMailAttachment,
@@ -397,25 +398,69 @@ describe("scheduled Gmail discovery", () => {
     ).resolves.toBeNull();
     expect(hasFunding).toHaveBeenCalledTimes(1);
     expect(hasFunding.mock.calls[0]?.[1]).toBeCloseTo(1.6);
+
+    const fallback = () =>
+      ensureRun(ctx.db, ctx.actor, {
+        purpose: "mail_reclassify",
+        trigger: "manual",
+        execution: false,
+        input: {
+          kind: "mail_reclassify",
+          mode: "relevance",
+          fallback: true,
+          mailboxId: "synthetic-google-subject",
+          emails: [],
+        },
+      });
+    const first = await fallback();
+    const sixtyCents = { ...cheap, maxCostUsd: 0.6 };
+    await expect(
+      authorizeMailClassificationBatch(
+        ctx.db,
+        first,
+        ["synthetic-fallback-first"],
+        sixtyCents,
+        policy,
+      ),
+    ).resolves.toBeNull();
+    expect(
+      await consumeMailClassificationTicket(
+        ctx.db,
+        first,
+        "synthetic-fallback-first",
+        sixtyCents,
+        policy,
+      ),
+    ).toBe(true);
+    const second = await fallback();
+    const rest = ["synthetic-fallback-second", "synthetic-fallback-third"];
+    const twentyCents = { ...cheap, maxCostUsd: 0.2 };
+    const offerForRest = await authorizeMailClassificationBatch(
+      ctx.db,
+      second,
+      rest,
+      twentyCents,
+      policy,
+    );
+    expect(offerForRest).toContain("for 2 mail classifications");
+    expect(offerForRest).toContain("$0.40");
+    expect(
+      await getDb(ctx.db)
+        .select()
+        .from(runOperation)
+        .where(eq(runOperation.runId, second)),
+    ).toHaveLength(1);
   });
 
   it.each([false, true])(
     "preserves mailbox batches with classifier exceptions (mixed: %s)",
     async (mixed) => {
-      const state = await seed({ targeted: false });
+      const state = await seed();
       const sources = Array.from({ length: 9 }, (_, index) => ({
         id: `source-${index}`,
       }));
       const provider = gmail({
-        listHistory: async () => ({
-          historyId: "121",
-          history: [
-            {
-              id: "120",
-              messagesAdded: sources.map((message) => ({ message })),
-            },
-          ],
-        }),
+        listMessages: async () => ({ messages: sources }),
       });
       const classifier =
         await import("~/server/domains/purchase-import/service/gmail/uncertain-mail");
@@ -1418,10 +1463,45 @@ describe("scheduled Gmail discovery", () => {
         broad: true,
       }),
     ).resolves.toMatchObject({ started: 1 });
-    const broad = (await created()).find(
+    const firstBroad = (await created()).find(
       ({ runId }) => runId !== state.params.runId,
     );
+    if (!firstBroad) throw new Error("Synthetic broad Run missing");
+    await controlWorkflowRun(
+      ctx.db,
+      ctx.actor,
+      {
+        runPublicId: (await readRun(firstBroad.runId)).shortcode,
+        action: "cancel",
+      },
+      "mail_discovery",
+    );
+    await expect(
+      startMailDiscovery(ctx.db, {
+        target,
+        broad: true,
+        requestedBy: { ...ctx.actor, agentId: "pi:synthetic" },
+      }),
+    ).rejects.toThrow("The member stopped this mailbox crawl");
+    await expect(
+      startMailDiscovery(ctx.db, {
+        target,
+        broad: true,
+        requestedBy: ctx.actor,
+      }),
+    ).resolves.toMatchObject({ started: 1 });
+    const broad = (await created()).find(
+      ({ runId }) => ![state.params.runId, firstBroad.runId].includes(runId),
+    );
     if (!broad) throw new Error("Synthetic broad Run missing");
+    expect(
+      (
+        await getDb(ctx.db)
+          .select({ cursor: kernelPass.cursor })
+          .from(kernelPass)
+          .where(eq(kernelPass.key, broad.runId))
+      )[0]?.cursor,
+    ).toMatchObject({ broadMail: true });
     const search = vi.fn(async () => ({ messages: [{ id: "source-one" }] }));
     const seam = {
       ...ports(gmail({ listMessages: search })),
@@ -1443,6 +1523,35 @@ describe("scheduled Gmail discovery", () => {
     expect(await saveMailDiscoveryBatch(ctx.db, broad, 0, seam)).toEqual({
       kind: "relist",
     });
+    const beforeCheck = new Set((await created()).map(({ runId }) => runId));
+    await expect(startMailDiscovery(ctx.db)).resolves.toMatchObject({
+      started: 1,
+    });
+    const newMail = (await created()).find(
+      ({ runId }) => !beforeCheck.has(runId),
+    );
+    if (!newMail) throw new Error("Synthetic new-mail check missing");
+    const { mailDiscoveryShouldYield } =
+      await import("../../repo/gmail/discovery-admission");
+    await expect(
+      mailDiscoveryShouldYield(ctx.db, {
+        ...target,
+        runId: broad.runId,
+        controlled: false,
+        progress: mailboxDiscoveryProgress.parse(
+          (await readRun(broad.runId)).progress,
+        ),
+      }),
+    ).resolves.toBe(true);
+    await controlWorkflowRun(
+      ctx.db,
+      ctx.actor,
+      {
+        runPublicId: (await readRun(newMail.runId)).shortcode,
+        action: "cancel",
+      },
+      "mail_discovery",
+    );
     expect(await listMailDiscovery(ctx.db, broad, seam)).toMatchObject({
       more: false,
     });
@@ -1461,6 +1570,12 @@ describe("scheduled Gmail discovery", () => {
     expect(await getDb(ctx.db).select().from(emailTable)).toMatchObject([
       { classification: "uncertain", orderMailId: null },
     ]);
+    expect(
+      await getDb(ctx.db).select({ id: askTable.id }).from(askTable),
+    ).toEqual([]);
+    expect(
+      await getDb(ctx.db).select({ id: aiUsage.id }).from(aiUsage),
+    ).toEqual([]);
     expect((await readRun(state.params.runId)).failureCode).toBe(
       "run_cancelled",
     );

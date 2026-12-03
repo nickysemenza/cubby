@@ -3,7 +3,10 @@ import {
   runEntityId,
   type RunId,
 } from "@cubby/schemas/identifiers";
-import type { MailboxClassificationDecision } from "@cubby/schemas/mailbox-research";
+import {
+  MAIL_HISTORY_FALLBACK_LIMIT,
+  type MailboxClassificationDecision,
+} from "@cubby/schemas/mailbox-research";
 import { providerFor } from "@cubby/shared/ai/models";
 import { z } from "zod";
 
@@ -343,22 +346,33 @@ export async function authorizeUncertainMailFallback(
   db: Database,
   runId: RunId,
   owner: z.input<typeof ownerSchema>,
-  refs: readonly MessageRef[],
+  current: MessageRef,
+  remaining: () => readonly MessageRef[],
 ) {
-  if (!refs.length || !(await readOpenAiCreditRefusal())) return;
+  if (!(await readOpenAiCreditRefusal())) return;
+  const policy = classificationFundingPolicy();
+  const currentHash = await askInputHash(uncertainMailAsk, {
+    owner,
+    message: current,
+  });
+  if (await hasMailClassificationTicket(db, runId, currentHash, policy.window))
+    return;
   const quote = await classificationQuote();
   if (!quote) throw classificationWait(missingPrice);
-  const hashes = await Promise.all(
-    batchRefs
-      .parse(refs)
-      .map((message) => askInputHash(uncertainMailAsk, { owner, message })),
+  const hashes = await mapConcurrently(
+    messageRefSchema
+      .array()
+      .max(MAIL_HISTORY_FALLBACK_LIMIT)
+      .parse(remaining()),
+    8,
+    (message) => askInputHash(uncertainMailAsk, { owner, message }),
   );
   const refusal = await authorizeMailClassificationBatch(
     db,
     runId,
     hashes,
     quote,
-    classificationFundingPolicy(),
+    policy,
   );
   if (refusal) throw classificationWait(refusal);
 }
@@ -366,6 +380,7 @@ export async function authorizeUncertainMailFallback(
 export function classifyUncertainMailFor(
   db: Database,
   waiters: AskWaiters & { runId: RunId },
+  wholeSelectionPriced = false,
 ) {
   return async function classifyUncertainMail(
     owner: z.input<typeof ownerSchema>,
@@ -379,7 +394,11 @@ export function classifyUncertainMailFor(
       readAskAnswer(db, uncertainMailAsk, question),
     );
     const fresh = questions.filter((_, index) => cached[index] === undefined);
-    if (fresh.length && (await readOpenAiCreditRefusal())) {
+    if (
+      !wholeSelectionPriced &&
+      fresh.length &&
+      (await readOpenAiCreditRefusal())
+    ) {
       const quote = await classificationQuote();
       if (!quote) throw classificationWait(missingPrice);
       const hashes = await Promise.all(

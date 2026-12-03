@@ -197,8 +197,10 @@ async function readMailDiscoveryOwners(
   });
 }
 
-/** A parked new-mail page owns its event cursor. History acquisition can
- * continue a targeted search while its former classifier waits for a decision. */
+const broadScope = (scope: MailboxDiscoveryScope | undefined) =>
+  scope?.kind === "mailbox" && scope.mode === "broad";
+
+/** A parked page owns its coverage cursor while it waits for a member. */
 function parkedAskOwnsScope(
   owner: MailDiscoveryOwner,
   scope: MailboxDiscoveryScope,
@@ -208,28 +210,32 @@ function parkedAskOwnsScope(
   const declared = owner.progress?.discoveryScope;
   const queryKey =
     owner.pageScopedKey ?? (declared?.kind === "query" ? declared.key : null);
-  return (
-    scope.kind === "mailbox" &&
-    queryKey === null &&
-    (declared?.kind === "mailbox" && declared.mode === "broad") ===
-      (scope.mode === "broad")
-  );
+  return scope.kind === "query"
+    ? queryKey === scope.key
+    : queryKey === null && broadScope(declared) === broadScope(scope);
 }
 
 /** Coalesce normal history demand while independent query owners finish. */
-export async function findQueuedAutomaticMailboxDiscovery(
+export async function findQueuedDiscoveryScope(
   db: Database,
-  input: { ledgerPartyId: string; mailboxId: string; broad?: boolean },
+  input: {
+    ledgerPartyId: string;
+    mailboxId: string;
+    scope: MailboxDiscoveryScope;
+  },
 ): Promise<RunId | null> {
   return (
     (await readMailDiscoveryOwners(db, input)).find((owner) => {
       const progress = owner.progress;
+      const scope = progress?.discoveryScope;
+      const broad = broadScope(input.scope);
       return (
-        (input.broad || owner.status !== "running") &&
+        (broad || owner.status !== "running") &&
         owner.failureCode !== RUN_ASK_OUTCOME_WAIT &&
-        (input.broad || progress?.admissionClass === "automatic") &&
-        progress?.discoveryScope?.kind === "mailbox" &&
-        (progress.discoveryScope.mode === "broad") === Boolean(input.broad)
+        (broad || progress?.admissionClass === "automatic") &&
+        (input.scope.kind === "query"
+          ? scope?.kind === "query" && scope.key === input.scope.key
+          : scope?.kind === "mailbox" && broadScope(scope) === broad)
       );
     })?.id ?? null
   );
@@ -304,9 +310,12 @@ function admissionDecision(
     owner: MailDiscoveryOwner,
     next: MailDiscoveryOwner | undefined,
   ) =>
-    !next ||
-    requestTime(owner) < requestTime(next) ||
-    (requestTime(owner) === requestTime(next) && owner.id < next.id);
+    broadScope(scopeOf(owner)) !==
+    broadScope(next ? scopeOf(next) : input.scope)
+      ? !broadScope(scopeOf(owner))
+      : !next ||
+        requestTime(owner) < requestTime(next) ||
+        (requestTime(owner) === requestTime(next) && owner.id < next.id);
   const older = queued.filter((owner) => precedes(owner, candidate));
   // An exclusive waiter drains existing owners instead of losing every vacancy
   // to a fresh continuation. Query recovery reserves one otherwise free lane.

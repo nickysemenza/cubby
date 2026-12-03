@@ -43,16 +43,19 @@ with MCP `run.crawl_mail_history` or CLI `cubby call run.crawlMailHistory`,
 passing `mailboxId`. The Pi and a Member session use the same owned-mailbox
 operation. Every search excludes Spam and Trash.
 
-Historical discovery records new Email identities for classification and
-keeps existing relevance and accepted evidence. A Member session lists the
+The broad crawl records new Email identities for classification and skips
+known identities. Targeted searches classify and import matches through Mail
+import. The broad crawl advances through its own Pass and yields between
+pages to other discovery for the mailbox. A Member session lists the
 work with `purchase_import_read.mail_classification_queue`, claims Email codes
 with `run.member_session_start`, reads the original with
 `purchase_import_read.mail_read`, then uses `purchase_import.classify_mail`
 at that original's checksum. A related original becomes retained evidence.
 Unrelated classifications keep any retained original. If the session cannot
 classify the evidence, release its claim and use `purchase_import.email_reclassify`
-with `fallback: true` for the selected Emails. Paid batches under $1 are
-pre-approved within available funding. A batch of $1 or more presents one
+with `fallback: true`, sending the remaining selected Email codes together.
+Paid fallback is pre-approved within available funding while the mailbox's
+cumulative total stays under $1. At that threshold the selection presents one
 approval with its price.
 
 A shared platform sender domain never identifies the seller by itself. Confirm

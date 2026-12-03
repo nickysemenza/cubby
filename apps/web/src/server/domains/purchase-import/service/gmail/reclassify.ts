@@ -71,10 +71,6 @@ export async function reclassifyEmails(
       (email) => `${email.ledgerPartyId}\u0000${email.mailboxId}`,
     ),
   );
-  if (input.fallback && groups.some((group) => group.length > 32))
-    throw new Error(
-      "Select at most 32 Emails per mailbox for one classification fallback offer.",
-    );
   const created = await startPreparedReclassifyRuns(
     db,
     actor,

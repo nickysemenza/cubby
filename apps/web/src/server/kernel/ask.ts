@@ -1486,6 +1486,7 @@ async function recoverTerminalAsks(
     }
   });
   let settled = false;
+  let cacheWake = Infinity;
   try {
     settled = await repositoryTransactionDatabase(db, async (tx) => {
       await enterHouseholdGate(tx, "background");
@@ -1507,11 +1508,17 @@ async function recoverTerminalAsks(
         WHERE ${classifyTerminal(sql`a`)} AND a."claimToken" IS NOT DISTINCT FROM chosen.token
         ORDER BY a.id FOR UPDATE OF a`);
       const eligible = new Set(locked.map(({ id }) => id));
-      if (waiting.length)
-        await out.execute(sql`
+      if (waiting.length) {
+        const { rows } = await out.execute<{ wakeMs: string }>(sql`
           UPDATE "Ask" SET "waitCause" = ${"in_flight"},
-            "availableAt" = now() + make_interval(secs => ${IN_FLIGHT_WAIT_MS / 1000})
-          WHERE id IN (SELECT value::uuid FROM jsonb_array_elements_text(${JSON.stringify(waiting.filter(({ row }) => eligible.has(row.id)).map(({ row }) => row.id))}::jsonb))`);
+            "updatedAt" = now(), "availableAt" = now() + make_interval(secs => CASE
+              WHEN "waitCause" = ${"in_flight"} AND isfinite("availableAt")
+                THEN least(1800, greatest(15, 2 * extract(epoch FROM "availableAt" - "updatedAt")))
+              ELSE 15 END)
+          WHERE id IN (SELECT value::uuid FROM jsonb_array_elements_text(${JSON.stringify(waiting.filter(({ row }) => eligible.has(row.id)).map(({ row }) => row.id))}::jsonb))
+          RETURNING extract(epoch FROM "availableAt" AT TIME ZONE 'UTC') * 1000 AS "wakeMs"`);
+        cacheWake = Math.min(...rows.map(({ wakeMs }) => Number(wakeMs)));
+      }
       const failures: { id: string; error: string }[] = [];
       for (const { row, claim } of ready) {
         if (!eligible.has(row.id)) continue;
@@ -1592,10 +1599,12 @@ async function recoverTerminalAsks(
           );
     });
   }
-  if (rows.length > 64 || cache.some(({ claim }) => claim.kind === "busy"))
+  if (rows.length > 64)
+    cacheWake = Math.min(cacheWake, Date.now() + IN_FLIGHT_WAIT_MS);
+  if (Number.isFinite(cacheWake))
     await wakeAtDeadline(
       db,
-      new Date(Date.now() + IN_FLIGHT_WAIT_MS),
+      new Date(cacheWake),
       "kernel.ask-terminal-recovery",
     );
   return settled;

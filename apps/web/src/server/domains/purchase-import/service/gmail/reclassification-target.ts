@@ -20,32 +20,6 @@ export type ReclassificationPorts = Pick<
   "triage" | "relevance" | "candidateChoice" | "storage"
 >;
 
-export async function prepareHistoryClassificationBatch(
-  db: Database,
-  owner: RunRow,
-) {
-  const input = mailReclassifyRunInput.parse(owner.input);
-  if (!input.fallback || !owner.ledgerPartyId) return;
-  const refs: { messageId: string; checksum: string }[] = [];
-  for (const target of input.emails) {
-    const current = await readReclassifiedEmail(db, target.emailId);
-    if (
-      current?.ledgerPartyId === owner.ledgerPartyId &&
-      current.mailboxId === input.mailboxId &&
-      current.checksum === target.checksum &&
-      /^[a-f0-9]{64}$/u.test(target.checksum) &&
-      (await isHistoryClassificationAvailable(db, current))
-    )
-      refs.push({ messageId: current.messageId, checksum: target.checksum });
-  }
-  await authorizeUncertainMailFallback(
-    db,
-    owner.id,
-    { ledgerPartyId: owner.ledgerPartyId, mailboxId: input.mailboxId },
-    refs,
-  );
-}
-
 /** The Run claim fences execution; publication rechecks the captured Email evidence. */
 export async function executeReclassificationTarget(
   db: Database,
@@ -80,6 +54,26 @@ export async function executeReclassificationTarget(
     (await deferClassificationRefresh(db, "classification_only", current))
   )
     return result("frozen");
+  if (input.fallback) {
+    if (
+      !target.messageId ||
+      target.messageId !== current.messageId ||
+      !/^[a-f0-9]{64}$/u.test(target.checksum)
+    )
+      return result("changed");
+    await authorizeUncertainMailFallback(
+      db,
+      owner.id,
+      { ledgerPartyId: current.ledgerPartyId, mailboxId: input.mailboxId },
+      { messageId: target.messageId, checksum: target.checksum },
+      () =>
+        input.emails.flatMap(({ messageId, checksum }) =>
+          messageId && /^[a-f0-9]{64}$/u.test(checksum)
+            ? [{ messageId, checksum }]
+            : [],
+        ),
+    );
+  }
   const provider = await gmailProviderForUser(
     db,
     owner.actorUserId,

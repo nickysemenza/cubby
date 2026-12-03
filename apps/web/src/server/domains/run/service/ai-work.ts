@@ -6,7 +6,6 @@ import { readReclassificationReceipts } from "~/server/domains/purchase-import/r
 import {
   type ReclassificationPorts,
   executeReclassificationTarget,
-  prepareHistoryClassificationBatch,
 } from "~/server/domains/purchase-import/service/gmail/reclassification-target";
 import { writeRunningAttemptProgress } from "~/server/domains/run/repo/ai-work-state";
 import type { WorkflowRunParams } from "~/server/workflows/runs/contract";
@@ -37,8 +36,6 @@ export async function advanceAiWorkRun(
     results.push(receipt.result);
   }
   const target = input.emails[results.length];
-  if (target && input.fallback && results.length === 0)
-    await prepareHistoryClassificationBatch(db, owner);
   if (target)
     results.push(
       await executeReclassificationTarget(

@@ -20,7 +20,17 @@ import {
   MAIL_DISCOVERY_ADMISSION_WAIT,
 } from "@cubby/schemas/mailbox-research";
 import { RUN_ASK_OUTCOME_WAIT } from "@cubby/schemas/run-fields";
-import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  ne,
+  or,
+  sql,
+} from "drizzle-orm";
 import { chunk } from "es-toolkit";
 import { z } from "zod";
 
@@ -43,7 +53,7 @@ import {
   lockMailDiscoveryAdmission,
   lockMailDiscoveryRunAdmission,
   mailDiscoveryAdmission,
-  findQueuedAutomaticMailboxDiscovery,
+  findQueuedDiscoveryScope,
 } from "~/server/domains/purchase-import/repo/gmail/discovery-admission";
 import { releaseMailDiscoveryAdmission } from "~/server/domains/purchase-import/repo/gmail/mail-admission-release";
 import {
@@ -149,6 +159,7 @@ export async function recordDeletedHistoryEvent(
 }
 
 type DiscoveryMode = "new_mail" | "targeted";
+const broadDiscoveryScope = { kind: "mailbox", mode: "broad" } as const;
 type DiscoveryPaidGrant = { actor: ActorContext; paidOverBudgetUsd?: number };
 /** A paginated new-mail catch-up finishes first; pending searches follow. Planning asks for new mail itself. */
 const discoveryMode = (coverage: MailboxCoverage): DiscoveryMode =>
@@ -181,6 +192,7 @@ async function createDiscoveryPasses(
     clientKey?: string;
     planning: boolean;
     broad?: boolean;
+    mayRestartBroad?: boolean;
     /** The Run that continues here ran on a member's request; its successors inherit it. */
     memberRequested?: boolean;
     paidGrant?: DiscoveryPaidGrant;
@@ -195,6 +207,31 @@ async function createDiscoveryPasses(
       mailboxId: input.frozen.mailboxId,
     };
     await lockMailDiscoveryAdmission(tx, identity);
+    if (input.broad && !input.mayRestartBroad) {
+      // includes-deleted: a removed Run can still record the member's stop.
+      const [latest] = await getDb(tx)
+        .select({ failureCode: runTable.failureCode, status: runTable.status })
+        .from(runTable)
+        .where(
+          and(
+            eq(runTable.purpose, "mail_discovery"),
+            eq(runTable.ledgerPartyId, identity.ledgerPartyId),
+            sql`${runTable.input}->>'mailboxId' = ${identity.mailboxId}`,
+            sql`${runTable.progress}->'discoveryScope'->>'mode' = ${"broad"}`,
+          ),
+        )
+        .orderBy(desc(runTable.createdAt), desc(runTable.id))
+        .limit(1)
+        .for("share");
+      if (
+        latest?.failureCode === "user_cancelled" ||
+        latest?.failureCode === "run_cancelled" ||
+        (latest?.status === "paused_auth" && latest.failureCode === null)
+      )
+        throw new Error(
+          "The member stopped this mailbox crawl. Only their own session can start it again.",
+        );
+    }
     const launch = async (runId: RunId) => {
       if (input.paidGrant) {
         await grantPaid(
@@ -263,14 +300,14 @@ async function createDiscoveryPasses(
     if (
       input.broad &&
       (coverage?.broad.completed ||
-        (await findQueuedAutomaticMailboxDiscovery(tx, {
+        (await findQueuedDiscoveryScope(tx, {
           ...identity,
-          broad: true,
+          scope: broadDiscoveryScope,
         })))
     )
       return [];
     const scopes: MailboxDiscoveryScope[] = input.broad
-      ? [{ kind: "mailbox", mode: "broad" }]
+      ? [broadDiscoveryScope]
       : !coverage
         ? [{ kind: "mailbox" }]
         : input.planning || discoveryMode(coverage) === "new_mail"
@@ -290,21 +327,22 @@ async function createDiscoveryPasses(
           (await fundingPausedDiscovery(tx, identity, "running"))
         )
           return [];
-        const queued =
-          scope.kind === "mailbox" && (coverage || input.broad)
-            ? await findQueuedAutomaticMailboxDiscovery(tx, {
-                ...identity,
-                broad: input.broad,
-              })
-            : null;
+        const canQueue =
+          scope.kind === "mailbox"
+            ? Boolean(coverage || input.broad)
+            : Boolean(
+                await findQueuedDiscoveryScope(tx, {
+                  ...identity,
+                  scope: broadDiscoveryScope,
+                }),
+              );
+        const queued = canQueue
+          ? await findQueuedDiscoveryScope(tx, { ...identity, scope })
+          : null;
         if (queued && input.paidGrant) {
           await launch(queued);
           scheduled.push(queued);
-        } else if (
-          scope.kind === "mailbox" &&
-          (coverage || input.broad) &&
-          !queued
-        ) {
+        } else if (canQueue && !queued) {
           const progress = mailboxDiscoveryProgress.parse({
             attempt: 0,
             phase: "paused",
@@ -570,6 +608,11 @@ export async function startMailDiscovery(
             : "Scheduled Gmail discovery",
         planning: !options.broad,
         broad: options.broad,
+        mayRestartBroad:
+          !!options.requestedBy &&
+          !options.requestedBy.runId &&
+          !options.requestedBy.agentId?.startsWith("pi:") &&
+          options.requestedBy.channel !== "system",
         memberRequested: options.broad,
         paidGrant: options.paidGrant,
         frozen: {
@@ -819,9 +862,7 @@ export async function saveMailDiscoveryBatch(
       messageIds: messageIds.filter((id) => !removed.has(id)),
       runId: claimed.row.id,
       isolatedDiscovery: true,
-      historyAcquisition:
-        !claimed.input.controlled && Boolean(page.broad || page.scopedKey),
-      auditReused: !page.broad,
+      historyAcquisition: page.broad,
       triage: ports.triage,
       relevance: ports.relevance,
       settleClassifiedLink: (
@@ -937,8 +978,9 @@ export async function saveMailDiscoveryBatch(
         saved: current.saved + ingested.saved.length,
         deleted: current.deleted + ingested.deleted.length,
         excluded: current.excluded + ingested.excluded.length,
-        unrelated: current.unrelated + ingested.unrelated.length,
       };
+      const unrelatedCount =
+        (page.unrelatedCount ?? 0) + ingested.unrelated.length;
       if (more) {
         await getDb(tx)
           .update(runTable)
@@ -948,6 +990,7 @@ export async function saveMailDiscoveryBatch(
               page: {
                 ...page,
                 messageOffset,
+                unrelatedCount,
                 retainedOrderMailIds: retained,
               },
             },
@@ -991,8 +1034,10 @@ export async function saveMailDiscoveryBatch(
         phase: "listing" as const,
         pagesDone: checkpointed ? index + 1 : index,
         deleted: batchProgress.deleted + removed.size,
-        events: current.events + events.saved,
-        droppedEvents: current.droppedEvents + events.dropped,
+        unrelated: current.unrelated + (checkpointed ? unrelatedCount : 0),
+        events: current.events + (checkpointed ? events.saved : 0),
+        droppedEvents:
+          current.droppedEvents + (checkpointed ? events.dropped : 0),
       };
       delete progress.page;
       await getDb(tx)

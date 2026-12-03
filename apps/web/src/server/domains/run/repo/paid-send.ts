@@ -4,6 +4,7 @@ import {
   expectedPaidOffer,
   paidSendOfferPrefix,
 } from "@cubby/schemas/mail-import-settings";
+import { MAIL_HISTORY_FALLBACK_LIMIT } from "@cubby/schemas/mailbox-research";
 import { and, desc, eq, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
@@ -43,6 +44,7 @@ const offerState = z.object({
       maxCostPerRequestUsd: z.number().nonnegative(),
       model: z.string(),
       automaticWindow: z.iso.datetime().optional(),
+      fallbackScope: z.string().optional(),
       allowance: z
         .object({ usd: z.number().positive(), approvedAt: z.iso.datetime() })
         .optional(),
@@ -50,6 +52,10 @@ const offerState = z.object({
     .optional(),
 });
 const offerKind = "paid_send_offer";
+const fallbackInput = z.object({
+  fallback: z.literal(true),
+  mailboxId: z.string().min(1),
+});
 
 /** Close a finished Run's classification offer while retaining the unused
  * hashes, so only tickets actually consumed remain charged to its window. */
@@ -330,10 +336,31 @@ export async function authorizeMailClassificationBatch(
   },
 ) {
   const hashes = [...new Set(requests)].sort();
-  if (!hashes.length || hashes.length > 32)
-    throw new Error("The paid classification batch is outside its size bound.");
   return withTransactionDatabase(db, async (tx) => {
     const owner = await lockMailClassifierRun(tx, runId);
+    const selection = fallbackInput.safeParse(owner.input).data;
+    if (
+      selection &&
+      (owner.purpose !== "mail_reclassify" || !owner.ledgerPartyId)
+    )
+      throw new Error(
+        "A history fallback must own its mailbox's member scope.",
+      );
+    const fallbackScope =
+      owner.purpose === "mail_reclassify" &&
+      owner.ledgerPartyId &&
+      selection?.fallback
+        ? JSON.stringify([owner.ledgerPartyId, selection.mailboxId])
+        : null;
+    if (
+      !hashes.length ||
+      hashes.length > (fallbackScope ? MAIL_HISTORY_FALLBACK_LIMIT : 32)
+    )
+      throw new Error(
+        "The paid classification batch is outside its size bound.",
+      );
+    if (fallbackScope && policy.retryOnly)
+      return "Waiting for the fallback selection's paid offer.";
     await policy.fence(tx);
     await lockMailFunding(tx);
     const q = getDb(tx);
@@ -400,7 +427,21 @@ export async function authorizeMailClassificationBatch(
       return "Automatic mail classification is stopped.";
     const cents = Math.ceil(quote.maxCostUsd * remaining.length * 100);
     const maxCostUsd = cents / 100;
-    const automatic = cents < policy.automaticLimitCents;
+    const [prior] = fallbackScope
+      ? (
+          await q.execute<{ cents: number }>(sql`
+      SELECT coalesce(sum(CASE
+        WHEN o.state = ${"completed"} OR r.status NOT IN (${"running"}, ${"paused"}, ${"paused_auth"})
+          OR (o.result->>'approvedBy' = ${"system"} AND o.result->'batch'->>'automaticWindow' IS DISTINCT FROM ${policy.window})
+          THEN ceil((jsonb_array_length(o.result->'batch'->'requests') - jsonb_array_length(o.result->'batch'->'remaining')) *
+            (o.result->'batch'->>'maxCostPerRequestUsd')::numeric * 100)
+        ELSE (o.result->>'maxCostUsd')::numeric * 100 END), 0)::float8 AS cents
+      FROM ${runOperation} o JOIN ${run} r ON r.id=o."runId"
+      WHERE o.kind = ${offerKind} AND o.result->>'approvedBy' IS NOT NULL
+        AND o.result->'batch'->>'fallbackScope' = ${fallbackScope}`)
+        ).rows
+      : [];
+    const automatic = (prior?.cents ?? 0) + cents < policy.automaticLimitCents;
     if (automatic) {
       const {
         rows: [reserved],
@@ -438,6 +479,7 @@ export async function authorizeMailClassificationBatch(
           remaining,
           model: quote.model,
           maxCostPerRequestUsd: quote.maxCostUsd,
+          ...(fallbackScope && { fallbackScope }),
           ...(automatic && { automaticWindow: policy.window }),
         },
       },

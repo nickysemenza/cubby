@@ -28,10 +28,9 @@ const workSummary = z.object({
 
 export const drainProgress = z.object({
   id: z.string().regex(/^drain-[0-9a-f-]{36}$/),
-  phase: z.enum(["admitting", "draining", "idle", "failed", "capped"]),
+  phase: z.enum(["admitting", "draining", "idle", "failed"]),
   startedAt: z.iso.datetime(),
   processed: z.number().int().nonnegative(),
-  runnableRemaining: z.number().int().nonnegative().optional(),
 });
 
 /** A bounded observation of work, with public identities and no frozen inputs. */

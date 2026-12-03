@@ -89,7 +89,7 @@ export const purchaseImportContract = defineContract(
     }),
     emailReclassify: mutation({
       description:
-        "Rerun Relevance for at most 200 owned Emails (one Run per mailbox) from their originals. For mailbox history use fallback:true only when the Member session cannot classify the selected Emails. Fallback accepts up to 32 pending Emails per mailbox, skips live session assignments, keeps originals and uses one priced offer for paid work at $1 or more. Ordinary reruns preserve accepted evidence and member decisions. Never admits import.",
+        "Rerun Relevance for at most 200 owned Emails from their originals. For mailbox history use fallback:true only when a Member session cannot classify the selected Emails. Submit the remaining IDs in one selection. Fallback skips live session assignments, keeps originals and quotes the selected work once when cumulative paid fallback for the mailbox reaches $1. Runs are per mailbox. Ordinary reruns preserve accepted evidence and member decisions. Never admits import.",
       command: {
         label: "Reclassify Email",
         confirmation: null,

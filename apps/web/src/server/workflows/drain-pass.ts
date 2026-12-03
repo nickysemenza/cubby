@@ -117,7 +117,8 @@ export async function readDrainProgress(db: Database) {
     cursor: unknown;
     failed: boolean;
   }>(sql`
-    SELECT cursor, attempts >= "maxAttempts" AS failed
+    SELECT CASE WHEN "doneAt" IS NOT NULL THEN cursor || '{"phase":"idle"}'::jsonb ELSE cursor END AS cursor,
+      attempts >= "maxAttempts" AS failed
     FROM "Pass" WHERE name=${target.name} AND key=${target.key}
       AND "cancelledAt" IS NULL`);
   const row = rows[0];

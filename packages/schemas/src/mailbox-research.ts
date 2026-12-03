@@ -30,6 +30,7 @@ import { controlledMailDateRange } from "./mail-coverage-control";
 export const MAILBOX_RESEARCH_VERSION = "2026-10-11.1";
 /** One Reclassify request records at most this many Emails in its Run. */
 export const EMAIL_RECLASSIFY_LIMIT = 200;
+export const MAIL_HISTORY_FALLBACK_LIMIT = 10_000;
 export const mailboxClassification = z.enum([
   "related",
   "unrelated",
@@ -202,6 +203,7 @@ const mailboxPage = z.object({
   messageIds: z.array(z.string()),
   /** Completed acquisition prefix; older frozen pages resume at their first message. */
   messageOffset: z.number().int().nonnegative().optional(),
+  unrelatedCount: z.number().int().nonnegative().optional(),
   events: z.array(mailboxHistoryEvent),
   startCoverage: mailboxCoverage,
   nextCoverage: mailboxCoverage,

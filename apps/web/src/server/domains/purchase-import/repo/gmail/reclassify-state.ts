@@ -139,6 +139,7 @@ export async function startReclassifyRun(
         emails: emails.map((email) => ({
           emailId: email.id,
           checksum: email.checksum,
+          ...(fallback && { messageId: email.messageId }),
         })),
       }),
     },

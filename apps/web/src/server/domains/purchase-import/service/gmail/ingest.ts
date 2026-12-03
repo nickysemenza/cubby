@@ -22,7 +22,6 @@ import {
   withAiInputs,
 } from "~/server/ai/evaluation-inputs";
 import type { Database } from "~/server/db";
-import { recordDiscoveryEmailReceipt } from "~/server/domains/email/repo/discovery-email-audit";
 import {
   hasAcceptedEmailAssociation,
   isEmailLinked,
@@ -767,7 +766,11 @@ function isolateClassificationFor(
         !isIsolatedClassificationException(previous.classificationReason)))
   )
     return isolated;
-  const retry = classifyUncertainMailFor(db, { runId: input.runId });
+  const retry = classifyUncertainMailFor(
+    db,
+    { runId: input.runId },
+    input.historyFallback,
+  );
   return async (ref: { messageId: string; checksum: string }) => {
     const [result] = await retry(input, [ref]);
     if (!result)
@@ -1325,7 +1328,6 @@ export async function ingestGmailMessages(
     isolatedDiscovery?: true;
     historyAcquisition?: boolean;
     historyFallback?: boolean;
-    auditReused?: boolean;
     sessionClassification?: {
       runId: RunId;
       checksum: string;
@@ -1410,12 +1412,6 @@ export async function ingestGmailMessages(
       !input.relevance &&
       beforeFetch
     ) {
-      if (input.auditReused)
-        await recordDiscoveryEmailReceipt(db, {
-          ...identity,
-          runId: input.runId,
-          expected: beforeFetch,
-        });
       handled += 1;
       await reportAcquisitionProgress(input, handled);
       return;

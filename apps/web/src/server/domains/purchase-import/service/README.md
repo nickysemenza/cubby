@@ -47,19 +47,19 @@ it advances, never the mailbox's whole query roster), and replays it until its
 page commits; the checkpoint rebases those positions onto the cursor's current
 coverage. A stale page with a conflicting cursor retains saved message
 evidence and relists from current coverage. `gmail/ingest.ts`
-classifies new mail (`gmail/triage.ts` rule/decision model, then
+classifies new mail and targeted search matches (`gmail/triage.ts` rule/decision model, then
 `gmail/relevance.ts` for uncertain mail) and records the deciding stage and
 reason on `Email`. Confident positives proceed to extraction/matching; only
 uncertain relevance reaches the relevance fallback. Related originals become
 `OrderMail`; unrelated mail keeps only its provider identity. Coverage is
 checkpointed with a compare-and-swap in the same transaction as the page's
-events (`gmail/persistence.ts`). Targeted history and the explicit broad crawl
-acquire Email identities. Both skip existing verdicts, and the broad scan
-skips known identities before fetching bodies. Existing uncertain and
+events (`gmail/persistence.ts`). The explicit broad crawl acquires Email
+identities and skips known identities before fetching bodies. Existing uncertain and
 unclassified records remain available on the classification queue. Member
 sessions use their existing record lease and publish a checksum-bound
 classification receipt. The paid fallback uses the reclassification Run
-and one price decision for the selected batch. Both preserve accepted
+and one price decision for the remaining selection against cumulative
+fallback spend for the mailbox. Both preserve accepted
 evidence and original content.
 
 Unattended acquisition reuses a terminal verdict for the same bytes.
@@ -144,7 +144,8 @@ Mail imports its pages start: they keep their scheduled origin and run during
 quiet hours. A paid grant stays with the Run it was given to. A completed ordinary Run with no Ask scope or step keeps only
 the query it searched once its continuation has fanned out; controlled Runs
 keep their roster as coverage evidence. Broad, new-mail and controlled scans own the
-whole mailbox.
+whole mailbox. Broad waits behind both new-mail checks and targeted searches,
+and yields at the provider page boundary when either queues.
 Short admission transactions coordinate resource conflicts, and a database
 guard preserves the capacity and exclusion rules. Only current
 connected-mailbox discovery reconciles the canonical query roster; individual
