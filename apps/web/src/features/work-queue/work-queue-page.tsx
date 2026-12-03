@@ -328,7 +328,6 @@ function queueColumns(
         header: "Type",
         size: 120,
         meta: attachCubbyColumnMeta<QueueTableRow>({
-          mobile: { slot: "subtitle", priority: 0 },
           filterConfig: {
             placeholder: "Filter type",
             ...multiselect,
@@ -345,7 +344,6 @@ function queueColumns(
         cell: (info) => <WorkRowLink row={rowSource(info.row.original)} />,
         meta: attachCubbyColumnMeta<QueueTableRow>({
           entityColumnRole: "identity",
-          mobile: { slot: "title", renderTitle: true, interactive: true },
           filterConfig: { placeholder: "Search work", filterType: "text" },
         }),
       }),
@@ -368,7 +366,6 @@ function queueColumns(
         ),
         meta: attachCubbyColumnMeta<QueueTableRow>({
           prose: true,
-          mobile: { slot: "meta", priority: 0 },
           filterConfig: {
             placeholder: "Filter reason",
             ...multiselect,
@@ -389,7 +386,6 @@ function queueColumns(
           />
         ),
         meta: attachCubbyColumnMeta<QueueTableRow>({
-          mobile: { slot: "trailing", priority: 1, interactive: true },
           filterConfig: {
             placeholder: "Filter owner",
             referenceEntity: "ledgerParty",
@@ -441,7 +437,6 @@ function queueColumns(
         cell: (info) => <WorkRowActions work={info.row.original} />,
         meta: {
           entityColumnRole: "action",
-          mobile: { slot: "actions", priority: 100, interactive: true },
         },
       }),
     );

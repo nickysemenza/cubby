@@ -244,7 +244,7 @@ export const RecipeIngredientList: React.FC<{
         header: "Ingredient",
         enableSorting: false,
         minSize: 224,
-        meta: { className: "w-60", mobile: { slot: "title" } },
+        meta: { className: "w-60" },
         footer: () => <span className="font-semibold">Totals</span>,
         cell: (info) => {
           const row = info.row.original;
@@ -299,7 +299,6 @@ export const RecipeIngredientList: React.FC<{
         meta: {
           numeric: true,
           className: "w-28",
-          mobile: { slot: "subtitle" },
         },
         cell: (info) => {
           // The shared column array erases heterogeneous TValue to keep every
@@ -497,7 +496,6 @@ export const RecipeIngredientList: React.FC<{
         header: "Unit Mappings",
         meta: {
           className: "w-36",
-          mobile: { slot: "meta", interactive: true },
         },
         cell: (props) => {
           if (ingMap === undefined) {

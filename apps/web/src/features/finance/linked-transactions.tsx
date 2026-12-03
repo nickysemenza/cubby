@@ -158,7 +158,6 @@ export function LinkedTransactions({
               enableSorting: false,
               meta: {
                 className: "w-12",
-                mobile: { slot: "actions", interactive: true },
               },
               cell: ({ row }) => (
                 <Button

@@ -170,7 +170,6 @@ export const ingredientListOverride = defineListOverride<
                   "recipes",
                 ),
                 className: "w-56 overflow-hidden",
-                mobile: { slot: "meta", priority: 30 },
                 entityRefs: (row) =>
                   row.appearsInRecipes.map((recipe) => ({
                     entityKind: "recipe",
@@ -196,7 +195,6 @@ export const ingredientListOverride = defineListOverride<
                     "products",
                   ),
                   className: "w-72 overflow-hidden",
-                  mobile: { slot: "subtitle", priority: 10 },
                 },
                 cell: (info) => (
                   <ProductPillsCell products={info.getValue() ?? []} />

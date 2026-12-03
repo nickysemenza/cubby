@@ -167,7 +167,6 @@ export function USDAFoodList({
             header: "FDC ID",
             meta: {
               className: "w-32 max-w-32",
-              mobile: { slot: "trailing", priority: 20 },
             },
             cell: (info) => (
               <EntityRouteLink
@@ -184,7 +183,6 @@ export function USDAFoodList({
           columnHelper.accessor("foodInfo.data_type", {
             meta: {
               className: "w-32 max-w-32",
-              mobile: { slot: "subtitle", priority: 10 },
             },
             id: "foodInfo-data_type",
             enableSorting: true,
@@ -206,7 +204,6 @@ export function USDAFoodList({
             header: "Brand",
             meta: {
               className: "w-48 max-w-48",
-              mobile: { slot: "meta", priority: 20 },
             },
             cell: (info) => {
               const owner = info.getValue();
@@ -240,7 +237,6 @@ export function USDAFoodList({
             header: "UPC",
             meta: {
               className: "w-36 max-w-36",
-              mobile: { slot: "meta", priority: 25 },
             },
             cell: (info) => {
               const upc = info.getValue();
@@ -262,7 +258,6 @@ export function USDAFoodList({
             header: "Nutrition",
             meta: {
               className: "w-56",
-              mobile: { slot: "meta", priority: 30 },
             },
             cell: (info) => {
               const nutritionInfo = info.getValue();
@@ -317,7 +312,6 @@ export function USDAFoodList({
               header: "Linked Products",
               className: "w-48 max-w-48",
               enableSorting: true,
-              mobile: { slot: "meta", priority: 40, interactive: true },
             },
           ),
         );

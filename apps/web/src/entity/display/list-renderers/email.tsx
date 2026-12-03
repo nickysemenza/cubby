@@ -36,7 +36,7 @@ const purchaseLinks: ListRenderer<"email"> = (helper) =>
           id: "purchaseLinks",
           header: "Purchases",
           enableSorting: false,
-          meta: { className: "w-56", mobile: { slot: "meta", priority: 40 } },
+          meta: { className: "w-56" },
           cell: (info) => {
             const envelope = info.row.original.fields.purchaseLinks;
             const links = fieldValueOf(envelope) ?? [];

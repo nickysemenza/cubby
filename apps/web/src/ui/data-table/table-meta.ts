@@ -61,29 +61,6 @@ export interface FilterConfig {
   records?: PickerRecordSource;
 }
 
-type MobileSlot =
-  | "title"
-  | "subtitle"
-  | "meta"
-  | "trailing"
-  | "image"
-  | "actions"
-  | "hidden";
-
-export interface MobileColumnMeta {
-  /** Retain a semantic null state rendered by the cell, such as Not assessed. */
-  showWhenEmpty?: boolean;
-  /** Preserve a resolved identity link instead of its shortcode accessor. */
-  renderTitle?: boolean;
-  slot?: MobileSlot;
-  /** Lower values render first within a slot. */
-  priority?: number;
-  /** Keep interactive controls out of the mobile card's truncating wrapper. */
-  interactive?: boolean;
-  /** Short label for the narrow mobile spec-grid gutter. */
-  label?: string;
-}
-
 /** Structural meaning shared by manifest-built and specialist columns. */
 export type EntityColumnRole =
   | "selection"
@@ -119,7 +96,8 @@ export interface CubbyColumnMeta<TData = CellData> {
   explanation?: ColumnExplanation | RowColumnExplanation<TData>;
   /** Specialist cell already supplies the relation workbench interaction. */
   provenanceWorkbenchHandled?: boolean;
-  mobile?: MobileColumnMeta;
+  /** Override the label in the columns menu. */
+  menuLabel?: string;
   className?: string;
   /**
    * The header's painted label when it is shorter than `header` ("Expenses"
@@ -288,7 +266,7 @@ export function mobileColumnLabel<TItem extends RowData>(
 ): string {
   const meta = column.columnDef.meta;
   const header = column.columnDef.header;
-  if (meta?.mobile?.label) return meta.mobile.label;
+  if (meta?.menuLabel) return meta.menuLabel;
   if (isNonEmptyHeaderLabel(header)) return header;
   return (
     column.columnDef.meta?.presentation?.label ??

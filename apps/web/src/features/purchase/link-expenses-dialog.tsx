@@ -227,7 +227,7 @@ export function LinkExpensesDialog({
           helper.accessor((row) => row.date, {
             id: "date",
             header: "Date",
-            meta: { className: "w-28", mono: true, mobile: { slot: "meta" } },
+            meta: { className: "w-28", mono: true },
             cell: (info) => info.getValue() ?? <NoneValue />,
           }),
         );
@@ -235,7 +235,6 @@ export function LinkExpensesDialog({
           createCurrencyColumn(helper, "cost", {
             header: "Cost",
             className: "w-28",
-            mobile: { slot: "trailing" },
           }),
         );
         add(
@@ -244,7 +243,6 @@ export function LinkExpensesDialog({
             header: "Trade",
             meta: {
               className: "w-36",
-              mobile: { slot: "meta", priority: 20 },
             },
             cell: (info) => {
               const trade = info.getValue();
@@ -271,7 +269,6 @@ export function LinkExpensesDialog({
             header: "Project",
             meta: {
               className: "w-36",
-              mobile: { slot: "meta", priority: 30 },
             },
             cell: (info) => {
               const row = info.row.original;
@@ -305,7 +302,7 @@ export function LinkExpensesDialog({
             header: "Current purchase",
             meta: {
               className: "w-36",
-              mobile: { slot: "meta", priority: 40, label: "Purchase" },
+              menuLabel: "Purchase",
             },
             cell: (info) =>
               info.row.original.filed ? (

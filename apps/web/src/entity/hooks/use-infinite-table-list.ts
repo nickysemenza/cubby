@@ -106,7 +106,6 @@ interface UseInfiniteTableListReturn<
   infiniteScroll: InfiniteScrollControls<TData>;
   refreshControls: {
     onRefresh: () => Promise<void>;
-    isRefreshing: boolean;
   };
 }
 
@@ -456,7 +455,6 @@ export function useInfiniteTableList<
         // Invalidation is the existing signal for a strong operation refetch.
         await invalidateOperationTags(queryClient, exactRippleTags(tags));
       },
-      isRefreshing: isRefetching && !isFetchingNextPage,
     },
   };
 }

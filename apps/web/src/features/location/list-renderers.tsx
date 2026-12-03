@@ -19,7 +19,6 @@ const productLink: ListRenderer<"location"> = (helper, queryClient) =>
         {
           header: "Is a",
           className: "w-56",
-          mobile: { slot: "meta", priority: 40 },
         },
       ),
     );
@@ -45,7 +44,6 @@ const valuationSummary: ListRenderer<"location"> = (helper) =>
           meta: {
             className: "w-[180px]",
             numeric: true,
-            mobile: { slot: "trailing", priority: 10 },
           },
         },
       ),

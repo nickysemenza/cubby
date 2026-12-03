@@ -84,7 +84,6 @@ export const recipeListOverride = defineListOverride<
             enableSorting: true,
             meta: attachCubbyColumnMeta({
               className: "w-48",
-              mobile: { slot: "subtitle", priority: 10 },
             }),
             cell: (info) => {
               const recipe = info.row.original;
@@ -110,7 +109,6 @@ export const recipeListOverride = defineListOverride<
               meta: attachCubbyColumnMeta({
                 numeric: true,
                 className: "w-24",
-                mobile: { slot: "trailing", priority: 5, interactive: true },
               }),
               cell: (info) => {
                 const recipe = info.row.original;

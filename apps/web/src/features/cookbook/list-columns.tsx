@@ -48,7 +48,6 @@ const overrides = createCubbyColumnCollection<CookbookSummary>((add) => {
       meta: {
         numeric: true,
         className: "w-32",
-        mobile: { slot: "meta", priority: 20 },
       },
       // `sourceRecipeCount` is how many recipes the stored extraction holds;
       // `recipeCount` how many are imported. A book in the retired format is
@@ -101,7 +100,7 @@ const overrides = createCubbyColumnCollection<CookbookSummary>((add) => {
       id: "product",
       header: "Physical copy",
       enableSorting: false,
-      meta: { className: "w-56", mobile: { slot: "meta", priority: 40 } },
+      meta: { className: "w-56" },
       cell: (info) => {
         const product = info.row.original.product;
         return product ? (

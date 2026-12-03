@@ -86,7 +86,6 @@ export const progressListRenderer =
           enableSorting: false,
           meta: attachCubbyColumnMeta<TRow>({
             widthKind: "progress",
-            mobile: { slot: "meta", priority: 20 },
           }),
           cell: ({ row }) => (
             <ProgressCell

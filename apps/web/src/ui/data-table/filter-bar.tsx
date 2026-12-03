@@ -7,8 +7,6 @@ import {
   FILTER_NONE,
   splitTypedList,
 } from "@cubby/schemas/filter-sentinel-fields";
-
-import "./table.css";
 import {
   describeNumberRangeBounds,
   describeRangeBounds,
@@ -623,6 +621,25 @@ function TriStateEditor({ field, filter, setValues, clear }: FieldEditorProps) {
   );
 }
 
+function useFilterOptionSource(
+  field: FilterBarField,
+  filter: Filter | undefined,
+) {
+  useEffect(() => {
+    field.onActivate?.(selectedValues(filter?.values ?? []));
+  }, [field, filter?.values]);
+  return {
+    onSearchChange: field.onSearchChange,
+    isLoading: field.isLoading,
+    hasNextPage: field.hasNextPage,
+    isFetchingNextPage: field.isFetchingNextPage,
+    onLoadMore: field.onLoadMore,
+    error: field.error,
+    onRetry: field.onRetry,
+    records: field.records,
+  };
+}
+
 /**
  * A value list edited in place: the inline Picker's checklist, each pick
  * written as it is made. Any value / No value lead the roster above its
@@ -655,9 +672,7 @@ function ChecklistEditor({
     [roster],
   );
   const label = labelOf(field);
-  useEffect(() => {
-    field.onActivate?.(selectedValues(filter?.values ?? []));
-  }, [field, filter?.values]);
+  const optionSource = useFilterOptionSource(field, filter);
   const header =
     field.matchAll || field.subtree || field.exclude ? (
       <>
@@ -706,14 +721,7 @@ function ChecklistEditor({
       onValuesChange={(picked) =>
         setValues(withSideValues(values, side, picked))
       }
-      onSearchChange={field.onSearchChange}
-      isLoading={field.isLoading}
-      hasNextPage={field.hasNextPage}
-      isFetchingNextPage={field.isFetchingNextPage}
-      onLoadMore={field.onLoadMore}
-      error={field.error}
-      onRetry={field.onRetry}
-      records={field.records}
+      {...optionSource}
       header={header}
       renderItem={
         field.referenceEntity || roster.some((option) => option.glyph)
@@ -790,9 +798,7 @@ function SingleValueEditor({
     (field.dateRange === true || field.numberRange !== undefined) &&
     value !== undefined &&
     parseRangeBounds(value) !== undefined;
-  useEffect(() => {
-    field.onActivate?.(selectedValues(filter?.values ?? []));
-  }, [field, filter?.values]);
+  const optionSource = useFilterOptionSource(field, filter);
   return (
     <Picker
       presentation="inline"
@@ -800,14 +806,7 @@ function SingleValueEditor({
       value={isBounds ? null : (value ?? null)}
       onValueChange={(next) => (next === null ? clear() : setValues([next]))}
       label={`Filter ${labelOf(field)}`}
-      onSearchChange={field.onSearchChange}
-      isLoading={field.isLoading}
-      hasNextPage={field.hasNextPage}
-      isFetchingNextPage={field.isFetchingNextPage}
-      onLoadMore={field.onLoadMore}
-      error={field.error}
-      onRetry={field.onRetry}
-      records={field.records}
+      {...optionSource}
     />
   );
 }
@@ -845,28 +844,23 @@ function FieldValueEditor(props: FieldEditorProps) {
   if (isTriState(field)) return <TriStateEditor {...props} />;
   const value = filter?.values[0];
   const hasPresets = visibleOptions(field, filter).length > 0;
-  if (field.numberRange)
+  const setBound = (next: string | undefined) =>
+    setValues(next === undefined ? [] : [next]);
+  if (field.numberRange || field.dateRange)
     return (
       <>
         {hasPresets && <SingleValueEditor {...props} />}
-        <NumberRangeBounds
-          label={labelOf(field)}
-          range={field.numberRange}
-          value={value}
-          separated={hasPresets}
-          onChange={(next) => setValues(next === undefined ? [] : [next])}
-        />
-        <BoundsHint field={field} />
-      </>
-    );
-  if (field.dateRange)
-    return (
-      <>
-        {hasPresets && <SingleValueEditor {...props} />}
-        <DateRangeBounds
-          value={value}
-          onChange={(next) => setValues(next === undefined ? [] : [next])}
-        />
+        {field.numberRange ? (
+          <NumberRangeBounds
+            label={labelOf(field)}
+            range={field.numberRange}
+            value={value}
+            separated={hasPresets}
+            onChange={setBound}
+          />
+        ) : (
+          <DateRangeBounds value={value} onChange={setBound} />
+        )}
         <BoundsHint field={field} />
       </>
     );
@@ -917,16 +911,11 @@ const resultLine = ({ matching, total, noun }: FilterResultCount) =>
 function panelSections(
   fields: readonly FilterBarField[],
   filtersByField: ReadonlyMap<string, Filter>,
-  open: { key: string; active: boolean } | null,
 ) {
   const active: FilterBarField[] = [];
   const groups = new Map<string, FilterBarField[]>();
   for (const field of fields) {
-    const isActive =
-      field.key === open?.key
-        ? open.active
-        : isFieldActive(filtersByField.get(field.key));
-    if (isActive) {
+    if (isFieldActive(filtersByField.get(field.key))) {
       active.push(field);
       continue;
     }
@@ -1018,7 +1007,7 @@ function FilterMark({
         style={{ backgroundColor: option.color }}
       />
     );
-  if (option && (option.thumb || option.icon || option.color || option.glyph))
+  if (option && (option.thumb || option.icon || option.glyph))
     return <PickerVisual item={pickerOptionItem(option)} size={16} />;
   return (
     <span className="flex size-3 shrink-0 items-center justify-center text-muted-foreground [&_svg]:size-3">
@@ -1030,19 +1019,16 @@ function FilterMark({
 function PanelRow({
   field,
   filter,
-  open,
   onToggle,
   children,
 }: {
   field: FilterBarField;
   filter: Filter | undefined;
-  open: boolean;
   onToggle: () => void;
   children: ReactNode;
 }) {
   const label = labelOf(field);
   const summary = filterSummary(field, filter);
-  const editorId = useId();
   const triState = isTriState(field);
   if (field.unsupportedReason)
     return (
@@ -1056,50 +1042,40 @@ function PanelRow({
     );
   const Label = triState ? "span" : "button";
   return (
-    <div className={cn("rounded-sm", open && "bg-muted/60")}>
-      <div className="flex min-h-6.5 items-center gap-2 rounded-sm px-2 hover:bg-muted max-sm:min-h-11">
-        <span className="flex size-4.5 shrink-0 items-center justify-center rounded-[4px] bg-muted text-muted-foreground [&_svg]:size-3">
-          <FilterTypeGlyph field={field} />
+    <div className="flex min-h-6.5 items-center gap-2 rounded-sm px-2 hover:bg-muted max-sm:min-h-11">
+      <span className="flex size-4.5 shrink-0 items-center justify-center rounded-[4px] bg-muted text-muted-foreground [&_svg]:size-3">
+        <FilterTypeGlyph field={field} />
+      </span>
+      <Label
+        type={triState ? undefined : "button"}
+        aria-label={summary ? `${label}: ${summary}` : label}
+        aria-description={filterTypeLabel(field)}
+        title={summary ? `${label}: ${summary}` : label}
+        className="flex min-h-6.5 min-w-0 flex-1 items-center gap-2 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring max-sm:min-h-11"
+        onClick={triState ? undefined : onToggle}
+      >
+        <span className={cn("min-w-0 truncate", summary && "font-medium")}>
+          {label}
         </span>
-        <Label
-          type={triState ? undefined : "button"}
-          aria-expanded={triState ? undefined : open}
-          aria-controls={open && !triState ? editorId : undefined}
-          aria-label={summary ? `${label}: ${summary}` : label}
-          aria-description={filterTypeLabel(field)}
-          title={summary ? `${label}: ${summary}` : label}
-          className="flex min-h-6.5 min-w-0 flex-1 items-center gap-2 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring max-sm:min-h-11"
-          onClick={triState ? undefined : onToggle}
-        >
-          <span className={cn("min-w-0 truncate", summary && "font-medium")}>
-            {label}
+        <span className="shrink-0 text-xs text-muted-foreground">
+          {filterTypeLabel(field)}
+        </span>
+        {!triState && summary && (
+          <span className="ml-auto flex min-w-0 items-center gap-1 font-medium">
+            <FilterMark field={field} filter={filter} />
+            <span className="truncate">{summary}</span>
           </span>
-          <span className="shrink-0 text-xs text-muted-foreground">
-            {filterTypeLabel(field)}
-          </span>
-          {!triState && summary && (
-            <span className="ml-auto flex min-w-0 items-center gap-1 font-medium">
-              <FilterMark field={field} filter={filter} />
-              <span className="truncate">{summary}</span>
-            </span>
-          )}
-        </Label>
-        {triState && <div className="ml-auto">{children}</div>}
-      </div>
-      {open && !triState ? (
-        <div id={editorId} className="pt-1 pr-2 pb-2 pl-6.5">
-          {children}
-        </div>
-      ) : null}
+        )}
+      </Label>
+      {triState && <div className="ml-auto">{children}</div>}
     </div>
   );
 }
 
 /**
  * The Filters panel: every declared filter, searchable, the active ones
- * first and the rest grouped by their edit section. Rows expand their editor
- * in place and every edit applies as it is made; the footer reports the
- * live result count.
+ * first and the rest grouped by their edit section. Booleans edit in the
+ * roster; other fields open a dedicated editor. Edits apply immediately.
  */
 export function FiltersPanel({
   filters,
@@ -1119,18 +1095,14 @@ export function FiltersPanel({
   resultCount?: FilterResultCount;
 }) {
   const [query, setQuery] = useState("");
-  const { filtersByField, chipFields, setValues, clear } = useFilterEdits({
-    filters,
-    fields,
-    onChange,
-    searchKey,
-  });
-  const placed = (key: string | null) =>
-    key === null
-      ? null
-      : { key, active: isFieldActive(filtersByField.get(key)) };
-  const [open, setOpen] = useState(() => placed(initialKey));
-  const openKey = open?.key ?? null;
+  const { filtersByField, chipFields, setValues, clear, activeCount } =
+    useFilterEdits({
+      filters,
+      fields,
+      onChange,
+      searchKey,
+    });
+  const [openKey, setOpenKey] = useState(initialKey);
   useEffect(() => {
     onEditorChange?.(openKey);
     return () => onEditorChange?.(null);
@@ -1139,25 +1111,25 @@ export function FiltersPanel({
   const matches = chipFields.filter((field) =>
     labelOf(field).toLocaleLowerCase().includes(needle),
   );
-  const { active, groups } = panelSections(matches, filtersByField, open);
-  const activeCount = chipFields.filter((field) =>
-    isFieldActive(filtersByField.get(field.key)),
-  ).length;
+  const { active, groups } = panelSections(matches, filtersByField);
+  const editor = (field: FilterBarField) => (
+    <FilterFieldEditor
+      key={field.key}
+      field={field}
+      filter={filtersByField.get(field.key)}
+      side={field.key === initialKey ? initialSide : "is"}
+      setValues={(values) => setValues(field, values)}
+      clear={() => clear(field)}
+    />
+  );
   const row = (field: FilterBarField) => (
     <PanelRow
       key={field.key}
       field={field}
       filter={filtersByField.get(field.key)}
-      open={openKey === field.key}
-      onToggle={() => setOpen(placed(openKey === field.key ? null : field.key))}
+      onToggle={() => setOpenKey(field.key)}
     >
-      <FilterFieldEditor
-        field={field}
-        filter={filtersByField.get(field.key)}
-        side={field.key === initialKey ? initialSide : "is"}
-        setValues={(values) => setValues(field, values)}
-        clear={() => clear(field)}
-      />
+      {isTriState(field) && editor(field)}
     </PanelRow>
   );
   const focusedField = chipFields.find((field) => field.key === openKey);
@@ -1176,7 +1148,7 @@ export function FiltersPanel({
             value={query}
             onChange={(event) => {
               setQuery(event.target.value);
-              setOpen(null);
+              setOpenKey(null);
             }}
             placeholder="Find a filter"
             aria-label="Find a filter"
@@ -1202,7 +1174,7 @@ export function FiltersPanel({
             <button
               type="button"
               className="mb-2 inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-              onClick={() => setOpen(null)}
+              onClick={() => setOpenKey(null)}
             >
               <ArrowLeftIcon aria-hidden className="size-3" />
               All filters
@@ -1230,14 +1202,7 @@ export function FiltersPanel({
                 {filterOperationsLabel(focusedField)}
               </p>
             )}
-            <FilterFieldEditor
-              key={focusedField.key}
-              field={focusedField}
-              filter={filtersByField.get(focusedField.key)}
-              side={focusedField.key === initialKey ? initialSide : "is"}
-              setValues={(values) => setValues(focusedField, values)}
-              clear={() => clear(focusedField)}
-            />
+            {editor(focusedField)}
           </section>
         ) : (
           <>
@@ -1362,36 +1327,25 @@ function ActiveFilterChips({
   onEditorChange?: (key: string | null) => void;
   className?: string;
 }) {
-  const [editingKey, setEditingKey] = useState<string | null>(null);
-  const [addOpen, setAddOpen] = useState(false);
-  const { filtersByField, chipFields, setValues, clear } = useFilterEdits({
-    filters,
-    fields,
-    onChange,
-    searchKey,
-  });
-  useEffect(() => {
-    if (addOpen) return;
-    onEditorChange?.(
-      editingKey ? editingKey.slice(0, editingKey.lastIndexOf(":")) : null,
-    );
-  }, [addOpen, editingKey, onEditorChange]);
-  const active = chipFields.filter((field) =>
-    isFieldActive(filtersByField.get(field.key)),
-  );
-  // The chip being edited stays while its editor is open, even emptied:
-  // unpicking the last value before picking another must not close it.
-  const editingSplit = editingKey?.lastIndexOf(":") ?? -1;
-  const editingField = editingKey?.slice(0, editingSplit);
-  const editingSide: FilterSide =
-    editingKey?.slice(editingSplit + 1) === "isNot" ? "isNot" : "is";
+  const [openChip, setOpenChip] = useState<{
+    field: string;
+    side: FilterSide;
+  } | null>(null);
+  const { filtersByField, chipFields, setValues, clear, activeCount } =
+    useFilterEdits({
+      filters,
+      fields,
+      onChange,
+      searchKey,
+    });
+  // Keep an open chip mounted while its editor has no selected values.
   const shown = chipFields.filter(
     (field) =>
-      field.key === editingField ||
+      field.key === openChip?.field ||
       isFieldActive(filtersByField.get(field.key)),
   );
   const counted =
-    active.length > 0 && resultCount ? resultLine(resultCount) : null;
+    activeCount > 0 && resultCount ? resultLine(resultCount) : null;
   // Nothing active: no strip (the toolbar's Filter button is the way in).
   if (shown.length === 0) return null;
   return (
@@ -1405,13 +1359,13 @@ function ActiveFilterChips({
       {shown.flatMap((field) => {
         const filter = filtersByField.get(field.key);
         const sides = activeSides(filter?.values);
-        if (field.key === editingField && !sides.includes(editingSide))
-          sides.push(editingSide);
+        if (field.key === openChip?.field && !sides.includes(openChip.side))
+          sides.push(openChip.side);
         return sides.map((side) => {
-          const key = `${field.key}:${side}`;
+          const open = field.key === openChip?.field && openChip.side === side;
           return (
             <FilterChip
-              key={key}
+              key={`${field.key}:${side}`}
               editor={
                 <FiltersPanel
                   filters={filters}
@@ -1427,19 +1381,27 @@ function ActiveFilterChips({
               field={field}
               filter={filter}
               side={side}
-              open={editingKey === key}
-              onOpenChange={(open) => setEditingKey(open ? key : null)}
+              open={open}
+              onOpenChange={(next) =>
+                setOpenChip((current) =>
+                  next
+                    ? { field: field.key, side }
+                    : current?.field === field.key && current.side === side
+                      ? null
+                      : current,
+                )
+              }
               setValues={(values) => setValues(field, values)}
               clear={() => {
                 clear(field);
-                setEditingKey(null);
+                setOpenChip(null);
               }}
             />
           );
         });
       })}
       {chipFields.length > 0 && (
-        <Popover open={addOpen} onOpenChange={setAddOpen}>
+        <Popover>
           <PopoverTrigger
             render={
               <Button
@@ -1476,12 +1438,8 @@ function ActiveFilterChips({
 }
 
 /** `/` focuses the search when the person is not already typing somewhere. */
-function useSlashHotkey(
-  input: RefObject<HTMLInputElement | null>,
-  enabled: boolean,
-) {
+function useSlashHotkey(input: RefObject<HTMLInputElement | null>) {
   useEffect(() => {
-    if (!enabled) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (
         event.key !== "/" ||
@@ -1499,77 +1457,59 @@ function useSlashHotkey(
       )
         return;
       const element = input.current;
-      // Hidden (the other breakpoint's copy): leave the key alone.
       if (!element || element.getClientRects().length === 0) return;
       event.preventDefault();
       element.focus();
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [enabled, input]);
+  }, [input]);
 }
 
-/** The declared broad-search input: compact with a `/` hotkey on desktop, full-height in the mobile tier. */
+/** The broad-search input, with a `/` hotkey. */
 function FilterSearchField({
-  dense = false,
   label,
   value,
   onChange,
   onClear,
 }: {
-  dense?: boolean;
   label: string;
   value: string;
   onChange: (value: string) => void;
-  /** Desktop only: renders a clear button while the input has text. */
-  onClear?: () => void;
+  onClear: () => void;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
-  useSlashHotkey(inputRef, dense);
+  useSlashHotkey(inputRef);
   return (
-    <div
-      className={cn(
-        "relative flex items-center",
-        dense ? "h-(--input-height) min-w-40 flex-1" : "h-9 flex-1",
-      )}
-    >
-      <MagnifyingGlassIcon
-        className={cn(
-          "pointer-events-none absolute text-muted-foreground",
-          dense ? "left-2 size-3.5" : "left-2.5 size-4",
-        )}
-      />
+    <div className="relative flex h-(--input-height) min-w-40 flex-1 items-center">
+      <MagnifyingGlassIcon className="pointer-events-none absolute left-2 size-3.5 text-muted-foreground" />
       <Input
         ref={inputRef}
         value={value}
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={(event) => {
-          if (event.key === "Escape" && dense) event.currentTarget.blur();
+          if (event.key === "Escape") event.currentTarget.blur();
         }}
         placeholder={label}
         aria-label={label}
-        aria-keyshortcuts={dense ? "/" : undefined}
-        className={
-          dense
-            ? "h-(--input-height) pr-7 pl-7 text-sm md:text-sm"
-            : "h-9 pr-3 pl-8"
-        }
+        aria-keyshortcuts="/"
+        className="h-(--input-height) pr-7 pl-7 text-sm md:text-sm"
       />
-      {value && onClear ? (
+      {value ? (
         <RemoveButton
           type="button"
           aria-label="Clear search"
           className="absolute right-1.5 text-muted-foreground"
           onClick={onClear}
         />
-      ) : dense ? (
+      ) : (
         <Kbd
           aria-hidden
           className="pointer-events-none absolute right-1.5 flex h-4 min-w-4 items-center justify-center rounded-[3px] border border-border px-1 font-mono text-2xs text-muted-foreground"
         >
           /
         </Kbd>
-      ) : null}
+      )}
     </div>
   );
 }
@@ -1604,17 +1544,16 @@ export function FilterBar({
   /** Which editor is open, so the owner can load its facets. */
   onEditorChange?: (key: string | null) => void;
 }) {
-  const [panelOpen, setPanelOpen] = useState(false);
-  const [panelKey, setPanelKey] = useState<string | null>(null);
+  const [panel, setPanel] = useState<{ key?: string; revision: number } | null>(
+    null,
+  );
   useEffect(() => {
-    if (!editRequest) return;
-    setPanelKey(editRequest.key);
-    setPanelOpen(true);
+    if (editRequest)
+      setPanel((previous) => ({
+        key: editRequest.key,
+        revision: (previous?.revision ?? 0) + 1,
+      }));
   }, [editRequest]);
-  const onPanelOpenChange = (open: boolean) => {
-    setPanelOpen(open);
-    if (!open) setPanelKey(null);
-  };
   const {
     filtersByField,
     searchField,
@@ -1622,6 +1561,7 @@ export function FilterBar({
     setValues,
     clear,
     searchValue,
+    activeCount,
   } = useFilterEdits({ filters, fields, onChange, searchKey });
   useEffect(() => {
     for (const field of fields) {
@@ -1630,9 +1570,6 @@ export function FilterBar({
         field.onActivate?.(selectedValues(filter.values));
     }
   }, [fields, filtersByField]);
-  const activeCount = chipFields.filter((field) =>
-    isFieldActive(filtersByField.get(field.key)),
-  ).length;
   const chips = (
     <ActiveFilterChips
       filters={filters}
@@ -1650,7 +1587,6 @@ export function FilterBar({
     >
       {searchField && (
         <FilterSearchField
-          dense
           label={
             searchPlaceholder ?? `Search ${searchField.label ?? "records"}`
           }
@@ -1660,7 +1596,10 @@ export function FilterBar({
         />
       )}
       {chipFields.length > 0 && (
-        <Popover open={panelOpen} onOpenChange={onPanelOpenChange}>
+        <Popover
+          open={panel !== null}
+          onOpenChange={(open) => setPanel(open ? { revision: 0 } : null)}
+        >
           <PopoverTrigger
             render={
               <Button
@@ -1682,12 +1621,12 @@ export function FilterBar({
           </PopoverTrigger>
           <PopoverContent align="start" className="w-[28rem] p-0">
             <FiltersPanel
-              key={panelKey ?? ""}
+              key={panel?.revision}
               filters={filters}
               fields={fields}
               onChange={onChange}
               searchKey={searchKey}
-              initialKey={panelKey}
+              initialKey={panel?.key}
               onEditorChange={onEditorChange}
               resultCount={resultCount}
             />
@@ -1724,7 +1663,9 @@ function useFilterEdits({
   );
   const searchField = fields.find((field) => field.key === searchKey);
   const chipFields = fields.filter((field) => field.key !== searchKey);
-  const activeCount = filters.filter(hasFilterValue).length;
+  const activeCount = chipFields.filter((field) =>
+    isFieldActive(filtersByField.get(field.key)),
+  ).length;
 
   const setValues = (field: FilterBarField, values: string[]) => {
     const existing = filtersByField.get(field.key);

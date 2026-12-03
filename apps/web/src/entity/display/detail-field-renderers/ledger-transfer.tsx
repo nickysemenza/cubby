@@ -1,7 +1,7 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 
 import { fieldEnumOptions } from "~/entity/display/enum-field-display";
-import { renderOptionCell } from "~/entity/table/column-helpers";
+import { renderOptionCell } from "~/entity/display/enum-field-display";
 
 import type { EntityDetailFieldRenderers } from "./index";
 

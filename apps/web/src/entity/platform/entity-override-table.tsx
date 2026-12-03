@@ -35,7 +35,6 @@ const columnsFor = (families: readonly string[]) =>
         header: "Entity",
         size: 160,
         meta: attachCubbyColumnMeta<OverrideRow>({
-          mobile: { slot: "title", priority: 0 },
           filterConfig: {
             filterType: "select",
             placeholder: "Filter entity",
@@ -55,7 +54,6 @@ const columnsFor = (families: readonly string[]) =>
         size: 280,
         meta: attachCubbyColumnMeta<OverrideRow>({
           mono: true,
-          mobile: { slot: "subtitle", priority: 0 },
           filterConfig: {
             label: "Override type",
             filterType: "select",
@@ -75,7 +73,6 @@ const columnsFor = (families: readonly string[]) =>
         size: 260,
         meta: attachCubbyColumnMeta<OverrideRow>({
           mono: true,
-          mobile: { slot: "meta", priority: 1 },
         }),
       }),
     );
@@ -84,9 +81,7 @@ const columnsFor = (families: readonly string[]) =>
         id: "without",
         header: "Without override",
         size: 260,
-        meta: attachCubbyColumnMeta<OverrideRow>({
-          mobile: { slot: "meta", priority: 2 },
-        }),
+        meta: attachCubbyColumnMeta<OverrideRow>({}),
       }),
     );
     add(
@@ -94,7 +89,6 @@ const columnsFor = (families: readonly string[]) =>
         header: "Outcome",
         size: 160,
         meta: attachCubbyColumnMeta<OverrideRow>({
-          mobile: { slot: "trailing", priority: 0 },
           filterConfig: {
             filterType: "select",
             placeholder: "Filter outcome",

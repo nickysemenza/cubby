@@ -50,10 +50,7 @@ import { referenceEntitySearch } from "~/entity/picker/reference-entity-search";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { fieldGuessSource } from "~/entity/suggestions/field-suggestion";
 import { RecordFieldSuggestion } from "~/entity/suggestions/record-suggestions";
-import {
-  createEditableAccessorColumn,
-  renderOptionCell,
-} from "~/entity/table/column-helpers";
+import { createEditableAccessorColumn } from "~/entity/table/column-helpers";
 import {
   EditableCell,
   EditableDateRangeCell,
@@ -68,10 +65,7 @@ import {
   type CubbyColumnHelper,
   type CubbyColumnDef,
 } from "~/ui/data-table/table-features";
-import {
-  attachCubbyColumnMeta,
-  type MobileColumnMeta,
-} from "~/ui/data-table/table-meta";
+import { attachCubbyColumnMeta } from "~/ui/data-table/table-meta";
 import { CellMagnitudeBar } from "~/ui/data-table/visuals/cell-visual";
 import { FieldRecordValue } from "~/ui/derived/record-value";
 import { Button } from "~/ui/primitives/button";
@@ -88,7 +82,6 @@ import { RecordList, RecordRow } from "~/ui/records/record-list";
 import { ExternalLinkText } from "~/ui/text/external-link";
 import { tryFormatAmount } from "~/ui/text/format-amount";
 import { NoneValue } from "~/ui/text/none-value";
-import { CurrencyValue } from "~/ui/values/currency-value";
 import { DateDisplay } from "~/ui/values/date-display";
 import {
   NumberValue,
@@ -121,7 +114,13 @@ import {
   enumDisplayValue,
   enumFieldOptions,
   enumFieldSuggestSource,
+  renderOptionCell,
 } from "./enum-field-display";
+import {
+  isOpenDeadline,
+  isUnsettledRecord,
+  renderMoneyValue,
+} from "./field-value";
 import { listRendererColumns } from "./list-field-renderers";
 import { ResolvedListValue } from "./resolved-list-value";
 
@@ -329,11 +328,9 @@ function renderFormattedScalar(
     // and a zero is muted — `CurrencyValue` owns that tone for both formats.
     case "currency":
     case "signedCurrency":
-      return value.kind === "number" ? (
-        <CurrencyValue value={value.raw} />
-      ) : (
-        renderScalarValue(value, surface)
-      );
+      return value.kind === "number"
+        ? renderMoneyValue(value.raw)
+        : renderScalarValue(value, surface);
     case "plainDate":
       return renderScalarValue(
         {
@@ -423,26 +420,6 @@ function resolutionEmptyLabel(
   )
     return <UnknownPersonValue label={text} />;
   return <span className="text-muted-foreground">{text}</span>;
-}
-
-/**
- * The declaration's `mobile.slot` is a plain string — it's just the slot name
- * a `.entity.ts` author typed, not the shared table's own `MobileSlot` union —
- * so this is the one place that trusts a declared slot name at the table's
- * boundary rather than plumbing the union type back through the generator.
- */
-function toMobileColumnMeta(
-  mobile: DisplayField["display"]["mobile"],
-): MobileColumnMeta | undefined {
-  if (!mobile) return undefined;
-  return {
-    // SAFETY: entity declarations only ever write one of MobileColumnMeta's
-    // own slot literals (compile.ts requires a nonempty string, not a real
-    // enum) — this is the declared-metadata boundary that trusts that.
-    slot: mobile.slot as MobileColumnMeta["slot"],
-    priority: mobile.priority,
-    interactive: mobile.interactive,
-  };
 }
 
 // A structured array behind a `text-array` kind (product `externalIds` reads
@@ -788,66 +765,7 @@ export function renderDetailFieldValue<TRecord extends object>(
       <span className="whitespace-pre-line">{label}</span>
     );
   }
-  const reference = readDisplayReferenceField(record, field);
-  if (reference !== null) {
-    if (
-      reference.items.length === 0 &&
-      !reference.unclassifiedAllocations?.length
-    )
-      return reference.incomplete ? (
-        <span>Unclassified</span>
-      ) : (
-        <>Not recorded</>
-      );
-    return (
-      <>
-        {referenceBrowse(queryClient, record, field)}
-        <ReferencePreview
-          items={reference.items}
-          limit={field.display.referencePreviewLimit}
-          renderItem={(item) => (
-            <span className="flex max-w-full min-w-0 items-center gap-2">
-              {referenceLink(reference.entity, item)}
-              {item.amount !== undefined && (
-                <span className="tabular-nums">
-                  {item.amount === null
-                    ? "Unpriced"
-                    : formatCurrency(item.amount)}
-                </span>
-              )}
-            </span>
-          )}
-        />
-        {!!reference.unclassifiedAllocations?.length && (
-          <span className="text-muted-foreground">
-            Unclassified ·{" "}
-            {reference.unclassifiedAllocations
-              .map((share) =>
-                share.amount == null
-                  ? "Unpriced"
-                  : formatCurrency(share.amount),
-              )
-              .join(", ")}
-          </span>
-        )}
-        {reference.incomplete && !reference.unclassifiedAllocations?.length && (
-          <span className="text-muted-foreground">Partly unclassified</span>
-        )}
-      </>
-    );
-  }
-  if (isProseField(field.key, field.control) && field.display.format === null)
-    return renderProseValue(
-      readScalarField(queryClient, entity, record, field),
-      "detail",
-    );
-  return renderFormattedScalar(
-    queryClient,
-    field.display.format,
-    readScalarField(queryClient, entity, record, field),
-    "detail",
-    { entity, field },
-  );
+  return renderFieldValue(queryClient, entity, record, field, "detail");
 }
 
 /** Dense surfaces prefer a row-backed domain value before scalar fallback. */
@@ -864,53 +782,98 @@ export function renderCompactFieldValue<TRecord extends object>(
   if (field.kind === "dateRange") return renderDateRangeValue(record, field);
   const emptyLabel = resolutionEmptyLabel(queryClient, entity, record, field);
   if (emptyLabel) return emptyLabel;
-  const reference = readDisplayReferenceField(record, field);
-  if (reference !== null) {
-    if (reference.items.length === 0)
-      return reference.incomplete ? <span>Unclassified</span> : <NoneValue />;
-    if (singleLine)
-      return (
-        <ReferencePreview
-          items={reference.items}
-          limit={field.display.referencePreviewLimit}
-          renderItem={(item) => referenceLink(reference.entity, item, true)}
-          singleLine
-          trailing={
-            reference.incomplete ? (
-              <span className="text-muted-foreground">Partly unclassified</span>
-            ) : (
-              referenceBrowse(queryClient, record, field)
-            )
-          }
-        />
-      );
-    return (
-      <>
-        {referenceBrowse(queryClient, record, field)}
-        <ReferencePreview
-          items={reference.items}
-          limit={field.display.referencePreviewLimit}
-          renderItem={(item) => referenceLink(reference.entity, item)}
-        />
-        {reference.incomplete && (
-          <span className="text-muted-foreground">Partly unclassified</span>
-        )}
-      </>
-    );
-  }
-  const value = readScalarField(queryClient, entity, record, field);
-  if (isProseField(field.key, field.control) && field.display.format === null)
-    return renderProseValue(value, "list");
-  return renderFormattedScalar(
+  return renderFieldValue(
     queryClient,
-    field.display.format,
-    value,
+    entity,
+    record,
+    field,
     "list",
-    {
+    singleLine,
+  );
+}
+
+function renderFieldValue<TRecord extends object>(
+  queryClient: QueryClient,
+  entity: Entity,
+  record: TRecord,
+  field: DisplayField,
+  surface: DisplaySurface,
+  singleLine = false,
+): ReactNode {
+  const reference = readDisplayReferenceField(record, field);
+  if (reference === null)
+    return renderFieldScalar(
+      queryClient,
       entity,
       field,
-    },
+      readScalarField(queryClient, entity, record, field),
+      surface,
+    );
+
+  const allocations =
+    surface === "detail" ? reference.unclassifiedAllocations : undefined;
+  if (reference.items.length === 0 && !allocations?.length) {
+    if (reference.incomplete) return <span>Unclassified</span>;
+    return surface === "detail" ? "Not recorded" : <NoneValue />;
+  }
+  const browse = referenceBrowse(queryClient, record, field);
+  const unclassified = reference.incomplete && (
+    <span className="text-muted-foreground">Partly unclassified</span>
   );
+  const allocationAmount = (amount: number | null | undefined) =>
+    amount == null ? "Unpriced" : formatCurrency(amount);
+  return (
+    <>
+      {!singleLine && browse}
+      <ReferencePreview
+        items={reference.items}
+        limit={field.display.referencePreviewLimit}
+        singleLine={singleLine}
+        trailing={singleLine ? unclassified || browse : undefined}
+        renderItem={(item) => {
+          const link = referenceLink(reference.entity, item, singleLine);
+          return surface === "detail" ? (
+            <span className="flex max-w-full min-w-0 items-center gap-2">
+              {link}
+              {item.amount !== undefined && (
+                <span className="tabular-nums">
+                  {allocationAmount(item.amount)}
+                </span>
+              )}
+            </span>
+          ) : (
+            link
+          );
+        }}
+      />
+      {allocations?.length ? (
+        <span className="text-muted-foreground">
+          Unclassified ·{" "}
+          {allocations
+            .map((share) => allocationAmount(share.amount))
+            .join(", ")}
+        </span>
+      ) : (
+        !singleLine && unclassified
+      )}
+    </>
+  );
+}
+
+function renderFieldScalar(
+  queryClient: QueryClient,
+  entity: Entity,
+  field: DisplayField,
+  value: ScalarDisplayValue,
+  surface: DisplaySurface,
+): ReactNode {
+  const format = field.display.format;
+  return format === null && isProseField(field.key, field.control)
+    ? renderProseValue(value, surface)
+    : renderFormattedScalar(queryClient, format, value, surface, {
+        entity,
+        field,
+      });
 }
 
 /** Real phone targets keep adjacent filter and explanation hit areas disjoint. */
@@ -1065,40 +1028,6 @@ const entityDetailFields = (
 };
 
 /** Statuses that settle a deadline; a settled record is never overdue. */
-const SETTLED_STATUSES = new Set([
-  "done",
-  "completed",
-  "complete",
-  "cancelled",
-  "canceled",
-  "finished",
-  "skipped",
-  "closed",
-]);
-const settledRecord = z.looseObject({
-  status: z.string().nullish(),
-  completedAt: z.unknown().optional(),
-});
-
-/**
- * Whether a date field is a deadline the record still owes: a `dueDate`-keyed
- * field on a record that is neither settled by status nor completed.
- */
-export function isOpenDeadline(key: string, record: unknown): boolean {
-  if (!/(^d|D)ue(End)?Date$/.test(key)) return false;
-  const parsed = settledRecord.safeParse(record);
-  return isUnsettledRecord(parsed.success ? parsed.data : null);
-}
-
-function isUnsettledRecord(
-  record: z.infer<typeof settledRecord> | null,
-): boolean {
-  if (record === null) return true;
-  const { status, completedAt } = record;
-  if (status && SETTLED_STATUSES.has(status.toLowerCase())) return false;
-  return completedAt === undefined || completedAt === null;
-}
-
 const readDateRange = <TRecord extends object>(
   record: TRecord,
   field: DisplayField,
@@ -1119,7 +1048,6 @@ const renderDateRangeValue = <TRecord extends object>(
   const value = readDateRange(record, field);
   if (value === null) return <NoneValue />;
   const period = field.dateRange?.semantics === "period";
-  const settled = settledRecord.safeParse(record);
   return (
     <span>
       {period && value.start && !value.end
@@ -1130,9 +1058,7 @@ const renderDateRangeValue = <TRecord extends object>(
       <DateDisplay
         start={value.start}
         end={value.end}
-        due={
-          !period && isUnsettledRecord(settled.success ? settled.data : null)
-        }
+        due={!period && isUnsettledRecord(record)}
         className="tabular-nums"
       />
     </span>
@@ -1566,13 +1492,7 @@ function renderEditableField<TRecord extends object>(
           config={{ type: "currency" }}
           onSave={save}
           renderValue={(v) =>
-            displayed(
-              v === null ? (
-                <NoneValue />
-              ) : (
-                <CurrencyValue value={v} interactive={false} />
-              ),
-            )
+            displayed(renderMoneyValue(v, { interactive: false }))
           }
         />
       ) : (
@@ -1868,6 +1788,17 @@ export function createEntityDisplayColumns<TRecord extends object>(
       const columnId = field.display.columnId ?? field.key;
       // A column headed by the field's label paints its short form.
       const headerForm = columnHeaderFor(field);
+      const fieldMeta = {
+        entityColumnRole: "fact" as const,
+        provenance: field.provenance ?? undefined,
+        explanation: field.explanation
+          ? { entity, field: field.key, label: field.label }
+          : undefined,
+      };
+      const defaultMeta = {
+        ...fieldMeta,
+        className: widthClassName(field.display.width, field.kind),
+      };
       const add = <TValue,>(column: CubbyColumnDef<TRecord, TValue>) => {
         const meta = { ...column.meta };
         meta.presentation = listFieldPresentation(
@@ -1981,7 +1912,6 @@ export function createEntityDisplayColumns<TRecord extends object>(
               meta: {
                 entityColumnRole: "fact",
                 className: "w-80",
-                mobile: toMobileColumnMeta(field.display.mobile),
               },
               renderValue: (row) => renderDateRangeValue(row, field),
               renderEditable: (row) =>
@@ -2039,11 +1969,9 @@ export function createEntityDisplayColumns<TRecord extends object>(
             id: columnId,
             meta: attachCubbyColumnMeta({
               ...column.meta,
-              entityColumnRole: column.meta?.entityColumnRole ?? "fact",
-              provenance: field.provenance ?? undefined,
-              explanation: field.explanation
-                ? { entity, field: field.key, label: field.label }
-                : undefined,
+              ...fieldMeta,
+              entityColumnRole:
+                column.meta?.entityColumnRole ?? fieldMeta.entityColumnRole,
             }),
             header:
               column.header === undefined ||
@@ -2077,11 +2005,7 @@ export function createEntityDisplayColumns<TRecord extends object>(
           id: columnId,
           meta: attachCubbyColumnMeta({
             ...column.meta,
-            entityColumnRole: "fact",
-            provenance: field.provenance ?? undefined,
-            explanation: field.explanation
-              ? { entity, field: field.key, label: field.label }
-              : undefined,
+            ...fieldMeta,
           }),
           header:
             column.header === undefined ||
@@ -2120,13 +2044,7 @@ export function createEntityDisplayColumns<TRecord extends object>(
             header: field.label,
             enableSorting: defaultEnableSorting,
             meta: attachCubbyColumnMeta({
-              entityColumnRole: "fact",
-              provenance: field.provenance ?? undefined,
-              explanation: field.explanation
-                ? { entity, field: field.key, label: field.label }
-                : undefined,
-              className: widthClassName(field.display.width, field.kind),
-              mobile: toMobileColumnMeta(field.display.mobile),
+              ...defaultMeta,
               linksTo: referenceEntity,
               entityRefs: (row) => referenceMediaRefs(row, field),
             }),
@@ -2148,20 +2066,12 @@ export function createEntityDisplayColumns<TRecord extends object>(
                     ) : (
                       <NoneValue />
                     );
-                  return (
-                    compactFieldRendererFor(
-                      entity,
-                      field.key,
-                    )?.(row.original) ??
-                    renderCompactFieldValue(
-                      queryClient,
-                      entity,
-                      row.original,
-                      field,
-                      {
-                        singleLine: true,
-                      },
-                    )
+                  return renderCompactFieldValue(
+                    queryClient,
+                    entity,
+                    row.original,
+                    field,
+                    { singleLine: true },
                   );
                 }}
               />
@@ -2187,14 +2097,8 @@ export function createEntityDisplayColumns<TRecord extends object>(
               header: field.label,
               enableSorting: defaultEnableSorting,
               meta: {
-                entityColumnRole: "fact",
-                provenance: field.provenance ?? undefined,
-                explanation: field.explanation
-                  ? { entity, field: field.key, label: field.label }
-                  : undefined,
-                className: widthClassName(field.display.width, field.kind),
+                ...defaultMeta,
                 numeric: field.kind === "number" ? true : undefined,
-                mobile: toMobileColumnMeta(field.display.mobile),
               },
               renderValue: (row) => labelOf(row) ?? <NoneValue />,
             },
@@ -2229,13 +2133,7 @@ export function createEntityDisplayColumns<TRecord extends object>(
             header: field.label,
             enableSorting: defaultEnableSorting,
             meta: attachCubbyColumnMeta({
-              entityColumnRole: "fact",
-              provenance: field.provenance ?? undefined,
-              explanation: field.explanation
-                ? { entity, field: field.key, label: field.label }
-                : undefined,
-              className: widthClassName(field.display.width, field.kind),
-              mobile: toMobileColumnMeta(field.display.mobile),
+              ...defaultMeta,
               linksTo: entitySchema.safeParse(field.reference?.entity).data,
               entityRefs: field.reference
                 ? (row) => referenceMediaRefs(row, field)
@@ -2280,13 +2178,7 @@ export function createEntityDisplayColumns<TRecord extends object>(
             header: field.label,
             enableSorting: defaultEnableSorting,
             meta: {
-              entityColumnRole: "fact",
-              provenance: field.provenance ?? undefined,
-              explanation: field.explanation
-                ? { entity, field: field.key, label: field.label }
-                : undefined,
-              className: widthClassName(field.display.width, field.kind),
-              mobile: toMobileColumnMeta(field.display.mobile),
+              ...defaultMeta,
               numeric: control.kind === "number" ? true : undefined,
             },
             renderValue: (row) =>
@@ -2317,12 +2209,7 @@ export function createEntityDisplayColumns<TRecord extends object>(
             header: field.label,
             enableSorting: defaultEnableSorting,
             meta: {
-              entityColumnRole: "fact",
-              provenance: field.provenance ?? undefined,
-              explanation: field.explanation
-                ? { entity, field: field.key, label: field.label }
-                : undefined,
-              className: widthClassName(field.display.width, field.kind),
+              ...defaultMeta,
               numeric:
                 format === "currency" ||
                 format === "signedCurrency" ||
@@ -2332,7 +2219,6 @@ export function createEntityDisplayColumns<TRecord extends object>(
                 countFilter !== null
                   ? true
                   : undefined,
-              mobile: toMobileColumnMeta(field.display.mobile),
             },
             renderValue: (row) => {
               const read = readScalarField(queryClient, entity, row, field);
@@ -2345,12 +2231,13 @@ export function createEntityDisplayColumns<TRecord extends object>(
                 field.key,
               )?.(row);
               const rendered = domainValue ??
-                (isProseField(field.key, field.control) && format === null
-                  ? renderProseValue(value, "list")
-                  : renderFormattedScalar(queryClient, format, value, "list", {
-                      entity,
-                      field,
-                    })) ?? <NoneValue />;
+                renderFieldScalar(
+                  queryClient,
+                  entity,
+                  field,
+                  value,
+                  "list",
+                ) ?? <NoneValue />;
               const recordId = explainedRecordSchema.safeParse(row);
               if (
                 countFilter === null ||

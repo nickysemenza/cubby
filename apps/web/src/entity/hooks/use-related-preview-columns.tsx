@@ -19,11 +19,7 @@ import type {
   CubbyColumnDef as ColumnDef,
   CubbyColumnHelper as ColumnHelper,
 } from "~/ui/data-table/table-features";
-import type {
-  FilterConfig,
-  MobileColumnMeta,
-  CubbyColumnMeta,
-} from "~/ui/data-table/table-meta";
+import type { FilterConfig, CubbyColumnMeta } from "~/ui/data-table/table-meta";
 
 export interface RelatedPreviewState {
   byCell: Map<string, RelatedPreviewGroup>;
@@ -37,7 +33,6 @@ interface RelatedPreviewColumnMeta {
   presentation?: CubbyColumnMeta["presentation"];
   columnGroup?: string;
   filterConfig?: FilterConfig;
-  mobile: MobileColumnMeta;
 }
 
 export interface RelatedPreviewOperations {
@@ -87,7 +82,6 @@ export function useRelatedPreviewColumnDefs<TData extends { id: string }>({
           headerEntity: view.target,
           presentation: listFieldPresentation(queryClient, entity, columnId),
           columnGroup: view.columnGroup,
-          mobile: { slot: "meta", priority: 80 },
         };
         if (filterConfig) meta.filterConfig = filterConfig;
         return columnHelper.display({

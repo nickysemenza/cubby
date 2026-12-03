@@ -261,7 +261,6 @@ export const productListOverride = defineListOverride<
                   className: "w-24",
                   mono: true,
                   code: true,
-                  mobile: { interactive: true },
                 },
                 cell: (info) => {
                   const value = info.getValue();
@@ -332,7 +331,6 @@ export const productListOverride = defineListOverride<
                 meta: {
                   numeric: true,
                   className: "w-32",
-                  mobile: { slot: "trailing", priority: 10, interactive: true },
                 },
                 footer: (info) => {
                   const total =
@@ -399,7 +397,6 @@ export const productListOverride = defineListOverride<
                 header: "Ingredient",
                 columnGroup: "Food",
                 className: "w-32",
-                mobile: { slot: "meta", priority: 45, interactive: true },
                 enableSorting: true,
                 provenance: relationshipFieldProvenance(
                   queryClient,
@@ -458,7 +455,6 @@ export const productListOverride = defineListOverride<
                   label: "Locations",
                 },
                 enableSorting: true,
-                mobile: { slot: "meta", priority: 40, interactive: true },
                 provenance: relationshipFieldProvenance(
                   queryClient,
                   "product",

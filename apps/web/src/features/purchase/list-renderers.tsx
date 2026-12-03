@@ -20,7 +20,6 @@ const vendor: ListRenderer<"purchase"> = (helper) =>
         header: "Vendor",
         meta: {
           className: "w-48",
-          mobile: { slot: "subtitle", priority: 10 },
         },
         cell: (info) => {
           const row = info.row.original;
@@ -48,7 +47,6 @@ const orderLink: ListRenderer<"purchase"> = (helper) =>
         header: "Order #",
         className: "w-40 font-mono",
         code: true,
-        mobile: { slot: "meta", priority: 20 },
         renderValue: (value, purchase) =>
           value ? (
             <Row align="center" gap="xs">
@@ -75,7 +73,6 @@ const financialSettlement: ListRenderer<"purchase"> = (helper) =>
         meta: {
           provenanceWorkbenchHandled: true,
           className: "w-32",
-          mobile: { slot: "meta", priority: 65, interactive: true },
         },
         cell: (info) => (
           <FinancialSettlementCell purchase={info.row.original} />
@@ -90,7 +87,7 @@ const reconciliationStatus: ListRenderer<"purchase"> = (helper) =>
       helper.display({
         id: "reconciliation",
         header: "Reconciles",
-        meta: { className: "w-48", mobile: { slot: "meta", priority: 60 } },
+        meta: { className: "w-48" },
         cell: (info) => {
           const row = info.row.original;
           const expenseTotal = fieldValueOf(row.fields.expenseTotal);

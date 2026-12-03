@@ -126,7 +126,6 @@ function catalogColumns() {
         enableSorting: false,
         meta: attachCubbyColumnMeta<DecisionCatalogRow>({
           entityColumnRole: "identity",
-          mobile: { slot: "title" },
         }),
         cell: ({ row }) => (
           <span className="font-medium">{row.original.label}</span>
@@ -140,7 +139,7 @@ function catalogColumns() {
         size: 128,
         enableSorting: false,
         meta: attachCubbyColumnMeta<DecisionCatalogRow>({
-          mobile: { slot: "meta", priority: 0, label: "Entity" },
+          menuLabel: "Entity",
         }),
         cell: ({ row }) => (
           <span className="inline-flex min-w-0 items-center gap-1.5">
@@ -163,7 +162,7 @@ function catalogColumns() {
         size: 96,
         enableSorting: false,
         meta: attachCubbyColumnMeta<DecisionCatalogRow>({
-          mobile: { slot: "meta", priority: 2, label: "Mode" },
+          menuLabel: "Mode",
         }),
         cell: ({ row }) => (
           <Badge variant="outline" className="font-normal">
@@ -181,7 +180,7 @@ function catalogColumns() {
         size: 220,
         enableSorting: false,
         meta: attachCubbyColumnMeta<DecisionCatalogRow>({
-          mobile: { slot: "subtitle", priority: 0, label: "Basis" },
+          menuLabel: "Basis",
         }),
       }),
     );
@@ -192,7 +191,7 @@ function catalogColumns() {
         size: 80,
         enableSorting: false,
         meta: attachCubbyColumnMeta<DecisionCatalogRow>({
-          mobile: { slot: "meta", priority: 3, label: "Options" },
+          menuLabel: "Options",
         }),
         cell: ({ row }) =>
           row.original.roster
@@ -207,7 +206,7 @@ function catalogColumns() {
         size: 80,
         enableSorting: false,
         meta: attachCubbyColumnMeta<DecisionCatalogRow>({
-          mobile: { slot: "meta", priority: 1, label: "Pending" },
+          menuLabel: "Pending",
         }),
         cell: ({ row }) => <PendingLink row={row.original} />,
       }),
@@ -220,7 +219,7 @@ function catalogColumns() {
         enableSorting: false,
         meta: attachCubbyColumnMeta<DecisionCatalogRow>({
           numeric: true,
-          mobile: { slot: "meta", priority: 2, label: "Accept rate" },
+          menuLabel: "Accept rate",
         }),
         cell: ({ row }) => <AcceptRateBar row={row.original} />,
       }),
@@ -252,7 +251,7 @@ function catalogColumns() {
         size: 160,
         enableSorting: false,
         meta: attachCubbyColumnMeta<DecisionCatalogRow>({
-          mobile: { slot: "meta", priority: 4, label: "Model" },
+          menuLabel: "Model",
         }),
         cell: ({ row }) => (
           <span className="truncate font-mono text-xs text-muted-foreground">

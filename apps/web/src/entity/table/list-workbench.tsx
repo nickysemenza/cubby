@@ -43,7 +43,6 @@ export interface ListWorkbenchModel<TItem extends RowData> {
   infiniteScroll?: InfiniteScrollControls;
   refreshControls?: {
     onRefresh: () => Promise<void>;
-    isRefreshing: boolean;
   };
   groupConfig?: GroupConfig;
   /** A server tree's nested/flat switch (`list.tree.toggle`). */
@@ -64,7 +63,6 @@ export interface ServerListWorkbenchModel<
   infiniteScroll: InfiniteScrollControls;
   refreshControls: {
     onRefresh: () => Promise<void>;
-    isRefreshing: boolean;
   };
 }
 

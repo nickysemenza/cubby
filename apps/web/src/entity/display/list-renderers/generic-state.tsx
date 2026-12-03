@@ -119,7 +119,6 @@ export const stateListRenderer =
             id: state.field,
             meta: attachCubbyColumnMeta<TRow>({
               widthKind: "state",
-              mobile: { slot: "trailing", priority: 10 },
             }),
             cell: ({ row }) => {
               const record = readRecordState(queryClient, entity, row.original);

@@ -45,7 +45,6 @@ export const imageListOverride = defineListOverride<
                 columnGroup: "Usage",
                 provenance: labeledFieldProvenance("Entity associations"),
                 className: "w-40",
-                mobile: { slot: "meta", priority: 30 },
               },
               cell: ({ getValue }) => (
                 <ImageAssociationLinks associations={getValue()} compact />

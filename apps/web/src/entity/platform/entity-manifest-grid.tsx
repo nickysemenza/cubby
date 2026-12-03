@@ -334,7 +334,6 @@ const schemaColumns = createCubbyColumnCollection<SchemaRow>((add) => {
       size: 200,
       meta: attachCubbyColumnMeta<SchemaRow>({
         entityColumnRole: "identity",
-        mobile: { slot: "title", priority: 0 },
       }),
       cell: ({ row }) => (
         <span className="inline-flex items-center gap-1.5">
@@ -360,7 +359,6 @@ const schemaColumns = createCubbyColumnCollection<SchemaRow>((add) => {
           sortDescFirst: column.numeric ?? false,
           meta: attachCubbyColumnMeta<SchemaRow>({
             numeric: column.numeric,
-            mobile: { slot: "meta", priority: 1 },
           }),
           cell: ({ row }) => (
             <span title={column.cellTitle?.(row.original)}>

@@ -19,7 +19,6 @@ const recipeLinks: ListRenderer<"meal"> = (helper) =>
           enableSorting: false,
           meta: attachCubbyColumnMeta<ListRowOf<"meal">>({
             className: "min-w-0 w-56 overflow-hidden",
-            mobile: { slot: "meta", priority: 20 },
             entityRefs: (row) =>
               row.recipes.map((recipe) => ({
                 entityKind: "recipe",

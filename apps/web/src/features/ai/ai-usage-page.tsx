@@ -343,28 +343,26 @@ function SummaryTable({
         helper.accessor("day", {
           header: "Day",
           size: 120,
-          meta: { mono: true, mobile: { slot: "subtitle", priority: 0 } },
+          meta: { mono: true },
         }),
       );
       add(
         helper.accessor("feature", {
           header: "Feature",
           size: 180,
-          meta: { mobile: { slot: "title", priority: 0 } },
         }),
       );
       add(
         helper.accessor("provider", {
           header: "Provider",
           size: 120,
-          meta: { mobile: { slot: "meta", priority: 10 } },
         }),
       );
       add(
         helper.accessor("model", {
           header: "Model",
           size: 180,
-          meta: { mono: true, mobile: { slot: "meta", priority: 20 } },
+          meta: { mono: true },
         }),
       );
       add(
@@ -372,14 +370,13 @@ function SummaryTable({
           id: "transport",
           header: "Transport",
           size: 110,
-          meta: { mobile: { slot: "meta", priority: 30 } },
         }),
       );
       add(
         helper.accessor("operation", {
           header: "Operation",
           size: 200,
-          meta: { mono: true, mobile: { slot: "meta", priority: 40 } },
+          meta: { mono: true },
         }),
       );
       add(
@@ -387,7 +384,6 @@ function SummaryTable({
           id: "applicationCacheStatus",
           header: "App cache",
           size: 100,
-          meta: { mobile: { slot: "meta", priority: 60 } },
         }),
       );
       add(
@@ -395,14 +391,13 @@ function SummaryTable({
           id: "cacheStatus",
           header: "Analysis cache",
           size: 120,
-          meta: { mobile: { slot: "meta", priority: 70 } },
         }),
       );
       add(
         helper.accessor("count", {
           header: "Calls",
           size: 90,
-          meta: { numeric: true, mobile: { slot: "trailing", priority: 0 } },
+          meta: { numeric: true },
           cell: ({ getValue }) => formatTokens(getValue()),
         }),
       );
@@ -410,7 +405,7 @@ function SummaryTable({
         helper.accessor("inputTokens", {
           header: "Input",
           size: 100,
-          meta: { numeric: true, mobile: { slot: "meta", priority: 80 } },
+          meta: { numeric: true },
           cell: ({ getValue }) => formatTokens(getValue()),
         }),
       );
@@ -418,7 +413,7 @@ function SummaryTable({
         helper.accessor("outputTokens", {
           header: "Output",
           size: 100,
-          meta: { numeric: true, mobile: { slot: "meta", priority: 90 } },
+          meta: { numeric: true },
           cell: ({ getValue }) => formatTokens(getValue()),
         }),
       );
@@ -426,7 +421,7 @@ function SummaryTable({
         helper.accessor("chargedCost", {
           header: "Charged / standard",
           size: 180,
-          meta: { numeric: true, mobile: { slot: "trailing", priority: 10 } },
+          meta: { numeric: true },
           cell: ({ row }) => <AiCost cost={row.original} />,
         }),
       );
@@ -434,7 +429,7 @@ function SummaryTable({
         helper.accessor("durationMs", {
           header: "Duration",
           size: 100,
-          meta: { numeric: true, mobile: { slot: "meta", priority: 100 } },
+          meta: { numeric: true },
           cell: ({ getValue }) => formatMs(getValue()),
         }),
       );
@@ -455,7 +450,7 @@ function SummaryTable({
       embedded
       showColumnMenu
       error={error}
-      refreshControls={{ onRefresh: onRetry, isRefreshing: false }}
+      refreshControls={{ onRefresh: onRetry }}
       emptyState="No AI usage recorded"
     />
   );
@@ -483,7 +478,7 @@ function RecentTable({
         helper.accessor("createdAt", {
           header: "Created",
           size: 170,
-          meta: { mono: true, mobile: { slot: "subtitle", priority: 0 } },
+          meta: { mono: true },
           cell: ({ getValue }) => <DateDisplay timestamp={getValue()} />,
         }),
       );
@@ -491,7 +486,6 @@ function RecentTable({
         helper.accessor("feature", {
           header: "Feature",
           size: 180,
-          meta: { mobile: { slot: "meta", priority: 10 } },
         }),
       );
       add(
@@ -499,7 +493,7 @@ function RecentTable({
           id: "providerModel",
           header: "Provider / model",
           size: 220,
-          meta: { mono: true, mobile: { slot: "meta", priority: 20 } },
+          meta: { mono: true },
         }),
       );
       add(
@@ -507,14 +501,12 @@ function RecentTable({
           id: "transport",
           header: "Transport",
           size: 110,
-          meta: { mobile: { slot: "meta", priority: 30 } },
         }),
       );
       add(
         helper.accessor("status", {
           header: "Status",
           size: 110,
-          meta: { mobile: { slot: "trailing", priority: 0 } },
           cell: ({ getValue }) => (
             <Badge
               variant={getValue() === "failed" ? "destructive" : "outline"}
@@ -528,7 +520,7 @@ function RecentTable({
         helper.accessor("operation", {
           header: "Operation",
           size: 220,
-          meta: { mono: true, mobile: { slot: "title", priority: 0 } },
+          meta: { mono: true },
         }),
       );
       add(
@@ -536,7 +528,6 @@ function RecentTable({
           id: "applicationCacheStatus",
           header: "App cache",
           size: 100,
-          meta: { mobile: { slot: "meta", priority: 60 } },
         }),
       );
       add(
@@ -544,7 +535,6 @@ function RecentTable({
           id: "cacheStatus",
           header: "Analysis cache",
           size: 120,
-          meta: { mobile: { slot: "meta", priority: 70 } },
         }),
       );
       add(
@@ -552,7 +542,6 @@ function RecentTable({
           id: "entity",
           header: "Entity",
           size: 200,
-          meta: { mobile: { slot: "meta", priority: 40 } },
           cell: ({ row }) => <UsageEntityLink row={row.original} />,
         }),
       );
@@ -560,7 +549,7 @@ function RecentTable({
         helper.accessor("inputTokens", {
           header: "Input",
           size: 100,
-          meta: { numeric: true, mobile: { slot: "meta", priority: 80 } },
+          meta: { numeric: true },
           cell: ({ getValue }) => formatTokens(getValue()),
         }),
       );
@@ -568,7 +557,7 @@ function RecentTable({
         helper.accessor("outputTokens", {
           header: "Output",
           size: 100,
-          meta: { numeric: true, mobile: { slot: "meta", priority: 90 } },
+          meta: { numeric: true },
           cell: ({ getValue }) => formatTokens(getValue()),
         }),
       );
@@ -576,7 +565,7 @@ function RecentTable({
         helper.accessor("chargedCost", {
           header: "Charged / standard",
           size: 180,
-          meta: { numeric: true, mobile: { slot: "trailing", priority: 10 } },
+          meta: { numeric: true },
           cell: ({ row }) => <AiCost cost={row.original} />,
         }),
       );
@@ -584,7 +573,7 @@ function RecentTable({
         helper.accessor("durationMs", {
           header: "Duration",
           size: 100,
-          meta: { numeric: true, mobile: { slot: "meta", priority: 100 } },
+          meta: { numeric: true },
           cell: ({ getValue }) => formatMs(getValue()),
         }),
       );
@@ -609,7 +598,7 @@ function RecentTable({
       additionalToolbarContent={toolbar}
       isLoading={isLoading}
       error={error}
-      refreshControls={{ onRefresh: onRetry, isRefreshing: false }}
+      refreshControls={{ onRefresh: onRetry }}
       emptyState={
         filtered ? "No recent calls match these filters." : "No recent calls"
       }
