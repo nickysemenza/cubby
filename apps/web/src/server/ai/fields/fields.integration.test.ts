@@ -1050,6 +1050,47 @@ describe("fields scope", () => {
         corrected: false,
       }),
     ]);
+    const defaults = await createRepoEntity(ctx, "project", {
+      name: "Synthetic trade defaults",
+    });
+    await executeEntity(kernelCtx(ctx), {
+      action: "update",
+      entity: "task",
+      id: task.output.id,
+      data: { projectId: defaults.output.id },
+    });
+    await kernel.reconcileNow(ctx.db, scopes);
+    const inheritedTradeChange = await dirtiedBy(() =>
+      executeEntity(kernelCtx(ctx), {
+        action: "update",
+        entity: "project",
+        id: defaults.output.id,
+        data: { defaultTrade: "electrical" },
+      }),
+    );
+    expect(inheritedTradeChange).toContain(`task:${task.entityId}`);
+
+    const donor = sellers[1]!;
+    const donorProduct = items[4]!;
+    await executeEntity(kernelCtx(ctx), {
+      action: "update",
+      entity: "product",
+      id: donorProduct.id,
+      data: { brandId: donor.output.id },
+    });
+    await kernel.reconcileNow(ctx.db, scopes);
+    const merged = await dirtiedBy(() =>
+      executeEntity(kernelCtx(ctx), {
+        action: "merge",
+        entity: "vendor",
+        data: { keepId: brand.output.id, mergeIds: [donor.output.id] },
+      }),
+    );
+    expect(merged.filter((key) => key.startsWith("product:"))).toEqual(
+      [held, sibling, donorProduct]
+        .map((item) => `product:${item.entityId}`)
+        .sort(),
+    );
   });
   it("prepares a member-held Product tag prune without making a producer call", async () => {
     const record = await insertFieldsFixture(ctx.db, "product", {

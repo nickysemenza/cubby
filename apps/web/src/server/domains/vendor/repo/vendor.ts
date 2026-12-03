@@ -56,6 +56,7 @@ import {
   vendorWebsiteDomain,
 } from "~/lib/vendor/domains";
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
+import { fieldLabelIndexName } from "~/server/ai/fields/repo/plan";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { externalSource } from "~/server/db/external-identifier-tables";
 import { DECLARED_EDGE_MERGE_POLICIES } from "~/server/db/generated/declared-edges.gen";
@@ -168,6 +169,7 @@ import {
   findOrCreateWithShortcode,
   insertWithShortcode,
 } from "~/server/generic/shortcode/repo/shortcode-utils";
+import { indexKey } from "~/server/kernel/keys";
 
 import { loadVendorCategoryEvidence } from "./vendor-suggestion-context";
 
@@ -1441,6 +1443,11 @@ export const mergeVendors = async (
       carriedFields: Object.keys(plan.carried),
     };
 
+    const named = await tx
+      .select()
+      .from(vendor)
+      .where(inArray(vendor.id, [keepId, ...losers]));
+    const keeperNamed = named.find(({ id }) => id === keepId);
     const { logoImageId: carriedLogo, ...carried } = plan.carried;
     // A carried `fields` column is the merging member's decision.
     const carriedFields = holdFieldsValues("vendor", carried);
@@ -1458,11 +1465,6 @@ export const mergeVendors = async (
     }
     // The losers' names stay Vendor aliases so imports keep finding the keeper.
     let aliasChange: { from: string[]; to: string[] } | undefined;
-    const named = await tx
-      .select()
-      .from(vendor)
-      .where(inArray(vendor.id, [keepId, ...losers]));
-    const keeperNamed = named.find(({ id }) => id === keepId);
     // Mail discovery and browser imports find the keeper by the losers'
     // senders and domains too.
     const unionChanges: Partial<
@@ -1604,6 +1606,16 @@ export const mergeVendors = async (
       actor,
       survivorChanges,
     });
+    if (removed) {
+      // The survivor's identity now includes the absorbed Vendors, even
+      // when its projected label itself did not change.
+      const { raiseKeys } = await import("~/server/kernel/api");
+      await raiseKeys(
+        tx,
+        [indexKey(fieldLabelIndexName(vendor), keepId)],
+        "write:Vendor",
+      );
+    }
     await rekeyMergedVendorOrders(tx, keepId, losers);
     planSummary.merged = removed;
     for (const { booking, sourceConvergence } of plan.folded)

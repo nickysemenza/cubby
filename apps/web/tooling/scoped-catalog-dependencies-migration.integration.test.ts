@@ -68,6 +68,7 @@ it("refreshes dirty catalog work with stored answers and keeps exact and accepte
     expect(
       (await client.query('SELECT key FROM "ScopeDep" ORDER BY 1')).rows,
     ).toEqual([
+      { key: "column:LedgerParty:name" },
       { key: "column:Vendor:name" },
       { key: `index:fields.label.Vendor:${vendorId}` },
       { key: `row:Product:${productId}` },

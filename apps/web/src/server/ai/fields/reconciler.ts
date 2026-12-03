@@ -16,8 +16,16 @@
  * array and always wait for a decision.
  */
 import { auditLogActionSchema } from "@cubby/schemas/audit";
+import { entitySchema, type Entity } from "@cubby/schemas/entity";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
-import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
+import {
+  generatedEntityListFields,
+  type GeneratedInherit,
+} from "@cubby/schemas/entity-list-fields";
+import {
+  entityManifest,
+  type ShortcodeEntity,
+} from "@cubby/schemas/entity-manifest";
 import { undecidedFieldValue } from "@cubby/schemas/field-suggestion-policy";
 import { FIELDS_SCOPE } from "@cubby/schemas/kernel/capability";
 import type { MachineryCapability } from "@cubby/schemas/kernel/capability";
@@ -64,6 +72,7 @@ import { fieldAsk, fieldBaselineAsk, type FieldAskInput } from "./ask";
 import type { PreparedFieldQuestions } from "./produce";
 import type { FieldAnswer } from "./repo/field-answer";
 import {
+  fieldLabelIndexName,
   fieldsPlanOf,
   fieldsPlans,
   type EntityFieldsPlan,
@@ -145,10 +154,47 @@ const moneyHistoryTables = new Set<PgTable>([
   SHORTCODE_TABLE.shipment,
 ]);
 const parentColumns = ["parentId", "parentProjectId", "parentTaskId"] as const;
-const categoryColumns = [
-  "feature",
-  "stockTracked",
-  "spendingCategoryId",
+const inheritedLabelColumns = new Map<string, Set<string>>();
+function addInheritedColumns(
+  entity: Entity,
+  ...columns: (string | undefined)[]
+) {
+  const table = entityManifest[entity].dbTable;
+  if (!table) return;
+  const existing = inheritedLabelColumns.get(table) ?? new Set<string>();
+  for (const column of columns) if (column) existing.add(column);
+  inheritedLabelColumns.set(table, existing);
+}
+
+// Use the same declarations as loadInheritedFields, including modes and
+// effective values that are stored on another table.
+for (const entity of entitySchema.options) {
+  const chains: GeneratedInherit[] = Object.values(
+    generatedEntityListFields[entity].inherit,
+  );
+  for (const chain of chains) {
+    addInheritedColumns(entity, chain.column, chain.mode?.column);
+    for (const source of chain.from) {
+      let sourceEntity = entity;
+      if (source.kind === "hierarchy") {
+        addInheritedColumns(
+          sourceEntity,
+          source.parentColumn,
+          source.whileSame?.column,
+        );
+        continue;
+      }
+      for (const hop of source.hops) {
+        addInheritedColumns(sourceEntity, hop.column);
+        sourceEntity = hop.target;
+      }
+      addInheritedColumns(sourceEntity, source.column, source.when?.column);
+    }
+  }
+}
+
+// Category options also show routing values independent of inheritance.
+const categoryQuestionColumns = [
   "defaultProjectId",
   "defaultTaskId",
   "defaultTrade",
@@ -163,14 +209,15 @@ const labelIndexes = new Map(
       "shortcode",
       "deletedAt",
       ...parentColumns,
+      ...(inheritedLabelColumns.get(name) ?? []),
       ...(table === productCategory || table === spendingCategory
-        ? categoryColumns
+        ? categoryQuestionColumns
         : []),
     ]);
     return [
       table,
       defineReadIndex(table, {
-        name: `fields.label.${name}`,
+        name: fieldLabelIndexName(table),
         values: (row) => [String(row.id)],
         where: (ids) => sql`${table.id} = ANY(${uuidArrayParam(ids)})`,
         related: {

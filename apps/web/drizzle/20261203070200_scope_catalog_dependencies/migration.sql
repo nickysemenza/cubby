@@ -109,7 +109,4 @@ SELECT kind, scope, 'index:' || label || ':' || id::text FROM ancestors
 ON CONFLICT DO NOTHING;
 --> statement-breakpoint
 DELETE FROM "ScopeDep"
-WHERE key ~ '^(column|table):' AND (
-  "scopeKind" = 'fields'
-  OR ("scopeKind" = 'emailState' AND split_part(key, ':', 2) IN ('Vendor', 'LedgerParty'))
-);
+WHERE "scopeKind" = 'fields' AND key ~ '^(column|table):';
