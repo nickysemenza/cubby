@@ -181,10 +181,10 @@ async function advance(
   cursor: RunPassCursor,
 ): Promise<PassResult> {
   const runId = runEntityId.parse(cursor.runId);
-  const params = { runId, attempt: cursor.generation };
   const before = await readRun(db, runId);
   if (!before || before.purpose !== cursor.purpose)
     return { cursor, done: true };
+  const params = { runId, attempt: cursor.generation, purpose: before.purpose };
   // A mail discovery Run denied admission waits on its mailbox, a plain
   // deadline: the Run's own reason names the queue, never provider capacity.
   const admissionWait = (at: Date | null): PassResult | null =>
@@ -452,9 +452,13 @@ export const runExecutePass = definePass({
               return null;
             });
             if (yielded === "failed") return { cursor, done: true };
-            return yielded
+            return yielded && deferred.connectionLost
               ? { cursor, done: false, availableAt: yielded }
-              : waitResult(cursor, deferred.until, deferred.reason);
+              : waitResult(
+                  cursor,
+                  yielded ?? deferred.until,
+                  "provider_capacity",
+                );
           },
         ),
       ).catch((error: unknown) => {

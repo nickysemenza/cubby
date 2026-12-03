@@ -6,6 +6,7 @@
  * name; completed coverage keeps chaining passes; one mailbox starves another. */
 import { runEntityId, runShortcode } from "@cubby/schemas/identifiers";
 import {
+  MAIL_DISCOVERY_ADMISSION_WAIT,
   mailboxDiscoveryInput,
   mailboxDiscoveryProgress,
 } from "@cubby/schemas/mailbox-research";
@@ -826,6 +827,7 @@ describe("scheduled Gmail discovery", () => {
           history.push({
             status: owner.status,
             failureCode: owner.failureCode,
+            phase: progress.phase,
             passState: pass?.state,
             waitCause: pass?.waitCause,
             promoted:
@@ -876,6 +878,7 @@ describe("scheduled Gmail discovery", () => {
                 {
                   status: "failed",
                   failureCode: "mail_discovery_connection_failed",
+                  phase: "failed",
                   passState: "done",
                 },
               ],
@@ -890,6 +893,53 @@ describe("scheduled Gmail discovery", () => {
       }
     },
   );
+
+  it("backs off a yielded routine discovery after a database lock timeout", async () => {
+    const { params } = await seed();
+    const { advanceRunPass } =
+      await import("~/server/workflows/runs/pass.fixtures");
+    const runPage = () => withExplicitDrain(() => advanceRunPass(ctx.db));
+    const discovery = await import("./discovery");
+    const original = discovery.advanceMailDiscoveryPage;
+    const lockTimeout = Object.assign(
+      new Error("Synthetic database lock timeout"),
+      {
+        code: "55P03",
+      },
+    );
+    const page = vi
+      .spyOn(discovery, "advanceMailDiscoveryPage")
+      .mockImplementation((db, args, cursor) => {
+        if (cursor) throw lockTimeout;
+        return original(db, args, cursor, ports(gmail()));
+      });
+    try {
+      expect(await runPage()).toBe(true);
+      expect(await runPage()).toBe(true);
+      expect(await readRun(params.runId)).toMatchObject({
+        status: "paused",
+        failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
+      });
+      expect(await readRunPass(ctx.db, params.runId)).toMatchObject({
+        state: "waiting",
+        waitCause: "provider_capacity",
+        attempts: 0,
+      });
+      // Make a 30-second previous wait due without discarding its delay.
+      const due = new Date(Date.now() - 1_000);
+      await getDb(ctx.db)
+        .update(kernelPass)
+        .set({ availableAt: due, updatedAt: new Date(due.getTime() - 30_000) })
+        .where(eq(kernelPass.key, params.runId));
+      const before = Date.now();
+      expect(await runPage()).toBe(true);
+      const wait = await readRunPass(ctx.db, params.runId);
+      expect(wait?.waitCause).toBe("provider_capacity");
+      expect(wait?.availableAt?.getTime()).toBeGreaterThan(before + 45_000);
+    } finally {
+      page.mockRestore();
+    }
+  });
 
   it.each([
     { classifier: "triage", outcome: "retry" },

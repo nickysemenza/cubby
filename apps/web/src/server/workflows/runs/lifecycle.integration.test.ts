@@ -87,7 +87,11 @@ describe("Run Pass admission", () => {
     });
     const claim = await runPassFixture(ctx.db, id);
     const owned = claim.owned;
-    const params = { runId: id, attempt: claim.generation };
+    const params = {
+      runId: id,
+      attempt: claim.generation,
+      purpose: "maintenance",
+    } as const;
     await expect(
       owned(() => resumeClaimedWorkflowRun(ctx.db, params)),
     ).rejects.toMatchObject({
@@ -184,7 +188,11 @@ describe("Run Pass admission", () => {
       })
       .where(eq(run.id, id));
     const claim = await runPassFixture(ctx.db, id);
-    const params = { runId: id, attempt: claim.generation };
+    const params = {
+      runId: id,
+      attempt: claim.generation,
+      purpose: "mail_discovery",
+    } as const;
     const read = async () =>
       (await getDb(ctx.db).select().from(run).where(eq(run.id, id)))[0]!;
     const deny = async (reason: string) => {
@@ -347,7 +355,7 @@ describe("Run Pass admission", () => {
     await resumed.owned(() =>
       resumeClaimedWorkflowRun(
         ctx.db,
-        { runId: id, attempt: resumed.generation },
+        { runId: id, attempt: resumed.generation, purpose: "mail_discovery" },
         "mail_admission",
       ),
     );

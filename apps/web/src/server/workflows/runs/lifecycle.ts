@@ -8,6 +8,7 @@ import {
 import {
   RUN_ASK_OUTCOME_WAIT,
   type ExecutedRunPurpose,
+  type RunPurpose,
 } from "@cubby/schemas/run-fields";
 import { runStepState } from "@cubby/schemas/run-step";
 import { createLogger } from "@cubby/worker-tracing";
@@ -546,7 +547,31 @@ export async function releaseRoutineMailDiscovery(
 ): Promise<Date | "failed" | null> {
   if (!currentRunClaim(params)) return null;
   const runId = runEntityId.parse(params.runId);
-  return withTransactionDatabase(db, async (tx) => {
+  const successor = related(runTable, (next) =>
+    eq(next.predecessorRunId, outer(runTable.id)),
+  ).exists();
+  const eligible = and(
+    eq(runTable.id, runId),
+    or(
+      eq(runTable.status, "running"),
+      wait.connectionLost
+        ? and(
+            eq(runTable.status, "paused"),
+            eq(runTable.failureCode, MAIL_DISCOVERY_ADMISSION_WAIT),
+          )
+        : undefined,
+    ),
+    isNull(runTable.deletedAt),
+    isNull(runTable.retiredAt),
+    not(successor),
+  );
+  const fence = async (tx: Database) => {
+    await assertWorkflowEffect(tx);
+    // A direct Pass promotion can race the status write.
+    if (await runPassMemberRequested(tx, runId))
+      throw new WorkSupersededError();
+  };
+  const outcome = await withTransactionDatabase(db, async (tx) => {
     const mailbox = await lockMailDiscoveryRunAdmission(tx, runId);
     if (!mailbox || (await runPassMemberRequested(tx, runId))) return null;
     const retryField = mailboxDiscoveryProgress.shape.databaseRetry;
@@ -561,24 +586,17 @@ export async function releaseRoutineMailDiscovery(
     const failures = wait.connectionLost
       ? (retryField.safeParse(owner?.retry).data?.failures ?? 0) + 1
       : 0;
-    const exhausted = failures >= MAIL_DISCOVERY_CONNECTION_FAILURE_LIMIT;
+    if (failures >= MAIL_DISCOVERY_CONNECTION_FAILURE_LIMIT) return "exhausted";
     const retryAt = failures
       ? new Date(Date.now() + backoffMs(failures) * (0.8 + Math.random() * 0.4))
       : wait.until;
-    const successor = related(runTable, (next) =>
-      eq(next.predecessorRunId, outer(runTable.id)),
-    ).exists();
     const [queued] = await getDb(tx)
       .update(runTable)
       .set({
-        status: exhausted ? "failed" : "paused",
-        ...(exhausted && { endedAt: new Date() }),
-        failureCode: exhausted
-          ? "mail_discovery_connection_failed"
-          : MAIL_DISCOVERY_ADMISSION_WAIT,
-        dispatchError: exhausted
-          ? `Mail discovery lost its database connection ${failures} times at the same checkpoint. Retry the Run to continue.`
-          : "Mail discovery is queued again after database backpressure",
+        status: "paused",
+        failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
+        dispatchError:
+          "Mail discovery is queued again after database backpressure",
         progress: sql`coalesce(${runTable.progress}, '{}'::jsonb) || ${JSON.stringify(
           {
             admissionRequestedAt: new Date().toISOString(),
@@ -588,32 +606,43 @@ export async function releaseRoutineMailDiscovery(
           },
         )}::jsonb`,
       })
-      .where(
-        and(
-          eq(runTable.id, runId),
-          or(
-            eq(runTable.status, "running"),
-            wait.connectionLost
-              ? and(
-                  eq(runTable.status, "paused"),
-                  eq(runTable.failureCode, MAIL_DISCOVERY_ADMISSION_WAIT),
-                )
-              : undefined,
-          ),
-          isNull(runTable.deletedAt),
-          isNull(runTable.retiredAt),
-          not(successor),
-        ),
-      )
+      .where(eligible)
       .returning({ id: runTable.id });
     if (!queued) return null;
-    await assertWorkflowEffect(tx);
-    // A direct Pass promotion can race the status write. Roll it back if the
-    // member claimed priority before this transaction fenced the Pass.
-    if (await runPassMemberRequested(tx, runId))
-      throw new WorkSupersededError();
+    await fence(tx);
     await releaseMailDiscoveryAdmission(tx, { ...mailbox, except: runId });
-    return exhausted ? "failed" : retryAt;
+    return retryAt;
+  });
+  if (outcome !== "exhausted") return outcome;
+
+  // Terminal writes use the household gate first. The mailbox lock from the
+  // admission check is released before this transaction, and the claim is
+  // fenced again before the terminal state can commit.
+  return withTransactionDatabase(db, async (tx) => {
+    const kernel = await import("~/server/kernel/api");
+    const write = {
+      table: runTable,
+      entity: "run",
+      ids: [runId],
+      columns: ["status", "endedAt", "failureCode"],
+    };
+    await kernel.lockWrites(tx, write);
+    const [failed] = await getDb(tx)
+      .update(runTable)
+      .set({
+        status: "failed",
+        endedAt: new Date(),
+        failureCode: "mail_discovery_connection_failed",
+        dispatchError: `Mail discovery lost its database connection ${MAIL_DISCOVERY_CONNECTION_FAILURE_LIMIT} times at the same checkpoint. Retry the Run to continue.`,
+        progress: sql`coalesce(${runTable.progress}, '{}'::jsonb) || '{"phase":"failed"}'::jsonb`,
+      })
+      .where(eligible)
+      .returning({ id: runTable.id });
+    if (!failed) return null;
+    await fence(tx);
+    await kernel.emitWrites(tx, write);
+    await announceMailDiscoveryVacancy(tx, runId);
+    return "failed";
   });
 }
 
@@ -623,7 +652,7 @@ export async function releaseRoutineMailDiscovery(
  */
 export async function resumeClaimedWorkflowRun(
   db: Database,
-  params: WorkflowRunParams,
+  params: WorkflowRunParams & { purpose: RunPurpose },
   reason:
     | "job_failed"
     | "funding_ready"
@@ -792,7 +821,10 @@ export async function resumeClaimedWorkflowRun(
     });
     return recoverAt;
   } catch (error) {
-    const deferred = mailDiscoveryBackpressure(error);
+    const deferred =
+      params.purpose === "mail_discovery"
+        ? mailDiscoveryBackpressure(error)
+        : undefined;
     if (deferred) throw deferred;
     const pg = findPgError(error);
     if (pg?.code === "23505" && pg.constraint?.startsWith("Run_one_active_")) {
