@@ -779,6 +779,7 @@ export type Claim = {
   /** The admission class of this claim, including any member promotion. */
   readonly workClass: WorkClass;
   readonly deadline: Date;
+  readonly retryingExhausted?: boolean;
   /**
    * Aborts with `ClaimLapsedError` once `renew` finds the claim lost. External
    * reads the next owner repeats take it; an Ask's paid call keeps its own

@@ -14,15 +14,21 @@ import {
 } from "~/server/domains/run/repo/automatic-ai-stop";
 import { machineryHandlers } from "~/server/domains/work/operations/machinery.server";
 import { workQueueHandlers } from "~/server/domains/work/operations/work-queue.server";
+import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";
 import {
   readKernelDiagnostics,
   readKernelHealth,
 } from "~/server/domains/work/repo/kernel-diagnostics";
 import { requestDerivedRebuild } from "~/server/generic/derived/repo/rebuild";
 import { systemPrincipal } from "~/server/http/authenticate";
-import { runProductionKernel } from "~/server/kernel/api";
+import {
+  createKernel,
+  defineModule,
+  runProductionKernel,
+} from "~/server/kernel/api";
 import { claimPass } from "~/server/kernel/claim";
 import { productionKernel } from "~/server/kernel/kernel";
+import { runOnePass } from "~/server/kernel/pass";
 import { readPasses, seedPass } from "~/server/kernel/pass.fixtures";
 import { DatabaseFreshnessFake } from "~/server/testing/database-freshness";
 import { CRON_SCHEDULES } from "~/server/worker-identity";
@@ -278,20 +284,75 @@ it("resumes an exhausted snapshot at its next eligible time", async () => {
   });
 
   expect(await claimPass(ctx.db, [pass])).toBeNull();
-  expect(await readPasses(ctx.db, snapshot)).toMatchObject([
-    { attempts: 5, availableAt: expect.any(Date), claimToken: null },
-  ]);
+  const assertWait = async (attempts: number) => {
+    const [row] = await readPasses(ctx.db, snapshot);
+    expect(row).toMatchObject({ attempts, claimToken: null });
+    expect(row!.availableAt.getTime() - Date.now()).toBeGreaterThan(
+      59 * 60_000,
+    );
+    expect(await claimPass(ctx.db, [pass])).toBeNull();
+    const { groups } = await readBackgroundWork(ctx.db, ctx.actor, {
+      summary: true,
+    });
+    expect(groups).toContainEqual(
+      expect.objectContaining({
+        label: "derived snapshot",
+        reason:
+          attempts === 5
+            ? "Waiting for its next automatic retry"
+            : "Still failing · waiting for its next automatic retry",
+        nextEligibleAt: expect.any(String),
+      }),
+    );
+  };
+  await assertWait(5);
   expect((await readKernelHealth(ctx.db, new Date())).stuckCount).toBe(0);
   await requestDerivedRebuild(ctx.db, { force: false });
-  expect(await claimPass(ctx.db, [pass])).toBeNull();
+  await assertWait(5);
 
-  await getDb(ctx.db).execute(sql`
+  const makeDue = () =>
+    getDb(ctx.db).execute(sql`
     UPDATE "Pass" SET "availableAt" = now() WHERE name = ${pass.name} AND key = ${snapshot.key}
   `);
+  await makeDue();
+  const retry = createKernel([
+    defineModule({
+      name: "synthetic.snapshot-retry",
+      passes: [
+        {
+          ...pass,
+          run: async (_db, cursor, claim) => {
+            expect(cursor).toMatchObject(saved);
+            expect(claim.retryingExhausted).toBe(true);
+            throw new Error("Synthetic persistent snapshot failure");
+          },
+        },
+      ],
+    }),
+  ]);
+  expect(await runOnePass(ctx.db, retry.registry)).toBe(true);
+  await assertWait(6);
+  expect((await readKernelHealth(ctx.db, new Date())).stuckGroups).toEqual([
+    {
+      type: "pass",
+      kind: pass.name,
+      reason: "attempt_limit_retrying",
+      count: 1,
+    },
+  ]);
+
+  await makeDue();
   expect(await claimPass(ctx.db, [pass])).toMatchObject({
-    attempts: 0,
+    attempts: 6,
     cursor: saved,
+    retryingExhausted: true,
   });
+  await getDb(ctx.db).execute(sql`
+    UPDATE "Pass" SET "claimDeadline" = now() - interval '1 second'
+    WHERE name = ${pass.name} AND key = ${snapshot.key}
+  `);
+  expect(await claimPass(ctx.db, [pass])).toBeNull();
+  await assertWait(6);
 });
 
 it("runs member-promoted routine Passes during quiet hours", async () => {

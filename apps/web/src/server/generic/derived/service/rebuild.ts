@@ -86,6 +86,14 @@ export async function rebuildSnapshotPage(
     50,
     Math.max(1, compute.preparationBatchSize ?? 20),
   );
+  if (claim.retryingExhausted) {
+    // Resume a repeatedly interrupted cursor on a single record.
+    attempted.cursorAttempts = Math.max(
+      attempted.cursorAttempts,
+      3 * Math.floor(Math.log2(configured)) + 1,
+    );
+    await recordSnapshotCursor(db, claim, attempted);
+  }
   const limit = Math.min(
     passPageLimit(configured),
     Math.max(

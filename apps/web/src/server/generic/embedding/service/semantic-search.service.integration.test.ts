@@ -639,7 +639,7 @@ describe("semantic search background tasks", () => {
       WHERE name = ${vectorizeSync.name} AND cursor->>'entityId' = ${ref.entityId} AND key <> ${oldKey}
     `);
     expect(waiting.rows).toEqual([
-      { attempts: 0, future: true, waitCause: "provider_capacity" },
+      { attempts: 5, future: true, waitCause: "provider_capacity" },
     ]);
     expect(remote.vectors.size).toBe(0);
 

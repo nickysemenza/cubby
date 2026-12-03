@@ -66,10 +66,9 @@ export function kernelWorkRows(
       ${target("ask", sql`a.feature`, sql`a.id::text`)}
     UNION ALL
     SELECT ${"pass"}, p.name, p.key, NULL, ${timing},
-      CASE WHEN p.attempts >= p."maxAttempts" AND ${retriesExhausted} THEN 'pass_retry'
-        ELSE p."waitCause" END, p.attempts, p."lastError",
-      CASE WHEN ${retriesExhausted} THEN greatest(p."maxAttempts", p.attempts + 1)
-        ELSE p."maxAttempts" END,
+      CASE WHEN p.attempts >= p."maxAttempts" AND ${retriesExhausted} AND isfinite(p."availableAt")
+        THEN CASE WHEN p.attempts > p."maxAttempts" THEN ${"attempt_limit_retrying"} ELSE 'pass_retry' END
+        ELSE p."waitCause" END, p.attempts, p."lastError", p."maxAttempts",
       NULL, false, NULL, p."claimPartition", p."runId", p.cursor, p."doneAt", p."cancelledAt",
       p."transientFailures", ${passRoutineSql(sql`p`)}, true, false, NULL
     FROM "Pass" p WHERE p."doneAt" IS NULL AND p."cancelledAt" IS NULL
@@ -78,9 +77,10 @@ export function kernelWorkRows(
 
 const stuckReason = sql`CASE WHEN unknown THEN ${"unknown_outcome"}::text
   WHEN max=0 THEN ${"unregistered_reconciler"}::text
-  WHEN attempts>=max THEN ${"attempt_limit"}::text END`;
+  WHEN "waitCause" = ${"attempt_limit_retrying"} THEN ${"attempt_limit_retrying"}::text
+  WHEN attempts>=max AND "waitCause" IS DISTINCT FROM 'pass_retry' THEN ${"attempt_limit"}::text END`;
 const stuck = sql`(${stuckReason}) IS NOT NULL`;
-const waiting = sql`attempts<max AND NOT unknown AND NOT coalesce("claimDeadline">now(),false)`;
+const waiting = sql`(attempts<max OR "waitCause" IN ('pass_retry', ${"attempt_limit_retrying"})) AND NOT unknown AND NOT coalesce("claimDeadline">now(),false)`;
 const lastFinished = sql`SELECT max(at) FROM (
   SELECT "reconciledAt" AS at FROM "ScopeState"
   UNION ALL SELECT "answeredAt" FROM "Ask"

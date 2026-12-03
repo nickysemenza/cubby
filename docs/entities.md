@@ -2547,7 +2547,10 @@ one fresh cycle to revisit records behind the cursor. Only a healthy cycle clear
 A manual request joins an active cycle without resetting its cursor. A duplicate delivery waits
 for the shared claim.
 Each queue claim publishes one bounded snapshot page and releases the claim. An exhausted
-snapshot or Vectorize Pass resumes from its stored position after backoff.
+snapshot or Vectorize Pass resumes from its stored position at most once an hour.
+The first exhausted wait has a retry time. A failed revival without progress
+counts as stuck and keeps the next retry time. A revived snapshot starts with
+a single-record page. A committed page restores normal retry timing.
 Pass errors schedule a retry without blocking purchase dispatch reconciliation. Search
 publication uses a sorted upsert and retires missing documents in the same transaction. A snapshot
 cycle can admit up to 200 revision-keyed `vectorize.sync` Passes. Later cycles revisit any remaining
