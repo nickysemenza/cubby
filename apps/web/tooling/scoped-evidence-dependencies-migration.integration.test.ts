@@ -1,10 +1,39 @@
+import { readFile } from "node:fs/promises";
+
 import { drizzle } from "drizzle-orm/node-postgres";
 import { expect, it } from "vitest";
+
+import { fieldsPlans } from "~/server/ai/fields/repo/plan";
 
 import { migrateDatabase } from "./db-migrate";
 import { withMigrationDatabase } from "./test-database-lease";
 
 it("preserves the parent and hidden order account memberships of idle scopes", async () => {
+  const migration = await readFile(
+    new URL(
+      "../drizzle/20261203073800_scope_evidence_dependencies/migration.sql",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  const entries = Array.from(
+    migration.matchAll(
+      /^\s*\('([\w]+)', '([\w]+)', '([\w]+)', '([\w]+)'\),?$/gmu,
+    ),
+    (match) => match.slice(1),
+  );
+  const expectedEntries = [...fieldsPlans()].flatMap(([entity, plan]) =>
+    plan.fields.flatMap((field) =>
+      field.parents.map((parent) => [
+        plan.tableName,
+        entity,
+        field.key,
+        parent,
+      ]),
+    ),
+  );
+  expect(entries.sort()).toEqual(expectedEntries.sort());
+
   await withMigrationDatabase(async (client) => {
     const db = drizzle({ client });
     await migrateDatabase(db, {
