@@ -108,10 +108,11 @@ export function repositoryTransactionDatabase<T>(
   return withTransactionDatabase(db, run, config);
 }
 
-/** A member write under the household gate, taken before any row lock. */
+/** A write under the household gate, taken before any row lock. */
 export function repositoryHouseholdWriteDatabase<T>(
   db: Database,
   run: (transactionDb: Database) => Promise<T>,
+  mode?: "member" | "background",
 ): Promise<T> {
-  return withHouseholdWriteDatabase(db, run);
+  return withHouseholdWriteDatabase(db, run, mode);
 }

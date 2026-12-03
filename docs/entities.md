@@ -3342,9 +3342,10 @@ file from the Email context and attachment metadata. Only a high-confidence `pur
 result attaches automatically; `shipping_label`, `uncertain`, low confidence or evidence exceeding the
 Decision context bound leaves the file with the original Email. Filenames and subjects are hints, not
 rules. The body can still establish a shipping charge, and originals stay retained and readable.
-Inference runs before the linking transaction; publication rechecks the Email checksum and attachment
-metadata/checksums. Model failures propagate without a heuristic fallback. Explicit attachment stays
-available.
+Classification, Gmail owner lookup, and verified attachment staging run before the linking
+transaction. Publication rechecks the Email checksum, attachment metadata, and the staged file's
+source key before promoting and linking its pending Image. The pending-upload culler collects unused
+uploads. Model failures propagate. Explicit attachment stays available.
 
 The physical graph is composed at read time from `ENTITY_EDGES` and `ENTITY_EDGE_OWNERS`
 (`generic/entity-links/repo/entity-edge-source.ts`): `(edgeKey, sourceKind, sourceId, targetKind,

@@ -47,6 +47,7 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import { account } from "~/server/db/auth.schema";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
 import {
+  boundTransaction,
   databaseForTransaction,
   getDb,
   unwrapDb,
@@ -100,7 +101,7 @@ import {
   paymentNoticePrefix,
   previewBankPaymentNotice,
 } from "~/server/domains/financial-transaction/repo/payment-notice";
-import { attachFileToEntity } from "~/server/domains/image/repo/image-storage";
+import { linkStagedPurchaseAttachment } from "~/server/domains/image/repo/image-storage";
 import {
   readRetainedMail,
   readRetainedMailIdentity,
@@ -186,7 +187,6 @@ import {
 import {
   applyMailSourceAdmissions,
   prepareMailSourceAdmissions,
-  type MailSourceAdmission,
 } from "./mail-source-admission";
 
 async function memberPartyIds(db: Database, userId: UserId) {
@@ -809,7 +809,6 @@ async function attachRetainedSource(
   input: {
     orderMailId: string;
     purchaseId: string;
-    purchaseShortcode: string;
     prepared: PreparedMailAttachmentDecisions;
   },
 ) {
@@ -834,21 +833,30 @@ async function attachRetainedSource(
       );
   }
   for (const attachment of rows) {
-    if (!input.prepared.decisions.get(attachment.id)?.promote) continue;
+    const prepared = input.prepared.decisions.get(attachment.id);
+    if (!prepared?.promote) continue;
     let imageId = attachment.imageId;
-    if (!imageId && attachment.pendingObjectKey) {
-      const bytes = await productionOrderMailAttachmentStorage.get(
-        attachment.pendingObjectKey,
+    if (
+      !imageId &&
+      prepared.upload &&
+      prepared.upload.sourceKey !== attachment.pendingObjectKey
+    )
+      throw createAppError(
+        "MAIL_EVIDENCE_STALE",
+        "The retained attachment changed during preparation. Read the Email and retry.",
       );
-      const attached = await attachFileToEntity(db, {
-        entityKind: "purchase",
-        entityId: input.purchaseShortcode,
-        data: Buffer.from(bytes).toString("base64"),
-        contentType: attachment.mimeType,
-        filename: attachment.filename,
-        idempotencyKey: `retained-mail:${attachment.id}`,
-      });
-      imageId = await resolveOrThrow(db, "image", attached.imageId);
+    if (!imageId && attachment.pendingObjectKey) {
+      if (!prepared.upload)
+        throw createAppError(
+          "MAIL_EVIDENCE_STALE",
+          "The retained attachment changed during preparation. Read the Email and retry.",
+        );
+      imageId = await linkStagedPurchaseAttachment(
+        db,
+        prepared.upload.reserved,
+        parseEntityId("purchase", input.purchaseId),
+        `retained-mail:${attachment.id}`,
+      );
       await getDb(db)
         .update(orderMailAttachment)
         .set({ imageId, updatedAt: new Date() })
@@ -1040,7 +1048,6 @@ async function linkOrderMail(
   await attachRetainedSource(db, {
     orderMailId: input.mail.id,
     purchaseId: chosen.id,
-    purchaseShortcode: chosen.shortcode,
     prepared: input.attachmentDecisions,
   });
   return chosen;
@@ -1749,6 +1756,37 @@ function assertRuleShipmentsRecorded(
     );
 }
 
+async function prepareFinancialMailResolution(
+  db: Database,
+  input: MailResolveInput,
+  actor: ActorContext,
+  decisionPort?: DecisionPort,
+): Promise<PreparedMailFinancialEvent> {
+  const { dryRun } = input;
+  if (boundTransaction(db))
+    throw new Error(
+      "Prepare the Email financial event before opening the write transaction",
+    );
+  const { mail } = await ownedMailIdentity(db, input, actor, "share");
+  if (mail.rawChecksum !== input.checksum)
+    throw createAppError(
+      "MAIL_EVIDENCE_STALE",
+      "This Email changed since it was read; read it again before resolving.",
+    );
+  const prepared = await prepareMailFinancialEvent(
+    db,
+    { emailId: parseEntityId("email", mail.emailId), dryRun },
+    actor,
+    { decide: decisionPort },
+  );
+  if (prepared.status !== "verified")
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      `Cubby cannot verify this Email's financial event: ${prepared.reason} Resolve it unresolved for member review.`,
+    );
+  return prepared.preparation;
+}
+
 async function resolveFinancialMail(
   tdb: Database,
   mail: RetainedMail,
@@ -1876,6 +1914,64 @@ async function resolveFinancialMail(
   return { mail, purchaseIds: [], status: "completed" as const };
 }
 
+/** Prepare the Email before a notice creates its Purchase, or before a standalone link. */
+export async function prepareMailLink(
+  db: Database,
+  input: MailMessageRef & { checksum: string },
+  actor: ActorContext,
+  options: {
+    rule?: true;
+    via?: Extract<MailResolveInput["disposition"], { kind: "linked" }>["via"];
+  },
+  decisionPort?: DecisionPort,
+) {
+  if (boundTransaction(db))
+    throw new Error(
+      "Prepare the Email link before opening the write transaction",
+    );
+  const { mail, importRunId } = await ownedMail(
+    db,
+    input,
+    actor,
+    "share",
+    "read",
+  );
+  if (mail.rawChecksum !== input.checksum)
+    throw createAppError(
+      "MAIL_EVIDENCE_STALE",
+      "This Email changed since it was read; read it again before resolving.",
+    );
+  if (options.via && !importRunId)
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "via admits connecting Emails to a Mail import Run; this Email is not on one, so link it without via.",
+    );
+  const admissions =
+    importRunId && !options.rule
+      ? await prepareMailSourceAdmissions(
+          db,
+          importRunId,
+          [{ ...input, via: options.via }],
+          actor,
+          decisionPort,
+        )
+      : [];
+  const attachmentDecisions = await prepareMailAttachmentDecisions(
+    db,
+    mail,
+    actor,
+    decisionPort,
+  );
+  const purchaserContext = {
+    owner: await readMailOwnerEvidence(db, {
+      ledgerPartyId: mail.ledgerPartyId,
+      mailboxIds: [mail.mailboxId],
+    }),
+    htmlText: mailJudgmentEvidence(mail).htmlText,
+  };
+  return { mailId: mail.id, admissions, attachmentDecisions, purchaserContext };
+}
+
 export async function resolveMail(
   db: Database,
   rawInput: MailResolveInput,
@@ -1887,7 +1983,11 @@ export async function resolveMail(
    * Purchase on the Email owner's own account at that Vendor, so recipient
    * attribution cannot change the write and is not judged.
    */
-  rule?: { revision: string; discovery?: true },
+  rule?: {
+    revision: string;
+    discovery?: true;
+    link?: Awaited<ReturnType<typeof prepareMailLink>>;
+  },
 ) {
   const input = mailResolveInput.parse(rawInput);
   const { disposition, dryRun, expected } = input;
@@ -1958,13 +2058,6 @@ export async function resolveMail(
       : null;
     if (recorded) return replayOutput(recorded);
   }
-  let attachmentDecisions: PreparedMailAttachmentDecisions | undefined;
-  let admissions: MailSourceAdmission[] = [];
-  let financialEvent: PreparedMailFinancialEvent | undefined;
-  /** Purchaser evidence read before the gate (Gmail profile addresses). */
-  let purchaserContext:
-    | { owner: MailOwnerContext; htmlText: string | null }
-    | undefined;
   await checkPiWriteScope(db);
   if (
     disposition.kind === "financial" &&
@@ -1975,66 +2068,21 @@ export async function resolveMail(
       "MAIL_REQUEST_REFUSED",
       "Record a member account review in the app.",
     );
-  if (automaticFinancial) {
-    const { mail } = await ownedMailIdentity(db, input, actor, "share");
-    if (mail.rawChecksum !== input.checksum)
-      throw createAppError(
-        "MAIL_EVIDENCE_STALE",
-        "This Email changed since it was read; read it again before resolving.",
-      );
-    const prepared = await prepareMailFinancialEvent(
-      db,
-      { emailId: parseEntityId("email", mail.emailId), dryRun },
-      actor,
-      { decide: decisionPort },
-    );
-    if (prepared.status !== "verified")
-      throw createAppError(
-        "MAIL_REQUEST_REFUSED",
-        `Cubby cannot verify this Email's financial event: ${prepared.reason} Resolve it unresolved for member review.`,
-      );
-    financialEvent = prepared.preparation;
-  }
-  if (disposition.kind === "linked") {
-    const { mail, importRunId } = await ownedMail(
-      db,
-      input,
-      actor,
-      "share",
-      "read",
-    );
-    if (mail.rawChecksum !== input.checksum)
-      throw createAppError(
-        "MAIL_EVIDENCE_STALE",
-        "This Email changed since it was read; read it again before resolving.",
-      );
-    if (disposition.via && !importRunId)
-      throw createAppError(
-        "MAIL_REQUEST_REFUSED",
-        "via admits connecting Emails to a Mail import Run; this Email is not on one, so link it without via.",
-      );
-    if (importRunId && !rule)
-      admissions = await prepareMailSourceAdmissions(
-        db,
-        importRunId,
-        [{ ...input, via: disposition.via }],
-        actor,
-        decisionPort,
-      );
-    attachmentDecisions = await prepareMailAttachmentDecisions(
-      db,
-      mail,
-      actor,
-      decisionPort,
-    );
-    purchaserContext = {
-      owner: await readMailOwnerEvidence(db, {
-        ledgerPartyId: mail.ledgerPartyId,
-        mailboxIds: [mail.mailboxId],
-      }),
-      htmlText: mailJudgmentEvidence(mail).htmlText,
-    };
-  }
+  const financialEvent = automaticFinancial
+    ? await prepareFinancialMailResolution(db, input, actor, decisionPort)
+    : undefined;
+  const linkedPreparation =
+    disposition.kind === "linked"
+      ? (rule?.link ??
+        (await prepareMailLink(
+          db,
+          input,
+          actor,
+          { rule: rule && true, via: disposition.via },
+          decisionPort,
+        )))
+      : undefined;
+  const admissions = linkedPreparation?.admissions ?? [];
   const writeResolution = async (
     tdb: Database,
     receipt: { id: RunId; purpose: string } | null,
@@ -2096,17 +2144,18 @@ export async function resolveMail(
         mail,
         disposition,
         expected: input.expected,
-        receiptRunId: receipt?.id ?? null,
+        receiptRunId: receiptMetadata.receiptRunId ?? null,
         automaticFinancial,
         reopenedAgentLink,
         discovery,
       });
     if (disposition.kind === "linked") {
-      if (!attachmentDecisions)
+      if (linkedPreparation?.mailId !== mail.id)
         throw createAppError(
-          "MAIL_REQUEST_REFUSED",
-          "Email attachment purposes were not reviewed.",
+          "MAIL_EVIDENCE_STALE",
+          "The retained Email changed during link preparation. Read the Email and retry.",
         );
+      const { attachmentDecisions, purchaserContext } = linkedPreparation;
       const ids = await Promise.all(
         disposition.purchaseIds.map((code) =>
           resolveOrThrow(tdb, "purchase", code),

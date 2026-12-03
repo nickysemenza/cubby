@@ -425,12 +425,41 @@ describe("Member session assignments", () => {
           z.looseObject({}).parse(brief?.work[0]?.input),
           "delegated-commit",
         );
-      const first = await commit();
-      const committed =
-        first.isError &&
-        JSON.stringify(first.content).includes("DATABASE_WRITE_BUSY")
-          ? await commit()
-          : first;
+      const operations = await import("./run-operation");
+      const { completeOperation } = operations;
+      const finish = vi
+        .spyOn(operations, "completeOperation")
+        .mockImplementation(async (q, key, result) => {
+          if (
+            key.runId === continued!.id &&
+            key.operationId === "delegated-commit"
+          )
+            throw new Error(
+              "Synthetic interruption before the MCP receipt completes",
+            );
+          return completeOperation(q, key, result);
+        });
+      try {
+        const first = await commit();
+        const interrupted =
+          first.isError &&
+          JSON.stringify(first.content).includes("DATABASE_WRITE_BUSY")
+            ? await commit()
+            : first;
+        expect(interrupted.isError).toBe(true);
+        expect(JSON.stringify(interrupted.content)).toContain(
+          "Synthetic interruption",
+        );
+      } finally {
+        finish.mockRestore();
+      }
+      expect(
+        await operations.readOperation(getDb(ctx.db), {
+          runId: continued!.id,
+          operationId: "delegated-commit",
+        }),
+      ).toMatchObject({ state: "started" });
+      const committed = await commit();
       expect(committed.structuredContent ?? committed.content).toMatchObject({
         items: [{ outcome: "created" }],
       });

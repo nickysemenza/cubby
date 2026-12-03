@@ -7,10 +7,15 @@ import { eq } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
-import { getDb, runAfterCommit } from "~/server/db/helpers/core";
+import {
+  boundTransaction,
+  getDb,
+  runAfterCommit,
+} from "~/server/db/helpers/core";
 import {
   PiCohortEvidenceWait,
   PiEvidenceHold,
+  withPiWriteScope,
 } from "~/server/db/pi-write-context";
 import { run as runTable, entityIdentity } from "~/server/db/schema";
 import {
@@ -37,6 +42,7 @@ const SELF_GOVERNED_ACTIONS = new Set<string>([
   "purchase_import.mail_resolve",
   "purchase_import.prepare",
   "purchase_import.commit",
+  "run.commit_prepared",
   "run.propose_groups",
   "run.commit_group",
 ] satisfies CubbyMcpMutationAction[]);
@@ -89,7 +95,8 @@ export async function executePurchaseAgentMutation<T>(input: {
   toolName: string;
   args: unknown;
   execution: z.infer<typeof purchaseImportRunExecution>;
-  run: (transactional: Principal) => Promise<T>;
+  checkImportScope?: (db: Database) => Promise<void>;
+  run: (principal: Principal) => Promise<T>;
 }): Promise<T> {
   const actor = input.principal.context.actorContext;
   const args = {
@@ -122,6 +129,79 @@ export async function executePurchaseAgentMutation<T>(input: {
     runId: run.id,
     operationId: input.execution.operationId,
   };
+  const splitImport = input.toolName === "run.commit_prepared";
+  const operationKind = `mcp:${input.toolName}`;
+  const operationRecord = {
+    ...operationKey,
+    kind: operationKind,
+    inputFingerprint: argsFingerprint,
+    executor: {
+      kind: "cloud" as const,
+      name: actor.agentId ?? actor.userId,
+      platform: "cloud" as const,
+      deviceId: null,
+      osVersion: null,
+      appVersion: null,
+    },
+  };
+  const checkReplay = (
+    operation: NonNullable<Awaited<ReturnType<typeof readOperation>>>,
+  ) => {
+    if (
+      operation.inputFingerprint !== argsFingerprint ||
+      operation.kind !== operationKind
+    )
+      throw createAppError(
+        "RUN_OPERATION_REPLAY_CONFLICT",
+        "Operation id was replayed with different input. Reuse it only for the exact original request, or choose a new operation id for a changed request.",
+      );
+  };
+  let importResult: { value: T } | { wait: PiCohortEvidenceWait } | undefined;
+  if (splitImport) {
+    const db = input.principal.context.db;
+    const receipt = await readOperation(getDb(db), operationKey);
+    if (receipt) checkReplay(receipt);
+    if (!receipt || receipt.state === "started") {
+      const checkScope = input.checkImportScope;
+      if (!checkScope)
+        throw new Error("The delegated import requires its write scope");
+      let wait: PiCohortEvidenceWait | undefined;
+      importResult = await withPiWriteScope(
+        async (writeDb) => {
+          try {
+            await checkScope(writeDb);
+          } catch (error) {
+            if (error instanceof PiCohortEvidenceWait) wait = error;
+            throw error;
+          }
+          if (boundTransaction(writeDb)) {
+            // Bind the transport operation id to this payload in the same
+            // commit as the import. A redelivery can finish the started receipt.
+            const q = getDb(writeDb);
+            const owned = await readOperation(q, operationKey, {
+              forUpdate: true,
+            });
+            if (owned) {
+              checkReplay(owned);
+              if (owned.state !== "started")
+                throw createAppError(
+                  "RUN_OPERATION_OUTCOME_UNCERTAIN",
+                  "Read back the first operation before retrying.",
+                );
+            } else await insertOperation(q, operationRecord);
+          }
+        },
+        () => input.run(input.principal),
+        { preparedImport: true },
+      ).then(
+        (value) => ({ value }),
+        (error: unknown) => {
+          if (wait) return { wait };
+          throw error;
+        },
+      );
+    }
+  }
   // Calendar verification reads and refreshes the feed Durable Object. Its exact
   // marker and commit receipt fence the remote publication. Keep network time
   // out of the household gate and retain its result across ledger retries.
@@ -159,40 +239,32 @@ export async function executePurchaseAgentMutation<T>(input: {
       forUpdate: true,
     });
     if (operation) {
-      if (
-        operation.inputFingerprint !== argsFingerprint ||
-        operation.kind !== `mcp:${input.toolName}`
-      )
-        throw createAppError(
-          "RUN_OPERATION_REPLAY_CONFLICT",
-          "Operation id was replayed with different input. Reuse it only for the exact original request, or choose a new operation id for a changed request.",
-        );
+      checkReplay(operation);
       if (operation.state === "completed") {
         // SAFETY: the same tool, stable operation ID and exact arguments own this result.
         return { value: operation.result as T };
       }
-      throw new Error(
-        operation.state === "failed"
-          ? `Operation ${operationKey.operationId} failed and cannot be replayed; re-issue it under a new operation id: ${operation.error ?? "no error recorded"}`
-          : "Mutation outcome is uncertain; inspect operation status",
-      );
+      if (!(splitImport && operation.state === "started" && importResult))
+        throw new Error(
+          operation.state === "failed"
+            ? `Operation ${operationKey.operationId} failed and cannot be replayed; re-issue it under a new operation id: ${operation.error ?? "no error recorded"}`
+            : "Mutation outcome is uncertain; inspect operation status",
+        );
     }
-    // Completed operations are read-only replays even after the Run stops.
-    if (lockedRun?.retiredAt || !lockedRun || lockedRun.status !== "running")
+    // A completed import can publish its receipt even if the cohort stopped
+    // between the two commits. New writes still require a live claim.
+    const committedImport = importResult && "value" in importResult;
+    if (
+      !committedImport &&
+      (lockedRun?.retiredAt || !lockedRun || lockedRun.status !== "running")
+    )
       throw new Error(`Purchase-agent run is fenced in ${lockedRun?.status}`);
-    await insertOperation(database, {
-      ...operationKey,
-      kind: `mcp:${input.toolName}`,
-      inputFingerprint: argsFingerprint,
-      executor: {
-        kind: "cloud",
-        name: actor.agentId ?? actor.userId,
-        deviceId: null,
-        platform: "cloud",
-        appVersion: null,
-        osVersion: null,
-      },
-    });
+    if (splitImport && !importResult)
+      throw createAppError(
+        "RUN_OPERATION_OUTCOME_UNCERTAIN",
+        "Read back the first operation before retrying.",
+      );
+    if (!operation) await insertOperation(database, operationRecord);
     try {
       if (calendarCheck) {
         const { assertPiWriteScope } = await import("./pi-write-scope");
@@ -203,9 +275,12 @@ export async function executePurchaseAgentMutation<T>(input: {
           z.looseObject({}).parse(input.args),
         );
       }
-      const result = calendarCheck
-        ? calendarCheck.value
-        : await input.run(transactional);
+      if (importResult && "wait" in importResult) throw importResult.wait;
+      const result = importResult
+        ? importResult.value
+        : calendarCheck
+          ? calendarCheck.value
+          : await input.run(transactional);
       if (run.purpose === "agent_work") {
         const calendar = input.toolName === "maintenance.clear_uncertain_write";
         if (calendar) {

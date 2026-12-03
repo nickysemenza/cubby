@@ -1043,9 +1043,11 @@ function registerCompiledTool(
         };
         // A delegated write the writer does not govern runs in one
         // transaction with its approval and replay record.
-        const transactional = delegation && mutation && !governed;
+        const splitImport = action.name === "run.commit_prepared";
+        const delegatedReceipt =
+          delegation && mutation && (!governed || splitImport);
         const invoke = (unit: ActionCall) => {
-          if (!transactional) {
+          if (!delegatedReceipt) {
             const run = () =>
               action.invoke(input, unit, action.name, execution, raw);
             if (!delegation || !mutation) return run();
@@ -1065,8 +1067,9 @@ function registerCompiledTool(
             toolName: action.name,
             args: input,
             execution,
+            checkImportScope: splitImport ? checkScope : undefined,
             run: async (inTransaction) => {
-              await checkScope(inTransaction.context.db);
+              if (!splitImport) await checkScope(inTransaction.context.db);
               return action.invoke(
                 input,
                 { ...unit, principal: inTransaction },
@@ -1081,7 +1084,7 @@ function registerCompiledTool(
         // around all of its inner calls: none of them may answer a deadline
         // from inside a delegated transaction.
         const outcome =
-          action.composite || transactional
+          action.composite || delegatedReceipt
             ? await withinCompositeBudget<
                 { ok: true; value: ActionValue } | { ok: false; error: Error }
               >({

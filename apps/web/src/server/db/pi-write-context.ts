@@ -9,15 +9,22 @@ type WriteScope = (
   db: Database,
   item?: { action: string; args: AgentToolArguments },
 ) => Promise<void>;
-const scope = new AsyncLocalStorage<WriteScope>();
+const scope = new AsyncLocalStorage<{
+  check: WriteScope;
+  preparedImport?: true;
+}>();
 export const withPiWriteScope = <T>(
   check: WriteScope,
   work: () => Promise<T>,
-) => scope.run(check, work);
+  options?: { preparedImport: true },
+) => scope.run({ check, ...options }, work);
 export const checkPiWriteScope = (
   db: Database,
   item?: { action: string; args: AgentToolArguments },
-) => scope.getStore()?.(db, item);
+) => scope.getStore()?.check(db, item);
+
+export const inDelegatedPreparedImport = () =>
+  scope.getStore()?.preparedImport === true;
 
 /** A real conflict between claimed records is settled on the retained Email. */
 export class PiEvidenceHold extends Error {

@@ -1,4 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
+import { sha256Hex } from "@cubby/shared/sha256";
 import { eq } from "drizzle-orm";
 
 import {
@@ -11,10 +12,14 @@ import { aiCallOwner } from "~/server/ai/policy/call-owner";
 import { MAIL_ATTACHMENT_PURPOSE_FEATURE } from "~/server/ai/policy/features";
 import type { AiRunContext } from "~/server/ai/run-feature";
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers/core";
+import { boundTransaction, getDb } from "~/server/db/helpers/core";
 import { orderMailAttachment } from "~/server/db/schema";
+import { stagePurchaseAttachment } from "~/server/domains/image/repo/image-storage";
 import type { RetainedMail } from "~/server/domains/mail/repo/retained-mail";
+import { createAppError } from "~/server/errors/app-error";
 import { wasm } from "~/server/wasm";
+
+import { productionOrderMailAttachmentStorage } from "../repo/gmail/attachment-storage";
 
 type AttachmentEvidence = Pick<
   typeof orderMailAttachment.$inferSelect,
@@ -91,13 +96,24 @@ export async function prepareMailAttachmentDecisions(
   actor: ActorContext,
   port?: DecisionPort,
 ) {
+  if (boundTransaction(db))
+    throw new Error(
+      "Prepare retained attachments before opening the write transaction",
+    );
   const rows = await getDb(db)
     .select()
     .from(orderMailAttachment)
     .where(eq(orderMailAttachment.orderMailId, mail.id));
   const decisions = new Map<
     string,
-    { fingerprint: string; promote: boolean }
+    {
+      fingerprint: string;
+      promote: boolean;
+      upload?: {
+        sourceKey: string;
+        reserved: Awaited<ReturnType<typeof stagePurchaseAttachment>>;
+      };
+    }
   >();
   const eligible = rows.filter(
     (attachment) => attachment.imageId || attachment.pendingObjectKey,
@@ -124,12 +140,35 @@ export async function prepareMailAttachmentDecisions(
     );
   }
   for (const attachment of rows) {
+    const promote = promoted.get(attachment.id) ?? false;
+    const sourceKey = attachment.pendingObjectKey;
+    let upload;
+    if (promote && sourceKey && !attachment.imageId) {
+      const bytes = await productionOrderMailAttachmentStorage.get(sourceKey);
+      if ((await sha256Hex(bytes)) !== attachment.checksum)
+        throw createAppError(
+          "MAIL_EVIDENCE_STALE",
+          "Retained attachment bytes changed before publication.",
+        );
+      upload = {
+        sourceKey,
+        reserved: await stagePurchaseAttachment(db, {
+          bytes,
+          filename: attachment.filename,
+          contentType: attachment.mimeType,
+        }),
+      };
+    }
     decisions.set(attachment.id, {
       fingerprint: attachmentEvidenceFingerprint(attachment),
-      promote: promoted.get(attachment.id) ?? false,
+      promote,
+      upload,
     });
   }
-  return { mailChecksum: mail.rawChecksum, decisions };
+  return {
+    mailChecksum: mail.rawChecksum,
+    decisions,
+  };
 }
 
 export type PreparedMailAttachmentDecisions = Awaited<
