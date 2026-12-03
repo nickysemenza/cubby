@@ -101,8 +101,11 @@ could not admit Runs as fast as discovery queued them.
 - **Two waits.** When no source can fund background work it waits for funding
   (`ai_funding_window`) until the window end plus 60 seconds, including a
   missing paid BYOK credential; a provider configuration stop waits 15 minutes
-  as `provider_capacity`. One funding wake brings every funding wait forward
-  at a window boundary or a member reset.
+  as `provider_capacity`. A parked coordinator's due funding retry and a
+  member reset share one funding wake. If any source is usable, the wake
+  releases funding waits regardless of when they began. Coordinator pages
+  enter the existing four-claim partition, and discovery still checks mailbox
+  admission and Historical mailbox import before continuing.
 - **Embeddings.** Embeddings use OpenAI credit first, then paid Unified Billing
   (`/ai/run` with the model's catalog id): they are cheap, and semantic work
   never waits while paid can answer. A member's

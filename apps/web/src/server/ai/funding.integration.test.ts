@@ -1,23 +1,18 @@
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import { ask } from "~/server/db/kernel-schema";
-import { kernelPass } from "~/server/db/kernel-schema";
 import { aiUsage, run } from "~/server/db/schema";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { seedPass } from "~/server/kernel/pass.fixtures";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 
 import { readAiBudget } from "./budget";
-import { readAiFundingStatus } from "./funding";
-import {
-  fundingWaiters,
-  readFundingWaits,
-  resumeFundingPausedRuns,
-} from "./funding-wait";
+import * as funding from "./funding";
+import { readFundingWaits, resumeFundingPausedRuns } from "./funding-wait";
 
 describe("AI window spend", () => {
   const ctx = withTestDb();
@@ -112,16 +107,14 @@ describe("AI funding availability", () => {
       )
       .returning({ id: ask.id });
     // The funding page names what the wake brings back and when it retries.
-    expect((await readAiFundingStatus(ctx.db)).waiting).toEqual({
+    expect((await funding.readAiFundingStatus(ctx.db)).waiting).toEqual({
       resumeAt: expect.any(String),
       runs: 0,
       work: 1,
     });
     const now = new Date();
-    const asks = fundingWaiters.find((entry) => entry.name === "kernel")!;
-    expect(await asks.count(ctx.db, now)).toBe(1);
-    expect(await asks.wake(ctx.db, now, true)).toBe(1);
-    expect(await asks.count(ctx.db, now)).toBe(0);
+    expect(await resumeFundingPausedRuns(ctx.db, now)).toBe(1);
+    expect(await readFundingWaits(ctx.db, now)).toEqual({ runs: 0, work: 0 });
     const storedAsks = await getDb(ctx.db).select().from(ask);
     expect(
       storedAsks.find((row) => row.id === fundingAsk!.id)?.waitCause,
@@ -188,17 +181,28 @@ describe("AI funding availability", () => {
         availableAt: new Date(Date.now() + 60_000),
       });
       const now = new Date(Date.now() + 1000);
-      const runs = fundingWaiters.find((entry) => entry.name === "runs")!;
-      const jobs = fundingWaiters.find((entry) => entry.name === "kernel")!;
-      expect(await readFundingWaits(ctx.db, now)).toEqual({ runs: 2, work: 1 });
-      expect(await runs.count(ctx.db, now)).toBe(2);
-      expect(await runs.wake(ctx.db, now, true)).toBe(2);
-      expect(await runs.count(ctx.db, new Date(now.getTime() + 10_000))).toBe(
-        0,
-      );
-      expect(await jobs.count(ctx.db, now)).toBe(1);
-      expect(await jobs.wake(ctx.db, now, true)).toBe(1);
-      expect(await jobs.count(ctx.db, now)).toBe(0);
+      const waiting = { runs: 2, work: 1 };
+      expect(await readFundingWaits(ctx.db, now)).toEqual(waiting);
+      const refuse = async () => ({
+        until: now.getTime() + 60_000,
+        reason: "Synthetic funding refusal",
+      });
+      const unavailable = await funding.readAiFundingSources({
+        creditRefusal: refuse,
+        openaiCreditRefusal: refuse,
+        paidRefusal: refuse,
+        planAvailability: async () => null,
+      });
+      const sources = vi
+        .spyOn(funding, "readAiFundingSources")
+        .mockResolvedValueOnce(unavailable);
+      try {
+        expect(await resumeFundingPausedRuns(ctx.db, now)).toBe(0);
+        expect(await readFundingWaits(ctx.db, now)).toEqual(waiting);
+      } finally {
+        sources.mockRestore();
+      }
+      expect(await resumeFundingPausedRuns(ctx.db, now)).toBe(3);
       expect(await readFundingWaits(ctx.db, now)).toEqual({ runs: 0, work: 0 });
       const [untouched] = await getDb(ctx.db)
         .select({ status: run.status })
@@ -210,26 +214,6 @@ describe("AI funding availability", () => {
         .from(run)
         .where(eq(run.id, predecessor));
       expect(superseded?.status).toBe("paused_auth");
-      // Re-arm the same synthetic work for the production wake journey.
-      await getDb(ctx.db)
-        .update(run)
-        .set({
-          status: "paused_auth",
-          failureCode: "execution_limit",
-          progress: null,
-          updatedAt: past,
-        })
-        .where(eq(run.id, discovery));
-      await getDb(ctx.db)
-        .update(kernelPass)
-        .set({
-          waitCause: "funding",
-          availableAt: new Date(Date.now() + 60_000),
-        })
-        .where(eq(kernelPass.key, "future"));
-      expect(
-        await resumeFundingPausedRuns(ctx.db, { now, anyWindow: true }),
-      ).toBe(2);
     } finally {
       queue.restore();
     }

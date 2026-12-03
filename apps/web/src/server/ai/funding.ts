@@ -1,5 +1,4 @@
 import type {
-  AiBudgetStatus,
   AiFundingStatus,
   ChatGptPlanAvailability,
   FundingAvailability,
@@ -110,29 +109,22 @@ export async function readOpenAiCreditRefusal() {
   return (await egress()?.creditRefusal(undefined, "openai")) ?? null;
 }
 
-export async function readAiFundingStatus(
-  db: Database,
-  ports: FundingStatusPorts = {},
-): Promise<AiFundingStatus> {
+export async function readAiFundingSources(ports: FundingStatusPorts = {}) {
   const {
     creditRefusal = async () => (await egress()?.creditRefusal()) ?? null,
     openaiCreditRefusal = readOpenAiCreditRefusal,
     paidRefusal = async () => (await egress()?.paidRefusal()) ?? null,
   } = ports;
-  const [budget, plan, refusal, openaiRefusal, paidRefused, waits]: [
-    AiBudgetStatus,
+  const [plan, refusal, openaiRefusal, paidRefused]: [
     ChatGptPlanAvailability,
     CreditRefusal | null,
     CreditRefusal | null,
     CreditRefusal | null,
-    { runs: number; work: number },
   ] = await Promise.all([
-    readAiBudget(db, ports.now),
     readChatGptPlanAvailability(ports),
     creditRefusal(),
     openaiCreditRefusal(),
     paidRefusal(),
-    (await import("~/server/ai/funding-wait")).readFundingWaits(db, ports.now),
   ]);
   const credit = refusalState(refusal);
   const openaiCredit = refusalState(openaiRefusal);
@@ -143,6 +135,39 @@ export async function readAiFundingStatus(
     blocker: NonNullable<FundingAvailability["blocker"]>,
   ) => (state.state === "refused" ? { blocker, until: state.until } : null);
   return {
+    credit: {
+      ...credit,
+      availability: availability(refusedBy(credit, "provider_refused")),
+    },
+    openaiCredit: {
+      ...openaiCredit,
+      availability: availability(refusedBy(openaiCredit, "provider_refused")),
+    },
+    plan: {
+      ...plan,
+      availability: availability(
+        planBlocker ? { blocker: planBlocker, until: plan.until } : null,
+      ),
+    },
+    paid: {
+      ...paid,
+      availability: availability(refusedBy(paid, "gateway_balance_empty")),
+    },
+  };
+}
+
+export async function readAiFundingStatus(
+  db: Database,
+  ports: FundingStatusPorts = {},
+): Promise<AiFundingStatus> {
+  const [budget, sources, waits] = await Promise.all([
+    readAiBudget(db, ports.now),
+    readAiFundingSources(ports),
+    import("./funding-wait").then(({ readFundingWaits }) =>
+      readFundingWaits(db, ports.now),
+    ),
+  ]);
+  return {
     ...budget,
     waiting: {
       ...waits,
@@ -151,27 +176,9 @@ export async function readAiFundingStatus(
           ? fundingResumeAt(budget.windowEnd).toISOString()
           : null,
     },
-    credit: {
-      ...budget.credit,
-      ...credit,
-      availability: availability(refusedBy(credit, "provider_refused")),
-    },
-    openaiCredit: {
-      ...budget.openaiCredit,
-      ...openaiCredit,
-      availability: availability(refusedBy(openaiCredit, "provider_refused")),
-    },
-    plan: {
-      ...budget.plan,
-      ...plan,
-      availability: availability(
-        planBlocker ? { blocker: planBlocker, until: plan.until } : null,
-      ),
-    },
-    paid: {
-      ...budget.paid,
-      ...paid,
-      availability: availability(refusedBy(paid, "gateway_balance_empty")),
-    },
+    credit: { ...budget.credit, ...sources.credit },
+    openaiCredit: { ...budget.openaiCredit, ...sources.openaiCredit },
+    plan: { ...budget.plan, ...sources.plan },
+    paid: { ...budget.paid, ...sources.paid },
   };
 }

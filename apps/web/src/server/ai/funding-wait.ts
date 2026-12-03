@@ -32,11 +32,11 @@ export async function stopForFunding(
 type FundingWait = {
   name: "runs" | "images" | "kernel";
   count(db: Database, now: Date): Promise<number>;
-  wake(db: Database, now: Date, anyWindow: boolean): Promise<number>;
+  wake(db: Database, now: Date): Promise<number>;
 };
 
 /** A funding change counts and releases the same rows, in wake order. */
-export const fundingWaiters: readonly FundingWait[] = [
+const fundingWaiters: readonly FundingWait[] = [
   {
     name: "kernel",
     async count(db) {
@@ -65,19 +65,15 @@ export const fundingWaiters: readonly FundingWait[] = [
       ]);
       return counts[0] + counts[1];
     },
-    async wake(db, now, anyWindow) {
-      const imports = await import("~/server/domains/run/repo/run-control");
-      const { aiBudgetWindow } = await import("~/server/ai/budget-window");
-      let count = await imports.redispatchBudgetPausedImports(
-        db,
-        now,
-        anyWindow ? now : aiBudgetWindow(now).start,
+    async wake(db, now) {
+      const [imports, discovery] = await Promise.all([
+        import("~/server/domains/run/repo/run-control"),
+        import("~/server/domains/run/repo/execution-context"),
+      ]);
+      return (
+        (await imports.redispatchFundingPausedImports(db, now)) +
+        (await discovery.releaseFundingPausedDiscovery(db, now))
       );
-      if (anyWindow)
-        count += await (
-          await import("~/server/domains/run/repo/execution-context")
-        ).releaseFundingPausedDiscovery(db, now);
-      return count;
     },
   },
   {
@@ -109,19 +105,15 @@ export async function readFundingWaits(db: Database, now = new Date()) {
   );
 }
 
-export async function resumeFundingPausedRuns(
-  db: Database,
-  {
-    now = new Date(),
-    anyWindow = false,
-  }: { now?: Date; anyWindow?: boolean } = {},
-) {
+export async function resumeFundingPausedRuns(db: Database, now = new Date()) {
+  const { readAiFundingSources } = await import("./funding");
+  const sources = await readAiFundingSources({ now });
+  if (!Object.values(sources).some((source) => source.availability.usable))
+    return 0;
   let woken = 0;
   let failed = true;
   try {
-    for (const entry of fundingWaiters)
-      if (anyWindow || entry.name === "runs")
-        woken += await entry.wake(db, now, anyWindow);
+    for (const entry of fundingWaiters) woken += await entry.wake(db, now);
     failed = false;
   } finally {
     // A failing waiter may follow another's committed release.

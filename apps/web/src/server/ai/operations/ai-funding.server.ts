@@ -17,7 +17,7 @@ async function assertMember(context: AuthenticatedRequestContext) {
  * spending.
  */
 async function fundingChanged(context: AuthenticatedRequestContext) {
-  await resumeFundingPausedRuns(context.db, { anyWindow: true });
+  await resumeFundingPausedRuns(context.db);
   return readAiFundingStatus(context.db);
 }
 
