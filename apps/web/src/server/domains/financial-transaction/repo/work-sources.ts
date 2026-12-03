@@ -22,7 +22,7 @@ import {
   type WorkSource,
 } from "~/server/generic/work-queue/repo/work-source";
 
-/** Each cause starts at the kernel's open-work index. Detail reads apply the same ownership. */
+/** Select the published cohort before expanding its gaps and resolving owners. */
 const moneyProblemSource = ({
   id,
   entity,
@@ -73,6 +73,7 @@ const moneyProblemSource = ({
           AND e.kind = ${entity} AND ${notDeleted("e")} AND e."mergedIntoId" IS NULL
         WHERE state."scopeKind" = ${reconciler}
           AND ${openScopeWorkWhere(sql`state.gaps`, sql`state."mergedIntoKey"`)}
+          AND state.gaps @> ${JSON.stringify([{ cohort: id }])}::jsonb
           AND projected.detail->>'cohort' = ${id}
           ${scope.record ? sql`AND e.shortcode = ${scope.record.id}` : sql``}`;
       const acceptedOwners =
