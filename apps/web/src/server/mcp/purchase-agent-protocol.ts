@@ -10,10 +10,12 @@ import type { Database } from "~/server/db";
 import {
   boundTransaction,
   getDb,
+  withTransactionDatabase,
   runAfterCommit,
 } from "~/server/db/helpers/core";
 import {
   PiCohortEvidenceWait,
+  type PiWriteScope,
   PiEvidenceHold,
   withPiWriteScope,
 } from "~/server/db/pi-write-context";
@@ -128,7 +130,7 @@ export async function executePurchaseAgentMutation<T>(input: {
   toolName: string;
   args: unknown;
   execution: z.infer<typeof purchaseImportRunExecution>;
-  checkImportScope?: (db: Database) => Promise<void>;
+  checkImportScope?: (db: Database) => ReturnType<PiWriteScope>;
   run: (principal: Principal) => Promise<T>;
 }): Promise<T> {
   const actor = input.principal.context.actorContext;
@@ -205,8 +207,9 @@ export async function executePurchaseAgentMutation<T>(input: {
           async (writeDb) => {
             const inWrite = boundTransaction(writeDb);
             if (!inWrite && !receipt) return;
+            let publication: Awaited<ReturnType<PiWriteScope>>;
             try {
-              await checkScope(writeDb);
+              publication = await checkScope(writeDb);
             } catch (error) {
               if (error instanceof PiCohortEvidenceWait) wait = error;
               throw error;
@@ -227,6 +230,17 @@ export async function executePurchaseAgentMutation<T>(input: {
                   );
               } else await insertOperation(q, operationRecord);
             }
+            return (
+              publication &&
+              (async (...args: Parameters<typeof publication>) => {
+                try {
+                  await publication(...args);
+                } catch (error) {
+                  if (error instanceof PiCohortEvidenceWait) wait = error;
+                  throw error;
+                }
+              })
+            );
           },
           () => input.run(input.principal),
           { preparedImport: true },
@@ -319,7 +333,12 @@ export async function executePurchaseAgentMutation<T>(input: {
         ? importResult.value
         : calendarCheck
           ? calendarCheck.value
-          : await input.run(transactional);
+          : await withTransactionDatabase(transactionDb, (writeDb) =>
+              input.run({
+                ...transactional,
+                context: bindWriteContext(transactional.context, writeDb),
+              }),
+            );
       if (run.purpose === "agent_work") {
         const calendar = input.toolName === "maintenance.clear_uncertain_write";
         if (calendar) {

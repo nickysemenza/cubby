@@ -21,7 +21,10 @@ import {
 } from "~/lib/operation-result";
 import { roundTo } from "~/lib/round-to";
 import { getDb } from "~/server/db/helpers/core";
-import { withPiWriteScope } from "~/server/db/pi-write-context";
+import {
+  withPiPublicationCheck,
+  withPiWriteScope,
+} from "~/server/db/pi-write-context";
 import { run as runTable } from "~/server/db/schema";
 import { assertPiControl } from "~/server/domains/run/repo/agent-capabilities";
 import {
@@ -1007,7 +1010,7 @@ function registerCompiledTool(
           if (delegation && mutation) {
             const { assertPiWriteScope } =
               await import("~/server/mcp/pi-write-scope");
-            await assertPiWriteScope(
+            return assertPiWriteScope(
               db,
               delegation,
               item?.action ?? action.name,
@@ -1073,13 +1076,17 @@ function registerCompiledTool(
             execution,
             checkImportScope: splitImport ? checkScope : undefined,
             run: async (inTransaction) => {
-              if (!splitImport) await checkScope(inTransaction.context.db);
-              return action.invoke(
-                input,
-                { ...unit, principal: inTransaction },
-                action.name,
-                execution,
-                raw,
+              const publication = splitImport
+                ? undefined
+                : await checkScope(inTransaction.context.db);
+              return withPiPublicationCheck(publication, () =>
+                action.invoke(
+                  input,
+                  { ...unit, principal: inTransaction },
+                  action.name,
+                  execution,
+                  raw,
+                ),
               );
             },
           });

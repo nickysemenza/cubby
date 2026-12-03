@@ -95,6 +95,11 @@ export async function repointOwnedReference(
         .where(where)
         .returning(),
   );
+  const { recordPiWrites } = await import("~/server/db/pi-write-context");
+  await recordPiWrites(
+    tx,
+    rows.map((row) => String(row.id)),
+  );
   const current = await relatedMemberships(
     tx,
     registry,

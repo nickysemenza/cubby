@@ -263,6 +263,8 @@ export function createKernel(modules: readonly DomainModule[]): Kernel {
       if (write.ids.length) await enterHouseholdGate(db);
     },
     async emitWrites(db, write) {
+      const { recordPiWrites } = await import("~/server/db/pi-write-context");
+      await recordPiWrites(db, write.ids);
       const name =
         typeof write.table === "string"
           ? write.table

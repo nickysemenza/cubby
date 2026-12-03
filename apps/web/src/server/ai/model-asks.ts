@@ -248,6 +248,14 @@ export const modelAsks = declarations.map((feature) =>
         ? "workers_ai"
         : null,
     retryUsageFeature: () => feature.feature,
+    retryMaximumUsd: async (input) => {
+      if (input.kind !== "choice") return null;
+      const { decisionRetryMaximum } = await import("./decision-model");
+      const model = input.images?.length
+        ? (await import("@cubby/shared/ai/models")).VISION_DECISION_MODEL
+        : input.model;
+      return decisionRetryMaximum(model, 1);
+    },
     admit: (db, context) =>
       admitModel(db, feature.tier, context, isHistoryFeature(feature)),
     async produce(input, { db, runId, attributedRunId, ask, signal }) {

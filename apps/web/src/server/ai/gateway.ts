@@ -21,10 +21,14 @@ import { nextMailCheck } from "~/lib/household-date";
 import { chatGptInference } from "~/server/ai/chatgpt/client";
 import { getTestAiGateway, getAiGatewayEgress } from "~/server/cf-env";
 import {
+  producerPaidAdmission,
   producerRequiresIncludedFunding,
   refusedBeforeSending,
 } from "~/server/kernel/produce-ledger";
-import { WorkDeferredError } from "~/server/kernel/work-errors";
+import {
+  AskRetryPriceRequired,
+  WorkDeferredError,
+} from "~/server/kernel/work-errors";
 
 import {
   checkAgentPaidSend,
@@ -161,8 +165,25 @@ export function gatewayFetch(
     requestTimeoutMs: opts.requestTimeoutMs,
     collectPayload: opts.collectPayload,
   };
-  const requireIncluded = () => {
-    if (provider !== "workers-ai" && producerRequiresIncludedFunding())
+  const admittedRequests = new WeakSet<object>();
+  const admitProducerSpend = async (
+    request: Parameters<typeof checkAgentPaidSend>[0],
+  ) => {
+    if (!producerRequiresIncludedFunding()) return false;
+    if (admittedRequests.has(request)) return true;
+    const admit = producerPaidAdmission();
+    const decision =
+      provider === "workers-ai" &&
+      (request.endpoint === "run/typesafe/jev" ||
+        request.endpoint === "run/@cf/cloudflare/clef");
+    if (!admit && decision)
+      throw refusedBeforeSending(
+        new AskRetryPriceRequired(
+          "This decision model needs a priced approval.",
+        ),
+      );
+    if (!admit && provider === "workers-ai") return false;
+    if (!admit)
       throw refusedBeforeSending(
         new WorkDeferredError(
           "The cohort's question waits for an included provider route.",
@@ -170,6 +191,9 @@ export function gatewayFetch(
           "provider_capacity",
         ),
       );
+    await admit(request);
+    admittedRequests.add(request);
+    return true;
   };
   return gatewayFetchThrough({
     provider,
@@ -198,19 +222,20 @@ export function gatewayFetch(
     flex: hasAgentSpendContext() ? false : opts.flex,
     beforeHostedSearchRequest:
       producerRequiresIncludedFunding() || hasAgentSpendContext()
-        ? async (request) => {
-            requireIncluded();
-            await checkAgentPaidSend(request);
-          }
+        ? (request) =>
+            admission(async () => {
+              if (!(await admitProducerSpend(request)))
+                await checkAgentPaidSend(request);
+            })
         : undefined,
     beforePaidRequest: (request) =>
       admission(async () => {
-        requireIncluded();
         await (
           await import("~/server/workflows/runs/execution")
         ).assertWorkflowCurrent();
         await opts.beforePaidRequest?.(request);
-        await checkAgentPaidSend(request);
+        if (!(await admitProducerSpend(request)))
+          await checkAgentPaidSend(request);
       }),
     beforePlanRequest: (request) =>
       admission(async () => {

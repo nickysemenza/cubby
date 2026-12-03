@@ -16,6 +16,7 @@ import {
   preparePurchaseImportInput,
   commitPurchaseImportInput,
 } from "@cubby/schemas/purchase-import";
+import { runStatus } from "@cubby/schemas/run-fields";
 import {
   recordShipmentEvidenceInput,
   type RetainedShipmentEvidence,
@@ -25,7 +26,7 @@ import { escapeRegExp } from "es-toolkit";
 import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
-import { getDb } from "~/server/db/helpers/core";
+import { boundTransaction, getDb } from "~/server/db/helpers/core";
 import {
   PiCohortEvidenceWait,
   PiEvidenceHold,
@@ -45,6 +46,7 @@ import {
   purchase,
   product,
   financialTransaction,
+  sourceTransactionRecord,
   vendor,
   entityExternalId,
 } from "~/server/db/schema";
@@ -250,8 +252,8 @@ export async function assertPiWriteScope(
       .limit(1);
     requireAssigned(!outside);
   }
-  if (owner.purpose === "agent_work")
-    return checkCohortScope(
+  if (owner.purpose === "agent_work") {
+    await checkCohortScope(
       db,
       id,
       { shortcode: owner.shortcode, userId: owner.userId, party: owner.party },
@@ -260,6 +262,16 @@ export async function assertPiWriteScope(
       args,
       unchanged,
     );
+    const claim = latest?.id;
+    if (!claim) throw notAssigned();
+    return async (records: string[], children: string[] = [], writeDb = db) => {
+      if (records.length) await unchanged(records);
+      if (children.length)
+        await (
+          await import("~/server/domains/run/repo/run-operation")
+        ).reserveCohortWriteTargets(writeDb, id, claim, children, 20);
+    };
+  }
   if (owner.purpose === "photo_inventory") {
     if (!latest || !photoClaim.safeParse(latest.result).success)
       throw notAssigned();
@@ -584,6 +596,280 @@ async function checkCohortFieldEdit(
   return unchanged(dependencies);
 }
 
+async function checkCohortCreation(
+  db: Database,
+  userId: NonNullable<typeof run.$inferSelect.actorUserId>,
+  records: string[],
+  action: string,
+  args: AgentToolArguments,
+  assigned: (records: { entity: string; id: string }[]) => Promise<void>,
+  unchanged: (ids: string[]) => Promise<void>,
+) {
+  const q = getDb(db);
+  if (action === "entity.create" && args.entity === "vendor") {
+    const { name } = z
+      .strictObject({ name: z.string().trim().min(1) })
+      .parse(args.data);
+    const [source] = await q
+      .select({
+        id: sourceTransactionRecord.id,
+        code: sourceTransactionRecord.shortcode,
+      })
+      .from(sourceTransactionRecord)
+      .where(
+        and(
+          inArray(sourceTransactionRecord.shortcode, records),
+          eq(sourceTransactionRecord.merchant, name),
+          isNull(sourceTransactionRecord.deletedAt),
+        ),
+      )
+      .limit(1);
+    if (!source) throw noProof();
+    await assigned([{ entity: "sourceTransactionRecord", id: source.code }]);
+    await unchanged([source.id]);
+    const { importVendorCandidates } =
+      await import("~/server/domains/purchase-import/repo/import-vendor");
+    requireProof(
+      (await importVendorCandidates(db, { name, sender: null })).length === 0,
+    );
+    return;
+  }
+  if (action === "entity.create" && args.entity === "product") {
+    const {
+      name,
+      externalIds: [identity],
+    } = z
+      .strictObject({
+        name: z.string().min(1),
+        externalIds: z.tuple([
+          z.strictObject({
+            source: z.string(),
+            kind: z.literal("retailer_sku"),
+            externalId: z.string().min(1),
+            isPrimary: z.literal(true).optional(),
+          }),
+        ]),
+      })
+      .parse(args.data);
+    // Use the latest preparation of a leased file import. Exact seller SKU,
+    // title and a principal line bind this creation to one sourced variant.
+    const [proof, duplicate] = await q
+      .select({
+        line: importPreparedLine.line,
+        vendorId: importPreparedOrder.vendorId,
+        code: run.shortcode,
+        id: run.id,
+      })
+      .from(importPreparedLine)
+      .innerJoin(
+        importPreparedOrder,
+        eq(importPreparedOrder.id, importPreparedLine.preparedOrderId),
+      )
+      .innerJoin(run, eq(run.id, importPreparedOrder.runId))
+      .where(
+        and(
+          inArray(run.shortcode, records),
+          eq(run.purpose, "file_import"),
+          eq(run.status, "running"),
+          eq(run.actorUserId, userId),
+          isNull(run.deletedAt),
+          isNull(run.retiredAt),
+          sql`${importPreparedLine.line}->>'title' = ${name} AND ${importPreparedLine.line}->>'sku' = ${identity.externalId}`,
+          sql`${importPreparedOrder.prepareOperationId} = (SELECT "operationId" FROM "RunOperation" WHERE "runId" = ${run.id}
+          AND kind = 'prepare_purchase_import' AND state = ${runStatus.enum.completed} ORDER BY "completedAt" DESC, id DESC LIMIT 1)`,
+        ),
+      )
+      .limit(2);
+    const tx = boundTransaction(db);
+    if (!tx || !proof?.vendorId || duplicate) throw noProof();
+    await assigned([{ entity: "run", id: proof.code }]);
+    await unchanged([proof.id]);
+    const line = extractedPurchaseLine.parse(proof.line);
+    requireProof(line.lineKind === "principal");
+    const [issuer] = await lookupProductIdentifierSources(db, [
+      { vendorId: proof.vendorId },
+    ]);
+    requireProof(issuer?.source === identity.source);
+    const { assertNewLineProductIdentity } =
+      await import("~/server/domains/purchase-import/repo/writer");
+    return assertNewLineProductIdentity(tx, line, proof.vendorId, []);
+  }
+  if (action === "entity.resolve") {
+    const ingredient = args.entity === "ingredient";
+    const name = ingredient
+      ? z
+          .strictObject({
+            entity: z.literal("ingredient"),
+            names: z.tuple([z.string()]),
+          })
+          .parse(args).names[0]
+      : z
+          .strictObject({
+            entity: z.literal("plant"),
+            plants: z.tuple([z.strictObject({ name: z.string() })]),
+          })
+          .parse(args).plants[0].name;
+    const { categoryFeatureSql } =
+      await import("~/server/domains/product-category/repo/category-feature");
+    const [row] = await q
+      .select({ id: product.id, code: product.shortcode })
+      .from(product)
+      .where(
+        and(
+          inArray(product.shortcode, records),
+          eq(product.name, name),
+          isNull(product.deletedAt),
+          isNull(ingredient ? product.ingredientId : product.growsPlantId),
+          categoryFeatureSql(
+            sql`${product.categoryId}`,
+            ingredient ? "food" : "planting",
+          ),
+        ),
+      )
+      .limit(1);
+    if (!row) throw noProof();
+    await assigned([{ entity: "product", id: row.code }]);
+    // Resolve the name only. A link on the source Product is a researched field
+    // with its own basis, vetoes, member precedence and auto-apply threshold.
+    return unchanged([row.id]);
+  }
+  if (action === "entity.create" && args.entity === "vendorAccount") {
+    const account = z
+      .strictObject({
+        vendorId: z.string(),
+        ledgerPartyId: z.string(),
+        standingMailPurchaser: z.literal(false).optional(),
+        inventoryOwnerDefaultEnabled: z.literal(false).optional(),
+      })
+      .parse(args.data);
+    const originals = await q
+      .select({
+        emailId: email.id,
+        code: email.shortcode,
+        checksum: email.checksum,
+      })
+      .from(email)
+      .where(and(inArray(email.shortcode, records), isNull(email.deletedAt)));
+    if (!originals.length) throw noProof();
+    const vendorId = await resolveOrThrow(db, "vendor", account.vendorId);
+    const partyId = await resolveOrThrow(
+      db,
+      "ledgerParty",
+      account.ledgerPartyId,
+    );
+    const { provenAccountForEmail } =
+      await import("~/server/domains/purchase-import/repo/purchaser-evidence");
+    for (const original of originals) {
+      if (!original.checksum) continue;
+      const proof = await provenAccountForEmail(db, original);
+      if (proof?.vendorId === vendorId && proof.partyId === partyId) {
+        await assigned([{ entity: "email", id: original.code }]);
+        return unchanged([original.emailId, vendorId, partyId]);
+      }
+    }
+    throw noProof();
+  }
+  throw notAssigned();
+}
+
+/** These operations have a single caller-selected record. The publication
+ * boundary checks any further records the domain is actually about to affect. */
+function publicationRoot(action: string, args: AgentToolArguments) {
+  switch (action) {
+    case "entity.confirm_ownership":
+      requireProof(args.quantity === undefined);
+      return {
+        entity: "inventory",
+        id: z.string().parse(args.inventoryEntryId),
+      } as const;
+    case "data_exception.set_exception":
+      requireProof(
+        args.check === "email_original_missing" &&
+          args.reason === "unavailable",
+      );
+      return { entity: "email", id: z.string().parse(args.entityId) } as const;
+    case "shipments.associate":
+      return {
+        entity: "shipment",
+        id: z
+          .object({ shipmentId: z.string(), purchaseId: z.string() })
+          .parse(args).shipmentId,
+      } as const;
+    default:
+      return null;
+  }
+}
+
+async function checkCatalogCohortAction(
+  action: string,
+  args: AgentToolArguments,
+  db: Database,
+  context: {
+    userId: NonNullable<typeof run.$inferSelect.actorUserId>;
+    records: string[];
+  },
+  assigned: (records: { entity: string; id: string }[]) => Promise<void>,
+  unchanged: (ids: string[]) => Promise<void>,
+) {
+  const target = publicationRoot(action, args);
+  if (target) {
+    await assigned([target]);
+    await unchanged([await resolveOrThrow(db, target.entity, target.id)]);
+    return true;
+  }
+  if (action === "entity.create" || action === "entity.resolve") {
+    await checkCohortCreation(
+      db,
+      context.userId,
+      context.records,
+      action,
+      args,
+      assigned,
+      unchanged,
+    );
+    return true;
+  }
+  if (action === "product_enrichment.propose_product_match") {
+    const { productIds } = z
+      .object({
+        productIds: z.tuple([z.string(), z.string()]),
+        sourceUrls: z.array(z.never()).optional(),
+      })
+      .parse(args);
+    requireAssigned(productIds[0] !== productIds[1]);
+    await assigned(productIds.map((id) => ({ entity: "product", id })));
+    const pair = [
+      await resolveOrThrow(db, "product", productIds[0]),
+      await resolveOrThrow(db, "product", productIds[1]),
+    ] as const;
+    const { prepareProductIdentityPair } =
+      await import("~/server/domains/product/repo/match/product-identity-snapshot");
+    const proof = await prepareProductIdentityPair(db, pair);
+    requireProof(proof?.exact === true && !proof.conflict);
+    await unchanged([...pair]);
+    return true;
+  }
+  if (action === "ai.apply_finance_category_suggestion") {
+    const { entity, entityId, spendingCategoryId } = z
+      .object({
+        entity: z.literal("expense"),
+        entityId: z.string(),
+        spendingCategoryId: z.string(),
+        defaultSpendingCategoryId: z.never().optional(),
+        spendingProfile: z.never().optional(),
+      })
+      .parse(args);
+    await checkCohortFieldEdit(
+      db,
+      { entity, id: entityId, data: { spendingCategoryId } },
+      assigned,
+      unchanged,
+    );
+    return true;
+  }
+  return false;
+}
+
 async function checkCohortScope(
   db: Database,
   id: RunId,
@@ -613,6 +899,17 @@ async function checkCohortScope(
     requireAssigned(records.every((row) => selected.has(row.id)));
     await assertPiRecordLeases(db, id, owner.userId, records);
   }
+  if (
+    await checkCatalogCohortAction(
+      action,
+      args,
+      db,
+      { userId: owner.userId, records: claim.data.records },
+      assigned,
+      unchanged,
+    )
+  )
+    return;
   if (action === "entity.update")
     return checkCohortFieldEdit(db, args, assigned, unchanged);
   if (action === "entity.bulkUpdate") {
@@ -686,10 +983,7 @@ async function checkCohortScope(
       unchanged,
     );
   }
-  if (
-    action === "finance.converge" ||
-    action === "finance.allocate_settlement"
-  ) {
+  if (["finance.converge", "finance.allocate_settlement"].includes(action)) {
     const { transactionId } = z
       .object({ transactionId: z.string() })
       .parse(args);

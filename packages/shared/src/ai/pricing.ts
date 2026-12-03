@@ -54,7 +54,11 @@ function decisionTokenBounds(limit: Model["limit"]) {
   };
 }
 
-function decisionQuoteRates(cost: ModelCost, inputWindow: number) {
+function decisionQuoteRates(
+  cost: ModelCost,
+  inputWindow: number,
+  cacheWriteMultiplier: number,
+) {
   const tiers = cost.tiers ?? [];
   if (
     tiers.some(
@@ -88,7 +92,7 @@ function decisionQuoteRates(cost: ModelCost, inputWindow: number) {
   return {
     input: Math.max(
       ...rates.flatMap((rate) => [
-        rate.input,
+        rate.input * cacheWriteMultiplier,
         rate.cache_read ?? 0,
         rate.cache_write ?? 0,
       ]),
@@ -130,7 +134,13 @@ function quoteAiRequest(
     return null;
   const bounds = decisionTokenBounds(price.limit);
   if (!bounds) return null;
-  const rates = decisionQuoteRates(price.cost, bounds.input);
+  // A standard Claude request can write a one-hour cache at twice the input
+  // rate. The catalog cache_write usually describes the five-minute class.
+  const rates = decisionQuoteRates(
+    price.cost,
+    bounds.input,
+    role === "chat" && price.provider === "anthropic" ? 2 : 1,
+  );
   if (!rates) return null;
   const inputTokens = bounds.input * request.questionCount;
   const outputTokens =

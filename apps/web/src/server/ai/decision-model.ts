@@ -68,6 +68,21 @@ const DECISION_MAX_CHOICES = 255;
 export const DECISION_MAX_CANDIDATES = DECISION_MAX_CHOICES - 1;
 const DECISION_MAX_ATTEMPTS = 3;
 
+/** Bound every attempt of this fixed-model transport, including throttled sends. */
+export async function decisionRetryMaximum(
+  model: SupportedDecisionModel,
+  questionCount: number,
+) {
+  const { quoteAiDecisionRequestUsd } = await import("./pricing");
+  const quote = await quoteAiDecisionRequestUsd({
+    provider: providerFor(model),
+    model,
+    questionCount,
+  });
+  // An invalid choice can trigger one independent repair, with its own throttle retries.
+  return quote ? quote.maxCostUsd * 2 * DECISION_MAX_ATTEMPTS : null;
+}
+
 function retryDelay(
   response: Response,
   attempt: number,

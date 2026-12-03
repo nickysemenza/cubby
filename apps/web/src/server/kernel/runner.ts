@@ -109,19 +109,22 @@ async function admitAutomaticPaidRetries(
   db: Database,
   registry: KernelRegistry,
 ) {
-  const { automatic } = await withPassPageTransaction(
-    db,
-    (tx) => readAskRetryWork(tx, registry, undefined),
-    undefined,
-    RETRY_QUOTE_STATEMENT_MS,
-    RETRY_QUOTE_TRANSACTION_MS,
+  const { withDecisionPricing } = await import("~/server/ai/pricing");
+  const { automatic } = await withDecisionPricing(() =>
+    withPassPageTransaction(
+      db,
+      (tx) => readAskRetryWork(tx, registry, undefined),
+      undefined,
+      RETRY_QUOTE_STATEMENT_MS,
+      RETRY_QUOTE_TRANSACTION_MS,
+    ),
   );
   if (!automatic.length) return 0;
   return householdWrite(
     db,
     async (tx) => {
       const [current, stopped, budget] = await Promise.all([
-        readAskRetryWork(tx, registry, undefined),
+        readAskRetryWork(tx, registry, undefined, true, tx),
         readAutomaticAiStop(tx),
         readAiBudget(tx),
       ]);
@@ -130,10 +133,17 @@ async function admitAutomaticPaidRetries(
       let remaining = budget.paid.limitUsd - budget.paid.spentUsd;
       let admitted = 0;
       for (const batch of current.automatic) {
-        if (!offered.has(batch.basis) || batch.cents / 100 > remaining)
-          continue;
+        const cost = batch.cohort?.maximumUsd ?? batch.cents / 100;
+        if (!offered.has(batch.basis) || cost > remaining) continue;
         const entity = auditEntitySchema.safeParse(batch.item.entity);
         if (!entity.success) continue;
+        if (
+          batch.cohort &&
+          !(await (
+            await import("~/server/ai/priced-cohort")
+          ).authorizeCohortRetry(tx, batch.cohort, false))
+        )
+          continue;
         await decide(
           tx,
           registry,
@@ -161,13 +171,13 @@ async function admitAutomaticPaidRetries(
                 entityId: batch.entityId,
                 action: "update",
                 changes: {
-                  retryQuote: { from: null, to: batch.cents / 100 },
+                  retryQuote: { from: null, to: cost },
                   requests: { from: null, to: batch.inputHashes.length },
                 },
               },
             ]),
         );
-        remaining -= batch.cents / 100;
+        remaining -= cost;
         admitted += 1;
       }
       return admitted;

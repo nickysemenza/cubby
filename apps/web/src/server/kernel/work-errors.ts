@@ -3,6 +3,9 @@ import type { ExecutionWaitReason } from "@cubby/schemas/execution";
 /** Fresh evidence or eligibility is required; retire the stale target without spending attempts. */
 export class WorkEvidenceObsoleteError extends Error {}
 
+/** The held Ask needs a fresh priced decision before another send. */
+export class AskRetryPriceRequired extends Error {}
+
 /** Pure control signals shared with providers without importing the database runtime. */
 export class WorkPausedError extends Error {}
 /** A page may retry this target alone after rolling back its shared publication. */

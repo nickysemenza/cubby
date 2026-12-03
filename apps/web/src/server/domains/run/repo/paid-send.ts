@@ -20,6 +20,10 @@ import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { ask, decision } from "~/server/db/kernel-schema";
+import {
+  repositoryQueries,
+  type RepositoryQueryInput,
+} from "~/server/db/repository-access.boundary";
 import { run, runOperation } from "~/server/db/schema";
 import { findActivePurchaseAgentGrant } from "~/server/domains/run/repo/agent-auth";
 import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
@@ -42,6 +46,7 @@ import {
   completeOperation,
   failOperation,
   insertOperation,
+  readOperation,
   setOperationResult,
 } from "./run-operation";
 
@@ -109,12 +114,12 @@ export const lockClassificationFunding = (db: Database) =>
 
 /** Mail, statement history and priced cohorts read this under the same funding lock. */
 export async function readClassificationFunding(
-  db: Database,
+  db: RepositoryQueryInput,
   window: string,
 ): Promise<{ automaticMicros: number; unusedMailUsd: number }> {
   const {
     rows: [funding],
-  } = await getDb(db).execute<{
+  } = await repositoryQueries(db).execute<{
     automaticMicros: number;
     unusedMailUsd: number;
   }>(sql`
@@ -286,7 +291,7 @@ export async function reserveAgentPaidSend(
     basis: string,
     ceiling: number,
     approved?: { runId: RunId },
-  ) => Promise<"reserved" | "consumed" | "budget">,
+  ) => Promise<"reserved" | "consumed" | "budget" | "approval">,
   sessionActor?: ActorContext,
 ) {
   const refusal = await householdWrite(db, async (tx) => {
@@ -389,6 +394,38 @@ export async function reserveAgentPaidSend(
         offer,
         "The request's enforceable maximum increased.",
       );
+    if (
+      owner.purpose === "agent_work" &&
+      pricedCohort(quote.maxCostUsd).kind === "automatic"
+    ) {
+      const cohort = await readOperation(q, { runId, operationId: "cohort" });
+      if (!cohort) throw new Error("The Run has no priced cohort.");
+      const fundingBasis = cohort.inputFingerprint;
+      const reservation = await reserveQuote(
+        tx,
+        fundingBasis,
+        quote.maxCostUsd,
+      );
+      if (reservation === "reserved") {
+        await insertOperation(q, {
+          runId,
+          operationId: crypto.randomUUID(),
+          kind: offerKind,
+          state: "completed",
+          inputFingerprint: basis,
+          result: { maxCostUsd: quote.maxCostUsd, authorization: "automatic" },
+        });
+        return { fundingBasis };
+      }
+      if (reservation === "budget") {
+        const message =
+          "Waiting for the next household funding window to reserve the priced batch.";
+        await (
+          await import("./execution-context")
+        ).pauseExecutionRun(tx, runId, message);
+        return message;
+      }
+    }
     const operationId = crypto.randomUUID();
     const price = formatCurrency(Math.ceil(quote.maxCostUsd * 100) / 100);
     const message = `${paidSendOfferPrefix}to ${quote.model} for up to ${price} on ${owner.shortcode}. Offer ${operationId}.`;

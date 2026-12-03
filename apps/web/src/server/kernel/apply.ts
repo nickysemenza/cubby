@@ -1472,12 +1472,17 @@ async function applyBatch(
   const discovered: ScopeRef[] = plans.flatMap((plan) => [
     ...plan.computed.desired!.emits,
   ]);
+  const { piPublicationCheck } = await import("~/server/db/pi-write-context");
+  const charge = piPublicationCheck();
+  const footprint = new Set<string>();
   const entities = new Set<string>();
   const touch = (target: ColumnRef, row: ColumnValues) => {
     changed.add(tableKey(target.name));
     for (const column of [...target.columns, ...(target.createOnly ?? [])])
       changed.add(columnKey(target.name, column));
-    changed.add(rowKey(target.name, rowIdentity(target.table, row)));
+    const id = rowIdentity(target.table, row);
+    if (charge) footprint.add(id);
+    changed.add(rowKey(target.name, id));
     if (target.projection !== "row")
       changed.add(`record:${recordEntity(target)}:${String(row.id)}`);
     for (const key of target.keys?.(row) ?? []) changed.add(key);
@@ -1704,6 +1709,8 @@ async function applyBatch(
     provenance,
     plans.map((plan) => plan.computed.scope),
   );
+
+  if (footprint.size) await charge?.([], [...footprint], tx);
 
   const membershipsAfter = await relatedMemberships(
     tx,
@@ -2426,6 +2433,9 @@ async function applyPage(
     if (before && after) advanceSiblingFences(siblings, before, after);
     return results;
   } catch (error) {
+    const { PiCohortEvidenceWait } =
+      await import("~/server/db/pi-write-context");
+    if (error instanceof PiCohortEvidenceWait) throw error;
     if (gateBusyAtAdmission(error)) {
       await releaseClaims(repositoryQueries(db), claimed, "busy");
       return computed.map((item) => outcome(item.scope, "conflict"));

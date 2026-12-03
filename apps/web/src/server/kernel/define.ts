@@ -195,6 +195,8 @@ export type AskKind<I = unknown, O = unknown> = ClaimedProducer<I> & {
   readonly label: string;
   /** The route fixed by this input for the entire send, with no paid fallback. */
   includedRoute?(input: I): IncludedAskRoute | null;
+  /** Enforceable maximum for all physical sends this replay can place; absent without a verified ceiling. */
+  retryMaximumUsd?(input: I): Promise<number | null>;
   /** The usage feature to quote for an unpinned retry, if known. */
   retryUsageFeature?(input: I): string | null;
   // Methods, so an AskKind<I, O> is an AskKind of the registry's shared shape.
@@ -230,6 +232,7 @@ export function defineAsk<I, O>(
     label?: string;
     admitRoute?: AskKind<I, O>["admitRoute"];
     retryUsageFeature?: AskKind<I, O>["retryUsageFeature"];
+    retryMaximumUsd?: AskKind<I, O>["retryMaximumUsd"];
     admit?(
       db: Database,
       context: { runId: string | null; askId: string; background: boolean },

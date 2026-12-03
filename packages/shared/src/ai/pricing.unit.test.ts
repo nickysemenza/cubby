@@ -12,6 +12,7 @@ import {
   projectAiModelPricing,
   priceAiUsage,
   quoteAiDecisionRequest as quote,
+  quoteAiChatRequest,
 } from "./pricing";
 
 /** A synthetic models.dev `api.json`; rates are illustrative, not current. */
@@ -74,6 +75,7 @@ function catalog(): ProviderMap {
       "@cf/cloudflare/clef": { input: 0.24, output: 0 },
     }),
     anthropic: provider("anthropic", {
+      "claude-haiku-5-5": { input: 1, output: 5 },
       "claude-haiku-4-5": { input: 1, output: 5 },
     }),
   };
@@ -101,6 +103,12 @@ describe("projectAiModelPricing", () => {
       cost: { input: 0.042, output: 0, cache_read: 0 },
       limit: { context: 1_000_000, output: 100_000 },
     });
+    expect(
+      quoteAiChatRequest(pricing, {
+        provider: "anthropic",
+        model: "claude-haiku-5-5",
+      })?.maxCostUsd,
+    ).toBe(2.5);
     expect(pricing["@cf/cloudflare/clef"]?.provider).toBe("cloudflare");
   });
 

@@ -207,6 +207,11 @@ export async function decide(
         return record ? [record] : [];
       }),
     );
+    const { recordPiWrites } = await import("~/server/db/pi-write-context");
+    await recordPiWrites(
+      tx,
+      records.map(({ id }) => id),
+    );
     if (records.length) {
       const owners = await q.execute<{ kind: string; key: string }>(sql`
         SELECT DISTINCT rk."scopeKind" AS kind, rk."scopeKey" AS key FROM "RecordKey" rk

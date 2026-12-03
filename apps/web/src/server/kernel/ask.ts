@@ -20,6 +20,7 @@ import {
   MACHINERY_RESPONSE_BYTES,
 } from "@cubby/schemas/kernel/machinery";
 import type { DecisionActorKind } from "@cubby/schemas/kernel/stage";
+import type { GatewayFetchRequest } from "@cubby/shared/ai/gateway-request";
 import { renewEvery } from "@cubby/shared/retry";
 import { createLogger } from "@cubby/worker-tracing";
 import { sql, type SQL } from "drizzle-orm";
@@ -27,6 +28,7 @@ import { z } from "zod";
 
 import { mapConcurrently } from "~/lib/concurrency-limiter";
 import type { UnparsedError } from "~/lib/error-utils";
+import { pricedCohort } from "~/server/ai/policy/priced-cohort";
 import { askResponseClaims } from "~/server/ai/response-cache";
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
@@ -43,6 +45,7 @@ import {
   MAIL_CLASSIFICATION_ASK,
   askStuckSql,
   classificationRunFinished,
+  cohortAskFunding,
   classificationRunPaused,
   settledWithoutAnswer,
   settledWithoutAnswerSql,
@@ -58,6 +61,7 @@ import {
 } from "~/server/kernel/pass-timing";
 import { isoText } from "~/server/kernel/sql-time";
 import {
+  AskRetryPriceRequired,
   WorkDeferredError,
   WorkEvidenceObsoleteError,
   WorkRetryableError,
@@ -65,7 +69,7 @@ import {
 
 import {
   ASK_OUTCOME_FIELD,
-  cohortAskFunding,
+  cohortRetryCeiling,
   unknownAskRetry,
   type AskOutcome,
 } from "./ask-gap";
@@ -758,6 +762,20 @@ async function settleSent(
   const { unsent, rejected } = ledger;
   await repositoryTransactionDatabase(db, async (tx) => {
     const q = repositoryQueries(tx);
+    if (unsent instanceof AskRetryPriceRequired) {
+      const { rows } = await q.execute<{ id: string }>(sql`
+        UPDATE "Ask" SET state=${ASK.queued}, "sentAt"=NULL, "includedRoute"=NULL,
+          "claimToken"=NULL, "claimDeadline"=NULL, "waitCause"=NULL,
+          attempts="maxAttempts", "lastError"=${rawError(unsent)}
+        WHERE id=${ask.id}::uuid AND "claimToken"=${ask.token}::uuid
+          AND "claimDeadline">clock_timestamp() AND "cancelledAt" IS NULL
+        RETURNING id`);
+      if (rows.length) {
+        await requestAskRetryPublication(tx, registry);
+        await wakeAfterCommit(tx);
+      }
+      return;
+    }
     if (unsent || rejected) {
       const requeued = await q.execute<{ id: string }>(sql`
         UPDATE "Ask" SET state = ${ASK.queued}, "sentAt" = NULL, "includedRoute" = ${retryRouteAfterRefusal}
@@ -866,6 +884,34 @@ async function executeClaimed(
   return results;
 }
 
+function cohortRetryAdmission(
+  db: Database,
+  ask: ClaimedEntry["ask"],
+  maximumMicros: number,
+) {
+  return async (request: GatewayFetchRequest) => {
+    const ledger = await import("~/server/ai/priced-cohort");
+    const reservation = await ledger.consumeCohortRetry(db, ask, maximumMicros);
+    request.linkPaidUsage = async (logId) => {
+      try {
+        await ledger.linkPricedResponse(
+          db,
+          reservation.basis,
+          reservation.runId,
+          logId,
+        );
+      } catch (error) {
+        log.error(
+          "Could not link paid retry usage; retained the reserved share",
+          {
+            error: rawError(error),
+          },
+        );
+      }
+    };
+  };
+}
+
 async function executeClaimedCalls(
   db: Database,
   registry: KernelRegistry,
@@ -883,6 +929,7 @@ async function executeClaimedCalls(
     cacheToken: string;
     route: IncludedAskRoute | null;
     includedOnly: boolean;
+    paidAdmission?: (request: GatewayFetchRequest) => Promise<void>;
   }[] = [];
   const requesters = new Map<string, string | null>();
   const fundingRuns = new Map<string, string | null>();
@@ -893,13 +940,21 @@ async function executeClaimedCalls(
         throw new Error(`Ask ${entry.kind.feature} declares no producer`);
       const {
         rows: [owner],
-      } = await q.execute<{ runId: string | null; includedOnly: boolean }>(sql`
+      } = await q.execute<{
+        runId: string | null;
+        includedOnly: boolean;
+        pricedRetry: boolean;
+      }>(sql`
         SELECT coalesce(${runId}::uuid, (
           SELECT s."runId" FROM "AskScope" s JOIN "Run" r ON r.id=s."runId"
           WHERE s."askId"=${entry.ask.id}::uuid AND s."cancelledAt" IS NULL
             AND r.status=${"running"} AND r."retiredAt" IS NULL AND ${notDeleted("r")}
           ORDER BY s."createdAt", s."runId" LIMIT 1
-        )) AS "runId", ${cohortAskFunding(sql`${entry.ask.id}::uuid`, sql`${runId}::uuid`)} AS "includedOnly"`);
+        )) AS "runId", ${cohortAskFunding(sql`${entry.ask.id}::uuid`, sql`${runId}::uuid`)} AS "includedOnly", EXISTS (
+          SELECT FROM "Decision" d
+          WHERE d.subject=${"ask:" + entry.ask.inputHash} AND d.channel=${"assignment"}
+            AND d.slot='pricedRetrySend' AND d."actorKind"=${"system"}
+        ) AS "pricedRetry"`);
       const requester = owner?.runId ?? null;
       requesters.set(entry.ask.id, requester);
       const fundingRun =
@@ -923,12 +978,25 @@ async function executeClaimedCalls(
         askId: entry.ask.id,
         background: background || (requester !== null && fundingRun === null),
       });
-      const route = entry.kind.admitRoute
-        ? await entry.kind.admitRoute(db, entry.input, {
-            runId: fundingRun,
-            inputHash: entry.ask.inputHash,
-          })
-        : includedRouteOf(entry);
+      const route =
+        owner?.includedOnly && entry.kind.retryMaximumUsd
+          ? null
+          : entry.kind.admitRoute
+            ? await entry.kind.admitRoute(db, entry.input, {
+                runId: fundingRun,
+                inputHash: entry.ask.inputHash,
+              })
+            : includedRouteOf(entry);
+      const retryPrice =
+        owner?.includedOnly && owner.pricedRetry
+          ? pricedCohort(
+              await cohortRetryCeiling(registry, {
+                ...entry,
+                feature: entry.kind.feature,
+                inputHash: entry.ask.inputHash,
+              }),
+            )
+          : null;
       const claim = await askResponseClaims.claim(entry.ask.inputHash);
       if (claim.kind === "hit") {
         const replay = storedProduced.parse(JSON.parse(claim.value));
@@ -957,6 +1025,10 @@ async function executeClaimedCalls(
         cacheToken: claim.token,
         route,
         includedOnly: owner?.includedOnly === true,
+        paidAdmission:
+          retryPrice && retryPrice.kind !== "unknown"
+            ? cohortRetryAdmission(db, entry.ask, retryPrice.micros)
+            : undefined,
       });
     } catch (error) {
       if (entry.kind.feature === MAIL_CLASSIFICATION_ASK) {
@@ -1004,7 +1076,8 @@ async function executeClaimedCalls(
     RETURNING a.id`);
   const sent = new Set(marked.rows.map((row) => row.id));
   await Promise.all(
-    ready.map(async ({ index, cacheToken, route, includedOnly }) => {
+    ready.map(async (call) => {
+      const { index, cacheToken, route, includedOnly, paidAdmission } = call;
       const entry = entries[index]!;
       const { ask, kind } = entry;
       if (!sent.has(ask.id)) {
@@ -1062,6 +1135,7 @@ async function executeClaimedCalls(
             includedRoute: route,
           }),
         includedOnly,
+        paidAdmission,
       );
       let produced: Produced<unknown>;
       try {
