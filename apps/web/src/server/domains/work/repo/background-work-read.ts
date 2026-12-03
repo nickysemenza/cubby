@@ -9,10 +9,8 @@ import {
   type BackgroundWork,
 } from "@cubby/schemas/kernel/background-work";
 import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
-import { gapWorkClass } from "@cubby/schemas/kernel/stage";
 import { MAIL_DISCOVERY_ADMISSION_WAIT } from "@cubby/schemas/mailbox-research";
 import { RUN_ASK_OUTCOME_WAIT } from "@cubby/schemas/run-fields";
-import { RESEARCH_EVIDENCE_ACTOR } from "@cubby/schemas/work-queue-policy";
 import { getTableColumns, getTableName, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -29,6 +27,7 @@ import {
   scopeCanRunNow,
 } from "~/server/domains/work/repo/background-work-admission";
 import { kernelWorkRows } from "~/server/domains/work/repo/kernel-diagnostics";
+import { catalogResearchWaits } from "~/server/generic/data-quality/repo/sql";
 import {
   askRecoveryPolicies,
   askFeatureIn,
@@ -51,10 +50,6 @@ import { passEligibleAt, passFreeAt } from "~/server/kernel/pass-timing";
 import { isoText } from "~/server/kernel/sql-time";
 import { jsonCursor } from "~/server/lib/json-cursor";
 
-const researchEvidence = {
-  actor: RESEARCH_EVIDENCE_ACTOR,
-  workClass: gapWorkClass.enum.evidence_wait,
-};
 const RESEARCH_WAIT_LABEL = "Research evidence";
 
 const groupCursor = jsonCursor(
@@ -170,7 +165,7 @@ export async function readBackgroundWork(
   ];
   // A targeted control lookup resolves the same visibility rules for just its candidate.
   const itemId = input.itemId;
-  const researchKey = sql`s."scopeKey" || ':' || md5(gap->>'input')`;
+  const researchKey = sql`s."scopeKey" || ':' || md5(s.reason)`;
   const recovering = sql`"waitCause" IN ('late_answer_check', 'late_answer_cache')`;
   const waitingOnRun = sql`"waitCause" IN ('run_paused', 'run_mail_capacity', 'run_mail_cursor', 'run_mail_outcome', 'run_mail_database_retry')`;
   const retriesPass = sql`"waitCause" IN ('pass_retry', ${"attempt_limit_retrying"})`;
@@ -243,18 +238,9 @@ export async function readBackgroundWork(
         ${itemId ? sql`AND md5('scope:bankEvent:' || s."scopeKey")=${itemId}` : sql``}
       ORDER BY s."scopeKey", (s."scopeKind" = ${STATEMENT_HISTORY_FAILURE_SCOPE}) DESC
     ), research_waits AS MATERIALIZED (
-      SELECT DISTINCT s."scopeKey", ${researchKey} AS key, gap->>'input' AS reason,
-        coalesce((gap->>'since')::timestamptz AT TIME ZONE 'UTC', s."reconciledAt") AS at
-      FROM "ScopeState" s
-      JOIN "Entity" live ON live.id = CASE WHEN pg_input_is_valid(split_part(s."scopeKey", ':', 2), ${"uuid"})
-        THEN split_part(s."scopeKey", ':', 2)::uuid END
-        AND s."scopeKey" = live.kind || ':' || live.id::text
-        AND live.kind IN (${"product"}, ${"vendor"}) AND ${notDeleted("live")} AND live."mergedIntoId" IS NULL
-      CROSS JOIN LATERAL jsonb_array_elements(s.gaps) stored(gap)
-      WHERE s."scopeKind" = ${"quality"} AND s.rules = 'derived-work' AND s."mergedIntoKey" IS NULL
-        AND s.gaps @> ${JSON.stringify([researchEvidence])}::jsonb
-        AND gap @> ${JSON.stringify(researchEvidence)}::jsonb
-        ${itemId ? sql`AND md5('scope:quality:' || ${researchKey})=${itemId}` : sql``}
+      SELECT DISTINCT s."scopeKey", ${researchKey} AS key, s.reason, s.at
+      FROM (${catalogResearchWaits()}) s
+      ${itemId ? sql`WHERE md5('scope:quality:' || ${researchKey})=${itemId}` : sql``}
     ), candidate_scopes AS MATERIALIZED (
       SELECT name AS "scopeKind", key AS "scopeKey" FROM kernel_work WHERE type = ${"scope"}
       UNION SELECT "scopeKind", "scopeKey" FROM candidate_ask_links

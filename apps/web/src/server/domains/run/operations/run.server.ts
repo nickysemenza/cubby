@@ -275,7 +275,7 @@ export const runHandlers = implementOperationDomain(runContract, {
       context.actorContext,
       input.run,
       input.record,
-      async (db, id) => {
+      async (db, id, researchReceipt) => {
         if (
           await hasMailClassificationWork(
             db,
@@ -290,11 +290,32 @@ export const runHandlers = implementOperationDomain(runContract, {
           memberPartyId: party.id,
           memberOnly: true,
         });
-        return Boolean(
-          work.meta.incompleteSources?.length ||
+        if (
           work.meta.incompleteDiagnosticSources?.length ||
           work.meta.incompleteProjectIds?.length ||
-          work.items.some(memberCanWork),
+          work.items.some(memberCanWork)
+        )
+          return true;
+        const missing = work.meta.incompleteSources ?? [];
+        if (!missing.length) return false;
+        if (!researchReceipt) return true;
+        const catalog = missing.every(
+          ({ source }) => source === "research:product",
+        )
+          ? "product"
+          : missing.every(({ source }) => source === "research:vendor")
+            ? "vendor"
+            : null;
+        if (!catalog) return true;
+        const { liveFailingChecks } =
+          await import("~/server/generic/data-quality/repo/stored");
+        const { researchChecks } =
+          await import("@cubby/schemas/work-queue-policy");
+        const current = (
+          await liveFailingChecks(db, [{ entity: catalog, shortcode: id }])
+        ).get(id);
+        return (
+          !current || [...researchChecks].some((check) => current.has(check))
         );
       },
     );

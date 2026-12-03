@@ -830,16 +830,6 @@ describe("composed Work queue engine", () => {
         memberPartyId: null,
         memberOnly: false,
       });
-    const unpublished = await readResearch();
-    expect(unpublished.meta.totalCount).toBeUndefined();
-    expect(unpublished.meta.incompleteSources).toEqual([
-      {
-        source: "research:product",
-        label: "Product quality checks",
-        count: 1,
-        message: expect.stringContaining("derived-data pass"),
-      },
-    ]);
     const human = await readComposedQueue(ctx.db, {
       input: {
         view: "human",
@@ -860,15 +850,8 @@ describe("composed Work queue engine", () => {
       memberOnly: false,
     });
     expect(agent.meta.incompleteSources).toEqual([]);
-    await publishAllQualityFixtures(ctx.db);
-    const queue = await readComposedQueue(ctx.db, {
-      input: {
-        reason: "product_category",
-        query: "Synthetic source gap widget",
-      },
-      memberPartyId: null,
-      memberOnly: false,
-    });
+    const queue = await readResearch();
+    expect(queue.meta.totalCount).toBe(1);
     expect(queue.items).toEqual([
       expect.objectContaining({
         id: product.id,

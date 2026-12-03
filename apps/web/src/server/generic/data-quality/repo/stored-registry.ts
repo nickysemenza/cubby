@@ -4,6 +4,7 @@ import type {
   ScoredEntity,
 } from "@cubby/schemas/data-quality";
 import type { EntityQualityCheckState } from "@cubby/schemas/data-quality-shape";
+import type { SQL } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import type {
@@ -30,6 +31,9 @@ export interface StoredEntityChecks<
     db: Database | DrizzleTransaction,
     ids: readonly string[],
   ): Promise<QualityEvaluation[]>;
+  liveChecks?(
+    table: T,
+  ): Partial<Record<DataCheck, SQL<EntityQualityCheckState>>>;
   related?: RelatedQualityLinks;
 }
 
@@ -44,12 +48,16 @@ export function defineStoredEntityChecks<
   rulesVersion: number;
   load(db: Database | DrizzleTransaction, ids: readonly string[]): Promise<R[]>;
   checks: { readonly [C in DataCheckOf<E>]: QualityCheck<R> };
+  liveChecks?(
+    table: T,
+  ): Partial<Record<DataCheck, SQL<EntityQualityCheckState>>>;
   related?: RelatedQualityLinks;
 }): StoredEntityChecks<E, T> {
   return {
     entity: entry.entity,
     table: entry.table,
     rulesVersion: entry.rulesVersion,
+    liveChecks: entry.liveChecks,
     related: entry.related,
     evaluate: async (db, ids) =>
       (await entry.load(db, ids)).map((record) => ({

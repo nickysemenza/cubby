@@ -1817,7 +1817,10 @@ async function applyBatch(
   for (const check of checks) await check();
   for (const plan of plans) await plan.match?.verify();
   for (const plan of plans) {
-    const { kind, key } = plan.computed.scope;
+    const { reconciler, scope } = plan.computed;
+    if (reconciler.publishGaps)
+      plan.gaps = await reconciler.publishGaps(tx, scope, plan.gaps);
+    const { kind, key } = scope;
     if (
       kind !== "bankEvent" ||
       !key.startsWith("work:payment-notice:") ||

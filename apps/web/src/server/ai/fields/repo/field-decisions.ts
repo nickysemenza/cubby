@@ -23,9 +23,12 @@ import type { DrizzleTransaction } from "~/server/db";
 import { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { databaseForTransaction } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { createAppError } from "~/server/errors/app-error";
 import type { DecisionInput, ScopeRef } from "~/server/kernel/api";
+import { admitHouseholdGate } from "~/server/kernel/gate";
 import { recordSubject } from "~/server/kernel/keys";
 
 /** The kernel's runtime, loaded on use so entity writers do not load its graph. */
@@ -245,6 +248,28 @@ export async function settleFieldEdits(
         : [],
     ),
   ];
+  const brand =
+    plan.entity === "product" && edits.find((edit) => edit.field === "brandId");
+  if (brand && typeof brand.to === "string") {
+    // Reject a new conflicting edit before recording its assignment. A
+    // retained assignment can conflict later and is handled by reconciliation.
+    const q = repositoryQueries(db);
+    await admitHouseholdGate(q);
+    const [peer] = (
+      await q.execute<{ name: string; shortcode: string }>(
+        sql`SELECT peer.name, peer.shortcode
+          FROM "Product" current
+          JOIN "Product" peer ON peer.name = current.name
+            AND peer."brandId" = ${brand.to}::uuid AND ${notDeleted("peer")}
+          WHERE current.id = ${recordId}::uuid AND peer.id <> current.id`,
+      )
+    ).rows;
+    if (peer)
+      throw createAppError(
+        "PRODUCT_ALREADY_EXISTS",
+        `A product named “${peer.name}” by “${brand.to}” already exists: ${peer.shortcode}.`,
+      );
+  }
   const scope = await recordFieldEdits(db, actor, plan, recordId, edits);
   if (scope) {
     const outcomes = await (

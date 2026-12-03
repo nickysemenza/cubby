@@ -48,6 +48,7 @@ import {
   exceptionReasonsFor,
   isResearchWaitReason,
   researchDuplicateReason,
+  researchDistinctReason,
 } from "~/server/generic/data-quality/repo/exception-reasons";
 import { liveQualityRow } from "~/server/generic/data-quality/repo/registry";
 import {
@@ -69,7 +70,7 @@ import {
 
 import { storedEntryFor } from "./entry";
 import { loadDataQualities } from "./hydrate";
-import { checksOf } from "./sql";
+import { checksOf, currentQualityException } from "./sql";
 import {
   evaluateLiveQuality,
   prepareQualityPublications,
@@ -142,7 +143,13 @@ const mutateException = async (
   const id = await resolveOrThrow(db, entityKind, input.entityId);
   const table = storedEntryFor(entityKind).table;
   const researchWait = "reason" in input && isResearchWaitReason(input.reason);
-  const runId = researchWait ? await researchRunId(db, actor, input.run) : null;
+  const researchCheck =
+    researchChecks.has(input.check) &&
+    (entityKind === "product" || entityKind === "vendor");
+  const runId =
+    "reason" in input && (researchWait || researchCheck)
+      ? await researchRunId(db, actor, input.run)
+      : null;
   if (
     researchWait &&
     ((actor.agentId && !runId) || (!runId && !input.checkedAt))
@@ -151,13 +158,15 @@ const mutateException = async (
       "RECORD_WORK_STALE",
       "Research outcomes require the evidence read time or an active assignment. A member agent must include its assignment Run.",
     );
+  const researchAssignment = researchWait ? runId : null;
   const moneyCheck =
     entityKind === "purchase" &&
     (input.check === "paperwork_mismatch" ||
       input.check === "settlement_mismatch");
 
   await withTransaction(db, async (tx) => {
-    if (moneyCheck || researchWait) await enterHouseholdGate(tx);
+    if (moneyCheck || researchWait || researchCheck)
+      await enterHouseholdGate(tx);
     const source = databaseForTransaction(tx);
     const assignedAt = runId
       ? await assertMemberSessionAssignment(
@@ -339,16 +348,22 @@ const mutateException = async (
       { dataExceptions: next },
       ["dataExceptions"],
     );
-    if (changes && isAuditableEntity(entityKind)) {
+    if ((changes || researchAssignment) && isAuditableEntity(entityKind)) {
       await logAuditEntry(tx, actor, {
         entityKind,
         entityId: id,
         action: "update",
-        changes,
+        changes: {
+          ...(changes ?? { dataExceptions: { from: current, to: next } }),
+          ...(researchAssignment && {
+            researchAssignment: { from: null, to: researchAssignment },
+          }),
+        },
       });
     }
     if (
       researchWait ||
+      researchCheck ||
       current.some(
         (item) =>
           item.check === input.check && isResearchWaitReason(item.reason),
@@ -360,7 +375,7 @@ const mutateException = async (
         rows: await prepareQualityPublications(tx, entityKind, [id]),
       });
     }
-    if (runId && researchWait) {
+    if (runId && "reason" in input) {
       const fingerprint = await sha256Hex(
         JSON.stringify([id, input.check, input.reason, note]),
       );
@@ -368,7 +383,7 @@ const mutateException = async (
         tx,
         {
           runId,
-          operationId: `research-wait:${fingerprint}`,
+          operationId: `${researchWait ? "research-wait" : "research-exception"}:${fingerprint}`,
           kind: "member_session_evidence",
           inputFingerprint: fingerprint,
           state: "completed",
@@ -450,133 +465,14 @@ export async function reportResearchDuplicate(
       input.checkedAt,
       assignedAt,
     );
-    const subject = recordSubject(kind, id);
-    const other = recordSubject(kind, candidate);
-    const result = await repositoryQueries(tx).execute<{ kind: string }>(sql`
-      WITH RECURSIVE aliases(root, id) AS (
-        VALUES (1, ${id}::uuid), (2, ${candidate}::uuid)
-        UNION
-        SELECT aliases.root, e.id FROM aliases JOIN "Entity" e ON e."mergedIntoId" = aliases.id AND e.kind = ${kind}
-      )
-      SELECT d.kind FROM "Decision" d
-      JOIN aliases a ON d.subject = ${kind} || ':' || a.id::text
-      JOIN aliases b ON d.slot = ${kind} || ':' || b.id::text AND a.root <> b.root
-      WHERE d.channel = ${"identity"} ORDER BY d.at DESC, d.id DESC LIMIT 1`);
-    if (result.rows[0]?.kind && result.rows[0].kind !== "release")
+    if (
+      !(await publishResearchPair(tx, kind, id, candidate, input.note, actor))
+    )
       return { offered: false };
-
-    const scope = researchDuplicateScope(subject, other);
-    const pairQuality = await prepareQualityPublications(tx, kind, [
-      id,
-      candidate,
-    ]);
-    const quality = pairQuality.find((row) => row.entityId === id);
-    const queries = repositoryQueries(tx);
-    const pair = await queries
-      .select({ id: entityIdentity.id, shortcode: entityIdentity.shortcode })
-      .from(entityIdentity)
-      .where(inArray(entityIdentity.id, [id, candidate]))
-      .orderBy(asc(entityIdentity.createdAt), asc(entityIdentity.id));
-    const openGaps = new Map(
-      pairQuality.map((row) => [
-        row.entityId,
-        Object.values(row.checks).filter((state) => state === "gap").length,
-      ]),
+    const scope = researchDuplicateScope(
+      recordSubject(kind, id),
+      recordSubject(kind, candidate),
     );
-    pair.sort(
-      (a, b) =>
-        (openGaps.get(a.id) ?? Infinity) - (openGaps.get(b.id) ?? Infinity),
-    );
-    const records = pair.flatMap((row) =>
-      row.shortcode ? [row.shortcode] : [],
-    );
-    if (records.length !== 2) throw refuse();
-    await publishWorkGap(tx, scope, {
-      kind: "decision",
-      actor: "you",
-      workClass: "member_hold",
-      holdKind: "duplicate",
-      input: `Review a possible duplicate. ${input.note}`,
-      since: null,
-      until: null,
-      inputHash: null,
-      actions: [
-        {
-          channel: "identity",
-          kind: "same",
-          subject,
-          field: other,
-          value: {
-            researchMerge: {
-              entity: kind,
-              records,
-            },
-          },
-          label: "Review merge",
-        },
-        {
-          channel: "identity",
-          kind: "distinct",
-          subject,
-          field: other,
-          label: "Keep the records separate",
-        },
-      ],
-    });
-    const pending = [...researchChecks].filter(
-      (check) => quality?.checks[check] === "gap" && dataCheckExemptible[check],
-    );
-    if (quality && pending.length) {
-      const note = input.note;
-      const storedBefore = await queries
-        .select()
-        .from(dataExceptionRecord)
-        .where(
-          and(
-            eq(dataExceptionRecord.entityId, id),
-            inArray(dataExceptionRecord.check, pending),
-          ),
-        );
-      await queries
-        .insert(dataExceptionRecord)
-        .values(
-          pending.map((check) => ({
-            entityId: id,
-            entityKind: kind,
-            check,
-            reason: researchDuplicateReason,
-            note,
-            updatedAt: sql`now() AT TIME ZONE 'UTC'`,
-          })),
-        )
-        .onConflictDoUpdate({
-          target: [dataExceptionRecord.entityId, dataExceptionRecord.check],
-          set: {
-            reason: researchDuplicateReason,
-            note,
-            updatedAt: sql`now() AT TIME ZONE 'UTC'`,
-          },
-        });
-      const changes = computeChanges(
-        { dataExceptions: storedBefore.map(storedException) },
-        {
-          dataExceptions: pending.map((check) => ({
-            check,
-            reason: researchDuplicateReason,
-            note,
-          })),
-        },
-        ["dataExceptions"],
-      );
-      if (changes)
-        await logAuditEntry(tx, actor, {
-          entityKind: kind,
-          entityId: id,
-          action: "update",
-          changes,
-        });
-      await publishQualitySnapshots(tx, { kind, ids: [id], rows: [quality] });
-    }
     if (runId)
       await insertOperation(
         getDb(tx),
@@ -596,17 +492,221 @@ export async function reportResearchDuplicate(
   });
 }
 
+async function currentPairDecision(
+  tx: Database,
+  kind: "product" | "vendor",
+  id: string,
+  candidate: string,
+) {
+  const result = await repositoryQueries(tx).execute<{
+    kind: string;
+    id: string;
+  }>(sql`
+      WITH RECURSIVE aliases(root, id) AS (
+        VALUES (1, ${id}::uuid), (2, ${candidate}::uuid)
+        UNION
+        SELECT aliases.root, e.id FROM aliases JOIN "Entity" e ON e."mergedIntoId" = aliases.id AND e.kind = ${kind}
+      )
+      SELECT d.kind, d.id::text FROM "Decision" d
+      JOIN aliases a ON d.subject = ${kind} || ':' || a.id::text
+      JOIN aliases b ON d.slot = ${kind} || ':' || b.id::text AND a.root <> b.root
+      WHERE d.channel = ${"identity"} ORDER BY d.at DESC, d.id DESC LIMIT 1`);
+  return result.rows[0];
+}
+
+export async function publishBrandResearchCollision(
+  tx: Database,
+  subject: string,
+  other: string,
+) {
+  const id = subject.slice("product:".length);
+  const candidate = other.slice("product:".length);
+  const decision = await currentPairDecision(tx, "product", id, candidate);
+  if (decision?.kind === "distinct") {
+    await storeDistinctBrand(tx, id, decision.id);
+    return;
+  }
+  if (!decision || decision.kind === "release")
+    await publishResearchPair(
+      tx,
+      "product",
+      id,
+      candidate,
+      "The proposed brand would give these Products the same name and brand.",
+      undefined,
+      true,
+    );
+}
+
+async function storeDistinctBrand(tx: Database, id: string, decision: string) {
+  await repositoryQueries(tx).execute(sql`
+    INSERT INTO "DataException" ("entityId", "entityKind", "check", reason, note, "updatedAt")
+    VALUES (${id}::uuid, ${"product"}, ${"product_brand"}, ${researchDistinctReason},
+      ${"Keeping these Products separate leaves the brand empty. Decision "} || ${decision},
+      statement_timestamp() AT TIME ZONE 'UTC')
+    ON CONFLICT ("entityId", "check") DO UPDATE SET reason = excluded.reason, note = excluded.note,
+      "updatedAt" = excluded."updatedAt"
+    WHERE "DataException".reason = ${researchDuplicateReason}
+       OR ("DataException".reason = ${researchDistinctReason}
+         AND ("DataException".note <> excluded.note OR NOT (${currentQualityException()})))`);
+}
+
+async function publishResearchPair(
+  tx: Database,
+  kind: "product" | "vendor",
+  id: string,
+  candidate: string,
+  note: string,
+  actor?: ActorContext,
+  brandOnly = false,
+) {
+  if (!brandOnly) {
+    const answer = await currentPairDecision(tx, kind, id, candidate);
+    if (answer && answer.kind !== "release") return false;
+  }
+  const subject = recordSubject(kind, id);
+  const other = recordSubject(kind, candidate);
+  const scope = researchDuplicateScope(subject, other);
+  const pairQuality = await prepareQualityPublications(tx, kind, [
+    id,
+    candidate,
+  ]);
+  const quality = pairQuality.find((row) => row.entityId === id);
+  const queries = repositoryQueries(tx);
+  const pair = await queries
+    .select({ id: entityIdentity.id, shortcode: entityIdentity.shortcode })
+    .from(entityIdentity)
+    .where(inArray(entityIdentity.id, [id, candidate]))
+    .orderBy(asc(entityIdentity.createdAt), asc(entityIdentity.id));
+  const openGaps = new Map(
+    pairQuality.map((row) => [
+      row.entityId,
+      Object.values(row.checks).filter((state) => state === "gap").length,
+    ]),
+  );
+  pair.sort(
+    (a, b) =>
+      (openGaps.get(a.id) ?? Infinity) - (openGaps.get(b.id) ?? Infinity),
+  );
+  const records = pair.flatMap((row) => (row.shortcode ? [row.shortcode] : []));
+  if (records.length !== 2) return false;
+  await publishWorkGap(tx, scope, {
+    kind: "decision",
+    actor: "you",
+    workClass: "member_hold",
+    holdKind: "duplicate",
+    ...(brandOnly && { cohort: "brand_collision" }),
+    input: `Review a possible duplicate. ${note}`,
+    since: null,
+    until: null,
+    inputHash: null,
+    actions: [
+      {
+        channel: "identity",
+        kind: "same",
+        subject,
+        field: other,
+        value: {
+          researchMerge: {
+            entity: kind,
+            records,
+          },
+        },
+        label: "Review merge",
+      },
+      {
+        channel: "identity",
+        kind: "distinct",
+        subject,
+        field: other,
+        label: "Keep the records separate",
+      },
+    ],
+  });
+  const pending = [...researchChecks].filter(
+    (check) =>
+      quality?.checks[check] === "gap" &&
+      dataCheckExemptible[check] &&
+      (!brandOnly || check === "product_brand"),
+  );
+  if (quality && pending.length) {
+    const storedBefore = await queries
+      .select()
+      .from(dataExceptionRecord)
+      .where(
+        and(
+          eq(dataExceptionRecord.entityId, id),
+          inArray(dataExceptionRecord.check, pending),
+        ),
+      );
+    await queries
+      .insert(dataExceptionRecord)
+      .values(
+        pending.map((check) => ({
+          entityId: id,
+          entityKind: kind,
+          check,
+          reason: researchDuplicateReason,
+          note,
+          updatedAt: sql`now() AT TIME ZONE 'UTC'`,
+        })),
+      )
+      .onConflictDoUpdate({
+        target: [dataExceptionRecord.entityId, dataExceptionRecord.check],
+        set: {
+          reason: researchDuplicateReason,
+          note,
+          updatedAt: sql`now() AT TIME ZONE 'UTC'`,
+        },
+      });
+    const changes = computeChanges(
+      { dataExceptions: storedBefore.map(storedException) },
+      {
+        dataExceptions: pending.map((check) => ({
+          check,
+          reason: researchDuplicateReason,
+          note,
+        })),
+      },
+      ["dataExceptions"],
+    );
+    if (changes && actor)
+      await logAuditEntry(tx, actor, {
+        entityKind: kind,
+        entityId: id,
+        action: "update",
+        changes,
+      });
+    await publishQualitySnapshots(tx, { kind, ids: [id], rows: [quality] });
+  }
+  return true;
+}
+
 export async function resolveResearchDuplicate(
   tx: Database,
   kind: "product" | "vendor",
   subject: string,
   other: string,
 ) {
-  await removeResearchDuplicates(
-    tx,
-    kind,
-    sql`"scopeKey" = ${researchDuplicateScope(subject, other).key}`,
-  );
+  const scope = researchDuplicateScope(subject, other);
+  if (kind === "product") {
+    const { rows } = await repositoryQueries(tx).execute<{
+      subject: string;
+    }>(sql`
+      SELECT gaps #>> '{0,actions,0,subject}' AS subject FROM "ScopeState"
+      WHERE "scopeKind" = ${scope.kind} AND "scopeKey" = ${scope.key}
+        AND gaps #>> '{0,cohort}' = 'brand_collision'`);
+    if (rows[0]) {
+      const id = rows[0].subject.slice("product:".length);
+      const peer = (rows[0].subject === subject ? other : subject).slice(
+        "product:".length,
+      );
+      const answer = await currentPairDecision(tx, kind, id, peer);
+      if (answer?.kind === "distinct")
+        await storeDistinctBrand(tx, id, answer.id);
+    }
+  }
+  await removeResearchDuplicates(tx, kind, sql`"scopeKey" = ${scope.key}`);
 }
 
 export async function retireResearchDuplicates(

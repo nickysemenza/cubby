@@ -2967,10 +2967,17 @@ purchase-based applicability.
 
 The Research queue ([terminology](guide/terminology.md#purchase-research)) is no table: it is the
 `research-queue` saved views on Product, Purchase, Expense and Vendor, filtering `dataGaps` to the
-checks research can close, sorted by `dataQuality` ascending. A negative research finding
+checks research can close, sorted by `dataQuality` ascending. Product and Vendor
+Research, session admission, and Evidence waits use the same current check and
+exception rules. The sort measures overall published quality across all check
+families.
+A negative research finding
 moves the checked fact to Evidence waits. Report a possible duplicate Product or Vendor to
 Needs you with both records and the comparison evidence. Keeping them separate answers
-the question. Confirmed merges use the entity's reviewed merge action.
+the question. A brand answer that collides with another live Product opens the
+same duplicate question. Keeping those Products separate leaves the brand empty
+and closes that check until new identity evidence arrives. Confirmed merges
+use the entity's reviewed merge action.
 
 See [open work](jobs.md#open-work) for routing and [Work](guide/work-queue.md)
 for its surfaces. Each domain exports

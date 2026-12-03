@@ -16,11 +16,11 @@ import { textArrayParam } from "~/server/db/helpers/array-param";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
-import { outer } from "~/server/db/helpers/related";
 import { dataExceptionRecord } from "~/server/db/retained-tables";
 import {
   isResearchOutcome,
   researchDuplicateReason,
+  researchDistinctReason,
   researchWaitReasons,
 } from "~/server/generic/data-quality/repo/exception-reasons";
 import { liveQualityRow } from "~/server/generic/data-quality/repo/registry";
@@ -29,12 +29,9 @@ import {
   publishDerivedWorkGaps,
   qualityWorkGaps,
 } from "~/server/generic/data-quality/repo/work-gaps";
-import {
-  livePublishedPair,
-  RESEARCH_DUPLICATE_SCOPE,
-} from "~/server/kernel/work-publication";
 
 import { storedEntryFor } from "./entry";
+import { currentQualityException } from "./sql";
 import type { QualityEvaluation, StoredEntityChecks } from "./stored-registry";
 
 const publishedQualityRows = z.array(
@@ -67,48 +64,7 @@ async function loadExceptions(
       check: dataExceptionRecord.check,
       reason: dataExceptionRecord.reason,
       note: dataExceptionRecord.note,
-      waitCurrent: sql<boolean>`CASE WHEN ${dataExceptionRecord.reason} = ${researchDuplicateReason}
-        THEN EXISTS (SELECT FROM "ScopeState" held
-          WHERE held."scopeKind" = ${RESEARCH_DUPLICATE_SCOPE} AND held."mergedIntoKey" IS NULL
-            AND (held.gaps @> jsonb_build_array(jsonb_build_object('actions', jsonb_build_array(
-              jsonb_build_object('subject', ${outer(dataExceptionRecord.entityKind)} || ':' || ${outer(dataExceptionRecord.entityId)}::text))))
-              OR held.gaps @> jsonb_build_array(jsonb_build_object('actions', jsonb_build_array(
-                jsonb_build_object('field', ${outer(dataExceptionRecord.entityKind)} || ':' || ${outer(dataExceptionRecord.entityId)}::text)))))
-            AND ${livePublishedPair(sql`held."scopeKind"`, sql`held."scopeKey"`)})
-        WHEN ${dataExceptionRecord.reason} IN
-        (${researchWaitReasons[0]}, ${researchWaitReasons[1]}) THEN NOT (
-          EXISTS (SELECT FROM "AuditLog" change
-            WHERE change."entityKind" = ${outer(dataExceptionRecord.entityKind)}
-              AND change."entityId" = ${outer(dataExceptionRecord.entityId)}
-              AND change."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
-              AND change.provenance IS NULL
-              AND change.changes ?| ${textArrayParam(["name", "description", "model", "brandId", "vendorId", "orderId", "notes", "website", "externalIds", "aliases"])})
-          OR EXISTS (SELECT FROM "EntityAttachment" evidence
-            WHERE evidence."entityId" = ${outer(dataExceptionRecord.entityId)}
-              AND evidence."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
-              AND ${notDeleted("evidence")})
-          OR EXISTS (SELECT FROM "EntityExternalId" evidence
-            WHERE evidence."entityId" = ${outer(dataExceptionRecord.entityId)}
-              AND evidence."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
-              AND ${notDeleted("evidence")})
-          OR EXISTS (SELECT FROM "Expense" line
-            WHERE line."productId" = ${outer(dataExceptionRecord.entityId)}
-              AND line."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
-              AND ${notDeleted("line")})
-          OR EXISTS (SELECT FROM "Purchase" source
-            WHERE source."vendorId" = ${outer(dataExceptionRecord.entityId)}
-              AND ${notDeleted("source")}
-              AND (source."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
-                OR EXISTS (SELECT FROM "AuditLog" change
-                  WHERE change."entityKind" = ${"purchase"} AND change."entityId" = source.id
-                    AND change."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
-                    AND change.provenance IS NULL AND change.changes ? 'vendorId')))
-          OR EXISTS (SELECT FROM "EntityLink" source
-            WHERE ${outer(dataExceptionRecord.entityId)} IN (source."fromEntityId", source."toEntityId")
-              AND source.kind = ${"purchaseProduct"}
-              AND source."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
-              AND ${notDeleted("source")})
-        ) ELSE true END`,
+      waitCurrent: currentQualityException(),
     })
     .from(dataExceptionRecord)
     .where(
@@ -122,6 +78,7 @@ async function loadExceptions(
           ? inArray(dataExceptionRecord.reason, [
               ...researchWaitReasons,
               researchDuplicateReason,
+              researchDistinctReason,
             ])
           : undefined,
       ),
@@ -177,29 +134,48 @@ export async function loadPublishedQuality(
   ids: readonly string[],
 ): Promise<StoredEvaluation[]> {
   if (!ids.length) return [];
-  const { table: t } = storedEntryFor(kind);
+  const entry = storedEntryFor(kind);
+  const t = entry.table;
+  const live = Object.entries(entry.liveChecks?.(t) ?? {});
+  const overlay = live.length
+    ? sql` || jsonb_build_object(${sql.join(
+        live.flatMap(([key, expression]) => [sql`${key}::text`, expression]),
+        sql`, `,
+      )})`
+    : sql``;
   const [result, exceptions] = await Promise.all([
     unwrapDb(db).execute(
       sql`SELECT ${t.id}::text AS id, ${t.shortcode} AS shortcode,
-      coalesce(q.checks, '{}'::jsonb) AS checks
+      coalesce(q.checks, '{}'::jsonb)${overlay} AS checks
       FROM ${t} LEFT JOIN "QualitySnapshot" q ON q."entityId" = ${t.id} AND q.kind = ${kind}
       WHERE ${t.id} = ANY(${uuidArrayParam(ids)}) AND ${liveQualityRow(t)}`,
       "objects",
     ),
     loadExceptions(db, kind, ids),
   ]);
-  return publishedQualityRows.parse(result).map((row) => ({
-    ...row,
-    checks: Object.fromEntries(
-      dataChecksByEntity[kind].options.map((key) => [
-        key,
-        row.checks[key] ?? "not_applicable",
-      ]),
-    ),
-    exceptions: exceptions
-      .filter((exception) => exception.entityId === row.id)
-      .map((exception) => dataException.parse(exception)),
-  }));
+  return publishedQualityRows.parse(result).map((row) => {
+    const own = exceptions.filter((exception) => exception.entityId === row.id);
+    const checks = { ...row.checks };
+    for (const exception of own) {
+      if (
+        live.some(([check]) => check === exception.check) &&
+        checks[exception.check] === "gap" &&
+        dataCheckExemptible[dataCheck.parse(exception.check)] &&
+        exception.waitCurrent
+      )
+        checks[exception.check] = "waived";
+    }
+    return {
+      ...row,
+      checks: Object.fromEntries(
+        dataChecksByEntity[kind].options.map((key) => [
+          key,
+          checks[key] ?? "not_applicable",
+        ]),
+      ),
+      exceptions: own.map((exception) => dataException.parse(exception)),
+    };
+  });
 }
 
 export type QualityPublication = {

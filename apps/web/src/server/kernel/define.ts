@@ -697,6 +697,12 @@ export type Reconciler<In = unknown> = {
   /** Find new scopes from committed output keys, including when no prior scope read them. */
   discover?(keys: readonly Key[]): SQL | null;
   load(reads: Reads, keys: readonly string[]): Promise<Map<string, In>>;
+  /** Publish owned gap effects in the fenced transaction. */
+  publishGaps?(
+    tx: Database,
+    scope: ScopeRef,
+    gaps: KernelGap[],
+  ): Promise<KernelGap[]>;
   reconcile(input: In, c: Pure): Desired;
 };
 
@@ -758,6 +764,7 @@ export function defineReconciler<In>(spec: {
   asks?: readonly AskKind[];
   drift?: DriftPolicy;
   discover?: Reconciler<In>["discover"];
+  publishGaps?: Reconciler<In>["publishGaps"];
   load(reads: Reads, keys: readonly string[]): Promise<Map<string, In>>;
   reconcile(input: In, c: Pure): Desired;
 }): Reconciler<In> {

@@ -36,7 +36,12 @@ const assignmentEndsAt =
   THEN ${cohortLeaseEndsAt} ELSE ${runOperation.updatedAt} + interval '30 minutes' END`.mapWith(
     runOperation.updatedAt,
   );
-const completed = sql<boolean>`EXISTS (SELECT 1 FROM "RunOperation" receipt WHERE receipt."runId" = "RunOperation"."runId" AND receipt.kind IN ('target_outcome', 'member_session_evidence') AND receipt.state = ${runStatus.enum.completed} AND receipt."completedAt" >= "RunOperation"."startedAt" AND receipt."completedAt" <= ${assignmentEndsAt} AND receipt.result #>> '{target,state}' = ${runStatus.enum.completed} AND receipt.result #>> '{target,entityId}' = "RunOperation".result->>'entityId' AND receipt.result #>> '{target,entityKind}' = "RunOperation".result->>'entityKind')`;
+const completedReceipt = (condition = sql`true`) =>
+  sql<boolean>`EXISTS (SELECT 1 FROM "RunOperation" receipt WHERE receipt."runId" = "RunOperation"."runId" AND receipt.kind IN ('target_outcome', 'member_session_evidence') AND receipt.state = ${runStatus.enum.completed} AND receipt."completedAt" >= "RunOperation"."startedAt" AND receipt."completedAt" <= ${assignmentEndsAt} AND receipt.result #>> '{target,state}' = ${runStatus.enum.completed} AND receipt.result #>> '{target,entityId}' = "RunOperation".result->>'entityId' AND receipt.result #>> '{target,entityKind}' = "RunOperation".result->>'entityKind' AND ${condition})`;
+const completed = completedReceipt();
+const completedResearchOutcome =
+  completedReceipt(sql`split_part(receipt."operationId", ':', 1)
+  IN ('research-wait', 'research-exception', 'research-duplicate')`);
 
 export async function hasLiveMemberSessionAssignment(
   db: Database,
@@ -388,7 +393,11 @@ export async function completeMemberSessionAssignment(
   code: string,
   record: string,
   work:
-    | ((source: Database, id: string) => Promise<boolean>)
+    | ((
+        source: Database,
+        id: string,
+        researchReceipt: boolean,
+      ) => Promise<boolean>)
     | { generation: string | null; expiredAt?: Date; checkedAt: Date },
 ) {
   const incomplete = () =>
@@ -404,6 +413,7 @@ export async function completeMemberSessionAssignment(
         runId: run.id,
         result: runOperation.result,
         hasReceipt: completed,
+        researchOutcome: completedResearchOutcome,
       })
       .from(runOperation)
       .innerJoin(run, eq(run.id, runOperation.runId))
@@ -436,7 +446,8 @@ export async function completeMemberSessionAssignment(
   };
   if (typeof work === "function") {
     const assignment = await requireAssignment(db);
-    if ((!actor.runId && !assignment.hasReceipt) || (await work(db, record)))
+    const remaining = await work(db, record, assignment.researchOutcome);
+    if ((!actor.runId && !assignment.hasReceipt) || remaining)
       throw incomplete();
   }
   return householdWrite(db, async (tx) => {

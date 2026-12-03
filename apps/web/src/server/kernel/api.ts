@@ -19,6 +19,10 @@ import {
   repositoryQueries,
   type RepositoryQueryInput,
 } from "~/server/db/repository-access.boundary";
+import {
+  catalogResearchWaits,
+  storedCatalogResearchWait,
+} from "~/server/generic/data-quality/repo/sql";
 
 import type { AskWaiters } from "./ask";
 export { retireObsoleteAsks } from "./ask";
@@ -182,6 +186,7 @@ export async function listWorkCauseKeys(
     SELECT DISTINCT s."scopeKind" AS reconciler, idea->>'kind' AS "gapKind"
     FROM "ScopeState" s CROSS JOIN LATERAL jsonb_array_elements(s.gaps) idea
     WHERE s."scopeKind" NOT IN (${askRetryScope}, ${unknownAskScope}, 'importReview') AND ${openScopeWorkWhere(sql`s.gaps`, sql`s."mergedIntoKey"`)}
+      AND NOT ${storedCatalogResearchWait(sql`s."scopeKind"`, sql`s."scopeKey"`, sql`idea`)}
       AND NOT (s."scopeKind" = 'quality' AND s.rules IS NOT DISTINCT FROM 'derived-work'
         AND idea->>'cohort' IS NOT NULL)
       AND (NOT (s."scopeKind" IN ('bankEvent', 'purchaseEvent') AND starts_with(s."scopeKey", 'work:'))
@@ -189,6 +194,8 @@ export async function listWorkCauseKeys(
           SELECT 1 FROM "Email" e WHERE s."scopeKey" = 'work:payment-notice:' || e.id::text
             AND ${notDeleted("e")} AND e."ledgerPartyId" = ${memberPartyId}::uuid
         )))
+    UNION
+    SELECT 'quality', ${"evidence"} FROM (${catalogResearchWaits()}) live
     UNION
     SELECT DISTINCT gap->>'feature', gap->>'kind' FROM (${memberAskRetryGaps(memberPartyId)}) retry
     UNION

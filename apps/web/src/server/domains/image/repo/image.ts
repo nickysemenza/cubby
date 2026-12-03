@@ -2691,6 +2691,7 @@ export const createOrReuseAttachedImage = async (
   },
   entity: AttachableImageRef,
   documentKind?: PurchaseDocumentKind,
+  actor?: ActorContext,
 ): Promise<{
   row: typeof image.$inferSelect;
   reused: boolean;
@@ -2764,6 +2765,18 @@ export const createOrReuseAttachedImage = async (
           ),
         );
     }
+    if (actor && (entity.entity === "product" || entity.entity === "vendor"))
+      await logAuditEntry(tx, actor, {
+        entityKind: entity.entity,
+        entityId: entity.id,
+        action: "update",
+        changes: {
+          images: {
+            from: previousImageId ? [previousImageId] : [],
+            to: [imageId],
+          },
+        },
+      });
     await recordChange(tx, {
       kind: "source",
       categories: ["image", "relatedData"],
