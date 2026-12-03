@@ -418,12 +418,12 @@ describe("Member session assignments", () => {
           "settleCohortReceipts",
         )
         .mockRejectedValueOnce(new HouseholdWriteBusyError());
-      const commit = () =>
+      const commit = (operationId = "delegated-commit") =>
         call(
           "run",
           "commit_prepared",
           z.looseObject({}).parse(brief?.work[0]?.input),
-          "delegated-commit",
+          operationId,
         );
       const operations = await import("./run-operation");
       const { completeOperation } = operations;
@@ -459,6 +459,8 @@ describe("Member session assignments", () => {
           operationId: "delegated-commit",
         }),
       ).toMatchObject({ state: "started" });
+      const unrelated = await commit("different-transport-operation");
+      expect(unrelated.isError).toBe(true);
       const committed = await commit();
       expect(committed.structuredContent ?? committed.content).toMatchObject({
         items: [{ outcome: "created" }],

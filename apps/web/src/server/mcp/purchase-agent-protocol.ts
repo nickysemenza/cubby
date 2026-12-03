@@ -166,40 +166,46 @@ export async function executePurchaseAgentMutation<T>(input: {
       if (!checkScope)
         throw new Error("The delegated import requires its write scope");
       let wait: PiCohortEvidenceWait | undefined;
-      importResult = await withPiWriteScope(
-        async (writeDb) => {
-          try {
-            await checkScope(writeDb);
-          } catch (error) {
-            if (error instanceof PiCohortEvidenceWait) wait = error;
-            throw error;
-          }
-          if (boundTransaction(writeDb)) {
-            // Bind the transport operation id to this payload in the same
-            // commit as the import. A redelivery can finish the started receipt.
-            const q = getDb(writeDb);
-            const owned = await readOperation(q, operationKey, {
-              forUpdate: true,
-            });
-            if (owned) {
-              checkReplay(owned);
-              if (owned.state !== "started")
-                throw createAppError(
-                  "RUN_OPERATION_OUTCOME_UNCERTAIN",
-                  "Read back the first operation before retrying.",
-                );
-            } else await insertOperation(q, operationRecord);
-          }
-        },
-        () => input.run(input.principal),
-        { preparedImport: true },
-      ).then(
-        (value) => ({ value }),
-        (error: unknown) => {
-          if (wait) return { wait };
-          throw error;
-        },
-      );
+      try {
+        if (!receipt) await checkScope(db);
+        const value = await withPiWriteScope(
+          async (writeDb) => {
+            const inWrite = boundTransaction(writeDb);
+            if (!inWrite && !receipt) return;
+            try {
+              await checkScope(writeDb);
+            } catch (error) {
+              if (error instanceof PiCohortEvidenceWait) wait = error;
+              throw error;
+            }
+            if (inWrite) {
+              // Bind the transport operation id to this payload in the same
+              // commit as the import. A redelivery can finish the started receipt.
+              const q = getDb(writeDb);
+              const owned = await readOperation(q, operationKey, {
+                forUpdate: true,
+              });
+              if (owned) {
+                checkReplay(owned);
+                if (owned.state !== "started")
+                  throw createAppError(
+                    "RUN_OPERATION_OUTCOME_UNCERTAIN",
+                    "Read back the first operation before retrying.",
+                  );
+              } else await insertOperation(q, operationRecord);
+            }
+          },
+          () => input.run(input.principal),
+          { preparedImport: true },
+        );
+        importResult = { value };
+      } catch (error) {
+        // The operation runner normalizes errors, so retain the scope's
+        // wait for publication with the MCP receipt.
+        if (error instanceof PiCohortEvidenceWait) wait = error;
+        if (!wait) throw error;
+        importResult = { wait };
+      }
     }
   }
   // Calendar verification reads and refreshes the feed Durable Object. Its exact
