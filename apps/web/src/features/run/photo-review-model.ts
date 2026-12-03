@@ -1,8 +1,11 @@
 import type {
   PhotoGroupProposal,
   PhotoGroupProposalGroup,
+  PhotoRunImage,
   ReviewPhotoGroupsOutput,
 } from "@cubby/schemas/photo-import-run";
+
+export type ImagesById = ReadonlyMap<string, PhotoRunImage>;
 
 /**
  * Pure edits over a run's proposed groups. Each returns the `save` payload —

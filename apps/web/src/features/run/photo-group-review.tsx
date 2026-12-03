@@ -1,4 +1,3 @@
-import { imageProcessingJobStateOptions } from "@cubby/schemas/compiler/activity-fields";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type {
   ImageShortcode,
@@ -9,12 +8,10 @@ import {
   productCategoryShortcode,
 } from "@cubby/schemas/identifiers";
 import type { ImageProcessingJobState } from "@cubby/schemas/image-processing";
-import { publicImageUrl } from "@cubby/schemas/image-summary";
 import type {
   PhotoGroupReview as PhotoGroupDecision,
   PhotoGroupProposal,
   PhotoFieldCrossCheck,
-  PhotoProductEvidence,
   PhotoGroupProposalGroup,
   PhotoRunImage,
   ReviewPhotoGroupsAction,
@@ -29,8 +26,6 @@ import { brandNameKey } from "@cubby/schemas/vendor";
 import { countLabel } from "@cubby/shared/pluralize";
 import { ArrowsMergeIcon } from "@phosphor-icons/react/dist/csr/ArrowsMerge";
 import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
-import { CheckCircleIcon } from "@phosphor-icons/react/dist/csr/CheckCircle";
-import { ClockIcon } from "@phosphor-icons/react/dist/csr/Clock";
 import { TrashIcon } from "@phosphor-icons/react/dist/csr/Trash";
 import type { QueryClient } from "@tanstack/react-query";
 import {
@@ -72,31 +67,19 @@ import { Picker } from "~/entity/picker/picker";
 import { referenceEntitySearch } from "~/entity/picker/reference-entity-search";
 import { useSelectedPickerItems } from "~/entity/picker/selected-items";
 import { CategoryLabel } from "~/entity/presentation/category-label";
-import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { ProductVariantEvidence } from "~/features/product/product-variant-evidence";
-import {
-  RUN_TARGET_STATE_LABEL,
-  RUN_TARGET_STATE_STAGE,
-} from "~/features/run/run-target-state";
 import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { photoImport } from "~/integrations/tanstack-query/generated/domains/photoImport.gen";
-import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/purchaseImport.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { createRequestBatcher } from "~/integrations/tanstack-query/request-batcher";
-import { formatCurrency } from "~/lib/number-format";
-import type { ComboboxItem } from "~/ui/combobox/combobox-types";
 import { Picker as SuggestPicker } from "~/ui/combobox/picker";
-import { StaticTable } from "~/ui/data-table/static-table";
-import { FieldRecordValue } from "~/ui/derived/record-value";
 import { EmptyState } from "~/ui/feedback/empty-state";
 import { showErrorToast } from "~/ui/feedback/error-details";
 import { useIsMobile } from "~/ui/hooks/use-mobile";
 import { Disclosure } from "~/ui/layout/disclosure";
-import { Panel } from "~/ui/layout/panel";
 import { Row } from "~/ui/layout/row";
 import { Section } from "~/ui/layout/section";
 import { Stack } from "~/ui/layout/stack";
-import { Image } from "~/ui/media/image";
 import { MoreMenuTrigger } from "~/ui/navigation/more-menu-trigger";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
@@ -111,32 +94,32 @@ import {
 } from "~/ui/primitives/dropdown-menu";
 import { Input } from "~/ui/primitives/input";
 import { Kbd } from "~/ui/primitives/kbd";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "~/ui/primitives/tooltip";
 import { Facts } from "~/ui/records/facts";
 import { RecordList, RecordRow } from "~/ui/records/record-list";
-import { StateBadge } from "~/ui/records/state-badge";
 import { Badge } from "~/ui/reui/badge";
 import { Description } from "~/ui/text/description";
-import { tryFormatAmount } from "~/ui/text/format-amount";
 import { InlineTextDiff } from "~/ui/text/inline-text-diff";
-import { NoneValue } from "~/ui/text/none-value";
 import { StatusText } from "~/ui/text/status-text";
-import { DateDisplay } from "~/ui/values/date-display";
 
 import {
   photoReviewPollInterval,
   useAgentReviewSync,
 } from "./agent-observation";
+import { ExpenseLinkReview } from "./photo-expense-link";
+import {
+  FieldCrossChecks,
+  FieldMark,
+  GroupEvidence,
+  PurchaseLineRow,
+  SelectedProductEvidence,
+} from "./photo-review-evidence";
 import {
   PhotoReviewDraftSession,
   mergeGroups,
   moveImage,
   reviewOutcomeToasts,
   toGroupInput,
+  type ImagesById,
   type ProposalEdit,
 } from "./photo-review-model";
 import {
@@ -145,6 +128,7 @@ import {
   usePhotoReviewScope,
 } from "./photo-review-scope";
 import { loadPhotoRunCandidateChunks } from "./photo-run-candidates";
+import { PhotoTable, PhotoThumb, photoTile } from "./photo-run-photos";
 
 type ReviewSubmission = ReviewPhotoGroupsAction & { onSaved?: () => void };
 
@@ -359,42 +343,100 @@ type SaveGroup = (
   build: () => PhotoGroupProposalGroup | Promise<PhotoGroupProposalGroup>,
   onSaved?: () => void,
 ) => Promise<boolean>;
-type ImagesById = ReadonlyMap<string, PhotoRunImage>;
+type ProductChoice = PhotoGroupProposalGroup["product"];
+type SaveProduct = (
+  next: ProductChoice,
+  onSaved?: () => void,
+) => Promise<boolean>;
 const WithProductCategorySearch = referenceEntitySearch("productCategory");
 const WithBrandSearch = referenceEntitySearch("vendor");
 
-function PhotoBrandPicker({
-  value,
-  setValue,
+const groupEdit = (...groups: PhotoGroupProposalGroup[]): ProposalEdit => ({
+  groups,
+  removeGroupKeys: [],
+});
+const groupSaver =
+  (save: Save): SaveGroup =>
+  (build, onSaved) =>
+    save(async () => groupEdit(await build()), onSaved);
+
+/** The proposal's group input with its review decision patched. */
+function withReview(
+  proposal: PhotoGroupProposal,
+  patch: Partial<PhotoGroupDecision> = {},
+  replace?: Parameters<typeof toGroupInput>[1],
+): PhotoGroupProposalGroup {
+  return {
+    ...toGroupInput(proposal, replace),
+    review: { ...reviewDecision(proposal), ...patch },
+  };
+}
+
+/** Scrolls to an element the next commit renders, optionally focusing it. */
+const revealAfterCommit = (
+  id: string,
+  block: ScrollLogicalPosition,
+  focus = false,
+) =>
+  requestAnimationFrame(() => {
+    const target = document.getElementById(id);
+    target?.scrollIntoView({ block });
+    if (focus) target?.focus({ preventScroll: true });
+  });
+
+const splitTags = (value: string) =>
+  value
+    .split(",")
+    .map((tag) => tag.trim())
+    .filter(Boolean);
+
+/** The brand choice the proposal carries: its new Product, or its changes. */
+const brandChoice = (proposal: PhotoGroupProposal) =>
+  proposal.product.kind === "create"
+    ? proposal.product.create
+    : proposal.review?.productChanges;
+
+/** The item photo that stands for a group in lists. */
+const coverPhoto = (proposal: PhotoGroupProposal, imagesById: ImagesById) =>
+  imagesById.get(
+    proposal.images.find((image) => image.purpose === "item")?.id ??
+      proposal.images[0]?.id ??
+      "",
+  );
+
+function PhotoCategoryPicker({
   label,
+  value,
+  onChange,
   disabled,
+  placeholder,
 }: {
-  value: string | null | undefined;
-  setValue: (item: ComboboxItem | null) => void;
   label: string;
+  value: string | null | undefined;
+  onChange: (
+    categoryId: ReturnType<typeof productCategoryShortcode.parse> | null,
+  ) => void;
   disabled: boolean;
+  placeholder?: string;
 }) {
-  const [selected] = useSelectedPickerItems("vendor", value ? [value] : [], []);
   return (
-    <Stack gap="xs">
-      {selected ? (
-        <EntityRefLink entity="vendor" id={selected.id} name={selected.name} />
-      ) : null}
-      <WithBrandSearch>
-        {(search) => (
-          <Picker
-            {...search}
-            entity="vendor"
-            label={label}
-            placeholder="Choose a brand"
-            clearable
-            value={selected ?? null}
-            setValue={setValue}
-            disabled={disabled}
-          />
-        )}
-      </WithBrandSearch>
-    </Stack>
+    <WithProductCategorySearch>
+      {({ items, ...search }) => (
+        <Picker
+          {...search}
+          entity="productCategory"
+          label={label}
+          items={items}
+          value={items.find((item) => item.id === value) ?? null}
+          setValue={(item) =>
+            onChange(item ? productCategoryShortcode.parse(item.id) : null)
+          }
+          disabled={disabled}
+          placeholder={placeholder}
+          clearable
+        />
+      )}
+    </WithProductCategorySearch>
   );
 }
 
@@ -436,36 +478,6 @@ const emptyReviewCopy = (runStatus: string, hasAgent: boolean) => {
   };
 };
 
-/** A run photo as a `PhotoGrid` tile; a photo deleted since has no tile. */
-const photoTile = (image: PhotoRunImage | undefined) =>
-  image
-    ? {
-        id: image.id,
-        url: image.originalUrl,
-        filename: image.description ?? image.id,
-      }
-    : [];
-
-function PhotoThumb({
-  image,
-  size,
-  dimmed,
-}: {
-  image: PhotoRunImage | undefined;
-  size: number;
-  dimmed?: boolean;
-}) {
-  return (
-    <Image
-      src={image?.originalUrl}
-      alt={image?.description ?? image?.id ?? "Run photo"}
-      displayWidth={size}
-      style={{ width: size, height: size }}
-      className={`rounded-md border border-border object-cover ${dimmed ? "opacity-50 grayscale" : ""}`}
-    />
-  );
-}
-
 function ImageMenu({
   imageId,
   groupKey,
@@ -490,24 +502,19 @@ function ImageMenu({
     if (!owner) return;
     save(() => {
       const input = toGroupInput(owner);
-      return {
-        groups: [
-          {
-            ...input,
-            images:
-              purpose === null
-                ? [...input.images, { id: imageId, purpose: next }]
-                : input.images.map((image) =>
-                    image.id === imageId ? { ...image, purpose: next } : image,
-                  ),
-            skip:
-              purpose === null
-                ? input.skip?.filter((image) => image.id !== imageId)
-                : input.skip,
-          },
-        ],
-        removeGroupKeys: [],
-      };
+      return groupEdit({
+        ...input,
+        images:
+          purpose === null
+            ? [...input.images, { id: imageId, purpose: next }]
+            : input.images.map((image) =>
+                image.id === imageId ? { ...image, purpose: next } : image,
+              ),
+        skip:
+          purpose === null
+            ? input.skip?.filter((image) => image.id !== imageId)
+            : input.skip,
+      });
     });
   };
   return (
@@ -682,17 +689,30 @@ function GroupPhotos({
       ) : null}
       {[...entries.keys()].map((id) => {
         const photo = imagesById.get(id);
-        if (
-          !photo ||
-          (photo.describe !== "failed" && photo.cutout !== "failed")
-        )
-          return null;
+        const failures = photo
+          ? (
+              [
+                [
+                  photo.describe,
+                  "Description failed",
+                  photo.describeReason,
+                  "text-destructive",
+                ],
+                [
+                  photo.cutout,
+                  "Optional cutout failed",
+                  photo.cutoutReason,
+                  "text-muted-foreground",
+                ],
+              ] as const
+            ).filter(([state]) => state === "failed")
+          : [];
+        if (!failures.length) return null;
         return (
           <div key={id} className="border-t border-border pt-2 text-xs">
-            {photo.describe === "failed" && (
-              <p className="text-destructive">
-                Description failed:{" "}
-                {photo.describeReason || "No reason available"}.{" "}
+            {failures.map(([, title, reason, tone]) => (
+              <p key={title} className={tone}>
+                {title}: {reason || "No reason available"}.{" "}
                 <a
                   className="underline"
                   href={`/images/${encodeURIComponent(id)}`}
@@ -700,166 +720,11 @@ function GroupPhotos({
                   Open photo to retry
                 </a>
               </p>
-            )}
-            {photo.cutout === "failed" && (
-              <p className="text-muted-foreground">
-                Optional cutout failed:{" "}
-                {photo.cutoutReason || "No reason available"}.{" "}
-                <a
-                  className="underline"
-                  href={`/images/${encodeURIComponent(id)}`}
-                >
-                  Open photo to retry
-                </a>
-              </p>
-            )}
+            ))}
           </div>
         );
       })}
     </div>
-  );
-}
-
-// Style/model codes: letters and digits mixed, at least five characters.
-const LABEL_IDENTIFIER = /^(?=.*\p{L})(?=.*\p{N})[\p{L}\p{N}-]{5,}$/u;
-
-function labelLines(text: string) {
-  const seen = new Set<string>();
-  return text
-    .split(/\n+/)
-    .map((line) => line.trim())
-    .filter((line) => {
-      const key = line.toLocaleLowerCase();
-      if (!line || seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
-}
-
-function LabelText({ text }: { text: string }) {
-  const lines = labelLines(text);
-  if (!lines.length) return null;
-  return (
-    <p
-      className="rounded bg-muted px-1.5 py-1 font-mono text-2xs leading-relaxed break-words"
-      aria-label="Label text"
-    >
-      {lines.map((line, index) => (
-        <span key={line}>
-          {index ? <span className="text-muted-foreground"> · </span> : null}
-          {line.split(/(\s+)/).map((part) =>
-            LABEL_IDENTIFIER.test(part) ? (
-              <strong key={part} className="font-semibold">
-                {part}
-              </strong>
-            ) : (
-              part
-            ),
-          )}
-        </span>
-      ))}
-    </p>
-  );
-}
-
-function ClampedText({ children }: { children: string }) {
-  const [open, setOpen] = useState(false);
-  const long = children.length > 140;
-  return (
-    <div>
-      <p className={open || !long ? undefined : "line-clamp-3"}>{children}</p>
-      {long ? (
-        <button
-          type="button"
-          className="text-muted-foreground underline"
-          aria-expanded={open}
-          onClick={() => setOpen(!open)}
-        >
-          {open ? "Less" : "More"}
-        </button>
-      ) : null}
-    </div>
-  );
-}
-
-function GroupEvidence({
-  proposal,
-  imagesById,
-}: {
-  proposal: PhotoGroupProposal;
-  imagesById: ImagesById;
-}) {
-  const photos = [...proposal.images, ...proposal.skip].flatMap((entry) => {
-    const photo = imagesById.get(entry.id);
-    return photo ? [photo] : [];
-  });
-  const missing = photos.filter(
-    (photo) =>
-      photo.descriptionEvidence?.missingReason && !photo.recognizedText?.trim(),
-  ).length;
-  return (
-    <section aria-label="Photo evidence" className="space-y-2 text-xs">
-      {photos.map((photo) => {
-        const description =
-          photo.descriptionEvidence?.description ?? photo.description;
-        const claims = photo.descriptionEvidence?.claims ?? [];
-        if (!description && !photo.recognizedText?.trim()) return null;
-        return (
-          <div key={photo.id} className="space-y-1">
-            {photo.recognizedText ? (
-              <LabelText text={photo.recognizedText} />
-            ) : null}
-            {description ? (
-              <div className="text-muted-foreground">
-                {photo.descriptionEvidence?.authority === "member" ? (
-                  <span className="font-medium text-foreground">Yours · </span>
-                ) : photo.descriptionEvidence?.authority === "correction" ? (
-                  <span className="font-medium text-foreground">
-                    From your correction ·{" "}
-                  </span>
-                ) : null}
-                <ClampedText>{description}</ClampedText>
-              </div>
-            ) : null}
-            {photo.descriptionEvidence?.correction ? (
-              <Disclosure summary="Correction evidence">
-                <p>
-                  Applied from your confirmed description for identical image
-                  content.
-                </p>
-                <p>
-                  Application receipt:{" "}
-                  <code>
-                    {
-                      photo.descriptionEvidence.correction
-                        .sourceApplicationFeedbackId
-                    }
-                  </code>
-                </p>
-              </Disclosure>
-            ) : null}
-            {claims.length ? (
-              <Disclosure summary="Claims" meta={claims.length}>
-                <ul className="space-y-0.5 text-muted-foreground">
-                  {claims.map((claim) => (
-                    <li key={`${claim.evidenceKind}-${claim.text}`}>
-                      {claim.text}
-                    </li>
-                  ))}
-                </ul>
-              </Disclosure>
-            ) : null}
-          </div>
-        );
-      })}
-      {missing ? (
-        <p className="text-muted-foreground">
-          {missing === photos.length
-            ? "No description analysis retained."
-            : `${countLabel(missing, "photo")} without description analysis.`}
-        </p>
-      ) : null}
-    </section>
   );
 }
 
@@ -1110,235 +975,6 @@ function IdentityDecision({
   );
 }
 
-const crossCheckMark = {
-  agree: "✓",
-  "disagree-or-missing": "!",
-  unknown: "?",
-} as const;
-const crossCheckMeaning = {
-  agree: "Matches the label",
-  "disagree-or-missing": "Label differs or adds a term",
-  unknown: "Label doesn't confirm this",
-} as const;
-
-function FieldMark({ check }: { check: PhotoFieldCrossCheck }) {
-  return (
-    <span
-      className={
-        check.mark === "agree"
-          ? "text-positive"
-          : check.mark === "disagree-or-missing"
-            ? "text-warning"
-            : "text-muted-foreground"
-      }
-      title={`${crossCheckMeaning[check.mark]}${check.source === "model" ? " (model judgment)" : ""}`}
-    >
-      <span aria-hidden>{crossCheckMark[check.mark]}</span>
-      <span className="sr-only">{crossCheckMeaning[check.mark]}</span>
-    </span>
-  );
-}
-
-const fieldLabel = (field: PhotoFieldCrossCheck["field"]) =>
-  field === "color" ? "colour" : field;
-
-function FieldCrossChecks({
-  checks,
-  product,
-  unavailable,
-  identifiers,
-}: {
-  checks: readonly PhotoFieldCrossCheck[];
-  product?: Pick<PhotoProductEvidence, "name" | "fields" | "model">;
-  unavailable: boolean;
-  identifiers?: ReactNode;
-}) {
-  const evidenced = checks.filter(
-    (check) =>
-      Boolean(check.labelValue) || check.mark === "disagree-or-missing",
-  );
-  if (!evidenced.length) return null;
-  const stored = (check: PhotoFieldCrossCheck) => {
-    if (check.field === "identifiers") return identifiers;
-    if (
-      check.field === "brandName" ||
-      check.field === "model" ||
-      check.field === "name"
-    )
-      return product
-        ? check.field === "brandName"
-          ? fieldValueOf(product.fields.brandName)
-          : product[check.field]
-        : unavailable
-          ? "Current product unavailable"
-          : "Loading current product…";
-    return check.productValue;
-  };
-  return (
-    <div className="space-y-1 text-xs" aria-label="Field cross-checks">
-      <div className="grid grid-cols-1 gap-x-3 gap-y-1 sm:grid-cols-[5.5rem_minmax(0,1fr)_minmax(0,1fr)_1rem]">
-        <span className="hidden sm:block" />
-        <span className="hidden text-muted-foreground sm:block">
-          Photo label
-        </span>
-        <span className="hidden text-muted-foreground sm:block">
-          Current product
-        </span>
-        <span className="hidden sm:block" />
-        {evidenced.map((check) => (
-          <div
-            key={check.field}
-            className="grid grid-cols-1 gap-y-1 sm:contents"
-            data-cross-check={check.field}
-          >
-            <span className="text-muted-foreground">
-              {fieldLabel(check.field)}
-            </span>
-            <span className="break-words">
-              <span className="mb-0.5 block text-2xs text-muted-foreground sm:hidden">
-                Photo label
-              </span>
-              <span>{check.labelValue ?? "Not shown on label"}</span>
-              {check.field === "identifiers" &&
-              check.labelValue &&
-              check.mark !== "agree" ? (
-                <span className="block text-muted-foreground">
-                  Printed code · type unverified
-                </span>
-              ) : null}
-            </span>
-            <span className="break-words">
-              <span className="mb-0.5 block text-2xs text-muted-foreground sm:hidden">
-                Current product
-              </span>
-              <span>
-                {stored(check) || (
-                  <span className="text-muted-foreground">Not recorded</span>
-                )}
-              </span>
-              {check.field === "size" || check.field === "color" ? (
-                <span className="block text-muted-foreground">
-                  From product name
-                </span>
-              ) : null}
-            </span>
-            <div className="flex justify-end sm:justify-start">
-              <FieldMark check={check} />
-            </div>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-type PurchaseLine = NonNullable<PhotoProductEvidence["purchaseLines"]>[number];
-
-function PurchaseLineRow({ line }: { line: PurchaseLine }) {
-  return (
-    <Row gap="xs" wrap align="center" className="min-w-0">
-      <span className="text-muted-foreground">{line.dateLabel ?? "Paid"}</span>
-      {line.date ? <DateDisplay start={line.date} /> : <span>Undated</span>}
-      {line.purchaseId ? (
-        <EntityRefLink
-          entity="purchase"
-          id={line.purchaseId}
-          name={
-            line.purchaseLabel && line.purchaseLabel !== line.vendor
-              ? line.purchaseLabel
-              : "Order"
-          }
-        />
-      ) : null}
-      {line.vendorId && line.vendor ? (
-        <EntityRefLink entity="vendor" id={line.vendorId} name={line.vendor} />
-      ) : line.vendor && !line.purchaseId ? (
-        <span>{line.vendor}</span>
-      ) : null}
-      <EntityRefLink
-        entity="expense"
-        data={{
-          id: line.expenseId,
-          name: line.cost == null ? "Price unknown" : formatCurrency(line.cost),
-        }}
-      />
-      {line.productQuantity != null && line.productQuantity !== 1 ? (
-        <span className="text-muted-foreground">× {line.productQuantity}</span>
-      ) : null}
-    </Row>
-  );
-}
-
-function PurchaseLines({
-  lines,
-  total,
-  productId,
-}: {
-  lines: readonly PurchaseLine[];
-  total: number;
-  productId: ProductShortcode;
-}) {
-  const [latest, ...rest] = lines;
-  if (!latest)
-    return <p className="text-muted-foreground">No purchases recorded</p>;
-  const hidden = total - lines.length;
-  return (
-    <div className="space-y-1">
-      <PurchaseLineRow line={latest} />
-      {rest.length || hidden > 0 ? (
-        <Disclosure summary="More purchases" meta={total - 1}>
-          <div className="space-y-1">
-            {rest.map((line) => (
-              <PurchaseLineRow key={line.expenseId} line={line} />
-            ))}
-            {hidden > 0 ? (
-              <Link
-                to="/products/$shortcode"
-                params={{ shortcode: productId }}
-                className="text-muted-foreground underline"
-              >
-                All {total} on the Product
-              </Link>
-            ) : null}
-          </div>
-        </Disclosure>
-      ) : null}
-    </div>
-  );
-}
-
-function OnHand({ product }: { product: PhotoProductEvidence }) {
-  const entries = product.inventoryEntries ?? [];
-  if (entries.length)
-    return (
-      <Row gap="xs" wrap align="center">
-        <span className="text-muted-foreground">On hand</span>
-        {entries.map((entry) => {
-          const amount = fieldValueOf(entry.fields.amount);
-          return (
-            <Row key={entry.id} gap="xs" align="center">
-              <span>
-                <FieldRecordValue record={entry} field="amount">
-                  {amount ? tryFormatAmount(amount) : <NoneValue />}
-                </FieldRecordValue>
-              </span>
-              <EntityRefLink
-                entity="location"
-                data={{ id: entry.location.id, name: entry.location.name }}
-              />
-            </Row>
-          );
-        })}
-      </Row>
-    );
-  const units = product.quantity?.onHandUnits;
-  return units == null ? null : (
-    <p>
-      <span className="text-muted-foreground">On hand</span> {units}
-    </p>
-  );
-}
-
 function useSelectedPhotoProduct(
   runId: string,
   product: PhotoGroupProposal["product"],
@@ -1362,89 +998,6 @@ function useSelectedPhotoProduct(
       ? ({ signal }) => photoImport.productEvidence.call(input, { signal })
       : skipToken,
   });
-}
-
-function SelectedProductEvidence({
-  product,
-  showCover = false,
-  identifiers,
-}: {
-  product: PhotoProductEvidence;
-  showCover?: boolean;
-  identifiers?: ReactNode;
-}) {
-  const brandId = fieldValueOf(product.fields.brandId);
-  const brandName = fieldValueOf(product.fields.brandName);
-  return (
-    <Stack gap="xs" className="text-xs">
-      {showCover ? (
-        <Row gap="sm" align="start">
-          {product.coverUrl ? (
-            <Image
-              src={product.coverUrl}
-              alt="In Cubby cover"
-              displayWidth={112}
-              className="size-28 shrink-0 rounded object-contain"
-            />
-          ) : (
-            <span className="flex size-28 shrink-0 items-center justify-center rounded bg-background text-muted-foreground">
-              No cover photo
-            </span>
-          )}
-          <div className="min-w-0">
-            <p className="text-muted-foreground">In Cubby</p>
-            <EntityRefLink
-              entity="product"
-              data={{ id: product.id, name: product.name }}
-
-              className="font-medium"
-            />
-            {brandId ? (
-              <EntityRefLink entity="vendor" id={brandId} name={brandName} />
-            ) : brandName ? (
-              <p>{brandName}</p>
-            ) : null}
-            {product.model ? <p>{product.model}</p> : null}
-          </div>
-        </Row>
-      ) : null}
-      {identifiers ? (
-        <Row gap="sm" align="start">
-          <span className="text-muted-foreground">Identifiers</span>
-          {identifiers}
-        </Row>
-      ) : null}
-      <PurchaseLines
-        lines={product.purchaseLines ?? []}
-        total={product.purchaseLineCount ?? product.purchaseLines?.length ?? 0}
-        productId={product.id}
-      />
-      <OnHand product={product} />
-      {product.ownPhotos?.length ? (
-        <Row gap="sm" wrap>
-          <span className="text-muted-foreground">Your photos</span>
-          {product.ownPhotos?.map((photo) => (
-            <div key={photo.id}>
-              <Image
-                src={publicImageUrl(photo)}
-                alt="Own Product photo"
-                displayWidth={56}
-                className="size-14 object-contain"
-              />
-              <p>
-                Taken{" "}
-                {photo.capturedAt ? (
-                  <DateDisplay start={photo.capturedAt} />
-                ) : (
-                  "date unknown"
-                )}
-              </p>
-            </div>
-          ))}
-        </Row>
-      ) : null}
-    </Stack>
-  );
 }
 
 function FieldChangeToggle({
@@ -1516,13 +1069,16 @@ function ExistingProductChanges({
   const metadata = useEntityMetadata("product");
   const productReviewFields = productReviewFieldsFor(queryClient);
   const productCategoryField = productCategoryPresentation(queryClient);
-  const review = reviewDecision(proposal);
-  const changes = review.productChanges ?? {};
+  const changes = reviewDecision(proposal).productChanges ?? {};
   const [selectedBrand] = useSelectedPickerItems(
     "vendor",
     changes.brandId ? [changes.brandId] : [],
     [],
   );
+  const saveChanges = (next: typeof changes, onSaved?: () => void) =>
+    save(() => withReview(proposal, { productChanges: next }), onSaved);
+  const product = current.data;
+  const categoryChanged = Object.hasOwn(changes, "categoryId");
   return (
     <section
       aria-label="Proposed Product changes"
@@ -1539,19 +1095,16 @@ function ExistingProductChanges({
       {current.isError ? (
         <StatusText tone="destructive">{current.error.message}</StatusText>
       ) : null}
-      {current.data ? (
+      {product ? (
         <Stack gap="sm">
           {productReviewFields.map(({ key: field, presentation }) => {
+            const label = presentation.label.toLocaleLowerCase();
             const before =
               field === "tags"
-                ? current.data
-                  ? (fieldValueOf(current.data.fields.tags)?.join(", ") ?? "")
-                  : ""
+                ? (fieldValueOf(product.fields.tags)?.join(", ") ?? "")
                 : field === "brandId"
-                  ? current.data
-                    ? (fieldValueOf(current.data.fields.brandName) ?? "")
-                    : ""
-                  : (current.data?.[field] ?? "");
+                  ? (fieldValueOf(product.fields.brandName) ?? "")
+                  : (product[field] ?? "");
             const change = changes[field];
             const after =
               field === "brandId"
@@ -1559,50 +1112,35 @@ function ExistingProductChanges({
                 : Array.isArray(change)
                   ? change.join(", ")
                   : (change ?? "");
+            const selected = Object.hasOwn(changes, field);
             return (
               <Stack key={field} gap="xs">
                 <FieldChangeToggle
-                  label={`Change ${presentation.label.toLocaleLowerCase()}`}
-                  checked={Object.hasOwn(changes, field)}
+                  label={`Change ${label}`}
+                  checked={selected}
                   disabled={busy}
-                  onChange={(checked) =>
-                    save(() => {
-                      const next = { ...changes };
-                      if (!checked) delete next[field];
-                      else if (field === "tags")
-                        next.tags =
-                          current.data?.fields.tags.current.assignment?.kind ===
-                          "value"
-                            ? current.data.fields.tags.current.assignment.value
-                            : [];
-                      else if (field === "brandId")
-                        next.brandId =
-                          current.data?.fields.brandId.current.assignment
-                            ?.kind === "value"
-                            ? current.data.fields.brandId.current.assignment
-                                .value
-                            : null;
-                      else next[field] = before;
-                      return {
-                        ...toGroupInput(proposal),
-                        review: { ...review, productChanges: next },
-                      };
-                    })
-                  }
+                  onChange={(checked) => {
+                    const next = { ...changes };
+                    const tags = product.fields.tags.current.assignment;
+                    const brand = product.fields.brandId.current.assignment;
+                    if (!checked) delete next[field];
+                    else if (field === "tags")
+                      next.tags = tags?.kind === "value" ? tags.value : [];
+                    else if (field === "brandId")
+                      next.brandId =
+                        brand?.kind === "value" ? brand.value : null;
+                    else next[field] = before;
+                    return saveChanges(next);
+                  }}
                 >
-                  Change {presentation.label.toLocaleLowerCase()}
-                  {!Object.hasOwn(changes, field) ? (
+                  Change {label}
+                  {!selected ? (
                     <span className="ml-2 font-normal text-muted-foreground">
-                      {field === "brandId"
-                        ? current.data
-                          ? (fieldValueOf(current.data.fields.brandName) ??
-                            "Not set")
-                          : "Not set"
-                        : before || "Not set"}
+                      {before || "Not set"}
                     </span>
                   ) : null}
                 </FieldChangeToggle>
-                {Object.hasOwn(changes, field) ? (
+                {selected ? (
                   <>
                     <div aria-label={`Proposed ${field} change`}>
                       <p className="text-muted-foreground">
@@ -1631,7 +1169,7 @@ function ExistingProductChanges({
                       />
                     ) : (
                       <CommitInput
-                        label={`New ${presentation.label.toLocaleLowerCase()}`}
+                        label={`New ${label}`}
                         required={
                           metadata.fields.fields.find(
                             (item) => item.key === field,
@@ -1640,23 +1178,14 @@ function ExistingProductChanges({
                         value={after}
                         disabled={busy}
                         onCommit={(value, onSaved) =>
-                          save(
-                            () => ({
-                              ...toGroupInput(proposal),
-                              review: {
-                                ...review,
-                                productChanges: {
-                                  ...changes,
-                                  [field]:
-                                    field === "tags"
-                                      ? value
-                                          .split(",")
-                                          .map((tag) => tag.trim())
-                                          .filter(Boolean)
-                                      : value || (field === "name" ? "" : null),
-                                },
-                              },
-                            }),
+                          saveChanges(
+                            {
+                              ...changes,
+                              [field]:
+                                field === "tags"
+                                  ? splitTags(value)
+                                  : value || (field === "name" ? "" : null),
+                            },
                             onSaved,
                           )
                         }
@@ -1669,63 +1198,34 @@ function ExistingProductChanges({
           })}
           {productCategoryField.editable ? (
             <FieldChangeToggle
-              checked={Object.hasOwn(changes, "categoryId")}
+              checked={categoryChanged}
               disabled={busy}
-              onChange={(checked) =>
-                save(() => {
-                  const next = { ...changes };
-                  if (checked)
-                    next.categoryId = current.data?.category?.id ?? null;
-                  else delete next.categoryId;
-                  return {
-                    ...toGroupInput(proposal),
-                    review: { ...review, productChanges: next },
-                  };
-                })
-              }
+              onChange={(checked) => {
+                const next = { ...changes };
+                if (checked) next.categoryId = product.category?.id ?? null;
+                else delete next.categoryId;
+                return saveChanges(next);
+              }}
             >
               Change {productCategoryField.label.toLocaleLowerCase()}
-              {!Object.hasOwn(changes, "categoryId") ? (
-                <CategoryLabel category={current.data.category ?? null} />
+              {!categoryChanged ? (
+                <CategoryLabel category={product.category ?? null} />
               ) : null}
             </FieldChangeToggle>
           ) : null}
-          {Object.hasOwn(changes, "categoryId") ? (
+          {categoryChanged ? (
             <>
               <p className="flex flex-wrap items-center gap-1">
-                Before:{" "}
-                <CategoryLabel category={current.data.category ?? null} />
+                Before: <CategoryLabel category={product.category ?? null} />
               </p>
-              <WithProductCategorySearch>
-                {({ items, ...search }) => (
-                  <Picker
-                    {...search}
-                    entity="productCategory"
-                    label="new category"
-                    items={items}
-                    value={
-                      items.find((item) => item.id === changes.categoryId) ??
-                      null
-                    }
-                    setValue={(item) =>
-                      save(() => ({
-                        ...toGroupInput(proposal),
-                        review: {
-                          ...review,
-                          productChanges: {
-                            ...changes,
-                            categoryId: item
-                              ? productCategoryShortcode.parse(item.id)
-                              : null,
-                          },
-                        },
-                      }))
-                    }
-                    clearable
-                    disabled={busy}
-                  />
-                )}
-              </WithProductCategorySearch>
+              <PhotoCategoryPicker
+                label="new category"
+                value={changes.categoryId}
+                disabled={busy}
+                onChange={(categoryId) =>
+                  saveChanges({ ...changes, categoryId })
+                }
+              />
             </>
           ) : null}
         </Stack>
@@ -1738,7 +1238,7 @@ function ExistingProductChanges({
 
 function selectPhotoProduct(
   proposal: PhotoGroupProposal,
-  next: PhotoGroupProposalGroup["product"],
+  next: ProductChoice,
 ): PhotoGroupProposalGroup {
   const product = proposal.product;
   const input = toGroupInput(proposal, { product: next });
@@ -1770,10 +1270,7 @@ function selectPhotoProduct(
   };
 }
 
-type PhotoBrandChoice = Extract<
-  PhotoGroupProposalGroup["product"],
-  { kind: "create" }
->["create"];
+type PhotoBrandChoice = Extract<ProductChoice, { kind: "create" }>["create"];
 
 function withPhotoBrand(
   proposal: PhotoGroupProposal,
@@ -1821,10 +1318,7 @@ function PhotoBrandEvidence({
   const evidence = (proposal.brandEvidence ?? []).filter(
     (item) => !rejected.has(brandNameKey(item.name)),
   );
-  const chosen =
-    proposal.product.kind === "create"
-      ? proposal.product.create
-      : proposal.review?.productChanges;
+  const chosen = brandChoice(proposal);
   return (
     <section aria-label="Brand evidence" className="space-y-2 text-xs">
       {chosen?.brandCreate ? (
@@ -1898,10 +1392,7 @@ function PhotoBrandEvidence({
                   variant="outline"
                   disabled={busy}
                   onClick={() =>
-                    void save(() => ({
-                      groups: [withPhotoBrand(proposal, choice)],
-                      removeGroupKeys: [],
-                    }))
+                    void save(() => groupEdit(withPhotoBrand(proposal, choice)))
                   }
                 >
                   {choice.brandId ? "Use brand" : "Propose new brand"}
@@ -1914,12 +1405,11 @@ function PhotoBrandEvidence({
                     variant="outline"
                     disabled={busy}
                     onClick={() =>
-                      void save(() => ({
-                        groups: [
+                      void save(() =>
+                        groupEdit(
                           withPhotoBrand(proposal, { brandId: match.id }),
-                        ],
-                        removeGroupKeys: [],
-                      }))
+                        ),
+                      )
                     }
                   >
                     Use {match.name}
@@ -1935,21 +1425,16 @@ function PhotoBrandEvidence({
                     const group = selected
                       ? withPhotoBrand(proposal, {})
                       : toGroupInput(proposal);
-                    return {
-                      groups: [
-                        {
-                          ...group,
-                          review: {
-                            ...(group.review ?? reviewDecision(proposal)),
-                            rejectedBrandNames: [
-                              ...(proposal.review?.rejectedBrandNames ?? []),
-                              item.name,
-                            ],
-                          },
-                        },
-                      ],
-                      removeGroupKeys: [],
-                    };
+                    return groupEdit({
+                      ...group,
+                      review: {
+                        ...(group.review ?? reviewDecision(proposal)),
+                        rejectedBrandNames: [
+                          ...(proposal.review?.rejectedBrandNames ?? []),
+                          item.name,
+                        ],
+                      },
+                    });
                   })
                 }
               >
@@ -1977,12 +1462,13 @@ function PhotoBrandEvidence({
                   variant="outline"
                   disabled={busy}
                   onClick={() =>
-                    void save(() => ({
-                      groups: matching.map((other) =>
-                        withPhotoBrand(other, choice),
+                    void save(() =>
+                      groupEdit(
+                        ...matching.map((other) =>
+                          withPhotoBrand(other, choice),
+                        ),
                       ),
-                      removeGroupKeys: [],
-                    }))
+                    )
                   }
                 >
                   Update {matching.length} proposals
@@ -2009,25 +1495,34 @@ function PhotoBrandControl({
   save: SaveGroup;
   busy: boolean;
 }) {
-  const chosen =
-    proposal.product.kind === "create"
-      ? proposal.product.create
-      : proposal.review?.productChanges;
+  const chosen = brandChoice(proposal);
+  const [selected] = useSelectedPickerItems("vendor", value ? [value] : [], []);
   return (
     <Stack gap="xs">
       <span className="text-muted-foreground">{label}</span>
-      <PhotoBrandPicker
-        label={label}
-        value={value}
-        disabled={busy}
-        setValue={(item) =>
-          void save(() =>
-            withPhotoBrand(proposal, {
-              brandId: item ? parseShortcodeFor("vendor", item.id) : null,
-            }),
-          )
-        }
-      />
+      {selected ? (
+        <EntityRefLink entity="vendor" id={selected.id} name={selected.name} />
+      ) : null}
+      <WithBrandSearch>
+        {(search) => (
+          <Picker
+            {...search}
+            entity="vendor"
+            label={label}
+            placeholder="Choose a brand"
+            clearable
+            value={selected ?? null}
+            setValue={(item) =>
+              void save(() =>
+                withPhotoBrand(proposal, {
+                  brandId: item ? parseShortcodeFor("vendor", item.id) : null,
+                }),
+              )
+            }
+            disabled={busy}
+          />
+        )}
+      </WithBrandSearch>
       <Disclosure summary="Brand not listed?" keepMounted>
         <CommitInput
           label="New brand name"
@@ -2053,14 +1548,61 @@ function PhotoBrandControl({
   );
 }
 
+function ProductChoiceControl({
+  proposal,
+  saveProduct,
+  busy,
+}: {
+  proposal: PhotoGroupProposal;
+  saveProduct: SaveProduct;
+  busy: boolean;
+}) {
+  const product = proposal.product;
+  return (
+    <Stack gap="sm">
+      <Picker
+        mode="segmented"
+        label="Product choice"
+        value={product.kind}
+        disabled={busy}
+        options={[
+          { value: "existing", label: "Existing" },
+          { value: "create", label: "New" },
+        ]}
+        onValueChange={(kind) => {
+          if (kind === "create" && product.kind !== "create")
+            void saveProduct({
+              kind: "create",
+              create: {
+                name:
+                  proposal.review?.observedName ??
+                  product.existing?.name ??
+                  "New product",
+              },
+            });
+        }}
+      />
+      <EntityReferencePicker
+        entity="product"
+        label="existing product"
+        value={null}
+        setValue={(item) => {
+          if (item) void saveProduct({ kind: "existing", existingId: item.id });
+        }}
+        disabled={busy}
+        placeholder="Choose an existing product"
+      />
+    </Stack>
+  );
+}
+
 function ProductPanel({
   runId,
   proposal,
   currentProduct,
   save,
+  saveProduct,
   busy,
-  step,
-  runLocation,
   labelText,
   onShowEvidence,
 }: {
@@ -2068,17 +1610,12 @@ function ProductPanel({
   proposal: PhotoGroupProposal;
   currentProduct: ReturnType<typeof useSelectedPhotoProduct>;
   save: Save;
+  saveProduct: SaveProduct;
   busy: boolean;
-  step: string;
-  runLocation: RunLocation | null;
   labelText: string;
   onShowEvidence?: () => void;
 }) {
-  const saveGroup: SaveGroup = (build, onSaved) =>
-    save(
-      async () => ({ groups: [await build()], removeGroupKeys: [] }),
-      onSaved,
-    );
+  const saveGroup = groupSaver(save);
   const product = proposal.product;
   const batch = usePhotoCandidates();
   const candidates = batch.data?.groups.find(
@@ -2100,12 +1637,6 @@ function ProductPanel({
   );
   const queryClient = useQueryClient();
   useEntityMetadata("product");
-  const saveProduct = (
-    next: PhotoGroupProposalGroup["product"],
-    onSaved?: () => void,
-  ) => {
-    return saveGroup(() => selectPhotoProduct(proposal, next), onSaved);
-  };
   const renderCreateField = (field: "brandId" | "model" | "notes" | "tags") => {
     if (product.kind !== "create") return null;
     if (field === "brandId")
@@ -2149,13 +1680,7 @@ function ProductPanel({
               kind: "create",
               create: {
                 ...product.create,
-                [field]:
-                  field === "tags"
-                    ? next
-                        .split(",")
-                        .map((tag) => tag.trim())
-                        .filter(Boolean)
-                    : next || null,
+                [field]: field === "tags" ? splitTags(next) : next || null,
               },
             },
             onSaved,
@@ -2175,8 +1700,6 @@ function ProductPanel({
   ) : (
     "Loading identifier types…"
   );
-  const attachExisting = (existingId: ProductShortcode) =>
-    saveProduct({ kind: "existing", existingId });
   const reject = useMutation({
     mutationFn: (
       input: Parameters<typeof photoImport.rejectCandidate.call>[0],
@@ -2193,52 +1716,6 @@ function ProductPanel({
     },
     onError: (error) => showErrorToast(error),
   });
-  if (step === "product")
-    return (
-      <Stack gap="sm">
-        <Picker
-          mode="segmented"
-          label="Product choice"
-          value={product.kind}
-          disabled={busy}
-          options={[
-            { value: "existing", label: "Existing" },
-            { value: "create", label: "New" },
-          ]}
-          onValueChange={(kind) => {
-            if (kind === "create" && product.kind !== "create")
-              void saveProduct({
-                kind: "create",
-                create: {
-                  name:
-                    proposal.review?.observedName ??
-                    product.existing?.name ??
-                    "New product",
-                },
-              });
-          }}
-        />
-        <EntityReferencePicker
-          entity="product"
-          label="existing product"
-          value={null}
-          setValue={(item) => {
-            if (item) void attachExisting(item.id);
-          }}
-          disabled={busy}
-          placeholder="Choose an existing product"
-        />
-      </Stack>
-    );
-  if (step === "ownership")
-    return (
-      <InventoryFields
-        proposal={proposal}
-        save={saveGroup}
-        busy={busy}
-        runLocation={runLocation}
-      />
-    );
   return (
     <Stack gap="sm" className="min-w-0">
       <IdentityDecision runId={runId} proposal={proposal} busy={busy} />
@@ -2301,55 +1778,26 @@ function ProductPanel({
               disabled={busy}
               onCommit={(name, onSaved) =>
                 saveProduct(
-                  {
-                    kind: "create",
-                    create: { ...product.create, name },
-                  },
+                  { kind: "create", create: { ...product.create, name } },
                   onSaved,
                 )
               }
             />
-            <label className="flex min-w-0 flex-col gap-1 text-xs">
+            <div className="flex min-w-0 flex-col gap-1 text-xs">
               <span className="text-muted-foreground">Category</span>
-              <WithProductCategorySearch>
-                {({
-                  items,
-                  onSearchChange,
-                  isLoading,
-                  onOpenChange,
-                  ...paging
-                }) => (
-                  <Picker
-                    entity="productCategory"
-                    label="category"
-                    items={items}
-                    value={
-                      items.find(
-                        (item) => item.id === product.create.categoryId,
-                      ) ?? null
-                    }
-                    setValue={(item) =>
-                      saveProduct({
-                        kind: "create",
-                        create: {
-                          ...product.create,
-                          categoryId: item
-                            ? productCategoryShortcode.parse(item.id)
-                            : null,
-                        },
-                      })
-                    }
-                    {...paging}
-                    onSearchChange={onSearchChange}
-                    onOpenChange={onOpenChange}
-                    isLoading={isLoading}
-                    disabled={busy}
-                    placeholder="Choose a category"
-                    clearable
-                  />
-                )}
-              </WithProductCategorySearch>
-            </label>
+              <PhotoCategoryPicker
+                label="category"
+                value={product.create.categoryId}
+                disabled={busy}
+                placeholder="Choose a category"
+                onChange={(categoryId) =>
+                  saveProduct({
+                    kind: "create",
+                    create: { ...product.create, categoryId },
+                  })
+                }
+              />
+            </div>
             <Stack gap="sm" className="min-w-0">
               {renderCreateField("brandId")}
               {renderCreateField("model")}
@@ -2381,7 +1829,7 @@ function ProductPanel({
                 product={currentProduct.data}
                 showCover={!labelText.trim()}
                 identifiers={
-                  currentProduct.data?.externalIds.length &&
+                  currentProduct.data.externalIds.length &&
                   !checks.some(
                     (check) =>
                       check.field === "identifiers" && check.labelValue,
@@ -2402,7 +1850,7 @@ function ProductPanel({
               variant="ghost"
               disabled={busy || reject.isPending}
               onClick={() => {
-                if (product.kind === "existing" && product.existing)
+                if (product.existing)
                   reject.mutate({
                     runId,
                     groupKey: proposal.groupKey,
@@ -2599,19 +2047,7 @@ function PhotoProductSuggestions({
                     ]}
                   />
                   {candidate.purchaseLines?.map((line) => (
-                    <p key={line.expenseId} className="text-xs">
-                      {line.dateLabel ?? "Paid"}{" "}
-                      {line.date ? (
-                        <DateDisplay start={line.date} />
-                      ) : (
-                        "date unknown"
-                      )}{" "}
-                      · {line.vendor ?? "Vendor unknown"} ·{" "}
-                      {line.cost == null
-                        ? "Price unknown"
-                        : formatCurrency(line.cost)}{" "}
-                      · +{line.productQuantity ?? "?"}
-                    </p>
+                    <PurchaseLineRow key={line.expenseId} line={line} />
                   ))}
                 </Stack>
               }
@@ -2696,22 +2132,37 @@ function InventoryFields({
     });
   const review = reviewDecision(proposal);
   const changeIntent = (stockIntent: PhotoGroupDecision["stockIntent"]) =>
-    saveStock(() => ({
-      ...toGroupInput(proposal, {
-        inventory:
-          stockIntent !== "receive"
-            ? undefined
-            : (toGroupInput(proposal).inventory ??
-              (runLocation
-                ? {
-                    locationId: runLocation.id,
-                    quantity: 1,
-                    mode: "create",
-                  }
-                : undefined)),
+    saveStock(() =>
+      withReview(
+        proposal,
+        { stockIntent },
+        {
+          inventory:
+            stockIntent !== "receive"
+              ? undefined
+              : (toGroupInput(proposal).inventory ??
+                (runLocation
+                  ? { locationId: runLocation.id, quantity: 1, mode: "create" }
+                  : undefined)),
+        },
+      ),
+    );
+  const setOwner = (
+    ownerPartyId: NonNullable<
+      PhotoGroupProposalGroup["inventory"]
+    >["ownerPartyId"],
+  ) =>
+    saveStock(() =>
+      withReview(proposal, undefined, {
+        inventory: {
+          ...toGroupInput(proposal).inventory!,
+          ownershipMode: "explicit",
+          ownerPartyId,
+          mode: "create",
+          existingEntryId: undefined,
+        },
       }),
-      review: { ...review, stockIntent },
-    }));
+    );
   const selected =
     inventory?.locationId && inventory.locationName
       ? { id: inventory.locationId, name: inventory.locationName }
@@ -2755,21 +2206,24 @@ function InventoryFields({
                 label="location"
                 value={selected}
                 setValue={(item) =>
-                  saveStock(() => ({
-                    ...toGroupInput(proposal, {
-                      inventory: item
-                        ? {
-                            ownershipMode: inventory?.ownershipMode,
-                            ownerPartyId: inventory?.ownerPartyId,
-                            locationId: item.id,
-                            quantity,
-                            mode: "create",
-                            existingEntryId: undefined,
-                          }
-                        : undefined,
-                    }),
-                    review: { ...review, stockIntent: "receive" },
-                  }))
+                  saveStock(() =>
+                    withReview(
+                      proposal,
+                      { stockIntent: "receive" },
+                      {
+                        inventory: item
+                          ? {
+                              ownershipMode: inventory?.ownershipMode,
+                              ownerPartyId: inventory?.ownerPartyId,
+                              locationId: item.id,
+                              quantity,
+                              mode: "create",
+                              existingEntryId: undefined,
+                            }
+                          : undefined,
+                      },
+                    ),
+                  )
                 }
                 disabled={busy}
                 placeholder="No inventory entry"
@@ -2839,28 +2293,24 @@ function InventoryFields({
                     entry.placement !== "stock"
                   )
                     throw new Error("Choose stock counted in whole items");
-                  return {
-                    ...toGroupInput(proposal, {
+                  const owner =
+                    entry.fields.ownerLedgerPartyId.current.assignment;
+                  return withReview(
+                    proposal,
+                    { stockIntent: "receive" },
+                    {
                       inventory: {
                         locationId: entry.location.id,
                         quantity,
                         mode: "add",
                         existingEntryId: entry.id,
                         ownershipMode:
-                          entry.fields.ownerLedgerPartyId.current.assignment
-                            ?.kind === "inherit"
-                            ? "inherit"
-                            : "explicit",
+                          owner?.kind === "inherit" ? "inherit" : "explicit",
                         ownerPartyId:
-                          entry.fields.ownerLedgerPartyId.current.assignment
-                            ?.kind === "value"
-                            ? entry.fields.ownerLedgerPartyId.current.assignment
-                                .value
-                            : null,
+                          owner?.kind === "value" ? owner.value : null,
                       },
-                    }),
-                    review: { ...review, stockIntent: "receive" },
-                  };
+                    },
+                  );
                 }).then((success) => {
                   if (!success)
                     session.edit(
@@ -2937,40 +2387,14 @@ function InventoryFields({
                 }
                 disabled={busy}
                 placeholder="Choose an owner"
-                setValue={(item) =>
-                  saveStock(() => ({
-                    ...toGroupInput(proposal, {
-                      inventory: {
-                        ...toGroupInput(proposal).inventory!,
-                        ownershipMode: "explicit",
-                        ownerPartyId: item?.id ?? null,
-                        mode: "create",
-                        existingEntryId: undefined,
-                      },
-                    }),
-                    review,
-                  }))
-                }
+                setValue={(item) => setOwner(item?.id ?? null)}
                 clearable
               />
               <Button
                 variant="ghost"
                 size="sm"
                 disabled={busy}
-                onClick={() =>
-                  saveStock(() => ({
-                    ...toGroupInput(proposal, {
-                      inventory: {
-                        ...toGroupInput(proposal).inventory!,
-                        ownershipMode: "explicit",
-                        ownerPartyId: null,
-                        mode: "create",
-                        existingEntryId: undefined,
-                      },
-                    }),
-                    review,
-                  }))
-                }
+                onClick={() => setOwner(null)}
               >
                 Use household ownership
               </Button>
@@ -3024,7 +2448,10 @@ function ProposalCard({
   // the group unapprovable and undiscardable; removing it is the way out.
   const stale = isStaleGroup(proposal, imagesById, runStatus);
   const descriptionsPending = awaitingDescriptions(proposal, imagesById);
-  const runLocation = usualRunLocation(proposals);
+  const saveGroup = groupSaver(save);
+  const saveProduct: SaveProduct = (next, onSaved) =>
+    saveGroup(() => selectPhotoProduct(proposal, next), onSaved);
+  const changeCount = photoProductChangeCount(proposal.review?.productChanges);
   return (
     <Section
       data-photo-group={proposal.groupKey}
@@ -3135,14 +2562,9 @@ function ProposalCard({
         <PhotoProductSuggestions
           proposal={proposal}
           busy={busy}
-          onPick={(existingId) => {
-            void save(() => ({
-              groups: [
-                selectPhotoProduct(proposal, { kind: "existing", existingId }),
-              ],
-              removeGroupKeys: [],
-            }));
-          }}
+          onPick={(existingId) =>
+            void saveProduct({ kind: "existing", existingId })
+          }
         />
         <div className="grid min-w-0 gap-4 @xl/photo-editor:grid-cols-[minmax(0,14rem)_minmax(0,1fr)]">
           <div className="min-w-0 space-y-3">
@@ -3167,15 +2589,10 @@ function ProposalCard({
           </div>
           <div className="min-w-0 space-y-4">
             <Disclosure summary="Choose a different Product" keepMounted>
-              <ProductPanel
-                runId={runId}
+              <ProductChoiceControl
                 proposal={proposal}
-                currentProduct={currentProduct}
-                save={save}
+                saveProduct={saveProduct}
                 busy={busy}
-                step="product"
-                runLocation={runLocation}
-                labelText=""
               />
             </Disclosure>
             <section aria-label="Product details" className="min-w-0">
@@ -3184,18 +2601,15 @@ function ProposalCard({
                 proposal={proposal}
                 currentProduct={currentProduct}
                 save={save}
+                saveProduct={saveProduct}
                 busy={busy}
-                step="identity"
                 onShowEvidence={() => {
                   setEvidenceOpen(true);
-                  // The evidence panel mounts with the next commit.
-                  requestAnimationFrame(() =>
-                    document
-                      .getElementById(`photo-evidence-${proposal.groupKey}`)
-                      ?.scrollIntoView({ block: "nearest" }),
+                  revealAfterCommit(
+                    `photo-evidence-${proposal.groupKey}`,
+                    "nearest",
                   );
                 }}
-                runLocation={runLocation}
                 labelText={proposal.images
                   .map((entry) => imagesById.get(entry.id)?.recognizedText)
                   .filter(Boolean)
@@ -3206,15 +2620,11 @@ function ProposalCard({
               aria-label="Inventory decision"
               className="border-t border-border pt-3"
             >
-              <ProductPanel
-                runId={runId}
+              <InventoryFields
                 proposal={proposal}
-                currentProduct={currentProduct}
-                save={save}
+                save={saveGroup}
                 busy={busy}
-                step="ownership"
-                runLocation={runLocation}
-                labelText=""
+                runLocation={usualRunLocation(proposals)}
               />
             </section>
           </div>
@@ -3231,18 +2641,13 @@ function ProposalCard({
               size="sm"
               disabled={busy}
               onClick={() =>
-                void save(() => ({
-                  groups: [
-                    {
-                      ...toGroupInput(proposal, { inventory: undefined }),
-                      review: {
-                        ...reviewDecision(proposal),
-                        stockIntent: "counted",
-                      },
-                    },
-                  ],
-                  removeGroupKeys: [],
-                }))
+                void saveGroup(() =>
+                  withReview(
+                    proposal,
+                    { stockIntent: "counted" },
+                    { inventory: undefined },
+                  ),
+                )
               }
             >
               Already counted · attach photos
@@ -3303,8 +2708,8 @@ function ProposalCard({
             .
             {proposal.product.kind === "existing" ? (
               <span className="block font-medium text-foreground">
-                {photoProductChangeCount(proposal.review?.productChanges) ? (
-                  `${countLabel(photoProductChangeCount(proposal.review?.productChanges), "product change")} selected`
+                {changeCount ? (
+                  `${countLabel(changeCount, "product change")} selected`
                 ) : (
                   <span>No product details changed</span>
                 )}{" "}
@@ -3329,7 +2734,7 @@ function ProposalCard({
                 ? `Create product and add ${proposal.inventory.quantity}`
                 : "Create product and attach photos"
               : proposal.inventory
-                ? `${photoProductChangeCount(proposal.review?.productChanges) ? "Update product" : "Attach photos"} and add ${proposal.inventory.quantity}`
+                ? `${changeCount ? "Update product" : "Attach photos"} and add ${proposal.inventory.quantity}`
                 : `Apply and attach ${countLabel(proposal.images.length, "photo")}`}
             <Kbd aria-hidden="true" className="text-xs opacity-70">
               Ctrl/⌘ Enter
@@ -3357,201 +2762,6 @@ function awaitingDescriptions(
     return state != null && DESCRIPTION_BLOCKING.has(state);
   });
 }
-function ProcessingBadge({
-  label,
-  state,
-  reason,
-}: {
-  label: string;
-  state: ImageProcessingJobState | null;
-  reason?: string | null;
-}) {
-  if (!state)
-    return (
-      <span className="text-2xs text-muted-foreground">
-        <ClockIcon className="mr-1 inline size-3" aria-hidden="true" />
-        {label}: not queued
-      </span>
-    );
-  const explanation =
-    reason === "not_suitable"
-      ? "The image was already transparent, or a previous eligibility policy skipped subject lift."
-      : reason === "Image is attached only as label evidence"
-        ? "The previous label-only policy skipped subject lift. Queue missing processing to retry."
-        : reason;
-  const badge = (
-    <StateBadge
-      option={{
-        label: `${label}: ${imageProcessingJobStateOptions.find((option) => option.value === state)!.label}`,
-        stage: imageProcessingJobStateOptions.find(
-          (option) => option.value === state,
-        )!.stage,
-      }}
-      phase="active"
-    />
-  );
-  if (!explanation) return badge;
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        render={<span className="inline-flex w-fit cursor-help" />}
-        tabIndex={0}
-        aria-label={`${label}: ${imageProcessingJobStateOptions.find((option) => option.value === state)!.label}. ${explanation}`}
-      >
-        {badge}
-      </TooltipTrigger>
-      <TooltipContent>{explanation}</TooltipContent>
-    </Tooltip>
-  );
-}
-
-function PhotoTable({
-  images,
-  groupByImage,
-}: {
-  images: readonly PhotoRunImage[];
-  groupByImage: ReadonlyMap<string, string>;
-}) {
-  return (
-    <Section
-      headingAs="h2"
-      aria-label="Run photos"
-      title="Photos"
-      disclosure={{}}
-      count={images.length}
-    >
-      {/* Bounded region: a 1,000-photo run scrolls here, not the page. */}
-      <Panel tone="default" flush className="max-h-[70vh] overflow-auto">
-        <StaticTable
-          rows={images}
-          rowKey={(photo) => photo.id}
-          headClassName="sticky top-0 z-10 bg-card"
-          columns={[
-            {
-              id: "column-0",
-              header: "#",
-              headClassName: "w-10",
-              cellClassName:
-                "font-mono text-2xs text-muted-foreground tabular-nums",
-              cell: (photo) => photo.position ?? "—",
-            },
-            {
-              id: "column-1",
-              header: "Original",
-              cell: (photo) => (
-                <a
-                  href={`/images/${encodeURIComponent(photo.id)}`}
-                  aria-label={`Open photo ${photo.id}`}
-                >
-                  <PhotoThumb image={photo} size={48} />
-                </a>
-              ),
-            },
-            {
-              id: "column-2",
-              header: "Cutout",
-              cell: (photo) =>
-                photo.cutoutUrl ? (
-                  <Image
-                    src={photo.cutoutUrl}
-                    alt={`Cutout of ${photo.id}`}
-                    displayWidth={48}
-                    className="size-12 rounded-md border border-border bg-muted object-contain"
-                  />
-                ) : (
-                  <span className="text-2xs text-muted-foreground">None</span>
-                ),
-            },
-            {
-              id: "column-3",
-              header: "Import",
-              cell: (photo) => (
-                <Stack gap="tight">
-                  <StateBadge
-                    option={{
-                      label: RUN_TARGET_STATE_LABEL[photo.targetState],
-                      stage: RUN_TARGET_STATE_STAGE[photo.targetState],
-                    }}
-                    phase="active"
-                  />
-                  {groupByImage.get(photo.id) ? (
-                    <span className="max-w-40 truncate font-mono text-2xs text-muted-foreground">
-                      {groupByImage.get(photo.id)}
-                    </span>
-                  ) : null}
-                </Stack>
-              ),
-            },
-            {
-              id: "column-4",
-              header: "Analysis",
-              cell: (photo) => (
-                <Stack gap="tight">
-                  <Badge
-                    variant={
-                      photo.localAnalysisReady ? "positive" : "secondary"
-                    }
-                    title={
-                      photo.localAnalysisReady
-                        ? "Device Vision analysis received"
-                        : "Optional device Vision analysis has not arrived"
-                    }
-                  >
-                    {photo.localAnalysisReady ? (
-                      <CheckCircleIcon className="size-3" aria-hidden="true" />
-                    ) : (
-                      <ClockIcon className="size-3" aria-hidden="true" />
-                    )}
-                    Device: {photo.localAnalysisReady ? "Done" : "Not received"}
-                  </Badge>
-                  <ProcessingBadge
-                    label="Cutout"
-                    state={photo.cutout}
-                    reason={photo.cutoutReason}
-                  />
-                  <ProcessingBadge
-                    label="AI description"
-                    state={photo.describe}
-                    reason={photo.describeReason}
-                  />
-                  {photo.describeReason ? (
-                    <span className="max-w-56 text-2xs break-words text-destructive">
-                      {photo.describeReason}
-                    </span>
-                  ) : null}
-                </Stack>
-              ),
-            },
-            {
-              id: "column-5",
-              header: "Description",
-              cellClassName: "max-w-96 whitespace-normal",
-              cell: (photo) => {
-                const snippet =
-                  photo.description ??
-                  photo.recognizedText?.split("\n")[0] ??
-                  null;
-                return snippet ? (
-                  <p
-                    className="line-clamp-2 text-xs text-muted-foreground"
-                    title={snippet}
-                  >
-                    <ShortcodeProse>{snippet}</ShortcodeProse>
-                  </p>
-                ) : (
-                  <span className="text-2xs text-muted-foreground">
-                    Not described yet
-                  </span>
-                );
-              },
-            },
-          ]}
-        />
-      </Panel>
-    </Section>
-  );
-}
-
 const STOCK_OUTCOME = {
   evidence: "Reference photo only · no stock change",
   counted: "Already counted · no stock change",
@@ -3674,193 +2884,6 @@ function SettledGroup({
         </Section>
       ) : null}
     </Stack>
-  );
-}
-
-function ExpenseLinkReview({
-  runId,
-  proposal,
-}: {
-  runId: string;
-  proposal: PhotoGroupProposal;
-}) {
-  const [search, setSearch] = useState("");
-  const queryClient = useQueryClient();
-  const lines = useQuery(
-    photoImport.linkableExpenses.queryOptions({
-      runId,
-      groupKey: proposal.groupKey,
-      search,
-    }),
-  );
-  const [review, setReview] = useState<Awaited<
-    ReturnType<typeof purchaseImport.prepareReconciliation.call>
-  > | null>(null);
-  const preview = useMutation({
-    mutationFn: (
-      input: Parameters<typeof purchaseImport.prepareReconciliation.call>[0],
-    ) => purchaseImport.prepareReconciliation.call(input),
-    onSuccess: setReview,
-    onError: (error) => showErrorToast(error),
-  });
-  const link = useMutation({
-    ...purchaseImport.commitAcceptedReconciliation.mutationOptions(),
-    onSuccess: () => {
-      setReview(null);
-      toast.success("Existing Expense linked to Product");
-      void invalidateOperationTags(queryClient, ripple.runOnly);
-    },
-    onError: (error) => showErrorToast(error),
-  });
-  return (
-    <section aria-label="Unlinked purchase lines">
-      <Description size="2xs">
-        Attach an existing Expense to this Product · cost and quantity stay
-        unchanged
-      </Description>
-      <Input
-        aria-label="Search unlinked purchase lines"
-        placeholder="Search unlinked purchase lines"
-        value={search}
-        onChange={(event) => setSearch(event.target.value)}
-        className="mt-2 max-w-md"
-      />
-      {lines.isPending ? (
-        <StatusText tone="muted">Searching eligible lines…</StatusText>
-      ) : lines.isError ? (
-        <StatusText tone="destructive">{lines.error.message}</StatusText>
-      ) : lines.data.lines.length ? (
-        <div className="mt-2 divide-y divide-border border-y border-border">
-          {lines.data.lines.map((line) => (
-            <div
-              key={line.expenseId}
-              className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs"
-            >
-              <div className="min-w-0 flex-1">
-                <p className="font-medium">
-                  <EntityRefLink
-                    entity="expense"
-                    data={{ id: line.expenseId, name: line.name }}
-                  />
-                </p>
-                <p className="text-muted-foreground">
-                  {line.date ? <DateDisplay start={line.date} /> : "Undated"} ·{" "}
-                  {line.cost == null
-                    ? "Cost unknown"
-                    : `${formatCurrency(line.cost)}`}{" "}
-                  ·{" "}
-                  {line.productQuantity == null
-                    ? "Quantity unknown"
-                    : `${line.productQuantity} units`}{" "}
-                  · expected quantity{" "}
-                  {line.expectedQuantityDelta == null
-                    ? "remains uncertain"
-                    : `${line.expectedQuantityDelta > 0 ? "+" : ""}${line.expectedQuantityDelta}`}
-                  {line.purchaseId ? (
-                    <>
-                      {" "}
-                      ·{" "}
-                      <Link
-                        to="/purchases/$shortcode"
-                        params={{ shortcode: line.purchaseId }}
-                        className="underline"
-                      >
-                        {line.purchaseLabel || "Purchase"}
-                      </Link>
-                    </>
-                  ) : null}
-                </p>
-              </div>
-              {line.acceptedSourceLines.length ? (
-                line.acceptedSourceLines.map((source, index) => (
-                  <Button
-                    key={`${source.sourceOrderId}:${source.lineIndex}`}
-                    size="sm"
-                    variant="outline"
-                    disabled={preview.isPending || link.isPending}
-                    onClick={() =>
-                      preview.mutate({
-                        sourceOrderId: source.sourceOrderId,
-                        resolution: {
-                          kind: "attach_only",
-                          lines: [
-                            {
-                              lineIndex: source.lineIndex,
-                              expenseId: line.expenseId,
-                              productId: lines.data.productId,
-                            },
-                          ],
-                        },
-                      })
-                    }
-                  >
-                    {line.acceptedSourceLines.length > 1
-                      ? `Review source ${index + 1}`
-                      : "Review this link"}
-                  </Button>
-                ))
-              ) : (
-                <span className="text-muted-foreground">
-                  Needs an accepted order line
-                </span>
-              )}
-            </div>
-          ))}
-        </div>
-      ) : (
-        <Description size="xs" className="mt-2">
-          No eligible unlinked lines found. Search by a name or label phrase.
-        </Description>
-      )}
-      {review && "sourceOrderId" in review ? (
-        <div
-          className="mt-3 space-y-2 border-t border-border pt-3"
-          aria-label="Reviewed Expense association"
-        >
-          <p>
-            Reviewed spending:{" "}
-            {review.spend.before === null
-              ? "unknown"
-              : formatCurrency(review.spend.before)}{" "}
-            →{" "}
-            {review.spend.after === null
-              ? "unknown"
-              : formatCurrency(review.spend.after)}
-            . No stock is received.
-          </p>
-          <ul>
-            {review.originalAttributions.map((attribution) => (
-              <li
-                key={`${attribution.role}:${attribution.partyId ?? "unattributed"}`}
-              >
-                {attribution.role}: {attribution.partyId ?? "Unattributed"} ·{" "}
-                {formatCurrency(attribution.amount)}
-              </li>
-            ))}
-          </ul>
-          <p>
-            {review.payments.length} payment evidence rows ·{" "}
-            {review.allocations.length} statement allocations preserved.
-          </p>
-          <Row>
-            <Button
-              disabled={link.isPending}
-              onClick={() =>
-                link.mutate({
-                  sourceOrderId: review.sourceOrderId,
-                  resolution: review.resolution,
-                })
-              }
-            >
-              Confirm reviewed link
-            </Button>
-            <Button variant="outline" onClick={() => setReview(null)}>
-              Cancel
-            </Button>
-          </Row>
-        </div>
-      ) : null}
-    </section>
   );
 }
 
@@ -4039,23 +3062,11 @@ function PhotoItemList({
               }}
               onClick={() => {
                 setActiveGroupKey(item.groupKey);
-                // The newly active group renders with the next commit.
                 if (isMobile)
-                  requestAnimationFrame(() =>
-                    document
-                      .getElementById(`photo-group-${item.groupKey}`)
-                      ?.scrollIntoView({ block: "start" }),
-                  );
+                  revealAfterCommit(`photo-group-${item.groupKey}`, "start");
               }}
             >
-              <PhotoThumb
-                image={imagesById.get(
-                  item.images.find((image) => image.purpose === "item")?.id ??
-                    item.images[0]?.id ??
-                    "",
-                )}
-                size={40}
-              />
+              <PhotoThumb image={coverPhoto(item, imagesById)} size={40} />
               <span className="min-w-0 space-y-1">
                 <span className="block text-sm font-medium break-words">
                   {proposalName(item)}
@@ -4072,10 +3083,7 @@ function PhotoItemList({
               </span>
             </button>
             {(() => {
-              const choice =
-                item.product.kind === "create"
-                  ? item.product.create
-                  : item.review?.productChanges;
+              const choice = brandChoice(item);
               return choice?.brandId ? (
                 <div className="px-2 pb-2 text-xs">
                   <EntityRefLink entity="vendor" id={choice.brandId} />
@@ -4307,27 +3315,40 @@ export function PhotoGroupReview({
                 caption={`${countLabel(resultProducts.filter((proposal) => proposal.product.kind === "create").length, "Product")} created · ${countLabel(resultProducts.filter((proposal) => proposal.product.kind === "existing").length, "existing Product")} matched`}
               >
                 <RecordList aria-label="Products from this import">
-                  {resultProducts.map((proposal) =>
-                    proposal.committedProduct ? (
+                  {resultProducts.map((proposal) => {
+                    const product = proposal.committedProduct;
+                    if (!product) return null;
+                    const received = results.flatMap((result) =>
+                      result.committedProduct?.id === product.id &&
+                      result.committedInventoryId
+                        ? [
+                            <EntityRefLink
+                              key={result.committedInventoryId}
+                              entity="inventory"
+                              data={{
+                                id: result.committedInventoryId,
+                                name: `${result.inventory?.quantity ?? 0} received`,
+                              }}
+                            />,
+                          ]
+                        : [],
+                    );
+                    return (
                       <RecordRow
-                        key={proposal.committedProduct.id}
+                        key={product.id}
                         leading={
                           <PhotoThumb
-                            image={imagesById.get(
-                              proposal.images.find(
-                                (entry) => entry.purpose === "item",
-                              )?.id ?? "",
-                            )}
+                            image={coverPhoto(proposal, imagesById)}
                             size={40}
                           />
                         }
                         primary={
                           <EntityRefLink
                             entity="product"
-                            data={proposal.committedProduct}
+                            data={product}
                             displayImage={
-                              proposal.committedProduct.coverUrl
-                                ? { url: proposal.committedProduct.coverUrl }
+                              product.coverUrl
+                                ? { url: product.coverUrl }
                                 : null
                             }
                           />
@@ -4339,38 +3360,14 @@ export function PhotoGroupReview({
                         }
                         trailing={
                           <Row gap="sm" wrap>
-                            {results
-                              .filter(
-                                (result) =>
-                                  result.committedProduct?.id ===
-                                    proposal.committedProduct?.id &&
-                                  result.committedInventoryId,
-                              )
-                              .map((result) =>
-                                result.committedInventoryId ? (
-                                  <EntityRefLink
-                                    key={result.committedInventoryId}
-                                    entity="inventory"
-                                    data={{
-                                      id: result.committedInventoryId,
-                                      name: `${result.inventory?.quantity ?? 0} received`,
-                                    }}
-                                  />
-                                ) : null,
-                              )}
-                            {results.some(
-                              (result) =>
-                                result.committedProduct?.id ===
-                                  proposal.committedProduct?.id &&
-                                result.committedInventoryId,
-                            )
-                              ? null
+                            {received.length
+                              ? received
                               : "No inventory received"}
                           </Row>
                         }
                       />
-                    ) : null,
-                  )}
+                    );
+                  })}
                 </RecordList>
               </Section>
             ) : null}
@@ -4415,16 +3412,13 @@ export function PhotoGroupReview({
                     const unresolved =
                       attention[(previous + 1) % attention.length];
                     nextAttention.current = unresolved?.groupKey ?? null;
-                    if (unresolved) setActiveGroupKey(unresolved.groupKey);
                     if (unresolved) {
-                      const target = document.getElementById(
+                      setActiveGroupKey(unresolved.groupKey);
+                      revealAfterCommit(
                         `photo-group-${unresolved.groupKey}`,
+                        "start",
+                        true,
                       );
-                      // The newly active group renders with the next commit.
-                      requestAnimationFrame(() => {
-                        target?.scrollIntoView({ block: "start" });
-                        target?.focus({ preventScroll: true });
-                      });
                     }
                   }}
                 >

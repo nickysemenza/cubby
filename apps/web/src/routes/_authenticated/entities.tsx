@@ -18,8 +18,6 @@ import { EntityIntegrityTab } from "~/entity/platform/entity-integrity-tab";
 import { EntityManifestGrid } from "~/entity/platform/entity-manifest-grid";
 import { EntityRecordsTab } from "~/entity/platform/entity-records-tab";
 import { schemaSheetSchema } from "~/entity/platform/schema-sheet";
-import { EntityGraphPicker } from "~/entity/relationships/entity-graph-picker";
-import { EntityRelations } from "~/entity/relationships/entity-relations";
 import { CookbookSelect } from "~/features/recipe/cookbook-select";
 import { Description } from "~/ui/text/description";
 import type { GraphFilters } from "~/ui/visualizations/dependency-graph-model";
@@ -84,19 +82,9 @@ const searchSchema = z.object({
   // Schema tab sub-sheet; the entities sheet is the default and stays off the URL.
   sheet: schemaSheetSchema.optional().catch(undefined),
   root: z.string().optional().catch(undefined),
-  view: z.enum(["list", "graph"]).optional().catch(undefined),
-  layout: z.enum(["neighborhood", "flow"]).optional().catch(undefined),
-  graphEntity: entitySchema.optional().catch(undefined),
-  relationship: z.string().optional().catch(undefined),
+  // Explore lives at /graph; these carry an old explore link through the redirect.
   selected: graphRefSearchSchema.optional().catch(undefined),
-  trail: z.array(graphRefSearchSchema).max(32).optional().catch(undefined),
-  cursor: z.number().int().nonnegative().optional().catch(undefined),
-  collapsed: z.array(z.string()).optional().catch(undefined),
   destination: graphRefSearchSchema.optional().catch(undefined),
-  depth: z
-    .union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)])
-    .optional()
-    .catch(undefined),
 });
 
 export const Route = createFileRoute("/_authenticated/entities")({
@@ -175,9 +163,6 @@ function EntitiesRoute() {
               onChange={changeRecordsSearch}
             />
           )}
-        </TabsContent>
-        <TabsContent value="explore">
-          <CrossEntityTab />
         </TabsContent>
         <TabsContent value="schema">
           <EntityManifestGrid
@@ -336,76 +321,6 @@ function GraphTab({ recipes }: { recipes: boolean }) {
         filters={filters}
         onChange={onChange}
       />
-    </Stack>
-  );
-}
-
-function CrossEntityTab() {
-  const search = Route.useSearch();
-  const navigate = useNavigate();
-  return (
-    <Stack gap="md">
-      <Description>
-        Follow connections across your household. Choose a starting record, then
-        reveal each relationship branch as you need it.
-      </Description>
-      <EntityGraphPicker
-        onSelect={(root) =>
-          void navigate({
-            to: "/entities",
-            search: {
-              tab: "explore",
-              entity: root.entity,
-              root: root.id,
-              view: "graph",
-            },
-          })
-        }
-      />
-      {search.entity && search.root ? (
-        <EntityRelations
-          entity={search.entity}
-          sourceId={search.root}
-          state={{
-            view: search.view ?? "graph",
-            layout: search.layout,
-            query: search.q,
-            entityKind: search.graphEntity,
-            relationship: search.relationship,
-            selected: search.selected,
-            trail: search.trail,
-            cursor: search.cursor,
-            collapsed: search.collapsed,
-            destination: search.destination,
-            depth: search.depth,
-          }}
-          onStateChange={(state) =>
-            void navigate({
-              to: "/entities",
-              replace: true,
-              search: () => ({
-                ...search,
-                view: state.view,
-                layout: state.layout,
-                q: state.query,
-                graphEntity: state.entityKind,
-                relationship: state.relationship,
-                selected: state.selected,
-                trail: state.trail,
-                cursor: state.cursor,
-                collapsed: state.collapsed,
-                destination: state.destination,
-                depth: state.depth,
-              }),
-            })
-          }
-        />
-      ) : (
-        <Description>
-          Start with a cookbook, recipe, product, project, or any searchable
-          record.
-        </Description>
-      )}
     </Stack>
   );
 }

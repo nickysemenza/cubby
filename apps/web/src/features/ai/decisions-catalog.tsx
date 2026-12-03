@@ -25,6 +25,7 @@ import { SidePanel, SidePanelLayout } from "~/ui/overlays/side-panel";
 import { Input } from "~/ui/primitives/input";
 import { Facts } from "~/ui/records/facts";
 import { Badge } from "~/ui/reui/badge";
+import { PayloadBlock } from "~/ui/text/code-block";
 import { Description } from "~/ui/text/description";
 import { NoneValue } from "~/ui/text/none-value";
 
@@ -329,18 +330,11 @@ function DecisionDetail({ row }: { row: DecisionCatalogRow }) {
           {row.rules || "No extra rules."}
         </p>
       </section>
-      <section>
-        <h3 className="text-sm font-medium">Prompt subject (synthetic)</h3>
-        <pre className="overflow-x-auto rounded-md bg-muted p-2 text-xs whitespace-pre-wrap">
-          {row.prompt.subject}
-        </pre>
-      </section>
-      <section>
-        <h3 className="text-sm font-medium">Request input</h3>
-        <pre className="max-h-80 overflow-auto rounded-md bg-muted p-2 text-xs">
-          {JSON.stringify(row.prompt.input, null, 2)}
-        </pre>
-      </section>
+      <PayloadBlock
+        label="Prompt subject (synthetic)"
+        value={row.prompt.subject}
+      />
+      <PayloadBlock label="Request input" value={row.prompt.input} />
     </Stack>
   );
 }
