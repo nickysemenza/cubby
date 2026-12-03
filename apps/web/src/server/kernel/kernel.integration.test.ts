@@ -4600,7 +4600,7 @@ describe("evidence-facts kernel", () => {
         passes: [pass],
       }),
     ]);
-    await kernel.startPass(ctx.db, pass, { memberRequested: true });
+    await kernel.startPass(ctx.db, pass);
     const q = repositoryQueries(ctx.db);
     const paused = await ensureRun(ctx.db, ctx.actor, {
       purpose: "background",
@@ -4687,10 +4687,10 @@ describe("evidence-facts kernel", () => {
           : claim(hash);
       });
     try {
-      await kernel.run(ctx.db, RUN);
-      expect(ranPass).toHaveBeenCalledOnce();
-      clock.mockRestore();
       await withExplicitDrain(async () => {
+        await kernel.run(ctx.db, RUN);
+        expect(ranPass).toHaveBeenCalledOnce();
+        clock.mockRestore();
         expect(
           (await drainWorkState(ctx.db, kernel.registry)).runnable,
         ).toBeGreaterThan(0);
