@@ -27,6 +27,21 @@ type RunControlRow = {
 
 export const statementHistoryRunKeyPrefix = "statement-history-price:";
 
+export function statementHistoryControlRefusal(
+  action: string,
+  clientKey?: string | null,
+): string | null {
+  if (
+    clientKey?.startsWith(statementHistoryRunKeyPrefix) &&
+    (action === "pause" ||
+      action === "resume" ||
+      action === "cancel" ||
+      action === "abort")
+  )
+    return "Statement history follows the household Automatic AI setting and resumes through its paid offer.";
+  return null;
+}
+
 /**
  * A funding-paused import an older coordinator stopped for review while its
  * targets were still pending. It is waiting for AI funding, not for review:
@@ -61,11 +76,8 @@ export function runControlRefusal(
 ): string | null {
   if (row.purpose === "mail_search")
     return "Historical vendor-search Runs cannot execute again; start current research instead.";
-  if (
-    row.clientKey?.startsWith(statementHistoryRunKeyPrefix) &&
-    (verb === "pause" || verb === "resume")
-  )
-    return "Statement history follows the household Automatic AI setting and resumes through its paid offer.";
+  const historyRefusal = statementHistoryControlRefusal(verb, row.clientKey);
+  if (historyRefusal) return historyRefusal;
   // A Workflow executes these Runs; its control acts on the Job.
   if (isExecutedRunPurpose(row.purpose))
     switch (verb) {

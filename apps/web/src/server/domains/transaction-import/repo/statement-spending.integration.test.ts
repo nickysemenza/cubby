@@ -968,12 +968,13 @@ describe("statement spending review and re-import", () => {
         confirm,
       ),
     ).rejects.toThrow(/member must approve/);
-    await expect(
-      controlRun(ctx.db, ctx.actor, {
-        runPublicId: owner!.shortcode,
-        action: "pause",
-      }),
-    ).rejects.toThrow(/Automatic AI setting/);
+    for (const action of ["pause", "cancel", "abort"] as const)
+      await expect(
+        controlRun(ctx.db, ctx.actor, {
+          runPublicId: owner!.shortcode,
+          action,
+        }),
+      ).rejects.toThrow(/Automatic AI setting/);
     expect(sends).toBe(1);
     await controlRun(ctx.db, ctx.actor, confirm);
     while (await history.page()) {

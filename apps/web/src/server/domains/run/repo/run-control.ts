@@ -82,6 +82,7 @@ import {
 import {
   isFundingStoppedForReview,
   runControlRefusal,
+  statementHistoryControlRefusal,
 } from "~/server/domains/run/run-control-rules";
 import { createAppError } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
@@ -886,6 +887,11 @@ export async function controlRun(
       };
     }
     if (input.action === "cancel" || input.action === "abort") {
+      const refusal = statementHistoryControlRefusal(
+        input.action,
+        locked.clientKey,
+      );
+      if (refusal) throw createAppError("RUN_CONTROL_REFUSED", refusal);
       const dispatchAbort = input.action === "abort";
       if (
         dispatchAbort
