@@ -127,46 +127,6 @@ const dashboardSavedViewFilters = (filters: Filters) => [
     : []),
 ];
 
-function DashboardContent({
-  view,
-  data,
-  coverImages,
-  analyticsData,
-  analyticsLoading,
-  analyticsError,
-  retryAnalytics,
-}: {
-  view: DashboardView;
-  data: ProjectDashboardSummaryOut;
-  coverImages: CoverImages | undefined;
-  analyticsData: ProjectPortfolioAnalyticsViewProps["data"] | undefined;
-  analyticsLoading: boolean;
-  analyticsError: unknown;
-  retryAnalytics: () => void;
-}) {
-  if (view === "overview") {
-    return <OverviewView data={data} coverImages={coverImages} />;
-  }
-  if (view === "analytics") {
-    return (
-      <AnalyticsView
-        data={analyticsData}
-        isLoading={analyticsLoading}
-        error={analyticsError}
-        onRetry={retryAnalytics}
-      />
-    );
-  }
-  return (
-    <AnalyticsView
-      data={analyticsData}
-      isLoading={analyticsLoading}
-      error={analyticsError}
-      onRetry={retryAnalytics}
-    />
-  );
-}
-
 function MainDashboard({ view }: { view: DashboardView }) {
   const search = route.useSearch();
   const navigate = route.useNavigate();
@@ -246,16 +206,6 @@ function MainDashboard({ view }: { view: DashboardView }) {
     enabled: imageProjectIds.length > 0,
   });
 
-  if (dashboardQuery.isError && !dashboardQuery.data) {
-    return (
-      <ErrorDisplay
-        error={dashboardQuery.error}
-        title="the project dashboard"
-        onRetry={() => void dashboardQuery.refetch()}
-      />
-    );
-  }
-
   const data = dashboardQuery.data;
 
   // <DashboardFilters> is hoisted above the loading gate below — it reflects
@@ -264,7 +214,7 @@ function MainDashboard({ view }: { view: DashboardView }) {
   // to the stable empty arrays while `data` is still undefined.
   return (
     <Stack>
-      {dashboardQuery.isError && data && (
+      {dashboardQuery.isError && (
         <ErrorDisplay
           error={dashboardQuery.error}
           title="the latest project dashboard"
@@ -292,18 +242,17 @@ function MainDashboard({ view }: { view: DashboardView }) {
         onClear={() => handleFiltersChange(defaultFilters)}
       />
 
-      {dashboardQuery.isLoading || !data ? (
-        <DashboardSkeleton />
-      ) : (
-        <DashboardContent
-          view={view}
-          data={data}
-          coverImages={coverImages}
-          analyticsData={analyticsQuery.data}
-          analyticsLoading={analyticsQuery.isLoading}
-          analyticsError={analyticsQuery.error}
-          retryAnalytics={() => void analyticsQuery.refetch()}
+      {view === "analytics" ? (
+        <AnalyticsView
+          data={analyticsQuery.data}
+          isLoading={analyticsQuery.isLoading}
+          error={analyticsQuery.error}
+          onRetry={() => void analyticsQuery.refetch()}
         />
+      ) : data ? (
+        <OverviewView data={data} coverImages={coverImages} />
+      ) : dashboardQuery.isError ? null : (
+        <DashboardSkeleton />
       )}
     </Stack>
   );

@@ -4,10 +4,17 @@ import { cn } from "cn";
 import * as React from "react";
 import { createPortal } from "react-dom";
 
+import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { popoverElevationClassName } from "~/ui/overlays/popover-elevation";
 import { Spinner } from "~/ui/primitives/spinner";
 
 import { CellEditorRetentionContext } from "./cell-editor-retention";
+
+type SaveFailure = { error: unknown; retry: () => void };
+
+export const CellEditorFailureContext = React.createContext<
+  (failure: SaveFailure | null) => void
+>(() => undefined);
 
 export const CellEditorPendingContext = React.createContext<
   (pending: boolean) => void
@@ -138,6 +145,11 @@ export function CellEditorOverlay({
   const overlayRef = React.useRef<HTMLDivElement>(null);
   const [saving, setSaving] = React.useState(false);
   const tabMove = React.useRef<boolean | null>(null);
+  const [failure, setFailure] = React.useState<SaveFailure | null>(null);
+  const reportFailure = React.useCallback((next: SaveFailure | null) => {
+    if (next) tabMove.current = null;
+    setFailure(next);
+  }, []);
   React.useEffect(
     () => () => {
       if (tabMove.current === null) return;
@@ -214,6 +226,7 @@ export function CellEditorOverlay({
         popoverElevationClassName,
       )}
       onClick={(e) => e.stopPropagation()}
+      onChangeCapture={() => reportFailure(null)}
       onKeyDown={(e) => {
         // Editor keys must not reach the table container's row-nav handler
         // (portal bubbling goes through the React tree). Escape with the
@@ -251,8 +264,18 @@ export function CellEditorOverlay({
       }}
     >
       <CellEditorPendingContext value={setSaving}>
-        {children}
+        <CellEditorFailureContext value={reportFailure}>
+          {children}
+        </CellEditorFailureContext>
       </CellEditorPendingContext>
+      {failure && (
+        <ErrorDisplay
+          error={failure.error}
+          onRetry={failure.retry}
+          live="alert"
+          className="max-w-80 py-1"
+        />
+      )}
       {saving && (
         <output className="flex items-center gap-1 py-1 text-xs text-muted-foreground">
           <Spinner size="sm" /> Saving…

@@ -7,7 +7,6 @@ import {
   type CalendarDateRange,
 } from "@cubby/schemas/date-range";
 import type { UnitMapping } from "@cubby/schemas/unitmapping";
-import { getErrorMessage } from "@cubby/shared";
 import { ArrowCounterClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowCounterClockwise";
 import { PencilIcon } from "@phosphor-icons/react/dist/csr/Pencil";
 import { XIcon } from "@phosphor-icons/react/dist/csr/X";
@@ -15,7 +14,6 @@ import { cn } from "cn";
 import { useId } from "react";
 import type React from "react";
 import {
-  createContext,
   useCallback,
   useContext,
   useEffect,
@@ -23,13 +21,15 @@ import {
   useRef,
   useState,
 } from "react";
-import { toast } from "sonner";
 
 import type { FieldSuggestionSource } from "~/entity/suggestions/field-suggestion";
 import { useFieldGuess } from "~/entity/suggestions/field-suggestion-apply";
 import { Picker } from "~/ui/combobox/picker";
 import type { PickerOption } from "~/ui/combobox/picker-option";
-import { CellEditorPendingContext } from "~/ui/data-table/cell-editor-overlay";
+import {
+  CellEditorFailureContext,
+  CellEditorPendingContext,
+} from "~/ui/data-table/cell-editor-overlay";
 import { DateSpanInput } from "~/ui/dates/date-span-input";
 import { InlineEditActions } from "~/ui/forms/inline-edit-actions";
 import { NumberInput } from "~/ui/forms/number-input";
@@ -63,24 +63,6 @@ import {
 } from "../../ui/text/format-amount";
 
 export type { PickerOption };
-
-/**
- * The editor owns retry behavior, while the host owns how its failure is
- * surfaced. The default keeps browser behavior on Sonner; tests and embedded
- * hosts can provide a faithful notification destination without replacing a
- * module.
- */
-export interface EditorNotificationPort {
-  showError: (message: string) => void;
-}
-
-const sonnerEditorNotifications: EditorNotificationPort = {
-  showError: (message) => toast.error(message),
-};
-
-export const EditorNotificationContext = createContext<EditorNotificationPort>(
-  sonnerEditorNotifications,
-);
 
 type EditableTextConfig = {
   type: "text";
@@ -399,7 +381,7 @@ function EditableDisplay<TSaved>({
  * disabling the widget, a `pendingRef` re-entrancy guard so a fast second commit
  * can't fire a concurrent `onSave` (previously only the entity editor had this —
  * generalizing it closes the same double-fire hazard everywhere), the
- * unchanged→cancel short-circuit, and the toast-on-error path that leaves the
+ * unchanged→cancel short-circuit, and inline error feedback that leaves the
  * editor open for a retry.
  *
  * Each editor keeps its own widget, draft state, and unchanged predicate — it
@@ -407,6 +389,7 @@ function EditableDisplay<TSaved>({
  */
 interface EditorCommit<T> {
   isPending: boolean;
+  clearFailure: () => void;
   commit: (next: T, opts?: { unchanged?: boolean }) => Promise<void>;
 }
 
@@ -416,9 +399,9 @@ export function useEditorCommit<T>(args: {
   onCancel: () => void;
 }): EditorCommit<T> {
   const { onSave, onCommit, onCancel } = args;
-  const notifications = useContext(EditorNotificationContext);
   const [isPending, setIsPending] = useState(false);
   const reportPending = useContext(CellEditorPendingContext);
+  const reportFailure = useContext(CellEditorFailureContext);
   useEffect(() => {
     reportPending(isPending);
     return () => reportPending(false);
@@ -426,7 +409,7 @@ export function useEditorCommit<T>(args: {
   const pendingRef = useRef(false);
 
   const commit = useCallback(
-    async (next: T, opts?: { unchanged?: boolean }) => {
+    async function save(next: T, opts?: { unchanged?: boolean }) {
       // Hard re-entrancy guard: a widget that closes synchronously on commit
       // (e.g. a combobox pick) could otherwise dispatch a second commit before
       // the first save resolves.
@@ -438,21 +421,22 @@ export function useEditorCommit<T>(args: {
 
       pendingRef.current = true;
       setIsPending(true);
+      reportFailure(null);
       try {
         await onSave(next);
         onCommit(next);
       } catch (err) {
         // Stay open with state intact so the user can retry or cancel.
-        notifications.showError(getErrorMessage(err));
+        reportFailure({ error: err, retry: () => void save(next) });
       } finally {
         pendingRef.current = false;
         setIsPending(false);
       }
     },
-    [onSave, onCommit, onCancel, notifications],
+    [onSave, onCommit, onCancel, reportFailure],
   );
 
-  return { isPending, commit };
+  return { isPending, commit, clearFailure: () => reportFailure(null) };
 }
 
 function EditableInputCellInternal<T>({
@@ -962,24 +946,51 @@ export function EditableAmountCell({
   trigger = "wrap",
   clipboard,
 }: EditableAmountCellProps) {
+  const edit = useCellEditState(clipboard);
+  return (
+    <>
+      <EditableDisplay
+        mode={trigger}
+        triggerRef={edit.triggerRef}
+        onStartEdit={edit.open}
+        clipboard={edit.clipboard}
+      >
+        {(renderDisplay ?? ((content: React.ReactNode) => content))(
+          unitMappings === undefined
+            ? tryFormatAmount(amount)
+            : showAmountAndPrice(amount, unitMappings),
+        )}
+      </EditableDisplay>
+      {edit.isEditing && (
+        <CellEditorOverlay
+          anchorEl={edit.triggerRef.current}
+          onRequestCancel={edit.requestCancel}
+        >
+          <EditableAmountEditor
+            amount={amount}
+            onSave={onSave}
+            onCancel={edit.cancel}
+          />
+        </CellEditorOverlay>
+      )}
+    </>
+  );
+}
+
+function EditableAmountEditor({
+  amount,
+  onSave,
+  onCancel,
+}: Pick<EditableAmountCellProps, "amount" | "onSave"> & {
+  onCancel: () => void;
+}) {
   const [editingValue, setEditingValue] = useState(amount.value);
   const [editingUnit, setEditingUnit] = useState(amount.unit);
-  const edit = useCellEditState(clipboard);
-  const displayAmount = amount;
-  const onCommit = edit.cancel;
-  const { isPending, commit } = useEditorCommit<Amount>({
+  const { isPending, commit, clearFailure } = useEditorCommit<Amount>({
     onSave,
-    onCommit,
-    onCancel: edit.cancel,
+    onCommit: onCancel,
+    onCancel,
   });
-
-  const startEditing = useCallback(() => {
-    const current = amount;
-    setEditingValue(current.value);
-    setEditingUnit(current.unit);
-    edit.open();
-    // oxlint-disable-next-line react/exhaustive-deps -- edit.open is a stable callback
-  }, [amount]);
 
   const save = useCallback(async () => {
     const newAmount = { value: editingValue, unit: editingUnit.trim() };
@@ -995,60 +1006,41 @@ export function EditableAmountCell({
         e.preventDefault();
         void save();
       } else if (e.key === "Escape") {
-        edit.cancel();
+        onCancel();
       }
     },
-    // oxlint-disable-next-line react/exhaustive-deps -- The fresh wrapper is intentionally excluded; stable semantic members and scalar keys govern this hook.
-    [save, edit.cancel],
+    [save, onCancel],
   );
 
   return (
-    <>
-      <EditableDisplay
-        mode={trigger}
-        triggerRef={edit.triggerRef}
-        onStartEdit={startEditing}
-        clipboard={edit.clipboard}
-      >
-        {(renderDisplay ?? ((content: React.ReactNode) => content))(
-          unitMappings === undefined
-            ? tryFormatAmount(displayAmount)
-            : showAmountAndPrice(displayAmount, unitMappings),
-        )}
-      </EditableDisplay>
-      {edit.isEditing && (
-        <CellEditorOverlay
-          anchorEl={edit.triggerRef.current}
-          onRequestCancel={edit.requestCancel}
-        >
-          <div className="inline-flex items-center gap-2">
-            <NumberInput
-              value={editingValue}
-              onValueChange={(next) => setEditingValue(next ?? 0)}
-              onKeyDown={handleKeyDown}
-              className="h-7 w-20"
-              step="any"
-              ref={focusOnMount}
-              disabled={isPending}
-            />
-            <Input
-              type="text"
-              value={editingUnit}
-              onChange={(e) => setEditingUnit(e.target.value)}
-              onKeyDown={handleKeyDown}
-              className="h-7 w-20"
-              placeholder="unit"
-              disabled={isPending}
-            />
-            <InlineEditActions
-              onSave={() => void save()}
-              onCancel={edit.cancel}
-              disabled={isPending}
-            />
-          </div>
-        </CellEditorOverlay>
-      )}
-    </>
+    <div className="inline-flex items-center gap-2">
+      <NumberInput
+        value={editingValue}
+        onValueChange={(next) => {
+          clearFailure();
+          setEditingValue(next ?? 0);
+        }}
+        onKeyDown={handleKeyDown}
+        className="h-7 w-20"
+        step="any"
+        ref={focusOnMount}
+        disabled={isPending}
+      />
+      <Input
+        type="text"
+        value={editingUnit}
+        onChange={(e) => setEditingUnit(e.target.value)}
+        onKeyDown={handleKeyDown}
+        className="h-7 w-20"
+        placeholder="unit"
+        disabled={isPending}
+      />
+      <InlineEditActions
+        onSave={() => void save()}
+        onCancel={onCancel}
+        disabled={isPending}
+      />
+    </div>
   );
 }
 
@@ -1108,7 +1100,7 @@ function DateRangeCellEditor({
 }) {
   const id = useId();
   const [draft, setDraft] = useState(value);
-  const { commit, isPending } = useEditorCommit({
+  const { commit, isPending, clearFailure } = useEditorCommit({
     onSave: async (next: CalendarDateRange | null) =>
       onSave(dateRangeSchema.nullable().parse(next)),
     onCancel,
@@ -1116,14 +1108,20 @@ function DateRangeCellEditor({
   });
   return (
     <div className="flex items-center gap-1" aria-busy={isPending}>
-      <DateSpanInput
-        id={id}
-        label="Dates"
-        semantics={semantics}
-        start={draft?.start ?? null}
-        end={draft?.end ?? null}
-        onChange={({ start, end }) => setDraft(dateRangeFromDates(start, end))}
-      />
+      <fieldset className="contents" disabled={isPending}>
+        <DateSpanInput
+          id={id}
+          label="Dates"
+          semantics={semantics}
+          start={draft?.start ?? null}
+          end={draft?.end ?? null}
+          onChange={({ start, end }) => {
+            if (isPending) return;
+            clearFailure();
+            setDraft(dateRangeFromDates(start, end));
+          }}
+        />
+      </fieldset>
       <InlineEditActions
         onSave={() => void commit(draft)}
         onCancel={onCancel}

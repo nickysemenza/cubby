@@ -11,26 +11,12 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { ComboboxItem } from "../../ui/combobox/combobox-types";
 import type { SearchProviderProps } from "../picker/with-search-hook";
-import {
-  EditorNotificationContext,
-  type EditorNotificationPort,
-} from "./editable-cell";
 import { EditableEntityCell } from "./editable-entity-cell";
 
 const PANTRY: ComboboxItem<string> = { id: "loc-1", name: "Pantry" };
 const FRIDGE: ComboboxItem<string> = { id: "loc-2", name: "Fridge" };
 const GARAGE: ComboboxItem<string> = { id: "loc-3", name: "Garage" };
 const STATIC_ITEMS: ComboboxItem<string>[] = [PANTRY, FRIDGE, GARAGE];
-
-function createEditorNotifications(): EditorNotificationPort & {
-  errors: string[];
-} {
-  const errors: string[] = [];
-  return {
-    errors,
-    showError: (message) => errors.push(message),
-  };
-}
 
 /** Stub SearchProvider — bypasses the real query hooks and hands back a
  * static item list synchronously, as real=false loading state. */
@@ -286,28 +272,25 @@ describe("EditableEntityCell", () => {
     expect(screen.getByTestId("display")).toHaveTextContent("Pantry");
   });
 
-  it("shows a toast and stays in edit mode when onSave rejects", async () => {
-    const notifications = createEditorNotifications();
+  it("shows an inline error and stays in edit mode when onSave rejects", async () => {
     const onSave = vi.fn().mockRejectedValue(new Error("Failed to save"));
     render(
-      <EditorNotificationContext.Provider value={notifications}>
-        <EditableEntityCell
-          value={PANTRY}
-          onSave={onSave}
-          SearchProvider={StubSearchProvider}
-          label="location"
-          renderValue={renderValue}
-        />
-      </EditorNotificationContext.Provider>,
+      <EditableEntityCell
+        value={PANTRY}
+        onSave={onSave}
+        SearchProvider={StubSearchProvider}
+        label="location"
+        renderValue={renderValue}
+      />,
     );
 
     enterEditMode();
     openCombobox();
     clickDropdownItem("Fridge");
 
-    await waitFor(() => {
-      expect(notifications.errors).toEqual(["Failed to save"]);
-    });
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Failed to save",
+    );
     expect(screen.getByRole("combobox")).toBeInTheDocument();
   });
 

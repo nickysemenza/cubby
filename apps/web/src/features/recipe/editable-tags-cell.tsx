@@ -95,7 +95,7 @@ function EditableTagsEditor({
   onCommit: (value: string[] | null) => void;
 }) {
   const [editedTags, setEditedTags] = useState<string[]>(value ?? []);
-  const { isPending, commit } = useEditorCommit<string[] | null>({
+  const { isPending, commit, clearFailure } = useEditorCommit<string[] | null>({
     onSave,
     onCommit,
     onCancel,
@@ -120,16 +120,22 @@ function EditableTagsEditor({
       className="inline-flex items-start gap-1"
       onClick={(e) => e.stopPropagation()}
     >
-      <TagInput
-        value={editedTags}
-        onChange={setEditedTags}
-        className="w-64"
-        focusOnMount
-        initialInputValue={seedText ?? undefined}
-        // Enter with text chips it; Enter again (empty input) commits — so the
-        // whole edit is type → Enter → Enter without reaching for the ✓.
-        onEmptyEnter={isPending ? undefined : () => void handleSave()}
-      />
+      <fieldset className="contents" disabled={isPending}>
+        <TagInput
+          value={editedTags}
+          onChange={(tags) => {
+            if (isPending) return;
+            clearFailure();
+            setEditedTags(tags);
+          }}
+          className="w-64"
+          focusOnMount
+          initialInputValue={seedText ?? undefined}
+          // Enter with text chips it; Enter again (empty input) commits — so the
+          // whole edit is type → Enter → Enter without reaching for the ✓.
+          onEmptyEnter={isPending ? undefined : () => void handleSave()}
+        />
+      </fieldset>
       <InlineEditActions
         onSave={() => void handleSave()}
         onCancel={onCancel}
