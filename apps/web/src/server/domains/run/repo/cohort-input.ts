@@ -61,7 +61,10 @@ export const scheduledCohortSourceWait = (
   ORDER BY (gap->>'until')::timestamptz LIMIT 1
 )`;
 
-/** A completed assignment's wait is owed only until its next durable input. */
+/**
+ * A completed assignment's wait is owed only until its next durable input.
+ * Keep the run and record lookups keyed before checking intervening changes.
+ */
 export function currentCohortWaits(record?: SQL) {
   return sql`
     SELECT binding.shortcode, binding.kind, session."ledgerPartyId" AS owner,
@@ -72,17 +75,29 @@ export function currentCohortWaits(record?: SQL) {
       assignment.result #>> '{wait,cause}' AS cause, session."endedAt" AS ended,
       ${cohortHasMemberChoice(sql`binding.id`, sql`binding.kind || ':' || binding.id`)} AS "memberHold"
     FROM "Run" session
-    JOIN "RunOperation" assignment ON assignment."runId" = session.id
-    JOIN "Entity" binding ON assignment."operationId" = 'member-session:' || binding.shortcode
-      AND binding.id::text = assignment.result->>'entityId'
-      AND binding.kind = assignment.result->>'entityKind'
+    JOIN LATERAL (
+      SELECT assignment."operationId", assignment."startedAt", assignment.result
+      FROM "RunOperation" assignment
+      WHERE assignment."runId" = session.id
+        AND assignment.kind = 'member_session_assignment'
+        AND assignment.state IN (${runStatus.enum.completed}, ${runStatus.enum.failed})
+        AND assignment.result ? 'wait'
+        AND coalesce((assignment.result #>> '{wait,until}')::timestamptz, 'infinity'::timestamptz) > now()
+      OFFSET 0
+    ) assignment ON true
+    JOIN LATERAL (
+      SELECT binding.id, binding.shortcode, binding.kind FROM "Entity" binding
+      WHERE binding.id = CASE WHEN pg_input_is_valid(assignment.result->>'entityId', ${"uuid"})
+        THEN (assignment.result->>'entityId')::uuid END
+        AND binding.id::text = assignment.result->>'entityId'
+        AND assignment."operationId" = 'member-session:' || binding.shortcode
+        AND binding.kind = assignment.result->>'entityKind'
+        AND ${notDeleted("binding")} AND binding."mergedIntoId" IS NULL
+        AND ${record ? sql`binding.shortcode = ${record}` : sql`true`}
+      OFFSET 0
+    ) binding ON true
     WHERE session.purpose = ${runPurpose.enum.agent_work} AND session.status IN (${runStatus.enum.completed}, ${runStatus.enum.needs_review}, ${runStatus.enum.failed}, ${runStatus.enum.dispatch_failed})
       AND session."endedAt" IS NOT NULL AND ${notDeleted("session")}
-      AND assignment.kind = 'member_session_assignment' AND assignment.state IN (${runStatus.enum.completed}, ${runStatus.enum.failed})
-      AND assignment.result ? 'wait'
-      AND coalesce((assignment.result #>> '{wait,until}')::timestamptz, 'infinity'::timestamptz) > now()
-      AND ${notDeleted("binding")} AND binding."mergedIntoId" IS NULL
-      AND ${record ? sql`binding.shortcode = ${record}` : sql`true`}
       AND NOT (
         coalesce(assignment.result #>> '{wait,unreported}' = 'true', false) AND
         coalesce(${cohortInputAt(sql`binding.id`, sql`binding.kind || ':' || binding.id`, sql`session.id`)}
@@ -91,13 +106,14 @@ export function currentCohortWaits(record?: SQL) {
       AND NOT EXISTS (
         SELECT FROM "Decision" d
         WHERE d.at > assignment."startedAt" AND d."actorKind" = ${decisionActorKind.enum.member}
-          AND (
-            (d.subject = binding.kind || ':' || binding.id
-              AND (assignment.result #> '{wait,fields}') ? d.field)
-            OR (assignment.result #> '{wait,memberChoice}' = 'true'::jsonb
-              AND d.channel = ${"identity"} AND binding.kind || ':' || binding.id IN (d.subject, d.field))
-          )
+          AND d.subject = binding.kind || ':' || binding.id
+          AND (assignment.result #> '{wait,fields}') ? d.field
       )
+      AND CASE WHEN assignment.result #> '{wait,memberChoice}' = 'true'::jsonb THEN NOT EXISTS (
+        SELECT FROM "Decision" d
+        WHERE d.at > assignment."startedAt" AND d."actorKind" = ${decisionActorKind.enum.member}
+          AND d.channel = ${"identity"} AND binding.kind || ':' || binding.id IN (d.subject, d.field)
+      ) ELSE true END
       AND NOT EXISTS (
         SELECT FROM "AuditLog" a
         WHERE a."entityId" = binding.id AND a."createdAt" > assignment."startedAt"
@@ -137,13 +153,12 @@ export function currentCohortWaits(record?: SQL) {
           AND original.id = binding.id AND ${notDeleted("original")}
           AND original.checksum <> (assignment.result #>> '{wait,sourceChecksum}')
       )
-      AND NOT EXISTS (
+      AND CASE WHEN split_part(assignment.result #>> '{wait,cause}', '/', 1) = 'order-source-review' THEN NOT EXISTS (
         SELECT FROM "SourceOrderObservation" original
-        WHERE split_part(assignment.result #>> '{wait,cause}', '/', 1) = 'order-source-review'
-          AND original."purchaseId" = binding.id
+        WHERE original."purchaseId" = binding.id
           AND original."createdAt" > assignment."startedAt"
           AND original."runId" IS DISTINCT FROM session.id
-      )
+      ) ELSE true END
   `;
 }
 
