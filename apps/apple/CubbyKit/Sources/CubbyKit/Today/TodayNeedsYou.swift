@@ -12,7 +12,6 @@ extension TodayKind {
         case .statementMatch: "Statement match"
         case .transferPair: "Transfers"
         case .productMerge: "Same product?"
-        case .duplicateClaim: "Duplicates"
         case .suggestion: "Suggestions"
         case .memberHold: "Your call"
         case .unrecognized(let raw): raw
@@ -24,7 +23,6 @@ extension TodayKind {
         case .statementMatch: "building.columns"
         case .transferPair: "arrow.left.arrow.right"
         case .productMerge: "arrow.triangle.merge"
-        case .duplicateClaim: "doc.on.doc"
         case .suggestion: "sparkles"
         case .memberHold: "hand.raised"
         case .unrecognized: "questionmark.circle"
@@ -34,7 +32,7 @@ extension TodayKind {
     /// Kinds whose review surface exists only on web; their rows hand off to `open`.
     var reviewsOnWeb: Bool {
         switch self {
-        case .statementMatch, .transferPair, .productMerge, .duplicateClaim: true
+        case .statementMatch, .transferPair, .productMerge: true
         case .suggestion, .memberHold, .unrecognized: false
         }
     }

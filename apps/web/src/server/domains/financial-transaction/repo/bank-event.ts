@@ -22,15 +22,24 @@ import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { decision, manualEntry, recordKey } from "~/server/db/kernel-schema";
+import { email } from "~/server/db/retained-tables";
 import {
   financialAccount,
   financialTransaction,
   ledgerParty,
+  ledgerTransfer,
   sourceOccurrence,
   sourceTransactionRecord,
   transactionImport,
   vendor,
 } from "~/server/db/schema";
+import {
+  accountAliasPrefix,
+  type AliasGroup,
+  declareAccountAliasGap,
+  discoverAccountAliasClaims,
+  loadAccountAliasClaims,
+} from "~/server/domains/financial-account/repo/account-alias-claims";
 import {
   POSTING_WINDOW_DAYS,
   withinPostingDateWindow,
@@ -50,6 +59,12 @@ import {
   transactionRefClaimants,
   transactionRefScope,
 } from "~/server/domains/financial-transaction/repo/financial-source-evidence";
+import {
+  declareBankPaymentNotice,
+  loadBankPaymentNotice,
+  noticeAccountsByIssuer,
+  paymentNoticePrefix,
+} from "~/server/domains/financial-transaction/repo/payment-notice";
 import { isTransferPairKind } from "~/server/domains/ledger-transfer/policy/transfer-kind";
 import { paymentAmountKey } from "~/server/domains/purchase-import/policy/payment-keys";
 import { statementProviderAccountId } from "~/server/domains/transaction-import/policy/source-transaction-record-identity";
@@ -109,9 +124,13 @@ import {
 
 const allocationPrefix = "work:financialTransaction:";
 const isBankProblemScope = (key: string) =>
-  key.startsWith(allocationPrefix) || key.startsWith(refPrefix);
+  key.startsWith(allocationPrefix) ||
+  key.startsWith(refPrefix) ||
+  key.startsWith(accountAliasPrefix) ||
+  key.startsWith(paymentNoticePrefix);
 
 function discoverBankProblems(keys: readonly string[]) {
+  const accountClaims = discoverAccountAliasClaims(keys);
   const transactions = idsFor(keys, "row:FinancialTransaction:");
   const aliases = idsFor(keys, "row:FinancialEvidenceAlias:");
   const ids = [
@@ -121,7 +140,7 @@ function discoverBankProblems(keys: readonly string[]) {
     ]),
   ];
   const observed = idsFor(keys, observedReferencePrefix);
-  if (!ids.length && !aliases.length && !observed.length) return null;
+  if (!ids.length && !aliases.length && !observed.length) return accountClaims;
   return sql`
     WITH affected_refs AS MATERIALIZED (
       -- includes-deleted: alias removal wakes the prior publication.
@@ -145,7 +164,8 @@ function discoverBankProblems(keys: readonly string[]) {
     CROSS JOIN LATERAL (SELECT ${transactionRefScope(sql`affected.source`, sql`affected.value`)} AS key) ref
     WHERE EXISTS (SELECT 1 FROM "ScopeState" s
       WHERE s."scopeKind" = 'bankEvent' AND s."scopeKey" = ref.key AND s.gaps <> '[]'::jsonb)
-      OR EXISTS (SELECT 1 FROM (${transactionRefClaimants(sql`affected.source`, sql`affected.value`)}) claim OFFSET 1)`;
+      OR EXISTS (SELECT 1 FROM (${transactionRefClaimants(sql`affected.source`, sql`affected.value`)}) claim OFFSET 1)
+    ${accountClaims ? sql`UNION ${accountClaims}` : sql``}`;
 }
 
 type RefProblem = {
@@ -155,6 +175,11 @@ type RefProblem = {
 };
 type BankProblem = {
   bankProblem: true;
+  accountAlias?: AliasGroup;
+  paymentNotice?: {
+    key: string;
+    plan: Awaited<ReturnType<typeof loadBankPaymentNotice>>;
+  };
   allocationDefect?: string;
   ref?: RefProblem;
 };
@@ -167,7 +192,7 @@ async function loadBankProblemScopes(
   const allocationKeys = keys.filter((key) => key.startsWith(allocationPrefix));
   const refKeys = keys.filter((key) => key.startsWith(refPrefix));
   const ids = allocationKeys.map((key) => key.slice(allocationPrefix.length));
-  const [defects, refs] = await Promise.all([
+  const [defects, refs, accountClaims, paymentNotices] = await Promise.all([
     allocationKeys.length
       ? reads.prepareEach<{ key: string; detail: string }>(
           new Map(
@@ -202,6 +227,18 @@ async function loadBankProblemScopes(
         GROUP BY w.key, w.pair HAVING count(*) > 1`,
         )
       : [],
+    loadAccountAliasClaims(
+      reads,
+      keys.filter((key) => key.startsWith(accountAliasPrefix)),
+    ),
+    Promise.all(
+      keys
+        .filter((key) => key.startsWith(paymentNoticePrefix))
+        .map(async (key) => ({
+          key,
+          plan: await loadBankPaymentNotice(reads.for(key), key),
+        })),
+    ),
   ]);
   const problems = new Map<string, BankProblem>(
     keys.map((key) => [key, { bankProblem: true }]),
@@ -210,10 +247,21 @@ async function loadBankProblemScopes(
     problems.set(key, { bankProblem: true, allocationDefect: detail });
   for (const { key, ...ref } of refs)
     problems.set(key, { bankProblem: true, ref });
+  for (const [key, accountAlias] of accountClaims)
+    problems.set(key, { bankProblem: true, accountAlias });
+  for (const paymentNotice of paymentNotices)
+    problems.set(paymentNotice.key, { bankProblem: true, paymentNotice });
   return problems;
 }
 
 function declareBankProblem(problem: BankProblem, c: Pure) {
+  if (problem.paymentNotice)
+    return declareBankPaymentNotice(
+      problem.paymentNotice.key,
+      problem.paymentNotice.plan,
+      c,
+    );
+  if (problem.accountAlias) declareAccountAliasGap(problem.accountAlias, c);
   if (problem.allocationDefect)
     c.gap.agent(problem.allocationDefect, { cohort: allocationCohort });
   if (problem.ref) {
@@ -862,12 +910,36 @@ export function createBankEvent({
       source.table(
         financialAccount,
         [...accountCoreColumns, "sourceAliases"],
-        [accountAliases, accountCore, statementCards, transferNames],
+        [
+          accountAliases,
+          accountCore,
+          statementCards,
+          transferNames,
+          noticeAccountsByIssuer,
+        ],
       ),
       source.table(sourceTransactionRecord, [], [observationAmounts]),
-      source.table(ledgerParty, ["kind", "deletedAt"]),
+      source.table(ledgerParty, ["kind", "userId", "deletedAt"]),
+      source.table(ledgerTransfer, ["deletedAt"]),
       source.table(decision, ["subject", "channel", "kind", "value"]),
-      source.table(vendor, ["name", "aliases", "deletedAt"]),
+      source.table(vendor, [
+        "name",
+        "aliases",
+        "website",
+        "orderEmailSenders",
+        "orderEmailSenderPolicies",
+        "deletedAt",
+      ]),
+      source.table(email, [
+        "checksum",
+        "sender",
+        "status",
+        "runId",
+        "orderMailId",
+        "ledgerPartyId",
+        "contentClearedAt",
+        "deletedAt",
+      ]),
       source.table(recordKey, ["scopeKind", "scopeKey", "entity", "entityId"]),
     ],
     writes: [bankTransactionWrites],
@@ -987,12 +1059,18 @@ export function createBankEvent({
           const description = current
             ? `${current.rawDescription} ${current.merchant ?? ""}`
             : "";
+          const own = ownByScope.get(key);
+          const acceptedId = occurrence?.acceptedTransactionId;
+          const unaccepted = !own && !acceptedId;
           const [{ aliases, cards }, transferAccounts] = await Promise.all([
-            matchingAccounts(scoped, current ? statementRow(current) : null),
+            matchingAccounts(
+              scoped,
+              current && unaccepted ? statementRow(current) : null,
+            ),
             scoped.lookup(
               financialAccount,
               transferNames,
-              ownAccountNameCandidates(description),
+              unaccepted ? ownAccountNameCandidates(description) : [],
             ),
           ]);
           const dates = current
@@ -1018,8 +1096,6 @@ export function createBankEvent({
                 statementMerchantKey(current.merchant),
               ])
             : [];
-          const own = ownByScope.get(key);
-          const acceptedId = occurrence?.acceptedTransactionId;
           const stored = await scoped.rows(
             financialTransaction,
             uniq([own, acceptedId].filter((id) => typeof id === "string")),
@@ -1446,8 +1522,11 @@ export function createBankEvent({
         c.gap.evidence("a live financial account for the assignment", "cubby");
         return retained(c);
       }
+      const accepted = existing === input.accepted?.id ? input.accepted : null;
+      // A standing alias routes a new occurrence. The accepted transaction owns
+      // its Account until a decision on that record changes it.
       const match =
-        observation && !accountDecision
+        observation && !accountDecision && !accepted
           ? matchStatementAccount(
               statementRow(observation),
               withReadAliases(input.accounts, input.aliasAccounts),
@@ -1460,29 +1539,11 @@ export function createBankEvent({
               ref: indexKey(accountAliases.name, match.aliasKey),
             }
           : null;
-      const accepted = existing === input.accepted?.id ? input.accepted : null;
       const storedAccount = accepted
         ? input.accounts.find(
             (candidate) => candidate.id === accepted.accountId,
           )
         : undefined;
-      const contradictsAccount =
-        !accountDecision &&
-        accepted &&
-        (standing
-          ? standing.account.id !== accepted.accountId
-          : match?.kind === "none" && match.conflict);
-      if (
-        contradictsAccount &&
-        accepted?.ledgerTransferId &&
-        standing &&
-        storedAccount?.ledgerPartyId !== standing.account.ledgerPartyId
-      ) {
-        c.disagree(
-          "The source account alias conflicts with an accepted transfer endpoint.",
-        );
-        return retained(c);
-      }
       const resolved =
         input.accounts.find((candidate) => candidate.id === decidedAccount) ??
         storedAccount ??
@@ -1522,29 +1583,15 @@ export function createBankEvent({
           : row?.descriptor.trim()
             ? descriptionAlias(row.source, row.descriptor)
             : null;
-        const choices = contradictsAccount
-          ? uniq(
-              [storedAccount, standing?.account].filter(
-                (account) => account !== undefined,
-              ),
-            )
-          : [
-              ...offered,
-              ...input.choices.filter(
-                (account) =>
-                  !offered.some((candidate) => candidate.id === account.id),
-              ),
-            ];
-        if (contradictsAccount && choices.length < 2) {
-          c.gap.evidence(
-            "the account to retain for the accepted statement",
-            "agent",
-          );
-          return retained(c);
-        }
+        const choices = [
+          ...offered,
+          ...input.choices.filter(
+            (account) =>
+              !offered.some((candidate) => candidate.id === account.id),
+          ),
+        ];
         c.gap.choose(inputName, {
           holdKind: "identity_ambiguity",
-          ...(contradictsAccount && key ? { cohort: key } : {}),
           actions: choices.flatMap((account) => {
             const exact = {
               channel: "assignment" as const,
@@ -1556,7 +1603,7 @@ export function createBankEvent({
                 ? `Use ${account.name} for this record`
                 : `Use ${account.name}`,
             };
-            return key && observation && !contradictsAccount
+            return key && observation && !accepted
               ? [
                   {
                     ...exact,
@@ -1587,7 +1634,8 @@ export function createBankEvent({
           });
         return retained(c);
       }
-      if (!resolved || contradictsAccount) return accountGap();
+      if (!resolved || (accepted && !accountDecision && !storedAccount))
+        return accountGap();
       if (!observation && !manual)
         return accountGap("the current source observation");
       const replay =

@@ -59,6 +59,11 @@ import {
   vendor as vendorTable,
 } from "~/server/db/schema";
 import { updateExpense } from "~/server/domains/expense/repo/crud";
+import {
+  accountAliasKeeperField,
+  accountAliasPrefix,
+  keepAccountAlias,
+} from "~/server/domains/financial-account/repo/account-alias-claims";
 import { updateFinancialAccount } from "~/server/domains/financial-account/repo/financial-account";
 import { seedBankTransaction } from "~/server/domains/financial-transaction/repo/bank.fixtures";
 import {
@@ -2114,7 +2119,7 @@ describe("statement spending review and re-import", () => {
     return Number(dirty.rows[0]!.seq);
   };
 
-  it("replays only statements that can use an updated provider alias", async () => {
+  it("routes only unaccepted statements when a provider alias changes claimant", async () => {
     const setup = await fixture("synthetic-alias-first");
     const otherAccountId = "synthetic-unrelated-account";
     await recordSourceTransactionRecords(
@@ -2125,6 +2130,7 @@ describe("statement spending review and re-import", () => {
         rows: setup.input.rows.map((row) => ({
           ...row,
           accountDescriptor: "Synthetic unrelated card",
+          providerAmount: -175,
           providerTransactionId: "synthetic-alias-other",
           providerAccountId: otherAccountId,
           providerData: {
@@ -2172,6 +2178,86 @@ describe("statement spending review and re-import", () => {
       expect.objectContaining({ input: "the financial account" }),
     );
     expect((await ledgerRows()).transactions).toHaveLength(0);
+
+    const db = getDb(ctx.db);
+    const observation = await db.query.sourceTransactionRecord.findFirst({
+      where: { occurrenceId: first.id },
+    });
+    const accepted = await decideStatement(
+      ctx.db,
+      ctx.actor,
+      statementDecisionInput.parse({
+        observationId: observation!.shortcode,
+        application: { action: "create", kindOverride: "purchase" },
+      }),
+    );
+    expect(accepted.status).toBe("applied");
+    const before = await ledgerRows();
+    const readAcceptedScope = () =>
+      db.select().from(scopeState).where(eq(scopeState.scopeKey, first.id));
+    const acceptedScope = await readAcceptedScope();
+    const pendingSeq = await bankEventSeq(first.id);
+    const loser = (await db.query.financialAccount.findFirst({
+      where: { shortcode: setup.account.output.id },
+    }))!;
+    expect(before.transactions[0]?.accountId).toBe(loser.id);
+
+    // Seed a legacy cross-Account collision, then use the published keeper choice.
+    const winner = await insertWithShortcode(ctx.db, "financialAccount", {
+      name: "Synthetic alias keeper",
+      identity: loser.identity,
+      ledgerPartyId: loser.ledgerPartyId,
+      sourceAliases: loser.sourceAliases,
+    });
+    await emitWrites(ctx.db, {
+      table: financialAccount,
+      ids: [winner.id],
+      columns: ["sourceAliases"],
+      after: [winner],
+      created: true,
+    });
+    const [claim] = await db
+      .select({ kind: scopeDirty.scopeKind, key: scopeDirty.scopeKey })
+      .from(scopeDirty)
+      .where(sql`starts_with(${scopeDirty.scopeKey}, ${accountAliasPrefix})`);
+    if (!claim) throw new Error("Expected the new alias group to be queued");
+    await reconcileNow(ctx.db, [claim]);
+    const party = loser.ledgerPartyId!;
+    const { items } = await needsYou(ctx.db, {
+      memberPartyId: party,
+      entities: ["financialAccount"],
+    });
+    const actions = items[0]?.actions ?? [];
+    expect(actions.map(({ label }) => label).sort()).toEqual(
+      [
+        `Keep on ${loser.shortcode} (1 accepted)`,
+        `Keep on ${winner.shortcode} (0 accepted)`,
+      ].sort(),
+    );
+    const choice = actions.find(
+      (action) =>
+        action.field === accountAliasKeeperField &&
+        action.subject === `financialAccount:${winner.id}`,
+    );
+    await keepAccountAlias(ctx.db, ctx.actor, party, choice?.value, winner.id);
+    expect(await bankEventSeq(first.id)).toBe(pendingSeq);
+    expect(await bankEventSeq(other.id)).toBe(0);
+    expect(await ledgerRows()).toEqual(before);
+    expect(await readAcceptedScope()).toEqual(acceptedScope);
+    expect(await db.select().from(drift)).toEqual([]);
+    expect(
+      (await db.select().from(financialAccount))
+        .map(({ sourceAliases }) => sourceAliases.length)
+        .sort(),
+    ).toEqual([0, 1]);
+    expect(
+      (
+        await needsYou(ctx.db, {
+          memberPartyId: party,
+          entities: ["financialAccount"],
+        })
+      ).items,
+    ).toEqual([]);
   });
 
   // A synthetic statement row on its own import, keyed by its fingerprint.

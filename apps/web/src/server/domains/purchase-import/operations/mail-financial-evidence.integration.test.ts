@@ -274,10 +274,6 @@ describe("financial-only Email evidence", () => {
       nonPayment?: boolean;
       printedLabel?: string;
       reportedLabel?: string;
-      network?: "amex" | "visa";
-      secondNetwork?: "visa" | "mastercard";
-      otherIssuer?: boolean;
-      legacySender?: boolean;
       sharedDomain?: "one-card" | "two-cards";
       fundingAccount?: boolean;
       fundingMatches?: 0 | 1 | 2;
@@ -293,21 +289,7 @@ describe("financial-only Email evidence", () => {
         },
       },
     );
-    const sender = options.otherIssuer
-      ? "payments@issuer-b.example"
-      : "payments@issuer-a.example";
-    if (options.otherIssuer)
-      await insertWithShortcode(ctx.db, "vendor", {
-        name: "Synthetic Bank B",
-        website: "https://issuer-b.example",
-      });
-    const merchant = options.legacySender
-      ? await insertWithShortcode(ctx.db, "vendor", {
-          name: "Synthetic Merchant",
-          website: "https://merchant.example",
-          orderEmailSenders: [sender],
-        })
-      : null;
+    const sender = "payments@issuer-a.example";
     const printedLabel =
       options.printedLabel ??
       (options.fundingAccount ? "Synthetic checking" : label);
@@ -315,8 +297,8 @@ describe("financial-only Email evidence", () => {
       name: "Synthetic card",
       identity: options.fundingAccount
         ? { kind: "bank_account", accountType: "checking" }
-        : { kind: "credit_card", network: options.network ?? "visa" },
-      providerVendorId: merchant?.id ?? issuer.id,
+        : { kind: "credit_card", network: "visa" },
+      providerVendorId: issuer.id,
       sourceAliases: [
         {
           source: options.fundingAccount
@@ -339,14 +321,6 @@ describe("financial-only Email evidence", () => {
             },
           ],
     });
-    if (options.secondNetwork)
-      await insertWithShortcode(ctx.db, "financialAccount", {
-        name: "Synthetic sibling card",
-        identity: { kind: "credit_card", network: options.secondNetwork },
-        providerVendorId: issuer.id,
-        ledgerPartyId: party.id,
-        cardNumbers: card.cardNumbers,
-      });
     if (options.sharedDomain) {
       const brand = await insertWithShortcode(ctx.db, "vendor", {
         name: "Synthetic Card Brand",
@@ -447,6 +421,7 @@ describe("financial-only Email evidence", () => {
     return {
       card,
       posted,
+      fundingPayment,
       debit,
       session,
       notice,
@@ -622,11 +597,6 @@ describe("financial-only Email evidence", () => {
   });
 
   it.each([
-    [
-      "two candidate payments",
-      { duplicate: true },
-      /more than one posted payment/i,
-    ],
     ["an amount off by one cent", { amount: -4001n }, /to the cent/],
     [
       "a payment on another account",
@@ -639,24 +609,9 @@ describe("financial-only Email evidence", () => {
       /does not confidently confirm one financial event/,
     ],
     [
-      "a shared issuer domain with two matching cards",
-      { sharedDomain: "two-cards" },
-      /sender must uniquely identify/,
-    ],
-    [
       "a reported account ending with different digits",
       { reportedLabel: "Visa card ending in 2047" },
       /A reported value is not in the original/,
-    ],
-    [
-      "a missing funding debit",
-      { fundingMatches: 0 },
-      /Exactly one posted funding debit/,
-    ],
-    [
-      "two candidate funding debits",
-      { fundingMatches: 2 },
-      /Exactly one posted funding debit/,
     ],
   ] as const)("refuses %s as invalid input", async (_, options, message) => {
     const { resolve, preview } = await paymentWorld(options);
@@ -668,6 +623,40 @@ describe("financial-only Email evidence", () => {
     await expect(preview()).rejects.toMatchObject(refusal);
     await expect(resolve()).rejects.toMatchObject(refusal);
     expect(await associations()).toEqual([]);
+  });
+
+  it.each([
+    { duplicate: true },
+    { sharedDomain: "two-cards" },
+    { fundingMatches: 2 },
+  ] as const)(
+    "holds an ambiguous payment notice without attaching either leg (%j)",
+    async (options) => {
+      const { resolve } = await paymentWorld(options);
+      expect((await resolve()).status).toBe("unsettled");
+      expect(await associations()).toEqual([]);
+    },
+  );
+
+  it("wakes the admitted notice when the funding debit posts", async () => {
+    const { resolve, preview, fundingPayment, input, session } =
+      await paymentWorld({ fundingMatches: 0 });
+    await expect(preview()).rejects.toMatchObject({
+      reason: "MAIL_REQUEST_REFUSED",
+      message: expect.stringMatching(/funding debit/),
+    });
+    expect((await resolve()).status).toBe("unsettled");
+    const debit = await fundingPayment();
+    const { runProductionKernel } = await import("~/server/kernel/api");
+    await runProductionKernel(ctx.db, { budgetMs: 5000 });
+    expect(
+      (await readMail(ctx.db, input, session)).financialAssociations,
+    ).toHaveLength(1);
+    const [binding] = await getDb(ctx.db)
+      .select({ value: decision.value })
+      .from(decision)
+      .where(like(decision.field, "financial:%"));
+    expect(binding?.value).toMatchObject({ fundingTransactionId: debit.id });
   });
 
   it.each([

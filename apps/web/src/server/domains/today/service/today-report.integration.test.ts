@@ -1,9 +1,4 @@
-import { entitySchema } from "@cubby/schemas/entity-core";
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { HOUSEHOLD_PROJECT_SHORTCODE } from "@cubby/schemas/project-fields";
 import { testUserId } from "@cubby/schemas/testing";
-import { workDiagnosticFacts } from "@cubby/schemas/work-diagnostic-facts";
-import { eq, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
@@ -13,29 +8,16 @@ import { todayNeedsYouInput } from "~/contracts/today.contract";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
-import { project } from "~/server/db/schema";
+import { accountAliasPrefix } from "~/server/domains/financial-account/repo/account-alias-claims";
+import { externalAlias } from "~/server/domains/financial-transaction/policy/statement-account";
+import { reconcileNow } from "~/server/kernel/api";
 
 import { readTodayNeedsYou } from "./today-report";
 
 describe("Today report", () => {
   const ctx = withTestDb();
 
-  it("routes private diagnostics to their owner before counting and leaves overdue tasks in their own view", async () => {
-    // The reserved household anchor carries the published diagnostics.
-    const created = await createRepoEntity(ctx, "project", {
-      name: "Synthetic diagnostic anchor",
-    });
-    const [row] = await getDb(ctx.db)
-      .select()
-      .from(project)
-      .where(eq(project.shortcode, created.output.id));
-    if (!row) throw new Error("Synthetic project was not persisted");
-    const { id: _id, shortcode: _shortcode, ...values } = row;
-    const anchor = await insertFieldsFixture(ctx.db, "project", values, {
-      generate: (entity) =>
-        parseShortcodeFor(entity, HOUSEHOLD_PROJECT_SHORTCODE),
-    });
-
+  it("routes private Account claims to their owner before counting and leaves overdue tasks in their own view", async () => {
     const mine = await insertFieldsFixture(ctx.db, "ledgerParty", {
       name: "Synthetic Today member",
       kind: "member",
@@ -55,34 +37,35 @@ describe("Today report", () => {
       kind: "member",
       userId: otherUser,
     });
-    const ownAccount = await createRepoEntity(ctx, "financialAccount", {
-      name: "Synthetic own account",
-      ledgerPartyId: mine.shortcode,
-    });
-    const otherAccount = await createRepoEntity(ctx, "financialAccount", {
-      name: "Synthetic other account",
-      ledgerPartyId: other.shortcode,
-    });
-    const finding = (key: string, accountId: string) => ({
-      key,
-      name: `Synthetic finding ${key}`,
-      reason: "Synthetic repeated account identity",
-      refs: [{ type: "financialAccount" as const, shortcode: accountId }],
-    });
-    const facts = workDiagnosticFacts.parse({
-      counts: { duplicateFinancialAccountSourceAliases: 2 },
-      privateEntries: {
-        duplicateFinancialAccountSourceAliases: [
-          finding("problem:synthetic-own", ownAccount.output.id),
-          finding("problem:synthetic-other", otherAccount.output.id),
-        ],
-      },
-    });
-    await getDb(ctx.db).execute(sql`
-      INSERT INTO "ProjectReadSnapshot" ("entityId", kind, "workDiagnosticFacts", "workDiagnosticFactsComputedAt", "workDiagnosticFactsDecision")
-      VALUES (${anchor.id}::uuid, ${entitySchema.enum.project}, ${JSON.stringify(facts)}::jsonb,
-        ${new Date().toISOString()}::timestamp, '{"outcome":{"kind":"value"},"provenance":{"kind":"computed"}}'::jsonb)
-      ON CONFLICT ("entityId") DO UPDATE SET "workDiagnosticFacts" = excluded."workDiagnosticFacts", "workDiagnosticFactsComputedAt" = excluded."workDiagnosticFactsComputedAt", "workDiagnosticFactsDecision" = excluded."workDiagnosticFactsDecision"`);
+    for (const [owner, key] of [
+      [mine, "synthetic-own"],
+      [other, "synthetic-other"],
+    ] as const) {
+      for (const name of [
+        "Synthetic first account",
+        "Synthetic second account",
+      ]) {
+        await insertFieldsFixture(ctx.db, "financialAccount", {
+          name,
+          identity: { kind: "other" },
+          ledgerPartyId: owner.id,
+          sourceAliases: [
+            {
+              source: "synthetic",
+              externalAccountId: key,
+              alias: "Synthetic claim",
+            },
+          ],
+        });
+      }
+      const [result] = await reconcileNow(ctx.db, [
+        {
+          kind: "bankEvent",
+          key: accountAliasPrefix + externalAlias("synthetic", key),
+        },
+      ]);
+      expect(result?.gaps).toMatchObject([{ holdKind: "identity_ambiguity" }]);
+    }
 
     const later = await createRepoEntity(ctx, "task", {
       name: "Synthetic later overdue Task",
@@ -107,29 +90,30 @@ describe("Today report", () => {
       });
 
     const first = await read(mine.id);
-    const claims = (page: typeof first) =>
-      page.rows.filter((row) => row.kind === "duplicate_claim");
-    expect(claims(first).map((row) => row.id)).toEqual([
-      "duplicate_claim:problem:synthetic-own",
-    ]);
-    expect(first.counts.duplicate_claim).toBe(1);
     const theirs = await read(other.id);
-    expect(claims(theirs).map((row) => row.id)).toEqual([
-      "duplicate_claim:problem:synthetic-other",
-    ]);
-    expect(theirs.counts.duplicate_claim).toBe(1);
+    expect(first.rows.filter((row) => row.kind === "member_hold")).toHaveLength(
+      1,
+    );
+    expect(
+      theirs.rows.filter((row) => row.kind === "member_hold"),
+    ).toHaveLength(1);
+    expect(first.counts.member_hold).toBe(1);
+    expect(theirs.counts.member_hold).toBe(1);
+    expect(first.rows[0]?.id).not.toBe(theirs.rows[0]?.id);
 
     const ids = first.rows.map((row) => row.id);
     expect(ids).not.toContain(`overdue_task:${earlier.output.id}`);
     expect(ids).not.toContain(`overdue_task:${later.output.id}`);
     expect((await read(mine.id)).rows.map((row) => row.id)).toEqual(ids);
     const filtered = await read(mine.id, {
-      kind: ["duplicate_claim"],
+      kind: ["member_hold"],
       limit: 1,
     });
-    expect(filtered.rows.map((row) => row.id)).toEqual([
-      "duplicate_claim:problem:synthetic-own",
-    ]);
+    expect(filtered.rows.map((row) => row.id)).toEqual(
+      first.rows
+        .filter((row) => row.kind === "member_hold")
+        .map((row) => row.id),
+    );
     expect(filtered.total).toBe(1);
     expect(filtered.nextCursor).toBeNull();
   });

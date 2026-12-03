@@ -51,28 +51,6 @@ export async function findInvalidFinancialJson(
   return problems;
 }
 
-export async function findDuplicateFinancialAccountSourceAliases(
-  db: Database,
-): Promise<ProblemItem<"duplicateFinancialAccountSourceAliases">[]> {
-  const result = await getDb(db).execute<{
-    source: string;
-    externalAccountId: string;
-    accountIds: string[];
-  }>(sql`
-    SELECT a->>'source' AS source, a->>'externalAccountId' AS "externalAccountId", array_agg(fa.shortcode) AS "accountIds"
-    FROM "FinancialAccount" fa CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(fa."sourceAliases") = 'array' THEN fa."sourceAliases" ELSE '[]'::jsonb END) a
-    WHERE ${notDeleted("fa")} AND a->>'externalAccountId' IS NOT NULL
-    GROUP BY a->>'source', a->>'externalAccountId'
-    HAVING count(*) > 1
-  `);
-  return result.rows.map((row) => ({
-    ...row,
-    accountIds: row.accountIds.map((id) =>
-      parseShortcodeFor("financialAccount", id),
-    ),
-  }));
-}
-
 /**
  * Provider exports whose stored rows fall short of what the client declared —
  * a chunked ingest that stopped partway, which otherwise looks exactly like a

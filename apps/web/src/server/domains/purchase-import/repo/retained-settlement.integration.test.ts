@@ -22,7 +22,6 @@ import {
 } from "~/server/db/retained-tables";
 import {
   financialTransactionAllocation,
-  financialAccount,
   importSourceClaim,
   orderMail,
   orderMailEvent,
@@ -121,14 +120,14 @@ describe("settlement from retained order evidence", () => {
       postedDate: "2026-09-02",
       merchant: setup.vendor.name,
     });
-    const retainStatement = (accountDescriptor: string) =>
+    const retainStatement = (providerAmount: number) =>
       recordSourceTransactionRecords(
         ctx.db,
         recordSourceTransactionRecordsInput.parse({
           import: {
             source: "monarch",
             label: "Synthetic statement",
-            fingerprint: `synthetic-settlement:${accountDescriptor}`,
+            fingerprint: `synthetic-settlement:${providerAmount}`,
             dateKind: "posted",
             rowCountDeclared: 1,
             notes: null,
@@ -138,9 +137,9 @@ describe("settlement from retained order evidence", () => {
               rowPosition: 1,
               providerTransactionId: "synthetic-settlement",
               providerAccountId: "synthetic-settlement-account",
-              accountDescriptor,
+              accountDescriptor: "Synthetic card",
               statementDate: "2026-09-02",
-              providerAmount: -27,
+              providerAmount,
               merchant: setup.vendor.name,
               providerStatus: "posted",
               rawDescription: "SYNTHETIC PURCHASE",
@@ -151,10 +150,7 @@ describe("settlement from retained order evidence", () => {
         }),
         ctx.actor,
       );
-    await retainStatement("Synthetic card");
-    await database
-      .update(sourceOccurrence)
-      .set({ acceptedTransactionId: bank.id });
+    await retainStatement(-27);
     await reconcileNow(ctx.db, [paymentScope]);
     const row = {
       table: "FinancialTransactionAllocation",
@@ -170,17 +166,8 @@ describe("settlement from retained order evidence", () => {
       provenOrderSettlement(ctx.db, scope, row, false),
     ).resolves.toBeNull();
     await database
-      .update(financialAccount)
-      .set({
-        sourceAliases: [
-          {
-            source: "monarch",
-            alias: "Synthetic card",
-            externalAccountId: null,
-          },
-        ],
-      })
-      .where(eq(financialAccount.id, setup.card.id));
+      .update(sourceOccurrence)
+      .set({ acceptedTransactionId: bank.id });
     expect(
       await provenOrderSettlement(ctx.db, scope, row, false),
     ).not.toBeNull();
@@ -208,7 +195,7 @@ describe("settlement from retained order evidence", () => {
     await expect(
       provenOrderSettlement(ctx.db, scope, row, true),
     ).resolves.toEqual(before);
-    await retainStatement("Incompatible synthetic card");
+    await retainStatement(-28);
     await expect(
       provenOrderSettlement(ctx.db, scope, row, true),
     ).resolves.toBeNull();

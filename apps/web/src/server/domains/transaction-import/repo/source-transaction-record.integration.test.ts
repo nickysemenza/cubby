@@ -156,7 +156,7 @@ describe("statement row ledger", () => {
       ctx.actor,
     );
 
-  it("answers a new source account and groups conflicts after its alias moves", async () => {
+  it("answers a new source account and keeps accepted history when its alias moves", async () => {
     const alphaParty = await createRepoEntity(ctx, "ledgerParty", {
       name: "Synthetic Alpha owner",
       kind: "household",
@@ -323,39 +323,7 @@ describe("statement row ledger", () => {
       },
       ctx.actor,
     );
-    expect(await dirty()).toEqual([...groupIds].sort());
-    const revisited = await reconcileNow(ctx.db, scopes);
-    expect(
-      revisited
-        .filter(({ gaps }) =>
-          gaps.some(({ input }) => input === "the financial account"),
-        )
-        .map(({ scope }) => scope.key)
-        .sort(),
-    ).toEqual([...groupIds].sort());
-    const conflicts = await needsYou(ctx.db, {
-      limit: 50,
-      entities: ["financialTransaction"],
-    });
-    expect(
-      conflicts.items.filter(
-        (item) => item.firstGap === "the financial account",
-      ),
-    ).toEqual([
-      expect.objectContaining({
-        cluster: expect.objectContaining({ count: 2 }),
-        actions: expect.arrayContaining([
-          expect.objectContaining({
-            field: "accountId",
-            value: alpha.output.id,
-          }),
-          expect.objectContaining({
-            field: "accountId",
-            value: gamma.output.id,
-          }),
-        ]),
-      }),
-    ]);
+    expect(await dirty()).toEqual([]);
     const transactions = await q.select().from(financialTransaction);
     expect(
       transactions

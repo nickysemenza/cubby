@@ -251,7 +251,7 @@ const emailFinancialAssociationProjection = (emailId?: SQL) => sql`(
  SELECT d.id, substring(d.subject from 7)::uuid AS "emailId", r.*, coalesce(r."reviewedAccountId",r."matchedAccountId") AS "accountId", d."actorId" AS "decidedByUserId", d.at AS "createdAt"
  FROM "Decision" d CROSS JOIN LATERAL jsonb_to_record(
    CASE WHEN jsonb_typeof(d.value)='object' THEN d.value ELSE '{}'::jsonb END
- ) AS r("evidenceChecksum" text,"transactionId" uuid,"reviewedAccountId" uuid,"sourceAccountLabel" text,"reviewReason" text,"matchedAccountId" uuid,match jsonb)
+ ) AS r("evidenceChecksum" text,"transactionId" uuid,"reviewedAccountId" uuid,"sourceAccountLabel" text,"reviewReason" text,"matchedAccountId" uuid,"fundingTransactionId" uuid,match jsonb)
  WHERE d.channel=${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)} AND d.field LIKE 'financial:%' AND d.kind=${sqlEnumConstant(decisionKind, decisionKind.enum.set)} AND d.subject LIKE 'email:%'
    ${emailId ? sql`AND d.subject='email:'||${emailId}` : sql``}
    -- A member's correction takes precedence over the session match for this original.
@@ -272,6 +272,11 @@ export const emailFinancialAssociationsRead = new QueryBuilder()
     ...decisionProjectionColumns(emailFinancialAssociation),
     accountId: sql<string>`"EmailFinancialAssociation"."accountId"`.as(
       "accountId",
+    ),
+    fundingTransactionId: sql<
+      string | null
+    >`"EmailFinancialAssociation"."fundingTransactionId"`.as(
+      "fundingTransactionId",
     ),
     match: sql<unknown>`"EmailFinancialAssociation".match`.as("match"),
   })

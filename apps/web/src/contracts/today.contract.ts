@@ -9,7 +9,6 @@ export const todayKind = z
     "statement_match",
     "transfer_pair",
     "product_merge",
-    "duplicate_claim",
     "suggestion",
     "member_hold",
   ])

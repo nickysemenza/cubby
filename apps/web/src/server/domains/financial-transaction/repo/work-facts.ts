@@ -24,9 +24,17 @@ export const duplicateSpendCohort = "duplicateSpendCandidates";
 export const refCohort = "duplicateFinancialTransactionSourceRefs";
 
 /** A reference group is visible only when each claimant's account is visible. */
-export const transactionRefGroupVisible = (gap: SQL, party: SQL) => sql`(
-  NOT starts_with(coalesce((${gap})->>'cohort', ''), ${`${refCohort}:`})
-  OR (${party} IS NOT NULL AND NOT EXISTS (
+export const financialClaimGroupVisible = (gap: SQL, party: SQL) => sql`(
+  CASE WHEN starts_with(coalesce((${gap})->>'cohort', ''), 'accountAliasClaim:')
+    THEN ${party} IS NOT NULL AND NOT EXISTS (
+      SELECT 1 FROM jsonb_array_elements_text((${gap})->'relatedSubjects') target(subject)
+      WHERE NOT EXISTS (
+        SELECT 1 FROM "FinancialAccount" account
+        WHERE account.id = split_part(target.subject, ':', 2)::uuid
+          AND ${notDeleted("account")} AND account."ledgerPartyId" = ${party}
+      )
+    )
+  WHEN starts_with(coalesce((${gap})->>'cohort', ''), ${`${refCohort}:`}) THEN (${party} IS NOT NULL AND NOT EXISTS (
     SELECT 1 FROM jsonb_array_elements_text((${gap})->'relatedSubjects') target(subject)
     WHERE NOT EXISTS (
       SELECT 1 FROM "FinancialTransaction" ft
@@ -34,5 +42,5 @@ export const transactionRefGroupVisible = (gap: SQL, party: SQL) => sql`(
       WHERE ft.id = split_part(target.subject, ':', 2)::uuid AND ${notDeleted("ft")}
         AND account."ledgerPartyId" = ${party}
     )
-  ))
+  )) ELSE true END
 )`;

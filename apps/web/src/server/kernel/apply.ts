@@ -1732,6 +1732,31 @@ async function applyBatch(
   for (const key of relatedKeys) changed.add(key);
   for (const check of checks) await check();
   for (const plan of plans) await plan.match?.verify();
+  for (const plan of plans) {
+    const { kind, key } = plan.computed.scope;
+    if (
+      kind !== "bankEvent" ||
+      !key.startsWith("work:payment-notice:") ||
+      plan.heldBaseline ||
+      plan.gaps.length
+    )
+      continue;
+    const { publishBankPaymentNotice, paymentNoticeCohort } =
+      await import("~/server/domains/financial-transaction/repo/payment-notice");
+    const conflict = await publishBankPaymentNotice(tx, key);
+    if (conflict)
+      plan.gaps.push({
+        kind: "decision",
+        actor: "agent",
+        input: conflict,
+        cohort: paymentNoticeCohort,
+        inputHash: null,
+        since: null,
+        until: null,
+        actions: [],
+        relatedSubjects: [`email:${key.slice("work:payment-notice:".length)}`],
+      });
+  }
   await withDatabaseOperationPhase("dependencies", async () => {
     await fileBatchAsks(q, plans);
     const asks = await batchAsks(q, plans);
@@ -1838,12 +1863,28 @@ async function applyBatch(
           (!downstream?.count || downstream.routine) &&
           (!followup?.count || followup.routine),
       });
+    // The first bank write has already used its routing keys. Publish the new
+    // owner without those subscriptions so an alias edit cannot wake it.
+    const acceptedBankScopes = new Set(
+      recordKeys
+        .filter(
+          ({ scopeKind, entity }) =>
+            scopeKind === "bankEvent" && entity === "financialTransaction",
+        )
+        .map(({ scopeKey }) => scopeKey),
+    );
     const metadata = plans.map((plan) => ({
       kind: plan.computed.scope.kind,
       key: plan.computed.scope.key,
       seq: plan.claim.seq,
       token: plan.claim.token,
-      keys: [...plan.computed.keys.keys()],
+      keys: [...plan.computed.keys.keys()].filter(
+        (key) =>
+          plan.computed.scope.kind !== "bankEvent" ||
+          !acceptedBankScopes.has(plan.computed.scope.key) ||
+          (!key.startsWith("index:financialAccount.statementAlias:") &&
+            !key.startsWith("index:financialAccount.transferName:")),
+      ),
       clearDrift: plan.clearDrift,
     }));
     const deadlines = states.map(({ gaps }) =>

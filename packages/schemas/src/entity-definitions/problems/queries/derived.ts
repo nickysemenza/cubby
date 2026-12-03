@@ -312,30 +312,6 @@ export const derivedProblemQueries = [
     },
   }),
   defineProblem({
-    key: "duplicateFinancialAccountSourceAliases",
-    problemClass: PROBLEM_CLASS.duplicateFinancialAccountSourceAliases,
-    executionLane: "fast",
-    continuation: {
-      kind: "none",
-      reason: "Each result is a duplicate account-alias group.",
-    },
-    freshness: { kind: "live" },
-    title: "Duplicate financial account source aliases",
-    description:
-      "One provider account id claimed by several accounts, so imported rows can land on either of them.",
-    emptyMessage: "Each provider account id belongs to one account.",
-    source: {
-      kind: "derived",
-      diagnostic: "duplicate-financial-account-source-aliases",
-      grain: "group",
-      inputs: [{ entity: "financialAccount", filters: [] }],
-      operations: [
-        { label: "Normalize account source aliases" },
-        { label: "Group repeated aliases" },
-      ],
-    },
-  }),
-  defineProblem({
     key: "productIdentifiersOutsideIssuer",
     problemClass: PROBLEM_CLASS.productIdentifiersOutsideIssuer,
     executionLane: "fast",

@@ -55,7 +55,6 @@ export type DiagnosticKey =
   | "referential-liveness-violations"
   | "dependency-cycles"
   | "products-with-better-upc-data"
-  | "duplicate-financial-account-source-aliases"
   | "product-identifiers-outside-issuer"
   | "invalid-financial-json"
   | "incomplete-transaction-imports"

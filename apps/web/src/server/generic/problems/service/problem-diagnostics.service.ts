@@ -357,23 +357,6 @@ export const diagnosticAdapters = {
       healthySample(runTitleSizeProposals(db), limit),
     count: async (db) => healthyCount((await runTitleSizeProposals(db)).length),
   },
-  "duplicate-financial-account-source-aliases": {
-    sample: async (db, _options, limit) => {
-      const { findDuplicateFinancialAccountSourceAliases } =
-        await loadFinancialDetectors();
-      return healthySample(
-        findDuplicateFinancialAccountSourceAliases(db),
-        limit,
-      );
-    },
-    count: async (db) => {
-      const { findDuplicateFinancialAccountSourceAliases } =
-        await loadFinancialDetectors();
-      return healthyCount(
-        (await findDuplicateFinancialAccountSourceAliases(db)).length,
-      );
-    },
-  },
   "invalid-financial-json": {
     sample: async (db, _options, limit) => {
       const { findInvalidFinancialJson } = await loadFinancialDetectors();

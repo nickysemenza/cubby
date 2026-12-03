@@ -1,7 +1,6 @@
 import { entitySchema } from "@cubby/schemas/entity";
 import { ArrowsLeftRightIcon } from "@phosphor-icons/react/dist/csr/ArrowsLeftRight";
 import { BankIcon } from "@phosphor-icons/react/dist/csr/Bank";
-import { CopyIcon } from "@phosphor-icons/react/dist/csr/Copy";
 import { GitMergeIcon } from "@phosphor-icons/react/dist/csr/GitMerge";
 import { HandPalmIcon } from "@phosphor-icons/react/dist/csr/HandPalm";
 import { LightbulbIcon } from "@phosphor-icons/react/dist/csr/Lightbulb";
@@ -29,7 +28,6 @@ import {
   useSuggestionReview,
 } from "~/entity/suggestions/queue/suggestion-review-context";
 import { WhatChanges } from "~/entity/suggestions/queue/suggestion-values";
-import { DuplicateClaimDialog } from "~/features/finance/duplicate-claim-actions";
 import { FinancialBookingCorrectionReview } from "~/features/finance/financial-booking-correction-review";
 import { FinancialBookingReview } from "~/features/finance/financial-booking-review";
 import { MatchStatementDialog } from "~/features/purchase/match-statement";
@@ -45,7 +43,6 @@ export const TODAY_KINDS = {
   statement_match: { label: "Statement match", icon: BankIcon },
   transfer_pair: { label: "Transfers", icon: ArrowsLeftRightIcon },
   product_merge: { label: "Same product?", icon: GitMergeIcon },
-  duplicate_claim: { label: "Duplicates", icon: CopyIcon },
   suggestion: { label: "Suggestions", icon: LightbulbIcon },
   member_hold: { label: "Your call", icon: HandPalmIcon },
 } satisfies Record<TodayKind, { label: string; icon: Icon }>;
@@ -254,21 +251,6 @@ function StatementMatchBody({
   );
 }
 
-function DuplicateClaimBody({ handlers }: BodyProps) {
-  const [open, setOpen] = useState(false);
-  useCardHandlers(handlers, { edit: () => setOpen(true) });
-  return (
-    <>
-      <div>
-        <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
-          Choose keeper…
-        </Button>
-      </div>
-      <DuplicateClaimDialog open={open} onOpenChange={setOpen} />
-    </>
-  );
-}
-
 /** A machinery cluster's record: its gaps with their own decisions. */
 function MachineryBody({ row, handlers, body }: BodyProps) {
   const entity = entitySchema.safeParse(row.subject?.entity).data;
@@ -301,8 +283,6 @@ function MachineryBody({ row, handlers, body }: BodyProps) {
 export function NeedsYouCardBody(props: BodyProps): ReactNode {
   const { row } = props;
   const { source } = row;
-  // Before the pair check: a duplicate claim's source is its finding key.
-  if (row.kind === "duplicate_claim") return <DuplicateClaimBody {...props} />;
   // A pair is reviewed among its record's proposals, whichever key names it.
   if (
     row.kind === "transfer_pair" ||

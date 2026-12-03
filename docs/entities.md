@@ -2975,10 +2975,10 @@ population with `limit` and `offset`; the MCP adapter exposes `pageSize` and an
 opaque continuation `cursor`.
 `today.needsYou` (browser and native, signed-in member only) is Today's one flat
 Needs you list, composed from existing reads and storing nothing. It reads the
-Review view of the work queue behind the member fence, so a private diagnostic
-(a duplicate claim) reaches only the member who owns every referenced record
-before any count. Booking, statement-match, posting-window and duplicate-claim
-reasons become their own kinds. The other Review records join the kernel's member
+Review view of the work queue behind the member fence. Booking, statement-match
+and posting-window reasons become their own kinds. Duplicate alias groups arrive
+through kernel member holds after verifying ownership of every Account.
+The other Review records join the kernel's member
 gaps as `machinery.needsYou` supplements, one Member hold row per cluster. Pending
 Suggestions are listed one row per Suggestion, Product pairs as merges and
 transfer pairs from the reconciler. Overdue Tasks and one shelf triage link card

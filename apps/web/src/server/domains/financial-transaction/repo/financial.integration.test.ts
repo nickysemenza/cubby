@@ -1116,7 +1116,7 @@ describe("financial repositories — critical invariants", () => {
     await expect(
       keepTransactionReference(ctx.db, ctx.actor, null, actionValue, keepId),
     ).rejects.toMatchObject({
-      reason: "MACHINERY_DECISION_NOT_OFFERED",
+      reason: "HOUSEHOLD_MEMBER_REQUIRED",
     });
     await keepTransactionReference(
       ctx.db,

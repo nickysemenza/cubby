@@ -176,7 +176,7 @@ extension PreviewFixtures {
                "title":"Sample import","detail":"Your call","effect":[],
                "actions":["open","skip"],"open":{"to":"/RUN-2345"},"source":{"cluster":"run:RUN-2345"}}
             ],
-            "counts":{"statement_match":1,"transfer_pair":0,"product_merge":0,"duplicate_claim":0,
+            "counts":{"statement_match":1,"transfer_pair":0,"product_merge":0,
               "suggestion":1,"member_hold":1},
             "total":3,"nextCursor":null,"generatedAt":"2026-09-11T12:00:00.000Z"}
             """

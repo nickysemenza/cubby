@@ -20,6 +20,9 @@ export async function decideEmailFinancialAssociation(
         >
       | {
           matchedAccountId: typeof emailFinancialAssociation.$inferSelect.reviewedAccountId;
+          fundingTransactionId?: string;
+          issuerVendorId?: string | null;
+          accountAliasKey?: string | null;
           proposedBy: "agent";
           authority: "automatic";
           match: z.infer<typeof paymentNoticeMatch>;
