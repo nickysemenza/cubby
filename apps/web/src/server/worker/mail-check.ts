@@ -19,6 +19,7 @@ import {
   purchaseDiscoveryPass,
 } from "~/server/workflows/purchase-discovery-pass";
 import { retentionPass } from "~/server/workflows/retention-pass";
+import { hostedTurnRetirementPass } from "~/server/workflows/runs/hosted-turn-retirement-pass";
 import { runsReconcilePass } from "~/server/workflows/runs/reconcile-pass";
 
 async function recordCheck(tx: Database, key: string): Promise<boolean> {
@@ -73,7 +74,11 @@ export async function startMailCheck(db: Database, check: MailCheck) {
         !previous.rows.length &&
         (await recordCheck(tx, check.day + "/upkeep"))
       ) {
-        for (const pass of [runsReconcilePass, retentionPass])
+        for (const pass of [
+          runsReconcilePass,
+          hostedTurnRetirementPass,
+          retentionPass,
+        ])
           await startPass(tx, pass, { revive: true });
         for (const pass of [NEEDS_YOU_DECIDE, purchaseDiscoveryPass])
           await startPass(tx, pass);

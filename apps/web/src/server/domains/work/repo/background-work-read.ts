@@ -31,7 +31,11 @@ import { IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION } from "~/server/domains/ima
 import { recordedPurchaseItemisationWait } from "~/server/domains/purchase-import/repo/work-sources";
 import { loadRunController } from "~/server/domains/run/repo/control-scope";
 import { PREPARED_IMPORT_PRODUCTS } from "~/server/domains/run/repo/prepared-import-work";
-import { hostedTurnRetiringSql } from "~/server/domains/run/repo/run-work-retirement";
+import {
+  hostedTurnRetiringSql,
+  HOSTED_TURN_RETIREMENT_PASS,
+  PURCHASE_AGENT_TURN_FEATURE,
+} from "~/server/domains/run/repo/run-work-retirement";
 import { parkedMailDiscoveryPredicate } from "~/server/domains/run/repo/work-attention";
 import { workRunVisibleTo } from "~/server/domains/run/repo/work-owners";
 import { CLASSIFY_HISTORY } from "~/server/domains/transaction-import/repo/statement-history";
@@ -356,7 +360,7 @@ export async function readBackgroundWork(
       SELECT a.*, link."runId" AS "waitingRunId", link."scopeKind", link."scopeKey",
         (${askFeatureIn(sql`a`, recovery.runOwned)} AND ${askRunPaused(sql`a`, askRunOwnerMode(sql`a`, recovery))}) AS "runPaused",
         ${terminalAskRecovery(sql`a`, recovery)} AS "lateAnswerCheck",
-        (a.hosted AND ${hostedTurnRetiringSql(sql`a.id`)}) AS "retiringHostedTurn"
+        (a.feature = ${PURCHASE_AGENT_TURN_FEATURE} AND ${hostedTurnRetiringSql(sql`a.id`)}) AS "retiringHostedTurn"
       FROM open_asks a JOIN first_visible_ask_link link ON link."askId"=a.id
     ), first_record AS (
       SELECT DISTINCT ON (target."scopeKind", target."scopeKey") target."scopeKind", target."scopeKey", e.kind, e.shortcode, e.id
@@ -446,7 +450,7 @@ export async function readBackgroundWork(
           WHEN a."runPaused" THEN 'run_paused'
           WHEN ${askFeatureIn(sql`a`, recovery.retainedMail)}
             AND a."availableAt"='infinity'::timestamp AND a."waitCause" IS NULL THEN 'retained_original'
-          WHEN a.hosted AND producer.key IS NULL THEN 'hosted_run_replay'
+          WHEN a.feature = ${PURCHASE_AGENT_TURN_FEATURE} AND producer.key IS NULL THEN 'hosted_run_replay'
           WHEN asks.partition=a."claimPartition" AND NOT a.retrying AND a."waitCause" = ${kernelWaitCause.enum.provider_capacity} THEN 'claim_slots'
           ELSE coalesce(retry.reason, a."retryReason", a."waitCause",
             CASE WHEN producer.key IS NOT NULL AND a.state=${"queued"} THEN 'hosted_run_pass' END) END, a.attempts,
@@ -492,7 +496,7 @@ export async function readBackgroundWork(
           WHEN "waitCause" = 'run_paused' THEN 'Waiting for its Run to resume'
           WHEN "waitCause" = 'hosted_turn_retirement' THEN 'Waiting for Run retirement to check the retained response'
           WHEN "waitCause" = 'hosted_run_replay' THEN 'Waiting for the Run to file the model turn again'
-          WHEN name = 'runs.reconcile' AND "waitCause" = ${"in_flight"}
+          WHEN name = ${HOSTED_TURN_RETIREMENT_PASS} AND "waitCause" = ${"in_flight"}
             THEN 'Waiting to check retained hosted responses'
           WHEN "waitCause" = 'hosted_run_pass' THEN 'Waiting for its Run to resume the model turn'
           WHEN uncertain THEN coalesce("waitCause", 'Retry state is being published')

@@ -15,7 +15,6 @@ import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { askResponseClaims } from "~/server/ai/response-cache";
 import type { Database } from "~/server/db";
 import {
   repositoryQueries,
@@ -23,20 +22,14 @@ import {
 } from "~/server/db/repository-access.boundary";
 import { reconcileCoordinatorDispatches } from "~/server/domains/run/repo/coordinator-dispatch";
 import { RUN_EXECUTE_PASS } from "~/server/domains/run/repo/run-execution";
-import {
-  cancelObsoleteHostedTurns,
-  readHostedTurnPage,
-  retireEndedRunPasses,
-  type RetiringTurn,
-} from "~/server/domains/run/repo/run-work-retirement";
+import { retireEndedRunPasses } from "~/server/domains/run/repo/run-work-retirement";
 import {
   definePass,
   startPass,
   type PassPageTransaction,
-  type PassResult,
 } from "~/server/kernel/api";
 import { settledWithoutAnswerSql } from "~/server/kernel/ask-rejection";
-import { kernelSliceExpired, passPageLimit } from "~/server/kernel/context";
+import { passPageLimit } from "~/server/kernel/context";
 
 import { announceMailDiscoveryVacancy } from "./lifecycle";
 
@@ -174,96 +167,16 @@ export async function reconcileRunPasses(
   return changed;
 }
 
-const retirementCursor = z.object({
-  after: z.uuid().nullable(),
-  retryAt: z.number().nullable(),
-});
-
-/** Read at most four cache entries concurrently, with no transaction open. */
-export async function retireHostedTurnPage(
-  db: Database,
-  cursor: z.output<typeof retirementCursor>,
-): Promise<PassResult> {
-  const limit = passPageLimit(32);
-  const rows = await readHostedTurnPage(db, cursor.after, limit + 1);
-  const ready: (RetiringTurn & { cached: boolean })[] = [];
-  const misses: { hash: string; token: string }[] = [];
-  let visited = 0;
-  let retryAt = cursor.retryAt ?? Infinity;
-  const retryCache = () => {
-    retryAt = Math.min(retryAt, Date.now() + 15_000);
-  };
-  try {
-    while (visited < Math.min(rows.length, limit) && !kernelSliceExpired()) {
-      const batch = rows.slice(visited, Math.min(visited + 4, limit));
-      await Promise.all(
-        batch.map(async (row) => {
-          if (!row.obsolete) return;
-          if (row.liveUntil) {
-            retryAt = Math.min(retryAt, Date.parse(row.liveUntil));
-            return;
-          }
-          const claim = await askResponseClaims.claim(row.hash).catch(() => {
-            // SILENT: A failed probe cannot prove absence. A timed page rechecks.
-            return null;
-          });
-          if (!claim || claim.kind === "busy") {
-            retryCache();
-            return;
-          }
-          if (claim.kind === "claimed")
-            misses.push({ hash: row.hash, token: claim.token });
-          ready.push({ ...row, cached: claim.kind === "hit" });
-        }),
-      );
-      visited += batch.length;
-    }
-    if (ready.length) {
-      const retired = await cancelObsoleteHostedTurns(db, ready);
-      if (retired < ready.length) retryCache();
-    }
-  } finally {
-    await Promise.all(
-      misses.map(({ hash, token }) =>
-        askResponseClaims.release(hash, token).catch(() => {
-          // SILENT: An unreleased claim expires on its cache lease.
-        }),
-      ),
-    );
-  }
-  if (visited < rows.length)
-    return {
-      cursor: {
-        after: rows[visited - 1]?.id ?? cursor.after,
-        retryAt: Number.isFinite(retryAt) ? retryAt : null,
-      },
-      done: false,
-    };
-  if (Number.isFinite(retryAt))
-    return {
-      cursor: { after: null, retryAt: null },
-      done: false,
-      availableAt: new Date(retryAt),
-      waitCause: "in_flight",
-    };
-  return { cursor: null, done: true };
-}
-
 export const runsReconcilePass = definePass({
   name: RUNS_RECONCILE_PASS,
-  activeStart: "restart",
   async run(db, cursor) {
-    const retirement = retirementCursor.safeParse(cursor).data;
-    if (!retirement) await reconcileRunPasses(db);
-    return retireHostedTurnPage(
-      db,
-      retirement ?? { after: null, retryAt: null },
-    );
+    await reconcileRunPasses(db);
+    return { cursor, done: true };
   },
 });
 
 /**
- * Bring the reconciler forward for an execution or Run lifecycle change.
+ * Bring the reconciler forward for a Pass about to spend its last attempt.
  * For immediate work (a member's Run) it runs during quiet hours.
  */
 export const scheduleRunsReconcile = (

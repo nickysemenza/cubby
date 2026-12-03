@@ -726,7 +726,7 @@ describe("Member session assignments", () => {
       UPDATE "Pass" SET "claimToken"=NULL, "claimDeadline"=NULL WHERE name='run.execute' AND key=${parent.id}
     `);
     const { retireHostedTurnPage } =
-      await import("~/server/workflows/runs/reconcile-pass");
+      await import("~/server/workflows/runs/hosted-turn-retirement-pass");
     expect(
       await retireHostedTurnPage(ctx.db, { after: null, retryAt: null }),
     ).toMatchObject({ done: true });

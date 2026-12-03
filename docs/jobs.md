@@ -105,6 +105,7 @@ starts before the queued census begins share that census. An active
 | `run.execute`                | Run id      | Coordinator, step-ledger, AI-work and mailbox-discovery Runs; the cursor names the generation and frozen provider page; `RunStep` and Run progress keep committed outcomes                                                                                                |
 | `derived.snapshot`           | `default`   | One ordered snapshot cursor: target, last UUID, page attempts and aggregate progress                                                                                                                                                                                      |
 | `runs.reconcile`             | `default`   | Projects exhausted Run Passes and stopped dispatch execution onto Run status; checks due Runs during daylight and on explicit recovery                                                                                                                                    |
+| `runs.retire-hosted-turns`   | `default`   | Checks the response cache and cancels hosted turns whose Run or dispatch generation ended                                                                                                                                                                                 |
 | `purchase.discovery`         | `default`   | Email UUID pages for sender learning and retained mail, Shipment UUID pages for late linking. A budget stop checkpoints completed and skipped admission work. Skipped Emails appear in the page’s Pass error, are reported to Sentry, and are retried by the next census. |
 | `purchase.mailbox-discovery` | `default`   | Gmail mailbox admission, independent of the retained census cursor. Bounds Run reconciliation, sender proof for configured Vendor addresses, planning, and per-mailbox admission transactions.                                                                            |
 | `retention`                  | `default`   | Bounded pruning of execution rows, with immediate image-event pages until the cursor wraps                                                                                                                                                                                |
@@ -143,9 +144,9 @@ household slot and hosts its funded classification Ask. Both follow routine quie
 
 ## Waits and limits
 
-A hosted turn belongs to the Run and dispatch generation in its Ask input.
+A hosted coordinator turn belongs to the Run and dispatch generation in its Ask input.
 Ending a Run or superseding a generation schedules retirement in
-`runs.reconcile`. A member pause stops the execution Pass and closes that
+`runs.retire-hosted-turns`. A member pause stops the execution Pass and closes that
 generation because resume dispatches a fresh one. A system pause with an
 open execution Pass can still resume the same generation. A current turn
 may reattach a waiter when its host files it again after an idle Pass.
@@ -306,7 +307,7 @@ snapshot start revives an exhausted snapshot and preserves active transient
 backoff while attempts remain. An explicit rebuild clears snapshot backoff
 and makes the retained page due now.
 
-The daytime mail check revives spent `runs.reconcile` and `retention` Passes.
+The daytime mail check revives spent `runs.reconcile`, `runs.retire-hosted-turns` and `retention` Passes.
 It starts `purchase.discovery` without revival.
 Spent discovery Passes stay Stuck in Work until a member retries them.
 A Work retry of `purchase.discovery` resumes the retained census at its saved

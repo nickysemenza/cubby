@@ -61,7 +61,10 @@ import {
   readDuePassPositions,
   RUN_EXECUTE_PASS,
 } from "~/server/domains/run/repo/run-execution";
-import { stopRunExecution } from "~/server/domains/run/repo/run-work-retirement";
+import {
+  PURCHASE_AGENT_TURN_FEATURE,
+  stopRunExecution,
+} from "~/server/domains/run/repo/run-work-retirement";
 import { readKernelDiagnostics } from "~/server/domains/work/repo/kernel-diagnostics";
 import { readWorkStatus } from "~/server/domains/work/service/work-status";
 import {
@@ -91,7 +94,7 @@ import {
   WorkEvidenceObsoleteError,
 } from "~/server/kernel/work-errors";
 import * as backgroundTasks from "~/server/workflows/background-tasks/publish";
-import { retireHostedTurnPage } from "~/server/workflows/runs/reconcile-pass";
+import { retireHostedTurnPage } from "~/server/workflows/runs/hosted-turn-retirement-pass";
 
 import {
   cancelRunAsks,
@@ -3587,7 +3590,7 @@ describe("evidence-facts kernel", () => {
       run: async (_db, cursor) => ({ cursor, done: true }),
     });
     const hosted = defineAsk({
-      feature: "fixture.owned",
+      feature: PURCHASE_AGENT_TURN_FEATURE,
       producer: "model",
       hosted: true,
       promptVersion: "1",
@@ -3617,6 +3620,26 @@ describe("evidence-facts kernel", () => {
           pass: { name: pass.name, key: "default" },
         }),
       ).rejects.toBeInstanceOf(WorkDeferredError);
+    let sends = 0;
+    const racing = defineAsk({
+      ...hosted,
+      feature: "fixture.cancel-admission",
+      admit: async (_db, { askId }) => {
+        await q.execute(sql`UPDATE "Ask" SET "cancelledAt" = now()
+          WHERE id = ${askId}::uuid`);
+      },
+      produce: async () => {
+        sends++;
+        return { output: "Synthetic answer" };
+      },
+    });
+    await expect(
+      kernel.withAsk(ctx.db, racing, input, {
+        runId,
+        pass: { name: pass.name, key: "default" },
+      }),
+    ).rejects.toThrow("claim lapsed before it was sent");
+    expect(sends).toBe(0);
     const {
       rows: [owned],
     } = await q.execute<{ hash: string }>(sql`
@@ -3643,12 +3666,12 @@ describe("evidence-facts kernel", () => {
         feature: string;
         cancelled: boolean;
       }>(
-        sql`SELECT feature, "cancelledAt" IS NOT NULL AS cancelled FROM "Ask" ORDER BY feature`,
+        sql`SELECT feature, "cancelledAt" IS NOT NULL AS cancelled FROM "Ask" WHERE feature <> ${racing.feature} ORDER BY feature`,
       )
     ).rows;
     expect(rows).toEqual([
-      { feature: hosted.feature, cancelled: true },
       { feature: shared.feature, cancelled: false },
+      { feature: hosted.feature, cancelled: true },
     ]);
     expect(
       (

@@ -19,9 +19,13 @@ import { passPageLimit } from "~/server/kernel/context";
 import { enterWriteTransaction } from "~/server/kernel/gate";
 import { isoText } from "~/server/kernel/sql-time";
 
+export const HOSTED_TURN_RETIREMENT_PASS = "runs.retire-hosted-turns";
+export const PURCHASE_AGENT_TURN_FEATURE = "purchase.agent-turn";
+
 const ownerId = sql`a.input#>>'{input,runId}'`;
 const owner = sql`r.id = CASE WHEN pg_input_is_valid(${ownerId}, ${"uuid"}) THEN (${ownerId})::uuid END`;
-const openTurn = sql`a.hosted AND ${openAskWorkWhere(sql`a.state`, sql`a."cancelledAt"`)}`;
+// Statement-history Asks are hosted by their own Pass, outside Run retirement.
+const openTurn = sql`a.feature = ${PURCHASE_AGENT_TURN_FEATURE} AND a.hosted AND ${openAskWorkWhere(sql`a.state`, sql`a."cancelledAt"`)}`;
 const openExecution = sql`EXISTS (SELECT FROM "Pass" p
   WHERE p.name = ${RUN_EXECUTE_PASS} AND p.key = r.id::text
     AND p."doneAt" IS NULL AND p."cancelledAt" IS NULL AND p.attempts < p."maxAttempts")`;
@@ -47,7 +51,18 @@ export const hostedTurnRetiringSql = (id: SQL): SQL => sql`EXISTS (
 export async function hostedTurnCanPublish(db: Database, askId: string) {
   const { rows } = await repositoryQueries(db).execute<{ allowed: number }>(sql`
     SELECT 1 AS allowed FROM "Run" r JOIN "Ask" a ON ${owner}
-    WHERE a.id = ${askId}::uuid AND ${currentOwner} FOR SHARE OF r`);
+    WHERE a.id = ${askId}::uuid AND ${currentOwner} FOR SHARE OF r NOWAIT`);
+  return rows.length > 0;
+}
+
+export function hostedTurnRetired(lastError: string | null): boolean {
+  return lastError?.includes('"hostedTurnRetired": true') ?? false;
+}
+
+export async function hasObsoleteHostedTurns(db: Database): Promise<boolean> {
+  const { rows } = await repositoryQueries(db).execute<{ found: boolean }>(sql`
+    SELECT true AS found FROM "Ask" a LEFT JOIN "Run" r ON ${owner}
+    WHERE ${openTurn} AND ${obsoleteTurn} LIMIT 1`);
   return rows.length > 0;
 }
 
@@ -111,9 +126,8 @@ export async function cancelObsoleteHostedTurns(
       ), closed AS (
         UPDATE "Ask" a SET "cancelledAt" = now(), "updatedAt" = now(),
           "claimToken" = NULL, "claimDeadline" = NULL, "waitCause" = NULL,
-          "lastError" = CASE WHEN checked.cached
-            THEN (${retainedAnswer}::jsonb || jsonb_build_object('priorError', a."lastError"))::text
-            ELSE a."lastError" END
+          "lastError" = ((CASE WHEN checked.cached THEN ${retainedAnswer}::jsonb ELSE '{}'::jsonb END)
+            || jsonb_build_object('hostedTurnRetired', true, 'priorError', a."lastError"))::text
         FROM checked WHERE a.id = checked.id RETURNING a.id, a.state, a."cancelledAt"
       ), waiters AS (
         UPDATE "AskScope" s SET "cancelledAt" = closed."cancelledAt"
@@ -155,9 +169,10 @@ export async function requestHostedTurnRetirement(
   db: Database,
   memberRequested = false,
 ) {
-  const { scheduleRunsReconcile } =
-    await import("~/server/workflows/runs/reconcile-pass");
-  await scheduleRunsReconcile(db, undefined, { memberRequested });
+  const { hostedTurnRetirementPass } =
+    await import("~/server/workflows/runs/hosted-turn-retirement-pass");
+  const { startPass } = await import("~/server/kernel/api");
+  await startPass(db, hostedTurnRetirementPass, { memberRequested });
 }
 
 /** Retire execution Passes for ended Runs and idle associations for a completed Pass. */
