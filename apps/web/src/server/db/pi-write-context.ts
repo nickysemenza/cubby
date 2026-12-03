@@ -23,6 +23,8 @@ export const checkPiWriteScope = (
   item?: { action: string; args: AgentToolArguments },
 ) => scope.getStore()?.check(db, item);
 
+export const hasPiWriteScope = () => scope.getStore() !== undefined;
+
 export const inDelegatedPreparedImport = () =>
   scope.getStore()?.preparedImport === true;
 

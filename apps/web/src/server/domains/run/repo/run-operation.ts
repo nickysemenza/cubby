@@ -234,6 +234,7 @@ export async function failOperation(
   client: Client,
   key: OperationKey,
   error: string,
+  result?: OperationResult,
 ) {
   await client.transaction(async (tx) => {
     if (await lockOperationRun(tx, key)) return;
@@ -242,6 +243,7 @@ export async function failOperation(
       .set({
         state: "failed",
         error: scrubErrorMessage(error),
+        result,
         updatedAt: new Date(),
       })
       .where(matchesKey(key));

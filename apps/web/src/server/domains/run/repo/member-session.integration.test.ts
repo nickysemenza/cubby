@@ -7,7 +7,7 @@ import { z } from "zod";
 
 import { readResearchBasis } from "~/server/ai/fields/research-record";
 import { getDb } from "~/server/db/helpers/core";
-import { aiUsage, runOperation, run, runFinding } from "~/server/db/schema";
+import { runOperation, run, runFinding } from "~/server/db/schema";
 import { expireStaleRuns } from "~/server/domains/purchase-import/operations/run-review";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
@@ -534,21 +534,17 @@ describe("Member session assignments", () => {
           })
           .from(runFinding)
           .where(eq(runFinding.runId, orphan!.id)),
-      ).toEqual([{ entity: "run", target: orphan!.id }]);
+      ).toEqual([]);
     } finally {
       daylight.mockRestore();
     }
   });
-  it("stops admission after two cohorts that ran and settled nothing until a member resumes", async () => {
-    const { admitAgentWork } =
-      await import("~/server/domains/run/operations/agent-work");
+  it("retains cohort waits on their records and reopens on a new decision", async () => {
     const { reconcileSettledRun } =
       await import("~/server/domains/purchase-import/operations/run-review");
-    const { controlRun } = await import("./run-control");
-    const { resumeAutomaticAi } = await import("./automatic-ai-stop");
     const { insertFieldsFixture } =
       await import("~/server/ai/fields/fields.fixtures");
-    await insertFieldsFixture(ctx.db, "ledgerParty", {
+    const party = await insertFieldsFixture(ctx.db, "ledgerParty", {
       name: "Synthetic cohort member",
       kind: "member",
       userId: ctx.actor.userId,
@@ -556,75 +552,268 @@ describe("Member session assignments", () => {
     const vendor = await createRepoIdentity(ctx, "vendor", {
       name: "Synthetic unresolved vendor",
     });
-    const daylight = vi
-      .spyOn(await import("~/lib/household-date"), "quietHoursEnd")
-      .mockReturnValue(null);
-    try {
-      const stopReason = "Two consecutive cohorts settled no records today";
-      async function attempted(cause: string, generated = true) {
-        const next = await startMemberSession(
-          ctx.db,
-          ctx.actor,
-          [vendor.output.id],
-          async () => true,
-          Date.now(),
-          { cause, basis: cause },
-        );
-        const [parent] = await getDb(ctx.db)
-          .select()
-          .from(run)
-          .where(eq(run.shortcode, next.run));
-        if (!parent) throw new Error("Missing synthetic Run");
-        if (generated)
-          await getDb(ctx.db).insert(aiUsage).values({
-            runId: parent.id,
-            feature: "purchase_import_agent",
-            operation: "agent.generation",
-            provider: "synthetic",
-            model: "synthetic",
-            durationMs: 1,
-          });
-        return parent;
-      }
-      for (const cause of ["Expired before a turn", "Released before a turn"]) {
-        const empty = await attempted(cause, false);
-        await reconcileSettledRun(ctx.db, {
-          runId: empty.id,
-          generation: empty.dispatchEventId,
-          operationId: "no-turn",
-        });
-      }
-      const cancelled = await attempted("Member cancelled");
-      await controlRun(ctx.db, ctx.actor, {
-        runPublicId: cancelled.shortcode,
-        action: "cancel",
+    const next = await startMemberSession(
+      ctx.db,
+      ctx.actor,
+      [vendor.output.id],
+      async () => true,
+      Date.now(),
+      {
+        cause: "research:vendor///agent_work",
+        basis: "synthetic",
+        work: [
+          {
+            record: vendor.output.id,
+            action: "suggestions.research",
+            fields: ["notes"],
+            shared: true,
+          },
+        ],
+      },
+    );
+    const [parent] = await getDb(ctx.db)
+      .select()
+      .from(run)
+      .where(eq(run.shortcode, next.run));
+    if (!parent) throw new Error("Missing synthetic Run");
+    const { recordRunProgress } = await import("./run-progress");
+    const detail =
+      "A manufacturer page confirming the identity. Reopens on new source evidence.";
+    await recordRunProgress(ctx.db, {
+      runId: parent.id,
+      generation: parent.dispatchEventId!,
+      sequence: 1,
+      eventId: `wait:${vendor.output.id}`,
+      currentItem: vendor.output.id,
+      phase: "record_wait",
+      detail,
+    });
+    expect(
+      await reconcileSettledRun(ctx.db, {
+        runId: parent.id,
+        generation: parent.dispatchEventId,
+        operationId: "finish-with-wait",
+      }),
+    ).toMatchObject({ status: "needs_review" });
+    const { readRecordWorkQueue } =
+      await import("~/server/domains/work/service/work-queue-read");
+    const read = () =>
+      readRecordWorkQueue(ctx.db, {
+        id: vendor.output.id,
+        memberPartyId: party.id,
+        memberOnly: true,
       });
-      for (const cause of ["First attempted cause", "Second attempted cause"]) {
-        expect((await admitAgentWork(ctx.db)).reason).not.toBe(stopReason);
-        const parent = await attempted(cause);
-        expect(
-          await reconcileSettledRun(ctx.db, {
-            runId: parent.id,
-            generation: parent.dispatchEventId,
-            operationId: "finish",
+    expect((await read()).items).toContainEqual(
+      expect.objectContaining({
+        executor: "external",
+        reason: detail,
+      }),
+    );
+    const { decide } = await import("~/server/kernel/api");
+    await decide(ctx.db, ctx.actor, [
+      {
+        channel: "assignment",
+        kind: "set",
+        subject: `vendor:${vendor.entityId}`,
+        field: "notes",
+        value: "Synthetic manufacturer evidence",
+      },
+    ]);
+    expect((await read()).items).not.toContainEqual(
+      expect.objectContaining({ reason: detail }),
+    );
+  });
+  it("hands competing postings and duplicate Purchases to the member with a decision", async () => {
+    const { importWriterInput } =
+      await import("@cubby/schemas/purchase-import");
+    const { insertFieldsFixture } =
+      await import("~/server/ai/fields/fields.fixtures");
+    const { seedBankTransaction } =
+      await import("~/server/domains/financial-transaction/repo/bank.fixtures");
+    const { startImportRunFixture } =
+      await import("~/server/domains/purchase-import/service/import-run.fixtures");
+    const { appendOrderEvidence, paymentAmountKey } =
+      await import("~/server/domains/purchase-import/repo/order-evidence");
+    const { reconcileSettledRun } =
+      await import("~/server/domains/purchase-import/operations/run-review");
+    const { readRecordWorkQueue } =
+      await import("~/server/domains/work/service/work-queue-read");
+    const { decide, machinery, reconcileNow, recordSubject } =
+      await import("~/server/kernel/api");
+    const party = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic payment reviewer",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const card = await insertFieldsFixture(ctx.db, "financialAccount", {
+      name: "Synthetic payment card",
+      identity: { kind: "credit_card", network: "visa" },
+      ledgerPartyId: party.id,
+    });
+    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Baskets",
+    });
+    const account = await insertFieldsFixture(ctx.db, "vendorAccount", {
+      vendorId: vendor.id,
+      ledgerPartyId: party.id,
+    });
+    const sourceRun = await startImportRunFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      vendorAccountId: account.id,
+    });
+    const charge = (amount: bigint) =>
+      seedBankTransaction(ctx.db, {
+        accountId: card.id,
+        amount,
+        kind: "purchase",
+        status: "posted",
+        postedDate: "2026-09-02",
+        merchant: vendor.name,
+      });
+    const posting = await charge(2700n);
+    await charge(2700n);
+    const duplicate = await charge(4250n);
+    const cohort = await startMemberSession(
+      ctx.db,
+      ctx.actor,
+      [posting.shortcode, duplicate.shortcode],
+      async () => true,
+      Date.now(),
+      {
+        cause: "kernel:financialTransaction/purchaseEvent/evidence/agent_work",
+        basis: "synthetic-payment-review",
+        work: [posting, duplicate].map(({ shortcode }) => ({
+          record: shortcode,
+          action: "finance.allocate_settlement",
+        })),
+      },
+    );
+    const [parent] = await getDb(ctx.db)
+      .select()
+      .from(run)
+      .where(eq(run.shortcode, cohort.run));
+    if (!parent) throw new Error("Missing synthetic cohort");
+
+    await appendOrderEvidence(ctx.db, [
+      {
+        orderKey: `${vendor.id}/order/SYNTHETIC-PAYMENT`,
+        input: importWriterInput.parse({
+          runId: sourceRun.id,
+          ledgerPartyId: party.id,
+          vendorId: vendor.id,
+          vendorAccountId: account.id,
+          source: {
+            kind: "vendor_export",
+            externalKey: "synthetic:payment",
+            checksum: "c".repeat(64),
+          },
+          extraction: {
+            status: "ready",
+            candidate: {
+              orderId: "SYNTHETIC-PAYMENT",
+              merchant: vendor.name,
+              orderedAt: "2026-09-01T12:00:00Z",
+              currency: "USD",
+              printedGrandTotal: 27,
+              lines: [
+                {
+                  title: "Synthetic service",
+                  amount: 27,
+                  lineKind: "principal",
+                },
+              ],
+              payments: [
+                {
+                  amount: 27,
+                  chargedAt: "2026-09-02T12:00:00Z",
+                  tender: "card",
+                },
+              ],
+            },
+          },
+          primaryDocumentImageId: null,
+          screenshotImageId: null,
+        }),
+      },
+    ]);
+    for (const orderId of ["SYNTHETIC-ORDER-A", "SYNTHETIC-ORDER-B"]) {
+      const purchase = await createRepoIdentity(ctx, "purchase", {
+        vendorId: vendor.shortcode,
+        date: "2026-09-02",
+        orderId,
+      });
+      await createRepoIdentity(ctx, "expense", {
+        name: "Synthetic duplicate candidate",
+        purchaseId: purchase.output.id,
+        date: "2026-09-02",
+        cost: 42.5,
+        lineKind: "principal",
+        costType: "materials",
+        trade: "other",
+      });
+      await decide(ctx.db, ctx.actor, [
+        {
+          channel: "identity",
+          kind: "same",
+          subject: recordSubject("financialTransaction", duplicate.id),
+          field: recordSubject("purchase", purchase.entityId),
+        },
+      ]);
+    }
+    await reconcileNow(
+      ctx.db,
+      [
+        { kind: "purchaseEvent", key: paymentAmountKey(2700n) },
+        { kind: "purchaseEvent", key: duplicate.id },
+      ],
+      { sweep: true },
+    );
+    expect(
+      await reconcileSettledRun(ctx.db, {
+        runId: parent.id,
+        generation: parent.dispatchEventId,
+        operationId: "finish-with-member-choices",
+      }),
+    ).toMatchObject({ status: "needs_review" });
+    const [closed] = await getDb(ctx.db)
+      .select()
+      .from(run)
+      .where(eq(run.id, parent.id));
+    expect(closed?.dispatchError).toContain("2 waiting for a member decision");
+
+    for (const [record, holdKind] of [
+      [posting, "settlement_conflict"],
+      [duplicate, "duplicate"],
+    ] as const) {
+      const detail = await machinery(ctx.db, ctx.actor, {
+        entity: "financialTransaction",
+        id: record.id,
+      });
+      expect(detail.gaps.items).toContainEqual(
+        expect.objectContaining({
+          workClass: "member_hold",
+          holdKind,
+          actions: expect.arrayContaining([
+            expect.objectContaining({ kind: "same" }),
+          ]),
+        }),
+      );
+      const work = await readRecordWorkQueue(ctx.db, {
+        id: record.shortcode,
+        memberPartyId: party.id,
+        memberOnly: true,
+      });
+      expect(work.items).not.toContainEqual(
+        expect.objectContaining({
+          cause: expect.objectContaining({
+            reconciler: "cohort",
+            workClass: "evidence_wait",
           }),
-        ).toMatchObject({ status: "needs_review" });
-        expect(
-          (
-            await getDb(ctx.db)
-              .select({ summary: run.dispatchError })
-              .from(run)
-              .where(eq(run.id, parent.id))
-          )[0]?.summary,
-        ).toContain("0 settled, 1 left");
-      }
-      expect((await admitAgentWork(ctx.db)).reason).toBe(stopReason);
-      await resumeAutomaticAi(ctx.db);
-      expect((await admitAgentWork(ctx.db)).reason).not.toBe(stopReason);
-    } finally {
-      daylight.mockRestore();
+        }),
+      );
     }
   });
+
   it("fences Email decisions and record waits to the live cohort offer", async () => {
     const { authorizePurchaseAgent } =
       await import("~/server/domains/purchase-import/repo/purchase-agent-workerd.fixtures");
@@ -807,13 +996,24 @@ describe("Member session assignments", () => {
         "Calendar feed availability",
       );
     }
-    expect(
-      await getDb(ctx.db)
-        .select({ summary: runFinding.summary })
-        .from(runFinding)
-        .where(eq(runFinding.runId, parent.id)),
-    ).toEqual([
-      { summary: expect.stringContaining("CalDAV uncertain-write marker") },
+    const { reconcileSettledRun } =
+      await import("~/server/domains/purchase-import/operations/run-review");
+    await reconcileSettledRun(ctx.db, {
+      runId: parent.id,
+      generation: parent.dispatchEventId,
+      operationId: "finish-calendar-wait",
+    });
+    const { readRecordWorkQueue } =
+      await import("~/server/domains/work/service/work-queue-read");
+    const work = await readRecordWorkQueue(ctx.db, {
+      id: code,
+      memberPartyId: parent.ledgerPartyId,
+      memberOnly: true,
+    });
+    expect(work.items.filter((item) => item.executor === "external")).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining("CalDAV uncertain-write marker"),
+      }),
     ]);
   });
   it("fences a Pi reconciliation to its current cohort at start and again on publication", async () => {

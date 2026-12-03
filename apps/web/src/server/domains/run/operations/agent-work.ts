@@ -1,22 +1,15 @@
 import { buildActorContext } from "@cubby/schemas/context";
 import type { LedgerPartyId, RunId, UserId } from "@cubby/schemas/identifiers";
 import { PREPARED_IMPORT_SCOPE } from "@cubby/schemas/kernel/background-work";
-import { decisionActorKind } from "@cubby/schemas/kernel/stage";
-import type { NeedsYouPage, RecordGapsPage } from "@cubby/schemas/kernel/work";
-import { runStatus } from "@cubby/schemas/run-fields";
+import type { NeedsYouPage } from "@cubby/schemas/kernel/work";
 import { sha256Hex } from "@cubby/shared/sha256";
-import { and, desc, eq, gt, inArray, isNull, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import {
-  householdDateTime,
-  householdLocalDate,
-  quietHoursEnd,
-} from "~/lib/household-date";
+import { quietHoursEnd } from "~/lib/household-date";
 import { fieldsPlanOf } from "~/server/ai/fields/repo/plan";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
-import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   auditLog,
   entityIdentity,
@@ -28,6 +21,7 @@ import { withWorkStatementLimit } from "~/server/db/work-read-budget";
 import { findActivePurchaseAgentGrant } from "~/server/domains/run/repo/agent-auth";
 import { cohortCanDecide } from "~/server/domains/run/repo/agent-capabilities";
 import { readAutomaticAiStop } from "~/server/domains/run/repo/automatic-ai-stop";
+import { cohortInputAt } from "~/server/domains/run/repo/cohort-input";
 import {
   startMemberSession,
   completeMemberSessionAssignment,
@@ -40,11 +34,13 @@ import { householdWrite, needsYou } from "~/server/kernel/api";
 import { workAdmissionQuietHoursEnd } from "~/server/kernel/quiet-hours";
 
 type ReadScope = { id: LedgerPartyId; userId: UserId };
-type GapRow = RecordGapsPage["items"][number];
+type GapsPage = Awaited<ReturnType<typeof readRecordGaps>>;
+type GapRow = GapsPage["items"][number];
 type Offer = {
   record: string;
   entity: GapRow["entity"];
   gap: string;
+  shared: boolean;
   action: "machinery.decide" | "suggestions.research" | "run.commit_prepared";
   workClass?: "agent_work";
   fields?: string[];
@@ -98,6 +94,7 @@ async function cohortOffers(
         offered.push({
           record: row.shortcode,
           entity: row.entity,
+          shared: row.shared,
           gap: row.reason,
           action: "run.commit_prepared",
           input: {
@@ -138,9 +135,13 @@ async function cohortOffers(
       offered.push({
         record: row.shortcode,
         entity: row.entity,
+        shared: row.shared,
         gap: gap.firstGap,
         action: "machinery.decide",
         workClass: "agent_work",
+        fields: gap.actions.flatMap((action) =>
+          action.channel === "assignment" && action.field ? [action.field] : [],
+        ),
         basis: { input: gap.firstGap, since: gap.since, actions: gap.actions },
       });
       continue;
@@ -158,6 +159,7 @@ async function cohortOffers(
       offered.push({
         record: row.shortcode,
         entity: row.entity,
+        shared: row.shared,
         gap: row.reason,
         action: "suggestions.research",
         fields,
@@ -167,6 +169,7 @@ async function cohortOffers(
 }
 type Group = {
   cause: string;
+  workCause: string;
   count: number;
   page: (cursor?: string) => Promise<{
     records: GapRow[];
@@ -174,47 +177,6 @@ type Group = {
     partial?: boolean;
   }>;
 };
-/** Timestamp of a new input for a record. Projection and reconciliation audit rows cannot reopen it. */
-function latestInput(id: SQL, subject: SQL, previous: SQL) {
-  return sql`greatest(
-    (select max(d.at) from "Decision" d where d."actorKind"=${decisionActorKind.enum.member} and ${subject} in (d.subject,d.other)),
-    (select max(ans."createdAt") from "AskScope" s join "Answer" ans on ans."askId"=s."askId"
-      where s."scopeKey" in (${id}::text,${subject}) and not exists (
-        select 1 from "Run" producer
-        where producer.id in (ans."runId",s."runId") and (producer.id=${previous} or producer."parentRunId"=${previous}))),
-    (select max(o."completedAt") from "RunOperation" o
-      where o."runId" = ${id}::uuid AND ${subject} = 'run:' || o."runId"
-        AND o.kind = 'prepare_purchase_import' AND o.state = ${runStatus.enum.completed}),
-    (select max(obs."createdAt") from "SourceOccurrence" o join "SourceTransactionRecord" obs on obs.id=o."currentObservationId"
-      where ${notDeleted("o")} and ${notDeleted("obs")} and o."acceptedTransactionId"=${id}::uuid)
-  )`;
-}
-const dailyStopReason = "Two consecutive cohorts settled no records today";
-
-async function dailyStop(db: Database) {
-  const dayStart = householdDateTime(householdLocalDate()).toISOString();
-  const recent = await getDb(db)
-    .select({
-      settled: sql<boolean>`exists (select 1 from "RunOperation" a
-      where a."runId"=${run.id} and a.kind='member_session_assignment'
-        and a.state=${runStatus.enum.completed})`,
-    })
-    .from(run)
-    .where(
-      and(
-        eq(run.purpose, "agent_work"),
-        sql`${run.endedAt} >= ${dayStart}::timestamptz`,
-        sql`coalesce(${run.failureCode},'') NOT IN ('user_cancelled','dispatch_aborted')`,
-        sql`EXISTS (SELECT FROM "AiUsage" u WHERE u."runId"=${run.id} AND u.operation='agent.generation' AND u."createdAt" >= ${dayStart}::timestamptz)`,
-        sql`EXISTS (SELECT FROM "RunOperation" a WHERE a."runId"=${run.id} AND a.kind='member_session_assignment')`,
-        sql`NOT EXISTS (SELECT FROM "RunOperation" c WHERE c."runId"=${run.id} AND c."operationId"='cohort' AND c.result ? 'memberResumed')`,
-        isNull(run.deletedAt),
-      ),
-    )
-    .orderBy(desc(run.endedAt), desc(run.id))
-    .limit(2);
-  return recent.length === 2 && recent.every((row) => !row.settled);
-}
 async function lastCohort(db: Database, scope: ReadScope) {
   const [last] = await getDb(db)
     .select({
@@ -240,46 +202,6 @@ async function lastCohort(db: Database, scope: ReadScope) {
     .limit(1);
   return last;
 }
-async function unchangedCohortCauses(db: Database, scope: ReadScope) {
-  const cause = sql<string>`${runOperation.result}->>'cause'`;
-  const rows = await getDb(db)
-    .selectDistinctOn([cause], {
-      cause,
-      memberControlled: sql<boolean>`${runOperation.result} ?| ARRAY['memberStopped','memberResumed']`,
-      evidenceChanged: sql<boolean>`exists (
-        select 1 from "RunOperation" a
-        cross join lateral (select a.result->>'entityId' id,
-          (a.result->>'entityKind') || ':' || (a.result->>'entityId') subject) target
-        where a."runId"=${run.id} and a.kind='member_session_assignment' and (
-          ${latestInput(sql`target.id`, sql`target.subject`, sql`${run.id}`)} > ${run.endedAt}
-        ))`,
-      progress: sql<boolean>`exists (select 1 from "RunOperation" a where a."runId" = ${run.id} and a.kind='member_session_assignment' and a.state=${runStatus.enum.completed})`,
-    })
-    .from(run)
-    .innerJoin(
-      runOperation,
-      and(
-        eq(runOperation.runId, run.id),
-        eq(runOperation.kind, "agent_work_cohort"),
-      ),
-    )
-    .where(
-      and(
-        eq(run.purpose, "agent_work"),
-        eq(run.ledgerPartyId, scope.id),
-        // Older coordinators received no offers. Their handshake failures say
-        // nothing about whether a supported operation can settle this cause.
-        sql`${runOperation.result} ? 'work'`,
-        isNull(run.deletedAt),
-      ),
-    )
-    .orderBy(cause, desc(run.startedAt), desc(run.id));
-  return rows
-    .filter(
-      (row) => !row.progress && !row.evidenceChanged && !row.memberControlled,
-    )
-    .map((row) => row.cause);
-}
 async function memberStops(db: Database) {
   const result = await getDb(db).execute<{
     cause: string;
@@ -297,7 +219,7 @@ async function selectCohort(
   let incomplete = false;
   const page = (cause?: string, cursor?: string) =>
     withWorkStatementLimit(6, () =>
-      workRead<RecordGapsPage>(
+      workRead<GapsPage>(
         db,
         (database) =>
           readRecordGaps(database, scope.id, {
@@ -320,7 +242,7 @@ async function selectCohort(
   const groups: Group[] = [];
   let cursor: string | null = null;
   do {
-    const summary: RecordGapsPage = await page(undefined, cursor ?? undefined);
+    const summary: GapsPage = await page(undefined, cursor ?? undefined);
     incomplete ||= Boolean(summary.partialReason);
     for (const cause of summary.causes) {
       if (cause.count === null) {
@@ -333,6 +255,7 @@ async function selectCohort(
         cause.source !== "finding"
       )
         groups.push({
+          workCause: cause.key,
           cause: cause.key.startsWith(`kernel-gap/${PREPARED_IMPORT_SCOPE}/`)
             ? "Prepared file import"
             : cause.key,
@@ -366,28 +289,14 @@ async function selectCohort(
     );
   const held = new Set(leases.map((row) => row.code));
   const stops = await memberStops(db);
-  const stoppedCauses = new Set([
-    ...stops.map((stop) => stop.cause),
-    ...(await unchangedCohortCauses(db, scope)),
-  ]);
+  const stoppedCauses = new Set(stops.map((stop) => stop.cause));
   for (const stop of stops) for (const code of stop.records) held.add(code);
-  const known = await getDb(db)
-    .select({ basis: runOperation.inputFingerprint })
-    .from(runOperation)
-    .innerJoin(run, eq(run.id, runOperation.runId))
-    .where(
-      and(
-        eq(run.ledgerPartyId, scope.id),
-        eq(runOperation.kind, "agent_work_cohort"),
-        sql`${runOperation.result} ? 'findingId'`,
-      ),
-    );
-  const reported = new Set(known.map((row) => row.basis));
   let best: {
     count: number;
     records: string[];
     work: Offer[];
     cause: string;
+    workCause: string;
     basis: string;
   } | null = null;
   for (const group of groups.sort(
@@ -415,6 +324,7 @@ async function selectCohort(
       after = batch.nextCursor;
       if (
         available.size >= cohortSize ||
+        batch.partial ||
         !batch.records.some((row) => held.has(row.shortcode))
       )
         break;
@@ -426,7 +336,7 @@ async function selectCohort(
         code: entityIdentity.shortcode,
         inputAt: sql<
           string | null
-        >`${latestInput(sql`${entityIdentity.id}`, sql`${entityIdentity.kind} || ':' || ${entityIdentity.id}::text`, sql`${previousId ?? null}::uuid`)}::text`,
+        >`${cohortInputAt(sql`${entityIdentity.id}`, sql`${entityIdentity.kind} || ':' || ${entityIdentity.id}::text`, sql`${previousId ?? null}::uuid`)}::text`,
       })
       .from(entityIdentity)
       .where(
@@ -439,13 +349,13 @@ async function selectCohort(
     const basis = await sha256Hex(
       JSON.stringify([group.cause, cohort, changes]),
     );
-    if (reported.has(basis)) continue;
     const count = after ? group.count : available.size;
     if (!best || count > best.count)
       best = {
         records: cohort.map(([id]) => id),
         work: cohort.map(([, offer]) => offer),
         cause: group.cause,
+        workCause: group.workCause,
         basis,
         count,
       };
@@ -458,7 +368,6 @@ export async function admitAgentWork(db: Database) {
   if (morning) return { reason: "Quiet hours", at: morning };
   if (await readAutomaticAiStop(db))
     return { reason: "Automatic AI work was stopped", at: null };
-  if (await dailyStop(db)) return { reason: dailyStopReason, at: null };
   const reasons = new Set<string>();
   let partial = false;
   const members = await getDb(db)
@@ -500,7 +409,6 @@ export async function admitAgentWork(db: Database) {
     }
     const actor = buildActorContext(scope.userId, "system");
     const admitted = await householdWrite(db, async (tx) => {
-      if (await dailyStop(tx)) return "daily_stop";
       const current = await lastCohort(tx, scope);
       if (
         current?.id !== previous?.id ||
@@ -540,7 +448,6 @@ export async function admitAgentWork(db: Database) {
       );
       return true;
     });
-    if (admitted === "daily_stop") return { reason: dailyStopReason, at: null };
     if (admitted) return { reason: "Admitted a cohort", at: null };
     reasons.add("The selection or admission authority changed before leasing");
     partial = true;

@@ -81,6 +81,47 @@ describe("fresh paid grant lineage reads", () => {
       quote.mockRestore();
     }
   });
+  it("requires the member’s priced approval before a Pi cohort can send", async () => {
+    const { authorizePurchaseAgent } =
+      await import("~/server/domains/purchase-import/repo/purchase-agent-workerd.fixtures");
+    const { reservePricedCohort } = await import("~/server/ai/priced-cohort");
+    const { reserveAgentPaidSend } = await import("./paid-send");
+    const { insertOperation } = await import("./run-operation");
+    const { readAiBudget } = await import("~/server/ai/budget");
+    await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
+    const createCohort = async (basis: string) => {
+      const runId = await ensureRun(ctx.db, ctx.actor, {
+        purpose: "agent_work",
+        trigger: "manual",
+      });
+      await insertOperation(getDb(ctx.db), {
+        runId,
+        operationId: "cohort",
+        kind: "agent_work_cohort",
+        inputFingerprint: basis,
+        state: "completed",
+      });
+      return runId;
+    };
+    const send = (runId: RunId, basis: string, maxCostUsd: number) =>
+      reserveAgentPaidSend(
+        ctx.db,
+        runId,
+        basis,
+        {
+          model: coordinatorModelFor("agent_work"),
+          maxCostUsd,
+        },
+        reservePricedCohort,
+      );
+    const small = await createCohort("synthetic-small");
+    await expect(send(small, "first request", 0.99)).rejects.toThrow("$0.99");
+    const large = await createCohort("synthetic-large");
+    await expect(send(large, "priced request", 1)).rejects.toThrow("$1.00");
+    expect((await readAiBudget(ctx.db, new Date(), true)).paid.spentUsd).toBe(
+      0,
+    );
+  });
   const create = () => ensureRun(ctx.db, ctx.actor, { purpose: "ai_suggest" });
   const grant = async (runId: RunId, amount: number, order: number) => {
     await recordPaidGrant(ctx.db, ctx.actor, {

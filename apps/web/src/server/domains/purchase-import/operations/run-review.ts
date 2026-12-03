@@ -57,6 +57,7 @@ import {
 } from "~/server/db/schema";
 import { emitEmailRunAssignment } from "~/server/domains/purchase-import/repo/mail-run-kernel";
 import { releaseUnsettledMailRunSources } from "~/server/domains/purchase-import/repo/mail-run-membership";
+import { closeCohortAssignments } from "~/server/domains/run/repo/cohort-terminal";
 import {
   loadRunScope,
   STALE_RUN_MS,
@@ -65,14 +66,10 @@ import {
 } from "~/server/domains/run/repo/run-control";
 import { preparedImportWaitingSql } from "~/server/domains/run/repo/run-execution";
 import {
-  publishCohortWait,
   publishRunFinding,
   updateRunFinding,
 } from "~/server/domains/run/repo/run-finding";
-import {
-  failOperation,
-  failOperationsForRun,
-} from "~/server/domains/run/repo/run-operation";
+import { failOperationsForRun } from "~/server/domains/run/repo/run-operation";
 import { recordChange } from "~/server/generic/changes/repo/change";
 
 import {
@@ -740,8 +737,7 @@ async function stopRunForReviewOnce(
     if (input.expiredCohortAt) return { findingId: null };
     throw new Error(`Import run is fenced in status ${scope.public.status}`);
   }
-  const cohort =
-    scope.public.purpose === "agent_work" && kind === "unresolved_targets";
+  const cohort = scope.public.purpose === "agent_work";
   // Audit before stopping when possible; a successor inspects matching
   // unaudited predecessor writes if this required audit fails.
   if (scope.public.purpose === "account_sync")
@@ -764,8 +760,6 @@ async function stopRunForReviewOnce(
         failureCode: runTable.failureCode,
         purpose: runTable.purpose,
         input: runTable.input,
-        notes: runTable.notes,
-        progress: runTable.progressHistory,
       })
       .from(runTable)
       .where(eq(runTable.id, runId))
@@ -789,53 +783,13 @@ async function stopRunForReviewOnce(
       !(await staleRunStillEligible(tx, runId, input.staleBefore))
     )
       return { findingId: null };
-    const database = databaseForTransaction(tx);
+    if (cohort && current.status === "needs_review") return { findingId: null };
     let finding;
     let cohortSummary: string | undefined;
     if (cohort) {
-      const assignments = await tx
-        .select({
-          operationId: runOperation.operationId,
-          result: runOperation.result,
-          state: runOperation.state,
-        })
-        .from(runOperation)
-        .where(
-          and(
-            eq(runOperation.runId, runId),
-            eq(runOperation.kind, "member_session_assignment"),
-          ),
-        );
-      const remaining = assignments.filter((row) => row.state === "started");
-      const settled = assignments.filter(
-        (row) => row.state === "completed",
-      ).length;
-      cohortSummary = `${settled} settled, ${assignments.length - settled} left. ${summary}. See each assignment’s finding for its reopening event.`;
-      for (const item of remaining) {
-        const { record } = z.object({ record: z.string() }).parse(item.result);
-        const detail =
-          current.progress
-            ?.slice()
-            .reverse()
-            .find(
-              (event) =>
-                event.phase === "record_wait" && event.currentItem === record,
-            )?.detail ??
-          `${summary}. New source evidence for ${current.notes ?? "the assigned gap"} reopens this record.`;
-        const reason = `${record}: ${detail}`.slice(0, 1000);
-        finding = await publishCohortWait(
-          database,
-          runId,
-          scope.ledgerPartyId,
-          reason,
-          record,
-        );
-        await failOperation(
-          tx,
-          { runId, operationId: item.operationId },
-          reason,
-        );
-      }
+      const result = await closeCohortAssignments(tx, runId);
+      if (result)
+        cohortSummary = `${result.settled} settled, ${result.waiting} waiting on evidence, ${result.memberChoices} waiting for a member decision. ${summary}`;
     } else {
       finding = await publishRunFinding(tx, {
         runId,
@@ -896,13 +850,6 @@ async function stopRunForReviewOnce(
         tx,
         (await releaseUnsettledMailRunSources(tx, runId)).map((row) => row.id),
       );
-    if (cohort && stopped) {
-      const { agentAdmissionPass } =
-        await import("~/server/workflows/purchase-discovery-pass");
-      await (
-        await import("~/server/kernel/api")
-      ).startPass(databaseForTransaction(tx), agentAdmissionPass);
-    }
     return { findingId: finding?.open ? finding.id : null };
   });
 }

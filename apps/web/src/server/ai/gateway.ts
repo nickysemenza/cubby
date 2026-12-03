@@ -17,9 +17,14 @@ import {
 import type { GatewayProvider } from "@cubby/shared/ai/models";
 
 import { env } from "~/env";
+import { nextMailCheck } from "~/lib/household-date";
 import { chatGptInference } from "~/server/ai/chatgpt/client";
 import { getTestAiGateway, getAiGatewayEgress } from "~/server/cf-env";
-import { refusedBeforeSending } from "~/server/kernel/produce-ledger";
+import {
+  producerRequiresIncludedFunding,
+  refusedBeforeSending,
+} from "~/server/kernel/produce-ledger";
+import { WorkDeferredError } from "~/server/kernel/work-errors";
 
 import {
   checkAgentPaidSend,
@@ -156,6 +161,16 @@ export function gatewayFetch(
     requestTimeoutMs: opts.requestTimeoutMs,
     collectPayload: opts.collectPayload,
   };
+  const requireIncluded = () => {
+    if (provider !== "workers-ai" && producerRequiresIncludedFunding())
+      throw refusedBeforeSending(
+        new WorkDeferredError(
+          "The cohort's question waits for an included provider route.",
+          nextMailCheck(),
+          "provider_capacity",
+        ),
+      );
+  };
   return gatewayFetchThrough({
     provider,
     funding: opts.funding,
@@ -181,11 +196,16 @@ export function gatewayFetch(
     subscriptionRequired: opts.subscriptionRequired,
     subscriptionFallback: opts.subscriptionFallback,
     flex: hasAgentSpendContext() ? false : opts.flex,
-    beforeHostedSearchRequest: hasAgentSpendContext()
-      ? checkAgentPaidSend
-      : undefined,
+    beforeHostedSearchRequest:
+      producerRequiresIncludedFunding() || hasAgentSpendContext()
+        ? async (request) => {
+            requireIncluded();
+            await checkAgentPaidSend(request);
+          }
+        : undefined,
     beforePaidRequest: (request) =>
       admission(async () => {
+        requireIncluded();
         await (
           await import("~/server/workflows/runs/execution")
         ).assertWorkflowCurrent();

@@ -50,7 +50,7 @@ records. A cause is a source or reconciler, gap kind and work class. The
 overlapping total sums cause counts, so one record can contribute to several
 causes. Load more causes continues the summary. Coverage notices identify
 causes whose counts are unavailable or whose inputs remain unpublished.
-MCP admits shared kernel work and work owned solely by the signed-in member.
+MCP admits shared and ownerless Agent work and work owned solely by the signed-in member.
 Web also admits joint and unresolved kernel work. The ownership filter applies
 before counting or paging. Expense research pages recheck the returned rows
 against current data, so a resolved check can disappear before the next
@@ -151,8 +151,7 @@ totals. Only page rows receive display details such as thumbnails.
 
 Owners follow the authority a source needs, never inventory ownership. Shared
 work lists every member, so filtering by a member (including Me) includes it;
-Unresolved is the Owner filter's No value. An agent's MCP read sees shared work
-and work owned only by its own member.
+Unresolved is the Owner filter's No value. An agent's MCP read sees shared and ownerless Agent work and work owned only by its own member.
 Sources whose resolved authority can name only one current member may declare
 that necessary owner to narrow admission before routing. Full current authority
 checks still decide access and counts. Owner presence widens selected owners,
@@ -170,8 +169,8 @@ from retained import outcomes. Research goes to an agent session. Purchaser
 and Purchase-link questions with offered choices go to Needs you. An Email
 import Evidence wait names its stored target and the evidence that reopens it.
 A held source waits for its import Run to end, and a transient failure waits
-for the next eligible retry. Missing evidence without a target and a failed
-import without an Email outcome go to Agent work. The Email
+for the next eligible retry. Missing evidence without a target waits for the source that can establish it.
+A failed import without an Email outcome goes to Agent work. The Email
 and Product quality publishers and the Product conversion publisher also
 publish their open Work gaps. When a source awaits publication, Work shows
 its coverage warning. A
@@ -238,10 +237,16 @@ The Vendor Research queue selects missing websites and
 logos, including ordinary Vendors created only as Brands before any Purchase.
 Generic / Unbranded is exempt from both checks and does not enter that queue. A supported website
 exception closes that gap without suppressing independent logo research.
+Product conversion coverage waits for a source-backed conversion. The
+Problems repair action remains available when a member has the conversion.
 
 Needs you admits four answerable hold kinds: duplicate, settlement conflict,
 identity ambiguity and paid spend. Missing facts name their Evidence wait.
-Pi and Member sessions investigate or act on the remaining work. A proposed
+A Pi cohort uses included provider routes. A priced coordinator request needs
+member approval of the exact request. Unknown pricing is an Evidence wait.
+Pi and Member sessions investigate or act on the remaining work. The Pi may
+lease ownerless records under the same proof and receipt rules as owned
+records. Private sources still require the owning member’s authority. A proposed
 change to accepted records requires member attention when it changes money
 facts, identity, ownership or bindings. Money takes precedence when a proposal
 touches both. A settled Ask stays in record history with its retry action.
@@ -261,13 +266,18 @@ of the purchase census. An explicit drain also checks cohort admission.
 Admission ranks causes with known counts and selects up to five records with
 a supported action from one cause. It can use returned
 records while another source is incomplete. If no cohort can be formed and a
-source is incomplete, its Pass retries outside quiet hours. Two consecutive cohorts that used a model turn and settled zero records stop admission until the next Pacific calendar day or an explicit member resume. Cancelled cohorts and cohorts that never ran do not count. The admission Pass
+source is incomplete, its Pass retries outside quiet hours. A completed cohort
+records each unsettled assignment’s missing evidence. That assignment waits
+for a new durable input; eligible records keep moving. The admission Pass
 cursor keeps the latest result across restarts. Read `agentAdmissionReason` with
 `cubby call workQueue.diagnostics --json-body '{}'`. Workers Logs records each
 check under `Agent work admission`. When a member cancels a cohort, its cause and unfinished
 records stay stopped until the member starts the outstanding selection or
 resumes automatic work. New evidence alone cannot lift that stop. A cohort shares the
-assignment lease with Member sessions and records outcomes under its own Run. A cohort can renew its lease for up to one hour from admission. If it ends with unfinished assignments, its Run needs review and shows the settled count, the remaining count and a finding for each unresolved record.
+assignment lease with Member sessions and records outcomes under its own Run.
+A cohort can renew its lease for up to one hour from admission. Its Run
+records verified writes and the evidence each unfinished assignment needs.
+Member holds stay with the owning action in Needs you.
 The Agent view can start a Member session for selected records. Its Run holds
 the assignments for a renewable 30-minute lease; another session can claim a
 record after the lease expires or the Run ends. The session supplies its Run

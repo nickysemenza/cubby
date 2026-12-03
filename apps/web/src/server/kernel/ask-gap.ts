@@ -310,6 +310,18 @@ export const askRetryTarget = (
       LIMIT 1
 `;
 
+/** includes-deleted: retiring the original cohort cannot authorize a paid call. */
+export const cohortAskFunding = (
+  askId: SQL,
+  requester: SQL = sql`NULL::uuid`,
+) => sql`EXISTS (
+  SELECT FROM "Run" r WHERE r.purpose = ${"agent_work"} AND r.id IN (
+    SELECT ${requester}
+    UNION ALL
+    SELECT s."runId" FROM "AskScope" s WHERE s."askId" = ${askId} AND s."runId" IS NOT NULL
+  )
+)`;
+
 /** The active Asks behind each quoted batch. No request or payment is sent on read. */
 export async function readAskRetryWork(
   db: RepositoryQueryInput,
@@ -345,6 +357,7 @@ export async function readAskRetryWork(
         AND NOT ${classificationRunPaused(sql`a`)} AND NOT ${classificationRunFinished(sql`a`)}
         AND NOT (${terminalRetryFeatures(sql`a`)} AND ${askAutomaticRetryRecorded(sql`a`)})
         AND NOT coalesce(a."claimDeadline" > now(), false)
+        AND NOT ${cohortAskFunding(sql`a.id`)}
       OFFSET 0
     ) a
     CROSS JOIN LATERAL (${askRetryTarget(sql`a.id`, memberPartyId)}) target

@@ -2240,6 +2240,20 @@ export const getImagesAttachedToEntity = async (
   return rows.map((row) => row.image);
 };
 
+export async function withImageVerificationScope<T>(
+  db: Database,
+  work: (database: Database, delegated: boolean) => Promise<T>,
+) {
+  const { checkPiWriteScope, hasPiWriteScope } =
+    await import("~/server/db/pi-write-context");
+  if (!hasPiWriteScope()) return work(db, false);
+  const { householdWrite } = await import("~/server/kernel/gate");
+  return householdWrite(db, async (tx) => {
+    await checkPiWriteScope(tx);
+    return work(tx, true);
+  });
+}
+
 export const updateImageIntegrity = async (
   db: Database,
   imageId: ImageId,

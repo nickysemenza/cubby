@@ -15,7 +15,10 @@ Provider credits have no window budget: the status reports the standard cost of 
 and a credit runs until the provider refuses. Credit rows never count as paid.
 Both limits are editable inline in Settings → AI funding, or through
 `ai_funding.set_budget` with `planLimitUsd` and `paidLimitUsd`. These are soft
-limits read from the asynchronously written ledger.
+limits read from the asynchronously written ledger. A priced Pi cohort send
+reserves its verified maximum in the current six-hour UTC window before
+transmission. Funding admission includes outstanding reservations. AI Usage
+reports charges from the usage ledger.
 
 Every call retains independent nullable `standardCost` and `chargedCost`, plus
 `costEvidence` identifying price provenance and the billing adjustment. Pricing

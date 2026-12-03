@@ -1,3 +1,4 @@
+import { gapWorkClass, kernelGapKind } from "@cubby/schemas/kernel/stage";
 import { photoGroupProposalState } from "@cubby/schemas/photo-import-run";
 import {
   runPurpose,
@@ -13,6 +14,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam, householdDaySql } from "~/server/db/helpers/query";
 import { related, outer } from "~/server/db/helpers/related";
 import { run, run as runTable } from "~/server/db/schema";
+import { currentCohortWaits } from "~/server/domains/run/repo/cohort-input";
 import { activeFindingSql } from "~/server/domains/run/repo/finding-expiry";
 import {
   attentionStatePredicate,
@@ -112,4 +114,43 @@ const account: WorkSource = {
       ),
   }),
 };
-export const runWorkSources = [execution, account];
+const sourceId = "cohort:evidence-wait";
+
+const cohortWorkWaitSource: WorkSource = {
+  id: sourceId,
+  entity: null,
+  family: "reconciliation",
+  executor: "external",
+  preserveReason: true,
+  causeIdentity: { reconciler: "cohort", gapKind: kernelGapKind.enum.evidence },
+  link: { kind: "record" },
+  reasons: [{ key: sourceId, label: "Evidence for a record worked by Cubby" }],
+  candidates: async (db, scope) => ({
+    query: selectWorkCandidates(db, cohortWorkWaitSource, {
+      entity: sql`waiting.kind`,
+      id: sql`waiting.shortcode`,
+      name: sql`waiting.shortcode`,
+      key: sql`concat(${sourceId}::text, ':', waiting.shortcode, ':', waiting.cause)`,
+      owners: sql`ARRAY[waiting.owner]`,
+      shared: sql`coalesce(waiting.shared, false)`,
+      exclusiveOwner: sql`waiting.owner`,
+      reason: sql`waiting.reason`,
+      reasonKeys: [sourceId],
+      cause: sql`jsonb_build_object(
+        'reconciler', 'cohort', 'gapKind', ${kernelGapKind.enum.evidence}::text,
+        'workClass', ${gapWorkClass.enum.evidence_wait}::text, 'holdKind', null,
+        'since', to_char(waiting.ended, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+      )`,
+    })
+      .from(sql`(
+      SELECT DISTINCT ON (shortcode, cause) *
+      FROM (${currentCohortWaits(scope.record ? sql`${scope.record.id}` : undefined)}) candidates
+      ORDER BY shortcode, cause, ended DESC
+    ) waiting`)
+      .where(
+        sql`NOT waiting."memberHold" AND (waiting.shared OR waiting.owner = ${scope.memberPartyId ?? null}::uuid)`,
+      ),
+  }),
+};
+
+export const runWorkSources = [cohortWorkWaitSource, execution, account];

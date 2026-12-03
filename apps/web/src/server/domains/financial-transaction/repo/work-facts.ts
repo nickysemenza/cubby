@@ -14,7 +14,7 @@ export const financialTransactionWorkFacts = () => ({
   date: sql`coalesce(${outer(financialTransaction.postedDate)}, ${outer(financialTransaction.transactionDate)})`,
 });
 export const financialTransactionWorkOwners = (id: SQL) =>
-  sql`ARRAY(SELECT account."ledgerPartyId" FROM "FinancialTransaction" transaction JOIN "FinancialAccount" account ON account.id = transaction."accountId" AND ${notDeleted(alias(financialAccount, "account"))} WHERE transaction.id = ${id} AND ${notDeleted(alias(financialTransaction, "transaction"))})`;
+  sql`ARRAY(SELECT account."ledgerPartyId" FROM "FinancialTransaction" transaction LEFT JOIN "FinancialAccount" account ON account.id = transaction."accountId" AND ${notDeleted(alias(financialAccount, "account"))} WHERE transaction.id = ${id} AND ${notDeleted(alias(financialTransaction, "transaction"))})`;
 
 export const allocationCohort = "financialTransactionAllocationDefects";
 export const transactionRefKeeperField = "transactionReferenceKeeper";

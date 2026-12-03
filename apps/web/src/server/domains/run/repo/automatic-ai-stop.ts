@@ -3,10 +3,8 @@ import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { householdDateTime, householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
-import { notDeleted } from "~/server/db/helpers/predicates";
 import { appSettings } from "~/server/db/schema";
 import { wakeAfterCommit } from "~/server/kernel/wake";
 
@@ -41,10 +39,8 @@ export async function resumeAutomaticAi(db: Database) {
   return withTransactionDatabase(db, async (tx) => {
     await (await import("~/server/kernel/api")).enterHouseholdGate(tx);
     await getDb(tx)
-      .execute(sql`UPDATE "RunOperation" SET result=result - 'memberStopped' || '{"memberResumed":true}'::jsonb
-      WHERE kind='agent_work_cohort' AND (result ? 'memberStopped' OR EXISTS (
-        SELECT FROM "Run" r WHERE r.id="RunOperation"."runId" AND ${notDeleted("r")} AND r."endedAt" >= ${householdDateTime(householdLocalDate()).toISOString()}::timestamptz
-      ))`);
+      .execute(sql`UPDATE "RunOperation" SET result=result - 'memberStopped'
+      WHERE kind='agent_work_cohort' AND result ? 'memberStopped'`);
     await getDb(tx).delete(appSettings).where(eq(appSettings.id, SETTINGS_ID));
     const resumed = await getDb(tx).execute<{ id: string }>(sql`
       UPDATE "Ask" SET "waitCause" = CASE WHEN feature = 'image.process.lift' THEN ${kernelWaitCause.enum.device} END,

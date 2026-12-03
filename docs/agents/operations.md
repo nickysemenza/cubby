@@ -43,9 +43,8 @@ when the current evidence proves the result. Otherwise research the missing
 fact, starting with retained evidence and the domain playbook. If a source has
 yet to arrive, record the missing fact and the event that will reopen the
 record. A genuine member decision goes to Needs you with its evidence and
-offered choices. A recurring unsupported case belongs on the Run as one
-finding. Stop starting cohorts on unchanged inputs when the last one settled
-nothing and identified no new wait.
+offered choices. Record each unfinished assignment’s specific missing evidence
+and the input that can reopen it. Keep other eligible records moving.
 
 For longer sessions, save each assigned shortcode, its canonical shortcode
 after redirects, evidence tried, outcome and receipt as you go. Use private
