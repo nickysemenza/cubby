@@ -43,7 +43,6 @@ export const kernelWaitCause = z.enum([
   "funding",
   "provider_capacity",
   "in_flight",
-  "stopped",
   "configuration",
   "rendition",
   "sweep_turn",

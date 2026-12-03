@@ -19,7 +19,7 @@ import { createParser } from "eventsource-parser";
 import { z } from "zod";
 
 import { type UnparsedError } from "~/lib/error-utils";
-import { withAiBudget, withPlanBudget } from "~/server/ai/budget";
+import { withPlanAvailability } from "~/server/ai/budget";
 import { gatewayFetch, type GatewayTransport } from "~/server/ai/gateway";
 import { recordAiUsage } from "~/server/ai/usage";
 import type { Database } from "~/server/db";
@@ -353,16 +353,8 @@ async function forwardGatewayAttempt(
     port.transport(provider, {
       metadata: { feature: FEATURE, operation },
       funding,
-      // Paid calls and background plan calls use their own window budgets.
       beforePlanRequest: model
-        ? withPlanBudget(
-            opts.db,
-            { model, runId: opts.runId, interactive: opts.interactive },
-            undefined,
-          )
-        : undefined,
-      beforePaidRequest: model
-        ? withAiBudget(opts.db, { model, runId: opts.runId }, undefined)
+        ? withPlanAvailability(opts.db, { model }, undefined)
         : undefined,
       onTransport: (selected) => {
         transport = selected;

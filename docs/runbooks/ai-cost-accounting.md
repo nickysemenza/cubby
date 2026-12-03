@@ -7,18 +7,13 @@ incremental charge and the standard API comparison; its nominal comparison
 tracks credit consumption separately from paid inference.
 Subscription fees remain separate.
 [ADR 0027](../adr/0027-tier-routed-models-on-a-funding-first-ladder.md) owns the
-funding ladder, and `server/ai/budget.ts` owns the budget defaults. The
-household AI budgets read frontier chat-model rows per fixed six-hour UTC window:
-the ChatGPT plan budget sums the standard cost of `plan` rows, and the paid
-budget sums every other row’s charged cost, falling back to the standard cost.
-Provider credits have no window budget: the status reports the standard cost of `subscriber_credit` rows per provider,
-and a credit runs until the provider refuses. Credit rows never count as paid.
-Both limits are editable inline in Settings → AI funding, or through
-`ai_funding.set_budget` with `planLimitUsd` and `paidLimitUsd`. These are soft
-limits read from the asynchronously written ledger. A priced Pi cohort send
-reserves its verified maximum in the current six-hour UTC window before
-transmission. Funding admission includes outstanding reservations. AI Usage
-reports charges from the usage ledger.
+funding ladder, and `server/ai/budget.ts` owns the spend read. No source has a
+household spend limit; each runs until its provider refuses. The funding status
+reads frontier chat-model rows per fixed six-hour UTC window: the standard cost
+of `subscriber_credit` rows per provider, the standard cost of `plan` rows, and
+every other row’s charged cost as paid, falling back to the standard cost.
+Credit rows never count as paid. The read uses the asynchronously written
+ledger and admits nothing. AI Usage reports charges from the usage ledger.
 
 Every call retains independent nullable `standardCost` and `chargedCost`, plus
 `costEvidence` identifying price provenance and the billing adjustment. Pricing
@@ -102,7 +97,7 @@ link reach it; never sum inclusive child totals into their parent. Pagination li
 only the displayed call list, not the subtotal. Missing usage on any attempt or
 an external processor makes coverage incomplete; device-completed work proves
 zero charge but does not invent a standard-cost comparison. Reads never call a
-model or count budget reservations as spend.
+model.
 
 Household usage summaries group by day, feature, provider, model, operation
 and transport; `groupBy: "by_job"` also splits by job and is for short windows.
@@ -130,9 +125,7 @@ ten minutes apart, then files it without a Run (a rolled-back or deleted Run).
 Automatic
 work and a member's one-off AI action (a suggestion, preview, recipe flow) have no
 Run: read those by `feature`,
-`operation` and `entity`. Budget totals read every row, whatever its Run. A call
-with no Run stops at its window budget unless it says a member is waiting
-(`isAutomaticAiCall`).
+`operation` and `entity`. Window spend totals read every row, whatever its Run.
 
 Run usage membership is an indexed union of directly attributed calls, linked
 image-job calls, and the calls of the image Asks those jobs owe. Resolve that set before reading

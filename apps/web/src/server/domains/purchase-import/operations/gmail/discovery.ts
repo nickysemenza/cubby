@@ -7,7 +7,6 @@ import {
   type RunId,
 } from "@cubby/schemas/identifiers";
 import { parseEntityId } from "@cubby/schemas/identifiers";
-import { expectedPaidOffer } from "@cubby/schemas/mail-import-settings";
 import {
   mailboxDiscoveryInput,
   mergeMailboxQueries,
@@ -39,7 +38,6 @@ import { z } from "zod";
 
 import type { UnparsedError } from "~/lib/error-utils";
 import { senderAddress } from "~/lib/vendor/domains";
-import { grantPaid } from "~/server/ai/funding-wait";
 import type { Database } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
@@ -176,7 +174,6 @@ export async function recordDeletedHistoryEvent(
 
 type DiscoveryMode = "new_mail" | "targeted";
 const broadDiscoveryScope = { kind: "mailbox", mode: "broad" } as const;
-type DiscoveryPaidGrant = { actor: ActorContext; paidOverBudgetUsd?: number };
 /** A paginated new-mail catch-up finishes first; pending searches follow. Planning asks for new mail itself. */
 const discoveryMode = (coverage: MailboxCoverage): DiscoveryMode =>
   coverage.history.pageToken ||
@@ -356,7 +353,6 @@ async function createDiscoveryPasses(
     scheduledBroad?: boolean;
     /** The Run that continues here ran on a member's request; its successors inherit it. */
     memberRequested?: boolean;
-    paidGrant?: DiscoveryPaidGrant;
     /** `manual` with `member_request` when a member asked; the cron and continuations are `scheduled`. */
     trigger: "manual" | "scheduled";
     cause: "member_request" | "scheduled";
@@ -372,27 +368,13 @@ async function createDiscoveryPasses(
     if (!(await canCreateBroadDiscovery(tx, identity, input, historyEnabledAt)))
       return [];
 
-    const launch = async (runId: RunId) => {
-      if (input.paidGrant) {
-        await grantPaid(
-          tx,
-          input.paidGrant.actor,
-          runId,
-          input.paidGrant.paidOverBudgetUsd,
-        );
-        await launchWorkflowRun(tx, {
-          runId,
-          purpose: "mail_discovery",
-          memberRequested: true,
-        });
-      } else
-        await launchWorkflowRun(tx, {
-          runId,
-          purpose: "mail_discovery",
-          automatic: true,
-          memberRequested: input.memberRequested,
-        });
-    };
+    const launch = (runId: RunId) =>
+      launchWorkflowRun(tx, {
+        runId,
+        purpose: "mail_discovery",
+        automatic: true,
+        memberRequested: input.memberRequested,
+      });
     if (input.clientKey) {
       const [existing] = await getDb(tx)
         .select({
@@ -448,15 +430,10 @@ async function createDiscoveryPasses(
         ...identity,
         scope,
         recovery: false,
-        memberRequested: input.memberRequested || Boolean(input.paidGrant),
+        memberRequested: input.memberRequested,
       });
       if (decision === RUN_ASK_OUTCOME_WAIT) continue;
       if (decision !== "available") {
-        if (
-          input.paidGrant &&
-          (await fundingPausedDiscovery(tx, identity, "running"))
-        )
-          return [];
         const canQueue =
           scope.kind === "mailbox"
             ? Boolean(coverage || input.broad)
@@ -469,10 +446,7 @@ async function createDiscoveryPasses(
         const queued = canQueue
           ? await findQueuedDiscoveryScope(tx, { ...identity, scope })
           : null;
-        if (queued && input.paidGrant) {
-          await launch(queued);
-          scheduled.push(queued);
-        } else if (canQueue && !queued) {
+        if (canQueue && !queued) {
           const progress = mailboxDiscoveryProgress.parse({
             attempt: 0,
             phase: "paused",
@@ -496,7 +470,7 @@ async function createDiscoveryPasses(
             purpose: "mail_discovery",
             generation: 1,
             restart: false,
-            memberRequested: input.memberRequested || Boolean(input.paidGrant),
+            memberRequested: input.memberRequested,
           });
           await getDb(tx)
             .update(runTable)
@@ -542,14 +516,12 @@ async function createDiscoveryPasses(
           admissionClass: "automatic",
         }),
       });
-      // Generation, paid authority and wake intent commit with creation; a
-      // concurrent drain must never claim a half-launched discovery.
+      // Generation and wake intent commit with creation; a concurrent drain
+      // must never claim a half-launched discovery.
       await launch(runId);
       scheduled.push(runId);
-      // One member action grants one Run's allowance, never one per lane.
       if (
         scope.kind === "mailbox" ||
-        input.paidGrant ||
         scheduled.length === MAIL_DISCOVERY_CAPACITY
       )
         break;
@@ -624,43 +596,12 @@ const pauseAuthorization = async (
   return true;
 };
 
-/** The mailbox's discovery a funding stop paused; it resumes in place. */
-async function fundingPausedDiscovery(
-  db: Database,
-  target: Pick<GmailSyncTarget, "ledgerPartyId" | "mailboxId">,
-  status: "paused_auth" | "running",
-) {
-  const [row] = await getDb(db)
-    .select({ id: runTable.id, dispatchError: runTable.dispatchError })
-    .from(runTable)
-    .where(
-      and(
-        eq(runTable.purpose, "mail_discovery"),
-        eq(runTable.ledgerPartyId, ledgerPartyId.parse(target.ledgerPartyId)),
-        sql`${runTable.input}->>'mailboxId' = ${target.mailboxId}`,
-        eq(runTable.status, status),
-        status === "paused_auth"
-          ? eq(runTable.failureCode, "execution_limit")
-          : undefined,
-        notDeleted(runTable),
-      ),
-    )
-    .limit(1);
-  return row;
-}
-
-/**
- * Starts discovery for each eligible mailbox. A mailbox whose discovery is
- * waiting for free AI capacity keeps that Run instead of starting another;
- * a member's `paidGrant` ("Run discovery now, paid allowed") records the
- * paid grant on the discovery it starts, resumes or joins.
- */
+/** Starts discovery for each eligible mailbox. */
 export async function startMailDiscovery(
   db: Database,
   options: {
     pageTransaction?: PassPageTransaction;
     target?: Pick<GmailSyncTarget, "ledgerPartyId" | "userId" | "mailboxId">;
-    paidGrant?: DiscoveryPaidGrant;
     /** The member who asked for this scan; their Runs are member-started. */
     requestedBy?: ActorContext;
     broad?: boolean;
@@ -671,15 +612,6 @@ export async function startMailDiscovery(
 ): Promise<MailboxDiscoveryStartOutput> {
   const transaction: PassPageTransaction =
     options.pageTransaction ?? ((work) => work(db));
-  const grantDiscovery = async (db: Database, runId: RunId) => {
-    if (options.paidGrant)
-      await grantPaid(
-        db,
-        options.paidGrant.actor,
-        runId,
-        options.paidGrant.paidOverBudgetUsd,
-      );
-  };
   let started = 0;
   let running = 0;
   const requested = options.target;
@@ -724,21 +656,6 @@ export async function startMailDiscovery(
           await launchQueuedControlledMailImport(db, target.mailboxId);
         return 0;
       }
-      const waiting =
-        options.paidGrant && !options.broad
-          ? await fundingPausedDiscovery(db, target, "paused_auth")
-          : null;
-      if (waiting) {
-        if (expectedPaidOffer.safeParse(waiting.dispatchError).success) {
-          return 0;
-        }
-        await grantDiscovery(db, waiting.id);
-        await launchWorkflowRun(db, {
-          runId: waiting.id,
-          purpose: "mail_discovery",
-        });
-        return 1;
-      }
       const runIds = await createDiscoveryPasses(db, {
         ledgerPartyId: target.ledgerPartyId,
         // An inherited `runId` would make `ensureRun` return the caller's Run.
@@ -761,7 +678,6 @@ export async function startMailDiscovery(
           !options.requestedBy.agentId?.startsWith("pi:") &&
           options.requestedBy.channel !== "system",
         memberRequested: options.broad,
-        paidGrant: options.paidGrant,
         frozen: {
           ...(!options.broad && { emailAuditVersion: 1 as const }),
           mailboxId: target.mailboxId,
@@ -771,13 +687,6 @@ export async function startMailDiscovery(
             : "classification_only",
         },
       });
-      if (runIds.length === 0) {
-        const active =
-          options.paidGrant &&
-          (await fundingPausedDiscovery(db, target, "running"));
-        if (active) await grantDiscovery(db, active.id);
-        return 0;
-      }
       return runIds.length;
     });
     if (count) started += count;

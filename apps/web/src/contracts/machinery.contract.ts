@@ -120,7 +120,7 @@ export const machineryContract = defineContract(
     needsYou: query({
       exposure: "capability",
       description:
-        "Member questions, one row per cluster, oldest first. With cluster, read its records and offered actions. With summary, page cause groups with full totals and a default of five; paidRetryGroups lists priced approvals outside the member-hold count. Use their cluster keys to read the priced actions. With actor: agent, read agent-supplied kernel gaps and member-visible Email import research.",
+        "Member questions, one row per cluster, oldest first. With cluster, read its records and offered actions. With summary, page cause groups with full totals and a default of five. With actor: agent, read agent-supplied kernel gaps and member-visible Email import research.",
       input: z.strictObject({
         limit: z.number().int().min(1).max(100).optional(),
         offset: z.number().int().nonnegative().optional(),

@@ -405,8 +405,10 @@ describe("Member session assignments", () => {
           .from(run)
           .where(eq(run.purpose, "agent_work")),
       ).toHaveLength(1);
-      const { resumeAutomaticAi } = await import("./automatic-ai-stop");
-      await resumeAutomaticAi(ctx.db);
+      // A member clears the cancelled cohort's stop before admission resumes it.
+      await getDb(ctx.db).execute(
+        sql`UPDATE "RunOperation" SET result = result - 'memberStopped' WHERE kind = 'agent_work_cohort'`,
+      );
       await admitAgentWork(ctx.db);
       const [continued] = await getDb(ctx.db)
         .select()

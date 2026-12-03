@@ -81,7 +81,7 @@ export const MCP_TOOL_DESCRIPTIONS = {
   },
   ai_funding: {
     description:
-      "Change household-wide frontier AI funding (every feature's frontier chat calls, not only Mail import); read it with ai_funding_read.status. Call only on the member's explicit instruction.",
+      "Clear recorded household-wide frontier AI funding refusals (every feature's frontier chat calls, not only Mail import); read funding with ai_funding_read.status. Call only on the member's explicit instruction.",
   },
   data_exception: {
     description:

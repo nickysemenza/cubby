@@ -99,15 +99,8 @@ export interface RunServices {
    * starts; without one the host pauses the Run for authorization and throws.
    */
   authorize(): Promise<void>;
-  /** Commit the bound Run allowance before one physical paid transmission. */
-  admitPaidInference(request: GatewayFetchRequest): Promise<void>;
-  /** A refusal when background work has spent this window's plan budget. */
-  admitPlanInference(request: GatewayFetchRequest): Promise<string | null>;
-  /**
-   * Why no free source can fund this background Run's escalation now (each is
-   * refused or has spent its window budget), else null.
-   */
-  escalationUnavailable(): Promise<string | null>;
+  /** Fence one physical paid transmission on the Run's grant, executability and quiet hours. */
+  admitPaidInference(): Promise<void>;
   /** The Run's public identity: its purpose and agent instance name. */
   loadScope(includeCohort?: boolean): Promise<{
     cohortExpiresAt?: number;

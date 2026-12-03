@@ -76,8 +76,8 @@ asked where they do not apply (a grocery asked which plant it grows).
    policy's bar to act or request review, a line mapping or a missing fact is
    agent work or an Evidence wait, never a member question. Needs you holds
    only answerable Member holds. A member chooses between likely duplicates,
-   settles a money conflict, resolves an identity ambiguity, or authorizes new
-   spending once for a priced batch. A missing fact names its Evidence wait.
+   settles a money conflict or resolves an identity ambiguity. A missing fact
+   names its Evidence wait.
    Agent work appears in the Agent view. Changes by Cubby lists what Cubby did. Tuning is an agent procedure (`decision-grading`), not a screen.
 
 ## Consequences

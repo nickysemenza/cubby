@@ -1,5 +1,4 @@
 import { aiFundingContract } from "~/contracts/ai.contract";
-import { setAiBudget } from "~/server/ai/budget";
 import { readAiFundingStatus, resetFundingRefusal } from "~/server/ai/funding";
 import { resumeFundingPausedRuns } from "~/server/ai/funding-wait";
 import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
@@ -13,9 +12,9 @@ async function assertMember(context: AuthenticatedRequestContext) {
 }
 
 /**
- * Funding changes let a refused source answer again, so work paused for
- * funding under the old state retries now; anything still without capacity
- * pauses again before spending.
+ * Clearing a refusal lets that source answer again, so work paused for
+ * funding retries now; anything still without capacity pauses again before
+ * spending.
  */
 async function fundingChanged(context: AuthenticatedRequestContext) {
   await resumeFundingPausedRuns(context.db, { anyWindow: true });
@@ -24,11 +23,6 @@ async function fundingChanged(context: AuthenticatedRequestContext) {
 
 export const aiFundingHandlers = implementOperationDomain(aiFundingContract, {
   status: async (context) => readAiFundingStatus(context.db),
-  setBudget: async (context, input) => {
-    await assertMember(context);
-    await setAiBudget(context.db, input);
-    return fundingChanged(context);
-  },
   resetFundingRefusal: async (context, input) => {
     await assertMember(context);
     await resetFundingRefusal(input.source);

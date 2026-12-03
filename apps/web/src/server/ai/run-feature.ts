@@ -63,7 +63,7 @@ import {
   type PiCallTarget,
   type SharedEffort,
 } from "~/server/ai/adapters";
-import { withAiBudget, withPlanBudget } from "~/server/ai/budget";
+import { withPlanAvailability } from "~/server/ai/budget";
 import { stopForFunding } from "~/server/ai/funding-wait";
 import {
   cachedCall,
@@ -166,14 +166,10 @@ export function planStructuredRun<T = unknown>(
       requestTimeoutMs: ctx.ownAsk ? 30_000 : undefined,
       subscriptionRequired: ctx.subscriptionRequired,
       subscriptionFallback: ctx.subscriptionFallback,
-      beforePaidRequest: withAiBudget(
+      beforePaidRequest: ctx.beforePaidRequest,
+      beforePlanRequest: withPlanAvailability(
         ctx.db,
-        { model: spec.model, runId: ctx.runId },
-        ctx.beforePaidRequest,
-      ),
-      beforePlanRequest: withPlanBudget(
-        ctx.db,
-        { model: spec.model, runId: ctx.runId, interactive: ctx.interactive },
+        { model: spec.model },
         ctx.beforePlanRequest,
       ),
     },

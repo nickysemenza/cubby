@@ -1,22 +1,25 @@
 import type { RunId } from "@cubby/schemas/identifiers";
+import { agentImportRunPurpose } from "@cubby/schemas/import-run-agent";
 import { mailResearchRunInput } from "@cubby/schemas/run-fields";
 import {
   type GatewayFetchRoutes,
   type GatewayFetchRequest,
 } from "@cubby/shared/ai/gateway-request";
 import { supportedChatModelSchema } from "@cubby/shared/ai/models";
-import { z } from "zod";
 
-import { aiBudgetCovers } from "~/server/ai/budget";
-import { planBudgetRefusal, isBackgroundRun } from "~/server/ai/funding";
-import { admitPaid } from "~/server/ai/funding-wait";
+import { quietHoursEnd } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import {
   assertSelectedMailSources,
   readMailImportLineage,
   type RunExecutionIdentity,
 } from "~/server/domains/purchase-import/repo/execution-lineage";
-import { assertRunExecutable } from "~/server/domains/run/repo/execution-context";
+import { findActivePurchaseAgentGrant } from "~/server/domains/run/repo/agent-auth";
+import { readRun } from "~/server/domains/run/repo/ai-work-state";
+import {
+  assertExecutableRun,
+  assertRunExecutable,
+} from "~/server/domains/run/repo/execution-context";
 
 function runningOwnerMatches(
   live: RunExecutionIdentity | undefined,
@@ -32,9 +35,7 @@ function runningOwnerMatches(
 
 /**
  * Whether a request is a frontier chat call. Compare the path only: pi-ai's
- * Anthropic SDK posts `v1/messages?beta=true`, and an exact match on the
- * endpoint (query included) let every Claude credit call bypass the credit
- * window budget (2026-10-19: $9.98 of $5 spent with no refusal).
+ * Anthropic SDK posts `v1/messages?beta=true`.
  */
 const isChatEndpoint = (request: GatewayFetchRequest) =>
   ["responses", "v1/messages"].includes(request.endpoint.split("?")[0] ?? "");
@@ -100,46 +101,33 @@ async function selectedCoordinatorExecution(
   return false;
 }
 
-/** The frontier chat model a request names; other endpoints are never budgeted. */
-async function budgetedModel(request: GatewayFetchRequest) {
-  if (!isChatEndpoint(request)) return undefined;
-  const model = z.object({ model: z.string() }).safeParse(await request.query())
-    .data?.model;
-  return model && aiBudgetCovers(model) ? model : undefined;
-}
-
-/**
- * Run-bound paid admission (ADR 0027). The Run must still be executable.
- * Every Run, background included, spends within the paid budget, or past it
- * by a "Run now, paid allowed" grant's confirmed allowance. A stop pauses the
- * Run so recovery can resume it in a later window.
- */
+/** Run-bound paid fence: the Run, or the selected coordinator it continues, must still be executable. */
 export function paidRunPreflight(
   db: Database,
   runId: RunId,
 ): NonNullable<GatewayFetchRoutes["beforePaidRequest"]> {
   return async (request) => {
-    // A member-requested coordinator is foreground work, not background spend.
     if (await selectedCoordinatorExecution(db, runId, request)) return;
-    await assertRunExecutable(db, runId);
-    if (!(await budgetedModel(request))) return;
-    await admitPaid(db, { runId });
-    // The final admission read is the cancellation boundary.
     await assertRunExecutable(db, runId);
   };
 }
 
 /**
- * Run-bound plan admission: background work stops drawing the ChatGPT plan
- * once its window budget is spent. The returned refusal advances the funding
- * ladder; interactive work stays unbudgeted.
+ * A coordinator's paid send, record cohorts included: its Run stays
+ * executable under the member's live Purchase Agent grant. A nested paid tool can reach this after its model turn
+ * began at 22:59, so routine work waits out quiet hours here too.
  */
-export function planRunPreflight(
-  db: Database,
-  runId: RunId,
-): NonNullable<GatewayFetchRoutes["beforePlanRequest"]> {
-  return async (request) =>
-    (await budgetedModel(request)) && (await isBackgroundRun(db, runId))
-      ? planBudgetRefusal(db)
-      : null;
+export async function assertCoordinatorPaidSend(db: Database, runId: RunId) {
+  const owner = assertExecutableRun(await readRun(db, runId, { live: true }));
+  if (
+    !agentImportRunPurpose.safeParse(owner.purpose).success ||
+    !owner.actorUserId ||
+    !(await findActivePurchaseAgentGrant(db, owner.actorUserId))
+  )
+    throw new Error("The coordinator grant is no longer active.");
+  if (
+    (owner.trigger === "scheduled" || owner.trigger === "discovery") &&
+    quietHoursEnd()
+  )
+    throw new Error("Routine paid requests wait until 07:00 Pacific.");
 }

@@ -103,7 +103,7 @@ export async function admissionRead<T>(
       throw new AdmissionDatabaseFault(error.message, { cause: error });
     const pg = findPgError(error);
     if (!(error instanceof Error)) throw error;
-    // A budget or executability refusal is a plain Error and stays final.
+    // A grant, quiet-hours or executability refusal is a plain Error and stays final.
     if (!pg && !(error instanceof DrizzleQueryError)) throw error;
     const root = pg
       ? `${pg.code} ${pg.message ?? ""}`.trim()
@@ -275,42 +275,12 @@ export function runServicesFor(
           );
         return claim?.id ?? null;
       }),
-    admitPaidInference: (request) =>
+    admitPaidInference: () =>
       admissionRead(() =>
         withDatabase(async (db) => {
           await (
-            await import("~/server/ai/agent-spend-context")
-          ).admitAgentPaidSend(db, runId, request, undefined, (basis, logId) =>
-            withHostDatabase(env, ctx, async (ledger) =>
-              (await import("~/server/ai/priced-cohort")).linkPricedResponse(
-                ledger,
-                basis,
-                runId,
-                logId,
-              ),
-            ),
-          );
-        }),
-      ),
-    admitPlanInference: (request) =>
-      admissionRead(() =>
-        withDatabase(async (db) => {
-          const [{ planRunPreflight }, { runEntityId }] = await Promise.all([
-            import("~/server/domains/purchase-import/service/execution-transport"),
-            import("@cubby/schemas/identifiers"),
-          ]);
-          return planRunPreflight(db, runEntityId.parse(runId))(request);
-        }),
-      ),
-    escalationUnavailable: () =>
-      admissionRead(() =>
-        withDatabase(async (db) => {
-          const [{ escalationFundingRefusal }, { runEntityId }] =
-            await Promise.all([
-              import("~/server/ai/funding"),
-              import("@cubby/schemas/identifiers"),
-            ]);
-          return escalationFundingRefusal(db, runEntityId.parse(runId));
+            await import("~/server/domains/purchase-import/service/execution-transport")
+          ).assertCoordinatorPaidSend(db, runId);
         }),
       ),
     coordinatorRetired: () =>

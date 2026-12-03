@@ -57,10 +57,9 @@ events (`gmail/persistence.ts`). The explicit broad crawl acquires Email
 identities and skips known identities before fetching bodies. Existing uncertain and
 unclassified records remain available on the classification queue. Member
 sessions use their existing record lease and publish a checksum-bound
-classification receipt. The paid fallback uses the reclassification Run
-and one price decision for the remaining selection against cumulative
-fallback spend for the mailbox. Both preserve accepted
-evidence and original content.
+classification receipt. The history fallback classifies through the
+reclassification Run on OpenAI credit, then paid funding. Both preserve
+accepted evidence and original content.
 
 Unattended acquisition reuses a terminal verdict for the same bytes.
 An unchanged relevance-model verdict stays in force until its input changes
@@ -125,8 +124,7 @@ Fresh automatic discovery and its continuations yield the mailbox slot to a
 retained scheduled discovery whose failed execution has a runnable recovery
 Pass. The existing Pass keeps its backoff, frozen scope and evidence; only its
 current fenced claim restores the Run. Paused, cancelled, retired or superseded
-work does not reserve this recovery admission, and explicit paid launches keep
-their funding admission.
+work does not reserve this recovery admission.
 
 ### Mailbox admission and coverage
 
@@ -141,7 +139,7 @@ pending. A search page does not request a new-mail check. A discovery Run
 that runs on a member's request, by its own origin or a member's retry of its
 Pass, passes that request to the searches its completion continues and to the
 Mail imports its pages start: they keep their scheduled origin and run during
-quiet hours. A paid grant stays with the Run it was given to. A completed ordinary Run with no Ask scope or step keeps only
+quiet hours. A completed ordinary Run with no Ask scope or step keeps only
 the query it searched once its continuation has fanned out; controlled Runs
 keep their roster as coverage evidence. Broad, new-mail and controlled scans own the
 whole mailbox. Broad waits behind both new-mail checks and targeted searches,
@@ -184,9 +182,7 @@ Repeated capacity deferrals consume no failure attempts.
 - Yielding preserves the frozen page, cursor, generation, attempts and funding
   deadline; its new FIFO request lets already queued owners proceed.
 
-Creation, generation and wake intent commit together. A manual paid-start
-action grants one Run's allowance and never duplicates it across parallel
-lanes. Cancellation removes demand, and a missing or terminal Pass leaves the
+Creation, generation and wake intent commit together. Cancellation removes demand, and a missing or terminal Pass leaves the
 Run visible for recovery instead of hiding it as an automatic wait.
 
 Discovery acquires at most five messages from its frozen provider page per Pass
@@ -285,8 +281,9 @@ Admission (`mail-import-run.ts`) freezes up to 50 Emails' checksums into one
 `mail_import` Run with a RunTarget per Email, assigns ownership through
 `Email.runId`, and dispatches `start_or_resume` to the `run.execute` Pass in
 the admission transaction (`dispatch.ts`). Each paid call checks the Run is
-still executable and draws from the household AI budget
-(`execution-transport.ts`, `server/ai/budget.ts`).
+still executable; a coordinator's paid call also requires the member's live
+Purchase Agent grant and, for routine work, daylight
+(`execution-transport.ts`).
 
 Existing discovery wakes also recover untouched automatic unresolved work when
 its retained original changes, its sender becomes verified, or accepted source
@@ -350,9 +347,8 @@ coordinator's stated facts, outside the conversation; the `fast` coordinator
 keeps the Email, its cache and every write
 ([ADR 0027](../../../../../../../docs/adr/0027-tier-routed-models-on-a-funding-first-ladder.md)).
 Spent questions survive re-claims and coordinator recovery, and each answer's
-usage records operation `agent.escalation`. A background Run whose free sources
-are all refused or spent lets the primary settle the Email rather than
-escalate onto paid funding.
+usage records operation `agent.escalation`. Escalation rides the funding
+ladder like any other call.
 
 **Web research.** `research_web` asks the `standard` tier one public identity
 question (`vendor_identity` or `product_identity`) with the provider's hosted
@@ -361,8 +357,7 @@ three searches), outside the conversation. It sends the coordinator's question
 and stated public facts, never the Email. An answer must cite at least one
 source (url, title, verbatim quote) or it is refused. Each Email may spend two
 calls, cited or not; spent calls survive re-claims and recovery, and each
-call's usage records operation `agent.web_research`. Funding follows the
-escalation check, so research adds no spend authority. Sources feed Vendor
+call's usage records operation `agent.web_research`. Sources feed Vendor
 `distinctFrom`, a new Vendor's website and notes, and Product identity notes;
 web pages never prove what the household paid.
 
@@ -619,7 +614,7 @@ cache. Bindings, the OAuth client and deploy constraints are in
   gateway shim disables parallel tool calls for top-level declarations and
   Responses transcript tool batches: pi ends a run on a terminating
   tool only when it is the round's sole call. A paid- or credit-admission
-  refusal (household AI budget, Run no longer executable) reaches the
+  refusal (revoked grant, quiet hours, Run no longer executable) reaches the
   coordinator as an HTTP 403 carrying its reason, not a network error.
 - Run purposes and MCP authority are declared in
   `packages/schemas/src/import-run-agent.ts`. The shared host records model
@@ -690,7 +685,7 @@ close cannot discard its replacement.
 
 ### Trust boundary
 
-A delegated cohort must hold a live record lease at each write. Reconciliation checks the lease at admission and publication. An identity answer requires the offered action on the current basis. A file import retains the prepare receipt and rechecks every automatic Product resolution while committing. The calendar publisher can confirm a landed CalDAV write through its canonical audit receipt. Missing receipts keep the marker until verification. New spending, destructive actions and resuming stopped AI remain member controls.
+A delegated cohort must hold a live record lease at each write. Reconciliation checks the lease at admission and publication. An identity answer requires the offered action on the current basis. A file import retains the prepare receipt and rechecks every automatic Product resolution while committing. The calendar publisher can confirm a landed CalDAV write through its canonical audit receipt. Missing receipts keep the marker until verification. Destructive actions remain member controls.
 
 The agent reads untrusted mail and photos, so prompt injection must not reach
 anything beyond the Run it serves. It runs in Worker `cubby` behind an

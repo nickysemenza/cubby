@@ -312,9 +312,7 @@ const detailSlots = {
           import("~/features/run/purchase-import-run-detail"),
           "RunImportControls",
         ),
-      (run) =>
-        isImportRun(run) ||
-        (run.purpose === "background" && run.status === "paused_auth"),
+      isImportRun,
     ),
     "import-stats": runReportSlot("import-stats", isImportRun),
     "import-progress-live": runReportSlot(

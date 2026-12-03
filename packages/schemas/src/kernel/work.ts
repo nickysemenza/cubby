@@ -43,7 +43,6 @@ export const needsYouPage = z.object({
   count: z.number().int().nonnegative(),
   clusterCount: z.number().int().nonnegative(),
   groups: z.array(reviewGroup).optional(),
-  paidRetryGroups: z.array(reviewGroup).optional(),
 });
 export type NeedsYouPage = z.infer<typeof needsYouPage>;
 

@@ -471,7 +471,6 @@ export const runnerAsk = (
   recovery: AskRecoveryPolicies,
 ): SQL =>
   sql`${a}.state = ${ASK.queued} AND NOT ${a}.hosted AND (${a}.executor IS NULL OR ${a}.executor = ${RUNNER_ASK_EXECUTOR} OR (${a}."claimToken" IS NOT NULL AND ${a}."claimDeadline" IS NULL)) AND ${a}."cancelledAt" IS NULL
-    AND ${a}."waitCause" IS DISTINCT FROM ${kernelWaitCause.enum.stopped}
     AND ${a}.attempts < ${a}."maxAttempts" AND ${a}.feature = ANY(${textArrayParam(features)})
     AND ${askHasLiveWaiter(a)} AND (NOT (${askFeatureIn(a, recovery.runOwned)}) OR ${hasEligibleAskRun(a, askRunOwnerMode(a, recovery))})
     AND NOT ${settledWithoutAnswerSql(a)}`;
@@ -696,7 +695,6 @@ async function parkPartition(
     "waitCause" = ${kernelWaitCause.enum.provider_capacity}, ${table === "Ask" ? sql`"lastError" = NULL,` : sql``}
     "availableAt" = now() + ${contentionBackoff(sql`${sql.identifier(table)}`)}, "updatedAt" = now()
     WHERE ${match} AND "cancelledAt" IS NULL AND "availableAt" <= now()
-      AND "waitCause" IS DISTINCT FROM ${kernelWaitCause.enum.stopped}
       AND attempts < "maxAttempts"
       AND ${
         table === "Ask"
@@ -797,7 +795,6 @@ export async function claimExternalAskRow(
           "claimPartition"=${kind.claimLimit?.partition ?? null},
           "claimDeadline"=clock_timestamp()+${leaseInterval(options.leaseMs)}, executor=${options.executor}, "waitCause"=NULL
         WHERE id=${options.id}::uuid AND feature=${kind.feature} AND "cancelledAt" IS NULL
-          AND "waitCause" IS DISTINCT FROM ${kernelWaitCause.enum.stopped}
           AND NOT ${settledWithoutAnswerSql(sql`"Ask"`)}
           AND "availableAt"<=clock_timestamp() AND attempts < "maxAttempts"
           AND state=${ASK.queued} AND ("claimDeadline" IS NULL OR "claimDeadline"<=clock_timestamp())

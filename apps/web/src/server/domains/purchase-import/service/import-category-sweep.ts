@@ -10,7 +10,6 @@ import type {
 } from "@cubby/schemas/run-fields";
 import { z } from "zod";
 
-import { readAutomaticAiStop } from "~/server/domains/run/repo/automatic-ai-stop";
 import { widenQueuedScheduledSweep } from "~/server/domains/run/repo/run-step";
 import { startSweep } from "~/server/domains/run/service/sweep";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
@@ -59,11 +58,11 @@ function withProducts(
  * Suggest categories for the Products an import commit just created, as a
  * `scheduled` field Sweep: import Runs grant no entity writes, and nobody
  * started this sweep. Products join their import's scheduled category Sweep
- * when no page has started it yet, so the import's later commits share it
- * (another import's Sweep spends under that import's grant); otherwise a new Sweep nests under the import Run and waits its turn
- * behind older scheduled Sweeps. Additions at the auto-apply threshold apply;
- * an applied category settles the Purchase's arrival prompt
- * (`suggestion-sweep.ts`). The household automatic-work stop prevents launch.
+ * when no page has started it yet, so the import's later commits share it;
+ * otherwise a new Sweep nests under the import Run and waits its turn behind
+ * older scheduled Sweeps. Additions at the auto-apply threshold apply; an
+ * applied category settles the Purchase's arrival prompt
+ * (`suggestion-sweep.ts`).
  */
 export async function sweepImportedProductCategories(
   context: EntityKernelContext,
@@ -71,7 +70,6 @@ export async function sweepImportedProductCategories(
   importRunId: RunId,
 ): Promise<void> {
   if (productIds.length === 0) return;
-  if (await readAutomaticAiStop(context.db)) return;
   const codes = await lookupShortcodes(
     context.db,
     productIds.map((id) => parseEntityRef("product", id)),

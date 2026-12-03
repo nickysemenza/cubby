@@ -11,7 +11,6 @@ import {
 import type { MachineryCapability } from "@cubby/schemas/kernel/capability";
 import type { Machinery } from "@cubby/schemas/kernel/machinery";
 import {
-  ASK_BATCH_FIELD,
   GROUP_ANSWER_FIELD,
   groupAnswer,
   researchDuplicateMerge,
@@ -122,83 +121,6 @@ function admitted(
           action.field === (decision.field ?? null) &&
           isEqual(action.value ?? null, decision.value ?? null),
       ),
-  );
-}
-
-/** Recheck the exact batch membership and price before recording its one answer. */
-async function decideAskBatch(
-  db: Database,
-  viewer: ActorContext,
-  memberPartyId: string | null,
-  input: DecideInput,
-) {
-  requireMemberControl(viewer);
-  const kernel = await import("~/server/kernel/api");
-  const [selected] = input.decisions;
-  if (
-    !memberPartyId ||
-    viewer.runId ||
-    input.decisions.length !== 1 ||
-    !selected ||
-    !input.basis
-  )
-    throw createAppError(
-      "MACHINERY_DECISION_NOT_OFFERED",
-      "A member must answer the displayed retry batch.",
-    );
-  const basis = input.basis;
-  const { withAskRetryPrices } = await import("~/server/kernel/ask-gap");
-  const result = await withAskRetryPrices(async () => {
-    await kernel.askRetryBatches(db, memberPartyId);
-    const batchResult = await kernel.householdWrite(db, async (tx) => {
-      const batches = await kernel.askRetryBatches(tx, memberPartyId, true);
-      const batch = batches.find(
-        ({ item }) =>
-          item.entity === input.entity &&
-          item.shortcode === input.id &&
-          item.firstGap === basis.input &&
-          item.since === basis.since &&
-          isEqual(item.actions, basis.actions),
-      );
-      const answer = batch?.item.actions.find(
-        (action) =>
-          action.subject === selected.subject &&
-          action.channel === selected.channel &&
-          action.kind === selected.kind &&
-          action.field === selected.field &&
-          action.value === selected.value,
-      );
-      if (!batch || !answer) return null;
-      if (batch.cohort && answer.value === "retry")
-        await (
-          await import("~/server/ai/priced-cohort")
-        ).authorizeCohortRetry(tx, batch.cohort, true);
-      const decisions = await kernel.decide(
-        tx,
-        viewer,
-        batch.inputHashes.map((hash) => ({
-          channel: answer.channel,
-          kind: answer.kind,
-          subject: kernel.askSubject(hash),
-          field: kernel.ASK_OUTCOME_FIELD,
-          value: answer.value ?? null,
-        })),
-        { paidAskBatchAuthorized: true },
-      );
-      return { decisions };
-    });
-    if (!batchResult) {
-      const { publishOwedAskRetries } =
-        await import("~/server/kernel/ask-retry-publication");
-      const { productionKernel } = await import("~/server/kernel/kernel");
-      await publishOwedAskRetries(db, (await productionKernel()).registry);
-    }
-    return batchResult;
-  });
-  if (result) return result;
-  throw createAppError(
-    "MACHINERY_DECISION_NOT_OFFERED",
-    "The retry batch or its price changed. Refresh it before answering.",
   );
 }
 
@@ -778,8 +700,7 @@ async function decideCluster(
   const kernel = await import("~/server/kernel/api");
   if (
     input.action.field === "approval" ||
-    input.action.field === GROUP_ANSWER_FIELD ||
-    input.action.field === ASK_BATCH_FIELD
+    input.action.field === GROUP_ANSWER_FIELD
   )
     throw createAppError(
       "MACHINERY_DECISION_NOT_OFFERED",
@@ -1024,13 +945,6 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
     };
   },
   decide: async (context, input) => {
-    if (input.decisions.some((decision) => decision.field === ASK_BATCH_FIELD))
-      return decideAskBatch(
-        context.db,
-        context.actorContext,
-        (await context.currentParty())?.id ?? null,
-        input,
-      );
     if (
       input.basis &&
       input.entity === "email" &&

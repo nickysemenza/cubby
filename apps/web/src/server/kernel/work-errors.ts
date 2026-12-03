@@ -3,9 +3,6 @@ import type { ExecutionWaitReason } from "@cubby/schemas/execution";
 /** Fresh evidence or eligibility is required; retire the stale target without spending attempts. */
 export class WorkEvidenceObsoleteError extends Error {}
 
-/** The held Ask needs a fresh priced decision before another send. */
-export class AskRetryPriceRequired extends Error {}
-
 /** Pure control signals shared with providers without importing the database runtime. */
 export class WorkPausedError extends Error {}
 /** A page may retry this target alone after rolling back its shared publication. */
@@ -23,7 +20,7 @@ export class WorkRetryableError extends Error {}
  * | Bounded retry | Transient Pass, Ask, scope or coordinator failure | Claim attempt ladder |
  * | Bounded retry | Household gate, partition, cached response producer, mailbox owner, fields conflict, history row, Run progress | Active holder or growing contention delay |
  * | Bounded retry | Freshness replay and empty queue delivery | Four deliveries before daylight recovery |
- * | Parked probe | Automatic AI stop, controlled mailbox pause, gateway configuration, AVIF rendition | Member change, verified rendition or daytime check |
+ * | Parked probe | Controlled mailbox pause, gateway configuration, AVIF rendition | Member change, verified rendition or daytime check |
  * | Parked probe | Unknown Ask, pending answers, Vectorize visibility, queued Sweep | Settlement, daytime visibility check or preceding Sweep |
  * | Parked probe | Snapshot, Needs you, mail census, import-completion Sweep, history selection | First daytime admission |
  */
@@ -33,7 +30,7 @@ export class WorkDeferredError extends Error {
     readonly until: Date,
     readonly reason: ExecutionWaitReason,
     /** A parked probe has no retry clock. The owning writer or daytime check releases it. */
-    readonly probe?: "stopped" | "configuration" | "rendition",
+    readonly probe?: "configuration" | "rendition",
   ) {
     super(message);
   }

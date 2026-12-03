@@ -67,7 +67,7 @@ order without counting. Keep `pagination.pageIndex` at 0 and set
 `filters.relevanceAfter` to the last Email's code for each next page.
 If the session cannot classify the evidence, release its claim and send the
 remaining selection together to `purchase_import.email_reclassify` with
-`fallback: true`. See the [shared paid allowance](../import-evidence-convergence.md#acceptance-and-corrections).
+`fallback: true`.
 
 A shared platform sender domain never identifies the seller by itself. Confirm
 an exact address on a Vendor to attribute its mail and search it; removing the
@@ -92,8 +92,8 @@ Pi imports what is unambiguous and leaves the rest in the Work queue. Each
 unresolved Email becomes its own Work item, routed to an agent, to you, or to
 Cubby itself when it is only waiting for another source. A transient failure
 retries automatically with the same model; other failures stop with the raw
-error. When the household AI budget runs out, Runs pause and resume once budget
-is available again.
+error. When every AI funding source refuses, Runs pause and resume when funding
+returns.
 
 The [purchase import service](../../apps/web/src/server/domains/purchase-import/service/README.md#mail-import-end-to-end)
 owns the admission, settlement, retry and coverage contracts.

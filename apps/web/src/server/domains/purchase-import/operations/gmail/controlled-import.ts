@@ -29,7 +29,6 @@ import {
 } from "~/server/domains/purchase-import/repo/gmail/vendor-mail-scope";
 import { setMailImport } from "~/server/domains/purchase-import/repo/mail-import-settings";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
-import { recordPaidGrant } from "~/server/domains/run/repo/paid-grant";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { launchWorkflowRun } from "~/server/workflows/runs/lifecycle";
@@ -242,8 +241,6 @@ export async function startControlledMailImport(
         failureCode: "controlled_mail_queued",
       })
       .where(eq(run.id, id));
-    // This grant permits paid AI only within the household budget.
-    await recordPaidGrant(tx, actor, { runId: id });
   });
   const control = await launchQueuedControlledMailImport(db, input.mailboxId);
   if (!control) throw new Error("The controlled import request was not saved.");

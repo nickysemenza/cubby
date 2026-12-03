@@ -555,26 +555,20 @@ that [ADR 0027](adr/0027-tier-routed-models-on-a-funding-first-ladder.md)
 records and `fundedChatAttempts` implements: OpenAI API credits, Claude
 subscriber credits, the ChatGPT subscription, then paid Unified Billing, each answering
 with its route's model for the call's tier (`CHAT_TIER_MODELS`). A step advances
-only on a funding refusal. Window budgets, the plan budget and their defaults
-live in `apps/web/src/server/ai/budget.ts`; this page owns the provider setup
-and the refusal mechanics below. Run funding pauses and resumption are in
+only on a funding refusal. No source has a household spend limit or member
+approval; `apps/web/src/server/ai/budget.ts` reads spend per six-hour window for
+the status. This page owns the provider setup and the refusal mechanics below.
+Run funding pauses and resumption are in
 [Durable Jobs](jobs.md#waits-and-limits).
 
-Provider credits (Claude and OpenAI API) have no window budget: each runs until
-its provider refuses, and the status reports its standard-cost spend by provider
-under billing reason `subscriber_credit`. Background work (a Run whose lineage
-root was scheduled, discovered or backfilled) draws the ChatGPT plan only
-within its window budget (`planLimitUsd`, $2 when never set, at standard cost), because
-the household shares the plan with its own use. Past it, `beforePlanRequest`
-returns a `cubby_plan_budget_reached` funding refusal and the ladder moves on;
-an unladdered plan call skips the plan for its paid or subscription-required
-path. The plan preflight (`planRunPreflight`) recognizes a chat call by endpoint
-path: pi-ai's Anthropic SDK posts `v1/messages?beta=true`. Paid calls stay
-within the paid budget (`paidRunPreflight`); a member's `run_now_paid` control
-event ("Run now, paid allowed" on the Run page, "Run discovery now, paid
-allowed" on the Mail import card, or MCP `run.lifecycle`/`run.discover_mail`)
-lets that Run and the imports its discovery starts pay past the paid budget by
-the confirmed `paidOverBudgetUsd` for the granting window.
+Each source runs until its provider refuses. The status reports provider-credit
+standard-cost spend by provider under billing reason `subscriber_credit`, plan
+standard cost, and paid charged cost. While the ChatGPT plan Durable Object
+holds a quota refusal, `beforePlanRequest` (`withPlanAvailability`) returns a
+`cubby_plan_budget_reached` funding refusal without sending and the ladder
+moves on; an unladdered plan call skips the plan for its paid or
+subscription-required path. A Run-bound paid send first checks that its Run is
+still executable (`paidRunPreflight`).
 
 **Credit refusals are held, not retried.** When a credit response is a funding
 refusal `classifyFundingRefusal` recognizes (a Console spend limit, a spent
@@ -602,20 +596,18 @@ object records it as `paid:gateway` with the raw body until the window end.
 While it holds, paid admission answers at once with a 402 replaying that raw
 body, so every paid caller pauses for funding exactly as on the gateway's own
 refusal, without an upstream call; a paid success clears it. "Retry paid now"
-(MCP `ai_funding.reset_funding_refusal` with `source: "paid"`) and a member's
-paid grant clear it; a budget change does not. It reads as `paid.state`
-`refused`.
+(MCP `ai_funding.reset_funding_refusal` with `source: "paid"`) clears it. It
+reads as `paid.state` `refused`.
 
 Each source in `ai_funding_read.status` carries a server-derived `availability`
-(`usable`, `blocker`, `until`) for background work: a recorded refusal or plan
-connection problem outranks a spent window budget. Settings shows it as one
+(`usable`, `blocker`, `until`) from its recorded refusal or plan connection
+state. Settings shows it as one
 Status chip per row (green usable, amber recovers by itself, red needs a
 member), with the raw reason behind that row's Details and its recovery action
 on the same row. A funding pause names its source: a paid refusal pauses the
 Run with `Paid models unavailable: <why> (<raw>); retrying at <window end>`,
 where `<why>` is an empty AI Gateway balance, a missing BYOK credential, or an
-exhausted provider credit balance, while a spent paid budget keeps
-`AI budget reached: $X of $Y paid…`.
+exhausted provider credit balance.
 
 Setup:
 
@@ -689,7 +681,7 @@ Semantic embeddings use the same named OpenAI-credit transport through shared
 egress, and on a credit refusal retry once as paid Unified Billing: `/ai/run`
 on `cubby` with the model's catalog id (`openai/text-embedding-3-small`),
 whose answer arrives wrapped in `result`. They keep their fixed embedding model,
-never try the ChatGPT plan, and have no window budget. When paid refuses too, a
+and never try the ChatGPT plan. When paid refuses too, a
 member's search fails with a readable error and background refresh waits for
 funding with its work owed. Response caching and usage accounting apply;
 credit usage records the subscriber-credit zero-charge evidence, paid usage
@@ -698,8 +690,8 @@ its standard cost, and cache hits keep their cache reason.
 OpenAI applies free credits before purchased credits, and unused subscription
 credits expire each billing cycle. An API key does not distinguish promotional
 from purchased balances: an organization with purchased credits may keep
-billing after the promotional balance is exhausted. Cubby window budgets are
-soft usage pacing, not a live promotional-balance meter. See
+billing after the promotional balance is exhausted. Cubby's per-window spend
+read is not a live promotional-balance meter. See
 [OpenAI API credit rules](https://developers.openai.com/api/docs/guides/chatgpt-api-credits).
 
 ### Pricing and transport
@@ -795,8 +787,7 @@ for the UTC day, once per usage event, and the daily 10,000-neuron allowance.
 Account-wide usage outside Cubby's ledger can change the invoice.
 
 Image descriptions claim one source at a time in funding order: OpenAI
-API credit, Claude subscriber credit, then ChatGPT plan. The existing
-priced Run decision can authorize a paid description for an active Run.
+API credit, Claude subscriber credit, ChatGPT plan, then paid Unified Billing.
 Apple descriptions remain explicit evaluations. Cutouts use Apple Vision.
 
 Image description consumers select confirmed corrections first, then the

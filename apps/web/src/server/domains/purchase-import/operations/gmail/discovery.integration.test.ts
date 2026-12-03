@@ -46,7 +46,6 @@ import {
   orderMail,
   orderMailAttachment,
   run,
-  runOperation,
   shipmentSourceCapture,
 } from "~/server/db/schema";
 import { readRetainedMail } from "~/server/domains/mail/repo/retained-mail";
@@ -57,11 +56,6 @@ import {
   setMailImport,
 } from "~/server/domains/purchase-import/repo/mail-import-settings";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
-import {
-  authorizeMailClassificationBatch,
-  completeFinishedMailOffers,
-  consumeMailClassificationTicket,
-} from "~/server/domains/run/repo/paid-send";
 import { readRunPass } from "~/server/domains/run/repo/run-execution";
 import { machineryHandlers } from "~/server/domains/work/operations/machinery.server";
 import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";
@@ -221,276 +215,6 @@ describe("scheduled Gmail discovery", () => {
     },
     research: async () => [],
   });
-  it("receipts one first-send quote for the mailbox batch and spends each ticket at most once", async () => {
-    const { params } = await seed();
-    const { id, shortcode } = await readRun(params.runId);
-    const fixedWindow = new Date();
-    const policy = {
-      automaticLimitCents: 100,
-      window: () => fixedWindow.toISOString(),
-      fence: async () => undefined,
-      hasFunding: async () => true,
-      checkFunding: vi.fn(async () => undefined),
-    };
-    const cheap = { model: "gpt-test", maxCostUsd: 0.12 };
-    const hashes = ["synthetic-one", "synthetic-two"];
-    expect(
-      await authorizeMailClassificationBatch(ctx.db, id, hashes, cheap, policy),
-    ).toBeNull();
-    expect(
-      await authorizeMailClassificationBatch(
-        ctx.db,
-        id,
-        [hashes[1]!],
-        cheap,
-        policy,
-      ),
-    ).toBeNull();
-    await expect(
-      authorizeMailClassificationBatch(
-        ctx.db,
-        id,
-        ["synthetic-unfunded"],
-        cheap,
-        {
-          ...policy,
-          hasFunding: async (_tx, total) => total < 0.35,
-        },
-      ),
-    ).resolves.toContain("Waiting for funding");
-    expect(
-      await consumeMailClassificationTicket(
-        ctx.db,
-        id,
-        hashes[0]!,
-        cheap,
-        policy,
-      ),
-    ).toEqual(expect.any(String));
-    expect(
-      await consumeMailClassificationTicket(
-        ctx.db,
-        id,
-        hashes[0]!,
-        cheap,
-        policy,
-      ),
-    ).toBe(false);
-    expect(
-      await consumeMailClassificationTicket(
-        ctx.db,
-        id,
-        hashes[1]!,
-        { ...cheap, maxCostUsd: 0.41 },
-        policy,
-      ),
-    ).toBe(false);
-    expect(
-      await consumeMailClassificationTicket(
-        ctx.db,
-        id,
-        hashes[1]!,
-        cheap,
-        policy,
-      ),
-    ).toEqual(expect.any(String));
-    expect(
-      await authorizeMailClassificationBatch(ctx.db, id, hashes, cheap, policy),
-    ).toBeNull();
-    const retryHash = hashes[0]!;
-    await getDb(ctx.db).insert(askTable).values({
-      inputHash: retryHash,
-      input: {},
-      feature: "uncertain-mail",
-      promptVersion: "synthetic",
-      producer: "model",
-      state: "unknown",
-    });
-    const retry = { ...policy, retryOnly: true };
-    await authorizeMailClassificationBatch(
-      ctx.db,
-      id,
-      [retryHash],
-      cheap,
-      retry,
-    );
-    await expect(
-      consumeMailClassificationTicket(ctx.db, id, retryHash, cheap, policy),
-    ).resolves.toBe(false);
-    // The kernel has already admitted the retry before the transport asks for a ticket.
-    await getDb(ctx.db)
-      .update(askTable)
-      .set({ state: "queued" })
-      .where(eq(askTable.inputHash, retryHash));
-    await authorizeMailClassificationBatch(
-      ctx.db,
-      id,
-      [retryHash],
-      cheap,
-      retry,
-    );
-    await expect(
-      consumeMailClassificationTicket(ctx.db, id, retryHash, cheap, policy),
-    ).resolves.toEqual(expect.any(String));
-    await authorizeMailClassificationBatch(
-      ctx.db,
-      id,
-      [retryHash],
-      cheap,
-      retry,
-    );
-    await expect(
-      consumeMailClassificationTicket(ctx.db, id, retryHash, cheap, policy),
-    ).resolves.toBe(false);
-    for (const hash of ["synthetic-third", "synthetic-fourth"])
-      await expect(
-        authorizeMailClassificationBatch(ctx.db, id, [hash], cheap, policy),
-      ).resolves.toBeNull();
-    await expect(
-      authorizeMailClassificationBatch(
-        ctx.db,
-        id,
-        ["synthetic-fifth"],
-        cheap,
-        policy,
-      ),
-    ).resolves.toBeNull();
-    const quote = { model: "gpt-test", maxCostUsd: 1.2 };
-    const ask = "synthetic-priced";
-    const offer = await authorizeMailClassificationBatch(
-      ctx.db,
-      id,
-      [ask],
-      quote,
-      policy,
-    );
-    expect(offer).toContain("$1.20");
-    if (!offer) throw new Error("Expected a synthetic paid offer");
-    const approve = (expectedPaidOffer?: string) =>
-      controlWorkflowRun(
-        ctx.db,
-        ctx.actor,
-        {
-          runPublicId: shortcode,
-          action: "run_now_paid",
-          expectedPaidOffer,
-        },
-        "mail_discovery",
-      );
-    await expect(approve()).rejects.toThrow("confirm its quoted price");
-    await approve(offer);
-    expect(
-      await consumeMailClassificationTicket(ctx.db, id, ask, quote, policy),
-    ).toEqual(expect.any(String));
-    expect(
-      await consumeMailClassificationTicket(ctx.db, id, ask, quote, policy),
-    ).toBe(false);
-    expect(
-      await getDb(ctx.db)
-        .select()
-        .from(runOperation)
-        .where(eq(runOperation.runId, id)),
-    ).toHaveLength(6);
-    expect(policy.checkFunding).toHaveBeenCalledTimes(4);
-    const [unused] = await getDb(ctx.db)
-      .insert(askTable)
-      .values({
-        inputHash: "synthetic-third",
-        input: {},
-        feature: "uncertain-mail",
-        promptVersion: "synthetic",
-        producer: "model",
-      })
-      .returning({ id: askTable.id });
-    await getDb(ctx.db).insert(askScope).values({
-      askId: unused!.id,
-      runId: id,
-      scopeKind: "run",
-      scopeKey: id,
-    });
-    await getDb(ctx.db)
-      .update(run)
-      .set({ status: "completed", endedAt: new Date() })
-      .where(eq(run.id, id));
-    await completeFinishedMailOffers(ctx.db, [unused!.id]);
-    const next = await ensureRun(ctx.db, ctx.actor, {
-      purpose: "mail_reclassify",
-    });
-    const hasFunding = vi.fn(
-      async (_db: typeof ctx.db, total: number) => total <= 1.61,
-    );
-    await expect(
-      authorizeMailClassificationBatch(
-        ctx.db,
-        next,
-        ["synthetic-fresh"],
-        cheap,
-        {
-          ...policy,
-          hasFunding,
-        },
-      ),
-    ).resolves.toBeNull();
-    expect(hasFunding).toHaveBeenCalledTimes(1);
-    expect(hasFunding.mock.calls[0]?.[1]).toBeCloseTo(0.12);
-
-    const fallback = () =>
-      ensureRun(ctx.db, ctx.actor, {
-        purpose: "mail_reclassify",
-        trigger: "manual",
-        execution: false,
-        input: {
-          kind: "mail_reclassify",
-          mode: "relevance",
-          fallback: true,
-          mailboxId: "synthetic-google-subject",
-          emails: [],
-        },
-      });
-    const first = await fallback();
-    const fallbackPolicy = {
-      ...policy,
-      window: () => new Date(fixedWindow.getTime() + 21_600_000).toISOString(),
-    };
-    const sixtyCents = { ...cheap, maxCostUsd: 0.6 };
-    await expect(
-      authorizeMailClassificationBatch(
-        ctx.db,
-        first,
-        ["synthetic-fallback-first"],
-        sixtyCents,
-        fallbackPolicy,
-      ),
-    ).resolves.toBeNull();
-    expect(
-      await consumeMailClassificationTicket(
-        ctx.db,
-        first,
-        "synthetic-fallback-first",
-        sixtyCents,
-        fallbackPolicy,
-      ),
-    ).toEqual(expect.any(String));
-    const second = await fallback();
-    const rest = ["synthetic-fallback-second", "synthetic-fallback-third"];
-    const twentyCents = { ...cheap, maxCostUsd: 0.2 };
-    const offerForRest = await authorizeMailClassificationBatch(
-      ctx.db,
-      second,
-      rest,
-      twentyCents,
-      fallbackPolicy,
-    );
-    expect(offerForRest).toContain("for 2 mail classifications");
-    expect(offerForRest).toContain("$0.40");
-    expect(
-      await getDb(ctx.db)
-        .select()
-        .from(runOperation)
-        .where(eq(runOperation.runId, second)),
-    ).toHaveLength(1);
-  });
-
   it.each([false, true])(
     "preserves mailbox batches with classifier exceptions (mixed: %s)",
     async (mixed) => {
@@ -716,8 +440,8 @@ describe("scheduled Gmail discovery", () => {
         windowEnd,
         credit: { spentUsd: 1 },
         openaiCredit: { spentUsd: 1 },
-        plan: { limitUsd: 1, spentUsd: 1 },
-        paid: { limitUsd: 1, spentUsd: 1 },
+        plan: { spentUsd: 1 },
+        paid: { spentUsd: 1 },
       },
       "Synthetic funding refusal",
     );
@@ -963,13 +687,9 @@ describe("scheduled Gmail discovery", () => {
     }
   });
 
-  it.each([
-    { classifier: "triage", outcome: "retry" },
-    { classifier: "triage", outcome: "abandoned" },
-    { classifier: "relevance", outcome: "abandoned" },
-  ] as const)(
-    "parks discovery until a member settles the unknown $classifier Ask with $outcome",
-    async ({ classifier, outcome }) => {
+  it.each(["triage", "relevance"] as const)(
+    "parks discovery until a member abandons the unknown %s Ask",
+    async (classifier) => {
       const state = await seed();
       const runId = state.params.runId;
       const { advanceRunPass } =
@@ -1150,6 +870,7 @@ describe("scheduled Gmail discovery", () => {
           "the request was sent and its outcome is unknown",
         );
         expect(gap?.actions.map((action) => action.value)).toEqual([
+          "retry",
           "abandoned",
         ]);
         const failedRunId = await ensureRun(ctx.db, ctx.actor, {
@@ -1188,52 +909,11 @@ describe("scheduled Gmail discovery", () => {
           since: failedGap.since,
           actions: failedGap.actions,
         };
-        const pricedOffer = async () => {
-          await repositoryQueries(ctx.db).execute(sql`
-            INSERT INTO "AiUsage" (feature, provider, model, operation, "standardCost", "durationMs")
-            VALUES (${feature.feature}, 'fixture', 'synthetic', 'test', 1.00, 1)
-          `);
-          const { publishOwedAskRetries } =
-            await import("~/server/kernel/ask-retry-publication");
-          await publishOwedAskRetries(ctx.db, kernel.registry);
-          const summary = await machineryHandlers.operations.needsYou({
-            data: { summary: true },
-            request,
-          });
-          if (!summary.ok) throw new Error(summary.error.message);
-          const [group] = summary.data.paidRetryGroups ?? [];
-          if (!group) throw new Error("No priced retry group was offered");
-          const work = await machineryHandlers.operations.needsYou({
-            data: { cluster: group.key },
-            request,
-          });
-          if (!work.ok) throw new Error(work.error.message);
-          const batch = work.data.items.find(
-            (item) =>
-              item.holdKind === "paid_spend" &&
-              item.actions.some(
-                (action) => action.label === "Retry batch (estimated $1.00)",
-              ),
-          );
-          if (!batch)
-            throw new Error("The priced discovery retry was not offered");
-          return {
-            target: {
-              entity: "run" as const,
-              id: runShortcode.parse(batch.shortcode),
-            },
-            basis: {
-              input: batch.firstGap,
-              since: batch.since,
-              actions: batch.actions,
-            },
-          };
-        };
-        const { target, basis } =
-          outcome === "retry"
-            ? await pricedOffer()
-            : { target: failedRecord, basis: recordBasis };
-        const action = basis.actions.find((action) => action.value === outcome);
+        const target = failedRecord;
+        const basis = recordBasis;
+        const action = basis.actions.find(
+          (action) => action.value === "abandoned",
+        );
         if (!action) throw new Error("Unknown Ask decision was not offered");
         const { label: _label, ...decision } = action;
         expect(
@@ -1257,7 +937,7 @@ describe("scheduled Gmail discovery", () => {
           state: "due",
         });
         expect(await advanceRunPass(ctx.db)).toBe(true);
-        expect(produce).toHaveBeenCalledTimes(outcome === "retry" ? 1 : 0);
+        expect(produce).not.toHaveBeenCalled();
         expect(await queryCoverage()).toMatchObject({
           completed: true,
           pageToken: null,
@@ -1265,11 +945,8 @@ describe("scheduled Gmail discovery", () => {
         });
         const [message] = await getDb(ctx.db).select().from(emailTable);
         expect(message).toMatchObject({
-          classification: outcome === "retry" ? "related" : "uncertain",
-          classificationStage:
-            classifier === "triage" && outcome === "abandoned"
-              ? "model"
-              : "decision",
+          classification: "uncertain",
+          classificationStage: classifier === "triage" ? "model" : "decision",
           status: "pending",
           orderMailId: expect.any(String),
         });
@@ -1963,32 +1640,6 @@ describe("scheduled Gmail discovery", () => {
         .update(run)
         .set({ failureCode: MAIL_DISCOVERY_ADMISSION_WAIT })
         .where(eq(run.id, state.params.runId));
-
-      await expect(
-        authorizeMailClassificationBatch(
-          ctx.db,
-          state.params.runId,
-          ["synthetic-expensive-batch"],
-          { model: "synthetic-model", maxCostUsd: 1.01 },
-          {
-            automaticLimitCents: 100,
-            window: () => new Date(0).toISOString(),
-            fence: async () => undefined,
-            hasFunding: async () => true,
-          },
-        ),
-      ).resolves.toContain("automatic mail classification funding window");
-      expect(await readRun(state.params.runId)).toMatchObject({
-        status: "paused",
-        failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
-      });
-      expect(
-        await getDb(ctx.db)
-          .select()
-          .from(runOperation)
-          .where(eq(runOperation.runId, state.params.runId))
-          .then((rows) => rows.some((row) => row.kind === "paid_send_offer")),
-      ).toBe(false);
 
       // A known identity can precede publication of its original. Only the
       // retention writer releases that wait.

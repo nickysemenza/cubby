@@ -93,11 +93,6 @@ export function coordinatorEscalation(input: {
     model: SupportedChatModel,
     request: EscalationRequest,
   ) => Promise<{ text: string } | { refused: string }>;
-  /**
-   * Why no free source can fund an escalation now, else null. The primary
-   * then settles the Email itself instead of escalating onto paid funding.
-   */
-  unavailable?: () => Promise<string | null>;
 }) {
   const { primary } = input.models;
   const ladder = input.ladder.filter((model) => model !== primary);
@@ -144,8 +139,6 @@ export function coordinatorEscalation(input: {
         unavailable:
           "This Email has used its stronger-model questions. Settle it with the evidence and answers you have, or resolve it unresolved with the exact gap.",
       };
-    const unavailable = await input.unavailable?.();
-    if (unavailable) return { answered: false, model, unavailable };
     const reply = await input.ask(model, request);
     if ("refused" in reply)
       return { answered: false, model, unavailable: reply.refused };

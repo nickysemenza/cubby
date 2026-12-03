@@ -32,7 +32,6 @@ import { withWorkStatementLimit } from "~/server/db/work-read-budget";
 import { readCohortClassifiableMail } from "~/server/domains/purchase-import/repo/gmail/session-classification-read";
 import { findActivePurchaseAgentGrant } from "~/server/domains/run/repo/agent-auth";
 import { cohortCanDecide } from "~/server/domains/run/repo/agent-capabilities";
-import { readAutomaticAiStop } from "~/server/domains/run/repo/automatic-ai-stop";
 import {
   cohortInputAt,
   currentCohortWaits,
@@ -483,8 +482,6 @@ async function selectCohort(
 export async function admitAgentWork(db: Database) {
   const morning = workAdmissionQuietHoursEnd();
   if (morning) return { reason: "Quiet hours", at: morning };
-  if (await readAutomaticAiStop(db))
-    return { reason: "Automatic AI work was stopped", at: null };
   const reasons = new Set<string>();
   let partial = false;
   let nextRetry = Infinity;
@@ -535,7 +532,6 @@ export async function admitAgentWork(db: Database) {
       if (
         current?.id !== previous?.id ||
         workAdmissionQuietHoursEnd() ||
-        (await readAutomaticAiStop(tx, true)) ||
         !(await findActivePurchaseAgentGrant(tx, scope.userId))
       )
         return;

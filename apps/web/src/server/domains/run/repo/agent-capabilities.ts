@@ -2,7 +2,6 @@ import type { ActorContext } from "@cubby/schemas/context";
 import { entitySchema } from "@cubby/schemas/entity";
 import type { AgentToolArguments } from "@cubby/schemas/import-run-agent";
 import {
-  ASK_BATCH_FIELD,
   decisionChannel,
   decisionKind,
   GROUP_ANSWER_FIELD,
@@ -24,9 +23,7 @@ import { createAppError } from "~/server/errors/app-error";
 /** Originating these effects requires the member's own session. */
 const memberControls = new Set<string>([
   "purchase_import.mail_search",
-  "ai_funding.set_budget",
   "ai_funding.reset_funding_refusal",
-  "ai.resume_automatic_work",
   "run.retry_step",
   "run.discover_mail",
   "run.promote_mail_discovery",
@@ -100,7 +97,6 @@ const fieldAnswers = z
 
 const memberFields: readonly string[] = [
   GROUP_ANSWER_FIELD,
-  ASK_BATCH_FIELD,
   "approval",
   "transactionReferenceKeeper",
 ];
@@ -207,9 +203,7 @@ export function assertPiControl(action: string, args: AgentToolArguments) {
         identityAnswer.safeParse(args.decisions).success
       )) ||
     (action === "entity.merge" && args.entity === "ingredient") ||
-    (action === "run.lifecycle" && args.controlAction !== "cancel") ||
-    Object.hasOwn(args, "paidAllowed") ||
-    Object.hasOwn(args, "paidOverBudgetUsd")
+    (action === "run.lifecycle" && args.controlAction !== "cancel")
   )
     throw memberControlRequired();
 }

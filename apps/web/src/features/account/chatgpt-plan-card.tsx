@@ -9,7 +9,6 @@ import { useState } from "react";
 import { z } from "zod";
 
 import { copyTextWithToast } from "~/lib/clipboard";
-import { formatCurrency } from "~/lib/number-format";
 import { StaticTable } from "~/ui/data-table/static-table";
 import { useHydrated } from "~/ui/hooks/use-hydrated";
 import { Row } from "~/ui/layout/row";
@@ -17,8 +16,6 @@ import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/text/description";
 import { StatusText } from "~/ui/text/status-text";
-
-import { aiFundingStatusQuery } from "./ai-funding";
 
 const STATUS_KEY = ["chatgpt", "status"];
 const DISCONNECTED = z.object({ disconnected: z.boolean() });
@@ -46,7 +43,6 @@ export function ChatGptPlanSettings() {
     queryFn: () => request(chatGptStatus),
     enabled: hydrated,
   });
-  const budget = useQuery(aiFundingStatusQuery());
   const connected = status.data?.connected === true;
   const dismiss = useMutation({
     mutationFn: () => request(chatGptStatus, "", "PATCH"),
@@ -77,13 +73,10 @@ export function ChatGptPlanSettings() {
         purchase-import agent. Cubby keeps its current Luna and Sol models.
       </Description>
 
-      {budget.data && connected && !status.data?.needsReauthorization ? (
+      {connected && !status.data?.needsReauthorization ? (
         <p className="text-sm text-muted-foreground">
-          When your plan’s usage limit or Cubby’s{" "}
-          {formatCurrency(budget.data.plan.limitUsd)} per 6-hour plan cap is
-          reached, background work continues on paid billing within the
-          household’s {formatCurrency(budget.data.paid.limitUsd)} per 6-hour
-          paid budget.
+          When your plan’s usage limit is reached, work continues on paid
+          billing until the limit resets.
         </p>
       ) : null}
 

@@ -59,7 +59,6 @@ export type StoredDecision = DecisionInput & {
  * reconciler owns.
  */
 export type DecisionWriters = {
-  paidAskBatchAuthorized?: boolean | "automatic";
   field?(tx: Database, decision: StoredDecision): Promise<void>;
   reject?(tx: Database, decision: StoredDecision): Promise<void>;
 };
@@ -232,34 +231,6 @@ export async function decide(
           });
       }
     }
-    const paidBatch = writers.paidAskBatchAuthorized
-      ? stored.filter(
-          (row) =>
-            row.channel === "assignment" &&
-            row.field === ASK_OUTCOME_FIELD &&
-            askOfSubject(row.subject),
-        )
-      : [];
-    const paidHashes = new Set(
-      paidBatch.map((row) => askOfSubject(row.subject)!),
-    );
-    if (paidBatch.length) {
-      const outcome = askOutcomes.find((value) =>
-        paidBatch.every((row) => row.value === value),
-      );
-      if (!outcome)
-        throw new KernelContractError(
-          "Every Ask in the batch must receive the same decision.",
-        );
-      await settleAskOutcome(
-        tx,
-        registry,
-        [...paidHashes],
-        outcome,
-        actorKind(actor),
-        writers.paidAskBatchAuthorized,
-      );
-    }
     for (const decision of stored) {
       discovered.push(...(decision.scopes ?? []));
       const record = recordOf(decision.subject, registry);
@@ -318,7 +289,6 @@ export async function decide(
       }
       const askHash = askOfSubject(decision.subject);
       if (askHash && decision.channel === "assignment") {
-        if (paidHashes.has(askHash)) continue;
         const outcome = askOutcomes.find((value) => value === decision.value);
         if (decision.field !== ASK_OUTCOME_FIELD || !outcome)
           throw new KernelContractError(
@@ -330,7 +300,6 @@ export async function decide(
           askHash,
           outcome,
           actorKind(actor),
-          writers.paidAskBatchAuthorized,
         );
         continue;
       }

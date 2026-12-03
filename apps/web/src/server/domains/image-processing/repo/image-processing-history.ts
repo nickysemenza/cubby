@@ -35,7 +35,6 @@ import { image } from "~/server/db/schema";
 import { getDeviceParticipation } from "~/server/domains/device/repo/device-participation";
 import { appendExecutionReceipt } from "~/server/domains/image-processing/repo/execution-receipt-write";
 import { latestImageExecutionReceipt } from "~/server/domains/image-processing/repo/execution-receipts";
-import { readAutomaticAiStop } from "~/server/domains/run/repo/automatic-ai-stop";
 
 import { ringDeviceWorkAt } from "./image-processing-ring";
 
@@ -410,14 +409,8 @@ export async function deferImageProcessingJob(
   },
 ): Promise<boolean> {
   return withTransaction(db, async (tx) => {
-    const transactionDb = databaseForTransaction(tx);
-    const stillStopped =
-      input.waitCause === "stopped" &&
-      (await readAutomaticAiStop(transactionDb, true));
     const parked =
-      !!stillStopped ||
-      input.waitCause === "configuration" ||
-      input.waitCause === "rendition";
+      input.waitCause === "configuration" || input.waitCause === "rendition";
     const waitCause = parked
       ? input.waitCause
       : input.waitReason === "ai_funding_window"

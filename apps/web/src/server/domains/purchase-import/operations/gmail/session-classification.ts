@@ -26,7 +26,6 @@ import {
 import { newestUnresolvedOutcome } from "~/server/domains/purchase-import/repo/mail-import-run";
 import { ingestGmailMessages } from "~/server/domains/purchase-import/service/gmail/ingest";
 import { uncertainMailAsk } from "~/server/domains/purchase-import/service/gmail/uncertain-mail";
-import { readAutomaticAiStop } from "~/server/domains/run/repo/automatic-ai-stop";
 import { assertMemberSessionAssignment } from "~/server/domains/run/repo/member-session";
 import {
   insertOperation,
@@ -90,14 +89,7 @@ export async function classifySessionMail(
       "This session already classified the original differently.",
     );
   }
-  if (pi) {
-    if (await readAutomaticAiStop(db))
-      throw createAppError(
-        "RUN_CONTROL_REFUSED",
-        "Automatic AI work is stopped.",
-      );
-    await checkPiWriteScope(db);
-  }
+  if (pi) await checkPiWriteScope(db);
   const [candidate] = await ownedPendingMail(
     db,
     actor,
@@ -140,14 +132,7 @@ export async function classifySessionMail(
         reason: input.reason,
       },
       publish: async (tx, current) => {
-        if (pi) {
-          if (await readAutomaticAiStop(tx, true))
-            throw createAppError(
-              "RUN_CONTROL_REFUSED",
-              "Automatic AI work is stopped.",
-            );
-          await checkPiWriteScope(tx);
-        }
+        if (pi) await checkPiWriteScope(tx);
         const [holder] = await getDb(tx)
           .select({ held: sql<boolean>`${heldByActiveImport()}` })
           .from(email)

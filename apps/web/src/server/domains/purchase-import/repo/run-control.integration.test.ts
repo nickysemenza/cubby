@@ -632,8 +632,7 @@ describe("purchase import run admission", () => {
         .from(kernelPass)
         .where(eq(kernelPass.waitCause, kernelWaitCause.enum.funding));
 
-    // Regression: the pause read "AI budget reached: $0 of $5" although the
-    // gateway, not the budget, refused.
+    // The pause names the gateway's own refusal.
     it("pauses when that submission's own turn found none", async () => {
       const run = await startAgentRun(await createMember());
       await settle(run, true);

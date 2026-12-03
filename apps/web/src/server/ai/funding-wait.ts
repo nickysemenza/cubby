@@ -1,34 +1,14 @@
-import type { ActorContext } from "@cubby/schemas/context";
 import type { RunId } from "@cubby/schemas/identifiers";
 import { askState, kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import { sql } from "drizzle-orm";
 
 import {
   AiBudgetExhaustedError,
-  assertAiBudget,
   paidFundingStopMessage,
   readAiBudget,
 } from "~/server/ai/budget";
 import type { Database } from "~/server/db";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-
-/** Admit paid work against its Run's confirmed allowance. */
-export async function admitPaid(db: Database, call: { runId?: RunId }) {
-  try {
-    const allowance = call.runId
-      ? ((await (
-          await import("~/server/ai/funding")
-        ).readPaidAllowance(db, call.runId)) ?? 0)
-      : 0;
-    await assertAiBudget(db, allowance);
-  } catch (error) {
-    if (call.runId && error instanceof AiBudgetExhaustedError)
-      await (
-        await import("~/server/domains/run/repo/execution-context")
-      ).pauseForFunding(db, call.runId, error);
-    throw error;
-  }
-}
 
 /** Preserve the raw refusal and fence a stale Run report when given its generation. */
 export async function stopForFunding(
@@ -47,23 +27,6 @@ export async function stopForFunding(
       await import("~/server/domains/run/repo/execution-context")
     ).pauseForFunding(db, runId, stop, generation);
   return stop;
-}
-
-/** A grant is durable before the recorded paid refusal is cleared. */
-export async function grantPaid(
-  db: Database,
-  actor: ActorContext,
-  runId: RunId,
-  usd?: number,
-) {
-  await (
-    await import("~/server/domains/run/repo/paid-grant")
-  ).recordPaidGrant(db, actor, { runId, paidOverBudgetUsd: usd });
-  await (
-    await import("~/server/db/repository-access.boundary")
-  ).repositoryAfterCommit(db, async () => {
-    await (await import("~/server/ai/funding")).resetFundingRefusal("paid");
-  });
 }
 
 type FundingWait = {

@@ -1,11 +1,9 @@
-import { runEntityId } from "@cubby/schemas/identifiers";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
-import * as databaseHelpers from "~/server/db/helpers/core";
 import { ask } from "~/server/db/kernel-schema";
 import { kernelPass } from "~/server/db/kernel-schema";
 import { aiUsage, run } from "~/server/db/schema";
@@ -13,28 +11,22 @@ import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { seedPass } from "~/server/kernel/pass.fixtures";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 
-import { readAiBudget, setAiBudget } from "./budget";
-import { isBackgroundRun, readAiFundingStatus } from "./funding";
+import { readAiBudget } from "./budget";
+import { readAiFundingStatus } from "./funding";
 import {
   fundingWaiters,
   readFundingWaits,
   resumeFundingPausedRuns,
 } from "./funding-wait";
 
-describe("AI budget admission", () => {
+describe("AI window spend", () => {
   const ctx = withTestDb();
-  it("reads fresh settings and filtered usage together, including an empty ledger", async () => {
+  it("reads filtered frontier usage per source, including an empty ledger", async () => {
     const now = new Date("2026-10-01T01:00:00.000Z");
     expect(await readAiBudget(ctx.db, now)).toMatchObject({
       credit: { spentUsd: 0 },
-      plan: { limitUsd: 2, spentUsd: 0 },
-      paid: { limitUsd: 1, spentUsd: 0 },
-    });
-    await setAiBudget(ctx.db, { planLimitUsd: 4, paidLimitUsd: 5 });
-    expect(await readAiBudget(ctx.db, now)).toMatchObject({
-      credit: { spentUsd: 0 },
-      plan: { limitUsd: 4, spentUsd: 0 },
-      paid: { limitUsd: 5, spentUsd: 0 },
+      plan: { spentUsd: 0 },
+      paid: { spentUsd: 0 },
     });
     const runId = await ensureRun(ctx.db, ctx.actor, { purpose: "ai_suggest" });
     for (const [billingReason, standardCost, chargedCost] of [
@@ -89,56 +81,14 @@ describe("AI budget admission", () => {
     expect(await readAiBudget(ctx.db, now)).toMatchObject({
       credit: { spentUsd: 0 },
       openaiCredit: { spentUsd: 0.25 },
-      plan: { limitUsd: 4, spentUsd: 0.5 },
-      paid: { limitUsd: 5, spentUsd: 0.6 },
+      plan: { spentUsd: 0.5 },
+      paid: { spentUsd: 0.6 },
     });
   });
 });
 
 describe("AI funding availability", () => {
   const ctx = withTestDb();
-  it.each([
-    ["background", true],
-    ["ai_suggest", false],
-  ] as const)(
-    "reads concurrent immutable origins for %s",
-    async (purpose, expected) => {
-      const runId = await ensureRun(ctx.db, ctx.actor, { purpose });
-      expect(
-        await Promise.all(
-          Array.from({ length: 32 }, () => isBackgroundRun(ctx.db, runId)),
-        ),
-      ).toEqual(Array(32).fill(expected));
-      expect(await isBackgroundRun(ctx.db, runId)).toBe(expected);
-    },
-  );
-
-  it("rechecks missing origins and recovers after a failed origin read", async () => {
-    const runId = await ensureRun(ctx.db, ctx.actor, { purpose: "background" });
-    const unavailable = new Error("Synthetic unavailable origin database");
-    const read = vi
-      .spyOn(databaseHelpers, "getDb")
-      .mockImplementationOnce(() => {
-        throw unavailable;
-      });
-    try {
-      await expect(isBackgroundRun(ctx.db, runId)).rejects.toBe(unavailable);
-    } finally {
-      read.mockRestore();
-    }
-    expect(await isBackgroundRun(ctx.db, runId)).toBe(true);
-
-    const missingId = runEntityId.parse(crypto.randomUUID());
-    expect(await isBackgroundRun(ctx.db, missingId)).toBe(false);
-    const [template] = await getDb(ctx.db)
-      .select()
-      .from(run)
-      .where(eq(run.id, runId));
-    const { shortcode: _shortcode, ...values } = template!;
-    await insertWithShortcode(ctx.db, "run", { ...values, id: missingId });
-    expect(await isBackgroundRun(ctx.db, missingId)).toBe(true);
-  });
-
   it("wakes only queued asks waiting for funding", async () => {
     const later = new Date(Date.now() + 60 * 60_000);
     const [fundingAsk, providerAsk, unknownAsk] = await getDb(ctx.db)

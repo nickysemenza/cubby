@@ -681,7 +681,7 @@ used it, evidence linked by shortcode, answers with model, tier, cost, input
 hash and raw error printed in place with Copy, decisions with channel,
 kind and what superseded them; then drift with its exact difference, ask
 count, estimated cost, Approve and Approve every change like this. A capped
-collection says "Showing 50 of 120". A paid retry shows its quote and asks for approval starting at $1. Row status is a word
+collection says "Showing 50 of 120". Row status is a word
 (Used, Skipped, Gap, Blocked, Failed) beside the SourceStack mark; the mark
 never carries meaning alone. Empty, the panel says Cubby has recorded no work
 on this yet; a failed read keeps the raw error and Retry.

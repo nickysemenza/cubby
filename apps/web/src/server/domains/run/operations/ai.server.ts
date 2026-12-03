@@ -26,12 +26,6 @@ import {
 import { getAiClient } from "~/server/clients/ai";
 import type { Database } from "~/server/db";
 import { applyFinanceCategorySuggestion } from "~/server/domains/financial-transaction/repo/finance-suggestion-context";
-import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
-import {
-  readAutomaticAiStop,
-  resumeAutomaticAi,
-  stopAutomaticAi,
-} from "~/server/domains/run/repo/automatic-ai-stop";
 import { publicFieldEnvelopeBatch } from "~/server/generic/derived/repo/public-read";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { streamCoordinator } from "~/server/lib/bulk-stream";
@@ -153,19 +147,6 @@ export const aiHandlers = implementOperationDomain(aiContract, {
   decisionCatalog: async (context) => {
     const { decisionCatalog } = await import("~/server/ai/decision-catalog");
     return decisionCatalog(context.db);
-  },
-  automaticWork: async (context) => ({
-    stoppedAt: (await readAutomaticAiStop(context.db))?.stoppedAt ?? null,
-  }),
-  stopAutomaticWork: (context) =>
-    stopAutomaticAi(context.db, context.actorContext),
-  resumeAutomaticWork: async (context) => {
-    requireMemberControl(context.actorContext);
-    const resumed = await resumeAutomaticAi(context.db);
-    const { wakeKernel } =
-      await import("~/server/workflows/background-tasks/publish");
-    await wakeKernel({ source: "automatic-ai-resume" });
-    return resumed;
   },
   // Both presentations share the page run grouping and authoritative inference.
   suggestFields: (context, input) => inferFieldSuggestions(context, input),

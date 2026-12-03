@@ -132,8 +132,8 @@ stays null. Query lists are summarized (counts plus the first or next pending
 queries) and an in-flight page reads as message/event counts, so a status read
 stays bounded however many searches a mailbox has. `run_read.mail_import` reads each connected mailbox's Mail import
 switch and search progress; `ai_funding_read.status` reads household-wide
-frontier AI funding (the window's Claude credit, including a recorded
-Anthropic refusal, paid budget and ChatGPT plan). These reads never
+frontier AI funding (each source's spend this window, recorded provider
+refusals, the ChatGPT plan state and funding waits). These reads never
 load or resume a Workflow. Discovery has no coordinator conversation, so its owned
 `run_read.transcript` returns `absent`; that is not evidence it never ran.
 `run.lifecycle` runs every Run control

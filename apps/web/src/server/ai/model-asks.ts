@@ -1,9 +1,6 @@
 /** Model calls owe Answers to the kernel; transports own no application cache. */
-import { AsyncLocalStorage } from "node:async_hooks";
-
 import { runEntityId } from "@cubby/schemas/identifiers";
 import { FIELDS_SCOPE } from "@cubby/schemas/kernel/capability";
-import type { GatewayFetchRequest } from "@cubby/shared/ai/gateway-request";
 import {
   openAiEffortSchema,
   providerFor,
@@ -13,7 +10,6 @@ import {
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { nextMailCheck } from "~/lib/household-date";
 import { AiBudgetExhaustedError } from "~/server/ai/budget";
 import { decisionImageSchema } from "~/server/ai/policy/decision-choice";
 import {
@@ -29,7 +25,6 @@ import type { Database } from "~/server/db";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { defineAsk } from "~/server/kernel/api";
 import { RECORD_WAITER } from "~/server/kernel/vocab";
-import { WorkSupersededError } from "~/server/kernel/work-errors";
 
 import { storedDecisionImage, resolveDecisionMedia } from "./model-media";
 
@@ -105,33 +100,6 @@ export const modelOutput = z.object({
 export type ModelInput = z.infer<typeof modelInput>;
 export type ModelOutput = z.infer<typeof modelOutput>;
 
-type PaidModelAuthorization = {
-  hasAllowance: (db: Database) => Promise<boolean>;
-  reserve: (
-    request: GatewayFetchRequest,
-    signal: AbortSignal,
-    askId: string,
-  ) => Promise<void>;
-};
-const paidModelAuthorization = new AsyncLocalStorage<PaidModelAuthorization>();
-
-export function withPaidModelAuthorization<T>(
-  authorization: PaidModelAuthorization,
-  work: () => Promise<T>,
-) {
-  return paidModelAuthorization.run(authorization, work);
-}
-
-export async function authorizePaidModelAsk(
-  request: GatewayFetchRequest,
-  signal: AbortSignal,
-  askId: string,
-) {
-  const authorization = paidModelAuthorization.getStore();
-  if (!authorization) throw new WorkSupersededError();
-  await authorization.reserve(request, signal, askId);
-}
-
 /** Capture every structured transport parameter before the Ask is queued. */
 export function structuredModelInput<T>(
   feature: AiStructuredFeature<T>,
@@ -154,26 +122,15 @@ export function structuredModelInput<T>(
   };
 }
 
-/** Credit, plan and paid admission is checked before a model Ask becomes sent. */
+/**
+ * A chat-tier model Ask becomes sent only while one of its funding sources is
+ * usable; `planAndPaidOnly` routes on the plan and paid rungs alone.
+ */
 export async function admitModel(
   db: Database,
   tier: AiFeature["tier"],
-  context?: { runId: string | null; askId: string; background: boolean },
   planAndPaidOnly = false,
 ): Promise<void> {
-  if (
-    !context?.runId &&
-    context?.background &&
-    (await (
-      await import("~/server/domains/run/repo/automatic-ai-stop")
-    ).readAutomaticAiStop(db))
-  )
-    throw new (await import("~/server/kernel/work-errors")).WorkDeferredError(
-      "Automatic AI work is stopped",
-      nextMailCheck(),
-      "provider_capacity",
-      "stopped",
-    );
   if (tier === "decision" || tier === "embedding") return;
   const status = await (await import("./funding")).readAiFundingStatus(db);
   if (
@@ -181,11 +138,6 @@ export async function admitModel(
       ? [status.plan, status.paid]
       : [status.credit, status.openaiCredit, status.plan, status.paid]
     ).some((route) => route.availability.usable)
-  )
-    return;
-  if (
-    planAndPaidOnly &&
-    (await paidModelAuthorization.getStore()?.hasAllowance(db))
   )
     return;
   throw new AiBudgetExhaustedError(status);
@@ -247,18 +199,8 @@ export const modelAsks = declarations.map((feature) =>
       input.kind === "choice" && providerFor(input.model) === "cloudflare"
         ? "workers_ai"
         : null,
-    retryUsageFeature: () => feature.feature,
-    retryMaximumUsd: async (input) => {
-      if (input.kind !== "choice") return null;
-      const { decisionRetryMaximum } = await import("./decision-model");
-      const model = input.images?.length
-        ? (await import("@cubby/shared/ai/models")).VISION_DECISION_MODEL
-        : input.model;
-      return decisionRetryMaximum(model, 1);
-    },
-    admit: (db, context) =>
-      admitModel(db, feature.tier, context, isHistoryFeature(feature)),
-    async produce(input, { db, runId, attributedRunId, ask, signal }) {
+    admit: (db) => admitModel(db, feature.tier, isHistoryFeature(feature)),
+    async produce(input, { db, runId, attributedRunId, ask }) {
       const usage = {
         db,
         operation: feature.feature,
@@ -317,10 +259,6 @@ export const modelAsks = declarations.map((feature) =>
         {
           ...usage,
           planAndPaidOnly: isHistoryFeature(feature),
-          ...(isHistoryFeature(feature) && {
-            beforePaidRequest: (request) =>
-              authorizePaidModelAsk(request, signal, ask.id),
-          }),
           onProduced: (response) => {
             details = response;
           },
@@ -350,16 +288,8 @@ export function modelAskFor(
   return {
     ...found,
     promptVersion: feature.promptVersion,
-    admit: (
-      db: Database,
-      context: { runId: string | null; askId: string; background: boolean },
-    ) =>
-      admitModel(
-        db,
-        feature.tier,
-        isHistoryFeature(feature) ? { ...context, background: true } : context,
-        isHistoryFeature(feature),
-      ),
+    admit: (db: Database) =>
+      admitModel(db, feature.tier, isHistoryFeature(feature)),
     policy: {
       ...found.policy,
       tier: feature.tier,

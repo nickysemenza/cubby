@@ -158,19 +158,6 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
       .getByRole("group", { name: "Work queue layout" })
       .getByRole("button", { name: "Records", exact: true }),
   ).toHaveAttribute("aria-pressed", "true");
-  await gotoAuthenticatedPage(page, "/work");
-
-  // Automatic AI work has no Run to stop, so a member stops and resumes it here.
-  await page.getByRole("button", { name: "Stop automatic AI work" }).click();
-  const stopped = page.getByTestId("automatic-work-stopped");
-  await expect(stopped).toContainText("waits until you resume");
-  await page.reload();
-  await expect(stopped).toBeVisible();
-  await stopped.getByRole("button", { name: "Resume" }).click();
-  await expect(stopped).toBeHidden();
-  await expect(
-    page.getByRole("button", { name: "Stop automatic AI work" }),
-  ).toBeVisible();
 
   await page.goto("/JOB-SYNTH12345");
   await expect(page).toHaveURL(/\/work\?from=jobs/);

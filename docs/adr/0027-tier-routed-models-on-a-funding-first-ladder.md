@@ -8,7 +8,7 @@ ADR 0017 and its amendments fixed one model per funding rung: Opus on Claude
 credit, then Sol on OpenAI credit, the ChatGPT plan and paid. A feature's tier
 selected only the provider entry, so every web feature — fast tier included —
 was answered by Opus or Sol, and Luna answered only the Mail coordinator. Window
-budgets count standard API cost, so the costliest model drained each free
+budgets counted standard API cost, so the costliest model drained each free
 window fastest. Over three days in November 2026 the Mail coordinator's Sol
 escalations were 88% of its standard cost, while the Claude credit, refused for
 the rest of its cycle, was still attempted and recorded as thousands of failed
@@ -38,7 +38,7 @@ The **funding ladder** is source-first, model-second (`fundedChatAttempts`):
 4. Paid Unified Billing, with the tier's OpenAI model, where the caller allows it.
 
 Retained bank history classification uses the fast tier and admits only the
-ChatGPT plan and paid rungs under their six-hour household limits.
+ChatGPT plan and paid rungs.
 
 A step advances only on a funding refusal. A paid fallback therefore buys the
 tier's model — Terra or Luna where that is the tier — never Sol by default.
@@ -69,8 +69,8 @@ under the stronger model and priced every later step at its rate; over two days
 in November 2026, Terra escalations were two to four times Luna's daily
 standard cost. A transient-failure retry runs on the primary. Photo inventory
 runs on `quality`; it has no escalation. Mail import's `research_web` asks the
-`standard` tier with hosted web search, twice per Email at most, under the
-same free-source check as escalation.
+`standard` tier with hosted web search, twice per Email at most. Escalation
+and research run on the ladder like any other call.
 
 **Unattended feature calls use flex.** Automatic feature calls no member waits
 on ask OpenAI for the `flex` service tier on credit and paid gateway routes, and resends at the standard tier when OpenAI refuses for
@@ -88,13 +88,6 @@ could not admit Runs as fast as discovery queued them.
   `subscriber-credit` BYOK alias with `cf-aig-no-wholesale: true`; OpenAI credit
   and the ChatGPT plan follow; one gateway, `cubby`, serves every environment
   with environment metadata for attribution.
-- **Background windows, narrowed.** A Run whose lineage root is background,
-  scheduled, discovered or backfilled — and any call without a Run that declares
-  no waiting member — draws the ChatGPT plan only within its six-hour window
-  budget (standard cost; the plan's quota is shared with the members' own use),
-  then the paid budget, then pauses until the next window. A member's "Run now,
-  paid allowed" grant resumes it within the granting window. Budgets count chat
-  and cookbook frontier models.
 - **Refusal holds.** The `AI_GATEWAY_EGRESS` Durable Object records a provider
   credit refusal until the date the provider names or the window end, answers
   credit admission locally while it holds, and probes once per window. It is
@@ -102,29 +95,33 @@ could not admit Runs as fast as discovery queued them.
   stream ends: a terminal funding refusal records it, a clean end clears it.
   One shared classifier (`classifyFundingRefusal`) names every funding
   refusal, HTTP or terminal, by source and kind. A refusal Cubby answers
-  itself (`cubby_credit_refused`, `cubby_plan_budget_reached`) made no
-  provider call and is not recorded as a usage row.
+  itself (`cubby_credit_refused`, and `cubby_plan_budget_reached` while the
+  ChatGPT plan Durable Object holds a quota refusal) made no provider call and
+  is not recorded as a usage row.
 - **Two waits.** When no source can fund background work it waits for funding
   (`ai_funding_window`) until the window end plus 60 seconds, including a
   missing paid BYOK credential; a provider configuration stop waits 15 minutes
   as `provider_capacity`. One funding wake brings every funding wait forward
-  at a window boundary, a member reset, or a raised budget.
+  at a window boundary or a member reset.
 - **Embeddings.** Embeddings use OpenAI credit first, then paid Unified Billing
-  (`/ai/run` with the model's catalog id) with no window budget: they are
-  cheap, and semantic work never waits while paid can answer. A member's
+  (`/ai/run` with the model's catalog id): they are cheap, and semantic work
+  never waits while paid can answer. A member's
   search fails with a readable error when both refuse; background embeddings
   wait for funding.
 
-## Credits have no window budget
+## No source has a window budget
 
 ADR 0017 capped each provider credit per six-hour window so background work
 could not drain a monthly allowance early. Running out early costs nothing:
 the credit renews each cycle, and an unspent window only left credit unused
 while work waited. Claude and OpenAI API credits therefore run until their
 provider refuses; the egress object holds that refusal and the ladder moves on.
-The plan keeps its window budget because members' own coding shares its quota,
-and paid keeps its budget because it is real money. Stored credit limits are
-dropped when the settings row is read and rewritten.
+The ChatGPT plan runs until OpenAI refuses for quota; the plan Durable Object
+holds that refusal, so plan calls skip it without sending
+(`withPlanAvailability`) while members' own use shares the quota. Paid runs
+until the gateway balance is empty or its BYOK credential refuses. Work needs
+no member spend approval: Cubby sets no household limit, offer or grant, and
+`/ai` and Settings report each source's spend this window for diagnosis.
 
 - **Accounting.** Credit usage records `chargedCost = 0` with its standard
   comparison cost under billing reason `subscriber_credit`; usage rows name the
@@ -135,7 +132,7 @@ dropped when the settings row is read and rewritten.
   comparisons measure the requested model.
 - **Execution fences.** A workflow's ownership check runs before every credit,
   plan and paid transmission (`beforeCreditRequest`, `beforePlanRequest`,
-  `beforePaidRequest`), although credits carry no budget.
+  `beforePaidRequest`).
 
 ## Consequences
 
@@ -149,8 +146,8 @@ dropped when the settings row is read and rewritten.
 - Durable coordinator state written before this change may name a retired model;
   `storedChatModelSchema` reads it as absent and the Run resumes on its
   manifest's model.
-- Once both credits are spent for the cycle, background work reaches the plan
-  and paid budgets sooner than under per-window credit caps.
+- Once both credits are spent for the cycle, background work draws the plan
+  and then paid; paid spend is bounded only by the gateway balance.
 - Feature calls keep provider-specific stream options; pi-ai's neutral
   `toolChoice` cannot force a named tool, which OpenAI structured calls need.
 

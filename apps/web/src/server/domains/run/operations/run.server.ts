@@ -64,7 +64,6 @@ import {
   resolvePurchaseImportTarget,
 } from "~/server/domains/run/repo/run-target";
 import { getRunWorkProgress } from "~/server/domains/run/repo/work-progress";
-import { assertPaidOverride } from "~/server/domains/run/service/paid-override";
 import { resolveVendorNames } from "~/server/domains/vendor/repo/vendor";
 import { appErrorFromUnknown, createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -111,13 +110,6 @@ async function controlRunOperation(
 ): Promise<z.input<typeof runContract.ops.control.output>> {
   await memberParty(context);
   if (input.action !== "cancel") requireMemberControl(context.actorContext);
-  if (input.action === "run_now_paid")
-    await assertPaidOverride(context.db, input.paidOverBudgetUsd);
-  else if (input.paidOverBudgetUsd !== undefined)
-    throw createAppError(
-      "RUN_CONTROL_UNSUPPORTED",
-      "paidOverBudgetUsd applies only to run_now_paid.",
-    );
   const [target] = await getDb(context.db)
     .select({ id: runTable.id, purpose: runTable.purpose })
     .from(runTable)
@@ -365,13 +357,6 @@ export const runHandlers = implementOperationDomain(runContract, {
   discoverMail: async (context, input) => {
     requireMemberControl(context.actorContext);
     const party = await memberParty(context);
-    if (input.paidAllowed)
-      await assertPaidOverride(context.db, input.paidOverBudgetUsd);
-    else if (input.paidOverBudgetUsd !== undefined)
-      throw createAppError(
-        "RUN_CONTROL_UNSUPPORTED",
-        "paidOverBudgetUsd applies only with paidAllowed.",
-      );
     return startMailDiscovery(context.db, {
       target: {
         ledgerPartyId: party.id,
@@ -379,12 +364,6 @@ export const runHandlers = implementOperationDomain(runContract, {
         mailboxId: input.mailboxId,
       },
       requestedBy: context.actorContext,
-      ...(input.paidAllowed && {
-        paidGrant: {
-          actor: context.actorContext,
-          paidOverBudgetUsd: input.paidOverBudgetUsd,
-        },
-      }),
     });
   },
   crawlMailHistory: async (context, input) => {

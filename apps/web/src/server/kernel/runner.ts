@@ -1,4 +1,3 @@
-import { auditEntitySchema } from "@cubby/schemas/audit";
 import { type ActorContext, systemActor } from "@cubby/schemas/context";
 /**
  * The kernel runner (ADR 0029 section 7): drains dirty scopes in batches,
@@ -11,25 +10,16 @@ import { sleep } from "@cubby/shared/retry";
 import { createLogger } from "@cubby/worker-tracing";
 import { sql } from "drizzle-orm";
 
-import { readAiBudget } from "~/server/ai/budget";
 import type { Database } from "~/server/db/database";
-import { withKernelApply } from "~/server/db/kernel-apply-context";
 import {
   repositoryParentDatabase,
   repositoryQueries,
 } from "~/server/db/repository-access.boundary";
-import { readAutomaticAiStop } from "~/server/domains/run/repo/automatic-ai-stop";
-import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
 import { withTrace } from "~/server/observability/tracing";
 
 import { runClaimedScopes } from "./apply";
 import { expireAsks, runQueuedAsks } from "./ask";
-import {
-  ASK_OUTCOME_FIELD,
-  askSubject,
-  readAskRetryWork,
-  withAskRetryPrices,
-} from "./ask-gap";
+import { ASK_OUTCOME_FIELD, askSubject, readAskRetryWork } from "./ask-gap";
 import {
   collectAskRetryPublications,
   publishOwedAskRetries,
@@ -61,9 +51,9 @@ import { wakeAfterCommit, wakeAtDeadline, wakeClaimRecovery } from "./wake";
 export const KERNEL_SLICE_MS = 20_000;
 const SCOPE_BATCH = 64;
 const ASK_BATCH = 4;
-const RETRY_QUOTE_STATEMENT_MS = 1_500;
-const RETRY_QUOTE_TRANSACTION_MS = 2_000;
-const RETRY_QUOTE_BACKOFF_MS = 30_000;
+const RETRY_READ_STATEMENT_MS = 1_500;
+const RETRY_READ_TRANSACTION_MS = 2_000;
+const RETRY_READ_BACKOFF_MS = 30_000;
 const log = createLogger("kernel.ask-retry");
 /** Where each isolate's next scope batch starts in the claim order. */
 const nextKind = new WeakMap<KernelRegistry, number>();
@@ -111,99 +101,51 @@ async function runScopeBatch(
  */
 export type KernelRun = { ran: number; exhausted: boolean };
 
-/** Exact batch admission leaves the Ask runner's stop and transport checks intact. */
-async function admitAutomaticPaidRetries(
-  db: Database,
-  registry: KernelRegistry,
-) {
-  const { withDecisionPricing } = await import("~/server/ai/pricing");
-  const { automatic } = await withDecisionPricing(() =>
-    withPassPageTransaction(
-      db,
-      (tx) => readAskRetryWork(tx, registry, undefined),
-      undefined,
-      RETRY_QUOTE_STATEMENT_MS,
-      RETRY_QUOTE_TRANSACTION_MS,
-    ),
+/** One automatic retry for each stuck Ask the read offers, rechecked under the gate. */
+async function admitAutomaticRetries(db: Database, registry: KernelRegistry) {
+  const { automatic } = await withPassPageTransaction(
+    db,
+    (tx) => readAskRetryWork(tx, registry, undefined),
+    undefined,
+    RETRY_READ_STATEMENT_MS,
+    RETRY_READ_TRANSACTION_MS,
   );
   if (!automatic.length) return 0;
   return householdWrite(
     db,
     async (tx) => {
-      const [current, stopped, budget] = await Promise.all([
-        readAskRetryWork(tx, registry, undefined, true, tx),
-        readAutomaticAiStop(tx),
-        readAiBudget(tx),
-      ]);
-      if (stopped) return 0;
-      const offered = new Set(automatic.map((batch) => batch.basis));
-      let remaining = budget.paid.limitUsd - budget.paid.spentUsd;
-      let admitted = 0;
-      for (const batch of current.automatic) {
-        const cost = batch.cohort?.maximumUsd ?? batch.cents / 100;
-        if (!offered.has(batch.basis) || cost > remaining) continue;
-        const entity = auditEntitySchema.safeParse(batch.item.entity);
-        if (!entity.success) continue;
-        if (
-          batch.cohort &&
-          !(await (
-            await import("~/server/ai/priced-cohort")
-          ).authorizeCohortRetry(tx, batch.cohort, false))
-        )
-          continue;
-        await decide(
-          tx,
-          registry,
-          systemActor(),
-          batch.inputHashes.map((hash) => ({
-            channel: "assignment",
-            kind: "set",
-            subject: askSubject(hash),
-            field: ASK_OUTCOME_FIELD,
-            value: "retry",
-          })),
-          { paidAskBatchAuthorized: "automatic" },
-        );
-        await withKernelApply(
-          {
-            scope: { kind: "ask-retry", key: batch.basis },
-            version: 0,
-            inputs: batch.inputHashes,
-            rule: "paid-retry-under-one-dollar",
-          },
-          () =>
-            logAuditEntries(tx, systemActor(), [
-              {
-                entityKind: entity.data,
-                entityId: batch.entityId,
-                action: "update",
-                changes: {
-                  retryQuote: { from: null, to: cost },
-                  requests: { from: null, to: batch.inputHashes.length },
-                },
-              },
-            ]),
-        );
-        remaining -= cost;
-        admitted += 1;
-      }
-      return admitted;
+      const current = (await readAskRetryWork(tx, registry, undefined))
+        .automatic;
+      if (!current.length) return 0;
+      await decide(
+        tx,
+        registry,
+        systemActor(),
+        current.map(({ inputHash }) => ({
+          channel: "assignment",
+          kind: "set",
+          subject: askSubject(inputHash),
+          field: ASK_OUTCOME_FIELD,
+          value: "retry",
+        })),
+      );
+      return current.length;
     },
     { mode: "background" },
   );
 }
 
-async function attemptPaidRetry<T>(db: Database, work: () => Promise<T>) {
+async function attemptAskRetries<T>(db: Database, work: () => Promise<T>) {
   try {
     return await work();
   } catch (error) {
-    log.error("Paid Ask retry work deferred", { error: rawError(error) });
+    log.error("Ask retry work deferred", { error: rawError(error) });
     await wakeAtDeadline(
       db,
-      new Date(Date.now() + RETRY_QUOTE_BACKOFF_MS),
+      new Date(Date.now() + RETRY_READ_BACKOFF_MS),
       "kernel.ask-retry",
     ).catch((wakeError: unknown) =>
-      log.error("Paid Ask retry wake unavailable", {
+      log.error("Ask retry wake unavailable", {
         error: rawError(wakeError),
       }),
     );
@@ -223,75 +165,71 @@ export async function runKernel(
     enclosing ?? Infinity,
   );
   return kernelSliceDeadline.run(deadline, () =>
-    withAskRetryPrices(() =>
-      collectAskRetryPublications((pending) =>
-        withWorkContext(async () => {
-          await stopUnregisteredWork(db, registry);
-          const outer = enclosing === undefined;
-          const retryCandidates =
-            (outer || inExplicitDrain()) &&
-            (await withTrace("kernel.ask.expire", () =>
-              expireAsks(db, registry),
-            ));
-          let admitted: number | null | undefined;
-          let exhausted = true;
-          let ran = 0;
-          let independentPages = 0;
-          let ranDrain = false;
-          const onPage = (name: string, trackedByDrain: boolean) => {
-            ranDrain = name === "household.drain";
-            if (inExplicitDrain() && !trackedByDrain) independentPages++;
-          };
-          // Recovery before the first round can exhaust the whole slice.
-          // Preserve one ordinary Pass turn even when no round could start.
-          if (outer && kernelSliceExpired()) {
-            if (
-              await runOnePass(db, registry, onPage, { startAfterSlice: true })
-            )
-              ran++;
-          }
-          while (Date.now() < deadline) {
-            const scopes = await runScopeBatch(db, registry);
-            const asks = await runQueuedAsks(db, registry, ASK_BATCH);
-            ranDrain = false;
-            const passes = (await runOnePass(db, registry, onPage)) ? 1 : 0;
-            let retries = 0;
-            if (
-              outer &&
-              admitted === undefined &&
-              (retryCandidates || pending.owed)
-            ) {
-              admitted = await attemptPaidRetry(db, () =>
-                admitAutomaticPaidRetries(db, registry),
-              );
-              retries = admitted ?? 0;
-            }
-            const round = scopes.ran + asks + passes + retries;
-            if (!round && !scopes.charged) {
-              exhausted = false;
-              break;
-            }
-            ran += round;
-            if (ranDrain && !inExplicitDrain()) break;
-          }
-          if (outer && admitted !== null && (retryCandidates || pending.owed)) {
-            await attemptPaidRetry(db, () =>
-              withPassPageTransaction(
-                db,
-                (tx) => publishOwedAskRetries(tx, registry),
-                undefined,
-                RETRY_QUOTE_STATEMENT_MS,
-                RETRY_QUOTE_TRANSACTION_MS,
-              ),
+    collectAskRetryPublications((pending) =>
+      withWorkContext(async () => {
+        await stopUnregisteredWork(db, registry);
+        const outer = enclosing === undefined;
+        const retryCandidates =
+          (outer || inExplicitDrain()) &&
+          (await withTrace("kernel.ask.expire", () =>
+            expireAsks(db, registry),
+          ));
+        let admitted: number | null | undefined;
+        let exhausted = true;
+        let ran = 0;
+        let independentPages = 0;
+        let ranDrain = false;
+        const onPage = (name: string, trackedByDrain: boolean) => {
+          ranDrain = name === "household.drain";
+          if (inExplicitDrain() && !trackedByDrain) independentPages++;
+        };
+        // Recovery before the first round can exhaust the whole slice.
+        // Preserve one ordinary Pass turn even when no round could start.
+        if (outer && kernelSliceExpired()) {
+          if (await runOnePass(db, registry, onPage, { startAfterSlice: true }))
+            ran++;
+        }
+        while (Date.now() < deadline) {
+          const scopes = await runScopeBatch(db, registry);
+          const asks = await runQueuedAsks(db, registry, ASK_BATCH);
+          ranDrain = false;
+          const passes = (await runOnePass(db, registry, onPage)) ? 1 : 0;
+          let retries = 0;
+          if (
+            outer &&
+            admitted === undefined &&
+            (retryCandidates || pending.owed)
+          ) {
+            admitted = await attemptAskRetries(db, () =>
+              admitAutomaticRetries(db, registry),
             );
+            retries = admitted ?? 0;
           }
-          return {
-            ran,
-            exhausted:
-              exhausted && (independentPages === 0 || ran > independentPages),
-          };
-        }),
-      ),
+          const round = scopes.ran + asks + passes + retries;
+          if (!round && !scopes.charged) {
+            exhausted = false;
+            break;
+          }
+          ran += round;
+          if (ranDrain && !inExplicitDrain()) break;
+        }
+        if (outer && admitted !== null && (retryCandidates || pending.owed)) {
+          await attemptAskRetries(db, () =>
+            withPassPageTransaction(
+              db,
+              (tx) => publishOwedAskRetries(tx, registry),
+              undefined,
+              RETRY_READ_STATEMENT_MS,
+              RETRY_READ_TRANSACTION_MS,
+            ),
+          );
+        }
+        return {
+          ran,
+          exhausted:
+            exhausted && (independentPages === 0 || ran > independentPages),
+        };
+      }),
     ),
   );
 }

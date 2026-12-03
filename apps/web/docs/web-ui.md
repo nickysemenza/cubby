@@ -636,9 +636,8 @@ work by kind. Its tabs are Overview, Background, Queue, Suggestions and
 History. Changes by Cubby is the Suggestions tab's own status view. Run and
 record machinery disclose execution details beside the affected evidence.
 
-- The health line states whether kernel work is stuck or catching up, when
-  work last finished, and whether automatic AI work is stopped, with Stop or
-  Resume beside those words. A failed read says the page cannot tell, with raw
+- The health line states whether kernel work is stuck or catching up and when
+  work last finished. A failed read says the page cannot tell, with raw
   diagnostics and Retry, and never claims all clear.
 - Stuck work has one line per kind with its full stuck count from the kind
   groups and its oldest item. Opening a line lists the loaded items; items with

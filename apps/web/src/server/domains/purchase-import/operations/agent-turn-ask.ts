@@ -29,8 +29,6 @@ export const agentTurnAsk = defineAsk({
     request: z.json(),
   }),
   output: agentTurnResponse,
-  // A retained turn pins one attempt, but Pi can move to paid on funding refusal.
-  retryUsageFeature: () => "purchase_import_agent",
 });
 
 /** The error types Cubby's agent transport answers with before sending. */

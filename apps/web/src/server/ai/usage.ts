@@ -44,7 +44,7 @@ export interface AiUsagePort {
   snapshot?: typeof snapshotAiUsagePrice;
 }
 
-/** Serial budgeted work needs its own spend visible before admitting the next call. */
+/** Serial work that reads its own usage needs each row committed before the call returns. */
 const inlineBudgetUsage: AiUsagePort = {
   beforeReturn: true,
   emit: async (db, event) => {
@@ -80,10 +80,10 @@ export interface AiRunContext<T = unknown> extends Pick<
   attributedRunId?: RunId;
   /**
    * With no Run, a member is waiting on this answer. Anything else without a Run is
-   * automatic work, which stops at its window budget (`isAutomaticAiCall`).
+   * automatic work, which takes the flex tier.
    */
   interactive?: boolean;
-  /** Use only the household's budgeted plan and paid routes. */
+  /** Use only the household's plan and paid routes. */
   planAndPaidOnly?: boolean;
   /** The code path placing the call — `suggestCategory`, `select`, … */
   operation: string;

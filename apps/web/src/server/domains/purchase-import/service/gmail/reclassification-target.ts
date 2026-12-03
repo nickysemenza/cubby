@@ -13,7 +13,6 @@ import {
   ingestGmailMessages,
   isHistoryClassificationAvailable,
 } from "./ingest";
-import { authorizeUncertainMailFallback } from "./uncertain-mail";
 
 export type ReclassificationPorts = Pick<
   Parameters<typeof ingestGmailMessages>[2],
@@ -54,26 +53,13 @@ export async function executeReclassificationTarget(
     (await deferClassificationRefresh(db, "classification_only", current))
   )
     return result("frozen");
-  if (input.fallback) {
-    if (
-      !target.messageId ||
+  if (
+    input.fallback &&
+    (!target.messageId ||
       target.messageId !== current.messageId ||
-      !/^[a-f0-9]{64}$/u.test(target.checksum)
-    )
-      return result("changed");
-    await authorizeUncertainMailFallback(
-      db,
-      owner.id,
-      { ledgerPartyId: current.ledgerPartyId, mailboxId: input.mailboxId },
-      { messageId: target.messageId, checksum: target.checksum },
-      () =>
-        input.emails.flatMap(({ messageId, checksum }) =>
-          messageId && /^[a-f0-9]{64}$/u.test(checksum)
-            ? [{ messageId, checksum }]
-            : [],
-        ),
-    );
-  }
+      !/^[a-f0-9]{64}$/u.test(target.checksum))
+  )
+    return result("changed");
   const provider = await gmailProviderForUser(
     db,
     owner.actorUserId,

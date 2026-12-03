@@ -477,8 +477,8 @@ describe("Run Pass admission", () => {
         windowEnd: new Date(Date.now() + 3_600_000).toISOString(),
         credit: { spentUsd: 1 },
         openaiCredit: { spentUsd: 1 },
-        plan: { limitUsd: 1, spentUsd: 1 },
-        paid: { limitUsd: 1, spentUsd: 1 },
+        plan: { spentUsd: 1 },
+        paid: { spentUsd: 1 },
       },
       "Synthetic funding pause",
     );
@@ -681,7 +681,7 @@ describe("Run Pass admission", () => {
     expect(owner?.liveProgress?.phase).toBe("working");
   });
 
-  it("promotes only the member's own waiting discovery, without paid authority", async () => {
+  it("promotes only the member's own waiting discovery", async () => {
     const party = await insertFieldsFixture(ctx.db, "ledgerParty", {
       name: "Synthetic promoting member",
       kind: "member",

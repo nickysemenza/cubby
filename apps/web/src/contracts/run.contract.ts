@@ -18,8 +18,6 @@ import {
 } from "@cubby/schemas/mail-coverage-control";
 import {
   mailImportStatus,
-  expectedPaidOffer,
-  paidOverBudgetUsd,
   setMailImportInput,
   historicalMailImportInput,
 } from "@cubby/schemas/mail-import-settings";
@@ -237,12 +235,6 @@ const agentConnection = z.object({
 const runControlInput = z.object({
   runId: runShortcode,
   action: runControlAction,
-  /**
-   * `run_now_paid` only: the spend past a spent paid budget the member
-   * confirmed, valid for the current six-hour window.
-   */
-  expectedPaidOffer: expectedPaidOffer.optional(),
-  paidOverBudgetUsd: paidOverBudgetUsd.optional(),
 });
 const runRetryStepInput = z.object({
   runId: runShortcode,
@@ -339,7 +331,7 @@ export const runContract = defineContract(
     }),
     controlledMailImport: mutation({
       description:
-        "Import mail scoped to one Vendor or your VendorAccount from a connected member mailbox, optionally within inclusive received-date bounds (omitted means all history). Pauses other automatic imports for that mailbox until explicitly resumed; active work finishes before this scope starts. Allows paid AI within the existing household budget, never an over-budget grant. Sender/domain search is candidate retrieval; normal attribution and purchase-evidence rules still apply.",
+        "Import mail scoped to one Vendor or your VendorAccount from a connected member mailbox, optionally within inclusive received-date bounds (omitted means all history). Pauses other automatic imports for that mailbox until explicitly resumed; active work finishes before this scope starts. Sender/domain search is candidate retrieval; normal attribution and purchase-evidence rules still apply.",
       input: controlledMailImportInput,
       output: controlledMailImportOutput,
       invalidates: ["runOnly"],
@@ -361,7 +353,7 @@ export const runContract = defineContract(
     }),
     setMailImport: mutation({
       description:
-        "Turn automatic Mail import on or off for one connected mailbox (state: run_read.mail_import). On, scheduled discovery searches known Vendors' senders and unmatched transaction merchants and imports unambiguous purchases within the household AI funding budgets (ai_funding_read.status), pausing until the next window once all are spent.",
+        "Turn automatic Mail import on or off for one connected mailbox (state: run_read.mail_import). On, scheduled discovery searches known Vendors' senders and unmatched transaction merchants and imports unambiguous purchases using household AI funding (ai_funding_read.status), waiting only while every funding source refuses.",
       input: setMailImportInput,
       output: mailImportStatus,
       invalidates: ["runOnly"],
@@ -388,26 +380,22 @@ export const runContract = defineContract(
     }),
     discoverMail: mutation({
       description:
-        'Start Mail discovery now for one mailbox with Mail import on; replays an active launch. paidAllowed ("Run discovery now, paid allowed") resumes a paused discovery now; once the paid budget is spent it refuses unless paidOverBudgetUsd names the confirmed amount past it, which this discovery and the imports it starts may then spend. Use paidAllowed only on the member\'s explicit instruction.',
+        "Start Mail discovery now for one mailbox with Mail import on; replays an active launch.",
       openWorld: true,
-      input: setMailImportInput.pick({ mailboxId: true }).extend({
-        /** Skip the wait for free AI capacity; spend from the paid budget. */
-        paidAllowed: z.boolean().optional(),
-        paidOverBudgetUsd: paidOverBudgetUsd.optional(),
-      }),
+      input: setMailImportInput.pick({ mailboxId: true }),
       output: mailboxDiscoveryStartOutput,
       invalidates: ["runOnly"],
     }),
     crawlMailHistory: mutation({
       description:
-        "With Historical mailbox import on, start or continue the full Gmail history crawl of your connected mailbox, excluding Spam and Trash. An active crawl and a completed cursor are reused. This operation grants no paid-classifier authority. Use only on the member's instruction.",
+        "With Historical mailbox import on, start or continue the full Gmail history crawl of your connected mailbox, excluding Spam and Trash. An active crawl and a completed cursor are reused. Use only on the member's instruction.",
       input: setMailImportInput.pick({ mailboxId: true }),
       output: mailboxDiscoveryStartOutput,
       invalidates: ["runOnly"],
     }),
     promoteMailDiscovery: mutation({
       description:
-        "Move one of the member's own Mail discovery Runs that is waiting for mailbox admission (paused, mail_discovery_admission_wait) to the front of that mailbox's line as member work: it starts now when a search slot is free, otherwise the current owner yields at its next page boundary. Grants no paid AI; funding stays discover_mail paidAllowed or run_now_paid. Member sessions only.",
+        "Move one of the member's own Mail discovery Runs that is waiting for mailbox admission (paused, mail_discovery_admission_wait) to the front of that mailbox's line as member work: it starts now when a search slot is free, otherwise the current owner yields at its next page boundary. Member sessions only.",
       input: z.object({ runId: runShortcode }),
       output: z.object({
         runId: runShortcode,
@@ -580,7 +568,7 @@ export const runContract = defineContract(
     }),
     lifecycle: mutation({
       description:
-        "Control an owned Run with controlAction: cancel stops active work; retry/restart preserve the previous attempt and return its admitted successor; pause, resume, escalate_sol, retry_dispatch, abort, upload_evidence and no_evidence_available follow the Run page. run_now_paid resumes a paused Mail import or Mail discovery Run now with paid models allowed for that Run, within the paid budget; once the window's paid budget is spent it refuses unless paidOverBudgetUsd names the confirmed amount past it. It spends money: use it only on the member's explicit instruction. Unsupported states refuse without changing the Run.",
+        "Control an owned Run with controlAction: cancel stops active work; retry/restart preserve the previous attempt and return its admitted successor; pause, resume, escalate_sol, retry_dispatch, abort, upload_evidence and no_evidence_available follow the Run page. Unsupported states refuse without changing the Run.",
       destructive: true,
       openWorld: true,
       input: runControlInput

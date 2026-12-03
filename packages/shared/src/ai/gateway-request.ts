@@ -916,8 +916,6 @@ export type ChatGptInference = (
 
 /** One provider request as a gateway route receives it. */
 export interface GatewayFetchRequest {
-  /** Host accounting for this physical response. No accounting key goes to the provider. */
-  linkPaidUsage?: (gatewayLogId: string) => Promise<void>;
   endpoint: string;
   /** The SDK's headers without its placeholder credentials. */
   headers: Headers;
@@ -1106,14 +1104,8 @@ export function gatewayFetchThrough(routes: GatewayFetchRoutes): typeof fetch {
         }
       return z.object({ stream: z.literal(true) }).safeParse(query).success;
     };
-    const linkUsage = async (response: Response) => {
-      const logId = gatewayResponseInfo(response).gatewayLogId;
-      if (response.ok && logId) await request.linkPaidUsage?.(logId);
-    };
-    const observe = async (response: Response) => {
-      await linkUsage(response);
-      return observeGatewayResponse(response, routes, await streamRequested());
-    };
+    const observe = async (response: Response) =>
+      observeGatewayResponse(response, routes, await streamRequested());
 
     if (
       routes.funding === "subscriber_credit" ||
@@ -1164,7 +1156,6 @@ export function gatewayFetchThrough(routes: GatewayFetchRoutes): typeof fetch {
         onSelected: () => routes.onTransport?.("chatgpt"),
       });
       if (subscription) {
-        await linkUsage(subscription);
         const result = await routeSubscriptionResponse(
           subscription,
           routes,

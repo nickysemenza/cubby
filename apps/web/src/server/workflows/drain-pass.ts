@@ -84,7 +84,7 @@ export const drainPass = definePass({
                     SELECT key FROM "Pass" WHERE name=${"run.execute"} AND cursor ? ${"coordinator"}
                       AND "doneAt" IS NULL AND "cancelledAt" IS NULL
                       AND attempts < "maxAttempts" AND "claimToken" IS NULL
-                      AND "availableAt" <= now() AND "waitCause" IS DISTINCT FROM ${"stopped"}
+                      AND "availableAt" <= now()
                     FOR UPDATE SKIP LOCKED
                   )
                   UPDATE "Pass" p SET "admittedAt"=coalesce(p."admittedAt",now()),

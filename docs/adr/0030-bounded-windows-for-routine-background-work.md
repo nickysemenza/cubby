@@ -17,7 +17,7 @@ or recovery can resume that checkpoint at 07:00 Pacific.
 
 Funding resets, provider deadlines and live claims have named deadlines. A
 condition only its writer can change parks until that writer acts. Member
-writes retain priority, and paid grants stay with their Run.
+writes retain priority.
 
 ## Rationale
 

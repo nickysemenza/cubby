@@ -10,10 +10,6 @@ import { quietHoursEnd } from "~/lib/household-date";
 import { setCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import {
-  readAutomaticAiStop,
-  stopAutomaticAi,
-} from "~/server/domains/run/repo/automatic-ai-stop";
 import { machineryHandlers } from "~/server/domains/work/operations/machinery.server";
 import { workQueueHandlers } from "~/server/domains/work/operations/work-queue.server";
 import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";
@@ -112,7 +108,6 @@ it("joins one explicit overnight drain, then leaves new routine work for dayligh
       admittedAt: new Date(),
       lastError: "Synthetic retry",
     });
-    await stopAutomaticAi(ctx.db, ctx.actor);
     expect(await runProductionKernel(ctx.db, { budgetMs: 1_000 })).toEqual({
       ran: 0,
       exhausted: false,
@@ -222,10 +217,6 @@ it("joins one explicit overnight drain, then leaves new routine work for dayligh
         await readPasses(ctx.db, { name: "retention", key: "synthetic-first" })
       )[0]?.doneAt,
     ).toBeTruthy();
-    expect(await readAutomaticAiStop(ctx.db)).not.toBeNull();
-    expect(
-      (await readPasses(ctx.db, { name: "agent-work.admission" }))[0]?.cursor,
-    ).toMatchObject({ waitingFor: "Automatic AI work was stopped" });
     expect(
       (await readPasses(ctx.db, { name: "mail.check" })).map(
         (pass) => pass.key,

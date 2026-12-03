@@ -180,7 +180,6 @@ export async function assertPiWriteScope(
     standingAnswerRequest.safeParse(args).success
   )
     return;
-  if (action === "ai.stop_automatic_work") return;
   // The crawl writer independently verifies the caller's connected mailbox.
   // Starting coverage gives the delegated Run no authority over any Email.
   if (action === "run.crawl_mail_history") return;

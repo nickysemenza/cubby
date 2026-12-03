@@ -71,10 +71,9 @@ record retains its original direct grant.
 After the first successful connection, Settings shows a dismissible note:
 “Background AI work in Cubby uses your ChatGPT plan. Manage usage in ChatGPT
 settings.” Got it persists on the shared connection, including across reconnects.
-While connected with usable authorization, the card reads the current plan and paid caps from AI funding status: when the
-plan usage limit or Cubby’s plan cap is reached, background work continues on
-paid billing within the household’s $1.00 per 6-hour paid budget. `budget.ts`
-owns those limits. A plan quota refusal without an OpenAI reset hint says that the
+While connected with usable authorization, the card says that when the plan
+usage limit is reached, work continues on paid billing until the limit resets.
+Cubby sets no plan or paid cap of its own. A plan quota refusal without an OpenAI reset hint says that the
 reset is unknown and offers Manage usage. Cubby may re-probe at its own window
 boundary; that boundary is never presented as OpenAI’s reset time.
 

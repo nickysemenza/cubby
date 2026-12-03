@@ -3,7 +3,8 @@
 Work (`/work`) shows Kernel health and Needs you grouped by cause. The sidebar
 uses the accessible total. Today on web and Apple shows the first five groups
 from the same digest. A group opens its records, evidence and current answer
-actions in Work Overview. Priced retries appear under **Paid retry approvals**.
+actions in Work Overview. A stuck model request shows its own retry and give-up
+actions.
 See [open work](../jobs.md#open-work) for routing.
 
 An exact approval previews the writes and Ask costs for one proposal or the

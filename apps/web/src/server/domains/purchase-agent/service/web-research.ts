@@ -75,17 +75,14 @@ export function withHostedWebSearch(
  * escalation: one question to a search-capable model outside the
  * conversation, sent with the agent's stated public facts and never the
  * Email. Each Email may spend {@link WEB_RESEARCH_PER_EMAIL} calls; an answer
- * without a cited source is refused but still spends its call. Funding is the
- * escalation check: a free source must have window budget, so research adds
- * no spend authority (ADR 0027). `callId` is the durable tool call: a
- * recovered call returns its recorded result.
+ * without a cited source is refused but still spends its call. `callId` is
+ * the durable tool call: a recovered call returns its recorded result.
  */
 export function coordinatorWebResearch(input: {
   store: EscalationStore;
   ask: (
     request: WebResearchRequest,
   ) => Promise<{ text: string } | { refused: string }>;
-  unavailable: () => Promise<string | null>;
 }) {
   const { store } = input;
   const item = () => store.read(KEYS.item) ?? "";
@@ -116,8 +113,6 @@ export function coordinatorWebResearch(input: {
         unavailable:
           "This Email has used its web research. Settle it with the evidence you have, or resolve it unresolved with the exact gap.",
       };
-    const unavailable = await input.unavailable();
-    if (unavailable) return { researched: false, unavailable };
     const reply = await input.ask(request);
     if ("refused" in reply)
       return { researched: false, unavailable: reply.refused };
