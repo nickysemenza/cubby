@@ -47,6 +47,22 @@ export const hostedTurnRetiringSql = (id: SQL): SQL => sql`EXISTS (
     WHERE ${openTurn} AND ${obsoleteTurn}
   ) retiring WHERE retiring.id = ${id})`;
 
+/** Read the state of candidate turns through the Ask and Run primary keys. */
+export function retiringHostedTurnsFor(candidateIds: SQL): SQL {
+  return sql`
+    SELECT a.id FROM (${candidateIds}) candidate
+    JOIN LATERAL (
+      SELECT a.id, a.input, a.state, a."claimDeadline" FROM "Ask" a
+      WHERE a.id = candidate.id AND ${openTurn}
+      OFFSET 0
+    ) a ON true
+    LEFT JOIN LATERAL (
+      SELECT r.id, r.status, r."dispatchEventId", r."deletedAt", r."retiredAt"
+      FROM "Run" r WHERE ${owner} OFFSET 0
+    ) r ON true
+    WHERE ${obsoleteTurn}`;
+}
+
 /** Under the publication gate, serialize a late answer with changes to its Run. */
 export async function hostedTurnCanPublish(db: Database, askId: string) {
   const { rows } = await repositoryQueries(db).execute<{ allowed: number }>(sql`

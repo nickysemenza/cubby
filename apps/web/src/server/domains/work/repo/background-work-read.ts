@@ -32,9 +32,9 @@ import { recordedPurchaseItemisationWait } from "~/server/domains/purchase-impor
 import { loadRunController } from "~/server/domains/run/repo/control-scope";
 import { PREPARED_IMPORT_PRODUCTS } from "~/server/domains/run/repo/prepared-import-work";
 import {
-  hostedTurnRetiringSql,
   HOSTED_TURN_RETIREMENT_PASS,
   PURCHASE_AGENT_TURN_FEATURE,
+  retiringHostedTurnsFor,
 } from "~/server/domains/run/repo/run-work-retirement";
 import { parkedMailDiscoveryPredicate } from "~/server/domains/run/repo/work-attention";
 import { workRunVisibleTo } from "~/server/domains/run/repo/work-owners";
@@ -356,12 +356,17 @@ export async function readBackgroundWork(
           WHEN ${askRunCanProduce("requester", askRunOwnerMode(sql`a`, recovery))} THEN 0
           WHEN requester.status IN (${"paused"}, ${"paused_auth"}, ${"paused_offline"}) THEN 1 ELSE 2 END,
         s."createdAt", s."scopeKind", s."scopeKey"
+    ), retiring_hosted_turns AS MATERIALIZED (
+      ${retiringHostedTurnsFor(sql`
+        SELECT a.id FROM open_asks a JOIN first_visible_ask_link link ON link."askId"=a.id
+        WHERE a.feature = ${PURCHASE_AGENT_TURN_FEATURE}`)}
     ), visible_asks AS MATERIALIZED (
       SELECT a.*, link."runId" AS "waitingRunId", link."scopeKind", link."scopeKey",
         (${askFeatureIn(sql`a`, recovery.runOwned)} AND ${askRunPaused(sql`a`, askRunOwnerMode(sql`a`, recovery))}) AS "runPaused",
         ${terminalAskRecovery(sql`a`, recovery)} AS "lateAnswerCheck",
-        (a.feature = ${PURCHASE_AGENT_TURN_FEATURE} AND ${hostedTurnRetiringSql(sql`a.id`)}) AS "retiringHostedTurn"
+        retiring.id IS NOT NULL AS "retiringHostedTurn"
       FROM open_asks a JOIN first_visible_ask_link link ON link."askId"=a.id
+      LEFT JOIN retiring_hosted_turns retiring ON retiring.id=a.id
     ), first_record AS (
       SELECT DISTINCT ON (target."scopeKind", target."scopeKey") target."scopeKind", target."scopeKey", e.kind, e.shortcode, e.id
       FROM candidate_records target
