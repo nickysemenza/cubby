@@ -1,9 +1,11 @@
+import { parseShortcode } from "@cubby/shared";
 import { cn } from "cn";
 import { Children, type ComponentPropsWithoutRef, type ReactNode } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { z } from "zod";
 
+import { entityDetailLink, isBrowserRoutedEntity } from "~/entity/entities";
 import { selfLinkLabel } from "~/ui/text/link-label";
 
 import { ShortcodeProse } from "./shortcode-prose";
@@ -81,6 +83,15 @@ const components = {
     // these in project notes) renders as a wall of raw URL; show a short
     // host+path label instead, keeping the full URL on hover.
     const text = z.string().safeParse(children);
+    const parsed = text.success ? parseShortcode(text.data) : null;
+    if (parsed && isBrowserRoutedEntity(parsed.type)) {
+      const route = entityDetailLink(parsed.type, parsed.shortcode);
+      if (
+        href === route.to.replace("$shortcode", route.params.shortcode) ||
+        href === `/${parsed.shortcode}`
+      )
+        return <ShortcodeProse>{parsed.shortcode}</ShortcodeProse>;
+    }
     const label = text.success && href ? selfLinkLabel(href, text.data) : null;
     return (
       <a

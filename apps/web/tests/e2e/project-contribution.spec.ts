@@ -78,8 +78,7 @@ test("project contribution shows credits as a negative adjustment, both party li
     gaps.getByRole("columnheader", { name: "Amount" }),
   ).toBeVisible();
   await expect(gaps).toContainText("$40.08");
-  await expect(gaps.getByRole("link", { name: unfunded.id })).toHaveAttribute(
-    "href",
-    `/finance/expenses/${unfunded.id}`,
-  );
+  await expect(
+    gaps.getByRole("link", { name: `${name} paint` }),
+  ).toHaveAttribute("href", `/finance/expenses/${unfunded.id}`);
 });

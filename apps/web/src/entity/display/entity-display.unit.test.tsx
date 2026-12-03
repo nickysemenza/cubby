@@ -363,9 +363,18 @@ describe("declared entity displays", () => {
     const notes = overrides.notes;
     if (!notes) throw new Error("Product notes override is missing");
     const harness = createBrowserTestHarness();
+    queryClient.setQueryData(
+      referenceTitleQueryOptions("image", "IMG-4S9Q").queryKey,
+      (): ReferenceTitle => ({
+        title: "Neck label photo",
+        emoji: null,
+        qualifier: null,
+        fact: null,
+      }),
+    );
     render(<>{notes().value}</>, { wrapper: harness.wrapper });
 
-    const link = screen.getByRole("link", { name: "IMG-4S9Q" });
+    const link = await screen.findByRole("link", { name: "Neck label photo" });
     expect(link).toHaveAttribute("href", "/images/IMG-4S9Q");
     expect(link.closest("button")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Edit value" }));

@@ -2,40 +2,11 @@ import type { HouseholdContributionGapOut } from "@cubby/schemas/household-contr
 import { contributionGapLabels } from "@cubby/schemas/household-contribution-labels";
 import { countLabel } from "@cubby/shared/pluralize";
 import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
-import { Link } from "@tanstack/react-router";
 
-import { entityDetailLink } from "~/entity/entities";
+import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { formatCurrency } from "~/lib/number-format";
 import { StaticTable } from "~/ui/data-table/static-table";
 import { Row } from "~/ui/layout/row";
-
-/** Both EXP- and LTR- records now have browser detail routes. */
-function ContributionGapTargets({
-  targetIds,
-}: {
-  targetIds: HouseholdContributionGapOut["targetIds"];
-}) {
-  return targetIds.map((targetId, index) => (
-    <span key={targetId}>
-      {index > 0 && ", "}
-      {targetId.startsWith("EXP-") ? (
-        <Link
-          className="text-primary hover:underline"
-          {...entityDetailLink("expense", targetId)}
-        >
-          {targetId}
-        </Link>
-      ) : (
-        <Link
-          className="text-primary hover:underline"
-          {...entityDetailLink("ledgerTransfer", targetId)}
-        >
-          {targetId}
-        </Link>
-      )}
-    </span>
-  ));
-}
 
 /** The gap list shared by the household ledger and the project contribution panel. */
 export function ContributionGapsTable({
@@ -71,13 +42,12 @@ export function ContributionGapsTable({
           id: "column-2",
           header: "Records",
           headClassName: "w-48",
-          cellClassName: "font-mono text-2xs text-muted-foreground",
           cell: (gap) => (
             <>
               {/* Aggregated codes stand for many expenses and carry no
                   targets — a count is the honest thing to show. */}
               {gap.count === undefined ? (
-                <ContributionGapTargets targetIds={gap.targetIds} />
+                <ShortcodeProse>{gap.targetIds.join(", ")}</ShortcodeProse>
               ) : (
                 countLabel(gap.count, "expense")
               )}
