@@ -121,7 +121,3 @@ struct DevView: View {
         }
     }
 }
-
-#Preview(traits: .modifier(SignedInPreview())) {
-    NavigationStack { DevView() }
-}

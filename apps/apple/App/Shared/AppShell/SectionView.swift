@@ -81,9 +81,3 @@ struct RouteDestinationView: View {
         }
     }
 }
-
-#Preview(traits: .modifier(SignedInPreview())) {
-    NavigationStack {
-        SectionView(section: .capture)
-    }
-}

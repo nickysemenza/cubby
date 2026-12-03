@@ -226,18 +226,3 @@ private struct PartyPickerTarget: Identifiable {
     let index: Int?
     var id: String { index.map(String.init) ?? "new" }
 }
-
-#Preview("Expense beneficiaries") {
-    let model = GenericEntityEditModel(
-        descriptor: EntityCatalog[.expense], mode: .create(prefill: [:]),
-        client: PreviewFixtures.signedInModel().client)
-    model.draft["beneficiaries"] = [
-        ["partyId": "LPY-1234", "weight": 2],
-        ["partyId": nil, "weight": 1],
-    ]
-    return Form {
-        LedgerAttributionsControl(
-            field: EntityCatalog[.expense].field("beneficiaries")!, model: model)
-    }
-    .environment(PreviewFixtures.signedInModel())
-}

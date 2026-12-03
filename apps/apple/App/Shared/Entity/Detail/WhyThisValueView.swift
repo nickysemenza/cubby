@@ -942,15 +942,6 @@ private struct DataExceptionControl: View {
     }
 }
 
-#Preview("Quality exception") {
-    if let check = DataCheck.allCases.first {
-        DataExceptionControl(
-            draft: .init(entityID: "PRD-4K7M", check: check), isGap: true,
-            options: [], recorded: nil, onChanged: {}
-        ).environment(PreviewFixtures.signedInModel())
-    }
-}
-
 // MARK: - Display image chain
 
 /// A display image's precedence chain, through the shared source stack; images are view only.
@@ -1032,83 +1023,6 @@ struct DisplayImageChainView: View {
             guard !Task.isCancelled else { return }
             loadError = String(describing: error)
             appModel.handle(error)
-        }
-    }
-}
-
-// MARK: - Previews
-
-private enum WhyThisValuePreviewData {
-    static let inheritedOwner: JSONValue = [
-        "id": "INV-4K7M",
-        "fields": [
-            "ownerLedgerPartyId": [
-                "current": [
-                    "assignment": ["kind": "inherit"],
-                    "controls": [
-                        "kind": "editable", "canSetNone": true, "canConfirm": true,
-                        "reset": ["kind": "unavailable"],
-                    ],
-                ],
-                "result": [
-                    "kind": "cached", "computedAt": "2026-01-01T12:00:00.000Z", "freshness": "stale",
-                    "decision": [
-                        "outcome": ["kind": "value", "value": "LPY-4K7M"],
-                        "provenance": [
-                            "kind": "inherited",
-                            "source": [
-                                "entityKind": "product", "entityId": "PRD-4K7M", "name": "Fixture lamp",
-                            ],
-                        ],
-                    ],
-                ],
-            ]
-        ],
-    ]
-}
-
-#Preview("Value marks") {
-    if let field = EntityCatalog[.inventory].field("ownerLedgerPartyId") {
-        NavigationStack {
-            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
-                HStack {
-                    Text("Alex")
-                    FieldValueStatus(raw: WhyThisValuePreviewData.inheritedOwner, field: field)
-                }
-                FieldProvenanceCaption(raw: WhyThisValuePreviewData.inheritedOwner, field: field)
-            }
-            .padding()
-        }
-        .environment(PreviewFixtures.signedInModel())
-    }
-}
-
-#Preview("Why this value") {
-    if let field = EntityCatalog[.product].field("price") {
-        NavigationStack {
-            WhyThisValueView(field: field, subject: EntityRef(entity: .product, id: "PRD-4K7M")) {}
-        }
-        .environment(PreviewFixtures.signedInModel())
-    }
-}
-
-#Preview("Display image chain") {
-    let json: JSONValue = [
-        "levels": [
-            ["label": "Own", "source": .null, "images": []],
-            [
-                "label": "From product PRD-4K7M",
-                "source": ["entityKind": "product", "entityId": "PRD-4K7M"],
-                "images": [
-                    ["id": "IMG-4K7M", "url": "https://images.example.test/a.jpg", "chosen": true],
-                    ["id": "IMG-7M4K", "url": "https://images.example.test/b.jpg", "chosen": false],
-                ],
-            ],
-        ]
-    ]
-    if let chain = try? json.decoded(ImageChainExplanation.self) {
-        NavigationStack {
-            DisplayImageChainStack(chain: chain).padding()
         }
     }
 }

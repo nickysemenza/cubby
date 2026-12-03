@@ -180,18 +180,3 @@ struct EntityFieldSuggestionSection: View {
         }
     }
 }
-
-#Preview {
-    @Previewable @State var editor = GenericEntityEditModel(
-        descriptor: EntityCatalog[.purchase], mode: .create(prefill: [:]),
-        client: PreviewFixtures.signedInModel().client)
-    Form {
-        EntityFieldSuggestionSection(
-            review: FieldSuggestionReviewModel(
-                editor: editor, fetch: { _ in .init(suggestions: [:]) },
-                saveCategory: { _ in throw CancellationError() },
-                reviewSuggestion: { _ in throw CancellationError() }),
-            pickedTitles: [:], onSavedCategory: { _, _, _ in })
-    }
-    .formStyle(.grouped)
-}

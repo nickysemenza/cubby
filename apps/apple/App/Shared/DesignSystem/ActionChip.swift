@@ -54,14 +54,3 @@ struct ActionChip: View {
         .accessibilityElement(children: .combine)
     }
 }
-
-#Preview("Action chips") {
-    WrappingFactsLayout(spacing: FieldGuideTokens.Space.sm) {
-        ActionChip(outcome: .create, text: "New")
-        ActionChip(outcome: .link, text: "Moves to Sample record")
-        ActionChip(outcome: .change, text: "Changes 3 tasks")
-        ActionChip(outcome: .remove, text: "Removed")
-    }
-    .padding(FieldGuideTokens.Space.lg)
-    .background(FieldGuideTokens.canvas)
-}

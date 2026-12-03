@@ -74,20 +74,3 @@ extension StatusChip {
             category: option.role == "category")
     }
 }
-
-#Preview("Status chips") {
-    WrappingFactsLayout(spacing: FieldGuideTokens.Space.sm) {
-        StatusChip(text: "Added", tone: .positive)
-        StatusChip(text: "Confirmed")
-        StatusChip(text: "Elsewhere", tone: .warning)
-        StatusChip(text: "Failed", tone: .destructive)
-        StatusChip(text: "Best match")
-        StatusChip(
-            text: "In progress", color: FieldGuideTokens.info, symbol: "circle.lefthalf.filled")
-        StatusChip(
-            text: "Durable", color: FieldGuideTokens.categoryRamp[1],
-            symbol: "shippingbox", category: true)
-    }
-    .padding(FieldGuideTokens.Space.lg)
-    .background(FieldGuideTokens.canvas)
-}

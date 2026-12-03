@@ -248,12 +248,3 @@ private struct EntitySelectionHost: ViewModifier {
             }
     }
 }
-
-#Preview("Selection bar", traits: .modifier(SignedInPreview())) {
-    VStack {
-        Spacer()
-        EntitySelectionBar(
-            descriptor: EntityCatalog[.product], rows: Array(PreviewFixtures.sampleRows.prefix(2)),
-            controller: EntitySelectionController())
-    }
-}

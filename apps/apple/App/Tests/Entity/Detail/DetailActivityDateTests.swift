@@ -35,7 +35,9 @@ struct DetailActivityDateTests {
         let row = EntityRow(id: "PUR-2345", title: "Synthetic order", subtitle: nil, imageURL: nil, raw: raw)
         #expect(DetailHeaderLine.text(descriptor: purchase, row: row) == ordered)
 
-        let product = PreviewFixtures.sampleDetailRow
+        let product = EntityRow(
+            id: "PRD-2345", title: "Cast Iron Skillet", subtitle: "Lodge", imageURL: nil,
+            raw: ["id": "PRD-2345", "name": "Cast Iron Skillet", "brandId": "VEN-2345", "brandName": "Lodge"])
         #expect(DetailHeaderLine.text(descriptor: EntityCatalog[.product], row: product) == "Lodge")
     }
 }

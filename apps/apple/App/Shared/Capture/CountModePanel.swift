@@ -330,13 +330,3 @@ struct ScanChipRow: View {
         }
     }
 }
-
-#Preview {
-    @Previewable @State var appModel = PreviewFixtures.signedInModel()
-    CountModePanel(
-        camera: CameraModel(
-            client: appModel.client, featurePrints: appModel.featurePrints, host: "preview",
-            credentialKey: "preview")
-    ) {}
-    .environment(appModel)
-}

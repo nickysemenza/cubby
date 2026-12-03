@@ -73,31 +73,3 @@ struct ExpenseSpendingCategoryView: View {
         }
     }
 }
-
-#Preview {
-    ExpenseSpendingCategoryView(
-        row: EntityRow(
-            id: "EXP-4K7M", title: "Synthetic adjustment", subtitle: nil, imageURL: nil,
-            raw: [
-                "spendingCategoryAllocations": [],
-                "fields": [
-                    "spendingCategoryId": [
-                        "current": [
-                            "assignment": ["kind": "inherit"],
-                            "controls": [
-                                "kind": "editable", "canSetNone": false, "canConfirm": false,
-                                "reset": ["kind": "unavailable"],
-                            ],
-                        ],
-                        "result": [
-                            "kind": "live",
-                            "decision": [
-                                "outcome": ["kind": "empty", "reason": "unset"], "provenance": .null,
-                            ],
-                        ],
-                    ]
-                ],
-            ]
-        )
-    ).padding()
-}

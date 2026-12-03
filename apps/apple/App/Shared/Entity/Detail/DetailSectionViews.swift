@@ -244,36 +244,6 @@ private struct ImageChainEntry: ViewModifier {
     }
 }
 
-#Preview("Entity hero") {
-    List {
-        EntityHeroView(descriptor: EntityCatalog[.product], row: EntityScreenFixture.product.detailRow) {
-            EmptyView()
-        }
-    }
-    .listStyle(.plain)
-    .environment(PreviewFixtures.signedInModel())
-}
-
-#Preview("Entity hero · accessibility") {
-    Form {
-        EntityHeroView(descriptor: EntityCatalog[.task], row: EntityScreenFixture.task.detailRow) {
-            EmptyView()
-        }
-    }
-    .dynamicTypeSize(.accessibility3)
-    .environment(PreviewFixtures.signedInModel())
-}
-
-#Preview("Entity hero · wide") {
-    Form {
-        EntityHeroView(descriptor: EntityCatalog[.expense], row: EntityScreenFixture.expense.detailRow) {
-            EmptyView()
-        }
-    }
-    .frame(width: 760)
-    .environment(PreviewFixtures.signedInModel())
-}
-
 // MARK: - Fields
 
 /// The `fields` section: one `LabeledContent` per declared key that carries a value. A
@@ -783,19 +753,6 @@ struct ExplanationEvidenceValue: View {
         }
     }
 
-}
-
-#Preview("Verified member evidence") {
-    NavigationStack {
-        ExplanationEvidenceValue(
-            value: .object([
-                "imageId": .string("IMG-4K7M"),
-                "sourceAssetUrl": .string("https://maker.example.test/blue.jpg"),
-                "contentHash": .string(String(repeating: "a", count: 64)),
-            ]), hidesByteIdentity: true
-        )
-        .padding()
-    }
 }
 
 // MARK: - Relation

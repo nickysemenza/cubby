@@ -15,14 +15,14 @@ struct PhotoImportRunPreparationTests {
         let first = try selection("first.jpg")
         let second = try selection("second.jpg")
         let flow = PhotoImportRunFlow(
-            client: PreviewFixtures.signedInModel().client,
+            client: AppModel.preview(signedIn: true).client,
             waitForPreparationConditions: { _ in },
             materializePhoto: { item in
                 if item.id == second.id { throw URLError(.networkConnectionLost) }
                 guard case .file(let file) = item.source else { throw PhotoFile.Failure.unreadable }
                 return file
             })
-        flow.startNewRun(items: [first, second], client: PreviewFixtures.signedInModel().client)
+        flow.startNewRun(items: [first, second], client: AppModel.preview(signedIn: true).client)
         await flow.waitForPreparation()
         #expect(flow.step == .preparationNeedsAttention)
         #expect(flow.preparedPhotoIDs == [first.id])

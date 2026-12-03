@@ -474,25 +474,3 @@ extension ValueSchema {
         }
     }
 }
-
-#Preview("Product unit mappings and label nutrition") {
-    let model = GenericEntityEditModel(
-        descriptor: EntityCatalog[.product], mode: .update(id: "PRD-2345"),
-        client: PreviewFixtures.signedInModel().client,
-        original: [
-            "id": "PRD-2345",
-            "unitMappings": [
-                ["a": ["value": 1, "unit": "cup"], "b": ["value": 120, "unit": "g"], "source": "manual"]
-            ],
-            "labelNutrition": ["servingGrams": 44, "nutrients": ["protein": 3, "fat": 1.5], "source": nil],
-        ])
-    return Form {
-        ForEach(["unitMappings", "labelNutrition"], id: \.self) { key in
-            if let field = EntityCatalog[.product].field(key), let schema = field.valueSchema {
-                StructuredValueControl(
-                    field: field, schema: schema, model: model)
-            }
-        }
-    }
-    .environment(PreviewFixtures.signedInModel())
-}

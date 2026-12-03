@@ -14,5 +14,3 @@ struct StartupView: View {
             .background(FieldGuideTokens.canvas.ignoresSafeArea())
     }
 }
-
-#Preview { StartupView() }

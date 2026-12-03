@@ -378,7 +378,3 @@ extension View {
         #endif
     }
 }
-
-#Preview("Photo import hero") {
-    PhotoImportHero(items: [])
-}

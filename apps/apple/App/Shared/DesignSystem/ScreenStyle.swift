@@ -200,40 +200,6 @@ struct DiagnosticMessage: View {
     }
 }
 
-#Preview("Long diagnostic") {
-    InlineLoadFailure(
-        message: "HTTP 503: synthetic upstream unavailable\n"
-            + String(repeating: "Nested cause: synthetic transport refused the request.\n", count: 12)
-    ) {}
-    .padding()
-}
-
-#Preview("Load failures") {
-    List {
-        Section("Inline") {
-            InlineLoadFailure(message: "HTTP 503: upstream unavailable") {}
-            InlineLoadFailure(message: "HTTP 503: upstream unavailable", isRetrying: true) {}
-        }
-        LoadFailureView(title: "Couldn't load products", message: "HTTP 503: upstream unavailable") {}
-    }
-}
-
-#Preview("Action failures") {
-    Form {
-        Section {
-            ActionFailureNotice(
-                message: "PRECONDITION_FAILED: Cannot set parent: would create a circular reference"
-            ) {}
-        }
-        Section {
-            ActionFailureNotice(message: "HTTP 503: upstream unavailable", canRetry: false) {}
-        }
-        Section {
-            ActionFailureNotice(message: "CONFLICT: the suggestion changed")
-        }
-    }
-}
-
 /// A `ProgressView` with an accessibility label — a bare `ProgressView()` reads nothing to
 /// VoiceOver. Use the plain initializer inline (a button spinner, a row); use `.screen(label:)`
 /// when it is the entire body of a loading screen, centered and filling the available space.
@@ -254,16 +220,6 @@ struct LoadingIndicator: View {
         ProgressView(label)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
-}
-
-#Preview("Loading indicator") {
-    VStack(spacing: FieldGuideTokens.Space.lg) {
-        LoadingIndicator(label: "Loading products")
-        LoadingIndicator.screen(label: "Loading products")
-            .frame(height: 120)
-    }
-    .padding(FieldGuideTokens.Space.lg)
-    .background(FieldGuideTokens.canvas)
 }
 
 /// A shared shortcut: a compact horizontal label on Mac and a touch-sized tile on iOS.
@@ -321,17 +277,6 @@ struct ActionTile: View {
 let fieldGuideTwoColumns = [
     GridItem(.adaptive(minimum: 160), spacing: FieldGuideTokens.Space.md)
 ]
-
-#Preview("Action tiles") {
-    LazyVGrid(columns: fieldGuideTwoColumns, spacing: FieldGuideTokens.Space.md) {
-        ActionTile(title: "Capture", symbol: "barcode.viewfinder", detail: "Sweep a location")
-        ActionTile(title: "Browse products", symbol: "shippingbox")
-        ActionTile(title: "Identify", symbol: "camera.metering.center.weighted")
-        ActionTile(title: "Dev", symbol: "wrench.and.screwdriver")
-    }
-    .padding(FieldGuideTokens.Space.lg)
-    .background(FieldGuideTokens.canvas)
-}
 
 /// SwiftUI focus state, not a UIKit `resignFirstResponder` hack: the modifier owns a focus flag
 /// for the field it wraps and clears it from the Done key.

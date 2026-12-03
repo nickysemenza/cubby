@@ -324,16 +324,6 @@ struct RootSplitView: View {
     }
 }
 
-#Preview("Minimum window", traits: .modifier(SignedInPreview())) {
-    RootSplitView()
-        .frame(width: 720, height: 720)
-}
-
-#Preview("Wide window", traits: .modifier(SignedInPreview())) {
-    RootSplitView()
-        .frame(width: 1280, height: 900)
-}
-
 /// In-memory browsing state outlives the split view's changing column content. RootView resets
 /// this owner when its client changes, so pages and queries never cross server/session boundaries.
 final class NativeBrowserSession {

@@ -97,15 +97,3 @@ struct TreeBranchStatusRow: View {
         .font(.callout)
     }
 }
-
-#Preview("Batch row", traits: .modifier(SignedInPreview())) {
-    List {
-        EntityBatchRow(
-            descriptor: EntityCatalog[.run],
-            batch: ListBatch(
-                parentId: nil, value: "mail_import", count: 16, phases: ["active": 3, "finished": 13],
-                states: ["running": 3, "completed": 12, "failed": 1], latestActivity: .now),
-            toggle: {})
-    }
-    .listStyle(.plain)
-}

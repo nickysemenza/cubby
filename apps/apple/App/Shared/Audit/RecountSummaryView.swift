@@ -68,37 +68,3 @@ private struct RecountSummaryContent: View {
         "Count \(ValueFormat.count(summary.binsSkipped)) skipped \(summary.binsSkipped == 1 ? "bin" : "bins")"
     }
 }
-
-/// A populated summary for the preview above. A plain function, not inline in the `#Preview`
-/// body: a `ViewBuilder` closure can hold `let`/`var` declarations but not the mutating
-/// assignments needed to fill in `RecountSummary`'s fields one at a time.
-private func sampleSummary() -> RecountSummary {
-    var summary = RecountSummary()
-    summary.verified = 42
-    summary.adjusted = 3
-    summary.removed = 1
-    summary.relocated = 2
-    summary.added = 5
-    summary.adopted = 1
-    summary.binsDone = 11
-    summary.binsSkipped = 2
-    return summary
-}
-
-#Preview("Summary") {
-    RecountSummaryContent(
-        summary: sampleSummary(), canRevisitSkipped: true, onRevisitSkipped: {}, onCountAnother: {}
-    )
-}
-
-#Preview("Summary — nothing skipped") {
-    RecountSummaryContent(
-        summary: RecountSummary(), canRevisitSkipped: false, onRevisitSkipped: {}, onCountAnother: {}
-    )
-}
-
-#Preview("Recount summary view") {
-    @Previewable @State var appModel = PreviewFixtures.signedInModel()
-    RecountSummaryView(session: RecountSession(service: appModel.client))
-        .environment(appModel)
-}

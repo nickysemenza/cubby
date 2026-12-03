@@ -36,9 +36,6 @@ struct EntityRowView: View {
     var photoMode = false
     /// Facts supplied by the containing section need no second copy in the row.
     var contextFields: Set<String> = []
-    /// Preview-only image injection keeps the production row on the shared URL-backed Thumb
-    /// while allowing previews to exercise the real image geometry and clipping.
-    var previewImage: Image? = nil
     var showsFallbackImage = true
     @Environment(\.dynamicTypeSize) private var textSize
 
@@ -139,7 +136,7 @@ struct EntityRowView: View {
         RecordListRow(
             title: layout.title, imageURL: presentation.imageURL,
             symbol: EntityCatalog[key].recordSymbol(in: row), emoji: EntityCatalog[key].recordEmoji(in: row),
-            previewImage: previewImage, titleIdentifier: "entity.row.title.\(key.rawValue).\(row.id)",
+            titleIdentifier: "entity.row.title.\(key.rawValue).\(row.id)",
             showsFallbackImage: showsFallbackImage
         ) {
             // RecordListRow owns line 2's clamp (one line, unbounded at accessibility sizes); a
@@ -272,56 +269,5 @@ private struct RelativeDateDisplay: View {
                 Text(value)
             }
         }
-    }
-}
-
-#Preview("Compact rows · image", traits: .modifier(SignedInPreview())) {
-    List {
-        EntityRowView(
-            key: .product,
-            row: EntityScreenFixture.product.listPage.items[4],
-            previewImage: Image(decorative: PreviewFixtures.sampleProbeImage, scale: 1))
-    }
-    .listStyle(.plain)
-    .fieldGuideScreen()
-}
-
-#Preview("Rows", traits: .modifier(SignedInPreview())) {
-    NavigationStack {
-        List {
-            ForEach(EntityScreenFixture.product.listPage.items) { row in
-                NavigationLink(value: Route.entityDetail(.product, id: row.id)) {
-                    EntityRowView(key: .product, row: row)
-                }
-            }
-        }
-        .listStyle(.plain)
-        .fieldGuideScreen()
-        .navigationTitle("Products")
-    }
-}
-
-#Preview("Compact rows · accessibility", traits: .modifier(SignedInPreview())) {
-    NavigationStack {
-        List {
-            EntityRowView(
-                key: .product,
-                row: EntityRow(
-                    id: "PRD-9999",
-                    title: "A very long product title that should expand without clipping",
-                    subtitle: nil,
-                    imageURL: nil,
-                    raw: [
-                        "id": "PRD-9999",
-                        "name": "A very long product title that should expand without clipping",
-                        "brandId": "VEN-2345", "brandName": "Sample Manufacturer",
-                        "onHandUnits": 3, "expenseTotal": 21.5,
-                        "updatedAt": "2026-09-12T10:00:00.000Z",
-                    ]))
-        }
-        .listStyle(.plain)
-        .fieldGuideScreen()
-        .preferredColorScheme(.dark)
-        .environment(\.dynamicTypeSize, .accessibility3)
     }
 }

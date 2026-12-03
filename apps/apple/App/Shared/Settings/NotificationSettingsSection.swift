@@ -182,7 +182,3 @@ struct NotificationSettingsSection: View {
         #endif
     }
 }
-
-#Preview {
-    Form { NotificationSettingsSection() }
-}

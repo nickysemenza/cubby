@@ -36,22 +36,3 @@ struct PanelDivider: View {
         Divider().padding(.leading, inset)
     }
 }
-
-#Preview("Panel") {
-    ScrollView {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.lg) {
-            Panel {
-                Eyebrow("Session")
-                Text("Signed in to cubby.nickysemenza.com")
-                    .font(.fieldGuideBody)
-            }
-            Panel(padding: 0, spacing: 0) {
-                Text("On hand").padding(FieldGuideTokens.Space.md)
-                PanelDivider()
-                Text("Shortcode").padding(FieldGuideTokens.Space.md)
-            }
-        }
-        .padding(FieldGuideTokens.Space.lg)
-    }
-    .background(FieldGuideTokens.canvas)
-}

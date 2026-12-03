@@ -99,12 +99,3 @@ struct AdjustCountSheet: View {
         !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && draft.value == nil
     }
 }
-
-#Preview("Adjust count") {
-    @Previewable @State var appModel = PreviewFixtures.signedInModel()
-    AdjustCountSheet(
-        session: RecountSession(service: appModel.client),
-        row: AuditPreviewData.sampleRow,
-        binName: "Bin 1"
-    )
-}

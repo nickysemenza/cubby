@@ -343,21 +343,6 @@ extension ReportPresentation.Tone {
     }
 }
 
-#if DEBUG
-    #Preview("Run work progress") {
-        let json = #"""
-            {"blocks":[
-              {"kind":"progress","label":"Labelling suggestions","processed":40,"total":100,
-               "summary":"40 / 100 suggestions · 2 failed","detail":"Paused · 120 suggestions/min · About 30s remaining · Using paused rate"},
-              {"kind":"progress","label":"Discovering mail","processed":7,"total":null,
-               "summary":"7 / unknown emails · 0 failed","detail":"Running · 12 emails/min · Total unknown"}
-            ]}
-            """#
-        let report = try! JSONDecoder.cubby().decode(EntityReportOut.self, from: Data(json.utf8))
-        ReportBlocksView(report: ReportPresentation(report)).padding()
-    }
-#endif
-
 private func routeTarget(_ ref: ReportPresentation.Ref?) -> Route? {
     guard let ref, let key = EntityKey(rawValue: ref.entity) else { return nil }
     return .entityDetail(key, id: ref.id)

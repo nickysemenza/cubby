@@ -355,14 +355,3 @@ private enum AddPhotoRoute: Hashable {
     case review
     case detection
 }
-
-#Preview {
-    let model = PreviewFixtures.signedInModel()
-    AddPhotoSheet(
-        capture: PhotoCaptureModel(
-            client: model.client, entity: .product, entityID: "PRD-2345", entityTitle: "Sample Product",
-            featurePrints: model.featurePrints),
-        onDone: { _ in }
-    )
-    .environment(model)
-}

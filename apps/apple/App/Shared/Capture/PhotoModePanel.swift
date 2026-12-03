@@ -98,17 +98,3 @@ struct PhotoModePanel: View {
         }
     }
 }
-
-#Preview {
-    @Previewable @State var appModel = PreviewFixtures.signedInModel()
-    NavigationStack {
-        PhotoModePanel(
-            camera: CameraModel(
-                client: appModel.client, featurePrints: appModel.featurePrints, host: "preview",
-                credentialKey: "preview")
-        ) { _ in
-        } onLocationPhoto: { _, _ in
-        }
-    }
-    .environment(appModel)
-}

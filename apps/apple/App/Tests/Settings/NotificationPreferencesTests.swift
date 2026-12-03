@@ -36,7 +36,7 @@ struct NotificationPreferencesTests {
         let preferences = NotificationPreferences(defaults: defaults)
         preferences.importNotificationsEnabled = !saved
         let flow = PhotoImportRunFlow(
-            client: PreviewFixtures.signedInModel().client, notificationPreferences: preferences)
+            client: AppModel.preview(signedIn: true).client, notificationPreferences: preferences)
         #expect(flow.notifyWhenReady == !saved)
 
         try await flow.recoverSelection(from: url)

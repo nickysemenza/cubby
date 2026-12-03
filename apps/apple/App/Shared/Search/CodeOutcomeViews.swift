@@ -121,35 +121,3 @@ struct UnknownCodePanel: View {
         .disabled(creating)
     }
 }
-
-#Preview("Product matches") {
-    ScrollView {
-        ProductMatchesPanel(rows: PreviewFixtures.sampleRows, code: "00012345678905") { _ in }
-            .padding(FieldGuideTokens.Space.lg)
-    }
-    .background(FieldGuideTokens.canvas)
-    .environment(PreviewFixtures.signedInModel())
-}
-
-#Preview("Unknown code") {
-    ScrollView {
-        UnknownCodePanel(
-            code: "00012345678905",
-            catalog: UpcLookupOutputValue(
-                upc: "00012345678905", name: "LED bulbs, 4-pack", manufacturer: "Acme", brand: nil,
-                category: nil,
-                description: nil, priceDollars: nil, imageUrl: nil, source: .upcitemdb, cached: false),
-            onCreate: {}, onStock: {}
-        )
-        .padding(FieldGuideTokens.Space.lg)
-    }
-    .background(FieldGuideTokens.canvas)
-}
-
-#Preview("Unknown code, no catalog hit") {
-    ScrollView {
-        UnknownCodePanel(code: "00012345678905", catalog: nil, onCreate: {}, onStock: {})
-            .padding(FieldGuideTokens.Space.lg)
-    }
-    .background(FieldGuideTokens.canvas)
-}

@@ -27,7 +27,9 @@ struct EntityFieldValueTests {
     /// A field a summary slot shows lives there; a later fields section omits it.
     @Test func summarizedFieldsLeaveLaterSections() {
         let product = EntityCatalog[.product]
-        let row = PreviewFixtures.sampleDetailRow
+        let row = EntityRow(
+            id: "PRD-2345", title: "Cast Iron Skillet", subtitle: "Lodge", imageURL: nil,
+            raw: ["id": "PRD-2345", "name": "Cast Iron Skillet", "brandId": "VEN-2345", "brandName": "Lodge"])
         #expect(product.presentation.summaryFieldKeys.contains("brandId"))
         #expect(!FieldsSectionView(descriptor: product, row: row, keys: ["brandId"]).hasVisibleRows)
         #expect(

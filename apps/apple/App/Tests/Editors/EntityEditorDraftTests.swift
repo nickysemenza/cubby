@@ -12,7 +12,7 @@ struct EntityEditorDraftTests {
     private func model(_ key: EntityKey, prefill: [String: JSONValue] = [:]) -> GenericEntityEditModel {
         GenericEntityEditModel(
             descriptor: EntityCatalog[key], mode: .create(prefill: prefill),
-            client: PreviewFixtures.signedInModel().client)
+            client: AppModel.preview(signedIn: true).client)
     }
 
     @Test func createSaveWaitsForRequiredFields() {

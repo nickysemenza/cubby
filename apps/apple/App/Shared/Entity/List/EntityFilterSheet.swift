@@ -992,18 +992,3 @@ struct EntityFilterSheet: View {
         }
     }
 }
-
-#Preview("Product filters") {
-    EntityFilterSheet(descriptor: EntityCatalog[.product], filters: EntityFilterState()) { _ in }
-        .environment(PreviewFixtures.signedInModel())
-}
-
-#Preview("Relative recount filter") {
-    EntityFilterSheet(
-        descriptor: EntityCatalog[.location],
-        filters: EntityFilterState([
-            "lastBulkInventoryTo": ["@today-30d"], "lastBulkInventoryPresenceFilter": ["none"],
-        ])
-    ) { _ in }
-    .environment(PreviewFixtures.signedInModel())
-}

@@ -82,7 +82,6 @@ jobs:
               - "packages/{schemas,shared}/**"
               - "apps/web/src/**"
               - "apps/web/generator/**"
-              - "apps/web/tooling/checks/apple-preview-fixtures.ts"
               - "apps/web/cloudflare.config.ts"
               - "apps/web/tooling/cloudflare-public-config.ts"
               - "apps/web/tooling/dev/config.ts"

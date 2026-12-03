@@ -200,7 +200,3 @@ private struct FieldBox<Content: View>: View {
             )
     }
 }
-
-#Preview(traits: .modifier(SignedOutPreview())) {
-    LoginView()
-}

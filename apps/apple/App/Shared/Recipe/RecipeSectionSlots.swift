@@ -209,39 +209,3 @@ struct CookbookImportProgressSlot: View {
         }
     }
 }
-
-#Preview("Cookbook contents") {
-    NavigationStack {
-        List {
-            CookbookContentsList(
-                usage: .init(
-                    rows: [
-                        .init(ingredientId: "ING-4K7M", name: "Flour", recipeCount: 9, sharePercent: 75),
-                        .init(ingredientId: "ING-5N8P", name: "Butter", recipeCount: 6, sharePercent: 50),
-                    ], totalRecipes: 12))
-        }
-    }
-}
-
-#Preview("Ingredient nutrition product") {
-    List {
-        IngredientNutritionProductSlot(
-            row: EntityRow(
-                id: "ING-4K7M", title: "Flour", subtitle: nil, imageURL: nil,
-                raw: .object([
-                    "nutritionProduct": .object([
-                        "productId": .string("PRD-4K7M"), "name": .string("Synthetic Flour"),
-                        "brandName": .string("Example Mill"),
-                        "display": .object([
-                            "title": .string("From package label"), "basis": .string("Per serving · 30 g"),
-                            "rows": .array([
-                                .object([
-                                    "label": .string("Protein (g)"), "amount": .number(3),
-                                    "inferred": .bool(false),
-                                ])
-                            ]),
-                        ]),
-                    ])
-                ])))
-    }
-}

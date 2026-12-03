@@ -136,36 +136,3 @@ struct SourceStackImageStrip: View {
         }
     }
 }
-
-#Preview("Source stack") {
-    NavigationStack {
-        SourceStackView(
-            label: "Resolution order",
-            levels: [
-                .init(
-                    id: "0", index: 0, status: .skipped, title: "This record", target: nil),
-                .init(
-                    id: "1", index: 1, status: .blocked, title: "Fixture order",
-                    target: .init(entity: .purchase, id: "PUR-4K7M")),
-                .init(
-                    id: "2", index: 2, status: .deciding, title: "Synthetic vendor",
-                    target: .init(entity: .vendor, id: "VEN-4K7M")),
-                .init(
-                    id: "3", index: 3, status: .unsupported("future_effect"), title: "Default", target: nil),
-            ]
-        ) { level in
-            Text("Level \(level.index) value").font(.caption).foregroundStyle(.secondary)
-        }
-        .padding(FieldGuideTokens.Space.md)
-    }
-}
-
-#Preview("Image strip") {
-    SourceStackImageStrip(
-        label: "Own",
-        images: [
-            .init(id: "IMG-4K7M", url: nil, chosen: true), .init(id: "IMG-7M4K", url: nil, chosen: false),
-        ]
-    )
-    .padding()
-}

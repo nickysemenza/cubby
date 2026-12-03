@@ -785,20 +785,3 @@ private struct AIReviewRequest: Identifiable {
     let id = UUID()
     let review: HeroActionReview
 }
-
-#Preview("Timeline") {
-    // A field explanation's resolution chain: nearest source first, the one that supplies the
-    // value `done`, the rest skipped or beaten.
-    let json = #"""
-        {"kind":"records","presentation":"timeline","empty":"No sources","rows":[
-          {"title":"This entry","entity":null,"id":null,"trailing":"Not set","state":{"kind":"skipped","label":"Not set"}},
-          {"title":"Order from Sample Vendor","entity":"purchase","id":"PUR-4K7M","trailing":"Alex","state":{"kind":"done","label":"Used"}},
-          {"title":"Sample Vendor account","entity":"vendorAccount","id":null,"trailing":"Household","state":{"kind":"not_reached","label":"Not used"}}
-        ]}
-        """#
-    let block = try! JSONDecoder.cubby().decode(ReportRecordsBlock.self, from: Data(json.utf8))
-    List {
-        RecordsBlockView(records: ReportPresentation.records(block), host: nil)
-    }
-    .environment(PreviewFixtures.signedInModel())
-}

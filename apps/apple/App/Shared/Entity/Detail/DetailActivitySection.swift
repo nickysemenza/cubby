@@ -166,20 +166,3 @@ private struct CubbyChangesRow<Row: View>: View {
         .accessibilityIdentifier("detail.activity.cubby")
     }
 }
-
-#Preview("Activity") {
-    let events: [DetailActivityEvent] = PreviewFixtures.decode(
-        #"""
-        [{"id":"a1","kind":"change","entity":"product","title":"update","subtitle":"brand",
-          "date":"2026-03-04T17:12:00.000Z","allDay":false},
-         {"id":"a2","kind":"change","entity":"product","title":"update","subtitle":"gtin",
-          "date":"2026-03-04T16:40:00.000Z","allDay":false},
-         {"id":"a3","kind":"record","entity":"expense","shortcode":"EXP-2345","title":"Bread flour",
-          "date":"2026-03-02T00:00:00.000Z","allDay":true,"amountCents":690}]
-        """#)
-    List {
-        Section("Activity") {
-            DetailActivitySection(events: events, isLoadingMore: false, hasMore: true, onLoadMore: {})
-        }
-    }
-}

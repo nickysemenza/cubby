@@ -780,12 +780,3 @@ private struct TokenListRow: View {
         }
     }
 }
-
-#Preview {
-    @Previewable @State var draft = ""
-    Form {
-        TokenListRow(
-            title: "Locations", singular: "location", entryID: "preview.add",
-            tokens: ["Main stage", "Camp"], draft: $draft, normalize: { $0 }, commit: { _ in })
-    }
-}

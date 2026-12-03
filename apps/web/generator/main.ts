@@ -195,8 +195,6 @@ const main = async () => {
   const { renderOperationArtifacts } = await import("./operations/render.ts");
   const { renderDirectNativeArtifacts } =
     await import("./http-api/native-artifacts.ts");
-  const { renderApplePreviewFixtures } =
-    await import("../tooling/checks/apple-preview-fixtures.ts");
   const { renderMcpToolArtifacts } = await import("./operations/mcp-tools.ts");
   const operations = await renderOperationArtifacts();
   await settle(operations.artifacts);
@@ -209,7 +207,6 @@ const main = async () => {
       entities,
     ),
   );
-  await settle(renderApplePreviewFixtures());
 
   // Extraneous files are judged once, over every stage: the stages share
   // output directories, so a per-stage scan would remove the others' files.

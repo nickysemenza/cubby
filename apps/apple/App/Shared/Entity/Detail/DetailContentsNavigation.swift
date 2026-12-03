@@ -230,17 +230,6 @@ struct DetailContentsNavigation: ViewModifier {
     }
 }
 
-#Preview {
-    List {
-        ContinuousDetailSection(title: "Details") { Text("Example") }
-            .detailContentsAnchor("example")
-    }
-    .modifier(
-        DetailContentsNavigation(entries: [
-            .init(id: "example", title: "Details", group: "Overview")
-        ]))
-}
-
 struct DetailSectionEmpty: PreferenceKey {
     static let defaultValue = false
     static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
@@ -265,14 +254,6 @@ struct ContinuousDetailSection<Content: View>: View {
     }
 }
 
-#Preview("Empty section") {
-    List {
-        ContinuousDetailSection(title: "Items") {
-            Text("No items").preference(key: DetailSectionEmpty.self, value: true)
-        }
-    }
-}
-
 struct OpenDetailGroup<Content: View>: View {
     let title: String
     @ViewBuilder let content: Content
@@ -282,10 +263,6 @@ struct OpenDetailGroup<Content: View>: View {
             content
         }
     }
-}
-
-#Preview("Open detail group") {
-    OpenDetailGroup(title: "Evidence") { Text("Example") }.padding()
 }
 
 /// The explanation button retains its normal control contrast beside empty title metadata.
@@ -303,15 +280,5 @@ struct ExplainedDetailSection<Content: View, Header: View>: View {
             }.detailContentsHeader(empty: empty)
         }
         .onPreferenceChange(DetailSectionEmpty.self) { empty = $0 }
-    }
-}
-
-#Preview("Explained section") {
-    List {
-        ExplainedDetailSection {
-            Text("No items")
-        } header: { _ in
-            Text("Evidence")
-        }
     }
 }

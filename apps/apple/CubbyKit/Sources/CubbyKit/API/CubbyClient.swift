@@ -340,18 +340,6 @@ public actor CubbyClient {
         return try await descriptor.setImageOrder(ids, on: id, client: self)
     }
 
-    public func uploadImage(
-        filename: String,
-        size: Int,
-        format: ImageEncoding.Format,
-        entity: EntityKey
-    ) async throws -> ImageUpload {
-        let output = try await native_image_uploadImage(
-            body: .init(filename: filename, size: size, format: format, entity: entity)
-        )
-        return try ImageUpload(output)
-    }
-
     public func uploadImage(_ request: ImageUploadRequest) async throws -> ImageUpload {
         guard request.algorithmRevision == PerceptualHash64.algorithmRevision else {
             throw HashIndex.Failure.unsupportedRevision(request.algorithmRevision)

@@ -91,15 +91,3 @@ struct MachineryListLine: View {
         }
     }
 }
-
-#Preview("Machinery header", traits: .modifier(SignedInPreview())) {
-    RecordMachineryHeader(model: MachineryModel(), subject: .init(entity: .product, id: "PRD-4K7M"))
-}
-#Preview("Machinery list line") {
-    MachineryListLine(raw: [
-        "machinery": [
-            "stage": "needs_you", "nextActor": "you", "firstGap": "a receipt", "attempts": 0, "costMicros": 0,
-            "eta": .null,
-        ]
-    ])
-}

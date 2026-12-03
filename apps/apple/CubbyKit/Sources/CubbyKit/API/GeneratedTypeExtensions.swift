@@ -29,21 +29,11 @@ extension PositiveAmountInput {
     }
 }
 
-extension Amount {
-    public init(_ input: PositiveAmountInput) {
-        self.init(value: input.value, unit: input.unit, upperValue: input.upperValue)
-    }
-}
-
 // MARK: - Entity references and the relationship graph
 
 extension EntityRef: Identifiable {
     public init(entity: EntityKey, id: String) {
         self.init(entityKind: entity, entityId: id)
-    }
-
-    public init(_ root: EntityGraphRoot) {
-        self.init(entityKind: root.entityKind, entityId: root.entityId)
     }
 
     public var entity: EntityKey { entityKind }
@@ -52,12 +42,6 @@ extension EntityRef: Identifiable {
 
     var graphRootInput: EntityGraphRootInput {
         .init(entityKind: entityKind, entityId: entityId)
-    }
-}
-
-extension EntityGraphRoot {
-    public init(_ reference: EntityRef) {
-        self.init(entityKind: reference.entityKind, entityId: reference.entityId)
     }
 }
 
@@ -188,16 +172,6 @@ extension MealNutritionFood: Identifiable {
         }
     }
 
-    public var sourceKind: String {
-        switch self {
-        case .recipe: "Recipe"
-        case .product: "Product"
-        case .ingredient: "Ingredient"
-        case .manual: "Manual"
-        case .unrecognized: "Unsupported"
-        }
-    }
-
     public var amountDescription: String {
         if let amount { return ValueFormat.amount(unit: amount.unit, value: amount.value) }
         return grams.map { ValueFormat.amount(unit: "g", value: $0) } ?? "Entered macros"
@@ -253,23 +227,6 @@ public struct EntityCounts: Sendable, Equatable {
 }
 
 // MARK: - Images
-
-extension InitiateUploadWithoutEntity {
-    /// `image.uploadImage`'s `entityKind` names the owning table for storage placement; an entity
-    /// outside its enum uploads untyped. `EntityImage`'s raw values are `EntityKey.rawValue`
-    /// upper-cased, so the case is derived rather than hand-listed (a hand-listed switch once
-    /// dropped `gardenEntry`).
-    public init(filename: String, size: Int, format: ImageEncoding.Format, entity: EntityKey) {
-        self.init(filename: filename, size: size, contentType: format == .png ? .imagePng : .imageJpeg)
-        entityKind = EntityImage(rawValue: entity.rawValue.uppercased())
-    }
-}
-
-extension ImageOut {
-    public var imageURL: URL? {
-        FieldEnvelope(fields.url)?.result.value?.stringValue.flatMap(URL.init(string:))
-    }
-}
 
 extension ImageDetailOut {
     /// Read only the selected envelope snapshots; image access never re-encodes the record.

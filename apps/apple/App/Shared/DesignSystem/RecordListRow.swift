@@ -13,7 +13,6 @@ struct RecordListRow<Context: View, Rail: View, Supplement: View>: View {
     var symbol: String = "square.dashed"
     var emoji: String? = nil
     var thumbnailSize: CGFloat = RecordRowMetrics.thumbnail
-    var previewImage: Image? = nil
     var titleIdentifier: String = ""
     var titleLineLimit: Int? = RecordRowMetrics.titleLineLimit
     var showsFallbackImage = true
@@ -25,12 +24,7 @@ struct RecordListRow<Context: View, Rail: View, Supplement: View>: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: FieldGuideTokens.Space.sm) {
-            if let previewImage {
-                previewImage.resizable().scaledToFit()
-                    .frame(width: thumbnailSize, height: thumbnailSize)
-                    .clipShape(RoundedRectangle(cornerRadius: FieldGuideTokens.radiusControl))
-                    .accessibilityHidden(true)
-            } else if imageURL != nil || emoji != nil || showsFallbackImage {
+            if imageURL != nil || emoji != nil || showsFallbackImage {
                 Thumb(url: imageURL, size: thumbnailSize, symbol: symbol, emoji: emoji)
             }
             VStack(alignment: .leading, spacing: 2) {
@@ -219,43 +213,4 @@ private struct RecordRowColumns: Layout {
                 proposal: .init(width: railWidth, height: nil))
         }
     }
-}
-
-#Preview("Record status rail") {
-    RecordListRow(title: "Synthetic workshop lantern", symbol: "lightbulb") {
-        Text("Research · Background agent")
-    } rail: {
-        Text("Completed")
-        DateDisplay(date: .now)
-    } supplement: {
-        EmptyView()
-    }
-    .padding(12)
-}
-
-#Preview("Rail columns") {
-    List {
-        ForEach(0..<3) { index in
-            RecordListRow(
-                title: [
-                    "Roasted oat drink, barista blend, unsweetened · 1 L",
-                    "Cordless drill 18 V", "Basil seeds",
-                ][index]
-            ) {
-                Text("Pantry › Shelf B")
-            } rail: {
-                RecordRailColumns(cells: [
-                    RecordRailCell(
-                        id: "qty", label: "Qty", value: ["3", "1", "2"][index], sub: "ea", width: 44),
-                    RecordRailCell(
-                        id: "value", label: "Value", value: ["$4.29", "$129.00", "$3.49"][index],
-                        sub: "Oct 28",
-                        width: 72),
-                ])
-            } supplement: {
-                EmptyView()
-            }
-        }
-    }
-    .listStyle(.plain)
 }

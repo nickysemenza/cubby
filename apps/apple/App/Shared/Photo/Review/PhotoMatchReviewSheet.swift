@@ -275,7 +275,3 @@ struct MatchCandidateView: View {
         }
     }
 }
-
-#Preview(traits: .modifier(SignedInPreview())) {
-    PhotoMatchReviewSheet(draft: PhotoReviewDraft(items: []), onContinue: { _ in })
-}

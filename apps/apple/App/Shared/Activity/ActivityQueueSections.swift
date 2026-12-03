@@ -104,7 +104,3 @@ private struct CompanionConnectionProgress: View {
         return "\(attempt) · next try in \(seconds)s"
     }
 }
-
-#Preview("Companion connection", traits: .modifier(SignedInPreview())) {
-    List { CompanionWorkerStatusRow(activity: .init(phase: .connecting)) }
-}

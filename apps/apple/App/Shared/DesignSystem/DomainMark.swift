@@ -56,27 +56,3 @@ struct DomainMark: View {
         }
     }
 }
-
-#Preview("Domain marks") {
-    VStack(alignment: .leading, spacing: FieldGuideTokens.Space.md) {
-        ForEach(AppDomain.allCases) { domain in
-            HStack(spacing: FieldGuideTokens.Space.sm) {
-                DomainMark(domain)
-                DomainMark(domain, style: .symbol, size: 14)
-                DomainMark(domain, style: .chip, size: 6)
-                DomainMark(domain, style: .symbol, size: 14, hued: true)
-                Text(domain.title).font(.fieldGuideTitle)
-            }
-        }
-        PanelDivider(inset: 0)
-        HStack(spacing: FieldGuideTokens.Space.sm) {
-            DomainMark(.product)
-            Text("Products").font(.fieldGuideBody)
-            DomainMark(.expense)
-            Text("Expenses").font(.fieldGuideBody)
-        }
-    }
-    .padding(FieldGuideTokens.Space.lg)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .background(FieldGuideTokens.canvas)
-}

@@ -150,13 +150,3 @@ struct CodeModePanel: View {
             .fixedSize(horizontal: false, vertical: true)
     }
 }
-
-#Preview {
-    @Previewable @State var appModel = PreviewFixtures.signedInModel()
-    CodeModePanel(
-        camera: CameraModel(
-            client: appModel.client, featurePrints: appModel.featurePrints, host: "preview",
-            credentialKey: "preview")
-    )
-    .environment(appModel)
-}

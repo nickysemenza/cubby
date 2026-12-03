@@ -148,9 +148,3 @@ struct BinStraysSheet: View {
         }
     }
 }
-
-#Preview("Strays and adoptions") {
-    @Previewable @State var appModel = PreviewFixtures.signedInModel()
-    BinStraysSheet(session: RecountSession(service: appModel.client))
-        .environment(appModel)
-}

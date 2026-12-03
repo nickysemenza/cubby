@@ -164,7 +164,3 @@ struct CommandPalette: View {
         dismiss()
     }
 }
-
-#Preview("Palette", traits: .modifier(SignedInPreview())) {
-    CommandPalette()
-}

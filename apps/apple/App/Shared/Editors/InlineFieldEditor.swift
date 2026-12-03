@@ -153,17 +153,3 @@ struct InlineFieldEditorSheet: View {
         .interactiveDismissDisabled(session.model.isSaving)
     }
 }
-
-#Preview("Inline field editor") {
-    let model = PreviewFixtures.signedInModel()
-    let descriptor = EntityCatalog[.product]
-    let field = descriptor.fields.first { $0.editsInline(on: .product) && $0.controlKind == .text }!
-    List {
-        InlineFieldEditor(
-            session: InlineEditSession(
-                field: field, row: PreviewFixtures.sampleDetailRow, descriptor: descriptor,
-                client: model.client)
-        ) {}
-    }
-    .environment(model)
-}

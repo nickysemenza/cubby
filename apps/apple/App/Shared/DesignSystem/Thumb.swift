@@ -87,13 +87,3 @@ struct Thumb: View {
         }.foregroundStyle(FieldGuideTokens.graphiteSecondary)
     }
 }
-
-#Preview("Thumbs") {
-    HStack(spacing: FieldGuideTokens.Space.md) {
-        Thumb(url: nil, size: 56, symbol: "shippingbox")
-        Thumb(url: nil, size: 40, symbol: "mappin.and.ellipse")
-        Thumb(url: nil, size: 96, symbol: "fork.knife")
-    }
-    .padding(FieldGuideTokens.Space.lg)
-    .background(FieldGuideTokens.canvas)
-}

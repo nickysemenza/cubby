@@ -51,20 +51,3 @@ struct KindExplanation: View {
         .accessibilityElement(children: .combine)
     }
 }
-
-#Preview("Kind tag") {
-    let option = try! JSONDecoder().decode(
-        LabeledOption.self,
-        from: Data(
-            """
-            {"value": "mail_import", "label": "Email import",
-             "glyph": {"phosphor": "Receipt", "sfSymbol": "receipt"},
-             "explanation": {"targets": "Order Emails from connected mailboxes.", "exclusions": "Unrelated mail.",
-              "effects": "Imports purchases.", "dependencies": "A connected mailbox.", "cost": "AI calls per Email.",
-              "recovery": "Retry the Run."}}
-            """.utf8))
-    List {
-        KindTag(option: option)
-        KindExplanation(option: option, explanation: option.explanation!)
-    }
-}

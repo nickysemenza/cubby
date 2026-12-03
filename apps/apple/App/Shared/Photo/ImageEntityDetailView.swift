@@ -571,12 +571,3 @@ private struct ProvenanceMapRow: View {
         openURL(url)
     }
 }
-
-#Preview(traits: .modifier(SignedInPreview())) {
-    NavigationStack { ImageEntityDetailView(id: ImageCode("IMG-2345")) }
-}
-
-#Preview("Developer overlays on", traits: .modifier(SignedInPreview())) {
-    NavigationStack { ImageEntityDetailView(id: ImageCode("IMG-2345")) }
-        .environment(\.developerOverlays, true)
-}

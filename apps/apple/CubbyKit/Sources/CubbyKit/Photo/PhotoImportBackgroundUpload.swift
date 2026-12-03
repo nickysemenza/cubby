@@ -56,9 +56,7 @@ public final class PhotoImportBackgroundUpload: NSObject, URLSessionDataDelegate
         }
         if existing == nil { try await PhotoImportConditions.shared.wait() }
         try Task.checkCancellation()
-        var request = URLRequest(url: url)
-        request.httpMethod = "PUT"
-        request.setValue(contentType, forHTTPHeaderField: "Content-Type")
+        let request = PresignedUpload.makeRequest(url: url, contentType: contentType)
         let task = existing ?? session.uploadTask(with: request, fromFile: file)
         task.taskDescription = key
         try await withTaskCancellationHandler {
@@ -97,14 +95,11 @@ public final class PhotoImportBackgroundUpload: NSObject, URLSessionDataDelegate
         _ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?
     ) {
         let body = state.withLock { $0.bodies.removeValue(forKey: task.taskIdentifier) ?? Data() }
-        let status = (task.response as? HTTPURLResponse)?.statusCode ?? 0
         let result: Result<Void, any Error>
         if let error {
             result = .failure(error)
-        } else if (200..<300).contains(status) {
-            result = .success(())
         } else {
-            result = .failure(CubbyAPIError.decode(status: status, operationID: "presigned.put", body: body))
+            result = Result { try PresignedUpload.validate(response: task.response, body: body) }
         }
         let waiter = state.withLock { state -> CheckedContinuation<Void, any Error>? in
             if let waiter = state.waiters.removeValue(forKey: task.taskIdentifier) { return waiter }

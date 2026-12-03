@@ -373,29 +373,3 @@ private struct SearchHitRow: View {
         }
     }
 }
-
-#Preview("Empty", traits: .modifier(SignedInPreview())) {
-    NavigationStack {
-        SearchView()
-    }
-}
-
-#Preview("Results") {
-    NavigationStack {
-        List {
-            Section("Products") {
-                ForEach(PreviewFixtures.sampleRows) { row in
-                    SearchHitRow(
-                        hit: SearchHit(
-                            id: row.id, entityKind: "product", title: row.title, subtitle: row.subtitle,
-                            typeHint: nil, imageUrl: row.imageURL?.absoluteString, facts: [],
-                            matchKind: .prefix,
-                            matchField: .title, matchReason: "name", matchTerms: []))
-                }
-            }
-        }
-        .listStyle(.plain)
-        .fieldGuideScreen()
-        .navigationTitle("Search")
-    }
-}

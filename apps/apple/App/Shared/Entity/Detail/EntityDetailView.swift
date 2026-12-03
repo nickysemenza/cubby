@@ -988,30 +988,3 @@ extension EnvironmentValues {
     /// own task watch it; a mutation still uses `entityMutationRevision`.
     @Entry var detailRefreshToken = 0
 }
-
-#Preview {
-    NavigationStack {
-        EntityDetailContent(
-            descriptor: EntityCatalog[.product], row: EntityScreenFixture.product.detailRow
-        )
-        .navigationTitle("Cast Iron Skillet")
-    }
-    .environment(PreviewFixtures.signedInModel())
-}
-
-#Preview("Developer overlays on") {
-    NavigationStack {
-        EntityDetailContent(
-            descriptor: EntityCatalog[.expense], row: EntityScreenFixture.expense.detailRow
-        )
-        .navigationTitle("Expense")
-    }
-    .environment(PreviewFixtures.signedInModel())
-    .environment(\.developerOverlays, true)
-}
-
-#Preview("Connections entry") {
-    NavigationStack {
-        EntityDetailContent(descriptor: EntityCatalog[.product], row: EntityScreenFixture.product.detailRow)
-    }.environment(PreviewFixtures.signedInModel())
-}

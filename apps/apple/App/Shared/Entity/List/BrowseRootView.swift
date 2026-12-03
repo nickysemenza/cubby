@@ -224,9 +224,3 @@ struct NativeCountBadge: View {
 func entitySymbol(for key: EntityKey) -> String {
     EntityCatalog[key].sfSymbol
 }
-
-#if os(iOS)
-    #Preview(traits: .modifier(SignedInPreview())) {
-        NavigationStack { BrowseRootView() }
-    }
-#endif

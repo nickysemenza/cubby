@@ -2,15 +2,12 @@ import CubbyKit
 import SwiftUI
 
 struct DailyNutritionView: View {
-    var previewSummary: MealNutritionOut?
-
     @Environment(AppModel.self) private var appModel
     @State private var selectedDay: String
     @State private var nutrition: MealNutritionModel?
     @State private var choosingDate = false
 
-    init(day: String, previewSummary: MealNutritionOut? = nil) {
-        self.previewSummary = previewSummary
+    init(day: String) {
         // Reached only via `.navigationDestination(for: Route.self)` (`Route.nutrition(day)`);
         // each distinct `day` is a separate path entry, never reused in place for another `day`.
         _selectedDay = State(initialValue: day)  // state-init-ok
@@ -18,9 +15,7 @@ struct DailyNutritionView: View {
 
     var body: some View {
         Group {
-            if let previewSummary {
-                content(state: .loaded(previewSummary), isLoading: false, refreshError: nil, onRefresh: {})
-            } else if let nutrition {
+            if let nutrition {
                 content(
                     state: nutrition.state, isLoading: nutrition.isLoading,
                     refreshError: nutrition.refreshError, onRefresh: { await nutrition.refresh() })
@@ -36,7 +31,6 @@ struct DailyNutritionView: View {
         #endif
         .toolbar { dayControls }
         .task(id: selectedDay) {
-            guard previewSummary == nil else { return }
             nutrition = nil
             let nutrition = MealNutritionModel(query: .day(selectedDay), client: appModel.client)
             self.nutrition = nutrition
@@ -116,18 +110,4 @@ struct DailyNutritionView: View {
         selectedDay = HouseholdDay.string(for: moved)
     }
 
-}
-
-#Preview("Daily nutrition") {
-    NavigationStack {
-        DailyNutritionView(day: "2026-09-14", previewSummary: PreviewFixtures.sampleMealNutrition)
-    }
-    .environment(PreviewFixtures.signedInModel())
-}
-
-#Preview("Planned daily nutrition") {
-    NavigationStack {
-        DailyNutritionView(day: "2099-09-14", previewSummary: PreviewFixtures.sampleMealNutrition)
-    }
-    .environment(PreviewFixtures.signedInModel())
 }

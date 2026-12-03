@@ -93,8 +93,3 @@ struct StraysView: View {
         }
     }
 }
-
-#Preview {
-    @Previewable @State var appModel = PreviewFixtures.signedInModel()
-    StraysView(session: ScanSession(service: appModel.client))
-}

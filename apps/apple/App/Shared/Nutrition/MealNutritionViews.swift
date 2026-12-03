@@ -263,26 +263,3 @@ private extension MeasureEstimate {
         ValueFormat.estimate(self, measure: calories ? .kcal : .macro, unit: unit)
     }
 }
-
-#Preview("Meal nutrition") {
-    NavigationStack {
-        Form {
-            Section("Nutrition") {
-                MealNutritionPeopleView(summary: PreviewFixtures.sampleMealNutrition)
-            }
-        }
-    }
-}
-
-#Preview("Compact meal nutrition") {
-    List {
-        Section("Nutrition today") {
-            MealNutritionCompactView(summary: PreviewFixtures.sampleMealNutrition)
-        }
-    }
-}
-
-#Preview("Macro grid") {
-    MacroGrid(totals: PreviewFixtures.sampleMealNutrition.people[0].totals.macros, prominent: true)
-        .padding()
-}
