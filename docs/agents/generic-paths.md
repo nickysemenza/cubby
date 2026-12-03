@@ -216,13 +216,22 @@ and retain their behavior checks; passing the helper's own tests proves only tha
 - Retries and waiting: `sleep`, `retryWithBackoff`, `pollUntil`
   (`@cubby/shared/retry`). `retryAfterMs` parses every received `Retry-After`;
   callers keep their own default and bounds. Every lease heartbeat uses
-  `renewEvery`: renewals never overlap, a tick that lands during a renewal runs
-  once it settles, and stopping awaits the one in flight; never a hand-rolled
-  `setInterval`. Lazily loaded AI transport
-  (`decision-model.ts`, `gateway-forward.ts`) runs deadlines on Effect, and
-  the Run detail's agent stream (`features/run/agent-observation.ts`)
-  reconnects on an Effect retry over `reconnectDelay`. Effect stays out of the
-  entry chunk and every other route's chunk.
+  `renewEvery`, or `leased` on the paid AI call path: renewals never overlap, a
+  tick that lands during a renewal runs once it settles, and stopping awaits
+  the one in flight; never a hand-rolled `setInterval`.
+- Effect on the paid AI call path: `server/lib/effect-runtime.ts` is the one
+  runtime for the response cache, the decision request, the Ask claim's leases
+  and the finite waves. `runEffect` runs a program to a promise that rejects
+  with the failure's own `thrown` value; `call` brings promise code in;
+  `Effect.withSpan` and `traced` open Cloudflare spans, and work started
+  inside one nests under it; `leased` holds leases for the work's lifetime and
+  only signals a lost one; `Wave` closes a finite set of participants and
+  places one call per chunk. Do not add another batcher, heartbeat or
+  settle-every-waiter loop there. `gateway-forward.ts` runs its deadlines on
+  Effect, and the Run detail's agent stream
+  (`features/run/agent-observation.ts`) reconnects on an Effect retry over
+  `reconnectDelay`. Effect stays out of the entry chunk and every other
+  route's chunk.
   Provider failures retain HTTP status, full upstream response bodies, and
   original causes after bounded retries. UPC partial failures preserve successful
   lookups while carrying the failed provider diagnostic through the batch error.

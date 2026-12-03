@@ -94,6 +94,7 @@ import { inspectImageFile } from "~/server/domains/image/repo/image-integrity";
 import type { ProduceContext } from "~/server/kernel/define";
 import { insideProduce } from "~/server/kernel/produce-ledger";
 import { WorkDeferredError } from "~/server/kernel/work-errors";
+import { call, traced, Wave } from "~/server/lib/effect-runtime";
 
 import { isGatewayAdmissionWait } from "./gateway-egress-client";
 
@@ -945,11 +946,24 @@ function messageUsage(
  * call — a generic version of the two-pass repair recipe-flow used to run
  * itself — before throwing. See {@link AiRunContext.validate} for the bound.
  */
-export async function runStructuredFeature<T>(
+export function runStructuredFeature<T>(
   spec: AiStructuredFeature<T>,
   request: AiChatRequest,
   ctx: AiRunContext<T>,
   ports: StructuredRunPorts = productionStructuredRunPorts,
+): Promise<T> {
+  return traced(
+    "ai.structured",
+    { feature: spec.feature, operation: ctx.operation },
+    () => structuredFeature(spec, request, ctx, ports),
+  );
+}
+
+async function structuredFeature<T>(
+  spec: AiStructuredFeature<T>,
+  request: AiChatRequest,
+  ctx: AiRunContext<T>,
+  ports: StructuredRunPorts,
 ): Promise<T> {
   const { captureAiInput, preparingAiInputs } =
     await import("./evaluation-inputs");
@@ -1259,19 +1273,21 @@ export async function runStructuredFeature<T>(
           index === 0 ? callContext : { ...callContext, force: true };
         let result: Answered<T>;
         try {
-          result = await placeCall(
-            issues
-              ? {
-                  systemPrompts: media.sent.systemPrompts,
-                  messages: [
-                    ...media.sent.messages,
-                    buildRepairTurn(issues.list, issues.value),
-                  ],
-                }
-              : media.sent,
-            planStructuredRun(attempt, attemptContext),
-            attemptContext,
-            keep,
+          result = await traced("ai.call", { model: attempt.model, tier }, () =>
+            placeCall(
+              issues
+                ? {
+                    systemPrompts: media.sent.systemPrompts,
+                    messages: [
+                      ...media.sent.messages,
+                      buildRepairTurn(issues.list, issues.value),
+                    ],
+                  }
+                : media.sent,
+              planStructuredRun(attempt, attemptContext),
+              attemptContext,
+              keep,
+            ),
           );
         } catch (error) {
           if (last || !(error instanceof Error) || !unusableAnswers.has(error))
@@ -1322,57 +1338,6 @@ export type EmbeddingObservers = Required<
 /** One provider request's vectors, in input order, and its prompt tokens. */
 type PlacedEmbeddings = { vectors: number[][]; inputTokens: number | null };
 
-/** The claimed misses of one finite text set, embedded by one request. */
-class EmbeddingMisses {
-  private observed = new Set<number>();
-  private pending: {
-    index: number;
-    text: string;
-    resolve(value: { vector: number[]; inputTokens: number | null }): void;
-    reject(error: UnparsedError): void;
-  }[] = [];
-
-  constructor(
-    private readonly count: number,
-    private readonly place: (texts: string[]) => Promise<PlacedEmbeddings>,
-  ) {}
-
-  ready(index: number) {
-    this.observed.add(index);
-    if (this.observed.size === this.count) this.flush();
-  }
-
-  request(index: number, text: string) {
-    return new Promise<{ vector: number[]; inputTokens: number | null }>(
-      (resolve, reject) => {
-        this.pending.push({ index, text, resolve, reject });
-        this.ready(index);
-      },
-    );
-  }
-
-  private flush() {
-    const entries = this.pending
-      .splice(0)
-      .sort((left, right) => left.index - right.index);
-    if (!entries.length) return;
-    void this.place(entries.map((entry) => entry.text)).then(
-      ({ vectors, inputTokens }) => {
-        // Each entry keeps its even share: what a later hit on it avoids.
-        const share =
-          inputTokens === null
-            ? null
-            : Math.round(inputTokens / entries.length);
-        for (const [position, entry] of entries.entries())
-          entry.resolve({ vector: vectors[position]!, inputTokens: share });
-      },
-      (error: UnparsedError) => {
-        for (const entry of entries) entry.reject(error);
-      },
-    );
-  }
-}
-
 /**
  * Embed `texts` through the application cache, one entry per distinct text.
  * The misses share one provider request with one usage row; each hit
@@ -1411,11 +1376,32 @@ export async function runEmbeddingFeature(
       `Embedding dimension mismatch: expected ${args.dimensions} values`,
     );
   const cache = new AiResponseCacheBatch(texts.length);
-  const misses = new EmbeddingMisses(texts.length, async (batch) => {
-    const placed = await placeEmbeddings(spec, args, ctx, usageCtx, batch);
-    for (const placedVector of placed.vectors) vector.parse(placedVector);
-    return placed;
-  });
+  // The claimed misses share one request, in text order. Each keeps its even
+  // share of the tokens: what a later hit on it avoids.
+  const misses = new Wave<
+    { index: number },
+    { vector: number[]; inputTokens: number | null }
+  >("ai.embedding.wave", texts.length, (asked) =>
+    call(async () => {
+      const ordered = [...asked].sort(
+        (left, right) => left.index - right.index,
+      );
+      const { vectors, inputTokens } = await placeEmbeddings(
+        spec,
+        args,
+        ctx,
+        usageCtx,
+        ordered.map(({ index }) => texts[index]!),
+      );
+      for (const placedVector of vectors) vector.parse(placedVector);
+      const share =
+        inputTokens === null ? null : Math.round(inputTokens / asked.length);
+      return asked.map((miss) => ({
+        vector: vectors[ordered.indexOf(miss)]!,
+        inputTokens: share,
+      }));
+    }),
+  );
   // Settle every text before throwing: a sibling miss's paid vectors must be
   // stored before a Job defers on a busy key and its Worker ends.
   const settled = await Promise.allSettled(
@@ -1431,9 +1417,9 @@ export async function runEmbeddingFeature(
           embedding: { text, dimensions: args.dimensions },
         },
         validate: (value) => vector.parse(value),
-        onWait: () => misses.ready(index),
+        onWait: () => misses.pass(index),
         onHit: async (durationMs, avoided) => {
-          misses.ready(index);
+          misses.pass(index);
           if (usageCtx)
             await recordApplicationCacheHit(
               spec,
@@ -1443,13 +1429,13 @@ export async function runEmbeddingFeature(
             );
         },
         compute: async (_status, recordUsage) => {
-          const miss = await misses.request(index, text);
+          const miss = await misses.ask(index, { index });
           recordUsage({ inputTokens: miss.inputTokens, outputTokens: null });
           return miss.vector;
         },
       }).finally(() => {
         cache.ready(index);
-        misses.ready(index);
+        misses.pass(index);
       }),
     ),
   );
