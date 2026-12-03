@@ -5,7 +5,10 @@ import type {
   purchasePaymentEvidence,
   sourceOrderObservation,
 } from "~/server/db/retained-tables";
-import { normalizeOrderKey } from "~/server/domains/purchase-import/policy/order-identity";
+import {
+  normalizeOrderKey,
+  vendorOrderScopeKey,
+} from "~/server/domains/purchase-import/policy/order-identity";
 import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 
 /** Every payer uses the same exact USD movement key, before either side exists. */
@@ -20,11 +23,19 @@ export const orderEventKey = (
     | "sourceKind"
     | "sourceExternalKey"
     | "sourceClaimId"
-  > & { extraction: { candidate?: { orderId?: string | null } | null } },
+  > & {
+    extraction: { candidate?: { orderId?: string | null } | null };
+    orderVendorId?: string;
+  },
 ) =>
-  row.extraction.candidate?.orderId
-    ? `order:${row.ledgerPartyId}:${row.vendorId}/order/${normalizeOrderKey(row.extraction.candidate.orderId)}`
-    : `order:${row.ledgerPartyId}:${row.orderKey}/source/${row.sourceKind}:${row.sourceExternalKey || row.sourceClaimId}`;
+  vendorOrderScopeKey(
+    row.orderVendorId ?? row.vendorId,
+    row.extraction.candidate?.orderId ?? null,
+  ) ??
+  `order:source:${row.ledgerPartyId}:${row.orderKey}/source/${row.sourceKind}:${row.sourceExternalKey || row.sourceClaimId}`;
+
+export const orderPurchaseNaturalKey = (scopeKey: string) =>
+  scopeKey.startsWith("order:vendor:") ? scopeKey : "purchase";
 export const paymentOrderKey = (vendorId: string, orderId: string) =>
   `payment:order:${vendorId}:${normalizeOrderKey(orderId)}`;
 
@@ -38,14 +49,15 @@ export const orderPaymentKeys = (
     | "sourceKind"
     | "sourceExternalKey"
     | "sourceClaimId"
-  >,
+  > & { orderVendorId?: string },
 ): string[] => {
   const candidate = row.extraction.candidate;
   if (!candidate) return [];
+  const printed = candidate.orderId ? normalizeOrderKey(candidate.orderId) : "";
   const keys = [
     ...new Set([
-      ...(candidate.orderId
-        ? [paymentOrderKey(row.vendorId, candidate.orderId)]
+      ...(printed
+        ? [`payment:order:${row.orderVendorId ?? row.vendorId}:${printed}`]
         : []),
       ...(candidate.currency === "USD"
         ? candidate.payments.map((payment) =>

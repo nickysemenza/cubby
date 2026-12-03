@@ -1976,16 +1976,6 @@ export const { definition, readSchemas } = defineEntityModel({
   storage: {
     columns: [{ key: "runId", kind: "identifier", reference: "run" }],
     indexes: [
-      // One order = one purchase. PARTIAL on `orderId IS NOT NULL`, which is
-      // what lets the many `(vendorId, null)` purchase events coexist. This
-      // index is also what makes `findOrCreatePurchase` unambiguous (no
-      // "which purchase?" branch on the import hot path) and why no
-      // `splitPurchase` operation is needed at all.
-      {
-        on: ["vendorId", "orderId"],
-        unique: true,
-        where: "{orderId} IS NOT NULL AND {deletedAt} IS NULL",
-      },
       { on: ["date"] },
       { trigram: "orderId" },
       {

@@ -298,6 +298,9 @@ export const askScope = pgTable(
   ],
 );
 
+const liveOrderScopeKey = (key: AnyPgColumn) =>
+  sql`${key} !~ '^order:[0-9a-f-]{36}:'`;
+
 /** The keys each evidence, answer, decision or readable row is read by. */
 export const factKey = pgTable(
   "FactKey",
@@ -313,6 +316,7 @@ export const factKey = pgTable(
       columns: [table.key, table.factKind, table.factId],
     }),
     index("FactKey_fact_idx").on(table.factKind, table.factId),
+    check("FactKey_retired_order_scope_check", liveOrderScopeKey(table.key)),
   ],
 );
 
@@ -371,6 +375,10 @@ export const scopeDirty = pgTable(
       .where(sql`${table.claimToken} IS NOT NULL`),
     enumCheck("ScopeDirty_lane_check", table.lane, kernelLane),
     check("ScopeDirty_waitCause_check", waitCauseCheck(table.waitCause)),
+    check(
+      "ScopeDirty_retired_order_scope_check",
+      sql`${table.scopeKind} <> 'purchaseEvent' OR ${liveOrderScopeKey(table.scopeKey)}`,
+    ),
   ],
 );
 

@@ -7,8 +7,14 @@ import { importLineWritePolicy } from "~/server/domains/purchase-import/policy/i
 
 /** Decode source wire amounts once, before the money reconciler runs. */
 export function orderBookingInput(
-  observation: typeof sourceOrderObservation.$inferSelect,
-  context: { purchaseDate: string | null; receivedAt: Date | null },
+  observation: typeof sourceOrderObservation.$inferSelect & {
+    orderVendorId?: string;
+  },
+  context: {
+    purchaseDate: string | null;
+    receivedAt: Date | null;
+    purchaseOwner?: { id: string; scope: string };
+  },
 ) {
   const candidate = observation.extraction.candidate;
   const ordered = candidate?.orderedAt;
@@ -43,6 +49,7 @@ export function orderBookingInput(
       : observation.extraction,
   );
   return {
+    purchaseOwner: context.purchaseOwner,
     observation,
     policy,
     refund: candidate?.sourceEvent === "refunded",

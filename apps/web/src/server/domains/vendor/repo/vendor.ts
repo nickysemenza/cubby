@@ -27,6 +27,7 @@ import {
 import { itemizationExpectation } from "@cubby/schemas/purchase-evidence-policy";
 import { statementMerchantKey } from "@cubby/schemas/statement-answers";
 import type {
+  MergeVendorsInput,
   VendorMergePreviewOut,
   VendorMergeSummaryOut,
   VendorOptionsOut,
@@ -97,6 +98,7 @@ import { loadGmailCursor } from "~/server/domains/purchase-import/repo/gmail/per
 import { listMemberMailboxes } from "~/server/domains/purchase-import/repo/gmail/targets";
 import { vendorSearchTerms } from "~/server/domains/purchase-import/repo/gmail/vendor-identity";
 import { vendorMailQueries } from "~/server/domains/purchase-import/repo/gmail/vendor-mail-scope";
+import { rekeyMergedVendorOrders } from "~/server/domains/purchase-import/repo/order-identity";
 import { lockSenderAttributionAddress } from "~/server/domains/purchase-import/repo/sender-attribution";
 import { readSenderAttributions } from "~/server/domains/purchase-import/repo/sender-attribution-read";
 import {
@@ -981,6 +983,7 @@ export const replaceVendorLogo = async (
 type VendorMergePlan = {
   deletedIds: VendorShortcode[];
   repointed: Array<{ id: PurchaseId; vendorId: VendorId }>;
+  orderChoices: VendorMergePreviewOut["orderChoices"];
   folded: Array<{
     booking: BookingFold;
     sourceConvergence?: DuplicateSourceOrderPlan;
@@ -990,11 +993,12 @@ type VendorMergePlan = {
   carried: { website?: string; notes?: string; logoImageId?: ImageId };
 };
 
-/** Plan same-order folds before repointing through the partial unique index. */
+/** Plan only the booking folds the member has decided. */
 const planVendorMerge = async (
   dbClient: DrizzleTransaction,
   keepId: VendorId,
   losers: VendorId[],
+  orderChoices: MergeVendorsInput["orderChoices"],
 ): Promise<VendorMergePlan> => {
   // Carry vendor-level identity the keeper is missing. Same rule as
   // `foldChargeInto`: fill missing identity fields; preserve both records' notes.
@@ -1046,25 +1050,32 @@ const planVendorMerge = async (
     if (found !== undefined) carried.logoImageId = found;
   }
 
-  const { folded, repointed } = await planVendorPurchaseFolds(
+  const {
+    folded,
+    repointed,
+    orderChoices: choices,
+  } = await planVendorPurchaseFolds(
     databaseForTransaction(dbClient),
     keepId,
     losers,
+    orderChoices,
     true,
   );
 
-  return { deletedIds, repointed, folded, carried };
+  return { deletedIds, repointed, folded, carried, orderChoices: choices };
 };
 
 async function planVendorPurchaseFolds(
   db: Database,
   keepId: VendorId,
   losers: VendorId[],
+  choices: MergeVendorsInput["orderChoices"],
   lock = false,
 ) {
   const allPurchases = await unwrapDb(db)
     .select({
       id: purchase.id,
+      shortcode: purchase.shortcode,
       vendorId: purchase.vendorId,
       orderId: purchase.orderId,
       notes: purchase.notes,
@@ -1077,16 +1088,45 @@ async function planVendorPurchaseFolds(
       ),
     );
   const slots = vendorPurchaseFolds(keepId, losers, allPurchases);
+  const byId = new Map(allPurchases.map((row) => [row.id, row]));
+  const orderChoices: VendorMergePreviewOut["orderChoices"] = [];
+  const repointed = [...slots.repointed];
+  const foldsToPreview = slots.folded.filter((slot) => {
+    const survivor = parseShortcodeFor(
+      "purchase",
+      byId.get(slot.survivorId)!.shortcode,
+    );
+    const absorbed = parseShortcodeFor(
+      "purchase",
+      byId.get(slot.deadId)!.shortcode,
+    );
+    const choice =
+      choices?.find(
+        (row) => row.survivor === survivor && row.absorbed === absorbed,
+      )?.choice ?? null;
+    orderChoices.push({ survivor, absorbed, orderId: slot.orderId, choice });
+    if (choice !== "distinct") return true;
+    repointed.push({ id: slot.deadId, vendorId: keepId });
+    return false;
+  });
+  if (
+    (choices?.length ?? 0) !==
+    orderChoices.filter(({ choice }) => choice).length
+  )
+    throw createAppError(
+      "PURCHASE_MERGE_ORDER_COLLISION",
+      "The shared orders changed. Preview this Vendor merge again.",
+    );
   const ids = allPurchases.map((row) => row.id);
   const foldIds = [
     ...new Set(
-      slots.folded.flatMap(({ survivorId, deadId }) => [survivorId, deadId]),
+      foldsToPreview.flatMap(({ survivorId, deadId }) => [survivorId, deadId]),
     ),
   ];
   const bookings = await readPurchaseBookings(db, ids, foldIds);
-  const folds = planBookingFolds(bookings, slots.folded);
+  const folds = planBookingFolds(bookings, foldsToPreview);
   const folded: VendorMergePlan["folded"] = [];
-  for (const [index, slot] of slots.folded.entries()) {
+  for (const [index, slot] of foldsToPreview.entries()) {
     const booking = folds[index];
     if (!booking) throw new Error("Missing Purchase fold plan");
     const entry: VendorMergePlan["folded"][number] = {
@@ -1105,7 +1145,7 @@ async function planVendorPurchaseFolds(
     // Rebinding reads the original Purchase scopes. A slot with multiple donors
     // needs a plan for their combined evidence rather than independent rebindings.
     if (
-      slots.folded.filter(({ survivorId }) => survivorId === slot.survivorId)
+      foldsToPreview.filter(({ survivorId }) => survivorId === slot.survivorId)
         .length !== 1
     ) {
       booking.reasons.push(
@@ -1161,12 +1201,12 @@ async function planVendorPurchaseFolds(
       booking.reasons.push(error.message);
     }
   }
-  return { allPurchases, bookings, folded, repointed: slots.repointed };
+  return { allPurchases, bookings, folded, repointed, orderChoices };
 }
 
 export async function previewVendorMerge(
   db: Database,
-  input: { keepId: VendorShortcode; mergeIds: VendorShortcode[] },
+  input: MergeVendorsInput,
 ): Promise<VendorMergePreviewOut> {
   return withTransactionDatabase(
     db,
@@ -1175,12 +1215,19 @@ export async function previewVendorMerge(
         entity: "vendor",
         ...input,
       });
-      const { allPurchases, bookings, folded } = await planVendorPurchaseFolds(
-        snapshot,
-        keepId,
-        loserIds,
-      );
+      const { allPurchases, bookings, folded, orderChoices } =
+        await planVendorPurchaseFolds(
+          snapshot,
+          keepId,
+          loserIds,
+          input.orderChoices,
+        );
       const blockers = bookingFoldBlockers(folded.map((fold) => fold.booking));
+      for (const row of orderChoices)
+        if (!row.choice)
+          blockers.push(
+            `Choose whether ${row.survivor} and ${row.absorbed} are the same order.`,
+          );
       const spend = new Map<VendorId, bigint>();
       for (const { id, vendorId } of allPurchases) {
         const booking = bookings.get(id);
@@ -1233,6 +1280,7 @@ export async function previewVendorMerge(
       });
       return {
         keepId: input.keepId,
+        orderChoices,
         notice:
           "Drift proposals can appear or clear between preview and commit. The commit re-checks the merge.",
         folds: folded.map(({ orderId, booking, sourceConvergence }) => ({
@@ -1310,7 +1358,7 @@ export async function previewVendorMerge(
  */
 export const mergeVendors = async (
   db: Database,
-  input: { keepId: VendorShortcode; mergeIds: VendorShortcode[] },
+  input: MergeVendorsInput,
   actor: ActorContext,
 ): Promise<{
   vendor: RawVendorOut;
@@ -1354,8 +1402,35 @@ export const mergeVendors = async (
       )
       .orderBy(purchase.id)
       .for("update");
-    const plan = await planVendorMerge(tx, keepId, losers);
+    const plan = await planVendorMerge(tx, keepId, losers, input.orderChoices);
+    if (plan.orderChoices.some(({ choice }) => choice === null))
+      throw createAppError(
+        "PURCHASE_MERGE_ORDER_COLLISION",
+        "Review the shared orders before merging these Vendors.",
+      );
     assertBookingFolds(plan.folded.map((fold) => fold.booking));
+    if (plan.orderChoices.length) {
+      const { decide, recordSubject } = await import("~/server/kernel/api");
+      await decide(
+        databaseForTransaction(tx),
+        actor,
+        await Promise.all(
+          plan.orderChoices.map(async ({ survivor, absorbed, choice }) => {
+            if (!choice) throw new Error("Shared order has no reviewed choice");
+            const [a, b] = await Promise.all([
+              resolveOrThrow(tx, "purchase", survivor),
+              resolveOrThrow(tx, "purchase", absorbed),
+            ]);
+            return {
+              channel: "identity" as const,
+              kind: choice,
+              subject: recordSubject("purchase", a),
+              field: recordSubject("purchase", b),
+            };
+          }),
+        ),
+      );
+    }
     planSummary = {
       deletedIds: plan.deletedIds,
       merged: 0,
@@ -1537,6 +1612,7 @@ export const mergeVendors = async (
       actor,
       survivorChanges,
     });
+    await rekeyMergedVendorOrders(tx, keepId, losers);
     planSummary.merged = removed;
     for (const { booking, sourceConvergence } of plan.folded)
       if (sourceConvergence && booking.rule !== "c") {

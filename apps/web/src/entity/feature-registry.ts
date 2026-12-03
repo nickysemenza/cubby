@@ -18,6 +18,7 @@ import type { EntityPhotosSection } from "~/features/image/entity-photos-section
 import type { ProductDiscardDialog } from "~/features/product/product-discard-dialog";
 import type { useUpcAwareCreate } from "~/features/product/use-upc-aware-create";
 import type { createUnitMappingsColumn } from "~/features/units/unit-mappings-column";
+import type { VendorMergeReview } from "~/features/vendor/vendor-problem-actions";
 
 /**
  * The feature fills for the entity platform's extension points. `entity/`
@@ -81,6 +82,7 @@ export interface FeatureRegistry {
     SpendingCategoryMergeReview: ComponentType<
       ComponentProps<typeof SpendingCategoryMergeReview>
     >;
+    VendorMergeReview: ComponentType<ComponentProps<typeof VendorMergeReview>>;
     FinancialTransactionFormFields: typeof FinancialTransactionFormFields;
     EntityPhotosSection: typeof EntityPhotosSection;
     createUnitMappingsColumn: typeof createUnitMappingsColumn;

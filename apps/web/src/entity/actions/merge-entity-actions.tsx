@@ -3,6 +3,7 @@ import {
   parseShortcodeFor,
   type SpendingCategoryShortcode,
 } from "@cubby/schemas/identifiers";
+import type { MergeVendorsInput } from "@cubby/schemas/vendor";
 import { type ComponentProps, Suspense, useState } from "react";
 import { z } from "zod";
 
@@ -17,7 +18,6 @@ import {
 } from "~/entity/feature-registry";
 import { generatedBrowserCrudEntities } from "~/entity/generated/entity-routes.gen";
 import { ingredient } from "~/integrations/tanstack-query/generated/domains/ingredient.gen";
-import { vendor } from "~/integrations/tanstack-query/generated/domains/vendor.gen";
 import { savedWithBackgroundWork } from "~/lib/recompute-summary";
 import { Overlay } from "~/ui/overlays/overlay";
 
@@ -118,11 +118,47 @@ export function useStagedMerge<TOutput>(
 }
 
 function useMergeVendorsEntityAction(): EntityActionHandles {
-  const mutation = useActionMutation({
-    mutationFn: vendor.merge.mutationOptions,
-    success: "Vendors merged",
+  const [review, setReview] = useState<MergeVendorsInput | null>(null);
+  const action = useStagedMerge("vendor", {
+    isPending: false,
+    mutateAsync: async ({ keepId, mergeIds }) => {
+      setReview({
+        keepId: parseShortcodeFor("vendor", keepId),
+        mergeIds: mergeIds.map((id) => parseShortcodeFor("vendor", id)),
+      });
+    },
   });
-  return useStagedMerge("vendor", mutation);
+  const close = () => setReview(null);
+  return {
+    ...action,
+    dialog: (
+      <>
+        {action.dialog}
+        {review && (
+          <Overlay
+            open
+            title="Review Vendor merge"
+            description="Decide which Purchases share an order before merging Vendors."
+            onCancel={close}
+            onOpenChange={(open) => {
+              if (!open) close();
+            }}
+          >
+            <Suspense fallback={null}>
+              <VendorMergeReviewFill input={review} close={close} />
+            </Suspense>
+          </Overlay>
+        )}
+      </>
+    ),
+  };
+}
+
+function VendorMergeReviewFill(
+  props: ComponentProps<FeatureRegistry["components"]["VendorMergeReview"]>,
+) {
+  const { VendorMergeReview } = featureRegistry().components;
+  return <VendorMergeReview {...props} />;
 }
 
 function useMergeIngredientsEntityAction(): EntityActionHandles {

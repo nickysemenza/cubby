@@ -758,51 +758,43 @@ export const getPurchaseExpenses = async (
 };
 
 /**
- * Import upsert. Null order IDs always create distinct charges; non-null IDs are
- * vendor-scoped and race-safe through the partial unique index.
+ * Import upsert. Resolve the Vendor's printed ID under the money gate.
  */
 export const findOrCreatePurchase = async (
   db: Database | DrizzleTransaction,
   input: { vendorId: VendorId; orderId?: string | null; date: string },
-): Promise<PurchaseId> => {
-  const orderId = input.orderId?.trim() || null;
+): Promise<PurchaseId> =>
+  withTransactionOn(db, async (tx) => {
+    await enterWriteTransaction(tx, { lane: "money", mode: "member" });
+    const orderId = canonicalOrderId(input.orderId ?? null);
 
-  if (orderId === null) {
-    const created = await createPurchaseEventRecord(db, "purchase", {
+    if (orderId === null) {
+      const created = await createPurchaseEventRecord(tx, "purchase", {
+        vendorId: input.vendorId,
+        orderId: null,
+        date: input.date,
+      });
+      return created.id;
+    }
+
+    const owner = await findVendorOrderOwner(tx, {
       vendorId: input.vendorId,
-      orderId: null,
-      date: input.date,
+      orderId,
     });
-    return created.id;
-  }
-
-  const owner = await findVendorOrderOwner(db, {
-    vendorId: input.vendorId,
-    orderId,
-  });
-  if (owner.kind === "one") return owner.purchase.id;
-  if (owner.kind === "ambiguous")
-    throw createAppError(
-      "CONSTRAINT_VIOLATION",
-      `Several purchases for this vendor carry order id ${orderId} (${owner.purchases.map((row) => row.shortcode).join(", ")}). Merge them before adding another charge.`,
-    );
-  try {
+    if (owner.kind === "one") return owner.purchase.id;
+    if (owner.kind === "ambiguous")
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        `Several purchases for this vendor carry order id ${orderId} (${owner.purchases.map((row) => row.shortcode).join(", ")}). Merge them before adding another charge.`,
+      );
     return (
-      await createPurchaseEventRecord(db, "purchase", {
+      await createPurchaseEventRecord(tx, "purchase", {
         vendorId: input.vendorId,
         orderId,
         date: input.date,
       })
     ).id;
-  } catch (error) {
-    const winner = await findVendorOrderOwner(db, {
-      vendorId: input.vendorId,
-      orderId,
-    });
-    if (winner.kind === "one") return winner.purchase.id;
-    throw error;
-  }
-};
+  });
 
 export const createPurchase = defineMutationWriter({
   entity: "purchase",
@@ -870,7 +862,7 @@ const purchaseInsertValues = (
   vendorId: references.vendorId,
   vendorAccountId: references.vendorAccountId,
   purchaserOverrideId: references.purchaserOverrideId,
-  orderId: data.orderId?.trim() || null,
+  orderId: canonicalOrderId(data.orderId ?? null),
   displayLabel: data.displayLabel?.trim() || null,
   date: data.date,
   statedTotal:
@@ -911,6 +903,22 @@ export async function createPurchases(
     tx,
     inputs.map((data) => data.purchaserOverrideId),
   );
+  const batchOrderKeys = new Set<string>();
+  for (const [index, data] of inputs.entries()) {
+    const vendorId = vendorIds[index]!;
+    const orderId = canonicalOrderId(data.orderId ?? null);
+    if (!orderId) continue;
+    const key = JSON.stringify([vendorId, normalizeOrderKey(orderId)]);
+    if (
+      batchOrderKeys.has(key) ||
+      (await findVendorOrderOwner(tx, { vendorId, orderId })).kind !== "none"
+    )
+      throw createAppError(
+        "PURCHASE_MERGE_ORDER_COLLISION",
+        "This Vendor already has a Purchase with the printed order ID. Review that Purchase before adding another.",
+      );
+    batchOrderKeys.add(key);
+  }
   const created = await createPurchaseEventRecords(
     tx,
     "purchase",

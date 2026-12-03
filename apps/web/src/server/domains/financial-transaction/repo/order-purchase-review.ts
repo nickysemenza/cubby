@@ -55,6 +55,7 @@ import {
 import { readEmailPurchaseAssociations } from "~/server/domains/email/repo/email-purchase-associations";
 import { emailPurchaseAssociationsSql } from "~/server/domains/email/repo/email-sql";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
+import { ORDER_ID_REUSE_DAYS } from "~/server/domains/purchase-import/policy/order-identity";
 import { acceptedOrdersBoundTo } from "~/server/domains/purchase-import/repo/accepted-order-read";
 import { type RetainedMailSource } from "~/server/domains/purchase-import/repo/import-scope";
 import type { MailRuleCandidate } from "~/server/domains/purchase-import/repo/mail-rule-evidence";
@@ -680,7 +681,7 @@ export async function reviewOrderTarget(
       }
   ),
 ) {
-  const orderId = input.candidate.orderId;
+  const orderId = canonicalOrderId(input.candidate.orderId);
   const requestedId =
     input.phase === "commit"
       ? input.targetPurchaseId
@@ -726,6 +727,38 @@ export async function reviewOrderTarget(
     { chosen, ordered, claim },
   );
   const target = chosen ?? ordered;
+  const [account] = target?.vendorAccountId
+    ? await database
+        .select({ owner: vendorAccount.ledgerPartyId })
+        .from(vendorAccount)
+        .where(
+          and(
+            eq(vendorAccount.id, target.vendorAccountId),
+            notDeleted(vendorAccount),
+          ),
+        )
+        .limit(1)
+    : [];
+  const targetParty = target?.purchaserOverrideId ?? account?.owner;
+  if (targetParty && targetParty !== input.ledgerPartyId)
+    throw createAppError(
+      "ORDER_IDENTITY_CANDIDATE",
+      "This printed order ID needs an ownership decision for the source account.",
+    );
+  const printedDay = input.candidate.orderedAt
+    ? householdLocalDate(new Date(input.candidate.orderedAt))
+    : null;
+  if (
+    !requestedId &&
+    ordered?.date &&
+    printedDay &&
+    Math.abs(plainDateDaysBetween(ordered.date, printedDay)) >
+      ORDER_ID_REUSE_DAYS
+  )
+    throw createAppError(
+      "ORDER_IDENTITY_CANDIDATE",
+      "This Vendor reused a printed order ID outside the order date window. Review the Purchases before importing.",
+    );
   const expenses = target
     ? await database
         .select({ id: expense.id, updatedAt: expense.updatedAt })

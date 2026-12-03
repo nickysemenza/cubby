@@ -1,0 +1,134 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "55768610-7c27-456d-8db3-a0810ee1f468",
+  "prevIds": [
+    "4f26adc3-1ce9-4d59-a362-62f035e3d69c"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Purchase",
+        "Purchase_vendorId_orderId_key"
+      ],
+      "writes": [
+        "s|idx|public.Purchase_vendorId_orderId_key",
+        "n|idx|public.Purchase_vendorId_orderId_key",
+        "e|idx|public.Purchase_vendorId_orderId_key",
+        "n|rel|public.Purchase_vendorId_orderId_key"
+      ],
+      "reads": [
+        "e|tbl|public.Purchase",
+        "n|sch|public",
+        "e|col|public.Purchase.vendorId",
+        "e|col|public.Purchase.orderId"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "recreate_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Purchase",
+        "Purchase_normalized_order_hash_idx"
+      ],
+      "writes": [
+        "s|idx|public.Purchase_normalized_order_hash_idx",
+        "n|idx|public.Purchase_normalized_order_hash_idx",
+        "e|idx|public.Purchase_normalized_order_hash_idx",
+        "n|rel|public.Purchase_normalized_order_hash_idx"
+      ],
+      "reads": [
+        "n|tbl|public.Purchase",
+        "n|sch|public"
+      ],
+      "sharedWrites": [],
+      "sqlHash": "bfbc6bf7f85c6a4c"
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "FactKey"
+      ],
+      "writes": [
+        "s|ck|public.FactKey.FactKey_retired_order_scope_check",
+        "n|ck|public.FactKey.FactKey_retired_order_scope_check",
+        "e|ck|public.FactKey.FactKey_retired_order_scope_check",
+        "n|con|public.FactKey.FactKey_retired_order_scope_check"
+      ],
+      "reads": [
+        "n|tbl|public.FactKey",
+        "n|sch|public",
+        "n|col|public.FactKey.key"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "ScopeDirty"
+      ],
+      "writes": [
+        "s|ck|public.ScopeDirty.ScopeDirty_retired_order_scope_check",
+        "n|ck|public.ScopeDirty.ScopeDirty_retired_order_scope_check",
+        "e|ck|public.ScopeDirty.ScopeDirty_retired_order_scope_check",
+        "n|con|public.ScopeDirty.ScopeDirty_retired_order_scope_check"
+      ],
+      "reads": [
+        "n|tbl|public.ScopeDirty",
+        "n|sch|public",
+        "n|col|public.ScopeDirty.scopeKind",
+        "n|col|public.ScopeDirty.scopeKey"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "FactKey",
+        "name": "FactKey_retired_order_scope_check",
+        "value": "\"key\" !~ '^order:[0-9a-f-]{36}:'",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ScopeDirty",
+        "name": "ScopeDirty_retired_order_scope_check",
+        "value": "\"scopeKind\" <> 'purchaseEvent' OR \"scopeKey\" !~ '^order:[0-9a-f-]{36}:'",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"Purchase_vendorId_orderId_key\"]"
+    },
+    {
+      "op": "alter",
+      "key": "indexes\u0000[\"public\",\"Purchase_normalized_order_hash_idx\"]",
+      "set": {
+        "columns": [
+          {
+            "value": "md5(upper(regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace(\"orderId\", '^[\\u0009-\\u000D\\u0020\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]*(?:[A-Za-z][A-Za-z.]*[\\u0009-\\u000D\\u0020\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]+){0,3}(?:id|no\\.?|number|num)[\\u0009-\\u000D\\u0020\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]*[:#][\\u0009-\\u000D\\u0020\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]*', '', 'i'), '^[\\u0009-\\u000D\\u0020\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]*(?:[A-Za-z][A-Za-z.]*[\\u0009-\\u000D\\u0020\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]+){1,3}#[\\u0009-\\u000D\\u0020\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]*', '', 'i'), '^[\\u0009-\\u000D\\u0020\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]+|[\\u0009-\\u000D\\u0020\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]+$', '', 'g'), '^#+', ''), '^[\\u0009-\\u000D\\u0020\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]+|[\\u0009-\\u000D\\u0020\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]+$', '', 'g') COLLATE \"und-x-icu\"))",
+            "isExpression": true,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ]
+      }
+    }
+  ]
+}

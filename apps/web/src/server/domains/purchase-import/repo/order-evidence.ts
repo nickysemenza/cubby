@@ -7,6 +7,7 @@ import { moneyToMinor } from "@cubby/shared";
 import { and, eq, or, inArray, isNull, sql, type SQL } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
+import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { requestedRows } from "~/server/db/helpers/requested";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -28,6 +29,7 @@ import {
   defineEvidence,
   evidenceRow,
   rowKey,
+  type ScopeReads,
 } from "~/server/kernel/api";
 import {
   canonicalJson,
@@ -128,6 +130,38 @@ export const mailOriginalEvidence = defineEvidence({
 
 export const orderClaimPurchaseKey = (claim: string, purchase: string) =>
   `order-claim-purchase:${claim}:${purchase}`;
+
+/** Follow Vendor identity for routing without changing the original capture. */
+export async function withOrderVendors<T extends { vendorId: string }>(
+  reads: ScopeReads,
+  orders: readonly T[],
+): Promise<(T & { orderVendorId: string })[]> {
+  const vendors = new Map<string, typeof entityIdentity.$inferSelect>();
+  let ids = [...new Set(orders.map(({ vendorId }) => vendorId))];
+  while (ids.length) {
+    const rows = await reads.rows(entityIdentity, ids);
+    for (const [id, row] of rows) vendors.set(id, row);
+    ids = [
+      ...new Set(
+        [...rows.values()].flatMap(({ mergedIntoId }) =>
+          mergedIntoId && !vendors.has(mergedIntoId) ? [mergedIntoId] : [],
+        ),
+      ),
+    ];
+  }
+  return orders.map((order) => {
+    let vendorId = order.vendorId;
+    const seen = new Set([vendorId]);
+    for (;;) {
+      const next = vendors.get(vendorId)?.mergedIntoId;
+      if (!next || vendors.get(next)?.kind !== "vendor" || seen.has(next))
+        break;
+      seen.add(next);
+      vendorId = next;
+    }
+    return { ...order, orderVendorId: vendorId };
+  });
+}
 
 /** The accepted extraction is the order fact; the raw original is only its source. */
 export const orderEvidence = defineEvidence({

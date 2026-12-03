@@ -5,9 +5,10 @@ import {
   mergeVendorsOut,
   setVendorSenderInput,
   setVendorSenderOut,
+  vendorMergeOrderReviewOut,
 } from "@cubby/schemas/vendor";
 
-import { defineContract, mutation } from "~/contracts/define";
+import { defineContract, mutation, query } from "~/contracts/define";
 
 export const vendorContract = defineContract(
   "vendor",
@@ -25,6 +26,13 @@ export const vendorContract = defineContract(
       input: mergeVendorsInput,
       output: mergeVendorsOut,
       invalidates: ["vendorMerge"],
+    }),
+    previewMerge: query({
+      exposure: "view",
+      readPolicy: "strong",
+      input: mergeVendorsInput,
+      output: vendorMergeOrderReviewOut,
+      cache: { tags: [["vendor"], ["purchase"]] },
     }),
     fetchLogo: mutation({
       note: "Favicon fetch for a vendor logo",

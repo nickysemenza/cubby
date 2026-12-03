@@ -84,7 +84,9 @@ the pending chain names in `LOCK TABLE`, `ALTER TABLE`, `DROP TABLE`,
 each index it drops, on the referenced table of each constraint it drops, and on
 the foreign-key partners of each table it drops (`lockPendingTables` in
 `tooling/db-migrate.ts`). An explicit `LOCK TABLE ... IN SHARE MODE` takes
-`SHARE` on source tables that the chain only reads. If another statement
+`SHARE` on source tables that the chain only reads. Use
+`LOCK TABLE ... IN SHARE ROW EXCLUSIVE MODE` for data changes that need
+to keep concurrent writers out while allowing readers. If another statement
 requires `ACCESS EXCLUSIVE` on the same table, the runner takes that mode up
 front. No lock is upgraded later in the transaction, and
 contention fails before any copy starts. A migration that only
