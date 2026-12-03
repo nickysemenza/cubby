@@ -20,7 +20,6 @@ import { ProductCostValue } from "~/entity/display/product-cost-value";
 import { formatCurrency } from "~/lib/number-format";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 import { booleanCellOptions } from "~/ui/combobox/select-options";
-import { specFromCellData } from "~/ui/data-table/cell-data";
 
 import {
   type CubbyColumnDef as ColumnDef,
@@ -127,7 +126,7 @@ function renderColumn<TRow extends RowData, TValue>(
 }
 
 describe("createEditableAmountColumn", () => {
-  it("uses the selected amount and gates clipboard writes with current eligibility", () => {
+  it("renders a read-only amount when the row is not editable", () => {
     type Row = { selected: Amount | null; editable: boolean };
     const onSave = vi.fn(async (_amount: Amount, _row: Row) => {});
     const column = createEditableAmountColumn(
@@ -139,22 +138,12 @@ describe("createEditableAmountColumn", () => {
         isEditable: (row) => row.editable,
       },
     );
-    const data = column.meta?.cellData;
-    if (!data) throw new Error("Expected amount clipboard data");
-    const unavailable: Row = { selected: null, editable: false };
-    expect(data.getCopyPayload(unavailable)).toBeNull();
-    expect(specFromCellData(data, unavailable).onPasteValue).toBeUndefined();
-    const available: Row = {
+    renderColumn(column, {
       selected: { value: 3, unit: "each" },
-      editable: true,
-    };
-    expect(data.getCopyPayload(available)?.json).toEqual({
-      value: 3,
-      unit: "each",
+      editable: false,
     });
-    expect(specFromCellData(data, available).onPasteValue).toBeTypeOf(
-      "function",
-    );
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.getByText("3 each")).toBeInTheDocument();
     expect(onSave).not.toHaveBeenCalled();
   });
 });
@@ -205,25 +194,14 @@ describe("createSingleEntityInlineLinkColumn", () => {
     },
   };
 
-  it("uses one adapter for the visible link and ID-only clipboard payload", async () => {
+  it("renders the visible link for an editable singular relation", async () => {
     const onSave = vi.fn(async (_id: string | null) => {});
     const column = productColumn({ onSave });
-    const cellData = column.meta?.cellData;
-    if (!cellData?.applyPaste) throw new Error("expected a pasteable relation");
 
     renderColumn(column, productRow);
     expect(
       await screen.findByRole("link", { name: /Workbench light/ }),
     ).toHaveAttribute("href", "/products/PRD-2ABC");
-    expect(cellData.getCopyPayload(productRow)).toEqual({
-      text: "Workbench light",
-      json: { id: "PRD-2ABC", name: "Workbench light" },
-    });
-
-    await cellData.applyPaste(productRow, {
-      json: { id: "PRD-3ABC", name: "Replacement light" },
-    });
-    expect(onSave).toHaveBeenCalledWith("PRD-3ABC");
   });
 
   it("renders the explicit empty marker for a malformed singular projection", () => {
@@ -734,36 +712,6 @@ describe("createBooleanColumn", () => {
     });
     expect(screen.getByText(DASH)).toBeVisible();
     expect(screen.queryByText(/tracked/i)).toBeNull();
-  });
-
-  it("round-trips false through the string encoding without collapsing to null", async () => {
-    const saved: (boolean | null)[] = [];
-    const onSave = async (v: boolean | null) => {
-      saved.push(v);
-    };
-
-    renderColumn<TrackedRow, string | null>(trackedColumn(onSave), {
-      stockTracked: null,
-    });
-
-    const cellData = trackedColumn(onSave).meta?.cellData;
-    if (!cellData?.applyPaste) throw new Error("expected a pasteable column");
-
-    await cellData.applyPaste({ stockTracked: null }, { text: "Not tracked" });
-    await cellData.applyPaste({ stockTracked: null }, { json: "true" });
-
-    expect(saved).toEqual([false, true]);
-  });
-
-  it("copies the label, and copies nothing when undecided", () => {
-    const cellData = trackedColumn().meta?.cellData;
-    if (!cellData) throw new Error("expected cellData");
-
-    expect(cellData.getCopyPayload({ stockTracked: false })).toEqual({
-      text: "Not tracked",
-      json: "false",
-    });
-    expect(cellData.getCopyPayload({ stockTracked: null })).toBeNull();
   });
 });
 

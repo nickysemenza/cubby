@@ -5,7 +5,6 @@ import {
   useEntityDisplayImageMap,
   useEntityDisplayImages,
 } from "~/entity/entity-media/entity-display-images";
-import { useCellSurface } from "~/ui/data-table/cell-surface";
 import { EmptyState } from "~/ui/feedback/empty-state";
 import { Stack } from "~/ui/layout/stack";
 import { ChipCluster } from "~/ui/records/chip-cluster";
@@ -42,8 +41,6 @@ type ListRefLinkProps = {
 export function ListRefLink(props: ListRefLinkProps) {
   const { items, compact, maxItems, resolveImages = true } = props;
   const inheritedImages = useEntityDisplayImageMap();
-  // A table already spills its own cells; elsewhere each link spills itself.
-  const spill = useCellSurface() === "table" ? undefined : "a";
 
   const refs = useMemo(
     () =>
@@ -144,7 +141,7 @@ export function ListRefLink(props: ListRefLinkProps) {
 
   // Default: show all items vertically (for detail pages)
   return (
-    <Stack gap="xs" data-spill-root={spill}>
+    <Stack gap="xs">
       {items.map((item, index) => (
         <div key={getKey(item, index)}>{renderItem(item, index)}</div>
       ))}

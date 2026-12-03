@@ -398,7 +398,6 @@ function SchemaTable({
       withoutImages="Schema declarations describe entity types, not household records."
       currentRowId={selected ?? undefined}
       onRowClick={(row) => onSelect(row.original.entity)}
-      disableMobileDetailsHref
       inspector={{
         content: selected ? (
           <EntitySchemaPanel

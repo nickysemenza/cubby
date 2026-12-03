@@ -68,7 +68,7 @@ function safeDecode(segment: string) {
  * marks the whole value as what a clipped table cell spills on hover. A
  * `code` always shows "0123…8905": its
  * middle stays in the text but takes no width (`data-fit-elide`) and a drawn
- * "…" stands in (`data-spill-omit`). Regression: a one-ellipsis-wide
+ * "…" stands in. Regression: a one-ellipsis-wide
  * `text-overflow` box showed one digit instead, since Chrome keeps the first
  * character when the ellipsis does not fit beside it.
  */
@@ -87,21 +87,13 @@ export function MiddleTruncate({
   const parts = splitTailLabel(text, code);
   if (!parts)
     return (
-      <span
-        data-cell-spill=""
-        className={cn("block truncate", className)}
-        title={title}
-      >
+      <span className={cn("block truncate", className)} title={title}>
         {text}
       </span>
     );
   if (parts.kind === "code")
     return (
-      <span
-        data-cell-spill=""
-        className={cn("flex min-w-0", className)}
-        title={title}
-      >
+      <span className={cn("flex min-w-0", className)} title={title}>
         <span className="shrink-0">{parts.head}</span>
         <span
           data-fit-elide=""
@@ -109,18 +101,12 @@ export function MiddleTruncate({
         >
           {parts.middle}
         </span>
-        <span aria-hidden="true" data-spill-omit="">
-          …
-        </span>
+        <span aria-hidden="true">…</span>
         <span className="shrink-0">{parts.tail}</span>
       </span>
     );
   return (
-    <span
-      data-cell-spill=""
-      className={cn("flex min-w-0", className)}
-      title={title}
-    >
+    <span className={cn("flex min-w-0", className)} title={title}>
       <span
         className={cn(
           "min-w-[1.5ch] shrink truncate",

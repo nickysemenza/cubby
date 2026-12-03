@@ -271,7 +271,6 @@ export function ShoppingTable({
       onRowClick={(row) =>
         setExpanded((current) => toggleInSet(current, row.id))
       }
-      disableMobileDetailsHref
       getRowClassName={(row) =>
         row.original.isChecked ? "opacity-60" : undefined
       }
@@ -281,11 +280,6 @@ export function ShoppingTable({
           <MealBreakdown row={row.original} excluded={excluded} />
         ),
       }}
-      renderMobileRowFooter={(row) =>
-        expanded.has(row.key) ? (
-          <MealBreakdown row={row} excluded={excluded} />
-        ) : null
-      }
     />
   );
 }

@@ -15,13 +15,11 @@ export function CurrencyTooltip({
   label,
   details,
   className,
-  spillText,
 }: {
   children: ReactNode;
   label: string;
   details: ReactNode;
   className?: string;
-  spillText?: string;
 }) {
   const [open, setOpen] = useState(false);
   const id = useId();
@@ -32,7 +30,6 @@ export function CurrencyTooltip({
         aria-describedby={open ? id : undefined}
         className={className}
         style={{ textAlign: "inherit" }}
-        data-cell-spill-text={spillText}
       >
         {children}
       </TooltipTrigger>
@@ -89,11 +86,7 @@ export function CurrencyValue({
     );
   if (!interactive)
     return (
-      <span
-        className={className}
-        title={`Full stored amount: ${exact}`}
-        data-cell-spill-text={exact}
-      >
+      <span className={className} title={`Full stored amount: ${exact}`}>
         {displayed}
       </span>
     );
@@ -101,7 +94,6 @@ export function CurrencyValue({
     <CurrencyTooltip
       label={`Full stored amount: ${exact}`}
       className={className}
-      spillText={exact}
       details={`Full stored amount: ${exact}`}
     >
       {displayed}

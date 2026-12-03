@@ -18,7 +18,6 @@ import {
   useCellSurface,
 } from "../../ui/data-table/cell-surface";
 import {
-  entityCellClipboard,
   type InventoryEntryBase,
   type InventoryRelatedEntity,
 } from "../../ui/data-table/inventory-column-helpers";
@@ -155,9 +154,6 @@ function InventoryEntriesCellBody<
           onSave={async (locationId) => {
             if (locationId) await inlineEdit.onCreateEntry(row, locationId);
           }}
-          clipboard={entityCellClipboard("location", null, (locationId) =>
-            inlineEdit.onCreateEntry(row, locationId),
-          )}
           renderValue={() => context ?? <NoneValue />}
         />
       );
@@ -197,9 +193,6 @@ function InventoryEntriesCellBody<
           onSave={async (locationId) => {
             if (locationId) await inlineEdit.onMoveEntry(entry, locationId);
           }}
-          clipboard={entityCellClipboard("location", current, (id) =>
-            inlineEdit.onMoveEntry(entry, id),
-          )}
           renderValue={(v) => {
             if (!v) return <NoneValue />;
             // Keep the real inline link while the display matches the row

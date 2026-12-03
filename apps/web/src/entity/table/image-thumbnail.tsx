@@ -24,13 +24,8 @@ export const ImageThumbnail = ({
   fallback,
 }: ImageThumbnailProps) => {
   const { row } = useRowDensity({});
-  // The cover's frame overhangs its cell by a pixel, so spill-over read it as
-  // clipped and painted an inert copy over it that swallowed the preview.
   return (
-    <div
-      data-cell-spill-off=""
-      className="flex h-full items-center justify-center"
-    >
+    <div className="flex h-full items-center justify-center">
       <EntityCover
         images={images}
         alt={alt}

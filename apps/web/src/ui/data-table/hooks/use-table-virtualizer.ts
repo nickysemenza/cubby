@@ -60,7 +60,7 @@ const TABLE_OVERSCAN = 4;
  * emit the same rows; the measured pane or window takes over after mount. The
  * desktop pane takes the CSS `60vh` bound of it.
  */
-export const FIRST_PAINT_HEIGHT = 1000;
+const FIRST_PAINT_HEIGHT = 1000;
 const FIRST_PAINT_PANE = { width: 0, height: FIRST_PAINT_HEIGHT * 0.6 };
 
 /**
@@ -140,7 +140,7 @@ function flatRowToVirtualIndex(
 }
 
 /** The last section header at or above the first visible index. */
-export function stickyHeaderIndex(
+function stickyHeaderIndex(
   headerIndexes: readonly number[],
   startIndex: number,
 ): number | null {
@@ -188,8 +188,6 @@ interface UseTableVirtualizerArgs {
    * measuring, so the band must not grow.
    */
   headerHeight: number;
-  /** Disable measurement/virtualization on mobile (renders a different view). */
-  isMobile: boolean;
   /** Add one virtual trailing row for infinite-scroll loading/status. */
   trailingSentinel?: boolean;
   /**
@@ -254,7 +252,7 @@ interface UseTableVirtualizerResult {
  * keeps asking for pages, and paging reads the returned target. The target is
  * held until the virtualizer reads it back; a person scrolling first wins.
  */
-export function useScrollRestore(
+function useScrollRestore(
   virtualizer: { scrollOffset: number | null; getTotalSize: () => number },
   offset: number,
   getScroller: () => HTMLElement | Window | null,
@@ -306,7 +304,6 @@ export function useTableVirtualizer({
   groupedItems,
   rowHeight,
   headerHeight,
-  isMobile,
   trailingSentinel = false,
   initialOffset = 0,
   retainedItemKey = null,
@@ -324,7 +321,6 @@ export function useTableVirtualizer({
   const [paneMaxHeight, setPaneMaxHeight] = useState<number | null>(null);
 
   useEffect(() => {
-    if (isMobile) return;
     const el = paneWrapperRef.current;
     if (!el) return;
     const measure = () => {
@@ -341,7 +337,7 @@ export function useTableVirtualizer({
       window.removeEventListener("resize", measure);
       ro.disconnect();
     };
-  }, [isMobile]);
+  }, []);
 
   // Always virtualize for consistent rendering
   const baseCount = groupedItems ? groupedItems.length : rowCount;
@@ -387,7 +383,7 @@ export function useTableVirtualizer({
     // clamps to 0 because totalSize is still tiny. Seeding the offset here
     // renders the right window of rows on the first pass instead. A hydrating
     // pane starts where the server's rows do; `useScrollRestore` moves it.
-    initialOffset: isMobile || !hydrated ? 0 : initialOffset,
+    initialOffset: !hydrated ? 0 : initialOffset,
     count: virtualizerCount,
     getItemKey,
     estimateSize: (index) => {
@@ -409,7 +405,7 @@ export function useTableVirtualizer({
 
   const pendingOffset = useScrollRestore(
     rowVirtualizer,
-    isMobile ? 0 : initialOffset,
+    initialOffset,
     () => tableContainerRef.current,
   );
   const scrollOffset = rowVirtualizer.scrollOffset ?? 0;

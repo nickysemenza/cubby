@@ -18,7 +18,6 @@ import type {
   ComboboxItem,
   PickerEntity,
 } from "../../ui/combobox/combobox-types";
-import type { CellClipboardSpec } from "../../ui/data-table/cell-clipboard";
 import { CellEditTrigger } from "../../ui/data-table/cell-edit-trigger";
 import { CellEditorOverlay } from "../../ui/data-table/cell-editor-overlay";
 import {
@@ -59,8 +58,6 @@ export interface EditableEntityCellProps<TId extends string> {
    * clipboard target.
    */
   trigger?: "wrap" | "pencil";
-  /** Enable cmd-C / cmd-V on the focused trigger. */
-  clipboard?: CellClipboardSpec<ComboboxItem<TId> | null>;
   /** When the field's `control.suggest` exists — Cubby's stored guess is read
    * only while the editor is open and pinned first in its picker. */
   suggest?: FieldSuggestionSource;
@@ -83,11 +80,10 @@ export function EditableEntityCell<TId extends string>({
   filterItems,
   renderValue,
   trigger = "wrap",
-  clipboard,
   suggest,
 }: EditableEntityCellProps<TId>) {
   const displayValue = value;
-  const edit = useCellEditState(clipboard);
+  const edit = useCellEditState();
   const rowActive = useRowActive();
   const dense = useDenseCell();
   const surface = useCellSurface();
@@ -121,7 +117,6 @@ export function EditableEntityCell<TId extends string>({
             <CellEditTrigger
               ref={edit.triggerRef}
               onStartEdit={edit.open}
-              clipboard={edit.clipboard}
               hidePencilIcon
               aria-label={`Edit ${entityLabel(label).toLowerCase()}`}
               className={cn(CELL_RAIL_BUTTON_CLASS, "justify-center p-0")}
@@ -144,12 +139,11 @@ export function EditableEntityCell<TId extends string>({
         <CellEditTrigger
           ref={edit.triggerRef}
           onStartEdit={edit.open}
-          clipboard={edit.clipboard}
           hidePencilIcon
           aria-label={`Edit ${entityLabel(label).toLowerCase()}`}
           className={cellEditPencil({ surface })}
         >
-          {/* Idle rows keep the trigger (editor anchor, clipboard) but not its glyph. */}
+          {/* Idle rows keep the trigger (editor anchor) but not its glyph. */}
           {rowActive && <PencilIcon className="size-3 text-muted-foreground" />}
         </CellEditTrigger>
         {editor}
@@ -159,11 +153,7 @@ export function EditableEntityCell<TId extends string>({
 
   return (
     <>
-      <CellEditTrigger
-        ref={edit.triggerRef}
-        onStartEdit={edit.open}
-        clipboard={edit.clipboard}
-      >
+      <CellEditTrigger ref={edit.triggerRef} onStartEdit={edit.open}>
         {renderValue(displayValue)}
       </CellEditTrigger>
       {editor}

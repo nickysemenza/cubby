@@ -1,6 +1,5 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 
-import { textCellData } from "~/ui/data-table/cell-data";
 import { createCubbyColumnCollection } from "~/ui/data-table/table-features";
 import { attachCubbyColumnMeta } from "~/ui/data-table/table-meta";
 
@@ -20,7 +19,6 @@ const aiCost: ListRenderer<"run"> = (helper) =>
         enableSorting: false,
         meta: attachCubbyColumnMeta<RunRow>({
           className: "w-28",
-          cellData: textCellData("text", costLabel),
           mobile: { slot: "meta", priority: 50 },
         }),
         cell: ({ getValue }) => (

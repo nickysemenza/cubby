@@ -41,14 +41,12 @@ function shouldPrefetchNextPage({
 /** Request the next page whenever the rendered range nears the end. */
 export function useInfinitePrefetch({
   infiniteScroll,
-  isMobile,
   lastRenderedIndex,
   rowCount,
   visibleRows,
   scrollOffset,
 }: {
   infiniteScroll?: InfiniteScrollControls;
-  isMobile: boolean;
   lastRenderedIndex: number;
   /** Size of the virtualizer's index space (rows plus group headers). */
   rowCount: number;
@@ -56,7 +54,6 @@ export function useInfinitePrefetch({
   scrollOffset: number;
 }) {
   const prefetch =
-    !isMobile &&
     infiniteScroll != null &&
     shouldPrefetchNextPage({
       lastRenderedIndex,

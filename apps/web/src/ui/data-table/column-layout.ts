@@ -1,4 +1,3 @@
-import { fieldEnvelopeFor, fieldValueOf } from "@cubby/schemas/field-envelope";
 import { closestCenter, type KeyboardCoordinateGetter } from "@dnd-kit/core";
 import { arrayMove } from "@dnd-kit/sortable";
 import type {
@@ -18,7 +17,6 @@ import {
   useMemo,
   useRef,
 } from "react";
-import { z } from "zod";
 
 import {
   createDndAnnouncements,
@@ -38,7 +36,6 @@ import {
   materializeCubbyColumns,
   type CubbyColumnCollection,
   type CubbyColumnDef,
-  type CubbyRow,
   type CubbyTable,
 } from "./table-features";
 import type { CubbyColumnMeta, EntityColumnRole } from "./table-meta";
@@ -111,10 +108,9 @@ function withLockedEndLast<TData extends RowData>(
   ];
 }
 
-export const columnRegionSchema = z.enum(["start", "center", "end"]);
-export type ColumnRegion = z.infer<typeof columnRegionSchema>;
+type ColumnRegion = "start" | "center" | "end";
 
-export function columnRegion(column: {
+function columnRegion(column: {
   getIsPinned: () => false | "start" | "end";
 }): ColumnRegion {
   return column.getIsPinned() || "center";
@@ -125,30 +121,14 @@ export function columnRegion(column: {
  *
  * - `reorder`: move `id` onto `over`'s slot inside their shared region (header
  *   drag, move earlier/later). A cross-region pair is rejected.
- * - `place`: put `id` in `region` — onto `over`'s slot when given (customizer
- *   drag), else at the end of a pinned region (pin) or back in its own
- *   `columnOrder` slot among the unpinned columns (unpin).
+ * - `place`: put `id` in `region` — onto `over`'s slot when given, else at the
+ *   end of a pinned region (pin) or back in its own `columnOrder` slot among
+ *   the unpinned columns (unpin).
  */
-export type ColumnMove =
+type ColumnMove =
   | { kind: "reorder"; id: string; over: string }
   | { kind: "reorder-group"; id: string; over: string }
   | { kind: "place"; id: string; region: ColumnRegion; over?: string };
-
-/** Adjacent bands in painted order, including ungrouped columns as singletons. */
-export function columnBands<
-  T extends RoleBearingColumn & {
-    columnDef: { meta?: { columnGroup?: string } };
-  },
->(columns: readonly T[]) {
-  const bands: { label: string | undefined; columns: T[] }[] = [];
-  for (const column of columns) {
-    const label = column.columnDef.meta?.columnGroup;
-    const previous = bands.at(-1);
-    if (label && previous?.label === label) previous.columns.push(column);
-    else bands.push({ label, columns: [column] });
-  }
-  return bands;
-}
 
 /** A layout cannot split a declared group, even when an old view interleaves it. */
 function contiguousOrder(
@@ -172,9 +152,7 @@ function contiguousOrder(
  * `columnPinning`, the center follows `columnOrder` — the same sources the
  * header renders from, so every surface lists one order.
  */
-export function columnsByRegion<TData extends RowData>(
-  table: CubbyTable<TData>,
-) {
+function columnsByRegion<TData extends RowData>(table: CubbyTable<TData>) {
   return {
     start: table.getStartLeafColumns(),
     center: table.getCenterLeafColumns(),
@@ -480,21 +458,19 @@ type TableWidthColumn = {
       numeric?: boolean;
       code?: boolean;
       linksTo?: string;
-      cellData?: { kind: string };
+      valueKind?: string;
       widthKind?: ColumnKind;
     };
   };
 };
 
-/** Cell kinds whose content has a natural fixed width; slack never widens them. */
+/** Value kinds whose content has a natural fixed width; slack never widens them. */
 const FIXED_WIDTH_KINDS = new Set([
   "boolean",
   "date",
-  "timestamp",
   "number",
-  "currency",
-  "amount",
-  "select",
+  "money",
+  "enum",
 ]);
 
 /**
@@ -512,9 +488,9 @@ function isFlexibleColumn(column: TableWidthColumn) {
 /**
  * The widest a fitted column paints, by what it holds: a record title stops
  * at 240px, a column of links to one entity at 168px, free text at 160px and
- * a code at 96px; clipped values spill over on hover (`useCellSpill`).
- * Quantities, money, dates and enum labels keep their natural width, so an enum
- * label is never clipped. A person's resize still reaches `maxSize`.
+ * a code at 96px. Quantities, money, dates and enum labels keep their natural
+ * width, so an enum label is never clipped. A person's resize still reaches
+ * `maxSize`.
  */
 const IDENTITY_FIT_MAX = 240;
 const TEXT_FIT_MAX = 160;
@@ -525,7 +501,7 @@ const PROSE_FIT_MAX = 480;
 function kindFitMax(meta: TableWidthColumn["columnDef"]["meta"]) {
   if (meta?.entityColumnRole === "identity") return IDENTITY_FIT_MAX;
   if (meta?.prose) return PROSE_FIT_MAX;
-  const kind = meta?.cellData?.kind;
+  const kind = meta?.valueKind;
   if (meta?.numeric || (kind !== undefined && FIXED_WIDTH_KINDS.has(kind)))
     return Number.POSITIVE_INFINITY;
   if (meta?.code) return CODE_FIT_MAX;
@@ -542,11 +518,7 @@ function columnFitMax(column: TableWidthColumn) {
 
 /** Trailing gutter width variable; it takes whatever the columns cannot use. */
 const SPACER_WIDTH_VARIABLE: ColumnWidthVariable = "--cubby-column-spacer";
-/** The header-row column cue's width, set on the scroll pane while it shows. */
-export const TABLE_CUE_WIDTH_VARIABLE = "--table-cue-width";
-// The gutter is never narrower than the cue, so the last column scrolls out
-// from under it.
-export const spacerWidthValue = `max(var(${SPACER_WIDTH_VARIABLE}, 0px), var(${TABLE_CUE_WIDTH_VARIABLE}, 0px))`;
+export const spacerWidthValue = `var(${SPACER_WIDTH_VARIABLE}, 0px)`;
 
 /**
  * Shares `slack` across `candidates` in proportion to configured width, each
@@ -582,67 +554,6 @@ function distributeSlack(
     pool = open;
   }
   return remaining;
-}
-
-function isEmptyValue(value: unknown) {
-  return (
-    value === null ||
-    value === undefined ||
-    value === "" ||
-    (Array.isArray(value) && value.length === 0)
-  );
-}
-
-/**
- * A stored null that the cell paints as its field's effective value (an
- * inherited or derived Category) is not empty.
- */
-function paintsEffectiveValue(record: unknown, columnId: string) {
-  const envelope =
-    fieldEnvelopeFor(record, columnId) ??
-    fieldEnvelopeFor(record, `${columnId}Id`);
-  return envelope !== undefined && !isEmptyValue(fieldValueOf(envelope));
-}
-
-/**
- * Columns with no value in any loaded row. They leave the painted grid so a
- * sparse roster stops spending width on blank cells, and the footer's "+N empty"
- * names them. A column the person sized, sorted, filtered or pinned stays as they
- * set it, and one still loading its values stays open.
- */
-export function emptyColumnIds<TData extends RowData>(
-  table: CubbyTable<TData>,
-  rows: readonly CubbyRow<TData>[],
-): ReadonlySet<string> {
-  const empty = new Set<string>();
-  if (rows.length === 0) return empty;
-  const sized = table.state.columnSizing ?? {};
-  for (const column of table.getVisibleLeafColumns()) {
-    if (
-      !column.accessorFn ||
-      isLockedColumn(column) ||
-      column.columnDef.meta?.entityColumnRole === "identity" ||
-      column.getIsPinned() ||
-      column.getIsSorted() ||
-      column.getIsFiltered() ||
-      sized[column.id] !== undefined
-    )
-      continue;
-    // A deferred value is unknown, not empty; its accessor may not even run.
-    const unavailable = column.columnDef.meta?.valueUnavailable;
-    if (unavailable && rows.some((row) => unavailable(row.original))) continue;
-    const blank = column.columnDef.meta?.rendersBlank;
-    if (
-      rows.every(
-        (row) =>
-          (isEmptyValue(row.getValue(column.id)) &&
-            !paintsEffectiveValue(row.original, column.id)) ||
-          blank?.(row.original),
-      )
-    )
-      empty.add(column.id);
-  }
-  return empty;
 }
 
 /** Below this pane share the pinned identity yields width to the facts beside it. */
@@ -851,16 +762,14 @@ const HEADER_FIT_MAX = 160;
  */
 function defaultColumnSize(meta: CubbyColumnMeta | undefined) {
   if (meta?.entityColumnRole === "identity") return IDENTITY_FIT_MAX;
-  const kind = meta?.cellData?.kind;
+  const kind = meta?.valueKind;
   if (kind === "boolean") return 56;
   // Dates and instants hold the day and its compact distance on one line;
   // "Oct 13 · ’24 · 11mo ago" paints about 112px, a typical row about 88px.
-  if (kind === "timestamp") return DATE_COLUMN_WIDTH;
   if (kind === "date") return DATE_COLUMN_WIDTH;
-  if (meta?.numeric || kind === "number" || kind === "currency") return 72;
-  if (kind === "amount") return 72;
-  if (kind === "select") return 104;
-  if (kind?.startsWith("entity:")) return TEXT_FIT_MAX;
+  if (meta?.numeric || kind === "number" || kind === "money") return 72;
+  if (kind === "enum") return 104;
+  if (meta?.linksTo) return TEXT_FIT_MAX;
   return 160;
 }
 
@@ -880,8 +789,9 @@ function normalizedColumnSize<TData extends RowData>(
 ) {
   // Symbolic manifest width buckets describe text, while measurements retain
   // their natural width. Explicit numeric definitions and user resizing win.
-  const kind = definition.meta?.cellData?.kind;
-  const measurement = kind === "amount" || kind === "currency";
+  const measurement =
+    definition.meta?.valueKind === "money" ||
+    definition.meta?.widthKind === "money";
   const role = definition.meta?.entityColumnRole;
   if (role === "image") {
     // The cover owns its image chain and preview; the column has no rail. It
@@ -943,7 +853,6 @@ function normalizeColumnDefinitions<TData extends RowData>(
       Object.assign(normalized, {
         enablePinning: false,
         enableHiding: false,
-        enableCellSelection: false,
       });
     }
     // Image is a structural identity strip, not a data column. Keep it exactly

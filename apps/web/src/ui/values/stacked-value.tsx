@@ -39,8 +39,6 @@ export function StackedValue({
   primary,
   secondary,
   title,
-  primarySpillText,
-  secondarySpillText,
   className,
   secondaryClassName,
   suppressSecondaryHydrationWarning,
@@ -49,8 +47,6 @@ export function StackedValue({
   /** Muted context: text, or a compact record link naming the owner. */
   secondary: ReactNode;
   title?: string;
-  primarySpillText?: string;
-  secondarySpillText?: string;
   className?: string;
   /** Replaces the muted tone of the second line (an overdue date). */
   secondaryClassName?: string;
@@ -67,7 +63,6 @@ export function StackedValue({
     >
       <span
         data-stacked-line=""
-        data-cell-spill-text={primarySpillText}
         className="block truncate text-sm leading-[15px] tabular-nums"
       >
         {primary}
@@ -75,7 +70,6 @@ export function StackedValue({
       {!identity && secondary != null && secondary !== "" && (
         <span
           data-stacked-line=""
-          data-cell-spill-text={secondarySpillText}
           className={cn(STACKED_SECONDARY_CLASS, secondaryClassName)}
           suppressHydrationWarning={suppressSecondaryHydrationWarning}
         >

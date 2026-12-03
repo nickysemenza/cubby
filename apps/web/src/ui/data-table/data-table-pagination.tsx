@@ -5,13 +5,11 @@ import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
 import type { RowData } from "@tanstack/react-table";
 import { cn } from "cn";
 
-import { formatCount, formatCurrency } from "~/lib/number-format";
 import { type QueryTiming, QueryTimingIndicator } from "~/lib/query-timing";
 import { Picker } from "~/ui/combobox/picker";
 import { Row } from "~/ui/layout/row";
 import { Button } from "~/ui/primitives/button";
 
-import { getCellSelectionStats } from "./cell-selection-stats";
 import type { CubbyTable as Table } from "./table-features";
 
 /** Page-size options offered across the data-table chrome. */
@@ -58,8 +56,6 @@ interface DataTablePaginationProps<TData extends RowData> {
   timing?: QueryTiming;
   /** Keep the pager chrome for normal tables; infinite lists only need status. */
   showPaginationControls?: boolean;
-  /** Opt-in: only the Expenses ledger exposes spreadsheet selection totals. */
-  showCellSelectionStats?: boolean;
   /** Embedded ledgers retain navigation without owning the page-size choice. */
   variant?: "page" | "embedded";
 }
@@ -68,7 +64,6 @@ export function DataTablePagination<TData extends RowData>({
   table,
   timing,
   showPaginationControls = true,
-  showCellSelectionStats = false,
   variant = "page",
 }: DataTablePaginationProps<TData>) {
   const embedded = variant === "embedded";
@@ -93,26 +88,6 @@ export function DataTablePagination<TData extends RowData>({
                     {table.getFilteredRowModel().rows.length} selected
                   </span>
                 )}
-              {showCellSelectionStats && (
-                <table.Subscribe source={table.atoms.cellSelection!}>
-                  {() => {
-                    const stats = getCellSelectionStats(table);
-                    if (!stats) return null;
-                    const format = (value: number) =>
-                      stats.kind === "currency"
-                        ? formatCurrency(value)
-                        : formatCount(value, 2);
-                    return (
-                      <span data-selection-stats>
-                        Cells: {stats.cellCount}
-                        {stats.sum !== null && stats.average !== null
-                          ? ` · ${stats.numericCount} values · Sum ${format(stats.sum)} · Avg ${format(stats.average)}`
-                          : ""}
-                      </span>
-                    );
-                  }}
-                </table.Subscribe>
-              )}
               {timing && <QueryTimingIndicator timing={timing} />}
             </>
           )}

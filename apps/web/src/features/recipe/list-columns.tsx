@@ -13,11 +13,6 @@ import { EditableCell } from "~/entity/table/editable-cell";
 import { EditableTagsCell } from "~/features/recipe/editable-tags-cell";
 import { RecipeTag } from "~/features/recipe/recipe-tag";
 import {
-  numberCellData,
-  specFromCellData,
-  tagsCellData,
-} from "~/ui/data-table/cell-data";
-import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
 } from "~/ui/data-table/table-features";
@@ -42,8 +37,6 @@ export const recipeListOverride = defineListOverride<
     });
 
     const overrides = useMemo(() => {
-      // The cellData drives both the range copy/paste engine and the
-      // focused-cell clipboard — one source of truth for tag save semantics.
       const saveTags = async (
         row: RecipeListItem,
         nextTags: string[] | null,
@@ -53,12 +46,8 @@ export const recipeListOverride = defineListOverride<
           data: { tags: nextTags },
         });
       };
-      const tagsCellDataDef = tagsCellData<RecipeListItem>((row) => {
-        const effectiveRowTags = fieldValueOf(row.fields.tags);
-        return effectiveRowTags ?? null;
-      }, saveTags);
       // Yield falls back to inline-editable `servings` only when the recipe
-      // has no structured yield; copy/paste is available on exactly those rows.
+      // has no structured yield.
       const saveServings = async (
         row: RecipeListItem,
         value: number | null,
@@ -73,14 +62,6 @@ export const recipeListOverride = defineListOverride<
           data: { servings: value === null ? null : Math.round(value) },
         });
       };
-      const servingsCellDataDef = numberCellData<RecipeListItem>(
-        "number",
-        (row) => {
-          const effectiveRowServings = fieldValueOf(row.fields.servings);
-          return row.yield ? null : (effectiveRowServings ?? null);
-        },
-        saveServings,
-      );
       const renderTags = (tags: string[] | null) => {
         if (!tags?.length) return <NoneValue />;
         return (
@@ -104,7 +85,6 @@ export const recipeListOverride = defineListOverride<
             meta: attachCubbyColumnMeta({
               className: "w-48",
               mobile: { slot: "subtitle", priority: 10 },
-              cellData: tagsCellDataDef,
             }),
             cell: (info) => {
               const recipe = info.row.original;
@@ -112,7 +92,6 @@ export const recipeListOverride = defineListOverride<
                 <EditableTagsCell
                   value={fieldValueOf(recipe.fields.tags) ?? null}
                   renderValue={renderTags}
-                  clipboard={specFromCellData(tagsCellDataDef, recipe)}
                   onSave={(nextTags) => saveTags(recipe, nextTags)}
                 />
               );
@@ -132,7 +111,6 @@ export const recipeListOverride = defineListOverride<
                 numeric: true,
                 className: "w-24",
                 mobile: { slot: "trailing", priority: 5, interactive: true },
-                cellData: servingsCellDataDef,
               }),
               cell: (info) => {
                 const recipe = info.row.original;
@@ -142,7 +120,6 @@ export const recipeListOverride = defineListOverride<
                   <EditableCell
                     value={fieldValueOf(recipe.fields.servings)}
                     config={{ type: "number" }}
-                    clipboard={specFromCellData(servingsCellDataDef, recipe)}
                     renderValue={(servings) =>
                       servings == null ? (
                         <NoneValue />

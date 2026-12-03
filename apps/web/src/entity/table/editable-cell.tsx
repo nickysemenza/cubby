@@ -43,13 +43,8 @@ import {
   TooltipTrigger,
 } from "~/ui/primitives/tooltip";
 
-import type {
-  CellClipboardSpec,
-  CellPastePayload,
-} from "../../ui/data-table/cell-clipboard";
 import { CellEditTrigger } from "../../ui/data-table/cell-edit-trigger";
 import { CellEditorOverlay } from "../../ui/data-table/cell-editor-overlay";
-import { CellSelectionContext } from "../../ui/data-table/cell-selection-context";
 import {
   cellEditGroup,
   cellEditPencil,
@@ -129,7 +124,6 @@ interface EditableCellCommonProps<T> {
   value: T | null;
   onSave: (value: T | null) => Promise<void>;
   renderValue: (value: T | null) => React.ReactNode;
-  clipboard?: CellClipboardSpec<T | null>;
   trigger?: "wrap" | "pencil" | "pencil-wrap";
   autoOpen?: boolean;
 }
@@ -200,7 +194,6 @@ export function EditableCell(props: EditableCellProps) {
         clearable={config.clearable}
         suggest={config.suggest}
         renderValue={props.renderValue}
-        clipboard={props.clipboard}
         trigger={props.trigger ?? "wrap"}
         autoOpen={props.autoOpen ?? false}
       />
@@ -218,7 +211,6 @@ export function EditableCell(props: EditableCellProps) {
         onSave={props.onSave}
         placeholder={config.placeholder}
         renderValue={props.renderValue}
-        clipboard={props.clipboard}
         trigger={props.trigger ?? "wrap"}
         autoOpen={props.autoOpen ?? false}
       />
@@ -234,7 +226,6 @@ export function EditableCell(props: EditableCellProps) {
         config={config}
         parseValue={(value) => value}
         renderValue={props.renderValue}
-        clipboard={props.clipboard}
         trigger={props.trigger ?? "wrap"}
         autoOpen={props.autoOpen ?? false}
       />
@@ -252,85 +243,47 @@ export function EditableCell(props: EditableCellProps) {
         return Number.isNaN(parsed) ? null : parsed;
       }}
       renderValue={props.renderValue}
-      clipboard={props.clipboard}
       trigger={props.trigger ?? "wrap"}
       autoOpen={props.autoOpen ?? false}
     />
   );
 }
 
-export function useCellEditState<TSaved = void>(
-  clipboard: CellClipboardSpec<TSaved> | undefined,
-  onPasted?: (value: TSaved) => void,
-) {
+export function useCellEditState() {
   const [isEditing, setIsEditing] = useState(false);
-  // Type-to-edit seed (a printable char that opened the editor), captured at
-  // open and cleared on cancel/commit. Held here — the ONE place — so every
-  // editor reads it the same way instead of re-plumbing the CustomEvent.
-  const [seedText, setSeedText] = useState<string | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
-  const isEditingRef = useRef(false);
-  isEditingRef.current = isEditing;
 
-  const open = useCallback((seed?: string) => {
-    setSeedText(seed ?? null);
+  const open = useCallback(() => {
     setIsEditing(true);
   }, []);
 
   const requestCancel = useCallback((focusOptions?: FocusOptions) => {
     setIsEditing(false);
-    setSeedText(null);
     triggerRef.current?.focus(focusOptions);
   }, []);
   // Commit handlers pass the saved value; it must never become focus options.
   const cancel = useCallback(() => requestCancel(), [requestCancel]);
 
-  // In cell-selection mode the range engine (useCellSelection) owns ALL
-  // copy/paste and CellEditTrigger skips the per-element registration, so the
-  // guard wrapper + its closures would be dead weight allocated every render.
-  // Drop the spec here so the spread/closures below never run in a table.
-  const cellSelectionMode = useContext(CellSelectionContext);
-  const effectiveClipboard = cellSelectionMode ? undefined : clipboard;
-
-  const pasteThrough = effectiveClipboard?.onPasteValue;
-  const clipboardWithGuard = effectiveClipboard
-    ? {
-        ...effectiveClipboard,
-        isEditing: () => isEditingRef.current,
-        onPasteValue: pasteThrough
-          ? async (payload: CellPastePayload) => {
-              const saved = await pasteThrough(payload);
-              if (saved !== undefined) onPasted?.(saved);
-              return saved;
-            }
-          : undefined,
-      }
-    : undefined;
-
   return {
     isEditing,
-    seedText,
     open,
     triggerRef,
     cancel,
     requestCancel,
-    clipboard: clipboardWithGuard,
   };
 }
 
 type EditTriggerMode = "wrap" | "pencil" | "pencil-wrap";
 
-function EditableDisplay<TSaved>({
+function EditableDisplay({
   mode,
   triggerRef,
   onStartEdit,
-  clipboard,
   children,
 }: {
   mode: EditTriggerMode;
   triggerRef: React.Ref<HTMLButtonElement>;
-  onStartEdit: (seedText?: string) => void;
-  clipboard?: CellClipboardSpec<TSaved>;
+  onStartEdit: () => void;
   children: React.ReactNode;
 }) {
   const rowActive = useRowActive();
@@ -350,12 +303,11 @@ function EditableDisplay<TSaved>({
         <CellEditTrigger
           ref={triggerRef}
           onStartEdit={onStartEdit}
-          clipboard={clipboard}
           hidePencilIcon
           aria-label="Edit value"
           className={cellEditPencil({ surface })}
         >
-          {/* Idle rows keep the trigger (editor anchor, clipboard) but not its glyph. */}
+          {/* Idle rows keep the trigger (editor anchor) but not its glyph. */}
           {rowActive && (
             <PencilIcon className="size-3 text-muted-foreground pointer-coarse:text-hairline" />
           )}
@@ -365,11 +317,7 @@ function EditableDisplay<TSaved>({
   }
 
   return (
-    <CellEditTrigger
-      ref={triggerRef}
-      onStartEdit={onStartEdit}
-      clipboard={clipboard}
-    >
+    <CellEditTrigger ref={triggerRef} onStartEdit={onStartEdit}>
       {children}
     </CellEditTrigger>
   );
@@ -445,7 +393,6 @@ function EditableInputCellInternal<T>({
   config,
   parseValue,
   renderValue,
-  clipboard,
   trigger,
   autoOpen,
 }: {
@@ -454,12 +401,11 @@ function EditableInputCellInternal<T>({
   config: EditableTextConfig | EditableNumberConfig | EditableCurrencyConfig;
   parseValue: (value: string) => T | null;
   renderValue: (value: T | null) => React.ReactNode;
-  clipboard?: CellClipboardSpec<T | null>;
   trigger: EditTriggerMode;
   autoOpen: boolean;
 }) {
   const displayValue = value;
-  const edit = useCellEditState(clipboard);
+  const edit = useCellEditState();
 
   useEffect(() => {
     if (autoOpen) edit.open();
@@ -477,7 +423,6 @@ function EditableInputCellInternal<T>({
         mode={trigger}
         triggerRef={edit.triggerRef}
         onStartEdit={edit.open}
-        clipboard={edit.clipboard}
       >
         {measured ? (
           <span className="tabular-nums">{renderValue(displayValue)}</span>
@@ -495,7 +440,6 @@ function EditableInputCellInternal<T>({
             onSave={onSave}
             config={config}
             parseValue={parseValue}
-            seedText={edit.seedText}
             onCancel={edit.cancel}
             onCommit={edit.cancel}
           />
@@ -510,7 +454,6 @@ function EditableInputEditor<T>({
   onSave,
   config,
   parseValue,
-  seedText,
   onCancel,
   onCommit,
 }: {
@@ -518,7 +461,6 @@ function EditableInputEditor<T>({
   onSave: (value: T | null) => Promise<void>;
   config: EditableTextConfig | EditableNumberConfig | EditableCurrencyConfig;
   parseValue: (value: string) => T | null;
-  seedText: string | null;
   onCancel: () => void;
   onCommit: (value: T | null) => void;
 }) {
@@ -546,7 +488,7 @@ function EditableInputEditor<T>({
   }, []);
 
   const [inputValue, setInputValue] = useState(() =>
-    seedText != null ? seedText : value !== null ? format(value) : "",
+    value !== null ? format(value) : "",
   );
   const { isPending, commit } = useEditorCommit<T | null>({
     onSave,
@@ -555,15 +497,12 @@ function EditableInputEditor<T>({
   });
 
   useEffect(() => {
-    // A seeded editor is initialized once at mount and must not be clobbered by
-    // this value-sync effect; only a normal open tracks the incoming value.
-    if (seedText != null) return;
     if (format && value !== null) {
       setInputValue(format(value));
     } else {
       setInputValue(value !== null ? String(value) : "");
     }
-  }, [value, format, seedText]);
+  }, [value, format]);
 
   const handleSave = useCallback(async () => {
     const trimmed = inputValue.trim();
@@ -660,7 +599,6 @@ function EditableSelectCellInternal({
   clearable,
   suggest,
   renderValue,
-  clipboard,
   trigger,
   autoOpen,
 }: {
@@ -671,12 +609,11 @@ function EditableSelectCellInternal({
   clearable?: boolean;
   suggest?: FieldSuggestionSource;
   renderValue: (value: string | null) => React.ReactNode;
-  clipboard?: CellClipboardSpec<string | null>;
   trigger: EditTriggerMode;
   autoOpen: boolean;
 }) {
   const displayValue = value;
-  const edit = useCellEditState(clipboard);
+  const edit = useCellEditState();
 
   useEffect(() => {
     if (autoOpen) edit.open();
@@ -689,7 +626,6 @@ function EditableSelectCellInternal({
         mode={trigger}
         triggerRef={edit.triggerRef}
         onStartEdit={edit.open}
-        clipboard={edit.clipboard}
       >
         {renderValue(displayValue)}
       </EditableDisplay>
@@ -792,7 +728,6 @@ function EditableDateCellInternal({
   clearLabel,
   clearDisabledReason,
   renderValue,
-  clipboard,
   trigger,
   autoOpen,
 }: {
@@ -803,12 +738,11 @@ function EditableDateCellInternal({
   clearLabel?: string;
   clearDisabledReason?: string | undefined;
   renderValue: (value: string | null) => React.ReactNode;
-  clipboard?: CellClipboardSpec<string | null>;
   trigger: EditTriggerMode;
   autoOpen: boolean;
 }) {
   const displayValue = value;
-  const edit = useCellEditState(clipboard);
+  const edit = useCellEditState();
 
   useEffect(() => {
     if (autoOpen) edit.open();
@@ -821,7 +755,6 @@ function EditableDateCellInternal({
         mode={trigger}
         triggerRef={edit.triggerRef}
         onStartEdit={edit.open}
-        clipboard={edit.clipboard}
       >
         {/* Dates are measurements: tabular figures on every surface, so a
             detail-page date and the same value in a table align the same way.
@@ -841,7 +774,6 @@ function EditableDateCellInternal({
             value={value}
             onSave={onSave}
             placeholder={placeholder}
-            initialText={edit.seedText ?? undefined}
             onCancel={edit.cancel}
             onCommit={edit.cancel}
           />
@@ -935,7 +867,6 @@ interface EditableAmountCellProps {
    */
   renderDisplay?: (content: React.ReactNode) => React.ReactNode;
   trigger?: EditTriggerMode;
-  clipboard?: CellClipboardSpec<Amount>;
 }
 
 export function EditableAmountCell({
@@ -944,16 +875,14 @@ export function EditableAmountCell({
   onSave,
   renderDisplay,
   trigger = "wrap",
-  clipboard,
 }: EditableAmountCellProps) {
-  const edit = useCellEditState(clipboard);
+  const edit = useCellEditState();
   return (
     <>
       <EditableDisplay
         mode={trigger}
         triggerRef={edit.triggerRef}
         onStartEdit={edit.open}
-        clipboard={edit.clipboard}
       >
         {(renderDisplay ?? ((content: React.ReactNode) => content))(
           unitMappings === undefined
@@ -1050,22 +979,19 @@ export function EditableDateRangeCell({
   onSave,
   renderValue,
   semantics,
-  clipboard,
 }: {
   value: CalendarDateRange | null;
   onSave: (value: CalendarDateRange | null) => Promise<void>;
   renderValue: () => React.ReactNode;
   semantics: "deadline" | "period";
-  clipboard?: CellClipboardSpec<CalendarDateRange | null>;
 }) {
-  const edit = useCellEditState(clipboard);
+  const edit = useCellEditState();
   return (
     <>
       <EditableDisplay
         mode="wrap"
         triggerRef={edit.triggerRef}
         onStartEdit={edit.open}
-        clipboard={edit.clipboard}
       >
         {renderValue()}
       </EditableDisplay>

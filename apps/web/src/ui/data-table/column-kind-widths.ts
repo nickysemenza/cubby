@@ -43,22 +43,25 @@ type KindedMeta = {
   prose?: boolean;
   code?: boolean;
   linksTo?: string;
-  cellData?: { kind: string };
+  valueKind?: string;
 };
 
 /**
- * A column's kind from its shared renderer and cell kind. The identity keeps
+ * A column's kind from its shared renderer and value kind. The identity keeps
  * its own fit and pane slack (`column-layout.ts`).
  */
 export function columnKindOf(meta: KindedMeta | undefined): ColumnKind | null {
   // A narrow text cap held a 120px title at 104px on a 912px pane.
   if (meta?.entityColumnRole === "identity") return null;
   if (meta?.widthKind) return meta.widthKind;
-  const kind = meta?.cellData?.kind;
-  if (kind === "timestamp") return "activity";
-  if (kind === "date") return "date";
-  if (kind === "currency" || kind === "amount") return "money";
-  if (kind === "text" && !meta?.prose && !meta?.code && !meta?.linksTo)
+  if (meta?.valueKind === "date") return "date";
+  if (meta?.valueKind === "money") return "money";
+  if (
+    meta?.valueKind === "text" &&
+    !meta?.prose &&
+    !meta?.code &&
+    !meta?.linksTo
+  )
     return "text";
   return null;
 }

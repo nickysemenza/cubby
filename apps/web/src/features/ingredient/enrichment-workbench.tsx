@@ -908,7 +908,6 @@ function EnrichmentWorkbenchBody({
               onRowHoverEnd={onRowHoverEnd}
               currentRowId={preview?.rowKey}
               inspectorToggle={inspectorToggle}
-              disableMobileDetailsHref
             />
             {dockedInspector ? (
               <aside className="hidden max-h-[60vh] overflow-y-auto border border-l-0 border-[var(--border)] bg-card xl:block">

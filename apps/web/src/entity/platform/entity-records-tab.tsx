@@ -22,7 +22,6 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { DataQualityValue } from "~/entity/display/data-quality-value";
 import {
   browserEntityDetailLink,
-  entities,
   EntityIcon,
   entityLabel,
   isBrowserRoutedEntity,
@@ -35,13 +34,8 @@ import { entityGraph } from "~/integrations/tanstack-query/generated/domains/ent
 import { copyShortcodes } from "~/lib/clipboard";
 import type { BulkActionsConfig } from "~/ui/data-table/bulk-actions.types";
 import { BulkActionBar } from "~/ui/data-table/bulk/bulk-action-bar";
-import {
-  numberCellData,
-  textCellData,
-  timestampCellData,
-} from "~/ui/data-table/cell-data";
 import { useTableColumnLayout } from "~/ui/data-table/column-layout";
-import { FilterBar, MobileFilterTier } from "~/ui/data-table/filter-bar";
+import { FilterBar } from "~/ui/data-table/filter-bar";
 import {
   filterStateToBarFilters,
   type FilterBarField,
@@ -122,7 +116,6 @@ const columns = createCubbyColumnCollection<EntityRecord>((add) => {
         entityColumnRole: "identity",
         className: "w-64",
         mobile: { slot: "title" },
-        cellData: textCellData<EntityRecord>("text", (row) => row.name),
       }),
       cell: ({ row }) =>
         isBrowserRoutedEntity(row.original.kind) ? (
@@ -147,9 +140,6 @@ const columns = createCubbyColumnCollection<EntityRecord>((add) => {
       meta: attachCubbyColumnMeta<EntityRecord>({
         className: "w-32",
         mobile: { slot: "subtitle" },
-        cellData: textCellData<EntityRecord>("select", (row) =>
-          entityLabel(row.kind),
-        ),
       }),
       cell: (info) => (
         <EnumPill icon={<EntityIcon entity={info.getValue()} />}>
@@ -167,7 +157,6 @@ const columns = createCubbyColumnCollection<EntityRecord>((add) => {
         mono: true,
         code: true,
         mobile: { slot: "meta" },
-        cellData: textCellData<EntityRecord>("text", (row) => row.id),
       }),
     }),
   );
@@ -180,7 +169,6 @@ const columns = createCubbyColumnCollection<EntityRecord>((add) => {
         className: "w-20",
         numeric: true,
         mobile: { slot: "meta" },
-        cellData: numberCellData<EntityRecord>("number", (row) => row.missing),
         explanation: {
           resolve: (row) => ({
             entity: row.kind,
@@ -213,8 +201,8 @@ const columns = createCubbyColumnCollection<EntityRecord>((add) => {
         id,
         header,
         meta: attachCubbyColumnMeta<EntityRecord>({
+          widthKind: "activity",
           mobile: { slot: "meta" },
-          cellData: timestampCellData<EntityRecord>((row) => row[id]),
         }),
         cell: (info) =>
           renderScalarValue({ kind: "timestamp", raw: info.getValue() }),
@@ -433,25 +421,13 @@ export function EntityRecordsTab({
   return (
     <Stack gap="md">
       <Description>Records across all entity types.</Description>
-      <div className="hidden md:block">
-        <FilterBar
-          fields={filterFields}
-          filters={draftFilters}
-          onChange={handleChange}
-          searchKey="q"
-          searchPlaceholder="Name or shortcode"
-        />
-      </div>
-      <div className="md:hidden">
-        <MobileFilterTier
-          table={table}
-          fields={filterFields}
-          filters={draftFilters}
-          onChange={handleChange}
-          searchKey="q"
-          searchPlaceholder="Name or shortcode"
-        />
-      </div>
+      <FilterBar
+        fields={filterFields}
+        filters={draftFilters}
+        onChange={handleChange}
+        searchKey="q"
+        searchPlaceholder="Name or shortcode"
+      />
       <RTable
         table={table}
         ariaLabel="All entity records"
@@ -478,11 +454,6 @@ export function EntityRecordsTab({
             isExecuting={selection.isExecuting}
             currentAction={selection.currentAction}
           />
-        }
-        getMobileDetailsHref={(row) =>
-          isBrowserRoutedEntity(row.kind)
-            ? `/${entities[row.kind].basePath}/${row.id}`
-            : undefined
         }
       />
       <inspection.PreviewSheet />

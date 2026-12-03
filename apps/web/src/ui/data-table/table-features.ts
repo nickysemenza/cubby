@@ -3,7 +3,6 @@ import {
   type CellData,
   type Column,
   type ColumnDef,
-  cellSelectionFeature,
   columnFilteringFeature,
   columnOrderingFeature,
   columnPinningFeature,
@@ -56,7 +55,6 @@ import type { CubbyColumnMeta, CubbyTableMeta } from "./table-meta";
  * sorts with `basic`. Keys are TanStack's conventional auto names.
  */
 export const cubbyTableFeatures = tableFeatures({
-  cellSelectionFeature,
   columnFilteringFeature,
   columnOrderingFeature,
   columnPinningFeature,
@@ -93,10 +91,6 @@ export const cubbyTableFeatures = tableFeatures({
 const cubbyTableHook = createTableHook({
   features: cubbyTableFeatures,
   columnResizeMode: "onEnd",
-  enableCellRangeSelection: true,
-  enableCellSelectionDrag: true,
-  enableMultiCellRangeSelection: false,
-  autoResetCellSelection: false,
 });
 
 /**

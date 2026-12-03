@@ -291,7 +291,6 @@ function useUsageTable<TRow extends RowData>({
     manualPagination: true,
     enableSorting,
     enableRowSelection: false,
-    enableCellSelection: false,
   });
 }
 

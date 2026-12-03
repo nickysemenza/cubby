@@ -55,7 +55,7 @@ import {
   type TableStateReturn,
 } from "~/entity/table/use-table-state";
 import { WorkActions } from "~/entity/work-queue/work-actions";
-import { ownerLabel, OwnerPill } from "~/entity/work-queue/work-queue-display";
+import { OwnerPill } from "~/entity/work-queue/work-queue-display";
 import { MemberSessionPanel } from "~/features/run/member-session-panel";
 import {
   hasIncompleteWorkInputs,
@@ -74,7 +74,6 @@ import { Picker } from "~/ui/combobox/picker";
 import type { BulkActionsConfig } from "~/ui/data-table/bulk-actions.types";
 import { BulkActionBar } from "~/ui/data-table/bulk/bulk-action-bar";
 import { tableMoneyTotals } from "~/ui/data-table/bulk/table-money";
-import { textCellData } from "~/ui/data-table/cell-data";
 import type { FilterBarField } from "~/ui/data-table/filter-bar-core";
 import {
   buildSelectColumn,
@@ -330,10 +329,6 @@ function queueColumns(
         size: 120,
         meta: attachCubbyColumnMeta<QueueTableRow>({
           mobile: { slot: "subtitle", priority: 0 },
-          cellData: textCellData<QueueTableRow>(
-            "text",
-            (row) => workRowType(row) ?? "Problem",
-          ),
           filterConfig: {
             placeholder: "Filter type",
             ...multiselect,
@@ -351,7 +346,6 @@ function queueColumns(
         meta: attachCubbyColumnMeta<QueueTableRow>({
           entityColumnRole: "identity",
           mobile: { slot: "title", renderTitle: true, interactive: true },
-          cellData: textCellData<QueueTableRow>("text", (row) => row.name),
           filterConfig: { placeholder: "Search work", filterType: "text" },
         }),
       }),
@@ -375,7 +369,6 @@ function queueColumns(
         meta: attachCubbyColumnMeta<QueueTableRow>({
           prose: true,
           mobile: { slot: "meta", priority: 0 },
-          cellData: textCellData<QueueTableRow>("text", (row) => row.reason),
           filterConfig: {
             placeholder: "Filter reason",
             ...multiselect,
@@ -397,7 +390,6 @@ function queueColumns(
         ),
         meta: attachCubbyColumnMeta<QueueTableRow>({
           mobile: { slot: "trailing", priority: 1, interactive: true },
-          cellData: textCellData<QueueTableRow>("text", ownerLabel),
           filterConfig: {
             placeholder: "Filter owner",
             referenceEntity: "ledgerParty",
@@ -445,7 +437,6 @@ function queueColumns(
         header: "",
         enableSorting: false,
         enableHiding: false,
-        enableCellSelection: false,
         size: actionsSize,
         cell: (info) => <WorkRowActions work={info.row.original} />,
         meta: {
@@ -926,7 +917,6 @@ function WorkQueue({
               onRowHoverEnd={(row) =>
                 canPreview(row) && inspection.onRowHoverEnd(previewRow(row))
               }
-              getMobileDetailsHref={(row) => workRowHref(rowSource(row))}
               bulkActionBar={
                 <BulkActionBar
                   selectedCount={selectedRows.length}

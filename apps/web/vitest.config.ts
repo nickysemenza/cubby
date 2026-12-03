@@ -52,7 +52,7 @@ if (process.env.CUBBY_VITEST_ENSURED === undefined) {
  *     TypeError: Failed to parse URL from /@fs/…/packages/wasm/worker/recipebridge_bg.wasm
  *
  * That made every module transitively reaching `@cubby/recipebridge` — notably
- * `data-table/columnHelpers.tsx`, via `cell-data` → `~/lib/wasm` — unimportable
+ * `data-table/column-helpers.tsx` → `~/lib/wasm` — unimportable
  * in a `.unit.test.tsx`, forcing whole-module `vi.mock`s instead of real tests.
  *
  * Forcing `ssr: true` on the plugin's `load` hook picks the base64 branch

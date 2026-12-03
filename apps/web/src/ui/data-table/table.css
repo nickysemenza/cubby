@@ -34,31 +34,9 @@
 
 /* A painted hairline preserves the fixed cell frame's height. */
 [data-slot="table"] tr[data-cell-row] > td {
-  background-image:
-    linear-gradient(
-      var(--range-top, transparent),
-      var(--range-top, transparent)
-    ),
-    linear-gradient(
-      var(--range-bottom, transparent),
-      var(--range-bottom, transparent)
-    ),
-    linear-gradient(
-      var(--range-left, transparent),
-      var(--range-left, transparent)
-    ),
-    linear-gradient(
-      var(--range-right, transparent),
-      var(--range-right, transparent)
-    ),
-    linear-gradient(var(--hairline-soft), var(--hairline-soft));
-  background-size:
-    100% 1px,
-    100% 1px,
-    1px 100%,
-    1px 100%,
-    100% 1px;
-  background-position: top, bottom, left, right, bottom;
+  background-image: linear-gradient(var(--hairline-soft), var(--hairline-soft));
+  background-size: 100% 1px;
+  background-position: bottom;
   background-repeat: no-repeat;
 }
 
@@ -66,13 +44,6 @@
 [data-slot="table"] tr[data-cell-row] > td:has([data-overdue]) {
   color: var(--destructive);
   border-inline-start: 2px solid var(--destructive);
-}
-
-[data-slot="table"]
-  tr[data-cell-row]
-  > td[data-cell-selected]:has([data-overdue]) {
-  outline: 1px solid var(--ring);
-  outline-offset: -1px;
 }
 
 /*
@@ -142,7 +113,7 @@
       transition: border-color var(--brand-motion-fast);
     }
     [data-slot="table"]
-      tr[data-cell-row]:is(:hover, :focus-within, [data-row-focused])
+      tr[data-cell-row]:is(:hover, :focus-within)
       [data-entity-pill] {
       border-color: var(--border);
     }
@@ -168,30 +139,6 @@
   opacity: 0.55;
 }
 
-/* Grid focus survives pinned boundary shadows. Range edges form one perimeter. */
-[data-slot="table"] td[data-cell-selected] {
-  background-color: color-mix(
-    in srgb,
-    var(--link) 8%,
-    var(--table-row-surface, var(--card))
-  );
-}
-[data-slot="table"] td[data-cell-anchor] {
-  outline: 2px solid var(--ring);
-  outline-offset: -2px;
-}
-[data-range-top] {
-  --range-top: var(--link);
-}
-[data-range-bottom] {
-  --range-bottom: var(--link);
-}
-[data-range-left] {
-  --range-left: var(--link);
-}
-[data-range-right] {
-  --range-right: var(--link);
-}
 [data-slot="table"] th {
   --table-header-surface: var(--card);
 }
@@ -199,9 +146,6 @@
   --table-header-surface: color-mix(in srgb, var(--link) 6%, var(--card));
   background: color-mix(in srgb, var(--link) 6%, var(--card));
   color: var(--foreground);
-}
-[data-row-focused] > td:first-child {
-  border-inline-start: 2px solid var(--ring);
 }
 /* Columns have no vertical rules: the resize guide shows on its header only. */
 .table-resize-handle::after {

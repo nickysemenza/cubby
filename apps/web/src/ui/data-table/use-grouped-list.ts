@@ -4,7 +4,7 @@ import type {
   ListGroupMembership,
   ListGroupSummary,
 } from "@cubby/schemas/pagination";
-import { useMemo, type ReactNode } from "react";
+import type { ReactNode } from "react";
 
 /**
  * A list grouped by a declared `model.grouping` choice. `groups` are the
@@ -142,29 +142,4 @@ export function groupSections<T>(
     sections.push(section);
   }
   return sections;
-}
-
-export type GroupedVirtualItem<TItem> =
-  | { kind: "header"; section: GroupSection<TItem> }
-  | { kind: "row"; item: TItem; groupKey: string };
-
-export function useGroupedList<TItem>(
-  data: TItem[],
-  groupConfig: GroupConfig | undefined,
-  identity: (item: TItem) => string,
-  isNested?: (item: TItem) => boolean,
-): GroupedVirtualItem<TItem>[] | null {
-  return useMemo(() => {
-    if (!groupConfig) return null;
-    return groupSections(data, groupConfig, identity, isNested).flatMap(
-      (section): GroupedVirtualItem<TItem>[] => [
-        { kind: "header", section },
-        ...section.items.map((item) => ({
-          kind: "row" as const,
-          item,
-          groupKey: section.key,
-        })),
-      ],
-    );
-  }, [data, groupConfig, identity, isNested]);
 }

@@ -18,9 +18,7 @@ import { Popover, PopoverContent } from "~/ui/primitives/popover";
 import {
   FilterBar,
   type FilterResultCount,
-  type FilterSheetSwitch,
   FiltersPanel,
-  MobileFilterTier,
 } from "../../ui/data-table/filter-bar";
 import {
   barFieldFromConfig,
@@ -191,8 +189,6 @@ export function LedgerFilters<TData extends RowData>({
   table,
   entity,
   optionHints,
-  variant = "desktop",
-  switches,
   workbench = false,
 }: {
   table: Table<TData>;
@@ -201,19 +197,11 @@ export function LedgerFilters<TData extends RowData>({
   /** Server facet counts by mounted column id then option value. */
   optionHints?: OptionHints;
   /**
-   * `mobile` renders the phone band's tier (search + `Filter` sheet with a
-   * count badge, active-chip strip) instead of the desktop chip row — same
-   * fields, same draft state, different presentation.
-   */
-  variant?: "desktop" | "mobile";
-  /**
    * A page workbench: active chips render into the page list's strip above
    * the records, with its facet counts and filtered total; elsewhere they
    * follow the Filter button in place.
    */
   workbench?: boolean;
-  /** Phone only: the presentation switches, which live in the Filter sheet. */
-  switches?: readonly FilterSheetSwitch[] | undefined;
 }) {
   // This bar owns the table's filter editors: a column header's Filter…
   // opens the panel on that column's field.
@@ -240,23 +228,6 @@ export function LedgerFilters<TData extends RowData>({
   const searchPlaceholder =
     primarySearch?.placeholder ??
     (pluralLower ? `Search ${pluralLower}` : undefined);
-
-  // Sort lives inside the phone `Filter` sheet regardless of whether this
-  // table declares any filterable fields — a sortable-only table must not
-  // lose its only phone sort affordance just because it has no filters.
-  if (variant === "mobile") {
-    return (
-      <MobileFilterTier
-        table={table}
-        filters={draftFilters}
-        fields={fields}
-        onChange={handleChange}
-        searchKey={primarySearch?.key}
-        searchPlaceholder={searchPlaceholder}
-        switches={switches}
-      />
-    );
-  }
 
   if (fields.length === 0) return null;
 

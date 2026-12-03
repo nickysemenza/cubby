@@ -671,9 +671,6 @@
   .table-record-row .table-pinned-cell {
     background: var(--table-row-surface);
   }
-  .table-record-row .table-pinned-cell[data-cell-selected] {
-    background: color-mix(in oklab, var(--link) 8%, var(--table-row-surface));
-  }
 
   /* Active nav gets a crisp cobalt route line. */
   .nav-link-animated {

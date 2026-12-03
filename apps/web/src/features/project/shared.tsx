@@ -3,7 +3,6 @@ import type { ProjectStatus, TaskStatus } from "@cubby/schemas/project";
 import { FunnelIcon } from "@phosphor-icons/react/dist/csr/Funnel";
 import { type QueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { z } from "zod";
 
 import {
   EntityRefLink,
@@ -22,7 +21,6 @@ import { EditableEntityCell } from "~/entity/table/editable-entity-cell";
 import { purchaseLabel } from "~/lib/purchase-label";
 import { persistedVendorId } from "~/lib/vendor-logo";
 import type { PickerOption } from "~/ui/combobox/picker-option";
-import { entityCellData, specFromCellData } from "~/ui/data-table/cell-data";
 import {
   type CubbyColumnHelper as ColumnHelper,
   type CubbyFilterFn as FilterFn,
@@ -70,19 +68,6 @@ export function expenseVendorColumn(
     asPurchase?: boolean;
   },
 ) {
-  const cellData = entityCellData<ExpenseOut, VendorName>(
-    "vendor",
-    (value) => z.string().min(1).parse(value),
-    (row) => {
-      const effectiveRowVendor = fieldValueOf(row.fields.vendor);
-      return effectiveRowVendor
-        ? { id: effectiveRowVendor, name: effectiveRowVendor }
-        : null;
-    },
-    (row, value) => save(value, row),
-    (row) => save(null, row),
-  );
-
   return helper.accessor(
     (row) => {
       const effectiveRowVendor = fieldValueOf(row.fields.vendor);
@@ -101,7 +86,6 @@ export function expenseVendorColumn(
           opts?.id ?? "vendor",
           opts?.vendorOptions ? { vendor: opts.vendorOptions } : undefined,
         ),
-        cellData,
       }),
       cell: (info) => {
         const expense = info.row.original;
@@ -114,7 +98,6 @@ export function expenseVendorColumn(
             // Keep editing outside the link trigger.
             trigger="pencil"
             onSave={(newVendor) => save(newVendor, expense)}
-            clipboard={specFromCellData(cellData, expense)}
             SearchProvider={WithVendorSearch}
             renderValue={(v) => {
               if (opts?.asPurchase) {

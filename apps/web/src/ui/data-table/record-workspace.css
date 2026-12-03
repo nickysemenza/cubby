@@ -202,14 +202,6 @@
   width: 0.75rem;
   height: 0.75rem;
 }
-.record-band-cue:empty {
-  display: none;
-}
-/* The gutter is narrower than one line of cue: stack its parts. */
-.record-band-cue [data-table-column-cue] {
-  flex-direction: column;
-  align-items: flex-start;
-}
 .record-band-caption {
   margin-bottom: 0.25rem;
   font-size: var(--text-xs);

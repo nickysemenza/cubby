@@ -25,10 +25,7 @@ import {
   SearchShortcode,
 } from "~/entity/presentation/search-facts";
 import { search } from "~/integrations/tanstack-query/generated/domains/search.gen";
-import { MobileCard } from "~/ui/data-table/mobile-card";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { MobileCardSkeletonList } from "~/ui/feedback/mobile-card-skeleton";
-import { useIsMobile } from "~/ui/hooks/use-mobile";
 import { Disclosure } from "~/ui/layout/disclosure";
 import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
@@ -49,7 +46,6 @@ import {
   useEntityPreview,
 } from "../../entity/hooks/use-entity-preview";
 import {
-  getSearchResultHref,
   getSearchResultRoute,
   SearchResultMedia,
   searchHitContext,
@@ -87,7 +83,6 @@ const filterOptions: Array<{ value: SearchType; label: string }> = [
 
 export function SearchPage({ query = "", type }: SearchPageProps) {
   const navigate = useNavigate();
-  const isMobile = useIsMobile();
   const { onRowClick, onRowHover, onRowHoverEnd, PreviewSheet } =
     useEntityPreview();
   const [draft, setDraft] = useState(query);
@@ -189,24 +184,15 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
       </div>
       {hasQuery ? (
         <Stack gap="md">
-          {isMobile ? (
-            <MobileSearchResults
-              data={waitingForDraft ? [] : (primary.data ?? [])}
-              isLoading={waitingForDraft || primary.isPending}
-              error={primary.error}
-              onRetry={() => void primary.refetch()}
-            />
-          ) : (
-            <SearchResults
-              data={waitingForDraft ? [] : (primary.data ?? [])}
-              isLoading={waitingForDraft || primary.isPending}
-              error={primary.error}
-              onRetry={() => void primary.refetch()}
-              onPreview={onRowClick}
-              onPrefetch={onRowHover}
-              onPrefetchEnd={onRowHoverEnd}
-            />
-          )}
+          <SearchResults
+            data={waitingForDraft ? [] : (primary.data ?? [])}
+            isLoading={waitingForDraft || primary.isPending}
+            error={primary.error}
+            onRetry={() => void primary.refetch()}
+            onPreview={onRowClick}
+            onPrefetch={onRowHover}
+            onPrefetchEnd={onRowHoverEnd}
+          />
           {relatedResults.length > 0 && (
             <section
               aria-labelledby={relatedHeadingId}
@@ -223,24 +209,15 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
                   Meaning-based matches
                 </span>
               </Row>
-              {isMobile ? (
-                <MobileSearchResults
-                  data={relatedResults}
-                  isLoading={false}
-                  error={null}
-                  onRetry={() => undefined}
-                />
-              ) : (
-                <SearchResults
-                  data={relatedResults}
-                  isLoading={false}
-                  error={null}
-                  onRetry={() => undefined}
-                  onPreview={onRowClick}
-                  onPrefetch={onRowHover}
-                  onPrefetchEnd={onRowHoverEnd}
-                />
-              )}
+              <SearchResults
+                data={relatedResults}
+                isLoading={false}
+                error={null}
+                onRetry={() => undefined}
+                onPreview={onRowClick}
+                onPrefetch={onRowHover}
+                onPrefetchEnd={onRowHoverEnd}
+              />
             </section>
           )}
           {relatedDraft === draft ? (
@@ -552,119 +529,6 @@ function ProductSearchRow({
       {expanded && hasChildren && (
         <ProductFamilyLinks id={regionId} group={group} />
       )}
-    </div>
-  );
-}
-
-function MobileSearchResults({
-  data,
-  isLoading,
-  error,
-  onRetry,
-}: {
-  data: SearchResultGroup[];
-  isLoading: boolean;
-  error: unknown;
-  onRetry: () => void;
-}) {
-  const navigate = useNavigate();
-  const families = useExpandedFamilies();
-  const feedback = getSearchResultsFeedback({
-    isLoading,
-    error,
-    resultCount: data.length,
-  });
-  if (feedback === "loading") return <MobileCardSkeletonList count={6} />;
-  if (feedback)
-    return (
-      <SearchResultsFeedback
-        state={feedback}
-        error={error}
-        onRetry={onRetry}
-        mobile
-      />
-    );
-  return (
-    <div className="border-y border-border">
-      {data.map((group) => {
-        if (group.kind === "product") {
-          const expanded = families.isExpanded(group.key);
-          const hasChildren = productFamilyHasChildren(group);
-          const regionId = `mobile-search-family-${group.primary.id}`;
-          return (
-            <div
-              key={group.key}
-              className="border-b border-border last:border-b-0"
-            >
-              <div className="flex items-stretch">
-                <div className="min-w-0 flex-1">
-                  <MobileCard
-                    variant="row"
-                    title={group.primary.title}
-                    subtitle={searchHitContext(group.primary) ?? undefined}
-                    imageSlot={
-                      <SearchResultMedia
-                        item={group.primary}
-                        variant="mobile"
-                      />
-                    }
-                    rightValues={[
-                      <SearchShortcode key="code" item={group.primary} />,
-                    ]}
-                    // A real `<Link>` href gives TanStack's touchstart intent
-                    // preload a chance to resolve the detail loader before
-                    // the tap releases. The body tap uses the same destination.
-                    detailsHref={getSearchResultHref(group.primary)}
-                    detailsState={getSearchResultRoute(group.primary).state}
-                    onClick={() =>
-                      navigate(getSearchResultRoute(group.primary))
-                    }
-                  >
-                    <SearchFacts item={group.primary} mobile />
-                  </MobileCard>
-                </div>
-                {hasChildren && (
-                  <ProductFamilyToggle
-                    group={group}
-                    expanded={expanded}
-                    regionId={regionId}
-                    onToggle={() => families.toggle(group.key)}
-                    className="min-h-11 min-w-11 hover:bg-muted"
-                  />
-                )}
-              </div>
-              {expanded && hasChildren && (
-                <ProductFamilyLinks id={regionId} group={group} compact />
-              )}
-            </div>
-          );
-        }
-        const item = group.primary;
-        return (
-          <MobileCard
-            key={group.key}
-            variant="row"
-            title={item.title}
-            subtitle={
-              group.linkedProduct
-                ? [
-                    searchHitContext(item),
-                    `Linked to ${group.linkedProduct.title}`,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")
-                : (searchHitContext(item) ?? undefined)
-            }
-            imageSlot={<SearchResultMedia item={item} variant="mobile" />}
-            rightValues={[<SearchShortcode key="code" item={item} />]}
-            detailsHref={getSearchResultHref(item)}
-            detailsState={getSearchResultRoute(item).state}
-            onClick={() => navigate(getSearchResultRoute(item))}
-          >
-            <SearchFacts item={item} mobile />
-          </MobileCard>
-        );
-      })}
     </div>
   );
 }

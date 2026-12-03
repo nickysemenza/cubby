@@ -193,7 +193,6 @@ export const expenseListOverride = defineListOverride<
       ),
       useWorkbench: ({ currentFilters }) => ({
         filterOptionHints: useExpenseFacetHints(currentFilters),
-        showCellSelectionStats: true,
         getRowClassName: rowClassName,
       }),
     };

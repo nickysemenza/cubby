@@ -428,8 +428,7 @@ describe("EntityRelationTable", () => {
     expect(pill).toBeVisible();
     expect(screen.queryByText("not_started")).toBeNull();
 
-    // Inside a table the range engine owns single clicks; double-click edits.
-    fireEvent.doubleClick(pill);
+    fireEvent.click(pill);
     fireEvent.click(await screen.findByRole("option", { name: "Done" }));
     await waitFor(() => expect(commands).toHaveLength(1));
     expect(commands[0]).toMatchObject({

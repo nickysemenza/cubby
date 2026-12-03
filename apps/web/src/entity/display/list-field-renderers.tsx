@@ -19,7 +19,6 @@ import {
 } from "~/entity/presentation/recipe-source";
 import { declaredColumnExplanation } from "~/entity/table/column-explanation";
 import { createImageColumn } from "~/entity/table/column-helpers";
-import { numberCellData } from "~/ui/data-table/cell-data";
 import {
   createCubbyColumnCollection,
   type CubbyColumnCollection,
@@ -147,10 +146,6 @@ export const createDataQualityColumn = <TRow extends object>(
           (missingOf(right.original) ?? 0) - (missingOf(left.original) ?? 0),
         meta: attachCubbyColumnMeta<TRow>({
           className: "w-20",
-          cellData: numberCellData<TRow>(
-            "number",
-            (row) => missingOf(row) ?? null,
-          ),
           mobile: { slot: "meta", priority: 0, showWhenEmpty: true },
         }),
         cell: (info) => {

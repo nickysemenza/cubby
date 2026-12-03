@@ -391,7 +391,6 @@ function EquivalenceRows({
       withoutImages="Candidates are computed cross-unit ratios rather than stored records."
       currentRowId={current ? candidateId(current) : undefined}
       onRowClick={(row) => setSelected(row.id)}
-      disableMobileDetailsHref
       inspector={{
         content: current ? (
           <EquivalenceEvidence

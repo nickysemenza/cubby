@@ -62,20 +62,6 @@ import {
 import { EditableEntityCell } from "~/entity/table/editable-entity-cell";
 import { formatCurrency } from "~/lib/number-format";
 import { isReferencePickerEntity } from "~/ui/combobox/reference-picker-entities";
-import type { CellClipboardSpec } from "~/ui/data-table/cell-clipboard";
-import { dateRangeCellData } from "~/ui/data-table/cell-data";
-import {
-  type ColumnCellData,
-  type PasteFieldValues,
-  booleanCellData,
-  dateCellData,
-  entityCellData,
-  numberCellData,
-  selectCellData,
-  specFromCellData,
-  textCellData,
-  timestampCellData,
-} from "~/ui/data-table/cell-data";
 import {
   createCubbyColumnCollection,
   type CubbyColumnCollection,
@@ -1456,7 +1442,7 @@ export function EntityBasicInfo<TRecord extends object>({
 const editableFieldValue = z
   .union([z.string(), z.number(), z.boolean(), storedDateRangeSchema])
   .nullish();
-type EditableFieldValue = Exclude<
+export type EditableFieldValue = Exclude<
   z.output<typeof editableFieldValue>,
   undefined
 >;
@@ -1496,71 +1482,6 @@ const booleanOrNull = z.boolean().nullable().catch(null);
 const asNumber = (value: EditableFieldValue) => numberOrNull.parse(value);
 const asBoolean = (value: unknown) => booleanOrNull.parse(value);
 
-/** Keep the declared control correlated with its descriptor and editor value. */
-type EditableFieldBinding<TString, TNumber, TBoolean> =
-  | { kind: "text" | "textarea" | "date" | "select"; data: TString }
-  | { kind: "number"; data: TNumber }
-  | { kind: "checkbox"; data: TBoolean };
-
-type EditableFieldClipboard = EditableFieldBinding<
-  CellClipboardSpec<string | null>,
-  CellClipboardSpec<number | null>,
-  CellClipboardSpec<boolean | null>
->;
-
-/** The row-parametrized copy/paste descriptor for an editable field's column. */
-function editableFieldCellData<TRecord extends object>(
-  queryClient: QueryClient,
-  entity: Entity,
-  field: EditableField,
-  read: (row: TRecord) => EditableFieldValue,
-  save: (row: TRecord, value: EditableFieldValue) => Promise<void>,
-): EditableFieldBinding<
-  ColumnCellData<TRecord, string | null>,
-  ColumnCellData<TRecord, number | null>,
-  ColumnCellData<TRecord, boolean | null>
-> {
-  const text = (row: TRecord) => asText(read(row));
-  switch (field.control.kind) {
-    case "text":
-    case "textarea":
-      return {
-        kind: field.control.kind,
-        data: textCellData<TRecord>("text", text, save),
-      };
-    case "date":
-      return { kind: "date", data: dateCellData<TRecord>(text, save) };
-    case "number":
-      return {
-        kind: "number",
-        data: numberCellData<TRecord>(
-          isMoneyField(field) ? "currency" : "number",
-          (row) => asNumber(read(row)),
-          save,
-        ),
-      };
-    case "select":
-      return {
-        kind: "select",
-        data: selectCellData<TRecord>(
-          text,
-          enumFieldOptions(queryClient, entity, field),
-          save,
-        ),
-      };
-    case "checkbox":
-      return {
-        kind: "checkbox",
-        data: booleanCellData<TRecord>((row) => asBoolean(read(row)), save),
-      };
-    case "dateRange":
-    case "specialized":
-      throw new Error(
-        `Editable control kind "${field.control.kind}" needs a hand-written override`,
-      );
-  }
-}
-
 /**
  * A field's editable control, derived from its declared `control.kind` and
  * `display.format`. The detail page (`editableFieldOverrides`) and list
@@ -1575,7 +1496,6 @@ function renderEditableField<TRecord extends object>(
   save: (next: EditableFieldValue) => Promise<void>,
   record: TRecord,
   surface: DisplaySurface,
-  clipboard: EditableFieldClipboard,
   /** A date field folded into a span shows the span text but edits its own value. */
   spanValue?: ReactNode,
 ): ReactNode {
@@ -1619,7 +1539,7 @@ function renderEditableField<TRecord extends object>(
       : resolution && displayField
         ? renderCompactFieldValue(queryClient, entity, record, displayField)
         : rendered;
-  switch (clipboard.kind) {
+  switch (control.kind) {
     case "text":
     case "textarea": {
       const prose = isProseField(key, control);
@@ -1629,7 +1549,6 @@ function renderEditableField<TRecord extends object>(
           trigger={
             prose ? (surface === "detail" ? "pencil-wrap" : "pencil") : "wrap"
           }
-          clipboard={clipboard.data}
           config={
             control.kind === "textarea"
               ? { type: "text", multiline: true, rows: 4 }
@@ -1660,7 +1579,6 @@ function renderEditableField<TRecord extends object>(
         <EditableCell
           value={asNumber(editValue)}
           config={{ type: "currency" }}
-          clipboard={clipboard.data}
           onSave={save}
           renderValue={(v) =>
             displayed(
@@ -1676,7 +1594,6 @@ function renderEditableField<TRecord extends object>(
         <EditableCell
           value={asNumber(editValue)}
           config={{ type: "number" }}
-          clipboard={clipboard.data}
           onSave={save}
           renderValue={(v) =>
             displayed(v === null ? <NoneValue /> : <NumberValue value={v} />)
@@ -1692,7 +1609,6 @@ function renderEditableField<TRecord extends object>(
             type: "date",
             ...recordFieldClearing(entity, key, field.nullable, record),
           }}
-          clipboard={clipboard.data}
           onSave={save}
           renderValue={(v) =>
             displayed(
@@ -1727,7 +1643,6 @@ function renderEditableField<TRecord extends object>(
             clearable: field.nullable,
             suggest: enumFieldSuggestSource(queryClient, entity, field, record),
           }}
-          clipboard={clipboard.data}
           onSave={save}
           renderValue={(v) => displayed(renderOptionCell(v, options))}
         />
@@ -1765,6 +1680,11 @@ function renderEditableField<TRecord extends object>(
             </Button>
           ) : null}
         </span>
+      );
+    case "dateRange":
+    case "specialized":
+      throw new Error(
+        `Editable control kind "${control.kind}" needs a hand-written override`,
       );
   }
 }
@@ -1860,10 +1780,6 @@ export function editableFieldOverrides<TRecord extends { id: string }, TResult>(
       };
       if (field.kind === "dateRange") {
         const range = readDateRange(record, field);
-        const data = dateRangeCellData(
-          () => range,
-          (_row, next) => save(next),
-        );
         return [
           key,
           () => ({
@@ -1873,128 +1789,25 @@ export function editableFieldOverrides<TRecord extends { id: string }, TResult>(
                 onSave={save}
                 semantics={field.dateRange?.semantics ?? "period"}
                 renderValue={() => renderDateRangeValue(record, field)}
-                clipboard={specFromCellData(data, record)}
               />
             ),
           }),
         ] as const;
       }
-      const binding = editableFieldCellData(
-        queryClient,
-        entity,
-        { ...field, control },
-        () => value,
-        (_row, next) => save(next),
-      );
-      const override = () => {
-        let clipboard: EditableFieldClipboard;
-        switch (binding.kind) {
-          case "text":
-          case "textarea":
-          case "date":
-          case "select":
-            clipboard = {
-              kind: binding.kind,
-              data: specFromCellData(binding.data, record),
-            };
-            break;
-          case "number":
-            clipboard = {
-              kind: binding.kind,
-              data: specFromCellData(binding.data, record),
-            };
-            break;
-          case "checkbox":
-            clipboard = {
-              kind: binding.kind,
-              data: specFromCellData(binding.data, record),
-            };
-            break;
-        }
-        return {
-          value: renderEditableField(
-            queryClient,
-            entity,
-            { ...field, control },
-            value,
-            save,
-            record,
-            "detail",
-            clipboard,
-          ),
-        };
-      };
+      const override = () => ({
+        value: renderEditableField(
+          queryClient,
+          entity,
+          { ...field, control },
+          value,
+          save,
+          record,
+          "detail",
+        ),
+      });
       return [key, override] as const;
     }),
   );
-}
-
-/**
- * The copy/paste descriptor for a generated column, keyed off the same
- * `display.format` the cell renderer switches on — `external-link` copies
- * like the field's own kind (number or text), so it has no dedicated branch.
- */
-function cellDataForField<TRecord extends object>(
-  queryClient: QueryClient,
-  entity: Entity,
-  field: DisplayField,
-) {
-  switch (field.display.format) {
-    case "currency":
-    case "signedCurrency":
-      return numberCellData<TRecord>("currency", (record) => {
-        const value = readScalarField(queryClient, entity, record, field);
-        return value.kind === "number" ? value.raw : null;
-      });
-    case "plainDate":
-      return dateCellData<TRecord>((record) =>
-        copyScalarField(queryClient, entity, record, field),
-      );
-    case "timestamp":
-      return timestampCellData<TRecord>((record) => {
-        const value = readScalarField(queryClient, entity, record, field);
-        return value.kind === "timestamp" ? value.raw : null;
-      });
-    case "external-link":
-    case "presence":
-    case "bytes":
-    case "join":
-    case "arrayCount":
-    case "count":
-    case null:
-      // Read-only pills, instants, dates, and Yes/No keep their own kind so
-      // layout sizes them like their editable twins instead of as free text.
-      if (field.kind === "enum" && field.display.format === null)
-        return selectCellData<TRecord>(
-          (record) => {
-            const value = readScalarField(queryClient, entity, record, field);
-            return value.kind === "enum" ? value.raw : null;
-          },
-          enumFieldOptions(queryClient, entity, field),
-        );
-      if (field.kind === "timestamp" && field.display.format === null)
-        return timestampCellData<TRecord>((record) => {
-          const value = readScalarField(queryClient, entity, record, field);
-          return value.kind === "timestamp" ? value.raw : null;
-        });
-      if (field.kind === "date" && field.display.format === null)
-        return dateCellData<TRecord>((record) =>
-          copyScalarField(queryClient, entity, record, field),
-        );
-      if (field.kind === "boolean")
-        return booleanCellData<TRecord>((record) => {
-          const value = readScalarField(queryClient, entity, record, field);
-          return value.kind === "boolean" ? value.raw : null;
-        });
-      return field.kind === "number"
-        ? numberCellData<TRecord>("number", (record) => {
-            const value = readScalarField(queryClient, entity, record, field);
-            return value.kind === "number" ? value.raw : null;
-          })
-        : textCellData<TRecord>("text", (record) =>
-            copyScalarField(queryClient, entity, record, field),
-          );
-  }
 }
 
 /**
@@ -2032,8 +1845,6 @@ export function createEntityDisplayColumns<TRecord extends object>(
      * specialized renderer can fill, instead of failing on them.
      */
     skipSpecialized?: boolean;
-    /** One semantic update for every pasted field in a row. */
-    onSaveFields?: (row: TRecord, values: PasteFieldValues) => Promise<void>;
     /** Manifest-backed scalar write. The list owner supplies the typed entity mutation. */
     onSaveField?: (
       row: TRecord,
@@ -2044,20 +1855,7 @@ export function createEntityDisplayColumns<TRecord extends object>(
 ): CubbyColumnCollection<TRecord> {
   const sortRoster = entityMetadata(queryClient, entity).sort;
   const sortableColumnIds: readonly string[] = sortRoster?.fields ?? [];
-  const { only, skipSpecialized, onSaveFields } = options;
-  const onSaveField =
-    options.onSaveField ??
-    (onSaveFields
-      ? (row: TRecord, field: string, value: EditableFieldValue) =>
-          onSaveFields(row, { [field]: value })
-      : undefined);
-  const withRowWrite = <TSaved,>(
-    field: string,
-    data: ColumnCellData<TRecord, TSaved>,
-  ): ColumnCellData<TRecord, TSaved> =>
-    onSaveFields && data.applyPaste
-      ? { ...data, rowWrite: { field, save: onSaveFields } }
-      : data;
+  const { only, skipSpecialized, onSaveField } = options;
   const { summary } = entityMetadata(queryClient, entity);
   const titleField = summary.titleField;
   const updateFields: readonly string[] = entityMetadata(queryClient, entity)
@@ -2095,17 +1893,25 @@ export function createEntityDisplayColumns<TRecord extends object>(
         if (field.display.columnGroup)
           meta.columnGroup = field.display.columnGroup;
         if (secondLineFields.has(field.key)) meta.secondLine = true;
+        if (
+          !meta.widthKind &&
+          (field.display.format === "timestamp" ||
+            (field.kind === "timestamp" && field.display.format === null))
+        ) {
+          meta.widthKind = "activity";
+        }
         meta.valueKind = isMoneyField(field)
           ? "money"
           : field.reference?.entity === "ledgerParty"
             ? "person"
-            : field.kind === "date"
+            : field.kind === "date" || field.display.format === "plainDate"
               ? "date"
               : field.kind === "boolean"
                 ? "boolean"
                 : column.meta?.numeric
                   ? "number"
-                  : field.control?.kind === "select"
+                  : field.control?.kind === "select" ||
+                      (field.kind === "enum" && field.display.format === null)
                     ? "enum"
                     : "text";
         if (column.header === field.label) {
@@ -2139,15 +1945,6 @@ export function createEntityDisplayColumns<TRecord extends object>(
               }
             : {}),
         };
-        if (meta.cellData) {
-          const data = meta.cellData;
-          const allowed = (row: unknown) =>
-            row !== null &&
-            typeof row === "object" &&
-            classificationFieldRefusal(entity, row, field.key) === null &&
-            data.canWrite?.(row) !== false;
-          meta.cellData = { ...data, canWrite: allowed };
-        }
         const renderCell = decorated.cell;
         decorated.cell = (context) => {
           const refusal = classificationFieldRefusal(
@@ -2188,10 +1985,6 @@ export function createEntityDisplayColumns<TRecord extends object>(
             ? (row: TRecord, value: CalendarDateRange | null) =>
                 onSaveField(row, field.key, value)
             : undefined;
-        const cellData = withRowWrite(
-          field.key,
-          dateRangeCellData(valueOf, save),
-        );
         add(
           createEditableAccessorColumn(
             helper,
@@ -2205,7 +1998,6 @@ export function createEntityDisplayColumns<TRecord extends object>(
                 className: "w-80",
                 mobile: toMobileColumnMeta(field.display.mobile),
               },
-              cellData,
               renderValue: (row) => renderDateRangeValue(row, field),
               renderEditable: (row) =>
                 save ? (
@@ -2214,7 +2006,6 @@ export function createEntityDisplayColumns<TRecord extends object>(
                     onSave={(next) => save(row, next)}
                     semantics={field.dateRange?.semantics ?? "period"}
                     renderValue={() => renderDateRangeValue(row, field)}
-                    clipboard={specFromCellData(cellData, row)}
                   />
                 ) : (
                   renderDateRangeValue(row, field)
@@ -2338,16 +2129,6 @@ export function createEntityDisplayColumns<TRecord extends object>(
           const [item] = readReferenceField(row, field)?.items ?? [];
           return item ? { id: item.id, name: item.name ?? item.id } : null;
         };
-        const cellData = withRowWrite(
-          field.key,
-          entityCellData<TRecord, string>(
-            referenceEntity,
-            (id) => id,
-            getItem,
-            (row, id) => save(row, id),
-            field.nullable ? (row) => save(row, null) : undefined,
-          ),
-        );
         add(
           helper.accessor((record) => getItem(record)?.id ?? null, {
             id: columnId,
@@ -2361,7 +2142,6 @@ export function createEntityDisplayColumns<TRecord extends object>(
                 : undefined,
               className: widthClassName(field.display.width, field.kind),
               mobile: toMobileColumnMeta(field.display.mobile),
-              cellData,
               linksTo: referenceEntity,
               entityRefs: (row) => referenceMediaRefs(row, field),
             }),
@@ -2374,7 +2154,6 @@ export function createEntityDisplayColumns<TRecord extends object>(
                 label={referenceEntity}
                 clearable={field.nullable}
                 trigger="pencil"
-                clipboard={specFromCellData(cellData, row.original)}
                 suggest={fieldGuessSource(entity, field, row.original)}
                 renderValue={(item) => {
                   const original = getItem(row.original);
@@ -2432,7 +2211,6 @@ export function createEntityDisplayColumns<TRecord extends object>(
                 numeric: field.kind === "number" ? true : undefined,
                 mobile: toMobileColumnMeta(field.display.mobile),
               },
-              cellData: textCellData<TRecord>("text", labelOf),
               renderValue: (row) => labelOf(row) ?? <NoneValue />,
             },
           ),
@@ -2511,75 +2289,37 @@ export function createEntityDisplayColumns<TRecord extends object>(
             return value.raw;
           return copyScalarField(queryClient, entity, row, field);
         };
-        const binding = editableFieldCellData(
-          queryClient,
-          entity,
-          editableField,
-          read,
-          save,
+        add(
+          createEditableAccessorColumn(helper, read, {
+            id: columnId,
+            header: field.label,
+            enableSorting: defaultEnableSorting,
+            meta: {
+              entityColumnRole: "fact",
+              provenance: field.provenance ?? undefined,
+              explanation: field.explanation
+                ? { entity, field: field.key, label: field.label }
+                : undefined,
+              className: widthClassName(field.display.width, field.kind),
+              mobile: toMobileColumnMeta(field.display.mobile),
+              numeric: control.kind === "number" ? true : undefined,
+            },
+            renderValue: (row) =>
+              renderCompactFieldValue(queryClient, entity, row, field, {
+                singleLine: true,
+              }),
+            renderEditable: (row) =>
+              renderEditableField(
+                queryClient,
+                entity,
+                editableField,
+                read(row),
+                (next) => save(row, next),
+                row,
+                "list",
+              ),
+          }),
         );
-        const addEditable = <TSaved extends EditableFieldValue>(
-          cellData: ColumnCellData<TRecord, TSaved>,
-          clipboardFor: (
-            spec: CellClipboardSpec<TSaved>,
-          ) => EditableFieldClipboard,
-        ) =>
-          add(
-            createEditableAccessorColumn(helper, read, {
-              id: columnId,
-              header: field.label,
-              enableSorting: defaultEnableSorting,
-              meta: {
-                entityColumnRole: "fact",
-                provenance: field.provenance ?? undefined,
-                explanation: field.explanation
-                  ? { entity, field: field.key, label: field.label }
-                  : undefined,
-                className: widthClassName(field.display.width, field.kind),
-                mobile: toMobileColumnMeta(field.display.mobile),
-                numeric: control.kind === "number" ? true : undefined,
-              },
-              cellData: withRowWrite(field.key, cellData),
-              renderValue: (row) =>
-                renderCompactFieldValue(queryClient, entity, row, field, {
-                  singleLine: true,
-                }),
-              renderEditable: (row, _value, clipboard) =>
-                renderEditableField(
-                  queryClient,
-                  entity,
-                  editableField,
-                  read(row),
-                  (next) => save(row, next),
-                  row,
-                  "list",
-                  clipboardFor(clipboard),
-                ),
-            }),
-          );
-        switch (binding.kind) {
-          case "text":
-          case "textarea":
-          case "date":
-          case "select":
-            addEditable(binding.data, (spec) => ({
-              kind: binding.kind,
-              data: spec,
-            }));
-            break;
-          case "number":
-            addEditable(binding.data, (spec) => ({
-              kind: binding.kind,
-              data: spec,
-            }));
-            break;
-          case "checkbox":
-            addEditable(binding.data, (spec) => ({
-              kind: binding.kind,
-              data: spec,
-            }));
-            break;
-        }
         continue;
       }
       const countFilter = relationCountFilter(queryClient, entity, field);
@@ -2609,7 +2349,6 @@ export function createEntityDisplayColumns<TRecord extends object>(
                   : undefined,
               mobile: toMobileColumnMeta(field.display.mobile),
             },
-            cellData: cellDataForField<TRecord>(queryClient, entity, field),
             renderValue: (row) => {
               const read = readScalarField(queryClient, entity, row, field);
               const value =

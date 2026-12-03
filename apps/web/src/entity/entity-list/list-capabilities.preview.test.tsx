@@ -219,7 +219,7 @@ async function mount(path: string, empty = false, contactSheet = false) {
 // Server filtering remains in the HTTP/PostgreSQL owners. These states exercise
 // the actual list renderer and outbound request, without a second filter engine.
 it.each([1440, 402])(
-  "clears a filtered-empty list into native cards or phone rows at %ipx",
+  "clears a filtered-empty list into native cards or scrollable table at %ipx",
   async (width) => {
     await page.viewport(width, 874);
     const state = await mount(
@@ -237,11 +237,7 @@ it.each([1440, 402])(
     const surface =
       width === 1440
         ? await screen.findByTestId("entity-card-grid")
-        : (await screen.findAllByRole("listitem")).find((item) =>
-            item.textContent?.includes(productName),
-          );
-    if (!surface)
-      throw new Error("Recovered Product has no responsive list surface");
+        : await screen.findByRole("table");
     expect(
       within(surface).getByRole("link", { name: productName }),
     ).toBeVisible();
@@ -267,14 +263,11 @@ it.each([1440, 402])(
     expect(screen.getByText("Planned expenses")).toBeVisible();
     await userEvent.keyboard("{Escape}");
     if (width !== 402) return;
-    fireEvent.click(screen.getByRole("button", { name: "Filter" }));
-    const filters = await screen.findByRole("dialog", { name: "Filter" });
-    const brand = within(filters).getByRole("button", { name: "Brand" });
+    fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+    const brand = await screen.findByRole("button", { name: "Brand" });
     expect(brand).toHaveTextContent("record");
     fireEvent.click(brand);
-    const editor = await screen.findByRole("dialog", {
-      name: "Filter by Brand",
-    });
+    const editor = await screen.findByRole("region", { name: "Filter Brand" });
     await waitFor(() =>
       expect(within(editor).getByText(/Is \/ is not/)).toBeVisible(),
     );
@@ -287,18 +280,16 @@ it.each([1440, 402])(
         }),
       ),
     );
-    fireEvent.click(within(editor).getByRole("button", { name: "Close" }));
     fireEvent.click(
-      await screen.findByRole("button", { name: /^Filter(?: \d+)?$/ }),
+      within(editor).getByRole("button", { name: "All filters" }),
     );
-    let reopened = await screen.findByRole("dialog", { name: "Filter" });
-    const flag = within(reopened).getByRole("button", {
+    const flag = await screen.findByRole("button", {
       name: "Stock tracking decision",
     });
     expect(flag).toHaveTextContent("yes / no / missing");
     fireEvent.click(flag);
-    const flagEditor = await screen.findByRole("dialog", {
-      name: "Filter by Stock tracking decision",
+    const flagEditor = await screen.findByRole("region", {
+      name: "Filter Stock tracking decision",
     });
     fireEvent.click(await within(flagEditor).findByText("No value"));
     await waitFor(() =>
@@ -310,14 +301,12 @@ it.each([1440, 402])(
         }),
       ),
     );
-    fireEvent.click(within(flagEditor).getByRole("button", { name: "Close" }));
     fireEvent.click(
-      await screen.findByRole("button", { name: /^Filter(?: \d+)?$/ }),
+      within(flagEditor).getByRole("button", { name: "All filters" }),
     );
-    reopened = await screen.findByRole("dialog", { name: "Filter" });
-    fireEvent.click(within(reopened).getByRole("button", { name: "Tags" }));
-    const tagEditor = await screen.findByRole("dialog", {
-      name: "Filter by Tags",
+    fireEvent.click(await screen.findByRole("button", { name: "Tags" }));
+    const tagEditor = await screen.findByRole("region", {
+      name: "Filter Tags",
     });
     fireEvent.click(await within(tagEditor).findByText("workshop"));
     await waitFor(() =>
@@ -330,14 +319,12 @@ it.each([1440, 402])(
     expect(state.optionRequests).toContainEqual(
       expect.objectContaining({ source: "tags", entity: "product" }),
     );
-    fireEvent.click(within(tagEditor).getByRole("button", { name: "Close" }));
     fireEvent.click(
-      await screen.findByRole("button", { name: /^Filter(?: \d+)?$/ }),
+      within(tagEditor).getByRole("button", { name: "All filters" }),
     );
-    reopened = await screen.findByRole("dialog", { name: "Filter" });
-    fireEvent.click(within(reopened).getByRole("button", { name: "Projects" }));
-    const projectEditor = await screen.findByRole("dialog", {
-      name: "Filter by Projects",
+    fireEvent.click(await screen.findByRole("button", { name: "Projects" }));
+    const projectEditor = await screen.findByRole("region", {
+      name: "Filter Projects",
     });
     const descendants = within(projectEditor).getByRole("switch", {
       name: "Include sub-projects",
@@ -345,15 +332,11 @@ it.each([1440, 402])(
     expect(descendants).not.toBeChecked();
     await userEvent.click(descendants);
     await waitFor(() => expect(descendants).toBeChecked());
+    await userEvent.keyboard("{Escape}");
+    fireEvent.click(screen.getByRole("button", { name: "Display" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Sort:/ }));
     fireEvent.click(
-      within(projectEditor).getByRole("button", { name: "Close" }),
-    );
-    fireEvent.click(
-      await screen.findByRole("button", { name: /^Filter(?: \d+)?$/ }),
-    );
-    reopened = await screen.findByRole("dialog", { name: "Filter" });
-    fireEvent.click(
-      within(reopened).getByRole("button", { name: "Sort by Updated at" }),
+      await screen.findByRole("menuitem", { name: "Updated at" }),
     );
     await waitFor(() =>
       expect(state.requests.at(-1)).toEqual(
@@ -364,7 +347,9 @@ it.each([1440, 402])(
         }),
       ),
     );
-    fireEvent.click(within(reopened).getByRole("button", { name: "Columns" }));
+    if (!screen.queryByRole("button", { name: "Columns…" }))
+      fireEvent.click(screen.getByRole("button", { name: "Display" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Columns…" }));
     const columns = await screen.findByRole("dialog", { name: "Columns" });
     fireEvent.click(
       within(columns).getByRole("checkbox", { name: "Hide Cost" }),
@@ -505,35 +490,35 @@ it("fits populated declared money, count, date and identifier columns", async ()
     expect(width("primaryGtin")).toBeLessThanOrEqual(96);
   });
   const dateLines = row?.querySelectorAll(
-    '[data-cell-col="purchaseDate"] [data-stacked-line]',
+    '[data-column-id="purchaseDate"] [data-stacked-line]',
   );
   expect(dateLines).toHaveLength(2);
   expect(dateLines?.[0]).toBeVisible();
   expect(dateLines?.[0]).toHaveTextContent("Sep 3");
   expect(dateLines?.[1]).toBeVisible();
   expect(dateLines?.[1]?.textContent).toMatch(/^’25 · \d+y ago$/);
-  expect(row?.querySelector('[data-cell-col="cost"]')).toHaveTextContent(
+  expect(row?.querySelector('[data-column-id="cost"]')).toHaveTextContent(
     "$12.00",
   );
-  expect(row?.querySelector('[data-cell-col="primaryGtin"]')).toHaveTextContent(
-    "0123",
-  );
-  expect(row?.querySelector('[data-cell-col="primaryGtin"]')).toHaveTextContent(
-    "8905",
-  );
+  expect(
+    row?.querySelector('[data-column-id="primaryGtin"]'),
+  ).toHaveTextContent("0123");
+  expect(
+    row?.querySelector('[data-column-id="primaryGtin"]'),
+  ).toHaveTextContent("8905");
   fireEvent.click(screen.getByRole("button", { name: "Display" }));
   fireEvent.click(await screen.findByRole("button", { name: "Columns…" }));
   const columns = await screen.findByRole("dialog", { name: "Columns" });
   fireEvent.click(within(columns).getByRole("checkbox", { name: "Hide Cost" }));
   await waitFor(() =>
-    expect(row?.querySelector('[data-cell-col="cost"]')).toBeNull(),
+    expect(row?.querySelector('[data-column-id="cost"]')).toBeNull(),
   );
   expect(
     within(columns).getByRole("checkbox", { name: "Show Cost" }),
   ).not.toBeChecked();
   fireEvent.click(within(columns).getByRole("checkbox", { name: "Show Cost" }));
   await waitFor(() =>
-    expect(row?.querySelector('[data-cell-col="cost"]')).toHaveTextContent(
+    expect(row?.querySelector('[data-column-id="cost"]')).toHaveTextContent(
       "$12.00",
     ),
   );
@@ -564,11 +549,6 @@ it("keeps quality beside identity and emits its server sort", async () => {
   await page.viewport(1440, 900);
   const state = await mount("/products?view=table");
   await screen.findByRole("link", { name: productName });
-  // The fixture has no scores, so Quality starts among the "+N empty" columns.
-  fireEvent.click(
-    await screen.findByRole("button", { name: /empty columns hidden/ }),
-  );
-  fireEvent.click(await screen.findByRole("menuitem", { name: "Quality" }));
   await screen.findByRole("button", { name: "Sort by Quality" });
   const ids = Array.from(
     document.querySelectorAll("thead th[data-column-id]"),

@@ -103,20 +103,7 @@ export function AiCost({
         </>
       }
     >
-      <StackedValue
-        primary={primary}
-        secondary={secondary}
-        primarySpillText={
-          cost.chargedCost !== 0 && fullCharged !== charged
-            ? primary.replace(charged, fullCharged)
-            : undefined
-        }
-        secondarySpillText={
-          cost.standardCost !== 0 && fullStandard !== standard
-            ? secondary.replace(standard, fullStandard)
-            : undefined
-        }
-      />
+      <StackedValue primary={primary} secondary={secondary} />
     </CurrencyTooltip>
   );
 }

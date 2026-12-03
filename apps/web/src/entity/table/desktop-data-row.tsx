@@ -24,7 +24,6 @@ import { TableCell, TableRow } from "~/ui/primitives/table";
 import { DenseCellContext } from "~/ui/values/stacked-value";
 
 import { CellFrame } from "../../ui/data-table/cell-frame";
-import { NON_SELECTABLE_COLUMN_IDS } from "../../ui/data-table/cell-selection-context";
 import { columnOffsetValue } from "../../ui/data-table/column-layout";
 import { DebugDialog } from "../../ui/data-table/debug-dialog";
 import { rowLineClasses, RowLinesContext } from "../../ui/data-table/density";
@@ -55,7 +54,7 @@ function relationWorkbenchContent(
 ): ReactNode {
   const provenance = meta?.provenance;
   if (
-    meta?.mobile?.slot === "image" ||
+    meta?.entityColumnRole === "image" ||
     meta?.provenanceWorkbenchHandled ||
     !isInspectableFieldProvenance(provenance)
   ) {
@@ -78,10 +77,6 @@ function relationWorkbenchContent(
 function cellPresentation<TItem extends RowData>(
   cell: ReturnType<Row<TItem>["getVisibleCells"]>[number],
 ) {
-  const selectable =
-    cell.getCanSelect() && !NON_SELECTABLE_COLUMN_IDS.has(cell.column.id);
-  const selected = selectable && cell.getIsSelected();
-  const anchor = selected && cell.getIsFocused();
   const pinned = cell.column.getIsPinned();
   const columns =
     pinned === "start"
@@ -99,7 +94,7 @@ function cellPresentation<TItem extends RowData>(
   const offset = pinned
     ? columnOffsetValue(columns, cell.column.id, pinned)
     : undefined;
-  return { selectable, selected, anchor, pinned, boundary, offset };
+  return { pinned, boundary, offset };
 }
 
 function explainedCellContent<TItem extends RowData>(
@@ -161,10 +156,8 @@ function DesktopDataCell<TItem extends RowData>({
   cell: ReturnType<Row<TItem>["getVisibleCells"]>[number];
   cellClassName: string;
 }) {
-  const presentation = cellPresentation(cell);
+  const { pinned, boundary, offset } = cellPresentation(cell);
   const queryClient = useQueryClient();
-  const { selectable, selected, anchor, pinned, boundary, offset } =
-    presentation;
   const inset =
     pinned === "start"
       ? { insetInlineStart: offset }
@@ -178,7 +171,6 @@ function DesktopDataCell<TItem extends RowData>({
     cell.column.columnDef.meta,
   );
   const explained = explainedCellContent(queryClient, cell, content);
-  const edges = cell.getSelectionEdges();
   const activity = useContext(RowActivityStoreContext);
   const lines = useContext(RowLinesContext);
   const cellKey = tableCellKey(cell.row.id, cell.column.id);
@@ -193,16 +185,6 @@ function DesktopDataCell<TItem extends RowData>({
       key={cell.id}
       data-column-id={cell.column.id}
       data-entity-column-role={cell.column.columnDef.meta?.entityColumnRole}
-      data-cell-col={selectable ? cell.column.id : undefined}
-      data-cell-selected={selected ? "" : undefined}
-      data-cell-anchor={anchor ? "" : undefined}
-      data-range-top={selected && edges.top ? "" : undefined}
-      data-range-bottom={selected && edges.bottom ? "" : undefined}
-      data-range-left={selected && edges.left ? "" : undefined}
-      data-range-right={selected && edges.right ? "" : undefined}
-      tabIndex={selectable ? cell.getTabIndex() : undefined}
-      onMouseDown={selectable ? cell.getSelectionStartHandler() : undefined}
-      onMouseEnter={selectable ? cell.getSelectionExtendHandler() : undefined}
       // The explanation rail belongs to the cell being worked in, not the
       // whole row: 20 ⓘ marks across a hovered row read as noise. Moves
       // count too: a cell entered while a rail popup held activity takes it
@@ -245,12 +227,7 @@ function DesktopDataCell<TItem extends RowData>({
 
 interface DesktopDataRowProps<TItem extends RowData> {
   row: Row<TItem>;
-  /**
-   * Flat index of this row within the controller's `rows` array — the
-   * coordinate space cell selection uses (may differ from `row.index` under
-   * grouping/expansion). Tags the `<tr>` with `data-cell-row` and is compared
-   * against the selection's focus row.
-   */
+  /** Flat index of this row within the controller's `rows` array. */
   rowIndex: number;
   isSelected: boolean;
   /** Current record shown by a desktop inspector; independent of bulk selection. */
@@ -262,7 +239,6 @@ interface DesktopDataRowProps<TItem extends RowData> {
    * read of CURRENT table state, so previous vs next always match.
    */
   isExpanded: boolean;
-  isFocused: boolean;
   isDebugEnabled: boolean;
   onRowClick?: (row: Row<TItem>) => void;
   onRowHover?: (row: Row<TItem>) => void;
@@ -274,15 +250,7 @@ interface DesktopDataRowProps<TItem extends RowData> {
   unpaintedColumns?: ReadonlySet<string>;
   /** External cell-render state snapshot; see useTableConfig. */
   rowContentVersion?: unknown;
-  /** Per-row native cell-selection projection from table.Subscribe. */
-  selectionVersion?: string;
   height?: string;
-  /**
-   * When true (cell-selection tables), a click landing on an editable cell
-   * selects rather than firing the row's onClick — the row-nav/preview open
-   * moves to Cmd/Ctrl+Enter. Off for embedded/other uses.
-   */
-  suppressCellRowClick?: boolean;
 }
 
 /** Keyboard focus is `:focus-visible`; a pointer click on a control is not. */
@@ -309,7 +277,6 @@ function DesktopDataRowInner<TItem extends RowData>({
   rowIndex,
   isSelected,
   isCurrent,
-  isFocused,
   isDebugEnabled,
   onRowClick,
   onRowHover,
@@ -317,12 +284,11 @@ function DesktopDataRowInner<TItem extends RowData>({
   rowClassName,
   cellClassName,
   height,
-  suppressCellRowClick,
   unpaintedColumns,
 }: DesktopDataRowProps<TItem>) {
   const activity = useRowActivity(row.id);
   const coarsePointer = useCoarsePointer();
-  const active = activity.active || isCurrent || isFocused || coarsePointer;
+  const active = activity.active || isCurrent || coarsePointer;
   const handleRowClick = onRowClick
     ? (e: MouseEvent<HTMLTableRowElement>) => {
         if (isInteractiveEventTarget(e.target)) return;
@@ -338,16 +304,6 @@ function DesktopDataRowInner<TItem extends RowData>({
             !e.target.closest('td[data-entity-column-role="identity"]'))
         )
           return;
-
-        // In cell-selection mode a click on an editable cell selects it (via the
-        // container's mousedown delegation); don't also navigate/open the row.
-        if (suppressCellRowClick) {
-          const td =
-            e.target instanceof HTMLElement
-              ? e.target.closest("td[data-cell-col]")
-              : null;
-          if (td?.querySelector("[data-cell-edit-trigger]")) return;
-        }
         onRowClick(row);
       }
     : undefined;
@@ -356,7 +312,6 @@ function DesktopDataRowInner<TItem extends RowData>({
     <TableRow
       data-cell-row={rowIndex}
       data-row-nested={row.depth > 0 ? "" : undefined}
-      data-row-focused={isFocused ? "" : undefined}
       data-state={isSelected && "selected"}
       // Inspection is independent of batch selection.
       data-current={isCurrent ? "true" : undefined}
@@ -474,7 +429,6 @@ function rowPropsAreEqual<TItem extends RowData>(
     previous.isExpanded === next.isExpanded &&
     previous.isSelected === next.isSelected &&
     previous.isCurrent === next.isCurrent &&
-    previous.isFocused === next.isFocused &&
     previous.isDebugEnabled === next.isDebugEnabled &&
     previous.onRowClick === next.onRowClick &&
     previous.onRowHover === next.onRowHover &&
@@ -483,10 +437,8 @@ function rowPropsAreEqual<TItem extends RowData>(
     previous.cellClassName === next.cellClassName &&
     previous.columnsKey === next.columnsKey &&
     Object.is(previous.rowContentVersion, next.rowContentVersion) &&
-    previous.selectionVersion === next.selectionVersion &&
     previous.height === next.height &&
-    previous.rowIndex === next.rowIndex &&
-    previous.suppressCellRowClick === next.suppressCellRowClick
+    previous.rowIndex === next.rowIndex
   );
 }
 
