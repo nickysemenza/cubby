@@ -281,6 +281,8 @@ export type ReadIndex = {
    */
   project?(row: ColumnValues, value: string): string | null;
   readonly standing?: true;
+  /** Compare accepted memberships and their declared projection by content. */
+  readonly acceptedProjection?: number;
   where(values: readonly string[]): SQL;
   /** A joined predicate publishes membership from the complete committed graph. */
   related?: {
@@ -299,6 +301,7 @@ export function defineReadIndex<T extends KeyedTable>(
     values(row: InferSelectModel<T>): string[];
     project?(row: InferSelectModel<T>, value: string): string | null;
     standing?: true;
+    acceptedProjection?: number;
     where(values: readonly string[]): SQL;
     related?: ReadIndex["related"];
   },

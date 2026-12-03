@@ -2210,7 +2210,6 @@ function ordinaryVisit(options: ApplyOptions, claims: readonly ClaimedScope[]) {
         .filter(
           (claim) =>
             options.followUp ||
-            claim.reason === "follow-up" ||
             (claim.reason === "stored-answer-follow-up" &&
               claim.kind !== "fields"),
         )

@@ -1100,6 +1100,30 @@ export function createBankEvent({
           const current = observationsForScope.find(
             (row) => row.id === occurrence?.currentObservationId,
           );
+          if (!key.startsWith("manual:")) {
+            const acceptedSource = occurrence
+              ? [
+                  occurrence.accountId,
+                  occurrence.reviewState,
+                  occurrence.disposition,
+                  occurrence.withdrawnAt?.toISOString() ?? null,
+                  occurrence.acceptedTransactionId,
+                  occurrence.supersededByOccurrenceId,
+                  occurrence.identityKind,
+                  occurrence.identityScope,
+                  occurrence.providerIdentity,
+                  occurrence.physicalImportId,
+                  occurrence.physicalPosition,
+                  occurrence.replacementObservationId,
+                  current ? statementEvidence.content!(current) : null,
+                ]
+              : null;
+            scoped.acceptedContent(
+              rowKey("SourceOccurrence", key),
+              1,
+              acceptedSource,
+            );
+          }
           const description = current
             ? `${current.rawDescription} ${current.merchant ?? ""}`
             : "";

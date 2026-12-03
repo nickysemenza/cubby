@@ -240,7 +240,11 @@ export class KeyLedger {
 }
 
 /** The reads one scope makes; every read records its keys for that scope. */
+export const acceptedContentKey = (key: Key): Key => `accepted-content:${key}`;
+
 export interface ScopeReads {
+  /** Compare a loaded row using the owner's versioned evidence projection. */
+  acceptedContent(key: Key, version: number, content: Json): void;
   lookup<T extends KeyedTable>(
     table: T,
     index: ReadIndex,
@@ -671,10 +675,25 @@ export function createReads(
     );
   }
 
+  const acceptedContent = (
+    scopes: readonly string[],
+    key: Key,
+    version: number,
+    content: Json,
+  ) =>
+    ledger.recordObservation(scopes, acceptedContentKey(key), [
+      {
+        content: sha256Text(canonicalJson([version, content])),
+        createdAt: 0,
+      },
+    ]);
   const scopeReads = (
     scopes: readonly string[],
     single = false,
   ): ScopeReads => ({
+    acceptedContent(key, version, content) {
+      acceptedContent(scopes, key, version, content);
+    },
     async lookup<T extends KeyedTable>(
       table: T,
       index: ReadIndex,
@@ -683,8 +702,32 @@ export function createReads(
       declaredIndex(index);
       const keys = values.map((value) => indexKey(index.name, value));
       if (single) ledger.recordLocal(scopes, keys);
+      const rows = await tableReader(table)(scopes, keys);
+      const version = index.acceptedProjection;
+      if (single && version !== undefined && index.project) {
+        const membership = new Map<string, [string, string | null][]>(
+          values.map((value) => [value, []]),
+        );
+        const property = identityProperty(table);
+        for (const row of rows) {
+          for (const value of new Set(index.values(row))) {
+            const entries = membership.get(value);
+            if (entries)
+              entries.push([String(row[property]), index.project(row, value)]);
+          }
+        }
+        for (const [value, entries] of membership) {
+          entries.sort(([left], [right]) => left.localeCompare(right));
+          acceptedContent(
+            scopes,
+            indexKey(index.name, value),
+            version,
+            entries,
+          );
+        }
+      }
       // SAFETY: the index selects and partitions rows of this exact table.
-      return (await tableReader(table)(scopes, keys)) as InferSelectModel<T>[];
+      return rows as InferSelectModel<T>[];
     },
     async prepare(sources, load) {
       if (!mode.db)
