@@ -1,7 +1,8 @@
 import { runShortcode } from "@cubby/schemas/identifiers";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { run } from "~/integrations/tanstack-query/generated/domains/run.gen";
 import { copyTextWithToast } from "~/lib/clipboard";
 import { Button } from "~/ui/primitives/button";
@@ -35,15 +36,7 @@ export function MemberSessionPanel({
   const prompt = `Use the record-work skill for Cubby Run ${code}. Research only its assigned records: ${records.join(", ")}. Call run.member_session_heartbeat before the 30-minute lease expires. Supply this Run to supported evidence writers and call run.member_session_complete for each record after its Agent work is settled. Preserve member decisions.`;
   return (
     <div className="flex flex-wrap items-center gap-2">
-      {onReset ? (
-        <Link
-          to="/runs/$shortcode"
-          params={{ shortcode: code }}
-          className="underline"
-        >
-          Open {code}
-        </Link>
-      ) : null}
+      {onReset ? <EntityRefLink entity="run" id={runId} /> : null}
       <Button
         variant="outline"
         size="sm"
@@ -82,7 +75,7 @@ export function MemberSessionPanel({
           {read.data.assignments.map((item) => (
             <li key={item.record} className="flex items-center gap-2">
               <span>
-                {item.record}: {item.state}
+                <ShortcodeProse>{item.record}</ShortcodeProse>: {item.state}
               </span>
               {item.state === "claimed" ? (
                 <Button

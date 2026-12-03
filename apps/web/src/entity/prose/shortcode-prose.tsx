@@ -1,8 +1,9 @@
 import { parseShortcode } from "@cubby/shared";
-import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 
-import { entityDetailLink, isBrowserRoutedEntity } from "~/entity/entities";
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { isBrowserRoutedEntity } from "~/entity/entities";
+import { RecordPillHost } from "~/ui/records/record-pill";
 
 // Match candidate tokens in prose; parseShortcode owns the actual code rules.
 const candidate = /(^|[^A-Z0-9_/-])([A-Z]+-[A-Z0-9]+)(?![A-Z0-9_-])/gi;
@@ -19,18 +20,11 @@ export function ShortcodeProse({ children }: { children: string }): ReactNode {
     if (!parsed || !isBrowserRoutedEntity(parsed.type)) continue;
     if (start > end) parts.push(children.slice(end, start));
     parts.push(
-      <Link
-        key={start}
-        {...entityDetailLink(parsed.type, parsed.shortcode)}
-        className="text-primary underline underline-offset-2 hover:text-primary/80"
-        onClick={(event) => event.stopPropagation()}
-      >
-        {code}
-      </Link>,
+      <EntityRefLink key={start} entity={parsed.type} id={parsed.shortcode} />,
     );
     end = start + code.length;
   }
   if (end === 0) return children;
   if (end < children.length) parts.push(children.slice(end));
-  return <>{parts}</>;
+  return <RecordPillHost host="prose">{parts}</RecordPillHost>;
 }

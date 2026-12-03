@@ -14,6 +14,10 @@ import {
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
+import {
+  referenceTitleQueryOptions,
+  type ReferenceTitle,
+} from "~/entity/components/ref-link/reference-title";
 import { installFeatures } from "~/features/registry";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 
@@ -336,11 +340,20 @@ describe("EntityReportSlot records", () => {
         },
       ],
     });
+    harness.queryClient.setQueryData(
+      referenceTitleQueryOptions("image", "IMG-4S9Q").queryKey,
+      (): ReferenceTitle => ({
+        title: "Front photo",
+        emoji: null,
+        qualifier: null,
+        fact: null,
+      }),
+    );
     render(<EntityReportSlot slot="run.import-timeline" id={RUN_ID} />, {
       wrapper: harness.wrapper,
     });
     expect(
-      await screen.findByRole("link", { name: "IMG-4S9Q" }),
+      await screen.findByRole("link", { name: "Front photo" }),
     ).toHaveAttribute("href", "/images/IMG-4S9Q");
   });
 
@@ -471,6 +484,15 @@ describe("EntityReportSlot records", () => {
         },
       ],
     });
+    harness.queryClient.setQueryData(
+      referenceTitleQueryOptions("expense", "EXP-4K7M").queryKey,
+      (): ReferenceTitle => ({
+        title: "Test paint",
+        emoji: null,
+        qualifier: null,
+        fact: null,
+      }),
+    );
     render(<EntityReportSlot slot="project.contribution" id="PRJ-4K7N" />, {
       wrapper: harness.wrapper,
     });
@@ -480,10 +502,9 @@ describe("EntityReportSlot records", () => {
     expect(
       screen.getAllByRole("columnheader").map((cell) => cell.textContent),
     ).toEqual(["Issue", "Amount", "Records"]);
-    expect(screen.getByRole("link", { name: "EXP-4K7M" })).toHaveAttribute(
-      "href",
-      "/finance/expenses/EXP-4K7M",
-    );
+    expect(
+      await screen.findByRole("link", { name: "Test paint" }),
+    ).toHaveAttribute("href", "/finance/expenses/EXP-4K7M");
     expect(
       screen.getByRole("link", { name: "Sub-project spend" }),
     ).toHaveAttribute("href", "/projects/PRJ-4K7M");
