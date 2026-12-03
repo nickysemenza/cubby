@@ -2,6 +2,7 @@ import { runEntityId } from "@cubby/schemas/identifiers";
 import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
+import { hostedTurnCanPublish } from "~/server/domains/run/repo/run-work-retirement";
 import { AskUnknownError, defineAsk, withAsk } from "~/server/kernel/api";
 import { refusedBeforeSending } from "~/server/kernel/produce-ledger";
 import { WorkDeferredError } from "~/server/kernel/work-errors";
@@ -17,6 +18,7 @@ export const agentTurnAsk = defineAsk({
   feature: "purchase.agent-turn",
   producer: "model",
   hosted: true,
+  canPublish: hostedTurnCanPublish,
   promptVersion: "1",
   input: z.object({
     runId: z.uuid(),

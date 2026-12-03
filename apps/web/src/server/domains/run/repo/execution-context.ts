@@ -141,7 +141,12 @@ export async function pauseExecutionRun(
               : eq(run.dispatchEventId, generation),
         ),
       )
-      .returning({ id: run.id, purpose: run.purpose });
+      .returning({ id: run.id, purpose: run.purpose, status: run.status });
+    if (paused[0]?.status === "needs_review") {
+      const { requestHostedTurnRetirement } =
+        await import("~/server/domains/run/repo/run-work-retirement");
+      await requestHostedTurnRetirement(tx);
+    }
     if (paused[0]?.purpose === "mail_discovery")
       await queueMailAdmissionRelease(tx, runId);
     return paused.length > 0;

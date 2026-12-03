@@ -143,17 +143,18 @@ household slot and hosts its funded classification Ask. Both follow routine quie
 
 ## Waits and limits
 
-A finished Run (completed, failed or stopped for review) retires its hosted
-Asks and its `run.execute` Pass: a member's
-cancellation in its transaction, and `runs.reconcile` for every other finished
-Run, leaving live claims to stop on their own. It keeps its Run summary and
-other Passes, and shared scope Asks. A surviving Ask keeps its Run attribution
-and uses its producer's funding and automatic-work rules when the Run ends.
-Member cancellation and budget stops retain their admission refusal.
-A retry, resume or paid run-now relaunches
-the execution Pass at a new dispatch generation, whose hosted turns are new
-Asks. A completed execution Pass retires its queued hosted turn waiters. Filing
-the same turn again restores its waiters in that dispatch generation. A member pause cancels every Pass of the Run and its hosted Asks.
+A hosted turn belongs to the Run and dispatch generation in its Ask input.
+Ending a Run or superseding a generation schedules retirement in
+`runs.reconcile`. A member pause stops the execution Pass and closes that
+generation because resume dispatches a fresh one. A system pause with an
+open execution Pass can still resume the same generation. A current turn
+may reattach a waiter when its host files it again after an idle Pass.
+
+Retirement checks the response cache outside the household write gate.
+It cancels obsolete turns under the gate, records a retained cache answer
+on the cancellation receipt, and leaves shared scope Asks alone. An unknown
+turn without a host or open execution Pass closes through the same path.
+Retirement never sends to a provider.
 
 A member's abandonment settles that Ask. The same input keeps the recorded
 decision. A changed question can file a new Ask.

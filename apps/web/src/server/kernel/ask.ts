@@ -39,6 +39,7 @@ import {
   repositoryTransactionDatabase,
   type RepositoryQueryClient,
 } from "~/server/db/repository-access.boundary";
+import { hostedTurnRetiringSql } from "~/server/domains/run/repo/run-work-retirement";
 import { findPgError, isHouseholdGateRefusal } from "~/server/errors/db-errors";
 import {
   askRecoveryPolicies,
@@ -535,6 +536,7 @@ export async function settleAskOutcome(
             "claimToken" = NULL, "claimDeadline" = NULL, "waitCause" = NULL, "availableAt" = now(),
             executor = CASE WHEN a.feature <> ALL(${textArrayParam(runnerAskKinds(registry).map((kind) => kind.feature))}) THEN a.executor END
           FROM previous p WHERE a.id = p.id
+            AND (NOT a.hosted OR (p."cancelledAt" IS NULL AND NOT ${hostedTurnRetiringSql(sql`a.id`)}))
             AND ((state = ${ASK.unknown} AND (p."cancelledAt" IS NULL OR ${retry === "included"}) AND ${canRetryUnknown}) OR (state = ${ASK.queued}
               AND (p."cancelledAt" IS NOT NULL OR attempts >= "maxAttempts" OR ${settledWithoutAnswerSql(sql`a`)})))
             AND NOT coalesce("claimDeadline" > now(), false)
@@ -616,6 +618,7 @@ async function commitAnswer(
       throw error;
     }
     const q = repositoryQueries(tx);
+    if (kind.canPublish && !(await kind.canPublish(tx, ask.id))) return null;
     // Fence cancellation on every publication, and the live claim when supplied.
     const held = await q.execute<{ held: number }>(sql`
       SELECT 1 AS held FROM "Ask" WHERE id = ${ask.id}::uuid AND "cancelledAt" IS NULL

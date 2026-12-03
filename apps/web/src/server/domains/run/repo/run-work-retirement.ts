@@ -1,126 +1,186 @@
 import { PREPARED_IMPORT_SCOPE } from "@cubby/schemas/kernel/background-work";
 import { askState } from "@cubby/schemas/kernel/machinery";
+import { runStatus } from "@cubby/schemas/run-fields";
+import { ENDED_RUN_STATUSES } from "@cubby/schemas/run-work-progress";
 import { sql, type SQL } from "drizzle-orm";
 
+import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { openAskWorkWhere } from "~/server/db/kernel-schema";
 import {
-  repositoryTransactionOn,
-  type RepositoryQueryInput,
+  repositoryQueries,
+  repositoryTransactionDatabase,
 } from "~/server/db/repository-access.boundary";
 import { RUN_EXECUTE_PASS } from "~/server/domains/run/repo/run-execution";
 import { withdrawUnknownAsks } from "~/server/kernel/ask-retry-publication";
+import { rawError } from "~/server/kernel/claim";
+import { passPageLimit } from "~/server/kernel/context";
+import { enterWriteTransaction } from "~/server/kernel/gate";
+import { isoText } from "~/server/kernel/sql-time";
 
-/** Hosted calls a Run still owes: not answered, not cancelled. */
-const runHostedAsksSql = (a: SQL): SQL =>
-  sql`${a}.hosted AND ${a}."cancelledAt" IS NULL AND ${a}.state <> ${askState.enum.answered}`;
+const ownerId = sql`a.input#>>'{input,runId}'`;
+const owner = sql`r.id = CASE WHEN pg_input_is_valid(${ownerId}, ${"uuid"}) THEN (${ownerId})::uuid END`;
+const openTurn = sql`a.hosted AND ${openAskWorkWhere(sql`a.state`, sql`a."cancelledAt"`)}`;
+const openExecution = sql`EXISTS (SELECT FROM "Pass" p
+  WHERE p.name = ${RUN_EXECUTE_PASS} AND p.key = r.id::text
+    AND p."doneAt" IS NULL AND p."cancelledAt" IS NULL AND p.attempts < p."maxAttempts")`;
+const sameGeneration = sql`a.input#>>'{input,generation}' = r."dispatchEventId"::text`;
+const ended = sql`r.status = ANY(${textArrayParam(ENDED_RUN_STATUSES)})`;
+// A member pause closes its Pass and resume dispatches a new generation.
+// System pauses with an open Pass can still replay the same turn.
+const currentOwner = sql`${sameGeneration} AND ${notDeleted("r")} AND r."retiredAt" IS NULL
+  AND NOT (${ended})
+  AND (r.status NOT IN (${runStatus.enum.paused}, ${runStatus.enum.paused_auth}, ${runStatus.enum.paused_offline}) OR ${openExecution})`;
+const obsoleteTurn = sql`(NOT coalesce(${currentOwner}, false)
+  OR (a.state = ${askState.enum.unknown} AND NOT coalesce(a."claimDeadline" > now(), false)
+    AND NOT ${openExecution}))`;
 
-/**
- * A finished Run (completed, failed or stopped for review) owes no more
- * execution: its hosted calls and its execution Passes are cancelled. It keeps
- * every other Pass, such as its Run summary, and shared scope Asks. A retry,
- * resume or paid run-now relaunches the execution Pass at a fresh dispatch
- * generation, whose hosted calls are new Asks. Scoped to one Run, it cancels
- * live claims too, which stop at their next renewal or fence. Unscoped, it
- * retires finished Runs' idle work. A completed execution Pass only retires
- * its queued turn's Run and Pass waiters. The same request can attach again in that
- * dispatch generation. Returns how many rows it retired.
- */
-export async function retireFinishedRunWork(
-  db: RepositoryQueryInput,
-  runId?: string,
+// includes-deleted: a deleted Run also retires its hosted turns.
+export const hostedTurnRetiringSql = (id: SQL): SQL => sql`EXISTS (
+  SELECT FROM (
+    SELECT a.id FROM "Ask" a LEFT JOIN "Run" r ON ${owner}
+    WHERE ${openTurn} AND ${obsoleteTurn}
+  ) retiring WHERE retiring.id = ${id})`;
+
+/** Under the publication gate, serialize a late answer with changes to its Run. */
+export async function hostedTurnCanPublish(db: Database, askId: string) {
+  const { rows } = await repositoryQueries(db).execute<{ allowed: number }>(sql`
+    SELECT 1 AS allowed FROM "Run" r JOIN "Ask" a ON ${owner}
+    WHERE a.id = ${askId}::uuid AND ${currentOwner} FOR SHARE OF r`);
+  return rows.length > 0;
+}
+
+export type RetiringTurn = {
+  id: string;
+  hash: string;
+  state: string;
+  token: string | null;
+  liveUntil: string | null;
+  obsolete: boolean;
+};
+const retainedAnswer = rawError(
+  new Error(
+    "Hosted turn retired with its answer retained in the response cache",
+  ),
+);
+
+export async function readHostedTurnPage(
+  db: Database,
+  after: string | null,
+  limit: number,
+): Promise<RetiringTurn[]> {
+  // Materialize the open-Ask index range before ordering by id. The primary
+  // key also contains every historical Answer and cancelled turn.
+  const { rows } = await repositoryQueries(db).execute<RetiringTurn>(sql`
+    WITH open AS MATERIALIZED (
+      SELECT a.id, a.input, a."inputHash", a.state, a."claimToken", a."claimDeadline"
+      FROM "Ask" a WHERE ${openTurn}
+        ${after ? sql`AND a.id > ${after}::uuid` : sql``}
+    ), page AS (
+      SELECT * FROM open ORDER BY id LIMIT ${limit}
+    )
+    SELECT a.id, a."inputHash" AS hash, a.state, a."claimToken" AS token,
+      ${isoText(sql`CASE WHEN a."claimDeadline" > now() THEN a."claimDeadline" END`)} AS "liveUntil",
+      ${obsoleteTurn} AS obsolete
+    FROM page a LEFT JOIN "Run" r ON ${owner} ORDER BY a.id`);
+  return rows;
+}
+
+/** Cache probes are complete. Fence the observed attempt again under the gate. */
+export async function cancelObsoleteHostedTurns(
+  db: Database,
+  ready: readonly (RetiringTurn & { cached: boolean })[],
 ): Promise<number> {
-  const live = (t: SQL) =>
-    runId ? sql`false` : sql`coalesce(${t}."claimDeadline" > now(), false)`;
-  return repositoryTransactionOn(db, async (tx) => {
-    const result = await tx.execute<{
-      retired: number;
-      withdrawn: string[];
-    }>(sql`
-    WITH candidates AS (
-      SELECT s."runId" AS id FROM "AskScope" s JOIN "Ask" a ON a.id = s."askId"
-      WHERE ${runHostedAsksSql(sql`a`)} AND s."runId" IS NOT NULL
-        ${runId ? sql`AND s."runId" = ${runId}::uuid` : sql``}
-      UNION
-      SELECT p."runId" FROM "Pass" p
-      WHERE p.name = ${RUN_EXECUTE_PASS} AND p."doneAt" IS NULL
-        AND p."cancelledAt" IS NULL AND p."runId" IS NOT NULL
-        ${runId ? sql`AND p."runId" = ${runId}::uuid` : sql``}
-      UNION
-      SELECT "scopeKey"::uuid FROM "ScopeState" state WHERE state."scopeKind" = ${PREPARED_IMPORT_SCOPE}
-        AND state.rules = 'work-publication' ${runId ? sql`AND state."scopeKey" = ${runId}` : sql``}
-    ), finished AS MATERIALIZED (
-      -- includes-deleted: a deleted Run owes no execution either.
-      SELECT r.id FROM "Run" r JOIN candidates c ON c.id = r.id
-      WHERE r.status = ANY(${textArrayParam(FINISHED_RUN_STATUSES)})
-      FOR SHARE OF r SKIP LOCKED
-    ), idle_pass_waiters AS MATERIALIZED (
-      SELECT s."askId", s."runId"
-      FROM "Ask" a JOIN "AskScope" s ON s."askId" = a.id
-      JOIN "Pass" p ON p."runId" = s."runId"
-      JOIN "Run" r ON r.id = s."runId"
-      WHERE ${runHostedAsksSql(sql`a`)} AND a.state = ${askState.enum.queued}
-        AND NOT coalesce(a."claimDeadline" > now(), false) AND s."cancelledAt" IS NULL
-        AND s."scopeKind" = ${"pass"} AND s."scopeKey" = p.name || ':' || p.key
-        AND p.name = ${RUN_EXECUTE_PASS} AND p.key = r.id::text AND p."doneAt" IS NOT NULL
-        AND ${notDeleted("r")} AND a.input->'input'->>'generation' = r."dispatchEventId"::text
-        AND NOT EXISTS (SELECT 1 FROM finished f WHERE f.id = r.id)
-        ${runId ? sql`AND r.id = ${runId}::uuid` : sql``}
-      ORDER BY a.id FOR UPDATE OF a, p SKIP LOCKED
-    ), waiters AS (
-      UPDATE "AskScope" s SET "cancelledAt" = now()
-      FROM idle_pass_waiters i WHERE s."askId" = i."askId"
-        AND s."runId" = i."runId" AND s."cancelledAt" IS NULL
-      RETURNING 1
-    ), asks AS (
-      UPDATE "Ask" a SET "cancelledAt" = now(), "updatedAt" = now()
-      WHERE ${runHostedAsksSql(sql`a`)} AND NOT ${live(sql`a`)}
-        AND EXISTS (SELECT 1 FROM "AskScope" s JOIN finished f ON f.id = s."runId" WHERE s."askId" = a.id)
-      RETURNING a.id, a.state
-    ), passes AS (
-      UPDATE "Pass" p SET "cancelledAt" = now(), "updatedAt" = now()
-      FROM finished f
-      WHERE p."runId" = f.id AND p.name = ${RUN_EXECUTE_PASS}
-        AND p."doneAt" IS NULL AND p."cancelledAt" IS NULL AND NOT ${live(sql`p`)}
-      RETURNING 1
-    )
-    , projections AS (
-      DELETE FROM "ScopeState" state USING finished f
-      WHERE state."scopeKind" = ${PREPARED_IMPORT_SCOPE} AND state."scopeKey"=f.id::text
-        AND state.rules='work-publication'
-    )
-    SELECT ((SELECT count(*) FROM asks) + (SELECT count(*) FROM passes) + (SELECT count(*) FROM waiters))::int AS retired,
-      ARRAY(SELECT id::text FROM asks WHERE state = ${askState.enum.unknown}) AS withdrawn`);
-    await withdrawUnknownAsks(tx, result.rows[0]?.withdrawn ?? [], true);
-    return result.rows[0]?.retired ?? 0;
+  return repositoryTransactionDatabase(db, async (tx) => {
+    const q = repositoryQueries(tx);
+    await enterWriteTransaction(q, {
+      lane: null,
+      mode: "background",
+      nonblockingGate: true,
+    });
+    const { rows: closed } = await q.execute<{ id: string; state: string }>(sql`
+      WITH checked AS MATERIALIZED (
+        SELECT a.id, page.cached FROM jsonb_to_recordset(${JSON.stringify(ready)}::jsonb)
+          AS page(id uuid, state text, token uuid, cached boolean)
+        JOIN "Ask" a ON a.id = page.id LEFT JOIN "Run" r ON ${owner}
+        WHERE ${openTurn} AND ${obsoleteTurn} AND a.state = page.state
+          AND a."claimToken" IS NOT DISTINCT FROM page.token
+          AND NOT coalesce(a."claimDeadline" > now(), false)
+        ORDER BY a.id FOR UPDATE OF a SKIP LOCKED
+      ), closed AS (
+        UPDATE "Ask" a SET "cancelledAt" = now(), "updatedAt" = now(),
+          "claimToken" = NULL, "claimDeadline" = NULL, "waitCause" = NULL,
+          "lastError" = CASE WHEN checked.cached
+            THEN (${retainedAnswer}::jsonb || jsonb_build_object('priorError', a."lastError"))::text
+            ELSE a."lastError" END
+        FROM checked WHERE a.id = checked.id RETURNING a.id, a.state, a."cancelledAt"
+      ), waiters AS (
+        UPDATE "AskScope" s SET "cancelledAt" = closed."cancelledAt"
+        FROM closed WHERE s."askId" = closed.id AND s."cancelledAt" IS NULL
+      )
+      SELECT id, state FROM closed`);
+    await withdrawUnknownAsks(
+      tx,
+      closed
+        .filter((row) => row.state === askState.enum.unknown)
+        .map((row) => row.id),
+      true,
+    );
+    return closed.length;
   });
 }
 
-const FINISHED_RUN_STATUSES = ["completed", "failed", "needs_review"] as const;
-
-/** Stop a paused Run's Passes and hosted calls without cancelling shared scope Asks. */
-export async function cancelRunWork(
-  db: RepositoryQueryInput,
+/** Stop execution immediately. Hosted Ask cache work starts after this commit. */
+export async function stopRunExecution(
+  db: Database,
   runId: string,
-): Promise<void> {
-  await repositoryTransactionOn(db, async (tx) => {
-    const { rows } = await tx.execute<{ id: string }>(sql`WITH stopped AS (
-      UPDATE "Ask" a SET "cancelledAt" = coalesce(a."cancelledAt", now()), "updatedAt" = now()
-      WHERE a.hosted AND a.state <> ${askState.enum.answered} AND EXISTS (
-        SELECT 1 FROM "AskScope" s WHERE s."askId" = a.id AND s."runId" = ${runId}::uuid)
-      RETURNING id, state
-    ), passes AS (
-      UPDATE "Pass" SET "cancelledAt" = coalesce("cancelledAt", now()), "updatedAt" = now()
-      WHERE "runId" = ${runId}::uuid AND "doneAt" IS NULL
-    ), projection AS (
-      DELETE FROM "ScopeState" WHERE "scopeKind" = ${PREPARED_IMPORT_SCOPE} AND "scopeKey" = ${runId}
-        AND rules = 'work-publication'
-    )
-    SELECT id FROM stopped WHERE state = ${askState.enum.unknown}`);
-    await withdrawUnknownAsks(
-      tx,
-      rows.map(({ id }) => id),
-      true,
-    );
+  mode: "pause" | "ended",
+) {
+  await repositoryTransactionDatabase(db, async (tx) => {
+    const q = repositoryQueries(tx);
+    await q.execute(sql`
+      UPDATE "Pass" SET "cancelledAt" = now(), "updatedAt" = now()
+      WHERE "runId" = ${runId}::uuid AND "doneAt" IS NULL AND "cancelledAt" IS NULL
+      ${mode === "ended" ? sql`AND name = ${RUN_EXECUTE_PASS}` : sql``}`);
+    await q.execute(sql`
+      DELETE FROM "ScopeState" WHERE "scopeKind" = ${PREPARED_IMPORT_SCOPE}
+      AND "scopeKey" = ${runId} AND rules = 'work-publication'`);
+    await requestHostedTurnRetirement(tx, true);
   });
+}
+
+/** Arm the existing pass in the transaction that changes the Run. */
+export async function requestHostedTurnRetirement(
+  db: Database,
+  memberRequested = false,
+) {
+  const { scheduleRunsReconcile } =
+    await import("~/server/workflows/runs/reconcile-pass");
+  await scheduleRunsReconcile(db, undefined, { memberRequested });
+}
+
+/** Retire execution Passes for ended Runs and idle associations for a completed Pass. */
+export async function retireEndedRunPasses(db: Database) {
+  await repositoryQueries(db).execute(sql`
+    WITH idle AS (
+      SELECT a.id AS "askId", r.id AS "runId"
+      FROM "Ask" a JOIN "Run" r ON ${owner}
+      JOIN "Pass" p ON p.name = ${RUN_EXECUTE_PASS} AND p.key = r.id::text
+      WHERE ${openTurn} AND a.state = ${askState.enum.queued}
+        AND NOT coalesce(a."claimDeadline" > now(), false)
+        AND p."doneAt" IS NOT NULL AND ${sameGeneration}
+        AND EXISTS (SELECT FROM "AskScope" s WHERE s."askId" = a.id
+          AND s."runId" = r.id AND s."cancelledAt" IS NULL
+          AND s."scopeKind" = ${"pass"} AND s."scopeKey" = p.name || ':' || p.key)
+      ORDER BY a.id LIMIT ${passPageLimit(100)} FOR UPDATE OF a, p SKIP LOCKED
+    ), waiters AS (
+      UPDATE "AskScope" s SET "cancelledAt" = now()
+      FROM idle WHERE s."askId" = idle."askId" AND s."runId" = idle."runId"
+        AND s."cancelledAt" IS NULL
+    )
+    UPDATE "Pass" p SET "cancelledAt" = now(), "updatedAt" = now()
+    FROM "Run" r WHERE p."runId" = r.id AND p.name = ${RUN_EXECUTE_PASS}
+      AND p."doneAt" IS NULL AND p."cancelledAt" IS NULL AND ${ended}
+      AND NOT coalesce(p."claimDeadline" > now(), false)`);
 }

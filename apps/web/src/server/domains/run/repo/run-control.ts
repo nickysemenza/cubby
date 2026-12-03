@@ -76,8 +76,8 @@ import {
 import { failOperationsForRun } from "~/server/domains/run/repo/run-operation";
 import { recordRunProgress } from "~/server/domains/run/repo/run-progress";
 import {
-  cancelRunWork,
-  retireFinishedRunWork,
+  requestHostedTurnRetirement,
+  stopRunExecution,
 } from "~/server/domains/run/repo/run-work-retirement";
 import {
   isFundingStoppedForReview,
@@ -312,6 +312,8 @@ export async function resumeAuthorizedRuns(
     for (const item of [...resumed, ...interrupted])
       if (item.eventId)
         await dispatchStartedRun(tx, { ...item, eventId: item.eventId });
+    if (resumed.length)
+      await requestHostedTurnRetirement(databaseForTransaction(tx));
     return [...resumed, ...interrupted];
   });
 }
@@ -370,6 +372,8 @@ export async function redispatchBudgetPausedImports(
     for (const item of resumed)
       if (item.eventId)
         await dispatchStartedRun(tx, { ...item, eventId: item.eventId });
+    if (resumed.length)
+      await requestHostedTurnRetirement(databaseForTransaction(tx));
     return resumed.length;
   });
 }
@@ -445,6 +449,7 @@ export async function markRunFailed(
         ledgerPartyId: runTable.ledgerPartyId,
       });
     if (!failed) return failed;
+    await requestHostedTurnRetirement(databaseForTransaction(tx));
     let cohortCompleted = false;
     if (failed.purpose === "agent_work") {
       const { closeCohortAssignments } =
@@ -798,6 +803,7 @@ export async function controlRun(
         eventId: dispatchEventId,
         purpose: locked.purpose,
       });
+      await requestHostedTurnRetirement(databaseForTransaction(tx), true);
       return {
         publicId: input.runPublicId,
         status: "running" as const,
@@ -939,7 +945,7 @@ export async function controlRun(
           ), '[]'::jsonb))
           WHERE cohort."runId"=${scope.runId} AND cohort."operationId"='cohort'`);
       }
-      await retireFinishedRunWork(tx, scope.runId);
+      await stopRunExecution(databaseForTransaction(tx), scope.runId, "ended");
       await kernel.emitWrites(databaseForTransaction(tx), ended);
       await failOperationsForRun(
         tx,
@@ -963,7 +969,7 @@ export async function controlRun(
         .update(runTable)
         .set({ status: "paused", updatedAt: new Date() })
         .where(eq(runTable.id, scope.runId));
-      await cancelRunWork(tx, scope.runId);
+      await stopRunExecution(databaseForTransaction(tx), scope.runId, "pause");
       // Email state reads a held Email's outcome from its Run's status.
       await kernel.emitWrites(databaseForTransaction(tx), {
         ...ended,
@@ -1015,6 +1021,7 @@ export async function controlRun(
         eventId: dispatchEventId,
         purpose: locked.purpose,
       });
+      await requestHostedTurnRetirement(databaseForTransaction(tx), true);
       return {
         publicId: input.runPublicId,
         status: "running" as const,
