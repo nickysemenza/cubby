@@ -839,9 +839,9 @@ const purchaserSender = defineReadIndex(vendor, {
     if (row.deletedAt) return [];
     const domain = vendorWebsiteDomain(row.website);
     return [
-      ...row.orderEmailSenders,
+      ...(row.orderEmailSenders ?? []),
       ...Object.keys(
-        vendorEmailSenderPolicies.parse(row.orderEmailSenderPolicies),
+        vendorEmailSenderPolicies.parse(row.orderEmailSenderPolicies ?? {}),
       ),
       ...(domain ? [domain] : []),
     ];

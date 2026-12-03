@@ -162,7 +162,7 @@ import {
   applyMergePolicy,
   policyDelete,
 } from "~/server/generic/removal/repo/dispositions";
-import { reportRowWrites } from "~/server/generic/removal/repo/kernel-writes";
+import { reportChangedRows } from "~/server/generic/removal/repo/kernel-writes";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import {
   findOrCreateWithShortcode,
@@ -1459,14 +1459,7 @@ export const mergeVendors = async (
     // The losers' names stay Vendor aliases so imports keep finding the keeper.
     let aliasChange: { from: string[]; to: string[] } | undefined;
     const named = await tx
-      .select({
-        id: vendor.id,
-        name: vendor.name,
-        aliases: vendor.aliases,
-        orderEmailSenders: vendor.orderEmailSenders,
-        senderPolicies: vendor.orderEmailSenderPolicies,
-        browserDomains: vendor.browserDomains,
-      })
+      .select()
       .from(vendor)
       .where(inArray(vendor.id, [keepId, ...losers]));
     const keeperNamed = named.find(({ id }) => id === keepId);
@@ -1480,13 +1473,13 @@ export const mergeVendors = async (
     > = {};
     if (keeperNamed) {
       const policies = vendorEmailSenderPolicies.parse(
-        keeperNamed.senderPolicies,
+        keeperNamed.orderEmailSenderPolicies,
       );
       for (const address of keeperNamed.orderEmailSenders)
         policies[address] ??= "confirmed";
       for (const other of named.filter((row) => row.id !== keepId)) {
         const otherPolicies = vendorEmailSenderPolicies.parse(
-          other.senderPolicies,
+          other.orderEmailSenderPolicies,
         );
         for (const [address, policy] of Object.entries(otherPolicies))
           if (
@@ -1546,10 +1539,9 @@ export const mergeVendors = async (
       });
       if (aliases.length !== keeperNamed.aliases.length) {
         await tx.update(vendor).set({ aliases }).where(eq(vendor.id, keepId));
-        // Merchant and name lookups read the keeper's aliases.
-        await reportRowWrites(tx, vendor, [keeperNamed], ["aliases"]);
         aliasChange = { from: keeperNamed.aliases, to: aliases };
       }
+      await reportChangedRows(tx, vendor, [keeperNamed]);
     }
 
     const loserLogos: ImageId[] = [];
